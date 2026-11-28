@@ -158,6 +158,8 @@ class SwapEvidence:
 
 def _swap_sample_eligible(state: Any, cfg: dict) -> bool:
     """A kernel sample with ample signals; availability is not free physical bytes."""
+    from mem_guard import SWAP_TREND_MIN_AVAILABLE_PERCENT, SWAP_TREND_MIN_VM_FREE_GIB
+
     if not isinstance(state, dict) or state.get("levelSource") != "sysctl":
         return False
     ram = _int_in(state.get("ramBytes"), 1, 1 << 52)
@@ -193,6 +195,13 @@ def _swap_only_tight(state: dict, cfg: dict) -> bool:
 
 
 def _quiet_swap_evidence(state: dict, cfg: dict, evidence: Any) -> bool:
+    from mem_guard import (
+        SWAP_TREND_MAX_AGE_SECONDS,
+        SWAP_TREND_MAX_SECONDS,
+        SWAP_TREND_MAX_SWAPINS_BYTES,
+        SWAP_TREND_MIN_SECONDS,
+    )
+
     if (
         not isinstance(evidence, SwapEvidence)
         or evidence.second is not state

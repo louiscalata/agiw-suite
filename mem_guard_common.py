@@ -98,6 +98,8 @@ def _write_file(directory: Path, name: str, obj: Any, *, exclusive: bool) -> Non
     """Write via a private temp file that is read back and compared before it is installed;
     exclusive -> hard-link (fails if present), else os.replace. A short write (a full disk)
     raises and leaves the old file in place."""
+    from mem_guard import _write_all
+
     data = _dumps(obj)
     tmp = directory / f".{name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
     fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

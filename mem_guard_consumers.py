@@ -124,7 +124,7 @@ def decorate_consumers(
 
 
 def _group_rows(rows: list[tuple[int, int, str]], top_other: int = 3) -> list[dict]:
-    from mem_guard import group_of
+    from mem_guard import GROUP_LABELS, group_of
 
     groups: dict[str, dict] = {}
     others: dict[str, dict] = {}
