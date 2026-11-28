@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 import os
-from typing import TYPE_CHECKING, Any, Optional
+from typing import Any, Optional
 
-if TYPE_CHECKING:
-    import mem_guard as _guard
-
-GiB = _guard.GiB
+if "_guard" not in globals():
+    from mem_guard_common import GiB, _guard
+else:
+    GiB = _guard.GiB
 
 _RANK = {"ok": 0, "watch": 1, "unknown": 1, "tight": 2, "critical": 3}
 PRESSURE_LABEL = {1: "normal", 2: "warning", 4: "critical"}
@@ -225,7 +225,12 @@ def _rule_available(avail: Optional[float], cfg: dict, hits: dict) -> None:
 
 
 def _rule_swap(
-    swap: Optional[int], ram: Optional[int], s: dict, cfg: dict, swap_evidence: Optional[SwapEvidence], hits: dict
+    swap: Optional[int],
+    ram: Optional[int],
+    s: dict,
+    cfg: dict,
+    swap_evidence: Optional[_guard.SwapEvidence],
+    hits: dict,
 ) -> None:
     if swap is not None and ram:
         fraction = swap / ram
@@ -288,7 +293,7 @@ def _source_reason(s: dict, level: str, reasons: list[str]) -> None:
 
 
 def classify(
-    state: Optional[dict], cfg: Optional[dict] = None, *, swap_evidence: Optional[SwapEvidence] = None
+    state: Optional[dict], cfg: Optional[dict] = None, *, swap_evidence: Optional[_guard.SwapEvidence] = None
 ) -> tuple[str, list[str]]:
     """(level, reasons): ok < watch < tight < critical, or 'unknown' when neither the kernel's
     pressure level nor its available percentage is readable. Missing inputs never raise the
@@ -351,8 +356,8 @@ def admit(
     state: Optional[dict] = None,
     cfg: Optional[dict] = None,
     *,
-    swap_evidence: Optional[SwapEvidence] = None,
-) -> Decision:
+    swap_evidence: Optional[_guard.SwapEvidence] = None,
+) -> _guard.Decision:
     """May this work start? Never raises: on any internal failure light work is admitted
     (fail-open) and heavy work refused (fail-closed)."""
     try:
@@ -374,8 +379,8 @@ def admit(
 
 
 def _admit(
-    need_bytes: Any, kind: Optional[str], state: dict, cfg: dict, swap_evidence: Optional[SwapEvidence] = None
-) -> Decision:
+    need_bytes: Any, kind: Optional[str], state: dict, cfg: dict, swap_evidence: Optional[_guard.SwapEvidence] = None
+) -> _guard.Decision:
     k, need = _guard._kind_and_need(need_bytes, kind)
     level, reasons = _guard.classify(state, cfg, swap_evidence=swap_evidence)
     ram = _guard._int_in(state.get("ramBytes"), 1, 1 << 52)
@@ -386,7 +391,7 @@ def _admit(
     what = f"{k} work ({_guard.gb(need)})"
     why = reasons[0] if reasons else level
 
-    def decide(allowed: bool, reason: str) -> Decision:
+    def decide(allowed: bool, reason: str) -> _guard.Decision:
         return _guard.Decision(allowed, level, reason, available, k, need)
 
     def headroom() -> str:

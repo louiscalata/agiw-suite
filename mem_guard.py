@@ -63,11 +63,32 @@ class _GuardNamespace:
 
 
 def _load_sibling(name: str):
-    """Load sibling definitions with this facade's import identity and live bindings."""
-    spec = importlib.util.spec_from_file_location(__name__, _source_dir / f"{name}.py")
+    """Share normal imports and keep by-path and script executions isolated."""
+    path = _source_dir / f"{name}.py"
+    canonical = __name__ == "mem_guard" and __spec__ is not None
+    previous = sys.modules.get(name) if canonical else None
+    if getattr(previous, "__file__", None) == str(path):
+        previous._guard = _GuardNamespace()
+        return previous
+
+    spec = importlib.util.spec_from_file_location(name if canonical else __name__, path)
     module = importlib.util.module_from_spec(spec)
     module._guard = _GuardNamespace()
-    spec.loader.exec_module(module)
+    if canonical:
+        sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException as error:
+        if canonical:
+            if previous is None:
+                del sys.modules[name]
+            else:
+                sys.modules[name] = previous
+        if __name__ == "__main__" and sys.argv[1:2] == ["hook"] and isinstance(error, (Exception, KeyboardInterrupt)):
+            with contextlib.suppress(OSError):
+                sys.stderr.write(f"mem-guard: hook refused because {name}.py could not be loaded\n")
+            raise SystemExit(2) from None
+        raise
     return module
 
 
@@ -120,7 +141,7 @@ _policy = _load_sibling("mem_guard_policy")
 _BOUNDS = _policy._BOUNDS
 _RANK = _policy._RANK
 CONFIG_MAX = _policy.CONFIG_MAX
-DEFAULTS = _policy.DEFAULTS
+DEFAULTS: dict[str, Any] = _policy.DEFAULTS
 HEAVY_BYTES = _policy.HEAVY_BYTES
 PRESSURE_LABEL = _policy.PRESSURE_LABEL
 SWAP_TREND_MAX_AGE_SECONDS = _policy.SWAP_TREND_MAX_AGE_SECONDS

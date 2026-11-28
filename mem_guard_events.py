@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import Any, Callable, Optional
 
-if TYPE_CHECKING:
-    import mem_guard as _guard
+if "_guard" not in globals():
+    from mem_guard_common import _guard
 
 JOURNAL_MAX = 1 << 20
 

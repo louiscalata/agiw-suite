@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import Any, Optional
 
-if TYPE_CHECKING:
-    import mem_guard as _guard
+
+class _CanonicalGuard:
+    def __getattr__(self, name: str) -> Any:
+        import mem_guard
+
+        return getattr(mem_guard, name)
+
+
+if "_guard" not in globals():
+    _guard = _CanonicalGuard()
 
 GiB = 1 << 30
 

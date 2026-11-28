@@ -6,11 +6,11 @@
 - [x] Check the published asset digest against the local DMG and verify its image checksum and the mounted app's strict code signature on the maintainer Mac.
 - [ ] Complete notarization for a release candidate, validate its ticket and run a quarantined first install on a clean supported Mac. Native rendering and the full Jev credential lifecycle remain open. Source CI, signatures and archive checks do not establish those results.
 
+## Memory guard refactor · November 28, 2026 · #298
+
+- [x] Split memory guard policy, probes, consumer grouping, events and shared helpers into sibling modules. The Mac packagers bundle all six files. [Keep them together when copying the entry point.](docs/advanced-configuration.md#running-the-memory-guard-from-source)
+
 Earlier release records below describe their own source revisions and artifacts.
-
-## Memory guard refactor · #298
-
-- [x] Split memory guard policy, probes, consumer grouping, events and shared helpers into sibling modules. The Mac packagers bundle all six files. [Keep them together when copying the entry point.](docs/advanced-configuration.md#memory-readings-for-sandboxed-callers)
 
 ## Shared helpers phase 2 — 15 November 2026
 

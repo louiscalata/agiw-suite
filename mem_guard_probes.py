@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import os
 import re
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import Any, Callable, Optional
 
-if TYPE_CHECKING:
-    import mem_guard as _guard
-
-DEFAULTS = _guard.DEFAULTS
+if "_guard" not in globals():
+    from mem_guard_common import _guard
+    from mem_guard_policy import DEFAULTS
+else:
+    DEFAULTS = _guard.DEFAULTS
 
 VM_PATH = "/System/Volumes/VM"
 

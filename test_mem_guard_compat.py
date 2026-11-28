@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import errno
 import importlib
+import inspect
 import json
 import pickle
 import runpy
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import typing
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -278,6 +280,54 @@ class MemGuardCompatibilityTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertIn("usage: mem-guard", result.stdout)
 
+    def test_single_file_hook_refuses_in_isolated_python(self):
+        source = Path(mem_guard.__file__).resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / source.name
+            shutil.copyfile(source, script)
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-W", "error", str(script), "hook"],
+                input="",
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("mem_guard_common", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_siblings_import_and_run_in_fresh_python(self):
+        source = Path(mem_guard.__file__).resolve()
+        for module, check, export in (
+            ("mem_guard_common", 'gb(1) == "0.0 GB"', "gb"),
+            ("mem_guard_consumers", 'group_of("Safari") == "browser"', "group_of"),
+            ("mem_guard_events", 'Journal("fixture").path.name == "fixture"', "Journal"),
+            ("mem_guard_policy", "admit(1).allowed is True", "admit"),
+            ("mem_guard_probes", 'parse_ps("1 2 Safari") == [(1, 2048, "Safari")]', "parse_ps"),
+        ):
+            with self.subTest(module=module):
+                fixture = f"""
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import {module} as sibling
+
+assert "mem_guard" not in sys.modules
+assert sibling.{check}
+import mem_guard
+
+assert sibling.{export} is mem_guard.{export}
+"""
+                result = subprocess.run(
+                    [sys.executable, "-I", "-B", "-W", "error", "-c", fixture, str(source.parent)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+
     def test_import_by_file_path_in_isolated_python(self):
         script = Path(mem_guard.__file__).resolve()
         fixture = """
@@ -321,6 +371,22 @@ else:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stderr, "")
 
+    def test_facade_classes_report_their_source(self):
+        for name in ("RegistryError", "Journal", "Decision", "SwapEvidence", "LevelFile", "Probes"):
+            with self.subTest(name=name):
+                self.assertIn(f"class {name}", inspect.getsource(getattr(mem_guard, name)))
+
+    def test_facade_type_hints_follow_live_bindings(self):
+        self.assertEqual(typing.get_type_hints(mem_guard)["DEFAULTS"], dict[str, typing.Any])
+        self.assertIs(typing.get_type_hints(mem_guard.admit)["return"], mem_guard.Decision)
+        with (
+            mock.patch.object(mem_guard, "Decision", SimpleNamespace),
+            mock.patch.object(mem_guard, "SwapEvidence", str),
+        ):
+            hints = typing.get_type_hints(mem_guard.admit)
+            self.assertIs(hints["return"], SimpleNamespace)
+            self.assertEqual(hints["swap_evidence"], typing.Optional[str])
+
     def test_facade_objects_unpickle_in_fresh_python(self):
         script = Path(mem_guard.__file__).resolve()
         fixture = """
@@ -336,6 +402,9 @@ assert type(decision) is mem_guard.Decision
 assert decision == mem_guard.admit(1)
 assert admit is mem_guard.admit
 assert pressure is mem_guard.Probes.pressure
+assert pickle.loads(b"cmem_guard\\nDecision\\n.") is mem_guard.Decision
+assert pickle.loads(b"cmem_guard\\nadmit\\n.") is mem_guard.admit
+assert pickle.loads(b"cmem_guard\\nProbes\\n.") is mem_guard.Probes
 """
         result = subprocess.run(
             [sys.executable, "-I", "-B", "-W", "error", "-c", fixture, str(script.parent)],

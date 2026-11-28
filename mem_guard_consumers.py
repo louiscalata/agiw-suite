@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Iterable, Optional
+from typing import Any, Iterable, Optional
 
-if TYPE_CHECKING:
-    import mem_guard as _guard
+if "_guard" not in globals():
+    from mem_guard_common import _guard
 
 GROUP_LABELS = {
     "ios-simulator": "iOS Simulators",
