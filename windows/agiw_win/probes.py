@@ -16,28 +16,19 @@ import secrets as secrets
 import socket as socket
 import stat as stat
 import subprocess as subprocess
-import sys
+import sys as sys
 import threading as threading
 import time as time
-from collections.abc import MutableMapping as _MutableMapping
 from contextlib import contextmanager as contextmanager
+from functools import cache as _cache
 from importlib import import_module as import_module
 from pathlib import Path as Path
-from types import ModuleType as _ModuleType
+from types import FunctionType as _FunctionType
 from typing import Any as Any
 from typing import Callable as Callable
 from urllib.parse import urlsplit as urlsplit
 
 from . import buildinfo as buildinfo
-from . import probes_common as _probes_common
-from . import probes_gpu as _probes_gpu
-from . import probes_lanes as _probes_lanes
-from . import probes_machines as _probes_machines
-from . import probes_memory as _probes_memory
-from . import probes_peers as _probes_peers
-from . import probes_publish as _probes_publish
-from . import probes_status as _probes_status
-from . import probes_workload as _probes_workload
 from . import winsys as winsys
 from .jsonutil import loads_strict as loads_strict
 from .probes_common import CREATE_NO_WINDOW as CREATE_NO_WINDOW
@@ -197,75 +188,31 @@ from .probes_workload import route_queue as route_queue
 from .probes_workload import share_health as share_health
 
 
-class _ProbeNamespace(_MutableMapping):
-    def __init__(self, namespace, bindings):
-        self._data = namespace
-        self._bindings = bindings
+def _bind_probe_functions():
+    """Let legacy attribute and dictionary patches reach probe functions through their globals."""
+    namespace = globals()
+    prefix = f"{__package__}.probes_"
+    context_managers = {_locked_posix_publish_parent, _locked_publish_parent}
 
-    def __getitem__(self, name):
-        return self._data[name]
+    def is_probe_function(value):
+        return isinstance(value, _FunctionType) and value.__module__.startswith(prefix)
 
-    def __setitem__(self, name, value):
-        self._data[name] = value
-        for module in self._bindings.get(name, ()):
-            module.__dict__[name] = value
+    @_cache
+    def bind(function):
+        if function in context_managers:
+            return contextmanager(bind(function.__wrapped__))
+        defaults = function.__defaults__
+        if defaults:
+            defaults = tuple(bind(value) if is_probe_function(value) else value for value in defaults)
+        bound = _FunctionType(function.__code__, namespace, function.__name__, defaults, function.__closure__)
+        bound.__qualname__ = function.__qualname__
+        bound.__annotations__ = function.__annotations__
+        bound.__kwdefaults__ = function.__kwdefaults__
+        return bound
 
-    def __delitem__(self, name):
-        del self._data[name]
-        for module in self._bindings.get(name, ()):
-            module.__dict__.pop(name, None)
-
-    def __iter__(self):
-        return self._data.__iter__()
-
-    def __len__(self):
-        return self._data.__len__()
-
-    def copy(self):
-        return self._data.copy()
-
-
-class _ProbeModule(_ModuleType):
-    """Keep replacements on the original probe namespace visible to moved functions."""
-
-    _set_module_attribute = _ModuleType.__setattr__
-    _del_module_attribute = _ModuleType.__delattr__
-
-    @property
-    def __dict__(self):
-        return self._namespace
-
-    def __dir__(self):
-        return self._namespace.keys()
-
-    def __setattr__(self, name, value):
-        if name in self._namespace._bindings:
-            self._namespace[name] = value
-        else:
-            self._set_module_attribute(name, value)
-
-    def __delattr__(self, name):
-        if name in self._namespace._bindings and name in self._namespace:
-            del self._namespace[name]
-        else:
-            self._del_module_attribute(name)
+    for name, value in tuple(namespace.items()):
+        if is_probe_function(value):
+            namespace[name] = bind(value)
 
 
-_probe_bindings: dict[str, list[_ModuleType]] = {}
-for _implementation in (
-    _probes_common,
-    _probes_lanes,
-    _probes_memory,
-    _probes_gpu,
-    _probes_workload,
-    _probes_status,
-    _probes_publish,
-    _probes_peers,
-    _probes_machines,
-):
-    for _name in vars(_implementation).keys() & globals().keys():
-        if not _name.startswith("__"):
-            _probe_bindings.setdefault(_name, []).append(_implementation)
-
-_ProbeModule._namespace = _ProbeNamespace(globals(), _probe_bindings)
-sys.modules[__name__].__class__ = _ProbeModule
+_bind_probe_functions()

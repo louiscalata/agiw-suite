@@ -1,6 +1,9 @@
 """Probe behaviour with fakes; runs on any OS."""
+import importlib
+import inspect
 import json
 import os
+import pydoc
 import sys
 import tempfile
 import time
@@ -445,6 +448,21 @@ class Hardening(unittest.TestCase):
         with mock.patch.dict(vars(probes), {"LANE_UP": {"fixture"}}):
             self.assertEqual(probes.lane_health(lane)["state"], "up")
         self.assertIs(probes.LANE_UP, original)
+        self.assertEqual(probes.lane_health(lane)["state"], "unknown")
+
+    def test_reload_keeps_standard_module_introspection_and_patch_forwarding(self):
+        from unittest import mock
+
+        namespace = vars(probes)
+        self.assertIs(type(namespace), dict)
+        self.assertIs(importlib.reload(probes), probes)
+        self.assertIs(vars(probes), namespace)
+        if sys.version_info >= (3, 10):
+            self.assertEqual(inspect.get_annotations(probes), {})
+        self.assertIn("lane_health", pydoc.render_doc(probes, renderer=pydoc.plaintext))
+        lane = {"status": "fixture"}
+        with mock.patch.object(probes, "LANE_UP", {"fixture"}):
+            self.assertEqual(probes.lane_health(lane)["state"], "up")
         self.assertEqual(probes.lane_health(lane)["state"], "unknown")
 
 class LiveRate(unittest.TestCase):

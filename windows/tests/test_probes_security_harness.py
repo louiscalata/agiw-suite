@@ -1,0 +1,39 @@
+"""The harness compares probe implementations from independent package trees."""
+
+import sys
+import unittest
+from unittest import mock
+
+from windows.tests import probes_security_harness as harness
+
+
+class BaselineLoading(unittest.TestCase):
+    def test_split_revisions_load_their_own_siblings(self):
+        def sources(revision, _root):
+            return {
+                "__init__.py": b"",
+                "probes.py": (
+                    b"import sys\n"
+                    b"from types import ModuleType\n"
+                    b"from .probes_lanes import lane_health\n"
+                    b"class ProbeModule(ModuleType):\n"
+                    b"    pass\n"
+                    b"sys.modules[__name__].__class__ = ProbeModule\n"
+                ),
+                "probes_lanes.py": f"def lane_health(lane):\n    return {revision!r}\n".encode(),
+            }
+
+        with (
+            mock.patch.object(harness, "baseline_sources", side_effect=sources),
+            harness.load_baseline("first") as first,
+        ):
+            with harness.load_baseline("second") as second:
+                lane = {"status": "idle"}
+                self.assertEqual(first.lane_health(lane), "first")
+                self.assertEqual(second.lane_health(lane), "second")
+                self.assertEqual(harness.probes.lane_health(lane)["state"], "up")
+                self.assertIsNot(first.lane_health, second.lane_health)
+                self.assertIsNot(first.lane_health, harness.probes.lane_health)
+                self.assertIn(first.lane_health.__module__, sys.modules)
+            self.assertNotIn(second.lane_health.__module__, sys.modules)
+        self.assertNotIn(first.lane_health.__module__, sys.modules)
