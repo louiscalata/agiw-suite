@@ -48,6 +48,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
+if __name__ == "__main__" and getattr(sys.flags, "safe_path", sys.flags.isolated):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from mem_guard_common import (  # noqa: F401
     _PID_MAX,
     GiB,

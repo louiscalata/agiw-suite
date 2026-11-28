@@ -344,6 +344,8 @@ class Decision:
 
 
 def _kind_and_need(need_bytes: Any, kind: Optional[str]) -> tuple[str, int]:
+    from mem_guard import HEAVY_BYTES
+
     need = _number_in(need_bytes, 0, float(1 << 50))
     if need is None:
         return "heavy", HEAVY_BYTES  # an unknown size is treated as heavy work
@@ -363,7 +365,7 @@ def admit(
 ) -> Decision:
     """May this work start? Never raises: on any internal failure light work is admitted
     (fail-open) and heavy work refused (fail-closed)."""
-    from mem_guard import _admit, _cfg, _debug_once
+    from mem_guard import HEAVY_BYTES, _admit, _cfg, _debug_once
 
     try:
         return _admit(need_bytes, kind, state or {}, _cfg(cfg), swap_evidence)

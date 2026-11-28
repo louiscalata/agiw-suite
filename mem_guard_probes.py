@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from mem_guard_common import _PID_MAX, GiB, _bytes_or_none, _clean_text, _int_in, _number_in
-from mem_guard_policy import DEFAULTS, PRESSURE_LABEL
+from mem_guard_policy import DEFAULTS
 
 VM_PATH = "/System/Volumes/VM"
 
@@ -339,6 +339,8 @@ class LevelFile:
 
 
 def _level_fields(source: dict) -> dict[str, Any]:
+    from mem_guard import PRESSURE_LABEL
+
     pressure = _int_in(source.get("pressure"), 1, 4)
     return {
         "pressure": pressure if pressure in PRESSURE_LABEL else None,
@@ -438,6 +440,8 @@ class Probes:
         return None
 
     def pressure(self) -> Optional[int]:
+        from mem_guard import PRESSURE_LABEL
+
         value = self._int("kern.memorystatus_vm_pressure_level")
         return value if value in PRESSURE_LABEL else None
 
