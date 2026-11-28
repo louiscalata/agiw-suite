@@ -26,6 +26,7 @@ SHA256 = re.compile(r"[a-f0-9]{64}")
 PATH_PART = re.compile(r"[a-zA-Z0-9._-]+")
 DEVICE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", re.IGNORECASE)
 MANIFEST = "manifest.json"
+MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 ROOT_ENTRIES = {MANIFEST, "package"}
 AT_FDCWD = -100
 RENAME_NOREPLACE = 1
@@ -87,8 +88,8 @@ def parse_manifest(data: bytes) -> dict:
         tag, f"nisi-{tag[1:]}.tgz"
     ):
         raise ValueError("Manifest URLs must match the Nisi GitHub release tag")
-    if type(manifest["archive_bytes"]) is not int or manifest["archive_bytes"] <= 0:
-        raise ValueError("Invalid archive size")
+    if type(manifest["archive_bytes"]) is not int or not 0 < manifest["archive_bytes"] <= MAX_ARCHIVE_BYTES:
+        raise ValueError(f"Invalid archive size: expected 1 to {MAX_ARCHIVE_BYTES} bytes")
     if not SHA256.fullmatch(manifest["archive_sha256"]) or not re.fullmatch(r"[a-f0-9]{40}", manifest["source_commit"]):
         raise ValueError("Invalid archive hash or source commit")
     if not all(isinstance(manifest[field], str) and manifest[field] for field in ("license", "node_requirement")):
@@ -110,10 +111,11 @@ def mode(path: pathlib.Path) -> int:
     return metadata.st_mode
 
 
-def regular_bytes(path: pathlib.Path) -> bytes:
+def regular_bytes(path: pathlib.Path, limit: int | None = None) -> bytes:
     if not stat.S_ISREG(mode(path)):
         raise ValueError(f"Expected a regular file: {path.name}")
-    return path.read_bytes()
+    with path.open("rb") as source:
+        return source.read() if limit is None else source.read(limit + 1)
 
 
 def package_state(directory: pathlib.Path, files: dict[str, str]) -> dict[str, tuple[int, str | None]]:
@@ -205,17 +207,20 @@ def unpack(data: bytes, stage: pathlib.Path, manifest: dict) -> None:
 
 
 def vendor_state(path: pathlib.Path) -> tuple:
-    if not stat.S_ISDIR(mode(path)):
+    dest_mode = mode(path)
+    if not stat.S_ISDIR(dest_mode):
         raise ValueError("Expected a dedicated vendor destination")
     entries = {entry.name for entry in path.iterdir()}
     if entries - ROOT_ENTRIES or ("package" in entries and MANIFEST not in entries):
         raise ValueError("Expected a dedicated vendor destination")
-    pin = regular_bytes(path / MANIFEST) if MANIFEST in entries else None
+    pin_path = path / MANIFEST
+    pin_mode = mode(pin_path) if MANIFEST in entries else None
+    pin = regular_bytes(pin_path) if pin_mode is not None else None
     manifest = parse_manifest(pin) if pin is not None else None
     package = path / "package"
     state = (mode(package), package_state(package, manifest["files"])) if "package" in entries else None
     identity = path.lstat()
-    return identity.st_dev, identity.st_ino, pin, state
+    return identity.st_dev, identity.st_ino, pin, state, dest_mode, pin_mode
 
 
 def rename_no_replace(source: pathlib.Path, target: pathlib.Path) -> None:
@@ -249,25 +254,26 @@ def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
     except FileExistsError as exc:
         raise ValueError(f"Sync workspace already exists: {work}. See the Nisi guide for recovery.") from exc
     published = False
+    backup_moved = False
     try:
         before = vendor_state(dest) if dest.exists() or dest.is_symlink() else None
         manifest, pin = pinned_manifest(tag, before[2] if before is not None else None, archive)
-        data = (
-            download(manifest["archive_url"], manifest["archive_bytes"]) if archive is None else regular_bytes(archive)
-        )
+        size = manifest["archive_bytes"]
+        data = download(manifest["archive_url"], size) if archive is None else regular_bytes(archive, size)
         stage.mkdir()
         unpack(data, stage, manifest)
         (stage / MANIFEST).write_bytes(pin)
         check(stage)
         if before is not None:
             rename_no_replace(dest, previous)
+            backup_moved = True
             if vendor_state(previous) != before:
                 raise ValueError("Vendor destination changed during staging")
         rename_no_replace(stage, dest)
         published = True
     finally:
         if not published:
-            if (previous.exists() or previous.is_symlink()) and not (dest.exists() or dest.is_symlink()):
+            if backup_moved and not (dest.exists() or dest.is_symlink()):
                 rename_no_replace(previous, dest)
             if not (previous.exists() or previous.is_symlink()):
                 shutil.rmtree(work)
