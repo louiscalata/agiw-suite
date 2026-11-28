@@ -48,12 +48,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
-if __name__ == "__main__":
-    sys.modules.setdefault("mem_guard", sys.modules[__name__])
-
-_safe_script = __name__ == "__main__" and getattr(sys.flags, "safe_path", sys.flags.isolated)
-if _safe_script:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+_source_dir = str(Path(__file__).resolve().parent)
+_add_source_dir = _source_dir not in sys.path
+if _add_source_dir:
+    sys.path.insert(0, _source_dir)
 
 try:
     from mem_guard_common import (  # noqa: F401
@@ -156,7 +154,7 @@ try:
         parse_xsw_usage,
     )
 finally:
-    if _safe_script:
+    if _add_source_dir:
         sys.path.pop(0)
 
 
@@ -2325,4 +2323,13 @@ def main(argv: Optional[list[str]] = None, ctx: Optional[Context] = None) -> int
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    _missing_module = object()
+    _previous_module = sys.modules.get("mem_guard", _missing_module)
+    sys.modules["mem_guard"] = sys.modules[__name__]
+    try:
+        sys.exit(main())
+    finally:
+        if _previous_module is _missing_module:
+            sys.modules.pop("mem_guard", None)
+        else:
+            sys.modules["mem_guard"] = _previous_module

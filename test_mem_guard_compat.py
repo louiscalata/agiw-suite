@@ -3,9 +3,11 @@
 import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 
 # isort: split
+import argparse
 import contextlib
 import errno
 import json
+import runpy
 import shutil
 import subprocess
 import sys
@@ -251,10 +253,52 @@ class MemGuardCompatibilityTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertIn("usage: mem-guard", result.stdout)
 
+    def test_import_by_file_path_in_isolated_python(self):
+        script = Path(mem_guard.__file__).resolve()
+        fixture = """
+import importlib.util
+import sys
+
+original_path = sys.path[:]
+spec = importlib.util.spec_from_file_location("mem_guard", sys.argv[1])
+guard = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = guard
+spec.loader.exec_module(guard)
+assert sys.path == original_path
+guard.HEAVY_BYTES = 1
+assert guard.admit(2).kind == "heavy"
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-W", "error", "-c", fixture, str(script)],
+            cwd=script.parent,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+
+    def test_script_dispatch_uses_and_restores_its_own_module_binding(self):
+        def parse_with_fixture(_parser, _argv):
+            guard = sys.modules["__main__"]
+            self.assertIs(sys.modules["mem_guard"], guard)
+            guard.HEAVY_BYTES = 1
+            self.assertEqual(guard.admit(2).kind, "heavy")
+            raise RuntimeError("fixture dispatch failure")
+
+        with (
+            mock.patch.object(sys, "argv", [mem_guard.__file__, "status"]),
+            mock.patch.object(argparse.ArgumentParser, "parse_args", parse_with_fixture),
+            self.assertRaisesRegex(RuntimeError, "fixture dispatch failure"),
+        ):
+            runpy.run_path(mem_guard.__file__, run_name="__main__")
+        self.assertIs(sys.modules["mem_guard"], mem_guard)
+
     def test_isolated_status_keeps_the_optional_gpu_probe_unavailable(self):
         script = Path(mem_guard.__file__).resolve()
         fixture = """
 import argparse
+import importlib.util
 import runpy
 import subprocess
 import sys
@@ -281,8 +325,12 @@ with mock.patch.object(argparse.ArgumentParser, "parse_args", parse_with_fixture
     with mock.patch.object(subprocess, "run", runner):
         try:
             runpy.run_path(sys.argv[0], run_name="__main__")
+        except SystemExit as error:
+            assert error.code == 0
         finally:
             runner.assert_not_called()
+assert "mem_guard" not in sys.modules
+assert importlib.util.find_spec("mem_guard") is None
 """
         result = subprocess.run(
             [sys.executable, "-I", "-B", "-W", "error", "-c", fixture, str(script)],
