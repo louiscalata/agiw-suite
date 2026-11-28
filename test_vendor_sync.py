@@ -16,6 +16,17 @@ ROOT = Path(__file__).resolve().parent
 VENDOR = ROOT / "vendor/nisi"
 
 
+def local_archive(directory, script):
+    manifest = script["check"](VENDOR)
+    archive = directory / "nisi.tgz"
+    with tarfile.open(archive, "w:gz") as bundle:
+        bundle.add(VENDOR / "package", arcname="package")
+    data = archive.read_bytes()
+    manifest.update(archive_bytes=len(data), archive_sha256=script["digest"](data))
+    archive.with_name("manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return archive, manifest
+
+
 class VendorSyncTests(unittest.TestCase):
     def test_committed_tree_matches_manifest(self):
         result = subprocess.run(
@@ -29,46 +40,74 @@ class VendorSyncTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_interrupted_publication_restores_the_bundle(self):
-        self.check_publication_failure(collision=False)
+        self.check_publication_failure(collision_on=None)
 
     def test_publication_collision_retains_both_directories(self):
-        self.check_publication_failure(collision=True)
+        self.check_publication_failure(collision_on="next")
 
-    def check_publication_failure(self, *, collision):
+    def test_rollback_collision_retains_both_directories(self):
+        self.check_publication_failure(collision_on="previous")
+
+    def check_publication_failure(self, *, collision_on):
         script = runpy.run_path(str(ROOT / "scripts/vendor-sync.py"))
-        manifest = script["check"](VENDOR)
         sync = script["sync"]
-        rename = Path.rename
-        tag = "v" + manifest["version"]
 
         with tempfile.TemporaryDirectory() as directory:
             dest = Path(directory) / "nisi"
             work = dest.with_suffix(".sync")
-            archive = dest.with_suffix(".tgz")
-            with tarfile.open(archive, "w:gz") as bundle:
-                bundle.add(VENDOR / "package", arcname="package")
-            data = archive.read_bytes()
-            manifest.update(archive_bytes=len(data), archive_sha256=script["digest"](data))
-            archive.with_name("manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            archive, manifest = local_archive(dest.parent, script)
+            tag = "v" + manifest["version"]
             sync(tag, dest, archive)
             if os.name == "posix":
                 self.assertTrue((dest / "package/bin/nisi.mjs").stat().st_mode & stat.S_IXUSR)
 
-            def interrupt_publication(path, target):
-                if path == work / "next":
-                    if collision:
-                        target.mkdir()
-                        (target / "other").write_bytes(b"competing destination")
-                        return rename(path, target)
+            def interrupt_move(source, target):
+                if source.name == collision_on:
+                    target.mkdir()
+                elif source == work / "next":
                     raise KeyboardInterrupt
-                return rename(path, target)
+                script["rename_no_replace"](source, target)
 
-            with patch.object(Path, "rename", interrupt_publication):
-                with self.assertRaises(OSError if collision else KeyboardInterrupt):
+            with patch.dict(sync.__globals__, rename_no_replace=interrupt_move):
+                with self.assertRaises(FileExistsError if collision_on else KeyboardInterrupt):
                     sync(tag, dest, archive)
-            if collision:
+            if collision_on:
                 self.assertEqual(script["check"](work / "previous"), manifest)
-                self.assertEqual((dest / "other").read_bytes(), b"competing destination")
+                self.assertEqual(list(dest.iterdir()), [])
             else:
                 self.assertEqual(script["check"](dest), manifest)
                 self.assertFalse(work.exists())
+
+    def test_sync_preserves_nested_files_written_during_staging(self):
+        script = runpy.run_path(str(ROOT / "scripts/vendor-sync.py"))
+        sync = script["sync"]
+
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / "nisi"
+            archive, manifest = local_archive(dest.parent, script)
+            tag = "v" + manifest["version"]
+            sync(tag, dest, archive)
+
+            for relative, error in (
+                ("bin/extra.mjs", "Package entries differ"),
+                ("bin/nisi.mjs", "changed during staging"),
+            ):
+                with self.subTest(relative=relative):
+                    entry = dest / "package" / relative
+                    original = entry.read_bytes() if entry.exists() else None
+
+                    def edit_before_backup(source, target, entry=entry):
+                        if source == dest:
+                            entry.write_bytes(b"written during staging")
+                        script["rename_no_replace"](source, target)
+
+                    with patch.dict(sync.__globals__, rename_no_replace=edit_before_backup):
+                        with self.assertRaisesRegex(ValueError, error):
+                            sync(tag, dest, archive)
+                    self.assertEqual(entry.read_bytes(), b"written during staging")
+                    self.assertFalse(dest.with_suffix(".sync").exists())
+                    if original is None:
+                        entry.unlink()
+                    else:
+                        entry.write_bytes(original)
+                    self.assertEqual(script["check"](dest), manifest)

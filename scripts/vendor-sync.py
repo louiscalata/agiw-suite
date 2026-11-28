@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import io
 import json
@@ -26,6 +27,9 @@ PATH_PART = re.compile(r"[a-zA-Z0-9._-]+")
 DEVICE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", re.IGNORECASE)
 MANIFEST = "manifest.json"
 ROOT_ENTRIES = {MANIFEST, "package"}
+AT_FDCWD = -100
+RENAME_NOREPLACE = 1
+RENAME_EXCL = 4
 
 
 class ReleaseRedirects(urllib.request.HTTPRedirectHandler):
@@ -112,21 +116,25 @@ def regular_bytes(path: pathlib.Path) -> bytes:
     return path.read_bytes()
 
 
-def verify_files(directory: pathlib.Path, files: dict[str, str]) -> None:
+def package_state(directory: pathlib.Path, files: dict[str, str]) -> dict[str, tuple[int, str | None]]:
     if not stat.S_ISDIR(mode(directory)):
         raise ValueError(f"Expected a package directory: {directory.name}")
     actual = {entry.name: entry for entry in directory.iterdir()}
-    if actual.keys() != {name.split("/", 1)[0] for name in files}:
+    if actual.keys() - {name.split("/", 1)[0] for name in files}:
         raise ValueError(f"Package entries differ from manifest: {directory.name}")
     children: dict[str, dict[str, str]] = {}
     for name, expected in files.items():
         head, separator, tail = name.partition("/")
         if separator:
             children.setdefault(head, {})[tail] = expected
-        elif digest(regular_bytes(actual[head])) != expected:
-            raise ValueError(f"File hash mismatch: {actual[head]}")
-    for name, nested_files in children.items():
-        verify_files(actual[name], nested_files)
+    state = {}
+    for name, entry in actual.items():
+        if name in children:
+            state[name] = (mode(entry), None)
+            state.update((f"{name}/{tail}", value) for tail, value in package_state(entry, children[name]).items())
+        else:
+            state[name] = (mode(entry), digest(regular_bytes(entry)))
+    return state
 
 
 def check(dest: pathlib.Path) -> dict:
@@ -136,13 +144,23 @@ def check(dest: pathlib.Path) -> dict:
     if "package.json" not in manifest["files"]:
         raise ValueError("Manifest must include package.json")
     package = dest / "package"
-    verify_files(package, manifest["files"])
+    state = package_state(package, manifest["files"])
+    if {name for name, (_, hash_) in state.items() if hash_ is not None} != manifest["files"].keys():
+        raise ValueError(f"Package entries differ from manifest: {package.name}")
+    for name, expected in manifest["files"].items():
+        if state[name][1] != expected:
+            raise ValueError(f"File hash mismatch: {package / name}")
     cli = "bin/nisi.mjs"
-    if os.name == "posix" and (cli not in manifest["files"] or not mode(package / cli) & stat.S_IXUSR):
+    if os.name == "posix" and (cli not in manifest["files"] or not state[cli][0] & stat.S_IXUSR):
         raise ValueError(f"Expected an owner-executable CLI: {cli}")
     metadata = json.loads(regular_bytes(package / "package.json"), object_pairs_hook=unique_keys)
     if not isinstance(metadata, dict) or any(metadata.get(key) != manifest[key] for key in ("name", "version")):
         raise ValueError("package.json name or version does not match the manifest")
+    if metadata.get("license") != manifest["license"]:
+        raise ValueError("package.json license does not match the manifest")
+    engines = metadata.get("engines")
+    if not isinstance(engines, dict) or engines.get("node") != manifest["node_requirement"]:
+        raise ValueError("package.json engines.node does not match the manifest")
     return manifest
 
 
@@ -184,9 +202,38 @@ def unpack(data: bytes, stage: pathlib.Path, manifest: dict) -> None:
                 target.chmod(stat.S_IMODE(target.stat().st_mode) | (member.mode & 0o111))
 
 
-def require_vendor_destination(path: pathlib.Path) -> None:
-    if not stat.S_ISDIR(mode(path)) or {entry.name for entry in path.iterdir()} - ROOT_ENTRIES:
+def vendor_state(path: pathlib.Path) -> tuple:
+    if not stat.S_ISDIR(mode(path)):
         raise ValueError("Expected a dedicated vendor destination")
+    entries = {entry.name for entry in path.iterdir()}
+    if entries - ROOT_ENTRIES or ("package" in entries and MANIFEST not in entries):
+        raise ValueError("Expected a dedicated vendor destination")
+    pin = regular_bytes(path / MANIFEST) if MANIFEST in entries else None
+    manifest = parse_manifest(pin) if pin is not None else None
+    package = path / "package"
+    state = (mode(package), package_state(package, manifest["files"])) if "package" in entries else None
+    identity = path.lstat()
+    return identity.st_dev, identity.st_ino, pin, state
+
+
+def rename_no_replace(source: pathlib.Path, target: pathlib.Path) -> None:
+    if os.name == "nt":
+        source.rename(target)
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(source), os.fsencode(target)
+    try:
+        if sys.platform == "darwin":
+            result = libc.renamex_np(src, dst, RENAME_EXCL)
+        elif sys.platform.startswith("linux"):
+            result = libc.renameat2(AT_FDCWD, src, AT_FDCWD, dst, RENAME_NOREPLACE)
+        else:
+            raise OSError("Atomic directory rename without replacement is unavailable on this platform")
+    except AttributeError as exc:
+        raise OSError("Atomic directory rename without replacement is unavailable") from exc
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(source), None, str(target))
 
 
 def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
@@ -201,9 +248,7 @@ def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
         raise ValueError(f"Sync workspace already exists: {work}. See the Nisi guide for recovery.") from exc
     published = False
     try:
-        exists = dest.exists() or dest.is_symlink()
-        if exists:
-            require_vendor_destination(dest)
+        before = vendor_state(dest) if dest.exists() or dest.is_symlink() else None
         manifest = pinned_manifest(tag, dest, archive)
         data = (
             download(manifest["archive_url"], manifest["archive_bytes"]) if archive is None else regular_bytes(archive)
@@ -212,14 +257,15 @@ def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
         unpack(data, stage, manifest)
         (stage / MANIFEST).write_bytes((json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"))
         check(stage)
-        if exists:
-            dest.rename(previous)
-            require_vendor_destination(previous)
-        stage.rename(dest)
+        if before is not None:
+            rename_no_replace(dest, previous)
+            if vendor_state(previous) != before:
+                raise ValueError("Vendor destination changed during staging")
+        rename_no_replace(stage, dest)
         published = True
     finally:
         if not published and (previous.exists() or previous.is_symlink()) and not (dest.exists() or dest.is_symlink()):
-            previous.rename(dest)
+            rename_no_replace(previous, dest)
         if published or not (previous.exists() or previous.is_symlink()):
             shutil.rmtree(work)
     return manifest
