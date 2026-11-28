@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any, Callable, Optional
 
 if "_guard" not in globals():
@@ -14,7 +13,9 @@ JOURNAL_MAX = 1 << 20
 class Journal:
     """Append-only JSON lines (0600), rotated to `.1` at 1 MiB. Best effort: never raises."""
 
-    def __init__(self, path: os.PathLike, clock: Optional[Callable[[], float]] = None, max_bytes: int = JOURNAL_MAX):
+    def __init__(
+        self, path: _guard.os.PathLike, clock: Optional[Callable[[], float]] = None, max_bytes: int = JOURNAL_MAX
+    ):
         self.path = _guard.Path(path)
         self._clock = clock or _guard.time.time
         self._max = max_bytes

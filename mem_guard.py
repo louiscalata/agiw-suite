@@ -31,6 +31,8 @@ import contextlib
 import dataclasses
 import errno as errno
 import fcntl
+import importlib
+import importlib.machinery
 import importlib.util
 import json
 import logging
@@ -49,7 +51,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
-_source_dir = Path(__file__).resolve().parent
+_source_path = Path(__file__).resolve()
+_source_dir = _source_path.parent
+_import_spec = importlib.machinery.PathFinder.find_spec(__name__) if __name__ == "mem_guard" and __spec__ else None
+_canonical = bool(_import_spec and _import_spec.origin and Path(_import_spec.origin).resolve() == _source_path)
 
 
 class _GuardNamespace:
@@ -62,138 +67,132 @@ class _GuardNamespace:
             raise AttributeError(name) from None
 
 
-def _load_sibling(name: str):
+@contextlib.contextmanager
+def _load_sibling(name: str) -> Iterator[Any]:
     """Share normal imports and keep by-path and script executions isolated."""
     path = _source_dir / f"{name}.py"
-    canonical = __name__ == "mem_guard" and __spec__ is not None
-    previous = sys.modules.get(name) if canonical else None
-    if getattr(previous, "__file__", None) == str(path):
-        previous._guard = _GuardNamespace()
-        return previous
-
-    spec = importlib.util.spec_from_file_location(name if canonical else __name__, path)
-    module = importlib.util.module_from_spec(spec)
-    module._guard = _GuardNamespace()
-    if canonical:
-        sys.modules[name] = module
     try:
-        spec.loader.exec_module(module)
-    except BaseException as error:
-        if canonical:
-            if previous is None:
-                del sys.modules[name]
-            else:
-                sys.modules[name] = previous
-        if __name__ == "__main__" and sys.argv[1:2] == ["hook"] and isinstance(error, (Exception, KeyboardInterrupt)):
-            with contextlib.suppress(OSError):
-                sys.stderr.write(f"mem-guard: hook refused because {name}.py could not be loaded\n")
-            raise SystemExit(2) from None
-        raise
-    return module
+        if _canonical:
+            spec = importlib.util.find_spec(name)
+            if spec is None or spec.origin is None or Path(spec.origin).resolve() != path.resolve():
+                raise ImportError(f"expected {name}.py alongside mem_guard.py")
+            module = importlib.import_module(name)
+        else:
+            spec = importlib.util.spec_from_file_location(__name__, path)
+            module = importlib.util.module_from_spec(spec)
+            module._guard = _GuardNamespace()
+            spec.loader.exec_module(module)
+        yield module
+    except (Exception, KeyboardInterrupt):
+        if __name__ != "__main__" or sys.argv[1:2] != ["hook"]:
+            raise
+        with contextlib.suppress(OSError):
+            sys.stderr.write(f"mem-guard: hook refused because {name}.py could not be loaded\n")
+        raise SystemExit(2) from None
 
 
-_common = _load_sibling("mem_guard_common")
-_PID_MAX = _common._PID_MAX
-GiB = _common.GiB
-RegistryError = _common.RegistryError
-_bytes_or_none = _common._bytes_or_none
-_clean_text = _common._clean_text
-_dumps = _common._dumps
-_ensure_private_dir = _common._ensure_private_dir
-_int_in = _common._int_in
-_number_in = _common._number_in
-_read_small_json = _common._read_small_json
-_write_all = _common._write_all
-_write_file = _common._write_file
-gb = _common.gb
+with _load_sibling("mem_guard_common") as _common:
+    _PID_MAX = _common._PID_MAX
+    GiB = _common.GiB
+    RegistryError = _common.RegistryError
+    _bytes_or_none = _common._bytes_or_none
+    _clean_text = _common._clean_text
+    _dumps = _common._dumps
+    _ensure_private_dir = _common._ensure_private_dir
+    _int_in = _common._int_in
+    _number_in = _common._number_in
+    _read_small_json = _common._read_small_json
+    _write_all = _common._write_all
+    _write_file = _common._write_file
+    gb = _common.gb
 
 
-_consumers = _load_sibling("mem_guard_consumers")
-_BROWSER_TOKENS = _consumers._BROWSER_TOKENS
-_LLM_TOKENS = _consumers._LLM_TOKENS
-_ROUTE_LIVE_TAG = _consumers._ROUTE_LIVE_TAG
-_ROUTE_ROLES = _consumers._ROUTE_ROLES
-_ROUTE_STOP = _consumers._ROUTE_STOP
-_ROUTE_SWITCH = _consumers._ROUTE_SWITCH
-GROUP_LABELS = _consumers.GROUP_LABELS
-_group_rows = _consumers._group_rows
-_loaded_mac_models = _consumers._loaded_mac_models
-_loaded_model_ids = _consumers._loaded_model_ids
-_route_candidates = _consumers._route_candidates
-_route_roles = _consumers._route_roles
-_weight = _consumers._weight
-decorate_consumers = _consumers.decorate_consumers
-describe_consumer = _consumers.describe_consumer
-group_consumers = _consumers.group_consumers
-group_of = _consumers.group_of
-suggestions = _consumers.suggestions
+with _load_sibling("mem_guard_consumers") as _consumers:
+    _BROWSER_TOKENS = _consumers._BROWSER_TOKENS
+    _LLM_TOKENS = _consumers._LLM_TOKENS
+    _ROUTE_LIVE_TAG = _consumers._ROUTE_LIVE_TAG
+    _ROUTE_ROLES = _consumers._ROUTE_ROLES.copy()
+    _ROUTE_STOP = _consumers._ROUTE_STOP
+    _ROUTE_SWITCH = _consumers._ROUTE_SWITCH
+    GROUP_LABELS = _consumers.GROUP_LABELS.copy()
+    _group_rows = _consumers._group_rows
+    _loaded_mac_models = _consumers._loaded_mac_models
+    _loaded_model_ids = _consumers._loaded_model_ids
+    _route_candidates = _consumers._route_candidates
+    _route_roles = _consumers._route_roles
+    _weight = _consumers._weight
+    decorate_consumers = _consumers.decorate_consumers
+    describe_consumer = _consumers.describe_consumer
+    group_consumers = _consumers.group_consumers
+    group_of = _consumers.group_of
+    suggestions = _consumers.suggestions
 
 
-_events = _load_sibling("mem_guard_events")
-_APPLESCRIPT = _events._APPLESCRIPT
-JOURNAL_MAX = _events.JOURNAL_MAX
-BackgroundNotifier = _events.BackgroundNotifier
-Journal = _events.Journal
-OsascriptNotifier = _events.OsascriptNotifier
+with _load_sibling("mem_guard_events") as _events:
+    _APPLESCRIPT = _events._APPLESCRIPT
+    JOURNAL_MAX = _events.JOURNAL_MAX
+    BackgroundNotifier = _events.BackgroundNotifier
+    Journal = _events.Journal
+    OsascriptNotifier = _events.OsascriptNotifier
 
 
-_policy = _load_sibling("mem_guard_policy")
-_BOUNDS = _policy._BOUNDS
-_RANK = _policy._RANK
-CONFIG_MAX = _policy.CONFIG_MAX
-DEFAULTS: dict[str, Any] = _policy.DEFAULTS
-HEAVY_BYTES = _policy.HEAVY_BYTES
-PRESSURE_LABEL = _policy.PRESSURE_LABEL
-SWAP_TREND_MAX_AGE_SECONDS = _policy.SWAP_TREND_MAX_AGE_SECONDS
-SWAP_TREND_MAX_SECONDS = _policy.SWAP_TREND_MAX_SECONDS
-SWAP_TREND_MAX_SWAPINS_BYTES = _policy.SWAP_TREND_MAX_SWAPINS_BYTES
-SWAP_TREND_MIN_AVAILABLE_PERCENT = _policy.SWAP_TREND_MIN_AVAILABLE_PERCENT
-SWAP_TREND_MIN_SECONDS = _policy.SWAP_TREND_MIN_SECONDS
-SWAP_TREND_MIN_VM_FREE_GIB = _policy.SWAP_TREND_MIN_VM_FREE_GIB
-Decision = _policy.Decision
-SwapEvidence = _policy.SwapEvidence
-_admit = _policy._admit
-_cfg = _policy._cfg
-_kind_and_need = _policy._kind_and_need
-_quiet_swap_evidence = _policy._quiet_swap_evidence
-_rule_available = _policy._rule_available
-_rule_compressor = _policy._rule_compressor
-_rule_pressure = _policy._rule_pressure
-_rule_swap = _policy._rule_swap
-_rule_vm_free = _policy._rule_vm_free
-_source_reason = _policy._source_reason
-_swap_only_tight = _policy._swap_only_tight
-_swap_sample_eligible = _policy._swap_sample_eligible
-admit = _policy.admit
-classify = _policy.classify
-default_config = _policy.default_config
-load_config = _policy.load_config
+with _load_sibling("mem_guard_policy") as _policy:
+    _BOUNDS = _policy._BOUNDS.copy()
+    _RANK = _policy._RANK.copy()
+    CONFIG_MAX = _policy.CONFIG_MAX
+    DEFAULTS: dict[str, Any] = _policy.DEFAULTS.copy()
+    HEAVY_BYTES = _policy.HEAVY_BYTES
+    PRESSURE_LABEL = _policy.PRESSURE_LABEL.copy()
+    SWAP_TREND_MAX_AGE_SECONDS = _policy.SWAP_TREND_MAX_AGE_SECONDS
+    SWAP_TREND_MAX_SECONDS = _policy.SWAP_TREND_MAX_SECONDS
+    SWAP_TREND_MAX_SWAPINS_BYTES = _policy.SWAP_TREND_MAX_SWAPINS_BYTES
+    SWAP_TREND_MIN_AVAILABLE_PERCENT = _policy.SWAP_TREND_MIN_AVAILABLE_PERCENT
+    SWAP_TREND_MIN_SECONDS = _policy.SWAP_TREND_MIN_SECONDS
+    SWAP_TREND_MIN_VM_FREE_GIB = _policy.SWAP_TREND_MIN_VM_FREE_GIB
+    Decision = _policy.Decision
+    SwapEvidence = _policy.SwapEvidence
+    _admit = _policy._admit
+    _cfg = _policy._cfg
+    _kind_and_need = _policy._kind_and_need
+    _quiet_swap_evidence = _policy._quiet_swap_evidence
+    _rule_available = _policy._rule_available
+    _rule_compressor = _policy._rule_compressor
+    _rule_pressure = _policy._rule_pressure
+    _rule_swap = _policy._rule_swap
+    _rule_vm_free = _policy._rule_vm_free
+    _source_reason = _policy._source_reason
+    _swap_only_tight = _policy._swap_only_tight
+    _swap_sample_eligible = _policy._swap_sample_eligible
+    admit = _policy.admit
+    classify = _policy.classify
+    default_config = _policy.default_config
+    load_config = _policy.load_config
 
 
-_probes = _load_sibling("mem_guard_probes")
-_LEVEL_FIELDS = _probes._LEVEL_FIELDS
-_MEMORY_PRESSURE = _probes._MEMORY_PRESSURE
-_PROC_PIDPATHINFO_MAXSIZE = _probes._PROC_PIDPATHINFO_MAXSIZE
-_PROC_PIDT_SHORTBSDINFO = _probes._PROC_PIDT_SHORTBSDINFO
-_PROC_PIDTBSDINFO = _probes._PROC_PIDTBSDINFO
-_PS_ROW = _probes._PS_ROW
-_SWAP_TEXT = _probes._SWAP_TEXT
-_UNIT = _probes._UNIT
-_VM_LINE = _probes._VM_LINE
-_VM_PAGE = _probes._VM_PAGE
-LEVEL_FILE_MAX = _probes.LEVEL_FILE_MAX
-SSTOP = _probes.SSTOP
-STATE_KEYS = _probes.STATE_KEYS
-VM_PATH = _probes.VM_PATH
-LevelFile = _probes.LevelFile
-LibProc = _probes.LibProc
-Probes = _probes.Probes
-_level_fields = _probes._level_fields
-parse_ps = _probes.parse_ps
-parse_simctl_booted = _probes.parse_simctl_booted
-parse_swapusage_text = _probes.parse_swapusage_text
-parse_vm_stat = _probes.parse_vm_stat
-parse_xsw_usage = _probes.parse_xsw_usage
+with _load_sibling("mem_guard_probes") as _probes:
+    _LEVEL_FIELDS = _probes._LEVEL_FIELDS
+    _MEMORY_PRESSURE = _probes._MEMORY_PRESSURE
+    _PROC_PIDPATHINFO_MAXSIZE = _probes._PROC_PIDPATHINFO_MAXSIZE
+    _PROC_PIDT_SHORTBSDINFO = _probes._PROC_PIDT_SHORTBSDINFO
+    _PROC_PIDTBSDINFO = _probes._PROC_PIDTBSDINFO
+    _PS_ROW = _probes._PS_ROW
+    _SWAP_TEXT = _probes._SWAP_TEXT
+    _UNIT = _probes._UNIT.copy()
+    _VM_LINE = _probes._VM_LINE
+    _VM_PAGE = _probes._VM_PAGE
+    LEVEL_FILE_MAX = _probes.LEVEL_FILE_MAX
+    SSTOP = _probes.SSTOP
+    STATE_KEYS = _probes.STATE_KEYS
+    VM_PATH = _probes.VM_PATH
+    LevelFile = _probes.LevelFile
+    LibProc = _probes.LibProc
+    Probes = _probes.Probes
+    _level_fields = _probes._level_fields
+    parse_ps = _probes.parse_ps
+    parse_simctl_booted = _probes.parse_simctl_booted
+    parse_swapusage_text = _probes.parse_swapusage_text
+    parse_vm_stat = _probes.parse_vm_stat
+    parse_xsw_usage = _probes.parse_xsw_usage
 
 
 LEVELS = ("ok", "watch", "tight", "critical")

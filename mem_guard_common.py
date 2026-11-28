@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, Optional
 
 
@@ -50,7 +49,7 @@ class RegistryError(Exception):
     pass
 
 
-def _ensure_private_dir(path: Path, uid: Optional[int] = None) -> None:
+def _ensure_private_dir(path: _guard.Path, uid: Optional[int] = None) -> None:
     _guard.os.makedirs(path, mode=0o700, exist_ok=True)
     info = _guard.os.lstat(path)
     if not _guard.stat.S_ISDIR(info.st_mode) or info.st_uid != (_guard.os.getuid() if uid is None else uid):
@@ -100,7 +99,7 @@ def _dumps(obj: Any) -> bytes:
     return _guard.json.dumps(obj, allow_nan=False, sort_keys=True).encode("utf-8")
 
 
-def _write_file(directory: Path, name: str, obj: Any, *, exclusive: bool) -> None:
+def _write_file(directory: _guard.Path, name: str, obj: Any, *, exclusive: bool) -> None:
     """Write via a private temp file that is read back and compared before it is installed;
     exclusive -> hard-link (fails if present), else os.replace. A short write (a full disk)
     raises and leaves the old file in place."""

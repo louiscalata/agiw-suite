@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Any, Callable, Optional
 
@@ -243,7 +242,7 @@ class LevelFile:
 
     def __init__(
         self,
-        path: Optional[os.PathLike] = None,
+        path: Optional[_guard.os.PathLike] = None,
         *,
         max_age: float = DEFAULTS["level_file_max_age_seconds"],
         clock: Optional[Callable[[], float]] = None,

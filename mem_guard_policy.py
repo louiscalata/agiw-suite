@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import os
 from typing import Any, Optional
 
 if "_guard" not in globals():
@@ -72,7 +71,7 @@ def default_config() -> dict[str, Any]:
     return cfg
 
 
-def load_config(path: Optional[os.PathLike] = None, *, uid: Optional[int] = None) -> dict[str, Any]:
+def load_config(path: Optional[_guard.os.PathLike] = None, *, uid: Optional[int] = None) -> dict[str, Any]:
     """Defaults overlaid with the user's config file. Unknown keys are ignored, out-of-range
     values keep their default, and a file that is not a small regular file owned by the user
     is ignored as a whole; each of those adds a note that classify() reports as a reason."""

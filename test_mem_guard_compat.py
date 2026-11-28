@@ -280,22 +280,26 @@ class MemGuardCompatibilityTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertIn("usage: mem-guard", result.stdout)
 
-    def test_single_file_hook_refuses_in_isolated_python(self):
+    def test_incomplete_hook_install_refuses_in_isolated_python(self):
         source = Path(mem_guard.__file__).resolve()
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / source.name
             shutil.copyfile(source, script)
-            result = subprocess.run(
-                [sys.executable, "-I", "-B", "-W", "error", str(script), "hook"],
-                input="",
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("mem_guard_common", result.stderr)
-        self.assertNotIn("Traceback", result.stderr)
+            for sibling_present in (False, True):
+                with self.subTest(sibling_present=sibling_present):
+                    if sibling_present:
+                        script.with_name("mem_guard_common.py").touch()
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-B", "-W", "error", str(script), "hook"],
+                        input='{"tool_name":"Bash","tool_input":{"command":"ollama run fixture"}}',
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("mem_guard_common", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
 
     def test_siblings_import_and_run_in_fresh_python(self):
         source = Path(mem_guard.__file__).resolve()
@@ -327,6 +331,84 @@ assert sibling.{export} is mem_guard.{export}
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stderr, "")
+
+    def test_overlapping_facade_and_sibling_imports(self):
+        source = Path(mem_guard.__file__).resolve()
+        fixture = """
+import importlib
+import sys
+from concurrent.futures import ThreadPoolExecutor, wait
+from importlib.machinery import SourceFileLoader
+from threading import Event
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+first, second = sys.argv[2:]
+policy_loading = Event()
+competing = Event()
+release_policy = Event()
+exec_module = SourceFileLoader.exec_module
+
+def hold_policy(loader, module):
+    if module.__name__ == "mem_guard_policy":
+        policy_loading.set()
+        assert release_policy.wait(5)
+    exec_module(loader, module)
+
+def import_second():
+    competing.set()
+    return importlib.import_module(second)
+
+with ThreadPoolExecutor(max_workers=2) as pool, patch.object(SourceFileLoader, "exec_module", hold_policy):
+    first_import = pool.submit(importlib.import_module, first)
+    try:
+        assert policy_loading.wait(5)
+        second_import = pool.submit(import_second)
+        assert competing.wait(5)
+        assert not wait([second_import], timeout=0.25).done
+    finally:
+        release_policy.set()
+    first_import.result(timeout=5)
+    second_import.result(timeout=5)
+
+assert sys.modules["mem_guard"].Decision is sys.modules["mem_guard_policy"].Decision
+"""
+        for first, second in (("mem_guard", "mem_guard_policy"), ("mem_guard_policy", "mem_guard")):
+            with self.subTest(first=first):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-B", "-W", "error", "-c", fixture, str(source.parent), first, second],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+
+    def test_sibling_identity_survives_non_normalized_import_path(self):
+        source = Path(mem_guard.__file__).resolve()
+        fixture = """
+import pickle
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import mem_guard_policy
+
+decision = mem_guard_policy.Decision(True, "ok", "fixture", None)
+import mem_guard
+
+assert sys.modules["mem_guard_policy"] is mem_guard_policy
+assert type(decision) is mem_guard.Decision
+assert pickle.loads(pickle.dumps(decision)) == decision
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-W", "error", "-c", fixture, str(source.parent / "test_support" / "..")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
 
     def test_import_by_file_path_in_isolated_python(self):
         script = Path(mem_guard.__file__).resolve()
@@ -386,6 +468,41 @@ else:
             hints = typing.get_type_hints(mem_guard.admit)
             self.assertIs(hints["return"], SimpleNamespace)
             self.assertEqual(hints["swap_evidence"], typing.Optional[str])
+        with mock.patch.object(mem_guard, "os", SimpleNamespace(PathLike=str)):
+            self.assertIs(typing.get_type_hints(mem_guard.Journal.__init__)["path"], str)
+            self.assertEqual(typing.get_type_hints(mem_guard.LevelFile.__init__)["path"], typing.Optional[str])
+            self.assertEqual(typing.get_type_hints(mem_guard.load_config)["path"], typing.Optional[str])
+        with mock.patch.object(mem_guard, "Path", str):
+            self.assertIs(typing.get_type_hints(mem_guard._ensure_private_dir)["path"], str)
+            self.assertIs(typing.get_type_hints(mem_guard._write_file)["directory"], str)
+
+    def test_facade_reload_restores_mutable_constants(self):
+        source = Path(mem_guard.__file__).resolve()
+        fixture = """
+import importlib
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import mem_guard
+
+names = ("DEFAULTS", "GROUP_LABELS", "PRESSURE_LABEL", "_BOUNDS", "_RANK", "_ROUTE_ROLES", "_UNIT")
+original = {name: getattr(mem_guard, name).copy() for name in names}
+for name in names:
+    getattr(mem_guard, name)["fixture"] = 1
+mem_guard.DEFAULTS["floor_gib"] = 0
+assert mem_guard.default_config()["floor_gib"] == 0
+importlib.reload(mem_guard)
+assert {name: getattr(mem_guard, name) for name in names} == original
+assert mem_guard.default_config()["floor_gib"] == original["DEFAULTS"]["floor_gib"]
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-W", "error", "-c", fixture, str(source.parent)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
 
     def test_facade_objects_unpickle_in_fresh_python(self):
         script = Path(mem_guard.__file__).resolve()
