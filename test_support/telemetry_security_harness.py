@@ -282,12 +282,21 @@ def complete_flag_witness(source):
 
 
 def main():
-    source = (_ROOT / "telemetry.py").read_text(encoding="utf-8")
+    paths = (
+        "telemetry.py",
+        "telemetry_inventory.py",
+        "telemetry_records.py",
+        "telemetry_router_projection.py",
+        "telemetry_windows_evidence.py",
+    )
+    sources = {path: (_ROOT / path).read_bytes() for path in paths}
+    source_hashes = {path: hashlib.sha256(data).hexdigest() for path, data in sources.items()}
+    source = sources["telemetry.py"].decode("utf-8")
     generated = differential(telemetry)
     results = mutations(source)
     results.append(complete_flag_witness(source))
     receipt = {
-        "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
+        "source_sha256": hashlib.sha256(json.dumps(source_hashes, sort_keys=True).encode("ascii")).hexdigest(),
         "differential": generated,
         "mutants": results,
     }

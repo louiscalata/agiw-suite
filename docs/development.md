@@ -38,6 +38,8 @@ Forty-five router integration cases need writers from a separate project. The ex
 
 The same forty-five cases (39 in `test_telemetry.py`, 6 in `test_activity.py`) also run without the router, in `test_router_contract.py`, against the public fixture writers in `test_support/router_contract/`. The `test_telemetry.py` ones need macOS `lsof` and are skipped elsewhere. A pass there shows that the Monitor reads a journal shaped as the [router state contract](router-state-contract.md) describes. It is not router acceptance, and it does not change the skip count above.
 
+Telemetry fixtures should patch the name where the caller looks it up. For the fallback in `telemetry._native_api_endpoint()`, patch `telemetry_inventory._API_PORT`. For JSON decoding in `telemetry._fold_windows_journal()`, patch `telemetry_windows_evidence._json_object`. For decoding in `telemetry._safe_file()`, patch `telemetry_records._json_object`. Calls made inside `telemetry.py` still use its own bindings.
+
 The native app supports Apple silicon only. `build.sh` requires a native arm64 macOS terminal; Intel Macs and Rosetta shells are refused before creating installation paths. It compiles and signs the app, then replaces `$HOME/Applications/Inference Monitor.app` when its owner lock permits. Do not run it as a read-only build check. The installer intentionally writes into the local Applications directory and does not publish content elsewhere.
 
 ### Build a distribution candidate
