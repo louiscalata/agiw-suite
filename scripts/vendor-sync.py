@@ -176,6 +176,8 @@ def unpack(data: bytes, stage: pathlib.Path, manifest: dict) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             with archive.extractfile(member) as source, target.open("xb") as output:
                 shutil.copyfileobj(source, output)
+            if member.mode & 0o111:
+                target.chmod(stat.S_IMODE(target.stat().st_mode) | (member.mode & 0o111))
 
 
 def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
@@ -188,6 +190,7 @@ def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
         work.mkdir()
     except FileExistsError as exc:
         raise ValueError(f"Sync workspace already exists: {work}. See the Nisi guide for recovery.") from exc
+    published = False
     try:
         exists = dest.exists() or dest.is_symlink()
         if exists and (not stat.S_ISDIR(mode(dest)) or {entry.name for entry in dest.iterdir()} - ROOT_ENTRIES):
@@ -203,10 +206,12 @@ def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
         if exists:
             dest.rename(previous)
         stage.rename(dest)
+        published = True
     finally:
-        if previous.exists() and not (dest.exists() or dest.is_symlink()):
+        if not published and previous.exists() and not (dest.exists() or dest.is_symlink()):
             previous.rename(dest)
-        shutil.rmtree(work)
+        if published or not previous.exists():
+            shutil.rmtree(work)
     return manifest
 
 
