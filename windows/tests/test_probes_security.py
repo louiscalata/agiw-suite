@@ -2,6 +2,7 @@
 
 import datetime as dt
 import http.client
+import importlib
 import io
 import pickle
 import socket
@@ -182,6 +183,59 @@ class LegacyTimestampRegressions(unittest.TestCase):
                 self.assertEqual(peer["ageSeconds"], 10)
                 self.assertIs(peer["fresh"], True)
                 refused.assert_not_called()
+
+
+class ReloadCompatibility(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.dict(vars(probes))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_reload_refreshes_upstream_bindings(self):
+        machine_state = importlib.import_module("machine_state")
+        speculative = importlib.import_module("speculative_telemetry")
+        parser = mock.Mock(return_value={"fixture": True})
+        image_owner = mock.Mock()
+        skew = machine_state.PEER_FUTURE_SKEW + 1
+        report = {"schemaVersion": 1, "kind": "agiw-peer", "host": "mac", "observedUnix": NOW + skew, "models": []}
+        with (
+            mock.patch.object(machine_state, "PEER_FUTURE_SKEW", skew),
+            mock.patch.object(speculative, "parse_slot_speculative", parser),
+            mock.patch.object(probes.winsys, "image_owner", image_owner),
+        ):
+            importlib.reload(probes)
+            self.assertIs(probes.image_owner, image_owner)
+            raw = {"id": 0, "is_processing": False}
+            self.assertIs(probes._slot(raw)["fixture"], True)
+            parser.assert_called_once_with(raw)
+            self.assertIsNotNone(probes._validate_peer(report, NOW))
+
+    def test_reload_restores_function_metadata(self):
+        read_peer_link = probes.read_peer_link
+        with (
+            mock.patch.dict(read_peer_link.__kwdefaults__, {"enabled": True}),
+            mock.patch.dict(read_peer_link.__annotations__, {"enabled": "fixture"}),
+        ):
+            importlib.reload(probes)
+            with (
+                mock.patch.object(probes, "peer_link_status_path", return_value=Path("fixture.json")),
+                mock.patch.object(probes, "_read_peer_link_file", return_value=None) as read,
+            ):
+                self.assertEqual(probes.read_peer_link(NOW), ([], None))
+                read.assert_not_called()
+            self.assertEqual(probes.read_peer_link.__annotations__["enabled"], "bool")
+
+    def test_reload_recreates_owner_refusal(self):
+        previous = probes.OwnerUnverified
+        importlib.reload(probes)
+        current = probes.OwnerUnverified
+        self.assertIsNot(current, previous)
+        self.assertIs(current, probes.OwnerUnverifiedError)
+        self.assertEqual(current.__module__, probes.__name__)
+        self.assertIs(type(pickle.loads(pickle.dumps(current("refused")))), current)
+        spec = {"id": "fast", "port": 1235, "alias": "fixture"}
+        self.assertEqual(probes.probe_lane(spec, mock.Mock(side_effect=previous))["status"], "unreachable")
+        self.assertEqual(probes.probe_lane(spec, mock.Mock(side_effect=current))["status"], "unknown")
 
 
 class ProcessEnumerationRegressions(unittest.TestCase):

@@ -38,17 +38,14 @@ from .probes_common import HTTP_MAX_BYTES as HTTP_MAX_BYTES
 from .probes_common import HTTP_TIMEOUT as HTTP_TIMEOUT
 from .probes_common import INVENTORY_IDS as INVENTORY_IDS
 from .probes_common import IS_WINDOWS as IS_WINDOWS
-from .probes_common import PEER_FUTURE_SKEW as PEER_FUTURE_SKEW
 from .probes_common import Fetch as Fetch
-from .probes_common import OwnerUnverified as OwnerUnverified
-from .probes_common import OwnerUnverifiedError as OwnerUnverifiedError
+from .probes_common import _new_owner_unverified
 from .probes_common import _number as _number
 from .probes_common import _root as _root
 from .probes_common import _source as _source
 from .probes_common import _string as _string
 from .probes_common import http as http
 from .probes_common import http_get_json as http_get_json
-from .probes_common import parse_slot_speculative as parse_slot_speculative
 from .probes_common import public_id as public_id
 from .probes_common import python_info as python_info
 from .probes_common import read_json as read_json
@@ -111,7 +108,6 @@ from .probes_memory import _memory_status as _memory_status
 from .probes_memory import _MemoryStatusEx as _MemoryStatusEx
 from .probes_memory import _ProcessMemoryCounters as _ProcessMemoryCounters
 from .probes_memory import group_processes as group_processes
-from .probes_memory import image_owner as image_owner
 from .probes_memory import lane_server_pids as lane_server_pids
 from .probes_memory import memory_block as memory_block
 from .probes_memory import memory_level as memory_level
@@ -187,6 +183,11 @@ from .probes_workload import nisi_component as nisi_component
 from .probes_workload import route_queue as route_queue
 from .probes_workload import share_health as share_health
 
+PEER_FUTURE_SKEW = import_module("machine_state").PEER_FUTURE_SKEW
+parse_slot_speculative = import_module("speculative_telemetry").parse_slot_speculative
+image_owner = winsys.image_owner
+OwnerUnverified = OwnerUnverifiedError = _new_owner_unverified(__name__)
+
 FULLSCREEN_REASONS = FULLSCREEN_REASONS.copy()
 INVENTORY_IDS = INVENTORY_IDS.copy()
 LANE_NO_EVIDENCE = LANE_NO_EVIDENCE.copy()
@@ -215,19 +216,21 @@ def _bind_probe_functions():
     exports = {name: value for name, value in namespace.items() if is_export(name, value)}
     originals = set(exports.values())
 
+    def bind_default(value):
+        return bind(value) if isinstance(value, _FunctionType) and value in originals else value
+
     @_cache
     def bind(function):
         if function in context_managers:
             return contextmanager(bind(function.__wrapped__))
         defaults = function.__defaults__
         if defaults:
-            defaults = tuple(
-                bind(value) if isinstance(value, _FunctionType) and value in originals else value for value in defaults
-            )
+            defaults = tuple(bind_default(value) for value in defaults)
         bound = _FunctionType(function.__code__, namespace, function.__name__, defaults, function.__closure__)
         bound.__qualname__ = function.__qualname__
-        bound.__annotations__ = function.__annotations__
-        bound.__kwdefaults__ = function.__kwdefaults__
+        bound.__annotations__ = function.__annotations__.copy()
+        if function.__kwdefaults__ is not None:
+            bound.__kwdefaults__ = {key: bind_default(value) for key, value in function.__kwdefaults__.items()}
         return bound
 
     for name, function in exports.items():

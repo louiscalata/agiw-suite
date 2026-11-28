@@ -40,15 +40,17 @@ FILE_FUTURE_SKEW = 2.0
 DEFAULT_SHARE_ROOT = Path(r"C:\SharedChami")
 
 
-class OwnerUnverifiedError(RuntimeError):
-    """The listener owner changed or could not be rechecked before an endpoint read."""
+def _new_owner_unverified(module: str) -> type[RuntimeError]:
+    class OwnerUnverifiedError(RuntimeError):
+        """The listener owner changed or could not be rechecked before an endpoint read."""
+
+    OwnerUnverifiedError.__name__ = "OwnerUnverified"
+    OwnerUnverifiedError.__qualname__ = "OwnerUnverified"
+    OwnerUnverifiedError.__module__ = module
+    return OwnerUnverifiedError
 
 
-# Preserve the public exception used by callers.
-OwnerUnverifiedError.__name__ = "OwnerUnverified"
-OwnerUnverifiedError.__qualname__ = "OwnerUnverified"
-OwnerUnverifiedError.__module__ = f"{__package__}.probes"
-OwnerUnverified = OwnerUnverifiedError
+OwnerUnverified = _new_owner_unverified(__name__)
 
 Fetch = Callable[[str, float, int], Any]
 
