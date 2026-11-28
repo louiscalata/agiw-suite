@@ -53,7 +53,7 @@ The repository root is flat. This table groups its files.
 | Group | Files |
 | --- | --- |
 | Mac app (Swift) | `Monitor.swift`, `JevKeychain.swift`, `Info.plist` |
-| Observer and model control (Python) | `server.py`, `telemetry.py`, `inference_collect.py`, `inference_stats.py`, `machine_state.py`, `model_control.py`, `durable_model_journal.py`, `auto_unload.py`, `mem_guard.py`, `activity.py`, `client_models.py`, `live_feed.py`, `local_callers.py`, `gpu_probe.py`, `windows_probe.py`, `pc_tunnel.py`, `online_code_repair.py` |
+| Observer and model control (Python) | `server.py`, `telemetry.py`, `inference_collect.py`, `inference_stats.py`, `machine_state.py`, `model_control.py`, `durable_model_journal.py`, `auto_unload.py`, `mem_guard.py` and its five `mem_guard_*.py` modules, `activity.py`, `client_models.py`, `live_feed.py`, `local_callers.py`, `gpu_probe.py`, `windows_probe.py`, `pc_tunnel.py`, `online_code_repair.py` |
 | Nisi and Jev (Python) | `bundle_nisi.py`, `bundled_components.py`, `nisi_v02.py`, `jev_connection.py`, `vendor/nisi/` (pinned public Nisi) |
 | Machine link and CLI | `agiw/` (package), `agiw-status`, `agiw_status.py`, `peer_link.py`, `peer_feed.py`, `pair_status.py`, `pyproject.toml` |
 | Web views | `web/` (monitor, dashboard, components, setup pages), `usage-format.mjs` |

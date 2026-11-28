@@ -47,6 +47,8 @@ The installer stores the path in the private per-user LaunchAgent's `Environment
 
 ## Memory readings for sandboxed callers
 
+To run the memory guard from a copied source tree, keep `mem_guard.py`, `mem_guard_common.py`, `mem_guard_consumers.py`, `mem_guard_events.py`, `mem_guard_policy.py`, and `mem_guard_probes.py` in the same directory. Use `python3 -I /path/to/mem_guard.py --help` to verify the entry point. A hook installed by copying only `mem_guard.py` fails during startup before it can make an admission decision. The Mac app bundles these six files together.
+
 When the Mac Monitor can read the kernel memory counters, its sampler writes a short-lived `level.json` under `~/.local/state/agiw/mem-guard/`. The directory is owner-only and the file is mode `0600`. A sandboxed memory-guard caller can use this file for up to three seconds when it cannot read the counters directly. The sampler never renews the file from an older file reading or fallback.
 
 `mem-guard status` reports one sample. When high swap use is its only TIGHT signal, `mem-guard admit` can take 5.1 seconds for a second direct kernel sample, even with `--wait 0`. Heavy work is admitted in that special case only if pressure and headroom remain healthy and swap use and swapouts do not grow. Missing counters, fallback data, or another TIGHT reason still refuse admission. Use the `admit` exit code as the gate; `status` is informational.

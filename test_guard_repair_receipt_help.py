@@ -262,7 +262,7 @@ class DockerHelpRoleTests(unittest.TestCase):
 @contextlib.contextmanager
 def source_variant(source, target):
     """Load a temporary in-memory source variant and restore its module binding."""
-    name = "_receipt_help_source_control"
+    name = "mem_guard" if target is mem_guard else "_receipt_help_source_control"
     module = types.ModuleType(name)
     module.__file__ = target.__file__
     previous = sys.modules.get(name)

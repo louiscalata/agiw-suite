@@ -8,6 +8,10 @@
 
 Earlier release records below describe their own source revisions and artifacts.
 
+## Memory guard refactor · #298
+
+- [x] Split memory guard policy, probes, consumer grouping, events and shared helpers into sibling modules. The Mac packagers bundle all six files. [Keep them together when copying the entry point.](docs/advanced-configuration.md#memory-readings-for-sandboxed-callers)
+
 ## Shared helpers phase 2 — 15 November 2026
 
 - [x] Recheck fresh main `4905bcb`: the numeric helpers and fleet/remote UTC aliases are already shared. Inventory exact production function bodies before selecting changes: 10 cross-file groups / 24 functions; after this lane, 9 / 22 remain, including the two deliberate caller-local Jaryo delegates.
