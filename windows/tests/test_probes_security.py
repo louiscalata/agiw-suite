@@ -3,6 +3,7 @@
 import datetime as dt
 import http.client
 import io
+import pickle
 import socket
 import unittest
 from pathlib import Path
@@ -187,7 +188,13 @@ class ProcessEnumerationRegressions(unittest.TestCase):
     def test_owner_refusal_preserves_public_exception(self):
         self.assertEqual(probes.OwnerUnverified.__name__, "OwnerUnverified")
         self.assertEqual(probes.OwnerUnverified.__qualname__, "OwnerUnverified")
+        self.assertEqual(probes.OwnerUnverified.__module__, probes.__name__)
+        self.assertIs(probes.OwnerUnverified, probes.OwnerUnverifiedError)
         self.assertTrue(issubclass(probes.OwnerUnverified, RuntimeError))
+        original = probes.OwnerUnverified("refused")
+        restored = pickle.loads(pickle.dumps(original))
+        self.assertIs(type(restored), probes.OwnerUnverified)
+        self.assertEqual(restored.args, original.args)
 
     def native_api(self, succeeds):
         api = mock.Mock(psapi=mock.Mock(EnumProcesses=mock.Mock(return_value=succeeds)), kernel32=mock.Mock())

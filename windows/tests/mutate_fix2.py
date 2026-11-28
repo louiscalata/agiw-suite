@@ -42,7 +42,7 @@ def main():
         assert source.count(before) == 1, name
         parsed = ast.parse(source.replace(before, after))
         function = next(node for node in parsed.body if isinstance(node, ast.FunctionDef) and node.name == 'route_queue')
-        namespace = vars(probes_workload).copy()
+        namespace = vars(probes).copy()
         exec(compile(ast.Module(body=[function], type_ignores=[]), '<' + name + '>', 'exec'), namespace)
         with mock.patch.object(probes, 'route_queue', namespace['route_queue']):
             reports[name] = run(queue_suite())

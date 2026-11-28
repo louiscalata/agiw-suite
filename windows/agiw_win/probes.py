@@ -187,6 +187,16 @@ from .probes_workload import nisi_component as nisi_component
 from .probes_workload import route_queue as route_queue
 from .probes_workload import share_health as share_health
 
+FULLSCREEN_REASONS = FULLSCREEN_REASONS.copy()
+INVENTORY_IDS = INVENTORY_IDS.copy()
+LANE_NO_EVIDENCE = LANE_NO_EVIDENCE.copy()
+LANE_UP = LANE_UP.copy()
+MACHINE_LABELS = MACHINE_LABELS.copy()
+MACHINE_REASON_CODES = MACHINE_REASON_CODES.copy()
+MACHINE_REASONS = MACHINE_REASONS.copy()
+RELAYER_LABELS = RELAYER_LABELS.copy()
+RELAYED_PLATFORMS = RELAYED_PLATFORMS.copy()
+
 
 def _bind_probe_functions():
     """Let legacy attribute and dictionary patches reach probe functions through their globals."""
@@ -194,8 +204,16 @@ def _bind_probe_functions():
     prefix = f"{__package__}.probes_"
     context_managers = {_locked_posix_publish_parent, _locked_publish_parent}
 
-    def is_probe_function(value):
-        return isinstance(value, _FunctionType) and value.__module__.startswith(prefix)
+    def is_export(name, value):
+        return (
+            isinstance(value, _FunctionType)
+            and isinstance(value.__module__, str)
+            and value.__module__.startswith(prefix)
+            and getattr(sys.modules.get(value.__module__), name, None) is value
+        )
+
+    exports = {name: value for name, value in namespace.items() if is_export(name, value)}
+    originals = set(exports.values())
 
     @_cache
     def bind(function):
@@ -203,16 +221,17 @@ def _bind_probe_functions():
             return contextmanager(bind(function.__wrapped__))
         defaults = function.__defaults__
         if defaults:
-            defaults = tuple(bind(value) if is_probe_function(value) else value for value in defaults)
+            defaults = tuple(
+                bind(value) if isinstance(value, _FunctionType) and value in originals else value for value in defaults
+            )
         bound = _FunctionType(function.__code__, namespace, function.__name__, defaults, function.__closure__)
         bound.__qualname__ = function.__qualname__
         bound.__annotations__ = function.__annotations__
         bound.__kwdefaults__ = function.__kwdefaults__
         return bound
 
-    for name, value in tuple(namespace.items()):
-        if is_probe_function(value):
-            namespace[name] = bind(value)
+    for name, function in exports.items():
+        namespace[name] = bind(function)
 
 
 _bind_probe_functions()

@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agiw_win import probes  # noqa: E402
+from agiw_win import probes, probes_lanes  # noqa: E402
 
 FAST = {"id": "fast", "port": 1235, "alias": "openai/gpt-oss-20b", "device": "CUDA0", "parallel": 2, "context": 32768}
 
@@ -453,17 +453,28 @@ class Hardening(unittest.TestCase):
     def test_reload_keeps_standard_module_introspection_and_patch_forwarding(self):
         from unittest import mock
 
+        def fixture():
+            return None
+
+        fixture.__module__ = None
+        lane = {"status": "fixture"}
         namespace = vars(probes)
         self.assertIs(type(namespace), dict)
-        self.assertIs(importlib.reload(probes), probes)
-        self.assertIs(vars(probes), namespace)
-        if sys.version_info >= (3, 10):
-            self.assertEqual(inspect.get_annotations(probes), {})
-        self.assertIn("lane_health", pydoc.render_doc(probes, renderer=pydoc.plaintext))
-        lane = {"status": "fixture"}
-        with mock.patch.object(probes, "LANE_UP", {"fixture"}):
+        with mock.patch.dict(namespace, {"fixture": fixture, "fixture_alias": probes_lanes.lane_health}):
+            self.addCleanup(probes.LANE_UP.discard, "fixture")
+            probes.LANE_UP.add("fixture")
             self.assertEqual(probes.lane_health(lane)["state"], "up")
-        self.assertEqual(probes.lane_health(lane)["state"], "unknown")
+            self.assertIs(importlib.reload(probes), probes)
+            self.assertIs(vars(probes), namespace)
+            self.assertIs(namespace["fixture"], fixture)
+            self.assertIs(namespace["fixture_alias"], probes_lanes.lane_health)
+            self.assertEqual(probes.lane_health(lane)["state"], "unknown")
+            if sys.version_info >= (3, 10):
+                self.assertEqual(inspect.get_annotations(probes), {})
+            self.assertIn("lane_health", pydoc.render_doc(probes, renderer=pydoc.plaintext))
+            with mock.patch.object(probes, "LANE_UP", {"fixture"}):
+                self.assertEqual(probes.lane_health(lane)["state"], "up")
+            self.assertEqual(probes.lane_health(lane)["state"], "unknown")
 
 class LiveRate(unittest.TestCase):
     def lane(self, *slots, task=7):

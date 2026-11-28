@@ -2,8 +2,10 @@
 
 import sys
 import unittest
+from pathlib import Path
 from unittest import mock
 
+sys.path.append(str(Path(__file__).resolve().parents[2]))
 from windows.tests import probes_security_harness as harness
 
 

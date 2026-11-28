@@ -47,6 +47,7 @@ class OwnerUnverifiedError(RuntimeError):
 # Preserve the public exception used by callers.
 OwnerUnverifiedError.__name__ = "OwnerUnverified"
 OwnerUnverifiedError.__qualname__ = "OwnerUnverified"
+OwnerUnverifiedError.__module__ = f"{__package__}.probes"
 OwnerUnverified = OwnerUnverifiedError
 
 Fetch = Callable[[str, float, int], Any]
