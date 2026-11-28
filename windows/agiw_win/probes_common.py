@@ -17,13 +17,20 @@ from urllib.parse import urlsplit
 
 from .jsonutil import loads_strict
 
-# Shared modules sit beside agiw_win in an install and above windows in a checkout.
-# Append so the shared root does not shadow the Windows test package.
-for _root in (Path(__file__).resolve().parents[1], Path(__file__).resolve().parents[2]):
-    if (_root / "machine_state.py").is_file():
-        if str(_root) not in sys.path:
-            sys.path.append(str(_root))
-        break
+
+def _setup_shared_root() -> Path:
+    # Shared modules sit beside agiw_win in an install and above windows in a checkout.
+    # Append so the shared root does not shadow the Windows test package.
+    parents = Path(__file__).resolve().parents
+    for root in (parents[1], parents[2]):
+        if (root / "machine_state.py").is_file():
+            if str(root) not in sys.path:
+                sys.path.append(str(root))
+            break
+    return root
+
+
+_setup_shared_root()
 PEER_FUTURE_SKEW = import_module("machine_state").PEER_FUTURE_SKEW
 parse_slot_speculative = import_module("speculative_telemetry").parse_slot_speculative
 

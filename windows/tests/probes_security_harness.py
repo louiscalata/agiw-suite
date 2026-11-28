@@ -60,6 +60,9 @@ def baseline_sources(revision, root):
         return subprocess.check_output(["git", "--no-pager", "-C", str(root), *args], env=environment)
 
     commit = git("rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").decode("ascii").strip()
+    for name in ("machine_state.py", "speculative_telemetry.py"):
+        if git("show", f"{commit}:{name}") != (root / name).read_bytes():
+            raise ValueError(f"{name} differs between baseline {revision} and the working tree")
     tree = f"{commit}:windows/agiw_win"
     names = git("ls-tree", "--name-only", "-z", tree).decode("utf-8").split("\0")
     dependencies = {"__init__.py", "buildinfo.py", "jsonutil.py", "probes.py", "winsys.py"}

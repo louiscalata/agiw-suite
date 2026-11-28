@@ -6,7 +6,9 @@ import importlib
 import io
 import pickle
 import socket
+import sys
 import unittest
+from importlib.machinery import PathFinder
 from pathlib import Path
 from unittest import mock
 
@@ -190,6 +192,18 @@ class ReloadCompatibility(unittest.TestCase):
         patcher = mock.patch.dict(vars(probes))
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_reload_restores_shared_import_path(self):
+        root = probes._root
+        path = [entry for entry in sys.path if Path(entry).resolve() != root]
+        expected = [*path, str(root)]
+        with mock.patch.object(sys, "path", path):
+            importlib.reload(probes)
+            self.assertEqual(sys.path, expected)
+            peer_link = PathFinder.find_spec("peer_link")
+            self.assertEqual(Path(peer_link.origin).resolve(), root / "peer_link.py")
+            importlib.reload(probes)
+            self.assertEqual(sys.path, expected)
 
     def test_reload_refreshes_upstream_bindings(self):
         machine_state = importlib.import_module("machine_state")

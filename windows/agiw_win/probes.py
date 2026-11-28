@@ -29,6 +29,7 @@ from typing import Callable as Callable
 from urllib.parse import urlsplit as urlsplit
 
 from . import buildinfo as buildinfo
+from . import probes_common as _probes_common
 from . import winsys as winsys
 from .jsonutil import loads_strict as loads_strict
 from .probes_common import CREATE_NO_WINDOW as CREATE_NO_WINDOW
@@ -41,7 +42,6 @@ from .probes_common import IS_WINDOWS as IS_WINDOWS
 from .probes_common import Fetch as Fetch
 from .probes_common import _new_owner_unverified
 from .probes_common import _number as _number
-from .probes_common import _root as _root
 from .probes_common import _source as _source
 from .probes_common import _string as _string
 from .probes_common import http as http
@@ -183,6 +183,7 @@ from .probes_workload import nisi_component as nisi_component
 from .probes_workload import route_queue as route_queue
 from .probes_workload import share_health as share_health
 
+_root = _probes_common._setup_shared_root()
 PEER_FUTURE_SKEW = import_module("machine_state").PEER_FUTURE_SKEW
 parse_slot_speculative = import_module("speculative_telemetry").parse_slot_speculative
 image_owner = winsys.image_owner
