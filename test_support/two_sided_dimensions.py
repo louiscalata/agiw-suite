@@ -2,34 +2,82 @@
 
 import copy
 import errno
-import importlib.util
 import itertools
 import json
 import os
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from unittest import mock
 
-import telemetry
-from test_support.pipeline_dimensions import record
-from windows.agiw_win import probes
 
-if os.environ.get("A4_RENDER_ROOT"):
-    spec = importlib.util.spec_from_file_location(
-        "baseline_probes", Path(os.environ["A4_RENDER_ROOT"]) / "windows/agiw_win/probes.py"
+def _replay(operation, *args):
+    root = os.environ.get("A4_RENDER_ROOT")
+    if not root:
+        return operation(*args)
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-W", "error", str(Path(__file__).resolve()), operation.__name__],
+        cwd=Path(root).resolve(),
+        input=json.dumps(args),
+        text=True,
+        stdout=subprocess.PIPE,
+        check=True,
+        timeout=30,
     )
-    probes = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(probes)
-    spec = importlib.util.spec_from_file_location(
-        "baseline_telemetry", Path(os.environ["A4_RENDER_ROOT"]) / "telemetry.py"
-    )
-    worker_telemetry = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(worker_telemetry)
-else:
-    worker_telemetry = telemetry
+    return json.loads(result.stdout)
+
+
+def _peer_scan(failure, now):
+    from windows.agiw_win import probes
+
+    with tempfile.TemporaryDirectory(prefix="peer-scan-") as tmp:
+        root = Path(tmp)
+        directory = probes.peer_dir(root)
+        if failure != "missing":
+            directory.mkdir(parents=True)
+        if failure == "malformed":
+            (directory / "mac.json").write_text("{broken")
+        if failure == "capped":
+            for i in range(probes.PEER_SCAN_LIMIT + 1):
+                (directory / f"x{i}.txt").write_text("x")
+        with (
+            mock.patch.object(probes, "host_id", return_value="fixture-pc"),
+            mock.patch.object(probes, "is_link_or_junction", return_value=failure == "linked"),
+        ):
+            if failure == "denied":
+                with mock.patch.object(
+                    probes.os, "scandir", side_effect=PermissionError(errno.EACCES, "fixture denied")
+                ):
+                    return probes.read_peers(root, "fixture-pc", now)
+            return probes.read_peers(root, "fixture-pc", now)
+
+
+def _peer_projection(doc, now):
+    from windows.agiw_win import probes
+
+    return probes._validate_peer(doc, now)
+
+
+def _worker_projection(heartbeat, lanes, now):
+    import telemetry
+
+    cache = {
+        "checkedMonotonic": 0,
+        "probeRunning": True,
+        "heartbeatUnix": heartbeat,
+        "modelsAdvertised": ["a", "b"],
+        "modelCount": 2,
+        "lanes": copy.deepcopy(lanes),
+    }
+    with mock.patch.object(telemetry, "_WINDOWS_WORKER_CACHE", cache):
+        return telemetry._windows_worker(now)
 
 
 def dimensions(base, now):
+    import telemetry
+    from test_support.pipeline_dimensions import record
+
     def item(dimension, parameters, property="no-false-doubt"):
         return {
             "label": dimension + ":" + json.dumps(parameters, sort_keys=True),
@@ -240,27 +288,7 @@ def dimensions(base, now):
 
     for failure in ("missing", "denied", "linked", "malformed", "capped", "empty"):
         case = item("peer-scan", dict(scan=failure), "no-false-doubt" if failure == "empty" else "no-false-certainty")
-        with tempfile.TemporaryDirectory(prefix="peer-scan-") as tmp:
-            root = Path(tmp)
-            directory = probes.peer_dir(root)
-            if failure != "missing":
-                directory.mkdir(parents=True)
-            if failure == "malformed":
-                (directory / "mac.json").write_text("{broken")
-            if failure == "capped":
-                for i in range(probes.PEER_SCAN_LIMIT + 1):
-                    (directory / f"x{i}.txt").write_text("x")
-            with (
-                mock.patch.object(probes, "host_id", return_value="fixture-pc"),
-                mock.patch.object(probes, "is_link_or_junction", return_value=failure == "linked"),
-            ):
-                if failure == "denied":
-                    with mock.patch.object(
-                        probes.os, "scandir", side_effect=PermissionError(errno.EACCES, "fixture denied")
-                    ):
-                        peers, status = probes.read_peers(root, "fixture-pc", now)
-                else:
-                    peers, status = probes.read_peers(root, "fixture-pc", now)
+        peers, status = _replay(_peer_scan, failure, now)
         expected = failure == "empty"
         case["snapshot"]["host"] = "windows"
         case["snapshot"]["peers"] = peers
@@ -353,18 +381,11 @@ def dimensions(base, now):
                 "modelsTotal": 1,
                 "models": [{"id": "model", "loadedState": "loaded"}],
             }
-            d["peers"] = [probes._validate_peer(doc, now - elapsed)]
+            d["peers"] = [_replay(_peer_projection, doc, now - elapsed)]
         elif source == "worker":
-            cache = {
-                "checkedMonotonic": 0,
-                "probeRunning": True,
-                "heartbeatUnix": now - total,
-                "modelsAdvertised": ["a", "b"],
-                "modelCount": 2,
-                "lanes": copy.deepcopy(d["windowsWorker"]["lanes"]),
-            }
-            with mock.patch.object(worker_telemetry, "_WINDOWS_WORKER_CACHE", cache):
-                d["windowsWorker"], status = worker_telemetry._windows_worker(now - elapsed)
+            d["windowsWorker"], status = _replay(
+                _worker_projection, now - total, d["windowsWorker"]["lanes"], now - elapsed
+            )
         elif source == "journal":
             jobs(case, event_age=10, observed_age=(now - elapsed) - (now - total))
         elif source == "callers":
@@ -376,3 +397,9 @@ def dimensions(base, now):
             d["memory" if source == "memory" else "macGpu"]["ageSeconds"] = (now - elapsed) - (now - total)
         case["expect"]["ageBoundary"] = {"source": source, "known": epsilon <= 0}
         yield case
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path.cwd()))
+    operations = {operation.__name__: operation for operation in (_peer_scan, _peer_projection, _worker_projection)}
+    json.dump(operations[sys.argv[1]](*json.load(sys.stdin)), sys.stdout)

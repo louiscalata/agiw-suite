@@ -7,7 +7,7 @@ import errno
 import hashlib
 import http.client
 import json
-import math
+import math as math
 import os
 import re
 import selectors
@@ -39,6 +39,73 @@ from typing import Any, Iterator
 
 from machine_state import CLOCK_SKEW_SECONDS, machines_summary
 from nisi_v02 import collect_nisi_v02
+from telemetry_inventory import _API_HOST as _API_HOST
+from telemetry_inventory import _API_PORT as _API_PORT
+from telemetry_inventory import _API_PORT_ENV as _API_PORT_ENV
+from telemetry_inventory import _MODEL_ID as _MODEL_ID
+from telemetry_inventory import _api_model_metadata as _api_model_metadata
+from telemetry_inventory import _flag_oversized_inventory as _flag_oversized_inventory
+from telemetry_inventory import _IncompleteInventoryError as _IncompleteInventoryError
+from telemetry_inventory import _inventory_complete as _inventory_complete
+from telemetry_inventory import _lmstudio_route as _lmstudio_route
+from telemetry_inventory import _merge_cli_rows as _merge_cli_rows
+from telemetry_inventory import _model_row as _model_row
+from telemetry_inventory import _native_api_endpoint as _native_api_endpoint
+from telemetry_inventory import _parse_api as _parse_api
+from telemetry_inventory import _parse_lms as _parse_lms
+from telemetry_inventory import _parse_lms_server_status as _parse_lms_server_status
+from telemetry_records import _MAX_EXACT_INT as _MAX_EXACT_INT
+from telemetry_records import _age as _age
+from telemetry_records import _file_identity as _file_identity
+from telemetry_records import _finite as _finite
+from telemetry_records import _finite_number as _finite_number
+from telemetry_records import _integer as _integer
+from telemetry_records import _json_object as _json_object
+from telemetry_records import _metadata_label as _metadata_label
+from telemetry_records import _RecordChanged as _RecordChanged
+from telemetry_records import _safe_file as _safe_file
+from telemetry_records import _text as _text
+from telemetry_router_projection import _PENDING_KEYS as _PENDING_KEYS
+from telemetry_router_projection import _PENDING_KIND as _PENDING_KIND
+from telemetry_router_projection import _PENDING_OPERATIONS as _PENDING_OPERATIONS
+from telemetry_router_projection import _PENDING_ROUTER_KEYS as _PENDING_ROUTER_KEYS
+from telemetry_router_projection import _PENDING_RUN_ID as _PENDING_RUN_ID
+from telemetry_router_projection import _ROUTER_LANES as _ROUTER_LANES
+from telemetry_router_projection import _ROUTER_MARKER_SUFFIXES as _ROUTER_MARKER_SUFFIXES
+from telemetry_router_projection import _ROUTER_PROJECTED as _ROUTER_PROJECTED
+from telemetry_router_projection import _ROUTER_STAGE_HOST as _ROUTER_STAGE_HOST
+from telemetry_router_projection import _SHA256 as _SHA256
+from telemetry_router_projection import _STEPS as _STEPS
+from telemetry_router_projection import _apply_note as _apply_note
+from telemetry_router_projection import _mark_live_route as _mark_live_route
+from telemetry_router_projection import _marker_attribution as _marker_attribution
+from telemetry_router_projection import _note_projection as _note_projection
+from telemetry_router_projection import _pending_marker_facts as _pending_marker_facts
+from telemetry_router_projection import _pipeline_initial as _pipeline_initial
+from telemetry_router_projection import _pipeline_marker as _pipeline_marker
+from telemetry_router_projection import _pipeline_rows as _pipeline_rows
+from telemetry_router_projection import _record_host as _record_host
+from telemetry_router_projection import _router_lanes as _router_lanes
+from telemetry_router_projection import _router_queued as _router_queued
+from telemetry_windows_evidence import _WINDOWS_CLIENT as _WINDOWS_CLIENT
+from telemetry_windows_evidence import _WINDOWS_GPU_LIMITS as _WINDOWS_GPU_LIMITS
+from telemetry_windows_evidence import _WINDOWS_GPU_MAX as _WINDOWS_GPU_MAX
+from telemetry_windows_evidence import _WINDOWS_GPU_NAME as _WINDOWS_GPU_NAME
+from telemetry_windows_evidence import _WINDOWS_JOB_EVIDENCE as _WINDOWS_JOB_EVIDENCE
+from telemetry_windows_evidence import _WINDOWS_JOB_FLAGS as _WINDOWS_JOB_FLAGS
+from telemetry_windows_evidence import _WINDOWS_JOB_ID as _WINDOWS_JOB_ID
+from telemetry_windows_evidence import _WINDOWS_JOB_RESULTS as _WINDOWS_JOB_RESULTS
+from telemetry_windows_evidence import _WINDOWS_JOBS_EVENTS as _WINDOWS_JOBS_EVENTS
+from telemetry_windows_evidence import _WINDOWS_LANE_NAMES as _WINDOWS_LANE_NAMES
+from telemetry_windows_evidence import _WINDOWS_MODEL_LANES as _WINDOWS_MODEL_LANES
+from telemetry_windows_evidence import _WINDOWS_WORKER_VERSION as _WINDOWS_WORKER_VERSION
+from telemetry_windows_evidence import _fold_windows_journal as _fold_windows_journal
+from telemetry_windows_evidence import _windows_gpus as _windows_gpus
+from telemetry_windows_evidence import _windows_hardware as _windows_hardware
+from telemetry_windows_evidence import _windows_job_evidence as _windows_job_evidence
+from telemetry_windows_evidence import _windows_jobs_report as _windows_jobs_report
+from telemetry_windows_evidence import _windows_lane_detail as _windows_lane_detail
+from telemetry_windows_evidence import _windows_lanes as _windows_lanes
 
 # Router-concurrency P2 (spec 6.12, R2.9): these readers dual-read the legacy single-run
 # journal (active.json + owner.lock held EX for the whole run) and the per-run layout
@@ -47,11 +114,6 @@ from nisi_v02 import collect_nisi_v02
 # contract tests are present and the owner accepted exactly this build.
 ROUTER_READER_CONTRACT = "codemode.router.readers.v2"
 
-_API_HOST = "127.0.0.1"
-# LM Studio's port comes from AGIW_LMSTUDIO_API_PORT, else from `lms server status --json`,
-# else 1234. A present but invalid setting is an error, not a reason to try another port.
-_API_PORT = 1234
-_API_PORT_ENV = "AGIW_LMSTUDIO_API_PORT"
 _LMS_STATUS_MAX = 4096
 _LMS_STATUS_RETRY = 60.0
 _LMS_STATUS_CACHE: dict[str, Any] = {"nextCheck": float("-inf"), "value": None}
@@ -126,54 +188,8 @@ _WINDOWS_WORKER_TOLERANCE_LOCK = threading.Lock()
 _WINDOWS_JOBS_PATH = _HOME / ".local/state/chami-dispatch/jobs.jsonl"
 _WINDOWS_JOBS_MAX = 256 * 1024
 _WINDOWS_JOBS_RECENT_SECONDS = 1800.0
-_WINDOWS_JOBS_EVENTS = frozenset(
-    {"enqueued", "result", "unresolved", "publish-uncertain", "invalid-result", "cancel-requested"}
-)
-# Result statuses that settle a job. 'cancelled' (worker 1.2) means the worker stopped, or never
-# started, the job on a cancel request; the dispatcher relays nothing else from such a result.
-_WINDOWS_JOB_RESULTS = ("success", "error", "cancelled")
-_WINDOWS_JOB_ID = re.compile(r"mac-[A-Za-z0-9-]{12,80}\Z")
-_WINDOWS_JOB_EVIDENCE = (
-    "client",
-    "lane",
-    "predictedPerSecond",
-    "completionTokens",
-    "promptPerSecond",
-    "promptTokens",
-    "draftN",
-    "draftNAccepted",
-    "draftAcceptanceRate",
-    "fallbackReason",
-    "flags",
-)
-# Result flags the dispatcher journals (reply_flags); anything else is dropped.
-_WINDOWS_JOB_FLAGS = ("hit-token-limit",)
 # Published as windowsWorker.lanesError when a fresh heartbeat's lane detail is rejected.
 _WINDOWS_LANES_MALFORMED = "malformed lane detail"
-# Worker 1.2 heartbeat detail that chami-dispatch relays (validate_state): the worker's version and its
-# NVIDIA GPUs. Checked again here with the dispatcher's own bounds (GPU_LIMITS / MAX_GPUS); any fault
-# drops the whole GPU list, and a worker without a GPU sample sends null.
-_WINDOWS_WORKER_VERSION = re.compile(r"[0-9A-Za-z._+-]{1,16}\Z")
-_WINDOWS_GPU_MAX = 4
-_WINDOWS_GPU_NAME = re.compile(r"[\x20-\x7e]{1,64}\Z")
-_WINDOWS_GPU_LIMITS = (
-    ("utilizationPercent", 0, 100),
-    ("memoryUsedMiB", 0, 1048576),
-    ("memoryTotalMiB", 1, 1048576),
-    ("temperatureC", 0, 150),
-    ("powerW", 0, 2000),
-)
-# Fallback for journals written before the dispatcher recorded the lane at enqueue.
-_WINDOWS_MODEL_LANES = {
-    "gpt-oss-20b": "fast",
-    "openai/gpt-oss-20b": "fast",
-    "Qwen3.8-27B Q4_K_M": "deep",
-    "qwen3.8-27b": "deep",
-}
-# The dispatcher's worker lanes under the monitor's names, and the calling
-# agent's label as the dispatcher validates it (never trusted, checked again).
-_WINDOWS_LANE_NAMES = {"amd": "fast", "bionic": "deep"}
-_WINDOWS_CLIENT = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}\Z", re.I)
 # pc-llm's headless switch; only pc-llm writes it (the monitor asks it to).
 _WINDOWS_HEADLESS_PATH = _HOME / ".local/state/codemode-online/mode.json"
 _WINDOWS_HEADLESS_KIND = "codemode.online-mode.v1"
@@ -182,22 +198,6 @@ _MAX_CANARY_STATE = 16 * 1024 * 1024  # Matches the durable ledger's file bound.
 _CANARY_STATES = ("READY", "CLAIMED", "SENT", "RECEIVED", "VERIFIED", "HELD")
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}\Z")
 _STAGE = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,63}\Z")
-_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,159}\Z")
-_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
-_STEPS = (
-    ("intake", "Intake"),
-    ("preflight", "Preflight"),
-    ("backend_draft", "Author"),
-    ("backend_answer", "Author"),
-    ("backend_review", "Review"),
-    ("validation", "Validation"),
-    ("checks", "Checks"),
-    ("mac_return", "Return"),
-    ("final_validation", "Final validation"),
-)
-
-
-_MAX_EXACT_INT = (1 << 53) - 1
 
 
 def _afm_status(path: Path = _AFM_EXECUTABLE) -> dict[str, Any]:
@@ -222,98 +222,6 @@ def _afm_status(path: Path = _AFM_EXECUTABLE) -> dict[str, Any]:
     if not os.access(path, os.X_OK):
         return {**result, "state": "not-executable", "callability": "permission-denied"}
     return {**result, "state": "executable", "callability": "permission-granted"}
-
-
-def _finite(value: Any) -> bool:
-    """A JSON number that is a finite float, or an int within a float's exact range.
-
-    JSON allows integers of any length, and ``math.isfinite(10**400)`` raises OverflowError
-    instead of answering, so one oversized number in a record must never reach it: such a
-    value is simply not a usable number (the row or file that carries it is invalid)."""
-    if type(value) is float:
-        return math.isfinite(value)
-    return type(value) is int and -_MAX_EXACT_INT <= value <= _MAX_EXACT_INT
-
-
-def _age(value: Any, now: float) -> float | None:
-    if not _finite(value):
-        return None
-    result = now - float(value)
-    if result < 0:
-        return None
-    return round(result, 3)
-
-
-def _json_object(raw: bytes, limit: int) -> dict[str, Any]:
-    if len(raw) > limit:
-        raise ValueError("record too large")
-
-    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError("duplicate key")
-            result[key] = value
-        return result
-
-    value = json.loads(
-        raw.decode("utf-8"),
-        object_pairs_hook=pairs,
-        parse_constant=lambda _: (_ for _ in ()).throw(ValueError("bad number")),
-    )
-    if not isinstance(value, dict):
-        raise ValueError("expected object")
-    return value
-
-
-class _RecordChanged(ValueError):
-    """A record was replaced, relinked or rewritten while it was read (retry, never trust)."""
-
-
-def _file_identity(info: os.stat_result) -> tuple[int, ...]:
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-
-
-def _safe_file(path: Path, limit: int) -> dict[str, Any]:
-    """Read a fixed local record with no symlink following or lock acquisition.
-
-    One observation (router invariant I9): lstat, open without following links, fstat
-    equal, read, then fstat and lstat again.  A record at ``nlink`` 0 or 2 (being
-    replaced, or published by link) or any identity change is ``_RecordChanged``.
-    """
-    before = path.lstat()
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("unsafe file")
-    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        info = os.fstat(fd)
-        if (info.st_dev, info.st_ino) != (before.st_dev, before.st_ino) or info.st_nlink in (0, 2):
-            raise _RecordChanged("file changed")
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
-            or stat.S_IMODE(info.st_mode) & 0o077
-            or info.st_nlink != 1
-        ):
-            raise ValueError("not a regular file")
-        chunks: list[bytes] = []
-        size = 0
-        while size <= limit:
-            part = os.read(fd, min(65536, limit + 1 - size))
-            if not part:
-                break
-            chunks.append(part)
-            size += len(part)
-        after = os.fstat(fd)
-        try:
-            current = path.lstat()
-        except FileNotFoundError:
-            raise _RecordChanged("file removed during observation") from None
-        if not (_file_identity(before) == _file_identity(after) == _file_identity(current)):
-            raise _RecordChanged("file changed during observation")
-        return _json_object(b"".join(chunks), limit)
-    finally:
-        os.close(fd)
 
 
 def _router_namespace_initialized() -> bool:
@@ -440,7 +348,6 @@ _ROUTER_SCAN = 4096  # directory entries examined at most
 # lock past this budget has its record read too, up to _ROUTER_ATTRIBUTED more, so its
 # runLock inode is still checked.
 _ROUTER_FULL_READS = 4
-_ROUTER_PROJECTED = 8  # rows in activeRuns / queuedRuns / pipelines
 _ROUTER_ATTRIBUTED = 8  # live per-run lock files attributed to a process per sample
 _ROUTER_START_WINDOW = 660.0  # a run's record starts at most this long after its process
 _ROUTER_READ_RETRIES = 3
@@ -484,20 +391,6 @@ _ROUTER_NOTE_ENUMS = {
     "step": (None, "pre-begin", "backend", "mac-return", "draft", "review"),
 }
 # note resource -> (lane name in runs.v1 / the UI, Mac-wide capacity)
-_ROUTER_LANES = {
-    "mac-pair": ("mac-pair", 1),
-    "pc-route": ("pc-route", 1),
-    "pc-lane-deep": ("pc-deep", 1),
-    "pc-lane-fast": ("pc-fast", 2),
-}
-_ROUTER_MARKER_SUFFIXES = (".draft", ".review", ".mac-return", ".answer")
-_ROUTER_STAGE_HOST = {
-    "intake_intent": "mac",
-    "intake_response": "mac",
-    "mac_return_intent": "mac",
-    "mac_return_response": "mac",
-    "final_validation_intent": "mac",
-}
 _ROUTER_RECORD_CACHE: dict[str, tuple[tuple[int, ...], dict[str, Any] | None]] = {}
 _ROUTER_RECORD_CACHE_LOCK = threading.Lock()
 # Set while this Monitor process itself may hold router owner.lock (Fix's hold_router and the
@@ -1000,19 +893,6 @@ def _router_record(path: Path, info: os.stat_result) -> tuple[str, dict[str, Any
     return status, value
 
 
-def _record_host(record: dict[str, Any] | None) -> str | None:
-    checkpoint = record.get("checkpoint") if isinstance(record, dict) else None
-    evidence = checkpoint.get("evidence") if isinstance(checkpoint, dict) else None
-    if not isinstance(evidence, dict):
-        return None
-    if checkpoint.get("stage") in _ROUTER_STAGE_HOST:
-        return _ROUTER_STAGE_HOST[checkpoint["stage"]]
-    for key in ("selectedHost", "host", "requestedHost"):
-        if evidence.get(key) in ("mac", "windows", "auto"):
-            return evidence[key]
-    return None
-
-
 def _router_row(
     run_id: str | None, layout: str, record: dict[str, Any] | None, *, readable: bool, per_run: bool
 ) -> dict[str, Any]:
@@ -1063,23 +943,6 @@ def _per_run_row(run_id: str, record: dict[str, Any] | None, readable: bool) -> 
         # A record naming another run: nothing in it describes this run.
         row = _router_row(run_id, "per-run", None, readable=False, per_run=True)
     return row
-
-
-def _note_projection(note: dict[str, Any] | None) -> dict[str, Any] | None:
-    if note is None:
-        return None
-    return {key: note[key] for key in ("phase", "resource", "step", "sinceUnix", "untilUnix", "admission")}
-
-
-def _apply_note(row: dict[str, Any], note: dict[str, Any] | None) -> None:
-    row["note"] = _note_projection(note)
-    if note is not None:
-        row["client"] = note["client"] if note["client"] in ("codex", "claude", "opencode") else None
-        row["operation"] = note["operation"]
-        if note["host"] in ("mac", "windows", "auto"):
-            row["host"] = note["host"]
-        if row["inputSha256"] is None:
-            row["inputSha256"] = note["inputSha256"]
 
 
 def _parse_lsof(listing: str) -> list[tuple[int, str, str]]:
@@ -1329,27 +1192,6 @@ def _legacy_liveness(row: dict[str, Any], root: Path, install: dict[str, Any], n
         "Fresh bound router record and matching live work process holding the owner lock; "
         "client and chat binding unavailable"
     )
-
-
-def _router_lanes(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Router holders and waiters per Mac-wide lane, from live runs' notes (spec 2.5).
-    PC occupancy by pc-llm stays in the worker-heartbeat view."""
-    lanes = {lane: {"capacity": capacity, "holders": [], "waiting": []} for lane, capacity in _ROUTER_LANES.values()}
-    for row in rows:
-        note = row["note"]
-        if not row["live"] or note is None or note["resource"] is None:
-            continue
-        lane = _ROUTER_LANES[note["resource"]][0]
-        if note["phase"] == "running":
-            lanes[lane]["holders"].append(row["runId"])
-        elif note["phase"] == "waiting":
-            lanes[lane]["waiting"].append(row["runId"])
-        if note["resource"].startswith("pc-lane-") and row["runId"] not in lanes["pc-route"]["holders"]:
-            lanes["pc-route"]["holders"].append(row["runId"])  # lane tokens are taken under the PC route
-    for lane in lanes.values():
-        lane["holders"] = lane["holders"][:_ROUTER_PROJECTED]
-        lane["waiting"] = lane["waiting"][:_ROUTER_PROJECTED]
-    return lanes
 
 
 def _router_listed_record(
@@ -1640,10 +1482,6 @@ def observe_router(now: float) -> dict[str, Any]:
     with _LAST_ROUTER_OBSERVATION_LOCK:
         _LAST_ROUTER_OBSERVATION.update(sampledAt=now, value=router)
     return router
-
-
-def _router_queued(row: dict[str, Any]) -> bool:
-    return row["live"] and row["state"] in ("waiting", "admitting")
 
 
 def _router_projection(observation: dict[str, Any], now: float) -> dict[str, Any]:
@@ -1952,19 +1790,6 @@ def _online_code_mode_state(now: float, observed_at: str, router: dict[str, Any]
     return _online_code_mode_primary(mode, primary)
 
 
-def _parse_lms_server_status(value: Any) -> dict[str, Any]:
-    """`lms server status --json`: {"running": bool, "port": int}. The port is LM Studio's own
-    configured server port; it is reported even when the server is stopped."""
-    if not isinstance(value, dict):
-        raise ValueError("lms server status is not an object")
-    port, running = value.get("port"), value.get("running")
-    if type(port) is not int or not 1 <= port <= 65535:
-        raise ValueError("lms server status has no valid port")
-    if running is not None and type(running) is not bool:
-        raise ValueError("lms server status has an invalid running flag")
-    return {"port": port, "running": running}
-
-
 def _lms_server_status() -> dict[str, Any] | None:
     """Fresh running/port evidence; only a missing CLI receives the long backoff."""
     now = time.monotonic()
@@ -1982,21 +1807,6 @@ def _lms_server_status() -> dict[str, Any] | None:
     with _LMS_STATUS_LOCK:
         _LMS_STATUS_CACHE.update(value=value, nextCheck=now + retry)
     return value
-
-
-def _native_api_endpoint(lms_status: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Loopback native API endpoint: {host, port, portSource}. portSource is "env"
-    (AGIW_LMSTUDIO_API_PORT), "lms" (LM Studio's own `lms server status`) or "default" (1234).
-    No probing, scanning or fallback between them: a present but invalid setting raises
-    ValueError rather than silently reading another port."""
-    raw = os.environ.get(_API_PORT_ENV)
-    if raw is not None:
-        if not re.fullmatch(r"[1-9][0-9]{0,4}", raw) or int(raw) > 65535:
-            raise ValueError(f"{_API_PORT_ENV} must be a decimal TCP port from 1 to 65535")
-        return {"host": _API_HOST, "port": int(raw), "portSource": "env"}
-    if isinstance(lms_status, dict) and type(lms_status.get("port")) is int:
-        return {"host": _API_HOST, "port": lms_status["port"], "portSource": "lms"}
-    return {"host": _API_HOST, "port": _API_PORT, "portSource": "default"}
 
 
 def _listener_executable(pid: int) -> str | None:
@@ -2044,19 +1854,6 @@ def _inventory_listener(port: int) -> tuple[int, str, str] | None:
     except (OSError, ValueError, TimeoutError):
         pass
     return None
-
-
-def _lmstudio_route(port: int, lms_status: dict[str, Any] | None, listener: tuple | None) -> tuple[str, str]:
-    """Route identity needs a fresh local listener owned by LM Studio."""
-    if listener is None or listener[1] != "lmstudio":
-        return "unknown", "local listener owner is unidentified; inventory identity cannot be told"
-    own = lms_status.get("port") if isinstance(lms_status, dict) else None
-    if listener[1] == "lmstudio" and port == own and lms_status.get("running") is True:
-        return "direct", f"read directly from LM Studio's own port {own} (fresh lms server status and listener owner)"
-    return (
-        "unknown",
-        "fresh lms server status and local listener ownership do not establish a running LM Studio endpoint",
-    )
 
 
 def _pair_snapshot(now: float | None = None, *, refresh: bool = True) -> dict[str, Any] | None:
@@ -2210,432 +2007,6 @@ def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS
             process.wait()
 
 
-def _text(value: Any, limit: int = 160) -> str | None:
-    if (
-        isinstance(value, str)
-        and value
-        and len(value) <= limit
-        and value.isascii()
-        and all(ord(char) >= 32 and ord(char) != 127 for char in value)
-    ):
-        return value
-    return None
-
-
-def _integer(value: Any, minimum: int = 0, maximum: int = 2**53 - 1) -> int | None:
-    if type(value) is not int or value < minimum or value > maximum:
-        return None
-    return value
-
-
-def _metadata_label(value: Any, limit: int = 96) -> str | None:
-    """Project short model labels without arbitrary local metadata or task text."""
-    candidate = _text(value, limit)
-    if candidate and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._+()/\-]*", candidate):
-        return candidate
-    return None
-
-
-def _api_model_metadata(item: dict[str, Any]) -> dict[str, Any]:
-    quantization = item.get("quantization")
-    quantization = quantization if isinstance(quantization, dict) else {}
-    capabilities = item.get("capabilities")
-    capabilities = capabilities if isinstance(capabilities, dict) else {}
-    reasoning = capabilities.get("reasoning")
-    options: list[str] | None = None
-    if isinstance(reasoning, dict) and isinstance(reasoning.get("allowed_options"), list):
-        options = [
-            label for raw in reasoning["allowed_options"][:16] if (label := _metadata_label(raw, 32)) is not None
-        ]
-    instances = item.get("loaded_instances")
-    loaded_instances: list[dict[str, Any]] | None = None
-    if isinstance(instances, list):
-        loaded_instances = []
-        for raw in instances[:16]:
-            if not isinstance(raw, dict):
-                continue
-            instance_id = _text(raw.get("id")) or _text(raw.get("identifier"))
-            if not instance_id or not _MODEL_ID.fullmatch(instance_id):
-                continue
-            config = raw.get("config")
-            config = config if isinstance(config, dict) else {}
-            loaded_instances.append(
-                {
-                    "id": instance_id,
-                    "context": _integer(config.get("context_length"), 1),
-                    "parallel": _integer(config.get("parallel"), 1, 10000),
-                    "remainingTtlSeconds": _integer(raw.get("remaining_ttl_seconds")),
-                }
-            )
-    instance_count = (
-        len(instances)
-        if isinstance(instances, list)
-        and len(instances) <= 16
-        and loaded_instances is not None
-        and len(loaded_instances) == len(instances)
-        and len({row["id"] for row in loaded_instances}) == len(instances)
-        else None
-    )
-    return {
-        "type": _metadata_label(item.get("type")),
-        "publisher": _metadata_label(item.get("publisher")),
-        "architecture": _metadata_label(item.get("architecture")),
-        "quantization": _metadata_label(quantization.get("name")),
-        "bitsPerWeight": _integer(quantization.get("bits_per_weight"), 1, 128),
-        "parameters": _metadata_label(item.get("params_string")),
-        "format": _metadata_label(item.get("format")),
-        "capabilities": {
-            "vision": capabilities.get("vision") if type(capabilities.get("vision")) is bool else None,
-            "toolUse": (
-                capabilities.get("trained_for_tool_use")
-                if type(capabilities.get("trained_for_tool_use")) is bool
-                else None
-            ),
-            "reasoning": (True if isinstance(reasoning, dict) else reasoning if type(reasoning) is bool else None),
-            "reasoningOptions": options,
-        },
-        "loadedInstances": loaded_instances,
-        "loadedInstanceCount": instance_count,
-    }
-
-
-def _model_row(
-    model_id: str,
-    name: str,
-    *,
-    state: str,
-    loaded: bool | None,
-    source: str,
-    age: float | None,
-    raw: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    raw = raw or {}
-    # Only exact status strings documented/observed by LM Studio are actionable.
-    raw_status = raw.get("status")
-    if raw_status == "generating":
-        state = "generating"
-    elif raw_status in ("busy", "processingPrompt"):
-        # LM Studio reports this exact phase while evaluating the prompt,
-        # before it transitions to generating output tokens.
-        state = "busy"
-    elif raw_status == "idle":
-        state = "idle"
-    elif raw_status is not None:
-        state = "loaded" if loaded is True else "unknown"
-    queued = _integer(raw.get("queued"))
-    return {
-        "id": model_id,
-        "name": name,
-        "host": "mac",
-        "state": state,
-        "loaded": loaded,
-        "queued": queued,
-        "parallel": _integer(raw.get("parallel"), 1, 10000),
-        "context": _integer(raw.get("contextLength"), 1),
-        "sizeBytes": _integer(raw.get("sizeBytes"), 1),
-        "source": source,
-        "ageSeconds": age,
-        "role": None,
-        "metadata": None,
-        "modelKey": None,
-        "loadedInstanceIds": None,
-        "instanceId": None,
-    }
-
-
-class _IncompleteInventoryError(ValueError):
-    pass
-
-
-def _parse_api(payload: dict[str, Any], now: float) -> list[dict[str, Any]]:
-    entries = payload.get("models")
-    if not isinstance(entries, list):
-        raise ValueError("model list missing")
-    if len(entries) > 256:
-        raise _IncompleteInventoryError(
-            "Local inventory incomplete: model list exceeds 256 entries; this source cannot establish the loaded count"
-        )
-    rows = []
-    seen = set()
-    for item in entries:
-        if not isinstance(item, dict):
-            raise _IncompleteInventoryError(
-                "Local inventory incomplete: invalid model row; this source cannot establish the loaded count"
-            )
-        candidate = _text(item.get("key")) or _text(item.get("id"))
-        if not candidate or not _MODEL_ID.fullmatch(candidate) or candidate in seen:
-            raise _IncompleteInventoryError(
-                "Local inventory incomplete: invalid or duplicate model identifier; this source cannot establish the loaded count"
-            )
-        seen.add(candidate)
-        model_id = candidate
-        name = _metadata_label(item.get("display_name")) or model_id
-        instances = item.get("loaded_instances")
-        loaded = bool(instances) if isinstance(instances, list) else None
-        # API v1 is inventory evidence, not evidence that generation is happening.
-        row = _model_row(
-            model_id,
-            name,
-            state=("loaded" if loaded is True else "unloaded" if loaded is False else "unknown"),
-            loaded=loaded,
-            source="lmstudio-api",
-            age=0.0,
-            raw={"contextLength": item.get("max_context_length"), "sizeBytes": item.get("size_bytes")},
-        )
-        row["metadata"] = _api_model_metadata(item)
-        key = _text(item.get("key"))
-        row["modelKey"] = key if key and _MODEL_ID.fullmatch(key) else None
-        instances_detail = row["metadata"]["loadedInstances"]
-        raw_instances = item.get("loaded_instances")
-        row["loadedInstanceIds"] = (
-            [instance["id"] for instance in instances_detail]
-            if (
-                isinstance(raw_instances, list)
-                and len(raw_instances) <= 16
-                and instances_detail is not None
-                and len(instances_detail) == len(raw_instances)
-                and len({instance["id"] for instance in instances_detail}) == len(raw_instances)
-            )
-            else None
-        )
-        # A catalog row is not a runtime-instance count. Until the CLI accounts
-        # for each alias, multiple or unprojectable instances forbid an exact total.
-        row["inventoryComplete"] = row["loadedInstanceIds"] is not None and len(row["loadedInstanceIds"]) <= 1
-        if loaded is True and not instances_detail:
-            row.update(loaded=None, state="unknown")
-        rows.append(row)
-    return rows
-
-
-def _parse_lms(payload: dict[str, Any], now: float) -> list[dict[str, Any]]:
-    entries = payload.get("models")
-    if not isinstance(entries, list):
-        raise ValueError("model list missing")
-    if len(entries) > 256:
-        raise _IncompleteInventoryError(
-            "Local inventory incomplete: model list exceeds 256 entries; this source cannot establish the loaded count"
-        )
-    rows = []
-    seen = set()
-    for item in entries:
-        if not isinstance(item, dict):
-            raise _IncompleteInventoryError(
-                "Local inventory incomplete: invalid model row; this source cannot establish the loaded count"
-            )
-        candidate = (
-            _text(item.get("identifier"))
-            or _text(item.get("modelKey"))
-            or _text(item.get("key"))
-            or _text(item.get("id"))
-        )
-        if not candidate or not _MODEL_ID.fullmatch(candidate) or candidate in seen:
-            raise _IncompleteInventoryError(
-                "Local inventory incomplete: invalid or duplicate model identifier; this source cannot establish the loaded count"
-            )
-        seen.add(candidate)
-        model_id = candidate
-        name = _metadata_label(item.get("displayName")) or model_id
-        # Restrict generation claims to exact reported values. Unknown enums stay unknown.
-        raw = {key: item.get(key) for key in ("status", "queued", "parallel", "contextLength", "sizeBytes")}
-        raw["max_context_length"] = item.get("max_context_length")
-        row = _model_row(model_id, name, state="loaded", loaded=True, source="lms-ps", age=0.0, raw=raw)
-        key = _text(item.get("modelKey")) or _text(item.get("key"))
-        row["modelKey"] = key if key and _MODEL_ID.fullmatch(key) else None
-        identifier = _text(item.get("identifier"))
-        row["instanceId"] = identifier if identifier and _MODEL_ID.fullmatch(identifier) else None
-        rows.append(row)
-    return rows
-
-
-def _merge_cli_rows(
-    models_by_id: dict[str, dict[str, Any]], cli_rows: list[dict[str, Any]], *, isolate_collisions: bool = False
-) -> list[dict[str, Any]]:
-    api_by_id = {row["id"]: row for row in models_by_id.values() if row.get("source") == "lmstudio-api"}
-    api_by_key = {row["modelKey"]: row for row in api_by_id.values() if row.get("modelKey")}
-    api_by_instance = {}
-    for api in api_by_id.values():
-        for instance in api.get("loadedInstanceIds") or []:
-            # Only an unambiguous instance ID can supply a missing CLI model key.
-            api_by_instance[instance] = api if instance not in api_by_instance else None
-    # Validate all collisions before mutating any row. Inventing a replacement ID
-    # would break model_control's exact model-key/instance-ID confirmation contract.
-    for row in cli_rows:
-        same_id = models_by_id.get(row["id"])
-        if (
-            not isolate_collisions
-            and same_id
-            and row.get("modelKey") is not None
-            and same_id.get("modelKey") != row["modelKey"]
-        ):
-            raise _IncompleteInventoryError(
-                "Local inventory incomplete: instance identifier conflicts with another model key; "
-                "this source cannot establish the loaded count"
-            )
-    collisions = []
-    for row in cli_rows[:256]:
-        previous = (
-            api_by_key.get(row["modelKey"]) if row["modelKey"] is not None else api_by_instance.get(row["instanceId"])
-        )
-        coincident = api_by_id.get(row["id"])
-        if previous is None and coincident and row["modelKey"] in (None, coincident["modelKey"], coincident["id"]):
-            previous = coincident
-        if previous:
-            if row["context"] is None:
-                row["context"] = previous["context"]
-            if row["sizeBytes"] is None:
-                row["sizeBytes"] = previous["sizeBytes"]
-            if row["metadata"] is None:
-                row["metadata"] = previous["metadata"]
-                if not (_finite(previous.get("ageSeconds")) and 0 <= previous["ageSeconds"] <= 3):
-                    row["metadata"] = {**(row["metadata"] or {}), "loadedInstances": None, "loadedInstanceCount": None}
-            if row["name"] == row["id"]:
-                row["name"] = previous["name"]
-            if row["modelKey"] is None:
-                row["modelKey"] = previous["modelKey"] or previous["id"]
-            # Only the same-ID row may inherit the API's complete instance list.
-            if (
-                row["loadedInstanceIds"] is None
-                and row["id"] == previous["id"]
-                and _finite(previous.get("ageSeconds"))
-                and 0 <= previous["ageSeconds"] <= 3
-            ):
-                row["loadedInstanceIds"] = previous["loadedInstanceIds"]
-        if coincident and row["modelKey"] != (coincident["modelKey"] or coincident["id"]):
-            # Inventory keys and instance IDs are separate namespaces. Preserve the
-            # inventory and keep this activity out of flat UI/control row identities.
-            collisions.append(
-                {
-                    key: row[key]
-                    for key in (
-                        "id",
-                        "host",
-                        "modelKey",
-                        "instanceId",
-                        "loadedInstanceIds",
-                        "loaded",
-                        "state",
-                        "source",
-                        "ageSeconds",
-                    )
-                }
-            )
-            continue
-        models_by_id[row["id"]] = row
-    for row in models_by_id.values():
-        if row.get("source") != "lmstudio-api":
-            continue
-        instances = row.get("loadedInstanceIds")
-        matching = {
-            cli["id"]
-            for cli in cli_rows
-            if cli.get("modelKey") == row.get("modelKey") and cli.get("instanceId") == cli["id"]
-        }
-        # Keep API confirmation for model_control, but do not count its catalog
-        # row as another loaded instance once all instances have CLI evidence.
-        if (
-            row.get("modelKey")
-            and isinstance(instances, list)
-            and instances
-            and set(instances) == matching
-            and not any(c["id"] in matching for c in collisions)
-        ):
-            row["representedByInstances"] = True
-        elif matching and not any(c["id"] in matching for c in collisions):
-            row["inventoryComplete"] = False
-    # A same-ID CLI row can replace the catalog itself. Preserve contradictory
-    # instance evidence in that case too; otherwise the missing aliases vanish.
-    for catalog in api_by_key.values():
-        matching = {row["id"] for row in cli_rows if row.get("modelKey") == catalog["modelKey"]}
-        instances = catalog.get("loadedInstanceIds")
-        if catalog.get("loaded") is True and matching and (instances is None or set(instances) != matching):
-            for row in cli_rows:
-                if row.get("modelKey") == catalog["modelKey"]:
-                    row["inventoryComplete"] = False
-    return collisions
-
-
-def _pipeline_rows(observation: dict[str, Any], now: float) -> list[dict[str, Any]]:
-    """One bounded row per listed run (spec 6.12 ``pipelines``), newest first."""
-    rows = []
-    for row in observation["rows"][:_ROUTER_PROJECTED]:
-        note = row["note"] or {}
-        recorded = row["recordedUnix"] if row["recordedUnix"] is not None else row["startedUnix"]
-        until = note.get("untilUnix")
-        rows.append(
-            {
-                "runId": row["runId"],
-                "status": row["state"],
-                "stage": row["stage"],
-                "host": row["host"],
-                "client": row["client"],
-                "live": row["live"],
-                "layout": row["layout"],
-                "recoveryRequired": row["recoveryRequired"],
-                "ageSeconds": _age(recorded, now),
-                "resource": note.get("resource"),
-                "secondsLeft": round(max(0.0, until - now), 1) if until is not None else None,
-            }
-        )
-    return rows
-
-
-def _marker_attribution(marker: dict[str, Any], live_ids: set[str], now: float) -> str | None:
-    """The live run a 5-key Nisi marker belongs to, by exact runId only (spec R2.9 rule 5):
-    strip exactly one suffix among .draft/.review/.mac-return/.answer (``<src>.jev.review``
-    gives ``<src>.jev``) and compare for equality; never by prefix.  Only a whole, well-formed
-    marker (the form pipeline_integrations writes: operation draft/review/answer, a sha256
-    digest, a finite start not in the future) is attributed; anything else stays recovery."""
-    started = marker.get("started_unix")
-    if (
-        marker.get("kind") != _PENDING_KIND
-        or set(marker) != _PENDING_ROUTER_KEYS
-        or not isinstance(marker.get("runId"), str)
-        or not _PENDING_RUN_ID.fullmatch(marker["runId"])
-        or marker.get("operation") not in _PENDING_OPERATIONS
-        or not isinstance(marker.get("input_sha256"), str)
-        or not _SHA256.fullmatch(marker["input_sha256"])
-        or not _finite(started)
-        or started > now + 5
-    ):
-        return None
-    child = marker["runId"]
-    for suffix in _ROUTER_MARKER_SUFFIXES:
-        if child.endswith(suffix) and child[: -len(suffix)] in live_ids:
-            return child[: -len(suffix)]
-    return None
-
-
-def _pipeline_initial() -> tuple[dict[str, Any], dict[str, Any]]:
-    pipeline: dict[str, Any] = {
-        "runId": None,
-        "status": "unknown",
-        "stage": None,
-        "recoveryRequired": False,
-        "pendingMarkerObserved": False,
-        "ageSeconds": None,
-        "pendingMarkerAgeSeconds": None,
-        "pendingMarkerOwner": None,
-        "pendingMarkerAttributedTo": None,
-        "pendingMarkerForeign": False,
-        "pendingMarkerUnreadable": False,
-        "queuePhase": None,
-        "queueResource": None,
-        "steps": [{"id": key, "label": label, "state": "pending"} for key, label in _STEPS],
-        "usage": {"inputTokens": None, "outputTokens": None, "totalTokens": None},
-        "authorModel": None,
-        "reviewerModel": None,
-        "pipelines": [],
-    }
-    source = {
-        "id": "pipeline-router",
-        "label": "Pipeline",
-        "state": "unavailable",
-        "ageSeconds": None,
-        "detail": "Router state unavailable",
-    }
-    return pipeline, source
-
-
 def _pipeline_primary(
     pipeline: dict[str, Any],
     source: dict[str, Any],
@@ -2717,34 +2088,6 @@ def _pipeline_primary(
             pipeline["status"] = "recovery-required"
 
 
-def _pipeline_marker(
-    pipeline: dict[str, Any],
-    source: dict[str, Any],
-    primary: dict[str, Any] | None,
-    marker: dict[str, Any],
-    live_ids: set[str],
-    now: float,
-) -> None:
-    pipeline["pendingMarkerObserved"] = True
-    pipeline.update(_pending_marker_facts(marker, now))
-    attributed = _marker_attribution(marker, live_ids, now)
-    if attributed is not None:
-        # R2.9 rule 5: the in-flight call of a verified-live run, not a recovery.
-        pipeline["pendingMarkerAttributedTo"] = attributed
-        source["detail"] = f"Nisi call in flight for live route {attributed}"
-    else:
-        pipeline["recoveryRequired"] = True
-        # Only the single-run router's anonymous 3-key marker may be the live primary's own
-        # call (one route at a time).  A 5-key marker that names no live run, or any marker
-        # beside a per-run primary, belongs to no live route: it stays recovery-required.
-        pipeline["pendingMarkerForeign"] = (
-            set(marker) == _PENDING_ROUTER_KEYS or primary is None or primary["layout"] != "legacy"
-        )
-        if pipeline["status"] not in ("unknown", "stale", "installing", "queued"):
-            pipeline["status"] = "recovery-required"
-        source["detail"] = "Nisi pending marker exists; recovery state is unresolved"
-
-
 def _pipeline(now: float, router: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     pipeline, source = _pipeline_initial()
     if router is None:
@@ -2800,73 +2143,6 @@ class _RouterInstalling(Exception):
 
 class _RouterListed(Exception):
     """The primary run is listed without a record read in this sample."""
-
-
-_PENDING_KIND = "codemode.nisi.pending.v1"
-_PENDING_KEYS = frozenset({"kind", "started_unix", "input_sha256"})
-_PENDING_ROUTER_KEYS = _PENDING_KEYS | {"runId", "operation"}
-_PENDING_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
-_PENDING_OPERATIONS = ("draft", "review", "answer")  # pipeline_integrations.IDENTITY_MODES
-
-
-def _pending_marker_facts(marker: dict[str, Any], now: float) -> dict[str, Any]:
-    """The Nisi pending marker's age and owner, for the monitor's Fix Nisi Inference summary.
-
-    Only the launcher's exact 3-key form (owner "anonymous (legacy)") or the router's
-    5-key form (owner = its runId) is described; any other shape, a future start time
-    or a malformed runId leaves both unknown. The input digest is never copied.
-    """
-    unknown = {"pendingMarkerAgeSeconds": None, "pendingMarkerOwner": None}
-    keys = set(marker)
-    started = marker.get("started_unix")
-    if (
-        marker.get("kind") != _PENDING_KIND
-        or keys not in (_PENDING_KEYS, _PENDING_ROUTER_KEYS)
-        or not _finite(started)
-        or started > now + 5
-    ):
-        return unknown
-    if keys == _PENDING_ROUTER_KEYS:
-        run_id = marker.get("runId")
-        if not isinstance(run_id, str) or not _PENDING_RUN_ID.fullmatch(run_id):
-            return unknown
-        owner = run_id
-    else:
-        owner = "anonymous (legacy)"
-    return {"pendingMarkerAgeSeconds": int(max(0.0, now - started)), "pendingMarkerOwner": owner}
-
-
-def _mark_live_route(pipeline: dict[str, Any], source: dict[str, Any], mode: dict[str, Any]) -> None:
-    """A verified live owner turns an in-flight record into a running route.
-
-    Every in-flight model call leaves a Nisi pending marker for crash safety.
-    Only when Online Code Mode verified the live work process that owns this
-    exact run is that marker expected; otherwise it still means recovery.
-    """
-    if (
-        mode.get("state") == "processing"
-        and pipeline.get("runId")
-        and mode.get("routeId") == pipeline["runId"]
-        and pipeline.get("status") in ("recovery-required", "unresolved")
-    ):
-        # A marker that belongs to no live run (pendingMarkerForeign) is not this route's call:
-        # the route runs, and that marker still needs recovery.
-        foreign = pipeline.get("pendingMarkerForeign") is True
-        pipeline.update(status="running", recoveryRequired=foreign, liveOwnerVerified=True)
-        for step in pipeline["steps"]:
-            if step["state"] == "blocked" and not foreign:
-                step["state"] = "active"
-        attributed = pipeline.get("pendingMarkerAttributedTo")
-        detail = (
-            "Live route; its run lock (legacy: owner lock and work process) was verified"
-            + (f"; Nisi call in flight for live route {attributed}" if attributed else "")
-            + ("; a Nisi pending marker belongs to no live route" if foreign else "")
-        )
-        if pipeline.get("pendingMarkerUnreadable"):
-            # The route is live, but a marker that could not be read stays an error.
-            source.update(state="error", detail=detail + "; Nisi marker invalid or unreadable")
-        else:
-            source.update(state="live", observationAgeSeconds=0.0, detail=detail)
 
 
 def _canary(now: float) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -3049,94 +2325,6 @@ def _windows_worker_reader_blocked() -> bool:
         if count < _WINDOWS_WORKER_TOLERATED:
             _WINDOWS_WORKER_TOLERATED = count
         return count > _WINDOWS_WORKER_TOLERATED
-
-
-def _windows_lanes(value: Any) -> dict[str, Any] | None:
-    """Revalidate the dispatcher's optional per-lane detail; any fault drops it all."""
-    if not isinstance(value, dict) or set(value) != set(_WINDOWS_LANE_NAMES):
-        return None
-    lanes: dict[str, Any] = {}
-    for worker_lane, name in _WINDOWS_LANE_NAMES.items():
-        row = value[worker_lane]
-        if not isinstance(row, dict):
-            return None
-        slots, model = row.get("slots"), _metadata_label(row.get("alias"))
-        if (
-            type(row.get("up")) is not bool
-            or model is None
-            or row.get("kind") not in ("qwen", "gpt-oss")
-            or not (
-                slots is None
-                or (
-                    isinstance(slots, dict)
-                    and type(slots.get("busy")) is int
-                    and type(slots.get("total")) is int
-                    and 0 <= slots["busy"] <= slots["total"] <= 64
-                )
-            )
-        ):
-            return None
-        lanes[name] = {
-            "up": row["up"],
-            "model": model,
-            "kind": row["kind"],
-            "slotsBusy": None if slots is None else slots["busy"],
-            "slotsTotal": None if slots is None else slots["total"],
-        }
-    return lanes
-
-
-def _windows_lane_detail(record: dict[str, Any]) -> dict[str, Any] | None:
-    """One heartbeat's lane detail: the revalidated lanes, None when the dispatcher sent none, or an
-    empty dict when it reported lanesError or sent detail this observer rejects (a valid detail always
-    names both lanes, so {} is unambiguous). _windows_worker publishes {} as lanesError."""
-    if record.get("lanesError") is not None:
-        return {}
-    if record.get("lanes") is None:
-        return None
-    lanes = _windows_lanes(record["lanes"])
-    return lanes if lanes is not None else {}
-
-
-def _windows_gpus(value: Any) -> list[dict[str, Any]] | None:
-    """Revalidate the relayed GPU rows: 1-4 rows, unique indexes, only the known keys, every number
-    finite and in bounds, used memory at most total. Any fault drops them all (None)."""
-    if not isinstance(value, list) or not 1 <= len(value) <= _WINDOWS_GPU_MAX:
-        return None
-    rows: list[dict[str, Any]] = []
-    seen: set[int] = set()
-    for row in value:
-        if not isinstance(row, dict):
-            return None
-        index, name = row.get("index"), row.get("name")
-        if (
-            type(index) is not int
-            or not 0 <= index <= 63
-            or index in seen
-            or not isinstance(name, str)
-            or not _WINDOWS_GPU_NAME.fullmatch(name)
-            or name.strip() != name
-        ):
-            return None
-        seen.add(index)
-        clean: dict[str, Any] = {"index": index, "name": name}
-        for key, low, high in _WINDOWS_GPU_LIMITS:
-            if _finite_number(row.get(key), low, high) is None:
-                return None
-            clean[key] = row[key]
-        if clean["memoryUsedMiB"] > clean["memoryTotalMiB"]:
-            return None
-        rows.append(clean)
-    return sorted(rows, key=lambda row: row["index"])
-
-
-def _windows_hardware(record: dict[str, Any]) -> dict[str, Any]:
-    """One heartbeat's worker version and GPU rows, each None when absent or rejected."""
-    version = record.get("worker_version")
-    return {
-        "workerVersion": version if isinstance(version, str) and _WINDOWS_WORKER_VERSION.fullmatch(version) else None,
-        "gpus": _windows_gpus(record.get("gpus")),
-    }
 
 
 def _windows_headless(now: float) -> dict[str, Any]:
@@ -3467,12 +2655,6 @@ def _windows_worker(now: float) -> tuple[dict[str, Any], dict[str, Any]]:
     return worker, source
 
 
-def _finite_number(value: Any, minimum: float = 0.0, maximum: float = 1e12) -> float | None:
-    if not _finite(value) or not minimum <= value <= maximum:
-        return None
-    return float(value)
-
-
 def _pid_alive(pid: int | None) -> bool:
     """True unless the journaled waiting client has certainly exited."""
     if pid is None:
@@ -3530,158 +2712,6 @@ def _read_windows_journal() -> bytes | None:
         os.close(fd)
 
 
-def _windows_job_evidence(job: dict[str, Any]) -> dict[str, Any]:
-    """The validated evidence fields of one job row; the flags list is copied, never shared."""
-    return {key: list(job[key]) if key == "flags" else job[key] for key in _WINDOWS_JOB_EVIDENCE}
-
-
-def _fold_windows_journal(lines: list[bytes], now: float) -> tuple[dict[str, dict[str, Any]], float | None, bool]:
-    from speculative_telemetry import receipt_speculative_fields
-
-    jobs: dict[str, dict[str, Any]] = {}
-    latest: float | None = None
-    read_complete = True
-    for line in lines[-2000:]:
-        if not line.strip():
-            continue
-        try:
-            record = _json_object(line, 4096)
-        except (ValueError, UnicodeError):
-            read_complete = False
-            continue
-        job_id, event = record.get("id"), record.get("event")
-        unix = _finite_number(record.get("unix"), 0.0, now)
-        if (
-            record.get("v") != 1
-            or event not in _WINDOWS_JOBS_EVENTS
-            or unix is None
-            or not isinstance(job_id, str)
-            or not _WINDOWS_JOB_ID.fullmatch(job_id)
-        ):
-            read_complete = False
-            continue
-        latest = unix if latest is None else max(latest, unix)
-        job = jobs.setdefault(
-            job_id,
-            {
-                "id": job_id,
-                "state": None,
-                "model": None,
-                "enqueuedUnix": None,
-                "settledUnix": None,
-                "timeout": None,
-                "elapsedSeconds": None,
-                "pid": None,
-                "client": None,
-                "lane": None,
-                "predictedPerSecond": None,
-                "completionTokens": None,
-                "promptPerSecond": None,
-                "promptTokens": None,
-                "draftN": None,
-                "draftNAccepted": None,
-                "draftAcceptanceRate": None,
-                "fallbackReason": None,
-                "flags": [],
-                "cancelRequested": False,
-            },
-        )
-        if (
-            event == "result"
-            and record.get("status") in _WINDOWS_JOB_RESULTS
-            and job["state"] in _WINDOWS_JOB_RESULTS
-            and job["settledUnix"] is not None
-            and unix < job["settledUnix"]
-        ):
-            # An older result line (journal lines are not guaranteed to be in time order) never undoes a
-            # newer one: not its state, speed, model, client or lane.
-            continue
-        model = _metadata_label(record.get("model"))
-        if model:
-            job["model"] = model
-        client = record.get("client")
-        if isinstance(client, str) and _WINDOWS_CLIENT.fullmatch(client):
-            job["client"] = client.lower()
-        lane = record.get("lane")
-        if isinstance(lane, str) and lane in _WINDOWS_LANE_NAMES:
-            job["lane"] = _WINDOWS_LANE_NAMES[lane]
-        elif job.get("lane") is None and model in _WINDOWS_MODEL_LANES:
-            job["lane"] = _WINDOWS_MODEL_LANES[model]
-        if event == "enqueued":
-            timeout, pid = record.get("timeout"), record.get("pid")
-            job["enqueuedUnix"] = unix
-            job["timeout"] = timeout if type(timeout) is int and 1 <= timeout <= 600 else 600
-            job["pid"] = pid if type(pid) is int and 1 < pid < 2**31 else None
-            if job["state"] is None:
-                job["state"] = "in-flight"
-        elif event == "result":
-            status = record.get("status")
-            if status not in _WINDOWS_JOB_RESULTS:
-                read_complete = False
-                continue
-            if status == "cancelled":
-                # Settled: the worker stopped or skipped the job. There is no answer, so no speed,
-                # size, speculative evidence or flag is kept, even if an earlier record carried some.
-                job.update(
-                    state="cancelled",
-                    settledUnix=unix,
-                    elapsedSeconds=_finite_number(record.get("elapsedSeconds"), 0.0, 86400.0),
-                    predictedPerSecond=None,
-                    completionTokens=None,
-                    promptPerSecond=None,
-                    promptTokens=None,
-                    draftN=None,
-                    draftNAccepted=None,
-                    draftAcceptanceRate=None,
-                    fallbackReason=None,
-                    flags=[],
-                )
-                continue
-            # A validated result is terminal and wins over any earlier timeout. Prompt (read) speed
-            # and size sit beside generation speed; flags keep only the known ones, in a fixed order.
-            flags = record.get("flags")
-            elapsed = _finite_number(record.get("elapsedSeconds"), 0.0, 86400.0)
-            completion = _integer(record.get("completionTokens"), 0, 2**31 - 1)
-            prompt_tokens = _integer(record.get("promptTokens"), 0, 2**31 - 1)
-            # A speed is evidence only for a successful answer: an error line, a zero-second line or a
-            # reported count of 0 tokens cannot vouch for one. (Speed comes from llama-server timings and the
-            # count from usage, so a missing count alone does not void a speed.)
-            timed = status == "success" and bool(elapsed)  # None (missing/invalid) or 0 s: no speed
-            speculative = receipt_speculative_fields(record=record)
-            job.update(
-                state=status,
-                settledUnix=unix,
-                elapsedSeconds=elapsed,
-                predictedPerSecond=(
-                    _finite_number(record.get("predictedPerSecond"), 0.0, 1e6) if timed and completion != 0 else None
-                ),
-                completionTokens=completion,
-                promptPerSecond=(
-                    _finite_number(record.get("promptPerSecond"), 0.0, 1e6) if timed and prompt_tokens != 0 else None
-                ),
-                promptTokens=prompt_tokens,
-                draftN=speculative["draftN"] if status == "success" else None,
-                draftNAccepted=speculative["draftNAccepted"] if status == "success" else None,
-                draftAcceptanceRate=speculative["draftAcceptanceRate"] if status == "success" else None,
-                fallbackReason=speculative["fallbackReason"],
-                flags=[flag for flag in _WINDOWS_JOB_FLAGS if isinstance(flags, list) and flag in flags[:16]],
-            )
-        elif event == "cancel-requested":
-            # Informational: the dispatcher asked the worker to stop this job. It stays open (and
-            # counts as unsettled) until the worker's 'cancelled' result, or any other result, arrives.
-            job["cancelRequested"] = True
-        elif job["state"] not in _WINDOWS_JOB_RESULTS:
-            job.update(
-                state="uncertain"
-                if event == "publish-uncertain"
-                else "invalid"
-                if event == "invalid-result"
-                else "unresolved",
-                settledUnix=unix,
-            )
-    return jobs, latest, read_complete
-
-
 def _classify_windows_jobs(
     jobs: dict[str, dict[str, Any]], now: float
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any] | None, int]:
@@ -3733,70 +2763,6 @@ def _classify_windows_jobs(
         ):
             last_success = row
     return in_flight, recent, last_success, unsettled
-
-
-def _windows_jobs_report(
-    summary: dict[str, Any],
-    source: dict[str, Any],
-    read_complete: bool,
-    latest: float | None,
-    now: float,
-    classified: tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any] | None, int],
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    in_flight, recent, last_success, unsettled = classified
-    in_flight.sort(key=lambda row: row["ageSeconds"])
-    recent.sort(key=lambda row: row["ageSeconds"])
-    clients: dict[str, int] = {}
-    for row in recent[:10]:
-        clients[row["client"] or "unknown"] = clients.get(row["client"] or "unknown", 0) + 1
-    # This read observes the journal now. Event time controls job timeout and
-    # result recency, not whether a fully read, quiet journal is complete.
-    complete = read_complete and (latest is None or latest <= now)
-    # An incomplete read (A4 truncation or A1 cut tail, invalid records, over 2000
-    # lines) invalidates the journal, the exact unsettled count and live availability.
-    summary.update(
-        journal="recorded" if read_complete else "invalid",
-        observationAgeSeconds=0.0,
-        inFlight=in_flight[:8],
-        recent=recent[:10],
-        complete=complete,
-        lastSuccess=last_success,
-        unsettled=unsettled if read_complete else None,
-        clientsRecent=clients,
-        availability={"state": "available" if read_complete else "unknown"},
-        liveAvailable=read_complete,
-        projectionComplete=len(in_flight) <= 8 and len(recent) <= 10,
-        truncated=len(in_flight) > 8 or len(recent) > 10,
-        inFlightTruncated=len(in_flight) > 8,
-        recentTruncated=len(recent) > 10,
-    )
-    age = _age(latest, now) if latest is not None else None
-    if in_flight:
-        detail = f"{len(in_flight)} Windows job{'s' if len(in_flight) != 1 else ''} in flight"
-        state = "live"
-    elif unsettled:
-        detail = "Unsettled Windows work recorded; current execution unknown"
-        state = "recorded"
-    elif last_success is not None:
-        detail = "Last journaled Windows result validated; no job in flight"
-        state = "recorded"
-    else:
-        detail = "Windows jobs journaled; no validated result yet"
-        state = "recorded"
-    if not read_complete:
-        # A missing terminal record can make a retained enqueue look open.
-        # That is not even a lower bound on work running now.
-        detail = "Journal read incomplete or contains invalid records"
-        state = "error"
-    source.update(
-        state=state,
-        ageSeconds=age,
-        observationAgeSeconds=0.0,
-        observedAgeSeconds=0.0,
-        complete=read_complete,
-        detail=detail,
-    )
-    return summary, source
 
 
 def _windows_jobs(now: float) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -4179,19 +3145,6 @@ def _collect_lms_activity(
     return instance_observations
 
 
-def _flag_oversized_inventory(sources: list[dict[str, Any]], models_by_id: dict[str, dict[str, Any]]) -> None:
-    if len(models_by_id) > 256:
-        # A complete source can still overflow the projection after API/CLI merging.
-        for source in sources:
-            if source["id"] in ("lmstudio-api", "lms-ps"):
-                source.update(
-                    state="error",
-                    ageSeconds=None,
-                    modelsComplete=False,
-                    detail="Local combined inventory incomplete: model list exceeds 256 entries; this source cannot establish the loaded count",
-                )
-
-
 def _afm_source(afm: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": "afm-executable",
@@ -4306,25 +3259,6 @@ def _nisi_v02_or_unknown(sampled: float, observed: str) -> tuple[dict[str, Any],
             "detail": "Private Nisi Inference evidence reader unavailable",
         }
         return nisi_v02, nisi_v02_source
-
-
-def _inventory_complete(sources: list[dict[str, Any]], models_by_id: dict[str, dict[str, Any]]) -> bool:
-    # Independent complete inputs may exceed the shared display/publication budget.
-    # Carry that loss through every consumer, including presence and history counts.
-    models_complete = len(models_by_id) <= 256
-    if not models_complete:
-        for source in sources:
-            if source["id"] in ("lmstudio-api", "lms-ps") and source["state"] == "live":
-                source.update(modelsComplete=False, detail="Combined model inventory truncated; counts unknown")
-    return any(
-        source.get("state") == "live"
-        and (source["id"] == "lms-ps" or source["id"] == "lmstudio-api" and source.get("route") == "direct")
-        for source in sources
-    ) and all(
-        type(row.get("loaded")) is bool and row.get("inventoryComplete") is not False
-        for row in models_by_id.values()
-        if not row.get("representedByInstances")
-    )
 
 
 def collect_snapshot() -> dict[str, Any]:

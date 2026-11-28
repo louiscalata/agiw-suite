@@ -264,10 +264,13 @@ max-complexity = 15
 "scripts/make_sha256sums.py" = ["T201"]
 
 # BLE001 (18): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (7): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# N818 (6): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
+# C901 (3): Splitting an existing complex function changes code structure and needs its own behaviour review.
+# N818 (5): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 # UP035 (1): Changing deprecated typing imports changes the import AST and compatibility assumptions; review it separately.
 "telemetry.py" = ["BLE001", "C901", "N818", "UP035"]
+"telemetry_inventory.py" = ["C901"]
+"telemetry_records.py" = ["N818"]
+"telemetry_windows_evidence.py" = ["C901"]
 
 # B023 (4): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # BLE001 (2): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
