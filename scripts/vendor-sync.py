@@ -151,7 +151,9 @@ def check(dest: pathlib.Path) -> dict:
         if state[name][1] != expected:
             raise ValueError(f"File hash mismatch: {package / name}")
     cli = "bin/nisi.mjs"
-    if os.name == "posix" and (cli not in manifest["files"] or not state[cli][0] & stat.S_IXUSR):
+    if cli not in manifest["files"]:
+        raise ValueError(f"Manifest must include {cli}")
+    if os.name == "posix" and not state[cli][0] & stat.S_IXUSR:
         raise ValueError(f"Expected an owner-executable CLI: {cli}")
     metadata = json.loads(regular_bytes(package / "package.json"), object_pairs_hook=unique_keys)
     if not isinstance(metadata, dict) or any(metadata.get(key) != manifest[key] for key in ("name", "version")):
@@ -164,11 +166,11 @@ def check(dest: pathlib.Path) -> dict:
     return manifest
 
 
-def pinned_manifest(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
-    if dest.exists() and MANIFEST in {entry.name for entry in dest.iterdir()}:
-        current = parse_manifest(regular_bytes(dest / MANIFEST))
+def pinned_manifest(tag: str, pin: bytes | None, archive: pathlib.Path | None) -> tuple[dict, bytes]:
+    if pin is not None:
+        current = parse_manifest(pin)
         if tag == "v" + current["version"]:
-            return current
+            return current, pin
     if archive is None:
         data = download(asset_url(tag, MANIFEST), 65_536)
         if len(data) > 65_536:
@@ -178,7 +180,7 @@ def pinned_manifest(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) 
     manifest = parse_manifest(data)
     if tag != "v" + manifest["version"]:
         raise ValueError("Manifest version does not match --tag")
-    return manifest
+    return manifest, data
 
 
 def unpack(data: bytes, stage: pathlib.Path, manifest: dict) -> None:
@@ -249,13 +251,13 @@ def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
     published = False
     try:
         before = vendor_state(dest) if dest.exists() or dest.is_symlink() else None
-        manifest = pinned_manifest(tag, dest, archive)
+        manifest, pin = pinned_manifest(tag, before[2] if before is not None else None, archive)
         data = (
             download(manifest["archive_url"], manifest["archive_bytes"]) if archive is None else regular_bytes(archive)
         )
         stage.mkdir()
         unpack(data, stage, manifest)
-        (stage / MANIFEST).write_bytes((json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        (stage / MANIFEST).write_bytes(pin)
         check(stage)
         if before is not None:
             rename_no_replace(dest, previous)
@@ -264,10 +266,18 @@ def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
         rename_no_replace(stage, dest)
         published = True
     finally:
-        if not published and (previous.exists() or previous.is_symlink()) and not (dest.exists() or dest.is_symlink()):
-            rename_no_replace(previous, dest)
-        if published or not (previous.exists() or previous.is_symlink()):
-            shutil.rmtree(work)
+        if not published:
+            if (previous.exists() or previous.is_symlink()) and not (dest.exists() or dest.is_symlink()):
+                rename_no_replace(previous, dest)
+            if not (previous.exists() or previous.is_symlink()):
+                shutil.rmtree(work)
+    if before is not None:
+        sys.stderr.write(f"Published {dest}. Previous bundle retained at {previous} for manual cleanup.\n")
+    else:
+        try:
+            work.rmdir()
+        except OSError:
+            sys.stderr.write(f"Published {dest}. Workspace cleanup is pending at {work}.\n")
     return manifest
 
 

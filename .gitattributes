@@ -21,4 +21,4 @@ vendor/nisi/package/LICENSE whitespace=-blank-at-eof
 *.cmd text eol=crlf
 *.vbs text eol=crlf
 # Preserve the exact public release bytes used by the pinned Nisi manifest.
-vendor/nisi/package/** -text !eol
+vendor/nisi/** -text !eol

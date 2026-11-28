@@ -111,3 +111,31 @@ class VendorSyncTests(unittest.TestCase):
                     else:
                         entry.write_bytes(original)
                     self.assertEqual(script["check"](dest), manifest)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX rename with an open file")
+    def test_sync_retains_write_during_backup_scan(self):
+        script = runpy.run_path(str(ROOT / "scripts/vendor-sync.py"))
+        sync = script["sync"]
+
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / "nisi"
+            archive, manifest = local_archive(dest.parent, script)
+            tag = "v" + manifest["version"]
+            sync(tag, dest, archive)
+            relative = "package/bin/nisi.mjs"
+            previous = dest.with_suffix(".sync") / "previous" / relative
+            original = (dest / relative).read_bytes()
+            written = b"written during backup scan"
+
+            with (dest / relative).open("ab", buffering=0) as writer:
+
+                def hash_with_concurrent_write(data):
+                    hash_ = script["digest"](data)
+                    if data == original and previous.exists():
+                        writer.write(written)
+                    return hash_
+
+                with patch.dict(sync.__globals__, digest=hash_with_concurrent_write):
+                    sync(tag, dest, archive)
+            self.assertEqual(script["check"](dest), manifest)
+            self.assertEqual(previous.read_bytes(), original + written)
