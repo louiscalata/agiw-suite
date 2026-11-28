@@ -291,7 +291,7 @@ class MemGuardCompatibilityTests(unittest.TestCase):
                         script.with_name("mem_guard_common.py").touch()
                     result = subprocess.run(
                         [sys.executable, "-I", "-B", "-W", "error", str(script), "hook"],
-                        input='{"tool_name":"Bash","tool_input":{"command":"ollama run fixture"}}',
+                        input="",
                         capture_output=True,
                         text=True,
                         check=False,
@@ -300,6 +300,30 @@ class MemGuardCompatibilityTests(unittest.TestCase):
                     self.assertEqual(result.stdout, "")
                     self.assertIn("mem_guard_common", result.stderr)
                     self.assertNotIn("Traceback", result.stderr)
+
+    def test_hook_refuses_when_source_resolution_fails(self):
+        source = Path(mem_guard.__file__).resolve()
+        fixture = """
+import runpy
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+sys.argv = [sys.argv[1], "hook"]
+with patch.object(Path, "resolve", side_effect=PermissionError("fixture source path denied")):
+    runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-W", "error", "-c", fixture, str(source)],
+            input="",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("source path", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_siblings_import_and_run_in_fresh_python(self):
         source = Path(mem_guard.__file__).resolve()
@@ -453,6 +477,37 @@ else:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stderr, "")
 
+    def test_import_by_file_path_with_canonical_name_and_import_path(self):
+        script = Path(mem_guard.__file__).resolve()
+        fixture = """
+import importlib.util
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import mem_guard
+
+spec = importlib.util.spec_from_file_location("mem_guard", mem_guard.__file__)
+guard = importlib.util.module_from_spec(spec)
+sys.modules["mem_guard"] = guard
+try:
+    spec.loader.exec_module(guard)
+finally:
+    sys.modules["mem_guard"] = mem_guard
+
+guard.HEAVY_BYTES = 1
+assert guard.admit(2).kind == "heavy"
+assert type(guard.admit(2)) is guard.Decision
+assert mem_guard.admit(2).kind == "light"
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-W", "error", "-c", fixture, str(script.parent)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+
     def test_facade_classes_report_their_source(self):
         for name in ("RegistryError", "Journal", "Decision", "SwapEvidence", "LevelFile", "Probes"):
             with self.subTest(name=name):
@@ -468,6 +523,7 @@ else:
             hints = typing.get_type_hints(mem_guard.admit)
             self.assertIs(hints["return"], SimpleNamespace)
             self.assertEqual(hints["swap_evidence"], typing.Optional[str])
+            self.assertEqual(typing.get_type_hints(mem_guard.admit, vars(mem_guard)), hints)
         with mock.patch.object(mem_guard, "os", SimpleNamespace(PathLike=str)):
             self.assertIs(typing.get_type_hints(mem_guard.Journal.__init__)["path"], str)
             self.assertEqual(typing.get_type_hints(mem_guard.LevelFile.__init__)["path"], typing.Optional[str])
@@ -484,6 +540,7 @@ import sys
 
 sys.path.insert(0, sys.argv[1])
 import mem_guard
+import mem_guard_policy
 
 names = ("DEFAULTS", "GROUP_LABELS", "PRESSURE_LABEL", "_BOUNDS", "_RANK", "_ROUTE_ROLES", "_UNIT")
 original = {name: getattr(mem_guard, name).copy() for name in names}
@@ -492,6 +549,7 @@ for name in names:
 mem_guard.DEFAULTS["floor_gib"] = 0
 assert mem_guard.default_config()["floor_gib"] == 0
 importlib.reload(mem_guard)
+assert mem_guard.admit is mem_guard_policy.admit
 assert {name: getattr(mem_guard, name) for name in names} == original
 assert mem_guard.default_config()["floor_gib"] == original["DEFAULTS"]["floor_gib"]
 """

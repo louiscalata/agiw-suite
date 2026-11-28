@@ -51,10 +51,28 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
-_source_path = Path(__file__).resolve()
-_source_dir = _source_path.parent
-_import_spec = importlib.machinery.PathFinder.find_spec(__name__) if __name__ == "mem_guard" and __spec__ else None
-_canonical = bool(_import_spec and _import_spec.origin and Path(_import_spec.origin).resolve() == _source_path)
+
+@contextlib.contextmanager
+def _hook_startup(failure: str) -> Iterator[None]:
+    try:
+        yield
+    except (Exception, KeyboardInterrupt):
+        if __name__ != "__main__" or sys.argv[1:2] != ["hook"]:
+            raise
+        with contextlib.suppress(OSError):
+            sys.stderr.write(f"mem-guard: hook refused because {failure}\n")
+        raise SystemExit(2) from None
+
+
+with _hook_startup("the source path could not be resolved"):
+    _source_path = Path(__file__).resolve()
+    _source_dir = _source_path.parent
+    _canonical = __name__ == "mem_guard" and (
+        getattr(__spec__, "_initializing", False) or globals().get("_canonical", False)
+    )
+    if _canonical:
+        _import_spec = importlib.machinery.PathFinder.find_spec(__name__)
+        _canonical = bool(_import_spec and _import_spec.origin and Path(_import_spec.origin).resolve() == _source_path)
 
 
 class _GuardNamespace:
@@ -67,11 +85,14 @@ class _GuardNamespace:
             raise AttributeError(name) from None
 
 
+_guard = _GuardNamespace()
+
+
 @contextlib.contextmanager
 def _load_sibling(name: str) -> Iterator[Any]:
     """Share normal imports and keep by-path and script executions isolated."""
-    path = _source_dir / f"{name}.py"
-    try:
+    with _hook_startup(f"{name}.py could not be loaded"):
+        path = _source_dir / f"{name}.py"
         if _canonical:
             spec = importlib.util.find_spec(name)
             if spec is None or spec.origin is None or Path(spec.origin).resolve() != path.resolve():
@@ -80,15 +101,9 @@ def _load_sibling(name: str) -> Iterator[Any]:
         else:
             spec = importlib.util.spec_from_file_location(__name__, path)
             module = importlib.util.module_from_spec(spec)
-            module._guard = _GuardNamespace()
+            module._guard = _guard
             spec.loader.exec_module(module)
         yield module
-    except (Exception, KeyboardInterrupt):
-        if __name__ != "__main__" or sys.argv[1:2] != ["hook"]:
-            raise
-        with contextlib.suppress(OSError):
-            sys.stderr.write(f"mem-guard: hook refused because {name}.py could not be loaded\n")
-        raise SystemExit(2) from None
 
 
 with _load_sibling("mem_guard_common") as _common:
