@@ -1,0 +1,231 @@
+# Copyright 2026 Louis Calata
+# SPDX-License-Identifier: Apache-2.0
+"""Sync or check a vendored Nisi GitHub release."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import pathlib
+import re
+import shutil
+import stat
+import sys
+import tarfile
+import urllib.error
+import urllib.parse
+import urllib.request
+
+RELEASES = "https://github.com/louiscalata/nisi/releases"
+TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?")
+SHA256 = re.compile(r"[a-f0-9]{64}")
+PATH_PART = re.compile(r"[a-zA-Z0-9._-]+")
+DEVICE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", re.IGNORECASE)
+MANIFEST = "manifest.json"
+ROOT_ENTRIES = {MANIFEST, "package"}
+
+
+class ReleaseRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        url = urllib.parse.urlsplit(newurl)
+        if url.scheme != "https" or url.hostname not in {
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+        }:
+            raise ValueError("Unexpected GitHub release redirect")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download(url: str, limit: int) -> bytes:
+    try:
+        with urllib.request.build_opener(ReleaseRedirects()).open(url, timeout=30) as response:
+            return response.read(limit + 1)
+    except urllib.error.URLError as exc:
+        raise ValueError(f"Could not download {url}") from exc
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def unique_keys(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("Duplicate manifest key")
+        result[key] = value
+    return result
+
+
+def asset_url(tag: str, name: str) -> str:
+    return f"{RELEASES}/download/{tag}/{name}"
+
+
+def path_parts(name: str) -> list[str]:
+    parts = name.split("/")
+    if any(not PATH_PART.fullmatch(part) or part.endswith(".") or DEVICE.fullmatch(part) for part in parts):
+        raise ValueError(f"Unsafe package path: {name!r}")
+    return parts
+
+
+def parse_manifest(data: bytes) -> dict:
+    manifest = json.loads(data, object_pairs_hook=unique_keys)
+    if not isinstance(manifest, dict) or type(manifest.get("schema")) is not int or manifest["schema"] != 1:
+        raise ValueError("Expected a schema 1 manifest")
+    tag = "v" + manifest["version"]
+    if not TAG.fullmatch(tag) or manifest["name"] != "nisi":
+        raise ValueError("Invalid Nisi release identity")
+    if manifest["source_url"] != f"{RELEASES}/tag/{tag}" or manifest["archive_url"] != asset_url(
+        tag, f"nisi-{tag[1:]}.tgz"
+    ):
+        raise ValueError("Manifest URLs must match the Nisi GitHub release tag")
+    if type(manifest["archive_bytes"]) is not int or manifest["archive_bytes"] <= 0:
+        raise ValueError("Invalid archive size")
+    if not SHA256.fullmatch(manifest["archive_sha256"]) or not re.fullmatch(r"[a-f0-9]{40}", manifest["source_commit"]):
+        raise ValueError("Invalid archive hash or source commit")
+    if not all(isinstance(manifest[field], str) and manifest[field] for field in ("license", "node_requirement")):
+        raise ValueError("Invalid package metadata")
+    files = manifest["files"]
+    if not isinstance(files, dict) or not files:
+        raise ValueError("Expected package file hashes")
+    for name, expected in files.items():
+        path_parts(name)
+        if not SHA256.fullmatch(expected):
+            raise ValueError(f"Invalid file hash: {name}")
+    return manifest
+
+
+def mode(path: pathlib.Path) -> int:
+    metadata = path.lstat()
+    if getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return stat.S_IFLNK
+    return metadata.st_mode
+
+
+def regular_bytes(path: pathlib.Path) -> bytes:
+    if not stat.S_ISREG(mode(path)):
+        raise ValueError(f"Expected a regular file: {path.name}")
+    return path.read_bytes()
+
+
+def verify_files(directory: pathlib.Path, files: dict[str, str]) -> None:
+    if not stat.S_ISDIR(mode(directory)):
+        raise ValueError(f"Expected a package directory: {directory.name}")
+    actual = {entry.name: entry for entry in directory.iterdir()}
+    if actual.keys() != {name.split("/", 1)[0] for name in files}:
+        raise ValueError(f"Package entries differ from manifest: {directory.name}")
+    children: dict[str, dict[str, str]] = {}
+    for name, expected in files.items():
+        head, separator, tail = name.partition("/")
+        if separator:
+            children.setdefault(head, {})[tail] = expected
+        elif digest(regular_bytes(actual[head])) != expected:
+            raise ValueError(f"File hash mismatch: {actual[head]}")
+    for name, nested_files in children.items():
+        verify_files(actual[name], nested_files)
+
+
+def check(dest: pathlib.Path) -> dict:
+    if not stat.S_ISDIR(mode(dest)) or {entry.name for entry in dest.iterdir()} != ROOT_ENTRIES:
+        raise ValueError("Expected a vendor directory containing only manifest.json and package/")
+    manifest = parse_manifest(regular_bytes(dest / MANIFEST))
+    verify_files(dest / "package", manifest["files"])
+    return manifest
+
+
+def pinned_manifest(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
+    if dest.exists() and MANIFEST in {entry.name for entry in dest.iterdir()}:
+        current = parse_manifest(regular_bytes(dest / MANIFEST))
+        if tag == "v" + current["version"]:
+            return current
+    if archive is None:
+        data = download(asset_url(tag, MANIFEST), 65_536)
+        if len(data) > 65_536:
+            raise ValueError("Release manifest too large")
+    else:
+        data = regular_bytes(archive.with_name(MANIFEST))
+    manifest = parse_manifest(data)
+    if tag != "v" + manifest["version"]:
+        raise ValueError("Manifest version does not match --tag")
+    return manifest
+
+
+def unpack(data: bytes, stage: pathlib.Path, manifest: dict) -> None:
+    if len(data) != manifest["archive_bytes"] or digest(data) != manifest["archive_sha256"]:
+        raise ValueError("Archive size or SHA-256 mismatch")
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        for member in archive:
+            parts = path_parts(member.name)
+            if parts[0] != "package" or not (member.isdir() or (len(parts) > 1 and member.isfile())):
+                raise ValueError(f"Unexpected archive entry: {member.name!r}")
+            target = stage.joinpath(*parts)
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            if "/".join(parts[1:]) not in manifest["files"]:
+                raise ValueError(f"Unexpected archive file: {member.name!r}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(member) as source, target.open("xb") as output:
+                shutil.copyfileobj(source, output)
+
+
+def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
+    if not TAG.fullmatch(tag):
+        raise ValueError("Expected a release tag such as v0.3.2")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    work = dest.with_name(dest.name + ".sync")
+    work.mkdir()
+    stage, previous = work / "next", work / "previous"
+    published = False
+    try:
+        exists = dest.exists() or dest.is_symlink()
+        if exists and (not stat.S_ISDIR(mode(dest)) or {entry.name for entry in dest.iterdir()} - ROOT_ENTRIES):
+            raise ValueError("Expected a dedicated vendor destination")
+        manifest = pinned_manifest(tag, dest, archive)
+        data = (
+            download(manifest["archive_url"], manifest["archive_bytes"]) if archive is None else regular_bytes(archive)
+        )
+        stage.mkdir()
+        unpack(data, stage, manifest)
+        (stage / MANIFEST).write_bytes((json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        check(stage)
+        if exists:
+            dest.rename(previous)
+        try:
+            stage.rename(dest)
+            published = True
+        except OSError:
+            if exists:
+                previous.rename(dest)
+            raise
+    finally:
+        if published or not previous.exists():
+            shutil.rmtree(work)
+    return manifest
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    sync_args = commands.add_parser("sync")
+    sync_args.add_argument("--tag", required=True)
+    sync_args.add_argument("--archive", type=pathlib.Path)
+    check_args = commands.add_parser("check")
+    for command in (sync_args, check_args):
+        command.add_argument("--dest", type=pathlib.Path, required=True)
+    args = parser.parse_args()
+    try:
+        dest = args.dest.absolute()
+        manifest = sync(args.tag, dest, args.archive) if args.command == "sync" else check(dest)
+    except (OSError, EOFError, ValueError, TypeError, KeyError, tarfile.TarError) as exc:
+        sys.stderr.write(f"Nisi vendor {args.command} failed: {exc}\n")
+        return 1
+    sys.stdout.write(f"Nisi {manifest['version']} {args.command} passed ({len(manifest['files'])} files)\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
