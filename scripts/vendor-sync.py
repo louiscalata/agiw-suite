@@ -55,7 +55,7 @@ def unique_keys(items):
     result = {}
     for key, value in items:
         if key in result:
-            raise ValueError("Duplicate manifest key")
+            raise ValueError("Duplicate JSON key")
         result[key] = value
     return result
 
@@ -132,7 +132,13 @@ def check(dest: pathlib.Path) -> dict:
     if not stat.S_ISDIR(mode(dest)) or {entry.name for entry in dest.iterdir()} != ROOT_ENTRIES:
         raise ValueError("Expected a vendor directory containing only manifest.json and package/")
     manifest = parse_manifest(regular_bytes(dest / MANIFEST))
-    verify_files(dest / "package", manifest["files"])
+    if "package.json" not in manifest["files"]:
+        raise ValueError("Manifest must include package.json")
+    package = dest / "package"
+    verify_files(package, manifest["files"])
+    metadata = json.loads(regular_bytes(package / "package.json"), object_pairs_hook=unique_keys)
+    if not isinstance(metadata, dict) or any(metadata.get(key) != manifest[key] for key in ("name", "version")):
+        raise ValueError("package.json name or version does not match the manifest")
     return manifest
 
 
@@ -177,9 +183,11 @@ def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
         raise ValueError("Expected a release tag such as v0.3.2")
     dest.parent.mkdir(parents=True, exist_ok=True)
     work = dest.with_name(dest.name + ".sync")
-    work.mkdir()
     stage, previous = work / "next", work / "previous"
-    published = False
+    try:
+        work.mkdir()
+    except FileExistsError as exc:
+        raise ValueError(f"Sync workspace already exists: {work}. See the Nisi guide for recovery.") from exc
     try:
         exists = dest.exists() or dest.is_symlink()
         if exists and (not stat.S_ISDIR(mode(dest)) or {entry.name for entry in dest.iterdir()} - ROOT_ENTRIES):
@@ -194,16 +202,11 @@ def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
         check(stage)
         if exists:
             dest.rename(previous)
-        try:
-            stage.rename(dest)
-            published = True
-        except OSError:
-            if exists:
-                previous.rename(dest)
-            raise
+        stage.rename(dest)
     finally:
-        if published or not previous.exists():
-            shutil.rmtree(work)
+        if previous.exists() and not (dest.exists() or dest.is_symlink()):
+            previous.rename(dest)
+        shutil.rmtree(work)
     return manifest
 
 
