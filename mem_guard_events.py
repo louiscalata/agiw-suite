@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+if TYPE_CHECKING:
+    import mem_guard as _guard
 
 JOURNAL_MAX = 1 << 20
 
@@ -12,14 +15,19 @@ class Journal:
     """Append-only JSON lines (0600), rotated to `.1` at 1 MiB. Best effort: never raises."""
 
     def __init__(self, path: os.PathLike, clock: Optional[Callable[[], float]] = None, max_bytes: int = JOURNAL_MAX):
-        from mem_guard import Path, time
+        path_type = _guard.Path
+        time = _guard.time
 
-        self.path = Path(path)
+        self.path = path_type(path)
         self._clock = clock or time.time
         self._max = max_bytes
 
     def write(self, event: dict) -> bool:
-        from mem_guard import _debug_once, _ensure_private_dir, _write_all, json, os
+        _debug_once = _guard._debug_once
+        _ensure_private_dir = _guard._ensure_private_dir
+        _write_all = _guard._write_all
+        json = _guard.json
+        os = _guard.os
 
         try:
             _ensure_private_dir(self.path.parent)
@@ -48,22 +56,24 @@ class OsascriptNotifier:
     never interpolated into AppleScript source."""
 
     def __init__(self, runner: Optional[Callable[..., Any]] = None):
-        from mem_guard import subprocess
+        subprocess = _guard.subprocess
 
         self._runner = runner or subprocess.run
 
     @staticmethod
     def _arg(text: str, limit: int) -> str:
         # A leading dash could be read as an osascript option; strip it.
-        from mem_guard import _clean_text
+        _clean_text = _guard._clean_text
 
         return _clean_text(text, limit).lstrip("- ") or "(no text)"
 
     def __call__(self, title: str, body: str) -> bool:
-        from mem_guard import _APPLESCRIPT, _debug_once, subprocess
+        _applescript = _guard._APPLESCRIPT
+        _debug_once = _guard._debug_once
+        subprocess = _guard.subprocess
 
         args = ["/usr/bin/osascript"]
-        for line in _APPLESCRIPT:
+        for line in _applescript:
             args += ["-e", line]
         args += [self._arg(title, 80), self._arg(body, 400)]
         try:
@@ -79,13 +89,14 @@ class BackgroundNotifier:
     timeout) never blocks the monitor's sampler. At most two notifications are in flight."""
 
     def __init__(self, notifier: Callable[[str, str], Any]):
-        from mem_guard import threading
+        threading = _guard.threading
 
         self._notifier = notifier
         self._slots = threading.BoundedSemaphore(2)
 
     def __call__(self, title: str, body: str) -> bool:
-        from mem_guard import _debug_once, threading
+        _debug_once = _guard._debug_once
+        threading = _guard.threading
 
         if not self._slots.acquire(blocking=False):
             return False

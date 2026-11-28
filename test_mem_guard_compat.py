@@ -260,23 +260,41 @@ import importlib.util
 import sys
 
 original_path = sys.path[:]
-spec = importlib.util.spec_from_file_location("mem_guard", sys.argv[1])
-guard = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = guard
-spec.loader.exec_module(guard)
-assert sys.path == original_path
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, sys.argv[1])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    assert sys.path == original_path
+    return module
+
+canonical = load("mem_guard") if sys.argv[2] == "with canonical" else None
+guard = load("isolated_guard")
 guard.HEAVY_BYTES = 1
 assert guard.admit(2).kind == "heavy"
+assert guard.admit(10**400).needBytes == 1
+guard.PRESSURE_LABEL = {1: "normal"}
+probe = guard.Probes(sysctl=lambda _name, _size: (2).to_bytes(4, sys.byteorder))
+assert probe.pressure() is None
+if canonical is None:
+    assert "mem_guard" not in sys.modules
+else:
+    assert sys.modules["mem_guard"] is canonical
+    assert canonical.admit(2).kind == "light"
+    assert guard.admit(2).kind == "heavy"
 """
-        result = subprocess.run(
-            [sys.executable, "-I", "-B", "-W", "error", "-c", fixture, str(script)],
-            cwd=script.parent,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, "")
+        for mode in ("without canonical", "with canonical"):
+            with self.subTest(mode=mode):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-B", "-W", "error", "-c", fixture, str(script), mode],
+                    cwd=script.parent,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
 
     def test_script_dispatch_uses_and_restores_its_own_module_binding(self):
         def parse_with_fixture(_parser, _argv):

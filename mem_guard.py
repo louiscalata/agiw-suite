@@ -31,6 +31,7 @@ import contextlib
 import dataclasses
 import errno as errno
 import fcntl
+import importlib.util
 import json
 import logging
 import math
@@ -48,114 +49,146 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
-_source_dir = str(Path(__file__).resolve().parent)
-_add_source_dir = _source_dir not in sys.path
-if _add_source_dir:
-    sys.path.insert(0, _source_dir)
+_source_dir = Path(__file__).resolve().parent
 
-try:
-    from mem_guard_common import (  # noqa: F401
-        _PID_MAX,
-        GiB,
-        RegistryError,
-        _bytes_or_none,
-        _clean_text,
-        _dumps,
-        _ensure_private_dir,
-        _int_in,
-        _number_in,
-        _read_small_json,
-        _write_all,
-        _write_file,
-        gb,
-    )
-    from mem_guard_consumers import (  # noqa: F401
-        _BROWSER_TOKENS,
-        _LLM_TOKENS,
-        _ROUTE_LIVE_TAG,
-        _ROUTE_ROLES,
-        _ROUTE_STOP,
-        _ROUTE_SWITCH,
-        GROUP_LABELS,
-        _group_rows,
-        _loaded_mac_models,
-        _loaded_model_ids,
-        _route_candidates,
-        _route_roles,
-        _weight,
-        decorate_consumers,
-        describe_consumer,
-        group_consumers,
-        group_of,
-        suggestions,
-    )
-    from mem_guard_events import (  # noqa: F401
-        _APPLESCRIPT,
-        JOURNAL_MAX,
-        BackgroundNotifier,
-        Journal,
-        OsascriptNotifier,
-    )
-    from mem_guard_policy import (  # noqa: F401
-        _BOUNDS,
-        _RANK,
-        CONFIG_MAX,
-        DEFAULTS,
-        HEAVY_BYTES,
-        PRESSURE_LABEL,
-        SWAP_TREND_MAX_AGE_SECONDS,
-        SWAP_TREND_MAX_SECONDS,
-        SWAP_TREND_MAX_SWAPINS_BYTES,
-        SWAP_TREND_MIN_AVAILABLE_PERCENT,
-        SWAP_TREND_MIN_SECONDS,
-        SWAP_TREND_MIN_VM_FREE_GIB,
-        Decision,
-        SwapEvidence,
-        _admit,
-        _cfg,
-        _kind_and_need,
-        _quiet_swap_evidence,
-        _rule_available,
-        _rule_compressor,
-        _rule_pressure,
-        _rule_swap,
-        _rule_vm_free,
-        _source_reason,
-        _swap_only_tight,
-        _swap_sample_eligible,
-        admit,
-        classify,
-        default_config,
-        load_config,
-    )
-    from mem_guard_probes import (  # noqa: F401
-        _LEVEL_FIELDS,
-        _MEMORY_PRESSURE,
-        _PROC_PIDPATHINFO_MAXSIZE,
-        _PROC_PIDT_SHORTBSDINFO,
-        _PROC_PIDTBSDINFO,
-        _PS_ROW,
-        _SWAP_TEXT,
-        _UNIT,
-        _VM_LINE,
-        _VM_PAGE,
-        LEVEL_FILE_MAX,
-        SSTOP,
-        STATE_KEYS,
-        VM_PATH,
-        LevelFile,
-        LibProc,
-        Probes,
-        _level_fields,
-        parse_ps,
-        parse_simctl_booted,
-        parse_swapusage_text,
-        parse_vm_stat,
-        parse_xsw_usage,
-    )
-finally:
-    if _add_source_dir:
-        sys.path.pop(0)
+
+class _GuardNamespace:
+    """Read live bindings from this execution of the facade."""
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+def _load_sibling(name: str):
+    """Load a fresh sibling whose runtime dependencies belong to this facade."""
+    persistent = __spec__ is not None and __name__ != "__main__"
+    if persistent:
+        module_name = name if __name__ == "mem_guard" else f"{__name__}_{name}"
+    else:
+        module_name = f"_mem_guard_{id(globals()):x}_{name}"
+    spec = importlib.util.spec_from_file_location(module_name, _source_dir / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    module._guard = _GuardNamespace()
+    previous = sys.modules.get(module_name)
+    sys.modules[module_name] = module
+    loaded = False
+    try:
+        spec.loader.exec_module(module)
+        loaded = True
+        return module
+    finally:
+        if not (persistent and loaded):
+            if previous is None:
+                del sys.modules[module_name]
+            else:
+                sys.modules[module_name] = previous
+
+
+_common = _load_sibling("mem_guard_common")
+_PID_MAX = _common._PID_MAX
+GiB = _common.GiB
+RegistryError = _common.RegistryError
+_bytes_or_none = _common._bytes_or_none
+_clean_text = _common._clean_text
+_dumps = _common._dumps
+_ensure_private_dir = _common._ensure_private_dir
+_int_in = _common._int_in
+_number_in = _common._number_in
+_read_small_json = _common._read_small_json
+_write_all = _common._write_all
+_write_file = _common._write_file
+gb = _common.gb
+
+
+_consumers = _load_sibling("mem_guard_consumers")
+_BROWSER_TOKENS = _consumers._BROWSER_TOKENS
+_LLM_TOKENS = _consumers._LLM_TOKENS
+_ROUTE_LIVE_TAG = _consumers._ROUTE_LIVE_TAG
+_ROUTE_ROLES = _consumers._ROUTE_ROLES
+_ROUTE_STOP = _consumers._ROUTE_STOP
+_ROUTE_SWITCH = _consumers._ROUTE_SWITCH
+GROUP_LABELS = _consumers.GROUP_LABELS
+_group_rows = _consumers._group_rows
+_loaded_mac_models = _consumers._loaded_mac_models
+_loaded_model_ids = _consumers._loaded_model_ids
+_route_candidates = _consumers._route_candidates
+_route_roles = _consumers._route_roles
+_weight = _consumers._weight
+decorate_consumers = _consumers.decorate_consumers
+describe_consumer = _consumers.describe_consumer
+group_consumers = _consumers.group_consumers
+group_of = _consumers.group_of
+suggestions = _consumers.suggestions
+
+
+_events = _load_sibling("mem_guard_events")
+_APPLESCRIPT = _events._APPLESCRIPT
+JOURNAL_MAX = _events.JOURNAL_MAX
+BackgroundNotifier = _events.BackgroundNotifier
+Journal = _events.Journal
+OsascriptNotifier = _events.OsascriptNotifier
+
+
+_policy = _load_sibling("mem_guard_policy")
+_BOUNDS = _policy._BOUNDS
+_RANK = _policy._RANK
+CONFIG_MAX = _policy.CONFIG_MAX
+DEFAULTS = _policy.DEFAULTS
+HEAVY_BYTES = _policy.HEAVY_BYTES
+PRESSURE_LABEL = _policy.PRESSURE_LABEL
+SWAP_TREND_MAX_AGE_SECONDS = _policy.SWAP_TREND_MAX_AGE_SECONDS
+SWAP_TREND_MAX_SECONDS = _policy.SWAP_TREND_MAX_SECONDS
+SWAP_TREND_MAX_SWAPINS_BYTES = _policy.SWAP_TREND_MAX_SWAPINS_BYTES
+SWAP_TREND_MIN_AVAILABLE_PERCENT = _policy.SWAP_TREND_MIN_AVAILABLE_PERCENT
+SWAP_TREND_MIN_SECONDS = _policy.SWAP_TREND_MIN_SECONDS
+SWAP_TREND_MIN_VM_FREE_GIB = _policy.SWAP_TREND_MIN_VM_FREE_GIB
+Decision = _policy.Decision
+SwapEvidence = _policy.SwapEvidence
+_admit = _policy._admit
+_cfg = _policy._cfg
+_kind_and_need = _policy._kind_and_need
+_quiet_swap_evidence = _policy._quiet_swap_evidence
+_rule_available = _policy._rule_available
+_rule_compressor = _policy._rule_compressor
+_rule_pressure = _policy._rule_pressure
+_rule_swap = _policy._rule_swap
+_rule_vm_free = _policy._rule_vm_free
+_source_reason = _policy._source_reason
+_swap_only_tight = _policy._swap_only_tight
+_swap_sample_eligible = _policy._swap_sample_eligible
+admit = _policy.admit
+classify = _policy.classify
+default_config = _policy.default_config
+load_config = _policy.load_config
+
+
+_probes = _load_sibling("mem_guard_probes")
+_LEVEL_FIELDS = _probes._LEVEL_FIELDS
+_MEMORY_PRESSURE = _probes._MEMORY_PRESSURE
+_PROC_PIDPATHINFO_MAXSIZE = _probes._PROC_PIDPATHINFO_MAXSIZE
+_PROC_PIDT_SHORTBSDINFO = _probes._PROC_PIDT_SHORTBSDINFO
+_PROC_PIDTBSDINFO = _probes._PROC_PIDTBSDINFO
+_PS_ROW = _probes._PS_ROW
+_SWAP_TEXT = _probes._SWAP_TEXT
+_UNIT = _probes._UNIT
+_VM_LINE = _probes._VM_LINE
+_VM_PAGE = _probes._VM_PAGE
+LEVEL_FILE_MAX = _probes.LEVEL_FILE_MAX
+SSTOP = _probes.SSTOP
+STATE_KEYS = _probes.STATE_KEYS
+VM_PATH = _probes.VM_PATH
+LevelFile = _probes.LevelFile
+LibProc = _probes.LibProc
+Probes = _probes.Probes
+_level_fields = _probes._level_fields
+parse_ps = _probes.parse_ps
+parse_simctl_booted = _probes.parse_simctl_booted
+parse_swapusage_text = _probes.parse_swapusage_text
+parse_vm_stat = _probes.parse_vm_stat
+parse_xsw_usage = _probes.parse_xsw_usage
 
 
 LEVELS = ("ok", "watch", "tight", "critical")

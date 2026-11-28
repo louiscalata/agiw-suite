@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Optional
+
+if TYPE_CHECKING:
+    import mem_guard as _guard
 
 GROUP_LABELS = {
     "ios-simulator": "iOS Simulators",
@@ -16,19 +19,20 @@ _BROWSER_TOKENS = ("safari", "webkit", "chrome", "firefox")
 
 
 def group_of(comm: str) -> str:
-    from mem_guard import _BROWSER_TOKENS, _LLM_TOKENS
+    _browser_tokens = _guard._BROWSER_TOKENS
+    _llm_tokens = _guard._LLM_TOKENS
 
     low = comm.lower()
     base = low.rsplit("/", 1)[-1]
     if "/coresimulator/" in low:
         return "ios-simulator"
-    if base == "lms" or any(token in low for token in _LLM_TOKENS):
+    if base == "lms" or any(token in low for token in _llm_tokens):
         return "llm-server"
     if "codex" in low:
         return "codex"
     if "claude" in low:
         return "claude"
-    if any(token in low for token in _BROWSER_TOKENS):
+    if any(token in low for token in _browser_tokens):
         return "browser"
     return "other"
 
@@ -38,7 +42,7 @@ def _weight(row: dict) -> int:
 
 
 def _loaded_model_ids(models: Optional[Iterable[dict]]) -> list[str]:
-    from mem_guard import _clean_text
+    _clean_text = _guard._clean_text
 
     ids = []
     for model in models or []:
@@ -57,7 +61,7 @@ def _loaded_model_ids(models: Optional[Iterable[dict]]) -> list[str]:
 def _loaded_mac_models(models: Iterable[dict]) -> tuple[int, Optional[int]]:
     """(count, total sizeBytes) of the loaded Mac models. The total is None when any of them has no
     valid size: LM Studio inventory file sizes, never a measured amount of memory."""
-    from mem_guard import _bytes_or_none
+    _bytes_or_none = _guard._bytes_or_none
 
     count, total = 0, 0
     for model in models or []:
@@ -83,7 +87,8 @@ def group_consumers(
 ) -> list[dict]:
     """Processes grouped into named consumers, largest first. residentBytes is approximate:
     shared pages are counted once per process."""
-    from mem_guard import _group_rows, decorate_consumers
+    _group_rows = _guard._group_rows
+    decorate_consumers = _guard.decorate_consumers
 
     return decorate_consumers(
         _group_rows(rows, top_other), models=models, simulators=simulators, gpu_alloc_bytes=gpu_alloc_bytes
@@ -106,7 +111,10 @@ def decorate_consumers(
     allocation there: IOGPU's allocated figure counts every app on the Mac, not the server. Without
     a model list (the CLI and the hook) it keeps that Mac-wide allocation as gpuAllocBytes, which
     describe_consumer labels as the whole Mac's."""
-    from mem_guard import _bytes_or_none, _loaded_mac_models, _loaded_model_ids, _weight
+    _bytes_or_none = _guard._bytes_or_none
+    _loaded_mac_models = _guard._loaded_mac_models
+    _loaded_model_ids = _guard._loaded_model_ids
+    _weight = _guard._weight
 
     out = []
     for source in base:
@@ -130,7 +138,10 @@ def decorate_consumers(
 
 
 def _group_rows(rows: list[tuple[int, int, str]], top_other: int = 3) -> list[dict]:
-    from mem_guard import GROUP_LABELS, _clean_text, _weight, group_of
+    group_labels = _guard.GROUP_LABELS
+    _clean_text = _guard._clean_text
+    _weight = _guard._weight
+    group_of = _guard.group_of
 
     groups: dict[str, dict] = {}
     others: dict[str, dict] = {}
@@ -141,7 +152,7 @@ def _group_rows(rows: list[tuple[int, int, str]], top_other: int = 3) -> list[di
             row = others.setdefault(name, {"group": "other", "label": name, "residentBytes": 0, "processCount": 0})
         else:
             row = groups.setdefault(
-                group, {"group": group, "label": GROUP_LABELS[group], "residentBytes": 0, "processCount": 0}
+                group, {"group": group, "label": group_labels[group], "residentBytes": 0, "processCount": 0}
             )
         row["residentBytes"] += rss
         row["processCount"] += 1
@@ -150,7 +161,9 @@ def _group_rows(rows: list[tuple[int, int, str]], top_other: int = 3) -> list[di
 
 
 def describe_consumer(row: dict) -> str:
-    from mem_guard import _bytes_or_none, _int_in, gb
+    _bytes_or_none = _guard._bytes_or_none
+    _int_in = _guard._int_in
+    gb = _guard.gb
 
     text = f"{row.get('label')} about {gb(row.get('residentBytes'))}"
     count = _int_in(row.get("loadedModelCount"), 1, 1 << 16)
@@ -171,13 +184,14 @@ _ROUTE_SWITCH = "Mac edit routes switch to another loaded model"
 
 def _route_roles(route_pair: Any) -> dict[str, str]:
     """{casefolded model id: 'author' | 'reviewer'} from a route_pair mapping; anything else is dropped."""
-    from mem_guard import _ROUTE_ROLES, _clean_text
+    route_role_labels = _guard._ROUTE_ROLES
+    _clean_text = _guard._clean_text
 
     roles: dict[str, str] = {}
     if isinstance(route_pair, dict):
         for name, role in route_pair.items():
             key = _clean_text(name, 120).casefold()
-            if key and isinstance(role, str) and role in _ROUTE_ROLES:
+            if key and isinstance(role, str) and role in route_role_labels:
                 roles[key] = role
     return roles
 
@@ -218,17 +232,15 @@ def suggestions(
     tip instead says that unloading can stop it, and those tips come last. The paused-jobs note is
     always last. With no route context the output is the plain size order (the CLI, the hook and
     check())."""
-    from mem_guard import (
-        _ROUTE_LIVE_TAG,
-        _ROUTE_ROLES,
-        _ROUTE_STOP,
-        _ROUTE_SWITCH,
-        _bytes_or_none,
-        _clean_text,
-        _route_candidates,
-        _route_roles,
-        _weight,
-    )
+    _route_live_tag = _guard._ROUTE_LIVE_TAG
+    route_role_labels = _guard._ROUTE_ROLES
+    _route_stop = _guard._ROUTE_STOP
+    _route_switch = _guard._ROUTE_SWITCH
+    _bytes_or_none = _guard._bytes_or_none
+    _clean_text = _guard._clean_text
+    _route_candidates = _guard._route_candidates
+    _route_roles = _guard._route_roles
+    _weight = _guard._weight
 
     roles = _route_roles(route_pair)
     untagged: list[tuple[int, str]] = []
@@ -250,11 +262,11 @@ def suggestions(
                 text = f"Unload idle model {name} from the monitor"
                 role = roles.get(name.casefold())
                 if route_live:
-                    tagged.append((size, text + _ROUTE_LIVE_TAG))
+                    tagged.append((size, text + _route_live_tag))
                 elif role:
                     remaining = _route_candidates(other for other in models or [] if other is not model)
-                    effect = _ROUTE_SWITCH if len(remaining) >= 2 else _ROUTE_STOP
-                    tagged.append((size, f"{text} ({_ROUTE_ROLES[role]}: {effect})"))
+                    effect = _route_switch if len(remaining) >= 2 else _route_stop
+                    tagged.append((size, f"{text} ({route_role_labels[role]}: {effect})"))
                 else:
                     untagged.append((size, text))
     untagged.sort(key=lambda item: item[0], reverse=True)

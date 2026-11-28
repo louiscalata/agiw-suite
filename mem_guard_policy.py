@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 import os
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-from mem_guard_common import GiB
+if TYPE_CHECKING:
+    import mem_guard as _guard
+
+GiB = _guard.GiB
 
 _RANK = {"ok": 0, "watch": 1, "unknown": 1, "tight": 2, "critical": 3}
 PRESSURE_LABEL = {1: "normal", 2: "warning", 4: "critical"}
@@ -64,9 +67,9 @@ _BOUNDS = {
 
 
 def default_config() -> dict[str, Any]:
-    from mem_guard import DEFAULTS
+    defaults = _guard.DEFAULTS
 
-    cfg = dict(DEFAULTS)
+    cfg = dict(defaults)
     cfg["notes"] = []
     return cfg
 
@@ -75,24 +78,22 @@ def load_config(path: Optional[os.PathLike] = None, *, uid: Optional[int] = None
     """Defaults overlaid with the user's config file. Unknown keys are ignored, out-of-range
     values keep their default, and a file that is not a small regular file owned by the user
     is ignored as a whole; each of those adds a note that classify() reports as a reason."""
-    from mem_guard import (
-        _BOUNDS,
-        CONFIG_MAX,
-        CONFIG_PATH,
-        DEFAULTS,
-        Path,
-        _clean_text,
-        _number_in,
-        default_config,
-        errno,
-        json,
-        os,
-        stat,
-    )
+    _bounds = _guard._BOUNDS
+    config_max = _guard.CONFIG_MAX
+    config_path = _guard.CONFIG_PATH
+    defaults = _guard.DEFAULTS
+    path_type = _guard.Path
+    _clean_text = _guard._clean_text
+    _number_in = _guard._number_in
+    default_config = _guard.default_config
+    errno = _guard.errno
+    json = _guard.json
+    os = _guard.os
+    stat = _guard.stat
 
     cfg = default_config()
     notes: list[str] = cfg["notes"]
-    target = Path(path) if path is not None else CONFIG_PATH
+    target = path_type(path) if path is not None else config_path
     owner = os.getuid() if uid is None else uid
     try:
         fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
@@ -108,15 +109,15 @@ def load_config(path: Optional[os.PathLike] = None, *, uid: Optional[int] = None
             raise ValueError("not a regular file")
         if info.st_uid != owner:
             raise ValueError("not owned by you")
-        if info.st_size > CONFIG_MAX:
+        if info.st_size > config_max:
             raise ValueError("larger than 16 KiB")
         data = b""
-        while len(data) <= CONFIG_MAX:
-            part = os.read(fd, CONFIG_MAX + 1 - len(data))
+        while len(data) <= config_max:
+            part = os.read(fd, config_max + 1 - len(data))
             if not part:
                 break
             data += part
-        if len(data) > CONFIG_MAX:
+        if len(data) > config_max:
             raise ValueError("larger than 16 KiB")
         raw = json.loads(data.decode("utf-8"))
         if not isinstance(raw, dict):
@@ -128,15 +129,15 @@ def load_config(path: Optional[os.PathLike] = None, *, uid: Optional[int] = None
     finally:
         os.close(fd)
     for key, value in raw.items():
-        if key not in DEFAULTS:
+        if key not in defaults:
             continue
-        if isinstance(DEFAULTS[key], bool):
+        if isinstance(defaults[key], bool):
             if type(value) is bool:
                 cfg[key] = value
             else:
                 notes.append(f"config value {key} ignored")
             continue
-        low, high = _BOUNDS[key]
+        low, high = _bounds[key]
         number = _number_in(value, low, high)
         if number is None:
             notes.append(f"config value {key} ignored (out of range)")
@@ -146,7 +147,7 @@ def load_config(path: Optional[os.PathLike] = None, *, uid: Optional[int] = None
 
 
 def _cfg(cfg: Optional[dict]) -> dict[str, Any]:
-    from mem_guard import default_config
+    default_config = _guard.default_config
 
     if not cfg:
         return default_config()
@@ -167,14 +168,12 @@ class SwapEvidence:
 
 def _swap_sample_eligible(state: Any, cfg: dict) -> bool:
     """A kernel sample with ample signals; availability is not free physical bytes."""
-    from mem_guard import (
-        SWAP_TREND_MIN_AVAILABLE_PERCENT,
-        SWAP_TREND_MIN_VM_FREE_GIB,
-        GiB,
-        _bytes_or_none,
-        _int_in,
-        _number_in,
-    )
+    swap_trend_min_available_percent = _guard.SWAP_TREND_MIN_AVAILABLE_PERCENT
+    swap_trend_min_vm_free_gib = _guard.SWAP_TREND_MIN_VM_FREE_GIB
+    gib = _guard.GiB
+    _bytes_or_none = _guard._bytes_or_none
+    _int_in = _guard._int_in
+    _number_in = _guard._number_in
 
     if not isinstance(state, dict) or state.get("levelSource") != "sysctl":
         return False
@@ -188,8 +187,8 @@ def _swap_sample_eligible(state: Any, cfg: dict) -> bool:
         or swap is None
         or avail is None
         or vm_free is None
-        or avail < max(SWAP_TREND_MIN_AVAILABLE_PERCENT, cfg["watch_available_percent"])
-        or vm_free < max(SWAP_TREND_MIN_VM_FREE_GIB, 2 * cfg["critical_vm_free_gib"]) * GiB
+        or avail < max(swap_trend_min_available_percent, cfg["watch_available_percent"])
+        or vm_free < max(swap_trend_min_vm_free_gib, 2 * cfg["critical_vm_free_gib"]) * gib
     ):
         return False
     fraction = swap / ram
@@ -203,7 +202,8 @@ def _swap_sample_eligible(state: Any, cfg: dict) -> bool:
 
 
 def _swap_only_tight(state: dict, cfg: dict) -> bool:
-    from mem_guard import _swap_sample_eligible, classify
+    _swap_sample_eligible = _guard._swap_sample_eligible
+    classify = _guard.classify
 
     if not _swap_sample_eligible(state, cfg):
         return False
@@ -213,22 +213,20 @@ def _swap_only_tight(state: dict, cfg: dict) -> bool:
 
 
 def _quiet_swap_evidence(state: dict, cfg: dict, evidence: Any) -> bool:
-    from mem_guard import (
-        SWAP_TREND_MAX_AGE_SECONDS,
-        SWAP_TREND_MAX_SECONDS,
-        SWAP_TREND_MAX_SWAPINS_BYTES,
-        SWAP_TREND_MIN_SECONDS,
-        SwapEvidence,
-        _number_in,
-        _swap_only_tight,
-        _swap_sample_eligible,
-    )
+    swap_trend_max_age_seconds = _guard.SWAP_TREND_MAX_AGE_SECONDS
+    swap_trend_max_seconds = _guard.SWAP_TREND_MAX_SECONDS
+    swap_trend_max_swapins_bytes = _guard.SWAP_TREND_MAX_SWAPINS_BYTES
+    swap_trend_min_seconds = _guard.SWAP_TREND_MIN_SECONDS
+    evidence_type = _guard.SwapEvidence
+    _number_in = _guard._number_in
+    _swap_only_tight = _guard._swap_only_tight
+    _swap_sample_eligible = _guard._swap_sample_eligible
 
     if (
-        not isinstance(evidence, SwapEvidence)
+        not isinstance(evidence, evidence_type)
         or evidence.second is not state
-        or _number_in(evidence.windowSeconds, SWAP_TREND_MIN_SECONDS, SWAP_TREND_MAX_SECONDS) is None
-        or _number_in(evidence.ageSeconds, 0, SWAP_TREND_MAX_AGE_SECONDS) is None
+        or _number_in(evidence.windowSeconds, swap_trend_min_seconds, swap_trend_max_seconds) is None
+        or _number_in(evidence.ageSeconds, 0, swap_trend_max_age_seconds) is None
         or not _swap_sample_eligible(evidence.first, cfg)
         or not _swap_only_tight(state, cfg)
         or evidence.first["ramBytes"] != state["ramBytes"]
@@ -240,7 +238,7 @@ def _quiet_swap_evidence(state: dict, cfg: dict, evidence: Any) -> bool:
         return False
     swapins = second["swapInBytes"] - first["swapInBytes"]
     swapouts = second["swapOutBytes"] - first["swapOutBytes"]
-    return 0 <= swapins <= SWAP_TREND_MAX_SWAPINS_BYTES and swapouts == 0
+    return 0 <= swapins <= swap_trend_max_swapins_bytes and swapouts == 0
 
 
 def _rule_pressure(pressure: Optional[int], hits: dict) -> None:
@@ -264,7 +262,8 @@ def _rule_available(avail: Optional[float], cfg: dict, hits: dict) -> None:
 def _rule_swap(
     swap: Optional[int], ram: Optional[int], s: dict, cfg: dict, swap_evidence: Optional[SwapEvidence], hits: dict
 ) -> None:
-    from mem_guard import _quiet_swap_evidence, gb
+    _quiet_swap_evidence = _guard._quiet_swap_evidence
+    gb = _guard.gb
 
     if swap is not None and ram:
         fraction = swap / ram
@@ -288,7 +287,7 @@ def _rule_compressor(
     cfg: dict,
     hits: dict,
 ) -> None:
-    from mem_guard import gb
+    gb = _guard.gb
 
     if compressed is not None and ram:
         fraction = compressed / ram
@@ -308,14 +307,15 @@ def _rule_compressor(
 
 
 def _rule_vm_free(vm_free: Optional[int], cfg: dict, hits: dict) -> None:
-    from mem_guard import GiB, gb
+    gib = _guard.GiB
+    gb = _guard.gb
 
-    if vm_free is not None and vm_free < cfg["critical_vm_free_gib"] * GiB:
+    if vm_free is not None and vm_free < cfg["critical_vm_free_gib"] * gib:
         hits["critical"].append(f"VM volume has only {gb(vm_free)} free")
 
 
 def _source_reason(s: dict, level: str, reasons: list[str]) -> None:
-    from mem_guard import _number_in
+    _number_in = _guard._number_in
 
     source = s.get("levelSource")
     if level != "unknown" and source == "level-file":
@@ -338,24 +338,22 @@ def classify(
     """(level, reasons): ok < watch < tight < critical, or 'unknown' when neither the kernel's
     pressure level nor its available percentage is readable. Missing inputs never raise the
     level by themselves."""
-    from mem_guard import (
-        PRESSURE_LABEL,
-        _bytes_or_none,
-        _cfg,
-        _int_in,
-        _number_in,
-        _rule_available,
-        _rule_compressor,
-        _rule_pressure,
-        _rule_swap,
-        _rule_vm_free,
-        _source_reason,
-    )
+    pressure_label = _guard.PRESSURE_LABEL
+    _bytes_or_none = _guard._bytes_or_none
+    _cfg = _guard._cfg
+    _int_in = _guard._int_in
+    _number_in = _guard._number_in
+    _rule_available = _guard._rule_available
+    _rule_compressor = _guard._rule_compressor
+    _rule_pressure = _guard._rule_pressure
+    _rule_swap = _guard._rule_swap
+    _rule_vm_free = _guard._rule_vm_free
+    _source_reason = _guard._source_reason
 
     cfg = _cfg(cfg)
     s = state if isinstance(state, dict) else {}
     pressure = _int_in(s.get("pressure"), 1, 4)
-    pressure = pressure if pressure in PRESSURE_LABEL else None
+    pressure = pressure if pressure in pressure_label else None
     avail = _number_in(s.get("availablePercent"), 0, 100)
     ram = _int_in(s.get("ramBytes"), 1, 1 << 52)
     swap = _bytes_or_none(s.get("swapUsedBytes"))
@@ -391,19 +389,20 @@ class Decision:
     suggestion: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
-        from mem_guard import dataclasses
+        dataclasses = _guard.dataclasses
 
         return dataclasses.asdict(self)
 
 
 def _kind_and_need(need_bytes: Any, kind: Optional[str]) -> tuple[str, int]:
-    from mem_guard import HEAVY_BYTES, _number_in
+    heavy_bytes = _guard.HEAVY_BYTES
+    _number_in = _guard._number_in
 
     need = _number_in(need_bytes, 0, float(1 << 50))
     if need is None:
-        return "heavy", HEAVY_BYTES  # an unknown size is treated as heavy work
+        return "heavy", heavy_bytes  # an unknown size is treated as heavy work
     size = int(need)
-    derived = "heavy" if size >= HEAVY_BYTES else "light"
+    derived = "heavy" if size >= heavy_bytes else "light"
     # An explicit kind wins only when it is stricter than the size implies.
     return ("heavy" if kind == "heavy" else derived), size
 
@@ -418,39 +417,53 @@ def admit(
 ) -> Decision:
     """May this work start? Never raises: on any internal failure light work is admitted
     (fail-open) and heavy work refused (fail-closed)."""
-    from mem_guard import HEAVY_BYTES, Decision, _admit, _cfg, _debug_once, _kind_and_need, gb
+    heavy_bytes = _guard.HEAVY_BYTES
+    decision_type = _guard.Decision
+    _admit = _guard._admit
+    _cfg = _guard._cfg
+    _debug_once = _guard._debug_once
+    _kind_and_need = _guard._kind_and_need
+    gb = _guard.gb
 
     try:
         return _admit(need_bytes, kind, state or {}, _cfg(cfg), swap_evidence)
     except Exception as exc:  # noqa: BLE001 - admit() must never raise; fail-open light, fail-closed heavy
         _debug_once("admit", exc)
-        k, need = ("heavy", HEAVY_BYTES)
+        k, need = ("heavy", heavy_bytes)
         try:
             k, need = _kind_and_need(need_bytes, kind)
         except Exception as exc:  # noqa: BLE001 - unclassifiable request keeps the heavy default (fail-closed)
             _debug_once("admit-kind", exc)
         if k == "light":
-            return Decision(True, "unknown", f"memory state unknown; light work ({gb(need)}) admitted", None, k, need)
-        return Decision(False, "unknown", f"memory state unknown; heavy work ({gb(need)}) refused", None, k, need)
+            return decision_type(
+                True, "unknown", f"memory state unknown; light work ({gb(need)}) admitted", None, k, need
+            )
+        return decision_type(False, "unknown", f"memory state unknown; heavy work ({gb(need)}) refused", None, k, need)
 
 
 def _admit(
     need_bytes: Any, kind: Optional[str], state: dict, cfg: dict, swap_evidence: Optional[SwapEvidence] = None
 ) -> Decision:
-    from mem_guard import Decision, GiB, _int_in, _kind_and_need, _number_in, classify, gb
+    decision_type = _guard.Decision
+    gib = _guard.GiB
+    _int_in = _guard._int_in
+    _kind_and_need = _guard._kind_and_need
+    _number_in = _guard._number_in
+    classify = _guard.classify
+    gb = _guard.gb
 
     k, need = _kind_and_need(need_bytes, kind)
     level, reasons = classify(state, cfg, swap_evidence=swap_evidence)
     ram = _int_in(state.get("ramBytes"), 1, 1 << 52)
     percent = _number_in(state.get("availablePercent"), 0, 100)
     available = int(percent * ram / 100) if percent is not None and ram else None
-    floor = max(cfg["floor_gib"] * GiB, cfg["floor_fraction"] * ram if ram else 0.0)
+    floor = max(cfg["floor_gib"] * gib, cfg["floor_fraction"] * ram if ram else 0.0)
     fits = available is not None and available - need >= floor
     what = f"{k} work ({gb(need)})"
     why = reasons[0] if reasons else level
 
-    def decide(allowed: bool, reason: str) -> Decision:
-        return Decision(allowed, level, reason, available, k, need)
+    def decide(allowed: bool, reason: str) -> decision_type:
+        return decision_type(allowed, level, reason, available, k, need)
 
     def headroom() -> str:
         return f"{gb(available)} available, {what} would leave {gb(max(0, available - need))} (floor {gb(floor)})"

@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    import mem_guard as _guard
 
 GiB = 1 << 30
 
 
 def gb(value: Optional[float]) -> str:
     """Bytes as 'N.N GB' (binary gigabytes, as Activity Monitor shows them)."""
-    from mem_guard import GiB
+    gib = _guard.GiB
 
-    return "?" if value is None else f"{value / GiB:.1f} GB"
+    return "?" if value is None else f"{value / gib:.1f} GB"
 
 
 def _clean_text(value: Any, limit: int) -> str:
@@ -28,7 +31,7 @@ def _int_in(value: Any, low: int, high: int) -> Optional[int]:
 
 
 def _number_in(value: Any, low: float, high: float) -> Optional[float]:
-    from mem_guard import math
+    math = _guard.math
 
     if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
         return None
@@ -36,7 +39,7 @@ def _number_in(value: Any, low: float, high: float) -> Optional[float]:
 
 
 def _bytes_or_none(value: Any) -> Optional[int]:
-    from mem_guard import _int_in
+    _int_in = _guard._int_in
 
     return _int_in(value, 0, 1 << 52)
 
@@ -46,12 +49,14 @@ class RegistryError(Exception):
 
 
 def _ensure_private_dir(path: Path, uid: Optional[int] = None) -> None:
-    from mem_guard import RegistryError, os, stat
+    registry_error = _guard.RegistryError
+    os = _guard.os
+    stat = _guard.stat
 
     os.makedirs(path, mode=0o700, exist_ok=True)
     info = os.lstat(path)
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != (os.getuid() if uid is None else uid):
-        raise RegistryError(f"{path} is not a private directory owned by you")
+        raise registry_error(f"{path} is not a private directory owned by you")
     if stat.S_IMODE(info.st_mode) != 0o700:
         os.chmod(path, 0o700)
 
@@ -61,7 +66,9 @@ def _read_small_json(
 ) -> Any:
     """A small regular JSON file owned by `uid`, or None (missing, symlink, oversize, invalid).
     `inode`, when given, receives the file's inode number (to unlink exactly what was read)."""
-    from mem_guard import json, os, stat
+    json = _guard.json
+    os = _guard.os
+    stat = _guard.stat
 
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
@@ -85,7 +92,8 @@ def _read_small_json(
 
 def _write_all(fd: int, data: bytes) -> None:
     """os.write until every byte is written; a write that makes no progress (disk full) raises."""
-    from mem_guard import errno, os
+    errno = _guard.errno
+    os = _guard.os
 
     view = memoryview(data)
     while view:
@@ -96,7 +104,7 @@ def _write_all(fd: int, data: bytes) -> None:
 
 
 def _dumps(obj: Any) -> bytes:
-    from mem_guard import json
+    json = _guard.json
 
     return json.dumps(obj, allow_nan=False, sort_keys=True).encode("utf-8")
 
@@ -105,7 +113,12 @@ def _write_file(directory: Path, name: str, obj: Any, *, exclusive: bool) -> Non
     """Write via a private temp file that is read back and compared before it is installed;
     exclusive -> hard-link (fails if present), else os.replace. A short write (a full disk)
     raises and leaves the old file in place."""
-    from mem_guard import _dumps, _write_all, contextlib, errno, os, secrets
+    _dumps = _guard._dumps
+    _write_all = _guard._write_all
+    contextlib = _guard.contextlib
+    errno = _guard.errno
+    os = _guard.os
+    secrets = _guard.secrets
 
     data = _dumps(obj)
     tmp = directory / f".{name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"

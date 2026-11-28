@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from mem_guard_policy import DEFAULTS
+if TYPE_CHECKING:
+    import mem_guard as _guard
+
+DEFAULTS = _guard.DEFAULTS
 
 VM_PATH = "/System/Volumes/VM"
 
@@ -31,13 +34,14 @@ _VM_LINE = re.compile(r'^"?([A-Za-z][A-Za-z -]{0,60})"?:\s+(\d{1,20})\.?\s*$', r
 def parse_vm_stat(text: str, page_size: Optional[int] = None) -> dict[str, Optional[int]]:
     """vm_stat output -> page size, memory occupancy and cumulative swap I/O (unknown -> None).
     The header's page size wins; `page_size` (hw.pagesize) is the fallback."""
-    from mem_guard import _VM_LINE, _VM_PAGE
+    _vm_line = _guard._VM_LINE
+    _vm_page = _guard._VM_PAGE
 
-    header = _VM_PAGE.search(text or "")
+    header = _vm_page.search(text or "")
     page = int(header.group(1)) if header else page_size
     if type(page) is not int or page < 4096 or page > 65536 or page & (page - 1):
         raise ValueError("vm_stat page size missing or implausible")
-    pages = {name.strip(): int(count) for name, count in _VM_LINE.findall(text)}
+    pages = {name.strip(): int(count) for name, count in _vm_line.findall(text)}
 
     def as_bytes(name: str) -> Optional[int]:
         count = pages.get(name)
@@ -59,13 +63,14 @@ _UNIT = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
 
 def parse_swapusage_text(text: str) -> tuple[int, int]:
     """`sysctl -n vm.swapusage` text -> (totalBytes, usedBytes)."""
-    from mem_guard import _SWAP_TEXT, _UNIT
+    _swap_text = _guard._SWAP_TEXT
+    _unit = _guard._UNIT
 
-    match = _SWAP_TEXT.search(text or "")
+    match = _swap_text.search(text or "")
     if not match:
         raise ValueError("unrecognised vm.swapusage text")
-    total = int(round(float(match.group(1)) * _UNIT[match.group(2)]))
-    used = int(round(float(match.group(3)) * _UNIT[match.group(4)]))
+    total = int(round(float(match.group(1)) * _unit[match.group(2)]))
+    used = int(round(float(match.group(3)) * _unit[match.group(4)]))
     if not 0 <= used <= total + (1 << 20) or total > 1 << 50:
         raise ValueError("implausible swap numbers")
     return total, min(used, total)
@@ -73,7 +78,7 @@ def parse_swapusage_text(text: str) -> tuple[int, int]:
 
 def parse_xsw_usage(raw: bytes) -> tuple[int, int]:
     """struct xsw_usage {u64 total, u64 avail, u64 used, u32 pagesize, u32 encrypted} -> (total, used)."""
-    from mem_guard import struct
+    struct = _guard.struct
 
     if raw is None or len(raw) < 32:
         raise ValueError("short xsw_usage")
@@ -88,11 +93,11 @@ _PS_ROW = re.compile(r"^\s*(\d{1,10})\s+(\d{1,12})\s+(.+?)\s*$")
 
 def parse_ps(text: str) -> list[tuple[int, int, str]]:
     """`ps -axo pid=,rss=,comm=` -> [(pid, residentBytes, comm)] (rss is in KiB)."""
-    from mem_guard import _PS_ROW
+    _ps_row = _guard._PS_ROW
 
     rows = []
     for line in (text or "").splitlines()[:20000]:
-        match = _PS_ROW.match(line)
+        match = _ps_row.match(line)
         if match:
             rows.append((int(match.group(1)), int(match.group(2)) * 1024, match.group(3)))
     return rows
@@ -100,7 +105,8 @@ def parse_ps(text: str) -> list[tuple[int, int, str]]:
 
 def parse_simctl_booted(text: str) -> list[str]:
     """`xcrun simctl list devices booted -j` -> booted device names."""
-    from mem_guard import _clean_text, json
+    _clean_text = _guard._clean_text
+    json = _guard.json
 
     data = json.loads(text)
     names = []
@@ -187,10 +193,11 @@ class LibProc:
         self._ctypes, self._lib, self._Short, self._Bsd = ctypes, lib, Short, Bsd
 
     def _info(self, pid: int, flavor: int, struct_type: Any) -> tuple[str, Any]:
-        from mem_guard import _PID_MAX, errno
+        _pid_max = _guard._PID_MAX
+        errno = _guard.errno
 
         ctypes = self._ctypes
-        if type(pid) is not int or not 0 < pid <= _PID_MAX:
+        if type(pid) is not int or not 0 < pid <= _pid_max:
             return "gone", None
         info = struct_type()
         ctypes.set_errno(0)
@@ -217,27 +224,27 @@ class LibProc:
 
     def short(self, pid: int) -> tuple[str, Optional[tuple[int, int, int, int]]]:
         """(ppid, uid, pgid, status)."""
-        from mem_guard import _PROC_PIDT_SHORTBSDINFO
+        _proc_pidt_shortbsdinfo = _guard._PROC_PIDT_SHORTBSDINFO
 
-        state, info = self._info(pid, _PROC_PIDT_SHORTBSDINFO, self._Short)
+        state, info = self._info(pid, _proc_pidt_shortbsdinfo, self._Short)
         return state, ((info.ppid, info.uid, info.pgid, info.status) if info is not None else None)
 
     def bsd(self, pid: int) -> tuple[str, Optional[tuple[int, int, int, str]]]:
         """(ppid, uid, start time in epoch seconds, 16-character kernel comm)."""
-        from mem_guard import _PROC_PIDTBSDINFO
+        _proc_pidtbsdinfo = _guard._PROC_PIDTBSDINFO
 
-        state, info = self._info(pid, _PROC_PIDTBSDINFO, self._Bsd)
+        state, info = self._info(pid, _proc_pidtbsdinfo, self._Bsd)
         if info is None:
             return state, None
         return state, (info.ppid, info.uid, int(info.start_sec), info.comm.decode("utf-8", "replace"))
 
     def path(self, pid: int) -> Optional[str]:
         """The executable's path (proc_pidpath), or None."""
-        from mem_guard import _PROC_PIDPATHINFO_MAXSIZE
+        _proc_pidpathinfo_maxsize = _guard._PROC_PIDPATHINFO_MAXSIZE
 
         ctypes = self._ctypes
-        buf = ctypes.create_string_buffer(_PROC_PIDPATHINFO_MAXSIZE)
-        size = self._lib.proc_pidpath(pid, buf, _PROC_PIDPATHINFO_MAXSIZE)
+        buf = ctypes.create_string_buffer(_proc_pidpathinfo_maxsize)
+        size = self._lib.proc_pidpath(pid, buf, _proc_pidpathinfo_maxsize)
         if size <= 0:
             return None
         return buf.raw[:size].decode("utf-8", "replace")
@@ -263,25 +270,26 @@ class LevelFile:
         clock: Optional[Callable[[], float]] = None,
         uid: Optional[int] = None,
     ):
-        from mem_guard import STATE_ROOT, Path, os, time
+        state_root = _guard.STATE_ROOT
+        path_type = _guard.Path
+        os = _guard.os
+        time = _guard.time
 
-        self.path = Path(path) if path is not None else STATE_ROOT / "level.json"
+        self.path = path_type(path) if path is not None else state_root / "level.json"
         self.max_age = float(max_age)
         self._clock = clock or time.time
         self._uid = os.getuid() if uid is None else uid
 
     def write(self, state: Any) -> bool:
         """Publish the kernel reading in `state` (only a state whose levelSource is 'sysctl')."""
-        from mem_guard import (
-            _debug_once,
-            _dumps,
-            _ensure_private_dir,
-            _level_fields,
-            _write_all,
-            contextlib,
-            os,
-            secrets,
-        )
+        _debug_once = _guard._debug_once
+        _dumps = _guard._dumps
+        _ensure_private_dir = _guard._ensure_private_dir
+        _level_fields = _guard._level_fields
+        _write_all = _guard._write_all
+        contextlib = _guard.contextlib
+        os = _guard.os
+        secrets = _guard.secrets
 
         try:
             if not isinstance(state, dict) or state.get("levelSource") != "sysctl":
@@ -315,7 +323,12 @@ class LevelFile:
 
     def read(self) -> Optional[dict]:
         """{pressure, availablePercent, ramBytes, swapUsedBytes, swapTotalBytes, ageSeconds} or None."""
-        from mem_guard import LEVEL_FILE_MAX, _level_fields, _number_in, json, os, stat
+        level_file_max = _guard.LEVEL_FILE_MAX
+        _level_fields = _guard._level_fields
+        _number_in = _guard._number_in
+        json = _guard.json
+        os = _guard.os
+        stat = _guard.stat
 
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
@@ -327,11 +340,11 @@ class LevelFile:
                 not stat.S_ISREG(info.st_mode)
                 or info.st_uid != self._uid
                 or info.st_mode & 0o077
-                or info.st_size > LEVEL_FILE_MAX
+                or info.st_size > level_file_max
             ):
                 return None
-            data = os.read(fd, LEVEL_FILE_MAX + 1)
-            if len(data) > LEVEL_FILE_MAX:
+            data = os.read(fd, level_file_max + 1)
+            if len(data) > level_file_max:
                 return None
             raw = json.loads(data.decode("utf-8"))
         except (OSError, ValueError, RecursionError):
@@ -354,13 +367,16 @@ class LevelFile:
 
 
 def _level_fields(source: dict) -> dict[str, Any]:
-    from mem_guard import PRESSURE_LABEL, GiB, _bytes_or_none, _int_in
+    pressure_label = _guard.PRESSURE_LABEL
+    gib = _guard.GiB
+    _bytes_or_none = _guard._bytes_or_none
+    _int_in = _guard._int_in
 
     pressure = _int_in(source.get("pressure"), 1, 4)
     return {
-        "pressure": pressure if pressure in PRESSURE_LABEL else None,
+        "pressure": pressure if pressure in pressure_label else None,
         "availablePercent": _int_in(source.get("availablePercent"), 0, 100),
-        "ramBytes": _int_in(source.get("ramBytes"), GiB // 4, 1 << 50),
+        "ramBytes": _int_in(source.get("ramBytes"), gib // 4, 1 << 50),
         "swapUsedBytes": _bytes_or_none(source.get("swapUsedBytes")),
         "swapTotalBytes": _bytes_or_none(source.get("swapTotalBytes")),
     }
@@ -401,7 +417,11 @@ class Probes:
         level_file: Optional[LevelFile] = None,
         memory_pressure: bool = False,
     ):
-        from mem_guard import _ctypes_sysctl, os, subprocess, threading, time
+        _ctypes_sysctl = _guard._ctypes_sysctl
+        os = _guard.os
+        subprocess = _guard.subprocess
+        threading = _guard.threading
+        time = _guard.time
 
         self._level_file = level_file
         self._memory_pressure = memory_pressure
@@ -422,7 +442,7 @@ class Probes:
 
     # -- sysctl ---------------------------------------------------------------------------
     def _raw(self, name: str, size: int) -> Optional[bytes]:
-        from mem_guard import _debug_once
+        _debug_once = _guard._debug_once
 
         try:
             raw = self._sysctl(name, size)
@@ -432,7 +452,7 @@ class Probes:
             return None
 
     def _cli(self, name: str) -> Optional[str]:
-        from mem_guard import _run
+        _run = _guard._run
 
         now = self._clock()
         failed = self._cli_failed.get(name)
@@ -446,7 +466,8 @@ class Probes:
         return out.strip()
 
     def _int(self, name: str) -> Optional[int]:
-        from mem_guard import re, sys
+        re = _guard.re
+        sys = _guard.sys
 
         raw = self._raw(name, 8)
         if raw is not None and len(raw) in (4, 8):
@@ -457,32 +478,34 @@ class Probes:
         return None
 
     def pressure(self) -> Optional[int]:
-        from mem_guard import PRESSURE_LABEL
+        pressure_label = _guard.PRESSURE_LABEL
 
         value = self._int("kern.memorystatus_vm_pressure_level")
-        return value if value in PRESSURE_LABEL else None
+        return value if value in pressure_label else None
 
     def available_percent(self) -> Optional[int]:
-        from mem_guard import _int_in
+        _int_in = _guard._int_in
 
         return _int_in(self._int("kern.memorystatus_level"), 0, 100)
 
     def ram_bytes(self) -> Optional[int]:
-        from mem_guard import GiB, _int_in
+        gib = _guard.GiB
+        _int_in = _guard._int_in
 
         if self._ram is None:
-            self._ram = _int_in(self._int("hw.memsize"), GiB // 4, 1 << 50)
+            self._ram = _int_in(self._int("hw.memsize"), gib // 4, 1 << 50)
         return self._ram
 
     def page_size(self) -> Optional[int]:
-        from mem_guard import _int_in
+        _int_in = _guard._int_in
 
         if self._page is None:
             self._page = _int_in(self._int("hw.pagesize"), 4096, 65536)
         return self._page
 
     def swap(self) -> Optional[tuple[int, int]]:
-        from mem_guard import parse_swapusage_text, parse_xsw_usage
+        parse_swapusage_text = _guard.parse_swapusage_text
+        parse_xsw_usage = _guard.parse_xsw_usage
 
         raw = self._raw("vm.swapusage", 32)
         if raw is not None:
@@ -500,7 +523,7 @@ class Probes:
 
     # -- cached slow probes -----------------------------------------------------------------
     def _cached(self, key: str, every: float, fn: Callable[[], Any]) -> Any:
-        from mem_guard import _debug_once
+        _debug_once = _guard._debug_once
 
         now = self._clock()
         hit = self._cache.get(key)
@@ -518,7 +541,8 @@ class Probes:
         return value
 
     def _refresh(self, key: str, fn: Callable[[], Any]) -> None:
-        from mem_guard import _debug_once, threading
+        _debug_once = _guard._debug_once
+        threading = _guard.threading
 
         with self._pending_lock:
             if key in self._pending:
@@ -544,7 +568,7 @@ class Probes:
 
     def settle(self, timeout: float = 5.0) -> bool:
         """Wait until no background refresh is in flight (tests and the first status read)."""
-        from mem_guard import time
+        time = _guard.time
 
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -556,19 +580,21 @@ class Probes:
 
     def vm_stat(self) -> Optional[dict]:
         def read() -> Optional[dict]:
-            from mem_guard import _VM_PAGE, _run, parse_vm_stat
+            _vm_page = _guard._VM_PAGE
+            _run = _guard._run
+            parse_vm_stat = _guard.parse_vm_stat
 
             out = _run(self._runner, ["/usr/bin/vm_stat"], 2.0)
             if out is None:
                 return None
-            fallback = None if _VM_PAGE.search(out) else self.page_size()
+            fallback = None if _vm_page.search(out) else self.page_size()
             return parse_vm_stat(out, fallback)
 
         return self._cached("vm_stat", self.VM_STAT_EVERY, read)
 
     def vm_free(self) -> Optional[int]:
         def read() -> Optional[int]:
-            from mem_guard import _debug_once
+            _debug_once = _guard._debug_once
 
             for path in (self._vm_path, "/"):
                 try:
@@ -582,14 +608,17 @@ class Probes:
         return self._cached("vm_free", self.VM_FREE_EVERY, read)
 
     def _ps_rows(self) -> Optional[list]:
-        from mem_guard import _PS_ENV, _run, parse_ps
+        _ps_env = _guard._PS_ENV
+        _run = _guard._run
+        parse_ps = _guard.parse_ps
 
-        out = _run(self._runner, ["/bin/ps", "-axo", "pid=,rss=,comm="], 2.0, env=_PS_ENV)
+        out = _run(self._runner, ["/bin/ps", "-axo", "pid=,rss=,comm="], 2.0, env=_ps_env)
         return parse_ps(out) if out is not None else None
 
     def simulators(self) -> Optional[list[str]]:
         def read() -> Optional[list[str]]:
-            from mem_guard import _run, parse_simctl_booted
+            _run = _guard._run
+            parse_simctl_booted = _guard.parse_simctl_booted
 
             out = _run(self._runner, ["/usr/bin/xcrun", "simctl", "list", "devices", "booted", "-j"], 5.0)
             return parse_simctl_booted(out) if out is not None else None
@@ -599,7 +628,9 @@ class Probes:
     def consumers(self, models: Optional[list] = None, gpu_alloc_bytes: Optional[int] = None) -> Optional[list]:
         """Named consumer groups (ps at most every 10 s); None when ps cannot be read. The process
         table is grouped once per ps read; each call only decorates the few group rows."""
-        from mem_guard import _debug_once, _group_rows, decorate_consumers
+        _debug_once = _guard._debug_once
+        _group_rows = _guard._group_rows
+        decorate_consumers = _guard.decorate_consumers
 
         try:
             rows = self._cached("ps", self.CONSUMERS_EVERY, self._ps_rows)
@@ -618,9 +649,11 @@ class Probes:
 
     # -- one state ----------------------------------------------------------------------------
     def read(self, gpu_alloc_bytes: Optional[int] = None) -> dict[str, Any]:
-        from mem_guard import STATE_KEYS, _bytes_or_none, _debug_once
+        state_keys = _guard.STATE_KEYS
+        _bytes_or_none = _guard._bytes_or_none
+        _debug_once = _guard._debug_once
 
-        state: dict[str, Any] = dict.fromkeys(STATE_KEYS)
+        state: dict[str, Any] = dict.fromkeys(state_keys)
         state["sampledAt"] = self._wall()
 
         def safe(fn: Callable[[], Any]) -> Any:
@@ -673,14 +706,16 @@ class Probes:
     def _memory_pressure_percent(self) -> Optional[int]:
         """`memory_pressure -Q` prints the same number as kern.memorystatus_level (checked 2026-09-27:
         87% from both) and runs inside agent sandboxes. A failure backs off like the sysctl CLI."""
-        from mem_guard import _MEMORY_PRESSURE, _int_in, _run
+        _memory_pressure = _guard._MEMORY_PRESSURE
+        _int_in = _guard._int_in
+        _run = _guard._run
 
         now = self._clock()
         failed = self._cli_failed.get("memory_pressure")
         if failed is not None and now - failed < self.CLI_RETRY:
             return None
         out = _run(self._runner, ["/usr/bin/memory_pressure", "-Q"], 2.0)
-        match = _MEMORY_PRESSURE.search(out or "")
+        match = _memory_pressure.search(out or "")
         if match is None:
             self._cli_failed["memory_pressure"] = now
             return None
