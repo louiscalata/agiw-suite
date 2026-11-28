@@ -89,115 +89,157 @@ def mutation_specs():
     share = "UnverifiedShareEvidence.test_unsigned_health_cannot_promote_machine"
     coverage = "PeerLinkCoverage.test_truncated_list_qualifies_counts"
     return (
-        ("retain-response-socket", "response_socket = conn.sock", "response_socket = None", deadline),
-        ("use-detached-socket", "sock = response_socket", "sock = None", deadline),
-        ("interrupt-read-direction", "sock.shutdown(socket.SHUT_RDWR)", "sock.shutdown(socket.SHUT_WR)", deadline),
-        ("deadline-budget", "threading.Timer(2 * timeout, expire)", "threading.Timer(timeout, expire)", deadline),
-        ("cancel-deadline", "timer.cancel()", "pass", deadline),
         (
+            probes.http_get_json,
+            "retain-response-socket",
+            "response_socket = conn.sock",
+            "response_socket = None",
+            deadline,
+        ),
+        (probes.http_get_json, "use-detached-socket", "sock = response_socket", "sock = None", deadline),
+        (
+            probes.http_get_json,
+            "interrupt-read-direction",
+            "sock.shutdown(socket.SHUT_RDWR)",
+            "sock.shutdown(socket.SHUT_WR)",
+            deadline,
+        ),
+        (
+            probes.http_get_json,
+            "deadline-budget",
+            "threading.Timer(2 * timeout, expire)",
+            "threading.Timer(timeout, expire)",
+            deadline,
+        ),
+        (probes.http_get_json, "cancel-deadline", "timer.cancel()", "pass", deadline),
+        (
+            probes.http_get_json,
             "close-response",
             "            response.close()",
             "            pass",
             "DetachedResponseDeadline.test_detached_response_closed_after_success",
         ),
         (
+            probes._legacy_mac_status,
             "normalize-naive-utc",
             "observed_at = observed_at.replace(tzinfo=dt.timezone.utc)",
             "observed_at = observed_at",
             "LegacyTimestampRegressions.test_naive_timestamp_is_utc_even_when_local_clock_differs",
         ),
         (
+            probes._legacy_mac_status,
             "utc-offset",
             "observed_at = observed_at.replace(tzinfo=dt.timezone.utc)",
             "observed_at = observed_at.replace(tzinfo=dt.timezone(dt.timedelta(hours=1)))",
             "LegacyTimestampRegressions.test_naive_timestamp_is_utc_even_when_local_clock_differs",
         ),
         (
+            probes.top_processes,
             "enumeration-failure",
             'raise OSError("EnumProcesses failed")',
             "return []",
             "ProcessEnumerationRegressions.test_enum_failure_raises_instead_of_empty",
         ),
         (
+            probes.top_processes,
             "enumeration-success",
             "if not psapi.EnumProcesses(ctypes.byref(pids), ctypes.sizeof(pids), ctypes.byref(needed)):",
             "if psapi.EnumProcesses(ctypes.byref(pids), ctypes.sizeof(pids), ctypes.byref(needed)):",
             "ProcessEnumerationRegressions.test_successful_empty_enumeration_remains_known",
         ),
         (
+            probes.memory_block,
             "consumer-uncertainty",
             "                consumers_known = False",
             "                consumers_known = True",
             "ProcessEnumerationRegressions.test_enum_failure_keeps_consumers_unknown",
         ),
         (
+            probes._snapshot_machine_evidence,
             "clear-busy-count",
             "machine.update(busyCount=None, promptTokensPerSecond=None, generationTokensPerSecond=None)",
             "machine.update(busyCount=0, promptTokensPerSecond=None, generationTokensPerSecond=None)",
             slots,
         ),
         (
+            probes._snapshot_machine_evidence,
             "clear-prompt-rate",
             "machine.update(busyCount=None, promptTokensPerSecond=None, generationTokensPerSecond=None)",
             "machine.update(busyCount=None, promptTokensPerSecond=12, generationTokensPerSecond=None)",
             slots,
         ),
         (
+            probes._snapshot_machine_evidence,
             "clear-generation-rate",
             "machine.update(busyCount=None, promptTokensPerSecond=None, generationTokensPerSecond=None)",
             "machine.update(busyCount=None, promptTokensPerSecond=None, generationTokensPerSecond=8)",
             slots,
         ),
         (
+            probes._snapshot_machine_evidence,
             "preserve-known-zero",
             "            if not activity:\n                machine.update",
             "            if activity:\n                machine.update",
             "MachineActivityEvidence.test_current_slots_preserve_known_zero",
         ),
         (
+            probes._peer_machine,
             "unverified-positive-health",
             'state == "up" and record.get("verified") is not True',
             "False",
             share,
         ),
         (
+            probes._peer_machine,
             "verification-requires-boolean",
             'state == "up" and record.get("verified") is not True',
             'state == "up" and not record.get("verified")',
             share,
         ),
         (
+            probes._peer_machine,
             "unverified-degraded-health",
             'state == "up" and record.get("verified") is not True',
             'state == "up" and health == "ok" and record.get("verified") is not True',
             share,
         ),
         (
+            probes.read_peer_link,
             "truncation-boundary",
             'omitted_rows = max(0, len(doc["peers"]) - PEER_LINK_MAX_ROWS)',
             'omitted_rows = max(0, len(doc["peers"]) - PEER_LINK_MAX_ROWS - 1)',
             coverage,
         ),
         (
+            probes.read_peer_link,
             "truncation-flag",
             "source.update(truncated=True, complete=False",
             "source.update(truncated=False, complete=False",
             coverage,
         ),
         (
+            probes.read_peer_link,
             "incomplete-total",
             "source.update(truncated=True, complete=False",
             "source.update(truncated=True, complete=True",
             coverage,
         ),
-        ("omitted-row-total", "omittedRows=omitted_rows)", "omittedRows=omitted_rows + 1)", coverage),
         (
+            probes.read_peer_link,
+            "omitted-row-total",
+            "omittedRows=omitted_rows)",
+            "omittedRows=omitted_rows + 1)",
+            coverage,
+        ),
+        (
+            probes.read_peer_link,
             "nonexact-source-state",
             '"unavailable" if omitted_rows else "live",',
             '"live",',
             coverage,
         ),
         (
+            probes.read_peer_link,
             "stale-truncation-disclosure",
             "        if omitted_rows:\n            source.update",
             "        if omitted_rows and fresh:\n            source.update",
@@ -206,14 +248,26 @@ def mutation_specs():
     )
 
 
-def mutations(source):
+def mutations():
     witnesses = []
-    for name, old, new, test in mutation_specs():
+    for function, name, old, new, test in mutation_specs():
+        path = Path(function.__code__.co_filename)
+        source = path.read_text(encoding="utf-8")
         if source.count(old) != 1:
             raise AssertionError((name, "mutation anchor must be unique", source.count(old)))
         mutated = source.replace(old, new, 1)
-        module = load_source(mutated, "mutation_" + name.replace("-", "_"))
-        result = run_tests(["windows.tests.test_probes_security." + test], module)
+        compiled = compile(mutated, str(path), "exec")
+        code = next(
+            item
+            for item in compiled.co_consts
+            if isinstance(item, types.CodeType) and item.co_name == function.__name__
+        )
+        original = function.__code__
+        try:
+            function.__code__ = code
+            result = run_tests(["windows.tests.test_probes_security." + test])
+        finally:
+            function.__code__ = original
         if result.wasSuccessful() or result.errors:
             raise AssertionError((name, "mutant must be killed by an assertion", result_record(result)))
         witnesses.append({"mutation": name, "test": test, "failures": len(result.failures)})
@@ -622,14 +676,13 @@ def main():
 
     sys.addaudithook(audit)
     record = {"python": sys.version.split()[0], "mode": args.mode}
-    source = Path(probes.__file__).read_text()
     if args.mode in ("all", "focused"):
         result = run_tests(FOCUSED)
         record["focused"] = result_record(result)
         if not result.wasSuccessful():
             raise AssertionError(record["focused"])
     if args.mode in ("all", "mutations"):
-        record["mutations"] = mutations(source)
+        record["mutations"] = mutations()
     if args.mode in ("all", "baseline", "differential"):
         if not args.baseline:
             parser.error("--baseline is required for a source comparison")

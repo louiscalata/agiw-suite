@@ -34,7 +34,7 @@
     ],
     "freshnessAlreadyInCode": [
       "LANE_ACTIVITY_FRESH_SECONDS is 5.0 in windows/agiw_win/collect.py.",
-      "LANE_FRESH_SECONDS is 2 * (2 * HTTP_TIMEOUT + SLOTS_TIMEOUT) + 1.0 with HTTP_TIMEOUT 0.7 and SLOTS_TIMEOUT 4.0 in windows/agiw_win/probes.py. The snapshot adds the lane interval.",
+      "LANE_FRESH_SECONDS is 2 * (2 * HTTP_TIMEOUT + SLOTS_TIMEOUT) + 1.0. HTTP_TIMEOUT is 0.7 in windows/agiw_win/probes_common.py, and SLOTS_TIMEOUT is 4.0 in windows/agiw_win/probes_lanes.py. The snapshot adds the lane interval.",
       "Lane ids are fast and deep. A claim file is not proof the job is still executing."
     ]
   },

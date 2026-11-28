@@ -428,9 +428,24 @@ class Hardening(unittest.TestCase):
         for name in ("MacPeer", "probe_mac", "mac_hosts", "candidate_addresses", "parse_mac_models", "PEER_PROBE_MAX_AGE",
                      "DEFAULT_LANES"):
             self.assertFalse(hasattr(probes, name), name)
-        source = (Path(probes.__file__).read_text(encoding="utf-8"))
-        self.assertNotIn("/api/v0/models", source)
-        self.assertNotIn("lm_studio_port", source)
+        shim = Path(probes.__file__)
+        for path in (shim, *sorted(shim.parent.glob("probes_*.py"))):
+            with self.subTest(path=path.name):
+                source = path.read_text(encoding="utf-8")
+                self.assertNotIn("/api/v0/models", source)
+                self.assertNotIn("lm_studio_port", source)
+
+    def test_dictionary_patch_reaches_moved_probes_and_restores_binding(self):
+        from unittest import mock
+
+        lane = {"status": "fixture"}
+        original = probes.LANE_UP
+        self.assertIn("LANE_UP", dir(probes))
+        self.assertEqual(probes.lane_health(lane)["state"], "unknown")
+        with mock.patch.dict(vars(probes), {"LANE_UP": {"fixture"}}):
+            self.assertEqual(probes.lane_health(lane)["state"], "up")
+        self.assertIs(probes.LANE_UP, original)
+        self.assertEqual(probes.lane_health(lane)["state"], "unknown")
 
 class LiveRate(unittest.TestCase):
     def lane(self, *slots, task=7):
