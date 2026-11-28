@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -136,6 +137,9 @@ def check(dest: pathlib.Path) -> dict:
         raise ValueError("Manifest must include package.json")
     package = dest / "package"
     verify_files(package, manifest["files"])
+    cli = "bin/nisi.mjs"
+    if os.name == "posix" and (cli not in manifest["files"] or not mode(package / cli) & stat.S_IXUSR):
+        raise ValueError(f"Expected an owner-executable CLI: {cli}")
     metadata = json.loads(regular_bytes(package / "package.json"), object_pairs_hook=unique_keys)
     if not isinstance(metadata, dict) or any(metadata.get(key) != manifest[key] for key in ("name", "version")):
         raise ValueError("package.json name or version does not match the manifest")
@@ -180,6 +184,11 @@ def unpack(data: bytes, stage: pathlib.Path, manifest: dict) -> None:
                 target.chmod(stat.S_IMODE(target.stat().st_mode) | (member.mode & 0o111))
 
 
+def require_vendor_destination(path: pathlib.Path) -> None:
+    if not stat.S_ISDIR(mode(path)) or {entry.name for entry in path.iterdir()} - ROOT_ENTRIES:
+        raise ValueError("Expected a dedicated vendor destination")
+
+
 def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
     if not TAG.fullmatch(tag):
         raise ValueError("Expected a release tag such as v0.3.2")
@@ -193,8 +202,8 @@ def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
     published = False
     try:
         exists = dest.exists() or dest.is_symlink()
-        if exists and (not stat.S_ISDIR(mode(dest)) or {entry.name for entry in dest.iterdir()} - ROOT_ENTRIES):
-            raise ValueError("Expected a dedicated vendor destination")
+        if exists:
+            require_vendor_destination(dest)
         manifest = pinned_manifest(tag, dest, archive)
         data = (
             download(manifest["archive_url"], manifest["archive_bytes"]) if archive is None else regular_bytes(archive)
@@ -205,12 +214,13 @@ def sync(tag: str, dest: pathlib.Path, archive: pathlib.Path | None) -> dict:
         check(stage)
         if exists:
             dest.rename(previous)
+            require_vendor_destination(previous)
         stage.rename(dest)
         published = True
     finally:
-        if not published and previous.exists() and not (dest.exists() or dest.is_symlink()):
+        if not published and (previous.exists() or previous.is_symlink()) and not (dest.exists() or dest.is_symlink()):
             previous.rename(dest)
-        if published or not previous.exists():
+        if published or not (previous.exists() or previous.is_symlink()):
             shutil.rmtree(work)
     return manifest
 
