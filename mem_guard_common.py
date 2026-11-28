@@ -2,13 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
-import errno
-import json
-import math
-import os
-import secrets
-import stat
 from pathlib import Path
 from typing import Any, Optional
 
@@ -17,6 +10,8 @@ GiB = 1 << 30
 
 def gb(value: Optional[float]) -> str:
     """Bytes as 'N.N GB' (binary gigabytes, as Activity Monitor shows them)."""
+    from mem_guard import GiB
+
     return "?" if value is None else f"{value / GiB:.1f} GB"
 
 
@@ -33,12 +28,16 @@ def _int_in(value: Any, low: int, high: int) -> Optional[int]:
 
 
 def _number_in(value: Any, low: float, high: float) -> Optional[float]:
+    from mem_guard import math
+
     if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
         return None
     return float(value)
 
 
 def _bytes_or_none(value: Any) -> Optional[int]:
+    from mem_guard import _int_in
+
     return _int_in(value, 0, 1 << 52)
 
 
@@ -47,6 +46,8 @@ class RegistryError(Exception):
 
 
 def _ensure_private_dir(path: Path, uid: Optional[int] = None) -> None:
+    from mem_guard import RegistryError, os, stat
+
     os.makedirs(path, mode=0o700, exist_ok=True)
     info = os.lstat(path)
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != (os.getuid() if uid is None else uid):
@@ -60,6 +61,8 @@ def _read_small_json(
 ) -> Any:
     """A small regular JSON file owned by `uid`, or None (missing, symlink, oversize, invalid).
     `inode`, when given, receives the file's inode number (to unlink exactly what was read)."""
+    from mem_guard import json, os, stat
+
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
     except OSError:
@@ -82,6 +85,8 @@ def _read_small_json(
 
 def _write_all(fd: int, data: bytes) -> None:
     """os.write until every byte is written; a write that makes no progress (disk full) raises."""
+    from mem_guard import errno, os
+
     view = memoryview(data)
     while view:
         written = os.write(fd, view)
@@ -91,6 +96,8 @@ def _write_all(fd: int, data: bytes) -> None:
 
 
 def _dumps(obj: Any) -> bytes:
+    from mem_guard import json
+
     return json.dumps(obj, allow_nan=False, sort_keys=True).encode("utf-8")
 
 
@@ -98,7 +105,7 @@ def _write_file(directory: Path, name: str, obj: Any, *, exclusive: bool) -> Non
     """Write via a private temp file that is read back and compared before it is installed;
     exclusive -> hard-link (fails if present), else os.replace. A short write (a full disk)
     raises and leaves the old file in place."""
-    from mem_guard import _write_all
+    from mem_guard import _dumps, _write_all, contextlib, errno, os, secrets
 
     data = _dumps(obj)
     tmp = directory / f".{name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"

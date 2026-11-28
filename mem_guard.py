@@ -48,108 +48,117 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
-if __name__ == "__main__" and getattr(sys.flags, "safe_path", sys.flags.isolated):
+if __name__ == "__main__":
+    sys.modules.setdefault("mem_guard", sys.modules[__name__])
+
+_safe_script = __name__ == "__main__" and getattr(sys.flags, "safe_path", sys.flags.isolated)
+if _safe_script:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from mem_guard_common import (  # noqa: F401
-    _PID_MAX,
-    GiB,
-    RegistryError,
-    _bytes_or_none,
-    _clean_text,
-    _dumps,
-    _ensure_private_dir,
-    _int_in,
-    _number_in,
-    _read_small_json,
-    _write_all,
-    _write_file,
-    gb,
-)
-from mem_guard_consumers import (  # noqa: F401
-    _BROWSER_TOKENS,
-    _LLM_TOKENS,
-    _ROUTE_LIVE_TAG,
-    _ROUTE_ROLES,
-    _ROUTE_STOP,
-    _ROUTE_SWITCH,
-    GROUP_LABELS,
-    _group_rows,
-    _loaded_mac_models,
-    _loaded_model_ids,
-    _route_candidates,
-    _route_roles,
-    _weight,
-    decorate_consumers,
-    describe_consumer,
-    group_consumers,
-    group_of,
-    suggestions,
-)
-from mem_guard_events import (  # noqa: F401
-    _APPLESCRIPT,
-    JOURNAL_MAX,
-    BackgroundNotifier,
-    Journal,
-    OsascriptNotifier,
-)
-from mem_guard_policy import (  # noqa: F401
-    _BOUNDS,
-    _RANK,
-    CONFIG_MAX,
-    DEFAULTS,
-    HEAVY_BYTES,
-    PRESSURE_LABEL,
-    SWAP_TREND_MAX_AGE_SECONDS,
-    SWAP_TREND_MAX_SECONDS,
-    SWAP_TREND_MAX_SWAPINS_BYTES,
-    SWAP_TREND_MIN_AVAILABLE_PERCENT,
-    SWAP_TREND_MIN_SECONDS,
-    SWAP_TREND_MIN_VM_FREE_GIB,
-    Decision,
-    SwapEvidence,
-    _admit,
-    _cfg,
-    _kind_and_need,
-    _quiet_swap_evidence,
-    _rule_available,
-    _rule_compressor,
-    _rule_pressure,
-    _rule_swap,
-    _rule_vm_free,
-    _source_reason,
-    _swap_only_tight,
-    _swap_sample_eligible,
-    admit,
-    classify,
-    default_config,
-    load_config,
-)
-from mem_guard_probes import (  # noqa: F401
-    _LEVEL_FIELDS,
-    _MEMORY_PRESSURE,
-    _PROC_PIDPATHINFO_MAXSIZE,
-    _PROC_PIDT_SHORTBSDINFO,
-    _PROC_PIDTBSDINFO,
-    _PS_ROW,
-    _SWAP_TEXT,
-    _UNIT,
-    _VM_LINE,
-    _VM_PAGE,
-    LEVEL_FILE_MAX,
-    SSTOP,
-    STATE_KEYS,
-    VM_PATH,
-    LevelFile,
-    LibProc,
-    Probes,
-    _level_fields,
-    parse_ps,
-    parse_simctl_booted,
-    parse_swapusage_text,
-    parse_vm_stat,
-    parse_xsw_usage,
-)
+try:
+    from mem_guard_common import (  # noqa: F401
+        _PID_MAX,
+        GiB,
+        RegistryError,
+        _bytes_or_none,
+        _clean_text,
+        _dumps,
+        _ensure_private_dir,
+        _int_in,
+        _number_in,
+        _read_small_json,
+        _write_all,
+        _write_file,
+        gb,
+    )
+    from mem_guard_consumers import (  # noqa: F401
+        _BROWSER_TOKENS,
+        _LLM_TOKENS,
+        _ROUTE_LIVE_TAG,
+        _ROUTE_ROLES,
+        _ROUTE_STOP,
+        _ROUTE_SWITCH,
+        GROUP_LABELS,
+        _group_rows,
+        _loaded_mac_models,
+        _loaded_model_ids,
+        _route_candidates,
+        _route_roles,
+        _weight,
+        decorate_consumers,
+        describe_consumer,
+        group_consumers,
+        group_of,
+        suggestions,
+    )
+    from mem_guard_events import (  # noqa: F401
+        _APPLESCRIPT,
+        JOURNAL_MAX,
+        BackgroundNotifier,
+        Journal,
+        OsascriptNotifier,
+    )
+    from mem_guard_policy import (  # noqa: F401
+        _BOUNDS,
+        _RANK,
+        CONFIG_MAX,
+        DEFAULTS,
+        HEAVY_BYTES,
+        PRESSURE_LABEL,
+        SWAP_TREND_MAX_AGE_SECONDS,
+        SWAP_TREND_MAX_SECONDS,
+        SWAP_TREND_MAX_SWAPINS_BYTES,
+        SWAP_TREND_MIN_AVAILABLE_PERCENT,
+        SWAP_TREND_MIN_SECONDS,
+        SWAP_TREND_MIN_VM_FREE_GIB,
+        Decision,
+        SwapEvidence,
+        _admit,
+        _cfg,
+        _kind_and_need,
+        _quiet_swap_evidence,
+        _rule_available,
+        _rule_compressor,
+        _rule_pressure,
+        _rule_swap,
+        _rule_vm_free,
+        _source_reason,
+        _swap_only_tight,
+        _swap_sample_eligible,
+        admit,
+        classify,
+        default_config,
+        load_config,
+    )
+    from mem_guard_probes import (  # noqa: F401
+        _LEVEL_FIELDS,
+        _MEMORY_PRESSURE,
+        _PROC_PIDPATHINFO_MAXSIZE,
+        _PROC_PIDT_SHORTBSDINFO,
+        _PROC_PIDTBSDINFO,
+        _PS_ROW,
+        _SWAP_TEXT,
+        _UNIT,
+        _VM_LINE,
+        _VM_PAGE,
+        LEVEL_FILE_MAX,
+        SSTOP,
+        STATE_KEYS,
+        VM_PATH,
+        LevelFile,
+        LibProc,
+        Probes,
+        _level_fields,
+        parse_ps,
+        parse_simctl_booted,
+        parse_swapusage_text,
+        parse_vm_stat,
+        parse_xsw_usage,
+    )
+finally:
+    if _safe_script:
+        sys.path.pop(0)
+
 
 LEVELS = ("ok", "watch", "tight", "critical")
 SWAP_CONFIRM_SECONDS = 5.1  # longer than the vm_stat cache's five-second refresh interval
@@ -2316,5 +2325,4 @@ def main(argv: Optional[list[str]] = None, ctx: Optional[Context] = None) -> int
 
 
 if __name__ == "__main__":
-    sys.modules.setdefault("mem_guard", sys.modules[__name__])
     sys.exit(main())

@@ -2,15 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import os
-import subprocess
-import threading
-import time
-from pathlib import Path
 from typing import Any, Callable, Optional
-
-from mem_guard_common import _clean_text
 
 JOURNAL_MAX = 1 << 20
 
@@ -19,12 +12,14 @@ class Journal:
     """Append-only JSON lines (0600), rotated to `.1` at 1 MiB. Best effort: never raises."""
 
     def __init__(self, path: os.PathLike, clock: Optional[Callable[[], float]] = None, max_bytes: int = JOURNAL_MAX):
+        from mem_guard import Path, time
+
         self.path = Path(path)
         self._clock = clock or time.time
         self._max = max_bytes
 
     def write(self, event: dict) -> bool:
-        from mem_guard import _debug_once, _ensure_private_dir, _write_all
+        from mem_guard import _debug_once, _ensure_private_dir, _write_all, json, os
 
         try:
             _ensure_private_dir(self.path.parent)
@@ -53,15 +48,19 @@ class OsascriptNotifier:
     never interpolated into AppleScript source."""
 
     def __init__(self, runner: Optional[Callable[..., Any]] = None):
+        from mem_guard import subprocess
+
         self._runner = runner or subprocess.run
 
     @staticmethod
     def _arg(text: str, limit: int) -> str:
         # A leading dash could be read as an osascript option; strip it.
+        from mem_guard import _clean_text
+
         return _clean_text(text, limit).lstrip("- ") or "(no text)"
 
     def __call__(self, title: str, body: str) -> bool:
-        from mem_guard import _debug_once
+        from mem_guard import _APPLESCRIPT, _debug_once, subprocess
 
         args = ["/usr/bin/osascript"]
         for line in _APPLESCRIPT:
@@ -80,11 +79,13 @@ class BackgroundNotifier:
     timeout) never blocks the monitor's sampler. At most two notifications are in flight."""
 
     def __init__(self, notifier: Callable[[str, str], Any]):
+        from mem_guard import threading
+
         self._notifier = notifier
         self._slots = threading.BoundedSemaphore(2)
 
     def __call__(self, title: str, body: str) -> bool:
-        from mem_guard import _debug_once
+        from mem_guard import _debug_once, threading
 
         if not self._slots.acquire(blocking=False):
             return False

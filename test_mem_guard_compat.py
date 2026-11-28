@@ -3,12 +3,16 @@
 import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 
 # isort: split
+import contextlib
 import errno
+import json
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import mem_guard
@@ -24,6 +28,37 @@ class MemGuardCompatibilityTests(unittest.TestCase):
         with mock.patch.object(mem_guard, "HEAVY_BYTES", 1):
             decision = mem_guard.admit(10**400)
         self.assertEqual((decision.allowed, decision.kind, decision.needBytes), (False, "heavy", 1))
+
+    def test_admission_uses_patched_request_kind(self):
+        with mock.patch.object(mem_guard, "_kind_and_need", return_value=("heavy", 1)) as kind:
+            decision = mem_guard.admit(1)
+        kind.assert_called_once_with(1, None)
+        self.assertEqual((decision.allowed, decision.kind, decision.needBytes), (False, "heavy", 1))
+
+        with (
+            mock.patch.object(mem_guard, "_admit", side_effect=ValueError("fixture policy failure")),
+            mock.patch.object(mem_guard, "_kind_and_need", return_value=("heavy", 1)) as kind,
+        ):
+            decision = mem_guard.admit(1)
+        kind.assert_called_once_with(1, None)
+        self.assertEqual((decision.allowed, decision.kind, decision.needBytes), (False, "heavy", 1))
+
+    def test_classify_uses_patched_rules_and_source_reason(self):
+        with contextlib.ExitStack() as patches:
+            rules = [
+                patches.enter_context(mock.patch.object(mem_guard, name))
+                for name in (
+                    "_rule_pressure",
+                    "_rule_available",
+                    "_rule_swap",
+                    "_rule_compressor",
+                    "_rule_vm_free",
+                    "_source_reason",
+                )
+            ]
+            self.assertEqual(mem_guard.classify({"pressure": 4, "availablePercent": 5}), ("ok", []))
+            for rule in rules:
+                rule.assert_called_once()
 
     def test_admission_uses_patched_swap_trend_thresholds(self):
         gib = mem_guard.GiB
@@ -42,6 +77,14 @@ class MemGuardCompatibilityTests(unittest.TestCase):
         evidence = mem_guard.SwapEvidence(first, second, windowSeconds=5.1, ageSeconds=0.2)
         decision = mem_guard.admit(8 * gib, state=second, swap_evidence=evidence)
         self.assertEqual((decision.allowed, decision.level), (True, "watch"))
+
+        cfg = mem_guard.default_config()
+        with mock.patch.object(mem_guard, "classify", return_value=("critical", [])) as classify:
+            self.assertFalse(mem_guard._swap_only_tight(second, cfg))
+        classify.assert_called_once_with(dict(second, swapUsedBytes=None), cfg)
+        with mock.patch.object(mem_guard, "_quiet_swap_evidence", return_value=False) as quiet:
+            self.assertEqual(mem_guard.classify(second, cfg, swap_evidence=evidence)[0], "tight")
+        quiet.assert_called_once()
 
         for name, value in (
             ("SWAP_TREND_MIN_SECONDS", 10.0),
@@ -72,10 +115,100 @@ class MemGuardCompatibilityTests(unittest.TestCase):
             self.assertEqual(registry.paused_path.read_bytes(), previous)
             self.assertEqual(list(registry.root.iterdir()), [registry.paused_path])
 
+    def test_registry_write_uses_patched_dumps_before_open(self):
+        failure = ValueError("fixture serialization failure")
+        with (
+            mock.patch.object(mem_guard, "_dumps", side_effect=failure) as dumps,
+            mock.patch.object(mem_guard.os, "open", side_effect=AssertionError("unexpected open")) as open_file,
+            self.assertRaises(ValueError) as raised,
+        ):
+            mem_guard._write_file(Path("fixture"), "paused.json", {}, exclusive=False)
+        self.assertIs(raised.exception, failure)
+        dumps.assert_called_once_with({})
+        open_file.assert_not_called()
+
     def test_consumer_group_uses_replacement_labels(self):
         with mock.patch.object(mem_guard, "GROUP_LABELS", {"browser": "Web browsers"}):
             rows = mem_guard.group_consumers([(100, mem_guard.GiB, "Safari")])
         self.assertEqual([(row["group"], row["label"]) for row in rows], [("browser", "Web browsers")])
+
+    def test_consumer_decoration_and_suggestions_use_patched_helpers(self):
+        rows = [{"group": "llm-server"}, {"group": "ios-simulator"}]
+        model = {"id": "fixture", "loaded": True, "state": "idle"}
+        with (
+            mock.patch.object(mem_guard, "_loaded_model_ids", return_value=["patched"]) as loaded_ids,
+            mock.patch.object(mem_guard, "_weight", side_effect=lambda row: row["group"] == "ios-simulator") as weight,
+            mock.patch.object(mem_guard, "_route_candidates", return_value={"one", "two"}) as candidates,
+            mock.patch.object(mem_guard, "_ROUTE_ROLES", {"author": "fixture role"}),
+            mock.patch.object(mem_guard, "_ROUTE_SWITCH", "fixture switch"),
+            mock.patch.object(mem_guard, "_ROUTE_STOP", "fixture stop"),
+            mock.patch.object(mem_guard, "_ROUTE_LIVE_TAG", " (fixture live)"),
+        ):
+            decorated = mem_guard.decorate_consumers(rows, models=[model])
+            self.assertEqual(decorated[0]["group"], "ios-simulator")
+            self.assertEqual(decorated[1]["models"], ["patched"])
+            loaded_ids.assert_called_once_with([model])
+            weight.assert_any_call(decorated[0])
+
+            route_pair = {"fixture": "author"}
+            weight.reset_mock()
+            self.assertTrue(
+                mem_guard.suggestions(rows, [model], route_pair=route_pair)[-1].endswith(
+                    " (fixture role: fixture switch)"
+                )
+            )
+            candidates.assert_called_once()
+            weight.assert_called_once_with(rows[1])
+            candidates.return_value = set()
+            self.assertTrue(
+                mem_guard.suggestions(rows, [model], route_pair=route_pair)[-1].endswith(
+                    " (fixture role: fixture stop)"
+                )
+            )
+            self.assertTrue(mem_guard.suggestions(rows, [model], route_live=True)[-1].endswith(" (fixture live)"))
+
+    def test_configuration_uses_patched_validation_helpers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config.json"
+            config.write_text('{"floor_gib": 3}')
+            with mock.patch.object(mem_guard, "_number_in", return_value=7.0) as validate:
+                self.assertEqual(mem_guard.load_config(config)["floor_gib"], 7.0)
+            validate.assert_called_once_with(3, 0, 1024)
+            config.write_text("[]")
+            with mock.patch.object(mem_guard, "_clean_text", return_value="fixture message") as clean:
+                self.assertEqual(mem_guard.load_config(config)["notes"], ["config ignored: fixture message"])
+            clean.assert_called_once_with("not a JSON object", 80)
+
+    def test_replacement_modules_supply_probe_and_event_defaults(self):
+        runner = mock.Mock()
+        slots = mock.Mock()
+        slots.acquire.return_value = True
+        threads = SimpleNamespace(
+            BoundedSemaphore=mock.Mock(return_value=slots),
+            Lock=mock.Mock(return_value=contextlib.nullcontext()),
+            Thread=mock.Mock(),
+        )
+        clock = SimpleNamespace(time=mock.Mock(return_value=100.0), monotonic=mock.Mock(return_value=20.0))
+        with (
+            mock.patch.object(mem_guard, "subprocess", SimpleNamespace(run=runner)),
+            mock.patch.object(mem_guard, "threading", threads),
+            mock.patch.object(mem_guard, "time", clock),
+        ):
+            probes = mem_guard.Probes(sysctl=mock.Mock(), statvfs=mock.Mock(), background=True)
+            self.assertIs(probes._runner, runner)
+            self.assertIs(probes._clock, clock.monotonic)
+            self.assertIs(probes._wall, clock.time)
+            probes._refresh("fixture", mock.Mock())
+            threads.Lock.assert_called_once_with()
+            self.assertTrue(mem_guard.OsascriptNotifier()("Title", "Body"))
+            runner.assert_called_once()
+            self.assertTrue(mem_guard.BackgroundNotifier(mock.Mock())("Title", "Body"))
+            threads.BoundedSemaphore.assert_called_once_with(2)
+            self.assertIs(mem_guard.Journal(Path("fixture"))._clock, clock.time)
+            self.assertIs(mem_guard.LevelFile(Path("fixture"))._clock, clock.time)
+        self.assertEqual(
+            [call.kwargs["name"] for call in threads.Thread.call_args_list], ["mem-guard-fixture", "mem-guard-notify"]
+        )
 
     def test_pressure_probe_uses_patched_pressure_labels(self):
         probes = mem_guard.Probes(
@@ -95,9 +228,64 @@ class MemGuardCompatibilityTests(unittest.TestCase):
                 self.assertFalse(level.write(state))
 
     def test_direct_script_help_in_isolated_python(self):
+        source = Path(mem_guard.__file__).resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp)
+            for name in (
+                "mem_guard.py",
+                "mem_guard_common.py",
+                "mem_guard_consumers.py",
+                "mem_guard_events.py",
+                "mem_guard_policy.py",
+                "mem_guard_probes.py",
+            ):
+                shutil.copyfile(source.with_name(name), destination / name)
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-W", "error", str(destination / source.name), "--help"],
+                cwd=source.parent,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertIn("usage: mem-guard", result.stdout)
+
+    def test_isolated_status_keeps_the_optional_gpu_probe_unavailable(self):
         script = Path(mem_guard.__file__).resolve()
+        fixture = """
+import argparse
+import runpy
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest import mock
+
+parse_args = argparse.ArgumentParser.parse_args
+def parse_with_fixtures(parser, argv):
+    guard = sys.modules["mem_guard"]
+    assert guard is sys.modules["__main__"]
+    guard.Context.cfg = guard.default_config()
+    guard.Context.registry = SimpleNamespace(resume_overdue=lambda: [], paused=lambda: [])
+    guard.Context.level_file = SimpleNamespace(write=mock.Mock())
+    guard.Context.probes = SimpleNamespace(read=lambda gpu: {
+        "pressure": 1, "availablePercent": 70, "gpuAllocBytes": gpu,
+    })
+    return parse_args(parser, argv)
+
+runner = mock.Mock(return_value=subprocess.CompletedProcess(
+    [], 0, '"PerformanceStatistics" = {"Alloc system memory"=1024}', "",
+))
+sys.argv = [sys.argv[1], "status", "--json"]
+with mock.patch.object(argparse.ArgumentParser, "parse_args", parse_with_fixtures):
+    with mock.patch.object(subprocess, "run", runner):
+        try:
+            runpy.run_path(sys.argv[0], run_name="__main__")
+        finally:
+            runner.assert_not_called()
+"""
         result = subprocess.run(
-            [sys.executable, "-I", "-B", "-W", "error", str(script), "--help"],
+            [sys.executable, "-I", "-B", "-W", "error", "-c", fixture, str(script)],
             cwd=script.parent.parent,
             capture_output=True,
             text=True,
@@ -105,4 +293,6 @@ class MemGuardCompatibilityTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
-        self.assertIn("usage: mem-guard", result.stdout)
+        block = json.loads(result.stdout)
+        self.assertEqual(block["level"], "ok")
+        self.assertIsNone(block["gpuAllocBytes"])

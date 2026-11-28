@@ -2,22 +2,10 @@
 
 from __future__ import annotations
 
-import contextlib
-import errno
-import json
 import os
 import re
-import secrets
-import stat
-import struct
-import subprocess
-import sys
-import threading
-import time
-from pathlib import Path
 from typing import Any, Callable, Optional
 
-from mem_guard_common import _PID_MAX, GiB, _bytes_or_none, _clean_text, _int_in, _number_in
 from mem_guard_policy import DEFAULTS
 
 VM_PATH = "/System/Volumes/VM"
@@ -43,6 +31,8 @@ _VM_LINE = re.compile(r'^"?([A-Za-z][A-Za-z -]{0,60})"?:\s+(\d{1,20})\.?\s*$', r
 def parse_vm_stat(text: str, page_size: Optional[int] = None) -> dict[str, Optional[int]]:
     """vm_stat output -> page size, memory occupancy and cumulative swap I/O (unknown -> None).
     The header's page size wins; `page_size` (hw.pagesize) is the fallback."""
+    from mem_guard import _VM_LINE, _VM_PAGE
+
     header = _VM_PAGE.search(text or "")
     page = int(header.group(1)) if header else page_size
     if type(page) is not int or page < 4096 or page > 65536 or page & (page - 1):
@@ -69,6 +59,8 @@ _UNIT = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
 
 def parse_swapusage_text(text: str) -> tuple[int, int]:
     """`sysctl -n vm.swapusage` text -> (totalBytes, usedBytes)."""
+    from mem_guard import _SWAP_TEXT, _UNIT
+
     match = _SWAP_TEXT.search(text or "")
     if not match:
         raise ValueError("unrecognised vm.swapusage text")
@@ -81,6 +73,8 @@ def parse_swapusage_text(text: str) -> tuple[int, int]:
 
 def parse_xsw_usage(raw: bytes) -> tuple[int, int]:
     """struct xsw_usage {u64 total, u64 avail, u64 used, u32 pagesize, u32 encrypted} -> (total, used)."""
+    from mem_guard import struct
+
     if raw is None or len(raw) < 32:
         raise ValueError("short xsw_usage")
     total, _avail, used, _page, _enc = struct.unpack_from("=QQQIi", raw)
@@ -94,6 +88,8 @@ _PS_ROW = re.compile(r"^\s*(\d{1,10})\s+(\d{1,12})\s+(.+?)\s*$")
 
 def parse_ps(text: str) -> list[tuple[int, int, str]]:
     """`ps -axo pid=,rss=,comm=` -> [(pid, residentBytes, comm)] (rss is in KiB)."""
+    from mem_guard import _PS_ROW
+
     rows = []
     for line in (text or "").splitlines()[:20000]:
         match = _PS_ROW.match(line)
@@ -104,6 +100,8 @@ def parse_ps(text: str) -> list[tuple[int, int, str]]:
 
 def parse_simctl_booted(text: str) -> list[str]:
     """`xcrun simctl list devices booted -j` -> booted device names."""
+    from mem_guard import _clean_text, json
+
     data = json.loads(text)
     names = []
     for devices in (data.get("devices") or {}).values():
@@ -189,6 +187,8 @@ class LibProc:
         self._ctypes, self._lib, self._Short, self._Bsd = ctypes, lib, Short, Bsd
 
     def _info(self, pid: int, flavor: int, struct_type: Any) -> tuple[str, Any]:
+        from mem_guard import _PID_MAX, errno
+
         ctypes = self._ctypes
         if type(pid) is not int or not 0 < pid <= _PID_MAX:
             return "gone", None
@@ -217,11 +217,15 @@ class LibProc:
 
     def short(self, pid: int) -> tuple[str, Optional[tuple[int, int, int, int]]]:
         """(ppid, uid, pgid, status)."""
+        from mem_guard import _PROC_PIDT_SHORTBSDINFO
+
         state, info = self._info(pid, _PROC_PIDT_SHORTBSDINFO, self._Short)
         return state, ((info.ppid, info.uid, info.pgid, info.status) if info is not None else None)
 
     def bsd(self, pid: int) -> tuple[str, Optional[tuple[int, int, int, str]]]:
         """(ppid, uid, start time in epoch seconds, 16-character kernel comm)."""
+        from mem_guard import _PROC_PIDTBSDINFO
+
         state, info = self._info(pid, _PROC_PIDTBSDINFO, self._Bsd)
         if info is None:
             return state, None
@@ -229,6 +233,8 @@ class LibProc:
 
     def path(self, pid: int) -> Optional[str]:
         """The executable's path (proc_pidpath), or None."""
+        from mem_guard import _PROC_PIDPATHINFO_MAXSIZE
+
         ctypes = self._ctypes
         buf = ctypes.create_string_buffer(_PROC_PIDPATHINFO_MAXSIZE)
         size = self._lib.proc_pidpath(pid, buf, _PROC_PIDPATHINFO_MAXSIZE)
@@ -257,7 +263,7 @@ class LevelFile:
         clock: Optional[Callable[[], float]] = None,
         uid: Optional[int] = None,
     ):
-        from mem_guard import STATE_ROOT
+        from mem_guard import STATE_ROOT, Path, os, time
 
         self.path = Path(path) if path is not None else STATE_ROOT / "level.json"
         self.max_age = float(max_age)
@@ -266,7 +272,16 @@ class LevelFile:
 
     def write(self, state: Any) -> bool:
         """Publish the kernel reading in `state` (only a state whose levelSource is 'sysctl')."""
-        from mem_guard import _debug_once, _dumps, _ensure_private_dir, _level_fields, _write_all
+        from mem_guard import (
+            _debug_once,
+            _dumps,
+            _ensure_private_dir,
+            _level_fields,
+            _write_all,
+            contextlib,
+            os,
+            secrets,
+        )
 
         try:
             if not isinstance(state, dict) or state.get("levelSource") != "sysctl":
@@ -300,7 +315,7 @@ class LevelFile:
 
     def read(self) -> Optional[dict]:
         """{pressure, availablePercent, ramBytes, swapUsedBytes, swapTotalBytes, ageSeconds} or None."""
-        from mem_guard import LEVEL_FILE_MAX, _level_fields
+        from mem_guard import LEVEL_FILE_MAX, _level_fields, _number_in, json, os, stat
 
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
@@ -339,7 +354,7 @@ class LevelFile:
 
 
 def _level_fields(source: dict) -> dict[str, Any]:
-    from mem_guard import PRESSURE_LABEL
+    from mem_guard import PRESSURE_LABEL, GiB, _bytes_or_none, _int_in
 
     pressure = _int_in(source.get("pressure"), 1, 4)
     return {
@@ -386,7 +401,7 @@ class Probes:
         level_file: Optional[LevelFile] = None,
         memory_pressure: bool = False,
     ):
-        from mem_guard import _ctypes_sysctl
+        from mem_guard import _ctypes_sysctl, os, subprocess, threading, time
 
         self._level_file = level_file
         self._memory_pressure = memory_pressure
@@ -431,6 +446,8 @@ class Probes:
         return out.strip()
 
     def _int(self, name: str) -> Optional[int]:
+        from mem_guard import re, sys
+
         raw = self._raw(name, 8)
         if raw is not None and len(raw) in (4, 8):
             return int.from_bytes(bytes(raw), sys.byteorder, signed=len(raw) == 4)
@@ -446,14 +463,20 @@ class Probes:
         return value if value in PRESSURE_LABEL else None
 
     def available_percent(self) -> Optional[int]:
+        from mem_guard import _int_in
+
         return _int_in(self._int("kern.memorystatus_level"), 0, 100)
 
     def ram_bytes(self) -> Optional[int]:
+        from mem_guard import GiB, _int_in
+
         if self._ram is None:
             self._ram = _int_in(self._int("hw.memsize"), GiB // 4, 1 << 50)
         return self._ram
 
     def page_size(self) -> Optional[int]:
+        from mem_guard import _int_in
+
         if self._page is None:
             self._page = _int_in(self._int("hw.pagesize"), 4096, 65536)
         return self._page
@@ -495,7 +518,7 @@ class Probes:
         return value
 
     def _refresh(self, key: str, fn: Callable[[], Any]) -> None:
-        from mem_guard import _debug_once
+        from mem_guard import _debug_once, threading
 
         with self._pending_lock:
             if key in self._pending:
@@ -521,6 +544,8 @@ class Probes:
 
     def settle(self, timeout: float = 5.0) -> bool:
         """Wait until no background refresh is in flight (tests and the first status read)."""
+        from mem_guard import time
+
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             with self._pending_lock:
@@ -531,7 +556,7 @@ class Probes:
 
     def vm_stat(self) -> Optional[dict]:
         def read() -> Optional[dict]:
-            from mem_guard import _run, parse_vm_stat
+            from mem_guard import _VM_PAGE, _run, parse_vm_stat
 
             out = _run(self._runner, ["/usr/bin/vm_stat"], 2.0)
             if out is None:
@@ -593,7 +618,7 @@ class Probes:
 
     # -- one state ----------------------------------------------------------------------------
     def read(self, gpu_alloc_bytes: Optional[int] = None) -> dict[str, Any]:
-        from mem_guard import STATE_KEYS, _debug_once
+        from mem_guard import STATE_KEYS, _bytes_or_none, _debug_once
 
         state: dict[str, Any] = dict.fromkeys(STATE_KEYS)
         state["sampledAt"] = self._wall()
@@ -648,7 +673,7 @@ class Probes:
     def _memory_pressure_percent(self) -> Optional[int]:
         """`memory_pressure -Q` prints the same number as kern.memorystatus_level (checked 2026-09-27:
         87% from both) and runs inside agent sandboxes. A failure backs off like the sysctl CLI."""
-        from mem_guard import _run
+        from mem_guard import _MEMORY_PRESSURE, _int_in, _run
 
         now = self._clock()
         failed = self._cli_failed.get("memory_pressure")

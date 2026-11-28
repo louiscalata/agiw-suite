@@ -3,14 +3,10 @@
 from __future__ import annotations
 
 import dataclasses
-import errno
-import json
 import os
-import stat
-from pathlib import Path
 from typing import Any, Optional
 
-from mem_guard_common import GiB, _bytes_or_none, _clean_text, _int_in, _number_in, gb
+from mem_guard_common import GiB
 
 _RANK = {"ok": 0, "watch": 1, "unknown": 1, "tight": 2, "critical": 3}
 PRESSURE_LABEL = {1: "normal", 2: "warning", 4: "critical"}
@@ -79,7 +75,20 @@ def load_config(path: Optional[os.PathLike] = None, *, uid: Optional[int] = None
     """Defaults overlaid with the user's config file. Unknown keys are ignored, out-of-range
     values keep their default, and a file that is not a small regular file owned by the user
     is ignored as a whole; each of those adds a note that classify() reports as a reason."""
-    from mem_guard import _BOUNDS, CONFIG_MAX, CONFIG_PATH, DEFAULTS, default_config
+    from mem_guard import (
+        _BOUNDS,
+        CONFIG_MAX,
+        CONFIG_PATH,
+        DEFAULTS,
+        Path,
+        _clean_text,
+        _number_in,
+        default_config,
+        errno,
+        json,
+        os,
+        stat,
+    )
 
     cfg = default_config()
     notes: list[str] = cfg["notes"]
@@ -158,7 +167,14 @@ class SwapEvidence:
 
 def _swap_sample_eligible(state: Any, cfg: dict) -> bool:
     """A kernel sample with ample signals; availability is not free physical bytes."""
-    from mem_guard import SWAP_TREND_MIN_AVAILABLE_PERCENT, SWAP_TREND_MIN_VM_FREE_GIB
+    from mem_guard import (
+        SWAP_TREND_MIN_AVAILABLE_PERCENT,
+        SWAP_TREND_MIN_VM_FREE_GIB,
+        GiB,
+        _bytes_or_none,
+        _int_in,
+        _number_in,
+    )
 
     if not isinstance(state, dict) or state.get("levelSource") != "sysctl":
         return False
@@ -187,6 +203,8 @@ def _swap_sample_eligible(state: Any, cfg: dict) -> bool:
 
 
 def _swap_only_tight(state: dict, cfg: dict) -> bool:
+    from mem_guard import _swap_sample_eligible, classify
+
     if not _swap_sample_eligible(state, cfg):
         return False
     # A concurrent pressure, availability, compressor or VM-space reason retains its own level.
@@ -200,6 +218,10 @@ def _quiet_swap_evidence(state: dict, cfg: dict, evidence: Any) -> bool:
         SWAP_TREND_MAX_SECONDS,
         SWAP_TREND_MAX_SWAPINS_BYTES,
         SWAP_TREND_MIN_SECONDS,
+        SwapEvidence,
+        _number_in,
+        _swap_only_tight,
+        _swap_sample_eligible,
     )
 
     if (
@@ -242,6 +264,8 @@ def _rule_available(avail: Optional[float], cfg: dict, hits: dict) -> None:
 def _rule_swap(
     swap: Optional[int], ram: Optional[int], s: dict, cfg: dict, swap_evidence: Optional[SwapEvidence], hits: dict
 ) -> None:
+    from mem_guard import _quiet_swap_evidence, gb
+
     if swap is not None and ram:
         fraction = swap / ram
         text = f"swap {gb(swap)} ({fraction * 100:.0f}% of RAM)"
@@ -264,6 +288,8 @@ def _rule_compressor(
     cfg: dict,
     hits: dict,
 ) -> None:
+    from mem_guard import gb
+
     if compressed is not None and ram:
         fraction = compressed / ram
         text = f"compressor {gb(compressed)} ({fraction * 100:.0f}% of RAM)"
@@ -282,11 +308,15 @@ def _rule_compressor(
 
 
 def _rule_vm_free(vm_free: Optional[int], cfg: dict, hits: dict) -> None:
+    from mem_guard import GiB, gb
+
     if vm_free is not None and vm_free < cfg["critical_vm_free_gib"] * GiB:
         hits["critical"].append(f"VM volume has only {gb(vm_free)} free")
 
 
 def _source_reason(s: dict, level: str, reasons: list[str]) -> None:
+    from mem_guard import _number_in
+
     source = s.get("levelSource")
     if level != "unknown" and source == "level-file":
         age = _number_in(s.get("levelAgeSeconds"), 0, 86400)
@@ -308,7 +338,19 @@ def classify(
     """(level, reasons): ok < watch < tight < critical, or 'unknown' when neither the kernel's
     pressure level nor its available percentage is readable. Missing inputs never raise the
     level by themselves."""
-    from mem_guard import PRESSURE_LABEL, _cfg
+    from mem_guard import (
+        PRESSURE_LABEL,
+        _bytes_or_none,
+        _cfg,
+        _int_in,
+        _number_in,
+        _rule_available,
+        _rule_compressor,
+        _rule_pressure,
+        _rule_swap,
+        _rule_vm_free,
+        _source_reason,
+    )
 
     cfg = _cfg(cfg)
     s = state if isinstance(state, dict) else {}
@@ -349,11 +391,13 @@ class Decision:
     suggestion: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
+        from mem_guard import dataclasses
+
         return dataclasses.asdict(self)
 
 
 def _kind_and_need(need_bytes: Any, kind: Optional[str]) -> tuple[str, int]:
-    from mem_guard import HEAVY_BYTES
+    from mem_guard import HEAVY_BYTES, _number_in
 
     need = _number_in(need_bytes, 0, float(1 << 50))
     if need is None:
@@ -374,7 +418,7 @@ def admit(
 ) -> Decision:
     """May this work start? Never raises: on any internal failure light work is admitted
     (fail-open) and heavy work refused (fail-closed)."""
-    from mem_guard import HEAVY_BYTES, _admit, _cfg, _debug_once
+    from mem_guard import HEAVY_BYTES, Decision, _admit, _cfg, _debug_once, _kind_and_need, gb
 
     try:
         return _admit(need_bytes, kind, state or {}, _cfg(cfg), swap_evidence)
@@ -393,7 +437,7 @@ def admit(
 def _admit(
     need_bytes: Any, kind: Optional[str], state: dict, cfg: dict, swap_evidence: Optional[SwapEvidence] = None
 ) -> Decision:
-    from mem_guard import classify
+    from mem_guard import Decision, GiB, _int_in, _kind_and_need, _number_in, classify, gb
 
     k, need = _kind_and_need(need_bytes, kind)
     level, reasons = classify(state, cfg, swap_evidence=swap_evidence)

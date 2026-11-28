@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Optional
 
-from mem_guard_common import _bytes_or_none, _clean_text, _int_in, gb
-
 GROUP_LABELS = {
     "ios-simulator": "iOS Simulators",
     "llm-server": "Local LLM server",
@@ -18,6 +16,8 @@ _BROWSER_TOKENS = ("safari", "webkit", "chrome", "firefox")
 
 
 def group_of(comm: str) -> str:
+    from mem_guard import _BROWSER_TOKENS, _LLM_TOKENS
+
     low = comm.lower()
     base = low.rsplit("/", 1)[-1]
     if "/coresimulator/" in low:
@@ -38,6 +38,8 @@ def _weight(row: dict) -> int:
 
 
 def _loaded_model_ids(models: Optional[Iterable[dict]]) -> list[str]:
+    from mem_guard import _clean_text
+
     ids = []
     for model in models or []:
         if (
@@ -55,6 +57,8 @@ def _loaded_model_ids(models: Optional[Iterable[dict]]) -> list[str]:
 def _loaded_mac_models(models: Iterable[dict]) -> tuple[int, Optional[int]]:
     """(count, total sizeBytes) of the loaded Mac models. The total is None when any of them has no
     valid size: LM Studio inventory file sizes, never a measured amount of memory."""
+    from mem_guard import _bytes_or_none
+
     count, total = 0, 0
     for model in models or []:
         if (
@@ -102,6 +106,8 @@ def decorate_consumers(
     allocation there: IOGPU's allocated figure counts every app on the Mac, not the server. Without
     a model list (the CLI and the hook) it keeps that Mac-wide allocation as gpuAllocBytes, which
     describe_consumer labels as the whole Mac's."""
+    from mem_guard import _bytes_or_none, _loaded_mac_models, _loaded_model_ids, _weight
+
     out = []
     for source in base:
         row = dict(source)
@@ -124,7 +130,7 @@ def decorate_consumers(
 
 
 def _group_rows(rows: list[tuple[int, int, str]], top_other: int = 3) -> list[dict]:
-    from mem_guard import GROUP_LABELS, group_of
+    from mem_guard import GROUP_LABELS, _clean_text, _weight, group_of
 
     groups: dict[str, dict] = {}
     others: dict[str, dict] = {}
@@ -144,6 +150,8 @@ def _group_rows(rows: list[tuple[int, int, str]], top_other: int = 3) -> list[di
 
 
 def describe_consumer(row: dict) -> str:
+    from mem_guard import _bytes_or_none, _int_in, gb
+
     text = f"{row.get('label')} about {gb(row.get('residentBytes'))}"
     count = _int_in(row.get("loadedModelCount"), 1, 1 << 16)
     if count:
@@ -163,6 +171,8 @@ _ROUTE_SWITCH = "Mac edit routes switch to another loaded model"
 
 def _route_roles(route_pair: Any) -> dict[str, str]:
     """{casefolded model id: 'author' | 'reviewer'} from a route_pair mapping; anything else is dropped."""
+    from mem_guard import _ROUTE_ROLES, _clean_text
+
     roles: dict[str, str] = {}
     if isinstance(route_pair, dict):
         for name, role in route_pair.items():
@@ -208,6 +218,18 @@ def suggestions(
     tip instead says that unloading can stop it, and those tips come last. The paused-jobs note is
     always last. With no route context the output is the plain size order (the CLI, the hook and
     check())."""
+    from mem_guard import (
+        _ROUTE_LIVE_TAG,
+        _ROUTE_ROLES,
+        _ROUTE_STOP,
+        _ROUTE_SWITCH,
+        _bytes_or_none,
+        _clean_text,
+        _route_candidates,
+        _route_roles,
+        _weight,
+    )
+
     roles = _route_roles(route_pair)
     untagged: list[tuple[int, str]] = []
     tagged: list[tuple[int, str]] = []
