@@ -26,6 +26,7 @@ resources=(
     server.py telemetry.py machine_state.py agiw_status.py agiw-status activity.py client_models.py model_control.py
     durable_model_journal.py auto_unload.py online_code_repair.py nisi_v02.py
     windows_probe.py live_feed.py gpu_probe.py local_callers.py mem_guard.py peer_feed.py peer_link.py
+    mem_guard_common.py mem_guard_consumers.py mem_guard_events.py mem_guard_policy.py mem_guard_probes.py
     pair_status.py usage-format.mjs web/index.html web/app.js web/online-code-mode.mjs
     web/map-layout.mjs web/model-control-view.mjs web/simple-view.mjs web/simple-view.css web/style.css
     inference_collect.py inference_stats.py fleet_state.py pc_tunnel.py remote_machines.py speculative_config.py speculative_launch.py speculative_telemetry.py web/monitor.html web/monitor.mjs web/monitor.css
