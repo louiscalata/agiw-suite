@@ -19,20 +19,17 @@ _BROWSER_TOKENS = ("safari", "webkit", "chrome", "firefox")
 
 
 def group_of(comm: str) -> str:
-    _browser_tokens = _guard._BROWSER_TOKENS
-    _llm_tokens = _guard._LLM_TOKENS
-
     low = comm.lower()
     base = low.rsplit("/", 1)[-1]
     if "/coresimulator/" in low:
         return "ios-simulator"
-    if base == "lms" or any(token in low for token in _llm_tokens):
+    if base == "lms" or any(token in low for token in _guard._LLM_TOKENS):
         return "llm-server"
     if "codex" in low:
         return "codex"
     if "claude" in low:
         return "claude"
-    if any(token in low for token in _browser_tokens):
+    if any(token in low for token in _guard._BROWSER_TOKENS):
         return "browser"
     return "other"
 
@@ -42,8 +39,6 @@ def _weight(row: dict) -> int:
 
 
 def _loaded_model_ids(models: Optional[Iterable[dict]]) -> list[str]:
-    _clean_text = _guard._clean_text
-
     ids = []
     for model in models or []:
         if (
@@ -52,7 +47,7 @@ def _loaded_model_ids(models: Optional[Iterable[dict]]) -> list[str]:
             and not model.get("representedByInstances")
             and model.get("host", "mac") == "mac"
         ):
-            name = _clean_text(model.get("id"), 120)
+            name = _guard._clean_text(model.get("id"), 120)
             if name:
                 ids.append(name)
     return ids[:8]
@@ -61,8 +56,6 @@ def _loaded_model_ids(models: Optional[Iterable[dict]]) -> list[str]:
 def _loaded_mac_models(models: Iterable[dict]) -> tuple[int, Optional[int]]:
     """(count, total sizeBytes) of the loaded Mac models. The total is None when any of them has no
     valid size: LM Studio inventory file sizes, never a measured amount of memory."""
-    _bytes_or_none = _guard._bytes_or_none
-
     count, total = 0, 0
     for model in models or []:
         if (
@@ -72,7 +65,7 @@ def _loaded_mac_models(models: Iterable[dict]) -> tuple[int, Optional[int]]:
             and model.get("host", "mac") == "mac"
         ):
             count += 1
-            size = _bytes_or_none(model.get("sizeBytes"))
+            size = _guard._bytes_or_none(model.get("sizeBytes"))
             total = total + size if total is not None and size else None
     return count, total
 
@@ -87,11 +80,8 @@ def group_consumers(
 ) -> list[dict]:
     """Processes grouped into named consumers, largest first. residentBytes is approximate:
     shared pages are counted once per process."""
-    _group_rows = _guard._group_rows
-    decorate_consumers = _guard.decorate_consumers
-
-    return decorate_consumers(
-        _group_rows(rows, top_other), models=models, simulators=simulators, gpu_alloc_bytes=gpu_alloc_bytes
+    return _guard.decorate_consumers(
+        _guard._group_rows(rows, top_other), models=models, simulators=simulators, gpu_alloc_bytes=gpu_alloc_bytes
     )
 
 
@@ -111,11 +101,6 @@ def decorate_consumers(
     allocation there: IOGPU's allocated figure counts every app on the Mac, not the server. Without
     a model list (the CLI and the hook) it keeps that Mac-wide allocation as gpuAllocBytes, which
     describe_consumer labels as the whole Mac's."""
-    _bytes_or_none = _guard._bytes_or_none
-    _loaded_mac_models = _guard._loaded_mac_models
-    _loaded_model_ids = _guard._loaded_model_ids
-    _weight = _guard._weight
-
     out = []
     for source in base:
         row = dict(source)
@@ -123,56 +108,47 @@ def decorate_consumers(
             row["devices"] = list(simulators)
             row["label"] = f"iOS Simulators ({', '.join(simulators[:3])})"[:80]
         elif row["group"] == "llm-server":
-            loaded = _loaded_model_ids(models)
+            loaded = _guard._loaded_model_ids(models)
             if loaded:
                 row["models"] = loaded
             if models is not None:
-                count, total = _loaded_mac_models(models)
+                count, total = _guard._loaded_mac_models(models)
                 row["loadedModelCount"] = count
                 if count:
                     row["loadedModelBytes"] = total
-            elif _bytes_or_none(gpu_alloc_bytes):
+            elif _guard._bytes_or_none(gpu_alloc_bytes):
                 row["gpuAllocBytes"] = gpu_alloc_bytes
         out.append(row)
-    return sorted(out, key=_weight, reverse=True)
+    return sorted(out, key=_guard._weight, reverse=True)
 
 
 def _group_rows(rows: list[tuple[int, int, str]], top_other: int = 3) -> list[dict]:
-    group_labels = _guard.GROUP_LABELS
-    _clean_text = _guard._clean_text
-    _weight = _guard._weight
-    group_of = _guard.group_of
-
     groups: dict[str, dict] = {}
     others: dict[str, dict] = {}
     for _pid, rss, comm in rows:
-        group = group_of(comm)
+        group = _guard.group_of(comm)
         if group == "other":
-            name = _clean_text(comm.rsplit("/", 1)[-1], 60) or "unknown"
+            name = _guard._clean_text(comm.rsplit("/", 1)[-1], 60) or "unknown"
             row = others.setdefault(name, {"group": "other", "label": name, "residentBytes": 0, "processCount": 0})
         else:
             row = groups.setdefault(
-                group, {"group": group, "label": group_labels[group], "residentBytes": 0, "processCount": 0}
+                group, {"group": group, "label": _guard.GROUP_LABELS[group], "residentBytes": 0, "processCount": 0}
             )
         row["residentBytes"] += rss
         row["processCount"] += 1
     top = sorted(others.values(), key=lambda r: r["residentBytes"], reverse=True)[: max(0, top_other)]
-    return sorted(list(groups.values()) + top, key=_weight, reverse=True)
+    return sorted(list(groups.values()) + top, key=_guard._weight, reverse=True)
 
 
 def describe_consumer(row: dict) -> str:
-    _bytes_or_none = _guard._bytes_or_none
-    _int_in = _guard._int_in
-    gb = _guard.gb
-
-    text = f"{row.get('label')} about {gb(row.get('residentBytes'))}"
-    count = _int_in(row.get("loadedModelCount"), 1, 1 << 16)
+    text = f"{row.get('label')} about {_guard.gb(row.get('residentBytes'))}"
+    count = _guard._int_in(row.get("loadedModelCount"), 1, 1 << 16)
     if count:
-        size = _bytes_or_none(row.get("loadedModelBytes"))
+        size = _guard._bytes_or_none(row.get("loadedModelBytes"))
         models = f"{count} loaded model{'s' if count != 1 else ''}"
-        text += f" ({models}, {gb(size)} file size)" if size is not None else f" ({models}, size unknown)"
+        text += f" ({models}, {_guard.gb(size)} file size)" if size is not None else f" ({models}, size unknown)"
     if row.get("gpuAllocBytes"):
-        text += f" (+ Mac GPU allocation {gb(row['gpuAllocBytes'])}, all apps)"
+        text += f" (+ Mac GPU allocation {_guard.gb(row['gpuAllocBytes'])}, all apps)"
     return text
 
 
@@ -184,14 +160,11 @@ _ROUTE_SWITCH = "Mac edit routes switch to another loaded model"
 
 def _route_roles(route_pair: Any) -> dict[str, str]:
     """{casefolded model id: 'author' | 'reviewer'} from a route_pair mapping; anything else is dropped."""
-    route_role_labels = _guard._ROUTE_ROLES
-    _clean_text = _guard._clean_text
-
     roles: dict[str, str] = {}
     if isinstance(route_pair, dict):
         for name, role in route_pair.items():
-            key = _clean_text(name, 120).casefold()
-            if key and isinstance(role, str) and role in route_role_labels:
+            key = _guard._clean_text(name, 120).casefold()
+            if key and isinstance(role, str) and role in _guard._ROUTE_ROLES:
                 roles[key] = role
     return roles
 
@@ -232,22 +205,12 @@ def suggestions(
     tip instead says that unloading can stop it, and those tips come last. The paused-jobs note is
     always last. With no route context the output is the plain size order (the CLI, the hook and
     check())."""
-    _route_live_tag = _guard._ROUTE_LIVE_TAG
-    route_role_labels = _guard._ROUTE_ROLES
-    _route_stop = _guard._ROUTE_STOP
-    _route_switch = _guard._ROUTE_SWITCH
-    _bytes_or_none = _guard._bytes_or_none
-    _clean_text = _guard._clean_text
-    _route_candidates = _guard._route_candidates
-    _route_roles = _guard._route_roles
-    _weight = _guard._weight
-
-    roles = _route_roles(route_pair)
+    roles = _guard._route_roles(route_pair)
     untagged: list[tuple[int, str]] = []
     tagged: list[tuple[int, str]] = []
     for row in consumers or []:
         if row.get("group") == "ios-simulator":
-            untagged.append((_weight(row), "Shut down unused iOS Simulators (`xcrun simctl shutdown all`)"))
+            untagged.append((_guard._weight(row), "Shut down unused iOS Simulators (`xcrun simctl shutdown all`)"))
     for model in models or []:
         if (
             isinstance(model, dict)
@@ -256,17 +219,17 @@ def suggestions(
             and model.get("host", "mac") == "mac"
             and model.get("state") == "idle"
         ):
-            name = _clean_text(model.get("id"), 120)
+            name = _guard._clean_text(model.get("id"), 120)
             if name:
-                size = _bytes_or_none(model.get("sizeBytes")) or 0
+                size = _guard._bytes_or_none(model.get("sizeBytes")) or 0
                 text = f"Unload idle model {name} from the monitor"
                 role = roles.get(name.casefold())
                 if route_live:
-                    tagged.append((size, text + _route_live_tag))
+                    tagged.append((size, text + _guard._ROUTE_LIVE_TAG))
                 elif role:
-                    remaining = _route_candidates(other for other in models or [] if other is not model)
-                    effect = _route_switch if len(remaining) >= 2 else _route_stop
-                    tagged.append((size, f"{text} ({route_role_labels[role]}: {effect})"))
+                    remaining = _guard._route_candidates(other for other in models or [] if other is not model)
+                    effect = _guard._ROUTE_SWITCH if len(remaining) >= 2 else _guard._ROUTE_STOP
+                    tagged.append((size, f"{text} ({_guard._ROUTE_ROLES[role]}: {effect})"))
                 else:
                     untagged.append((size, text))
     untagged.sort(key=lambda item: item[0], reverse=True)

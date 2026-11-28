@@ -6,7 +6,9 @@ import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 import argparse
 import contextlib
 import errno
+import importlib
 import json
+import pickle
 import runpy
 import shutil
 import subprocess
@@ -43,6 +45,20 @@ class MemGuardCompatibilityTests(unittest.TestCase):
         ):
             decision = mem_guard.admit(1)
         kind.assert_called_once_with(1, None)
+        self.assertEqual((decision.allowed, decision.kind, decision.needBytes), (False, "heavy", 1))
+
+    def test_admission_failure_uses_classifier_replaced_during_configuration(self):
+        def fail_config(_cfg):
+            mem_guard._kind_and_need = replacement
+            raise ValueError("fixture configuration failure")
+
+        replacement = mock.Mock(return_value=("heavy", 1))
+        with (
+            mock.patch.object(mem_guard, "_kind_and_need", return_value=("light", 1)),
+            mock.patch.object(mem_guard, "_cfg", side_effect=fail_config),
+        ):
+            decision = mem_guard.admit(1)
+        replacement.assert_called_once_with(1, None)
         self.assertEqual((decision.allowed, decision.kind, decision.needBytes), (False, "heavy", 1))
 
     def test_classify_uses_patched_rules_and_source_reason(self):
@@ -220,6 +236,15 @@ class MemGuardCompatibilityTests(unittest.TestCase):
         with mock.patch.object(mem_guard, "PRESSURE_LABEL", {1: "normal"}):
             self.assertIsNone(probes.pressure())
 
+    def test_pressure_probe_uses_labels_replaced_during_sysctl(self):
+        def sysctl(_name, _size):
+            mem_guard.PRESSURE_LABEL = {1: "normal"}
+            return (2).to_bytes(4, sys.byteorder)
+
+        probes = mem_guard.Probes(sysctl=sysctl, runner=mock.Mock(side_effect=AssertionError("unexpected command")))
+        with mock.patch.object(mem_guard, "PRESSURE_LABEL", {2: "warning"}):
+            self.assertIsNone(probes.pressure())
+
     def test_level_file_uses_patched_pressure_labels(self):
         with tempfile.TemporaryDirectory() as tmp:
             level = mem_guard.LevelFile(Path(tmp) / "level.json", clock=lambda: 100.0)
@@ -296,12 +321,39 @@ else:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stderr, "")
 
-    def test_script_dispatch_uses_and_restores_its_own_module_binding(self):
+    def test_facade_objects_unpickle_in_fresh_python(self):
+        script = Path(mem_guard.__file__).resolve()
+        fixture = """
+import pickle
+import sys
+
+sys.path.insert(0, sys.argv[1])
+assert "mem_guard" not in sys.modules
+decision, admit, pressure = pickle.load(sys.stdin.buffer)
+import mem_guard
+
+assert type(decision) is mem_guard.Decision
+assert decision == mem_guard.admit(1)
+assert admit is mem_guard.admit
+assert pressure is mem_guard.Probes.pressure
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-W", "error", "-c", fixture, str(script.parent)],
+            input=pickle.dumps((mem_guard.admit(1), mem_guard.admit, mem_guard.Probes.pressure)),
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(result.stderr, b"")
+
+    def test_script_dispatch_preserves_canonical_import(self):
         def parse_with_fixture(_parser, _argv):
             guard = sys.modules["__main__"]
-            self.assertIs(sys.modules["mem_guard"], guard)
+            self.assertIs(importlib.import_module("mem_guard"), mem_guard)
+            self.assertIsNot(guard, mem_guard)
             guard.HEAVY_BYTES = 1
             self.assertEqual(guard.admit(2).kind, "heavy")
+            self.assertEqual(mem_guard.admit(2).kind, "light")
             raise RuntimeError("fixture dispatch failure")
 
         with (
@@ -325,8 +377,8 @@ from unittest import mock
 
 parse_args = argparse.ArgumentParser.parse_args
 def parse_with_fixtures(parser, argv):
-    guard = sys.modules["mem_guard"]
-    assert guard is sys.modules["__main__"]
+    assert "mem_guard" not in sys.modules
+    guard = sys.modules["__main__"]
     guard.Context.cfg = guard.default_config()
     guard.Context.registry = SimpleNamespace(resume_overdue=lambda: [], paused=lambda: [])
     guard.Context.level_file = SimpleNamespace(write=mock.Mock())

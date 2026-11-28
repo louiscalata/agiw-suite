@@ -63,28 +63,12 @@ class _GuardNamespace:
 
 
 def _load_sibling(name: str):
-    """Load a fresh sibling whose runtime dependencies belong to this facade."""
-    persistent = __spec__ is not None and __name__ != "__main__"
-    if persistent:
-        module_name = name if __name__ == "mem_guard" else f"{__name__}_{name}"
-    else:
-        module_name = f"_mem_guard_{id(globals()):x}_{name}"
-    spec = importlib.util.spec_from_file_location(module_name, _source_dir / f"{name}.py")
+    """Load sibling definitions with this facade's import identity and live bindings."""
+    spec = importlib.util.spec_from_file_location(__name__, _source_dir / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     module._guard = _GuardNamespace()
-    previous = sys.modules.get(module_name)
-    sys.modules[module_name] = module
-    loaded = False
-    try:
-        spec.loader.exec_module(module)
-        loaded = True
-        return module
-    finally:
-        if not (persistent and loaded):
-            if previous is None:
-                del sys.modules[module_name]
-            else:
-                sys.modules[module_name] = previous
+    spec.loader.exec_module(module)
+    return module
 
 
 _common = _load_sibling("mem_guard_common")
@@ -2356,13 +2340,4 @@ def main(argv: Optional[list[str]] = None, ctx: Optional[Context] = None) -> int
 
 
 if __name__ == "__main__":
-    _missing_module = object()
-    _previous_module = sys.modules.get("mem_guard", _missing_module)
-    sys.modules["mem_guard"] = sys.modules[__name__]
-    try:
-        sys.exit(main())
-    finally:
-        if _previous_module is _missing_module:
-            sys.modules.pop("mem_guard", None)
-        else:
-            sys.modules["mem_guard"] = _previous_module
+    sys.exit(main())

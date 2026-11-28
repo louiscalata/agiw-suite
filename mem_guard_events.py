@@ -15,36 +15,29 @@ class Journal:
     """Append-only JSON lines (0600), rotated to `.1` at 1 MiB. Best effort: never raises."""
 
     def __init__(self, path: os.PathLike, clock: Optional[Callable[[], float]] = None, max_bytes: int = JOURNAL_MAX):
-        path_type = _guard.Path
-        time = _guard.time
-
-        self.path = path_type(path)
-        self._clock = clock or time.time
+        self.path = _guard.Path(path)
+        self._clock = clock or _guard.time.time
         self._max = max_bytes
 
     def write(self, event: dict) -> bool:
-        _debug_once = _guard._debug_once
-        _ensure_private_dir = _guard._ensure_private_dir
-        _write_all = _guard._write_all
-        json = _guard.json
-        os = _guard.os
-
         try:
-            _ensure_private_dir(self.path.parent)
-            line = json.dumps({"at": round(self._clock(), 3), **event}, allow_nan=False, default=str)
+            _guard._ensure_private_dir(self.path.parent)
+            line = _guard.json.dumps({"at": round(self._clock(), 3), **event}, allow_nan=False, default=str)
             try:
-                if os.lstat(self.path).st_size >= self._max:
-                    os.replace(self.path, str(self.path) + ".1")
+                if _guard.os.lstat(self.path).st_size >= self._max:
+                    _guard.os.replace(self.path, str(self.path) + ".1")
             except FileNotFoundError:
                 pass
-            fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            fd = _guard.os.open(
+                self.path, _guard.os.O_WRONLY | _guard.os.O_APPEND | _guard.os.O_CREAT | _guard.os.O_NOFOLLOW, 0o600
+            )
             try:
-                _write_all(fd, (line + "\n").encode("utf-8"))
+                _guard._write_all(fd, (line + "\n").encode("utf-8"))
             finally:
-                os.close(fd)
+                _guard.os.close(fd)
             return True
         except (OSError, ValueError, TypeError) as exc:
-            _debug_once("journal-write", exc)
+            _guard._debug_once("journal-write", exc)
             return False
 
 
@@ -56,31 +49,23 @@ class OsascriptNotifier:
     never interpolated into AppleScript source."""
 
     def __init__(self, runner: Optional[Callable[..., Any]] = None):
-        subprocess = _guard.subprocess
-
-        self._runner = runner or subprocess.run
+        self._runner = runner or _guard.subprocess.run
 
     @staticmethod
     def _arg(text: str, limit: int) -> str:
         # A leading dash could be read as an osascript option; strip it.
-        _clean_text = _guard._clean_text
-
-        return _clean_text(text, limit).lstrip("- ") or "(no text)"
+        return _guard._clean_text(text, limit).lstrip("- ") or "(no text)"
 
     def __call__(self, title: str, body: str) -> bool:
-        _applescript = _guard._APPLESCRIPT
-        _debug_once = _guard._debug_once
-        subprocess = _guard.subprocess
-
         args = ["/usr/bin/osascript"]
-        for line in _applescript:
+        for line in _guard._APPLESCRIPT:
             args += ["-e", line]
         args += [self._arg(title, 80), self._arg(body, 400)]
         try:
             self._runner(args, capture_output=True, text=True, timeout=5, check=False)
             return True
-        except (OSError, subprocess.SubprocessError) as exc:
-            _debug_once("osascript", exc)
+        except (OSError, _guard.subprocess.SubprocessError) as exc:
+            _guard._debug_once("osascript", exc)
             return False
 
 
@@ -89,15 +74,10 @@ class BackgroundNotifier:
     timeout) never blocks the monitor's sampler. At most two notifications are in flight."""
 
     def __init__(self, notifier: Callable[[str, str], Any]):
-        threading = _guard.threading
-
         self._notifier = notifier
-        self._slots = threading.BoundedSemaphore(2)
+        self._slots = _guard.threading.BoundedSemaphore(2)
 
     def __call__(self, title: str, body: str) -> bool:
-        _debug_once = _guard._debug_once
-        threading = _guard.threading
-
         if not self._slots.acquire(blocking=False):
             return False
 
@@ -105,14 +85,14 @@ class BackgroundNotifier:
             try:
                 self._notifier(title, body)
             except Exception as exc:  # noqa: BLE001 - notifier is injected; never kill the worker thread
-                _debug_once("notify-worker", exc)
+                _guard._debug_once("notify-worker", exc)
             finally:
                 self._slots.release()
 
         try:
-            threading.Thread(target=run, name="mem-guard-notify", daemon=True).start()
+            _guard.threading.Thread(target=run, name="mem-guard-notify", daemon=True).start()
             return True
         except RuntimeError as exc:
-            _debug_once("notify-thread", exc)
+            _guard._debug_once("notify-thread", exc)
             self._slots.release()
             return False
