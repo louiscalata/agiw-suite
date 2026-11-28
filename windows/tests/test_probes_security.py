@@ -200,7 +200,7 @@ class ReloadCompatibility(unittest.TestCase):
         with mock.patch.object(sys, "path", path):
             importlib.reload(probes)
             self.assertEqual(sys.path, expected)
-            peer_link = PathFinder.find_spec("peer_link")
+            peer_link = PathFinder.find_spec("peer_link", [str(root)])
             self.assertEqual(Path(peer_link.origin).resolve(), root / "peer_link.py")
             importlib.reload(probes)
             self.assertEqual(sys.path, expected)

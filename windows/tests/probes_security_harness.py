@@ -28,6 +28,8 @@ from unittest import mock
 from windows.agiw_win import probes
 from windows.tests import test_probes_security as regressions
 
+SHARED_MODULES = ("machine_state", "speculative_telemetry")
+
 FOCUSED = (
     "windows.tests.test_probes_security",
     "windows.tests.test_memory_parity",
@@ -60,13 +62,18 @@ def baseline_sources(revision, root):
         return subprocess.check_output(["git", "--no-pager", "-C", str(root), *args], env=environment)
 
     commit = git("rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").decode("ascii").strip()
-    for name in ("machine_state.py", "speculative_telemetry.py"):
-        if git("show", f"{commit}:{name}") != (root / name).read_bytes():
+    shared = {}
+    for module in SHARED_MODULES:
+        name = f"{module}.py"
+        source = git("show", f"{commit}:{name}")
+        if source != (root / name).read_bytes():
             raise ValueError(f"{name} differs between baseline {revision} and the working tree")
+        shared[name] = source
+    shared["peer_link.py"] = git("show", f"{commit}:peer_link.py")
     tree = f"{commit}:windows/agiw_win"
     names = git("ls-tree", "--name-only", "-z", tree).decode("utf-8").split("\0")
     dependencies = {"__init__.py", "buildinfo.py", "jsonutil.py", "probes.py", "winsys.py"}
-    return {
+    return shared, {
         name: git("show", f"{tree}/{name}")
         for name in names
         if name in dependencies or (name.startswith("probes_") and name.endswith(".py"))
@@ -76,20 +83,37 @@ def baseline_sources(revision, root):
 @contextlib.contextmanager
 def load_baseline(revision):
     root = Path(probes.__file__).resolve().parents[2]
-    with tempfile.TemporaryDirectory(prefix="_agiw_probe_baseline_", dir=root) as directory:
-        package = Path(directory)
-        for name, source in baseline_sources(revision, root).items():
+    shared, sources = baseline_sources(revision, root)
+    with tempfile.TemporaryDirectory(prefix="_agiw_probe_baseline_") as directory:
+        scratch = Path(directory).resolve()
+        package = scratch / scratch.name
+        package.mkdir()
+        for name, source in shared.items():
+            (scratch / name).write_bytes(source)
+        for name, source in sources.items():
             (package / name).write_bytes(source)
-        spec = importlib.util.spec_from_file_location(package.name, package / "__init__.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[package.name] = module
+        original_shared = {name: sys.modules[name] for name in SHARED_MODULES if name in sys.modules}
         try:
-            spec.loader.exec_module(module)
+            for name in SHARED_MODULES:
+                load_file_module(name, scratch / f"{name}.py")
+            load_file_module(package.name, package / "__init__.py")
             yield importlib.import_module(f"{package.name}.probes")
         finally:
+            for name in SHARED_MODULES:
+                sys.modules.pop(name, None)
+            sys.modules.update(original_shared)
             for name in tuple(sys.modules):
                 if name == package.name or name.startswith(f"{package.name}."):
                     del sys.modules[name]
+            if str(scratch) in sys.path:
+                sys.path.remove(str(scratch))
+
+
+def load_file_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
 
 
 def run_tests(names, module=None):
