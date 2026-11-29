@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "machines": [
+    {"id": "laptop", "role": "standard"},
+    {"id": "mini", "role": "standard"},
+    {"id": "gk", "role": "gpu-heavy", "labels": ["5080"], "bulk_preference": "ethernet"}
+  ],
+  "pairs": [
+    {
+      "source": "laptop",
+      "target": "mini",
+      "links": [
+        {"kind": "thunderbolt", "source_ip": "192.0.2.1", "target_ip": "192.0.2.3", "port": 49170, "measured_mbps": 37687},
+        {"kind": "ethernet", "source_ip": "198.51.100.1", "target_ip": "198.51.100.3", "port": 49170, "measured_mbps": 209},
+        {"kind": "wifi", "source_ip": "203.0.113.1", "target_ip": "203.0.113.3", "port": 49170, "measured_mbps": 1370},
+        {"kind": "blocked", "labels": ["KVM"]}
+      ]
+    },
+    {
+      "source": "mini",
+      "target": "gk",
+      "links": [
+        {"kind": "thunderbolt", "source_ip": "192.0.2.3", "target_ip": "192.0.2.4", "port": 49170, "measured_mbps": 92.5, "capped": true, "physical_mbps": 40000},
+        {"kind": "ethernet", "source_ip": "198.51.100.3", "target_ip": "198.51.100.4", "port": 49170, "measured_mbps": 945}
+      ]
+    }
+  ]
+}
