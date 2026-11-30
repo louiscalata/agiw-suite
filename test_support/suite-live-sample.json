@@ -2,7 +2,7 @@
   "schema": "agiw-suite-monitor/1",
   "generated_at": "2026-11-30T19:56:32Z",
   "lanes": [
-    {"id":"codex-cli","label":"Codex CLI","state":"up","observed_at":"2026-11-30T19:56:32Z","model":null,"metrics":{"tok_s":null,"slots_busy":null,"slots_total":null,"queue":null,"requests":null,"errors":null,"p95_latency_s":null},"rate_limit":null,"usage":{"calls_24h":3},"recent":[]}
+    {"id":"codex-cli","label":"Codex CLI","state":"up","observed_at":"2026-11-30T19:56:32Z","model":null,"metrics":{"tok_s":null,"slots_busy":null,"slots_total":null,"queue":null,"requests":null,"errors":null,"p95_latency_s":null},"rate_limit":null,"usage":{"runs_started_24h":3},"recent":[]}
   ],
   "pipeline": {"order":[],"tier_labels":[],"routes":[]},
   "errors": []

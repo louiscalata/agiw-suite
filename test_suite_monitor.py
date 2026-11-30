@@ -84,6 +84,28 @@ class SuiteMonitorTests(unittest.TestCase):
             self.assertTrue(any(r["lane"] == "codex-cli" and r["task"] == "task-one" and r["outcome"] == "error" for r in routes))
             self.assertTrue(any(r["lane"] == "jev" and r["task"] == "task-jev" for r in routes))
 
+    def test_malformed_route_rows_are_skipped_and_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "routes.jsonl"
+            path.write_text("\n".join([json.dumps({"lane": "unknown"}), json.dumps({"lane": "jev", "at": 3, "task": "t", "outcome": "ok"}), "[]"]) + "\n", encoding="utf-8")
+            with mock.patch.object(suite_monitor.suite_lanes_local, "collect_local_lanes", return_value=[]), \
+                 mock.patch.object(suite_monitor, "collect_tool_lanes", return_value=([], [], [])), \
+                 mock.patch.object(suite_monitor, "collect_frontier_lanes", return_value=([], [], [])):
+                result = suite_monitor.collect_suite("2026-11-30T20:00:00Z", {"routes_ledger": str(path)})
+        self.assertEqual(result["pipeline"]["routes"], [])
+        self.assertEqual(len(result["errors"]), 3)
+
+    def test_route_write_oserror_returns_one_and_mentions_exception_class(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "routes.jsonl"
+            cfg = {"home": tmp, "routes_ledger": str(path)}
+            with mock.patch.object(suite_monitor, "load_config", return_value=cfg), \
+                 mock.patch.object(Path, "mkdir", side_effect=OSError("disk denied")), \
+                 mock.patch("sys.stderr") as stderr:
+                result = suite_monitor.main(["route", "--task", "private", "--lane", "jev"])
+        self.assertEqual(result, 1)
+        self.assertIn("OSError", "".join(call.args[0] for call in stderr.write.call_args_list))
+
 
 if __name__ == "__main__":
     unittest.main()

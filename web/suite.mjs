@@ -7,13 +7,21 @@ const dateAge = (stamp, now) => {
 const value = (input, stale) => stale || input == null || (typeof input === 'number' && !finite(input)) ? UNKNOWN : String(input);
 export function formatRetry(rateLimit, now, observedAt) {
   if (!rateLimit || rateLimit.limited == null) return UNKNOWN;
-  const parts = [rateLimit.limited ? 'limited' : 'not limited'];
   const observed = Date.parse(rateLimit.observed_at || observedAt || '');
   if (finite(rateLimit.retry_after_s)) {
     const start = Number.isFinite(observed) ? observed : now;
-    parts.push(`retry in ${Math.max(0, Math.ceil((start + rateLimit.retry_after_s * 1000 - now) / 1000))}s`);
-  } else if (rateLimit.resets_at) parts.push(`resets ${String(rateLimit.resets_at)}`);
-  return parts.join('; ');
+    const seconds = Math.max(0, Math.ceil((start + rateLimit.retry_after_s * 1000 - now) / 1000));
+    if (rateLimit.limited) return seconds < 60 ? `429 retry ${seconds}s` : `429 retry ${Math.floor(seconds / 86400)}d ${Math.floor(seconds % 86400 / 3600)}h`;
+  }
+  if (!rateLimit.limited && rateLimit.used_percent != null) {
+    const used = finite(rateLimit.used_percent) ? rateLimit.used_percent : UNKNOWN;
+    if (rateLimit.resets_at) {
+      const seconds = Math.max(0, Math.floor((Date.parse(rateLimit.resets_at) - now) / 1000));
+      return `ok ${used}% (resets ${Math.floor(seconds / 86400)}d ${Math.floor(seconds % 86400 / 3600)}h)`;
+    }
+    return `ok ${used}%`;
+  }
+  return rateLimit.limited ? '429' : UNKNOWN;
 }
 export function renderModel(json, now = Date.now(), staleAfter = 15, feedStale = false) {
   const lanes = Array.isArray(json?.lanes) ? json.lanes : [];

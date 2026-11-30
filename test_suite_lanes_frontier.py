@@ -24,6 +24,7 @@ class FrontierTests(unittest.TestCase):
         path.mkdir(parents=True)
         (path / "session.jsonl").write_text("\n".join([
             json.dumps({"timestamp": "2026-11-30T19:00:00Z", "type": "session_meta"}),
+            json.dumps({"timestamp": "2026-11-30T19:00:30Z", "type": "event_msg", "payload": {"type": "task_started"}}),
             json.dumps({"timestamp": "2026-11-30T19:01:00Z", "type": "response.completed", "text": "PRIVATE PROMPT DO NOT LEAK"}),
             json.dumps({"timestamp": "2026-11-30T19:59:00Z", "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"primary": {"used_percent": 100, "resets_in_seconds": 120}}}}),
         ]))
@@ -31,7 +32,7 @@ class FrontierTests(unittest.TestCase):
         codex = next(row for row in found if row["id"] == "codex-cli")
         self.assertEqual(codex["rate_limit"]["retry_after_s"], 120)
         self.assertEqual(codex["rate_limit"]["resets_at"], "2026-11-30T20:01:00Z")
-        self.assertEqual(codex["usage"]["calls_24h"], 1)
+        self.assertEqual(codex["usage"]["runs_started_24h"], 1)
         self.assertEqual(codex["usage"]["primary_used_percent"], 100)
         self.assertEqual(codex["state"], "rate_limited")
         self.assertTrue(codex["recent"])
@@ -89,12 +90,14 @@ class FrontierTests(unittest.TestCase):
         path.parent.mkdir(parents=True)
         path.write_text("\n".join([
             json.dumps({"timestamp": "2026-11-30T18:00:00Z", "type": "session_meta", "payload": {"cwd": "/repo/sample"}}),
+            json.dumps({"timestamp": "2026-11-30T18:00:30Z", "type": "event_msg", "payload": {"type": "task_started"}}),
+            json.dumps({"timestamp": "2026-11-30T18:00:45Z", "type": "event_msg", "payload": {"type": "task_started"}}),
             json.dumps({"timestamp": "2026-11-30T18:01:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"rate_limits": {"primary": {"used_percent": 21, "resets_in_seconds": 900}, "secondary": {"used_percent": 7}}}}}),
             json.dumps({"timestamp": "2026-11-30T18:02:00Z", "type": "response.completed"}),
         ]))
         found, routes, _ = lanes.collect_frontier_lanes(self.now, self.config())
         codex = next(row for row in found if row["id"] == "codex-cli")
-        self.assertEqual(codex["usage"]["calls_24h"], 1)
+        self.assertEqual(codex["usage"]["runs_started_24h"], 2)
         self.assertEqual(codex["usage"]["primary_used_percent"], 21)
         self.assertEqual(codex["usage"]["secondary_used_percent"], 7)
         self.assertEqual(codex["recent"][0]["task"], "sample")

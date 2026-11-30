@@ -107,7 +107,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
     files = _files(root / "sessions", "**/*.jsonl")
     if not files:
         files += _files(root / "logs", "**/*")
-    calls = 0
+    runs_started = 0
     latest_rl = None
     routes = []
     recent = []
@@ -116,6 +116,8 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
         try:
             records = list(_records(path))
             start = None
+            session_start = None
+            task_starts = 0
             last = None
             outcome = "unknown"
             outcome_at = None
@@ -128,9 +130,11 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                     if start is None:
                         start = timestamp
                 payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+                if typ == "session_meta" and timestamp and session_start is None:
+                    session_start = timestamp
+                if typ == "event_msg" and str(payload.get("type") or "").lower() == "task_started" and timestamp:
+                    task_starts += int(timestamp >= cutoff)
                 cwd = cwd or obj.get("cwd") or payload.get("cwd") or obj.get("working_directory")
-                if timestamp and timestamp >= cutoff and (typ.endswith("response.completed") or typ == "turn_completed" or typ == "api_call" or typ == "token_usage_record"):
-                    calls += 1
                 rl = obj.get("rate_limits") or payload.get("rate_limits")
                 info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
                 if isinstance(rl, dict):
@@ -153,6 +157,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                         outcome = "ok"
                         outcome_at = timestamp
             if start:
+                runs_started += task_starts if task_starts else int(session_start is not None and session_start >= cutoff)
                 task = Path(cwd).name if isinstance(cwd, str) and cwd else "Codex run"
                 recent.append({"at": _stamp(start), "task": _safe(task), "outcome": outcome,
                                "duration_s": round(max(0, (last - start).total_seconds()), 1) if last else None})
@@ -160,11 +165,11 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                 if route_at and route_at >= cutoff:
                     routes.append({"at": _stamp(route_at), "task": _safe(task), "lane": "codex-cli", "tier": 2,
                                    "outcome": outcome, "escalated_from": None})
-        except Exception:
-            errors.append({"lane": "codex-cli", "error": "session metadata unreadable"})
+        except Exception as exc:  # noqa: BLE001 - per-file collector boundary
+            errors.append({"lane": "codex-cli", "error": _safe(f"{type(exc).__name__}: {str(exc).replace(str(Path.home()), '~')}") or type(exc).__name__})
     recent = sorted(recent, key=lambda row: row["at"] or "", reverse=True)[:10]
     resets_at, retry, limited, used = None, None, None, None
-    usage = {"calls_24h": calls}
+    usage = {"runs_started_24h": runs_started}
     if latest_rl:
         at, rl = latest_rl
         primary = rl.get("primary") if isinstance(rl.get("primary"), dict) else rl
@@ -191,7 +196,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
     return _lane("codex-cli", "frontier", 2, "Codex CLI", state,
                  "Rate limit observed" if limited else "Session activity observed" if session_seen else "No recent session activity" if files else "no session ledger found",
                  _stamp(latest_rl[0]) if latest_rl else None,
-                 rate={"limited": limited, "retry_after_s": retry, "resets_at": resets_at, "source": "Codex session metadata" if latest_rl else None},
+                 rate={"limited": limited, "retry_after_s": retry, "resets_at": resets_at, "used_percent": used, "source": "Codex session metadata" if latest_rl else None},
                  usage=usage, recent=recent), routes
 
 
@@ -218,8 +223,8 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
         lane, codex_routes = _codex(config, now, errors)
         lanes.append(lane)
         routes.extend(codex_routes)
-    except Exception:
-        errors.append({"lane": "codex-cli", "error": "collector failed"})
+    except Exception as exc:  # noqa: BLE001 - lane collector boundary
+        errors.append({"lane": "codex-cli", "error": _safe(f"{type(exc).__name__}: {str(exc).replace(str(Path.home()), '~')}") or type(exc).__name__})
         lanes.append(_lane("codex-cli", "frontier", 2, "Codex CLI"))
     state_root = _path(config, "agiw_state_dir", ".local/state/agiw")
     pool_paths = (_path(config, "ledgers.codex-free-pool", ".local/state/agiw/lanes/free-pool.jsonl"),
@@ -289,8 +294,8 @@ def _claude(config: dict, now: dt.datetime, errors: list) -> dict:
             timestamp = _iso(first.get("timestamp") or first.get("created_at")) if first else None
             if timestamp:
                 starts.append(timestamp)
-        except Exception:
-            errors.append({"lane": "claude-code", "error": "session metadata unreadable"})
+        except Exception as exc:  # noqa: BLE001 - per-file collector boundary
+            errors.append({"lane": "claude-code", "error": _safe(f"{type(exc).__name__}: {str(exc).replace(str(Path.home()), '~')}") or type(exc).__name__})
     return _lane("claude-code", "agent", 2, "Claude Code", "up" if files else "unknown",
                  "active session files observed" if files else "no session ledger found",
                  _stamp(max(starts)) if starts else None, usage={"active_sessions": active},
@@ -340,8 +345,8 @@ def _nisi(config: dict, now: dt.datetime, errors: list) -> dict:
             at = _iso(row.get("at") or row.get("timestamp") or row.get("created_at")) if row else None
             if at:
                 recent.append({"at": _stamp(at), "task": "Nisi run", "outcome": _safe(row.get("outcome") or row.get("status") or "unknown"), "duration_s": None})
-        except Exception:
-            errors.append({"lane": "nisi", "error": "report metadata unreadable"})
+        except Exception as exc:  # noqa: BLE001 - per-file collector boundary
+            errors.append({"lane": "nisi", "error": _safe(f"{type(exc).__name__}: {str(exc).replace(str(Path.home()), '~')}") or type(exc).__name__})
     return _lane("nisi", "tool", 0, "Nisi", "unknown", "executable found; no recent reports" if executable and not recent else "report metadata observed" if recent else "nisi executable not found",
                  recent[0]["at"] if recent else None, usage={"recent_runs": len(recent), "version": "0.3.2" if executable else None}, recent=recent[:8])
 
@@ -351,19 +356,19 @@ def collect_tool_lanes(now: dt.datetime, config: dict) -> tuple[list, list, list
     lanes = []
     try:
         lanes.append(_nisi(config, now, errors))
-    except Exception:
-        errors.append({"lane": "nisi", "error": "collector failed"})
+    except Exception as exc:  # noqa: BLE001 - lane collector boundary
+        errors.append({"lane": "nisi", "error": _safe(f"{type(exc).__name__}: {str(exc).replace(str(Path.home()), '~')}") or type(exc).__name__})
         lanes.append(_lane("nisi", "tool", 0, "Nisi"))
     try:
         lane, found = _jev(config, now, errors)
         lanes.append(lane); routes.extend(found)
-    except Exception:
-        errors.append({"lane": "jev", "error": "collector failed"})
+    except Exception as exc:  # noqa: BLE001 - lane collector boundary
+        errors.append({"lane": "jev", "error": _safe(f"{type(exc).__name__}: {str(exc).replace(str(Path.home()), '~')}") or type(exc).__name__})
         lanes.append(_lane("jev", "tool", 0, "Jev"))
     try:
         lanes.append(_claude(config, now, errors))
-    except Exception:
-        errors.append({"lane": "claude-code", "error": "collector failed"})
+    except Exception as exc:  # noqa: BLE001 - lane collector boundary
+        errors.append({"lane": "claude-code", "error": _safe(f"{type(exc).__name__}: {str(exc).replace(str(Path.home()), '~')}") or type(exc).__name__})
         lanes.append(_lane("claude-code", "agent", 2, "Claude Code"))
     try:
         version = "1.1.0"
@@ -371,6 +376,7 @@ def collect_tool_lanes(now: dt.datetime, config: dict) -> tuple[list, list, list
             project = tomllib.loads((_path(config, "repo_dir", ".") / "pyproject.toml").read_text()).get("project", {})
             version = project.get("version") if isinstance(project.get("version"), str) else version
         lanes.append(_lane("agiw-suite", "tool", 0, "AGIW Suite", "up", "observer source version", usage={"version": version}))
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - lane collector boundary
+        errors.append({"lane": "agiw-suite", "error": _safe(f"{type(exc).__name__}: {str(exc).replace(str(Path.home()), '~')}") or type(exc).__name__})
         lanes.append(_lane("agiw-suite", "tool", 0, "AGIW Suite"))
     return lanes, routes, errors

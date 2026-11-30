@@ -16,13 +16,13 @@ test('missing values render unknown and preserves observed zero', () => {
 });
 
 test('retry countdown uses observed_at and clamps at zero', () => {
-  assert.equal(formatRetry({limited:true, retry_after_s:60, observed_at:'2026-11-30T20:00:00Z'}, now), 'limited; retry in 55s');
-  assert.equal(formatRetry({limited:true, retry_after_s:2, observed_at:'2026-11-30T20:00:00Z'}, now), 'limited; retry in 0s');
+  assert.equal(formatRetry({limited:true, retry_after_s:60, observed_at:'2026-11-30T20:00:00Z'}, now), '429 retry 55s');
+  assert.equal(formatRetry({limited:true, retry_after_s:2, observed_at:'2026-11-30T20:00:00Z'}, now), '429 retry 0s');
 });
 
 test('non-finite retry countdown omits countdown and preserves reset text', () => {
-  assert.equal(formatRetry({limited:true, retry_after_s:Infinity, resets_at:'later'}, now), 'limited; resets later');
-  assert.equal(formatRetry({limited:true, retry_after_s:NaN}, now), 'limited');
+  assert.equal(formatRetry({limited:true, retry_after_s:Infinity, resets_at:'later'}, now), '429');
+  assert.equal(formatRetry({limited:true, retry_after_s:NaN}, now), '429');
 });
 
 test('tiers follow pipeline order and missing or stale readings are unknown', () => {
@@ -69,7 +69,7 @@ test('live null-heavy samples retain usage counters without inventing metrics', 
   const codex = live.lanes.find(lane => lane.id === 'codex-cli');
   codex.tier = 2;
   const lane = renderModel({...live, pipeline:{...fixture.pipeline, order:[[],[],['codex-cli'],[]]}}, Date.parse('2026-11-30T19:56:32Z')).lanes[0];
-  assert.equal(lane.tok, 'unknown'); assert.equal(lane.model, 'unknown'); assert.match(lane.usage, /calls_24h/);
+  assert.equal(lane.tok, 'unknown'); assert.equal(lane.model, 'unknown'); assert.match(lane.usage, /runs_started_24h/);
   assert.equal(lane.state, 'up');
 });
 

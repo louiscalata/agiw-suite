@@ -58,6 +58,12 @@ def _redact(value):
     return value
 
 
+def _collector_errors(lane_id, exc):
+    home = str(Path.home())
+    message = str(exc).replace(home, "~")
+    return {"lane": lane_id, "error": f"{type(exc).__name__}: {suite_lanes_local._clean(message)}"}
+
+
 def collect_suite(now=None, config=None):
     config = load_config() if config is None else config
     when = dt.datetime.now(dt.timezone.utc) if now is None else now
@@ -71,8 +77,9 @@ def collect_suite(now=None, config=None):
             lanes.extend(extra_lanes or [])
             routes.extend(extra_routes or [])
             errors.extend(extra_errors or [])
-        except Exception:
-            errors.append({"lane": "collector", "error": "collector failed"})
+        except Exception as exc:  # noqa: BLE001 - collector boundary
+            lane_id = "claude-code" if collector is collect_tool_lanes else "frontier"
+            errors.append(_collector_errors(lane_id, exc))
     order = config.get("pipeline", {}).get("order", DEFAULT_ORDER) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_ORDER
     positions = {lane: index for index, lane in enumerate(item for group in order for item in group)}
     for lane in lanes:
@@ -86,9 +93,16 @@ def collect_suite(now=None, config=None):
                 for line in stream:
                     try:
                         row = json.loads(line)
-                        if isinstance(row, dict) and row.get("lane") in LANE_TIERS:
-                            routes.append({"at": row.get("at"), "task": row.get("task"), "lane": row["lane"], "tier": LANE_TIERS[row["lane"]], "outcome": row.get("outcome"), "escalated_from": row.get("escalated_from")})
-                    except ValueError: pass
+                        lane_id = row.get("lane") if isinstance(row, dict) else None
+                        if (lane_id not in LANE_TIERS or not isinstance(row.get("at"), str)
+                                or not isinstance(row.get("task"), str)
+                                or not isinstance(row.get("outcome"), str)
+                                or (row.get("escalated_from") is not None and not isinstance(row.get("escalated_from"), str))):
+                            errors.append({"lane": "routes", "error": "ValueError: invalid route row"})
+                            continue
+                        routes.append({"at": row["at"], "task": row["task"], "lane": lane_id, "tier": LANE_TIERS[lane_id], "outcome": row["outcome"], "escalated_from": row.get("escalated_from")})
+                    except (ValueError, TypeError):
+                        errors.append({"lane": "routes", "error": "ValueError: invalid route row"})
     except OSError: pass
     routes = sorted(routes, key=lambda row: row.get("at") or "", reverse=True)[:50]
     pipeline = {"order": config.get("pipeline", {}).get("order", DEFAULT_ORDER) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_ORDER,
@@ -112,11 +126,36 @@ def _table(data):
         metrics = lane.get("metrics") or {}
         slots = "?" if metrics.get("slots_busy") is None or metrics.get("slots_total") is None else "%s/%s" % (metrics["slots_busy"], metrics["slots_total"])
         rate = lane.get("rate_limit") or {}
-        retry = rate.get("retry_after_s")
+        rate = {**rate, "used_percent": (lane.get("usage") or {}).get("used_percent")}
         print("%-5s %-16s %-13s %-22s %-6s %-6s %-11s %s" % (
             lane.get("tier", "?"), lane.get("id", "?"), lane.get("state", "unknown"), lane.get("model") or "?",
             metrics.get("tok_s") if metrics.get("tok_s") is not None else "?", slots,
-            retry if retry is not None else "?", lane.get("reason") or "?"))
+            _format_retry(rate), lane.get("reason") or "?"))
+
+
+def _format_retry(rate):
+    if rate.get("limited") is True and isinstance(rate.get("retry_after_s"), (int, float)):
+        seconds = max(0, int(rate["retry_after_s"]))
+        if seconds < 60:
+            return f"429 retry {seconds}s"
+        if rate.get("resets_at"):
+            reset = _iso(rate["resets_at"])
+            now = dt.datetime.now(dt.timezone.utc)
+            delta = max(0, int((dt.datetime.fromisoformat(reset.replace("Z", "+00:00")) - now).total_seconds()))
+            days, rem = divmod(delta, 86400)
+            hours = rem // 3600
+            return f"429 retry {days}d {hours}h" if days else f"429 retry {hours}h"
+        return f"429 retry {seconds // 3600}h {seconds % 3600 // 60}m"
+    used = rate.get("used_percent")
+    if isinstance(used, (int, float)):
+        label = f"ok {used:g}%"
+        if rate.get("resets_at"):
+            reset = dt.datetime.fromisoformat(_iso(rate["resets_at"]).replace("Z", "+00:00"))
+            delta = max(0, int((reset - dt.datetime.now(dt.timezone.utc)).total_seconds()))
+            days, rem = divmod(delta, 86400)
+            label += f" (resets {days}d {rem // 3600}h)" if days else f" (resets {rem // 3600}h)"
+        return label
+    return "?"
 
 
 def main(argv=None):
@@ -136,9 +175,15 @@ def main(argv=None):
             parser.error("unknown lane id")
         cfg = load_config(); path = Path(cfg.get("routes_ledger", "~/.local/state/agiw/lanes/routes.jsonl")).expanduser()
         if not path.is_absolute(): path = Path(cfg.get("home") or Path.home()) / path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        record = {"at": _iso(dt.datetime.now(dt.timezone.utc)), "task": suite_lanes_local._clean(args.task), "lane": args.lane, "tier": LANE_TIERS[args.lane], "outcome": suite_lanes_local._clean(args.outcome), "escalated_from": args.from_lane}
-        with path.open("a", encoding="utf-8") as stream: stream.write(json.dumps(_redact(record), separators=(",", ":")) + "\n")
+        record = _redact({"at": _iso(dt.datetime.now(dt.timezone.utc)), "task": suite_lanes_local._clean(args.task), "lane": args.lane, "tier": LANE_TIERS[args.lane], "outcome": suite_lanes_local._clean(args.outcome), "escalated_from": args.from_lane})
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, separators=(",", ":")) + "\n")
+        except OSError as exc:
+            import sys
+            print(f"suite_monitor: route write failed: {type(exc).__name__}: {suite_lanes_local._clean(str(exc).replace(str(Path.home()), '~'))}", file=sys.stderr)
+            return 1
         return 0
     while True:
         try:
