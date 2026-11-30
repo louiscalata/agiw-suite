@@ -1,0 +1,318 @@
+"""Metadata-only collectors for hosted, agent, and utility lanes."""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+try:
+    import tomllib
+except ImportError:  # Python 3.9/3.10 compatibility
+    tomllib = None
+from pathlib import Path
+from typing import Any
+
+_TAIL = 256 * 1024
+_SECRET = re.compile(r"(?i)(sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]))")
+
+
+def _home(config: dict) -> Path:
+    return Path(config.get("home") or Path.home())
+
+
+def _path(config: dict, key: str, default: str) -> Path:
+    value = Path(config.get(key, default)).expanduser()
+    return value if value.is_absolute() else _home(config) / value
+
+
+def _safe(value: Any, limit: int = 160) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = _SECRET.sub("[redacted]", value)
+    value = re.sub(r"[\r\n\t]+", " ", value).strip()
+    return value[:limit] or None
+
+
+def _iso(value: Any) -> dt.datetime | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return dt.datetime.fromtimestamp(value, dt.timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
+    if isinstance(value, str):
+        try:
+            parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parsed.replace(tzinfo=dt.timezone.utc) if parsed.tzinfo is None else parsed.astimezone(dt.timezone.utc)
+        except ValueError:
+            return None
+    return None
+
+
+def _stamp(value: dt.datetime | None) -> str | None:
+    return value.isoformat().replace("+00:00", "Z") if value else None
+
+
+def _lane(lane_id: str, kind: str, tier: int, label: str, state: str = "unknown", reason: str | None = None,
+          observed: str | None = None, metrics: dict | None = None, rate: dict | None = None,
+          usage: dict | None = None, recent: list | None = None, machine: str = "hosted") -> dict:
+    return {"id": lane_id, "kind": kind, "tier": tier, "label": label, "machine": machine, "model": None,
+            "state": state, "reason": _safe(reason), "observed_at": observed, "age_s": None,
+            "metrics": metrics or {"tok_s": None, "prompt_tok_s": None, "slots_busy": None, "slots_total": None,
+                                   "queue": None, "requests": None, "errors": None, "p95_latency_s": None, "latency_ms": None},
+            "rate_limit": rate or {"limited": None, "retry_after_s": None, "resets_at": None, "source": None},
+            "usage": usage, "recent": recent or []}
+
+
+def _files(path: Path, pattern: str = "*") -> list[Path]:
+    try:
+        return sorted(path.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return []
+
+
+def _read_tail(path: Path) -> bytes:
+    with path.open("rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        f.seek(max(0, size - _TAIL))
+        return f.read(_TAIL)
+
+
+def _records(path: Path):
+    """Yield parsed JSON objects; callers inspect only known metadata keys."""
+    try:
+        for line in _read_tail(path).splitlines():
+            try:
+                obj = json.loads(line)
+            except (UnicodeError, ValueError):
+                continue
+            if isinstance(obj, dict):
+                yield obj
+    except OSError:
+        return
+
+
+def _event_type(obj: dict) -> str:
+    return str(obj.get("type") or obj.get("event") or obj.get("kind") or "").lower()
+
+
+def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
+    root = _path(config, "codex_dir", ".codex")
+    files = _files(root / "sessions", "**/*.jsonl")
+    if not files:
+        files += _files(root / "logs", "**/*")
+    calls = 0
+    latest_rl = None
+    recent = []
+    cutoff = now - dt.timedelta(hours=24)
+    for path in files[:500]:
+        try:
+            records = list(_records(path))
+            start = None
+            last = None
+            outcome = "unknown"
+            for obj in records:
+                timestamp = _iso(obj.get("timestamp") or obj.get("time") or obj.get("created_at"))
+                typ = _event_type(obj)
+                if timestamp:
+                    last = timestamp
+                    if start is None:
+                        start = timestamp
+                payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+                if timestamp and timestamp >= cutoff and (typ.endswith("response.completed") or typ == "turn_completed" or typ == "api_call"):
+                    calls += 1
+                rl = obj.get("rate_limits") or payload.get("rate_limits")
+                if isinstance(rl, dict):
+                    if timestamp and (latest_rl is None or latest_rl[0] is None or timestamp > latest_rl[0]):
+                        latest_rl = (timestamp, rl)
+                if "error" in typ or obj.get("status") == 429 or payload.get("status") == 429:
+                    outcome = "429" if obj.get("status") == 429 or payload.get("status") == 429 else "error"
+                elif "completed" in typ or typ.endswith("success"):
+                    outcome = "ok"
+            if start:
+                recent.append({"at": _stamp(start), "task": "Codex run", "outcome": outcome,
+                               "duration_s": round(max(0, (last - start).total_seconds()), 1) if last else None})
+        except Exception:
+            errors.append({"lane": "codex-cli", "error": "session metadata unreadable"})
+    recent = sorted(recent, key=lambda row: row["at"] or "", reverse=True)[:8]
+    resets_at, retry, limited, used = None, None, None, None
+    if latest_rl:
+        at, rl = latest_rl
+        primary = rl.get("primary") if isinstance(rl.get("primary"), dict) else rl
+        secondary = rl.get("secondary") if isinstance(rl.get("secondary"), dict) else None
+        used_vals = [x.get("used_percent") for x in (primary, secondary) if isinstance(x, dict) and isinstance(x.get("used_percent"), (int, float))]
+        used = max(used_vals) if used_vals else None
+        secs = [x.get("resets_in_seconds") for x in (primary, secondary) if isinstance(x, dict) and isinstance(x.get("resets_in_seconds"), (int, float))]
+        retry = max(0, int(min(secs))) if secs else None
+        resets_at = _stamp(at + dt.timedelta(seconds=retry)) if at and retry is not None else None
+        limited = bool(used >= 100) if used is not None else None
+    return _lane("codex-cli", "frontier", 2, "Codex CLI", "rate_limited" if limited else "unknown",
+                 "Rate limit observed" if limited else "Session metadata observed" if files else "no session ledger found",
+                 _stamp(latest_rl[0]) if latest_rl else None,
+                 rate={"limited": limited, "retry_after_s": retry, "resets_at": resets_at, "source": "Codex session metadata" if latest_rl else None},
+                 usage={"calls_24h": calls, "used_percent": used}, recent=recent), []
+
+
+def _ledger_rows(path: Path):
+    return list(_records(path))
+
+
+def _rate_fields(row: dict, now: dt.datetime):
+    status = row.get("status") or row.get("http_status") or row.get("status_code")
+    limited = status == 429 or row.get("outcome") == "429"
+    seconds = row.get("retry_after_s") or row.get("retry_after")
+    try:
+        seconds = max(0, int(float(seconds))) if seconds is not None else None
+    except (TypeError, ValueError):
+        seconds = None
+    when = _iso(row.get("at") or row.get("timestamp"))
+    return limited, seconds, _stamp(when + dt.timedelta(seconds=seconds)) if when and seconds is not None else None
+
+
+def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, list]:
+    errors, routes = [], []
+    lanes = []
+    try:
+        lane, _ = _codex(config, now, errors)
+        lanes.append(lane)
+    except Exception:
+        errors.append({"lane": "codex-cli", "error": "collector failed"})
+        lanes.append(_lane("codex-cli", "frontier", 2, "Codex CLI"))
+    state_root = _path(config, "agiw_state_dir", ".local/state/agiw")
+    paths = [(_path(config, "free_pool_ledger", ".local/state/agiw/lanes/free-pool.jsonl"), "codex-free-pool"),
+             (state_root / "lanes" / "free-pool.jsonl", "codex-free-pool")]
+    rows = []
+    for p, _ in paths:
+        if p.exists():
+            rows.extend(_ledger_rows(p))
+    if rows:
+        limited, retry, resets = False, None, None
+        used_rows = []
+        for row in rows:
+            lim, sec, reset = _rate_fields(row, now)
+            limited = limited or lim
+            if lim:
+                retry, resets = sec, reset
+            at = _iso(row.get("at") or row.get("timestamp"))
+            if at and at >= now - dt.timedelta(hours=24) and (row.get("status") or row.get("outcome")):
+                used_rows.append(row)
+            route_lane = _safe(row.get("lane"))
+            if route_lane:
+                routes.append({"at": _stamp(at), "task": "Free pool route", "lane": route_lane,
+                               "tier": 2, "outcome": _safe(row.get("outcome") or str(row.get("status") or "observed")), "escalated_from": None})
+        lanes.append(_lane("codex-free-pool", "frontier", 2, "Codex Free Pool",
+                           "rate_limited" if limited else "unknown", "429 observed" if limited else "ledger observed",
+                           _stamp(max((_iso(r.get("at") or r.get("timestamp")) for r in rows if _iso(r.get("at") or r.get("timestamp"))), default=None)),
+                           rate={"limited": limited, "retry_after_s": retry, "resets_at": resets, "source": "free-pool ledger"},
+                           usage={"calls_24h": len(used_rows)}, recent=[]))
+    else:
+        lanes.append(_lane("codex-free-pool", "frontier", 2, "Codex Free Pool", reason="no ledger found"))
+    for lane_id, label in (("gemini-neon", "Gemini Neon"), ("mythos", "Mythos"), ("astra", "Astra")):
+        needles = {"gemini-neon": "gemini-neon", "mythos": "mythos", "astra": "astra"}
+        candidates = []
+        for base in (_home(config) / "bin", _home(config) / ".local/bin", state_root, _home(config) / ".config"):
+            if base.exists():
+                candidates.extend(p for p in base.rglob("*") if p.is_file() and needles[lane_id] in p.name.lower() and "ledger" in p.name.lower())
+        has = bool(candidates)
+        lanes.append(_lane(lane_id, "frontier", 3, label, reason="ledger metadata found" if has else "no ledger found"))
+    return lanes, routes, errors
+
+
+def _claude(config: dict, now: dt.datetime, errors: list) -> dict:
+    base = _path(config, "claude_projects", ".claude/projects")
+    files = _files(base, "**/*.jsonl")
+    cutoff = now - dt.timedelta(minutes=10)
+    active = 0
+    starts = []
+    for path in files[:1000]:
+        try:
+            mtime = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc)
+            if mtime >= cutoff:
+                active += 1
+            records = _records(path)
+            first = next(records, None)
+            timestamp = _iso(first.get("timestamp") or first.get("created_at")) if first else None
+            if timestamp:
+                starts.append(timestamp)
+        except Exception:
+            errors.append({"lane": "claude-code", "error": "session metadata unreadable"})
+    return _lane("claude-code", "agent", 2, "Claude Code", "up" if files else "unknown",
+                 "active session files observed" if files else "no session ledger found",
+                 _stamp(max(starts)) if starts else None, usage={"active_sessions": active},
+                 recent=[{"at": _stamp(t), "task": "Claude session", "outcome": "unknown", "duration_s": None}
+                         for t in sorted(starts, reverse=True)[:8]])
+
+
+def _jev(config: dict, now: dt.datetime, errors: list):
+    path = _path(config, "jev_ledger", ".local/state/agiw/lanes/jev.jsonl")
+    rows = _ledger_rows(path) if path.exists() else []
+    exists = _path(config, "jev_executable", "bin/agiw-jev").exists()
+    recent, routes = [], []
+    for row in rows:
+        at = _iso(row.get("at") or row.get("timestamp") or row.get("created_at"))
+        verb = row.get("verb")
+        kind_raw = row.get("kind") or row.get("event") or row.get("phase") or verb or "record"
+        kind = "triage" if "triage" in str(kind_raw).lower() else "pre" if "pre" in str(kind_raw).lower() else "post" if "post" in str(kind_raw).lower() else "record"
+        result_raw = row.get("outcome") or row.get("result")
+        outcome = _safe(result_raw) if result_raw in ("ok", "error", "429", "timeout", "success", "failed") else ("error" if row.get("error") else "unknown")
+        if at:
+            recent.append({"at": _stamp(at), "task": "Jev " + (kind or "record"), "outcome": outcome, "duration_s": None})
+        lane = _safe(row.get("lane") or row.get("route"))
+        if lane and ("route" in (kind or "").lower() or "triage" in (kind or "").lower()):
+            routes.append({"at": _stamp(at), "task": "Jev routing", "lane": lane, "tier": 0, "outcome": outcome, "escalated_from": None})
+    recent.sort(key=lambda r: r["at"] or "", reverse=True)
+    return _lane("jev", "tool", 0, "Jev", "unknown" if not rows else "up", "ledger observed" if rows else "no ledger found",
+                 recent[0]["at"] if recent else None, usage={"records": len(rows), "executable_present": exists}, recent=recent[:8]), routes
+
+
+def _nisi(config: dict, now: dt.datetime, errors: list) -> dict:
+    executable = shutil.which("nisi", path=config.get("path"))
+    reports = _path(config, "nisi_reports", ".local/state/nisi/reports")
+    files = _files(reports, "**/*") if reports.exists() else []
+    recent = []
+    for path in files[:100]:
+        if not path.is_file():
+            continue
+        try:
+            records = _records(path)
+            row = next(records, None)
+            at = _iso(row.get("at") or row.get("timestamp") or row.get("created_at")) if row else None
+            if at:
+                recent.append({"at": _stamp(at), "task": "Nisi run", "outcome": _safe(row.get("outcome") or row.get("status") or "unknown"), "duration_s": None})
+        except Exception:
+            errors.append({"lane": "nisi", "error": "report metadata unreadable"})
+    return _lane("nisi", "tool", 0, "Nisi", "unknown", "executable found; no recent reports" if executable and not recent else "report metadata observed" if recent else "nisi executable not found",
+                 recent[0]["at"] if recent else None, usage={"recent_runs": len(recent), "version": "0.3.2" if executable else None}, recent=recent[:8])
+
+
+def collect_tool_lanes(now: dt.datetime, config: dict) -> tuple[list, list, list]:
+    errors, routes = [], []
+    lanes = []
+    try:
+        lanes.append(_nisi(config, now, errors))
+    except Exception:
+        errors.append({"lane": "nisi", "error": "collector failed"})
+        lanes.append(_lane("nisi", "tool", 0, "Nisi"))
+    try:
+        lane, found = _jev(config, now, errors)
+        lanes.append(lane); routes.extend(found)
+    except Exception:
+        errors.append({"lane": "jev", "error": "collector failed"})
+        lanes.append(_lane("jev", "tool", 0, "Jev"))
+    try:
+        lanes.append(_claude(config, now, errors))
+    except Exception:
+        errors.append({"lane": "claude-code", "error": "collector failed"})
+        lanes.append(_lane("claude-code", "agent", 2, "Claude Code"))
+    try:
+        version = "1.1.0"
+        if tomllib:
+            project = tomllib.loads((_path(config, "repo_dir", ".") / "pyproject.toml").read_text()).get("project", {})
+            version = project.get("version") if isinstance(project.get("version"), str) else version
+        lanes.append(_lane("agiw-suite", "tool", 0, "AGIW Suite", "up", "observer source version", usage={"version": version}))
+    except Exception:
+        lanes.append(_lane("agiw-suite", "tool", 0, "AGIW Suite"))
+    return lanes, routes, errors
