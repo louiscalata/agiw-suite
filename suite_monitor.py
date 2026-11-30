@@ -27,6 +27,7 @@ LANE_TIERS = {lane: tier for tier, group in enumerate(DEFAULT_ORDER) for lane in
 LANE_TIERS.update({"claude-code": 2, "gemini-neon": 2})
 _CACHE = {"at": 0.0, "value": None}
 _LOCK = threading.Lock()
+_COLLECT_TIMEOUT_SECONDS = 2.5
 
 
 def load_config():
@@ -71,15 +72,39 @@ def collect_suite(now=None, config=None):
     local_config = config if isinstance(config, dict) else {}
     lanes = suite_lanes_local.collect_local_lanes(local_now, local_config)
     routes, errors = [], []
-    for collector in (collect_tool_lanes, collect_frontier_lanes):
+    # Threads are daemonized because an OS probe can hang beyond its deadline;
+    # a normal executor context manager would wait for that worker on exit.
+    results = [None, None]
+    failures = [None, None]
+    done = [threading.Event(), threading.Event()]
+    collectors = (collect_tool_lanes, collect_frontier_lanes)
+
+    def run_collector(index, collector):
         try:
-            extra_lanes, extra_routes, extra_errors = collector(when, local_config)
-            lanes.extend(extra_lanes or [])
-            routes.extend(extra_routes or [])
-            errors.extend(extra_errors or [])
+            results[index] = collector(when, local_config)
         except Exception as exc:  # noqa: BLE001 - collector boundary
-            lane_id = "claude-code" if collector is collect_tool_lanes else "frontier"
-            errors.append(_collector_errors(lane_id, exc))
+            failures[index] = exc
+        finally:
+            done[index].set()
+
+    workers = [threading.Thread(target=run_collector, args=(i, collector), daemon=True,
+                                name=f"suite-lane-{i}") for i, collector in enumerate(collectors)]
+    for worker in workers:
+        worker.start()
+    deadline = time.monotonic() + _COLLECT_TIMEOUT_SECONDS
+    for index, collector in enumerate(collectors):
+        done[index].wait(max(0, deadline - time.monotonic()))
+        lane_id = "claude-code" if collector is collect_tool_lanes else "frontier"
+        if not done[index].is_set():
+            errors.append({"lane": lane_id, "error": "collector timed out"})
+            continue
+        if failures[index] is not None:
+            errors.append(_collector_errors(lane_id, failures[index]))
+            continue
+        extra_lanes, extra_routes, extra_errors = results[index] or ([], [], [])
+        lanes.extend(extra_lanes or [])
+        routes.extend(extra_routes or [])
+        errors.extend(extra_errors or [])
     order = config.get("pipeline", {}).get("order", DEFAULT_ORDER) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_ORDER
     positions = {lane: index for index, lane in enumerate(item for group in order for item in group)}
     for lane in lanes:
@@ -115,6 +140,8 @@ def cached_suite():
     with _LOCK:
         now = time.monotonic()
         if _CACHE["value"] is None or now - _CACHE["at"] >= 2:
+            # Keep each lane collector bounded independently: a stuck probe must not
+            # hold the HTTP request open, and the two remote collectors run together.
             _CACHE["value"] = collect_suite()
             _CACHE["at"] = now
         return copy.deepcopy(_CACHE["value"])
