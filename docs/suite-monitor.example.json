@@ -7,7 +7,41 @@
   },
   "winpc_direct_url": null,
   "pipeline": {
-    "order": [["agiw-suite", "nisi", "jev"], ["linux-5080", "mini-ollama", "mbp-muse", "winpc-gptoss", "macpro-router"], ["codex-cli", "codex-free-pool", "gemini-neon"], ["mythos", "astra"]],
-    "tier_labels": ["AGIW suite + Nisi + Jev", "Machine LLMs", "Codex / free pool / Gemini Neon", "Mythos / Astra (only if needed)"]
+    "order": [
+      [
+        "agiw-suite",
+        "nisi",
+        "jev"
+      ],
+      [
+        "linux-5080",
+        "mini-ollama",
+        "mbp-muse",
+        "winpc-gptoss",
+        "macpro-router"
+      ],
+      [
+        "codex-cli",
+        "codex-free-pool",
+        "gemini-neon"
+      ],
+      [
+        "mythos",
+        "astra"
+      ]
+    ],
+    "tier_labels": [
+      "AGIW suite + Nisi + Jev",
+      "Machine LLMs",
+      "Codex / free pool / Gemini Neon",
+      "Mythos / Astra (only if needed)"
+    ]
+  },
+  "routes_ledger": "~/.local/state/agiw/lanes/routes.jsonl",
+  "ledgers": {
+    "codex-free-pool": "~/.local/state/agiw/lanes/free-pool.jsonl",
+    "gemini-neon": "~/.local/state/agiw/lanes/gemini-neon-ledger.jsonl",
+    "mythos": "~/.local/state/agiw/lanes/mythos-ledger.jsonl",
+    "astra": "~/.local/state/agiw/lanes/astra-ledger.jsonl"
   }
 }

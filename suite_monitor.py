@@ -23,6 +23,8 @@ except ImportError:
 DEFAULT_ORDER = [["agiw-suite", "nisi", "jev"], ["linux-5080", "mini-ollama", "mbp-muse", "winpc-gptoss", "macpro-router"],
                  ["codex-cli", "codex-free-pool", "gemini-neon"], ["mythos", "astra"]]
 DEFAULT_TIERS = ["AGIW suite + Nisi + Jev", "Machine LLMs", "Codex / free pool / Gemini Neon", "Mythos / Astra (only if needed)"]
+LANE_TIERS = {lane: tier for tier, group in enumerate(DEFAULT_ORDER) for lane in group}
+LANE_TIERS.update({"claude-code": 2, "gemini-neon": 2})
 _CACHE = {"at": 0.0, "value": None}
 _LOCK = threading.Lock()
 
@@ -71,6 +73,22 @@ def collect_suite(now=None, config=None):
             errors.extend(extra_errors or [])
         except Exception:
             errors.append({"lane": "collector", "error": "collector failed"})
+    order = config.get("pipeline", {}).get("order", DEFAULT_ORDER) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_ORDER
+    positions = {lane: index for index, lane in enumerate(item for group in order for item in group)}
+    lanes.sort(key=lambda lane: (LANE_TIERS.get(lane.get("id"), 99), positions.get(lane.get("id"), 999)))
+    try:
+        route_path = Path(config.get("routes_ledger", "~/.local/state/agiw/lanes/routes.jsonl")).expanduser()
+        if not route_path.is_absolute(): route_path = Path(config.get("home") or Path.home()) / route_path
+        if route_path.exists():
+            with route_path.open(encoding="utf-8") as stream:
+                for line in stream:
+                    try:
+                        row = json.loads(line)
+                        if isinstance(row, dict) and row.get("lane") in LANE_TIERS:
+                            routes.append({"at": row.get("at"), "task": row.get("task"), "lane": row["lane"], "tier": LANE_TIERS[row["lane"]], "outcome": row.get("outcome"), "escalated_from": row.get("escalated_from")})
+                    except ValueError: pass
+    except OSError: pass
+    routes = sorted(routes, key=lambda row: row.get("at") or "", reverse=True)[:50]
     pipeline = {"order": config.get("pipeline", {}).get("order", DEFAULT_ORDER) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_ORDER,
                 "tier_labels": config.get("pipeline", {}).get("tier_labels", DEFAULT_TIERS) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_TIERS,
                 "routes": routes}
@@ -101,12 +119,28 @@ def _table(data):
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command")
+    route = sub.add_parser("route")
+    route.add_argument("--task", required=True); route.add_argument("--lane", required=True); route.add_argument("--outcome", default="ok"); route.add_argument("--from", dest="from_lane")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--watch", type=float, metavar="N")
     args = parser.parse_args(argv)
+    if args.command == "route":
+        if args.lane not in LANE_TIERS or (args.from_lane and args.from_lane not in LANE_TIERS):
+            parser.error("unknown lane id")
+        cfg = load_config(); path = Path(cfg.get("routes_ledger", "~/.local/state/agiw/lanes/routes.jsonl")).expanduser()
+        if not path.is_absolute(): path = Path(cfg.get("home") or Path.home()) / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record = {"at": _iso(dt.datetime.now(dt.timezone.utc)), "task": suite_lanes_local._clean(args.task), "lane": args.lane, "tier": LANE_TIERS[args.lane], "outcome": suite_lanes_local._clean(args.outcome), "escalated_from": args.from_lane}
+        with path.open("a", encoding="utf-8") as stream: stream.write(json.dumps(_redact(record), separators=(",", ":")) + "\n")
+        return 0
     while True:
-        data = collect_suite()
+        try:
+            data = collect_suite()
+        except Exception:
+            if not args.watch: raise
+            time.sleep(max(0.1, args.watch)); continue
         print(json.dumps(data, separators=(",", ":"), allow_nan=False) if args.json else "", end="\n" if args.json else "") if args.json else _table(data)
         if not args.watch or args.once:
             return 0

@@ -137,7 +137,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                                "duration_s": round(max(0, (last - start).total_seconds()), 1) if last else None})
         except Exception:
             errors.append({"lane": "codex-cli", "error": "session metadata unreadable"})
-    recent = sorted(recent, key=lambda row: row["at"] or "", reverse=True)[:8]
+    recent = sorted(recent, key=lambda row: row["at"] or "", reverse=True)[:10]
     resets_at, retry, limited, used = None, None, None, None
     if latest_rl:
         at, rl = latest_rl
@@ -148,9 +148,11 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
         secs = [x.get("resets_in_seconds") for x in (primary, secondary) if isinstance(x, dict) and isinstance(x.get("resets_in_seconds"), (int, float))]
         retry = max(0, int(min(secs))) if secs else None
         resets_at = _stamp(at + dt.timedelta(seconds=retry)) if at and retry is not None else None
-        limited = bool(used >= 100) if used is not None else None
-    return _lane("codex-cli", "frontier", 2, "Codex CLI", "rate_limited" if limited else "unknown",
-                 "Rate limit observed" if limited else "Session metadata observed" if files else "no session ledger found",
+        limited = bool(used >= 100 and retry is not None and retry > 0) if used is not None else None
+    session_seen = any(_iso(row.get("at")) and _iso(row.get("at")) >= cutoff for row in recent)
+    state = "rate_limited" if limited else "up" if session_seen else "idle" if files else "unknown"
+    return _lane("codex-cli", "frontier", 2, "Codex CLI", state,
+                 "Rate limit observed" if limited else "Session activity observed" if session_seen else "No recent session activity" if files else "no session ledger found",
                  _stamp(latest_rl[0]) if latest_rl else None,
                  rate={"limited": limited, "retry_after_s": retry, "resets_at": resets_at, "source": "Codex session metadata" if latest_rl else None},
                  usage={"calls_24h": calls, "used_percent": used}, recent=recent), []
@@ -210,14 +212,21 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
                            usage={"calls_24h": len(used_rows)}, recent=[]))
     else:
         lanes.append(_lane("codex-free-pool", "frontier", 2, "Codex Free Pool", reason="no ledger found"))
-    for lane_id, label in (("gemini-neon", "Gemini Neon"), ("mythos", "Mythos"), ("astra", "Astra")):
-        needles = {"gemini-neon": "gemini-neon", "mythos": "mythos", "astra": "astra"}
-        candidates = []
-        for base in (_home(config) / "bin", _home(config) / ".local/bin", state_root, _home(config) / ".config"):
-            if base.exists():
-                candidates.extend(p for p in base.rglob("*") if p.is_file() and needles[lane_id] in p.name.lower() and "ledger" in p.name.lower())
-        has = bool(candidates)
-        lanes.append(_lane(lane_id, "frontier", 3, label, reason="ledger metadata found" if has else "no ledger found"))
+    for lane_id, label, tier in (("gemini-neon", "Gemini Neon", 2), ("mythos", "Mythos", 3), ("astra", "Astra", 3)):
+        configured = config.get("ledgers", {}).get(lane_id) if isinstance(config.get("ledgers"), dict) else None
+        ledger = Path(configured).expanduser() if configured else None
+        if ledger and not ledger.is_absolute(): ledger = _home(config) / ledger
+        rows = _ledger_rows(ledger) if ledger and ledger.exists() else []
+        if rows:
+            newest = max((_iso(r.get("at")) for r in rows if _iso(r.get("at"))), default=None)
+            lim, retry, reset = _rate_fields(rows[-1], now)
+            state = "rate_limited" if lim else "up"
+            lanes.append(_lane(lane_id, "frontier", tier, label, state, "ledger metadata observed", _stamp(newest),
+                rate={"limited": lim, "retry_after_s": retry, "resets_at": reset, "source": "configured ledger"},
+                usage={"calls_24h": sum(1 for r in rows if (_iso(r.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc)) >= now-dt.timedelta(hours=24))},
+                recent=[{"at": _stamp(_iso(r.get("at"))), "task": _safe(r.get("task")) or "run", "outcome": _safe(r.get("outcome") or r.get("status") or "unknown"), "duration_s": None} for r in sorted(rows, key=lambda r: r.get("at", ""), reverse=True)[:10]]))
+        else:
+            lanes.append(_lane(lane_id, "frontier", tier, label, reason="no ledger found"))
     return lanes, routes, errors
 
 
