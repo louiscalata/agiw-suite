@@ -13,10 +13,10 @@
     {"id":"codex-cli","tier":2,"label":"Codex CLI","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
     {"id":"codex-free-pool","tier":2,"label":"Codex Free Pool","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
     {"id":"gemini-neon","tier":2,"label":"Gemini Neon","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
-    {"id":"claude-code","tier":0,"label":"Claude Code","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
+    {"id":"claude-code","tier":2,"label":"Claude Code","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
     {"id":"mythos","tier":3,"label":"Mythos","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
     {"id":"astra","tier":3,"label":"Astra","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]}
   ],
-  "pipeline": {"order":[["agiw-suite","nisi","jev","claude-code"],["linux-5080","mini-ollama","mbp-muse","winpc-gptoss","macpro-router"],["codex-cli","codex-free-pool","gemini-neon"],["mythos","astra"]],"tier_labels":["AGIW suite + Nisi + Jev","Machine LLMs","Codex / free pool / Gemini Neon","Mythos / Astra (only if needed)"],"routes":[{"at":"2026-11-30T20:00:00Z","task":"fixture task","lane":"linux-5080","tier":1,"outcome":"ok","escalated_from":null}]},
+  "pipeline": {"order":[["agiw-suite","nisi","jev"],["linux-5080","mini-ollama","mbp-muse","winpc-gptoss","macpro-router"],["codex-cli","codex-free-pool","gemini-neon","claude-code"],["mythos","astra"]],"tier_labels":["AGIW suite + Nisi + Jev","Machine LLMs","Codex / free pool / Gemini Neon","Mythos / Astra (only if needed)"],"routes":[{"at":"2026-11-30T20:00:00Z","task":"fixture task","lane":"linux-5080","tier":1,"outcome":"ok","escalated_from":null}]},
   "errors": [{"lane":"fixture-lane","error":"fixture collector error"}]
 }

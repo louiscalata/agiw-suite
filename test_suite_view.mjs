@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {renderModel, formatRetry} from './web/suite.mjs';
+import {renderModel, formatRetry, mountSuite} from './web/suite.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('./test_support/suite-fixture.json', import.meta.url), 'utf8'));
 const now = Date.parse('2026-11-30T20:00:05Z');
@@ -36,4 +36,42 @@ test('routes cap at twenty and strings remain data for textContent rendering', (
   const source = readFileSync(new URL('./web/suite.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /innerHTML/);
   assert.match(source, /textContent\s*=/);
+});
+
+test('fixture includes fixed lane ids and all declared states', () => {
+  assert.equal(fixture.lanes.length, 14);
+  assert.deepEqual(new Set(fixture.lanes.map(lane => lane.state)), new Set(['up','degraded','down','rate_limited','idle','unknown']));
+  assert.equal(renderModel(fixture, now).laneGroups.length, 4);
+  assert.deepEqual(renderModel(fixture, now).laneGroups.map(group => group.tier), [0,1,2,3]);
+});
+
+test('stale feed hides all readings and stale lane chip state', () => {
+  const view = renderModel(fixture, now, 15, true);
+  assert.equal(view.lanes.find(lane => lane.id === 'agiw-suite').model, 'unknown');
+  assert.equal(view.lanes.find(lane => lane.id === 'agiw-suite').state, 'unknown');
+  assert.equal(view.tiers[0].lanes[0].state, 'unknown');
+});
+
+test('live null-heavy samples retain usage counters without inventing metrics', () => {
+  const live = JSON.parse(readFileSync(new URL('/Users/louiscalata/Library/Application Support/Claude/side-session-notes/local_506f95d1-e3b0-4817-b3db-1404e4e14022/live-B.json', import.meta.url), 'utf8'));
+  const codex = live.lanes.find(lane => lane.id === 'codex-cli');
+  codex.tier = 2;
+  const lane = renderModel({...live, pipeline:{...fixture.pipeline, order:[[],[],['codex-cli'],[]]}}, Date.parse('2026-11-30T19:56:32Z')).lanes[0];
+  assert.equal(lane.tok, 'unknown'); assert.equal(lane.model, 'unknown'); assert.match(lane.usage, /calls_24h/);
+  assert.equal(lane.state, 'unknown');
+});
+
+test('poll loop pauses while hidden, marks failure stale and keeps prior data', async () => {
+  const callbacks = [], cleared = [], listeners = {};
+  const makeNode = () => ({textContent:'',children:[],append(...items){this.children.push(...items);},replaceChildren(...items){this.children=[...items];},setAttribute(){},addEventListener(){},dataset:{}});
+  const map = Object.fromEntries(['pipeline','lanes','routes','errors','freshness'].map(id=>[id,makeNode()]));
+  const doc = {hidden:false, getElementById:id=>map[id], createElement:tag=>({...makeNode(),tag,append(...items){this.children.push(...items);},setAttribute(){},addEventListener(){},replaceChildren(...items){this.children=[...items];}}), addEventListener:(name,fn)=>listeners[name]=fn};
+  let fails = false;
+  const app = mountSuite({document:doc,window:{},fetch:async()=>{if(fails)throw Error('offline');return {ok:true,json:async()=>fixture};},now:()=>now,setInterval:fn=>(callbacks.push(fn),callbacks.length),clearInterval:id=>cleared.push(id)});
+  await app.poll(); assert.match(map.freshness.textContent,/Last update/);
+  fails=true; await app.poll(); assert.match(map.freshness.textContent,/Stale/);
+  assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite · unknown');
+  doc.hidden=true; listeners.visibilitychange(); assert.deepEqual(cleared,[1,2]);
+  const count=callbacks.length; listeners.visibilitychange(); assert.equal(callbacks.length,count);
+  app.stop();
 });
