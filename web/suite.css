@@ -9,6 +9,7 @@ body.suite-page h1 { margin:0; } body.suite-page h2 { margin:0 0 8px; }
 .lane-chip { display:block; width:max-content; max-width:100%; margin:6px 0; padding:5px 8px; border:2px solid currentColor; overflow-wrap:anywhere; }
 .state-up { border-style:solid; } .state-degraded { border-style:dashed; } .state-down { border-width:3px; }
 .state-rate_limited { border-style:double; border-width:4px; } .state-idle { border-style:dotted; } .state-unknown { border-style:dashed; }
+.state-unavailable { border-style:groove; border-width:3px; }
 .pipeline-arrow { align-self:center; font:16px var(--j-mono); }
 .table-scroll { max-width:100%; overflow:auto; border:1px solid var(--j-border); }
 table { width:100%; min-width:1000px; border-collapse:collapse; }

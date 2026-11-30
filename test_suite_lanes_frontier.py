@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,10 +42,40 @@ class FrontierTests(unittest.TestCase):
     def test_missing_ledger_is_unknown_and_null_not_zero(self):
         found, _, _ = lanes.collect_frontier_lanes(self.now, self.config())
         pool = next(row for row in found if row["id"] == "codex-free-pool")
-        self.assertEqual(pool["state"], "unknown")
-        self.assertEqual(pool["reason"], "no ledger found")
+        self.assertEqual(pool["state"], "unavailable")
+        self.assertEqual(pool["reason"], "no caller on this machine")
         self.assertIsNone(pool["usage"])
         self.assertIsNone(pool["rate_limit"]["retry_after_s"])
+
+    def test_default_ledger_names_and_absent_mythos_reason(self):
+        found, _, _ = lanes.collect_frontier_lanes(self.now, self.config())
+        mythos = next(row for row in found if row["id"] == "mythos")
+        self.assertEqual(mythos["state"], "unknown")
+        self.assertIn("reached via Claude Code/Codex model selection", mythos["reason"])
+        self.assertEqual(lanes._lane_ledger(self.config(), "gemini-neon"), self.home / ".local/state/agiw/lanes/gemini-neon.jsonl")
+
+    def test_retry_limited_then_success_after_expiry_is_up(self):
+        rows=[{"at":"2026-11-30T19:00:00Z","outcome":"429","http_status":429,"retry_after_s":30},
+              {"at":"2026-11-30T19:01:00Z","outcome":"ok"}]
+        state, _, _, _ = lanes._shared_ledger_state(rows, self.now)
+        self.assertEqual(state,"up")
+
+    def test_record_command_writes_redacted_shared_metadata(self):
+        import contextlib, io
+        import suite_monitor
+        root=self.home/"ledger-dir"; root.mkdir()
+        stderr=self.home/"stderr.txt"; stderr.write_text('RESOURCE_EXHAUSTED {"retryDelay": "3600s"} secret prompt')
+        config=self.home/"config.json"; config.write_text(json.dumps({"home":str(self.home),"ledgers":{"gemini-neon":str(root/"gemini-neon.jsonl")}}))
+        old=os.environ.get("AGIW_SUITE_CONFIG"); os.environ["AGIW_SUITE_CONFIG"]=str(config)
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                code=suite_monitor.main(["record","--lane","gemini-neon","--model","gemini-4-neon-high","--exit-code","1","--stderr-file",str(stderr),"--duration","2.5","--task","review"])
+        finally:
+            if old is None: os.environ.pop("AGIW_SUITE_CONFIG",None)
+            else: os.environ["AGIW_SUITE_CONFIG"]=old
+        row=json.loads((root/"gemini-neon.jsonl").read_text())
+        self.assertEqual(code,0); self.assertEqual(row["outcome"],"429"); self.assertEqual(row["retry_after_s"],3600)
+        self.assertNotIn("secret",json.dumps(row)); self.assertEqual(row["lane"],"gemini-neon")
 
     def test_429_retry_after_math(self):
         row = {"at": "2026-11-30T19:00:00Z", "status": 429, "retry_after_s": 45}

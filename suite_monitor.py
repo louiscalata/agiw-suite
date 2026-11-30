@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import threading
 import time
 
@@ -194,6 +195,13 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command")
     route = sub.add_parser("route")
     route.add_argument("--task", required=True); route.add_argument("--lane", required=True); route.add_argument("--outcome", default="ok"); route.add_argument("--from", dest="from_lane")
+    record = sub.add_parser("record")
+    record.add_argument("--lane", required=True)
+    record.add_argument("--model")
+    record.add_argument("--exit-code", type=int)
+    record.add_argument("--stderr-file")
+    record.add_argument("--duration", type=float)
+    record.add_argument("--task")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--watch", type=float, metavar="N")
@@ -215,6 +223,41 @@ def main(argv=None):
             import sys
             print(f"suite_monitor: route write failed: {type(exc).__name__}: {suite_lanes_local._clean(str(exc).replace(str(Path.home()), '~'))}", file=sys.stderr)
             return 1
+        return 0
+    if args.command == "record":
+        allowed = {"gemini-neon", "codex-free-pool", "mythos", "astra"}
+        if args.lane not in allowed:
+            print("suite_monitor: record failed: unknown lane", file=sys.stderr)
+            return 0
+        try:
+            stderr_text = ""
+            if args.stderr_file:
+                with open(args.stderr_file, "rb") as stream:
+                    stderr_text = stream.read(65536).decode("utf-8", "replace")
+            throttled = bool(re.search(r"429|RESOURCE_EXHAUSTED", stderr_text, re.I))
+            delay = None
+            patterns = (r'"retryDelay"\s*:\s*"([0-9]+(?:\.[0-9]+)?)s"', r"retry\s+after\s+([0-9]+(?:\.[0-9]+)?)\s*s", r"Retry-After\s*:\s*([0-9]+(?:\.[0-9]+)?)")
+            for pattern in patterns:
+                match = re.search(pattern, stderr_text, re.I)
+                if match:
+                    delay = float(match.group(1)); break
+            outcome = "429" if throttled else "empty" if args.exit_code == 5 else "ok" if args.exit_code in (None, 0) else "error"
+            home = Path.home()
+            cfg = load_config()
+            ledgers = cfg.get("ledgers") if isinstance(cfg.get("ledgers"), dict) else {}
+            default = home / ".local/state/agiw/lanes" / f"{args.lane}.jsonl"
+            path = Path(ledgers.get(args.lane, default)).expanduser()
+            if not path.is_absolute(): path = home / path
+            record_data = {"at": _iso(dt.datetime.now(dt.timezone.utc)), "lane": args.lane,
+                "model": suite_lanes_local._clean(args.model) if args.model else None,
+                "exit_code": args.exit_code, "outcome": outcome, "http_status": 429 if throttled else None,
+                "retry_after_s": delay, "duration_s": args.duration,
+                "task": suite_lanes_local._clean(args.task) if args.task else None}
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record_data, separators=(",", ":"), allow_nan=False) + "\n")
+        except Exception as exc:  # record must never affect its caller
+            print(f"suite_monitor: record write failed: {type(exc).__name__}", file=sys.stderr)
         return 0
     while True:
         try:

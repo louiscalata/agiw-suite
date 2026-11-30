@@ -4,7 +4,7 @@ The Suite Monitor is a local, read-only view of configured machine lanes and loc
 
 ## Schema
 
-The schema identifier is `agiw-suite-monitor/1`. A response contains `generated_at`, `lanes`, `pipeline`, and `errors`. Each lane has a stable `id`, `kind` (`local`, `frontier`, `agent`, or `tool`), `tier`, generic `machine`, optional `model`, `state`, `reason`, `observed_at`, `age_s`, `metrics`, `rate_limit`, `usage`, and `recent` records. State is `up`, `degraded`, `down`, `rate_limited`, `idle`, or `unknown`. Missing readings remain null or unknown.
+The schema identifier is `agiw-suite-monitor/1`. A response contains `generated_at`, `lanes`, `pipeline`, and `errors`. Each lane has a stable `id`, `kind` (`local`, `frontier`, `agent`, or `tool`), `tier`, generic `machine`, optional `model`, `state`, `reason`, `observed_at`, `age_s`, `metrics`, `rate_limit`, `usage`, and `recent` records. State is `up`, `degraded`, `down`, `rate_limited`, `idle`, `unavailable`, or `unknown`. Missing readings remain null or unknown. `unavailable` means no caller is configured on this machine and is distinct from measured `down`.
 
 Metrics and rate limit details are null when not observed. Usage contains non-secret counters such as `runs_started_24h` for Codex CLI. Recent records contain a timestamp, short task label, outcome, and duration. Errors are objects with `lane` and a bounded error string. Strings are bounded and redacted before output.
 
@@ -41,7 +41,11 @@ The local lane URLs and ledger paths can be overridden in `~/.config/agiw/suite-
 
 ## Unknown and pending checks
 
-The free pool, Gemini Neon, Mythos, and Astra have no ledger yet, so their usage and rate limit remain unknown. Add a `ledgers.<lane-id>` path when a metadata ledger is available. A missing or stale reading is unknown, never zero or idle.
+Ledger defaults are `~/.local/state/agiw/lanes/gemini-neon.jsonl`, `codex-free-pool.jsonl`, `mythos.jsonl`, and `astra.jsonl`; each can be overridden with `ledgers.<lane-id>`. The Codex Free Pool has state `unavailable` and reason `no caller on this machine` when its ledger is absent and `free_pool_caller` is not configured. Mythos and Astra remain unknown when their ledgers are absent because they are reached through Claude Code or Codex model selection.
+
+The shared JSONL ledger record is `{"at":"ISO","lane":"id","model":null,"exit_code":null,"outcome":"ok|error|429|timeout|empty","http_status":null,"retry_after_s":null,"duration_s":null,"task":null}`. `suite_monitor.py record --lane L` appends a redacted metadata record and parses at most 64 KiB of stderr for 429/RESOURCE_EXHAUSTED and retry delay; stderr content itself is never stored. A future retry keeps the lane `rate_limited`. Once the retry time passes, a later `ok` record returns the lane to `up`; absent a later success, its state remains `rate_limited`.
+
+A missing or stale reading is unknown, never zero or idle.
 
 The Windows tray and Mac app embedding are **NOT_RUN**. Source tests and the web view do not establish acceptance on either device.
 

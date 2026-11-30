@@ -68,6 +68,12 @@ test('fixture includes fixed lane ids and all declared states', () => {
   assert.deepEqual(renderModel(fixture, now).laneGroups.map(group => group.tier), [0,1,2,3]);
 });
 
+test('unavailable is rendered as a distinct text state', () => {
+  const data={...fixture,lanes:fixture.lanes.map(lane=>lane.id==='codex-free-pool'?{...lane,state:'unavailable'}:lane)};
+  const view=renderModel(data,now);
+  assert.equal(view.lanes.find(lane=>lane.id==='codex-free-pool').state,'unavailable');
+});
+
 test('lanes without tier or pipeline order are grouped as unassigned after tier 3', () => {
   const result = renderModel({...fixture, lanes:[...fixture.lanes,{id:'orphan',label:'Orphan',state:'up',observed_at:'2026-11-30T20:00:00Z'}]});
   assert.equal(result.lanes.find(lane => lane.id === 'orphan').tier, 'unassigned');

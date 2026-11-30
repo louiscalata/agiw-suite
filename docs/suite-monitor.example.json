@@ -39,9 +39,10 @@
   },
   "routes_ledger": "~/.local/state/agiw/lanes/routes.jsonl",
   "ledgers": {
-    "codex-free-pool": "~/.local/state/agiw/lanes/free-pool.jsonl",
-    "gemini-neon": "~/.local/state/agiw/lanes/gemini-neon-ledger.jsonl",
-    "mythos": "~/.local/state/agiw/lanes/mythos-ledger.jsonl",
-    "astra": "~/.local/state/agiw/lanes/astra-ledger.jsonl"
-  }
+    "codex-free-pool": "~/.local/state/agiw/lanes/codex-free-pool.jsonl",
+    "gemini-neon": "~/.local/state/agiw/lanes/gemini-neon.jsonl",
+    "mythos": "~/.local/state/agiw/lanes/mythos.jsonl",
+    "astra": "~/.local/state/agiw/lanes/astra.jsonl"
+  },
+  "free_pool_caller": null
 }

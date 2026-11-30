@@ -216,6 +216,26 @@ def _rate_fields(row: dict, now: dt.datetime):
     return limited, seconds, _stamp(when + dt.timedelta(seconds=seconds)) if when and seconds is not None else None
 
 
+def _lane_ledger(config: dict, lane_id: str) -> Path:
+    default = f".local/state/agiw/lanes/{lane_id}.jsonl"
+    return _path(config, f"ledgers.{lane_id}", default)
+
+
+def _shared_ledger_state(rows: list[dict], now: dt.datetime):
+    ordered = sorted(rows, key=lambda row: _iso(row.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc))
+    latest = ordered[-1]
+    limited_row = next((row for row in reversed(ordered) if row.get("outcome") == "429" or row.get("http_status") == 429), None)
+    if limited_row:
+        _, retry, reset = _rate_fields(limited_row, now)
+        if reset and _iso(reset) > now:
+            return "rate_limited", latest, retry, reset
+        success = next((row for row in reversed(ordered) if row.get("outcome") == "ok" and _iso(row.get("at")) and _iso(row.get("at")) >= (_iso(reset) if reset else now)), None)
+        if not success:
+            return "rate_limited", latest, retry, reset
+        latest = success
+    return ("up" if latest.get("outcome") == "ok" else "idle"), latest, None, None
+
+
 def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, list]:
     errors, routes = [], []
     lanes = []
@@ -226,55 +246,44 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
     except Exception as exc:  # noqa: BLE001 - lane collector boundary
         errors.append({"lane": "codex-cli", "error": _safe(f"{type(exc).__name__}: {str(exc).replace(str(Path.home()), '~')}") or type(exc).__name__})
         lanes.append(_lane("codex-cli", "frontier", 2, "Codex CLI"))
-    state_root = _path(config, "agiw_state_dir", ".local/state/agiw")
-    pool_paths = (_path(config, "ledgers.codex-free-pool", ".local/state/agiw/lanes/free-pool.jsonl"),
-                  _path(config, "free_pool_ledger", ".local/state/agiw/lanes/free-pool.jsonl"),
-                  state_root / "lanes" / "free-pool.jsonl")
-    paths = [(path, "codex-free-pool") for path in dict.fromkeys(pool_paths)]
-    rows = []
-    for p, _ in paths:
-        if p.exists():
-            rows.extend(_ledger_rows(p))
+    pool_path = _lane_ledger(config, "codex-free-pool")
+    rows = _ledger_rows(pool_path) if pool_path.exists() else []
     if rows:
-        limited, retry, resets = False, None, None
+        state, latest, retry, resets = _shared_ledger_state(rows, now)
         used_rows = []
         for row in rows:
-            lim, sec, reset = _rate_fields(row, now)
-            limited = limited or lim
-            if lim:
-                retry, resets = sec, reset
             at = _iso(row.get("at") or row.get("timestamp"))
             if at and at >= now - dt.timedelta(hours=24) and (row.get("status") or row.get("outcome")):
                 used_rows.append(row)
             routes.append({"at": _stamp(at), "task": _safe(row.get("task")) or "Free pool route", "lane": "codex-free-pool",
                            "tier": 2, "outcome": _safe(row.get("outcome") or str(row.get("status") or "observed")), "escalated_from": None})
         lanes.append(_lane("codex-free-pool", "frontier", 2, "Codex Free Pool",
-                           "rate_limited" if limited else "unknown", "429 observed" if limited else "ledger observed",
-                           _stamp(max((_iso(r.get("at") or r.get("timestamp")) for r in rows if _iso(r.get("at") or r.get("timestamp"))), default=None)),
-                           rate={"limited": limited, "retry_after_s": retry, "resets_at": resets, "source": "free-pool ledger"},
+                           state, "429 observed" if state == "rate_limited" else "ledger metadata observed",
+                           _stamp(_iso(latest.get("at"))),
+                           rate={"limited": state == "rate_limited", "retry_after_s": retry, "resets_at": resets, "source": "free-pool ledger"},
                            usage={"calls_24h": len(used_rows)}, recent=[]))
+    elif not config.get("free_pool_caller"):
+        lanes.append(_lane("codex-free-pool", "frontier", 2, "Codex Free Pool", "unavailable", "no caller on this machine"))
     else:
         lanes.append(_lane("codex-free-pool", "frontier", 2, "Codex Free Pool", reason="no ledger found"))
     for lane_id, label, tier in (("gemini-neon", "Gemini Neon", 2), ("mythos", "Mythos", 3), ("astra", "Astra", 3)):
-        configured = config.get("ledgers", {}).get(lane_id) if isinstance(config.get("ledgers"), dict) else None
-        ledger = Path(configured).expanduser() if configured else None
-        if ledger and not ledger.is_absolute(): ledger = _home(config) / ledger
-        rows = _ledger_rows(ledger) if ledger and ledger.exists() else []
+        ledger = _lane_ledger(config, lane_id)
+        rows = _ledger_rows(ledger) if ledger.exists() else []
         if rows:
-            newest = max((_iso(r.get("at")) for r in rows if _iso(r.get("at"))), default=None)
-            latest = max(rows, key=lambda r: _iso(r.get("at") or r.get("timestamp")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc))
-            lim, retry, reset = _rate_fields(latest, now)
-            state = "rate_limited" if lim else "up"
+            state, latest, retry, reset = _shared_ledger_state(rows, now)
+            newest = _iso(latest.get("at"))
             for row in rows:
                 at = _iso(row.get("at") or row.get("timestamp"))
                 routes.append({"at": _stamp(at), "task": _safe(row.get("task")) or label, "lane": lane_id, "tier": tier,
                                "outcome": _safe(row.get("outcome") or row.get("status") or "observed"), "escalated_from": None})
-            lanes.append(_lane(lane_id, "frontier", tier, label, state, "ledger metadata observed", _stamp(newest),
-                rate={"limited": lim, "retry_after_s": retry, "resets_at": reset, "source": "configured ledger"},
+            reason = "no wrapper or ledger on this machine; reached via Claude Code/Codex model selection" if lane_id in ("mythos", "astra") and not rows else "ledger metadata observed"
+            lanes.append(_lane(lane_id, "frontier", tier, label, state, reason, _stamp(newest),
+                rate={"limited": state == "rate_limited", "retry_after_s": retry, "resets_at": reset, "source": "configured ledger"},
                 usage={"calls_24h": sum(1 for r in rows if (_iso(r.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc)) >= now-dt.timedelta(hours=24))},
                 recent=[{"at": _stamp(_iso(r.get("at"))), "task": _safe(r.get("task")) or "run", "outcome": _safe(r.get("outcome") or r.get("status") or "unknown"), "duration_s": None} for r in sorted(rows, key=lambda r: r.get("at", ""), reverse=True)[:10]]))
         else:
-            lanes.append(_lane(lane_id, "frontier", tier, label, reason="no ledger found"))
+            reason = "no wrapper or ledger on this machine; reached via Claude Code/Codex model selection" if lane_id in ("mythos", "astra") else "no ledger found"
+            lanes.append(_lane(lane_id, "frontier", tier, label, reason=reason))
     return lanes, routes, errors
 
 
