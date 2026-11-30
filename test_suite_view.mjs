@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {renderModel, formatRetry, mountSuite} from './web/suite.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('./test_support/suite-fixture.json', import.meta.url), 'utf8'));
+const live = JSON.parse(readFileSync(new URL('./test_support/suite-live-sample.json', import.meta.url), 'utf8'));
 const now = Date.parse('2026-11-30T20:00:05Z');
 
 test('missing values render unknown and preserves observed zero', () => {
@@ -17,6 +18,11 @@ test('missing values render unknown and preserves observed zero', () => {
 test('retry countdown uses observed_at and clamps at zero', () => {
   assert.equal(formatRetry({limited:true, retry_after_s:60, observed_at:'2026-11-30T20:00:00Z'}, now), 'limited; retry in 55s');
   assert.equal(formatRetry({limited:true, retry_after_s:2, observed_at:'2026-11-30T20:00:00Z'}, now), 'limited; retry in 0s');
+});
+
+test('non-finite retry countdown omits countdown and preserves reset text', () => {
+  assert.equal(formatRetry({limited:true, retry_after_s:Infinity, resets_at:'later'}, now), 'limited; resets later');
+  assert.equal(formatRetry({limited:true, retry_after_s:NaN}, now), 'limited');
 });
 
 test('tiers follow pipeline order and missing or stale readings are unknown', () => {
@@ -45,6 +51,13 @@ test('fixture includes fixed lane ids and all declared states', () => {
   assert.deepEqual(renderModel(fixture, now).laneGroups.map(group => group.tier), [0,1,2,3]);
 });
 
+test('lanes without tier or pipeline order are grouped as unassigned after tier 3', () => {
+  const result = renderModel({...fixture, lanes:[...fixture.lanes,{id:'orphan',label:'Orphan',state:'up',observed_at:'2026-11-30T20:00:00Z'}]});
+  assert.equal(result.lanes.find(lane => lane.id === 'orphan').tier, 'unassigned');
+  assert.equal(result.laneGroups.at(-1).label, 'Unassigned');
+  assert.deepEqual(result.laneGroups.at(-1).lanes.map(lane => lane.id), ['orphan']);
+});
+
 test('stale feed hides all readings and stale lane chip state', () => {
   const view = renderModel(fixture, now, 15, true);
   assert.equal(view.lanes.find(lane => lane.id === 'agiw-suite').model, 'unknown');
@@ -53,12 +66,11 @@ test('stale feed hides all readings and stale lane chip state', () => {
 });
 
 test('live null-heavy samples retain usage counters without inventing metrics', () => {
-  const live = JSON.parse(readFileSync(new URL('/Users/louiscalata/Library/Application Support/Claude/side-session-notes/local_506f95d1-e3b0-4817-b3db-1404e4e14022/live-B.json', import.meta.url), 'utf8'));
   const codex = live.lanes.find(lane => lane.id === 'codex-cli');
   codex.tier = 2;
   const lane = renderModel({...live, pipeline:{...fixture.pipeline, order:[[],[],['codex-cli'],[]]}}, Date.parse('2026-11-30T19:56:32Z')).lanes[0];
   assert.equal(lane.tok, 'unknown'); assert.equal(lane.model, 'unknown'); assert.match(lane.usage, /calls_24h/);
-  assert.equal(lane.state, 'unknown');
+  assert.equal(lane.state, 'up');
 });
 
 test('poll loop pauses while hidden, marks failure stale and keeps prior data', async () => {

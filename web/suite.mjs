@@ -28,7 +28,8 @@ export function renderModel(json, now = Date.now(), staleAfter = 15, feedStale =
     const age = dateAge(lane.observed_at, now), stale = feedStale || age == null || age > staleAfter;
     const metrics = lane.metrics || {};
     const pair = (a, b) => a == null && b == null ? UNKNOWN : `${value(a, stale)}/${value(b, stale)}`;
-    return {id: String(lane.id || UNKNOWN), tier: Number.isInteger(lane.tier) ? lane.tier : rawOrder.findIndex(ids => ids.includes(lane.id)),
+    const orderedTier = rawOrder.findIndex(ids => Array.isArray(ids) && ids.includes(lane.id));
+    return {id: String(lane.id || UNKNOWN), tier: Number.isInteger(lane.tier) ? lane.tier : (orderedTier < 0 ? 'unassigned' : orderedTier),
       label: String(lane.label || lane.id || UNKNOWN), model: value(lane.model, stale), state: stale ? UNKNOWN : value(lane.state, false),
       tok: value(metrics.tok_s, stale), slots: pair(metrics.slots_busy, metrics.slots_total), queue: value(metrics.queue, stale),
       counts: pair(metrics.requests, metrics.errors), p95: value(metrics.p95_latency_s, stale),
@@ -37,7 +38,10 @@ export function renderModel(json, now = Date.now(), staleAfter = 15, feedStale =
       recent: Array.isArray(lane.recent) ? lane.recent : []};
   });
   const routes = Array.isArray(json?.pipeline?.routes) ? json.pipeline.routes.slice(-20).reverse().map(route => [route.at, route.task, route.lane, route.tier, route.outcome, route.escalated_from].map(v => v == null ? UNKNOWN : String(v))) : [];
-  return {tiers, lanes: laneRows, laneGroups: [...new Set(laneRows.map(lane => lane.tier))].sort((a,b) => a-b).map(tier => ({tier, lanes:laneRows.filter(lane => lane.tier === tier)})), routes,
+  const assignedTiers = [...new Set(laneRows.filter(lane => lane.tier !== 'unassigned').map(lane => lane.tier))].sort((a,b) => a-b);
+  const laneGroups = assignedTiers.map(tier => ({tier, label:`Tier ${tier}`, lanes:laneRows.filter(lane => lane.tier === tier)}));
+  if (laneRows.some(lane => lane.tier === 'unassigned')) laneGroups.push({tier:'unassigned', label:'Unassigned', lanes:laneRows.filter(lane => lane.tier === 'unassigned')});
+  return {tiers, lanes: laneRows, laneGroups, routes,
     errors: Array.isArray(json?.errors) ? json.errors.map(item => `${item.lane || UNKNOWN}: ${item.error || UNKNOWN}`) : []};
 }
 
@@ -58,7 +62,7 @@ export function mountSuite({document: doc = document, window: win = window, fetc
     });
     nodes.lanes.replaceChildren();
     for (const group of view.laneGroups) {
-      const heading = doc.createElement('tr'), title = doc.createElement('th'); title.colSpan = 11; title.scope = 'rowgroup'; title.textContent = `Tier ${group.tier}`; heading.append(title); nodes.lanes.append(heading);
+      const heading = doc.createElement('tr'), title = doc.createElement('th'); title.colSpan = 11; title.scope = 'rowgroup'; title.textContent = group.label; heading.append(title); nodes.lanes.append(heading);
       group.lanes.forEach(lane => {
         const tr = tableRow(doc, [lane.label,lane.model,lane.state,lane.tok,lane.slots,lane.queue,lane.counts,lane.p95,lane.rate,lane.usage,lane.age]);
         const button = el(doc,'button',lane.label,'lane-expand'); button.type='button'; button.setAttribute('aria-expanded',String(expanded===lane.id)); tr.children[0].replaceChildren(button);
