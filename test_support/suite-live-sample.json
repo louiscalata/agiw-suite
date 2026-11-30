@@ -1,9 +1,12 @@
 {
   "schema": "agiw-suite-monitor/1",
-  "generated_at": "2026-11-30T19:56:32Z",
+  "generated_at": "2026-11-30T21:06:26Z",
   "lanes": [
-    {"id":"codex-cli","label":"Codex CLI","state":"up","observed_at":"2026-11-30T19:56:32Z","model":null,"metrics":{"tok_s":null,"slots_busy":null,"slots_total":null,"queue":null,"requests":null,"errors":null,"p95_latency_s":null},"rate_limit":null,"usage":{"runs_started_24h":3},"recent":[]}
+    {"id":"agiw-suite","tier":0,"label":"AGIW Suite","state":"up","observed_at":null,"age_s":null,"model":null,"metrics":{"tok_s":null,"slots_busy":null,"slots_total":null,"queue":null,"requests":null,"errors":null,"p95_latency_s":null},"rate_limit":{"limited":null},"usage":{"version":"1.1.0"},"recent":[]},
+    {"id":"jev","tier":0,"label":"Jev","state":"up","observed_at":"2026-11-30T20:44:14Z","age_s":1320,"model":null,"metrics":{"tok_s":null},"rate_limit":{"limited":null},"usage":{"records":457},"recent":[]},
+    {"id":"codex-cli","tier":2,"label":"Codex CLI","state":"up","observed_at":"2026-11-30T21:06:25Z","age_s":null,"model":null,"metrics":{"tok_s":null,"slots_busy":null,"slots_total":null,"queue":null,"requests":null,"errors":null,"p95_latency_s":null},"rate_limit":{"limited":false,"retry_after_s":554945,"resets_at":"2026-12-07T07:15:32Z","used_percent":3.0},"usage":{"runs_started_24h":3,"used_percent":3.0},"recent":[]},
+    {"id":"claude-code","tier":2,"label":"Claude Code","state":"up","observed_at":"2026-11-30T21:05:33Z","age_s":null,"model":null,"metrics":{"tok_s":null},"rate_limit":{"limited":null},"usage":{"active_sessions":2},"recent":[]}
   ],
-  "pipeline": {"order":[],"tier_labels":[],"routes":[]},
+  "pipeline": {"order":[["agiw-suite","jev"],[],["codex-cli","claude-code"],[]],"tier_labels":["AGIW suite + Nisi + Jev","Machine LLMs","Codex / free pool / Gemini Neon","Mythos / Astra (only if needed)"],"routes":[]},
   "errors": []
 }

@@ -4,6 +4,7 @@ const dateAge = (stamp, now) => {
   const time = typeof stamp === 'number' ? stamp * 1000 : Date.parse(stamp || '');
   return Number.isFinite(time) ? Math.max(0, Math.floor((now - time) / 1000)) : null;
 };
+const humanAge = seconds => seconds == null ? UNKNOWN : seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : seconds < 86400 ? `${Math.floor(seconds / 3600)}h` : `${Math.floor(seconds / 86400)}d`;
 const value = (input, stale) => stale || input == null || (typeof input === 'number' && !finite(input)) ? UNKNOWN : String(input);
 export function formatRetry(rateLimit, now, observedAt) {
   if (!rateLimit || rateLimit.limited == null) return UNKNOWN;
@@ -29,11 +30,12 @@ export function renderModel(json, now = Date.now(), staleAfter = 15, feedStale =
   const labels = Array.isArray(json?.pipeline?.tier_labels) ? json.pipeline.tier_labels : [];
   const tiers = rawOrder.map((ids, tier) => ({tier, label: labels[tier] || `Tier ${tier}`, onlyIfNeeded: tier === 3,
     lanes: (Array.isArray(ids) ? ids : []).map(id => lanes.find(lane => lane.id === id)).filter(Boolean).map(lane => {
-      const age = dateAge(lane.observed_at, now), stale = feedStale || age == null || age > staleAfter;
+      const stale = feedStale;
       return {id: String(lane.id), label: String(lane.label || lane.id), state: stale ? UNKNOWN : value(lane.state, false)};
     })}));
   const laneRows = lanes.map(lane => {
-    const age = dateAge(lane.observed_at, now), stale = feedStale || age == null || age > staleAfter;
+    const age = finite(lane.age_s) ? Math.max(0, Math.floor(lane.age_s)) : dateAge(lane.observed_at, now);
+    const stale = feedStale;
     const metrics = lane.metrics || {};
     const pair = (a, b) => a == null && b == null ? UNKNOWN : `${value(a, stale)}/${value(b, stale)}`;
     const orderedTier = rawOrder.findIndex(ids => Array.isArray(ids) && ids.includes(lane.id));
@@ -42,12 +44,13 @@ export function renderModel(json, now = Date.now(), staleAfter = 15, feedStale =
       tok: value(metrics.tok_s, stale), slots: pair(metrics.slots_busy, metrics.slots_total), queue: value(metrics.queue, stale),
       counts: pair(metrics.requests, metrics.errors), p95: value(metrics.p95_latency_s, stale),
       rate: stale ? UNKNOWN : formatRetry(lane.rate_limit, now, lane.observed_at),
-      usage: stale || lane.usage == null ? UNKNOWN : JSON.stringify(lane.usage), age: age == null ? UNKNOWN : `${age}s`, stale,
+      usage: stale || lane.usage == null ? UNKNOWN : [lane.usage.runs_started_24h == null ? null : `${lane.usage.runs_started_24h} runs/24h`, lane.usage.used_percent == null ? null : `${lane.usage.used_percent}% used`].filter(Boolean).join(' · ') || UNKNOWN,
+      age: humanAge(age), stale,
       recent: Array.isArray(lane.recent) ? lane.recent : []};
   });
   const routes = Array.isArray(json?.pipeline?.routes) ? json.pipeline.routes.slice(-20).reverse().map(route => [route.at, route.task, route.lane, route.tier, route.outcome, route.escalated_from].map(v => v == null ? UNKNOWN : String(v))) : [];
   const assignedTiers = [...new Set(laneRows.filter(lane => lane.tier !== 'unassigned').map(lane => lane.tier))].sort((a,b) => a-b);
-  const laneGroups = assignedTiers.map(tier => ({tier, label:`Tier ${tier}`, lanes:laneRows.filter(lane => lane.tier === tier)}));
+  const laneGroups = assignedTiers.map(tier => ({tier, label:labels[tier] ? labels[tier].replace(/\s*\(only if needed\)\s*/i, '') : `Tier ${tier}`, lanes:laneRows.filter(lane => lane.tier === tier)}));
   if (laneRows.some(lane => lane.tier === 'unassigned')) laneGroups.push({tier:'unassigned', label:'Unassigned', lanes:laneRows.filter(lane => lane.tier === 'unassigned')});
   return {tiers, lanes: laneRows, laneGroups, routes,
     errors: Array.isArray(json?.errors) ? json.errors.map(item => `${item.lane || UNKNOWN}: ${item.error || UNKNOWN}`) : []};
@@ -65,7 +68,7 @@ export function mountSuite({document: doc = document, window: win = window, fetc
     const view = renderModel(data, now(), 15, failed); nodes.pipeline.replaceChildren();
     view.tiers.forEach((tier, i) => {
       const col = el(doc, 'div', '', 'pipeline-tier'); col.append(el(doc, 'h3', `${tier.label}${tier.onlyIfNeeded ? ' · only if needed' : ''}`));
-      for (const lane of tier.lanes) col.append(el(doc, 'span', `${lane.label} · ${lane.state}`, `lane-chip state-${lane.state}`));
+      for (const lane of tier.lanes) { const chip = el(doc, 'span', `${lane.label} — ${lane.state}`, `lane-chip state-${lane.state}`); chip.setAttribute('aria-label', `${lane.label}: ${lane.state}`); col.append(chip); }
       nodes.pipeline.append(col); if (i < view.tiers.length - 1) nodes.pipeline.append(el(doc, 'span', '→', 'pipeline-arrow'));
     });
     nodes.lanes.replaceChildren();

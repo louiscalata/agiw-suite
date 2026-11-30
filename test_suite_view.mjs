@@ -31,7 +31,7 @@ test('tiers follow pipeline order and missing or stale readings are unknown', ()
   assert.equal(view.tiers[0].lanes[0].id, 'agiw-suite');
   assert.equal(view.tiers[3].onlyIfNeeded, true);
   assert.equal(view.lanes.find(item => item.id === 'mbp-muse').state, 'unknown');
-  assert.equal(renderModel(fixture, now + 20_000).lanes.find(item => item.id === 'agiw-suite').state, 'unknown');
+  assert.equal(renderModel(fixture, now + 20_000, 15, true).lanes.find(item => item.id === 'agiw-suite').state, 'unknown');
 });
 
 test('routes cap at twenty and strings remain data for textContent rendering', () => {
@@ -66,11 +66,17 @@ test('stale feed hides all readings and stale lane chip state', () => {
 });
 
 test('live null-heavy samples retain usage counters without inventing metrics', () => {
-  const codex = live.lanes.find(lane => lane.id === 'codex-cli');
-  codex.tier = 2;
-  const lane = renderModel({...live, pipeline:{...fixture.pipeline, order:[[],[],['codex-cli'],[]]}}, Date.parse('2026-11-30T19:56:32Z')).lanes[0];
-  assert.equal(lane.tok, 'unknown'); assert.equal(lane.model, 'unknown'); assert.match(lane.usage, /runs_started_24h/);
-  assert.equal(lane.state, 'up');
+  const view = renderModel(live, Date.parse('2026-11-30T21:06:26Z'));
+  const codex = view.lanes.find(lane => lane.id === 'codex-cli');
+  assert.equal(codex.tok, 'unknown'); assert.equal(codex.model, 'unknown');
+  assert.equal(codex.usage, '3 runs/24h · 3% used'); assert.match(codex.rate, /^ok 3% \(resets/);
+  assert.equal(codex.state, 'up');
+  assert.equal(view.lanes.find(lane => lane.id === 'jev').age, '22m');
+  assert.equal(view.lanes.find(lane => lane.id === 'agiw-suite').state, 'up');
+  assert.equal(view.laneGroups[0].label, 'AGIW suite + Nisi + Jev');
+  assert.equal(view.tiers[3].onlyIfNeeded, true);
+  assert.equal(view.tiers[3].label, 'Mythos / Astra (only if needed)');
+  assert.equal(renderModel(live, Date.parse('2026-11-30T21:06:26Z'), 15, true).lanes.find(lane => lane.id === 'codex-cli').state, 'unknown');
 });
 
 test('poll loop pauses while hidden, marks failure stale and keeps prior data', async () => {
@@ -82,7 +88,7 @@ test('poll loop pauses while hidden, marks failure stale and keeps prior data', 
   const app = mountSuite({document:doc,window:{},fetch:async()=>{if(fails)throw Error('offline');return {ok:true,json:async()=>fixture};},now:()=>now,setInterval:fn=>(callbacks.push(fn),callbacks.length),clearInterval:id=>cleared.push(id)});
   await app.poll(); assert.match(map.freshness.textContent,/Last update/);
   fails=true; await app.poll(); assert.match(map.freshness.textContent,/Stale/);
-  assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite · unknown');
+  assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite — unknown');
   doc.hidden=true; listeners.visibilitychange(); assert.deepEqual(cleared,[1,2]);
   const count=callbacks.length; listeners.visibilitychange(); assert.equal(callbacks.length,count);
   app.stop();
