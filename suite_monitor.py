@@ -220,7 +220,6 @@ def main(argv=None):
             with path.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record, separators=(",", ":")) + "\n")
         except OSError as exc:
-            import sys
             print(f"suite_monitor: route write failed: {type(exc).__name__}: {suite_lanes_local._clean(str(exc).replace(str(Path.home()), '~'))}", file=sys.stderr)
             return 1
         return 0
@@ -232,8 +231,11 @@ def main(argv=None):
         try:
             stderr_text = ""
             if args.stderr_file:
-                with open(args.stderr_file, "rb") as stream:
-                    stderr_text = stream.read(65536).decode("utf-8", "replace")
+                try:
+                    with open(args.stderr_file, "rb") as stream:
+                        stderr_text = stream.read(65536).decode("utf-8", "replace")
+                except OSError as exc:
+                    print(f"suite_monitor: stderr file unreadable: {type(exc).__name__}", file=sys.stderr)
             throttled = bool(re.search(r"429|RESOURCE_EXHAUSTED", stderr_text, re.I))
             delay = None
             patterns = (r'"retryDelay"\s*:\s*"([0-9]+(?:\.[0-9]+)?)s"', r"retry\s+after\s+([0-9]+(?:\.[0-9]+)?)\s*s", r"Retry-After\s*:\s*([0-9]+(?:\.[0-9]+)?)")

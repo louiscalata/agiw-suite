@@ -200,8 +200,25 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                  usage=usage, recent=recent), routes
 
 
-def _ledger_rows(path: Path):
-    return list(_records(path))
+def _ledger_rows(path: Path, errors: list | None = None):
+    """Return rows with valid timestamps, reporting malformed ledger entries."""
+    rows = []
+    try:
+        for line in _read_tail(path).splitlines():
+            try:
+                row = json.loads(line)
+            except (UnicodeError, ValueError):
+                if errors is not None:
+                    errors.append({"lane": "ledger", "error": "ValueError: invalid ledger row"})
+                continue
+            if not isinstance(row, dict) or not _iso(row.get("at")):
+                if errors is not None:
+                    errors.append({"lane": "ledger", "error": "ValueError: invalid ledger row"})
+                continue
+            rows.append(row)
+    except OSError:
+        return []
+    return rows
 
 
 def _rate_fields(row: dict, now: dt.datetime):
@@ -222,6 +239,9 @@ def _lane_ledger(config: dict, lane_id: str) -> Path:
 
 
 def _shared_ledger_state(rows: list[dict], now: dt.datetime):
+    rows = [row for row in rows if isinstance(row, dict) and _iso(row.get("at"))]
+    if not rows:
+        return None, None, None, None
     ordered = sorted(rows, key=lambda row: _iso(row.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc))
     latest = ordered[-1]
     limited_row = next((row for row in reversed(ordered) if row.get("outcome") == "429" or row.get("http_status") == 429), None)
@@ -247,7 +267,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
         errors.append({"lane": "codex-cli", "error": _safe(f"{type(exc).__name__}: {str(exc).replace(str(Path.home()), '~')}") or type(exc).__name__})
         lanes.append(_lane("codex-cli", "frontier", 2, "Codex CLI"))
     pool_path = _lane_ledger(config, "codex-free-pool")
-    rows = _ledger_rows(pool_path) if pool_path.exists() else []
+    rows = _ledger_rows(pool_path, errors) if pool_path.exists() else []
     if rows:
         state, latest, retry, resets = _shared_ledger_state(rows, now)
         used_rows = []
@@ -262,13 +282,15 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
                            _stamp(_iso(latest.get("at"))),
                            rate={"limited": state == "rate_limited", "retry_after_s": retry, "resets_at": resets, "source": "free-pool ledger"},
                            usage={"calls_24h": len(used_rows)}, recent=[]))
+    elif pool_path.exists():
+        lanes.append(_lane("codex-free-pool", "frontier", 2, "Codex Free Pool", reason="no valid ledger rows"))
     elif not config.get("free_pool_caller"):
         lanes.append(_lane("codex-free-pool", "frontier", 2, "Codex Free Pool", "unavailable", "no caller on this machine"))
     else:
         lanes.append(_lane("codex-free-pool", "frontier", 2, "Codex Free Pool", reason="no ledger found"))
     for lane_id, label, tier in (("gemini-neon", "Gemini Neon", 2), ("mythos", "Mythos", 3), ("astra", "Astra", 3)):
         ledger = _lane_ledger(config, lane_id)
-        rows = _ledger_rows(ledger) if ledger.exists() else []
+        rows = _ledger_rows(ledger, errors) if ledger.exists() else []
         if rows:
             state, latest, retry, reset = _shared_ledger_state(rows, now)
             newest = _iso(latest.get("at"))
@@ -281,6 +303,8 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
                 rate={"limited": state == "rate_limited", "retry_after_s": retry, "resets_at": reset, "source": "configured ledger"},
                 usage={"calls_24h": sum(1 for r in rows if (_iso(r.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc)) >= now-dt.timedelta(hours=24))},
                 recent=[{"at": _stamp(_iso(r.get("at"))), "task": _safe(r.get("task")) or "run", "outcome": _safe(r.get("outcome") or r.get("status") or "unknown"), "duration_s": None} for r in sorted(rows, key=lambda r: r.get("at", ""), reverse=True)[:10]]))
+        elif ledger.exists():
+            lanes.append(_lane(lane_id, "frontier", tier, label, reason="no valid ledger rows"))
         else:
             reason = "no wrapper or ledger on this machine; reached via Claude Code/Codex model selection" if lane_id in ("mythos", "astra") else "no ledger found"
             lanes.append(_lane(lane_id, "frontier", tier, label, reason=reason))

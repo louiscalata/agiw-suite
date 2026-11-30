@@ -77,6 +77,51 @@ class FrontierTests(unittest.TestCase):
         self.assertEqual(code,0); self.assertEqual(row["outcome"],"429"); self.assertEqual(row["retry_after_s"],3600)
         self.assertNotIn("secret",json.dumps(row)); self.assertEqual(row["lane"],"gemini-neon")
 
+    def test_record_unreadable_stderr_still_writes_with_warning(self):
+        import contextlib, io
+        import suite_monitor
+        config=self.home/"config.json"
+        ledger=self.home/"gemini.jsonl"
+        config.write_text(json.dumps({"ledgers":{"gemini-neon":str(ledger)}}))
+        old=os.environ.get("AGIW_SUITE_CONFIG"); os.environ["AGIW_SUITE_CONFIG"]=str(config)
+        try:
+            for stderr_path in (self.home/"missing", self.home):
+                output=io.StringIO()
+                with contextlib.redirect_stderr(output):
+                    code=suite_monitor.main(["record","--lane","gemini-neon","--exit-code","1","--stderr-file",str(stderr_path)])
+                self.assertEqual(code,0)
+                self.assertIn("stderr file unreadable",output.getvalue())
+            self.assertEqual(len(ledger.read_text().splitlines()),2)
+            self.assertTrue(all(json.loads(line)["outcome"]=="error" for line in ledger.read_text().splitlines()))
+        finally:
+            if old is None: os.environ.pop("AGIW_SUITE_CONFIG",None)
+            else: os.environ["AGIW_SUITE_CONFIG"]=old
+
+    def test_record_non_utf8_stderr_is_replaced(self):
+        import contextlib, io
+        import suite_monitor
+        config=self.home/"config.json"; ledger=self.home/"gemini.jsonl"; stderr=self.home/"stderr.bin"
+        config.write_text(json.dumps({"ledgers":{"gemini-neon":str(ledger)}})); stderr.write_bytes(b"error \xff")
+        old=os.environ.get("AGIW_SUITE_CONFIG"); os.environ["AGIW_SUITE_CONFIG"]=str(config)
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                code=suite_monitor.main(["record","--lane","gemini-neon","--exit-code","1","--stderr-file",str(stderr)])
+            self.assertEqual(code,0)
+            self.assertEqual(json.loads(ledger.read_text())["outcome"],"error")
+        finally:
+            if old is None: os.environ.pop("AGIW_SUITE_CONFIG",None)
+            else: os.environ["AGIW_SUITE_CONFIG"]=old
+
+    def test_invalid_timestamp_rows_are_ignored_and_reported(self):
+        path=self.home/"gemini.jsonl"
+        path.write_text('{"lane":"gemini-neon"}\n{}\nnot-json\n')
+        config=self.config(); config["ledgers"]={"gemini-neon":str(path)}
+        found, _, errors=lanes.collect_frontier_lanes(self.now, config)
+        neon=next(row for row in found if row["id"]=="gemini-neon")
+        self.assertEqual(neon["state"],"unknown")
+        self.assertEqual(neon["reason"],"no valid ledger rows")
+        self.assertEqual(len(errors),3)
+
     def test_429_retry_after_math(self):
         row = {"at": "2026-11-30T19:00:00Z", "status": 429, "retry_after_s": 45}
         limited, seconds, resets = lanes._rate_fields(row, self.now)
