@@ -1,0 +1,117 @@
+"""Aggregate read-only suite lane observations."""
+from __future__ import annotations
+
+import argparse
+import copy
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import threading
+import time
+
+import suite_lanes_local
+
+try:
+    from suite_lanes_frontier import collect_frontier_lanes, collect_tool_lanes
+except ImportError:
+    def _missing(now, config):
+        return [], [], [{"lane": "frontier", "error": "collector missing"}]
+    collect_frontier_lanes = collect_tool_lanes = _missing
+
+DEFAULT_ORDER = [["agiw-suite", "nisi", "jev"], ["linux-5080", "mini-ollama", "mbp-muse", "winpc-gptoss", "macpro-router"],
+                 ["codex-cli", "codex-free-pool", "gemini-neon"], ["mythos", "astra"]]
+DEFAULT_TIERS = ["AGIW suite + Nisi + Jev", "Machine LLMs", "Codex / free pool / Gemini Neon", "Mythos / Astra (only if needed)"]
+_CACHE = {"at": 0.0, "value": None}
+_LOCK = threading.Lock()
+
+
+def load_config():
+    path = Path(os.environ.get("AGIW_SUITE_CONFIG", str(Path.home() / ".config/agiw/suite-monitor.json")))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, UnicodeError):
+        return {}
+
+
+def _iso(now):
+    if isinstance(now, str):
+        parsed = dt.datetime.fromisoformat(now.replace("Z", "+00:00"))
+        now = parsed
+    if isinstance(now, dt.datetime):
+        stamp = now if now.tzinfo else now.replace(tzinfo=dt.timezone.utc)
+        return stamp.astimezone(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return dt.datetime.fromtimestamp(float(now), dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _redact(value):
+    if isinstance(value, str):
+        return suite_lanes_local._clean(value)
+    if isinstance(value, list):
+        return [_redact(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact(item) for key, item in value.items()}
+    return value
+
+
+def collect_suite(now=None, config=None):
+    config = load_config() if config is None else config
+    when = dt.datetime.now(dt.timezone.utc) if now is None else now
+    local_now = _iso(when)
+    local_config = config if isinstance(config, dict) else {}
+    lanes = suite_lanes_local.collect_local_lanes(local_now, local_config)
+    routes, errors = [], []
+    for collector in (collect_tool_lanes, collect_frontier_lanes):
+        try:
+            extra_lanes, extra_routes, extra_errors = collector(when, local_config)
+            lanes.extend(extra_lanes or [])
+            routes.extend(extra_routes or [])
+            errors.extend(extra_errors or [])
+        except Exception:
+            errors.append({"lane": "collector", "error": "collector failed"})
+    pipeline = {"order": config.get("pipeline", {}).get("order", DEFAULT_ORDER) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_ORDER,
+                "tier_labels": config.get("pipeline", {}).get("tier_labels", DEFAULT_TIERS) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_TIERS,
+                "routes": routes}
+    return _redact({"schema": "agiw-suite-monitor/1", "generated_at": local_now, "lanes": lanes, "pipeline": pipeline, "errors": errors})
+
+
+def cached_suite():
+    with _LOCK:
+        now = time.monotonic()
+        if _CACHE["value"] is None or now - _CACHE["at"] >= 2:
+            _CACHE["value"] = collect_suite()
+            _CACHE["at"] = now
+        return copy.deepcopy(_CACHE["value"])
+
+
+def _table(data):
+    print("TIER  LANE             STATE         MODEL                  TOK/S  SLOTS  RATE LIMIT  REASON")
+    for lane in data["lanes"]:
+        metrics = lane.get("metrics") or {}
+        slots = "?" if metrics.get("slots_busy") is None or metrics.get("slots_total") is None else "%s/%s" % (metrics["slots_busy"], metrics["slots_total"])
+        rate = lane.get("rate_limit") or {}
+        retry = rate.get("retry_after_s")
+        print("%-5s %-16s %-13s %-22s %-6s %-6s %-11s %s" % (
+            lane.get("tier", "?"), lane.get("id", "?"), lane.get("state", "unknown"), lane.get("model") or "?",
+            metrics.get("tok_s") if metrics.get("tok_s") is not None else "?", slots,
+            retry if retry is not None else "?", lane.get("reason") or "?"))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--watch", type=float, metavar="N")
+    args = parser.parse_args(argv)
+    while True:
+        data = collect_suite()
+        print(json.dumps(data, separators=(",", ":"), allow_nan=False) if args.json else "", end="\n" if args.json else "") if args.json else _table(data)
+        if not args.watch or args.once:
+            return 0
+        time.sleep(max(0.1, args.watch))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

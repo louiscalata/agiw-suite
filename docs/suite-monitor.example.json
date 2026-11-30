@@ -1,0 +1,13 @@
+{
+  "local_urls": {
+    "linux-5080": "http://127.0.0.1:18888",
+    "mbp-muse": "http://127.0.0.1:18901",
+    "mini-ollama": "http://127.0.0.1:11434",
+    "macpro-router": "http://127.0.0.1:18950"
+  },
+  "winpc_direct_url": null,
+  "pipeline": {
+    "order": [["agiw-suite", "nisi", "jev"], ["linux-5080", "mini-ollama", "mbp-muse", "winpc-gptoss", "macpro-router"], ["codex-cli", "codex-free-pool", "gemini-neon"], ["mythos", "astra"]],
+    "tier_labels": ["AGIW suite + Nisi + Jev", "Machine LLMs", "Codex / free pool / Gemini Neon", "Mythos / Astra (only if needed)"]
+  }
+}

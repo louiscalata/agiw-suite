@@ -1,0 +1,49 @@
+import unittest
+from unittest import mock
+
+import suite_lanes_local as local
+
+
+class LocalLaneTests(unittest.TestCase):
+    def test_port_1234_is_hard_blocked(self):
+        with self.assertRaises(ValueError):
+            local._get("http://127.0.0.1:1234/v1/models")
+
+    def test_redacts_sensitive_strings(self):
+        self.assertNotIn("secret-token", local._clean("Bearer secret-token"))
+        self.assertNotIn("127.0.0.1", local._clean("at 127.0.0.1"))
+
+    def test_router_stats_map_and_missing_mac_backend(self):
+        replies = {
+            "http://127.0.0.1:18950/stats": ({"winpc": {"requests": 42, "mean_latency_s": 1.82,
+                "p95_latency_s": 3.1, "gen_tok_s": 210.2, "up": True, "coherent": True}}, 200),
+        }
+        def fake(url, timeout=local.TIMEOUT):
+            if url in replies: return replies[url]
+            if url.endswith("/health"): return ({"status": "ok"}, 200)
+            if url.endswith("/props"): return ({"model_alias": "alias"}, 200)
+            if url.endswith("/slots"): return (None, 501)
+            if url.endswith("/metrics"): return (None, 501)
+            if url.endswith("/api/ps"): return ({"models": []}, 200)
+            if url.endswith("/api/version"): return ({"version": "x"}, 200)
+            raise AssertionError(url)
+        with mock.patch.object(local, "_get", side_effect=fake):
+            lanes = {row["id"]: row for row in local.collect_local_lanes("2026-11-30T20:00:00Z", {})}
+        self.assertEqual(lanes["linux-5080"]["metrics"]["slots_busy"], None)
+        self.assertEqual(lanes["linux-5080"]["state"], "up")
+        self.assertEqual(lanes["mini-ollama"]["state"], "idle")
+        self.assertEqual(lanes["mini-ollama"]["model"], None)
+        self.assertEqual(lanes["winpc-gptoss"]["metrics"]["tok_s"], 210.2)
+        self.assertEqual(lanes["macpro-router"]["reason"], "router active; no macpro backend")
+
+    def test_timeout_is_unknown_with_reason(self):
+        def fail(*_args, **_kwargs): raise TimeoutError()
+        with mock.patch.object(local, "_get", side_effect=fail):
+            lane = local._llama("linux-5080", "http://127.0.0.1:18888", "now", None)
+        self.assertEqual(lane["state"], "unknown")
+        self.assertIn("timed out", lane["reason"])
+        self.assertIsNone(lane["metrics"]["tok_s"])
+
+
+if __name__ == "__main__":
+    unittest.main()
