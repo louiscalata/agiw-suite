@@ -168,16 +168,7 @@ def _table(data):
 def _format_retry(rate):
     if rate.get("limited") is True and isinstance(rate.get("retry_after_s"), (int, float)):
         seconds = max(0, int(rate["retry_after_s"]))
-        if seconds < 60:
-            return f"429 retry {seconds}s"
-        if rate.get("resets_at"):
-            reset = _iso(rate["resets_at"])
-            now = dt.datetime.now(dt.timezone.utc)
-            delta = max(0, int((dt.datetime.fromisoformat(reset.replace("Z", "+00:00")) - now).total_seconds()))
-            days, rem = divmod(delta, 86400)
-            hours = rem // 3600
-            return f"429 retry {days}d {hours}h" if days else f"429 retry {hours}h"
-        return f"429 retry {seconds // 3600}h {seconds % 3600 // 60}m"
+        return f"429 retry {_human_duration(seconds)}"
     used = rate.get("used_percent")
     if isinstance(used, (int, float)):
         label = f"ok {used:g}%"
@@ -188,6 +179,17 @@ def _format_retry(rate):
             label += f" (resets {days}d {rem // 3600}h)" if days else f" (resets {rem // 3600}h)"
         return label
     return "?"
+
+
+def _human_duration(seconds):
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h {seconds % 3600 // 60}m"
+    days, remainder = divmod(seconds, 86400)
+    return f"{days}d {remainder // 3600}h"
 
 
 def main(argv=None):

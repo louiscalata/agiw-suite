@@ -5,6 +5,7 @@ const dateAge = (stamp, now) => {
   return Number.isFinite(time) ? Math.max(0, Math.floor((now - time) / 1000)) : null;
 };
 const humanAge = seconds => seconds == null ? UNKNOWN : seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : seconds < 86400 ? `${Math.floor(seconds / 3600)}h` : `${Math.floor(seconds / 86400)}d`;
+const humanDuration = seconds => seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : seconds < 86400 ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m` : `${Math.floor(seconds / 86400)}d ${Math.floor(seconds % 86400 / 3600)}h`;
 const value = (input, stale) => stale || input == null || (typeof input === 'number' && !finite(input)) ? UNKNOWN : String(input);
 const localTime = stamp => {
   const date = new Date(stamp || '');
@@ -16,7 +17,7 @@ export function formatRetry(rateLimit, now, observedAt) {
   if (finite(rateLimit.retry_after_s)) {
     const start = Number.isFinite(observed) ? observed : now;
     const seconds = Math.max(0, Math.ceil((start + rateLimit.retry_after_s * 1000 - now) / 1000));
-    if (rateLimit.limited) return seconds < 60 ? `429 retry ${seconds}s` : `429 retry ${Math.floor(seconds / 86400)}d ${Math.floor(seconds % 86400 / 3600)}h`;
+    if (rateLimit.limited) return `429 retry ${humanDuration(seconds)}`;
   }
   if (!rateLimit.limited && rateLimit.used_percent != null) {
     const used = finite(rateLimit.used_percent) ? rateLimit.used_percent : UNKNOWN;

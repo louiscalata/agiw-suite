@@ -9,6 +9,13 @@ import server
 
 
 class SuiteMonitorTests(unittest.TestCase):
+    def test_retry_duration_humanization(self):
+        expected = {0: "429 retry 0s", 59: "429 retry 59s", 3599: "429 retry 59m",
+                    3600: "429 retry 1h 0m", 90000: "429 retry 1d 1h"}
+        for seconds, label in expected.items():
+            with self.subTest(seconds=seconds):
+                self.assertEqual(suite_monitor._format_retry({"limited": True, "retry_after_s": seconds}), label)
+
     def test_lane_tiers_are_pinned_and_sorted_in_pipeline_order(self):
         expected = {"agiw-suite": 0, "nisi": 0, "jev": 0, "linux-5080": 1, "mini-ollama": 1,
                     "mbp-muse": 1, "winpc-gptoss": 1, "macpro-router": 1, "codex-cli": 2,

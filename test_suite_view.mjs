@@ -20,6 +20,13 @@ test('retry countdown uses observed_at and clamps at zero', () => {
   assert.equal(formatRetry({limited:true, retry_after_s:2, observed_at:'2026-11-30T20:00:00Z'}, now), '429 retry 0s');
 });
 
+test('retry countdown humanizes all duration ranges without zero leading units', () => {
+  const expected = [[0,'0s'],[59,'59s'],[3599,'59m'],[3600,'1h 0m'],[90000,'1d 1h']];
+  for (const [seconds, label] of expected) {
+    assert.equal(formatRetry({limited:true,retry_after_s:seconds}, now), `429 retry ${label}`);
+  }
+});
+
 test('non-finite retry countdown omits countdown and preserves reset text', () => {
   assert.equal(formatRetry({limited:true, retry_after_s:Infinity, resets_at:'later'}, now), '429');
   assert.equal(formatRetry({limited:true, retry_after_s:NaN}, now), '429');
