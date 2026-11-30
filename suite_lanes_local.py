@@ -84,12 +84,32 @@ def _llama(lane_id, base, now, model):
             busy, total = _number(slots.get("busy")), _number(slots.get("total"))
         metrics["slots_busy"], metrics["slots_total"] = busy, total
         if isinstance(raw_metrics, str):
+            predicted = decoded = generation_seconds = None
             for line in raw_metrics.splitlines():
                 match = re.match(r"^(llamacpp:tokens_predicted_total|llamacpp:tokens_predicted_seconds_total|llamacpp:requests_processing|llamacpp:n_busy_slots)\s+([0-9.eE+-]+)", line)
                 if match:
                     value = _number(float(match.group(2)))
-                    if match.group(1) == "llamacpp:tokens_predicted_total": metrics["requests"] = value
+                    if match.group(1) == "llamacpp:tokens_predicted_total": predicted = value
+                    if match.group(1) == "llamacpp:tokens_predicted_seconds_total": generation_seconds = value
                     if match.group(1) == "llamacpp:requests_processing" and metrics["queue"] is None: metrics["queue"] = value
+            if predicted is not None and generation_seconds:
+                metrics["tok_s"] = predicted / generation_seconds
+        if metrics["tok_s"] is None and metrics_code != 200 and code == 200:
+            rows = slots if isinstance(slots, list) else slots.get("slots", []) if isinstance(slots, dict) else []
+            rates = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                direct = _number(row.get("predicted_per_second"))
+                if direct is not None:
+                    rates.append(direct)
+                    continue
+                count = _number(row.get("n_decoded"))
+                seconds = _number(row.get("t_token_generation"))
+                if count is not None and seconds:
+                    rates.append(count / seconds)
+            if rates:
+                metrics["tok_s"] = sum(rates)
         actual = props.get("model_alias") or props.get("model") if isinstance(props, dict) else None
         actual = _clean(actual) if isinstance(actual, str) else model
         return _lane(lane_id, now, "up", "health ok" + ("; %s/%s slots busy" % (busy, total) if busy is not None and total is not None else ""), actual, metrics)

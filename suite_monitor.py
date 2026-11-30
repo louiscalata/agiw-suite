@@ -75,7 +75,9 @@ def collect_suite(now=None, config=None):
             errors.append({"lane": "collector", "error": "collector failed"})
     order = config.get("pipeline", {}).get("order", DEFAULT_ORDER) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_ORDER
     positions = {lane: index for index, lane in enumerate(item for group in order for item in group)}
-    lanes.sort(key=lambda lane: (LANE_TIERS.get(lane.get("id"), 99), positions.get(lane.get("id"), 999)))
+    for lane in lanes:
+        lane["tier"] = LANE_TIERS.get(lane.get("id"), lane.get("tier", 99))
+    lanes.sort(key=lambda lane: (lane.get("tier", 99), positions.get(lane.get("id"), 999)))
     try:
         route_path = Path(config.get("routes_ledger", "~/.local/state/agiw/lanes/routes.jsonl")).expanduser()
         if not route_path.is_absolute(): route_path = Path(config.get("home") or Path.home()) / route_path
@@ -125,7 +127,10 @@ def main(argv=None):
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--watch", type=float, metavar="N")
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
     if args.command == "route":
         if args.lane not in LANE_TIERS or (args.from_lane and args.from_lane not in LANE_TIERS):
             parser.error("unknown lane id")

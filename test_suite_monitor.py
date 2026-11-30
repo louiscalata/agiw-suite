@@ -1,5 +1,7 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import suite_monitor
@@ -7,6 +9,22 @@ import server
 
 
 class SuiteMonitorTests(unittest.TestCase):
+    def test_lane_tiers_are_pinned_and_sorted_in_pipeline_order(self):
+        expected = {"agiw-suite": 0, "nisi": 0, "jev": 0, "linux-5080": 1, "mini-ollama": 1,
+                    "mbp-muse": 1, "winpc-gptoss": 1, "macpro-router": 1, "codex-cli": 2,
+                    "codex-free-pool": 2, "gemini-neon": 2, "claude-code": 2, "mythos": 3, "astra": 3}
+        self.assertEqual(suite_monitor.LANE_TIERS, expected)
+        rows = [{"id": lane, "tier": 99} for lane in reversed(list(expected))]
+        with mock.patch.object(suite_monitor.suite_lanes_local, "collect_local_lanes", return_value=[]), \
+             mock.patch.object(suite_monitor, "collect_tool_lanes", return_value=(rows[:3], [], [])), \
+             mock.patch.object(suite_monitor, "collect_frontier_lanes", return_value=(rows[3:], [], [])):
+            result = suite_monitor.collect_suite("2026-11-30T20:00:00Z", {"routes_ledger": "/nonexistent"})
+        actual = result["lanes"]
+        expected_order = [item for group in suite_monitor.DEFAULT_ORDER for item in group]
+        expected_order.insert(expected_order.index("mythos"), "claude-code")
+        self.assertEqual([r["id"] for r in actual], expected_order)
+        self.assertEqual([r["tier"] for r in actual], [expected[i] for i in expected_order])
+
     def test_schema_and_redaction(self):
         local = [{"id": "linux-5080", "kind": "local", "tier": 1, "label": "test",
                   "machine": "linux", "model": "Bearer abc123", "state": "unknown",
@@ -34,6 +52,37 @@ class SuiteMonitorTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(mime, "application/json")
         self.assertEqual(json.loads(body)["schema"], "agiw-suite-monitor/1")
+
+    def test_route_cli_and_collector_merge_explicit_codex_and_jev(self):
+        from suite_lanes_frontier import collect_frontier_lanes
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            session = home / ".codex/sessions/2026/11/session.jsonl"
+            session.parent.mkdir(parents=True)
+            session.write_text("\n".join([
+                json.dumps({"timestamp": "2026-11-30T19:00:00Z", "type": "session_meta", "payload": {"cwd": "/work/task-one"}}),
+                json.dumps({"timestamp": "2026-11-30T19:02:00Z", "type": "response.completed"}),
+                json.dumps({"timestamp": "2026-11-30T19:03:00Z", "type": "event_msg", "payload": {"type": "turn_failed"}}),
+            ]))
+            jev = home / ".local/state/agiw/lanes/jev.jsonl"
+            jev.parent.mkdir(parents=True)
+            jev.write_text(json.dumps({"at": "2026-11-30T19:04:00Z", "kind": "task-pre", "id": "task-jev"}) + "\n")
+            ledger = home / "routes.jsonl"
+            with mock.patch.object(suite_monitor, "load_config", return_value={"home": str(home), "routes_ledger": str(ledger)}):
+                self.assertEqual(suite_monitor.main(["route", "--task", "manual", "--lane", "mythos", "--from", "codex-cli"]), 0)
+            config = {"home": str(home), "codex_dir": str(home / ".codex"), "jev_ledger": str(jev), "routes_ledger": str(ledger),
+                      "path": "", "nisi_reports": str(home / "missing"), "claude_projects": str(home / "missing")}
+            with mock.patch.object(suite_monitor.suite_lanes_local, "collect_local_lanes", return_value=[]), \
+                 mock.patch.object(suite_monitor, "collect_tool_lanes", return_value=([], [], [])), \
+                 mock.patch.object(suite_monitor, "collect_frontier_lanes", return_value=([], [
+                     {"at": "2026-11-30T19:03:00Z", "task": "task-one", "lane": "codex-cli", "tier": 2, "outcome": "error", "escalated_from": None},
+                     {"at": "2026-11-30T19:04:00Z", "task": "task-jev", "lane": "jev", "tier": 0, "outcome": "unknown", "escalated_from": None}], [])):
+                result = suite_monitor.collect_suite("2026-11-30T20:00:00Z", config)
+            routes = result["pipeline"]["routes"]
+            self.assertLessEqual(len(routes), 50)
+            self.assertEqual(routes[0]["task"], "manual")
+            self.assertTrue(any(r["lane"] == "codex-cli" and r["task"] == "task-one" and r["outcome"] == "error" for r in routes))
+            self.assertTrue(any(r["lane"] == "jev" and r["task"] == "task-jev" for r in routes))
 
 
 if __name__ == "__main__":

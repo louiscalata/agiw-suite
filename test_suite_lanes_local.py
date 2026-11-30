@@ -44,6 +44,29 @@ class LocalLaneTests(unittest.TestCase):
         self.assertIn("timed out", lane["reason"])
         self.assertIsNone(lane["metrics"]["tok_s"])
 
+    def test_llama_slots_timing_fallback_when_metrics_missing(self):
+        def fake(url, timeout=local.TIMEOUT):
+            if url.endswith("/health"): return ({"status": "ok"}, 200)
+            if url.endswith("/props"): return ({"model_alias": "local-model"}, 200)
+            if url.endswith("/slots"): return ([{"is_processing": True, "n_decoded": 120, "t_token_generation": 6.0}], 200)
+            if url.endswith("/metrics"): raise OSError("missing")
+            raise AssertionError(url)
+        with mock.patch.object(local, "_get", side_effect=fake) as get:
+            lane = local._llama("linux-5080", "http://127.0.0.1:18888", "now", None)
+        self.assertEqual(lane["metrics"]["tok_s"], 20)
+        self.assertTrue(all(call.args[0].startswith("http://127.0.0.1:") for call in get.call_args_list))
+
+    def test_llama_metrics_tok_s_when_available(self):
+        def fake(url, timeout=local.TIMEOUT):
+            if url.endswith("/health"): return ({"status": "ok"}, 200)
+            if url.endswith("/props"): return ({}, 200)
+            if url.endswith("/slots"): return ([], 200)
+            if url.endswith("/metrics"): return ("llamacpp:tokens_predicted_total 200\nllamacpp:tokens_predicted_seconds_total 10", 200)
+            raise AssertionError(url)
+        with mock.patch.object(local, "_get", side_effect=fake):
+            lane = local._llama("linux-5080", "http://127.0.0.1:18888", "now", None)
+        self.assertEqual(lane["metrics"]["tok_s"], 20)
+
 
 if __name__ == "__main__":
     unittest.main()

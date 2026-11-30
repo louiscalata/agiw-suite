@@ -24,7 +24,10 @@ def _home(config: dict) -> Path:
 
 
 def _path(config: dict, key: str, default: str) -> Path:
-    value = Path(config.get(key, default)).expanduser()
+    value = config
+    for part in key.split("."):
+        value = value.get(part) if isinstance(value, dict) else None
+    value = Path(value if isinstance(value, str) else default).expanduser()
     return value if value.is_absolute() else _home(config) / value
 
 
@@ -106,6 +109,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
         files += _files(root / "logs", "**/*")
     calls = 0
     latest_rl = None
+    routes = []
     recent = []
     cutoff = now - dt.timedelta(hours=24)
     for path in files[:500]:
@@ -114,6 +118,8 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
             start = None
             last = None
             outcome = "unknown"
+            outcome_at = None
+            cwd = None
             for obj in records:
                 timestamp = _iso(obj.get("timestamp") or obj.get("time") or obj.get("created_at"))
                 typ = _event_type(obj)
@@ -122,40 +128,71 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                     if start is None:
                         start = timestamp
                 payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
-                if timestamp and timestamp >= cutoff and (typ.endswith("response.completed") or typ == "turn_completed" or typ == "api_call"):
+                cwd = cwd or obj.get("cwd") or payload.get("cwd") or obj.get("working_directory")
+                if timestamp and timestamp >= cutoff and (typ.endswith("response.completed") or typ == "turn_completed" or typ == "api_call" or typ == "token_usage_record"):
                     calls += 1
                 rl = obj.get("rate_limits") or payload.get("rate_limits")
+                info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
+                if isinstance(rl, dict):
+                    rl = info.get("rate_limits", rl)
+                elif isinstance(info.get("rate_limits"), dict):
+                    rl = info["rate_limits"]
                 if isinstance(rl, dict):
                     if timestamp and (latest_rl is None or latest_rl[0] is None or timestamp > latest_rl[0]):
                         latest_rl = (timestamp, rl)
-                if "error" in typ or obj.get("status") == 429 or payload.get("status") == 429:
-                    outcome = "429" if obj.get("status") == 429 or payload.get("status") == 429 else "error"
+                if "error" in typ or obj.get("status") == 429 or payload.get("status") == 429 or payload.get("status_code") == 429:
+                    if timestamp and (outcome_at is None or timestamp >= outcome_at):
+                        outcome = "429" if obj.get("status") == 429 or payload.get("status") == 429 else "error"
+                        outcome_at = timestamp
+                elif "fail" in str(payload.get("type") or "").lower() or "error" in str(payload.get("type") or "").lower():
+                    if timestamp and (outcome_at is None or timestamp >= outcome_at):
+                        outcome = "error"
+                        outcome_at = timestamp
                 elif "completed" in typ or typ.endswith("success"):
-                    outcome = "ok"
+                    if timestamp and (outcome_at is None or timestamp >= outcome_at):
+                        outcome = "ok"
+                        outcome_at = timestamp
             if start:
-                recent.append({"at": _stamp(start), "task": "Codex run", "outcome": outcome,
+                task = Path(cwd).name if isinstance(cwd, str) and cwd else "Codex run"
+                recent.append({"at": _stamp(start), "task": _safe(task), "outcome": outcome,
                                "duration_s": round(max(0, (last - start).total_seconds()), 1) if last else None})
+                route_at = outcome_at or last
+                if route_at and route_at >= cutoff:
+                    routes.append({"at": _stamp(route_at), "task": _safe(task), "lane": "codex-cli", "tier": 2,
+                                   "outcome": outcome, "escalated_from": None})
         except Exception:
             errors.append({"lane": "codex-cli", "error": "session metadata unreadable"})
     recent = sorted(recent, key=lambda row: row["at"] or "", reverse=True)[:10]
     resets_at, retry, limited, used = None, None, None, None
+    usage = {"calls_24h": calls}
     if latest_rl:
         at, rl = latest_rl
         primary = rl.get("primary") if isinstance(rl.get("primary"), dict) else rl
         secondary = rl.get("secondary") if isinstance(rl.get("secondary"), dict) else None
+        for name, item in (("primary", primary), ("secondary", secondary)):
+            if isinstance(item, dict) and isinstance(item.get("used_percent"), (int, float)):
+                usage[name + "_used_percent"] = item["used_percent"]
         used_vals = [x.get("used_percent") for x in (primary, secondary) if isinstance(x, dict) and isinstance(x.get("used_percent"), (int, float))]
         used = max(used_vals) if used_vals else None
+        reset_values = [_iso(x.get("resets_at")) for x in (primary, secondary) if isinstance(x, dict) and _iso(x.get("resets_at"))]
         secs = [x.get("resets_in_seconds") for x in (primary, secondary) if isinstance(x, dict) and isinstance(x.get("resets_in_seconds"), (int, float))]
-        retry = max(0, int(min(secs))) if secs else None
-        resets_at = _stamp(at + dt.timedelta(seconds=retry)) if at and retry is not None else None
-        limited = bool(used >= 100 and retry is not None and retry > 0) if used is not None else None
+        if reset_values:
+            reset_dt = min(reset_values)
+            resets_at = _stamp(reset_dt)
+            retry = max(0, int((reset_dt - now).total_seconds()))
+        elif secs:
+            retry = max(0, int(min(secs)))
+            resets_at = _stamp(at + dt.timedelta(seconds=retry)) if at else None
+        limited = bool(used >= 100 and resets_at is not None and _iso(resets_at) > now) if used is not None else None
     session_seen = any(_iso(row.get("at")) and _iso(row.get("at")) >= cutoff for row in recent)
     state = "rate_limited" if limited else "up" if session_seen else "idle" if files else "unknown"
+    if used is not None:
+        usage["used_percent"] = used
     return _lane("codex-cli", "frontier", 2, "Codex CLI", state,
                  "Rate limit observed" if limited else "Session activity observed" if session_seen else "No recent session activity" if files else "no session ledger found",
                  _stamp(latest_rl[0]) if latest_rl else None,
                  rate={"limited": limited, "retry_after_s": retry, "resets_at": resets_at, "source": "Codex session metadata" if latest_rl else None},
-                 usage={"calls_24h": calls, "used_percent": used}, recent=recent), []
+                 usage=usage, recent=recent), routes
 
 
 def _ledger_rows(path: Path):
@@ -178,14 +215,17 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
     errors, routes = [], []
     lanes = []
     try:
-        lane, _ = _codex(config, now, errors)
+        lane, codex_routes = _codex(config, now, errors)
         lanes.append(lane)
+        routes.extend(codex_routes)
     except Exception:
         errors.append({"lane": "codex-cli", "error": "collector failed"})
         lanes.append(_lane("codex-cli", "frontier", 2, "Codex CLI"))
     state_root = _path(config, "agiw_state_dir", ".local/state/agiw")
-    paths = [(_path(config, "free_pool_ledger", ".local/state/agiw/lanes/free-pool.jsonl"), "codex-free-pool"),
-             (state_root / "lanes" / "free-pool.jsonl", "codex-free-pool")]
+    pool_paths = (_path(config, "ledgers.codex-free-pool", ".local/state/agiw/lanes/free-pool.jsonl"),
+                  _path(config, "free_pool_ledger", ".local/state/agiw/lanes/free-pool.jsonl"),
+                  state_root / "lanes" / "free-pool.jsonl")
+    paths = [(path, "codex-free-pool") for path in dict.fromkeys(pool_paths)]
     rows = []
     for p, _ in paths:
         if p.exists():
@@ -201,10 +241,8 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
             at = _iso(row.get("at") or row.get("timestamp"))
             if at and at >= now - dt.timedelta(hours=24) and (row.get("status") or row.get("outcome")):
                 used_rows.append(row)
-            route_lane = _safe(row.get("lane"))
-            if route_lane:
-                routes.append({"at": _stamp(at), "task": "Free pool route", "lane": route_lane,
-                               "tier": 2, "outcome": _safe(row.get("outcome") or str(row.get("status") or "observed")), "escalated_from": None})
+            routes.append({"at": _stamp(at), "task": _safe(row.get("task")) or "Free pool route", "lane": "codex-free-pool",
+                           "tier": 2, "outcome": _safe(row.get("outcome") or str(row.get("status") or "observed")), "escalated_from": None})
         lanes.append(_lane("codex-free-pool", "frontier", 2, "Codex Free Pool",
                            "rate_limited" if limited else "unknown", "429 observed" if limited else "ledger observed",
                            _stamp(max((_iso(r.get("at") or r.get("timestamp")) for r in rows if _iso(r.get("at") or r.get("timestamp"))), default=None)),
@@ -219,8 +257,13 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
         rows = _ledger_rows(ledger) if ledger and ledger.exists() else []
         if rows:
             newest = max((_iso(r.get("at")) for r in rows if _iso(r.get("at"))), default=None)
-            lim, retry, reset = _rate_fields(rows[-1], now)
+            latest = max(rows, key=lambda r: _iso(r.get("at") or r.get("timestamp")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc))
+            lim, retry, reset = _rate_fields(latest, now)
             state = "rate_limited" if lim else "up"
+            for row in rows:
+                at = _iso(row.get("at") or row.get("timestamp"))
+                routes.append({"at": _stamp(at), "task": _safe(row.get("task")) or label, "lane": lane_id, "tier": tier,
+                               "outcome": _safe(row.get("outcome") or row.get("status") or "observed"), "escalated_from": None})
             lanes.append(_lane(lane_id, "frontier", tier, label, state, "ledger metadata observed", _stamp(newest),
                 rate={"limited": lim, "retry_after_s": retry, "resets_at": reset, "source": "configured ledger"},
                 usage={"calls_24h": sum(1 for r in rows if (_iso(r.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc)) >= now-dt.timedelta(hours=24))},
@@ -266,13 +309,19 @@ def _jev(config: dict, now: dt.datetime, errors: list):
         kind_raw = row.get("kind") or row.get("event") or row.get("phase") or verb or "record"
         kind = "triage" if "triage" in str(kind_raw).lower() else "pre" if "pre" in str(kind_raw).lower() else "post" if "post" in str(kind_raw).lower() else "record"
         result_raw = row.get("outcome") or row.get("result")
-        outcome = _safe(result_raw) if result_raw in ("ok", "error", "429", "timeout", "success", "failed") else ("error" if row.get("error") else "unknown")
+        outcome = _safe(result_raw) if isinstance(result_raw, str) and result_raw in ("ok", "error", "429", "timeout", "success", "failed") else ("error" if row.get("error") else "unknown")
         if at:
             recent.append({"at": _stamp(at), "task": "Jev " + (kind or "record"), "outcome": outcome, "duration_s": None})
         lane = _safe(row.get("lane") or row.get("route"))
         if lane and ("route" in (kind or "").lower() or "triage" in (kind or "").lower()):
             routes.append({"at": _stamp(at), "task": "Jev routing", "lane": lane, "tier": 0, "outcome": outcome, "escalated_from": None})
     recent.sort(key=lambda r: r["at"] or "", reverse=True)
+    for row in rows:
+        at = _iso(row.get("at") or row.get("timestamp") or row.get("created_at"))
+        kind_raw = str(row.get("kind") or row.get("event") or row.get("phase") or row.get("verb") or "").lower()
+        if at and ("pre" in kind_raw or "post" in kind_raw):
+            routes.append({"at": _stamp(at), "task": _safe(row.get("id")) or "Jev task", "lane": "jev", "tier": 0,
+                           "outcome": _safe(row.get("outcome") or row.get("result") or "observed"), "escalated_from": None})
     return _lane("jev", "tool", 0, "Jev", "unknown" if not rows else "up", "ledger observed" if rows else "no ledger found",
                  recent[0]["at"] if recent else None, usage={"records": len(rows), "executable_present": exists}, recent=recent[:8]), routes
 
