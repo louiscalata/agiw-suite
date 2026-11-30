@@ -34,14 +34,31 @@ test('tiers follow pipeline order and missing or stale readings are unknown', ()
   assert.equal(renderModel(fixture, now + 20_000, 15, true).lanes.find(item => item.id === 'agiw-suite').state, 'unknown');
 });
 
-test('routes cap at twenty and strings remain data for textContent rendering', () => {
+test('routes keep newest-first input order, cap at twenty and show local clock times', () => {
   const malicious = {...fixture, pipeline:{...fixture.pipeline, routes:Array.from({length:24}, (_, i) => ({at:`<img ${i}>`,task:'<script>x</script>',lane:'<b>',tier:1,outcome:'ok'}))}};
   const view = renderModel(malicious, now);
   assert.equal(view.routes.length, 20);
-  assert.equal(view.routes[0][0], '<img 23>');
+  assert.match(view.routes[0][0], /^\d{2}:\d{2}:\d{2}$/);
+  const ordered = renderModel({...fixture,pipeline:{...fixture.pipeline,routes:[{at:'2026-11-30T20:00:00Z',task:'new',lane:'jev',tier:0,outcome:'ok'},{at:'2026-11-30T19:00:00Z',task:'old',lane:'jev',tier:0,outcome:'error'}]}}, now);
+  assert.deepEqual(ordered.routes.map(route=>route[1]), ['new','old']);
+  assert.match(ordered.routes[0][0], /^\d{2}:\d{2}:\d{2}$/);
   const source = readFileSync(new URL('./web/suite.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /innerHTML/);
   assert.match(source, /textContent\s*=/);
+});
+
+test('lane reasons remain available to chip and lane table details', async () => {
+  const data={...fixture,lanes:fixture.lanes.map(lane=>lane.id==='jev'?{...lane,reason:'ledger observed'}:lane)};
+  const callbacks=[], map=Object.fromEntries(['pipeline','lanes','routes','errors','freshness'].map(id=>[id,{textContent:'',children:[],append(...xs){this.children.push(...xs)},replaceChildren(...xs){this.children=[...xs]},setAttribute(){},addEventListener(){}}]));
+  const doc={hidden:false,getElementById:id=>map[id],createElement:tag=>({tag,textContent:'',children:[],append(...xs){this.children.push(...xs)},replaceChildren(...xs){this.children=[...xs]},setAttribute(k,v){this[k]=v},addEventListener(){}}),addEventListener(){}};
+  const app=mountSuite({document:doc,window:{},fetch:async()=>({ok:true,json:async()=>data}),now:()=>now,setInterval:fn=>(callbacks.push(fn),callbacks.length),clearInterval(){}});
+  await app.poll();
+  const chip=map.pipeline.children[0].children.find(node=>node.textContent.startsWith('Jev'));
+  assert.equal(chip.title,'ledger observed');
+  assert.equal(chip.textContent,'Jev — down');
+  const jevRow=map.lanes.children.find(row=>row.children?.[0]?.children?.[0]?.textContent==='Jev');
+  assert.ok(jevRow.children[0].children.some(node=>node.textContent==='ledger observed'));
+  app.stop();
 });
 
 test('fixture includes fixed lane ids and all declared states', () => {

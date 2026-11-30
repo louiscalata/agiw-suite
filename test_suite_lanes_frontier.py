@@ -85,6 +85,16 @@ class FrontierTests(unittest.TestCase):
         _, routes = lanes._jev(config, self.now, [])
         self.assertEqual([(r["task"], r["lane"]) for r in routes], [("build-one", "jev"), ("build-one", "jev")])
 
+    def test_jev_task_ids_and_flag_counts_set_route_outcome(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); ledger = root / "jev.jsonl"
+            ledger.write_text("\n".join(json.dumps(row) for row in [
+                {"at":"2026-11-30T19:00:00Z","kind":"task-pre","id":"suite-mon-A","flagged":0,"ok":3},
+                {"at":"2026-11-30T19:01:00Z","kind":"task-post","id":"suite-mon-B","flagged":2,"ok":0},
+            ])+"\n")
+            _, routes = lanes._jev({"jev_ledger":str(ledger),"jev_executable":str(root / "missing")}, self.now, [])
+        self.assertEqual([(r["task"],r["outcome"]) for r in routes], [("suite-mon-A","ok"),("suite-mon-B","error")])
+
     def test_live_codex_schema_snapshot_extracts_usage_and_recent(self):
         path = self.home / ".codex/sessions/2026/11/live-shaped.jsonl"
         path.parent.mkdir(parents=True)

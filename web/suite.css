@@ -7,17 +7,17 @@ body.suite-page h1 { margin:0; } body.suite-page h2 { margin:0 0 8px; }
 .pipeline-tier { flex:1 0 190px; border:1px solid var(--j-border); padding:10px; }
 .pipeline-tier h3 { margin:0 0 8px; }
 .lane-chip { display:block; width:max-content; max-width:100%; margin:6px 0; padding:5px 8px; border:2px solid currentColor; overflow-wrap:anywhere; }
-.lane-chip::before { content:'State: '; font-weight:700; }
 .state-up { border-style:solid; } .state-degraded { border-style:dashed; } .state-down { border-width:3px; }
 .state-rate_limited { border-style:double; border-width:4px; } .state-idle { border-style:dotted; } .state-unknown { border-style:dashed; }
 .pipeline-arrow { align-self:center; font:16px var(--j-mono); }
 .table-scroll { max-width:100%; overflow:auto; border:1px solid var(--j-border); }
 table { width:100%; min-width:1000px; border-collapse:collapse; }
-th,td { padding:9px; border-bottom:1px solid var(--j-border); text-align:left; vertical-align:top; overflow-wrap:anywhere; }
+th,td { padding:9px; border-bottom:1px solid var(--j-border); text-align:left; vertical-align:top; white-space:nowrap; }
 th { font-size:13px; } td { font:14px/1.45 var(--j-mono); }
 tbody > tr:has(th[scope="rowgroup"]) th { background:var(--j-surface); font-family:var(--j-font); }
 .lane-expand, #freshness, .pipeline-arrow { color:var(--j-text); }
 .lane-expand { min-height:44px; padding:4px; border:0; background:transparent; color:inherit; font:inherit; text-align:left; text-decoration:underline; cursor:pointer; }
 .lane-expand:focus-visible { outline:3px solid #C47A3A; outline-offset:2px; }
+.lane-reason { display:block; max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:normal; font:12px/1.35 var(--j-font); color:var(--j-muted); }
 @media (forced-colors:active) { .lane-chip { border-color:CanvasText; forced-color-adjust:auto; } .lane-expand:focus-visible { outline-color:Highlight; } }
-@media (max-width:700px) { body.suite-page main { padding:12px; } .pipeline-tier { flex-basis:170px; } }
+@media (max-width:700px) { body.suite-page main { padding:16px; } .pipeline-tier { flex-basis:170px; } }

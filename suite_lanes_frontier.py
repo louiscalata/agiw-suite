@@ -325,8 +325,14 @@ def _jev(config: dict, now: dt.datetime, errors: list):
         at = _iso(row.get("at") or row.get("timestamp") or row.get("created_at"))
         kind_raw = str(row.get("kind") or row.get("event") or row.get("phase") or row.get("verb") or "").lower()
         if at and ("pre" in kind_raw or "post" in kind_raw):
+            flagged = row.get("flagged")
+            ok = row.get("ok")
+            if isinstance(flagged, (int, float)) and not isinstance(flagged, bool) and isinstance(ok, (int, float)) and not isinstance(ok, bool):
+                outcome = "error" if flagged > 0 else "ok" if ok > 0 else "observed"
+            else:
+                outcome = _safe(row.get("outcome") or row.get("result") or "observed")
             routes.append({"at": _stamp(at), "task": _safe(row.get("id")) or "Jev task", "lane": "jev", "tier": 0,
-                           "outcome": _safe(row.get("outcome") or row.get("result") or "observed"), "escalated_from": None})
+                           "outcome": outcome, "escalated_from": None})
     return _lane("jev", "tool", 0, "Jev", "unknown" if not rows else "up", "ledger observed" if rows else "no ledger found",
                  recent[0]["at"] if recent else None, usage={"records": len(rows), "executable_present": exists}, recent=recent[:8]), routes
 

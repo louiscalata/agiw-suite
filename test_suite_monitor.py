@@ -84,6 +84,20 @@ class SuiteMonitorTests(unittest.TestCase):
             self.assertTrue(any(r["lane"] == "codex-cli" and r["task"] == "task-one" and r["outcome"] == "error" for r in routes))
             self.assertTrue(any(r["lane"] == "jev" and r["task"] == "task-jev" for r in routes))
 
+    def test_routes_jsonl_newest_first_capped_and_tier_label_deduplicated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "routes.jsonl"
+            path.write_text("\n".join(json.dumps({"at": f"2026-11-30T19:{i:02d}:00Z", "task": f"suite-monitor-{i}", "lane": "jev", "outcome": "ok"}) for i in range(60)) + "\n")
+            with mock.patch.object(suite_monitor.suite_lanes_local, "collect_local_lanes", return_value=[]), \
+                 mock.patch.object(suite_monitor, "collect_tool_lanes", return_value=([], [], [])), \
+                 mock.patch.object(suite_monitor, "collect_frontier_lanes", return_value=([], [], [])):
+                result = suite_monitor.collect_suite("2026-11-30T20:00:00Z", {"routes_ledger": str(path), "pipeline": {"tier_labels": [*suite_monitor.DEFAULT_TIERS[:3], "Mythos / Astra (only if needed)"]}})
+        routes = result["pipeline"]["routes"]
+        self.assertEqual(len(routes), 50)
+        self.assertEqual(routes[0]["task"], "suite-monitor-59")
+        self.assertEqual(routes[-1]["task"], "suite-monitor-10")
+        self.assertEqual(result["pipeline"]["tier_labels"][3], "Mythos / Astra")
+
     def test_malformed_route_rows_are_skipped_and_counted(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "routes.jsonl"

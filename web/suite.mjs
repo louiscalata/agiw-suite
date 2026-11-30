@@ -6,6 +6,10 @@ const dateAge = (stamp, now) => {
 };
 const humanAge = seconds => seconds == null ? UNKNOWN : seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : seconds < 86400 ? `${Math.floor(seconds / 3600)}h` : `${Math.floor(seconds / 86400)}d`;
 const value = (input, stale) => stale || input == null || (typeof input === 'number' && !finite(input)) ? UNKNOWN : String(input);
+const localTime = stamp => {
+  const date = new Date(stamp || '');
+  return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat(undefined, {hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(date) : UNKNOWN;
+};
 export function formatRetry(rateLimit, now, observedAt) {
   if (!rateLimit || rateLimit.limited == null) return UNKNOWN;
   const observed = Date.parse(rateLimit.observed_at || observedAt || '');
@@ -31,7 +35,7 @@ export function renderModel(json, now = Date.now(), staleAfter = 15, feedStale =
   const tiers = rawOrder.map((ids, tier) => ({tier, label: labels[tier] || `Tier ${tier}`, onlyIfNeeded: tier === 3,
     lanes: (Array.isArray(ids) ? ids : []).map(id => lanes.find(lane => lane.id === id)).filter(Boolean).map(lane => {
       const stale = feedStale;
-      return {id: String(lane.id), label: String(lane.label || lane.id), state: stale ? UNKNOWN : value(lane.state, false)};
+      return {id: String(lane.id), label: String(lane.label || lane.id), reason: value(lane.reason, false), state: stale ? UNKNOWN : value(lane.state, false)};
     })}));
   const laneRows = lanes.map(lane => {
     const age = finite(lane.age_s) ? Math.max(0, Math.floor(lane.age_s)) : dateAge(lane.observed_at, now);
@@ -39,7 +43,7 @@ export function renderModel(json, now = Date.now(), staleAfter = 15, feedStale =
     const metrics = lane.metrics || {};
     const pair = (a, b) => a == null && b == null ? UNKNOWN : `${value(a, stale)}/${value(b, stale)}`;
     const orderedTier = rawOrder.findIndex(ids => Array.isArray(ids) && ids.includes(lane.id));
-    return {id: String(lane.id || UNKNOWN), tier: Number.isInteger(lane.tier) ? lane.tier : (orderedTier < 0 ? 'unassigned' : orderedTier),
+    return {id: String(lane.id || UNKNOWN), tier: Number.isInteger(lane.tier) ? lane.tier : (orderedTier < 0 ? 'unassigned' : orderedTier), reason: value(lane.reason, false),
       label: String(lane.label || lane.id || UNKNOWN), model: value(lane.model, stale), state: stale ? UNKNOWN : value(lane.state, false),
       tok: value(metrics.tok_s, stale), slots: pair(metrics.slots_busy, metrics.slots_total), queue: value(metrics.queue, stale),
       counts: pair(metrics.requests, metrics.errors), p95: value(metrics.p95_latency_s, stale),
@@ -48,7 +52,7 @@ export function renderModel(json, now = Date.now(), staleAfter = 15, feedStale =
       age: humanAge(age), stale,
       recent: Array.isArray(lane.recent) ? lane.recent : []};
   });
-  const routes = Array.isArray(json?.pipeline?.routes) ? json.pipeline.routes.slice(-20).reverse().map(route => [route.at, route.task, route.lane, route.tier, route.outcome, route.escalated_from].map(v => v == null ? UNKNOWN : String(v))) : [];
+  const routes = Array.isArray(json?.pipeline?.routes) ? json.pipeline.routes.slice(0, 20).map(route => [localTime(route.at), route.task, route.lane, route.tier, route.outcome, route.escalated_from].map(v => v == null ? UNKNOWN : String(v))) : [];
   const assignedTiers = [...new Set(laneRows.filter(lane => lane.tier !== 'unassigned').map(lane => lane.tier))].sort((a,b) => a-b);
   const laneGroups = assignedTiers.map(tier => ({tier, label:labels[tier] ? labels[tier].replace(/\s*\(only if needed\)\s*/i, '') : `Tier ${tier}`, lanes:laneRows.filter(lane => lane.tier === tier)}));
   if (laneRows.some(lane => lane.tier === 'unassigned')) laneGroups.push({tier:'unassigned', label:'Unassigned', lanes:laneRows.filter(lane => lane.tier === 'unassigned')});
@@ -67,8 +71,8 @@ export function mountSuite({document: doc = document, window: win = window, fetc
     if (!data) return;
     const view = renderModel(data, now(), 15, failed); nodes.pipeline.replaceChildren();
     view.tiers.forEach((tier, i) => {
-      const col = el(doc, 'div', '', 'pipeline-tier'); col.append(el(doc, 'h3', `${tier.label}${tier.onlyIfNeeded ? ' · only if needed' : ''}`));
-      for (const lane of tier.lanes) { const chip = el(doc, 'span', `${lane.label} — ${lane.state}`, `lane-chip state-${lane.state}`); chip.setAttribute('aria-label', `${lane.label}: ${lane.state}`); col.append(chip); }
+      const col = el(doc, 'div', '', 'pipeline-tier'); col.append(el(doc, 'h3', tier.label));
+      for (const lane of tier.lanes) { const chip = el(doc, 'span', `${lane.label} — ${lane.state}`, `lane-chip state-${lane.state}`); chip.setAttribute('aria-label', `${lane.label}: State: ${lane.state}`); if(lane.reason !== UNKNOWN)chip.title=lane.reason; col.append(chip); }
       nodes.pipeline.append(col); if (i < view.tiers.length - 1) nodes.pipeline.append(el(doc, 'span', '→', 'pipeline-arrow'));
     });
     nodes.lanes.replaceChildren();
@@ -76,7 +80,9 @@ export function mountSuite({document: doc = document, window: win = window, fetc
       const heading = doc.createElement('tr'), title = doc.createElement('th'); title.colSpan = 11; title.scope = 'rowgroup'; title.textContent = group.label; heading.append(title); nodes.lanes.append(heading);
       group.lanes.forEach(lane => {
         const tr = tableRow(doc, [lane.label,lane.model,lane.state,lane.tok,lane.slots,lane.queue,lane.counts,lane.p95,lane.rate,lane.usage,lane.age]);
+        tr.children[0].title=lane.reason;
         const button = el(doc,'button',lane.label,'lane-expand'); button.type='button'; button.setAttribute('aria-expanded',String(expanded===lane.id)); tr.children[0].replaceChildren(button);
+        if(lane.reason !== UNKNOWN) tr.children[0].append(el(doc,'span',lane.reason,'lane-reason'));
         button.addEventListener('click',()=>{expanded=expanded===lane.id?null:lane.id;render();}); nodes.lanes.append(tr);
         if (expanded===lane.id) { const detail=doc.createElement('tr'), cell=doc.createElement('td'), list=doc.createElement('ul'); cell.colSpan=11; cell.append(el(doc,'strong','Recent calls'));
           for (const call of lane.recent) list.append(el(doc,'li',[call.at,call.task,call.outcome,call.duration_s==null?UNKNOWN:`${call.duration_s}s`].map(v=>v==null?UNKNOWN:String(v)).join(' ·')));

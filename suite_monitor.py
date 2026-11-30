@@ -130,8 +130,12 @@ def collect_suite(now=None, config=None):
                         errors.append({"lane": "routes", "error": "ValueError: invalid route row"})
     except OSError: pass
     routes = sorted(routes, key=lambda row: row.get("at") or "", reverse=True)[:50]
+    tier_labels = config.get("pipeline", {}).get("tier_labels", DEFAULT_TIERS) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_TIERS
+    tier_labels = list(tier_labels) if isinstance(tier_labels, (list, tuple)) else list(DEFAULT_TIERS)
+    if len(tier_labels) > 3 and isinstance(tier_labels[3], str):
+        tier_labels[3] = re.sub(r"\s*\(only if needed\)\s*", "", tier_labels[3], flags=re.I).strip()
     pipeline = {"order": config.get("pipeline", {}).get("order", DEFAULT_ORDER) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_ORDER,
-                "tier_labels": config.get("pipeline", {}).get("tier_labels", DEFAULT_TIERS) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_TIERS,
+                "tier_labels": tier_labels,
                 "routes": routes}
     return _redact({"schema": "agiw-suite-monitor/1", "generated_at": local_now, "lanes": lanes, "pipeline": pipeline, "errors": errors})
 
