@@ -50,8 +50,25 @@ export function mountGpuLink(root = document.querySelector('[data-gpulink]')) {
   const buttons = [...root.querySelectorAll('[data-gl-state]')];
   const viewports = [...root.querySelectorAll('[data-gl-viewport]')];
   const status = root.querySelector('[data-gl-status]');
-  const layoutButtons = [...root.querySelectorAll('[data-gl-layout]')];
   const transportButton = root.querySelector('[data-gl-cable-pull]');
+  const askButton = root.querySelector('[data-gl-ask]');
+  const stopButton = root.querySelector('[data-gl-stop]');
+  let pendingNote = null;
+  let noteTimer = null;
+  let returnFocus = null;
+  let priorAnswer = null;
+
+  function openSheet(name, opener) {
+    const dialog = root.querySelector(`[data-gl-sheet="${name}"]`);
+    if (!dialog) return;
+    returnFocus = opener || document.activeElement;
+    if (!dialog.open) dialog.showModal();
+    dialog.querySelector('button, [href], input, select, textarea')?.focus();
+  }
+  function closeSheet(dialog) {
+    if (dialog?.open) dialog.close();
+    if (returnFocus?.isConnected) returnFocus.focus();
+  }
 
   function render() {
     for (const button of buttons) {
@@ -67,6 +84,8 @@ export function mountGpuLink(root = document.querySelector('[data-gpulink]')) {
     }
     renderGpuLinkView(root, state);
     if (status) status.textContent = `Current state: ${state.status[0].toUpperCase()}${state.status.slice(1)}`;
+    if (askButton) askButton.disabled = state.status === 'answering';
+    if (stopButton) stopButton.disabled = state.status !== 'answering';
     root.dataset.state = state.status;
   }
 
@@ -82,12 +101,116 @@ export function mountGpuLink(root = document.querySelector('[data-gpulink]')) {
       render();
       return;
     }
+    if (event.target.closest('[data-gl-ask]')) {
+      state = reduceGpuLinkState(state, { type: 'answering' });
+      render();
+      return;
+    }
+    if (event.target.closest('[data-gl-stop]')) {
+      state = reduceGpuLinkState(state, { type: 'paused' });
+      render();
+      return;
+    }
+    const destination = event.target.closest('[data-gl-destination]');
+    if (destination && root.contains(destination)) {
+      root.querySelectorAll('[data-gl-destination]').forEach((button) => button.removeAttribute('aria-current'));
+      destination.setAttribute('aria-current', 'page');
+      if (destination.dataset.glDestination === 'notes' || destination.dataset.glDestination === 'info') openSheet(destination.dataset.glDestination, destination);
+      return;
+    }
+    const opener = event.target.closest('[data-gl-rewrite-open], [data-gl-pair-open]');
+    if (opener && root.contains(opener)) { openSheet(opener.hasAttribute('data-gl-pair-open') ? 'pairing' : 'rewrite', opener); return; }
+    const closer = event.target.closest('[data-gl-close], [data-gl-not-now], [data-gl-discard]');
+    if (closer) { closeSheet(closer.closest('dialog')); return; }
+    if (event.target.closest('[data-gl-allow]')) {
+      root.querySelector('[data-gl-pair-status]').textContent = 'Pairing allowed for this fictional preview.';
+      return;
+    }
+    const deleteButton = event.target.closest('[data-gl-delete]');
+    if (deleteButton) {
+      const item = deleteButton.closest('[data-gl-note]');
+      pendingNote = { item, next: item.nextElementSibling, parent: item.parentElement };
+      item.remove();
+      const undo = root.querySelector('[data-gl-note-undo]'); undo.hidden = false;
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(() => {
+        if (pendingNote) {
+          const { item, next, parent } = pendingNote;
+          item.remove();
+          pendingNote = null;
+        }
+        undo.hidden = true;
+      }, 5000);
+      return;
+    }
+    if (event.target.closest('[data-gl-undo-note]') && pendingNote) {
+      clearTimeout(noteTimer);
+      const { item, next, parent } = pendingNote;
+      parent.insertBefore(item, next?.parentElement === parent ? next : null);
+      pendingNote = null;
+      root.querySelector('[data-gl-note-undo]').hidden = true;
+      root.querySelector('[data-gl-notes]')?.focus();
+      return;
+    }
+    if (event.target.closest('[data-gl-replace]')) {
+      priorAnswer = root.querySelector('[data-gl-answer]')?.textContent || 'A compact answer appears here.';
+      const answer = root.querySelector('[data-gl-answer]');
+      const proposedText = root.querySelector('[data-gl-proposed]')?.textContent || 'A concise sample answer, ready to keep.';
+      if (answer) answer.textContent = proposedText;
+      for (const ledger of root.querySelectorAll('[data-gl-ledger]')) {
+        const answerRow = [...ledger.children].find((row) => row.querySelector('dt')?.textContent === 'Answer');
+        if (answerRow?.querySelector('dd')) answerRow.querySelector('dd').textContent = proposedText;
+      }
+      root.querySelectorAll('[data-gl-label]').forEach((label) => { label.textContent = 'Rewritten sample'; });
+      root.querySelector('[data-gl-rewrite-undo]').hidden = false;
+      return;
+    }
+    if (event.target.closest('[data-gl-undo-rewrite]')) {
+      const answer = root.querySelector('[data-gl-answer]');
+      if (answer && priorAnswer !== null) answer.textContent = priorAnswer;
+      for (const ledger of root.querySelectorAll('[data-gl-ledger]')) {
+        const answerRow = [...ledger.children].find((row) => row.querySelector('dt')?.textContent === 'Answer');
+        if (answerRow?.querySelector('dd')) answerRow.querySelector('dd').textContent = priorAnswer;
+      }
+      priorAnswer = null;
+      root.querySelectorAll('[data-gl-label]').forEach((label) => { label.textContent = state.status[0].toUpperCase() + state.status.slice(1); });
+      root.querySelector('[data-gl-rewrite-undo]').hidden = true;
+      return;
+    }
     const button = event.target.closest('[data-gl-state]');
     if (!button || !root.contains(button)) return;
     state = reduceGpuLinkState(state, { type: button.dataset.glState });
     render();
   });
+  let swipeStart = null;
+  root.addEventListener('pointerdown', (event) => {
+    const item = event.target.closest('[data-gl-note]');
+    if (item) swipeStart = { item, x: event.clientX, y: event.clientY };
+  });
+  root.addEventListener('pointerup', (event) => {
+    if (!swipeStart) return;
+    const dx = event.clientX - swipeStart.x;
+    const dy = Math.abs(event.clientY - swipeStart.y);
+    if (dx < -48 && dy < 36) swipeStart.item.querySelector('[data-gl-delete]')?.click();
+    swipeStart = null;
+  });
   root.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      const dialog = event.target.closest('dialog[open]');
+      if (dialog) { event.preventDefault(); closeSheet(dialog); }
+      return;
+    }
+    if (event.key === 'Enter' && event.target.matches('[data-gl-note]')) {
+      event.preventDefault();
+      const deleteButton = event.target.querySelector('[data-gl-delete]');
+      deleteButton?.click();
+      return;
+    }
+    if (event.key === 'Enter' && event.target.closest('[data-gl-destination="ask"]')) {
+      event.preventDefault();
+      askButton?.click();
+      return;
+    }
     const current = event.target.closest('[data-gl-state]');
     if (!current || !['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
@@ -97,6 +220,9 @@ export function mountGpuLink(root = document.querySelector('[data-gpulink]')) {
     buttons[next]?.focus();
     buttons[next]?.click();
   });
+  root.querySelectorAll('dialog').forEach((dialog) => dialog.addEventListener('close', () => {
+    if (returnFocus?.isConnected) returnFocus.focus();
+  }));
   render();
   return { getState: () => state, dispatch: (action) => { state = reduceGpuLinkState(state, action); render(); return state; } };
 }

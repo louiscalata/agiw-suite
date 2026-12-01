@@ -5,7 +5,19 @@ export function renderGpuLinkView(root, state) {
   if (!root || !state) return null;
   const view = deriveGpuLinkView(state);
   root.dataset.layout = state.layout;
-  for (const frame of root.querySelectorAll('[data-gl-frame]')) frame.dataset.state = view.frameState;
+  for (const frame of root.querySelectorAll('[data-gl-frame]')) {
+    frame.dataset.state = view.frameState;
+    frame.setAttribute('aria-label', `${frame.closest('[data-gl-viewport]')?.querySelector('h3')?.textContent || 'Preview'} model frame, ${view.frameState}`);
+    frame.querySelector('[data-gl-frame-mark]')?.remove();
+    if (view.frameState === 'done' || view.frameState === 'error' || view.frameState === 'paused') {
+      const mark = document.createElement('span');
+      mark.className = 'gl-frame-mark';
+      mark.setAttribute('data-gl-frame-mark', '');
+      mark.setAttribute('aria-hidden', 'true');
+      mark.textContent = view.frameState === 'done' ? '✓' : view.frameState === 'error' ? '✕' : '‖';
+      frame.append(mark);
+    }
+  }
   for (const band of root.querySelectorAll('[data-gl-band]')) {
     const cable = band.querySelector('[data-gl-cable]');
     const label = band.querySelector('[data-gl-band-status]');

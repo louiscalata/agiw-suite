@@ -69,6 +69,13 @@
           <button type="button" class="jk-button" data-gl-state="error" aria-pressed="false">Error</button>
         </div>
         <p class="jk-note" data-gl-status role="status" aria-live="polite">Current state: Idle</p>
+        <p class="gl-fiction">Fictional local demo · no model is connected.</p>
+        <div class="gl-actions" role="group" aria-label="Mock model actions">
+          <button type="button" class="jk-button jk-button-primary" data-gl-ask aria-label="Ask the fictional local model">Ask</button>
+          <button type="button" class="jk-button" data-gl-stop aria-label="Stop the fictional response" disabled>Stop</button>
+          <button type="button" class="jk-button" data-gl-rewrite-open>Rewrite sample</button>
+          <button type="button" class="jk-button" data-gl-pair-open>Pair</button>
+        </div>
         <div class="gl-layout-controls" role="group" aria-label="GPU Link Lab layout">
           <button type="button" class="jk-button" data-gl-layout="front-page" aria-pressed="false">Front Page</button>
           <button type="button" class="jk-button" data-gl-layout="bus" aria-pressed="false">Bus</button>
@@ -84,7 +91,7 @@
           <article class="gl-pane" aria-labelledby="gl-cover-title" data-gl-viewport="cover">
             <h3 id="gl-cover-title">Front Page</h3><p class="gl-dimensions">Flip6 cover · compact ledger</p>
             <div class="gl-device gl-cover"><div class="gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size">555 × 876 dp</span></div>
-              <dl class="gl-ledger gl-cover-ledger" data-gl-ledger="cover" aria-label="Compact answer ledger"></dl></div>
+              <dl class="gl-ledger gl-cover-ledger" data-gl-ledger="cover" aria-label="Compact answer ledger"></dl><p class="gl-answer-copy" data-gl-answer>A compact answer appears here.</p></div>
           </article>
           <article class="gl-pane" aria-labelledby="gl-candy-title" data-gl-viewport="candybar">
             <h3 id="gl-candy-title">Bus</h3><p class="gl-dimensions">Fold 8 outer · 555 × 876 dp</p>
@@ -99,6 +106,42 @@
               <dl class="gl-ledger" data-gl-ledger="full" aria-label="Answer ledger"></dl></div>
           </article>
         </div>
+        <nav class="gl-thumbbar" aria-label="GPU Link destinations">
+          <button type="button" data-gl-destination="ask" aria-current="page">Ask</button>
+          <button type="button" data-gl-destination="notes">Notes</button>
+          <button type="button" data-gl-destination="info">Info</button>
+        </nav>
+        <dialog class="gl-sheet" data-gl-sheet="notes" aria-labelledby="gl-notes-title">
+          <div class="gl-sheet-head"><h3 id="gl-notes-title">Notes</h3><button type="button" class="jk-button" data-gl-close aria-label="Close Notes">Close</button></div>
+          <p class="gl-fiction">Fictional notes stored in this preview.</p>
+          <ul class="gl-notes-list" data-gl-notes tabindex="-1">
+            <li data-gl-note="1"><span>Compare local inference on the sample prompt.</span><button type="button" class="jk-button" data-gl-delete="1" aria-label="Delete note: Compare local inference on the sample prompt">Delete</button></li>
+            <li data-gl-note="2"><span>Keep this answer for the demo review.</span><button type="button" class="jk-button" data-gl-delete="2" aria-label="Delete note: Keep this answer for the demo review">Delete</button></li>
+          </ul>
+          <div class="gl-undo" data-gl-note-undo hidden role="status"><span>Note deleted</span><button type="button" class="jk-button" data-gl-undo-note>Undo</button></div>
+        </dialog>
+        <dialog class="gl-sheet" data-gl-sheet="rewrite" aria-labelledby="gl-rewrite-title">
+          <div class="gl-sheet-head"><h3 id="gl-rewrite-title">Rewrite answer</h3><button type="button" class="jk-button" data-gl-close aria-label="Close Rewrite">Close</button></div>
+          <p class="gl-fiction">Fictional sample · review before replacing.</p>
+          <section><h4>Original</h4><p data-gl-original>The sample answer is short and clear.</p></section>
+          <section><h4>Proposed</h4><p data-gl-proposed>A concise sample answer, ready to keep.</p></section>
+          <div class="gl-actions"><button type="button" class="jk-button jk-button-primary" data-gl-replace>Replace</button><button type="button" class="jk-button" data-gl-discard>Discard</button></div>
+          <div class="gl-undo" data-gl-rewrite-undo hidden role="status"><span>Original answer restored</span><button type="button" class="jk-button" data-gl-undo-rewrite>Undo</button></div>
+        </dialog>
+        <dialog class="gl-sheet" data-gl-sheet="pairing" aria-labelledby="gl-pair-title">
+          <div class="gl-sheet-head"><h3 id="gl-pair-title">Pair device</h3><button type="button" class="jk-button" data-gl-close aria-label="Close Pairing">Close</button></div>
+          <p>Enter this fictional code on your other device.</p><p class="gl-pair-code" aria-label="Pairing code 482 731">482&nbsp;731</p>
+          <div class="gl-actions"><button type="button" class="jk-button jk-button-primary" data-gl-allow>Allow</button><button type="button" class="jk-button" data-gl-not-now>Not now</button></div>
+          <p data-gl-pair-status role="status" aria-live="polite"></p>
+        </dialog>
+        <dialog class="gl-sheet" data-gl-sheet="info" aria-labelledby="gl-info-title">
+          <div class="gl-sheet-head"><h3 id="gl-info-title">Info</h3><button type="button" class="jk-button" data-gl-close aria-label="Close Info">Close</button></div>
+          <section><h4>Model</h4><p>Fictional local model · sample only</p></section>
+          <section><h4>Connection</h4><p>Loopback preview · no device paired</p><button type="button" class="jk-button" data-gl-pair-open>Pair device</button></section>
+          <section><h4>Display</h4><div class="gl-info-layout" data-gl-info-layout role="group" aria-label="Layout">
+            <span>Layout</span><button type="button" class="jk-button" data-gl-layout="front-page" aria-pressed="false">Front Page</button><button type="button" class="jk-button" data-gl-layout="bus" aria-pressed="false">Bus</button><button type="button" class="jk-button" data-gl-layout="mixed" aria-pressed="true">Mixed</button>
+          </div></section>
+        </dialog>
       </section>
 
       <section id="states" aria-labelledby="states-title">

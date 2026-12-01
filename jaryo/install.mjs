@@ -34,6 +34,7 @@ export const KIT_FILES = [
   'demo/demo.css',
   'demo/gpulink.mjs',
   'demo/gpulink-view.mjs',
+  'demo/gpulink.test.mjs',
   'demo/gpulink.css',
   'demo/smoke.mjs',
   'marks/d1-stamp.svg',
