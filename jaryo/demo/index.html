@@ -54,6 +54,36 @@
         <p class="jk-acceptance" id="jk-acceptance"><span>Acceptance</span><strong id="jk-acceptance-word">Blocked</strong></p>
       </section>
 
+      <section id="gpu-link-lab" aria-labelledby="gpu-link-title" data-gpulink>
+        <div class="jk-copy">
+          <p class="jk-eyebrow">Prototype</p>
+          <h2 class="jk-section-title" id="gpu-link-title">GPU Link Lab</h2>
+          <p class="jk-note">One shared model state across three CSS-only device previews. Preset dimensions are design targets, not device measurements.</p>
+        </div>
+        <div class="gl-controls" role="group" aria-label="GPU Link Lab model state">
+          <button type="button" class="jk-button" data-gl-state="idle" aria-pressed="true">Idle</button>
+          <button type="button" class="jk-button" data-gl-state="answering" aria-pressed="false">Answering</button>
+          <button type="button" class="jk-button" data-gl-state="done" aria-pressed="false">Done</button>
+          <button type="button" class="jk-button" data-gl-state="paused" aria-pressed="false">Paused</button>
+          <button type="button" class="jk-button" data-gl-state="error" aria-pressed="false">Error</button>
+        </div>
+        <p class="jk-note" data-gl-status role="status" aria-live="polite">Current state: Idle</p>
+        <div class="gl-previews" aria-label="Synchronized device previews">
+          <article class="gl-pane" aria-labelledby="gl-cover-title" data-gl-viewport="cover">
+            <h3 id="gl-cover-title">Flip6 cover</h3><p class="gl-dimensions">About 720 × 748 px · scaled</p>
+            <div class="gl-device gl-cover"><div class="gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size">720 × 748</span></div></div>
+          </article>
+          <article class="gl-pane" aria-labelledby="gl-candy-title" data-gl-viewport="candybar">
+            <h3 id="gl-candy-title">Candybar</h3><p class="gl-dimensions">Flip6 inner / Fold 8 outer</p>
+            <div class="gl-device gl-candy"><div class="gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size">Portrait preview</span></div></div>
+          </article>
+          <article class="gl-pane" aria-labelledby="gl-fold-title" data-gl-viewport="fold">
+            <h3 id="gl-fold-title">Fold 8 unfolded</h3><p class="gl-dimensions">Wide workspace · scaled</p>
+            <div class="gl-device gl-fold"><div class="gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size">Wide preview</span></div></div>
+          </article>
+        </div>
+      </section>
+
       <section id="states" aria-labelledby="states-title">
         <div class="jk-copy">
           <p class="jk-eyebrow">Gallery</p>
@@ -148,5 +178,6 @@
   </div>
 </div>
 <script type="module" src="../behavior.mjs"></script>
+<script type="module" src="./gpulink.mjs"></script>
 </body>
 </html>

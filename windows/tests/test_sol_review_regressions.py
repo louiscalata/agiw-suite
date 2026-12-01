@@ -1,4 +1,5 @@
 """Sol A3 review: no false clear, no inferred owner, and no unsigned relay authority."""
+
 import json
 import sys
 import tempfile
@@ -20,14 +21,22 @@ class GpuEvidence(unittest.TestCase):
     def test_both_sources_survive_and_either_busy_reading_sets_hands_off(self):
         for smi, pdh in ((3, 92), (92, 3), (None, 92)):
             with self.subTest(smi=smi, pdh=pdh):
-                adapter = {"name": NVIDIA["name"], "vendor": "nvidia", "luid": "a", "utilizationPercent": pdh,
-                           "busiestEngine": "3D", "engineShares": [{"pid": 77, "percent": pdh}]}
+                adapter = {
+                    "name": NVIDIA["name"],
+                    "vendor": "nvidia",
+                    "luid": "a",
+                    "utilizationPercent": pdh,
+                    "busiestEngine": "3D",
+                    "engineShares": [{"pid": 77, "percent": pdh}],
+                }
                 merged = merge_adapters([{**NVIDIA, "utilizationPercent": smi}], [adapter])
-                self.assertEqual(merged[0]["utilizationReadings"],
-                                 {"nvidia-smi": smi, "windows-gpu-counters": pdh})
+                self.assertEqual(merged[0]["utilizationReadings"], {"nvidia-smi": smi, "windows-gpu-counters": pdh})
                 flag = probes.hands_off(merged, gpu_live=True, lane_pids=frozenset({77}), notification_state=5)
-                for public in (flag, probes.pc_status({"handsOff": flag})["handsOff"],
-                               probes.peer_presence({"handsOff": flag}, "pc")["handsOff"]):
+                for public in (
+                    flag,
+                    probes.pc_status({"handsOff": flag})["handsOff"],
+                    probes.peer_presence({"handsOff": flag}, "pc")["handsOff"],
+                ):
                     self.assertIs(public["active"], True)
                     self.assertEqual(public["gpus"][0]["utilizationPercent"], 92)
                     self.assertEqual(public["gpus"][0]["utilizationReadings"], merged[0]["utilizationReadings"])
@@ -37,8 +46,12 @@ class GpuEvidence(unittest.TestCase):
     def test_ninth_adapter_participates_before_detail_is_bounded(self):
         for last, expected in ((90, True), (None, None), (3, False)):
             with self.subTest(last=last):
-                flag = probes.hands_off([gpu(3, index=i) for i in range(8)] + [gpu(last, index=8)],
-                                        gpu_live=True, lane_pids=frozenset(), notification_state=5)
+                flag = probes.hands_off(
+                    [gpu(3, index=i) for i in range(8)] + [gpu(last, index=8)],
+                    gpu_live=True,
+                    lane_pids=frozenset(),
+                    notification_state=5,
+                )
                 self.assertIs(flag["active"], expected)
                 self.assertLessEqual(len(flag["gpus"]), 8)
                 if last == 90:
@@ -63,8 +76,9 @@ class OwnerEvidence(unittest.TestCase):
     def test_readable_unrecognized_owner_is_never_probed(self):
         self.configure()
         fetch = mock.Mock(side_effect=self.fetch)
-        collector = self.collector(processes=self.processes(None), fetch=fetch,
-                                   gpus=[gpu(92, [{"pid": 77, "percent": 92}])])
+        collector = self.collector(
+            processes=self.processes(None), fetch=fetch, gpus=[gpu(92, [{"pid": 77, "percent": 92}])]
+        )
         snapshot = collector.collect()
         self.assertEqual(snapshot["lanes"][0]["status"], "unknown")
         self.assertEqual(snapshot["handsOff"]["cause"], "unknown")
@@ -104,13 +118,27 @@ class NativeOwnerPins(unittest.TestCase):
         image = r"C:\Local\AGIW\llama-server.exe"
         identity = {"pid": 77, "created": 123, "image": image}
         info = {**identity, "name": "llama-server.exe", "owner": None, "cpuTime": 0, "workingSetBytes": 1}
-        table = [{"state": winsys.MIB_TCP_STATE_LISTEN, "local": "127.0.0.1", "localPort": 1235,
-                  "remote": "0.0.0.0", "remotePort": 0, "pid": 77}]
-        for changes, expected in (({}, "agiw"), ({"pid": 78}, None), ({"created": 124}, None),
-                                  ({"image": r"C:\Other\llama-server.exe"}, None), ({"owner": "pair"}, "pair")):
+        table = [
+            {
+                "state": winsys.MIB_TCP_STATE_LISTEN,
+                "local": "127.0.0.1",
+                "localPort": 1235,
+                "remote": "0.0.0.0",
+                "remotePort": 0,
+                "pid": 77,
+            }
+        ]
+        for changes, expected in (
+            ({}, "agiw"),
+            ({"pid": 78}, None),
+            ({"created": 124}, None),
+            ({"image": r"C:\Other\llama-server.exe"}, None),
+            ({"owner": "pair"}, "pair"),
+        ):
             with self.subTest(changes=changes):
-                process = winsys.LaneProcesses(table_fn=lambda: table, info_fn=lambda _: {**info, **changes},
-                                               identities={"fast": identity})
+                process = winsys.LaneProcesses(
+                    table_fn=lambda: table, info_fn=lambda _: {**info, **changes}, identities={"fast": identity}
+                )
                 servers, _, _ = process.sample({1235: "fast"})
                 self.assertEqual(servers["fast"]["owner"], expected)
                 self.assertNotIn(image, json.dumps(servers))
@@ -118,16 +146,27 @@ class NativeOwnerPins(unittest.TestCase):
         self.assertIsNone(unpinned.sample({1235: "fast"})[0]["fast"]["owner"])
 
     def test_unattributed_listener_is_not_counted_as_an_agiw_process(self):
-        self.assertEqual(probes.lane_server_pids([{"process": {"pid": 77, "owner": None, "ownerKnown": True}}]),
-                         frozenset())
+        self.assertEqual(
+            probes.lane_server_pids([{"process": {"pid": 77, "owner": None, "ownerKnown": True}}]), frozenset()
+        )
 
 
 class PublicEvidence(unittest.TestCase):
     def test_unattributed_pair_port_preserves_unknown_and_port_evidence(self):
-        component = probes.pair_component({"ok": True, "processes": [], "uninspected": 0,
-                                           "listeners": [{"pid": 999, "local": "0.0.0.0", "port": 14318}]})
-        for public in (component, probes.pair_public(component), probes.pc_status({"components": [component]})["pair"],
-                       probes.peer_presence({"components": [component]}, "pc")["pair"]):
+        component = probes.pair_component(
+            {
+                "ok": True,
+                "processes": [],
+                "uninspected": 0,
+                "listeners": [{"pid": 999, "local": "0.0.0.0", "port": 14318}],
+            }
+        )
+        for public in (
+            component,
+            probes.pair_public(component),
+            probes.pc_status({"components": [component]})["pair"],
+            probes.peer_presence({"components": [component]}, "pc")["pair"],
+        ):
             self.assertEqual(public["state"], "unknown")
             self.assertIsNone(public["lanExposed"])
             self.assertEqual(public["unattributedPorts"], [{"port": 14318, "bind": "all"}])
@@ -140,9 +179,18 @@ class PublicEvidence(unittest.TestCase):
             for host in ("evil", "linux-node-1"):
                 for health in ("down", "ok"):
                     with self.subTest(host=host, health=health):
-                        doc = {"schemaVersion": 1, "kind": "agiw-peer", "host": host, "platform": "linux",
-                               "relayedBy": "mac", "verified": True, "observedUnix": 999.0,
-                               "models": [{"id": "m", "loadedState": "loaded"}], "modelsTotal": 1, "health": health}
+                        doc = {
+                            "schemaVersion": 1,
+                            "kind": "agiw-peer",
+                            "host": host,
+                            "platform": "linux",
+                            "relayedBy": "mac",
+                            "verified": True,
+                            "observedUnix": 999.0,
+                            "models": [{"id": "m", "loadedState": "loaded"}],
+                            "modelsTotal": 1,
+                            "health": health,
+                        }
                         (folder / f"{host}.json").write_text(json.dumps(doc))
                         peers, source = probes.read_peers(root, "pc", 1000.0)
                         machines = rows(peers)
