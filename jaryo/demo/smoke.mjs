@@ -295,6 +295,7 @@ async function main() {
     if (motion !== 'none') fail('reduced motion', motion);
     else pass('reduced motion', motion);
     await cdp.evaluate(`document.querySelector('[data-gl-state="answering"]').click()`);
+    await waitFor(cdp, `document.querySelector('[data-gl-frame][data-state="answering"]')`);
     const gpuMotion = await cdp.evaluate(`getComputedStyle(document.querySelector('[data-gl-frame][data-state="answering"]'), '::after').animationName`);
     if (gpuMotion !== 'none') fail('GPU Link reduced motion', gpuMotion);
     else pass('GPU Link reduced motion', gpuMotion);
