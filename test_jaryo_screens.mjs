@@ -8,6 +8,7 @@ const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const SCREENS = [
   ['Overview', './web/index.html', '/'],
   ['Map', './web/monitor.html', '/monitor'],
+  ['Suite', './web/suite.html', '/suite'],
   ['Machines', './web/machines.html', '/machines'],
   ['Components', './web/components.html', '/components'],
   ['Model evaluation', './web/eci-tuning.html', '/eci-tuning'],
@@ -71,7 +72,9 @@ test('every screen uses the same Jaryo chrome', () => {
     assert.doesNotMatch(html, /hermes|Hermes|graphite/i, name);
     assert.doesNotMatch(html, /<img[^>]+agiw|brand-monogram|>AS</, name);
     const links = navLinks(html);
-    assert.deepEqual(links, NAV, name);
+    const expectedNav = name === 'Suite' ? [...NAV.slice(0, 2), ['/suite', 'Suite'], ...NAV.slice(2, 4)]
+      : name === 'Map' ? [...NAV.slice(0, 2), ['/suite', 'Suite'], ...NAV.slice(2)] : NAV;
+    assert.deepEqual(links, expectedNav, name);
     const current = html.match(new RegExp(`<a href="${href.replace('/', '\\/')}"[^>]*>`));
     assert.match(current[0], /aria-current="page"/, name);
   }

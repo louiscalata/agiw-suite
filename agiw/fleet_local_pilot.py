@@ -508,6 +508,7 @@ def _check_child_plan(data, route):
         raise Refused("JEV_PLAN_INVALID")
     data["jevPlan"] = {k: evidence[k] for k in fields}
     data["jevPlan"].update(jevModel=sanitize_text(evidence["jevModel"]), requestSha256=digest)
+    return None
 
 
 def known_workers(path=None):

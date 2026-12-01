@@ -27,6 +27,7 @@ resources=(
     telemetry_inventory.py telemetry_records.py telemetry_router_projection.py telemetry_windows_evidence.py
     durable_model_journal.py auto_unload.py online_code_repair.py nisi_v02.py
     windows_probe.py live_feed.py gpu_probe.py local_callers.py mem_guard.py peer_feed.py peer_link.py
+    mem_guard_common.py mem_guard_consumers.py mem_guard_events.py mem_guard_policy.py mem_guard_probes.py
     pair_status.py usage-format.mjs web/index.html web/app.js web/online-code-mode.mjs
     web/map-layout.mjs web/model-control-view.mjs web/simple-view.mjs web/simple-view.css web/style.css
     inference_collect.py inference_stats.py fleet_state.py pc_tunnel.py remote_machines.py speculative_config.py speculative_launch.py speculative_telemetry.py web/monitor.html web/monitor.mjs web/monitor.css
@@ -39,6 +40,7 @@ resources=(
     jaryo/marks/d5-signal.svg jaryo/marks/favicon.svg
     brand/macos/AppIcon.icns brand/macos/MenuBarMark.png brand/macos/MenuBarMark@2x.png
     bundle_nisi.py bundled_components.py jev_connection.py web/components.html web/components.js web/components.css
+    suite_monitor.py suite_lanes_local.py suite_lanes_frontier.py web/suite.html web/suite.mjs web/suite.css
 )
 for resource in "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift freeze_build_inputs.py; do
     if [[ ! -f "$project_dir/$resource" || -L "$project_dir/$resource" ]]; then

@@ -5,6 +5,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- AGIW Suite Monitor: validate and redact route writes, report malformed ledger rows and collector exceptions safely, humanize retry windows, and count Codex task runs started in the last 24 hours.
 - `agiw-orchestrator` (LOU-103): a small MCP server (Streamable HTTP on loopback with a bearer
   token, or stdio for Secure MCP Tunnel) with `status`, `plan`, `queue_task` and `task_result` tools.
   `plan` calls only `free_pool_call.py` with gpt-5.6-terra, gpt-5.6-luna or gpt-5.4-mini; it never

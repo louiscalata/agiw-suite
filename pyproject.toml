@@ -207,11 +207,28 @@ max-complexity = 15
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "local_callers.py" = ["BLE001", "C901"]
 
-# C901 (6): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# N815 (4): Renaming an existing mixed-case attribute changes references or mirrored external names; review the interface separately.
+# C901 (4): Splitting an existing complex function changes code structure and needs its own behaviour review.
 # UP035 (1): Changing deprecated typing imports changes the import AST and compatibility assumptions; review it separately.
-# UP045 (156): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
-"mem_guard.py" = ["C901", "N815", "UP035", "UP045"]
+# UP045 (80): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
+"mem_guard.py" = ["C901", "UP035", "UP045"]
+
+# UP045 (7): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
+"mem_guard_common.py" = ["UP045"]
+
+# UP035 (1): Changing deprecated typing imports changes the import AST and compatibility assumptions; review it separately.
+# UP045 (12): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
+"mem_guard_consumers.py" = ["UP035", "UP045"]
+
+# UP045 (2): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
+"mem_guard_events.py" = ["UP045"]
+
+# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
+# N815 (4): Renaming an existing mixed-case attribute changes references or mirrored external names; review the interface separately.
+# UP045 (25): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
+"mem_guard_policy.py" = ["C901", "N815", "UP045"]
+
+# UP045 (41): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
+"mem_guard_probes.py" = ["UP045"]
 
 # BLE001 (3): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 # C901 (3): Splitting an existing complex function changes code structure and needs its own behaviour review.
@@ -570,3 +587,9 @@ max-complexity = 15
 
 # RUF100 (1): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
 "windows/tests/test_winsys.py" = ["RUF100"]
+
+# C901: The collectors keep their probe/metadata interpretation in one bounded unit; splitting these newly added paths needs focused behavior review.
+# T201: suite_monitor is an explicit CLI whose table and diagnostics are its user-facing output.
+"suite_lanes_frontier.py" = ["C901"]
+"suite_lanes_local.py" = ["C901"]
+"suite_monitor.py" = ["C901", "T201"]

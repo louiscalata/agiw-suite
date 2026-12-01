@@ -1609,6 +1609,7 @@ class LinkHandler(BaseHTTPRequestHandler):
             # up to SELF_STATUS_DEADLINE, so the monitor's short-deadline poll of /control/peers never waits on it.
             return self._json(200, link.snapshot(include_self_status=True))
         self._send(404)
+        return None
 
     def do_POST(self):
         link: PeerLink = self.server.link
@@ -1643,7 +1644,7 @@ class LinkHandler(BaseHTTPRequestHandler):
             return self._json(*link.on_start(body))
         if self.path == PREFIX + "/pair/finish":
             return self._json(*link.on_finish(body))
-        self._send(404)
+        return self._send(404)
 
     def do_PUT(self):
         self._send(405)
@@ -1679,6 +1680,7 @@ class LinkHandler(BaseHTTPRequestHandler):
             return self._send(503)
         reply = hmac.new(keys.reply, _reply_header(nonce, link.node, node) + body, hashlib.sha256)
         self._send(200, body, {"X-Agiw-Node": link.node, "X-Agiw-Sig": reply.hexdigest()})
+        return None
 
 
 def control_token_id(token: str) -> str:

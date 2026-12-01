@@ -13,6 +13,7 @@ Start with the [project README](../README.md). Each line says what the page cove
 - [Remote machine lanes](three-machine-pipeline.md): how to configure lanes in the remote machine registry, including default-off speculative decoding opt-in.
 - [Port roles](three-machine-ports.md): what each port is used for in the pipeline.
 - [Inference Monitor map](inference-monitor.md): to learn what the `/monitor` map nodes, tabs and health states mean.
+- [AGIW Suite Monitor](suite-monitor.md): schema, lane evidence, pipeline tiers, unknown readings and pending acceptance.
 - [Monitor display preferences](monitor-preferences.md): Theme and Text size on every page, their storage keys, the native seed and the change message.
 - [agiw command-line tool](cli.md): to pair a Mac and a Windows PC with a PIN, add the firewall rules yourself, run the login service or uninstall.
 
@@ -24,7 +25,7 @@ Start with the [project README](../README.md). Each line says what the page cove
 - [Mac and Windows PC connection record](three-machine-connection.md): the dated record of how the two machines connect, plus the retired Linux history.
 - [Remote machine registry fix](remote-machines-fix-results.md): verification results for the registry fix.
 - [Inference performance](performance.md): tables, methods, the Windows lane layouts, the comparison protocol, the comparison with Ollama and vLLM, and the 19 November 2026 speculative-decoding trials.
-- [Source review results](source-verification.md): dated review from 3 November 2026, written while the source label was 1.2.0 (13). The checkout label is now 1.1.0 (14).
+- [Source review results](source-verification.md): dated review from 3 November 2026. The review covered a working copy labeled 1.2.0 (13), a label that was never published. The 1.1.0 (14) source release is tagged.
 
 ## Build and extend
 
@@ -53,7 +54,7 @@ The repository root is flat. This table groups its files.
 | Group | Files |
 | --- | --- |
 | Mac app (Swift) | `Monitor.swift`, `JevKeychain.swift`, `Info.plist` |
-| Observer and model control (Python) | `server.py`, `telemetry.py`, `inference_collect.py`, `inference_stats.py`, `machine_state.py`, `model_control.py`, `durable_model_journal.py`, `auto_unload.py`, `mem_guard.py`, `activity.py`, `client_models.py`, `live_feed.py`, `local_callers.py`, `gpu_probe.py`, `windows_probe.py`, `pc_tunnel.py`, `online_code_repair.py` |
+| Observer and model control (Python) | `server.py`, `telemetry.py`, `inference_collect.py`, `inference_stats.py`, `machine_state.py`, `model_control.py`, `durable_model_journal.py`, `auto_unload.py`, `mem_guard.py` and its five `mem_guard_*.py` modules, `activity.py`, `client_models.py`, `live_feed.py`, `local_callers.py`, `gpu_probe.py`, `windows_probe.py`, `pc_tunnel.py`, `online_code_repair.py` |
 | Nisi and Jev (Python) | `bundle_nisi.py`, `bundled_components.py`, `nisi_v02.py`, `jev_connection.py`, `vendor/nisi/` (pinned public Nisi) |
 | Machine link and CLI | `agiw/` (package), `agiw-status`, `agiw_status.py`, `peer_link.py`, `peer_feed.py`, `pair_status.py`, `pyproject.toml` |
 | Web views | `web/` (monitor, dashboard, components, setup pages), `usage-format.mjs` |

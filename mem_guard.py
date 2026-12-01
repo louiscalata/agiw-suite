@@ -29,18 +29,21 @@ import argparse
 import calendar
 import contextlib
 import dataclasses
-import errno
+import errno as errno
 import fcntl
+import importlib
+import importlib.machinery
+import importlib.util
 import json
 import logging
 import math
 import os
 import re
-import secrets
+import secrets as secrets
 import shlex
 import signal
 import stat
-import struct
+import struct as struct
 import subprocess
 import sys
 import threading
@@ -48,27 +51,173 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
-GiB = 1 << 30
+
+@contextlib.contextmanager
+def _hook_startup(failure: str) -> Iterator[None]:
+    try:
+        yield
+    except (Exception, KeyboardInterrupt):
+        if __name__ != "__main__" or sys.argv[1:2] != ["hook"]:
+            raise
+        with contextlib.suppress(OSError):
+            sys.stderr.write(f"mem-guard: hook refused because {failure}\n")
+        raise SystemExit(2) from None
+
+
+with _hook_startup("the source path could not be resolved"):
+    _source_path = Path(__file__).resolve()
+    _source_dir = _source_path.parent
+    _canonical = __name__ == "mem_guard" and (
+        getattr(__spec__, "_initializing", False) or globals().get("_canonical", False)
+    )
+    if _canonical:
+        _import_spec = importlib.machinery.PathFinder.find_spec(__name__)
+        _canonical = bool(_import_spec and _import_spec.origin and Path(_import_spec.origin).resolve() == _source_path)
+
+
+class _GuardNamespace:
+    """Read live bindings from this execution of the facade."""
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+_guard = _GuardNamespace()
+
+
+@contextlib.contextmanager
+def _load_sibling(name: str) -> Iterator[Any]:
+    """Share normal imports and keep by-path and script executions isolated."""
+    with _hook_startup(f"{name}.py could not be loaded"):
+        path = _source_dir / f"{name}.py"
+        if _canonical:
+            spec = importlib.util.find_spec(name)
+            if spec is None or spec.origin is None or Path(spec.origin).resolve() != path.resolve():
+                raise ImportError(f"expected {name}.py alongside mem_guard.py")
+            module = importlib.import_module(name)
+        else:
+            spec = importlib.util.spec_from_file_location(__name__, path)
+            module = importlib.util.module_from_spec(spec)
+            module._guard = _guard
+            spec.loader.exec_module(module)
+        yield module
+
+
+with _load_sibling("mem_guard_common") as _common:
+    _PID_MAX = _common._PID_MAX
+    GiB = _common.GiB
+    RegistryError = _common.RegistryError
+    _bytes_or_none = _common._bytes_or_none
+    _clean_text = _common._clean_text
+    _dumps = _common._dumps
+    _ensure_private_dir = _common._ensure_private_dir
+    _int_in = _common._int_in
+    _number_in = _common._number_in
+    _read_small_json = _common._read_small_json
+    _write_all = _common._write_all
+    _write_file = _common._write_file
+    gb = _common.gb
+
+
+with _load_sibling("mem_guard_consumers") as _consumers:
+    _BROWSER_TOKENS = _consumers._BROWSER_TOKENS
+    _LLM_TOKENS = _consumers._LLM_TOKENS
+    _ROUTE_LIVE_TAG = _consumers._ROUTE_LIVE_TAG
+    _ROUTE_ROLES = _consumers._ROUTE_ROLES.copy()
+    _ROUTE_STOP = _consumers._ROUTE_STOP
+    _ROUTE_SWITCH = _consumers._ROUTE_SWITCH
+    GROUP_LABELS = _consumers.GROUP_LABELS.copy()
+    _group_rows = _consumers._group_rows
+    _loaded_mac_models = _consumers._loaded_mac_models
+    _loaded_model_ids = _consumers._loaded_model_ids
+    _route_candidates = _consumers._route_candidates
+    _route_roles = _consumers._route_roles
+    _weight = _consumers._weight
+    decorate_consumers = _consumers.decorate_consumers
+    describe_consumer = _consumers.describe_consumer
+    group_consumers = _consumers.group_consumers
+    group_of = _consumers.group_of
+    suggestions = _consumers.suggestions
+
+
+with _load_sibling("mem_guard_events") as _events:
+    _APPLESCRIPT = _events._APPLESCRIPT
+    JOURNAL_MAX = _events.JOURNAL_MAX
+    BackgroundNotifier = _events.BackgroundNotifier
+    Journal = _events.Journal
+    OsascriptNotifier = _events.OsascriptNotifier
+
+
+with _load_sibling("mem_guard_policy") as _policy:
+    _BOUNDS = _policy._BOUNDS.copy()
+    _RANK = _policy._RANK.copy()
+    CONFIG_MAX = _policy.CONFIG_MAX
+    DEFAULTS: dict[str, Any] = _policy.DEFAULTS.copy()
+    HEAVY_BYTES = _policy.HEAVY_BYTES
+    PRESSURE_LABEL = _policy.PRESSURE_LABEL.copy()
+    SWAP_TREND_MAX_AGE_SECONDS = _policy.SWAP_TREND_MAX_AGE_SECONDS
+    SWAP_TREND_MAX_SECONDS = _policy.SWAP_TREND_MAX_SECONDS
+    SWAP_TREND_MAX_SWAPINS_BYTES = _policy.SWAP_TREND_MAX_SWAPINS_BYTES
+    SWAP_TREND_MIN_AVAILABLE_PERCENT = _policy.SWAP_TREND_MIN_AVAILABLE_PERCENT
+    SWAP_TREND_MIN_SECONDS = _policy.SWAP_TREND_MIN_SECONDS
+    SWAP_TREND_MIN_VM_FREE_GIB = _policy.SWAP_TREND_MIN_VM_FREE_GIB
+    Decision = _policy.Decision
+    SwapEvidence = _policy.SwapEvidence
+    _admit = _policy._admit
+    _cfg = _policy._cfg
+    _kind_and_need = _policy._kind_and_need
+    _quiet_swap_evidence = _policy._quiet_swap_evidence
+    _rule_available = _policy._rule_available
+    _rule_compressor = _policy._rule_compressor
+    _rule_pressure = _policy._rule_pressure
+    _rule_swap = _policy._rule_swap
+    _rule_vm_free = _policy._rule_vm_free
+    _source_reason = _policy._source_reason
+    _swap_only_tight = _policy._swap_only_tight
+    _swap_sample_eligible = _policy._swap_sample_eligible
+    admit = _policy.admit
+    classify = _policy.classify
+    default_config = _policy.default_config
+    load_config = _policy.load_config
+
+
+with _load_sibling("mem_guard_probes") as _probes:
+    _LEVEL_FIELDS = _probes._LEVEL_FIELDS
+    _MEMORY_PRESSURE = _probes._MEMORY_PRESSURE
+    _PROC_PIDPATHINFO_MAXSIZE = _probes._PROC_PIDPATHINFO_MAXSIZE
+    _PROC_PIDT_SHORTBSDINFO = _probes._PROC_PIDT_SHORTBSDINFO
+    _PROC_PIDTBSDINFO = _probes._PROC_PIDTBSDINFO
+    _PS_ROW = _probes._PS_ROW
+    _SWAP_TEXT = _probes._SWAP_TEXT
+    _UNIT = _probes._UNIT.copy()
+    _VM_LINE = _probes._VM_LINE
+    _VM_PAGE = _probes._VM_PAGE
+    LEVEL_FILE_MAX = _probes.LEVEL_FILE_MAX
+    SSTOP = _probes.SSTOP
+    STATE_KEYS = _probes.STATE_KEYS
+    VM_PATH = _probes.VM_PATH
+    LevelFile = _probes.LevelFile
+    LibProc = _probes.LibProc
+    Probes = _probes.Probes
+    _level_fields = _probes._level_fields
+    parse_ps = _probes.parse_ps
+    parse_simctl_booted = _probes.parse_simctl_booted
+    parse_swapusage_text = _probes.parse_swapusage_text
+    parse_vm_stat = _probes.parse_vm_stat
+    parse_xsw_usage = _probes.parse_xsw_usage
+
+
 LEVELS = ("ok", "watch", "tight", "critical")
-_RANK = {"ok": 0, "watch": 1, "unknown": 1, "tight": 2, "critical": 3}
-PRESSURE_LABEL = {1: "normal", 2: "warning", 4: "critical"}
-HEAVY_BYTES = 2 * GiB
 SWAP_CONFIRM_SECONDS = 5.1  # longer than the vm_stat cache's five-second refresh interval
-SWAP_TREND_MIN_SECONDS = 5.0
-SWAP_TREND_MAX_SECONDS = 15.0
-SWAP_TREND_MAX_AGE_SECONDS = 1.0
-SWAP_TREND_MAX_SWAPINS_BYTES = 1 << 20
-SWAP_TREND_MIN_AVAILABLE_PERCENT = 50.0
-SWAP_TREND_MIN_VM_FREE_GIB = 20.0
 STATUS_EXIT = {"ok": 0, "watch": 0, "tight": 10, "critical": 11, "unknown": 3}
 EXIT_REFUSED = 75
 
 STATE_ROOT = Path.home() / ".local/state/agiw/mem-guard"
 CONFIG_PATH = Path.home() / ".config/agiw/mem-guard.json"
-VM_PATH = "/System/Volumes/VM"
-CONFIG_MAX = 16 << 10
 HOOK_MAX = 1 << 20
-JOURNAL_MAX = 1 << 20
 _ENTRY_MAX = 4 << 10
 _PAUSED_MAX = 256 << 10
 _MAX_ENTRIES = 256
@@ -94,51 +243,6 @@ def _debug_once(key: str, exc: BaseException) -> None:
         pass
 
 
-_MEMBERS_MAX = 512  # processes per paused job (root included): the writer and the reader share it
-
-STATE_KEYS = (
-    "pressure",
-    "availablePercent",
-    "ramBytes",
-    "swapUsedBytes",
-    "swapTotalBytes",
-    "compressedBytes",
-    "wiredBytes",
-    "vmFreeBytes",
-    "gpuAllocBytes",
-)
-
-# ---------------------------------------------------------------------------------------------
-# Small helpers
-
-
-def gb(value: Optional[float]) -> str:
-    """Bytes as 'N.N GB' (binary gigabytes, as Activity Monitor shows them)."""
-    return "?" if value is None else f"{value / GiB:.1f} GB"
-
-
-def _clean_text(value: Any, limit: int) -> str:
-    """Printable characters only, whitespace collapsed, at most `limit` characters."""
-    if not isinstance(value, str):
-        return ""
-    text = "".join(ch if ch.isprintable() else " " for ch in value[: limit * 4])
-    return " ".join(text.split())[:limit]
-
-
-def _int_in(value: Any, low: int, high: int) -> Optional[int]:
-    return value if type(value) is int and low <= value <= high else None
-
-
-def _number_in(value: Any, low: float, high: float) -> Optional[float]:
-    if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
-        return None
-    return float(value)
-
-
-def _bytes_or_none(value: Any) -> Optional[int]:
-    return _int_in(value, 0, 1 << 52)
-
-
 def _run(runner: Callable[..., Any], args: list[str], timeout: float, env: Optional[dict] = None) -> Optional[str]:
     """stdout of a bounded command, or None on any failure (never raises)."""
     try:
@@ -155,440 +259,7 @@ def _run(runner: Callable[..., Any], args: list[str], timeout: float, env: Optio
         return None
 
 
-# ---------------------------------------------------------------------------------------------
-# Config: closed reader
-
-
-DEFAULTS: dict[str, Any] = {
-    "critical_available_percent": 10.0,
-    "tight_available_percent": 20.0,
-    "watch_available_percent": 35.0,
-    "critical_swap_fraction": 0.50,
-    "tight_swap_fraction": 0.25,
-    "watch_swap_fraction": 0.10,
-    "tight_compressor_fraction": 0.40,
-    "watch_compressor_fraction": 0.25,
-    "critical_vm_free_gib": 10.0,
-    "floor_gib": 4.0,
-    "floor_fraction": 0.10,
-    "pause_after_seconds": 10.0,
-    "resume_after_seconds": 30.0,
-    "max_pause_seconds": 1200.0,
-    "notify_cooldown_seconds": 300.0,
-    "notifications": True,
-    "level_file_max_age_seconds": 3.0,
-}
-_BOUNDS = {
-    "critical_available_percent": (0, 100),
-    "tight_available_percent": (0, 100),
-    "watch_available_percent": (0, 100),
-    "critical_swap_fraction": (0, 4),
-    "tight_swap_fraction": (0, 4),
-    "watch_swap_fraction": (0, 4),
-    "tight_compressor_fraction": (0, 1),
-    "watch_compressor_fraction": (0, 1),
-    "critical_vm_free_gib": (0, 1024),
-    "floor_gib": (0, 1024),
-    "floor_fraction": (0, 0.9),
-    "pause_after_seconds": (1, 3600),
-    "resume_after_seconds": (1, 3600),
-    "max_pause_seconds": (60, 86400),
-    "notify_cooldown_seconds": (0, 86400),
-    "level_file_max_age_seconds": (1, 600),
-}
-
-
-def default_config() -> dict[str, Any]:
-    cfg = dict(DEFAULTS)
-    cfg["notes"] = []
-    return cfg
-
-
-def load_config(path: Optional[os.PathLike] = None, *, uid: Optional[int] = None) -> dict[str, Any]:
-    """Defaults overlaid with the user's config file. Unknown keys are ignored, out-of-range
-    values keep their default, and a file that is not a small regular file owned by the user
-    is ignored as a whole; each of those adds a note that classify() reports as a reason."""
-    cfg = default_config()
-    notes: list[str] = cfg["notes"]
-    target = Path(path) if path is not None else CONFIG_PATH
-    owner = os.getuid() if uid is None else uid
-    try:
-        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
-    except FileNotFoundError:
-        return cfg
-    except OSError as error:
-        why = "a symlink" if error.errno == errno.ELOOP else "unreadable"
-        notes.append(f"config ignored: {target.name} is {why}")
-        return cfg
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError("not a regular file")
-        if info.st_uid != owner:
-            raise ValueError("not owned by you")
-        if info.st_size > CONFIG_MAX:
-            raise ValueError("larger than 16 KiB")
-        data = b""
-        while len(data) <= CONFIG_MAX:
-            part = os.read(fd, CONFIG_MAX + 1 - len(data))
-            if not part:
-                break
-            data += part
-        if len(data) > CONFIG_MAX:
-            raise ValueError("larger than 16 KiB")
-        raw = json.loads(data.decode("utf-8"))
-        if not isinstance(raw, dict):
-            raise ValueError("not a JSON object")
-    except (OSError, ValueError, RecursionError) as error:
-        # RecursionError: Python 3.9's json raises it for a small but deeply nested file.
-        notes.append(f"config ignored: {_clean_text(str(error), 80) or 'unreadable'}")
-        return cfg
-    finally:
-        os.close(fd)
-    for key, value in raw.items():
-        if key not in DEFAULTS:
-            continue
-        if isinstance(DEFAULTS[key], bool):
-            if type(value) is bool:
-                cfg[key] = value
-            else:
-                notes.append(f"config value {key} ignored")
-            continue
-        low, high = _BOUNDS[key]
-        number = _number_in(value, low, high)
-        if number is None:
-            notes.append(f"config value {key} ignored (out of range)")
-        else:
-            cfg[key] = number
-    return cfg
-
-
-def _cfg(cfg: Optional[dict]) -> dict[str, Any]:
-    if not cfg:
-        return default_config()
-    merged = default_config()
-    merged.update(cfg)
-    return merged
-
-
-# ---------------------------------------------------------------------------------------------
-# Parsers
-
-
-_VM_PAGE = re.compile(r"page size of (\d{1,7}) bytes")
-_VM_LINE = re.compile(r'^"?([A-Za-z][A-Za-z -]{0,60})"?:\s+(\d{1,20})\.?\s*$', re.MULTILINE)
-
-
-def parse_vm_stat(text: str, page_size: Optional[int] = None) -> dict[str, Optional[int]]:
-    """vm_stat output -> page size, memory occupancy and cumulative swap I/O (unknown -> None).
-    The header's page size wins; `page_size` (hw.pagesize) is the fallback."""
-    header = _VM_PAGE.search(text or "")
-    page = int(header.group(1)) if header else page_size
-    if type(page) is not int or page < 4096 or page > 65536 or page & (page - 1):
-        raise ValueError("vm_stat page size missing or implausible")
-    pages = {name.strip(): int(count) for name, count in _VM_LINE.findall(text)}
-
-    def as_bytes(name: str) -> Optional[int]:
-        count = pages.get(name)
-        return count * page if count is not None and count < 1 << 40 else None
-
-    return {
-        "pageSize": page,
-        "compressedBytes": as_bytes("Pages occupied by compressor"),
-        "wiredBytes": as_bytes("Pages wired down"),
-        "freeBytes": as_bytes("Pages free"),
-        "swapInBytes": as_bytes("Swapins"),
-        "swapOutBytes": as_bytes("Swapouts"),
-    }
-
-
-_SWAP_TEXT = re.compile(r"total\s*=\s*([\d.]+)([KMGT]?)\s+used\s*=\s*([\d.]+)([KMGT]?)")
-_UNIT = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
-
-
-def parse_swapusage_text(text: str) -> tuple[int, int]:
-    """`sysctl -n vm.swapusage` text -> (totalBytes, usedBytes)."""
-    match = _SWAP_TEXT.search(text or "")
-    if not match:
-        raise ValueError("unrecognised vm.swapusage text")
-    total = int(round(float(match.group(1)) * _UNIT[match.group(2)]))
-    used = int(round(float(match.group(3)) * _UNIT[match.group(4)]))
-    if not 0 <= used <= total + (1 << 20) or total > 1 << 50:
-        raise ValueError("implausible swap numbers")
-    return total, min(used, total)
-
-
-def parse_xsw_usage(raw: bytes) -> tuple[int, int]:
-    """struct xsw_usage {u64 total, u64 avail, u64 used, u32 pagesize, u32 encrypted} -> (total, used)."""
-    if raw is None or len(raw) < 32:
-        raise ValueError("short xsw_usage")
-    total, _avail, used, _page, _enc = struct.unpack_from("=QQQIi", raw)
-    if used > total or total > 1 << 50:
-        raise ValueError("implausible swap numbers")
-    return total, used
-
-
-_PS_ROW = re.compile(r"^\s*(\d{1,10})\s+(\d{1,12})\s+(.+?)\s*$")
-
-
-def parse_ps(text: str) -> list[tuple[int, int, str]]:
-    """`ps -axo pid=,rss=,comm=` -> [(pid, residentBytes, comm)] (rss is in KiB)."""
-    rows = []
-    for line in (text or "").splitlines()[:20000]:
-        match = _PS_ROW.match(line)
-        if match:
-            rows.append((int(match.group(1)), int(match.group(2)) * 1024, match.group(3)))
-    return rows
-
-
-def parse_simctl_booted(text: str) -> list[str]:
-    """`xcrun simctl list devices booted -j` -> booted device names."""
-    data = json.loads(text)
-    names = []
-    for devices in (data.get("devices") or {}).values():
-        for device in devices if isinstance(devices, list) else []:
-            if isinstance(device, dict) and device.get("state") == "Booted":
-                name = _clean_text(device.get("name"), 60)
-                if name:
-                    names.append(name)
-    return names[:16]
-
-
-# ---------------------------------------------------------------------------------------------
-# Consumer grouping
-
-
-GROUP_LABELS = {
-    "ios-simulator": "iOS Simulators",
-    "llm-server": "Local LLM server",
-    "codex": "Codex",
-    "claude": "Claude",
-    "browser": "Browsers",
-}
-_LLM_TOKENS = ("lm studio", "lmstudio", "bionic", "llama", "mlx")
-_BROWSER_TOKENS = ("safari", "webkit", "chrome", "firefox")
-
-
-def group_of(comm: str) -> str:
-    low = comm.lower()
-    base = low.rsplit("/", 1)[-1]
-    if "/coresimulator/" in low:
-        return "ios-simulator"
-    if base == "lms" or any(token in low for token in _LLM_TOKENS):
-        return "llm-server"
-    if "codex" in low:
-        return "codex"
-    if "claude" in low:
-        return "claude"
-    if any(token in low for token in _BROWSER_TOKENS):
-        return "browser"
-    return "other"
-
-
-def _weight(row: dict) -> int:
-    return max(row.get("residentBytes") or 0, row.get("loadedModelBytes") or 0, row.get("gpuAllocBytes") or 0)
-
-
-def _loaded_model_ids(models: Optional[Iterable[dict]]) -> list[str]:
-    ids = []
-    for model in models or []:
-        if (
-            isinstance(model, dict)
-            and model.get("loaded") is True
-            and not model.get("representedByInstances")
-            and model.get("host", "mac") == "mac"
-        ):
-            name = _clean_text(model.get("id"), 120)
-            if name:
-                ids.append(name)
-    return ids[:8]
-
-
-def _loaded_mac_models(models: Iterable[dict]) -> tuple[int, Optional[int]]:
-    """(count, total sizeBytes) of the loaded Mac models. The total is None when any of them has no
-    valid size: LM Studio inventory file sizes, never a measured amount of memory."""
-    count, total = 0, 0
-    for model in models or []:
-        if (
-            isinstance(model, dict)
-            and model.get("loaded") is True
-            and not model.get("representedByInstances")
-            and model.get("host", "mac") == "mac"
-        ):
-            count += 1
-            size = _bytes_or_none(model.get("sizeBytes"))
-            total = total + size if total is not None and size else None
-    return count, total
-
-
-def group_consumers(
-    rows: list[tuple[int, int, str]],
-    *,
-    models: Optional[list] = None,
-    simulators: Optional[list[str]] = None,
-    gpu_alloc_bytes: Optional[int] = None,
-    top_other: int = 3,
-) -> list[dict]:
-    """Processes grouped into named consumers, largest first. residentBytes is approximate:
-    shared pages are counted once per process."""
-    return decorate_consumers(
-        _group_rows(rows, top_other), models=models, simulators=simulators, gpu_alloc_bytes=gpu_alloc_bytes
-    )
-
-
-def decorate_consumers(
-    base: list[dict],
-    *,
-    models: Optional[list] = None,
-    simulators: Optional[list[str]] = None,
-    gpu_alloc_bytes: Optional[int] = None,
-) -> list[dict]:
-    """Grouped rows (from _group_rows, never modified) plus simulator names and loaded models,
-    largest first. Cheap: it touches only the few group rows.
-
-    The LLM server row: with a model list (the observer path, `models is not None`) it carries
-    loadedModelCount and, when any model is loaded, loadedModelBytes (the inventory file sizes of
-    the loaded Mac models; None when one of them has no valid size). It never carries the GPU
-    allocation there: IOGPU's allocated figure counts every app on the Mac, not the server. Without
-    a model list (the CLI and the hook) it keeps that Mac-wide allocation as gpuAllocBytes, which
-    describe_consumer labels as the whole Mac's."""
-    out = []
-    for source in base:
-        row = dict(source)
-        if row["group"] == "ios-simulator" and simulators:
-            row["devices"] = list(simulators)
-            row["label"] = f"iOS Simulators ({', '.join(simulators[:3])})"[:80]
-        elif row["group"] == "llm-server":
-            loaded = _loaded_model_ids(models)
-            if loaded:
-                row["models"] = loaded
-            if models is not None:
-                count, total = _loaded_mac_models(models)
-                row["loadedModelCount"] = count
-                if count:
-                    row["loadedModelBytes"] = total
-            elif _bytes_or_none(gpu_alloc_bytes):
-                row["gpuAllocBytes"] = gpu_alloc_bytes
-        out.append(row)
-    return sorted(out, key=_weight, reverse=True)
-
-
-def _group_rows(rows: list[tuple[int, int, str]], top_other: int = 3) -> list[dict]:
-    groups: dict[str, dict] = {}
-    others: dict[str, dict] = {}
-    for _pid, rss, comm in rows:
-        group = group_of(comm)
-        if group == "other":
-            name = _clean_text(comm.rsplit("/", 1)[-1], 60) or "unknown"
-            row = others.setdefault(name, {"group": "other", "label": name, "residentBytes": 0, "processCount": 0})
-        else:
-            row = groups.setdefault(
-                group, {"group": group, "label": GROUP_LABELS[group], "residentBytes": 0, "processCount": 0}
-            )
-        row["residentBytes"] += rss
-        row["processCount"] += 1
-    top = sorted(others.values(), key=lambda r: r["residentBytes"], reverse=True)[: max(0, top_other)]
-    return sorted(list(groups.values()) + top, key=_weight, reverse=True)
-
-
-def describe_consumer(row: dict) -> str:
-    text = f"{row.get('label')} about {gb(row.get('residentBytes'))}"
-    count = _int_in(row.get("loadedModelCount"), 1, 1 << 16)
-    if count:
-        size = _bytes_or_none(row.get("loadedModelBytes"))
-        models = f"{count} loaded model{'s' if count != 1 else ''}"
-        text += f" ({models}, {gb(size)} file size)" if size is not None else f" ({models}, size unknown)"
-    if row.get("gpuAllocBytes"):
-        text += f" (+ Mac GPU allocation {gb(row['gpuAllocBytes'])}, all apps)"
-    return text
-
-
-_ROUTE_ROLES = {"author": "Nisi author", "reviewer": "Nisi reviewer"}
-_ROUTE_LIVE_TAG = " (a Nisi route is running: unloading can stop it)"
-_ROUTE_STOP = "Mac edit routes stop until it is reloaded"
-_ROUTE_SWITCH = "Mac edit routes switch to another loaded model"
-
-
-def _route_roles(route_pair: Any) -> dict[str, str]:
-    """{casefolded model id: 'author' | 'reviewer'} from a route_pair mapping; anything else is dropped."""
-    roles: dict[str, str] = {}
-    if isinstance(route_pair, dict):
-        for name, role in route_pair.items():
-            key = _clean_text(name, 120).casefold()
-            if key and isinstance(role, str) and role in _ROUTE_ROLES:
-                roles[key] = role
-    return roles
-
-
-def _route_candidates(models: Optional[Iterable[dict]]) -> set[str]:
-    """Ids of the loaded, non-embedding Mac models: the set telemetry._route_components (which
-    mirrors the router) picks the Nisi edit pair from. Edit routes stay 'ready' while two of them
-    are loaded; with a third, unloading one of the pair makes the router pick a new pair instead."""
-    ids: set[str] = set()
-    for model in models or []:
-        if (
-            isinstance(model, dict)
-            and model.get("loaded") is True
-            and not model.get("representedByInstances")
-            and model.get("host", "mac") == "mac"
-        ):
-            model_id = model.get("modelKey") or model.get("id")
-            if "embed" not in str(model_id).lower():
-                ids.add(str(model_id))
-    return ids
-
-
-def suggestions(
-    consumers: Optional[list],
-    models: Optional[list] = None,
-    paused_count: int = 0,
-    *,
-    route_pair: Optional[dict] = None,
-    route_live: bool = False,
-) -> list[str]:
-    """Text only, never executed. Untagged tips come first, ordered by the size of what each would
-    free: the iOS Simulators and idle Mac models outside the Nisi pair. Then the pair's own idle
-    models (route_pair maps a model id to 'author' or 'reviewer'; ids match exactly, ignoring case),
-    by size, each tagged with its role and what unloading it does to the Mac edit routes: they stop
-    until it is reloaded only when fewer than two other loaded non-embedding Mac models would remain
-    (the pair are the only two); otherwise the router picks a new pair from those, so the routes
-    switch to another loaded model. While a Nisi route is running (route_live), every loaded-model
-    tip instead says that unloading can stop it, and those tips come last. The paused-jobs note is
-    always last. With no route context the output is the plain size order (the CLI, the hook and
-    check())."""
-    roles = _route_roles(route_pair)
-    untagged: list[tuple[int, str]] = []
-    tagged: list[tuple[int, str]] = []
-    for row in consumers or []:
-        if row.get("group") == "ios-simulator":
-            untagged.append((_weight(row), "Shut down unused iOS Simulators (`xcrun simctl shutdown all`)"))
-    for model in models or []:
-        if (
-            isinstance(model, dict)
-            and model.get("loaded") is True
-            and not model.get("representedByInstances")
-            and model.get("host", "mac") == "mac"
-            and model.get("state") == "idle"
-        ):
-            name = _clean_text(model.get("id"), 120)
-            if name:
-                size = _bytes_or_none(model.get("sizeBytes")) or 0
-                text = f"Unload idle model {name} from the monitor"
-                role = roles.get(name.casefold())
-                if route_live:
-                    tagged.append((size, text + _ROUTE_LIVE_TAG))
-                elif role:
-                    remaining = _route_candidates(other for other in models or [] if other is not model)
-                    effect = _ROUTE_SWITCH if len(remaining) >= 2 else _ROUTE_STOP
-                    tagged.append((size, f"{text} ({_ROUTE_ROLES[role]}: {effect})"))
-                else:
-                    untagged.append((size, text))
-    untagged.sort(key=lambda item: item[0], reverse=True)
-    tagged.sort(key=lambda item: item[0], reverse=True)
-    tips = [text for _size, text in untagged + tagged]
-    if paused_count:
-        tips.append(f"{paused_count} background job{'s' if paused_count != 1 else ''} paused")
-    return tips
+_MEMBERS_MAX = 512  # processes per paused job (root included): the writer and the reader share it
 
 
 # ---------------------------------------------------------------------------------------------
@@ -634,128 +305,6 @@ def _ctypes_sysctl(name: str, size: int) -> Optional[bytes]:
         return None
 
 
-_PROC_PIDTBSDINFO = 3
-_PROC_PIDT_SHORTBSDINFO = 13
-_PROC_PIDPATHINFO_MAXSIZE = 4096
-SSTOP = 4  # pbi_status of a stopped (SIGSTOP) process
-
-
-class LibProc:
-    """The process table through /usr/lib/libproc.dylib (ctypes). Agent sandboxes refuse /bin/ps but
-    allow proc_listallpids, proc_pidinfo and proc_pidpath: PROC_PIDT_SHORTBSDINFO (ppid, uid, pgid,
-    status) answers for every process, PROC_PIDTBSDINFO (start time) and proc_pidpath for the
-    caller's own. Methods return ('ok', value), ('gone', None) or ('denied', None); only ESRCH is
-    'gone' (a zombie reads as gone too), every other failure is 'denied'. Construction raises when
-    the library or the struct layout is not what this code expects; callers then use ps."""
-
-    def __init__(self, path: str = "/usr/lib/libproc.dylib"):
-        import ctypes
-
-        lib = ctypes.CDLL(path, use_errno=True)
-        lib.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        lib.proc_listallpids.restype = ctypes.c_int
-        lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
-        lib.proc_pidinfo.restype = ctypes.c_int
-        lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
-        lib.proc_pidpath.restype = ctypes.c_int
-        u32 = ctypes.c_uint32
-
-        class Short(ctypes.Structure):  # struct proc_bsdshortinfo
-            _fields_ = [
-                ("pid", u32),
-                ("ppid", u32),
-                ("pgid", u32),
-                ("status", u32),
-                ("comm", ctypes.c_char * 16),
-                ("flags", u32),
-                ("uid", u32),
-                ("gid", u32),
-                ("ruid", u32),
-                ("rgid", u32),
-                ("svuid", u32),
-                ("svgid", u32),
-                ("rfu", u32),
-            ]
-
-        class Bsd(ctypes.Structure):  # struct proc_bsdinfo
-            _fields_ = [
-                ("flags", u32),
-                ("status", u32),
-                ("xstatus", u32),
-                ("pid", u32),
-                ("ppid", u32),
-                ("uid", u32),
-                ("gid", u32),
-                ("ruid", u32),
-                ("rgid", u32),
-                ("svuid", u32),
-                ("svgid", u32),
-                ("rfu", u32),
-                ("comm", ctypes.c_char * 16),
-                ("name", ctypes.c_char * 32),
-                ("nfiles", u32),
-                ("pgid", u32),
-                ("pjobc", u32),
-                ("tdev", u32),
-                ("tpgid", u32),
-                ("nice", ctypes.c_int32),
-                ("start_sec", ctypes.c_uint64),
-                ("start_usec", ctypes.c_uint64),
-            ]
-
-        if ctypes.sizeof(Short) != 64 or ctypes.sizeof(Bsd) != 136:
-            raise OSError("unexpected proc_bsdinfo layout")
-        self._ctypes, self._lib, self._Short, self._Bsd = ctypes, lib, Short, Bsd
-
-    def _info(self, pid: int, flavor: int, struct_type: Any) -> tuple[str, Any]:
-        ctypes = self._ctypes
-        if type(pid) is not int or not 0 < pid <= _PID_MAX:
-            return "gone", None
-        info = struct_type()
-        ctypes.set_errno(0)
-        size = self._lib.proc_pidinfo(pid, flavor, 0, ctypes.byref(info), ctypes.sizeof(info))
-        if size == ctypes.sizeof(info) and info.pid == pid:
-            return "ok", info
-        return ("gone" if ctypes.get_errno() == errno.ESRCH else "denied"), None
-
-    def pids(self) -> Optional[list[int]]:
-        """Every pid, or None when the list cannot be read."""
-        ctypes = self._ctypes
-        for _ in range(4):
-            count = self._lib.proc_listallpids(None, 0)
-            if count <= 0:
-                return None
-            capacity = min(count + 256, 1 << 20)
-            buf = (ctypes.c_int * capacity)()
-            got = self._lib.proc_listallpids(buf, ctypes.sizeof(buf))
-            if got <= 0:
-                return None
-            if got < capacity:  # a full buffer may have been truncated: read again, larger
-                return [buf[i] for i in range(got) if buf[i] > 0]
-        return None
-
-    def short(self, pid: int) -> tuple[str, Optional[tuple[int, int, int, int]]]:
-        """(ppid, uid, pgid, status)."""
-        state, info = self._info(pid, _PROC_PIDT_SHORTBSDINFO, self._Short)
-        return state, ((info.ppid, info.uid, info.pgid, info.status) if info is not None else None)
-
-    def bsd(self, pid: int) -> tuple[str, Optional[tuple[int, int, int, str]]]:
-        """(ppid, uid, start time in epoch seconds, 16-character kernel comm)."""
-        state, info = self._info(pid, _PROC_PIDTBSDINFO, self._Bsd)
-        if info is None:
-            return state, None
-        return state, (info.ppid, info.uid, int(info.start_sec), info.comm.decode("utf-8", "replace"))
-
-    def path(self, pid: int) -> Optional[str]:
-        """The executable's path (proc_pidpath), or None."""
-        ctypes = self._ctypes
-        buf = ctypes.create_string_buffer(_PROC_PIDPATHINFO_MAXSIZE)
-        size = self._lib.proc_pidpath(pid, buf, _PROC_PIDPATHINFO_MAXSIZE)
-        if size <= 0:
-            return None
-        return buf.raw[:size].decode("utf-8", "replace")
-
-
 _LIBPROC: Any = None
 
 
@@ -769,681 +318,6 @@ def default_procs() -> Optional[LibProc]:
             _debug_once("libproc-init", exc)
             _LIBPROC = False
     return _LIBPROC or None
-
-
-LEVEL_FILE_MAX = 4 << 10
-_LEVEL_FIELDS = ("pressure", "availablePercent", "ramBytes", "swapUsedBytes", "swapTotalBytes")
-
-
-class LevelFile:
-    """level.json in the mem-guard state directory: the kernel's memory numbers as last read by a
-    process allowed to read them (the monitor's sampler, an unsandboxed `mem-guard status`), for
-    callers inside agent sandboxes that refuse the memorystatus and swap sysctls. Advisory only: it is
-    read only when it is a regular file owned by the caller with no group or other permission bits,
-    opened without following a symlink, written from sysctl readings (never from another level
-    file) and at most `max_age` seconds old. write() and read() never raise."""
-
-    def __init__(
-        self,
-        path: Optional[os.PathLike] = None,
-        *,
-        max_age: float = DEFAULTS["level_file_max_age_seconds"],
-        clock: Optional[Callable[[], float]] = None,
-        uid: Optional[int] = None,
-    ):
-        self.path = Path(path) if path is not None else STATE_ROOT / "level.json"
-        self.max_age = float(max_age)
-        self._clock = clock or time.time
-        self._uid = os.getuid() if uid is None else uid
-
-    def write(self, state: Any) -> bool:
-        """Publish the kernel reading in `state` (only a state whose levelSource is 'sysctl')."""
-        try:
-            if not isinstance(state, dict) or state.get("levelSource") != "sysctl":
-                return False
-            record: dict[str, Any] = {
-                "schemaVersion": 1,
-                "source": "sysctl",
-                "writtenAt": round(self._clock(), 3),
-                "pid": os.getpid(),
-            }
-            record.update(_level_fields(state))
-            if record["pressure"] is None and record["availablePercent"] is None:
-                return False
-            directory = self.path.parent
-            _ensure_private_dir(directory, self._uid)
-            tmp = directory / f".{self.path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            try:
-                try:
-                    _write_all(fd, _dumps(record))
-                finally:
-                    os.close(fd)
-                os.replace(tmp, self.path)
-            finally:
-                with contextlib.suppress(FileNotFoundError):
-                    os.unlink(tmp)
-            return True
-        except (OSError, ValueError, TypeError) as exc:
-            _debug_once("record-write", exc)
-            return False
-
-    def read(self) -> Optional[dict]:
-        """{pressure, availablePercent, ramBytes, swapUsedBytes, swapTotalBytes, ageSeconds} or None."""
-        try:
-            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
-        except OSError:
-            return None
-        try:
-            info = os.fstat(fd)
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_uid != self._uid
-                or info.st_mode & 0o077
-                or info.st_size > LEVEL_FILE_MAX
-            ):
-                return None
-            data = os.read(fd, LEVEL_FILE_MAX + 1)
-            if len(data) > LEVEL_FILE_MAX:
-                return None
-            raw = json.loads(data.decode("utf-8"))
-        except (OSError, ValueError, RecursionError):
-            return None
-        finally:
-            os.close(fd)
-        if not isinstance(raw, dict) or raw.get("schemaVersion") != 1 or raw.get("source") != "sysctl":
-            return None
-        written = _number_in(raw.get("writtenAt"), 0, 1 << 40)
-        if written is None:
-            return None
-        age = self._clock() - written
-        if not -1.0 <= age <= self.max_age:  # stale, or written by a clock ahead of ours
-            return None
-        level = _level_fields(raw)
-        if level["pressure"] is None and level["availablePercent"] is None:
-            return None
-        level["ageSeconds"] = max(0.0, age)
-        return level
-
-
-def _level_fields(source: dict) -> dict[str, Any]:
-    pressure = _int_in(source.get("pressure"), 1, 4)
-    return {
-        "pressure": pressure if pressure in PRESSURE_LABEL else None,
-        "availablePercent": _int_in(source.get("availablePercent"), 0, 100),
-        "ramBytes": _int_in(source.get("ramBytes"), GiB // 4, 1 << 50),
-        "swapUsedBytes": _bytes_or_none(source.get("swapUsedBytes")),
-        "swapTotalBytes": _bytes_or_none(source.get("swapTotalBytes")),
-    }
-
-
-_MEMORY_PRESSURE = re.compile(r"System-wide memory free percentage:\s*(\d{1,3})%")
-
-
-class Probes:
-    """Read-only memory probes. Every failure becomes None; nothing here raises to callers.
-
-    background=True (the monitor): the slow probes (vm_stat, statvfs, ps, simctl) are refreshed on
-    short-lived daemon threads and a call returns the latest value at once, so the 1 Hz sampler
-    never waits on a subprocess. The CLI keeps the default, synchronous reads.
-
-    When neither the pressure level nor the availability sysctl answers (an agent sandbox), read()
-    falls back to `level_file` (a fresh LevelFile) and then, with memory_pressure=True, to
-    `memory_pressure -Q` for the availability alone. state['levelSource'] says which answered:
-    'sysctl', 'level-file', 'memory_pressure' or None. Both fallbacks are off unless asked for (the
-    CLI's Context turns them on; the monitor, which can read the sysctls, does not need them)."""
-
-    VM_STAT_EVERY = 5.0
-    VM_FREE_EVERY = 10.0
-    CONSUMERS_EVERY = 10.0
-    SIMULATORS_EVERY = 30.0
-    CLI_RETRY = 30.0
-
-    def __init__(
-        self,
-        *,
-        sysctl: Optional[Callable[[str, int], Optional[bytes]]] = None,
-        runner: Optional[Callable[..., Any]] = None,
-        statvfs: Optional[Callable[[str], Any]] = None,
-        clock: Optional[Callable[[], float]] = None,
-        wall: Optional[Callable[[], float]] = None,
-        vm_path: str = VM_PATH,
-        background: bool = False,
-        level_file: Optional[LevelFile] = None,
-        memory_pressure: bool = False,
-    ):
-        self._level_file = level_file
-        self._memory_pressure = memory_pressure
-        self._sysctl = sysctl if sysctl is not None else _ctypes_sysctl
-        self._runner = runner or subprocess.run
-        self._statvfs = statvfs or os.statvfs
-        self._clock = clock or time.monotonic
-        self._wall = wall or time.time
-        self._vm_path = vm_path
-        self._background = background
-        self._cache: dict[str, tuple[float, Any]] = {}
-        self._pending: set[str] = set()
-        self._pending_lock = threading.Lock()
-        self._grouped: Optional[tuple[Any, list[dict]]] = None  # (the ps rows it was built from, groups)
-        self._cli_failed: dict[str, float] = {}
-        self._ram: Optional[int] = None
-        self._page: Optional[int] = None
-
-    # -- sysctl ---------------------------------------------------------------------------
-    def _raw(self, name: str, size: int) -> Optional[bytes]:
-        try:
-            raw = self._sysctl(name, size)
-            return raw if isinstance(raw, (bytes, bytearray)) and raw else None
-        except Exception as exc:  # noqa: BLE001 - injected sysctl may raise anything; read as unknown
-            _debug_once("sysctl-read", exc)
-            return None
-
-    def _cli(self, name: str) -> Optional[str]:
-        now = self._clock()
-        failed = self._cli_failed.get(name)
-        if failed is not None and now - failed < self.CLI_RETRY:
-            return None
-        out = _run(self._runner, ["/usr/sbin/sysctl", "-n", name], 2.0)
-        if out is None or len(out) > 4096:
-            self._cli_failed[name] = now
-            return None
-        self._cli_failed.pop(name, None)
-        return out.strip()
-
-    def _int(self, name: str) -> Optional[int]:
-        raw = self._raw(name, 8)
-        if raw is not None and len(raw) in (4, 8):
-            return int.from_bytes(bytes(raw), sys.byteorder, signed=len(raw) == 4)
-        text = self._cli(name)
-        if text and re.fullmatch(r"-?\d{1,20}", text):
-            return int(text)
-        return None
-
-    def pressure(self) -> Optional[int]:
-        value = self._int("kern.memorystatus_vm_pressure_level")
-        return value if value in PRESSURE_LABEL else None
-
-    def available_percent(self) -> Optional[int]:
-        return _int_in(self._int("kern.memorystatus_level"), 0, 100)
-
-    def ram_bytes(self) -> Optional[int]:
-        if self._ram is None:
-            self._ram = _int_in(self._int("hw.memsize"), GiB // 4, 1 << 50)
-        return self._ram
-
-    def page_size(self) -> Optional[int]:
-        if self._page is None:
-            self._page = _int_in(self._int("hw.pagesize"), 4096, 65536)
-        return self._page
-
-    def swap(self) -> Optional[tuple[int, int]]:
-        raw = self._raw("vm.swapusage", 32)
-        if raw is not None:
-            try:
-                return parse_xsw_usage(bytes(raw))
-            except ValueError:
-                pass
-        text = self._cli("vm.swapusage")
-        if not text:
-            return None
-        try:
-            return parse_swapusage_text(text)
-        except ValueError:
-            return None
-
-    # -- cached slow probes -----------------------------------------------------------------
-    def _cached(self, key: str, every: float, fn: Callable[[], Any]) -> Any:
-        now = self._clock()
-        hit = self._cache.get(key)
-        if hit is not None and 0 <= now - hit[0] < every:
-            return hit[1]
-        if self._background:
-            self._refresh(key, fn)
-            return hit[1] if hit is not None else None  # the latest value; a fresh one follows
-        try:
-            value = fn()
-        except Exception as exc:  # noqa: BLE001 - a failing probe reads as unknown
-            _debug_once("probe-sync", exc)
-            value = None
-        self._cache[key] = (now, value)
-        return value
-
-    def _refresh(self, key: str, fn: Callable[[], Any]) -> None:
-        with self._pending_lock:
-            if key in self._pending:
-                return
-            self._pending.add(key)
-
-        def run() -> None:
-            try:
-                value = fn()
-            except Exception as exc:  # noqa: BLE001 - a failing probe reads as unknown
-                _debug_once("probe-bg", exc)
-                value = None
-            with self._pending_lock:
-                self._cache[key] = (self._clock(), value)
-                self._pending.discard(key)
-
-        try:
-            threading.Thread(target=run, name=f"mem-guard-{key}", daemon=True).start()
-        except RuntimeError as exc:
-            _debug_once("probe-thread", exc)
-            with self._pending_lock:
-                self._pending.discard(key)
-
-    def settle(self, timeout: float = 5.0) -> bool:
-        """Wait until no background refresh is in flight (tests and the first status read)."""
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            with self._pending_lock:
-                if not self._pending:
-                    return True
-            time.sleep(0.005)
-        return False
-
-    def vm_stat(self) -> Optional[dict]:
-        def read() -> Optional[dict]:
-            out = _run(self._runner, ["/usr/bin/vm_stat"], 2.0)
-            if out is None:
-                return None
-            fallback = None if _VM_PAGE.search(out) else self.page_size()
-            return parse_vm_stat(out, fallback)
-
-        return self._cached("vm_stat", self.VM_STAT_EVERY, read)
-
-    def vm_free(self) -> Optional[int]:
-        def read() -> Optional[int]:
-            for path in (self._vm_path, "/"):
-                try:
-                    info = self._statvfs(path)
-                    return int(info.f_bavail) * int(info.f_frsize)
-                except (OSError, ValueError, TypeError, AttributeError, OverflowError) as exc:
-                    _debug_once("statvfs", exc)
-                    continue
-            return None
-
-        return self._cached("vm_free", self.VM_FREE_EVERY, read)
-
-    def _ps_rows(self) -> Optional[list]:
-        out = _run(self._runner, ["/bin/ps", "-axo", "pid=,rss=,comm="], 2.0, env=_PS_ENV)
-        return parse_ps(out) if out is not None else None
-
-    def simulators(self) -> Optional[list[str]]:
-        def read() -> Optional[list[str]]:
-            out = _run(self._runner, ["/usr/bin/xcrun", "simctl", "list", "devices", "booted", "-j"], 5.0)
-            return parse_simctl_booted(out) if out is not None else None
-
-        return self._cached("simulators", self.SIMULATORS_EVERY, read)
-
-    def consumers(self, models: Optional[list] = None, gpu_alloc_bytes: Optional[int] = None) -> Optional[list]:
-        """Named consumer groups (ps at most every 10 s); None when ps cannot be read. The process
-        table is grouped once per ps read; each call only decorates the few group rows."""
-        try:
-            rows = self._cached("ps", self.CONSUMERS_EVERY, self._ps_rows)
-            if rows is None:
-                return None
-            grouped = self._grouped
-            if grouped is None or grouped[0] is not rows:
-                grouped = (rows, _group_rows(rows))
-                self._grouped = grouped
-            base = grouped[1]
-            sims = self.simulators() if any(row["group"] == "ios-simulator" for row in base) else None
-            return decorate_consumers(base, models=models, simulators=sims, gpu_alloc_bytes=gpu_alloc_bytes)
-        except Exception as exc:  # noqa: BLE001 - consumer listing failed; reads as unknown
-            _debug_once("consumers", exc)
-            return None
-
-    # -- one state ----------------------------------------------------------------------------
-    def read(self, gpu_alloc_bytes: Optional[int] = None) -> dict[str, Any]:
-        state: dict[str, Any] = dict.fromkeys(STATE_KEYS)
-        state["sampledAt"] = self._wall()
-
-        def safe(fn: Callable[[], Any]) -> Any:
-            try:
-                return fn()
-            except Exception as exc:  # noqa: BLE001 - a failing probe reads as unknown
-                _debug_once("probe-safe", exc)
-                return None
-
-        state["pressure"] = safe(self.pressure)
-        state["availablePercent"] = safe(self.available_percent)
-        state["levelSource"] = (
-            "sysctl" if state["pressure"] is not None or state["availablePercent"] is not None else None
-        )
-        state["ramBytes"] = safe(self.ram_bytes)
-        swap = safe(self.swap)
-        if swap:
-            state["swapTotalBytes"], state["swapUsedBytes"] = swap
-        if state["levelSource"] is None:
-            safe(lambda: self._fallback(state))
-        vm = safe(self.vm_stat)
-        if vm:
-            state["compressedBytes"] = vm.get("compressedBytes")
-            state["wiredBytes"] = vm.get("wiredBytes")
-            state["swapInBytes"] = vm.get("swapInBytes")
-            state["swapOutBytes"] = vm.get("swapOutBytes")
-            cached_vm = self._cache.get("vm_stat")
-            state["vmStatSampledAt"] = cached_vm[0] if cached_vm is not None else None
-        state["vmFreeBytes"] = safe(self.vm_free)
-        state["gpuAllocBytes"] = _bytes_or_none(gpu_alloc_bytes)
-        return state
-
-    def _fallback(self, state: dict) -> None:
-        """The sysctls were refused: a fresh level file first, then memory_pressure -Q."""
-        level = self._level_file.read() if self._level_file is not None else None
-        if level:
-            state["pressure"], state["availablePercent"] = level["pressure"], level["availablePercent"]
-            for key in ("ramBytes", "swapUsedBytes", "swapTotalBytes"):
-                if state.get(key) is None and level.get(key) is not None:
-                    state[key] = level[key]
-            state["levelSource"] = "level-file"
-            state["levelAgeSeconds"] = round(level["ageSeconds"], 1)
-            return
-        if self._memory_pressure:
-            percent = self._memory_pressure_percent()
-            if percent is not None:
-                state["availablePercent"] = percent
-                state["levelSource"] = "memory_pressure"
-
-    def _memory_pressure_percent(self) -> Optional[int]:
-        """`memory_pressure -Q` prints the same number as kern.memorystatus_level (checked 2026-09-27:
-        87% from both) and runs inside agent sandboxes. A failure backs off like the sysctl CLI."""
-        now = self._clock()
-        failed = self._cli_failed.get("memory_pressure")
-        if failed is not None and now - failed < self.CLI_RETRY:
-            return None
-        out = _run(self._runner, ["/usr/bin/memory_pressure", "-Q"], 2.0)
-        match = _MEMORY_PRESSURE.search(out or "")
-        if match is None:
-            self._cli_failed["memory_pressure"] = now
-            return None
-        self._cli_failed.pop("memory_pressure", None)
-        return _int_in(int(match.group(1)), 0, 100)
-
-
-# ---------------------------------------------------------------------------------------------
-# Classification
-
-
-@dataclasses.dataclass(frozen=True)
-class SwapEvidence:
-    """Two samples taken by one caller. A prior CLI status or level file cannot supply this."""
-
-    first: dict
-    second: dict
-    windowSeconds: float
-    ageSeconds: float
-
-
-def _swap_sample_eligible(state: Any, cfg: dict) -> bool:
-    """A kernel sample with ample signals; availability is not free physical bytes."""
-    if not isinstance(state, dict) or state.get("levelSource") != "sysctl":
-        return False
-    ram = _int_in(state.get("ramBytes"), 1, 1 << 52)
-    swap = _bytes_or_none(state.get("swapUsedBytes"))
-    avail = _number_in(state.get("availablePercent"), 0, 100)
-    vm_free = _bytes_or_none(state.get("vmFreeBytes"))
-    if (
-        _int_in(state.get("pressure"), 1, 4) != 1
-        or ram is None
-        or swap is None
-        or avail is None
-        or vm_free is None
-        or avail < max(SWAP_TREND_MIN_AVAILABLE_PERCENT, cfg["watch_available_percent"])
-        or vm_free < max(SWAP_TREND_MIN_VM_FREE_GIB, 2 * cfg["critical_vm_free_gib"]) * GiB
-    ):
-        return False
-    fraction = swap / ram
-    if not cfg["tight_swap_fraction"] <= fraction < cfg["critical_swap_fraction"]:
-        return False
-    return (
-        _bytes_or_none(state.get("swapInBytes")) is not None
-        and _bytes_or_none(state.get("swapOutBytes")) is not None
-        and _number_in(state.get("vmStatSampledAt"), 0, 1 << 40) is not None
-    )
-
-
-def _swap_only_tight(state: dict, cfg: dict) -> bool:
-    if not _swap_sample_eligible(state, cfg):
-        return False
-    # A concurrent pressure, availability, compressor or VM-space reason retains its own level.
-    without_swap = dict(state, swapUsedBytes=None)
-    return classify(without_swap, cfg)[0] in ("ok", "watch")
-
-
-def _quiet_swap_evidence(state: dict, cfg: dict, evidence: Any) -> bool:
-    if (
-        not isinstance(evidence, SwapEvidence)
-        or evidence.second is not state
-        or _number_in(evidence.windowSeconds, SWAP_TREND_MIN_SECONDS, SWAP_TREND_MAX_SECONDS) is None
-        or _number_in(evidence.ageSeconds, 0, SWAP_TREND_MAX_AGE_SECONDS) is None
-        or not _swap_sample_eligible(evidence.first, cfg)
-        or not _swap_only_tight(state, cfg)
-        or evidence.first["ramBytes"] != state["ramBytes"]
-        or state["vmStatSampledAt"] <= evidence.first["vmStatSampledAt"]
-    ):
-        return False
-    first, second = evidence.first, state
-    if second["swapUsedBytes"] > first["swapUsedBytes"]:
-        return False
-    swapins = second["swapInBytes"] - first["swapInBytes"]
-    swapouts = second["swapOutBytes"] - first["swapOutBytes"]
-    return 0 <= swapins <= SWAP_TREND_MAX_SWAPINS_BYTES and swapouts == 0
-
-
-def _rule_pressure(pressure: Optional[int], hits: dict) -> None:
-    if pressure == 4:
-        hits["critical"].append("macOS memory pressure: critical")
-    elif pressure == 2:
-        hits["tight"].append("macOS memory pressure: warning")
-
-
-def _rule_available(avail: Optional[float], cfg: dict, hits: dict) -> None:
-    if avail is not None:
-        text = f"only {avail:.0f}% of memory available"
-        if avail < cfg["critical_available_percent"]:
-            hits["critical"].append(text)
-        elif avail < cfg["tight_available_percent"]:
-            hits["tight"].append(text)
-        elif avail < cfg["watch_available_percent"]:
-            hits["watch"].append(text)
-
-
-def _rule_swap(
-    swap: Optional[int], ram: Optional[int], s: dict, cfg: dict, swap_evidence: Optional[SwapEvidence], hits: dict
-) -> None:
-    if swap is not None and ram:
-        fraction = swap / ram
-        text = f"swap {gb(swap)} ({fraction * 100:.0f}% of RAM)"
-        if fraction >= cfg["critical_swap_fraction"]:
-            hits["critical"].append(text)
-        elif fraction >= cfg["tight_swap_fraction"]:
-            if _quiet_swap_evidence(s, cfg, swap_evidence):
-                hits["watch"].append(text + " (no swap growth or swapouts during fresh confirmation)")
-            else:
-                hits["tight"].append(text)
-        elif fraction >= cfg["watch_swap_fraction"]:
-            hits["watch"].append(text)
-
-
-def _rule_compressor(
-    compressed: Optional[int],
-    ram: Optional[int],
-    pressure: Optional[int],
-    avail: Optional[float],
-    cfg: dict,
-    hits: dict,
-) -> None:
-    if compressed is not None and ram:
-        fraction = compressed / ram
-        text = f"compressor {gb(compressed)} ({fraction * 100:.0f}% of RAM)"
-        # Compressor occupancy lags: it stays high long after pressure has passed. On its own it
-        # raises the level only to watch; it counts toward tight when the kernel agrees memory is
-        # short (pressure warning or worse, or availability already below the watch threshold).
-        corroborated = (pressure is not None and pressure >= 2) or (
-            avail is not None and avail < cfg["watch_available_percent"]
-        )
-        if fraction >= cfg["tight_compressor_fraction"] and corroborated:
-            hits["tight"].append(text)
-        elif fraction >= cfg["tight_compressor_fraction"]:
-            hits["watch"].append(text)
-        elif fraction >= cfg["watch_compressor_fraction"]:
-            hits["watch"].append(text)
-
-
-def _rule_vm_free(vm_free: Optional[int], cfg: dict, hits: dict) -> None:
-    if vm_free is not None and vm_free < cfg["critical_vm_free_gib"] * GiB:
-        hits["critical"].append(f"VM volume has only {gb(vm_free)} free")
-
-
-def _source_reason(s: dict, level: str, reasons: list[str]) -> None:
-    source = s.get("levelSource")
-    if level != "unknown" and source == "level-file":
-        age = _number_in(s.get("levelAgeSeconds"), 0, 86400)
-        reasons.append(
-            "read from the monitor's level file"
-            + (f" ({age:.0f} s old)" if age is not None else "")
-            + ": this process cannot read the kernel's memory sysctls"
-        )
-    elif level != "unknown" and source == "memory_pressure":
-        reasons.append(
-            "availability from memory_pressure -Q: this process cannot read the kernel's "
-            "pressure level or swap (no fresh level file)"
-        )
-
-
-def classify(
-    state: Optional[dict], cfg: Optional[dict] = None, *, swap_evidence: Optional[SwapEvidence] = None
-) -> tuple[str, list[str]]:
-    """(level, reasons): ok < watch < tight < critical, or 'unknown' when neither the kernel's
-    pressure level nor its available percentage is readable. Missing inputs never raise the
-    level by themselves."""
-    cfg = _cfg(cfg)
-    s = state if isinstance(state, dict) else {}
-    pressure = _int_in(s.get("pressure"), 1, 4)
-    pressure = pressure if pressure in PRESSURE_LABEL else None
-    avail = _number_in(s.get("availablePercent"), 0, 100)
-    ram = _int_in(s.get("ramBytes"), 1, 1 << 52)
-    swap = _bytes_or_none(s.get("swapUsedBytes"))
-    compressed = _bytes_or_none(s.get("compressedBytes"))
-    vm_free = _bytes_or_none(s.get("vmFreeBytes"))
-    hits: dict[str, list[str]] = {"critical": [], "tight": [], "watch": []}
-
-    _rule_pressure(pressure, hits)
-    _rule_available(avail, cfg, hits)
-    _rule_swap(swap, ram, s, cfg, swap_evidence, hits)
-    _rule_compressor(compressed, ram, pressure, avail, cfg, hits)
-    _rule_vm_free(vm_free, cfg, hits)
-
-    level = next((name for name in ("critical", "tight", "watch") if hits[name]), "ok")
-    reasons = hits["critical"] + hits["tight"] + hits["watch"]
-    if pressure is None and avail is None:
-        level = "unknown"
-        reasons.insert(0, "memory state unknown: macOS pressure and availability unreadable")
-    reasons.extend(str(note) for note in cfg.get("notes") or [])
-    # Said last, so a refusal's first reason is still the memory reason itself.
-    _source_reason(s, level, reasons)
-    return level, reasons
-
-
-# ---------------------------------------------------------------------------------------------
-# Admission
-
-
-@dataclasses.dataclass(frozen=True)
-class Decision:
-    allowed: bool
-    level: str
-    reason: str
-    availableBytes: Optional[int]
-    kind: str = "light"
-    needBytes: int = 0
-    suggestion: Optional[str] = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
-
-
-def _kind_and_need(need_bytes: Any, kind: Optional[str]) -> tuple[str, int]:
-    need = _number_in(need_bytes, 0, float(1 << 50))
-    if need is None:
-        return "heavy", HEAVY_BYTES  # an unknown size is treated as heavy work
-    size = int(need)
-    derived = "heavy" if size >= HEAVY_BYTES else "light"
-    # An explicit kind wins only when it is stricter than the size implies.
-    return ("heavy" if kind == "heavy" else derived), size
-
-
-def admit(
-    need_bytes: Any,
-    kind: Optional[str] = None,
-    state: Optional[dict] = None,
-    cfg: Optional[dict] = None,
-    *,
-    swap_evidence: Optional[SwapEvidence] = None,
-) -> Decision:
-    """May this work start? Never raises: on any internal failure light work is admitted
-    (fail-open) and heavy work refused (fail-closed)."""
-    try:
-        return _admit(need_bytes, kind, state or {}, _cfg(cfg), swap_evidence)
-    except Exception as exc:  # noqa: BLE001 - admit() must never raise; fail-open light, fail-closed heavy
-        _debug_once("admit", exc)
-        k, need = ("heavy", HEAVY_BYTES)
-        try:
-            k, need = _kind_and_need(need_bytes, kind)
-        except Exception as exc:  # noqa: BLE001 - unclassifiable request keeps the heavy default (fail-closed)
-            _debug_once("admit-kind", exc)
-        if k == "light":
-            return Decision(True, "unknown", f"memory state unknown; light work ({gb(need)}) admitted", None, k, need)
-        return Decision(False, "unknown", f"memory state unknown; heavy work ({gb(need)}) refused", None, k, need)
-
-
-def _admit(
-    need_bytes: Any, kind: Optional[str], state: dict, cfg: dict, swap_evidence: Optional[SwapEvidence] = None
-) -> Decision:
-    k, need = _kind_and_need(need_bytes, kind)
-    level, reasons = classify(state, cfg, swap_evidence=swap_evidence)
-    ram = _int_in(state.get("ramBytes"), 1, 1 << 52)
-    percent = _number_in(state.get("availablePercent"), 0, 100)
-    available = int(percent * ram / 100) if percent is not None and ram else None
-    floor = max(cfg["floor_gib"] * GiB, cfg["floor_fraction"] * ram if ram else 0.0)
-    fits = available is not None and available - need >= floor
-    what = f"{k} work ({gb(need)})"
-    why = reasons[0] if reasons else level
-
-    def decide(allowed: bool, reason: str) -> Decision:
-        return Decision(allowed, level, reason, available, k, need)
-
-    def headroom() -> str:
-        return f"{gb(available)} available, {what} would leave {gb(max(0, available - need))} (floor {gb(floor)})"
-
-    if level == "critical":
-        return decide(False, f"memory is critical ({why}); {what} refused until it recovers")
-    if level == "tight":
-        if k == "heavy":
-            return decide(False, f"memory is tight ({why}); {what} refused")
-        if available is None:
-            return decide(True, f"memory is tight ({why}) and the available amount is unknown; {what} admitted")
-        if fits:
-            return decide(True, f"memory is tight ({why}) but {headroom()}; admitted")
-        return decide(False, f"memory is tight ({why}); {headroom()}; refused")
-    if level in ("watch", "unknown"):
-        prefix = "memory state unknown" if level == "unknown" else f"memory needs watching ({why})"
-        if k == "light":
-            return decide(True, f"{prefix}; {what} admitted")
-        if available is None:
-            return decide(False, f"{prefix}; {what} refused until memory can be measured")
-        if fits:
-            return decide(True, f"{prefix}; {headroom()}; admitted")
-        return decide(False, f"{prefix}; {headroom()}; refused")
-    # ok
-    if available is None:
-        if k == "light":
-            return decide(True, f"memory ok but the available amount is unknown; {what} admitted")
-        return decide(False, f"the available amount is unknown; {what} refused")
-    if fits:
-        return decide(True, f"memory ok; {headroom()}; admitted")
-    return decide(False, f"{headroom()}; refused")
 
 
 def check(
@@ -1470,186 +344,6 @@ def check(
             if tips:
                 decision = dataclasses.replace(decision, suggestion=tips[0])
     return decision
-
-
-# ---------------------------------------------------------------------------------------------
-# Journal
-
-
-class Journal:
-    """Append-only JSON lines (0600), rotated to `.1` at 1 MiB. Best effort: never raises."""
-
-    def __init__(self, path: os.PathLike, clock: Optional[Callable[[], float]] = None, max_bytes: int = JOURNAL_MAX):
-        self.path = Path(path)
-        self._clock = clock or time.time
-        self._max = max_bytes
-
-    def write(self, event: dict) -> bool:
-        try:
-            _ensure_private_dir(self.path.parent)
-            line = json.dumps({"at": round(self._clock(), 3), **event}, allow_nan=False, default=str)
-            try:
-                if os.lstat(self.path).st_size >= self._max:
-                    os.replace(self.path, str(self.path) + ".1")
-            except FileNotFoundError:
-                pass
-            fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-            try:
-                _write_all(fd, (line + "\n").encode("utf-8"))
-            finally:
-                os.close(fd)
-            return True
-        except (OSError, ValueError, TypeError) as exc:
-            _debug_once("journal-write", exc)
-            return False
-
-
-# ---------------------------------------------------------------------------------------------
-# Notifications
-
-
-_APPLESCRIPT = ("on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run")
-
-
-class OsascriptNotifier:
-    """macOS notification; title and body travel as argv to an `on run argv` script and are
-    never interpolated into AppleScript source."""
-
-    def __init__(self, runner: Optional[Callable[..., Any]] = None):
-        self._runner = runner or subprocess.run
-
-    @staticmethod
-    def _arg(text: str, limit: int) -> str:
-        # A leading dash could be read as an osascript option; strip it.
-        return _clean_text(text, limit).lstrip("- ") or "(no text)"
-
-    def __call__(self, title: str, body: str) -> bool:
-        args = ["/usr/bin/osascript"]
-        for line in _APPLESCRIPT:
-            args += ["-e", line]
-        args += [self._arg(title, 80), self._arg(body, 400)]
-        try:
-            self._runner(args, capture_output=True, text=True, timeout=5, check=False)
-            return True
-        except (OSError, subprocess.SubprocessError) as exc:
-            _debug_once("osascript", exc)
-            return False
-
-
-class BackgroundNotifier:
-    """Fire and forget: the wrapped notifier runs on a daemon thread, so a slow osascript (5 s
-    timeout) never blocks the monitor's sampler. At most two notifications are in flight."""
-
-    def __init__(self, notifier: Callable[[str, str], Any]):
-        self._notifier = notifier
-        self._slots = threading.BoundedSemaphore(2)
-
-    def __call__(self, title: str, body: str) -> bool:
-        if not self._slots.acquire(blocking=False):
-            return False
-
-        def run() -> None:
-            try:
-                self._notifier(title, body)
-            except Exception as exc:  # noqa: BLE001 - notifier is injected; never kill the worker thread
-                _debug_once("notify-worker", exc)
-            finally:
-                self._slots.release()
-
-        try:
-            threading.Thread(target=run, name="mem-guard-notify", daemon=True).start()
-            return True
-        except RuntimeError as exc:
-            _debug_once("notify-thread", exc)
-            self._slots.release()
-            return False
-
-
-# ---------------------------------------------------------------------------------------------
-# Pausable registry
-
-
-class RegistryError(Exception):
-    pass
-
-
-def _ensure_private_dir(path: Path, uid: Optional[int] = None) -> None:
-    os.makedirs(path, mode=0o700, exist_ok=True)
-    info = os.lstat(path)
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != (os.getuid() if uid is None else uid):
-        raise RegistryError(f"{path} is not a private directory owned by you")
-    if stat.S_IMODE(info.st_mode) != 0o700:
-        os.chmod(path, 0o700)
-
-
-def _read_small_json(
-    path: Any, limit: int, uid: int, *, dir_fd: Optional[int] = None, inode: Optional[list] = None
-) -> Any:
-    """A small regular JSON file owned by `uid`, or None (missing, symlink, oversize, invalid).
-    `inode`, when given, receives the file's inode number (to unlink exactly what was read)."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
-    except OSError:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_size > limit:
-            return None
-        if inode is not None:
-            inode.append(info.st_ino)
-        data = os.read(fd, limit + 1)
-        if len(data) > limit:
-            return None
-        return json.loads(data.decode("utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return None
-    finally:
-        os.close(fd)
-
-
-def _write_all(fd: int, data: bytes) -> None:
-    """os.write until every byte is written; a write that makes no progress (disk full) raises."""
-    view = memoryview(data)
-    while view:
-        written = os.write(fd, view)
-        if written <= 0:
-            raise OSError(errno.ENOSPC, "short write")
-        view = view[written:]
-
-
-def _dumps(obj: Any) -> bytes:
-    return json.dumps(obj, allow_nan=False, sort_keys=True).encode("utf-8")
-
-
-def _write_file(directory: Path, name: str, obj: Any, *, exclusive: bool) -> None:
-    """Write via a private temp file that is read back and compared before it is installed;
-    exclusive -> hard-link (fails if present), else os.replace. A short write (a full disk)
-    raises and leaves the old file in place."""
-    data = _dumps(obj)
-    tmp = directory / f".{name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
-    fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    try:
-        try:
-            _write_all(fd, data)
-            os.fsync(fd)
-            os.lseek(fd, 0, os.SEEK_SET)
-            back = b""
-            while len(back) <= len(data):
-                part = os.read(fd, len(data) + 1 - len(back))
-                if not part:
-                    break
-                back += part
-            if back != data:
-                raise OSError(errno.EIO, f"{name} did not read back as written")
-        finally:
-            os.close(fd)
-        if exclusive:
-            os.link(tmp, directory / name)
-        else:
-            os.replace(tmp, directory / name)
-    finally:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(tmp)
 
 
 _LSTART = r"[A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{1,2}:\d{2}:\d{2}\s+\d{4}"
@@ -1695,7 +389,6 @@ def same_start(recorded: Any, current: Any) -> bool:
 
 _TREE_ROW = re.compile(r"^\s*(\d{1,10})\s+(\d{1,10})\s+(\d{1,10})\s*$")
 _ENTRY_NAME = re.compile(r"^(\d{1,10})\.json$")
-_PID_MAX = (1 << 31) - 1
 
 
 def _valid_pid(pid: Any) -> int:
