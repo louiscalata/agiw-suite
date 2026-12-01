@@ -95,18 +95,18 @@ native HTML controls.
 
 | Component | Mounting and update contract |
 | --- | --- |
-| State frame | Add `.jk-state-frame` to a content container with an initially empty child `<span class="jk-state-frame-mark" aria-hidden="true"></span>`. Leave `data-state` unset before mounting. Call `setStateFrame(element, state)` with `queued`, `answering`, `done`, `error`, or `paused` and render a visible state word in the caller's content. Use the same element on updates so pausing preserves its current angle. |
+| State frame | Add `.jk-state-frame` to a content container with an initially empty child `<span class="jk-state-frame-mark" aria-hidden="true"></span>`. Leave `data-state` unset before mounting. Call `setStateFrame(element, state)` with `queued`, `answering`, `done`, `error`, or `paused` and render a visible state word in the caller's content. The frame uses a black surface to keep the white outline visible in both themes. |
 | Ledger row | Append `createLedgerRow(dl.ownerDocument, { label, value })` to a `<dl>`. Both fields are plain text. The helper creates a wrapping `div` with `dt` and `dd`. Set `--jk-ledger-columns` on the list to tune column sizing. The caller chooses which rows appear in compact layouts. |
 | Device band | Mount `.jk-device-band` around endpoint labels, decorative `.jk-device-band-wire` spans with `aria-hidden="true"`, a `.jk-device-band-link` span with the link name, and a status span with `data-jk-band-status`. Call `setDeviceBand(element, { status, paused })` with visible status text and an optional boolean for the dashed link. Labels can truncate visually on narrow surfaces. |
 | Thumb bar | Mount a labelled `<nav class="jk-thumb-bar">` with native buttons or links. Call `setThumbBarCurrent(nav, item)` with a destination element, or `null` to clear selection. The caller handles activation, focus changes and any dialog behavior. The bar stays at the bottom of its scroll container and allows for the bottom safe area. |
 
-The thin gray queued frame switches to a white border that fills to a 60/40
-white/green split, then rotates once every 2.4 seconds. Done and Error use
-green and red borders with white corner marks. Paused holds the current
-frame, adds a dashed outline and shows a white pause mark. Entering Paused
-directly uses a fixed split. Reduced motion shows a static split throughout.
-Forced colors use system colors and preserve the visible marks and dashed
-Paused border. The palette and timing are generated from `tokens.json`.
+Queued uses a 0.75 px white outline at 50% opacity. The lab labels Answering
+`A · breathing` and shows a 1.5 px white outline that fades from 95% to 50%
+and back every 2.8 seconds with ease-in-out timing. Done uses green with a
+white ✓, Error uses red with a white ✕, and Paused holds a bright dashed
+white outline with a white ‖. Reduced motion keeps the Answering outline
+still and bright. Forced colors use system colors and preserve the marks and
+dashed Paused outline. The palette and timing are generated from `tokens.json`.
 
 The lab maps Idle to the queued frame and uses three preview aspect ratios.
 The Flip6 cover is 720 × 748 px, Fold 8 outer is 555 × 876 dp, and Fold 8

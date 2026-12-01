@@ -33,11 +33,12 @@ ${dark}
   --j-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
 ${tokens.variants.web.typeScalePx.map((size, i) => `  --j-web-size-${i + 1}: ${size}px;`).join('\n')}
   --j-frame-queued: ${tokens.stateFrame.queued};
+  --j-frame-bright: ${tokens.stateFrame.bright};
   --j-frame-green: ${tokens.stateFrame.green};
   --j-frame-red: ${tokens.stateFrame.red};
   --j-frame-ink: ${tokens.stateFrame.ink};
-  --j-frame-fill: ${tokens.stateFrame.fillMs}ms;
-  --j-frame-turn: ${tokens.stateFrame.turnMs}ms;
+  --j-frame-surface: ${tokens.stateFrame.surface};
+  --j-frame-breathe: ${tokens.stateFrame.breatheMs}ms;
   --j-motion: ${tokens.interaction.motion};
   --j-thumb-bar: ${tokens.interaction.thumbBar};
   --j-inspector-min: ${tokens.interaction.inspectorMin};

@@ -62,12 +62,13 @@
   --j-web-size-4: 20px;
   --j-web-size-5: 28px;
   --j-web-size-6: 28px;
-  --j-frame-queued: #767676;
+  --j-frame-queued: rgb(255 255 255 / 50%);
+  --j-frame-bright: rgb(255 255 255 / 95%);
   --j-frame-green: #007A36;
   --j-frame-red: #B52222;
   --j-frame-ink: #FFFFFF;
-  --j-frame-fill: 300ms;
-  --j-frame-turn: 2400ms;
+  --j-frame-surface: #000000;
+  --j-frame-breathe: 2800ms;
   --j-motion: 0ms;
   --j-thumb-bar: 56px;
   --j-inspector-min: 340px;

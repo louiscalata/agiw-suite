@@ -13,7 +13,7 @@ import { runInNewContext } from 'node:vm';
 import { applyTheme, escapeHtml, nextIndex, pipelineMarkup, readThemeChoice } from './jaryo/behavior.mjs';
 import { checkKit, contrastRatio } from './jaryo/contract.mjs';
 import { parseArgs, run } from './jaryo/cli.mjs';
-import { installKit, kitRoot } from './jaryo/install.mjs';
+import { installKit, KIT_FILES, kitRoot } from './jaryo/install.mjs';
 import { frameMessage, handleMessage, readFrames } from './jaryo/mcp.mjs';
 import { resolveTheme } from './jaryo/theme.mjs';
 
@@ -164,6 +164,14 @@ test('javascript files parse', () => {
     const result = spawnSync(process.execPath, ['--check', join(repo, file)], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
   }
+});
+
+test('the install manifest includes every kit module', () => {
+  const modules = fs.readdirSync(kit, { recursive: true })
+    .filter((file) => /\.m?js$/.test(file))
+    .map((file) => file.split(path.sep).join('/'))
+    .sort();
+  assert.deepEqual(KIT_FILES.filter((file) => /\.m?js$/.test(file)).sort(), modules);
 });
 
 test('a fresh install serves the pipeline page', async () => {
