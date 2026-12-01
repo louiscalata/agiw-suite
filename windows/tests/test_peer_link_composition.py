@@ -3,6 +3,7 @@
 Set AGIW_PEER_LINK_PROPOSAL_DIR to a checkout of the published peer-link
 proposal. Its native test guard is imported only in a fresh child process.
 """
+
 import os
 import re
 import shutil
@@ -18,7 +19,7 @@ _TEST_KEY_PARENT = r"Software\AGIW-test"
 _OWNED_KEY = re.compile(r"Software\\AGIW-test\\[0-9a-f]{32}\Z")
 
 
-_CHILD_SOURCE = textwrap.dedent(r'''
+_CHILD_SOURCE = textwrap.dedent(r"""
     import json
     import os
     from pathlib import Path
@@ -210,12 +211,13 @@ _CHILD_SOURCE = textwrap.dedent(r'''
         # AGIW-test parent, preserving another test run's children or values.
         fixture.tearDownModule()
     raise SystemExit(0 if result.wasSuccessful() else 1)
-''')
+""")
 
 
 def _real_registry_key_exists():
     """Parent-only, read-only production-key presence check."""
     import winreg
+
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\AGIW", 0, winreg.KEY_READ):
             return True
@@ -259,9 +261,21 @@ def _run_proposal_child(proposal, windows, namespace, *, mode="composition", tim
             script = root / "composition.py"
             script.write_text(_CHILD_SOURCE, encoding="utf-8", newline="\n")
             return subprocess.run(
-                [sys.executable, "-I", "-B", str(script), str(copied), str(windows),
-                 str(root / "state"), namespace, mode],
-                cwd=root, capture_output=True, text=True, timeout=timeout,
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(script),
+                    str(copied),
+                    str(windows),
+                    str(root / "state"),
+                    namespace,
+                    mode,
+                ],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
     finally:
@@ -273,20 +287,26 @@ def _run_proposal_child(proposal, windows, namespace, *, mode="composition", tim
 
 class RegistryCleanupBounds(unittest.TestCase):
     def test_refuses_production_parent_sibling_and_non_uuid_cleanup_roots(self):
-        for namespace in (r"Software\AGIW", r"Software\AGIW\PeerLink",
-                          _TEST_KEY_PARENT, _TEST_KEY_PARENT + "\\not-a-uuid",
-                          _TEST_KEY_PARENT + "\\" + "a" * 32 + "\\child",
-                          "Software\\Other\\" + "a" * 32, None):
+        for namespace in (
+            r"Software\AGIW",
+            r"Software\AGIW\PeerLink",
+            _TEST_KEY_PARENT,
+            _TEST_KEY_PARENT + "\\not-a-uuid",
+            _TEST_KEY_PARENT + "\\" + "a" * 32 + "\\child",
+            "Software\\Other\\" + "a" * 32,
+            None,
+        ):
             with self.subTest(namespace=namespace), self.assertRaises(ValueError):
                 _remove_owned_registry_tree(namespace)
 
 
-@unittest.skipUnless(os.name == "nt" and os.environ.get("AGIW_PEER_LINK_PROPOSAL_DIR"),
-                     "set AGIW_PEER_LINK_PROPOSAL_DIR for native published-proposal composition")
+@unittest.skipUnless(
+    os.name == "nt" and os.environ.get("AGIW_PEER_LINK_PROPOSAL_DIR"),
+    "set AGIW_PEER_LINK_PROPOSAL_DIR for native published-proposal composition",
+)
 class PeerLinkReaderComposition(unittest.TestCase):
     def setUp(self):
-        self.assertFalse(_real_registry_key_exists(),
-                         "composition requires real HKCU\\Software\\AGIW to be absent")
+        self.assertFalse(_real_registry_key_exists(), "composition requires real HKCU\\Software\\AGIW to be absent")
         self.addCleanup(self.assert_production_absent)
         self.proposal = Path(os.environ["AGIW_PEER_LINK_PROPOSAL_DIR"]).resolve()
         for name in ("peer_link.py", "test_peer_link.py"):
@@ -296,31 +316,29 @@ class PeerLinkReaderComposition(unittest.TestCase):
         self.assert_namespace_absent(self.namespace)
 
     def assert_production_absent(self):
-        self.assertFalse(_real_registry_key_exists(),
-                         "composition must leave real HKCU\\Software\\AGIW absent")
+        self.assertFalse(_real_registry_key_exists(), "composition must leave real HKCU\\Software\\AGIW absent")
 
     def assert_namespace_absent(self, namespace):
         import winreg
+
         with self.assertRaises(FileNotFoundError):
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, namespace, 0, winreg.KEY_READ):
                 pass
 
     def test_abrupt_child_exit_cleans_owned_root_and_preserves_other_test_data(self):
         import winreg
+
         sibling = _TEST_KEY_PARENT + "\\" + uuid.uuid4().hex
         sentinel = "composition-" + uuid.uuid4().hex
         self.assert_namespace_absent(sibling)
         parent_value_set = False
         try:
-            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, sibling, 0,
-                                    winreg.KEY_SET_VALUE) as key:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, sibling, 0, winreg.KEY_SET_VALUE) as key:
                 winreg.SetValueEx(key, sentinel, 0, winreg.REG_SZ, "sibling owned by this regression")
-            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _TEST_KEY_PARENT, 0,
-                                    winreg.KEY_SET_VALUE) as key:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _TEST_KEY_PARENT, 0, winreg.KEY_SET_VALUE) as key:
                 winreg.SetValueEx(key, sentinel, 0, winreg.REG_SZ, "parent value owned by this regression")
                 parent_value_set = True
-            child = _run_proposal_child(self.proposal, self.windows, self.namespace,
-                                       mode="abrupt-exit")
+            child = _run_proposal_child(self.proposal, self.windows, self.namespace, mode="abrupt-exit")
             self.assertEqual(child.returncode, 23, child.stdout + child.stderr)
             self.assertIn("paired native generations below " + self.namespace, child.stdout)
             self.assert_namespace_absent(self.namespace)
@@ -333,14 +351,12 @@ class PeerLinkReaderComposition(unittest.TestCase):
                 _remove_owned_registry_tree(sibling)
             finally:
                 if parent_value_set:
-                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _TEST_KEY_PARENT, 0,
-                                        winreg.KEY_SET_VALUE) as key:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _TEST_KEY_PARENT, 0, winreg.KEY_SET_VALUE) as key:
                         winreg.DeleteValue(key, sentinel)
 
     def test_real_pairing_atomic_snapshot_reopen_and_expiry(self):
         child = _run_proposal_child(self.proposal, self.windows, self.namespace)
-        self.assertEqual(child.returncode, 0,
-                         "isolated native composition failed:\n" + child.stdout + child.stderr)
+        self.assertEqual(child.returncode, 0, "isolated native composition failed:\n" + child.stdout + child.stderr)
         self.assertNotIn("Exception in thread", child.stderr)
         self.assertNotIn("ResourceWarning", child.stderr)
         self.assert_namespace_absent(self.namespace)

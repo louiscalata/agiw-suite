@@ -1,4 +1,5 @@
 """End to end: fake llama-server lanes on real sockets -> collector -> store -> HTTP + SSE."""
+
 import http.client
 import io
 import json
@@ -27,15 +28,25 @@ def lane_server(model, state):
             pass
 
         def do_GET(self):
-            body = {"/health": {"status": "ok"}, "/v1/models": {"data": [{"id": model}]},
-                    "/slots": [{"id": 0, "is_processing": state["busy"], "n_ctx": 8192,
-                                "next_token": [{"n_decoded": 4 if state["busy"] else 0}]},
-                               {"id": 1, "is_processing": False, "n_ctx": 8192}]}.get(self.path)
+            body = {
+                "/health": {"status": "ok"},
+                "/v1/models": {"data": [{"id": model}]},
+                "/slots": [
+                    {
+                        "id": 0,
+                        "is_processing": state["busy"],
+                        "n_ctx": 8192,
+                        "next_token": [{"n_decoded": 4 if state["busy"] else 0}],
+                    },
+                    {"id": 1, "is_processing": False, "n_ctx": 8192},
+                ],
+            }.get(self.path)
             payload = json.dumps(body).encode()
             self.send_response(200 if body is not None else 404)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
+
     server = ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
@@ -45,14 +56,15 @@ class HistoryRegression(unittest.TestCase):
     def test_recovery_fixture_imports_transitive_runtime_dependencies_without_sockets(self):
         """Exercise the recovery copy inventory without launching its observer."""
         import subprocess
-        replay = ObserverRecovery('test_source_change_exits_for_reload')
-        with mock.patch.object(socket, 'socket') as socket_factory:
+
+        replay = ObserverRecovery("test_source_change_exits_for_reload")
+        with mock.patch.object(socket, "socket") as socket_factory:
             reserved = socket_factory.return_value.__enter__.return_value
-            reserved.getsockname.return_value = ('127.0.0.1', 12345)
+            reserved.getsockname.return_value = ("127.0.0.1", 12345)
             replay.setUp()
             self.addCleanup(replay.tearDown)
             socket_factory.assert_called_once_with()
-            reserved.bind.assert_called_once_with(('127.0.0.1', 0))
+            reserved.bind.assert_called_once_with(("127.0.0.1", 0))
         code = """
 import json
 from pathlib import Path
@@ -70,14 +82,19 @@ print(json.dumps({'server': str(Path(agiw_win.server.__file__).resolve()),
                   'fast_check': str(Path(eci_fast_check.__file__).resolve()),
                   'schema': Path(eci_fast_check.__file__).with_name('eci_fast_check.schema.json').is_file()}))
 """
-        result = subprocess.run([sys.executable, '-I', '-B', '-c', code, str(replay.install)],
-                                cwd=replay.install, stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True, timeout=30)
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", code, str(replay.install)],
+            cwd=replay.install,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         installed = json.loads(result.stdout)
-        self.assertEqual(installed['server'], str((replay.install / 'agiw_win/server.py').resolve()))
-        self.assertEqual(installed['fast_check'], str((replay.install / 'eci_fast_check.py').resolve()))
-        self.assertTrue(installed['schema'])
+        self.assertEqual(installed["server"], str((replay.install / "agiw_win/server.py").resolve()))
+        self.assertEqual(installed["fast_check"], str((replay.install / "eci_fast_check.py").resolve()))
+        self.assertTrue(installed["schema"])
 
     def test_lan_clock_contract_body_without_socket_transport(self):
         """Replay the unchanged five-case assertion body through the real collector.
@@ -85,57 +102,111 @@ print(json.dumps({'server': str(Path(agiw_win.server.__file__).resolve()),
         This supplements, rather than skips or substitutes for, EndToEnd's socket
         test. Only lane acquisition and platform adapters are local fixtures.
         """
-        replay = EndToEnd('test_linked_share_retains_only_a_current_lan_failure_on_its_own_clock')
+        replay = EndToEnd("test_linked_share_retains_only_a_current_lan_failure_on_its_own_clock")
         with tempfile.TemporaryDirectory() as directory:
             replay.tmp = mock.Mock(name=directory)
             replay.tmp.name = directory
             share = Path(directory)
-            (share / 'windows-llm-pipeline').mkdir()
-            (share / 'windows-llm-pipeline' / 'config.json').write_text(json.dumps({'runtime': {'lanes': {
-                'fast': {'port': 1235, 'alias': 'openai/gpt-oss-20b', 'device': 'CUDA0'},
-                'deep': {'port': 1236, 'alias': 'qwen3.8-27b', 'device': 'none'}}}}))
-            (share / 'llm-lab').mkdir()
-            (share / 'llm-lab' / 'config.json').write_text('{}')
+            (share / "windows-llm-pipeline").mkdir()
+            (share / "windows-llm-pipeline" / "config.json").write_text(
+                json.dumps(
+                    {
+                        "runtime": {
+                            "lanes": {
+                                "fast": {"port": 1235, "alias": "openai/gpt-oss-20b", "device": "CUDA0"},
+                                "deep": {"port": 1236, "alias": "qwen3.8-27b", "device": "none"},
+                            }
+                        }
+                    }
+                )
+            )
+            (share / "llm-lab").mkdir()
+            (share / "llm-lab" / "config.json").write_text("{}")
             gib = 2**30
-            replay.collector = Collector(share, share/'bin', build={}, notification_fn=lambda: 5,
-                gpu_fn=lambda: ([], probes._source('pc-gpu','GPU','unavailable','Fixture')),
-                adapters_fn=lambda: [], runs_root=share/'runs',
-                lane_processes=mock.Mock(sample=lambda ports: ({lane: dict(owner='agiw',ownerKnown=True,pid=77,created=1) for lane in ports.values()},
-                    [], dict(id='lane-processes',state='live',ageSeconds=0))),
-                memory_fn=lambda: probes.memory_block(lambda: dict(totalPhys=64*gib,availPhys=32*gib,commitLimit=80*gib,commitAvail=50*gib)))
+            replay.collector = Collector(
+                share,
+                share / "bin",
+                build={},
+                notification_fn=lambda: 5,
+                gpu_fn=lambda: ([], probes._source("pc-gpu", "GPU", "unavailable", "Fixture")),
+                adapters_fn=lambda: [],
+                runs_root=share / "runs",
+                lane_processes=mock.Mock(
+                    sample=lambda ports: (
+                        {lane: dict(owner="agiw", ownerKnown=True, pid=77, created=1) for lane in ports.values()},
+                        [],
+                        dict(id="lane-processes", state="live", ageSeconds=0),
+                    )
+                ),
+                memory_fn=lambda: probes.memory_block(
+                    lambda: dict(totalPhys=64 * gib, availPhys=32 * gib, commitLimit=80 * gib, commitAvail=50 * gib)
+                ),
+            )
+
             def lane(spec, now):
                 def fetch(url, *_):
-                    return {'status':'ok'} if url.endswith('/health') else {'data':[{'id':spec['alias']}]} if url.endswith('/v1/models') else [{'id':0,'is_processing':False},{'id':1,'is_processing':False}]
-                return {**probes.probe_lane(spec,fetch),'ageSeconds':0}
+                    return (
+                        {"status": "ok"}
+                        if url.endswith("/health")
+                        else {"data": [{"id": spec["alias"]}]}
+                        if url.endswith("/v1/models")
+                        else [{"id": 0, "is_processing": False}, {"id": 1, "is_processing": False}]
+                    )
+
+                return {**probes.probe_lane(spec, fetch), "ageSeconds": 0}
+
             try:
-                with mock.patch.object(replay.collector,'_lane',side_effect=lane):
+                with mock.patch.object(replay.collector, "_lane", side_effect=lane):
                     replay.test_linked_share_retains_only_a_current_lan_failure_on_its_own_clock()
             finally:
                 replay.collector.close()
 
     def test_history_loaded_count_requires_complete_fresh_residency(self):
         store = SnapshotStore()
-        base = {"sampledAt": "2026-10-17T12:00:00Z", "sources": [], "models": [
-            {"host": "windows", "id": "fast", "name": "Fast", "state": "unknown",
-             "loaded": None, "ageSeconds": 0.2},
-            {"host": "windows", "id": "deep", "name": "Deep", "state": "unknown",
-             "loaded": None, "ageSeconds": 0.2},
-        ]}
+        base = {
+            "sampledAt": "2026-10-17T12:00:00Z",
+            "sources": [],
+            "models": [
+                {
+                    "host": "windows",
+                    "id": "fast",
+                    "name": "Fast",
+                    "state": "unknown",
+                    "loaded": None,
+                    "ageSeconds": 0.2,
+                },
+                {
+                    "host": "windows",
+                    "id": "deep",
+                    "name": "Deep",
+                    "state": "unknown",
+                    "loaded": None,
+                    "ageSeconds": 0.2,
+                },
+            ],
+        }
         store.publish(base)
         self.assertIsNone(store.read()["history"][-1]["loaded"])
 
-        known = {**base, "sampledAt": "2026-10-17T12:00:01Z", "models": [
-            {"host": "windows", "id": "fast", "name": "Fast", "state": "idle",
-             "loaded": True, "ageSeconds": 0.2},
-            {"host": "windows", "id": "deep", "name": "Deep", "state": "idle",
-             "loaded": False, "ageSeconds": 0.2},
-        ]}
+        known = {
+            **base,
+            "sampledAt": "2026-10-17T12:00:01Z",
+            "models": [
+                {"host": "windows", "id": "fast", "name": "Fast", "state": "idle", "loaded": True, "ageSeconds": 0.2},
+                {"host": "windows", "id": "deep", "name": "Deep", "state": "idle", "loaded": False, "ageSeconds": 0.2},
+            ],
+        }
         store.publish(known)
         self.assertEqual(store.read()["history"][-1]["loaded"], 1)
 
-        stale = {**known, "sampledAt": "2026-10-17T12:00:02Z", "models": [
-            known["models"][0], {**known["models"][1], "ageSeconds": LANE_FRESH_SECONDS + 1.0},
-        ]}
+        stale = {
+            **known,
+            "sampledAt": "2026-10-17T12:00:02Z",
+            "models": [
+                known["models"][0],
+                {**known["models"][1], "ageSeconds": LANE_FRESH_SECONDS + 1.0},
+            ],
+        }
         store.publish(stale)
         self.assertIsNone(store.read()["history"][-1]["loaded"])
 
@@ -161,20 +232,41 @@ class EndToEnd(unittest.TestCase):
     def write_mac_presence(self, host, observed, models, **fields):
         share = Path(self.tmp.name)
         target = probes.peer_dir(share) / f"{host}.json"
-        probes.write_json_atomic(target, {"schemaVersion": 1, "kind": "agiw-peer", "host": host,
-            "platform": "macos", "observedUnix": observed, "models": models, **fields},
-            probes.PEER_MAX_BYTES, stop_at=share)
+        probes.write_json_atomic(
+            target,
+            {
+                "schemaVersion": 1,
+                "kind": "agiw-peer",
+                "host": host,
+                "platform": "macos",
+                "observedUnix": observed,
+                "models": models,
+                **fields,
+            },
+            probes.PEER_MAX_BYTES,
+            stop_at=share,
+        )
 
     def set_mac_result(self, observed, **fields):
-        result = {"state": "unreachable", "observedAt": observed, "name": "ConfiguredMac",
-                  "models": [], "loadedCount": None, "detail": "Test LAN refusal", "reason": "refused",
-                  "address": None, "latencyMs": None, **fields}
+        result = {
+            "state": "unreachable",
+            "observedAt": observed,
+            "name": "ConfiguredMac",
+            "models": [],
+            "loadedCount": None,
+            "detail": "Test LAN refusal",
+            "reason": "refused",
+            "address": None,
+            "latencyMs": None,
+            **fields,
+        }
         self.collector.mac_lan_observation = result
 
     def assert_local_readings_preserved(self, snapshot):
         self.assertEqual(snapshot["host"], "windows")
-        self.assertEqual({m["id"]: m["state"] for m in snapshot["models"]},
-                         {"openai/gpt-oss-20b": "idle", "qwen3.8-27b": "idle"})
+        self.assertEqual(
+            {m["id"]: m["state"] for m in snapshot["models"]}, {"openai/gpt-oss-20b": "idle", "qwen3.8-27b": "idle"}
+        )
         self.assertEqual((snapshot["memory"]["level"], snapshot["share"]["state"]), ("ok", "ready"))
         sources = {s["id"]: s["state"] for s in snapshot["sources"]}
         self.assertEqual((sources["llama-slots"], sources["lane-inventory"]), ("live", "live"))
@@ -203,18 +295,32 @@ class EndToEnd(unittest.TestCase):
                 source = next(s for s in snapshot["sources"] if s["id"] == "mac-peer")
                 self.assertEqual(source["state"], "error" if current else "unavailable")
                 observed_age = now - (now - age)
-                self.assertEqual(source["ageSeconds"], max(0.0, observed_age) if current else observed_age,
-                                 "the independent LAN source must keep its own clock")
-                self.assertEqual(source, {
-                    "id": "mac-peer", "label": "Mac LAN observation",
-                    "state": "error" if current else "unavailable",
-                    "ageSeconds": max(0.0, observed_age) if current else observed_age,
-                    "detail": ("Mac LM Studio LAN check failed (refused); cause unknown" if current
-                               else "Mac LM Studio LAN reachability unknown")},
-                    "share composition must retain the entire independent LAN source")
-                self.assertEqual(probes.pc_status(snapshot)["limitations"],
-                                 ["mac LM Studio LAN check failed (refused); cause unknown"] if current else
-                                 ["mac LM Studio LAN reachability unknown"])
+                self.assertEqual(
+                    source["ageSeconds"],
+                    max(0.0, observed_age) if current else observed_age,
+                    "the independent LAN source must keep its own clock",
+                )
+                self.assertEqual(
+                    source,
+                    {
+                        "id": "mac-peer",
+                        "label": "Mac LAN observation",
+                        "state": "error" if current else "unavailable",
+                        "ageSeconds": max(0.0, observed_age) if current else observed_age,
+                        "detail": (
+                            "Mac LM Studio LAN check failed (refused); cause unknown"
+                            if current
+                            else "Mac LM Studio LAN reachability unknown"
+                        ),
+                    },
+                    "share composition must retain the entire independent LAN source",
+                )
+                self.assertEqual(
+                    probes.pc_status(snapshot)["limitations"],
+                    ["mac LM Studio LAN check failed (refused); cause unknown"]
+                    if current
+                    else ["mac LM Studio LAN reachability unknown"],
+                )
 
     def setUp(self):
         self.fast_state, self.deep_state = {"busy": False}, {"busy": False}
@@ -223,25 +329,67 @@ class EndToEnd(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         share = Path(self.tmp.name)
         (share / "windows-llm-pipeline").mkdir()
-        (share / "windows-llm-pipeline" / "config.json").write_text(json.dumps({"runtime": {"lanes": {
-            "fast": {"port": self.fast.server_address[1], "alias": "openai/gpt-oss-20b", "device": "CUDA0"},
-            "deep": {"port": self.deep.server_address[1], "alias": "qwen3.8-27b", "device": "none"}}}}))
+        (share / "windows-llm-pipeline" / "config.json").write_text(
+            json.dumps(
+                {
+                    "runtime": {
+                        "lanes": {
+                            "fast": {
+                                "port": self.fast.server_address[1],
+                                "alias": "openai/gpt-oss-20b",
+                                "device": "CUDA0",
+                            },
+                            "deep": {"port": self.deep.server_address[1], "alias": "qwen3.8-27b", "device": "none"},
+                        }
+                    }
+                }
+            )
+        )
         (share / "llm-lab").mkdir()
         (share / "llm-lab" / "config.json").write_text("{}")
-        gib = 2 ** 30
+        gib = 2**30
         self.collector = Collector(
-            share, share / "bin", lane_interval=0.05, lane_wait=3.0, runs_root=share / "code-runs",
-            lane_processes=mock.Mock(sample=lambda ports: (
-                {lane: {"owner": "agiw", "ownerKnown": True, "pid": 77, "created": 1,
-                        "name": "llama-server"} for lane in ports.values()},
-                [], {"id": "lane-processes", "label": "Lane processes", "state": "live",
-                     "ageSeconds": 0.0, "detail": "fixture lane owner"})),
-            gpu_fn=lambda: ([{"index": 0, "name": "RTX", "utilizationPercent": 10.0, "memoryUsedMiB": 100.0,
-                              "memoryTotalMiB": 12288.0, "temperatureC": 40.0, "powerW": 50.0, "vendor": "nvidia"}],
-                            probes._source("pc-gpu", "PC GPU", "live", "ok")),
+            share,
+            share / "bin",
+            lane_interval=0.05,
+            lane_wait=3.0,
+            runs_root=share / "code-runs",
+            lane_processes=mock.Mock(
+                sample=lambda ports: (
+                    {
+                        lane: {"owner": "agiw", "ownerKnown": True, "pid": 77, "created": 1, "name": "llama-server"}
+                        for lane in ports.values()
+                    },
+                    [],
+                    {
+                        "id": "lane-processes",
+                        "label": "Lane processes",
+                        "state": "live",
+                        "ageSeconds": 0.0,
+                        "detail": "fixture lane owner",
+                    },
+                )
+            ),
+            gpu_fn=lambda: (
+                [
+                    {
+                        "index": 0,
+                        "name": "RTX",
+                        "utilizationPercent": 10.0,
+                        "memoryUsedMiB": 100.0,
+                        "memoryTotalMiB": 12288.0,
+                        "temperatureC": 40.0,
+                        "powerW": 50.0,
+                        "vendor": "nvidia",
+                    }
+                ],
+                probes._source("pc-gpu", "PC GPU", "live", "ok"),
+            ),
             adapters_fn=lambda: [{"name": "AMD Radeon RX 5700 XT", "memoryBytes": 8 * gib}],
-            memory_fn=lambda: probes.memory_block(lambda: {"totalPhys": 64 * gib, "availPhys": 32 * gib,
-                                                           "commitLimit": 80 * gib, "commitAvail": 50 * gib}))
+            memory_fn=lambda: probes.memory_block(
+                lambda: {"totalPhys": 64 * gib, "availPhys": 32 * gib, "commitLimit": 80 * gib, "commitAvail": 50 * gib}
+            ),
+        )
         self.store = SnapshotStore()
         self.server = MonitorServer(("127.0.0.1", 0), self.store, find_web_root(Path(__file__).resolve().parents[1]))
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
@@ -274,8 +422,9 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data["host"], "windows")
         self.assertTrue(data["activityKnown"])
-        self.assertEqual({m["id"]: m["state"] for m in data["models"]},
-                         {"openai/gpt-oss-20b": "idle", "qwen3.8-27b": "idle"})
+        self.assertEqual(
+            {m["id"]: m["state"] for m in data["models"]}, {"openai/gpt-oss-20b": "idle", "qwen3.8-27b": "idle"}
+        )
         worker = data["windowsWorker"]
         self.assertEqual(worker["state"], "advertised")
         self.assertEqual(worker["lanes"]["fast"]["slotsTotal"], 2)
@@ -299,9 +448,11 @@ class EndToEnd(unittest.TestCase):
             with mock.patch.object(observer_server, "attach"):
                 sample(self.store, self.collector, stop)
             output = io.StringIO()
-            with mock.patch.object(observer_server, "Collector", return_value=self.collector), \
-                    mock.patch.object(observer_server.winsys, "local_lane_identities", return_value={}), \
-                    redirect_stdout(output):
+            with (
+                mock.patch.object(observer_server, "Collector", return_value=self.collector),
+                mock.patch.object(observer_server.winsys, "local_lane_identities", return_value={}),
+                redirect_stdout(output),
+            ):
                 self.assertEqual(observer_server.main(["--once", "--share-root", self.tmp.name]), 0)
             self.assertIs(type(collected), dict)
             self.assertEqual(output.getvalue(), json.dumps(collected, indent=1, default=str) + "\n")
@@ -388,13 +539,18 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual((status, json.loads(body)), (503, {"status": "unknown"}))
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
         origin = f"http://127.0.0.1:{self.port}"
-        conn.request("POST", "/api/eci-tuning", body=b"{}", headers={"Host": f"127.0.0.1:{self.port}",
-                                                                     "Origin": origin, "Content-Type": "application/json"})
+        conn.request(
+            "POST",
+            "/api/eci-tuning",
+            body=b"{}",
+            headers={"Host": f"127.0.0.1:{self.port}", "Origin": origin, "Content-Type": "application/json"},
+        )
         self.assertEqual(conn.getresponse().status, 501)
 
     def test_every_page_and_asset_route_serves_its_file(self):
         """Every route in ASSETS and JARYO_FILES answers 200 with the bytes on disk; nothing else leaks."""
         from agiw_win.server import ASSETS, JARYO_FILES
+
         repo = Path(__file__).resolve().parents[2]
         for route, (name, kind) in ASSETS.items():
             with self.subTest(route=route):
@@ -411,7 +567,14 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual(response.getheader("Content-Type"), kind)
         for page in ("/setup", "/machines", "/components", "/identity", "/monitor", "/eci-tuning"):
             self.assertIn(b"<html", self.get(page)[1].lower(), page)
-        for path in ("/jaryo/../server.py", "/jaryo/marks/../../server.py", "/jaryo/nope.css", "/web/index.html", "/index.html", "/brand/windows/agiw.ico"):
+        for path in (
+            "/jaryo/../server.py",
+            "/jaryo/marks/../../server.py",
+            "/jaryo/nope.css",
+            "/web/index.html",
+            "/index.html",
+            "/brand/windows/agiw.ico",
+        ):
             self.assertEqual(self.get(path)[0], 404, path)
         # The Mac app's component routes are not part of this edition and say so.
         self.assertEqual(self.get("/api/components")[0], 501)
@@ -450,8 +613,16 @@ class EndToEnd(unittest.TestCase):
         self.assertLess(target.stat().st_size, probes.STATUS_MAX_BYTES)
 
     def test_dormant_pairing_reader_is_separate_from_the_share_and_published_status(self):
-        reported = [{"node": "22222222-2222-4222-8222-222222222222", "name": "test-mac",
-                     "host": "mac", "paired": True, "state": "connecting", "status": None}]
+        reported = [
+            {
+                "node": "22222222-2222-4222-8222-222222222222",
+                "name": "test-mac",
+                "host": "mac",
+                "paired": True,
+                "state": "connecting",
+                "status": None,
+            }
+        ]
         source = probes._source("peer-link", "Peer link", "live", "Pairing service reports 1 paired, 0 connected")
         with mock.patch.object(probes, "read_peer_link", return_value=(reported, source)) as read:
             off = self.collector.collect()
@@ -483,8 +654,12 @@ class EndToEnd(unittest.TestCase):
 
     def test_status_validation_refuses_what_the_reader_rejects(self):
         status = probes.pc_status(self.collector.collect())
-        for broken in ({**status, "host": "mac"}, {**status, "models": [{**status["models"][0], "loadedState": "busy"}]},
-                       {**status, "models": [{**status["models"][0], "id": ""}]}, {**status, "models": status["models"] * 17}):
+        for broken in (
+            {**status, "host": "mac"},
+            {**status, "models": [{**status["models"][0], "loadedState": "busy"}]},
+            {**status, "models": [{**status["models"][0], "id": ""}]},
+            {**status, "models": status["models"] * 17},
+        ):
             with self.assertRaises(ValueError):
                 probes.validate_status(broken)
         with self.assertRaises(ValueError):
@@ -494,8 +669,11 @@ class EndToEnd(unittest.TestCase):
         self.configure_mac(hostname="otherpc")
         data = self.collector.collect()
         share = Path(self.tmp.name)
-        probes.write_json_atomic(probes.peer_dir(share) / "otherpc.json",
-                                 {**probes.peer_presence(data, "otherpc"), "platform": "macos"}, probes.PEER_MAX_BYTES)
+        probes.write_json_atomic(
+            probes.peer_dir(share) / "otherpc.json",
+            {**probes.peer_presence(data, "otherpc"), "platform": "macos"},
+            probes.PEER_MAX_BYTES,
+        )
         again = self.collector.collect()
         self.assertEqual([p["host"] for p in again["peers"]], ["otherpc"])
         self.assertTrue(again["peers"][0]["fresh"])
@@ -512,7 +690,9 @@ class EndToEnd(unittest.TestCase):
         poller._latest = (at - LANE_FRESH_SECONDS - 1, lane)
         data = self.collector.collect()
         deep = data["windowsWorker"]["lanes"]["deep"]
-        self.assertEqual((deep["status"], deep["up"]), ("stale", None))  # stale is unknown, never down (Sol round 2, finding 2)
+        self.assertEqual(
+            (deep["status"], deep["up"]), ("stale", None)
+        )  # stale is unknown, never down (Sol round 2, finding 2)
         self.assertNotEqual(next(s for s in data["sources"] if s["id"] == "llama-slots")["state"], "live")
         self.assertFalse(activity_is_known(data["models"], {s["id"]: s["state"] for s in data["sources"]}))
 
@@ -530,7 +710,7 @@ class EndToEnd(unittest.TestCase):
                 _, lane = poller.read()
                 frozen = {**lane, "liveTokensPerSecond": 12.5 if lane["id"] == "fast" else None}
                 patches.enter_context(mock.patch.object(poller, "read", return_value=(observed, frozen)))
-            for age in (LANE_FRESH_SECONDS - .001, LANE_FRESH_SECONDS, LANE_FRESH_SECONDS + .004):
+            for age in (LANE_FRESH_SECONDS - 0.001, LANE_FRESH_SECONDS, LANE_FRESH_SECONDS + 0.004):
                 with self.subTest(age=age):
                     self.collector.clock = lambda: observed + age
                     snap = self.collector.collect()
@@ -543,19 +723,24 @@ class EndToEnd(unittest.TestCase):
                     self.assertEqual(model["metadata"]["lastObservation"]["slotsTotal"], 2)
                     self.assertIsNone(snap["lanes"][0]["slotsTotal"])
                     if age <= LANE_FRESH_SECONDS:
-                        self.assertEqual((lane["status"], lane["up"], lane["slotsBusy"], lane["slotsTotal"]),
-                                         ("slots_unknown", True, None, None))
+                        self.assertEqual(
+                            (lane["status"], lane["up"], lane["slotsBusy"], lane["slotsTotal"]),
+                            ("slots_unknown", True, None, None),
+                        )
                         self.assertEqual((model["state"], model["loaded"]), ("loaded", True))
                         self.assertIsNone(model["metadata"]["liveTokensPerSecond"])
                         self.assertEqual((sources["llama-slots"], sources["lane-inventory"]), ("error", "live"))
                         self.assertFalse(snap["activityKnown"])
                     else:
-                        self.assertEqual((lane["status"], lane["up"], lane["slotsBusy"], lane["slotsTotal"]),
-                                         ("stale", None, None, None))  # stale is unknown, never down
+                        self.assertEqual(
+                            (lane["status"], lane["up"], lane["slotsBusy"], lane["slotsTotal"]),
+                            ("stale", None, None, None),
+                        )  # stale is unknown, never down
                         self.assertEqual((model["state"], model["loaded"]), ("unknown", None))
                         self.assertIsNone(model["metadata"]["liveTokensPerSecond"])
-                        self.assertEqual((sources["llama-slots"], sources["lane-inventory"]),
-                                         ("unavailable", "unavailable"))
+                        self.assertEqual(
+                            (sources["llama-slots"], sources["lane-inventory"]), ("unavailable", "unavailable")
+                        )
                         self.assertFalse(snap["activityKnown"])
                         self.assertFalse(activity_is_known(snap["models"], sources))
 
@@ -564,9 +749,17 @@ class EndToEnd(unittest.TestCase):
         cached = {poller.spec["id"]: poller.read()[1] for poller in self.collector._pollers.values()}
         for status, expected in (("stale", "unavailable"), ("unreachable", "live")):
             with self.subTest(status=status):
+
                 def lane_result(spec, _sampled):
-                    return {**cached[spec["id"]], "status": status, "ageSeconds": 3.0,
-                            "phase": None, "slotsBusy": None, "liveTokensPerSecond": None}
+                    return {
+                        **cached[spec["id"]],
+                        "status": status,
+                        "ageSeconds": 3.0,
+                        "phase": None,
+                        "slotsBusy": None,
+                        "liveTokensPerSecond": None,
+                    }
+
                 with mock.patch.object(self.collector, "_lane", side_effect=lane_result):
                     snap = self.collector.collect()
                 self.store.publish(snap)
@@ -581,6 +774,7 @@ class EndToEnd(unittest.TestCase):
         # Codex finding 1 (general): a crashing probe becomes an error source.
         def broken():
             raise RuntimeError("boom")
+
         self.collector.memory_fn = broken
         data = self.collector.collect()
         self.assertEqual(data["memory"]["level"], "unknown")
@@ -589,12 +783,14 @@ class EndToEnd(unittest.TestCase):
     def test_port_in_use_fails_clearly(self):
         # Codex finding 2: never move to another port.
         from agiw_win.server import PortUnavailable, bind
+
         with self.assertRaises(PortUnavailable):
             bind(SnapshotStore(), self.server.web_root, self.port, retry_seconds=0.2)
 
     def test_slow_client_is_cut_off(self):
         # Codex finding 3: a client that never finishes its request is closed by the deadline.
         import socket as s_
+
         conn = s_.create_connection(("127.0.0.1", self.port), timeout=6)
         conn.sendall(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n")
         started = time.time()
@@ -622,8 +818,18 @@ class EndToEnd(unittest.TestCase):
         # Codex round 2, finding 11.
         class Broken:
             def sample(self, _ports):
-                return {}, [], {"id": "lane-processes", "label": "Lane processes", "state": "unavailable",
-                                "ageSeconds": None, "detail": "no table"}
+                return (
+                    {},
+                    [],
+                    {
+                        "id": "lane-processes",
+                        "label": "Lane processes",
+                        "state": "unavailable",
+                        "ageSeconds": None,
+                        "detail": "no table",
+                    },
+                )
+
         self.collector.lane_processes = Broken()
         snap = self.collector.collect()
         self.assertIsNone(snap["localCallers"])
@@ -634,8 +840,11 @@ class EndToEnd(unittest.TestCase):
         self.configure_mac(hostname="example-mac")
         share = Path(self.tmp.name)
         data = self.collector.collect()
-        probes.write_json_atomic(probes.peer_dir(share) / "example-mac.json",
-                                 {**probes.peer_presence(data, "example-mac"), "platform": "macos"}, probes.PEER_MAX_BYTES)
+        probes.write_json_atomic(
+            probes.peer_dir(share) / "example-mac.json",
+            {**probes.peer_presence(data, "example-mac"), "platform": "macos"},
+            probes.PEER_MAX_BYTES,
+        )
         snap = self.collector.collect()
         mac = snap["macPeer"]
         self.assertEqual(mac["state"], "linked")
@@ -645,9 +854,9 @@ class EndToEnd(unittest.TestCase):
 
     def write_mac_report(self, kind, observed, model):
         import datetime as dt
+
         share = Path(self.tmp.name)
-        fields = {"schemaVersion": 1,
-                  "models": [{"id": model, "host": "mac", "loadedState": "loaded"}]}
+        fields = {"schemaVersion": 1, "models": [{"id": model, "host": "mac", "loadedState": "loaded"}]}
         if kind == "agiw-peers":
             target = probes.peer_dir(share) / "mac.json"
             fields.update(kind="agiw-peer", host="mac", platform="macos", observedUnix=observed)
@@ -667,12 +876,14 @@ class EndToEnd(unittest.TestCase):
         self.collector.clock = lambda: now  # Set before any local lane poller observes its first answer.
         models = [{"id": "reported-model", "loadedState": "loaded"}]
         # (label, hosts.json, reporter, a previously configured name that must never link, linked)
-        cases = [("matching", {"hostname": "target.local"}, "target", "target", True),
-                 ("different-reporter", {"hostname": "target.local"}, "other-mac", "target", False),
-                 ("missing-config", None, "old-mac", "old-mac", False),
-                 ("unnamed-config", {}, "old-mac", "old-mac", False),
-                 ("config-changed", {"hostname": "target.local"}, "target", "old-mac", True),
-                 ("old-name-cannot-link", {"hostname": "target.local"}, "old-mac", "old-mac", False)]
+        cases = [
+            ("matching", {"hostname": "target.local"}, "target", "target", True),
+            ("different-reporter", {"hostname": "target.local"}, "other-mac", "target", False),
+            ("missing-config", None, "old-mac", "old-mac", False),
+            ("unnamed-config", {}, "old-mac", "old-mac", False),
+            ("config-changed", {"hostname": "target.local"}, "target", "old-mac", True),
+            ("old-name-cannot-link", {"hostname": "target.local"}, "old-mac", "old-mac", False),
+        ]
         for label, config, reporter, old_name, linked in cases:
             with self.subTest(case=label):
                 self.clear_mac_reports()
@@ -692,23 +903,31 @@ class EndToEnd(unittest.TestCase):
                 else:
                     self.assertEqual(mac["models"], [])
                     self.assertNotIn("linkSource", mac)
-                    expected_reason = ("unconfigured" if config is None else
-                                       "config-unreadable" if not config else "no-report")
+                    expected_reason = (
+                        "unconfigured" if config is None else "config-unreadable" if not config else "no-report"
+                    )
                     self.assertEqual(mac["reason"], expected_reason)
                     if expected_reason == "config-unreadable":
-                        self.assertIn("Mac identity unknown; hosts.json unreadable or invalid",
-                                      probes.pc_status(snapshot)["limitations"])
-                self.assertEqual([p["host"] for p in snapshot["peers"]], [reporter],
-                                 "unattributable reports remain visible as their own AGIW peers")
+                        self.assertIn(
+                            "Mac identity unknown; hosts.json unreadable or invalid",
+                            probes.pc_status(snapshot)["limitations"],
+                        )
+                self.assertEqual(
+                    [p["host"] for p in snapshot["peers"]],
+                    [reporter],
+                    "unattributable reports remain visible as their own AGIW peers",
+                )
 
     def test_configured_mac_matching_uses_case_domain_and_mdns_fallback(self):
         now = 2_000_000_000.0
         self.collector.clock = lambda: now
         models = [{"id": "reported-model", "loadedState": "loaded"}]
-        cases = [({"hostname": "TaRgEt.Example", "mdns": "other.local"}, "TARGET.local", True),
-                 ({"hostname": "TaRgEt.Example", "mdns": "other.local"}, "other", False),
-                 ({"mdns": "FaLlBaCk.local"}, "FALLBACK.example", True),
-                 ({"hostname": None, "mdns": "FaLlBaCk.local"}, "fallback", True)]
+        cases = [
+            ({"hostname": "TaRgEt.Example", "mdns": "other.local"}, "TARGET.local", True),
+            ({"hostname": "TaRgEt.Example", "mdns": "other.local"}, "other", False),
+            ({"mdns": "FaLlBaCk.local"}, "FALLBACK.example", True),
+            ({"hostname": None, "mdns": "FaLlBaCk.local"}, "fallback", True),
+        ]
         for config, reporter, linked in cases:
             with self.subTest(config=config, reporter=reporter):
                 self.clear_mac_reports()
@@ -717,7 +936,9 @@ class EndToEnd(unittest.TestCase):
                 snapshot = self.collector.collect()
                 self.assert_local_readings_preserved(snapshot)
                 mac = snapshot["macPeer"]
-                self.assertEqual((mac["state"], mac["reason"]), ("linked", None) if linked else ("unknown", "no-report"))
+                self.assertEqual(
+                    (mac["state"], mac["reason"]), ("linked", None) if linked else ("unknown", "no-report")
+                )
                 if linked:
                     self.assertEqual(mac["loadedCount"], 1)
                     self.assertIsInstance(mac["name"], str)
@@ -727,21 +948,30 @@ class EndToEnd(unittest.TestCase):
         now = 2_000_000_000.0
         self.collector.clock = lambda: now
         self.configure_mac(hostname="mac")
-        known = [{"id": "loaded-model", "loadedState": "loaded"},
-                 {"id": "inactive-model", "loadedState": "inactive"}]
-        cases = [("complete", known, {"modelsTotal": 2}, 1),
-                 ("missing-total", known, {}, None),
-                 ("longer-inventory", known, {"modelsTotal": 3}, None),
-                 ("short-total", known, {"modelsTotal": 1}, None),
-                 ("boolean-total", known, {"modelsTotal": True}, None),
-                 ("float-total", known, {"modelsTotal": 2.0}, None),
-                 ("unknown-residency", [known[0], {"id": "unknown-model", "loadedState": "unknown"}],
-                  {"modelsTotal": 2}, None),
-                 ("rejected-row", [known[0], {"id": "", "loadedState": "loaded"}], {"modelsTotal": 2}, None),
-                 ("duplicate-row", [known[0], known[0]], {"modelsTotal": 2}, None),
-                 ("capped-inventory", [{"id": f"model-{i}", "loadedState": "loaded"} for i in range(33)],
-                  {"modelsTotal": 33}, None),
-                 ("empty-complete", [], {"modelsTotal": 0}, None)]
+        known = [{"id": "loaded-model", "loadedState": "loaded"}, {"id": "inactive-model", "loadedState": "inactive"}]
+        cases = [
+            ("complete", known, {"modelsTotal": 2}, 1),
+            ("missing-total", known, {}, None),
+            ("longer-inventory", known, {"modelsTotal": 3}, None),
+            ("short-total", known, {"modelsTotal": 1}, None),
+            ("boolean-total", known, {"modelsTotal": True}, None),
+            ("float-total", known, {"modelsTotal": 2.0}, None),
+            (
+                "unknown-residency",
+                [known[0], {"id": "unknown-model", "loadedState": "unknown"}],
+                {"modelsTotal": 2},
+                None,
+            ),
+            ("rejected-row", [known[0], {"id": "", "loadedState": "loaded"}], {"modelsTotal": 2}, None),
+            ("duplicate-row", [known[0], known[0]], {"modelsTotal": 2}, None),
+            (
+                "capped-inventory",
+                [{"id": f"model-{i}", "loadedState": "loaded"} for i in range(33)],
+                {"modelsTotal": 33},
+                None,
+            ),
+            ("empty-complete", [], {"modelsTotal": 0}, None),
+        ]
         for label, models, fields, expected_count in cases:
             with self.subTest(case=label):
                 self.clear_mac_reports()
@@ -776,14 +1006,19 @@ class EndToEnd(unittest.TestCase):
         now = 2_000_000_000.0
         self.collector.clock = lambda: now
         self.configure_mac(hostname="mac")
-        for kind, reason in (("missing", "no-report"), ("stale", "stale"),
-                             ("invalid", "report-refused"), ("future", "clock-ahead")):
+        for kind, reason in (
+            ("missing", "no-report"),
+            ("stale", "stale"),
+            ("invalid", "report-refused"),
+            ("future", "clock-ahead"),
+        ):
             with self.subTest(kind=kind):
                 self.clear_mac_reports()
                 if kind != "missing":
-                    observed = now - 30.04 if kind == "stale" else now + 6 if kind == "future" else 10 ** 1000
-                    self.write_mac_presence("mac", observed,
-                                            [{"id": "reported-model", "loadedState": "loaded"}], modelsTotal=1)
+                    observed = now - 30.04 if kind == "stale" else now + 6 if kind == "future" else 10**1000
+                    self.write_mac_presence(
+                        "mac", observed, [{"id": "reported-model", "loadedState": "loaded"}], modelsTotal=1
+                    )
                 snapshot = self.collector.collect()
                 self.assert_local_readings_preserved(snapshot)
                 mac = snapshot["macPeer"]
@@ -791,8 +1026,10 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual(mac["models"], [])
                 self.assertIsNone(mac["loadedCount"])
                 self.assertNotIn("linkSource", mac)
-                self.assertEqual(probes.pc_status(snapshot)["limitations"],
-                                 ["mac presence on SharedChami not fresh; Mac state unknown"])
+                self.assertEqual(
+                    probes.pc_status(snapshot)["limitations"],
+                    ["mac presence on SharedChami not fresh; Mac state unknown"],
+                )
 
     def test_the_observer_only_ever_requests_its_own_lane_ports(self):
         seen = []
@@ -801,6 +1038,7 @@ class EndToEnd(unittest.TestCase):
         def recording(url, timeout, limit):
             seen.append(url)
             return real(url, timeout, limit)
+
         self.collector.fetch = recording
         self.configure_mac(hostname="mac", ips=["192.0.2.176"], lm_studio_port=1234, mdns="mac.local")
         for _ in range(3):
@@ -814,8 +1052,10 @@ class EndToEnd(unittest.TestCase):
         observed = 2_000_000_000.0
         self.configure_mac(hostname="mac")
         for kind in ("agiw-peers", "mac-status.json"):
-            for target in (probes.peer_dir(Path(self.tmp.name)) / "mac.json",
-                           probes.peer_dir(Path(self.tmp.name)).parent / "mac-status.json"):
+            for target in (
+                probes.peer_dir(Path(self.tmp.name)) / "mac.json",
+                probes.peer_dir(Path(self.tmp.name)).parent / "mac-status.json",
+            ):
                 target.unlink(missing_ok=True)
             self.write_mac_report(kind, observed, "reported-model")
             for age in (30.0, 30.04):
@@ -839,8 +1079,7 @@ class EndToEnd(unittest.TestCase):
         now = 2_000_000_000.0
         self.configure_mac(hostname="mac")
         self.collector.clock = lambda: now
-        for presence_age, legacy_age, expected in ((30.04, 10, "mac-status.json"),
-                                                  (10, 30.04, "agiw-peers")):
+        for presence_age, legacy_age, expected in ((30.04, 10, "mac-status.json"), (10, 30.04, "agiw-peers")):
             with self.subTest(presence_age=presence_age, legacy_age=legacy_age):
                 self.write_mac_report("agiw-peers", now - presence_age, "presence-model")
                 self.write_mac_report("mac-status.json", now - legacy_age, "legacy-model")
@@ -857,19 +1096,30 @@ class EndToEnd(unittest.TestCase):
         self.collector.clock = lambda: now
         share = Path(self.tmp.name)
         for kind in ("agiw-peers", "mac-status.json"):
-            for target in (probes.peer_dir(share) / "mac.json",
-                           probes.peer_dir(share).parent / "mac-status.json"):
+            for target in (probes.peer_dir(share) / "mac.json", probes.peer_dir(share).parent / "mac-status.json"):
                 target.unlink(missing_ok=True)
             self.write_mac_report(kind, now - 4, "reported-model")
             for sign in (1, -1):
                 with self.subTest(kind=kind, sign=sign):
-                    probes.write_json_atomic(probes.peer_dir(share) / "bad-peer.json", {
-                        "schemaVersion": 1, "kind": "agiw-peer", "host": "bad-peer", "platform": "macos",
-                        "observedUnix": sign * 10**1000, "models": []}, probes.PEER_MAX_BYTES, stop_at=share)
+                    probes.write_json_atomic(
+                        probes.peer_dir(share) / "bad-peer.json",
+                        {
+                            "schemaVersion": 1,
+                            "kind": "agiw-peer",
+                            "host": "bad-peer",
+                            "platform": "macos",
+                            "observedUnix": sign * 10**1000,
+                            "models": [],
+                        },
+                        probes.PEER_MAX_BYTES,
+                        stop_at=share,
+                    )
                     snap = self.collector.collect()
                     self.assertEqual(snap["host"], "windows")
-                    self.assertEqual({m["id"]: m["state"] for m in snap["models"]},
-                                     {"openai/gpt-oss-20b": "idle", "qwen3.8-27b": "idle"})
+                    self.assertEqual(
+                        {m["id"]: m["state"] for m in snap["models"]},
+                        {"openai/gpt-oss-20b": "idle", "qwen3.8-27b": "idle"},
+                    )
                     self.assertEqual((snap["memory"]["level"], snap["share"]["state"]), ("ok", "ready"))
                     sources = {s["id"]: s["state"] for s in snap["sources"]}
                     self.assertEqual((sources["llama-slots"], sources["lane-inventory"]), ("live", "live"))
@@ -884,6 +1134,7 @@ class EndToEnd(unittest.TestCase):
         import io
 
         from agiw_win.server import RateLimitedLog
+
         sink = io.StringIO()
         log = RateLimitedLog(sink)
         for _ in range(5):
@@ -897,6 +1148,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_observer_log_rotates_during_long_run(self):
         from agiw_win.server import RateLimitedLog
+
         path = Path(self.tmp.name) / "observer.log"
         with open(path, "a", encoding="utf-8", buffering=1) as file:
             log = RateLimitedLog(file, path, max_bytes=100)
@@ -914,6 +1166,7 @@ class EndToEnd(unittest.TestCase):
         from unittest import mock
 
         from agiw_win.server import RateLimitedLog
+
         path = Path(self.tmp.name) / "observer.log"
         with open(path, "a", encoding="utf-8", buffering=1) as file:
             log = RateLimitedLog(file, path, max_bytes=100)
@@ -936,8 +1189,12 @@ class EndToEnd(unittest.TestCase):
         probes.write_json_atomic(target, {"old": True}, stop_at=share)
         old = target.read_bytes()
         stop = threading.Event()
-        worker = threading.Thread(target=sample, args=(self.store, self.collector, stop, 0.05),
-                                  kwargs={"publish_to": target, "publish_every": 0.0}, daemon=True)
+        worker = threading.Thread(
+            target=sample,
+            args=(self.store, self.collector, stop, 0.05),
+            kwargs={"publish_to": target, "publish_every": 0.0},
+            daemon=True,
+        )
         holder = open(target, "rb")  # a reader that never shares delete: every replace is refused
         try:
             worker.start()
@@ -968,9 +1225,12 @@ class EndToEnd(unittest.TestCase):
         presence = probes.peer_dir(share) / "thispc.json"
         probes.write_json_atomic(target, {"old": True}, stop_at=share)
         stop = threading.Event()
-        worker = threading.Thread(target=sample, args=(self.store, self.collector, stop, 0.05),
-                                  kwargs={"publish_to": target, "presence_to": presence, "publish_every": 0.0},
-                                  daemon=True)
+        worker = threading.Thread(
+            target=sample,
+            args=(self.store, self.collector, stop, 0.05),
+            kwargs={"publish_to": target, "presence_to": presence, "publish_every": 0.0},
+            daemon=True,
+        )
         holder = open(target, "rb")  # never shares delete: the status replace is refused
         try:
             worker.start()
@@ -986,12 +1246,14 @@ class EndToEnd(unittest.TestCase):
 
     def test_publish_source_reports_pending_success_and_failure(self):
         from agiw_win.server import publish_error_name, publish_source
+
         pending = publish_source({"ok": None, "error": None}, 5.0)
         self.assertEqual((pending["state"], pending["outcome"]), ("unavailable", "pending"))
         live = publish_source({"ok": 100.0, "error": None}, 103.0)
         self.assertEqual((live["state"], live["ageSeconds"], live["outcome"]), ("live", 3.0, "ok"))
-        failed = publish_source({"ok": 100.0, "error": publish_error_name(PermissionError(13, "Access is denied", "C:/x"))},
-                                130.0)
+        failed = publish_source(
+            {"ok": 100.0, "error": publish_error_name(PermissionError(13, "Access is denied", "C:/x"))}, 130.0
+        )
         self.assertEqual((failed["state"], failed["ageSeconds"], failed["outcome"]), ("unavailable", None, "failed"))
         self.assertIn("last success 30 s ago", failed["detail"])
         self.assertNotIn("C:/x", failed["detail"])
@@ -1000,7 +1262,9 @@ class EndToEnd(unittest.TestCase):
         done = {"ok": 100.0, "error": None}
         self.assertTrue(publish_source(done, 101.0, ("status",))["detail"].startswith("Status published"))
         self.assertTrue(publish_source(done, 101.0, ("presence",))["detail"].startswith("Presence published"))
-        self.assertTrue(publish_source(done, 101.0, ("status", "presence"))["detail"].startswith("Status and presence published"))
+        self.assertTrue(
+            publish_source(done, 101.0, ("status", "presence"))["detail"].startswith("Status and presence published")
+        )
 
     def test_post_is_read_only(self):
         origin = f"http://127.0.0.1:{self.port}"
@@ -1010,13 +1274,16 @@ class EndToEnd(unittest.TestCase):
                     self.assertEqual(self.get(path)[0], 501)
                 for request_origin, expected in ((origin, 501), ("http://evil.example", 403)):
                     conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
-                    conn.request("POST", path, body=b'{"scope":"all"}', headers={
-                        "Origin": request_origin, "Content-Type": "application/json"})
+                    conn.request(
+                        "POST",
+                        path,
+                        body=b'{"scope":"all"}',
+                        headers={"Origin": request_origin, "Content-Type": "application/json"},
+                    )
                     response = conn.getresponse()
                     self.assertEqual(response.status, expected)
                     response.read()
                     conn.close()
-
 
 
 class PostBodyRequests(unittest.TestCase):
@@ -1060,10 +1327,17 @@ class PostBodyRequests(unittest.TestCase):
                 self.assertEqual(response.status, status)
                 self.assertEqual(response.getheader("Content-Type"), "application/json")
                 self.assertEqual(response.getheader("Content-Length"), str(len(payload)))
-                self.assertEqual(json.loads(payload), {
-                    "status": "error",
-                    "message": ("The Windows edition is read-only in this version." if status == 501 else
-                                "Exact same-origin Origin and Host are required.")})
+                self.assertEqual(
+                    json.loads(payload),
+                    {
+                        "status": "error",
+                        "message": (
+                            "The Windows edition is read-only in this version."
+                            if status == 501
+                            else "Exact same-origin Origin and Host are required."
+                        ),
+                    },
+                )
 
     def test_delayed_body_returns_readable_501(self):
         self.assert_response()
@@ -1077,9 +1351,15 @@ class PostBodyRequests(unittest.TestCase):
                 self.assert_response(content_lengths=(str(length),), body=b"x" * length)
 
     def test_invalid_body_lengths_reply_without_waiting_for_body(self):
-        cases = [("missing", ()), ("negative", ("-1",)), ("nondecimal", ("bad",)),
-                 ("fraction", ("2.0",)), ("oversized", ("65537",)), ("duplicate", ("2", "3")),
-                 ("excessive-decimal", ("9" * 5000,))]
+        cases = [
+            ("missing", ()),
+            ("negative", ("-1",)),
+            ("nondecimal", ("bad",)),
+            ("fraction", ("2.0",)),
+            ("oversized", ("65537",)),
+            ("duplicate", ("2", "3")),
+            ("excessive-decimal", ("9" * 5000,)),
+        ]
         for label, lengths in cases:
             with self.subTest(case=label):
                 started = time.monotonic()
@@ -1241,18 +1521,26 @@ class UnsupportedBodyRequests(unittest.TestCase):
 class ReloadSources(unittest.TestCase):
     def test_checkout_watches_entry_point_and_imported_shared_modules_only(self):
         from types import SimpleNamespace
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             package = root / "windows" / "agiw_win"
             package.mkdir(parents=True)
-            paths = (package / "server.py", package.parent / "agiw_observer.py",
-                     root / "inference_collect.py", root / "peer_link.py", root / "peer_feed.py",
-                     root / "unrelated.py")
+            paths = (
+                package / "server.py",
+                package.parent / "agiw_observer.py",
+                root / "inference_collect.py",
+                root / "peer_link.py",
+                root / "peer_feed.py",
+                root / "unrelated.py",
+            )
             for path in paths:
                 path.write_text("# fixture\n")
             module = SimpleNamespace(__file__=str(root / "inference_collect.py"))
-            with mock.patch.object(observer_server, "_INFERENCE_ROOT", root), \
-                    mock.patch.dict(sys.modules, {"reload_fixture": module}):
+            with (
+                mock.patch.object(observer_server, "_INFERENCE_ROOT", root),
+                mock.patch.dict(sys.modules, {"reload_fixture": module}),
+            ):
                 sources = observer_server.reload_sources(package)
             self.assertEqual(set(sources), set(paths[:-1]))
 
@@ -1275,6 +1563,7 @@ class ObserverRecovery(unittest.TestCase):
     def setUp(self):
         import shutil
         import socket
+
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         self.install = root / "install"
@@ -1282,9 +1571,21 @@ class ObserverRecovery(unittest.TestCase):
         shutil.copytree(windows / "agiw_win", self.install / "agiw_win", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(windows / "agiw_observer.py", self.install / "agiw_observer.py")
         repo = windows.parent
-        for name in ("inference_collect.py", "remote_machines.py", "speculative_config.py", "speculative_telemetry.py", "fleet_state.py", "inference_stats.py", "machine_state.py",
-                     "eci_tuning.py", "eci_fast_check.py", "eci_fast_check.schema.json", "eci_tuning_catalog.json", "eci_tuning_routes.json",
-                     "eci_tuning.schema.json"):
+        for name in (
+            "inference_collect.py",
+            "remote_machines.py",
+            "speculative_config.py",
+            "speculative_telemetry.py",
+            "fleet_state.py",
+            "inference_stats.py",
+            "machine_state.py",
+            "eci_tuning.py",
+            "eci_fast_check.py",
+            "eci_fast_check.schema.json",
+            "eci_tuning_catalog.json",
+            "eci_tuning_routes.json",
+            "eci_tuning.schema.json",
+        ):
             shutil.copy2(repo / name, self.install / name)
         (self.install / "web").mkdir()
         (self.install / "web" / "index.html").write_text("<!doctype html>")
@@ -1306,11 +1607,28 @@ class ObserverRecovery(unittest.TestCase):
 
     def start(self, parent_pid: int):
         import subprocess
+
         process = subprocess.Popen(
-            [sys.executable, "-I", "-B", str(self.install / "agiw_observer.py"), "--port", str(self.port),
-             "--parent-pid", str(parent_pid), "--no-lan", "--config", str(self.root / "config.json"),
-             "--share-root", str(self.root / "share"), "--log-file", str(self.root / "observer.log")],
-            stdout=subprocess.PIPE, text=True)
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(self.install / "agiw_observer.py"),
+                "--port",
+                str(self.port),
+                "--parent-pid",
+                str(parent_pid),
+                "--no-lan",
+                "--config",
+                str(self.root / "config.json"),
+                "--share-root",
+                str(self.root / "share"),
+                "--log-file",
+                str(self.root / "observer.log"),
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
         self.processes = [*getattr(self, "processes", []), process]
         ready = json.loads(process.stdout.readline())
         self.assertEqual(ready["port"], self.port)
@@ -1338,6 +1656,7 @@ class ObserverRecovery(unittest.TestCase):
 
     def test_parent_exit_stops_the_observer(self):
         import subprocess
+
         parent = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"])
         self.processes = [parent]
         process = self.start(parent.pid)

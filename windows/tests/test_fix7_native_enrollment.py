@@ -1,4 +1,5 @@
 """Native Windows enrollment boundary tests using synthetic files inside this checkout only."""
+
 import json
 import os
 import subprocess
@@ -12,23 +13,25 @@ from agiw_win import winsys
 from tests.install_helpers import remove_tree
 
 
-@unittest.skipUnless(os.name == 'nt', 'native Windows handles and DACLs required')
+@unittest.skipUnless(os.name == "nt", "native Windows handles and DACLs required")
 class NativeEnrollment(unittest.TestCase):
     def setUp(self):
         cwd = Path.cwd().resolve()
         profile = Path.home().resolve()
         if cwd != profile and profile not in cwd.parents:
-            self.skipTest('checkout is outside the current user profile')
-        self.root = cwd / ('.agiw-native-enrollment-' + uuid.uuid4().hex)
+            self.skipTest("checkout is outside the current user profile")
+        self.root = cwd / (".agiw-native-enrollment-" + uuid.uuid4().hex)
         self.root.mkdir()
         self.addCleanup(remove_tree, self.root)
-        self.folder = self.root / 'private'
+        self.folder = self.root / "private"
         self.folder.mkdir()
-        self.path = self.folder / 'lane-processes.json'
-        self.payload = {'schema': 1, 'lanes': {'fast': {'pid': 4242, 'created': 123456789,
-                                                     'image': r'C:\fixture\llama-server.exe'}}}
-        self.path.write_text(json.dumps(self.payload), encoding='utf-8')
-        self.powershell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        self.path = self.folder / "lane-processes.json"
+        self.payload = {
+            "schema": 1,
+            "lanes": {"fast": {"pid": 4242, "created": 123456789, "image": r"C:\fixture\llama-server.exe"}},
+        }
+        self.path.write_text(json.dumps(self.payload), encoding="utf-8")
+        self.powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         # Restrict only these newly created fixture objects. Nothing is inherited from live enrollment.
         for path in (self.root, self.folder, self.path):
             quoted = str(path).replace("'", "''")
@@ -47,13 +50,24 @@ Set-Acl -LiteralPath '{quoted}' -AclObject $acl
 """)
 
     def ps(self, body):
-        result = subprocess.run([str(self.powershell), '-NoProfile', '-NonInteractive', '-Command',
-                                 "$ErrorActionPreference='Stop'; " + body], capture_output=True, text=True, timeout=30)
+        result = subprocess.run(
+            [
+                str(self.powershell),
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$ErrorActionPreference='Stop'; " + body,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
     def test_private_real_file_is_accepted_without_changing_owner_or_dacl(self):
         import peer_link
+
         before = peer_link._win_owner_and_allow_sids(str(self.path))
         try:
             read = json.loads(winsys._read_local_enrollment(self.path))
@@ -63,21 +77,23 @@ Set-Acl -LiteralPath '{quoted}' -AclObject $acl
             self.assertEqual(peer_link._win_owner_and_allow_sids(str(self.path)), before)
             return
         self.assertEqual(read, self.payload)
-        self.assertEqual(winsys.local_lane_identities(self.path), self.payload['lanes'])
+        self.assertEqual(winsys.local_lane_identities(self.path), self.payload["lanes"])
         self.assertEqual(peer_link._win_owner_and_allow_sids(str(self.path)), before)
         self.assertEqual(before[0], peer_link._win_current_sid())
-        self.assertEqual(set(before[1]), {before[0], 'S-1-5-18', 'S-1-5-32-544'})
+        self.assertEqual(set(before[1]), {before[0], "S-1-5-18", "S-1-5-32-544"})
 
     def test_retained_parent_prevents_directory_swap_until_read_finishes(self):
         original = winsys._open_enrollment_relative
-        moved = self.root / 'moved'
+        moved = self.root / "moved"
         attempted = []
+
         def attempt_swap(parent, name):
             with self.assertRaises(OSError):
                 self.folder.rename(moved)
             attempted.append(True)
             return original(parent, name)
-        with mock.patch.object(winsys, '_open_enrollment_relative', side_effect=attempt_swap):
+
+        with mock.patch.object(winsys, "_open_enrollment_relative", side_effect=attempt_swap):
             try:
                 read = json.loads(winsys._read_local_enrollment(self.path))
             except PermissionError as error:
@@ -91,13 +107,15 @@ Set-Acl -LiteralPath '{quoted}' -AclObject $acl
 
     def test_parent_writer_is_refused_and_permissions_are_not_repaired(self):
         import peer_link
+
         # Change only the DACL on our owned fixture. Set-Acl can also write the
         # SACL/owner sections and demand SeSecurityPrivilege on an ordinary user.
-        changed = subprocess.run(['icacls.exe', str(self.folder), '/grant', '*S-1-1-0:(M)'],
-                                 capture_output=True, text=True, timeout=30)
+        changed = subprocess.run(
+            ["icacls.exe", str(self.folder), "/grant", "*S-1-1-0:(M)"], capture_output=True, text=True, timeout=30
+        )
         self.assertEqual(changed.returncode, 0, changed.stderr)
         before = peer_link._win_owner_and_allow_sids(str(self.folder))
-        self.assertIn('S-1-1-0', before[1], 'fixture must actually expose the parent to another writer')
+        self.assertIn("S-1-1-0", before[1], "fixture must actually expose the parent to another writer")
         with self.assertRaises(PermissionError):
             winsys._read_local_enrollment(self.path)
         self.assertEqual(winsys.local_lane_identities(self.path), {})

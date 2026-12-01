@@ -7,6 +7,7 @@
 Everything here is read-only. A connection is evidence that a client is talking to a lane at the
 sample moment; it is not proof that the client is generating.
 """
+
 from __future__ import annotations
 
 import ctypes
@@ -38,13 +39,25 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 NAME = re.compile(r"[A-Za-z0-9 ._+()-]{1,64}\Z")
 
 # Process image name (lower case, without .exe) -> dashboard client id. Anything else keeps its name only.
-CLIENT_BY_PROCESS = {"codex": "codex", "opencode": "opencode", "opencode-cli": "opencode", "claude": "claude",
-                     "cursor": "cursor", "grok": "grok"}
+CLIENT_BY_PROCESS = {
+    "codex": "codex",
+    "opencode": "opencode",
+    "opencode-cli": "opencode",
+    "claude": "claude",
+    "cursor": "cursor",
+    "grok": "grok",
+}
 
 
 class _Row(ctypes.Structure):
-    _fields_ = [("state", ctypes.c_uint32), ("localAddr", ctypes.c_uint32), ("localPort", ctypes.c_uint32),
-                ("remoteAddr", ctypes.c_uint32), ("remotePort", ctypes.c_uint32), ("pid", ctypes.c_uint32)]
+    _fields_ = [
+        ("state", ctypes.c_uint32),
+        ("localAddr", ctypes.c_uint32),
+        ("localPort", ctypes.c_uint32),
+        ("remoteAddr", ctypes.c_uint32),
+        ("remotePort", ctypes.c_uint32),
+        ("pid", ctypes.c_uint32),
+    ]
 
 
 def _port(raw: int) -> int:
@@ -56,9 +69,16 @@ def _addr(raw: int) -> str:
 
 
 class _Row6(ctypes.Structure):
-    _fields_ = [("localAddr", ctypes.c_ubyte * 16), ("localScope", ctypes.c_uint32), ("localPort", ctypes.c_uint32),
-                ("remoteAddr", ctypes.c_ubyte * 16), ("remoteScope", ctypes.c_uint32), ("remotePort", ctypes.c_uint32),
-                ("state", ctypes.c_uint32), ("pid", ctypes.c_uint32)]
+    _fields_ = [
+        ("localAddr", ctypes.c_ubyte * 16),
+        ("localScope", ctypes.c_uint32),
+        ("localPort", ctypes.c_uint32),
+        ("remoteAddr", ctypes.c_ubyte * 16),
+        ("remoteScope", ctypes.c_uint32),
+        ("remotePort", ctypes.c_uint32),
+        ("state", ctypes.c_uint32),
+        ("pid", ctypes.c_uint32),
+    ]
 
 
 def _raw_table(family: int) -> bytes:
@@ -90,13 +110,29 @@ def tcp_table() -> list[dict[str, Any]]:
     buffer = _raw_table(AF_INET)
     count = struct.unpack_from("<I", buffer, 0)[0]
     for r in (_Row * count).from_buffer_copy(buffer, 4):
-        rows.append({"state": r.state, "local": _addr(r.localAddr), "localPort": _port(r.localPort),
-                     "remote": _addr(r.remoteAddr), "remotePort": _port(r.remotePort), "pid": r.pid})
+        rows.append(
+            {
+                "state": r.state,
+                "local": _addr(r.localAddr),
+                "localPort": _port(r.localPort),
+                "remote": _addr(r.remoteAddr),
+                "remotePort": _port(r.remotePort),
+                "pid": r.pid,
+            }
+        )
     buffer = _raw_table(AF_INET6)
     count = struct.unpack_from("<I", buffer, 0)[0]
     for r in (_Row6 * count).from_buffer_copy(buffer, 4):
-        rows.append({"state": r.state, "local": _v6(r.localAddr), "localPort": _port(r.localPort),
-                     "remote": _v6(r.remoteAddr), "remotePort": _port(r.remotePort), "pid": r.pid})
+        rows.append(
+            {
+                "state": r.state,
+                "local": _v6(r.localAddr),
+                "localPort": _port(r.localPort),
+                "remote": _v6(r.remoteAddr),
+                "remotePort": _port(r.remotePort),
+                "pid": r.pid,
+            }
+        )
     return rows
 
 
@@ -109,11 +145,18 @@ def _filetime(value: _FileTime) -> int:
 
 
 class _Counters(ctypes.Structure):
-    _fields_ = [("cb", ctypes.c_ulong), ("PageFaultCount", ctypes.c_ulong),
-                ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
-                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+    _fields_ = [
+        ("cb", ctypes.c_ulong),
+        ("PageFaultCount", ctypes.c_ulong),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+    ]
 
 
 PAIR_IMAGE_MARKERS = ("\\personal ai router\\", "\\program files\\pair\\", "\\program files (x86)\\pair\\")
@@ -150,15 +193,21 @@ def process_info(pid: int) -> dict[str, Any] | None:
         name = Path(buffer.value).name if named else None
         owner = image_owner(buffer.value) if named else None
         created, exited, kernel, user = _FileTime(), _FileTime(), _FileTime(), _FileTime()
-        times = kernel32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user))
+        times = kernel32.GetProcessTimes(
+            handle, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)
+        )
         counters = _Counters()
         counters.cb = ctypes.sizeof(counters)
         memory = psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
-        return {"pid": pid, "name": name if name and NAME.match(name) else "unknown", "owner": owner,
-                "image": buffer.value if named else None,
-                "created": _filetime(created) if times else None,
-                "cpuTime": _filetime(kernel) + _filetime(user) if times else None,
-                "workingSetBytes": int(counters.WorkingSetSize) if memory else None}
+        return {
+            "pid": pid,
+            "name": name if name and NAME.match(name) else "unknown",
+            "owner": owner,
+            "image": buffer.value if named else None,
+            "created": _filetime(created) if times else None,
+            "cpuTime": _filetime(kernel) + _filetime(user) if times else None,
+            "workingSetBytes": int(counters.WorkingSetSize) if memory else None,
+        }
     finally:
         kernel32.CloseHandle(handle)
 
@@ -185,32 +234,43 @@ def accepted_lane_identities(entries: list[list[str]]) -> dict[str, dict[str, An
         if not 4 < pid <= 0xFFFFFFFF or not 0 < created <= 0xFFFFFFFFFFFFFFFF:
             raise ValueError("lane PID or creation time is out of range")
         drive, tail = ntpath.splitdrive(image)
-        if (not re.fullmatch(r"[A-Za-z]:", drive) or not tail.startswith(("\\", "/"))
-                or any(ord(char) < 32 for char in image) or ":" in tail or image_owner(image) == "pair"):
+        if (
+            not re.fullmatch(r"[A-Za-z]:", drive)
+            or not tail.startswith(("\\", "/"))
+            or any(ord(char) < 32 for char in image)
+            or ":" in tail
+            or image_owner(image) == "pair"
+        ):
             raise ValueError("lane image must be an absolute local non-PAIR executable path")
         identities[lane] = {"pid": pid, "created": created, "image": ntpath.normpath(image)}
     return identities
 
 
 def _check_enrollment_permissions(owner: str, entries: list | None, me: str, inside_profile: bool) -> None:
-    trusted = {me, "S-1-5-18", "S-1-5-32-544",
-               "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"}
+    trusted = {me, "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"}
     if owner not in trusted or entries is None:
         raise PermissionError("enrollment parent ownership or access list is not trusted")
-    writes = 0x500d0156 if inside_profile else 0x500d0040
+    writes = 0x500D0156 if inside_profile else 0x500D0040
     for sid, mask, inherit_only in entries:
-        if (inside_profile or not inherit_only) and mask & writes and sid not in trusted \
-                and sid != "S-1-3-4" and not (inherit_only and sid == "S-1-3-0"):
+        if (
+            (inside_profile or not inherit_only)
+            and mask & writes
+            and sid not in trusted
+            and sid != "S-1-3-4"
+            and not (inherit_only and sid == "S-1-3-0")
+        ):
             raise PermissionError("enrollment parent is writable by another account")
 
 
 def _check_enrollment_parent(handle: int, inside_profile: bool) -> None:
     """Check write permissions on the retained directory, without re-opening its path."""
     import peer_link
+
     _, _, advapi32, kernel32 = peer_link._win_api()
     owner, dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
-    rc = advapi32.GetSecurityInfo(handle, 1, 5, ctypes.byref(owner), None, ctypes.byref(dacl), None,
-                                 ctypes.byref(descriptor))
+    rc = advapi32.GetSecurityInfo(
+        handle, 1, 5, ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(descriptor)
+    )
     if rc:
         raise PermissionError("enrollment parent access list unreadable")
     try:
@@ -229,8 +289,13 @@ def _check_enrollment_parent(handle: int, inside_profile: bool) -> None:
                 raw = ctypes.string_at(ace.value, size)
                 sid = peer_link._ace_allow_sid(raw)
                 if sid is not None:
-                    entries.append((peer_link._win_sid_text(ctypes.create_string_buffer(sid, len(sid))),
-                                    int.from_bytes(raw[4:8], "little"), bool(raw[1] & 0x08)))
+                    entries.append(
+                        (
+                            peer_link._win_sid_text(ctypes.create_string_buffer(sid, len(sid))),
+                            int.from_bytes(raw[4:8], "little"),
+                            bool(raw[1] & 0x08),
+                        )
+                    )
         _check_enrollment_permissions(owner_sid, entries, peer_link._win_current_sid(), inside_profile)
     finally:
         kernel32.LocalFree(descriptor)
@@ -238,19 +303,42 @@ def _check_enrollment_parent(handle: int, inside_profile: bool) -> None:
 
 def _open_enrollment_relative(parent: int, name: str) -> int:
     from . import probes
+
     buffer = ctypes.create_unicode_buffer(name)
     size = len(name.encode("utf-16-le"))
     unicode_name = probes._UnicodeString(size, size + 2, ctypes.cast(buffer, ctypes.c_wchar_p))
-    attributes = probes._ObjectAttributes(ctypes.sizeof(probes._ObjectAttributes), parent,
-                                         ctypes.pointer(unicode_name), 0x40, None, None)
+    attributes = probes._ObjectAttributes(
+        ctypes.sizeof(probes._ObjectAttributes), parent, ctypes.pointer(unicode_name), 0x40, None, None
+    )
     iosb, handle = probes._IoStatusBlock(), ctypes.c_void_p()
     create = ctypes.WinDLL("ntdll").NtCreateFile
-    create.argtypes = (ctypes.POINTER(ctypes.c_void_p), ctypes.c_ulong, ctypes.POINTER(probes._ObjectAttributes),
-                       ctypes.POINTER(probes._IoStatusBlock), ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
-                       ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong)
+    create.argtypes = (
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_ulong,
+        ctypes.POINTER(probes._ObjectAttributes),
+        ctypes.POINTER(probes._IoStatusBlock),
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+    )
     create.restype = ctypes.c_long
-    status = create(ctypes.byref(handle), 0x120089, ctypes.byref(attributes), ctypes.byref(iosb),
-                    None, 0x80, 1, 1, 0x200060, None, 0)  # read, share READ, OPEN, no reparse, synchronous file
+    status = create(
+        ctypes.byref(handle),
+        0x120089,
+        ctypes.byref(attributes),
+        ctypes.byref(iosb),
+        None,
+        0x80,
+        1,
+        1,
+        0x200060,
+        None,
+        0,
+    )  # read, share READ, OPEN, no reparse, synchronous file
     if status < 0:
         raise probes._nt_error(status, "NtCreateFile enrollment")
     return handle.value
@@ -283,8 +371,15 @@ def _read_local_enrollment(path: Path) -> str:
     if drive_type(drive + "\\") != 3:  # DRIVE_FIXED; excludes mapped network and removable drives
         raise ValueError("local fixed enrollment drive required")
     create, close = kernel32.CreateFileW, kernel32.CloseHandle
-    create.argtypes = (ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
-                       ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
+    create.argtypes = (
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    )
     create.restype = ctypes.c_void_p
     close.argtypes = (ctypes.c_void_p,)
     handles = []
@@ -322,14 +417,23 @@ def local_lane_identities(path: Path) -> dict[str, dict[str, Any]]:
     """Accept only the private local operator's exact pins. Any read/schema failure parks every lane."""
     try:
         data = loads_strict(_read_local_enrollment(path))
-        if not isinstance(data, dict) or set(data) != {"schema", "lanes"} or type(data["schema"]) is not int \
-                or data["schema"] != 1 or not isinstance(data["lanes"], dict) or len(data["lanes"]) > 2:
+        if (
+            not isinstance(data, dict)
+            or set(data) != {"schema", "lanes"}
+            or type(data["schema"]) is not int
+            or data["schema"] != 1
+            or not isinstance(data["lanes"], dict)
+            or len(data["lanes"]) > 2
+        ):
             return {}
         entries = []
         for lane, pin in data["lanes"].items():
-            if not isinstance(pin, dict) or set(pin) != {"pid", "created", "image"} \
-                    or any(type(pin.get(key)) is not int for key in ("pid", "created")) \
-                    or not isinstance(pin.get("image"), str):
+            if (
+                not isinstance(pin, dict)
+                or set(pin) != {"pid", "created", "image"}
+                or any(type(pin.get(key)) is not int for key in ("pid", "created"))
+                or not isinstance(pin.get("image"), str)
+            ):
                 return {}
             entries.append([lane, str(pin["pid"]), str(pin["created"]), pin["image"]])
         return accepted_lane_identities(entries)
@@ -345,8 +449,15 @@ class LaneProcesses:
     (pid, creation time), so a restarted lane never inherits the previous process's counters.
     """
 
-    def __init__(self, table_fn=None, info_fn=None, clock=time.monotonic, cpus: int | None = None,
-                 self_pid: int | None = None, identities: dict[str, dict[str, Any]] | None = None):
+    def __init__(
+        self,
+        table_fn=None,
+        info_fn=None,
+        clock=time.monotonic,
+        cpus: int | None = None,
+        self_pid: int | None = None,
+        identities: dict[str, dict[str, Any]] | None = None,
+    ):
         self.table_fn, self.info_fn, self.clock = table_fn or tcp_table, info_fn or process_info, clock
         self.cpus = cpus or os.cpu_count() or 1
         self.self_pid = os.getpid() if self_pid is None else self_pid
@@ -361,12 +472,15 @@ class LaneProcesses:
         if info.get("owner") == "pair" or image_owner(info.get("image")) == "pair":
             return "pair"
         pin = self.identities.get(lane)
-        if not isinstance(pin, dict) or any(type(pin.get(key)) is not int or pin[key] <= 0
-                                            or pin[key] != info.get(key) for key in ("pid", "created")):
+        if not isinstance(pin, dict) or any(
+            type(pin.get(key)) is not int or pin[key] <= 0 or pin[key] != info.get(key) for key in ("pid", "created")
+        ):
             return None
         image, expected = info.get("image"), pin.get("image")
-        if not all(isinstance(path, str) and ntpath.isabs(path) and not path.startswith(("\\\\", "//"))
-                   for path in (image, expected)):
+        if not all(
+            isinstance(path, str) and ntpath.isabs(path) and not path.startswith(("\\\\", "//"))
+            for path in (image, expected)
+        ):
             return None
         return "agiw" if ntpath.normcase(ntpath.normpath(image)) == ntpath.normcase(ntpath.normpath(expected)) else None
 
@@ -387,22 +501,40 @@ class LaneProcesses:
     def ownership(self, ports: dict[int, str]) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
         return self.sample(ports, record=False)
 
-    def sample(self, ports: dict[int, str], *, record: bool = True) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    def sample(
+        self, ports: dict[int, str], *, record: bool = True
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
         """({lane_id: server process}, [callers], source) for lane ports {port: lane_id}."""
         now = self.clock()
         try:
             rows = self.table_fn()
         except Exception as error:  # noqa: BLE001
-            return {}, [], {"id": "lane-processes", "label": "Lane processes", "state": "unavailable", "ageSeconds": None,
-                            "detail": f"Windows TCP table unreadable ({type(error).__name__})"}
+            return (
+                {},
+                [],
+                {
+                    "id": "lane-processes",
+                    "label": "Lane processes",
+                    "state": "unavailable",
+                    "ageSeconds": None,
+                    "detail": f"Windows TCP table unreadable ({type(error).__name__})",
+                },
+            )
         servers: dict[str, Any] = {}
         server_pids: set[int] = set()
         with self._lock:
             # The lanes are probed at 127.0.0.1, so only a listener on loopback (or every address) can be the
             # lane; one bound to 127.0.0.2 or a LAN address on the same port is another program.
-            listeners = sorted((r for r in rows if r["state"] == MIB_TCP_STATE_LISTEN and ports.get(r["localPort"])
-                                and r["local"] in ("127.0.0.1", "0.0.0.0", "::")),
-                               key=lambda r: ("127.0.0.1", "0.0.0.0", "::").index(r["local"]))
+            listeners = sorted(
+                (
+                    r
+                    for r in rows
+                    if r["state"] == MIB_TCP_STATE_LISTEN
+                    and ports.get(r["localPort"])
+                    and r["local"] in ("127.0.0.1", "0.0.0.0", "::")
+                ),
+                key=lambda r: ("127.0.0.1", "0.0.0.0", "::").index(r["local"]),
+            )
             selected_pids: dict[str, int] = {}
             for row in listeners:
                 lane = ports.get(row["localPort"])
@@ -411,22 +543,46 @@ class LaneProcesses:
                     server_pids.add(row["pid"])
                     selected_pids[lane] = row["pid"]
                     # owner "pair" marks a lane port held by NVIDIA PAIR: collect.py never counts it as an AGIW lane.
-                    servers[lane] = ({"pid": row["pid"], "name": info["name"], "workingSetBytes": info["workingSetBytes"],
-                                      "created": info.get("created"),
-                                      "cpuPercent": self._cpu_percent(info, now) if record else None,
-                                      "ownerKnown": isinstance(info.get("name"), str) and info["name"] != "unknown"
-                                                    and NAME.fullmatch(info["name"]) is not None,
-                                      "owner": self._owner(lane, info)} if info else
-                                     {"pid": row["pid"], "name": "unknown", "workingSetBytes": None, "cpuPercent": None,
-                                      "owner": None, "ownerKnown": False})
+                    servers[lane] = (
+                        {
+                            "pid": row["pid"],
+                            "name": info["name"],
+                            "workingSetBytes": info["workingSetBytes"],
+                            "created": info.get("created"),
+                            "cpuPercent": self._cpu_percent(info, now) if record else None,
+                            "ownerKnown": isinstance(info.get("name"), str)
+                            and info["name"] != "unknown"
+                            and NAME.fullmatch(info["name"]) is not None,
+                            "owner": self._owner(lane, info),
+                        }
+                        if info
+                        else {
+                            "pid": row["pid"],
+                            "name": "unknown",
+                            "workingSetBytes": None,
+                            "cpuPercent": None,
+                            "owner": None,
+                            "ownerKnown": False,
+                        }
+                    )
             if not record:
-                return servers, [], {"id": "lane-processes", "label": "Lane processes", "state": "live",
-                                     "ageSeconds": 0.0, "detail": "Lane port ownership rechecked"}
+                return (
+                    servers,
+                    [],
+                    {
+                        "id": "lane-processes",
+                        "label": "Lane processes",
+                        "state": "live",
+                        "ageSeconds": 0.0,
+                        "detail": "Lane port ownership rechecked",
+                    },
+                )
             # Match both sides of a local TCP connection. The reverse row proves that the selected
             # server PID owns this exact endpoint, including a LAN IP reached through a wildcard bind.
             server_connections = {
                 (lane, row["remote"], row["remotePort"], row["local"], row["localPort"])
-                for row in rows for lane in (ports.get(row["localPort"]),)
+                for row in rows
+                for lane in (ports.get(row["localPort"]),)
                 if lane and row["state"] == MIB_TCP_STATE_ESTAB and row["pid"] == selected_pids.get(lane)
             }
             callers: dict[tuple[int, str], dict[str, Any]] = {}
@@ -435,8 +591,13 @@ class LaneProcesses:
             for row in rows:
                 lane = ports.get(row["remotePort"])
                 matched = (lane, row["local"], row["localPort"], row["remote"], row["remotePort"])
-                if (not lane or row["state"] != MIB_TCP_STATE_ESTAB or matched not in server_connections
-                        or row["pid"] in server_pids or row["pid"] in (0, self.self_pid)):
+                if (
+                    not lane
+                    or row["state"] != MIB_TCP_STATE_ESTAB
+                    or matched not in server_connections
+                    or row["pid"] in server_pids
+                    or row["pid"] in (0, self.self_pid)
+                ):
                     continue
                 if row["pid"] not in names:
                     info = self.info_fn(row["pid"])
@@ -444,20 +605,33 @@ class LaneProcesses:
                 key = (row["pid"], lane)
                 live_keys.add(key)
                 self._first_seen.setdefault(key, now)
-                entry = callers.setdefault(key, {"pid": row["pid"], "name": names[row["pid"]], "lane": lane,
-                                                 "client": client_for(names[row["pid"]]), "connections": 0,
-                                                 "connectedSeconds": round(now - self._first_seen[key], 1)})
+                entry = callers.setdefault(
+                    key,
+                    {
+                        "pid": row["pid"],
+                        "name": names[row["pid"]],
+                        "lane": lane,
+                        "client": client_for(names[row["pid"]]),
+                        "connections": 0,
+                        "connectedSeconds": round(now - self._first_seen[key], 1),
+                    },
+                )
                 entry["connections"] += 1
             for key in [k for k in self._first_seen if k not in live_keys]:
                 del self._first_seen[key]
             if len(self._previous) > 256:  # bounded: old (pid, created) entries are never read again
                 self._previous.clear()
         caller_list = sorted(callers.values(), key=lambda c: (c["lane"], c["name"].lower(), c["pid"]))
-        detail = (f"{len(servers)} lane server process(es); "
-                  + (f"{len(caller_list)} local caller(s): " + ", ".join(f"{c['name']} -> {c['lane']}" for c in caller_list[:6])
-                     if caller_list else "no local process is connected to a lane"))
-        return servers, caller_list, {"id": "lane-processes", "label": "Lane processes", "state": "live",
-                                      "ageSeconds": 0.0, "detail": detail}
+        detail = f"{len(servers)} lane server process(es); " + (
+            f"{len(caller_list)} local caller(s): " + ", ".join(f"{c['name']} -> {c['lane']}" for c in caller_list[:6])
+            if caller_list
+            else "no local process is connected to a lane"
+        )
+        return (
+            servers,
+            caller_list,
+            {"id": "lane-processes", "label": "Lane processes", "state": "live", "ageSeconds": 0.0, "detail": detail},
+        )
 
 
 # ----------------------------------------------------------------- NVIDIA PAIR
@@ -478,7 +652,7 @@ def process_images(max_pids: int = 4096) -> tuple[list[dict[str, Any]], int]:
             break
         max_pids = min(max_pids * 2, 65536)
     rows, uninspected = [], 0
-    for pid in pids[:needed.value // ctypes.sizeof(ctypes.c_ulong)]:
+    for pid in pids[: needed.value // ctypes.sizeof(ctypes.c_ulong)]:
         if pid <= 4:  # the idle and system processes have no image
             continue
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
@@ -493,7 +667,9 @@ def process_images(max_pids: int = 4096) -> tuple[list[dict[str, Any]], int]:
                 uninspected += 1
                 continue
             name = Path(buffer.value).name
-            rows.append({"pid": int(pid), "name": name if NAME.match(name) else "unknown", "owner": image_owner(buffer.value)})
+            rows.append(
+                {"pid": int(pid), "name": name if NAME.match(name) else "unknown", "owner": image_owner(buffer.value)}
+            )
         finally:
             kernel32.CloseHandle(handle)
     return rows, uninspected
@@ -519,10 +695,17 @@ class PairCensus:
         try:
             processes, uninspected = self.images_fn()
             rows = self.table_fn()
-            listeners = [{"pid": r["pid"], "local": r["local"], "port": r["localPort"]}
-                         for r in rows if r.get("state") == MIB_TCP_STATE_LISTEN]
-            census = {"ok": True, "processes": [p for p in processes if p.get("owner") == "pair"],
-                      "listeners": listeners, "uninspected": uninspected}
+            listeners = [
+                {"pid": r["pid"], "local": r["local"], "port": r["localPort"]}
+                for r in rows
+                if r.get("state") == MIB_TCP_STATE_LISTEN
+            ]
+            census = {
+                "ok": True,
+                "processes": [p for p in processes if p.get("owner") == "pair"],
+                "listeners": listeners,
+                "uninspected": uninspected,
+            }
         except Exception as error:  # noqa: BLE001 - an unreadable census is unknown, not "PAIR stopped"
             census = {"ok": False, "error": type(error).__name__}
         with self._lock:
@@ -561,17 +744,27 @@ class _Luid(ctypes.Structure):
 
 
 class _AdapterDesc1(ctypes.Structure):
-    _fields_ = [("Description", ctypes.c_wchar * 128), ("VendorId", ctypes.c_uint), ("DeviceId", ctypes.c_uint),
-                ("SubSysId", ctypes.c_uint), ("Revision", ctypes.c_uint), ("DedicatedVideoMemory", ctypes.c_size_t),
-                ("DedicatedSystemMemory", ctypes.c_size_t), ("SharedSystemMemory", ctypes.c_size_t),
-                ("AdapterLuid", _Luid), ("Flags", ctypes.c_uint)]
+    _fields_ = [
+        ("Description", ctypes.c_wchar * 128),
+        ("VendorId", ctypes.c_uint),
+        ("DeviceId", ctypes.c_uint),
+        ("SubSysId", ctypes.c_uint),
+        ("Revision", ctypes.c_uint),
+        ("DedicatedVideoMemory", ctypes.c_size_t),
+        ("DedicatedSystemMemory", ctypes.c_size_t),
+        ("SharedSystemMemory", ctypes.c_size_t),
+        ("AdapterLuid", _Luid),
+        ("Flags", ctypes.c_uint),
+    ]
 
 
 class _Guid(ctypes.Structure):
     _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
 
 
-_IID_IDXGIFactory1 = _Guid(0x770AAE78, 0xF26F, 0x4DBA, (ctypes.c_ubyte * 8)(0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87))
+_IID_IDXGIFactory1 = _Guid(
+    0x770AAE78, 0xF26F, 0x4DBA, (ctypes.c_ubyte * 8)(0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87)
+)
 VENDORS = {0x10DE: "nvidia", 0x1002: "amd", 0x8086: "intel", 0x1414: "microsoft"}
 
 
@@ -594,14 +787,26 @@ def dxgi_adapters() -> list[dict[str, Any]]:
     try:
         for index in range(16):
             adapter = ctypes.c_void_p()
-            if _vcall(factory, 12, ctypes.c_long, (ctypes.c_uint, ctypes.c_void_p), index, ctypes.addressof(adapter)) != 0:  # EnumAdapters1
+            if (
+                _vcall(factory, 12, ctypes.c_long, (ctypes.c_uint, ctypes.c_void_p), index, ctypes.addressof(adapter))
+                != 0
+            ):  # EnumAdapters1
                 break
             try:
                 desc = _AdapterDesc1()
-                if _vcall(adapter, 10, ctypes.c_long, (ctypes.c_void_p,), ctypes.addressof(desc)) == 0 and not desc.Flags & 0x2:  # GetDesc1; skip SOFTWARE
+                if (
+                    _vcall(adapter, 10, ctypes.c_long, (ctypes.c_void_p,), ctypes.addressof(desc)) == 0
+                    and not desc.Flags & 0x2
+                ):  # GetDesc1; skip SOFTWARE
                     luid = f"{desc.AdapterLuid.HighPart & 0xFFFFFFFF:08X}{desc.AdapterLuid.LowPart:08X}"
-                    adapters.append({"name": desc.Description.strip()[:64], "vendor": VENDORS.get(desc.VendorId, "other"),
-                                     "luid": luid, "memoryTotalMiB": round(desc.DedicatedVideoMemory / 2**20)})
+                    adapters.append(
+                        {
+                            "name": desc.Description.strip()[:64],
+                            "vendor": VENDORS.get(desc.VendorId, "other"),
+                            "luid": luid,
+                            "memoryTotalMiB": round(desc.DedicatedVideoMemory / 2**20),
+                        }
+                    )
             finally:
                 _vcall(adapter, 2, ctypes.c_ulong)  # Release (no arguments)
     finally:
@@ -612,6 +817,7 @@ def dxgi_adapters() -> list[dict[str, Any]]:
 class _PdhItem(ctypes.Structure):
     class _Value(ctypes.Structure):
         _fields_ = [("CStatus", ctypes.c_uint32), ("doubleValue", ctypes.c_double)]
+
     _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", _Value)]
 
 
@@ -627,8 +833,10 @@ class GpuCounters:
             raise OSError("PdhOpenQuery failed")
         self.engine, self.memory = ctypes.c_void_p(), ctypes.c_void_p()
         try:
-            for path, handle in (("\\GPU Engine(*)\\Utilization Percentage", self.engine),
-                                 ("\\GPU Adapter Memory(*)\\Dedicated Usage", self.memory)):
+            for path, handle in (
+                ("\\GPU Engine(*)\\Utilization Percentage", self.engine),
+                ("\\GPU Adapter Memory(*)\\Dedicated Usage", self.memory),
+            ):
                 if self.pdh.PdhAddEnglishCounterW(self.query, path, None, ctypes.byref(handle)) != 0:
                     raise OSError(f"counter unavailable: {path}")
             self.pdh.PdhCollectQueryData(self.query)
@@ -640,18 +848,30 @@ class GpuCounters:
     def _array(self, counter: ctypes.c_void_p) -> list[tuple[str | None, float | None]]:
         size, count = ctypes.c_ulong(0), ctypes.c_ulong(0)
         # PDH returns 32-bit status codes; ctypes hands them back as signed ints, so mask before comparing.
-        status = self.pdh.PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, ctypes.byref(size), ctypes.byref(count), None) & 0xFFFFFFFF
+        status = (
+            self.pdh.PdhGetFormattedCounterArrayW(
+                counter, PDH_FMT_DOUBLE, ctypes.byref(size), ctypes.byref(count), None
+            )
+            & 0xFFFFFFFF
+        )
         if status not in (0, PDH_MORE_DATA):
             raise OSError("PdhGetFormattedCounterArray size query failed")
         if size.value == 0:
             return []
         buffer = ctypes.create_string_buffer(size.value)
-        if self.pdh.PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, ctypes.byref(size), ctypes.byref(count), buffer) & 0xFFFFFFFF:
+        if (
+            self.pdh.PdhGetFormattedCounterArrayW(
+                counter, PDH_FMT_DOUBLE, ctypes.byref(size), ctypes.byref(count), buffer
+            )
+            & 0xFFFFFFFF
+        ):
             raise OSError("PdhGetFormattedCounterArray read failed")
         items = ctypes.cast(buffer, ctypes.POINTER(_PdhItem))
         # Keep failed instances: dropping one can make a partly unread GPU appear quiet.
-        return [(items[i].szName, items[i].FmtValue.doubleValue if items[i].FmtValue.CStatus in (0, 1) else None)
-                for i in range(count.value)]  # PDH_CSTATUS_VALID_DATA / NEW_DATA
+        return [
+            (items[i].szName, items[i].FmtValue.doubleValue if items[i].FmtValue.CStatus in (0, 1) else None)
+            for i in range(count.value)
+        ]  # PDH_CSTATUS_VALID_DATA / NEW_DATA
 
     def sample(self) -> list[dict[str, Any]]:
         if self.pdh.PdhCollectQueryData(self.query) & 0xFFFFFFFF:
@@ -664,9 +884,11 @@ class GpuCounters:
             self.query = ctypes.c_void_p()
 
 
-def aggregate_gpu_counters(engine_items: list[tuple[str | None, float | None]],
-                           memory_items: list[tuple[str | None, float | None]],
-                           adapters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def aggregate_gpu_counters(
+    engine_items: list[tuple[str | None, float | None]],
+    memory_items: list[tuple[str | None, float | None]],
+    adapters: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
     """Per-adapter utilisation, dedicated memory in use, busiest engine type, and that engine's split by process.
 
     Engine load as Task Manager defines it: sum every process's share of each physical engine (adapter, phys, engine
@@ -724,18 +946,30 @@ def aggregate_gpu_counters(engine_items: list[tuple[str | None, float | None]],
         load_known = bool(per_engine) and not unidentified and adapter["luid"] not in unread_load
         busiest = max(per_engine, key=per_engine.get) if load_known else None
         shares = by_pid.get((adapter["luid"], *busiest), {}) if busiest else {}
-        positive_shares = sorted(((pid, value) for pid, value in shares.items() if value > 0),
-                                 key=lambda item: item[1], reverse=True)
+        positive_shares = sorted(
+            ((pid, value) for pid, value in shares.items() if value > 0), key=lambda item: item[1], reverse=True
+        )
         # A bounded busiest-engine split cannot prove who owns positive work on another engine.
-        complete = bool(busiest) and adapter["luid"] not in incomplete \
-            and len(positive_shares) <= ENGINE_SHARES_MAX \
+        complete = (
+            bool(busiest)
+            and adapter["luid"] not in incomplete
+            and len(positive_shares) <= ENGINE_SHARES_MAX
             and not any(value > 0 for ident, value in per_engine.items() if ident != busiest)
-        rows.append({**adapter,
-                     "utilizationPercent": round(min(100.0, per_engine[busiest]), 1) if load_known else None,
-                     "memoryUsedMiB": round(used[adapter["luid"]] / 2**20) if adapter["luid"] in used
-                                      and not unidentified_memory and adapter["luid"] not in unread_memory else None,
-                     "busiestEngine": engine_type.get((adapter["luid"], *busiest)) if busiest else None,
-                     "engineSharesComplete": complete,
-                     "engineShares": [{"pid": pid, "percent": round(value, 1)} for pid, value in
-                                      positive_shares[:ENGINE_SHARES_MAX]] if busiest else None})
+        )
+        rows.append(
+            {
+                **adapter,
+                "utilizationPercent": round(min(100.0, per_engine[busiest]), 1) if load_known else None,
+                "memoryUsedMiB": round(used[adapter["luid"]] / 2**20)
+                if adapter["luid"] in used and not unidentified_memory and adapter["luid"] not in unread_memory
+                else None,
+                "busiestEngine": engine_type.get((adapter["luid"], *busiest)) if busiest else None,
+                "engineSharesComplete": complete,
+                "engineShares": [
+                    {"pid": pid, "percent": round(value, 1)} for pid, value in positive_shares[:ENGINE_SHARES_MAX]
+                ]
+                if busiest
+                else None,
+            }
+        )
     return rows
