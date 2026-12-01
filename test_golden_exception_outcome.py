@@ -48,6 +48,7 @@ class GoldenExceptionOutcomeTests(unittest.TestCase):
         except (TypeError, ValueError) as error:
             return error
         self.fail("Operation did not raise its expected exception")
+        return None
 
     def test_explicit_raise_keeps_its_message(self):
         error = self._raised(self.module.explicit)

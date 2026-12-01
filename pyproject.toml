@@ -64,9 +64,9 @@ respect-gitignore = false
 include = ["*.py"]
 
 [tool.ruff.format]
-# Linted, but not reformatted yet (LOU-83). server.py and machine_state.py keep exact source-layout assertions in
+# LOU-83 enabled linting for these paths. server.py and machine_state.py have exact source-layout assertions in
 # test_setup_page.mjs, test_machines_page.mjs and test_peer_map.mjs (single-quoted route tables, frozenset literal).
-# TODO(LOU-83): reformat windows/ in its own reviewed pull request; it is a separate edition with its own CI.
+# TODO(#300): reformat windows/ in its own reviewed pull request because the edition has its own CI.
 exclude = ["server.py", "machine_state.py", "windows/**"]
 quote-style = "double"
 indent-style = "space"
@@ -264,10 +264,13 @@ max-complexity = 15
 "scripts/make_sha256sums.py" = ["T201"]
 
 # BLE001 (18): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (7): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# N818 (6): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
+# C901 (3): Splitting an existing complex function changes code structure and needs its own behaviour review.
+# N818 (5): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 # UP035 (1): Changing deprecated typing imports changes the import AST and compatibility assumptions; review it separately.
 "telemetry.py" = ["BLE001", "C901", "N818", "UP035"]
+"telemetry_inventory.py" = ["C901"]
+"telemetry_records.py" = ["N818"]
+"telemetry_windows_evidence.py" = ["C901"]
 
 # B023 (4): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # BLE001 (2): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
@@ -473,7 +476,7 @@ max-complexity = 15
 # T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "windows_probe.py" = ["BLE001", "T201"]
 
-# TODO(LOU-83): exact baseline for server.py, machine_state.py and windows/, which were ruff-excluded until LOU-83. Source bytes are unchanged; burn it down per rule.
+# TODO(#300): reduce the remaining LOU-83 lint baseline for server.py and windows/, one rule at a time.
 
 # BLE001 (16): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 # C901 (6): Splitting an existing complex function changes code structure and needs its own behaviour review.

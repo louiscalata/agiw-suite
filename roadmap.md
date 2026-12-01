@@ -8,7 +8,7 @@
 
 Earlier release records below describe their own source revisions and artifacts.
 
-## Shared helpers phase 2 — 15 November 2026
+## Shared helpers phase 2: 15 November 2026
 
 - [x] Recheck fresh main `4905bcb`: the numeric helpers and fleet/remote UTC aliases are already shared. Inventory exact production function bodies before selecting changes: 10 cross-file groups / 24 functions; after this lane, 9 / 22 remain, including the two deliberate caller-local Jaryo delegates.
 - [x] Share the peer timestamp implementation in `machine_state.utc_iso_milliseconds` for `peer_feed`, retain the separate datetime format in `utc_iso`, and delegate `inference_collect._iso` without losing `when=`. Share Jaryo lookup through `find_jaryo_root(source_file)` with each observer passing its own file. The existing Mac, Windows and CLI inventories already ship this module.
@@ -18,7 +18,7 @@ Earlier release records below describe their own source revisions and artifacts.
 - [x] Two independent Claude verifiers reviewed the lane: the behaviour review said LAND, and the coupling review's `peer_link` fix is applied. The lane is staged for Codex to land.
 - [ ] Native Windows execution, app builds/installs, browser/device checks, live inference and hosted CI are NOT_RUN in this lane.
 
-## Python conventions preparation — 15 November 2026
+## Python conventions preparation: 15 November 2026
 
 - [x] Prepare the Ruff 0.17.4 format and lint lane with Python 3.9 syntax, 120 columns, double quotes and an exact-file lint baseline. Keep hashed, pinned, vendored, generated and evidence bytes excluded. The docstring-normalising AST comparison and the root, Windows and CLI unittest comparison establish the source result; record their completed counts in the lane review. The lane later landed, after this preparation step, in PR #184 (`4905bcb`): Ruff `==0.17.4`, `py39`, 120 columns, double quotes and an exact-file baseline in `pyproject.toml`, with the protected trees excluded. Its review recorded the AST gate (170 files equal under Python 3.9.6) and the root, Windows, CLI and Node counts (2,153 / 593 / 222 / 1,089, identical before and after). Rechecked 2026-11-19 on main `f6f864b`: `ruff check .` and `ruff format --check .` pass.
 - [x] Rebuild and independently verify this lane on the newest main after `mon-eci-rejected-view`, `mon-eci-jobs-host` and `mon-eci-jobs-panel` merge, with no competing Python or CI lane. Preparation does not authorize a commit, push, pull request, merge, release or install. Done later, in the landing round: #184 was rebuilt on `74002a3`, after #180 (`mon-eci-rejected-view`), #181 (`mon-eci-jobs-host`), #182 (`mon-eci-jobs-panel`) and #183 had merged, with no other pull request open. All 15 of its checks passed before it merged, and `source-checks.yml` now runs Ruff as the `lint` job, which the required `monitor` job lists in `needs` and requires to succeed.
@@ -38,13 +38,13 @@ Earlier release records below describe their own source revisions and artifacts.
 - [x] #171 OverflowError number checks and pyflakes fixes: `inference_collect`, `auto_unload` and `inference_stats` now use `machine_state.finite_number`, so a very large integer returns False instead of raising `OverflowError`. Duplicate test-class imports, shadowed helpers in `windows/tests/test_server.py` and the other pyflakes findings are removed, with no reformatting. Tests: `test_auto_unload.py`, `test_inference_collect.py`, `test_inference_stats.py`, plus cleanup in the other changed test files.
 - [ ] NOT_RUN in these pull requests: browser rendering and the hosted forced-colors, overview-ink and flat-map checks; the native Mac app (build, rendering, relaunch persistence, frame restore and recovery in a real window); native Windows (the `windows/` suite on Windows, the tray, the pc-win runner jobs and the `eci_jobs.py` Windows lock path); hosted CI; and any real model call, screening check, ECI run or fast-check run.
 
-## Drawer focus restoration — 13 November 2026
+## Drawer focus restoration: 13 November 2026
 
 - [x] Preserve the actual drawer invoker from sidebar, map, registry/vital chip and memory Details actions. Restore a connected visible invoker; when Show map is closed, skip its SVG targets and use the current matching sidebar button before the Fleet ledger fallback. Hidden, inert, disabled and detached candidates are excluded.
 - [x] Keep the Fleet ledger programmatically focusable without adding a tab stop. Cover collapsed and expanded maps, removed selections, memory dismissal, real list-button replacement, fleet-map buttons replaced by a background refresh, run selections opened without a list invoker key, Details clicks that do not focus the button, and hidden chip invokers at 375 and 1280 px.
 - [x] The full Node and Python root suites and the focused production-DOM tests pass on the rebased tree; Python skips are limited to absent legacy-router fixtures, native Windows cases and an unset wrapper archive. Exact counts are in the pull request. App syntax and whitespace checks passed. Browser rendering and native keyboard/accessibility review remain NOT_RUN.
 
-## Windows edition accuracy — 13 November 2026
+## Windows edition accuracy: 13 November 2026
 
 - [x] Confirm the five assigned audit findings against the current source. Watch installed root Python modules and the observer entry point as well as package sources; keep checkout watches limited to runtime dependencies. Copied-install regressions reproduce the missing reloads before the fix and verify exit code 3 afterward.
 - [x] Document bytecode-free Python commands and execution-policy bypass. The installer's pre-update check tolerates timestamp-validated `.pyc` files in `__pycache__` beside shipped Python modules while retaining path, link and permission checks and refusing unexpected code or directories. It refuses hash-based caches, which Python can load without checking the source, and the provenance check stays strict, so an install that holds any cache is recorded as `unverified`. Correct the Overview label, dashboard instructions, Linux diagnostic behavior and version heading.
@@ -52,7 +52,7 @@ Earlier release records below describe their own source revisions and artifacts.
 - [x] Run the full suites on macOS with bytecode disabled: the Node, root Python, Windows-edition and CLI suites pass on the rebased tree, with only the existing router-fixture and Windows-native skips. Exact counts and commands are in the pull request. Python used `MONITOR_ALLOW_ROUTER_FIXTURE_SKIP=1`. An earlier pass ran the same suites under an external fixture socket guard; its first root run exited 1 with four errors because the guard rejected an existing temporary shell fixture. After the guard allowed only that fixture's exact script contents, the focused fixture test and the full rerun passed. Logs and the guard remain outside the checkout.
 - [ ] Native Windows installer, tray and Windows API acceptance remain NOT_RUN. The installer cache tests need Windows and were skipped on macOS, so native failing-before and passing-after evidence remains unavailable. Workflow changes belong to another lane. No model workload, model server, browser or device action is part of this change.
 
-## Fast-check correctness round 2 — 13 November 2026
+## Fast-check correctness round 2: 13 November 2026
 
 - [x] Move the staged correctness lane onto the merged PR #141 comparison view, preserving the public `compare_runs(a, b)` entry point and main's evaluation/policy presentation.
 - [x] Repair error-stop resume with append-only superseding entries, expose retries and successful-attempt timing, separate transport failures from model quality, and reject continuation after three consecutive errors.
@@ -63,7 +63,7 @@ Earlier release records below describe their own source revisions and artifacts.
 - [x] Ingest validates each fast-check record on its own: an invalid record is left out and listed in `rejected_fast_checks` with its SHA-256 `record_id` (or null) and a reason. Only fixed-text validator messages are reported; any other exception gives a generic reason that names only its type. A duplicate valid record still fails the whole ingest.
 - [x] Land the reviewed staged revision. This lane contains the fast-check runner lane (`claude/fast-check-runner-fixes`) and requires that lane merged first. Real inference, fast checks, full ECI, benchmarks, browser/device acceptance and CI are NOT_RUN in this lane; no commit or push is authorized here. Landed later, in a separate landing round: the runner lane merged first as PR #153 (`7da73ab`), then this revision merged as PR #155 (`d439663`, "Fix ECI tuning comparisons and report invalid fast checks"), and all eight of its checks passed. Rechecked 2026-11-19 on main `f6f864b`: the six fast-check and tuning unit-test modules pass (145 fixture tests, no model call). Real inference, real fast-check runs, full ECI, benchmarks and browser/device acceptance remain NOT_RUN.
 
-## Monitor redesign stage 5 — local evaluation dataset — 12 November 2026
+## Monitor redesign stage 5: local evaluation dataset: 12 November 2026
 
 - [x] Both observers use the shared read-only dataset loader: `AGIW_ECI_TUNING_DATASET_DIR` selects an absolute directory containing normalized `dataset.json`. Unset configuration uses the bundled catalog; missing, unreadable or invalid configured data reports unknown with a reason. The operator is responsible for selecting local storage.
 - [x] Validate ingested full ECI and fast-check records before serving. Keep screening in its own view and out of ECI scores and recommendations. Socket-free tests exercise ingestion through each endpoint and into the page renderer.
@@ -71,7 +71,7 @@ Earlier release records below describe their own source revisions and artifacts.
 - [x] The guarded full Node 24.22.2 run exited 1: 851 passed and one demo test failed when its local listener was refused by the no-port guard. No browser was run.
 - [ ] Native Windows execution, browser rendering, live dataset use and CI are NOT_RUN. No checks, model servers, deployment or routing activation are started by this feature.
 
-## Fleet ledger CI repair — PR #139 — 12 November 2026
+## Fleet ledger CI repair: PR #139: 12 November 2026
 
 - [x] Retrieve failed job `131437297570` from run `43291052450`. `gh pr checks` identified the failure; `gh run view --log-failed` still withheld logs while other jobs ran, including after a minute. The job-log API returned the completed job's log: light and dark Overview both reported the intentionally collapsed map's vital and zoom/key text as hidden. Map passed; the two subsequent overview steps were not reached.
 - [x] Correct the text audit's native-disclosure semantics: inspect the first summary even when closed, exclude only content suppressed by closed disclosures or display/opacity ancestors, and inspect the expanded body. Add rejecting fixtures for transparent summaries and open bodies, including nested disclosures. The real Overview check now opens Show map and audits that state too.
@@ -80,7 +80,7 @@ Earlier release records below describe their own source revisions and artifacts.
 - [x] Verify with Node 24.22.2: `node --test test_*.mjs` exit 0, 883 passed, zero failed/skipped; focused production regressions exit 0, 152 passed; browser-free check audits exit 0, 42 passed. All six check-script syntax checks, app/tab-painter syntax, `node jaryo/cli.mjs check`, `node jaryo/generate.mjs --check` (zero drift) and `git diff --check` exited 0. Logs and model-advice receipts remain outside `work`, inside this lane. Independent final source review found no concrete blocker.
 - [ ] Hosted CI must still prove actual painted colours and forced-colors selection/focus/text on Overview and Map, full heading/Model tuning/status-tab geometry at 1280 and 375 in both themes, and the expanded fleet map's flat styling/full labels. Browser/Playwright execution on this Mac, native accessibility, Windows High Contrast hardware, live model behavior, deployment and publication remain NOT_RUN. No commit, push, PR or tag was made.
 
-## Monitor redesign stage 7 — run evidence — 13 November 2026
+## Monitor redesign stage 7: run evidence: 13 November 2026
 
 - [x] Separate current work from dated run outcomes. Bind receipts to the recorded run/request attempt; retain requested and served identities and reported-call usage coverage. Missing complete Jev pre, Nisi journal and Jev post producers read NOT AVAILABLE YET. Reusing a run ID and request digest cannot prove a distinct invocation.
 - [x] The Windows collector publishes its sample time and an explicit router scope of not-applicable, so independently evidenced PC job counts stay exact. Snapshots from an older collector receive the missing-producer explanation. Collector output passes through the store and renderer in regression tests.
@@ -90,7 +90,7 @@ Earlier release records below describe their own source revisions and artifacts.
 - [x] The full root Python, Windows Python, CLI Python and Node suites pass on the rebased tree; exact counts, skips and versions are in the pull request. A guard refused every socket call to nine protected local ports during these runs, and the tests treat a refusal as an unreachable endpoint. These are fixture and source checks, not native or browser acceptance.
 - [ ] Browser ink/geometry, native Windows/device execution, live producers and sample timing, model execution, hosted CI and deployment remain NOT_RUN. Skipped native cases are not acceptance.
 
-## Monitor redesign stage 6 — comparison — 12 November 2026
+## Monitor redesign stage 6: comparison: 12 November 2026
 
 - [x] Preserve explicit profile, evaluation dataset artifact and settings identifiers for full ECI. Show pairwise comparability reasons and 90% posterior uncertainty; unrecorded conditions remain unknown. Class membership and score order do not establish a winner.
 - [x] Expose screening coverage, missing answers, cutoffs, component Wilson intervals, pair identities and outcomes, and bound baseline evidence. Keep finalists in screening and preserve INCONCLUSIVE; distinct candidate model artifacts must be identified, while the frozen evaluation artifact and protocol must match.
@@ -98,7 +98,7 @@ Earlier release records below describe their own source revisions and artifacts.
 - [x] Source checks: Node 24.22.2 `node --test test_*.mjs` exit 0, 871 passed, no skips; Python 3.9.6 focused `test_eci_tuning`, `test_eci_fast_check`, `test_eci_fast_check_round2`, and `test_eci_fast_check_runtime_round2` exit 0, 132 passed. `git diff --check`, JavaScript syntax and schema JSON checks exit 0. These are fixture/source checks, not native or browser acceptance.
 - [ ] Dataset-to-page integration, real model checks and full ECI execution remain separate stages. Browser rendering, the overview ink browser check, live router activation, native/device behavior and CI are NOT_RUN in this lane.
 
-## Monitor store clock skew correction — 13 November 2026
+## Monitor store clock skew correction: 13 November 2026
 
 - [x] Reject a snapshot or inference document stamped more than a named two seconds ahead of the browser clock, on polling and on the stream, without replacing the last accepted sample. Later correct samples are accepted again; an older sample still never replaces a newer one. Channel freshness uses the same two-second bound.
 - [x] Report the rejection as `clock_skew` at the producer stage (`snapshot_clock` or `inference_clock`) with `secondsAhead`, capped at 86,400 seconds. A stream rejection keeps that stage and amount while polling resumes.
@@ -107,7 +107,7 @@ Earlier release records below describe their own source revisions and artifacts.
 - [x] Node v24.22.2 `node --test test_*.mjs`: 920 passed, zero failed or skipped. Python 3.9.6 `python3 -m unittest discover -p 'test_*.py'` with `MONITOR_ALLOW_ROUTER_FIXTURE_SKIP=1`: 1,770 tests, `OK (skipped=28)`. `node --test test_live_stream.mjs`: 26 passed; against the base store the same cases had 12 assertion failures. Syntax and whitespace checks passed.
 - [ ] Browser rendering, native device behaviour, live endpoints and hosted CI were not run.
 
-## Monitor redesign stage 4 — transport and collector diagnostics — 12 November 2026
+## Monitor redesign stage 4: transport and collector diagnostics: 12 November 2026
 
 - [x] Keep the selected Jaryo choices and the existing fleet contract. Add `web/monitor-store.mjs` as the single browser owner of snapshot, inference and SSE transport; Overview, Map, Machines, Setup and Simple view subscribe to it. Opening a page remains passive.
 - [x] Keep serialized snapshot fallback active until the first valid SSE message, including reconnects. Bound first/subsequent stream silence to four seconds, close malformed streams, retry with 5–30 second backoff and reset after valid recovery. Bound fetch and JSON decoding to 1.8 seconds even when AbortSignal is ignored; serialize per endpoint, reject late/older replies and isolate view errors.
@@ -119,7 +119,7 @@ Earlier release records below describe their own source revisions and artifacts.
 - [x] Verify the reconciled revision with Node 24.22.2: unfiltered `node --test test_*.mjs` exit 0, 898 passed, zero failures/skips. The fresh-install Jaryo case now executes the installed CLI and real request handler with an in-memory socket boundary; TCP remains unverified. Python 3.9.6 focused collectors/servers exit 0, 109 tests; additional Mac source/in-memory checks exit 0, 66 tests; isolated sampler/review checks exit 0, 35 tests, with live boundaries replaced by fixtures and the socket-pair case excluded. All selections have zero skips; no genuine Mac failure reproduced. Browser-check/web syntax, Jaryo contracts/generated assets (zero drift), Python 3.9 grammar, shell syntax and whitespace checks exit 0. Receipts and the complete changed-file list remain outside `work` in this lane.
 - [ ] Full Python suites (socket-binding fixtures), browser ink execution/rendering, native Mac/Windows behavior, live endpoints, installed/package runtime, hosted CI and deployment remain NOT_RUN. No dependency, network/model operation, commit, push, PR or tag is part of this lane.
 
-## Overview Fleet ledger correction — 12 November 2026
+## Overview Fleet ledger correction: 12 November 2026
 
 - [x] Retain the stage 2–3 changes. Lead aggregate and machine tiles with answering-lane coverage; keep host-health scope in small detail. Join the owner's `replaces: legacy-pc` declaration to the unambiguous peer and retain original report identity and independently aged evidence. Leave ambiguous/unmatched peers separate.
 - [x] Pull stages 10–11 forward for Overview only: normal document flow, full-width grouped five-column semantic ledger, every lane row, endpoint age and actual failure reasons, then attention and controls. Remove the oversized runtime headline. Keep counters in three non-overlapping grid tracks; use the 13/14/16/20/28 px type roles.
@@ -127,7 +127,7 @@ Earlier release records below describe their own source revisions and artifacts.
 - [x] Add production-DOM and CSS-arithmetic regressions for all six rows, header scopes, ages, source evidence, focus, map disclosure and every integer width 900–1600. Run source checks without browser, ports, commit or push. Final Node 24.22.2 `node --test test_*.mjs`: exit 0, 870 passed, zero failures/skips. Focused Python 3.9.6 contract/server/inference/projection/native-badge/documentation suite: exit 0, 71 passed, zero skips. Python 3.9 grammar, app syntax and `git diff --check`: exit 0. Test logs and model-advice receipts remain outside `work` in the temporary directory.
 - [ ] Browser rendering, zoom/font rasterization, native accessibility, real registry/peer/endpoints, Windows-native execution, packaging, deployment and CI remain NOT_RUN.
 
-## Monitor redesign stages 2–3 — fleet facts and consumers — 12 November 2026
+## Monitor redesign stages 2–3: fleet facts and consumers: 12 November 2026
 
 - [x] Build on the existing registry and passive-diagnostics checkout. Add the pure `fleet_state.build_fleet_state` contract: exact machine/lane IDs, scoped source evidence, original timestamps, independent expiry, completeness and reasons. Preserve unmatched peer reports; the Overview correction above joins a declared legacy replacement while retaining peer evidence.
 - [x] Attach the same facts to snapshot and inference API responses on both editions. Overview membership/counts/chips, Machines, summaries, map membership and the native badge read those facts. An answering endpoint includes its reported model ID and makes no host, hardware or inference-health claim. A blocked workflow keeps its own name and reason.
@@ -137,14 +137,14 @@ Earlier release records below describe their own source revisions and artifacts.
 - [x] Run both required Python suites with the lane fail-closed network guard: Mac exit 1, 1,684 tests, 194 errors, 2 failures, 28 skips; Windows exit 1, 578 tests, 59 errors, 72 skips. Mac errors comprise 168 refused network operations, 22 refused Python children that cannot inherit the guard, 2 sandbox-denied process-group cleanup operations and 2 refused-fixture cleanup cascades; the two failures lack child startup receipts under the guard. Windows errors comprise 54 refused binds and 5 refused isolated children. These are failed suites, not acceptance. Earlier unguarded attempts exercised fixture sockets and do not meet the no-port constraint; that Mac run also had three errors caused by sandbox-denied `/bin/ps`, plus router-holder PID attribution failure. The later unguarded Mac rerun was interrupted. Logs and guard stay outside this checkout in the lane.
 - [ ] Browser/native rendering, live registry/endpoints/model behavior, hardware state, Windows-native execution, deployment, CI and publication remain NOT_RUN. No commit, push, PR or tag is authorized in this lane.
 
-## Fast-check total deadline shutdown — 12 November 2026
+## Fast-check total deadline shutdown: 12 November 2026
 
 - [x] Confirm a real adapter race: the request thread can detect expiry before timer dispatch, then cancel the timer without shutting down the retained response transport. A running callback also previously published expiry before completing shutdown. Locally stored `origin/main` at `6744b11fa3a4484a2e3e9694d4ada0aa86001adc` has the same implementation; its header/body tests assert elapsed timeout only, and neither tree had a connect deadline test.
 - [x] Route timer and synchronous deadline/socket timeouts through one serialized, idempotent shutdown helper. Retain detached response transports, handle partially connected transports, check connect/header/body boundaries, and cancel/join started timers before connection cleanup.
 - [x] Add deterministic controlled-clock/pending-timer and Python 3.9 socket-timeout regressions for connect, request, headers and body, including detached responses and shutdown before cleanup. The two regressions fail in 10 subcases against the stored `origin/main` request method (exit 1), then pass with the fix (exit 0). Preserve the existing slow-drip fixtures and assertions; add no sleeps, retries or skips.
 - [x] Complete the requested loops with Python 3.9.6: `AdapterTests` passes 200/200 runs, 27 tests each (5,400 total), exit 0; full `test_eci*.py` discovery passes 20/20 runs, 168 tests each (3,360 total), exit 0. Both loops have zero failures, errors, skips and offline audit guard attempts. `git diff --check` exits 0. Run `PYTHONPATH=../verification /Library/Developer/CommandLineTools/usr/bin/python3 -B ../verification/deadline_stability.py class` or the same command ending in `suite` from `./work`; logs and the receipt are in `../verification/deadline-*`. Real transport and inference remain NOT_RUN.
 
-## Fast-check screening parser and prompt versions — 12 November 2026
+## Fast-check screening parser and prompt versions: 12 November 2026
 
 - [x] Normalize GSM8K references and final replies to exact decimals, including grouped numbers, currency, supported units, terminal periods, final markers and balanced LaTeX boxes. Preserve signs and precision; reject embedded or ambiguous numbers.
 - [x] Parse terminal explicit choice answers, final standalone labels and unique exact choice text with deterministic precedence and per-item `parse_rule` evidence, retained through checkpoint/resume.
@@ -154,7 +154,7 @@ Earlier release records below describe their own source revisions and artifacts.
 - [x] Verify with Python 3.9.6: `/usr/bin/python3 -B -m unittest discover -p 'test_eci*.py' -q` passes 166 tests, zero skips, exit 0. Node 24.22.2: `node --test test_eci_tuning_ui.mjs` passes 7 tests, zero skips, exit 0. Adapter fixtures use in-memory transport doubles; the Python audit guard records zero port/DNS/process attempts. Real transport and inference remain NOT_RUN.
 - [ ] Prove real served artifact/runtime identity, final-content behavior, context/budget fit, training-example provenance and reference-harness parity in an authorized real screening run. Independent full ECI and native transport acceptance remain NOT_RUN.
 
-## Monitor redesign stage 1 — passive actions — 12 November 2026
+## Monitor redesign stage 1: passive actions: 12 November 2026
 
 - [x] Build on the locally available `origin/claude/registry-everywhere` at `ce3923db182a775f03c63b17e9d89f9832115237` (PR #137 base). Readiness and diagnostics opening use cached GETs only; evaluation navigation opens the recorded-evidence page separately from repair.
 - [x] Require an explicit consequence review showing target, effects and duration before a repair POST. Accept only individually reviewed `local`, `route` or `nisi` scopes on all repair aliases; refuse bundled scopes and retain native capability, origin, platform, L2, idle and uncertain-outcome guards. Share recovery stops for manual Finder recovery; the repair controller never unmounts or remounts SharedChami.
@@ -166,7 +166,7 @@ Earlier release records below describe their own source revisions and artifacts.
 - [x] Verify this CI repair with Node 24.22.2: `node --test test_*.mjs` passed 853 tests, zero failures/skips, exit 0, including the browser-free ink lifecycle, geometry, forced-colors selection and hidden-text audits. App/components syntax, `node jaryo/cli.mjs check`, `node jaryo/generate.mjs --check` (zero drift) and `git diff --check` exited 0. The final source/cascade review found no further defect. Logs remain outside the checkout in the lane; rendered colour, clipping and forced-colors acceptance still need hosted CI.
 - [ ] Browser rendering, native dialog/keyboard/screen-reader behavior, live readiness/repairs/model or share behavior, Windows-native execution and CI are NOT_RUN. No model server, network port, dependency installation, commit, tag, PR or push is part of this lane.
 
-## Registry machine visibility — 12 November 2026
+## Registry machine visibility: 12 November 2026
 
 - [x] Project registry machines and their lane observations into snapshot machine and liveness summaries. An explicit `replaces: legacy-pc` removes the superseded remote PC row; absent or invalid registry configuration preserves the legacy behavior. Collector failures and expired evidence remain unknown.
 - [x] Use registry lane health in Machines cards, overview tiles, the text machine summary, and both maps. List model identity, health, last observation and failure reason; abbreviate filesystem model paths with their full identity in a title. Reachable lanes do not establish machine-wide inventory, model activity or inference admission.
@@ -189,13 +189,13 @@ Earlier release records below describe their own source revisions and artifacts.
 
 See [Fast check](docs/eci-fast-check.md) for the contract, statistical limits, adapter interface and unrun native gates.
 
-## Registry diagnostics and port guidance — 12 November 2026
+## Registry diagnostics and port guidance: 12 November 2026
 
 - [x] Identify the rejected machine, field, value and validation rule in registry errors; document code-defined port roles and remove stale fixed-port worker guidance.
 - [x] Keep Windows lane discovery configuration-only and cover missing configuration without lane probes.
 - [ ] Verify native Windows behavior and any deployment separately from source tests.
 
-## Remote machine registry fix round — 12 November 2026
+## Remote machine registry fix round: 12 November 2026
 
 - [x] Verify the FIX FIRST review against the draft; pin protected ports, Windows package imports, complete strict HTTP transport, configuration descriptor custody, explicit legacy replacement and namespace isolation.
 - [x] Replace snapshot-blocking registry requests with an eight-worker background pool, independent lane timeouts (default 1.5 seconds; maximum 6 seconds), completion timestamps and observation age. Expire registry observations after two three-second intervals in snapshot reads and the actual map DOM.
@@ -204,14 +204,14 @@ See [Fast check](docs/eci-fast-check.md) for the contract, statistical limits, a
 - [x] Record [final source check results](docs/remote-machines-fix-results.md): 71 Python tests, 39 Node tests, one staged Windows package test and three Windows expiry tests passed, with zero skips. Source tests are separate from native Windows installation, native map acceptance, hardware behavior, deployment and release. No commit or push is authorized.
 - [ ] Migrate routing consumers and hardware receipts to a shared admitted manifest in a later integration. Machines/Overview projection is addressed by the subsequent Registry machine visibility slice above.
 
-## Agent guide reconciliation — 10 November 2026
+## Agent guide reconciliation: 10 November 2026
 
 - [x] Reconcile the competing agent guide with the existing canonical file, preserving source ownership, release and device gates, and the Mac browser prohibition.
 - [x] Describe current same-repository Mac/PC and hosted Linux runner mappings from the workflows, and separate source checks from installation and historical test receipts.
 - [x] Record the guide's integration through PR #114 (`66a660a`).
 - [x] Review CI receipts for the merged guide revision. Its CI outcome remains unverified in this local source check; integration does not prove CI passed. Product and typography changes remain separate. Reviewed 2026-11-19: all five checks on the PR #114 head `88230d8` passed (`monitor (3.9)`, `monitor (3.14)`, `forced-colors emulation`, `jaryo kit smoke`, `monitor`). The push run of Source checks on merge `66a660a` also passed (Actions run 42962684738).
 
-## Linux CI availability — 10 November 2026
+## Linux CI availability: 10 November 2026
 
 The registered `box-linux` runner lost communication during the current queue and is offline. Linux jobs now target GitHub-hosted Ubuntu: forced-colors emulation, Jaryo kit smoke, the combined `monitor` gate, and Android unit/lint. Existing Mac and Windows routing, required check names, timeouts, browser isolation flags, and test commands are unchanged. No runner is registered or started by this source change. Emulator and fixture results remain separate from phone and Windows High Contrast hardware acceptance.
 
@@ -231,7 +231,7 @@ The manual Jaryo kit smoke uses the supported Ubuntu 22.04 image: the pinned Chr
 - [ ] Have the external AGIW routing owner integrate and test the config hook. Runtime activation remains NOT_APPLIED; Nisi Mac requires two distinct resident Mac LLMs and remains NOT_APPLIED.
 - [x] PR 2 replacement is integrated through PR #119 (`8230e60`), superseding PR #117's original Fix inference entry point.
 
-## Cached diagnosis read-time freshness correction — 13 November 2026
+## Cached diagnosis read-time freshness correction: 13 November 2026
 
 - [x] Recompute closed-L2 diagnosis on each controller read and HTTP status GET from the stored action, current snapshot and current clock. A sample at 100, POST at 101 and GET at 3700 now reports `mac: unknown (stale)` with age 3600.
 - [x] Preserve `lastState` and `lastReasonCode` when store expiry or diagnosis projection withholds stale/skewed claims; visible state remains unknown. Same-host observer clocks intentionally use zero future tolerance; the browser transport's cross-host tolerance is separate.
@@ -281,11 +281,11 @@ The entries below, the README's CI link and the Actions runs they cite name comm
 
 Compare with `git rev-parse <commit>^{tree}`. The release pages of rc.1, rc.2 and the source preview were unpublished on 18 October 2026; their tags remain, and v1.0.0 is the only download.
 
-## Scope change — 25 October 2026
+## Scope change: 25 October 2026
 
 - [x] Narrow AGIW to two machines: the Apple-silicon MacBook Pro and the Windows PC. The Linux Mac Pro is retired from AGIW, and the Linux coordinator/system-service work below is shelved. Linux items are kept as dated history and will not be completed. PAIR is uninstalled. As of 25 October 2026 (dated record, since retired) the PC served a router on port 1234, qwen3.8-27b on port 1236 and gpt-oss-20b on port 1245; those lanes are no longer built into the monitor, and lane membership now comes from the machine registry.
 
-## Development status — 18 October 2026
+## Development status: 18 October 2026
 
 - [x] Run native Windows test suites for three in-development hardening workstreams; each passed 288 Windows tests and a JavaScript suite of 396–407 tests. Confirm that two tests failing only on macOS pass natively on Windows.
 - [ ] Finish the Windows installer workstream's installer directory-guard, PowerShell 5.1 test-harness and test-isolation fixes. Its native run covered 432 Windows tests; the Windows edition remains in development and is not released.
@@ -295,7 +295,7 @@ Compare with `git rev-parse <commit>^{tree}`. The release pages of rc.1, rc.2 an
 
 See the [dated connection update](docs/three-machine-connection.md#2026-10-18-update). The Windows edition remains in development; the Linux coordinator was shelved on 2026-10-25.
 
-## Three-machine connection checkpoint — 16 October 2026
+## Three-machine connection checkpoint: 16 October 2026
 
 - [x] Document the development topology with distinct NVIDIA/CUDA and AMD/Vulkan PC lanes, the Linux storage role and machine-local model controls.
 - [x] Document the latest retained per-machine rates beside their models and quality outcomes. Preserve the Mac semantic rejection and do not sum separate runs into cluster throughput.
@@ -305,7 +305,7 @@ See the [dated connection update](docs/three-machine-connection.md#2026-10-18-up
 
 See [the current connection state](docs/three-machine-connection.md), [sanitized measurements](docs/data/three-machine-checkpoint-20261016/metrics.json) and [Linux startup evidence](docs/data/three-machine-checkpoint-20261016/linux-startup.json). The GitHub Copilot draft was reviewed and corrected before integration; this documentation update leaves the existing signed download and its acceptance limits unchanged.
 
-## Historical inference charts and comparison data — 1 October 2026
+## Historical inference charts and comparison data: 1 October 2026
 
 - [x] Review retained Windows worker and dedicated lane-layout records and the Mac repeated streaming benchmark against their measurement scripts. Add [performance.md](docs/performance.md), two accessible figures and a sanitized [aggregate dataset](docs/data/inference-performance.json), linked from the README. Those figures were later removed; the tables and aggregate dataset remain.
 - [x] Record the highest reviewed server decoding observation, 139.7561149917549 tokens/s for one Windows GPT-OSS 20B advisory; keep it distinct from the dedicated fixed-code layout rates and the Mac's 21-request median full-request throughput of 72.482 tokens/s. Retain workload, date, denominator, counts and uncertainty limits.
@@ -313,7 +313,7 @@ See [the current connection state](docs/three-machine-connection.md), [sanitized
 
 This documentation extracts existing observations. It makes no inference requests, changes no model or worker configuration, and does not rebuild or replace the signed Build 7 download. Source publication and its CI result are recorded separately after the final outgoing-change review.
 
-## Architecture and activation guide — 1 October 2026 UTC
+## Architecture and activation guide: 1 October 2026 UTC
 
 - [x] Expand [architecture.md](docs/architecture.md) with process topology, startup/snapshot flow, evidence semantics, operation settlement, memory watchdog versus model unloading, Nisi engine/journals, Jev credential/network boundaries, guarded recovery, storage, HTTP contracts and platform/distribution scope. Add four source-backed diagrams and direct implementation links.
 - [x] Add [activation.md](docs/activation.md) and link it from the README: launch, LM Studio setup, offline Nisi check, the local-model CLI example, optional Jev, existing router/PC integration, login startup and troubleshooting. Document expected results and actual action side effects.
@@ -324,20 +324,20 @@ This documentation extracts existing observations. It makes no inference request
 
 The repository and release overview now use a simpler glowing AS banner, a two-column capability guide, separate Nisi/Jev sections and scannable verification evidence. Runtime requirements and open native acceptance work are retained. This documentation pass does not rebuild the app or change the release assets.
 
-## Engineering guide expansion — 30 September 2026
+## Engineering guide expansion: 30 September 2026
 
 - [x] Expand the README with a source-backed capability matrix and direct navigation to setup, configuration, architecture, API and development material. Add a black overview banner with the glowing AS mark and four readable capability groups.
 - [x] Add the [architecture and capability reference](docs/architecture.md): component responsibilities and source links, runtime data flow, local HTTP interface, request boundaries, resource estimates and optional-service behavior.
 - [x] Keep explicit model controls, mutating recovery, external routing/PC prerequisites and hosted Jev data flow distinct. Preserve the current binary's provenance and incomplete native/clean-Mac acceptance. This documentation update changes no app code, installer, release tag, model state or build requirement.
 
 
-## Public page polish — 30 September 2026
+## Public page polish: 30 September 2026
 
 - [x] Put downloads, requirements and first-run steps at the front of the README; add a static glowing AS brand mark. Move optional routing/resource/share configuration and source/build instructions into linked guides, preserving their commands and requirements.
 - [x] Clarify first-launch missing data, Core 6 as an inventory filter, the separately managed coding router and the optional Jev connection check. Keep provider data flow, possible charges, support, license and outstanding native validation visible.
 - [x] Review the documentation against the shipped UI and release evidence. This presentation update leaves the signed Build 7 application, release tag, download bytes and open acceptance checks unchanged.
 
-## Public v1.0.0 release — 30 September 2026, 13:44 PDT
+## Public v1.0.0 release: 30 September 2026, 13:44 PDT
 
 - [x] Prepare the reviewed, notarized Build 7 for the requested complete public GitHub release. Preserve all 53 signed application files and modes from compiled source `caaa7d482a1f168d86c496af4f573dfcbf0490b8`; clarify the outer `INSTALL.txt` and add `RELEASE-NOTES.md`. The final 494,134-byte ZIP has SHA-256 `9a995fb8e3f6e6c5a12d76ec0d8b7f485643dd02cccf45db7c15ce1314f473a2`. Final extraction passed strict signatures, attached-ticket validation, Gatekeeper and exact app parity; no app rebuild or re-sign occurred.
 - [x] Publish and verify the regular latest [v1.0.0 release](../../releases/tag/v1.0.0) at 20:44:22 UTC. GitHub reports repository public, draft false and prerelease false; its latest-release endpoint selects v1.0.0. Tag `v1.0.0` pointed to `807615e2d378051a92ab73bea241044069a175f8` (now `8bb7de71491e23c4d1409a807549fbb5b2c15b1e`), whose CI passed. Anonymous ZIP and checksum downloads returned HTTP 200, matched the verified local bytes and passed the checksum command. Later documentation updates do not change the tag or compiled app identity.
@@ -345,7 +345,7 @@ The repository and release overview now use a simpler glowing AS banner, a two-c
 
 At publication, rc.2 and rc.1 were available; their release downloads were withdrawn on 18 October 2026. The tags remain. This release publishes the reviewed application with the remaining native checks explicitly documented as follow-up work. Those checks remain incomplete; the earlier candidate decisions and evidence below retain their historical scope.
 
-## Default public Nisi package and optional Jev — 2026-09-30
+## Default public Nisi package and optional Jev: 2026-09-30
 
 - [x] Select the owner's approved public Nisi 0.2.0 release at `41fb6aeb67713011abc40b1434f5a939a5704aa4`; verify the published archive SHA-256 `aa46147005814c4e72aaa87099894552122ebe2bed91dad89a61b61388be3737`. Bundle all 18 released files unchanged with their Apache-2.0 license and pinned provenance manifest. Exclude the private Nisi/Jev workspace.
 - [x] Extend the existing full Monitor build and release scripts to copy that payload by default, verify integrity before signing, compare the mounted payload, and record every vendor input hash. Keep Node.js 22+ as an explicit prerequisite; no additional local model is loaded.
@@ -370,7 +370,7 @@ The first 6-GiB heavy-build admission was refused (exit 75, macOS memory pressur
 
 This is the canonical roadmap for this repository and its GitHub distribution candidates. The Monitor's active engineering roadmap remains in its original checkout until an owner accepts a cutover. Source publication, verified local installation and binary distribution acceptance are recorded separately.
 
-## Inference map visual update — 2026-09-29
+## Inference map visual update: 2026-09-29
 
 - [x] Rebalance the portrait constellation: separate the Mac, Nisi and Windows anchors, pull client branches closer to the local model cluster, and turn narrow PC lane captions inward so they remain in the viewport. Keep the wide layout geometry and evidence states intact.
 - [x] Strengthen the neutral web and restrained warm, blue and violet ambient light on the black map. Give the three anchor types quiet identity rings and freshly loaded models a soft static shadow. Keep green motion for observed work and hollow unknown nodes.
@@ -385,14 +385,14 @@ This is the canonical roadmap for this repository and its GitHub distribution ca
 - [x] Push reviewed source commit `82ff28e` to private `origin/main` and verify the exact remote commit. [Source checks run 36615730880](../../actions/runs/36615730880) passed: 707 Python tests ran with 45 explicit external router-fixture skips, 232/232 JavaScript tests passed, and Mac build-input checks passed. This is source acceptance, not a notarized binary release.
 - [ ] Inspect final installed animation in native WebKit and perform clean-Mac distribution acceptance before treating the map or DMG as a release input.
 
-## Memory admission source update — 2026-09-28
+## Memory admission source update: 2026-09-28
 
 - [x] Add a fail-closed two-sample exception for swap-only TIGHT in the `mem-guard admit` CLI. It requires fresh direct kernel readings, normal pressure, ample reported availability and VM headroom, unchanged swap use and swapouts, bounded swapins, and a newer `vm_stat` generation. `status` and the published `level.json` retain their one-sample contract. A one-shot `--wait 0` call can take 5.1 seconds to confirm a quiet trend.
 - [x] Review the isolated candidate and verify the integrated source: 145/145 guard tests on both Python 3.14.7 and macOS Python 3.9.6, 704/704 full Python tests with the external router writers available locally, 229/229 Node tests, shell syntax, plist lint, Swift typecheck, and whitespace checks passed locally. The source files byte-match the independently reviewed candidate. CI uses an explicit skip flag when those separate writers are absent; its result must be read separately.
 - [x] Verify the pushed commit's [CI run 36474750607](../../actions/runs/36474750607): 704 Python tests ran with 45 explicit external router-fixture skips, 229 JavaScript tests passed, and Mac build-input checks passed on `76d1ad7`.
 - [ ] Make an owner-backed installed guard update with a retained rollback copy. Run a fresh 6 GiB admission before any App Store Xcode build. A successful source test does not itself change the installed guard or prove the build will be admitted.
 
-## Current source state — 2026-09-28
+## Current source state: 2026-09-28
 
 - [x] Copy the Mac Inference Monitor's explicit build resource list, installer and login-agent source into an isolated package, with meaningful source tests.
 - [x] Remove the current machine's LAN addresses, host name, SMB username and personal absolute paths from the copied source and tests. Fix Route now reads bounded process-environment settings and fails closed when they are absent or invalid.
@@ -429,7 +429,7 @@ These historical checks establish reviewed source revisions and a signed local i
 - [x] Add CONTRIBUTING.md and SECURITY.md with README links after scoped outgoing review. The contribution guide distinguishes isolated source checks from the external router fixture cases; private vulnerability reports use the selected public contact, with no response or fix guarantee. Local content/link and diff checks passed. This documentation does not change app code, the signed DMG or release acceptance.
 - [x] Owner selected the same license as public Nisi; the 30 September UTC source-preview preparation adds its exact Apache-2.0 license text and the AGIW project notice.
 
-## Public source preview — 30 September 2026 UTC
+## Public source preview: 30 September 2026 UTC
 
 - [x] Review the current tracked source independently before public exposure. The bounded scan found no concrete credential or private machine/account disclosure; the selected support email and author identity are intentionally public.
 - [x] Prepare source-only release documentation and apply the selected Apache-2.0 license. No model weights, prebuilt application, DMG, router runtime, Windows worker or private runtime artifacts are included.
@@ -437,24 +437,24 @@ These historical checks establish reviewed source revisions and a signed local i
 - [x] Verify the selected license matches public Nisi v0.2.0. Apache-2.0 legal text is unchanged; only its extra terminal blank line was removed. Public Nisi's release is a Node.js package and has no evidenced Apple notarization workflow. AGIW's proposed `AGIW-GitHub-Notary` Keychain profile is absent; no notarization submission is claimed.
 - [ ] Complete native and clean-Mac distribution acceptance before stable production release; the notarized prerelease candidate is recorded below. The Mac App Store edition follows its separate validation and release process.
 
-### Native license packaging — 30 September 2026 UTC
+### Native license packaging: 30 September 2026 UTC
 
 - [x] Repair the release packager so Apache-2.0 LICENSE and NOTICE are frozen source inputs and accompany both the DMG and the packaged app. Mounted verification checks all four legal copies and the generated installation note; the manifest records 25 source inputs and the legal-file destinations. The selected `DEVELOPER_DIR` is included in local toolchain stability checks.
 - [x] Build and independently verify a fresh arm64 candidate from clean source `fc72da25a679a6abea4e8aed9cedba762287c51b`, with released Xcode 27.0 (`27A266a`) and SDK 27.0. Its pre-notarization DMG SHA-256 is `eb768348294141a74cc5be9d4671a16417ee2a3016e89f44f0bdc1fa45ee087a`. All 25 manifest inputs match the committed source; disk-image integrity, strict DMG/app signatures, secure timestamps, architecture, all four legal copies, web resources, Info.plist and installation-note parity passed. The new black-box legal-input tests pass 12 subcases; the old packager failed all 12. Earlier candidates remain historical evidence and do not contain the newly selected legal files. This new candidate has not been installed, notarized or published as a binary.
 - [ ] For that exact unsubmitted DMG, obtain Apple notarization, staple and validate its ticket, record the final hash and complete clean-Mac assessment before stable publication. The later Build 5 app uses Xcode account credentials and a separate ZIP release.
 
-## Cross-edition Monitor coordination — 2026-09-30
+## Cross-edition Monitor coordination: 2026-09-30
 
 - [x] Add source-level coordination for the exact full Monitor and Mac App Store Monitor bundle IDs, preserving each edition's existing kernel-held instance lock. Startup and running overlap use the same deterministic ordering before creating the status item or launching the full observer service: lower PID across the entire eligible set, regardless of launch dates. A coherent shared snapshot therefore admits exactly one of two simultaneous candidates. Only the losing app requests its own normal termination.
 - [x] Observe `NSWorkspace.runningApplications` through KVO, including menu-bar apps; close the startup snapshot/subscription gap and invalidate observation before self-termination or teardown. Unrelated, terminated and current-PID entries are excluded. Model locks and worker discovery remain outside this coordinator.
 - [x] Verify 35 assertions against the actual extracted Swift policy/coordinator using `python3 -m unittest test_monitor_instance -v`: winner/order/filter cases, mirrored simultaneous startup (including unknown dates), startup refusal, subscription gap, one self-exit, cancellation and queued-callback teardown. Compile the complete Monitor source with released Xcode 27.0's Apple Swift 6.4 compiler for arm64/macOS 13; exit 0. The compile-only output was not run, signed or installed.
 - [ ] Root integration and native cross-edition verification. This is eventual application-inventory reconciliation, not an atomic cross-edition mutex. Incoherent or incomplete snapshots may briefly admit both; KVO rechecks fresh inventory. The fixed PID ordering makes no process-age claim and does not change when a third candidate with an unknown date departs. A temporal three-to-two candidate regression verifies that the same winner remains while a losing app is still visible during termination. At that source-review checkpoint, the installed full Monitor, signed native DMGs and TestFlight Build 6 were unchanged. A MAS source successor requires its own build and acceptance binding.
 
-## Optional multi-machine hardware access — 2026-09-30
+## Optional multi-machine hardware access: 2026-09-30
 
 - [x] Document Openterface Mini-KVM or compatible KVM as an optional USB/HDMI console for nearby headless-worker setup and recovery, with primary product/FAQ links. Network inference continues to require configured worker/model endpoints and network transport. No memory/GPU pooling, token-throughput benefit or native AGIW KVM integration is claimed.
 
-## Apple silicon build scope — 2026-09-30
+## Apple silicon build scope: 2026-09-30
 
 - [x] Pin both native app compile paths to arm64 while retaining the full Monitor's macOS 13 minimum. The local installer refuses Intel and Rosetta invocations before creating installation paths and rejects any compiled executable whose architecture is not exactly arm64 before signing or installation. The DMG packager selects arm64 independently of the macOS build host and retains its staged/mounted architecture checks.
 - [x] State Apple silicon support in the README and generated DMG installation note. Target arm64 explicitly in the CI app typecheck; source tests and the isolated Swift policy harness may execute on the CI host architecture and do not establish Apple silicon runtime acceptance.
@@ -462,7 +462,7 @@ These historical checks establish reviewed source revisions and a signed local i
 - [x] Advance the full Monitor candidate to version 1.0.0 build 5 to distinguish its packaging policy from Build 4. The existing arm64 Build 4 DMG keeps its original source, manifest and hash. The separate MAS Build 7 already enforces arm64 and requires no architecture rebuild.
 - [x] Publish reviewed source `89ca189` and README clarification `8ef3e88`. Their separate CI runs [36724684204](../../actions/runs/36724684204) and [36725816498](../../actions/runs/36725816498) passed. Build 5 was packaged separately from historical Build 4; its current distribution state is below.
 
-## Notarized GitHub release candidate — 30 September 2026
+## Notarized GitHub release candidate: 30 September 2026
 
 - [x] Reuse the existing Xcode account and Developer ID identity to notarize the Build 5 app from source `89ca189fa17a11ae2611475356c5b33ab02b810d`. Xcode showed Ready to distribute and exported the notarized app. No new API key or certificate was created. The earlier profile/key blockers above are historical; the original candidate DMG was not submitted.
 - [x] Validate the exported app's stapled ticket, strict signature and Gatekeeper acceptance (`Notarized Developer ID`). All 24 packaged source-resource hashes match the signed candidate manifest. The executable matches after accounting for Xcode's replacement signature and signature-size metadata.
@@ -471,11 +471,11 @@ These historical checks establish reviewed source revisions and a signed local i
 - [ ] Complete native menu-bar/dashboard rendering and animation checks, and quarantined first-install acceptance on a clean supported Mac, before stable release. Build 5 accessory-app automation timed out during that review. Build 7 has the narrower native results recorded above; complete rendering/animation and clean-Mac acceptance remain open. Historical pending binary-publication items above apply to stable acceptance or the separate unsubmitted DMGs.
 - [ ] Complete the Mac App Store edition's separate exact-build native acceptance, screenshots and App Review process. Its package is not part of the GitHub download.
 
-## Monitor visual alignment — 2026-11-12
+## Monitor visual alignment: 2026-11-12
 
 - [ ] Verify the Copper, Plex, ledger and responsive inspector presentation in hosted browser checks at narrow and desktop sizes, then separately on devices. Source changes do not establish rendered or native acceptance.
 
-## Planner JSON output validation — 20 November 2026
+## Planner JSON output validation: 20 November 2026
 
 - [x] Reproduce a preexisting false-success path: malformed model content could
   become a completed plan. Require one JSON object containing exactly `title`,

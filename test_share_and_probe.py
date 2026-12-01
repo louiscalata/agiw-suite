@@ -178,6 +178,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
                 return state
             time.sleep(0.005)
         self.fail("fix did not finish")
+        return None
 
     def steps(self, state):
         return [(s["name"], s["result"]) for s in state["steps"]]
