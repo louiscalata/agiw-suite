@@ -89,7 +89,7 @@ class MachineLinksTests(unittest.TestCase):
         for label in ("Mini-KVM", "100baseTX", "100BASE-TX", "100 Mbps USB", "USB Ethernet (100 Mbps)"):
             with self.subTest(label=label):
                 self.records[1]["labels"] = [label]
-                self.records[2]["port"] = 11434
+                self.records[2]["port"] = 49170
                 self.records[2]["labels"] = ["KVM"]
                 pair = self.load_fixture()
                 with patch.object(links, "open_stream") as connect:
@@ -131,6 +131,28 @@ class MachineLinksTests(unittest.TestCase):
                     self.load_fixture()
                 self.assertNotIn("machine.example", str(error.exception))
                 self.records[0] = original
+
+    def test_blocked_records_still_validate_supplied_fields(self):
+        for field, value in (("port", True), ("capped", "yes"), ("physical_mbps", float("nan"))):
+            with self.subTest(field=field):
+                original = self.records[0].copy()
+                self.records[0]["labels"] = ["Mini-KVM"]
+                self.records[0][field] = value
+                with self.assertRaises(ValueError):
+                    self.load_fixture()
+                self.records[0] = original
+
+    def test_open_stream_rejects_direct_known_blocked_addresses(self):
+        for field in ("source_ip", "target_ip"):
+            for address in links.BLOCKED_ADDRESSES:
+                with (
+                    self.subTest(field=field, address=address),
+                    patch.object(links.socket, "create_connection") as connect,
+                ):
+                    link = replace(self.pair.links[0], **{field: address})
+                    with self.assertRaisesRegex(ValueError, "Blocked machine link"):
+                        links.open_stream(link)
+                    connect.assert_not_called()
 
     def test_every_reserved_port_is_refused_before_socket_creation(self):
         for port in (1234, 8080, 8081, 11434, 11435, 4173, 8765, 1235, 1236, 1237, 8767, 18080, 18888):

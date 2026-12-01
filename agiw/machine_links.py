@@ -133,12 +133,17 @@ def _link(record: dict) -> tuple[str, Optional[Link]]:
     kind, source, target = record["kind"], record.get("source_ip"), record.get("target_ip")
     if kind not in (*LINK_KINDS, "blocked"):
         raise ValueError("Invalid link kind")
-    if _blocked(kind, source, target, _labels(record)):
-        return kind, None
+    labels = _labels(record)
     capped = record.get("capped", False)
     if type(capped) is not bool:
         raise ValueError("Invalid link cap flag")
     physical = _rate(record["physical_mbps"]) if "physical_mbps" in record else None
+    if "port" in record:
+        _port(record["port"])
+    if "measured_mbps" in record:
+        _rate(record["measured_mbps"])
+    if _blocked(kind, source, target, labels):
+        return kind, None
     return kind, Link(
         kind,
         _ipv4(source),
@@ -210,7 +215,12 @@ def load_machine_links(path: Optional[Path] = None) -> dict[tuple[str, str], Pai
 
 def open_stream(link: Link, *, timeout: float = 2.0) -> socket.socket:
     """Connect to the configured service from the named local interface address."""
-    if link.kind not in LINK_KINDS or _blocked(link.kind, link.source_ip, link.target_ip):
+    if (
+        link.kind not in LINK_KINDS
+        or link.source_ip in BLOCKED_ADDRESSES
+        or link.target_ip in BLOCKED_ADDRESSES
+        or _blocked(link.kind, link.source_ip, link.target_ip)
+    ):
         raise ValueError("Blocked machine link")
     if not isfinite(timeout) or timeout <= 0:
         raise ValueError("Link timeout must be positive and finite")
