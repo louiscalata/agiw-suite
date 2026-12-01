@@ -85,6 +85,18 @@ class PackageResourceTests(unittest.TestCase):
     def test_both_packagers_copy_the_same_resources(self):
         self.assertEqual(sorted(resources("build.sh")), sorted(resources("package-release.sh")))
 
+    def test_mem_guard_siblings_are_packaged(self):
+        expected = {
+            "mem_guard.py",
+            "mem_guard_common.py",
+            "mem_guard_consumers.py",
+            "mem_guard_events.py",
+            "mem_guard_policy.py",
+            "mem_guard_probes.py",
+        }
+        for script in ("build.sh", "package-release.sh"):
+            self.assertEqual(expected - set(resources(script)), set(), script)
+
     def test_every_observer_import_is_packaged(self):
         modules = local_imports("server")
         self.assertIn("inference_collect", modules)

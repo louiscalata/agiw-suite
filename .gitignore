@@ -8,6 +8,7 @@ build/
 dist/
 *.app/
 *.xcresult/
+/xcrun_db
 *.zip
 *.log
 *.jsonl
