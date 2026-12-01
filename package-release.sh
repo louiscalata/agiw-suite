@@ -35,6 +35,7 @@ resources=(
     web/fonts/ibm-plex-sans-400.woff2 web/fonts/ibm-plex-sans-700.woff2
     web/fonts/ibm-plex-mono-400.woff2 web/fonts/ibm-plex-mono-700.woff2 web/fonts/OFL-IBM-Plex.txt
     server.py telemetry.py machine_state.py agiw_status.py agiw-status activity.py client_models.py model_control.py
+    telemetry_inventory.py telemetry_records.py telemetry_router_projection.py telemetry_windows_evidence.py
     durable_model_journal.py auto_unload.py online_code_repair.py nisi_v02.py
     windows_probe.py live_feed.py gpu_probe.py local_callers.py mem_guard.py peer_feed.py peer_link.py
     pair_status.py usage-format.mjs web/index.html web/app.js web/online-code-mode.mjs
@@ -49,6 +50,7 @@ resources=(
     jaryo/marks/d5-signal.svg jaryo/marks/favicon.svg
     brand/macos/AppIcon.icns brand/macos/MenuBarMark.png brand/macos/MenuBarMark@2x.png
     bundle_nisi.py bundled_components.py jev_connection.py web/components.html web/components.js web/components.css
+    suite_monitor.py suite_lanes_local.py suite_lanes_frontier.py web/suite.html web/suite.mjs web/suite.css
 )
 legal_files=(LICENSE NOTICE)
 for legal_file in "${legal_files[@]}"; do
@@ -186,7 +188,7 @@ if [[ "$(lipo -archs "$stage_app/Contents/MacOS/JevKeychain")" != "$arch" ]]; th
 fi
 
 cat > "$stage_dir/INSTALL.txt" <<'EOF'
-AGIW Suite Inference Monitor — installation
+AGIW Suite Inference Monitor: installation
 
 Requires an Apple silicon Mac with macOS 13 or later, plus
 Python 3.9 or later at /opt/homebrew/bin/python3, /usr/local/bin/python3,

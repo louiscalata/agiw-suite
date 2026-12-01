@@ -1,0 +1,376 @@
+"""Aggregate read-only suite lane observations."""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import datetime as dt
+import json
+import os
+import re
+import sys
+import threading
+import time
+from pathlib import Path
+
+import suite_lanes_local
+
+try:
+    from suite_lanes_frontier import collect_frontier_lanes, collect_tool_lanes
+except ImportError:
+
+    def _missing(now, config):
+        return [], [], [{"lane": "frontier", "error": "collector missing"}]
+
+    collect_frontier_lanes = collect_tool_lanes = _missing
+
+DEFAULT_ORDER = [
+    ["agiw-suite", "nisi", "jev"],
+    ["linux-5080", "mini-ollama", "mbp-muse", "winpc-gptoss", "macpro-router"],
+    ["codex-cli", "codex-free-pool", "gemini-neon"],
+    ["mythos", "astra"],
+]
+DEFAULT_TIERS = [
+    "AGIW suite + Nisi + Jev",
+    "Machine LLMs",
+    "Codex / free pool / Gemini Neon",
+    "Mythos / Astra (only if needed)",
+]
+LANE_TIERS = {lane: tier for tier, group in enumerate(DEFAULT_ORDER) for lane in group}
+LANE_TIERS.update({"claude-code": 2, "gemini-neon": 2})
+_CACHE = {"at": 0.0, "value": None}
+_LOCK = threading.Lock()
+_COLLECT_TIMEOUT_SECONDS = 2.5
+
+
+def load_config():
+    path = Path(os.environ.get("AGIW_SUITE_CONFIG", str(Path.home() / ".config/agiw/suite-monitor.json")))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, UnicodeError):
+        return {}
+
+
+def _iso(now):
+    if isinstance(now, str):
+        parsed = dt.datetime.fromisoformat(now.replace("Z", "+00:00"))
+        now = parsed
+    if isinstance(now, dt.datetime):
+        stamp = now if now.tzinfo else now.replace(tzinfo=dt.timezone.utc)
+        return stamp.astimezone(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return dt.datetime.fromtimestamp(float(now), dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _redact(value):
+    if isinstance(value, str):
+        return suite_lanes_local._clean(value)
+    if isinstance(value, list):
+        return [_redact(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact(item) for key, item in value.items()}
+    return value
+
+
+def _collector_errors(lane_id, exc):
+    home = str(Path.home())
+    message = str(exc).replace(home, "~")
+    return {"lane": lane_id, "error": f"{type(exc).__name__}: {suite_lanes_local._clean(message)}"}
+
+
+def collect_suite(now=None, config=None):
+    config = load_config() if config is None else config
+    when = dt.datetime.now(dt.timezone.utc) if now is None else now
+    local_now = _iso(when)
+    local_config = config if isinstance(config, dict) else {}
+    lanes = suite_lanes_local.collect_local_lanes(local_now, local_config)
+    routes, errors = [], []
+    # Threads are daemonized because an OS probe can hang beyond its deadline;
+    # a normal executor context manager would wait for that worker on exit.
+    results = [None, None]
+    failures = [None, None]
+    done = [threading.Event(), threading.Event()]
+    collectors = (collect_tool_lanes, collect_frontier_lanes)
+
+    def run_collector(index, collector):
+        try:
+            results[index] = collector(when, local_config)
+        except Exception as exc:  # noqa: BLE001 - collector boundary
+            failures[index] = exc
+        finally:
+            done[index].set()
+
+    workers = [
+        threading.Thread(target=run_collector, args=(i, collector), daemon=True, name=f"suite-lane-{i}")
+        for i, collector in enumerate(collectors)
+    ]
+    for worker in workers:
+        worker.start()
+    deadline = time.monotonic() + _COLLECT_TIMEOUT_SECONDS
+    for index, collector in enumerate(collectors):
+        done[index].wait(max(0, deadline - time.monotonic()))
+        lane_id = "claude-code" if collector is collect_tool_lanes else "frontier"
+        if not done[index].is_set():
+            errors.append({"lane": lane_id, "error": "collector timed out"})
+            continue
+        if failures[index] is not None:
+            errors.append(_collector_errors(lane_id, failures[index]))
+            continue
+        extra_lanes, extra_routes, extra_errors = results[index] or ([], [], [])
+        lanes.extend(extra_lanes or [])
+        routes.extend(extra_routes or [])
+        errors.extend(extra_errors or [])
+    order = (
+        config.get("pipeline", {}).get("order", DEFAULT_ORDER)
+        if isinstance(config.get("pipeline", {}), dict)
+        else DEFAULT_ORDER
+    )
+    positions = {lane: index for index, lane in enumerate(item for group in order for item in group)}
+    for lane in lanes:
+        lane["tier"] = LANE_TIERS.get(lane.get("id"), lane.get("tier", 99))
+    lanes.sort(key=lambda lane: (lane.get("tier", 99), positions.get(lane.get("id"), 999)))
+    try:
+        route_path = Path(config.get("routes_ledger", "~/.local/state/agiw/lanes/routes.jsonl")).expanduser()
+        if not route_path.is_absolute():
+            route_path = Path(config.get("home") or Path.home()) / route_path
+        if route_path.exists():
+            with route_path.open(encoding="utf-8") as stream:
+                for line in stream:
+                    try:
+                        row = json.loads(line)
+                        lane_id = row.get("lane") if isinstance(row, dict) else None
+                        if (
+                            lane_id not in LANE_TIERS
+                            or not isinstance(row.get("at"), str)
+                            or not isinstance(row.get("task"), str)
+                            or not isinstance(row.get("outcome"), str)
+                            or (
+                                row.get("escalated_from") is not None and not isinstance(row.get("escalated_from"), str)
+                            )
+                        ):
+                            errors.append({"lane": "routes", "error": "ValueError: invalid route row"})
+                            continue
+                        routes.append(
+                            {
+                                "at": row["at"],
+                                "task": row["task"],
+                                "lane": lane_id,
+                                "tier": LANE_TIERS[lane_id],
+                                "outcome": row["outcome"],
+                                "escalated_from": row.get("escalated_from"),
+                            }
+                        )
+                    except (ValueError, TypeError):
+                        errors.append({"lane": "routes", "error": "ValueError: invalid route row"})
+    except OSError:
+        pass
+    routes = sorted(routes, key=lambda row: row.get("at") or "", reverse=True)[:50]
+    tier_labels = (
+        config.get("pipeline", {}).get("tier_labels", DEFAULT_TIERS)
+        if isinstance(config.get("pipeline", {}), dict)
+        else DEFAULT_TIERS
+    )
+    tier_labels = list(tier_labels) if isinstance(tier_labels, (list, tuple)) else list(DEFAULT_TIERS)
+    if len(tier_labels) > 3 and isinstance(tier_labels[3], str):
+        tier_labels[3] = re.sub(r"\s*\(only if needed\)\s*", "", tier_labels[3], flags=re.I).strip()
+    pipeline = {
+        "order": config.get("pipeline", {}).get("order", DEFAULT_ORDER)
+        if isinstance(config.get("pipeline", {}), dict)
+        else DEFAULT_ORDER,
+        "tier_labels": tier_labels,
+        "routes": routes,
+    }
+    return _redact(
+        {
+            "schema": "agiw-suite-monitor/1",
+            "generated_at": local_now,
+            "lanes": lanes,
+            "pipeline": pipeline,
+            "errors": errors,
+        }
+    )
+
+
+def cached_suite():
+    with _LOCK:
+        now = time.monotonic()
+        if _CACHE["value"] is None or now - _CACHE["at"] >= 2:
+            # Keep each lane collector bounded independently: a stuck probe must not
+            # hold the HTTP request open, and the two remote collectors run together.
+            _CACHE["value"] = collect_suite()
+            _CACHE["at"] = now
+        return copy.deepcopy(_CACHE["value"])
+
+
+def _table(data):
+    print("TIER  LANE             STATE         MODEL                  TOK/S  SLOTS  RATE LIMIT  REASON")
+    for lane in data["lanes"]:
+        metrics = lane.get("metrics") or {}
+        slots = (
+            "?"
+            if metrics.get("slots_busy") is None or metrics.get("slots_total") is None
+            else f"{metrics['slots_busy']}/{metrics['slots_total']}"
+        )
+        rate = lane.get("rate_limit") or {}
+        rate = {**rate, "used_percent": (lane.get("usage") or {}).get("used_percent")}
+        tok_s = metrics.get("tok_s") if metrics.get("tok_s") is not None else "?"
+        print(
+            f"{lane.get('tier', '?'):<5} {lane.get('id', '?'):<16} "
+            f"{lane.get('state', 'unknown'):<13} {(lane.get('model') or '?'):<22} "
+            f"{tok_s!s:<6} {slots:<6} {_format_retry(rate):<11} {lane.get('reason') or '?'}"
+        )
+
+
+def _format_retry(rate):
+    if rate.get("limited") is True and isinstance(rate.get("retry_after_s"), (int, float)):
+        seconds = max(0, int(rate["retry_after_s"]))
+        return f"429 retry {_human_duration(seconds)}"
+    used = rate.get("used_percent")
+    if isinstance(used, (int, float)):
+        label = f"ok {used:g}%"
+        if rate.get("resets_at"):
+            reset = dt.datetime.fromisoformat(_iso(rate["resets_at"]).replace("Z", "+00:00"))
+            delta = max(0, int((reset - dt.datetime.now(dt.timezone.utc)).total_seconds()))
+            days, rem = divmod(delta, 86400)
+            label += f" (resets {days}d {rem // 3600}h)" if days else f" (resets {rem // 3600}h)"
+        return label
+    return "?"
+
+
+def _human_duration(seconds):
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h {seconds % 3600 // 60}m"
+    days, remainder = divmod(seconds, 86400)
+    return f"{days}d {remainder // 3600}h"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command")
+    route = sub.add_parser("route")
+    route.add_argument("--task", required=True)
+    route.add_argument("--lane", required=True)
+    route.add_argument("--outcome", default="ok")
+    route.add_argument("--from", dest="from_lane")
+    record = sub.add_parser("record")
+    record.add_argument("--lane", required=True)
+    record.add_argument("--model")
+    record.add_argument("--exit-code", type=int)
+    record.add_argument("--stderr-file")
+    record.add_argument("--duration", type=float)
+    record.add_argument("--task")
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--watch", type=float, metavar="N")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    if args.command == "route":
+        if args.lane not in LANE_TIERS or (args.from_lane and args.from_lane not in LANE_TIERS):
+            parser.error("unknown lane id")
+        cfg = load_config()
+        path = Path(cfg.get("routes_ledger", "~/.local/state/agiw/lanes/routes.jsonl")).expanduser()
+        if not path.is_absolute():
+            path = Path(cfg.get("home") or Path.home()) / path
+        record = _redact(
+            {
+                "at": _iso(dt.datetime.now(dt.timezone.utc)),
+                "task": suite_lanes_local._clean(args.task),
+                "lane": args.lane,
+                "tier": LANE_TIERS[args.lane],
+                "outcome": suite_lanes_local._clean(args.outcome),
+                "escalated_from": args.from_lane,
+            }
+        )
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, separators=(",", ":")) + "\n")
+        except OSError as exc:
+            print(
+                f"suite_monitor: route write failed: {type(exc).__name__}: {suite_lanes_local._clean(str(exc).replace(str(Path.home()), '~'))}",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
+    if args.command == "record":
+        allowed = {"gemini-neon", "codex-free-pool", "mythos", "astra"}
+        if args.lane not in allowed:
+            print("suite_monitor: record failed: unknown lane", file=sys.stderr)
+            return 0
+        try:
+            stderr_text = ""
+            if args.stderr_file:
+                try:
+                    with open(args.stderr_file, "rb") as stream:
+                        stderr_text = stream.read(65536).decode("utf-8", "replace")
+                except OSError as exc:
+                    print(f"suite_monitor: stderr file unreadable: {type(exc).__name__}", file=sys.stderr)
+            throttled = bool(re.search(r"429|RESOURCE_EXHAUSTED", stderr_text, re.I))
+            delay = None
+            patterns = (
+                r'"retryDelay"\s*:\s*"([0-9]+(?:\.[0-9]+)?)s"',
+                r"retry\s+after\s+([0-9]+(?:\.[0-9]+)?)\s*s",
+                r"Retry-After\s*:\s*([0-9]+(?:\.[0-9]+)?)",
+            )
+            for pattern in patterns:
+                match = re.search(pattern, stderr_text, re.I)
+                if match:
+                    delay = float(match.group(1))
+                    break
+            outcome = (
+                "429"
+                if throttled
+                else "empty"
+                if args.exit_code == 5
+                else "ok"
+                if args.exit_code in (None, 0)
+                else "error"
+            )
+            home = Path.home()
+            cfg = load_config()
+            ledgers = cfg.get("ledgers") if isinstance(cfg.get("ledgers"), dict) else {}
+            default = home / ".local/state/agiw/lanes" / f"{args.lane}.jsonl"
+            path = Path(ledgers.get(args.lane, default)).expanduser()
+            if not path.is_absolute():
+                path = home / path
+            record_data = {
+                "at": _iso(dt.datetime.now(dt.timezone.utc)),
+                "lane": args.lane,
+                "model": suite_lanes_local._clean(args.model) if args.model else None,
+                "exit_code": args.exit_code,
+                "outcome": outcome,
+                "http_status": 429 if throttled else None,
+                "retry_after_s": delay,
+                "duration_s": args.duration,
+                "task": suite_lanes_local._clean(args.task) if args.task else None,
+            }
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record_data, separators=(",", ":"), allow_nan=False) + "\n")
+        except Exception as exc:  # noqa: BLE001 - this recorder is a best-effort boundary
+            print(f"suite_monitor: record write failed: {type(exc).__name__}", file=sys.stderr)
+        return 0
+    while True:
+        try:
+            data = collect_suite()
+        except Exception:
+            if not args.watch:
+                raise
+            time.sleep(max(0.1, args.watch))
+            continue
+        print(
+            json.dumps(data, separators=(",", ":"), allow_nan=False) if args.json else "", end="\n" if args.json else ""
+        ) if args.json else _table(data)
+        if not args.watch or args.once:
+            return 0
+        time.sleep(max(0.1, args.watch))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

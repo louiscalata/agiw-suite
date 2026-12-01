@@ -1,0 +1,101 @@
+export const UNKNOWN = 'unknown';
+const finite = value => typeof value === 'number' && Number.isFinite(value);
+const dateAge = (stamp, now) => {
+  const time = typeof stamp === 'number' ? stamp * 1000 : Date.parse(stamp || '');
+  return Number.isFinite(time) ? Math.max(0, Math.floor((now - time) / 1000)) : null;
+};
+const humanAge = seconds => seconds == null ? UNKNOWN : seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : seconds < 86400 ? `${Math.floor(seconds / 3600)}h` : `${Math.floor(seconds / 86400)}d`;
+const humanDuration = seconds => seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : seconds < 86400 ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m` : `${Math.floor(seconds / 86400)}d ${Math.floor(seconds % 86400 / 3600)}h`;
+const value = (input, stale) => stale || input == null || (typeof input === 'number' && !finite(input)) ? UNKNOWN : String(input);
+const localTime = stamp => {
+  const date = new Date(stamp || '');
+  return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat(undefined, {hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(date) : UNKNOWN;
+};
+export function formatRetry(rateLimit, now, observedAt) {
+  if (!rateLimit || rateLimit.limited == null) return UNKNOWN;
+  const observed = Date.parse(rateLimit.observed_at || observedAt || '');
+  if (finite(rateLimit.retry_after_s)) {
+    const start = Number.isFinite(observed) ? observed : now;
+    const seconds = Math.max(0, Math.ceil((start + rateLimit.retry_after_s * 1000 - now) / 1000));
+    if (rateLimit.limited) return `429 retry ${humanDuration(seconds)}`;
+  }
+  if (!rateLimit.limited && rateLimit.used_percent != null) {
+    const used = finite(rateLimit.used_percent) ? rateLimit.used_percent : UNKNOWN;
+    if (rateLimit.resets_at) {
+      const seconds = Math.max(0, Math.floor((Date.parse(rateLimit.resets_at) - now) / 1000));
+      return `ok ${used}% (resets ${Math.floor(seconds / 86400)}d ${Math.floor(seconds % 86400 / 3600)}h)`;
+    }
+    return `ok ${used}%`;
+  }
+  return rateLimit.limited ? '429' : UNKNOWN;
+}
+export function renderModel(json, now = Date.now(), staleAfter = 15, feedStale = false) {
+  const lanes = Array.isArray(json?.lanes) ? json.lanes : [];
+  const rawOrder = Array.isArray(json?.pipeline?.order) ? json.pipeline.order : [];
+  const labels = Array.isArray(json?.pipeline?.tier_labels) ? json.pipeline.tier_labels : [];
+  const tiers = rawOrder.map((ids, tier) => ({tier, label: labels[tier] || `Tier ${tier}`, onlyIfNeeded: tier === 3,
+    lanes: (Array.isArray(ids) ? ids : []).map(id => lanes.find(lane => lane.id === id)).filter(Boolean).map(lane => {
+      const stale = feedStale;
+      return {id: String(lane.id), label: String(lane.label || lane.id), reason: value(lane.reason, false), state: stale ? UNKNOWN : value(lane.state, false)};
+    })}));
+  const laneRows = lanes.map(lane => {
+    const age = finite(lane.age_s) ? Math.max(0, Math.floor(lane.age_s)) : dateAge(lane.observed_at, now);
+    const stale = feedStale;
+    const metrics = lane.metrics || {};
+    const pair = (a, b) => a == null && b == null ? UNKNOWN : `${value(a, stale)}/${value(b, stale)}`;
+    const orderedTier = rawOrder.findIndex(ids => Array.isArray(ids) && ids.includes(lane.id));
+    return {id: String(lane.id || UNKNOWN), tier: Number.isInteger(lane.tier) ? lane.tier : (orderedTier < 0 ? 'unassigned' : orderedTier), reason: value(lane.reason, false),
+      label: String(lane.label || lane.id || UNKNOWN), model: value(lane.model, stale), state: stale ? UNKNOWN : value(lane.state, false),
+      tok: value(metrics.tok_s, stale), slots: pair(metrics.slots_busy, metrics.slots_total), queue: value(metrics.queue, stale),
+      counts: pair(metrics.requests, metrics.errors), p95: value(metrics.p95_latency_s, stale),
+      rate: stale ? UNKNOWN : formatRetry(lane.rate_limit, now, lane.observed_at),
+      usage: stale || lane.usage == null ? UNKNOWN : [lane.usage.runs_started_24h == null ? null : `${lane.usage.runs_started_24h} runs/24h`, lane.usage.used_percent == null ? null : `${lane.usage.used_percent}% used`].filter(Boolean).join(' · ') || UNKNOWN,
+      age: humanAge(age), stale,
+      recent: Array.isArray(lane.recent) ? lane.recent : []};
+  });
+  const routes = Array.isArray(json?.pipeline?.routes) ? json.pipeline.routes.slice(0, 20).map(route => [localTime(route.at), route.task, route.lane, route.tier, route.outcome, route.escalated_from].map(v => v == null ? UNKNOWN : String(v))) : [];
+  const assignedTiers = [...new Set(laneRows.filter(lane => lane.tier !== 'unassigned').map(lane => lane.tier))].sort((a,b) => a-b);
+  const laneGroups = assignedTiers.map(tier => ({tier, label:labels[tier] ? labels[tier].replace(/\s*\(only if needed\)\s*/i, '') : `Tier ${tier}`, lanes:laneRows.filter(lane => lane.tier === tier)}));
+  if (laneRows.some(lane => lane.tier === 'unassigned')) laneGroups.push({tier:'unassigned', label:'Unassigned', lanes:laneRows.filter(lane => lane.tier === 'unassigned')});
+  return {tiers, lanes: laneRows, laneGroups, routes,
+    errors: Array.isArray(json?.errors) ? json.errors.map(item => `${item.lane || UNKNOWN}: ${item.error || UNKNOWN}`) : []};
+}
+
+function el(doc, tag, text, cls = '') { const node = doc.createElement(tag); if (cls) node.className = cls; node.textContent = text; return node; }
+function tableRow(doc, values) { const row = doc.createElement('tr'); for (const item of values) row.append(el(doc, 'td', item)); return row; }
+export function mountSuite({document: doc = document, window: win = window, fetch: request = fetch, now = Date.now, setInterval: every = setInterval, clearInterval: clear = clearInterval} = {}) {
+  const nodes = Object.fromEntries(['pipeline','lanes','routes','errors','freshness'].map(id => [id, doc.getElementById(id)]));
+  let data = null, lastSuccess = null, failed = false, expanded = null, timer = null, ageTimer = null;
+  const render = () => {
+    const age = lastSuccess == null ? null : Math.max(0, Math.floor((now() - lastSuccess) / 1000));
+    nodes.freshness.textContent = `${failed ? 'Stale · ' : ''}Last update ${age == null ? UNKNOWN : `${age}s ago`}`;
+    if (!data) return;
+    const view = renderModel(data, now(), 15, failed); nodes.pipeline.replaceChildren();
+    view.tiers.forEach((tier, i) => {
+      const col = el(doc, 'div', '', 'pipeline-tier'); col.append(el(doc, 'h3', tier.label));
+      for (const lane of tier.lanes) { const chip = el(doc, 'span', `${lane.label} — ${lane.state}`, `lane-chip state-${lane.state}`); chip.setAttribute('aria-label', `${lane.label}: State: ${lane.state}`); if(lane.reason !== UNKNOWN)chip.title=lane.reason; col.append(chip); }
+      nodes.pipeline.append(col); if (i < view.tiers.length - 1) nodes.pipeline.append(el(doc, 'span', '→', 'pipeline-arrow'));
+    });
+    nodes.lanes.replaceChildren();
+    for (const group of view.laneGroups) {
+      const heading = doc.createElement('tr'), title = doc.createElement('th'); title.colSpan = 11; title.scope = 'rowgroup'; title.textContent = group.label; heading.append(title); nodes.lanes.append(heading);
+      group.lanes.forEach(lane => {
+        const tr = tableRow(doc, [lane.label,lane.model,lane.state,lane.tok,lane.slots,lane.queue,lane.counts,lane.p95,lane.rate,lane.usage,lane.age]);
+        tr.children[0].title=lane.reason;
+        const button = el(doc,'button',lane.label,'lane-expand'); button.type='button'; button.setAttribute('aria-expanded',String(expanded===lane.id)); tr.children[0].replaceChildren(button);
+        if(lane.reason !== UNKNOWN) tr.children[0].append(el(doc,'span',lane.reason,'lane-reason'));
+        button.addEventListener('click',()=>{expanded=expanded===lane.id?null:lane.id;render();}); nodes.lanes.append(tr);
+        if (expanded===lane.id) { const detail=doc.createElement('tr'), cell=doc.createElement('td'), list=doc.createElement('ul'); cell.colSpan=11; cell.append(el(doc,'strong','Recent calls'));
+          for (const call of lane.recent) list.append(el(doc,'li',[call.at,call.task,call.outcome,call.duration_s==null?UNKNOWN:`${call.duration_s}s`].map(v=>v==null?UNKNOWN:String(v)).join(' ·')));
+          if (!lane.recent.length) list.append(el(doc,'li',UNKNOWN)); cell.append(list); detail.append(cell); nodes.lanes.append(detail); }
+      });
+    }
+    nodes.routes.replaceChildren(...view.routes.map(route=>tableRow(doc,route))); nodes.errors.replaceChildren(...view.errors.map(error=>el(doc,'li',error)));
+  };
+  const poll = async () => { if(doc.hidden)return; try { const reply=await request('/api/suite'); if(!reply.ok)throw new Error('unavailable'); const next=await reply.json(); if(!next||!Array.isArray(next.lanes))throw new Error('invalid feed'); data=next; lastSuccess=now(); failed=false; } catch (_) { failed=true; } render(); };
+  const start = () => { if(!timer)timer=every(poll,3000); if(!ageTimer)ageTimer=every(render,1000); poll(); };
+  const stop = () => { if(timer)clear(timer); if(ageTimer)clear(ageTimer); timer=null; ageTimer=null; };
+  doc.addEventListener('visibilitychange',()=>{if(doc.hidden)stop();else start();}); if(!doc.hidden)start();
+  return {poll,render,stop};
+}
+if (typeof document !== 'undefined' && document.getElementById('pipeline')) mountSuite();
