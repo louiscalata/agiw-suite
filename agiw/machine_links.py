@@ -6,6 +6,8 @@ import os
 import re
 import socket
 import sys
+import threading
+import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -17,6 +19,11 @@ from typing import Optional
 LINK_KINDS = ("thunderbolt", "ethernet", "wifi")
 BLOCKED_ADDRESSES = ("169.254.9.9", "169.254.171.76")
 RESERVED_PORTS = {1234, 8080, 8081, 11434, 11435, 4173, 8765, 1235, 1236, 1237, 8767, 18080, 18888}
+MAX_CALLBACK_THREADS = 12
+CALLBACK_WORKERS = threading.BoundedSemaphore(MAX_CALLBACK_THREADS)
+DOCUMENTATION_NETWORKS = tuple(
+    ipaddress.ip_network(network) for network in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")
+)
 
 
 @dataclass(frozen=True)
@@ -105,17 +112,43 @@ def _ipv4(value: object) -> str:
     try:
         if isinstance(value, str):
             address = ipaddress.IPv4Address(value)
-            if str(address) == value and not (address.is_unspecified or address.is_multicast or address.is_reserved):
+            documentation = _is_documentation_address(address)
+            if str(address) == value and not (
+                address.is_unspecified or address.is_multicast or (address.is_reserved and not documentation)
+            ):
                 return value
     except ValueError:
         pass
     raise ValueError("Expected a literal unicast IPv4 link address")
 
 
+def _is_documentation_address(address: ipaddress.IPv4Address) -> bool:
+    return any(address in network for network in DOCUMENTATION_NETWORKS)
+
+
+def _is_documentation_link(link: Link) -> bool:
+    source = ipaddress.IPv4Address(_ipv4(link.source_ip))
+    target = ipaddress.IPv4Address(_ipv4(link.target_ip))
+    return _is_documentation_address(source) or _is_documentation_address(target)
+
+
+def _reject_documentation_link(link: Link) -> None:
+    if _is_documentation_link(link):
+        raise ValueError("Documentation-only machine link address")
+
+
 def _port(value: object) -> int:
     if type(value) is not int or not 1 <= value <= 65535 or value in RESERVED_PORTS:
         raise ValueError("Invalid or reserved link service port")
     return value
+
+
+def _valid_timeout(value: object) -> bool:
+    if type(value) not in (int, float) or value <= 0:
+        return False
+    if type(value) is int:
+        return value <= threading.TIMEOUT_MAX
+    return isfinite(value) and value <= threading.TIMEOUT_MAX
 
 
 def _rate(value: object) -> float:
@@ -222,8 +255,9 @@ def open_stream(link: Link, *, timeout: float = 2.0) -> socket.socket:
         or _blocked(link.kind, link.source_ip, link.target_ip)
     ):
         raise ValueError("Blocked machine link")
-    if not isfinite(timeout) or timeout <= 0:
+    if not _valid_timeout(timeout):
         raise ValueError("Link timeout must be positive and finite")
+    _reject_documentation_link(link)
     return socket.create_connection(
         (_ipv4(link.target_ip), _port(link.port)), timeout, source_address=(_ipv4(link.source_ip), 0)
     )
@@ -231,14 +265,18 @@ def open_stream(link: Link, *, timeout: float = 2.0) -> socket.socket:
 
 def check_health(pair: Pair, *, timeout: float = 2.0) -> dict[str, str]:
     """Perform fresh TCP probes and report every expected link kind."""
+    if not _valid_timeout(timeout):
+        raise ValueError("Link timeout must be positive and finite")
     health = dict.fromkeys(LINK_KINDS, "missing")
     health.update(dict.fromkeys(sorted(pair.blocked), "blocked"))
 
     def probe(link: Link) -> str:
         try:
+            if _is_documentation_link(link):
+                return "down"
             with open_stream(link, timeout=timeout):
                 return "up"
-        except OSError:
+        except (OSError, ValueError):
             return "down"
 
     with ThreadPoolExecutor(max_workers=len(LINK_KINDS)) as pool:
@@ -254,11 +292,14 @@ class Stream:
 
 def pick_streams(pair: Pair, health: Mapping[str, str], *, bulk: bool = True) -> tuple[Stream, ...]:
     """Normalize measured Mbps across eligible links using fresh health results."""
-    links = [
-        link
-        for link in pair.links
-        if health.get(link.kind) == "up" and not _blocked(link.kind, link.source_ip, link.target_ip)
-    ]
+
+    def eligible(link: Link) -> bool:
+        try:
+            return not _is_documentation_link(link) and not _blocked(link.kind, link.source_ip, link.target_ip)
+        except ValueError:
+            return False
+
+    links = [link for link in pair.links if health.get(link.kind) == "up" and eligible(link)]
     if bulk and pair.target.bulk_preference:
         preferred = [link for link in links if link.kind == pair.target.bulk_preference]
         links = preferred or links
@@ -299,6 +340,100 @@ def _split(byte_range: ByteRange, streams: tuple[Stream, ...]):
             offset += size
 
 
+def _bounded_send(  # noqa: C901 - one lock protects the timeout/callback completion state machine.
+    send_range, link: Link, item: ByteRange, data: memoryview, timeout: float
+) -> tuple[bool, bool]:
+    if not CALLBACK_WORKERS.acquire(blocking=False):
+        return False, True
+    deadline = time.monotonic() + timeout
+    state_lock = threading.Lock()
+    complete = threading.Event()
+    state = {"timed_out": False, "finished_at": None, "outcome": None, "hook_reported": False}
+
+    def finish(outcome) -> None:
+        with state_lock:
+            if state["timed_out"]:
+                late = isinstance(outcome, BaseException) and not isinstance(outcome, Exception)
+                if late:
+                    state["hook_reported"] = True
+            else:
+                late = False
+                state["finished_at"] = time.monotonic()
+                state["outcome"] = outcome
+                complete.set()
+        if late and isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
+            args = threading.ExceptHookArgs((type(outcome), outcome, outcome.__traceback__, threading.current_thread()))
+            threading.excepthook(args)
+
+    def invoke():
+        try:
+            send_range(link, item.offset, data[item.offset : item.offset + item.size])
+        except BaseException as error:  # noqa: BLE001 - preserve process-control exceptions across the worker boundary.
+            finish(error)
+        else:
+            finish(None)
+
+    def bounded_invoke():
+        try:
+            invoke()
+        finally:
+            CALLBACK_WORKERS.release()
+
+    try:
+        worker = threading.Thread(target=bounded_invoke, name="agiw-link-send", daemon=True)
+        worker.start()
+    except BaseException:
+        CALLBACK_WORKERS.release()
+        raise
+    complete.wait(timeout=max(0, deadline - time.monotonic()))
+    timed_out = False
+    late_control_error = None
+    with state_lock:
+        finished_at = state["finished_at"]
+        if finished_at is None or finished_at > deadline:
+            state["timed_out"] = True
+            timed_out = True
+            outcome = state["outcome"]
+            if isinstance(outcome, BaseException) and not isinstance(outcome, Exception) and not state["hook_reported"]:
+                late_control_error = outcome
+                state["hook_reported"] = True
+        else:
+            outcome = state["outcome"]
+    if late_control_error is not None:
+        args = threading.ExceptHookArgs(
+            (type(late_control_error), late_control_error, late_control_error.__traceback__, worker)
+        )
+        threading.excepthook(args)
+    if timed_out:
+        return False, False
+    if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
+        raise outcome
+    return outcome is None, False
+
+
+def _collect_transfer_results(attempts):
+    pending = []
+    failed_links = []
+    capacity_hit = False
+    callback_error = None
+    for link, attempt in attempts.items():
+        try:
+            remaining, busy = attempt.result()
+        except BaseException as error:  # noqa: BLE001 - drain sibling callbacks before propagating.
+            if callback_error is None:
+                callback_error = error
+            continue
+        if remaining:
+            pending.extend(remaining)
+            if busy:
+                capacity_hit = True
+            else:
+                failed_links.append(link)
+    if callback_error is not None:
+        raise callback_error
+    return pending, failed_links, capacity_hit
+
+
 def transfer(
     pair: Pair,
     payload: bytes,
@@ -306,24 +441,28 @@ def transfer(
     *,
     bulk: bool = True,
     probe_timeout: float = 2.0,
+    send_timeout: float = 30.0,
 ) -> TransferReport:
     """Send concurrent byte ranges and redistribute only unacknowledged ranges.
 
-    The transport must acknowledge each completed range before returning, raise
-    OSError for stream failures, and tolerate retried offsets after partial writes
-    or lost acknowledgments. It must enforce its own I/O deadlines.
+    The transport must acknowledge each completed range before returning and
+    make repeated writes to the same offset idempotent. Timed-out callbacks may
+    finish later, so retries can overlap an earlier attempt.
     """
+    if not _valid_timeout(send_timeout):
+        raise ValueError("Send timeout must be positive and finite")
+    if type(payload) is not bytes:
+        raise TypeError("Transfer payload must be immutable bytes")
     health = check_health(pair, timeout=probe_timeout)
     data = memoryview(payload)
     pending = [ByteRange(0, len(data))] if data else []
 
-    def send_ranges(link: Link, ranges: list[ByteRange]) -> list[ByteRange]:
+    def send_ranges(link: Link, ranges: list[ByteRange]) -> tuple[list[ByteRange], bool]:
         for index, item in enumerate(ranges):
-            try:
-                send_range(link, item.offset, data[item.offset : item.offset + item.size])
-            except OSError:
-                return ranges[index:]
-        return []
+            success, capacity_hit = _bounded_send(send_range, link, item, data, send_timeout)
+            if not success:
+                return ranges[index:], capacity_hit
+        return [], False
 
     with ThreadPoolExecutor(max_workers=len(LINK_KINDS)) as pool:
         while pending:
@@ -335,11 +474,10 @@ def transfer(
                 for link, part in _split(item, streams):
                     batches.setdefault(link, []).append(part)
             attempts = {link: pool.submit(send_ranges, link, ranges) for link, ranges in batches.items()}
-            pending = []
-            for link, attempt in attempts.items():
-                remaining = attempt.result()
-                if remaining:
-                    health[link.kind] = "down"
-                    pending.extend(remaining)
+            pending, failed_links, capacity_hit = _collect_transfer_results(attempts)
+            for link in failed_links:
+                health[link.kind] = "down"
             pending.sort(key=lambda item: item.offset)
+            if capacity_hit:
+                break
     return TransferReport(health, len(data) - sum(item.size for item in pending), tuple(pending))

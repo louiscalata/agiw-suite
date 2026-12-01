@@ -44,21 +44,33 @@ TCP connections and acknowledge completed ranges through the caller's protocol.
 `load_machine_links()` returns a table indexed by `(source, target)`.
 `check_health(pair)` TCP-connects from each configured source IP to its
 paired target IP and service port. It reports each link as `up`, `down`,
-`missing`, or `blocked`. An `up` result means the service accepted a TCP
-connection. The fleet transport is responsible for authentication and receipt
-validation. Probes and transfers open client sockets only.
+`missing`, or `blocked`. Documentation-only IPv4 addresses can be parsed for
+fixtures, but any link using them reports `down`, is never probed, and cannot
+be selected for transfer. An `up` result means the service accepted a TCP connection. The fleet transport is responsible for
+authentication and receipt validation. Probes and transfers open client
+sockets only.
 
 `transfer(pair, payload, send_range)` refreshes health and divides the bytes
-across eligible links by measured Mbps. The `send_range(link, offset, data)`
-callback runs concurrently across links. Use `open_stream(link)` to select the
-configured source address. The callback owns the transfer protocol, must enforce
-I/O deadlines, and returns only after the receiver acknowledges the full range.
-Use a stable transfer ID and offset-based writes so the receiver can handle
-retries after partial writes or lost acknowledgments. Map recoverable stream
-failures to `OSError`. The helper marks the failed link `down` and redistributes
-unacknowledged ranges across the surviving links. Check `report.complete`
-before marking the job delivered. The report includes confirmed bytes, pending
-ranges, and the final health of each link.
+across eligible links by measured Mbps, except that bulk transfers to a target
+with a healthy `bulk_preference` use that link alone. The
+`send_range(link, offset, data)` callback runs concurrently across links. Use `open_stream(link)` to select the
+configured source address. The callback owns the transfer protocol and returns
+only after the receiver acknowledges the full range. The helper bounds each
+callback wait with `send_timeout` (30 seconds by default). A callback that
+times out may continue in the background. At most 12 callback workers may run
+process-wide; when all slots are occupied, transfer returns the affected ranges
+as pending and leaves their link health unchanged. Use a stable transfer ID and
+idempotent offset-based writes because retries may overlap after partial writes, lost acknowledgments,
+or a timeout. Failed or timed-out callbacks cause their entire range to be
+retried by offset, so the receiver must safely accept duplicate bytes. Any
+ordinary callback exception or timeout marks that link `down` and redistributes
+unacknowledged ranges across surviving links. If no eligible link survives,
+those ranges remain pending and `report.complete` is false.
+Process-control exceptions propagate when received before the timeout; a late
+process-control exception is reported through Python's thread exception hook.
+Payloads must be immutable `bytes`; callbacks receive read-only `memoryview`
+slices. Check `report.complete` before marking the job delivered. The report
+includes confirmed bytes, pending ranges, and the final health of each link.
 
 For bulk transfers to a GPU-heavy target, Ethernet carries the payload while
 healthy. Thunderbolt and Wi-Fi are probed and remain eligible for failover.
