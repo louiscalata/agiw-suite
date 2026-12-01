@@ -1,4 +1,5 @@
 """JSON depth bounds do not depend on the interpreter's parser recursion limit."""
+
 import json
 import sys
 import tempfile
@@ -24,8 +25,7 @@ class JsonDepth(unittest.TestCase):
         parser.assert_not_called()
 
     def test_boundary_accepts_arrays_objects_and_mixed_containers(self):
-        for opening, closing, count in (("[", "]", 64), ('{"x":', "}", 64),
-                                        ('[{"x":', "}]", 32)):
+        for opening, closing, count in (("[", "]", 64), ('{"x":', "}", 64), ('[{"x":', "}]", 32)):
             with self.subTest(opening=opening):
                 text = opening * count + "0" + closing * count
                 self.assertEqual(probes.loads_strict(text), json.loads(text))

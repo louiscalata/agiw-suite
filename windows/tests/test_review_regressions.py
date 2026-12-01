@@ -1,4 +1,5 @@
 """A3 review regressions: unknown evidence must survive machine and public projections."""
+
 import json
 import sys
 import tempfile
@@ -14,9 +15,14 @@ from tests.test_pair_hands_off import gpu  # noqa: E402
 
 class LaneEvidence(unittest.TestCase):
     def test_no_serving_lane_never_makes_a_machine_up(self):
-        cases = (("loading", "loading", "down"), ("identity_mismatch", "identity_mismatch", "down"),
-                 ("not_agiw", "not_agiw", "down"), ("not_agiw", "unreachable", "unknown"),
-                 ("unreachable", "unreachable", "unknown"), ("future-status", "loading", "unknown"))
+        cases = (
+            ("loading", "loading", "down"),
+            ("identity_mismatch", "identity_mismatch", "down"),
+            ("not_agiw", "not_agiw", "down"),
+            ("not_agiw", "unreachable", "unknown"),
+            ("unreachable", "unreachable", "unknown"),
+            ("future-status", "loading", "unknown"),
+        )
         for fast, deep, expected in cases:
             with self.subTest(fast=fast, deep=deep):
                 lanes = [{"id": "fast", "status": fast}, {"id": "deep", "status": deep}]
@@ -32,8 +38,10 @@ class LaneEvidence(unittest.TestCase):
         for models in ([], [{"id": "m", "loadedState": "unknown"}], [{"id": "m", "loadedState": "inactive"}]):
             with self.subTest(models=models):
                 machine = rows([record("second-pc", "windows", health="degraded", models=models)])[-1]
-                self.assertEqual((machine["state"], machine["reason"], machine["health"]),
-                                 ("unknown", "reported-service-unknown", "degraded"))
+                self.assertEqual(
+                    (machine["state"], machine["reason"], machine["health"]),
+                    ("unknown", "reported-service-unknown", "degraded"),
+                )
         # An unsigned, unverified report never claims up, even while serving.
         machine = rows([record("second-pc", "windows", health="degraded", complete=False)])[-1]
         self.assertEqual((machine["state"], machine["reason"]), ("unknown", "unverified-report"))
@@ -44,12 +52,17 @@ class LaneEvidence(unittest.TestCase):
 
     def test_unconfigured_lanes_are_not_public_models(self):
         undeclared = probes.probe_lane(probes.unconfigured_lane("deep"), lambda *args: self.fail("unconfigured fetch"))
-        for lanes, ids in (([undeclared], []),
-                           ([{"id": "fast", "status": "idle", "expectedModel": "real-model"}, undeclared], ["real-model"])):
+        for lanes, ids in (
+            ([undeclared], []),
+            ([{"id": "fast", "status": "idle", "expectedModel": "real-model"}, undeclared], ["real-model"]),
+        ):
             with self.subTest(ids=ids):
                 snapshot = {"lanes": lanes}
-                for public in (probes.pc_status(snapshot), probes.peer_presence(snapshot, "pc"),
-                               probes.peer_link_status_doc(snapshot, "pc")):
+                for public in (
+                    probes.pc_status(snapshot),
+                    probes.peer_presence(snapshot, "pc"),
+                    probes.peer_link_status_doc(snapshot, "pc"),
+                ):
                     self.assertEqual([m["id"] for m in public["models"]], ids)
                 self.assertIn("lanes not configured: deep", probes.pc_status(snapshot)["limitations"])
                 self.assertEqual(lanes[-1]["status"], "undeclared")
@@ -57,8 +70,9 @@ class LaneEvidence(unittest.TestCase):
 
 class IncompleteHandsOff(unittest.TestCase):
     def flag(self, gpus, notification=5, **kwargs):
-        return probes.hands_off(gpus, gpu_live=True, lane_pids=frozenset({7708}),
-                                notification_state=notification, **kwargs)
+        return probes.hands_off(
+            gpus, gpu_live=True, lane_pids=frozenset({7708}), notification_state=notification, **kwargs
+        )
 
     def test_unknown_fullscreen_cannot_claim_only_agiw(self):
         flag = self.flag([gpu(90, [{"pid": 7708, "percent": 90}])], notification=None)
@@ -109,8 +123,16 @@ class PeerAndPairEvidence(unittest.TestCase):
             root = Path(tmp)
             directory = probes.peer_dir(root)
             directory.mkdir(parents=True)
-            doc = {"schemaVersion": 1, "kind": "agiw-peer", "host": "anything", "platform": "linux",
-                   "observedUnix": 999.0, "models": [], "modelsTotal": 0, "health": "down"}
+            doc = {
+                "schemaVersion": 1,
+                "kind": "agiw-peer",
+                "host": "anything",
+                "platform": "linux",
+                "observedUnix": 999.0,
+                "models": [],
+                "modelsTotal": 0,
+                "health": "down",
+            }
             (directory / "anything.json").write_text(json.dumps(doc))
             peers, _ = probes.read_peers(root, "pc", 1000.0)
         self.assertEqual([peer["host"] for peer in peers], ["anything"])
@@ -121,8 +143,11 @@ class PeerAndPairEvidence(unittest.TestCase):
 
     def test_incomplete_pair_census_stays_unknown_when_published(self):
         component = probes.pair_component({"ok": True, "processes": [], "listeners": [], "uninspected": 2})
-        for public in (probes.pair_public(component), probes.pc_status({"components": [component]})["pair"],
-                       probes.peer_presence({"components": [component]}, "pc")["pair"]):
+        for public in (
+            probes.pair_public(component),
+            probes.pc_status({"components": [component]})["pair"],
+            probes.peer_presence({"components": [component]}, "pc")["pair"],
+        ):
             self.assertEqual(public["state"], "unknown")
             self.assertEqual(public["uninspected"], 2)
             self.assertIsNone(public["lanExposed"])
@@ -130,9 +155,16 @@ class PeerAndPairEvidence(unittest.TestCase):
             self.assertIsNone(public["engineCount"])
 
     def test_running_pair_with_partial_census_cannot_rule_out_lan_exposure(self):
-        public = probes.pair_public(probes.pair_component({
-            "ok": True, "processes": [{"pid": 1, "name": "PAIR.exe", "owner": "pair"}],
-            "listeners": [{"pid": 1, "port": 8081, "local": "127.0.0.1"}], "uninspected": 2}))
+        public = probes.pair_public(
+            probes.pair_component(
+                {
+                    "ok": True,
+                    "processes": [{"pid": 1, "name": "PAIR.exe", "owner": "pair"}],
+                    "listeners": [{"pid": 1, "port": 8081, "local": "127.0.0.1"}],
+                    "uninspected": 2,
+                }
+            )
+        )
         self.assertEqual((public["state"], public["processCount"], public["uninspected"]), ("running", None, 2))
         self.assertIsNone(public["lanExposed"])
 

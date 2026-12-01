@@ -1,4 +1,5 @@
 """Loopback HTTP observer for the Windows edition: snapshot, live stream and the shared dashboard."""
+
 from __future__ import annotations
 
 import argparse
@@ -49,52 +50,61 @@ def cached_readiness(snapshot, now):
     sampled = sampled if finite_number(sampled) else None
     age = now - sampled if sampled is not None else None
     fresh = finite_number(age) and 0 <= age <= FULL_SAMPLE_MAX_AGE
-    return {"action": "readiness-status", "readOnly": True,
-            "status": "observed" if fresh else "unknown",
-            "reasonCode": ("cached_observations" if fresh else "not_observed" if age is None
-                           else "clock_skew" if age < 0 else "stale"),
-            "sampledAt": sampled, "ageSeconds": age,
-            "setupState": "unknown", "inferenceReadiness": "unknown",
-            "machines": [],
-            "message": "Cached Windows status only. Mac owner readiness is unknown; no action was run."}
+    return {
+        "action": "readiness-status",
+        "readOnly": True,
+        "status": "observed" if fresh else "unknown",
+        "reasonCode": (
+            "cached_observations" if fresh else "not_observed" if age is None else "clock_skew" if age < 0 else "stale"
+        ),
+        "sampledAt": sampled,
+        "ageSeconds": age,
+        "setupState": "unknown",
+        "inferenceReadiness": "unknown",
+        "machines": [],
+        "message": "Cached Windows status only. Mac owner readiness is unknown; no action was run.",
+    }
+
 
 DEFAULT_PORT = 8767
 ACTIVE = {"generating", "busy"}
 KNOWN_ACTIVITY = ACTIVE | {"idle"}
-ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
-          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-          "/online-code-mode.mjs": ("online-code-mode.mjs", "text/javascript; charset=utf-8"),
-          "/map-layout.mjs": ("map-layout.mjs", "text/javascript; charset=utf-8"),
-          "/model-control-view.mjs": ("model-control-view.mjs", "text/javascript; charset=utf-8"),
-          "/simple-view.mjs": ("simple-view.mjs", "text/javascript; charset=utf-8"),
-          "/simple-view.css": ("simple-view.css", "text/css; charset=utf-8"),
-          "/style.css": ("style.css", "text/css; charset=utf-8"),
-          "/monitor": ("monitor.html", "text/html; charset=utf-8"),
-          "/monitor.mjs": ("monitor.mjs", "text/javascript; charset=utf-8"),
-          "/monitor-store.mjs": ("monitor-store.mjs", "text/javascript; charset=utf-8"),
-          "/monitor.css": ("monitor.css", "text/css; charset=utf-8"),
-          "/monitor-tabs.mjs": ("monitor-tabs.mjs", "text/javascript; charset=utf-8"),
-          "/monitor-board.mjs": ("monitor-board.mjs", "text/javascript; charset=utf-8"),
-          "/monitor-map.mjs": ("monitor-map.mjs", "text/javascript; charset=utf-8"),
-          "/jaryo.css": ("jaryo.css", "text/css; charset=utf-8"),
-          "/jaryo.mjs": ("jaryo.mjs", "text/javascript; charset=utf-8"),
-          "/setup": ("setup.html", "text/html; charset=utf-8"),
-          "/setup.mjs": ("setup.mjs", "text/javascript; charset=utf-8"),
-          "/machines": ("machines.html", "text/html; charset=utf-8"),
-          "/machines.mjs": ("machines.mjs", "text/javascript; charset=utf-8"),
-          "/fleet-state.mjs": ("fleet-state.mjs", "text/javascript; charset=utf-8"),
-          "/identity": ("identity.html", "text/html; charset=utf-8"),
-          "/identity.mjs": ("identity.mjs", "text/javascript; charset=utf-8"),
-          "/components": ("components.html", "text/html; charset=utf-8"),
-          "/components.js": ("components.js", "text/javascript; charset=utf-8"),
-          "/components.css": ("components.css", "text/css; charset=utf-8"),
-          "/fonts/ibm-plex-sans-400.woff2": ("fonts/ibm-plex-sans-400.woff2", "font/woff2"),
-          "/fonts/ibm-plex-sans-700.woff2": ("fonts/ibm-plex-sans-700.woff2", "font/woff2"),
-          "/fonts/ibm-plex-mono-400.woff2": ("fonts/ibm-plex-mono-400.woff2", "font/woff2"),
-          "/fonts/ibm-plex-mono-700.woff2": ("fonts/ibm-plex-mono-700.woff2", "font/woff2"),
-          "/eci-tuning": ("eci-tuning.html", "text/html; charset=utf-8"),
-          "/eci-tuning.mjs": ("eci-tuning.mjs", "text/javascript; charset=utf-8"),
-          "/eci-tuning.css": ("eci-tuning.css", "text/css; charset=utf-8")}
+ASSETS = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/online-code-mode.mjs": ("online-code-mode.mjs", "text/javascript; charset=utf-8"),
+    "/map-layout.mjs": ("map-layout.mjs", "text/javascript; charset=utf-8"),
+    "/model-control-view.mjs": ("model-control-view.mjs", "text/javascript; charset=utf-8"),
+    "/simple-view.mjs": ("simple-view.mjs", "text/javascript; charset=utf-8"),
+    "/simple-view.css": ("simple-view.css", "text/css; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/monitor": ("monitor.html", "text/html; charset=utf-8"),
+    "/monitor.mjs": ("monitor.mjs", "text/javascript; charset=utf-8"),
+    "/monitor-store.mjs": ("monitor-store.mjs", "text/javascript; charset=utf-8"),
+    "/monitor.css": ("monitor.css", "text/css; charset=utf-8"),
+    "/monitor-tabs.mjs": ("monitor-tabs.mjs", "text/javascript; charset=utf-8"),
+    "/monitor-board.mjs": ("monitor-board.mjs", "text/javascript; charset=utf-8"),
+    "/monitor-map.mjs": ("monitor-map.mjs", "text/javascript; charset=utf-8"),
+    "/jaryo.css": ("jaryo.css", "text/css; charset=utf-8"),
+    "/jaryo.mjs": ("jaryo.mjs", "text/javascript; charset=utf-8"),
+    "/setup": ("setup.html", "text/html; charset=utf-8"),
+    "/setup.mjs": ("setup.mjs", "text/javascript; charset=utf-8"),
+    "/machines": ("machines.html", "text/html; charset=utf-8"),
+    "/machines.mjs": ("machines.mjs", "text/javascript; charset=utf-8"),
+    "/fleet-state.mjs": ("fleet-state.mjs", "text/javascript; charset=utf-8"),
+    "/identity": ("identity.html", "text/html; charset=utf-8"),
+    "/identity.mjs": ("identity.mjs", "text/javascript; charset=utf-8"),
+    "/components": ("components.html", "text/html; charset=utf-8"),
+    "/components.js": ("components.js", "text/javascript; charset=utf-8"),
+    "/components.css": ("components.css", "text/css; charset=utf-8"),
+    "/fonts/ibm-plex-sans-400.woff2": ("fonts/ibm-plex-sans-400.woff2", "font/woff2"),
+    "/fonts/ibm-plex-sans-700.woff2": ("fonts/ibm-plex-sans-700.woff2", "font/woff2"),
+    "/fonts/ibm-plex-mono-400.woff2": ("fonts/ibm-plex-mono-400.woff2", "font/woff2"),
+    "/fonts/ibm-plex-mono-700.woff2": ("fonts/ibm-plex-mono-700.woff2", "font/woff2"),
+    "/eci-tuning": ("eci-tuning.html", "text/html; charset=utf-8"),
+    "/eci-tuning.mjs": ("eci-tuning.mjs", "text/javascript; charset=utf-8"),
+    "/eci-tuning.css": ("eci-tuning.css", "text/css; charset=utf-8"),
+}
 JARYO_FILES = {
     "/jaryo/tokens.json": ("tokens.json", "application/json"),
     "/jaryo/theme.mjs": ("theme.mjs", "text/javascript; charset=utf-8"),
@@ -117,8 +127,10 @@ def jaryo_root() -> Path:
 
 
 _INFERENCE_RATES = RateMemory()
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; "
-       "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; "
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+)
 
 
 def find_web_root(start: Path) -> Path:
@@ -134,37 +146,60 @@ def activity_is_known(rows: list[dict], source_status: dict[str, str]) -> bool:
     if source_status.get("llama-slots") != "live" or any(type(row.get("loaded")) is not bool for row in rows):
         return False
     loaded = [row for row in rows if row.get("loaded") is True]
-    return bool(loaded) and all(row.get("source") == "llama-slots" and row.get("state") in KNOWN_ACTIVITY
-                                and type(row.get("ageSeconds")) in (int, float) and 0 <= row["ageSeconds"] <= LANE_ACTIVITY_FRESH_SECONDS
-                                for row in loaded)
+    return bool(loaded) and all(
+        row.get("source") == "llama-slots"
+        and row.get("state") in KNOWN_ACTIVITY
+        and type(row.get("ageSeconds")) in (int, float)
+        and 0 <= row["ageSeconds"] <= LANE_ACTIVITY_FRESH_SECONDS
+        for row in loaded
+    )
 
 
 def expire_run_evidence(data, now):
     """Age the run inventory on its producer clock, retaining dated outcomes."""
-    activity = data.get('activity')
+    activity = data.get("activity")
     if not isinstance(activity, dict):
         return
-    current = activity.get('currentEvidence')
+    current = activity.get("currentEvidence")
     current = current if isinstance(current, dict) else {}
-    observed = current.get('observedAt')
-    if current.get('scope') != 'not-applicable' and not (type(observed) in (int, float) and math.isfinite(observed)
-            and -CLOCK_SKEW_SECONDS <= now - observed <= FULL_SAMPLE_MAX_AGE):
-        reason = current.get('reason') if observed is None and current.get('complete') is False else None
-        current.update(complete=False, count=None, running=None, queued=None,
-                       reason=reason or 'Run inventory stale or timestamp unavailable')
-    activity['currentEvidence'] = current
-    sampled = activity.get('sampledAt')
-    if current.get('scope') != 'not-applicable' and not (type(sampled) in (int, float) and math.isfinite(sampled)
-            and -CLOCK_SKEW_SECONDS <= now - sampled <= FULL_SAMPLE_MAX_AGE):
-        activity['complete'] = False
-    for row in [*activity.get('runs', []), *activity.get('current', [])]:
-        if isinstance(row, dict) and row.get('activity') in ('running', 'queued'):
-            observed = row.get('livenessObservedAt')
-            if not (type(observed) in (int, float) and math.isfinite(observed)
-                    and -CLOCK_SKEW_SECONDS <= now - observed <= FULL_SAMPLE_MAX_AGE):
-                row.update(activity='unknown', status='stale')
-                current.update(complete=False, count=None, running=None, queued=None,
-                               reason='Current run liveness expired or its original timestamp is unavailable')
+    observed = current.get("observedAt")
+    if current.get("scope") != "not-applicable" and not (
+        type(observed) in (int, float)
+        and math.isfinite(observed)
+        and -CLOCK_SKEW_SECONDS <= now - observed <= FULL_SAMPLE_MAX_AGE
+    ):
+        reason = current.get("reason") if observed is None and current.get("complete") is False else None
+        current.update(
+            complete=False,
+            count=None,
+            running=None,
+            queued=None,
+            reason=reason or "Run inventory stale or timestamp unavailable",
+        )
+    activity["currentEvidence"] = current
+    sampled = activity.get("sampledAt")
+    if current.get("scope") != "not-applicable" and not (
+        type(sampled) in (int, float)
+        and math.isfinite(sampled)
+        and -CLOCK_SKEW_SECONDS <= now - sampled <= FULL_SAMPLE_MAX_AGE
+    ):
+        activity["complete"] = False
+    for row in [*activity.get("runs", []), *activity.get("current", [])]:
+        if isinstance(row, dict) and row.get("activity") in ("running", "queued"):
+            observed = row.get("livenessObservedAt")
+            if not (
+                type(observed) in (int, float)
+                and math.isfinite(observed)
+                and -CLOCK_SKEW_SECONDS <= now - observed <= FULL_SAMPLE_MAX_AGE
+            ):
+                row.update(activity="unknown", status="stale")
+                current.update(
+                    complete=False,
+                    count=None,
+                    running=None,
+                    queued=None,
+                    reason="Current run liveness expired or its original timestamp is unavailable",
+                )
 
 
 class SnapshotStore:
@@ -196,7 +231,9 @@ class SnapshotStore:
             self.sequence += 1
             if self.snapshot is not None:
                 self.snapshot = copy.deepcopy(self.snapshot)
-                self.snapshot.update(sequence=self.sequence, collectorDiagnostics=copy.deepcopy(self.collector_diagnostics))
+                self.snapshot.update(
+                    sequence=self.sequence, collectorDiagnostics=copy.deepcopy(self.collector_diagnostics)
+                )
             self.changed.notify_all()
 
     def publish(self, data: dict, *, slot_observed_at: float | None = None) -> None:
@@ -205,8 +242,11 @@ class SnapshotStore:
         rows = data.get("models", [])
         for row in rows:
             age = row.get("ageSeconds")
-            if row.get("source") == "llama-slots" and row.get("state") in KNOWN_ACTIVITY and (
-                    not isinstance(age, (int, float)) or not 0 <= age <= LANE_ACTIVITY_FRESH_SECONDS):
+            if (
+                row.get("source") == "llama-slots"
+                and row.get("state") in KNOWN_ACTIVITY
+                and (not isinstance(age, (int, float)) or not 0 <= age <= LANE_ACTIVITY_FRESH_SECONDS)
+            ):
                 metadata = row.setdefault("metadata", {})
                 metadata["lastObservation"] = {"state": row["state"], "ageSeconds": age}
                 metadata.update(slotsBusy=None, liveTokensPerSecond=None)
@@ -226,27 +266,55 @@ class SnapshotStore:
                     continue
                 was_known = before["source"] == "llama-slots" and before["state"] in KNOWN_ACTIVITY
                 is_known = row.get("source") == "llama-slots" and row["state"] in KNOWN_ACTIVITY
-                kind, label = (("evidence-loss", "Activity visibility lost; inventory only") if was_known and not is_known
-                               and row["state"] != "unloaded" else
-                               ("evidence-recovered", "Lane activity reporting resumed") if is_known and not was_known
-                               and before["state"] != "unloaded" else
-                               ("state-change", "Observed lane state changed"))
-                self.events.insert(0, {"at": now, "model": row["name"], "host": row["host"],
-                                       "before": before["state"], "state": row["state"], "kind": kind,
-                                       "label": label, "sourceBefore": before["source"], "source": row.get("source")})
+                kind, label = (
+                    ("evidence-loss", "Activity visibility lost; inventory only")
+                    if was_known and not is_known and row["state"] != "unloaded"
+                    else ("evidence-recovered", "Lane activity reporting resumed")
+                    if is_known and not was_known and before["state"] != "unloaded"
+                    else ("state-change", "Observed lane state changed")
+                )
+                self.events.insert(
+                    0,
+                    {
+                        "at": now,
+                        "model": row["name"],
+                        "host": row["host"],
+                        "before": before["state"],
+                        "state": row["state"],
+                        "kind": kind,
+                        "label": label,
+                        "sourceBefore": before["source"],
+                        "source": row.get("source"),
+                    },
+                )
             self.previous = states
             self.events = self.events[:50]
-            live = [r for r in rows if isinstance(r.get("ageSeconds"), (int, float))
-                    and 0 <= r["ageSeconds"] <= data.get("laneFreshSeconds", LANE_FRESH_SECONDS)]
-            self.history.append({"at": now,
-                                 "active": sum(r["state"] in ACTIVE for r in live) if known else None,
-                                 "loaded": (sum(r["loaded"] is True for r in live)
-                                            if rows and len(live) == len(rows)
-                                            and all(type(r.get("loaded")) is bool for r in live) else None)})
+            live = [
+                r
+                for r in rows
+                if isinstance(r.get("ageSeconds"), (int, float))
+                and 0 <= r["ageSeconds"] <= data.get("laneFreshSeconds", LANE_FRESH_SECONDS)
+            ]
+            self.history.append(
+                {
+                    "at": now,
+                    "active": sum(r["state"] in ACTIVE for r in live) if known else None,
+                    "loaded": (
+                        sum(r["loaded"] is True for r in live)
+                        if rows and len(live) == len(rows) and all(type(r.get("loaded")) is bool for r in live)
+                        else None
+                    ),
+                }
+            )
             self.history = self.history[-90:]
-            data.update(sequence=self.sequence, history=copy.deepcopy(self.history),
-                        events=copy.deepcopy(self.events), intervalSeconds=1, fullSampledAt=now,
-                        collectorDiagnostics=copy.deepcopy(self.collector_diagnostics))
+            data.update(
+                sequence=self.sequence,
+                history=copy.deepcopy(self.history),
+                events=copy.deepcopy(self.events),
+                intervalSeconds=1,
+                fullSampledAt=now,
+                collectorDiagnostics=copy.deepcopy(self.collector_diagnostics),
+            )
             self.snapshot = data
             self._slot_activity_expires_at = (
                 slot_observed_at + LANE_ACTIVITY_FRESH_SECONDS if known and slot_observed_at is not None else None
@@ -257,18 +325,43 @@ class SnapshotStore:
         """A copy aged to now: machine rows past their window turn unknown, and a stale sample is not activity."""
         now = time.time()
         # This edition has no router journal producer. Absence is not zero work.
-        data.setdefault("activity", {"schemaVersion": 1, "runs": [], "current": [], "history": [],
-                        "sampledAt": None, "maxAgeSeconds": FULL_SAMPLE_MAX_AGE, "complete": False,
-                        "historyBound": {"truncated": True, "missingFromAgeSeconds": 0.0},
-                        "currentEvidence": {"scope": "router-current-work", "complete": False,
-                                            "count": None, "running": None, "queued": None,
-                                            "observedAt": None, "expiresAt": None,
-                                            "reason": "NOT AVAILABLE YET: router journal producer is not connected"}})
+        data.setdefault(
+            "activity",
+            {
+                "schemaVersion": 1,
+                "runs": [],
+                "current": [],
+                "history": [],
+                "sampledAt": None,
+                "maxAgeSeconds": FULL_SAMPLE_MAX_AGE,
+                "complete": False,
+                "historyBound": {"truncated": True, "missingFromAgeSeconds": 0.0},
+                "currentEvidence": {
+                    "scope": "router-current-work",
+                    "complete": False,
+                    "count": None,
+                    "running": None,
+                    "queued": None,
+                    "observedAt": None,
+                    "expiresAt": None,
+                    "reason": "NOT AVAILABLE YET: router journal producer is not connected",
+                },
+            },
+        )
         # Merge the scope explanation even when an older collector supplied activity.
-        data['activity'].setdefault('currentEvidence', {
-            'scope': 'not-applicable', 'complete': False, 'count': None,
-            'running': None, 'queued': None, 'observedAt': None, 'expiresAt': None,
-            'reason': 'NOT AVAILABLE YET: router journal producer is not connected; PC job evidence is separate'})
+        data["activity"].setdefault(
+            "currentEvidence",
+            {
+                "scope": "not-applicable",
+                "complete": False,
+                "count": None,
+                "running": None,
+                "queued": None,
+                "observedAt": None,
+                "expiresAt": None,
+                "reason": "NOT AVAILABLE YET: router journal producer is not connected; PC job evidence is separate",
+            },
+        )
         expire_run_evidence(data, now)
         fleet = build_fleet_state(data, now=now)
         expire_map(data.get("inference"), now)
@@ -278,11 +371,19 @@ class SnapshotStore:
             for row, known in zip(data["machines"], was_known):
                 if known and row.get("state") == "unknown":
                     # expire_machines rewrites the shared fields; make the PC's own words agree with them.
-                    row.update(reason=AGED_REASONS.get(row.get("reasonCode"), "stale"), health="unknown", loadedCount=None,
-                               detail="No fresh observation inside its window; state unknown")
+                    row.update(
+                        reason=AGED_REASONS.get(row.get("reasonCode"), "stale"),
+                        health="unknown",
+                        loadedCount=None,
+                        detail="No fresh observation inside its window; state unknown",
+                    )
         sampled = data.get("sampledAt")
-        if (isinstance(sampled, (int, float)) and now - sampled > FULL_SAMPLE_MAX_AGE
-                or self._slot_activity_expires_at is not None and now > self._slot_activity_expires_at):
+        if (
+            isinstance(sampled, (int, float))
+            and now - sampled > FULL_SAMPLE_MAX_AGE
+            or self._slot_activity_expires_at is not None
+            and now > self._slot_activity_expires_at
+        ):
             data["activityKnown"] = False
         data["fleetState"] = fleet
         if isinstance(data.get("inference"), dict):
@@ -297,22 +398,29 @@ class SnapshotStore:
 
     def wait_for_change(self, last: int | None, timeout: float):
         with self.changed:
-            changed = self.changed.wait_for(lambda: self.snapshot is not None and self.sequence != last, timeout=timeout)
+            changed = self.changed.wait_for(
+                lambda: self.snapshot is not None and self.sequence != last, timeout=timeout
+            )
             if self.snapshot is None:
                 return None, last
             data = self._aged(copy.deepcopy(self.snapshot))
             # A stopped sampler still needs to publish expiry to stream readers.
             inference = data.get("inference")
             if isinstance(inference, dict):
-                inference = {key: value for key, value in inference.items()
-                             if key not in ("fleetState", "collectorDiagnostics")}
+                inference = {
+                    key: value for key, value in inference.items() if key not in ("fleetState", "collectorDiagnostics")
+                }
             original = self.snapshot.get("inference")
             if isinstance(original, dict):
-                original = {key: value for key, value in original.items()
-                            if key not in ("fleetState", "collectorDiagnostics")}
-            if (not changed and inference == original
-                    and data.get("machines") == self.snapshot.get("machines")
-                    and data.get("activityKnown") == self.snapshot.get("activityKnown")):
+                original = {
+                    key: value for key, value in original.items() if key not in ("fleetState", "collectorDiagnostics")
+                }
+            if (
+                not changed
+                and inference == original
+                and data.get("machines") == self.snapshot.get("machines")
+                and data.get("activityKnown") == self.snapshot.get("activityKnown")
+            ):
                 return None, last
             return data, self.sequence
 
@@ -359,6 +467,7 @@ class MonitorServer(ThreadingHTTPServer):
                     action()
                 except OSError:
                     pass
+
         timer = threading.Timer(self.connection_deadline_seconds, expire)
         timer.daemon = True
         with self._deadline_lock:
@@ -435,11 +544,19 @@ class Handler(BaseHTTPRequestHandler):
             data = self.server.store.read()
             inference = data.get("inference") if isinstance(data, dict) else None
             if not isinstance(inference, dict):
-                return self.json_reply(503, {"status": "starting", "collectorDiagnostics": self.server.store.diagnostics()})
+                return self.json_reply(
+                    503, {"status": "starting", "collectorDiagnostics": self.server.store.diagnostics()}
+                )
             return self.json_reply(200, inference)
         if path == "/api/snapshot":
             data = self.server.store.read()
-            return self.json_reply(200, data) if data is not None else self.json_reply(503, {"status": "starting", "collectorDiagnostics": self.server.store.diagnostics()})
+            return (
+                self.json_reply(200, data)
+                if data is not None
+                else self.json_reply(
+                    503, {"status": "starting", "collectorDiagnostics": self.server.store.diagnostics()}
+                )
+            )
         if path == "/api/online-code-mode/readiness":
             return self.json_reply(200, cached_readiness(self.server.store.read(), time.time()))
         if path == "/api/stream":
@@ -450,11 +567,25 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError, TypeError, KeyError):
                 return self.json_reply(503, {"status": "unknown"})
         if path == "/api/models/control":
-            return self.json_reply(200, {"status": "idle", "operationId": 0, "supported": False,
-                                         "message": "Model load and unload are not offered on the PC lanes."})
-        if path in ("/api/models/auto-unload", "/api/online-code-mode/repair", "/api/inference/fix", "/api/eci-tuning/repair",
-                    "/api/online-code-mode/entry", "/api/online-code-mode/headless", "/api/components",
-                    "/api/components/jev"):
+            return self.json_reply(
+                200,
+                {
+                    "status": "idle",
+                    "operationId": 0,
+                    "supported": False,
+                    "message": "Model load and unload are not offered on the PC lanes.",
+                },
+            )
+        if path in (
+            "/api/models/auto-unload",
+            "/api/online-code-mode/repair",
+            "/api/inference/fix",
+            "/api/eci-tuning/repair",
+            "/api/online-code-mode/entry",
+            "/api/online-code-mode/headless",
+            "/api/components",
+            "/api/components/jev",
+        ):
             return self.json_reply(501, {"status": "error", "message": "Not available in the Windows edition yet."})
         shared = JARYO_FILES.get(path)
         if shared is not None:
@@ -487,8 +618,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def send_error(self, code, message=None, explain=None):
-        if (code == 501 and self.command in {"PUT", "DELETE", "PATCH"}
-                and not hasattr(self, "do_" + self.command)):
+        if code == 501 and self.command in {"PUT", "DELETE", "PATCH"} and not hasattr(self, "do_" + self.command):
             self._discard_request_body()
         return super().send_error(code, message, explain)
 
@@ -496,7 +626,9 @@ class Handler(BaseHTTPRequestHandler):
         allowed = self.same_origin(require_origin=True)
         self._discard_request_body()
         if not allowed:
-            return self.json_reply(403, {"status": "error", "message": "Exact same-origin Origin and Host are required."})
+            return self.json_reply(
+                403, {"status": "error", "message": "Exact same-origin Origin and Host are required."}
+            )
         return self.json_reply(501, {"status": "error", "message": "The Windows edition is read-only in this version."})
 
     def stream(self):
@@ -518,8 +650,11 @@ class Handler(BaseHTTPRequestHandler):
                     chunk = b": alive\n\n"
                 else:
                     last = sequence
-                    chunk = (f"id: {sequence}\nevent: snapshot\ndata: ".encode()
-                             + json.dumps(data, allow_nan=False, separators=(",", ":")).encode() + b"\n\n")
+                    chunk = (
+                        f"id: {sequence}\nevent: snapshot\ndata: ".encode()
+                        + json.dumps(data, allow_nan=False, separators=(",", ":")).encode()
+                        + b"\n\n"
+                    )
                 self.wfile.write(chunk)
                 self.wfile.flush()
         except (OSError, ValueError):
@@ -536,7 +671,9 @@ def publish_error_name(error: Exception) -> str:
     return f"{type(error).__name__}{f' {code}' if code else ''}"
 
 
-def publish_source(outcome: dict[str, Any], now: float, targets: tuple[str, ...] = ("status", "presence")) -> dict[str, Any]:
+def publish_source(
+    outcome: dict[str, Any], now: float, targets: tuple[str, ...] = ("status", "presence")
+) -> dict[str, Any]:
     """The share publisher as a dashboard source: a failure reaches the dashboard, not only stderr.
 
     ``outcome`` (pending / ok / failed) is the machine-readable result for the tray; detail is prose for people.
@@ -546,44 +683,76 @@ def publish_source(outcome: dict[str, Any], now: float, targets: tuple[str, ...]
     age = None if ok is None else round(max(0.0, now - ok), 1)
     what = {("status",): "Status", ("presence",): "Presence"}.get(tuple(targets), "Status and presence")
     if error is None and ok is None:
-        return {**probes._source("share-publish", "Share publish", "unavailable", "First publish to SharedChami pending"),
-                "outcome": "pending"}
+        return {
+            **probes._source("share-publish", "Share publish", "unavailable", "First publish to SharedChami pending"),
+            "outcome": "pending",
+        }
     if error is not None:
         since = f"last success {age:.0f} s ago" if age is not None else "no successful publish since start"
-        return {**probes._source("share-publish", "Share publish", "unavailable",
-                                 f"Publishing to SharedChami failed ({error}); {since}; any previous file is kept"),
-                "outcome": "failed"}
-    return {**probes._source("share-publish", "Share publish", "live",
-                             f"{what} published to SharedChami {age:.0f} s ago", age), "outcome": "ok"}
+        return {
+            **probes._source(
+                "share-publish",
+                "Share publish",
+                "unavailable",
+                f"Publishing to SharedChami failed ({error}); {since}; any previous file is kept",
+            ),
+            "outcome": "failed",
+        }
+    return {
+        **probes._source(
+            "share-publish", "Share publish", "live", f"{what} published to SharedChami {age:.0f} s ago", age
+        ),
+        "outcome": "ok",
+    }
 
 
 def peer_link_feed_source(outcome: dict[str, Any], now: float) -> dict[str, Any]:
     """The local status file for the pairing service, as a dashboard source (it is never written to the share)."""
     ok, error = outcome.get("ok"), outcome.get("error")
     if error is not None:
-        return probes._source("peer-link-feed", "Peer link feed", "unavailable",
-                              f"Writing the pairing service's status file failed ({error}); any previous file is kept")
+        return probes._source(
+            "peer-link-feed",
+            "Peer link feed",
+            "unavailable",
+            f"Writing the pairing service's status file failed ({error}); any previous file is kept",
+        )
     if ok is None:
-        return probes._source("peer-link-feed", "Peer link feed", "unavailable", "First status file for the pairing service pending")
+        return probes._source(
+            "peer-link-feed", "Peer link feed", "unavailable", "First status file for the pairing service pending"
+        )
     age = round(max(0.0, now - ok), 1)
-    return probes._source("peer-link-feed", "Peer link feed", "live",
-                          f"Status file for the pairing service written {age:.0f} s ago (local, private)", age)
+    return probes._source(
+        "peer-link-feed",
+        "Peer link feed",
+        "live",
+        f"Status file for the pairing service written {age:.0f} s ago (local, private)",
+        age,
+    )
 
 
 def write_peer_link_status(target: Path, data: dict[str, Any], host: str, outcome: dict[str, Any]) -> None:
     """Never raises: a failed feed write is recorded for its source row and can never cost the share publish."""
     try:
-        probes.write_json_atomic(target, probes.peer_link_status_doc(data, host), probes.PEER_MAX_BYTES,
-                                 stop_at=target.parent)
+        probes.write_json_atomic(
+            target, probes.peer_link_status_doc(data, host), probes.PEER_MAX_BYTES, stop_at=target.parent
+        )
         outcome["ok"], outcome["error"] = time.monotonic(), None
     except Exception as error:  # noqa: BLE001
         outcome["error"] = publish_error_name(error)
         print(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} peer link status write failed: {error!r}", file=sys.stderr)
 
 
-def sample(store: SnapshotStore, collector: Collector, stop: threading.Event, interval: float = 1.0,
-           publish_to: Path | None = None, publish_every: float = 10.0, presence_to: Path | None = None,
-           dashboard_port: int | None = None, peer_link_status_to: Path | None = None) -> None:
+def sample(
+    store: SnapshotStore,
+    collector: Collector,
+    stop: threading.Event,
+    interval: float = 1.0,
+    publish_to: Path | None = None,
+    publish_every: float = 10.0,
+    presence_to: Path | None = None,
+    dashboard_port: int | None = None,
+    peer_link_status_to: Path | None = None,
+) -> None:
     last_publish = 0.0
     last_feed = 0.0
     outcome: dict[str, Any] = {"ok": None, "error": None}  # monotonic time of the last success; last failure
@@ -596,8 +765,13 @@ def sample(store: SnapshotStore, collector: Collector, stop: threading.Event, in
             data = collector.collect(slot_observations=slot_observations)
             data["dashboardPort"] = dashboard_port
             stage = "inference"
-            attach(data, "pc", rates=_INFERENCE_RATES, vram=vram_from_gpus(data.get("pcGpus")),
-                   previous=(store.read() or {}).get("inference"))
+            attach(
+                data,
+                "pc",
+                rates=_INFERENCE_RATES,
+                vram=vram_from_gpus(data.get("pcGpus")),
+                previous=(store.read() or {}).get("inference"),
+            )
             stage = "snapshot_publish"
             if publish_to is not None or presence_to is not None:
                 targets = tuple(name for name, target in (("status", publish_to), ("presence", presence_to)) if target)
@@ -620,10 +794,16 @@ def sample(store: SnapshotStore, collector: Collector, stop: threading.Event, in
                         if name == "status":
                             value = probes.pc_status(data)
                             probes.validate_status(value)
-                            probes.write_json_atomic(target, value, probes.STATUS_MAX_BYTES, stop_at=collector.share_root)
+                            probes.write_json_atomic(
+                                target, value, probes.STATUS_MAX_BYTES, stop_at=collector.share_root
+                            )
                         else:
-                            probes.write_json_atomic(target, probes.peer_presence(data, collector.host),
-                                                     probes.PEER_MAX_BYTES, stop_at=collector.share_root)
+                            probes.write_json_atomic(
+                                target,
+                                probes.peer_presence(data, collector.host),
+                                probes.PEER_MAX_BYTES,
+                                stop_at=collector.share_root,
+                            )
                     except (OSError, ValueError) as error:
                         failures.append(f"{name}: {publish_error_name(error)}")
                         print(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {name} publish failed: {error!r}", file=sys.stderr)
@@ -711,8 +891,9 @@ def bind(store: SnapshotStore, web_root: Path, port: int, retry_seconds: float =
             return MonitorServer(("127.0.0.1", port), store, web_root)
         except OSError as error:
             if port == 0 or time.monotonic() >= deadline:
-                raise PortUnavailable(f"127.0.0.1:{port} is in use ({error.strerror or error}); "
-                                      "another observer or program holds it") from error
+                raise PortUnavailable(
+                    f"127.0.0.1:{port} is in use ({error.strerror or error}); another observer or program holds it"
+                ) from error
             time.sleep(0.5)
 
 
@@ -722,9 +903,19 @@ def write_state(path: Path | None, port: int) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"service": SERVICE, "version": VERSION, "port": port, "pid": os.getpid(),
-                                   "url": f"http://127.0.0.1:{port}/", "startedUnix": round(time.time(), 3)}),
-                       encoding="utf-8")
+        tmp.write_text(
+            json.dumps(
+                {
+                    "service": SERVICE,
+                    "version": VERSION,
+                    "port": port,
+                    "pid": os.getpid(),
+                    "url": f"http://127.0.0.1:{port}/",
+                    "startedUnix": round(time.time(), 3),
+                }
+            ),
+            encoding="utf-8",
+        )
         os.replace(tmp, path)
     except OSError:
         pass
@@ -734,14 +925,17 @@ def parent_watch(pid: int):
     """A callable reporting whether the parent still runs; on Windows it holds one SYNCHRONIZE handle opened at
     startup, so a later reuse of the PID by another process cannot keep the observer alive."""
     if os.name != "nt":
+
         def alive() -> bool:
             try:
                 os.kill(pid, 0)
                 return True
             except OSError:
                 return False
+
         return alive
     import ctypes  # noqa: PLC0415
+
     kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
     kernel32.OpenProcess.restype = ctypes.c_void_p
     kernel32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_ulong)
@@ -757,10 +951,12 @@ def observer_options(config: Any, *, publish_status: bool = False, peer_link: bo
     peerLinkStatus writes state/peer-link-status.json, the private local file the shipped pairing service serves
     (python peer_link.py run --status-file state\\peer-link-status.json)."""
     config = config if isinstance(config, dict) else {}
-    return {"publishStatus": publish_status is True or config.get("publishStatus") is True,
-            "peerLink": peer_link is True or config.get("peerLink") is True,
-            "peerLinkReader": config.get("peerLinkReader") is True,
-            "peerLinkStatus": config.get("peerLinkStatus") is True}
+    return {
+        "publishStatus": publish_status is True or config.get("publishStatus") is True,
+        "peerLink": peer_link is True or config.get("peerLink") is True,
+        "peerLinkReader": config.get("peerLinkReader") is True,
+        "peerLinkStatus": config.get("peerLinkStatus") is True,
+    }
 
 
 def reload_sources(here: Path) -> list[Path]:
@@ -781,8 +977,9 @@ def reload_sources(here: Path) -> list[Path]:
                     if path.parent == _INFERENCE_ROOT and path.suffix == ".py":
                         sources.add(path)
             # These modules are imported only when a peer-link operation needs them.
-            sources.update(path for name in ("peer_link.py", "peer_feed.py")
-                           if (path := _INFERENCE_ROOT / name).is_file())
+            sources.update(
+                path for name in ("peer_link.py", "peer_feed.py") if (path := _INFERENCE_ROOT / name).is_file()
+            )
     return sorted(sources)
 
 
@@ -790,25 +987,39 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="AGIW Inference Monitor · Windows observer")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--parent-pid", type=int)
-    parser.add_argument("--share-root", type=Path, default=Path(os.environ.get("AGIW_SHARE_ROOT", probes.DEFAULT_SHARE_ROOT)))
+    parser.add_argument(
+        "--share-root", type=Path, default=Path(os.environ.get("AGIW_SHARE_ROOT", probes.DEFAULT_SHARE_ROOT))
+    )
     parser.add_argument("--state-file", type=Path)
     parser.add_argument("--once", action="store_true", help="print one snapshot as JSON and exit")
     # 0.2.0 removed the Mac LAN probe (the Mac is read from its presence only); the flag is accepted and ignored so
     # existing launchers keep working.
     parser.add_argument("--no-lan", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--publish-status", action="store_true",
-                        help="write llm-lab/status/windows-status.json on the share every 10 s for the Mac's status reader (opt-in)")
-    parser.add_argument("--peer-link", action="store_true",
-                        help="publish presence to llm-lab/status/agiw-peers/<host>.json every 10 s (opt-in)")
-    parser.add_argument("--config", type=Path, help="JSON with publishStatus / peerLink / peerLinkReader / peerLinkStatus "
-                                                    "booleans (default: config.json beside the observer)")
+    parser.add_argument(
+        "--publish-status",
+        action="store_true",
+        help="write llm-lab/status/windows-status.json on the share every 10 s for the Mac's status reader (opt-in)",
+    )
+    parser.add_argument(
+        "--peer-link",
+        action="store_true",
+        help="publish presence to llm-lab/status/agiw-peers/<host>.json every 10 s (opt-in)",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        help="JSON with publishStatus / peerLink / peerLinkReader / peerLinkStatus "
+        "booleans (default: config.json beside the observer)",
+    )
     parser.add_argument("--log-file", type=Path, help="append stderr here (the tray shell does not read stderr)")
     args = parser.parse_args(argv)
     if args.log_file:
         try:
             args.log_file.parent.mkdir(parents=True, exist_ok=True)
             sys.stderr = RateLimitedLog(open(args.log_file, "a", encoding="utf-8", buffering=1), args.log_file)  # noqa: SIM115
-            print(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} observer {VERSION} starting (pid {os.getpid()})", file=sys.stderr)
+            print(
+                f"{time.strftime('%Y-%m-%dT%H:%M:%S')} observer {VERSION} starting (pid {os.getpid()})", file=sys.stderr
+            )
         except OSError:
             pass
 
@@ -831,6 +1042,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.path.insert(0, str(root))
             try:
                 from client_models import collect_clients  # noqa: PLC0415
+
                 clients_fn = collect_clients
             except Exception:  # noqa: BLE001
                 clients_fn = None
@@ -839,9 +1051,13 @@ def main(argv: list[str] | None = None) -> int:
     # in both source and installed layouts. This fixed file is independent of --config and the share.
     # Read once: replacing a process requires explicit local re-enrollment and an observer restart.
     local_identities = winsys.local_lane_identities(here.parent / "lane-processes.json")
-    collector = Collector(args.share_root, clients_fn=clients_fn, lane_wait=6.0 if args.once else 0.0,
-                          peer_link_reader=peer_link_reader,
-                          lane_processes=winsys.LaneProcesses(identities=local_identities))
+    collector = Collector(
+        args.share_root,
+        clients_fn=clients_fn,
+        lane_wait=6.0 if args.once else 0.0,
+        peer_link_reader=peer_link_reader,
+        lane_processes=winsys.LaneProcesses(identities=local_identities),
+    )
     if args.once:
         print(json.dumps(collector.collect(), indent=1, default=str))
         collector.close()
@@ -860,12 +1076,23 @@ def main(argv: list[str] | None = None) -> int:
     publish_to = args.share_root / "llm-lab" / "status" / probes.STATUS_FILE_NAME if publish_status else None
     presence_to = probes.peer_dir(args.share_root) / f"{collector.host}.json" if peer_link else None
     peer_link_status_to = here.parent / "state" / probes.PEER_LINK_STATUS_FILE_NAME if peer_link_status else None
-    print(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} host {collector.host}; publish status {publish_status}; peer link {peer_link}; "
-          f"peer link status file {peer_link_status}; build {collector.build.get('state')}", file=sys.stderr)
-    threading.Thread(target=sample, args=(store, collector, stop),
-                     kwargs={"publish_to": publish_to, "presence_to": presence_to, "dashboard_port": port,
-                             "peer_link_status_to": peer_link_status_to},
-                     name="sampler", daemon=True).start()
+    print(
+        f"{time.strftime('%Y-%m-%dT%H:%M:%S')} host {collector.host}; publish status {publish_status}; peer link {peer_link}; "
+        f"peer link status file {peer_link_status}; build {collector.build.get('state')}",
+        file=sys.stderr,
+    )
+    threading.Thread(
+        target=sample,
+        args=(store, collector, stop),
+        kwargs={
+            "publish_to": publish_to,
+            "presence_to": presence_to,
+            "dashboard_port": port,
+            "peer_link_status_to": peer_link_status_to,
+        },
+        name="sampler",
+        daemon=True,
+    ).start()
 
     def shutdown(*_):
         stop.set()
@@ -882,12 +1109,15 @@ def main(argv: list[str] | None = None) -> int:
     reload_code = {"value": 0}
     if args.parent_pid:
         sources = reload_sources(here)
+
         def fingerprint():
             try:
                 return tuple((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in sources)
             except OSError:
                 return None
+
         baseline = fingerprint()
+
         def watch_source():
             while not stop.wait(2):
                 now = fingerprint()
@@ -896,14 +1126,17 @@ def main(argv: list[str] | None = None) -> int:
                     reload_code["value"] = 3
                     shutdown()
                     return
+
         threading.Thread(target=watch_source, name="source-watch", daemon=True).start()
     alive = parent_watch(args.parent_pid) if args.parent_pid else None
     if alive is not None:
+
         def watch_parent():
             while not stop.wait(2):
                 if not alive():
                     shutdown()
                     return
+
         threading.Thread(target=watch_parent, name="parent-watch", daemon=True).start()
     print(json.dumps({"port": port, "pid": os.getpid(), "service": SERVICE}), flush=True)
     write_state(args.state_file, port)
