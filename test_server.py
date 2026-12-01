@@ -2318,6 +2318,48 @@ class TransportTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(raw)["schema"], "agiw.inference-map.v1")
 
+    def test_suite_page_assets_are_served_with_browser_mime_types(self):
+        status, raw, headers = self.get("/suite")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertIn(b'src="/suite.mjs"', raw)
+        assets = {
+            "/suite.mjs": "text/javascript; charset=utf-8",
+            "/suite.css": "text/css; charset=utf-8",
+            "/jaryo.css": "text/css; charset=utf-8",
+            "/jaryo.mjs": "text/javascript; charset=utf-8",
+            "/jaryo/theme.mjs": "text/javascript; charset=utf-8",
+            "/jaryo/primitives.css": "text/css; charset=utf-8",
+            "/jaryo/marks/favicon.svg": "image/svg+xml",
+            "/fonts/ibm-plex-sans-400.woff2": "font/woff2",
+            "/fonts/ibm-plex-sans-700.woff2": "font/woff2",
+            "/fonts/ibm-plex-mono-400.woff2": "font/woff2",
+            "/fonts/ibm-plex-mono-700.woff2": "font/woff2",
+        }
+        for path, mime in assets.items():
+            with self.subTest(path=path):
+                code, _, response_headers = self.get(path)
+                self.assertEqual(code, 200)
+                self.assertEqual(response_headers["Content-Type"], mime)
+
+    def test_suite_api_returns_when_remote_collectors_time_out(self):
+        import suite_monitor
+
+        suite_monitor._CACHE.update(at=0.0, value=None)
+        with (
+            patch("suite_monitor.suite_lanes_local.collect_local_lanes", return_value=[]),
+            patch("suite_monitor.collect_tool_lanes", side_effect=lambda *_: time.sleep(4)),
+            patch("suite_monitor.collect_frontier_lanes", side_effect=lambda *_: time.sleep(4)),
+            patch("suite_monitor._COLLECT_TIMEOUT_SECONDS", 0.15),
+        ):
+            started = time.monotonic()
+            code, raw, headers = self.get("/api/suite")
+            elapsed = time.monotonic() - started
+        self.assertEqual(code, 200)
+        self.assertEqual(headers["Content-Type"], "application/json")
+        self.assertLess(elapsed, 3)
+        self.assertEqual({item["lane"] for item in json.loads(raw)["errors"]}, {"claude-code", "frontier"})
+
     def test_map_layout_module_is_served_as_script(self):
         status, raw, headers = self.get("/map-layout.mjs")
         self.assertEqual(status, 200)
