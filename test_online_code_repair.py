@@ -415,6 +415,7 @@ class OnlineCodeRepairTests(unittest.TestCase):
                 return state
             time.sleep(0.005)
         self.fail("background check did not finish")
+        return None
 
     def test_idle_runs_one_capability_inventory_then_rechecks_all_owners(self):
         controller, runner = self.controller(
@@ -1718,6 +1719,7 @@ class HeadlessSwitchTests(unittest.TestCase):
                 return state
             time.sleep(0.01)
         self.fail("headless switch did not finish")
+        return None
 
     def test_on_runs_exact_bounded_command_and_reports_expiry_and_probe_time(self):
         expires = time.time() + 4 * 3600
@@ -2117,6 +2119,7 @@ class FixNisiTests(unittest.TestCase):
                 return state
             time.sleep(0.005)
         self.fail("Fix Nisi Inference did not finish")
+        return None
 
     @staticmethod
     def steps(state):

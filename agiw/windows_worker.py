@@ -437,6 +437,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/v1/ready":
             return self._send(404, {"error": "NOT_FOUND"})
         self._send(200, self.worker.ready())
+        return None
 
     def do_POST(self):
         if not self._authorized():
@@ -464,6 +465,7 @@ class Handler(BaseHTTPRequestHandler):
         except Refused as exc:
             return self._send(400, {"error": str(exc)})
         self._send(200, receipt)
+        return None
 
 
 def create_server(worker, token, bind="127.0.0.1", port=0, allow_lan=False):
