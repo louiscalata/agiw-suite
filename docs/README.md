@@ -25,7 +25,7 @@ Start with the [project README](../README.md). Each line says what the page cove
 - [Mac and Windows PC connection record](three-machine-connection.md): the dated record of how the two machines connect, plus the retired Linux history.
 - [Remote machine registry fix](remote-machines-fix-results.md): verification results for the registry fix.
 - [Inference performance](performance.md): tables, methods, the Windows lane layouts, the comparison protocol, the comparison with Ollama and vLLM, and the 19 November 2026 speculative-decoding trials.
-- [Source review results](source-verification.md): dated review from 3 November 2026, written while the source label was 1.2.0 (13). The checkout label is now 1.1.0 (14).
+- [Source review results](source-verification.md): dated review from 3 November 2026. The review covered a working copy labeled 1.2.0 (13), a label that was never published. The 1.1.0 (14) source release is tagged.
 
 ## Build and extend
 

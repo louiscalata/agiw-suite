@@ -150,6 +150,7 @@ class JevConnectionTests(unittest.TestCase):
             if command == "check":
                 return self._result({"state": check_state})
             self.fail("Python must never ask the helper to export a key")
+            return None
 
         return run
 
@@ -160,6 +161,7 @@ class JevConnectionTests(unittest.TestCase):
                 return connection.status()
             time.sleep(0.01)
         self.fail("helper check did not finish")
+        return None
 
     def test_status_only_invokes_status_and_never_reads_key_or_runs_check(self):
         connection = jev_connection.JevConnection(self.helper)

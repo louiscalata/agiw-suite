@@ -898,34 +898,36 @@ class EndToEnd(unittest.TestCase):
     def test_observer_log_rotates_during_long_run(self):
         from agiw_win.server import RateLimitedLog
         path = Path(self.tmp.name) / "observer.log"
-        log = RateLimitedLog(open(path, "a", encoding="utf-8", buffering=1), path, max_bytes=100)
-        try:
-            log.write("2026-10-10T10:00:00 first distinct error with enough detail\n")
-            log.write("2026-10-10T10:00:01 second distinct error with enough detail\n")
-            log.flush()
-            self.assertIn("first distinct error", path.with_suffix(".log.1").read_text())
-            self.assertIn("second distinct error", path.read_text())
-            self.assertLessEqual(path.stat().st_size, 100)
-        finally:
-            log.stream.close()
+        with open(path, "a", encoding="utf-8", buffering=1) as file:
+            log = RateLimitedLog(file, path, max_bytes=100)
+            try:
+                log.write("2026-10-10T10:00:00 first distinct error with enough detail\n")
+                log.write("2026-10-10T10:00:01 second distinct error with enough detail\n")
+                log.flush()
+                self.assertIn("first distinct error", path.with_suffix(".log.1").read_text())
+                self.assertIn("second distinct error", path.read_text())
+                self.assertLessEqual(path.stat().st_size, 100)
+            finally:
+                log.stream.close()
 
     def test_observer_log_keeps_writing_when_rotation_is_blocked(self):
         from unittest import mock
 
         from agiw_win.server import RateLimitedLog
         path = Path(self.tmp.name) / "observer.log"
-        log = RateLimitedLog(open(path, "a", encoding="utf-8", buffering=1), path, max_bytes=100)
-        try:
-            with mock.patch("agiw_win.server.os.replace", side_effect=PermissionError(13, "locked")):
-                for i in range(8):
-                    log.write(f"2026-10-10T10:00:0{i} distinct error number {i} with some detail\n")
-            log.flush()
-            text = path.read_text()
-            self.assertIn("distinct error number 0", text)
-            self.assertIn("distinct error number 2", text)  # past the cap, not silenced
-            self.assertLessEqual(path.stat().st_size, 200)  # but still bounded at twice the cap
-        finally:
-            log.stream.close()
+        with open(path, "a", encoding="utf-8", buffering=1) as file:
+            log = RateLimitedLog(file, path, max_bytes=100)
+            try:
+                with mock.patch("agiw_win.server.os.replace", side_effect=PermissionError(13, "locked")):
+                    for i in range(8):
+                        log.write(f"2026-10-10T10:00:0{i} distinct error number {i} with some detail\n")
+                log.flush()
+                text = path.read_text()
+                self.assertIn("distinct error number 0", text)
+                self.assertIn("distinct error number 2", text)  # past the cap, not silenced
+                self.assertLessEqual(path.stat().st_size, 200)  # but still bounded at twice the cap
+            finally:
+                log.stream.close()
 
     @unittest.skipUnless(sys.platform == "win32", "Windows file sharing semantics")
     def test_persistent_publish_failure_keeps_the_old_file_and_keeps_sampling(self):

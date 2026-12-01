@@ -1,4 +1,5 @@
 """Aggregate read-only suite lane observations."""
+
 from __future__ import annotations
 
 import argparse
@@ -6,24 +7,35 @@ import copy
 import datetime as dt
 import json
 import os
-from pathlib import Path
 import re
 import sys
 import threading
 import time
+from pathlib import Path
 
 import suite_lanes_local
 
 try:
     from suite_lanes_frontier import collect_frontier_lanes, collect_tool_lanes
 except ImportError:
+
     def _missing(now, config):
         return [], [], [{"lane": "frontier", "error": "collector missing"}]
+
     collect_frontier_lanes = collect_tool_lanes = _missing
 
-DEFAULT_ORDER = [["agiw-suite", "nisi", "jev"], ["linux-5080", "mini-ollama", "mbp-muse", "winpc-gptoss", "macpro-router"],
-                 ["codex-cli", "codex-free-pool", "gemini-neon"], ["mythos", "astra"]]
-DEFAULT_TIERS = ["AGIW suite + Nisi + Jev", "Machine LLMs", "Codex / free pool / Gemini Neon", "Mythos / Astra (only if needed)"]
+DEFAULT_ORDER = [
+    ["agiw-suite", "nisi", "jev"],
+    ["linux-5080", "mini-ollama", "mbp-muse", "winpc-gptoss", "macpro-router"],
+    ["codex-cli", "codex-free-pool", "gemini-neon"],
+    ["mythos", "astra"],
+]
+DEFAULT_TIERS = [
+    "AGIW suite + Nisi + Jev",
+    "Machine LLMs",
+    "Codex / free pool / Gemini Neon",
+    "Mythos / Astra (only if needed)",
+]
 LANE_TIERS = {lane: tier for tier, group in enumerate(DEFAULT_ORDER) for lane in group}
 LANE_TIERS.update({"claude-code": 2, "gemini-neon": 2})
 _CACHE = {"at": 0.0, "value": None}
@@ -88,8 +100,10 @@ def collect_suite(now=None, config=None):
         finally:
             done[index].set()
 
-    workers = [threading.Thread(target=run_collector, args=(i, collector), daemon=True,
-                                name=f"suite-lane-{i}") for i, collector in enumerate(collectors)]
+    workers = [
+        threading.Thread(target=run_collector, args=(i, collector), daemon=True, name=f"suite-lane-{i}")
+        for i, collector in enumerate(collectors)
+    ]
     for worker in workers:
         worker.start()
     deadline = time.monotonic() + _COLLECT_TIMEOUT_SECONDS
@@ -106,39 +120,75 @@ def collect_suite(now=None, config=None):
         lanes.extend(extra_lanes or [])
         routes.extend(extra_routes or [])
         errors.extend(extra_errors or [])
-    order = config.get("pipeline", {}).get("order", DEFAULT_ORDER) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_ORDER
+    order = (
+        config.get("pipeline", {}).get("order", DEFAULT_ORDER)
+        if isinstance(config.get("pipeline", {}), dict)
+        else DEFAULT_ORDER
+    )
     positions = {lane: index for index, lane in enumerate(item for group in order for item in group)}
     for lane in lanes:
         lane["tier"] = LANE_TIERS.get(lane.get("id"), lane.get("tier", 99))
     lanes.sort(key=lambda lane: (lane.get("tier", 99), positions.get(lane.get("id"), 999)))
     try:
         route_path = Path(config.get("routes_ledger", "~/.local/state/agiw/lanes/routes.jsonl")).expanduser()
-        if not route_path.is_absolute(): route_path = Path(config.get("home") or Path.home()) / route_path
+        if not route_path.is_absolute():
+            route_path = Path(config.get("home") or Path.home()) / route_path
         if route_path.exists():
             with route_path.open(encoding="utf-8") as stream:
                 for line in stream:
                     try:
                         row = json.loads(line)
                         lane_id = row.get("lane") if isinstance(row, dict) else None
-                        if (lane_id not in LANE_TIERS or not isinstance(row.get("at"), str)
-                                or not isinstance(row.get("task"), str)
-                                or not isinstance(row.get("outcome"), str)
-                                or (row.get("escalated_from") is not None and not isinstance(row.get("escalated_from"), str))):
+                        if (
+                            lane_id not in LANE_TIERS
+                            or not isinstance(row.get("at"), str)
+                            or not isinstance(row.get("task"), str)
+                            or not isinstance(row.get("outcome"), str)
+                            or (
+                                row.get("escalated_from") is not None and not isinstance(row.get("escalated_from"), str)
+                            )
+                        ):
                             errors.append({"lane": "routes", "error": "ValueError: invalid route row"})
                             continue
-                        routes.append({"at": row["at"], "task": row["task"], "lane": lane_id, "tier": LANE_TIERS[lane_id], "outcome": row["outcome"], "escalated_from": row.get("escalated_from")})
+                        routes.append(
+                            {
+                                "at": row["at"],
+                                "task": row["task"],
+                                "lane": lane_id,
+                                "tier": LANE_TIERS[lane_id],
+                                "outcome": row["outcome"],
+                                "escalated_from": row.get("escalated_from"),
+                            }
+                        )
                     except (ValueError, TypeError):
                         errors.append({"lane": "routes", "error": "ValueError: invalid route row"})
-    except OSError: pass
+    except OSError:
+        pass
     routes = sorted(routes, key=lambda row: row.get("at") or "", reverse=True)[:50]
-    tier_labels = config.get("pipeline", {}).get("tier_labels", DEFAULT_TIERS) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_TIERS
+    tier_labels = (
+        config.get("pipeline", {}).get("tier_labels", DEFAULT_TIERS)
+        if isinstance(config.get("pipeline", {}), dict)
+        else DEFAULT_TIERS
+    )
     tier_labels = list(tier_labels) if isinstance(tier_labels, (list, tuple)) else list(DEFAULT_TIERS)
     if len(tier_labels) > 3 and isinstance(tier_labels[3], str):
         tier_labels[3] = re.sub(r"\s*\(only if needed\)\s*", "", tier_labels[3], flags=re.I).strip()
-    pipeline = {"order": config.get("pipeline", {}).get("order", DEFAULT_ORDER) if isinstance(config.get("pipeline", {}), dict) else DEFAULT_ORDER,
-                "tier_labels": tier_labels,
-                "routes": routes}
-    return _redact({"schema": "agiw-suite-monitor/1", "generated_at": local_now, "lanes": lanes, "pipeline": pipeline, "errors": errors})
+    pipeline = {
+        "order": config.get("pipeline", {}).get("order", DEFAULT_ORDER)
+        if isinstance(config.get("pipeline", {}), dict)
+        else DEFAULT_ORDER,
+        "tier_labels": tier_labels,
+        "routes": routes,
+    }
+    return _redact(
+        {
+            "schema": "agiw-suite-monitor/1",
+            "generated_at": local_now,
+            "lanes": lanes,
+            "pipeline": pipeline,
+            "errors": errors,
+        }
+    )
 
 
 def cached_suite():
@@ -156,13 +206,19 @@ def _table(data):
     print("TIER  LANE             STATE         MODEL                  TOK/S  SLOTS  RATE LIMIT  REASON")
     for lane in data["lanes"]:
         metrics = lane.get("metrics") or {}
-        slots = "?" if metrics.get("slots_busy") is None or metrics.get("slots_total") is None else "%s/%s" % (metrics["slots_busy"], metrics["slots_total"])
+        slots = (
+            "?"
+            if metrics.get("slots_busy") is None or metrics.get("slots_total") is None
+            else f"{metrics['slots_busy']}/{metrics['slots_total']}"
+        )
         rate = lane.get("rate_limit") or {}
         rate = {**rate, "used_percent": (lane.get("usage") or {}).get("used_percent")}
-        print("%-5s %-16s %-13s %-22s %-6s %-6s %-11s %s" % (
-            lane.get("tier", "?"), lane.get("id", "?"), lane.get("state", "unknown"), lane.get("model") or "?",
-            metrics.get("tok_s") if metrics.get("tok_s") is not None else "?", slots,
-            _format_retry(rate), lane.get("reason") or "?"))
+        tok_s = metrics.get("tok_s") if metrics.get("tok_s") is not None else "?"
+        print(
+            f"{lane.get('tier', '?'):<5} {lane.get('id', '?'):<16} "
+            f"{lane.get('state', 'unknown'):<13} {(lane.get('model') or '?'):<22} "
+            f"{tok_s!s:<6} {slots:<6} {_format_retry(rate):<11} {lane.get('reason') or '?'}"
+        )
 
 
 def _format_retry(rate):
@@ -196,7 +252,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command")
     route = sub.add_parser("route")
-    route.add_argument("--task", required=True); route.add_argument("--lane", required=True); route.add_argument("--outcome", default="ok"); route.add_argument("--from", dest="from_lane")
+    route.add_argument("--task", required=True)
+    route.add_argument("--lane", required=True)
+    route.add_argument("--outcome", default="ok")
+    route.add_argument("--from", dest="from_lane")
     record = sub.add_parser("record")
     record.add_argument("--lane", required=True)
     record.add_argument("--model")
@@ -214,15 +273,29 @@ def main(argv=None):
     if args.command == "route":
         if args.lane not in LANE_TIERS or (args.from_lane and args.from_lane not in LANE_TIERS):
             parser.error("unknown lane id")
-        cfg = load_config(); path = Path(cfg.get("routes_ledger", "~/.local/state/agiw/lanes/routes.jsonl")).expanduser()
-        if not path.is_absolute(): path = Path(cfg.get("home") or Path.home()) / path
-        record = _redact({"at": _iso(dt.datetime.now(dt.timezone.utc)), "task": suite_lanes_local._clean(args.task), "lane": args.lane, "tier": LANE_TIERS[args.lane], "outcome": suite_lanes_local._clean(args.outcome), "escalated_from": args.from_lane})
+        cfg = load_config()
+        path = Path(cfg.get("routes_ledger", "~/.local/state/agiw/lanes/routes.jsonl")).expanduser()
+        if not path.is_absolute():
+            path = Path(cfg.get("home") or Path.home()) / path
+        record = _redact(
+            {
+                "at": _iso(dt.datetime.now(dt.timezone.utc)),
+                "task": suite_lanes_local._clean(args.task),
+                "lane": args.lane,
+                "tier": LANE_TIERS[args.lane],
+                "outcome": suite_lanes_local._clean(args.outcome),
+                "escalated_from": args.from_lane,
+            }
+        )
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record, separators=(",", ":")) + "\n")
         except OSError as exc:
-            print(f"suite_monitor: route write failed: {type(exc).__name__}: {suite_lanes_local._clean(str(exc).replace(str(Path.home()), '~'))}", file=sys.stderr)
+            print(
+                f"suite_monitor: route write failed: {type(exc).__name__}: {suite_lanes_local._clean(str(exc).replace(str(Path.home()), '~'))}",
+                file=sys.stderr,
+            )
             return 1
         return 0
     if args.command == "record":
@@ -240,36 +313,60 @@ def main(argv=None):
                     print(f"suite_monitor: stderr file unreadable: {type(exc).__name__}", file=sys.stderr)
             throttled = bool(re.search(r"429|RESOURCE_EXHAUSTED", stderr_text, re.I))
             delay = None
-            patterns = (r'"retryDelay"\s*:\s*"([0-9]+(?:\.[0-9]+)?)s"', r"retry\s+after\s+([0-9]+(?:\.[0-9]+)?)\s*s", r"Retry-After\s*:\s*([0-9]+(?:\.[0-9]+)?)")
+            patterns = (
+                r'"retryDelay"\s*:\s*"([0-9]+(?:\.[0-9]+)?)s"',
+                r"retry\s+after\s+([0-9]+(?:\.[0-9]+)?)\s*s",
+                r"Retry-After\s*:\s*([0-9]+(?:\.[0-9]+)?)",
+            )
             for pattern in patterns:
                 match = re.search(pattern, stderr_text, re.I)
                 if match:
-                    delay = float(match.group(1)); break
-            outcome = "429" if throttled else "empty" if args.exit_code == 5 else "ok" if args.exit_code in (None, 0) else "error"
+                    delay = float(match.group(1))
+                    break
+            outcome = (
+                "429"
+                if throttled
+                else "empty"
+                if args.exit_code == 5
+                else "ok"
+                if args.exit_code in (None, 0)
+                else "error"
+            )
             home = Path.home()
             cfg = load_config()
             ledgers = cfg.get("ledgers") if isinstance(cfg.get("ledgers"), dict) else {}
             default = home / ".local/state/agiw/lanes" / f"{args.lane}.jsonl"
             path = Path(ledgers.get(args.lane, default)).expanduser()
-            if not path.is_absolute(): path = home / path
-            record_data = {"at": _iso(dt.datetime.now(dt.timezone.utc)), "lane": args.lane,
+            if not path.is_absolute():
+                path = home / path
+            record_data = {
+                "at": _iso(dt.datetime.now(dt.timezone.utc)),
+                "lane": args.lane,
                 "model": suite_lanes_local._clean(args.model) if args.model else None,
-                "exit_code": args.exit_code, "outcome": outcome, "http_status": 429 if throttled else None,
-                "retry_after_s": delay, "duration_s": args.duration,
-                "task": suite_lanes_local._clean(args.task) if args.task else None}
+                "exit_code": args.exit_code,
+                "outcome": outcome,
+                "http_status": 429 if throttled else None,
+                "retry_after_s": delay,
+                "duration_s": args.duration,
+                "task": suite_lanes_local._clean(args.task) if args.task else None,
+            }
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record_data, separators=(",", ":"), allow_nan=False) + "\n")
-        except Exception as exc:  # record must never affect its caller
+        except Exception as exc:  # noqa: BLE001 - this recorder is a best-effort boundary
             print(f"suite_monitor: record write failed: {type(exc).__name__}", file=sys.stderr)
         return 0
     while True:
         try:
             data = collect_suite()
         except Exception:
-            if not args.watch: raise
-            time.sleep(max(0.1, args.watch)); continue
-        print(json.dumps(data, separators=(",", ":"), allow_nan=False) if args.json else "", end="\n" if args.json else "") if args.json else _table(data)
+            if not args.watch:
+                raise
+            time.sleep(max(0.1, args.watch))
+            continue
+        print(
+            json.dumps(data, separators=(",", ":"), allow_nan=False) if args.json else "", end="\n" if args.json else ""
+        ) if args.json else _table(data)
         if not args.watch or args.once:
             return 0
         time.sleep(max(0.1, args.watch))

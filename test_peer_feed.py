@@ -1478,6 +1478,7 @@ class Listener:
                     ):
                         return self.reply(200, outer.listing)
                 self.reply(404)
+                return None
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]

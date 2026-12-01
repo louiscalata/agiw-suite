@@ -15,18 +15,38 @@ class LocalLaneTests(unittest.TestCase):
 
     def test_router_stats_map_and_missing_mac_backend(self):
         replies = {
-            "http://127.0.0.1:18950/stats": ({"winpc": {"requests": 42, "mean_latency_s": 1.82,
-                "p95_latency_s": 3.1, "gen_tok_s": 210.2, "up": True, "coherent": True}}, 200),
+            "http://127.0.0.1:18950/stats": (
+                {
+                    "winpc": {
+                        "requests": 42,
+                        "mean_latency_s": 1.82,
+                        "p95_latency_s": 3.1,
+                        "gen_tok_s": 210.2,
+                        "up": True,
+                        "coherent": True,
+                    }
+                },
+                200,
+            ),
         }
+
         def fake(url, timeout=local.TIMEOUT):
-            if url in replies: return replies[url]
-            if url.endswith("/health"): return ({"status": "ok"}, 200)
-            if url.endswith("/props"): return ({"model_alias": "alias"}, 200)
-            if url.endswith("/slots"): return (None, 501)
-            if url.endswith("/metrics"): return (None, 501)
-            if url.endswith("/api/ps"): return ({"models": []}, 200)
-            if url.endswith("/api/version"): return ({"version": "x"}, 200)
+            if url in replies:
+                return replies[url]
+            if url.endswith("/health"):
+                return ({"status": "ok"}, 200)
+            if url.endswith("/props"):
+                return ({"model_alias": "alias"}, 200)
+            if url.endswith("/slots"):
+                return (None, 501)
+            if url.endswith("/metrics"):
+                return (None, 501)
+            if url.endswith("/api/ps"):
+                return ({"models": []}, 200)
+            if url.endswith("/api/version"):
+                return ({"version": "x"}, 200)
             raise AssertionError(url)
+
         with mock.patch.object(local, "_get", side_effect=fake):
             lanes = {row["id"]: row for row in local.collect_local_lanes("2026-11-30T20:00:00Z", {})}
         self.assertEqual(lanes["linux-5080"]["metrics"]["slots_busy"], None)
@@ -37,7 +57,9 @@ class LocalLaneTests(unittest.TestCase):
         self.assertEqual(lanes["macpro-router"]["reason"], "router active; no macpro backend")
 
     def test_timeout_is_unknown_with_reason(self):
-        def fail(*_args, **_kwargs): raise TimeoutError()
+        def fail(*_args, **_kwargs):
+            raise TimeoutError()
+
         with mock.patch.object(local, "_get", side_effect=fail):
             lane = local._llama("linux-5080", "http://127.0.0.1:18888", "now", None)
         self.assertEqual(lane["state"], "unknown")
@@ -46,11 +68,16 @@ class LocalLaneTests(unittest.TestCase):
 
     def test_llama_slots_timing_fallback_when_metrics_missing(self):
         def fake(url, timeout=local.TIMEOUT):
-            if url.endswith("/health"): return ({"status": "ok"}, 200)
-            if url.endswith("/props"): return ({"model_alias": "local-model"}, 200)
-            if url.endswith("/slots"): return ([{"is_processing": True, "n_decoded": 120, "t_token_generation": 6.0}], 200)
-            if url.endswith("/metrics"): raise OSError("missing")
+            if url.endswith("/health"):
+                return ({"status": "ok"}, 200)
+            if url.endswith("/props"):
+                return ({"model_alias": "local-model"}, 200)
+            if url.endswith("/slots"):
+                return ([{"is_processing": True, "n_decoded": 120, "t_token_generation": 6.0}], 200)
+            if url.endswith("/metrics"):
+                raise OSError("missing")
             raise AssertionError(url)
+
         with mock.patch.object(local, "_get", side_effect=fake) as get:
             lane = local._llama("linux-5080", "http://127.0.0.1:18888", "now", None)
         self.assertEqual(lane["metrics"]["tok_s"], 20)
@@ -58,11 +85,16 @@ class LocalLaneTests(unittest.TestCase):
 
     def test_llama_metrics_tok_s_when_available(self):
         def fake(url, timeout=local.TIMEOUT):
-            if url.endswith("/health"): return ({"status": "ok"}, 200)
-            if url.endswith("/props"): return ({}, 200)
-            if url.endswith("/slots"): return ([], 200)
-            if url.endswith("/metrics"): return ("llamacpp:tokens_predicted_total 200\nllamacpp:tokens_predicted_seconds_total 10", 200)
+            if url.endswith("/health"):
+                return ({"status": "ok"}, 200)
+            if url.endswith("/props"):
+                return ({}, 200)
+            if url.endswith("/slots"):
+                return ([], 200)
+            if url.endswith("/metrics"):
+                return ("llamacpp:tokens_predicted_total 200\nllamacpp:tokens_predicted_seconds_total 10", 200)
             raise AssertionError(url)
+
         with mock.patch.object(local, "_get", side_effect=fake):
             lane = local._llama("linux-5080", "http://127.0.0.1:18888", "now", None)
         self.assertEqual(lane["metrics"]["tok_s"], 20)

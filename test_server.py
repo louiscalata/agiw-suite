@@ -2346,10 +2346,12 @@ class TransportTest(unittest.TestCase):
         import suite_monitor
 
         suite_monitor._CACHE.update(at=0.0, value=None)
-        with patch("suite_monitor.suite_lanes_local.collect_local_lanes", return_value=[]), \
-             patch("suite_monitor.collect_tool_lanes", side_effect=lambda *_: time.sleep(4)), \
-             patch("suite_monitor.collect_frontier_lanes", side_effect=lambda *_: time.sleep(4)), \
-             patch("suite_monitor._COLLECT_TIMEOUT_SECONDS", 0.15):
+        with (
+            patch("suite_monitor.suite_lanes_local.collect_local_lanes", return_value=[]),
+            patch("suite_monitor.collect_tool_lanes", side_effect=lambda *_: time.sleep(4)),
+            patch("suite_monitor.collect_frontier_lanes", side_effect=lambda *_: time.sleep(4)),
+            patch("suite_monitor._COLLECT_TIMEOUT_SECONDS", 0.15),
+        ):
             started = time.monotonic()
             code, raw, headers = self.get("/api/suite")
             elapsed = time.monotonic() - started

@@ -106,6 +106,7 @@ class TuningCorrectnessTests(unittest.TestCase):
                 return result
             time.sleep(0.01)
         self.fail("fixture validation did not settle")
+        return None
 
     def test_comparisons_require_complete_matching_evidence(self):
         a, b = comparable_run(), comparable_run("right")
