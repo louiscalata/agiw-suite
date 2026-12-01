@@ -14,7 +14,6 @@ class Element {
   all() { return this.children.flatMap((c) => [c, ...c.all()]); }
   querySelectorAll(sel) { const all = this.all(); if (sel === '[data-gl-state]') return all.filter((x) => x.dataset.glState); if (sel === '[data-gl-viewport]') return all.filter((x) => x.dataset.glViewport); if (sel === '[data-gl-layout]') return all.filter((x) => x.dataset.glLayout); if (sel === '[data-gl-destination]') return all.filter((x) => x.dataset.glDestination); if (sel === '[data-gl-label]') return all.filter((x) => x.dataset.glLabel !== undefined); if (sel === '[data-gl-frame]') return all.filter((x) => x.dataset.glFrame !== undefined); if (sel === '[data-gl-sheet]') return all.filter((x) => x.dataset.glSheet); if (sel === 'dialog') return all.filter((x) => x.isDialog); return []; }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
-  closest(sel) { return null; }
   closest(sel) { if (sel === '[data-gl-layout]' && this.dataset.glLayout) return this; if (sel === '[data-gl-state]' && this.dataset.glState) return this; if (sel === '[data-gl-destination]' && this.dataset.glDestination) return this; if (sel === '[data-gl-replace]' && this.dataset.glReplace !== undefined) return this; if (sel === '[data-gl-undo-rewrite]' && this.dataset.glUndoRewrite !== undefined) return this; if (sel === 'dialog[open]' && this.isDialog && this.open) return this; return null; }
   focus() { globalThis.document.activeElement = this; this.focused = true; }
   showModal() { this.open = true; }
@@ -34,7 +33,13 @@ function fakeDom() {
   const proposed = new Element({ glProposed: '' }, 'A concise sample answer, ready to keep.');
   const label = new Element({ glLabel: '' }, 'Idle');
   const stateButton = new Element({ glState: 'idle' });
-  const view = new Element({ glViewport: 'cover' }); view.querySelector = (s) => s === '[data-gl-frame]' ? Object.assign(new Element({ glFrame: '' }), { setAttribute() {} }) : label;
+  const frame = new Element();
+  frame.style = {};
+  const mark = new Element();
+  frame.querySelector = () => mark;
+  const size = new Element();
+  const view = new Element({ glViewport: 'cover' });
+  view.querySelector = (s) => ({ '[data-gl-frame]': frame, '.gl-model-size': size, '[data-gl-label]': label })[s];
   const rewrite = new Element({ glSheet: 'rewrite' }); rewrite.isDialog = true; rewrite.querySelector = () => new Element();
   const undo = new Element({ glRewriteUndo: '' }); undo.hidden = true;
   const status = new Element({ glStatus: '' });
@@ -60,20 +65,20 @@ test('unknown actions preserve state and fixture dimensions cover three views', 
   const state = createGpuLinkState('answering');
   assert.equal(reduceGpuLinkState(state, { type: 'unknown' }), state);
   assert.deepEqual(GPU_LINK_FIXTURE.previews.map(({ id }) => id), ['cover', 'candybar', 'fold']);
-  assert.deepEqual(GPU_LINK_FIXTURE.previews[0], { id: 'cover', label: 'Front Page', width: 555, height: 876 });
-  assert.deepEqual(GPU_LINK_FIXTURE.previews[2], { id: 'fold', label: 'Fold 8 inner', width: 1088, height: 821 });
+  assert.deepEqual(GPU_LINK_FIXTURE.previews[0], { id: 'cover', label: 'Front Page', width: 720, height: 748, unit: 'px' });
+  assert.deepEqual(GPU_LINK_FIXTURE.previews[1], { id: 'candybar', label: 'Fold 8 outer', width: 555, height: 876, unit: 'dp' });
+  assert.deepEqual(GPU_LINK_FIXTURE.previews[2], { id: 'fold', label: 'Fold 8 inner', width: 1088, height: 821, unit: 'dp' });
 });
 
 test('ledger, model frame, and paused USB-C segment derive from shared state', () => {
   const idle = deriveGpuLinkView(createGpuLinkState('idle'));
-  assert.equal(idle.frameState, 'idle');
+  assert.equal(idle.frameState, 'queued');
   assert.equal(idle.transport, 'connected');
   assert.equal(idle.ledger.length, 6);
   assert.deepEqual(idle.coverLedger.map(({ label }) => label), ['Model', 'Answer', 'Time', 'Rate']);
   const paused = deriveGpuLinkView(createGpuLinkState('paused'));
   assert.equal(paused.frameState, 'paused');
   assert.equal(paused.bandLabel, 'Paused');
-  assert.equal(paused.cableClass, 'is-paused');
   for (const status of ['answering', 'done', 'error']) assert.equal(deriveGpuLinkView(createGpuLinkState(status)).frameState, status);
 });
 
@@ -84,11 +89,9 @@ test('DOM composition keeps semantic ledger rows and state-specific visuals', as
   assert.match(html, /data-gl-ledger="cover"/);
   assert.match(html, /data-gl-band-status/);
   assert.match(html, /data-gl-bus/);
-  assert.match(css, /data-state="answering"/);
-  assert.match(css, /data-state="done"/);
-  assert.match(css, /data-state="paused"/);
-  assert.match(css, /data-state="error"/);
-  assert.match(css, /prefers-reduced-motion/);
+  assert.equal((html.match(/class="jk-state-frame gl-model"/g) || []).length, 3);
+  assert.match(html, /class="jk-device-band"/);
+  assert.match(html, /class="jk-thumb-bar"/);
   assert.match(css, /data-transport="paused"/);
 });
 

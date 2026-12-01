@@ -81,32 +81,34 @@
           <button type="button" class="jk-button" data-gl-layout="bus" aria-pressed="false">Bus</button>
           <button type="button" class="jk-button" data-gl-layout="mixed" aria-pressed="true">Mixed</button>
         </div>
-        <div class="gl-device-band" data-gl-band aria-label="Phone connected to MacBook over USB-C">
-          <span>Phone</span><span class="gl-band-wire" aria-hidden="true"></span>
-          <span class="gl-band-center"><span class="gl-cable is-connected" data-gl-cable>USB-C</span><span data-gl-band-status>Connected</span></span>
-          <span class="gl-band-wire" aria-hidden="true"></span><span>MacBook</span>
-          <button type="button" class="jk-button gl-pull" data-gl-cable-pull aria-label="Simulate USB-C cable pull">Cable pull</button>
+        <div class="gl-band-controls">
+          <div class="jk-device-band" data-gl-band>
+            <span data-gl-phone>Phone</span><span class="jk-device-band-wire" aria-hidden="true"></span>
+            <span class="jk-device-band-link" data-gl-cable>USB-C</span><span data-jk-band-status data-gl-band-status>Connected</span>
+            <span class="jk-device-band-wire" aria-hidden="true"></span><span data-gl-computer>MacBook</span>
+          </div>
+          <button type="button" class="jk-button" data-gl-cable-pull aria-label="Simulate USB-C cable pull">Cable pull</button>
         </div>
         <div class="gl-previews" aria-label="Synchronized device previews">
           <article class="gl-pane" aria-labelledby="gl-cover-title" data-gl-viewport="cover">
-            <h3 id="gl-cover-title">Front Page</h3><p class="gl-dimensions">Flip6 cover · compact ledger</p>
-            <div class="gl-device gl-cover"><div class="gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size">555 × 876 dp</span></div>
+            <h3 id="gl-cover-title">Front Page</h3><p class="gl-dimensions">Flip6 cover · 720 × 748 px</p>
+            <div class="gl-device gl-cover"><div class="jk-state-frame gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size"></span><span class="jk-state-frame-mark" aria-hidden="true"></span></div>
               <dl class="gl-ledger gl-cover-ledger" data-gl-ledger="cover" aria-label="Compact answer ledger"></dl><p class="gl-answer-copy" data-gl-answer>A compact answer appears here.</p></div>
           </article>
           <article class="gl-pane" aria-labelledby="gl-candy-title" data-gl-viewport="candybar">
             <h3 id="gl-candy-title">Bus</h3><p class="gl-dimensions">Fold 8 outer · 555 × 876 dp</p>
-            <div class="gl-device gl-candy"><div class="gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size">555 × 876 dp</span></div>
+            <div class="gl-device gl-candy"><div class="jk-state-frame gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size"></span><span class="jk-state-frame-mark" aria-hidden="true"></span></div>
               <div class="gl-bus" data-gl-bus><span>Prompt</span><span class="gl-bus-segment"></span><span class="gl-bus-usbc">USB-C</span><span class="gl-bus-segment"></span><span>Answer</span></div>
               <dl class="gl-ledger" data-gl-ledger="full" aria-label="Answer ledger"></dl></div>
           </article>
           <article class="gl-pane" aria-labelledby="gl-fold-title" data-gl-viewport="fold">
             <h3 id="gl-fold-title">Fold 8 inner</h3><p class="gl-dimensions">1088 × 821 dp · landscape</p>
-            <div class="gl-device gl-fold"><div class="gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size">1088 × 821 dp</span></div>
-              <div class="gl-bus" data-gl-bus><span>Phone</span><span class="gl-bus-segment"></span><span class="gl-bus-usbc">USB-C</span><span class="gl-bus-segment"></span><span>MacBook</span></div>
-              <dl class="gl-ledger" data-gl-ledger="full" aria-label="Answer ledger"></dl></div>
+            <div class="gl-device gl-fold"><div class="jk-state-frame gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size"></span><span class="jk-state-frame-mark" aria-hidden="true"></span></div>
+              <div class="gl-fold-details"><div class="gl-bus" data-gl-bus><span>Phone</span><span class="gl-bus-segment"></span><span class="gl-bus-usbc">USB-C</span><span class="gl-bus-segment"></span><span>MacBook</span></div>
+              <dl class="gl-ledger" data-gl-ledger="full" aria-label="Answer ledger"></dl></div></div>
           </article>
         </div>
-        <nav class="gl-thumbbar" aria-label="GPU Link destinations">
+        <nav class="jk-thumb-bar" data-gl-thumb-bar aria-label="GPU Link destinations">
           <button type="button" data-gl-destination="ask" aria-current="page">Ask</button>
           <button type="button" data-gl-destination="notes">Notes</button>
           <button type="button" data-gl-destination="info">Info</button>

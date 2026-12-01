@@ -87,6 +87,32 @@ The Node-only contrast audit covers all 44 semantic text and UI pairings used by
 
 At 701px and wider the inspector column is reserved; on phones it is a native modal dialog. The pager becomes the thumb bar at 700px and below, with the full destination name and ID in its accessible name. The native dialog supplies modal focus containment, Escape and inertness. A fork opens a separate branch chooser. Selection never erases blocked or unknown marks. Focus is a 3px dashed outline offset 3px outside. Reduced motion removes animation; Event Tick state changes remain available.
 
+### State frame, ledger row, device band, and thumb bar
+
+Use the same stylesheets shown above and import the four helpers from
+`jaryo/status-components.mjs`. These components use the caller's state and
+native HTML controls.
+
+| Component | Mounting and update contract |
+| --- | --- |
+| State frame | Add `.jk-state-frame` to a content container with an initially empty child `<span class="jk-state-frame-mark" aria-hidden="true"></span>`. Leave `data-state` unset before mounting. Call `setStateFrame(element, state)` with `queued`, `answering`, `done`, `error`, or `paused` and render a visible state word in the caller's content. Use the same element on updates so pausing preserves its current angle. |
+| Ledger row | Append `createLedgerRow(dl.ownerDocument, { label, value })` to a `<dl>`. Both fields are plain text. The helper creates a wrapping `div` with `dt` and `dd`. Set `--jk-ledger-columns` on the list to tune column sizing. The caller chooses which rows appear in compact layouts. |
+| Device band | Mount `.jk-device-band` around endpoint labels, decorative `.jk-device-band-wire` spans with `aria-hidden="true"`, a `.jk-device-band-link` span with the link name, and a status span with `data-jk-band-status`. Call `setDeviceBand(element, { status, paused })` with visible status text and an optional boolean for the dashed link. Labels can truncate visually on narrow surfaces. |
+| Thumb bar | Mount a labelled `<nav class="jk-thumb-bar">` with native buttons or links. Call `setThumbBarCurrent(nav, item)` with a destination element, or `null` to clear selection. The caller handles activation, focus changes and any dialog behavior. The bar stays at the bottom of its scroll container and allows for the bottom safe area. |
+
+The thin gray queued frame switches to a white border that fills to a 60/40
+white/green split, then rotates once every 2.4 seconds. Done and Error use
+green and red borders with white corner marks. Paused holds the current
+frame, adds a dashed outline and shows a white pause mark. Entering Paused
+directly uses a fixed split. Reduced motion shows a static split throughout.
+Forced colors use system colors and preserve the visible marks and dashed
+Paused border. The palette and timing are generated from `tokens.json`.
+
+The lab maps Idle to the queued frame and uses three preview aspect ratios.
+The Flip6 cover is 720 × 748 px, Fold 8 outer is 555 × 876 dp, and Fold 8
+inner is 1088 × 821 dp. These are browser design presets. At desktop widths,
+the unfolded panel has room for the frame and Bus/ledger details side by side.
+
 ## Verification boundaries
 
 ```bash

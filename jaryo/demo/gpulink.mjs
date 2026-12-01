@@ -1,3 +1,4 @@
+import { setThumbBarCurrent } from '../status-components.mjs';
 import { renderGpuLinkView } from './gpulink-view.mjs';
 
 
@@ -15,9 +16,9 @@ export const GPU_LINK_FIXTURE = Object.freeze({
     Object.freeze({ label: 'Tokens', value: '54 in · 92 out' }),
   ]),
   previews: Object.freeze([
-    Object.freeze({ id: 'cover', label: 'Front Page', width: 555, height: 876 }),
-    Object.freeze({ id: 'candybar', label: 'Fold 8 outer', width: 555, height: 876 }),
-    Object.freeze({ id: 'fold', label: 'Fold 8 inner', width: 1088, height: 821 }),
+    Object.freeze({ id: 'cover', label: 'Front Page', width: 720, height: 748, unit: 'px' }),
+    Object.freeze({ id: 'candybar', label: 'Fold 8 outer', width: 555, height: 876, unit: 'dp' }),
+    Object.freeze({ id: 'fold', label: 'Fold 8 inner', width: 1088, height: 821, unit: 'dp' }),
   ]),
 });
 
@@ -32,13 +33,12 @@ export function createGpuLinkState(status = 'idle') {
 }
 
 export function deriveGpuLinkView(state) {
-  const paused = state.status === 'paused';
+  const transport = state.status === 'paused' ? 'paused' : state.transport;
   return Object.freeze({
     status: state.status,
-    frameState: state.status,
-    transport: paused ? 'paused' : state.transport,
-    bandLabel: paused ? 'Paused' : 'Connected',
-    cableClass: paused ? 'is-paused' : 'is-connected',
+    frameState: state.status === 'idle' ? 'queued' : state.status,
+    transport,
+    bandLabel: transport === 'paused' ? 'Paused' : 'Connected',
     ledger: state.fixture.ledger,
     coverLedger: Object.freeze(state.fixture.ledger.filter(({ label }) => ['Model', 'Answer', 'Time', 'Rate'].includes(label))),
   });
@@ -48,9 +48,7 @@ export function mountGpuLink(root = document.querySelector('[data-gpulink]')) {
   if (!root) return null;
   let state = createGpuLinkState();
   const buttons = [...root.querySelectorAll('[data-gl-state]')];
-  const viewports = [...root.querySelectorAll('[data-gl-viewport]')];
   const status = root.querySelector('[data-gl-status]');
-  const transportButton = root.querySelector('[data-gl-cable-pull]');
   const askButton = root.querySelector('[data-gl-ask]');
   const stopButton = root.querySelector('[data-gl-stop]');
   let pendingNote = null;
@@ -73,14 +71,6 @@ export function mountGpuLink(root = document.querySelector('[data-gpulink]')) {
   function render() {
     for (const button of buttons) {
       button.setAttribute('aria-pressed', String(button.dataset.glState === state.status));
-    }
-    for (const viewport of viewports) {
-      const frame = viewport.querySelector('[data-gl-frame]');
-      const label = viewport.querySelector('[data-gl-label]');
-      if (!frame || !label) continue;
-      frame.dataset.state = state.status;
-      frame.setAttribute('aria-label', `${viewport.getAttribute('aria-labelledby') ? root.querySelector(`#${viewport.getAttribute('aria-labelledby')}`)?.textContent : 'Preview'} model frame, ${state.status}`);
-      label.textContent = state.status[0].toUpperCase() + state.status.slice(1);
     }
     renderGpuLinkView(root, state);
     if (status) status.textContent = `Current state: ${state.status[0].toUpperCase()}${state.status.slice(1)}`;
@@ -113,8 +103,7 @@ export function mountGpuLink(root = document.querySelector('[data-gpulink]')) {
     }
     const destination = event.target.closest('[data-gl-destination]');
     if (destination && root.contains(destination)) {
-      root.querySelectorAll('[data-gl-destination]').forEach((button) => button.removeAttribute('aria-current'));
-      destination.setAttribute('aria-current', 'page');
+      setThumbBarCurrent(destination.closest('[data-gl-thumb-bar]'), destination);
       if (destination.dataset.glDestination === 'notes' || destination.dataset.glDestination === 'info') openSheet(destination.dataset.glDestination, destination);
       return;
     }

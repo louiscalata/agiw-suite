@@ -16,6 +16,7 @@ export const KIT_FILES = [
   'contrast-cli.mjs',
   'patterns.css',
   'interactions.mjs',
+  'status-components.mjs',
   'decision.mjs',
   'theme.mjs',
   'primitives.css',
