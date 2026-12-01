@@ -107,6 +107,45 @@ class AFMExecutableStatusTests(unittest.TestCase):
 
 
 class TelemetryParsingTests(unittest.TestCase):
+    def test_process_table_uses_c_utc_timestamps_independent_of_locale_and_dst(self):
+        # 08:30 UTC is the first 01:30 in Los Angeles on the 2020 fall-back day.
+        listing = "123 Sun Nov  1 08:30:00 2020 /usr/bin/python3 worker"
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"LC_ALL": "fr_FR.UTF-8", "LC_TIME": "fr_FR.UTF-8", "TZ": "America/Los_Angeles"},
+            ),
+            mock.patch.object(telemetry, "_bounded_command", return_value=listing) as command,
+            mock.patch.object(telemetry.time, "strptime", side_effect=ValueError("locale mismatch")),
+            mock.patch.object(telemetry.time, "mktime", side_effect=ValueError("local DST ambiguity")),
+        ):
+            table = telemetry._process_table([123])
+        self.assertIn(123, table)
+        self.assertEqual(table[123], (1604219400.0, ["/usr/bin/python3", "worker"]))
+        child_env = command.call_args.kwargs["env"]
+        self.assertEqual((child_env["LC_TIME"], child_env["TZ"]), ("C", "UTC0"))
+        self.assertNotIn("LC_ALL", child_env)
+
+    def test_process_table_reinterprets_lstart_in_utc_not_host_timezone(self):
+        process = subprocess.Popen(["/bin/sleep", "20"])
+        started = time.time()
+        try:
+            with mock.patch.dict(
+                os.environ,
+                {"LC_ALL": "fr_FR.UTF-8", "LC_TIME": "fr_FR.UTF-8", "TZ": "America/Los_Angeles"},
+            ):
+                table = telemetry._process_table([process.pid])
+            self.assertIn(process.pid, table)
+            self.assertLess(abs(table[process.pid][0] - started), 3)
+        finally:
+            process.terminate()
+            process.wait(timeout=3)
+
+    def test_bounded_command_passes_a_controlled_environment_to_child(self):
+        code = "import os; print(os.environ['AGIW_TEST_LOCALE'])"
+        output = telemetry._bounded_command([sys.executable, "-B", "-c", code], env={"AGIW_TEST_LOCALE": "C"})
+        self.assertEqual(output.strip(), "C")
+
     def test_snapshot_keeps_colliding_instance_activity_separate_from_inventory_ids(self):
         api = {
             "models": [
