@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import datetime as _dt
 import errno
 import hashlib
@@ -256,6 +257,7 @@ def _bounded_command(
     cancel: threading.Event | None = None,
     ok_codes: tuple[int, ...] = (0,),
     merge_stderr: bool = False,
+    env: dict[str, str] | None = None,
 ) -> str:
     """Read only bounded process metadata; never invoke a shell or router command."""
     if cancel is not None and cancel.is_set():
@@ -267,6 +269,7 @@ def _bounded_command(
         stderr=subprocess.STDOUT if merge_stderr else subprocess.DEVNULL,
         close_fds=True,
         start_new_session=True,
+        env=env,
     )
     output = bytearray()
     selector = None
@@ -963,23 +966,33 @@ def _parse_lsof(listing: str) -> list[tuple[int, str, str]]:
     return rows
 
 
+_PS_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
 def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]:
     """{pid: (start, argv)} from one bounded ps for at most 16 pids."""
     wanted = sorted(set(pid for pid in pids if type(pid) is int and pid > 0))[:16]
     if not wanted:
         return {}
+    # lstart has local-time month names and wall-clock fields; pin the child's formats to C/UTC.
+    child_env = os.environ.copy()
+    child_env.pop("LC_ALL", None)
+    child_env.update(LC_TIME="C", TZ="UTC0")
     listing = _bounded_command(
         ["/bin/ps", "-p", ",".join(str(pid) for pid in wanted), "-o", "pid=", "-o", "lstart=", "-o", "command="],
         limit=4096 * len(wanted),
         ok_codes=(0, 1),
+        env=child_env,
     )
     table: dict[int, tuple[float, list[str]]] = {}
     for line in listing.splitlines():
-        match = re.match(r"\s*(\d+)\s+(\w{3} \w{3} [ \d]\d \d{2}:\d{2}:\d{2} \d{4})\s+(.*)\Z", line)
+        match = re.match(r"\s*(\d+)\s+([A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4})\s+(.*)\Z", line)
         if not match:
             continue
         try:
-            start = time.mktime(time.strptime(match.group(2), "%a %b %d %H:%M:%S %Y"))
+            _, month, day, clock, year = match.group(2).split()
+            hour, minute, second = (int(part) for part in clock.split(":"))
+            start = float(calendar.timegm((int(year), _PS_MONTHS.index(month) + 1, int(day), hour, minute, second)))
             table[int(match.group(1))] = (start, shlex.split(match.group(3).strip()))
         except (ValueError, OverflowError):
             continue

@@ -470,3 +470,53 @@
 .jk-shell .jk-button-primary:active { color: var(--j-text); background: var(--j-bg); }
 .jk-shell .jk-button-primary:focus-visible { outline-color: var(--j-focus); }
 .jk-shell .jk-wordmark { color: var(--j-accent-ink); background: var(--j-accent); padding: 4px; }
+
+.jk-state-frame {
+  position: relative;
+  isolation: isolate;
+  border: var(--j-border-width) solid var(--j-frame-queued);
+  background: var(--j-bg);
+  color: var(--j-text);
+}
+
+.jk-state-frame:is([data-state="answering"], [data-state="paused"]) {
+  border: 4px solid transparent;
+  background:
+    linear-gradient(var(--j-bg), var(--j-bg)) padding-box,
+    conic-gradient(from var(--jk-frame-angle, 0deg), var(--j-frame-ink) 0 var(--jk-frame-white, 60%), var(--j-frame-green) 0) border-box;
+}
+
+.jk-state-frame[data-state="done"] { border: 4px solid var(--j-frame-green); }
+.jk-state-frame[data-state="error"] { border: 4px solid var(--j-frame-red); }
+.jk-state-frame[data-state="paused"] {
+  outline: 2px dashed var(--j-muted);
+  outline-offset: 1px;
+  --jk-frame-angle: 180deg;
+}
+
+.jk-state-frame-mark {
+  position: absolute;
+  inset: 0 0 auto auto;
+  padding: 0 var(--j-space-1);
+  color: var(--j-frame-ink);
+  background: var(--j-frame-green);
+  font: 700 var(--j-type-meta)/1.4 var(--j-mono);
+}
+
+.jk-state-frame-mark:empty { display: none; }
+[data-state="error"] > .jk-state-frame-mark { background: var(--j-frame-red); }
+
+@media (forced-colors: active) {
+  .jk-state-frame[data-state] {
+    animation: none;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .jk-state-frame[data-state="paused"] { border-style: dashed; outline: none; }
+  .jk-state-frame[data-state] > .jk-state-frame-mark {
+    forced-color-adjust: none;
+    background: CanvasText;
+    color: Canvas;
+  }
+}

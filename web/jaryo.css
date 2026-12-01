@@ -62,6 +62,12 @@
   --j-web-size-4: 20px;
   --j-web-size-5: 28px;
   --j-web-size-6: 28px;
+  --j-frame-queued: #767676;
+  --j-frame-green: #007A36;
+  --j-frame-red: #B52222;
+  --j-frame-ink: #FFFFFF;
+  --j-frame-fill: 300ms;
+  --j-frame-turn: 2400ms;
   --j-motion: 0ms;
   --j-thumb-bar: 56px;
   --j-inspector-min: 340px;
@@ -1786,6 +1792,62 @@ body.jaryo-app .jp-ledger *, body.jaryo-app .jp-subline, body.jaryo-app .jp-port
 /* Neighbour outlines must not narrow a blocked node's double rule. */
 .jp-step[data-state="BLOCKED"][data-neighbour], .jk-shell .jp-step[data-state="BLOCKED"][data-neighbour] { border-left-width: 6px; }
 .jp-button { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+
+.jk-ledger-row {
+  display: grid;
+  grid-template-columns: var(--jk-ledger-columns, minmax(0, .7fr) minmax(0, 1.3fr));
+  gap: var(--j-space-2);
+  padding-block: var(--j-space-1);
+  border-bottom: 1px solid var(--j-border);
+  font-family: var(--j-mono);
+  overflow-wrap: anywhere;
+}
+.jk-ledger-row dt { color: var(--j-muted); }
+.jk-ledger-row dd { min-width: 0; margin: 0; }
+
+.jk-device-band {
+  display: flex;
+  align-items: center;
+  gap: var(--j-space-1);
+  min-width: 0;
+  font: var(--j-type-meta)/1.4 var(--j-mono);
+  white-space: nowrap;
+}
+.jk-device-band > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.jk-device-band-wire { flex: 1 0 var(--j-space-1); border-top: 1px solid currentColor; }
+.jk-device-band-link { padding-inline: var(--j-space-1); border: 1px solid currentColor; }
+.jk-device-band[data-transport="paused"] .jk-device-band-link { border-style: dashed; }
+
+.jk-thumb-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-around;
+  padding: var(--j-space-2) var(--j-space-2) max(var(--j-space-2), env(safe-area-inset-bottom));
+  background: var(--j-bg);
+  border: 1px solid var(--j-border);
+}
+.jk-thumb-bar :is(button, a) {
+  min-inline-size: var(--j-control-min);
+  min-block-size: var(--j-control-min);
+  display: inline-grid;
+  place-items: center;
+  padding: var(--j-space-1) var(--j-space-2);
+  border: 0;
+  border-bottom: 3px solid transparent;
+  color: var(--j-text);
+  background: transparent;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.jk-thumb-bar [aria-current="page"] { border-bottom-color: var(--j-accent); font-weight: 700; }
+.jk-thumb-bar :focus-visible { outline: 3px dashed var(--j-focus); outline-offset: 3px; }
+
+@media (forced-colors: active) {
+  .jk-thumb-bar [aria-current="page"] { border-bottom-color: Highlight; }
+}
 /* END JARYO CHOICE COMPONENTS */
 
 /* Consequential actions share a deliberate review with Cancel focused. */
