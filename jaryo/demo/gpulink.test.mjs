@@ -46,7 +46,7 @@ function fakeDom() {
   root.children = [ask, stop, replace, undoRewrite, answer, proposed, label, stateButton, view, rewrite, undo, status];
   root.querySelector = (s) => ({ '[data-gl-ask]': ask, '[data-gl-stop]': stop, '[data-gl-answer]': answer, '[data-gl-proposed]': proposed, '[data-gl-rewrite-undo]': undo, '[data-gl-status]': status, '[data-gl-sheet="rewrite"]': rewrite }[s] || null);
   globalThis.document = { querySelector: () => root, activeElement: ask, createElement: () => new Element() };
-  return { root, ask, stop, replace, undoRewrite, answer, proposed, rewrite, undo, status };
+  return { root, ask, stop, frame, mark, label, replace, undoRewrite, answer, proposed, rewrite, undo, status };
 }
 
 test('one reducer accepts the five named GPU Link states', () => {
@@ -102,9 +102,16 @@ test('Ask and Stop mock actions move between answering and paused states', () =>
   click(d.ask);
   assert.equal(app.getState().status, 'answering');
   assert.equal(d.stop.disabled, false);
+  assert.equal(d.frame.dataset.state, 'answering');
+  assert.equal(d.label.textContent, 'A · breathing');
+  assert.equal(d.mark.textContent, '');
+  assert.equal(d.status.textContent, 'Current state: A · breathing');
   click(d.stop);
   assert.equal(app.getState().status, 'paused');
   assert.equal(d.ask.disabled, false);
+  assert.equal(d.frame.dataset.state, 'paused');
+  assert.equal(d.label.textContent, 'Paused');
+  assert.equal(d.mark.textContent, '‖');
 });
 
 test('Rewrite Replace and Undo preserve the original fictional answer', () => {

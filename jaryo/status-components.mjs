@@ -4,11 +4,6 @@ const frameMarks = Object.freeze({ queued: '', answering: '', done: '✓', error
 export function setStateFrame(frame, state) {
   if (!Object.hasOwn(frameMarks, state)) throw new RangeError(`Unknown frame state: ${state}`);
   if (frame.dataset.state === state) return;
-  if (state === 'paused' && frame.dataset.state !== 'answering') {
-    frame.setAttribute('data-jk-static-pause', '');
-  } else {
-    frame.removeAttribute('data-jk-static-pause');
-  }
   frame.dataset.state = state;
   frame.querySelector('.jk-state-frame-mark').textContent = frameMarks[state];
 }

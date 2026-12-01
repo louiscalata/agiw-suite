@@ -11,7 +11,7 @@ export function renderGpuLinkView(root, state) {
     const frame = pane.querySelector('[data-gl-frame]');
     frame.style.aspectRatio = `${preset.width} / ${preset.height}`;
     pane.querySelector('.gl-model-size').textContent = `${preset.width} × ${preset.height} ${preset.unit}`;
-    pane.querySelector('[data-gl-label]').textContent = view.status[0].toUpperCase() + view.status.slice(1);
+    pane.querySelector('[data-gl-label]').textContent = view.frameLabel;
     setStateFrame(frame, view.frameState);
   }
   for (const band of root.querySelectorAll('[data-gl-band]')) {

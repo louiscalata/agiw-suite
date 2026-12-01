@@ -474,24 +474,21 @@
 .jk-state-frame {
   position: relative;
   isolation: isolate;
-  border: var(--j-border-width) solid var(--j-frame-queued);
-  background: var(--j-bg);
-  color: var(--j-text);
+  box-shadow: inset 0 0 0 0.75px var(--j-frame-queued);
+  background: var(--j-frame-surface);
+  color: var(--j-frame-ink);
 }
 
-.jk-state-frame:is([data-state="answering"], [data-state="paused"]) {
-  border: 4px solid transparent;
-  background:
-    linear-gradient(var(--j-bg), var(--j-bg)) padding-box,
-    conic-gradient(from var(--jk-frame-angle, 0deg), var(--j-frame-ink) 0 var(--jk-frame-white, 60%), var(--j-frame-green) 0) border-box;
+.jk-state-frame[data-state="answering"] {
+  box-shadow: inset 0 0 0 1.5px var(--j-frame-bright);
 }
 
-.jk-state-frame[data-state="done"] { border: 4px solid var(--j-frame-green); }
-.jk-state-frame[data-state="error"] { border: 4px solid var(--j-frame-red); }
+.jk-state-frame[data-state="done"] { box-shadow: inset 0 0 0 4px var(--j-frame-green); }
+.jk-state-frame[data-state="error"] { box-shadow: inset 0 0 0 4px var(--j-frame-red); }
 .jk-state-frame[data-state="paused"] {
-  outline: 2px dashed var(--j-muted);
-  outline-offset: 1px;
-  --jk-frame-angle: 180deg;
+  box-shadow: none;
+  outline: 2px dashed var(--j-frame-bright);
+  outline-offset: -2px;
 }
 
 .jk-state-frame-mark {
@@ -499,21 +496,24 @@
   inset: 0 0 auto auto;
   padding: 0 var(--j-space-1);
   color: var(--j-frame-ink);
-  background: var(--j-frame-green);
+  background: var(--j-frame-surface);
   font: 700 var(--j-type-meta)/1.4 var(--j-mono);
 }
 
 .jk-state-frame-mark:empty { display: none; }
-[data-state="error"] > .jk-state-frame-mark { background: var(--j-frame-red); }
+.jk-state-frame[data-state="done"] > .jk-state-frame-mark { background: var(--j-frame-green); }
+.jk-state-frame[data-state="error"] > .jk-state-frame-mark { background: var(--j-frame-red); }
 
 @media (forced-colors: active) {
   .jk-state-frame[data-state] {
     animation: none;
     background: Canvas;
     color: CanvasText;
-    border-color: CanvasText;
+    box-shadow: none;
+    outline: 2px solid CanvasText;
+    outline-offset: -2px;
   }
-  .jk-state-frame[data-state="paused"] { border-style: dashed; outline: none; }
+  .jk-state-frame[data-state="paused"] { outline-style: dashed; }
   .jk-state-frame[data-state] > .jk-state-frame-mark {
     forced-color-adjust: none;
     background: CanvasText;
