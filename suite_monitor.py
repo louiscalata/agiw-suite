@@ -125,6 +125,16 @@ def collect_suite(now=None, config=None):
         if isinstance(config.get("pipeline", {}), dict)
         else DEFAULT_ORDER
     )
+    if (
+        not isinstance(order, (list, tuple))
+        or any(not isinstance(group, (list, tuple)) for group in order)
+        or any(not isinstance(lane, str) for group in order for lane in group)
+    ):
+        order = DEFAULT_ORDER
+    else:
+        # JSON configs can contain arrays, while downstream pipeline consumers expect
+        # a nested list. Normalize accepted tuples without retaining caller objects.
+        order = [list(group) for group in order]
     positions = {lane: index for index, lane in enumerate(item for group in order for item in group)}
     for lane in lanes:
         lane["tier"] = LANE_TIERS.get(lane.get("id"), lane.get("tier", 99))
@@ -174,9 +184,7 @@ def collect_suite(now=None, config=None):
     if len(tier_labels) > 3 and isinstance(tier_labels[3], str):
         tier_labels[3] = re.sub(r"\s*\(only if needed\)\s*", "", tier_labels[3], flags=re.I).strip()
     pipeline = {
-        "order": config.get("pipeline", {}).get("order", DEFAULT_ORDER)
-        if isinstance(config.get("pipeline", {}), dict)
-        else DEFAULT_ORDER,
+        "order": order,
         "tier_labels": tier_labels,
         "routes": routes,
     }
