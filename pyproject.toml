@@ -587,3 +587,9 @@ max-complexity = 15
 
 # RUF100 (1): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
 "windows/tests/test_winsys.py" = ["RUF100"]
+
+# C901: The collectors keep their probe/metadata interpretation in one bounded unit; splitting these newly added paths needs focused behavior review.
+# T201: suite_monitor is an explicit CLI whose table and diagnostics are its user-facing output.
+"suite_lanes_frontier.py" = ["C901"]
+"suite_lanes_local.py" = ["C901"]
+"suite_monitor.py" = ["C901", "T201"]

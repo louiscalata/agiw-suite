@@ -51,6 +51,7 @@ resources=(
     jaryo/marks/d5-signal.svg jaryo/marks/favicon.svg
     brand/macos/AppIcon.icns brand/macos/MenuBarMark.png brand/macos/MenuBarMark@2x.png
     bundle_nisi.py bundled_components.py jev_connection.py web/components.html web/components.js web/components.css
+    suite_monitor.py suite_lanes_local.py suite_lanes_frontier.py web/suite.html web/suite.mjs web/suite.css
 )
 legal_files=(LICENSE NOTICE)
 for legal_file in "${legal_files[@]}"; do
@@ -188,7 +189,7 @@ if [[ "$(lipo -archs "$stage_app/Contents/MacOS/JevKeychain")" != "$arch" ]]; th
 fi
 
 cat > "$stage_dir/INSTALL.txt" <<'EOF'
-AGIW Suite Inference Monitor — installation
+AGIW Suite Inference Monitor: installation
 
 Requires an Apple silicon Mac with macOS 13 or later, plus
 Python 3.9 or later at /opt/homebrew/bin/python3, /usr/local/bin/python3,

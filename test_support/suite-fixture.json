@@ -1,0 +1,22 @@
+{
+  "schema": "agiw-suite-monitor/1",
+  "generated_at": "2026-11-30T20:00:00Z",
+  "lanes": [
+    {"id":"agiw-suite","tier":0,"label":"AGIW Suite","state":"up","observed_at":"2026-11-30T20:00:00Z","model":"suite","metrics":{"tok_s":1,"slots_busy":0,"slots_total":1,"queue":0,"requests":1,"errors":0,"p95_latency_s":0.1},"rate_limit":{"limited":false,"retry_after_s":null,"resets_at":null},"usage":{"calls_24h":1},"recent":[]},
+    {"id":"nisi","tier":0,"label":"Nisi","state":"degraded","observed_at":"2026-11-30T20:00:00Z","model":null,"metrics":null,"rate_limit":null,"usage":null,"recent":[]},
+    {"id":"jev","tier":0,"label":"Jev","state":"down","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
+    {"id":"linux-5080","tier":1,"label":"Linux RTX 5080","state":"rate_limited","observed_at":"2026-11-30T20:00:00Z","metrics":{"tok_s":41.2,"slots_busy":2,"slots_total":4,"queue":null,"requests":null,"errors":null,"p95_latency_s":null},"rate_limit":{"limited":true,"retry_after_s":60,"observed_at":"2026-11-30T20:00:00Z"},"recent":[{"at":"2026-11-30T20:00:00Z","task":"fixture call","outcome":"ok","duration_s":2}]},
+    {"id":"mini-ollama","tier":1,"label":"Mini Ollama","state":"idle","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
+    {"id":"mbp-muse","tier":1,"label":"MBP Muse","state":"unknown","observed_at":null,"metrics":null,"rate_limit":null,"recent":[]},
+    {"id":"winpc-gptoss","tier":1,"label":"Windows GPT OSS","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
+    {"id":"macpro-router","tier":1,"label":"Mac Pro Router","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
+    {"id":"codex-cli","tier":2,"label":"Codex CLI","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
+    {"id":"codex-free-pool","tier":2,"label":"Codex Free Pool","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
+    {"id":"gemini-neon","tier":2,"label":"Gemini Neon","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
+    {"id":"claude-code","tier":2,"label":"Claude Code","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
+    {"id":"mythos","tier":3,"label":"Mythos","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]},
+    {"id":"astra","tier":3,"label":"Astra","state":"up","observed_at":"2026-11-30T20:00:00Z","metrics":null,"rate_limit":null,"recent":[]}
+  ],
+  "pipeline": {"order":[["agiw-suite","nisi","jev"],["linux-5080","mini-ollama","mbp-muse","winpc-gptoss","macpro-router"],["codex-cli","codex-free-pool","gemini-neon","claude-code"],["mythos","astra"]],"tier_labels":["AGIW suite + Nisi + Jev","Machine LLMs","Codex / free pool / Gemini Neon","Mythos / Astra (only if needed)"],"routes":[{"at":"2026-11-30T20:00:00Z","task":"fixture task","lane":"linux-5080","tier":1,"outcome":"ok","escalated_from":null}]},
+  "errors": [{"lane":"fixture-lane","error":"fixture collector error"}]
+}

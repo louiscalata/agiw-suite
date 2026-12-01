@@ -40,6 +40,7 @@ resources=(
     jaryo/marks/d5-signal.svg jaryo/marks/favicon.svg
     brand/macos/AppIcon.icns brand/macos/MenuBarMark.png brand/macos/MenuBarMark@2x.png
     bundle_nisi.py bundled_components.py jev_connection.py web/components.html web/components.js web/components.css
+    suite_monitor.py suite_lanes_local.py suite_lanes_frontier.py web/suite.html web/suite.mjs web/suite.css
 )
 for resource in "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift freeze_build_inputs.py; do
     if [[ ! -f "$project_dir/$resource" || -L "$project_dir/$resource" ]]; then

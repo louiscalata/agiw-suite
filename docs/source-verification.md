@@ -1,8 +1,8 @@
 # Source review and verification · 2026-11-03
 
-This page is the 3 November 2026 review. The working copy was labeled **1.2.0 (13)** at base `c0a057dbebecfa4d95469d1b158ce040a541d8f0`. That label was never published. The checkout is now **1.1.0 (14)**, tagged as a source release. The review does not update the **1.0.0 (7)** download or establish native, package or release acceptance. The canonical [roadmap](../roadmap.md) retains release gates.
+This page is the 3 November 2026 review. At the time of the review, the working copy was labeled **1.2.0 (13)** at base `c0a057dbebecfa4d95469d1b158ce040a541d8f0`. That label was never published. The **1.1.0 (14)** source release is tagged. The review does not update the **1.0.0 (7)** download or establish native, package or release acceptance. The canonical [roadmap](../roadmap.md) retains release gates.
 
-## Local merge reconciliation — 12 November 2026
+## Local merge reconciliation: 12 November 2026
 
 Local history at `ef5193b` contains these merges. This establishes source integration only; CI receipt review is **NOT_RUN** here and CI outcomes remain unverified.
 

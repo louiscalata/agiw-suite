@@ -91,9 +91,12 @@ ASSETS = {'/': ('index.html', 'text/html; charset=utf-8'),
           '/simple-view.css': ('simple-view.css', 'text/css; charset=utf-8'),
           '/style.css': ('style.css', 'text/css; charset=utf-8'),
           '/monitor': ('monitor.html', 'text/html; charset=utf-8'),
+          '/suite': ('suite.html', 'text/html; charset=utf-8'),
           '/monitor.mjs': ('monitor.mjs', 'text/javascript; charset=utf-8'),
+          '/suite.mjs': ('suite.mjs', 'text/javascript; charset=utf-8'),
           '/monitor-store.mjs': ('monitor-store.mjs', 'text/javascript; charset=utf-8'),
           '/monitor.css': ('monitor.css', 'text/css; charset=utf-8'),
+          '/suite.css': ('suite.css', 'text/css; charset=utf-8'),
           '/monitor-tabs.mjs': ('monitor-tabs.mjs', 'text/javascript; charset=utf-8'),
           '/monitor-board.mjs': ('monitor-board.mjs', 'text/javascript; charset=utf-8'),
           '/monitor-map.mjs': ('monitor-map.mjs', 'text/javascript; charset=utf-8'),
@@ -737,6 +740,13 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(inference, dict):
                 return self.reply(503, json.dumps({'status': 'starting', 'collectorDiagnostics': self.server.store.diagnostics()}).encode(), 'application/json')
             return self.reply(200, json.dumps(inference, allow_nan=False).encode(), 'application/json')
+        if path == '/api/suite':
+            try:
+                import suite_monitor
+                data = suite_monitor.cached_suite()
+                return self.reply(200, json.dumps(data, allow_nan=False).encode(), 'application/json')
+            except (OSError, ValueError, TypeError):
+                return self.reply(503, b'{"schema":"agiw-suite-monitor/1","lanes":[],"errors":[{"lane":"suite","error":"collector failed"}]}', 'application/json')
         if path == '/api/snapshot':
             data = self.server.store.read()
             if data is None:

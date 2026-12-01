@@ -49,7 +49,7 @@ export const REASON_WORDS = Object.freeze({
   oversize: 'reply too large', schema_invalid: 'unexpected reply', stale: 'reading too old',
   clock_skew: 'clock out of step', host_key_mismatch: 'host key changed', share_unmounted: 'share not mounted',
   asleep: 'asleep', untrusted: 'not trusted', unverified: 'not verified',
-  identity_mismatch: 'identity does not match', read_error: 'read failed',
+  identity_mismatch: 'reported machine identity does not match', read_error: 'status data could not be read',
 });
 
 export function reasonWords(code) {
