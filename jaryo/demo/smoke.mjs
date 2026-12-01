@@ -46,7 +46,8 @@ async function openPage(cdp, url) {
 const viewports = [
   ['desktop', 1280, 800],
   ['mobile', 390, 844],
-  ['narrow', 280, 640],
+  ['narrow', 260, 640],
+  ['flip6-cover', 720, 748],
   ['fold8-outer', 555, 876],
   ['fold8-inner', 1088, 821],
 ];
@@ -77,7 +78,7 @@ async function main() {
   const installed = await mkdtemp(join(tmpdir(), 'jaryo-smoke-'));
   installKit(installed);
   const running = await startServer(0, installed);
-  const browser = await chromium.launch({ headless: true, channel: 'chromium-headless-shell', args: ['--use-mock-keychain', '--password-store=basic', '--disable-dev-shm-usage'] });
+  const browser = await chromium.launch({ headless: true, channel: 'chromium-headless-shell', executablePath: process.env.CHROME_BIN, args: ['--use-mock-keychain', '--password-store=basic', '--disable-dev-shm-usage'] });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
   const report = {
@@ -121,8 +122,15 @@ async function main() {
           gpuViewports: document.querySelectorAll('[data-gl-viewport]').length,
           gpuColumns: getComputedStyle(document.querySelector('.gl-previews')).gridTemplateColumns,
           ledgerRows: document.querySelector('[data-gl-ledger="full"]')?.children.length || 0,
-          coverRows: document.querySelectorAll('[data-gl-ledger="cover"] .gl-ledger-row').length,
+          coverRows: document.querySelectorAll('[data-gl-ledger="cover"] .jk-ledger-row').length,
           bandText: document.querySelector('[data-gl-band]').innerText,
+          bandSingleLine: [...document.querySelector('[data-gl-band]').children].every((child) => {
+            const band = child.parentElement.getBoundingClientRect();
+            const item = child.getBoundingClientRect();
+            return Math.abs(band.y + band.height / 2 - item.y - item.height / 2) < 1;
+          }),
+          foldColumns: getComputedStyle(document.querySelector('.gl-fold')).gridTemplateColumns,
+          ratios: [...document.querySelectorAll('[data-gl-frame]')].map((frame) => getComputedStyle(frame).aspectRatio),
           installedView: Boolean(document.querySelector('link[href="./gpulink.css"]'))
         }))()`);
         const file = join(outDir, `after-${theme}-${name}.png`);
@@ -136,8 +144,12 @@ async function main() {
         if (overflow.ledgerRows !== 6 || overflow.coverRows !== 4 || !overflow.bandText.includes('Connected')) fail(`GPU Link composition ${theme} ${name}`, overflow);
         else pass(`GPU Link composition ${theme} ${name}`, overflow);
         if (!overflow.installedView) fail(`GPU Link installed stylesheet ${theme} ${name}`, overflow);
-        if (name === 'desktop' && overflow.gpuColumns.split(' ').length < 1) fail(`GPU Link desktop columns ${theme}`, overflow);
+        if (name === 'desktop' && overflow.gpuColumns.split(' ').length !== 3) fail(`GPU Link desktop columns ${theme}`, overflow);
         if (name === 'narrow' && overflow.gpuColumns.split(' ').length !== 1) fail(`GPU Link narrow stack ${theme}`, overflow);
+        if (!overflow.bandSingleLine || overflow.ratios.join(',') !== '720 / 748,555 / 876,1088 / 821' ||
+            (name === 'fold8-inner' && overflow.foldColumns.split(' ').length !== 2)) {
+          fail(`GPU Link preset geometry ${theme} ${name}`, overflow);
+        } else pass(`GPU Link preset geometry ${theme} ${name}`, overflow);
       }
       await prepare(cdp, 1280, 800, theme, 'no-preference');
       await openPage(cdp, `${report.url}?theme=${theme}`);
@@ -199,17 +211,47 @@ async function main() {
     if (gpuKeys.pressed !== 'true' || gpuKeys.states.some((state) => state !== 'answering') || gpuKeys.labels.some((label) => label !== 'Answering')) fail('GPU Link keyboard and synchronization', gpuKeys);
     else pass('GPU Link keyboard and synchronization', gpuKeys);
 
+    const frame = page.locator('[data-gl-frame]').first();
+    await page.waitForFunction(() => {
+      const frame = document.querySelector('[data-gl-frame]');
+      return Number.parseFloat(getComputedStyle(frame).getPropertyValue('--jk-frame-angle')) > 10;
+    });
+    const animated = await frame.evaluate(async (element) => {
+      const before = getComputedStyle(element).getPropertyValue('--jk-frame-angle');
+      document.querySelector('[data-gl-state="paused"]').click();
+      getComputedStyle(element).animationPlayState;
+      await Promise.all(element.getAnimations().map((animation) => animation.ready));
+      const css = getComputedStyle(element);
+      return { before, angle: css.getPropertyValue('--jk-frame-angle'), split: css.getPropertyValue('--jk-frame-white'), motion: css.animationPlayState, duration: css.animationDuration };
+    });
+    await sleep(100);
+    const frozen = await frame.evaluate((element) => getComputedStyle(element).getPropertyValue('--jk-frame-angle'));
+    if (animated.angle !== frozen || Math.abs(parseFloat(animated.before) - parseFloat(animated.angle)) > 20 || animated.split !== '60%' ||
+        animated.motion !== 'paused, paused' || animated.duration !== '0.3s, 2.4s') fail('GPU Link frame freezes mid-turn', { animated, frozen });
+    else pass('GPU Link frame freezes mid-turn', { animated, frozen });
+
+    await page.emulateMedia({ forcedColors: 'active' });
+    const forcedFrames = await frame.evaluate((element) => ['paused', 'done', 'error'].map((state) => {
+      document.querySelector(`[data-gl-state="${state}"]`).click();
+      const css = getComputedStyle(element);
+      const mark = element.querySelector('.jk-state-frame-mark');
+      return [css.borderTopStyle, css.animationName, mark.textContent, getComputedStyle(mark).color !== getComputedStyle(mark).backgroundColor];
+    }));
+    if (JSON.stringify(forcedFrames) !== JSON.stringify([['dashed', 'none', '‖', true], ['solid', 'none', '✓', true], ['solid', 'none', '✕', true]])) fail('GPU Link forced colors', forcedFrames);
+    else pass('GPU Link forced colors', forcedFrames);
+    await page.emulateMedia({ forcedColors: 'none' });
+
     await cdp.evaluate(`document.querySelector('[data-gl-layout="front-page"]').click()`);
-    const frontPage = await cdp.evaluate(`({ layout: document.querySelector('[data-gpulink]').dataset.layout, visible: getComputedStyle(document.querySelector('[data-gl-viewport="cover"]')).display !== 'none', coverRows: document.querySelectorAll('[data-gl-ledger="cover"] .gl-ledger-row').length })`);
+    const frontPage = await cdp.evaluate(`({ layout: document.querySelector('[data-gpulink]').dataset.layout, visible: getComputedStyle(document.querySelector('[data-gl-viewport="cover"]')).display !== 'none', coverRows: document.querySelectorAll('[data-gl-ledger="cover"] .jk-ledger-row').length })`);
     if (frontPage.layout !== 'front-page' || !frontPage.visible || frontPage.coverRows !== 4) fail('Front Page layout and compact ledger', frontPage);
     else pass('Front Page layout and compact ledger', frontPage);
     const paused = await cdp.evaluate(`(() => {
       document.querySelector('[data-gl-state="done"]').click();
       document.querySelector('[data-gl-cable-pull]').click();
       return { frame: document.querySelector('[data-gl-frame]').dataset.state, label: document.querySelector('[data-gl-band-status]').textContent,
-        cable: document.querySelector('[data-gl-cable]').className, bus: document.querySelector('[data-gl-bus]').dataset.transport };
+        cable: getComputedStyle(document.querySelector('[data-gl-cable]')).borderTopStyle, bus: document.querySelector('[data-gl-bus]').dataset.transport };
     })()`);
-    if (paused.frame !== 'paused' || paused.label !== 'Paused' || !paused.cable.includes('is-paused') || paused.bus !== 'paused') fail('USB-C cable pull pause visuals', paused);
+    if (paused.frame !== 'paused' || paused.label !== 'Paused' || paused.cable !== 'dashed' || paused.bus !== 'paused') fail('USB-C cable pull pause visuals', paused);
     else pass('USB-C cable pull pause visuals', paused);
 
     const controls = await cdp.evaluate(`(() => {
@@ -253,7 +295,7 @@ async function main() {
     else pass('reduced motion', motion);
     await cdp.evaluate(`document.querySelector('[data-gl-state="answering"]').click()`);
     await waitFor(cdp, `document.querySelector('[data-gl-frame][data-state="answering"]')`);
-    const gpuMotion = await cdp.evaluate(`getComputedStyle(document.querySelector('[data-gl-frame][data-state="answering"]'), '::after').animationName`);
+    const gpuMotion = await cdp.evaluate(`getComputedStyle(document.querySelector('[data-gl-frame][data-state="answering"]')).animationName`);
     if (gpuMotion !== 'none') fail('GPU Link reduced motion', gpuMotion);
     else pass('GPU Link reduced motion', gpuMotion);
 
