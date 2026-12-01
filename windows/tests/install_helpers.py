@@ -1,4 +1,5 @@
 """Private installer fixtures with the profile's inherited Windows ACL."""
+
 import os
 import shutil
 import stat
@@ -21,8 +22,7 @@ def remove_tree(root):
     if sys.version_info >= (3, 12):
         shutil.rmtree(root, onexc=_retry_readonly)
     else:
-        shutil.rmtree(root, onerror=lambda function, path, info:
-                      _retry_readonly(function, path, info[1]))
+        shutil.rmtree(root, onerror=lambda function, path, info: _retry_readonly(function, path, info[1]))
 
 
 @contextmanager

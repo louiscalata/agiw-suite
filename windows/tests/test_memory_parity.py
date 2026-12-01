@@ -1,4 +1,5 @@
 """Windows memory parity with fake lane, process and system readings on every OS."""
+
 import json
 import sys
 import tempfile
@@ -10,17 +11,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agiw_win import probes  # noqa: E402
 from agiw_win.collect import Collector  # noqa: E402
 
-GIB = 2 ** 30
+GIB = 2**30
 GENERIC_TIP = "Close apps you are not using before loading another model"
-PAIR_TIP = ("Close apps you are not using before stopping a model lane "
-            "(Nisi pair: PC edit routes stop while either lane is down)")
-ROUTE_TIP = ("Close apps you are not using before stopping a model lane "
-             "(a Nisi route is running: stopping a lane can stop it)")
+PAIR_TIP = (
+    "Close apps you are not using before stopping a model lane "
+    "(Nisi pair: PC edit routes stop while either lane is down)"
+)
+ROUTE_TIP = (
+    "Close apps you are not using before stopping a model lane (a Nisi route is running: stopping a lane can stop it)"
+)
 
 
 def memory_status(available=8, commit_available=25):
-    return {"totalPhys": 100 * GIB, "availPhys": available * GIB,
-            "commitLimit": 100 * GIB, "commitAvail": commit_available * GIB}
+    return {
+        "totalPhys": 100 * GIB,
+        "availPhys": available * GIB,
+        "commitLimit": 100 * GIB,
+        "commitAvail": commit_available * GIB,
+    }
 
 
 FAST = {"id": "fast", "port": 1235, "alias": "openai/gpt-oss-20b", "device": "CUDA0"}
@@ -47,6 +55,7 @@ def lane_fetch(model, meta=None, slot_payload=None):
                 raise slot_payload
             return slot_payload if slot_payload is not None else [{"id": 0, "is_processing": False}]
         raise AssertionError("unexpected lane request")
+
     return fetch
 
 
@@ -54,7 +63,7 @@ class LaneModelBytes(unittest.TestCase):
     def test_safe_integer_boundaries_and_status_unchanged(self):
         spec = FAST
         baseline = probes.probe_lane(spec, lane_fetch(spec["alias"]))
-        for size in (1, 30 * GIB, 2 ** 52):
+        for size in (1, 30 * GIB, 2**52):
             with self.subTest(size=size):
                 lane = probes.probe_lane(spec, lane_fetch(spec["alias"], {"size": size}))
                 self.assertEqual(lane["modelBytes"], size)
@@ -62,8 +71,10 @@ class LaneModelBytes(unittest.TestCase):
 
     def test_missing_malformed_and_unsafe_sizes_are_unknown(self):
         spec = FAST
-        metas = [None, [], "size", {}] + [{"size": value} for value in
-                 (None, True, False, 0, -1, 2 ** 52 + 1, 1.0, "123", [], {}, float("nan"), float("inf"))]
+        metas = [None, [], "size", {}] + [
+            {"size": value}
+            for value in (None, True, False, 0, -1, 2**52 + 1, 1.0, "123", [], {}, float("nan"), float("inf"))
+        ]
         for meta in metas:
             with self.subTest(meta=meta):
                 lane = probes.probe_lane(spec, lane_fetch(spec["alias"], meta))
@@ -73,20 +84,26 @@ class LaneModelBytes(unittest.TestCase):
     def test_size_is_retained_when_slots_or_declared_identity_differ(self):
         spec = FAST
         for model, slot_payload, status in (
-                (spec["alias"], OSError("slots unavailable"), "slots_unknown"),
-                (spec["alias"], [{"id": 0, "is_processing": True}], "busy"),
-                ("another-model", None, "identity_mismatch")):
+            (spec["alias"], OSError("slots unavailable"), "slots_unknown"),
+            (spec["alias"], [{"id": 0, "is_processing": True}], "busy"),
+            ("another-model", None, "identity_mismatch"),
+        ):
             with self.subTest(status=status):
                 lane = probes.probe_lane(spec, lane_fetch(model, {"size": 5 * GIB}, slot_payload))
                 self.assertEqual((lane["status"], lane["modelBytes"]), (status, 5 * GIB))
 
     def test_no_unambiguous_model_means_unknown_size(self):
         spec = FAST
-        for payload, status in ((None, "no_identity"), ({"data": []}, "no_identity"),
-                                ({"data": [None]}, "no_identity"),
-                                ({"data": [{"id": spec["alias"], "meta": {"size": GIB}}] * 2}, "identity_mismatch")):
+        for payload, status in (
+            (None, "no_identity"),
+            ({"data": []}, "no_identity"),
+            ({"data": [None]}, "no_identity"),
+            ({"data": [{"id": spec["alias"], "meta": {"size": GIB}}] * 2}, "identity_mismatch"),
+        ):
+
             def fetch(url, _timeout, _limit):
                 return {"status": "ok"} if url.endswith("/health") else payload
+
             with self.subTest(payload=payload):
                 lane = probes.probe_lane(spec, fetch)
                 self.assertEqual(lane["status"], status)
@@ -101,14 +118,19 @@ class LaneModelBytes(unittest.TestCase):
 
 class MemoryParity(unittest.TestCase):
     def block(self, *, available=8, consumers=None, **context):
-        return probes.memory_block(lambda: memory_status(available),
-                                   lambda: [process()] if consumers is None else consumers, **context)[0]
+        return probes.memory_block(
+            lambda: memory_status(available), lambda: [process()] if consumers is None else consumers, **context
+        )[0]
 
     def test_server_labels_and_up_lane_totals(self):
-        lanes = [{"status": status, "modelBytes": size * GIB}
-                 for size, status in enumerate(("idle", "busy", "slots_unknown"), 1)]
-        lanes += [{"status": status, "modelBytes": 50 * GIB} for status in
-                  ("unknown", "stale", "loading", "unreachable", "identity_mismatch", "undeclared")]
+        lanes = [
+            {"status": status, "modelBytes": size * GIB}
+            for size, status in enumerate(("idle", "busy", "slots_unknown"), 1)
+        ]
+        lanes += [
+            {"status": status, "modelBytes": 50 * GIB}
+            for status in ("unknown", "stale", "loading", "unreachable", "identity_mismatch", "undeclared")
+        ]
         # The lane flag (a process owning a declared lane port) makes the server row, whatever the image is called.
         for label in ("llama-server.exe", "llama-server", "LLAMA-SERVER.EXE", "Local LLM server", "lms-runtime.exe"):
             original = process(label, lane=True)
@@ -121,16 +143,23 @@ class MemoryParity(unittest.TestCase):
                 self.assertEqual(original["label"], label)
                 self.assertNotIn("loadedModelCount", original)
         # A llama-server found only by image name (NVIDIA PAIR's engine, someone else's server) is never the lane.
-        for label in ("llama-server.exe", "LLAMA-SERVER.EXE", "llama-server-helper.exe", "my-llama-server", "browser.exe"):
+        for label in (
+            "llama-server.exe",
+            "LLAMA-SERVER.EXE",
+            "llama-server-helper.exe",
+            "my-llama-server",
+            "browser.exe",
+        ):
             original = process(label, lane=False)
             with self.subTest(unflagged=label):
                 self.assertEqual(self.block(consumers=[original], lanes=lanes)["consumers"], [original])
 
     def test_missing_size_keeps_count_but_omits_total(self):
-        for size in (None, True, 0, -1, 1.0, "123", 2 ** 52 + 1):
+        for size in (None, True, 0, -1, 1.0, "123", 2**52 + 1):
             with self.subTest(size=size):
-                row = self.block(lanes=[{"status": "idle", "modelBytes": GIB},
-                                        {"status": "slots_unknown", "modelBytes": size}])["consumers"][0]
+                row = self.block(
+                    lanes=[{"status": "idle", "modelBytes": GIB}, {"status": "slots_unknown", "modelBytes": size}]
+                )["consumers"][0]
                 self.assertEqual(row["loadedModelCount"], 2)
                 self.assertNotIn("loadedModelBytes", row)
         row = self.block(lanes=[{"status": "busy"}])["consumers"][0]
@@ -140,23 +169,32 @@ class MemoryParity(unittest.TestCase):
     def test_server_row_is_kept_when_its_size_is_unknown_and_others_are_larger(self):
         # Without a trustworthy total the server ranks by its working set, but it is never cut (the Mac guard's
         # named-group rule); the dashboard then ranks the rows by its own weight.
-        consumers = [process("a.exe", 4 * GIB), process("b.exe", 3 * GIB), process("c.exe", 2 * GIB), process(),
-                     process("d.exe", GIB // 2)]
-        block = self.block(consumers=consumers, lanes=[{"status": "idle", "modelBytes": 2 ** 52},
-                                                       {"status": "busy", "modelBytes": 2 ** 52}])
+        consumers = [
+            process("a.exe", 4 * GIB),
+            process("b.exe", 3 * GIB),
+            process("c.exe", 2 * GIB),
+            process(),
+            process("d.exe", GIB // 2),
+        ]
+        block = self.block(
+            consumers=consumers,
+            lanes=[{"status": "idle", "modelBytes": 2**52}, {"status": "busy", "modelBytes": 2**52}],
+        )
         self.assertEqual([row["label"] for row in block["consumers"]], ["a.exe", "b.exe", "c.exe", "Local LLM server"])
         self.assertEqual(block["consumers"][-1]["loadedModelCount"], 2)
         self.assertNotIn("loadedModelBytes", block["consumers"][-1])
 
     def test_aggregate_past_the_dashboard_byte_bound_keeps_the_row(self):
         # Each lane is within bounds, but the sum is not: the row and its count stay, the total is omitted.
-        row = self.block(lanes=[{"status": "idle", "modelBytes": 2 ** 52},
-                                {"status": "busy", "modelBytes": 2 ** 52}])["consumers"][0]
+        row = self.block(lanes=[{"status": "idle", "modelBytes": 2**52}, {"status": "busy", "modelBytes": 2**52}])[
+            "consumers"
+        ][0]
         self.assertEqual((row["label"], row["loadedModelCount"]), ("Local LLM server", 2))
         self.assertNotIn("loadedModelBytes", row)
-        row = self.block(lanes=[{"status": "idle", "modelBytes": 2 ** 51},
-                                {"status": "busy", "modelBytes": 2 ** 51}])["consumers"][0]
-        self.assertEqual(row["loadedModelBytes"], 2 ** 52)
+        row = self.block(lanes=[{"status": "idle", "modelBytes": 2**51}, {"status": "busy", "modelBytes": 2**51}])[
+            "consumers"
+        ][0]
+        self.assertEqual(row["loadedModelBytes"], 2**52)
 
     def test_no_up_lanes_adds_neither_field(self):
         for lanes in (None, [], [{"status": "stale", "modelBytes": GIB}]):
@@ -167,12 +205,20 @@ class MemoryParity(unittest.TestCase):
 
     def test_eight_rows_are_decorated_before_top_three_are_selected(self):
         rows = [process(f"app-{i}.exe", (9 - i) * GIB) for i in range(7)] + [process()]
-        lanes = [{"status": "idle", "modelBytes": 30 * GIB, "process": {"pid": 4242, "name": "llama-server.exe", "owner": "agiw", "ownerKnown": True}}]
+        lanes = [
+            {
+                "status": "idle",
+                "modelBytes": 30 * GIB,
+                "process": {"pid": 4242, "name": "llama-server.exe", "owner": "agiw", "ownerKnown": True},
+            }
+        ]
         with mock.patch.object(probes, "top_processes", return_value=rows) as read:
             block, _ = probes.memory_block(lambda: memory_status(), lanes=lanes)
         # The lane-port owners from the TCP table are what top_processes groups as the lane server.
         read.assert_called_once_with(limit=8, lane_pids=frozenset({4242}))
-        self.assertEqual([row["label"] for row in block["consumers"]], ["Local LLM server", "app-0.exe", "app-1.exe", "app-2.exe"])
+        self.assertEqual(
+            [row["label"] for row in block["consumers"]], ["Local LLM server", "app-0.exe", "app-1.exe", "app-2.exe"]
+        )
         self.assertEqual(block["consumers"][0]["residentBytes"], GIB)
         self.assertEqual(rows[-1]["label"], "llama-server.exe")
 
@@ -185,16 +231,19 @@ class MemoryParity(unittest.TestCase):
         up = [{"status": "slots_unknown", "modelBytes": GIB}]
         for available, level in ((8, "tight"), (3, "critical")):
             for lanes, nisi, live, expected in (
-                    (up, {"state": "ready"}, False, PAIR_TIP),
-                    (up, {"state": "ready"}, True, ROUTE_TIP),
-                    ([], {"state": "ready"}, True, ROUTE_TIP),
-                    ([], {"state": "ready"}, False, GENERIC_TIP),
-                    (up, {"state": "partial"}, False, GENERIC_TIP),
-                    (up, None, False, GENERIC_TIP)):
+                (up, {"state": "ready"}, False, PAIR_TIP),
+                (up, {"state": "ready"}, True, ROUTE_TIP),
+                ([], {"state": "ready"}, True, ROUTE_TIP),
+                ([], {"state": "ready"}, False, GENERIC_TIP),
+                (up, {"state": "partial"}, False, GENERIC_TIP),
+                (up, None, False, GENERIC_TIP),
+            ):
                 with self.subTest(available=available, lanes=lanes, nisi=nisi, live=live):
                     block = self.block(available=available, lanes=lanes, nisi=nisi, route_live=live)
                     self.assertEqual((block["level"], block["suggestions"]), (level, [expected]))
-                    self.assertEqual(block["reasons"], [f"{available}% of 100 GB RAM available", "commit charge 75% of limit"])
+                    self.assertEqual(
+                        block["reasons"], [f"{available}% of 100 GB RAM available", "commit charge 75% of limit"]
+                    )
                     self.assertEqual(block["paused"], [])
 
     def test_no_tips_at_ok_or_watch_and_commit_still_escalates(self):
@@ -215,16 +264,20 @@ class MemoryParity(unittest.TestCase):
 
     def test_memory_thresholds_use_unrounded_percentages(self):
         for avail, commit_avail, level, available, commit in (
-                (1996, 2500, "watch", 20.0, 75.0),
-                (1196, 2500, "tight", 12.0, 75.0),
-                (596, 2500, "critical", 6.0, 75.0),
-                (3000, 504, "ok", 30.0, 95.0),
-                (3000, 500, "tight", 30.0, 95.0)):
+            (1996, 2500, "watch", 20.0, 75.0),
+            (1196, 2500, "tight", 12.0, 75.0),
+            (596, 2500, "critical", 6.0, 75.0),
+            (3000, 504, "ok", 30.0, 95.0),
+            (3000, 500, "tight", 30.0, 95.0),
+        ):
             with self.subTest(avail=avail, commit_avail=commit_avail):
-                block, _ = probes.memory_block(lambda: {"totalPhys": 10000, "availPhys": avail,
-                                                        "commitLimit": 10000, "commitAvail": commit_avail}, lambda: [])
-                self.assertEqual((block["level"], block["availablePercent"], block["commitPercent"]),
-                                 (level, available, commit))
+                block, _ = probes.memory_block(
+                    lambda: {"totalPhys": 10000, "availPhys": avail, "commitLimit": 10000, "commitAvail": commit_avail},
+                    lambda: [],
+                )
+                self.assertEqual(
+                    (block["level"], block["availablePercent"], block["commitPercent"]), (level, available, commit)
+                )
 
     def test_boolean_byte_counts_are_not_memory_readings(self):
         for key in ("totalPhys", "availPhys", "commitLimit", "commitAvail"):
@@ -235,7 +288,9 @@ class MemoryParity(unittest.TestCase):
                     if key in ("totalPhys", "availPhys"):
                         self.assertEqual((block["level"], source["state"]), ("unknown", "unavailable"))
                     else:
-                        self.assertEqual((block["level"], block["commitPercent"], source["state"]), ("tight", None, "live"))
+                        self.assertEqual(
+                            (block["level"], block["commitPercent"], source["state"]), ("tight", None, "live")
+                        )
 
 
 class CollectorFixture(unittest.TestCase):
@@ -246,11 +301,25 @@ class CollectorFixture(unittest.TestCase):
         self.root = root
         processes = mock.Mock()
         processes.sample.return_value = ({}, None, None)
-        self.collector = Collector(root, root / "bin", runs_root=root / "runs", host="test-pc", clock=lambda: 1000.0,
-                                   gpu_fn=lambda: ([], None), adapters_fn=lambda: [], lane_processes=processes)
+        self.collector = Collector(
+            root,
+            root / "bin",
+            runs_root=root / "runs",
+            host="test-pc",
+            clock=lambda: 1000.0,
+            gpu_fn=lambda: ([], None),
+            adapters_fn=lambda: [],
+            lane_processes=processes,
+        )
         self.addCleanup(self.collector.close)
-        self.patch(self.collector, "_lane", side_effect=lambda spec, _now: {
-            **probes.probe_lane(spec, lane_fetch(spec["alias"], {"size": 5 * GIB})), "ageSeconds": 0.0})
+        self.patch(
+            self.collector,
+            "_lane",
+            side_effect=lambda spec, _now: {
+                **probes.probe_lane(spec, lane_fetch(spec["alias"], {"size": 5 * GIB})),
+                "ageSeconds": 0.0,
+            },
+        )
         self.patch(self.collector, "_jobs", return_value=({}, None))
         self.patch(probes, "lane_specs", return_value=([dict(FAST), dict(DEEP)], None))
         self.patch(probes, "share_health", return_value=({"state": "ready"}, None))
@@ -277,15 +346,19 @@ class CollectorMemoryParity(CollectorFixture):
                 row = memory["consumers"][0]
                 self.assertEqual((row["loadedModelCount"], row["loadedModelBytes"]), (2, 10 * GIB))
                 self.assertEqual([lane["modelBytes"] for lane in snapshot["lanes"]], [5 * GIB, 5 * GIB])
-                self.assertEqual(next(source for source in snapshot["sources"] if source["id"] == "mem-guard")["state"], "live")
+                self.assertEqual(
+                    next(source for source in snapshot["sources"] if source["id"] == "mem-guard")["state"], "live"
+                )
 
     def test_context_aware_injected_probe_runs_after_nisi_and_queue(self):
         seen = []
+
         def memory(*, lanes, nisi, route_live):
             self.nisi.assert_called_once()
             self.queue.assert_called_once()
             seen.append((lanes, nisi, route_live))
             return {"level": "watch"}, None
+
         self.collector.memory_fn = memory
         self.queue.return_value = ({"status": "claimed"}, None)
         snapshot = self.collector.collect()
@@ -294,23 +367,31 @@ class CollectorMemoryParity(CollectorFixture):
 
     def test_no_argument_injected_probe_still_works(self):
         seen = []
+
         def memory():
             seen.append(True)
             return {"level": "watch"}, probes._source("mem-guard", "Memory", "live", "injected")
+
         self.collector.memory_fn = memory
         snapshot = self.collector.collect()
         self.assertEqual((seen, snapshot["memory"]), ([True], {"level": "watch"}))
-        self.assertIn("injected", next(source for source in snapshot["sources"] if source["id"] == "mem-guard")["detail"])
+        self.assertIn(
+            "injected", next(source for source in snapshot["sources"] if source["id"] == "mem-guard")["detail"]
+        )
 
     def test_probe_error_is_guarded_without_retry(self):
         seen = []
+
         def memory(*, lanes, nisi, route_live):
             seen.append(True)
             raise TypeError("private probe detail")
+
         self.collector.memory_fn = memory
         snapshot = self.collector.collect()
         self.assertEqual(seen, [True])
-        self.assertEqual(snapshot["memory"], {"level": "unknown", "consumers": [], "suggestions": [], "reasons": [], "paused": []})
+        self.assertEqual(
+            snapshot["memory"], {"level": "unknown", "consumers": [], "suggestions": [], "reasons": [], "paused": []}
+        )
         source = next(source for source in snapshot["sources"] if source["id"] == "mem-guard")
         self.assertEqual((source["state"], source["detail"]), ("error", "Probe failed (TypeError)"))
 
@@ -330,8 +411,15 @@ class PeerModelsComplete(unittest.TestCase):
     """A peer row says whether its model list arrived whole, so a missing list is never read as zero loaded."""
 
     def row(self, **over):
-        value = {"schemaVersion": 1, "kind": "agiw-peer", "host": "mac", "platform": "macos", "observedUnix": 1000.0,
-                 "models": [{"id": "a", "loadedState": "loaded", "activity": "idle"}], **over}
+        value = {
+            "schemaVersion": 1,
+            "kind": "agiw-peer",
+            "host": "mac",
+            "platform": "macos",
+            "observedUnix": 1000.0,
+            "models": [{"id": "a", "loadedState": "loaded", "activity": "idle"}],
+            **over,
+        }
         if "modelsTotal" not in value:
             value["modelsTotal"] = len(value["models"]) if isinstance(value["models"], list) else 0
         return probes._validate_peer(value, 1001.0)
@@ -339,7 +427,9 @@ class PeerModelsComplete(unittest.TestCase):
     def test_whole_lists_are_complete(self):
         self.assertTrue(self.row()["modelsComplete"])
         self.assertTrue(self.row(models=[])["modelsComplete"])
-        self.assertTrue(self.row(models=[{"id": f"m{i}", "loadedState": "inactive"} for i in range(32)])["modelsComplete"])
+        self.assertTrue(
+            self.row(models=[{"id": f"m{i}", "loadedState": "inactive"} for i in range(32)])["modelsComplete"]
+        )
 
     def test_missing_dropped_or_cut_lists_are_incomplete(self):
         value = {"schemaVersion": 1, "kind": "agiw-peer", "host": "mac", "platform": "macos", "observedUnix": 1000.0}
@@ -357,8 +447,13 @@ class PeerModelsComplete(unittest.TestCase):
         for total in (None, True, False, 1.0, "1", 0, -1, 2, 33):
             with self.subTest(total=total):
                 self.assertFalse(self.row(modelsTotal=total)["modelsComplete"])
-        value = {"schemaVersion": 1, "kind": "agiw-peer", "host": "mac", "observedUnix": 1000.0,
-                 "models": [{"id": "a"}]}
+        value = {
+            "schemaVersion": 1,
+            "kind": "agiw-peer",
+            "host": "mac",
+            "observedUnix": 1000.0,
+            "models": [{"id": "a"}],
+        }
         self.assertFalse(probes._validate_peer(value, 1001.0)["modelsComplete"])
 
     def test_duplicate_ids_keep_the_first_row_and_make_the_list_incomplete(self):
@@ -387,14 +482,20 @@ class PeerModelsComplete(unittest.TestCase):
             self.assertEqual((row["ageSeconds"], row["fresh"]), (1001.0 - (1001.0 - age), fresh))
 
 
-
 class LinkedMacCount(CollectorFixture):
     """The PC's own Mac view, built from a share link, counts loaded models only from a complete list."""
 
     def linked(self, complete):
-        peer = {"host": "mac", "platform": "macos", "health": "ok", "fresh": True, "ageSeconds": 2.0,
-                "source": "agiw-peers", "modelsComplete": complete,
-                "models": [{"id": f"m{i}", "loadedState": "inactive", "activity": "unknown"} for i in range(3)]}
+        peer = {
+            "host": "mac",
+            "platform": "macos",
+            "health": "ok",
+            "fresh": True,
+            "ageSeconds": 2.0,
+            "source": "agiw-peers",
+            "modelsComplete": complete,
+            "models": [{"id": f"m{i}", "loadedState": "inactive", "activity": "unknown"} for i in range(3)],
+        }
         probes.read_peers.return_value = ([peer], None)
         with mock.patch.object(probes, "configured_mac_identity", return_value=("mac", "configured")):
             return self.collector.collect()["macPeer"]
@@ -408,40 +509,58 @@ class LinkedMacCount(CollectorFixture):
                 self.assertEqual((mac["state"], mac["loadedCount"]), ("linked", None))
 
 
-
 class ProcessGroups(unittest.TestCase):
     """Executable groups ignore case (as Windows names do) and never cut the local LLM server."""
 
     def test_spellings_merge_and_the_server_survives_the_limit(self):
         samples = [(f"app-{i}.exe", (20 - i) * GIB) for i in range(8)]
-        samples += [("Chrome.exe", GIB), ("chrome.EXE", GIB), ("llama-server.exe", GIB // 2), ("LLAMA-SERVER.EXE", GIB // 2)]
+        samples += [
+            ("Chrome.exe", GIB),
+            ("chrome.EXE", GIB),
+            ("llama-server.exe", GIB // 2),
+            ("LLAMA-SERVER.EXE", GIB // 2),
+        ]
         rows = probes.group_processes(samples, limit=8)
         labels = [row["label"] for row in rows]
         self.assertEqual(labels[:8], [f"app-{i}.exe" for i in range(8)])
-        self.assertEqual(rows[-1], {"label": "llama-server.exe", "residentBytes": GIB, "processCount": 2, "gpuAllocBytes": None})
+        self.assertEqual(
+            rows[-1], {"label": "llama-server.exe", "residentBytes": GIB, "processCount": 2, "gpuAllocBytes": None}
+        )
         self.assertNotIn("Chrome.exe", labels, "ninth place is cut; only the server is kept beyond the limit")
         merged = probes.group_processes([("Chrome.exe", GIB), ("chrome.EXE", GIB)], limit=3)
-        self.assertEqual(merged, [{"label": "Chrome.exe", "residentBytes": 2 * GIB, "processCount": 2, "gpuAllocBytes": None}])
+        self.assertEqual(
+            merged, [{"label": "Chrome.exe", "residentBytes": 2 * GIB, "processCount": 2, "gpuAllocBytes": None}]
+        )
 
     def test_memory_block_claims_the_lane_total_once(self):
-        consumers = [process("llama-server.exe", GIB, lane=True), process("LLAMA-SERVER.EXE", GIB, lane=True),
-                     process("a.exe", 3 * GIB)]
-        block, _ = probes.memory_block(lambda: memory_status(), lambda: consumers,
-                                       lanes=[{"status": "idle", "modelBytes": 30 * GIB}])
+        consumers = [
+            process("llama-server.exe", GIB, lane=True),
+            process("LLAMA-SERVER.EXE", GIB, lane=True),
+            process("a.exe", 3 * GIB),
+        ]
+        block, _ = probes.memory_block(
+            lambda: memory_status(), lambda: consumers, lanes=[{"status": "idle", "modelBytes": 30 * GIB}]
+        )
         servers = [row for row in block["consumers"] if row["label"] == "Local LLM server"]
         self.assertEqual(len(servers), 1)
-        self.assertEqual((servers[0]["residentBytes"], servers[0]["processCount"], servers[0]["loadedModelBytes"]),
-                         (2 * GIB, 4, 30 * GIB))
+        self.assertEqual(
+            (servers[0]["residentBytes"], servers[0]["processCount"], servers[0]["loadedModelBytes"]),
+            (2 * GIB, 4, 30 * GIB),
+        )
 
     def test_names_are_grouped_before_display_truncation(self):
         prefix = "x" * 80
-        rows = probes.group_processes([(prefix + "one.exe", GIB), (prefix.upper() + "ONE.EXE", GIB),
-                                       (prefix + "two.exe", GIB)], limit=3)
-        self.assertEqual([(row["label"], row["residentBytes"], row["processCount"]) for row in rows],
-                         [(prefix, 2 * GIB, 2), (prefix, GIB, 1)])
+        rows = probes.group_processes(
+            [(prefix + "one.exe", GIB), (prefix.upper() + "ONE.EXE", GIB), (prefix + "two.exe", GIB)], limit=3
+        )
+        self.assertEqual(
+            [(row["label"], row["residentBytes"], row["processCount"]) for row in rows],
+            [(prefix, 2 * GIB, 2), (prefix, GIB, 1)],
+        )
 
     def test_full_pid_buffer_retries_and_retains_the_server_beyond_the_prefix(self):
         capacities = []
+
         def enumerate_processes(pids, size, needed):
             capacity = len(pids._obj)
             capacities.append(capacity)
@@ -450,16 +569,21 @@ class ProcessGroups(unittest.TestCase):
                 pids._obj[index] = index + 1
             needed._obj.value = count * probes.ctypes.sizeof(probes.ctypes.c_ulong)
             return True
+
         def memory(handle, counters, _size):
             counters._obj.WorkingSetSize = (4 - handle) * GIB
             return True
+
         def name(handle, _flags, buffer, _size):
             buffer.value = "llama-server.exe" if handle == 3 else f"app-{handle}.exe"
             return True
+
         psapi = mock.Mock(EnumProcesses=enumerate_processes, GetProcessMemoryInfo=memory)
         kernel = mock.Mock(OpenProcess=lambda _query, _inherit, pid: pid, QueryFullProcessImageNameW=name)
-        with mock.patch.object(probes, "IS_WINDOWS", True), \
-                mock.patch.object(probes.ctypes, "windll", mock.Mock(psapi=psapi, kernel32=kernel), create=True):
+        with (
+            mock.patch.object(probes, "IS_WINDOWS", True),
+            mock.patch.object(probes.ctypes, "windll", mock.Mock(psapi=psapi, kernel32=kernel), create=True),
+        ):
             rows = probes.top_processes(limit=1, max_pids=2)
         self.assertEqual(capacities, [2, 4])
         self.assertEqual([row["label"] for row in rows], ["app-1.exe", "llama-server.exe"])
@@ -467,22 +591,32 @@ class ProcessGroups(unittest.TestCase):
 
     def test_pid_buffer_growth_stops_at_65536(self):
         capacities = []
+
         def enumerate_processes(pids, size, needed):
             capacities.append(len(pids._obj))
             needed._obj.value = size
             return True
+
         psapi = mock.Mock(EnumProcesses=enumerate_processes)
-        with mock.patch.object(probes, "IS_WINDOWS", True), \
-                mock.patch.object(probes.ctypes, "windll", mock.Mock(psapi=psapi), create=True):
+        with (
+            mock.patch.object(probes, "IS_WINDOWS", True),
+            mock.patch.object(probes.ctypes, "windll", mock.Mock(psapi=psapi), create=True),
+        ):
             self.assertEqual(probes.top_processes(), [])
         self.assertEqual(capacities, [4096, 8192, 16384, 32768, 65536])
 
     def test_consumer_named_local_llm_server_does_not_become_the_server_row(self):
         ordinary = process("Local LLM server", 4 * GIB, lane=False)
-        rows = [ordinary, process("a.exe", 5 * GIB), process("b.exe", 3 * GIB), process("c.exe", 2 * GIB),
-                process("llama-server.exe", GIB)]
-        block, _ = probes.memory_block(lambda: memory_status(), lambda: rows,
-                                       lanes=[{"status": "idle", "modelBytes": 30 * GIB}])
+        rows = [
+            ordinary,
+            process("a.exe", 5 * GIB),
+            process("b.exe", 3 * GIB),
+            process("c.exe", 2 * GIB),
+            process("llama-server.exe", GIB),
+        ]
+        block, _ = probes.memory_block(
+            lambda: memory_status(), lambda: rows, lanes=[{"status": "idle", "modelBytes": 30 * GIB}]
+        )
         self.assertEqual(len(block["consumers"]), 4)
         self.assertEqual(block["consumers"][0]["loadedModelBytes"], 30 * GIB)
         self.assertEqual(block["consumers"][0]["residentBytes"], GIB)
@@ -495,9 +629,19 @@ class ConfiguredMacLink(CollectorFixture):
     """The share link stands in only for the configured Mac; 0.2.0 reads the Mac from its presence only."""
 
     def run_with(self, name, hosts, fresh=True):
-        peers = [{"host": host, "platform": "macos", "health": "ok", "fresh": fresh, "ageSeconds": 2.0 if fresh else 31.0,
-                  "source": "agiw-peers", "modelsComplete": True,
-                  "models": [{"id": f"{host}-model", "loadedState": "loaded", "activity": "idle"}]} for host in hosts]
+        peers = [
+            {
+                "host": host,
+                "platform": "macos",
+                "health": "ok",
+                "fresh": fresh,
+                "ageSeconds": 2.0 if fresh else 31.0,
+                "source": "agiw-peers",
+                "modelsComplete": True,
+                "models": [{"id": f"{host}-model", "loadedState": "loaded", "activity": "idle"}],
+            }
+            for host in hosts
+        ]
         probes.read_peers.return_value = (peers, None)
         # Identity comes only from the current hosts.json.
         hosts = self.root / "llm-lab" / "mac-reach" / "hosts.json"
@@ -525,7 +669,9 @@ class ConfiguredMacLink(CollectorFixture):
 
     def test_a_stale_report_from_the_configured_mac_is_unknown_not_down(self):
         mac = self.run_with("target-mac", ["target-mac"], fresh=False)
-        self.assertEqual((mac["state"], mac["reason"], mac["models"], mac["loadedCount"]), ("unknown", "stale", [], None))
+        self.assertEqual(
+            (mac["state"], mac["reason"], mac["models"], mac["loadedCount"]), ("unknown", "stale", [], None)
+        )
         self.assertIn("31 s old", mac["detail"])
 
     def test_without_a_name_no_publisher_links(self):

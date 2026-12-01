@@ -1,4 +1,5 @@
 """Mac share evidence in complete Windows samples, using only a temporary share."""
+
 import json
 import sys
 import tempfile
@@ -33,21 +34,35 @@ class MacPeerEvidence(unittest.TestCase):
             raise AssertionError("An undeclared lane must not make an HTTP request")
 
         self.collector = Collector(
-            self.share, self.share / "bin", host="test-pc", clock=lambda: self.now,
-            fetch=no_fetch, gpu_fn=lambda: ([], probes._source("pc-gpu", "PC GPU", "unavailable", "Test")),
-            adapters_fn=lambda: [], memory_fn=lambda: ({"level": "unknown"}, None),
-            runs_root=self.share / "runs", lane_processes=NoLaneProcesses(),
+            self.share,
+            self.share / "bin",
+            host="test-pc",
+            clock=lambda: self.now,
+            fetch=no_fetch,
+            gpu_fn=lambda: ([], probes._source("pc-gpu", "PC GPU", "unavailable", "Test")),
+            adapters_fn=lambda: [],
+            memory_fn=lambda: ({"level": "unknown"}, None),
+            runs_root=self.share / "runs",
+            lane_processes=NoLaneProcesses(),
         )
         self.addCleanup(self.collector.close)
 
     def report(self, *states):
-        self.peer_path.write_text(json.dumps({
-            "schemaVersion": 1, "kind": "agiw-peer", "host": "test-mac",
-            "platform": "macos", "edition": "mac", "observedUnix": 1000.0,
-            "modelsTotal": len(states),
-            "models": [{"id": f"model-{index}", "loadedState": state}
-                       for index, state in enumerate(states)],
-        }), encoding="utf-8")
+        self.peer_path.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "kind": "agiw-peer",
+                    "host": "test-mac",
+                    "platform": "macos",
+                    "edition": "mac",
+                    "observedUnix": 1000.0,
+                    "modelsTotal": len(states),
+                    "models": [{"id": f"model-{index}", "loadedState": state} for index, state in enumerate(states)],
+                }
+            ),
+            encoding="utf-8",
+        )
 
     def test_unknown_or_partial_residency_never_becomes_a_known_total(self):
         for states in [("unknown",), ("loaded", "unknown"), ("inactive", "unknown"), ("malformed",)]:
@@ -132,10 +147,13 @@ class MacPeerEvidence(unittest.TestCase):
     def test_windows_model_control_remains_unavailable_with_plain_explanation(self):
         snapshot = self.collector.collect()
         self.assertEqual(snapshot["host"], "windows")
-        self.assertEqual(snapshot["modelControl"], {
-            "supported": False,
-            "reason": "This Windows dashboard monitors models only. Load and unload are unavailable.",
-        })
+        self.assertEqual(
+            snapshot["modelControl"],
+            {
+                "supported": False,
+                "reason": "This Windows dashboard monitors models only. Load and unload are unavailable.",
+            },
+        )
 
     def test_configured_name_names_the_mac_with_or_without_its_report(self):
         for host, expected, reason in (("test-mac", "linked", None), ("other-mac", "unknown", "no-report")):

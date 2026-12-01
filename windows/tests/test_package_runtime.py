@@ -1,4 +1,5 @@
 """Import the Windows observer from only the installer's staged Python inventory."""
+
 import re
 import shutil
 import subprocess
@@ -46,15 +47,21 @@ class WindowsPackageRuntimeTests(unittest.TestCase):
             )
             command = [sys.executable, "-I", "-B", "-W", "error", "-c"]
             result = subprocess.run(
-                [*command, code], cwd=stage,
-                capture_output=True, text=True, timeout=15,
+                [*command, code],
+                cwd=stage,
+                capture_output=True,
+                text=True,
+                timeout=15,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("staged Windows observer import: PASS", result.stdout)
 
             warning = subprocess.run(
                 [*command, "import warnings; warnings.warn('staged package warning'); " + code],
-                cwd=stage, capture_output=True, text=True, timeout=15,
+                cwd=stage,
+                capture_output=True,
+                text=True,
+                timeout=15,
             )
             self.assertEqual(warning.returncode, 1, warning.stdout + warning.stderr)
             self.assertEqual(warning.stdout, "")

@@ -1,4 +1,5 @@
 """Strict, bounded JSON parsing shared by local and reported status readers."""
+
 from __future__ import annotations
 
 import json
@@ -49,7 +50,8 @@ def loads_strict(text: str) -> Any:
         elif char in "]}":
             depth -= 1
     try:
-        return json.loads(text, parse_constant=_reject_constant, parse_float=_finite_float,
-                          object_pairs_hook=_unique_object)
+        return json.loads(
+            text, parse_constant=_reject_constant, parse_float=_finite_float, object_pairs_hook=_unique_object
+        )
     except RecursionError as error:
         raise ValueError("JSON nested too deeply") from error

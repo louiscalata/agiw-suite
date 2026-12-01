@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Entry point: ``python agiw_observer.py [--port 8767] [--once]``."""
+
 import sys
 from pathlib import Path
 

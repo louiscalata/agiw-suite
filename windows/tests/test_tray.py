@@ -1,4 +1,5 @@
 """Run actual tray helpers with process, log, and network boundaries replaced."""
+
 import copy
 import json
 import os
@@ -8,18 +9,24 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "agiw-monitor.ps1"
-POWERSHELL = (Path(os.environ.get("SystemRoot", r"C:\Windows"))
-              / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+POWERSHELL = (
+    Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+)
 NOW = 1700000000.0
 SPECIAL_NUMBERS = [{"__double": name} for name in ("nan", "infinity", "negative-infinity")]
 
 
 def snapshot():
     lane = {"status": "idle", "ageSeconds": 0, "slotsBusy": 0, "slotsTotal": 2}
-    return {"schemaVersion": 1, "host": "windows", "sampledAt": NOW,
-            "memory": {"level": "unknown", "availablePercent": None},
-            "windowsWorker": {"lanes": {"fast": copy.deepcopy(lane), "deep": copy.deepcopy(lane)}},
-            "pcGpus": [], "macPeer": {"state": "unknown", "ageSeconds": None}}
+    return {
+        "schemaVersion": 1,
+        "host": "windows",
+        "sampledAt": NOW,
+        "memory": {"level": "unknown", "availablePercent": None},
+        "windowsWorker": {"lanes": {"fast": copy.deepcopy(lane), "deep": copy.deepcopy(lane)}},
+        "pcGpus": [],
+        "macPeer": {"state": "unknown", "ageSeconds": None},
+    }
 
 
 # Parsing function ASTs keeps top-level WinForms, mutex, observer and model code
@@ -209,10 +216,21 @@ class TraySummaryTest(unittest.TestCase):
         busy = snapshot()
         busy["windowsWorker"]["lanes"]["deep"].update(status="busy", slotsBusy=1, cpuPercent=42)
         add("busy", busy)
-        for index, counters in enumerate([
-                {"slotsBusy": None}, {"slotsTotal": None}, {"slotsBusy": True}, {"slotsBusy": 0.5},
-                {"slotsBusy": -1}, {"slotsTotal": 0}, {"slotsBusy": 3, "slotsTotal": 2},
-                {"slotsBusy": "0"}, {"slotsTotal": "2"}, {"slotsTotal": False}, {"slotsTotal": 33}]):
+        for index, counters in enumerate(
+            [
+                {"slotsBusy": None},
+                {"slotsTotal": None},
+                {"slotsBusy": True},
+                {"slotsBusy": 0.5},
+                {"slotsBusy": -1},
+                {"slotsTotal": 0},
+                {"slotsBusy": 3, "slotsTotal": 2},
+                {"slotsBusy": "0"},
+                {"slotsTotal": "2"},
+                {"slotsTotal": False},
+                {"slotsTotal": 33},
+            ]
+        ):
             data = snapshot()
             for lane in data["windowsWorker"]["lanes"].values():
                 lane.update(counters)
@@ -227,8 +245,9 @@ class TraySummaryTest(unittest.TestCase):
             for lane in data["windowsWorker"]["lanes"].values():
                 lane["status"] = status
             add(f"lane-status-{index}", data)
-        for index, sampled in enumerate([NOW - 6, NOW + 1, None, True, False, "1700000000", "bad", [],
-                                         {}, *SPECIAL_NUMBERS]):
+        for index, sampled in enumerate(
+            [NOW - 6, NOW + 1, None, True, False, "1700000000", "bad", [], {}, *SPECIAL_NUMBERS]
+        ):
             data = snapshot()
             data["sampledAt"] = sampled
             add(f"sample-time-{index}", data)
@@ -259,8 +278,16 @@ class TraySummaryTest(unittest.TestCase):
             data = copy.deepcopy(busy)
             data["pcGpus"] = [{"utilizationPercent": value}, {"utilizationPercent": 20}]
             add(f"gpu-invalid-{index}", data)
-        for index, memory in enumerate([None, [], "bad", {}, {"level": "unknown", "availablePercent": 50},
-                                         {"level": "unreported", "availablePercent": 50}]):
+        for index, memory in enumerate(
+            [
+                None,
+                [],
+                "bad",
+                {},
+                {"level": "unknown", "availablePercent": 50},
+                {"level": "unreported", "availablePercent": 50},
+            ]
+        ):
             data = snapshot()
             data["memory"] = memory
             add(f"memory-unknown-{index}", data)
@@ -285,11 +312,20 @@ class TraySummaryTest(unittest.TestCase):
         unanswered = snapshot()
         unanswered["macPeer"] = {"state": "unreachable", "ageSeconds": 0}
         add("mac-unanswered", unanswered)
-        for index, data in enumerate([None, [], "bad", {}, {"sampledAt": NOW},
-                                      {**snapshot(), "host": "mac"}, {**snapshot(), "schemaVersion": 2},
-                                      {**snapshot(), "schemaVersion": True},
-                                      {**snapshot(), "windowsWorker": "bad"},
-                                      {**snapshot(), "windowsWorker": {"lanes": []}}]):
+        for index, data in enumerate(
+            [
+                None,
+                [],
+                "bad",
+                {},
+                {"sampledAt": NOW},
+                {**snapshot(), "host": "mac"},
+                {**snapshot(), "schemaVersion": 2},
+                {**snapshot(), "schemaVersion": True},
+                {**snapshot(), "windowsWorker": "bad"},
+                {**snapshot(), "windowsWorker": {"lanes": []}},
+            ]
+        ):
             add(f"malformed-{index}", data)
         partial = snapshot()
         del partial["windowsWorker"]["lanes"]["deep"]
@@ -335,9 +371,16 @@ class TraySummaryTest(unittest.TestCase):
             lane["slotsBusy"] = {"__decimal": "32.0000000000000000000000000000"}
             lane["slotsTotal"] = {"__decimal": "32.0000000000000000000000000000"}
         tooltip("tooltip-busy-scaled-decimal", scaled_busy)
-        cls.tooltip_states = {"idle": "idle", "busy": "32/32", "identity_mismatch": "WRONG MODEL",
-                              "loading": "loading", "slots_unknown": "up ?", "stale": "stale",
-                              "unreachable": "no answer", "unknown": "?"}
+        cls.tooltip_states = {
+            "idle": "idle",
+            "busy": "32/32",
+            "identity_mismatch": "WRONG MODEL",
+            "loading": "loading",
+            "slots_unknown": "up ?",
+            "stale": "stale",
+            "unreachable": "no answer",
+            "unknown": "?",
+        }
         cls.tooltip_peers = {"linked": "Mac reported", "reachable": "Mac answers", "unreachable": "Mac no answer"}
         for fast in cls.tooltip_states:
             for deep in cls.tooltip_states:
@@ -356,8 +399,7 @@ class TraySummaryTest(unittest.TestCase):
             data = copy.deepcopy(next(case["snapshot"] for case in cls.cases if case["name"] == name))
             tooltip(f"tooltip-neutral-{name}", data)
 
-        failed_source = {"id": "share-publish", "outcome": "failed", "ageSeconds": None,
-                         "state": "unavailable"}
+        failed_source = {"id": "share-publish", "outcome": "failed", "ageSeconds": None, "state": "unavailable"}
         share_idle = copy.deepcopy(reported)
         share_idle["sources"] = [copy.deepcopy(failed_source)]
         tooltip("share-failed-idle", share_idle)
@@ -391,8 +433,13 @@ class TraySummaryTest(unittest.TestCase):
         # Failed publisher rows intentionally have no source-specific age: only
         # the overall snapshot must be current before claiming this failure.
         invalid_sources = [
-            None, [], "share-publish", copy.deepcopy(failed_source),
-            [None], ["share-publish"], [[copy.deepcopy(failed_source)]],
+            None,
+            [],
+            "share-publish",
+            copy.deepcopy(failed_source),
+            [None],
+            ["share-publish"],
+            [[copy.deepcopy(failed_source)]],
             [{"id": "other-source", "outcome": "failed"}],
             [{"id": "SHARE-PUBLISH", "outcome": "failed"}],
             [{"id": ["share-publish"], "outcome": "failed"}],
@@ -402,39 +449,82 @@ class TraySummaryTest(unittest.TestCase):
             [{"outcome": "failed"}],
             [{"id": "share-publish"}],
         ]
-        for outcome in ["ok", "pending", "FAILED", " failed", "failed ", None, True,
-                        False, 1, [], ["failed"], {"value": "failed"}]:
+        for outcome in [
+            "ok",
+            "pending",
+            "FAILED",
+            " failed",
+            "failed ",
+            None,
+            True,
+            False,
+            1,
+            [],
+            ["failed"],
+            {"value": "failed"},
+        ]:
             invalid_sources.append([{"id": "share-publish", "outcome": outcome}])
-        for duplicate in [{"id": "share-publish", "outcome": "ok"},
-                          copy.deepcopy(failed_source),
-                          {"id": "share-publish", "outcome": ["failed"]}]:
+        for duplicate in [
+            {"id": "share-publish", "outcome": "ok"},
+            copy.deepcopy(failed_source),
+            {"id": "share-publish", "outcome": ["failed"]},
+        ]:
             invalid_sources.append([copy.deepcopy(failed_source), duplicate])
         for index, sources in enumerate(invalid_sources):
             data = copy.deepcopy(reported)
             data["sources"] = sources
             tooltip(f"share-unknown-{index}", data)
         tooltip("share-unknown-missing", copy.deepcopy(reported))
-        cls.cases.append({"name": "format-priority-parts", "kind": "format", "message": "Full menu text",
-                          "parts": ["fast idle", "deep idle", "Mac reported", "RAM " + "x" * 100, "GPU 20%"]})
+        cls.cases.append(
+            {
+                "name": "format-priority-parts",
+                "kind": "format",
+                "message": "Full menu text",
+                "parts": ["fast idle", "deep idle", "Mac reported", "RAM " + "x" * 100, "GPU 20%"],
+            }
+        )
         for index, value in enumerate([0, 1, -1, 0.5, None, True, False, "0", "3.5", [], {}, *SPECIAL_NUMBERS]):
             cls.cases.append({"name": f"finite-{index}", "kind": "finite", "value": value})
         for size in [0, 1, 55, 56, 57, 1000]:
             cls.cases.append({"name": f"format-{size}", "kind": "format", "message": "x" * size})
-        cls.cases.extend([
-            {"name": "network-failure", "kind": "status", "url": "http://127.0.0.1:8767/", "fail": True},
-            {"name": "not-started", "kind": "status", "url": None, "fail": True, "lastError": "Fixture startup error"},
-            {"name": "observer-stop", "kind": "lifecycle", "action": "stop"},
-            {"name": "observer-restart-missing-python", "kind": "lifecycle", "action": "missing-python"},
-            {"name": "observer-restart-success", "kind": "lifecycle", "action": "success", "snapshot": snapshot()},
-        ])
+        cls.cases.extend(
+            [
+                {"name": "network-failure", "kind": "status", "url": "http://127.0.0.1:8767/", "fail": True},
+                {
+                    "name": "not-started",
+                    "kind": "status",
+                    "url": None,
+                    "fail": True,
+                    "lastError": "Fixture startup error",
+                },
+                {"name": "observer-stop", "kind": "lifecycle", "action": "stop"},
+                {"name": "observer-restart-missing-python", "kind": "lifecycle", "action": "missing-python"},
+                {"name": "observer-restart-success", "kind": "lifecycle", "action": "success", "snapshot": snapshot()},
+            ]
+        )
         with tempfile.TemporaryDirectory() as tmp:
             runner = Path(tmp) / "tray-helper-tests.ps1"
             cases = Path(tmp) / "cases.json"
             runner.write_text(RUNNER, encoding="ascii")
             cases.write_text(json.dumps({"cases": cls.cases}), encoding="ascii")
-            result = subprocess.run([str(POWERSHELL), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                                     "-File", str(runner), "-TraySource", str(SCRIPT), "-CasesPath", str(cases)],
-                                    capture_output=True, text=True, timeout=30)
+            result = subprocess.run(
+                [
+                    str(POWERSHELL),
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(runner),
+                    "-TraySource",
+                    str(SCRIPT),
+                    "-CasesPath",
+                    str(cases),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
         if result.returncode:
             raise AssertionError(f"headless PowerShell runner failed: {result.stderr}")
         response = json.loads(result.stdout)
@@ -539,8 +629,7 @@ class TraySummaryTest(unittest.TestCase):
         self.assertNotIn("deep idle", summary["text"])
 
     def test_optional_container_shapes_cannot_create_false_readings(self):
-        for name, omitted in [("shape-memory-array", "RAM"), ("shape-peer-array", "Mac "),
-                              ("shape-gpu-object", "GPU")]:
+        for name, omitted in [("shape-memory-array", "RAM"), ("shape-peer-array", "Mac "), ("shape-gpu-object", "GPU")]:
             with self.subTest(case=name):
                 summary = self.result(name)
                 self.assertEqual(summary["tone"], "ok")
@@ -592,8 +681,7 @@ class TraySummaryTest(unittest.TestCase):
         result = self.result("tooltip-busy-scaled-decimal")
         self.assertEqual(result["tone"], "live")
         self.assertLessEqual(len(result["tooltip"]), 63)
-        self.assertEqual(result["tooltip"].split(" | ")[:4],
-                         ["AGIW", "fast 32/32", "deep 32/32", "Mac reported"])
+        self.assertEqual(result["tooltip"].split(" | ")[:4], ["AGIW", "fast 32/32", "deep 32/32", "Mac reported"])
         self.assertIn("fast 32/32", result["menuText"])
         self.assertIn("deep 32/32 cpu 100%", result["menuText"])
 
@@ -604,8 +692,10 @@ class TraySummaryTest(unittest.TestCase):
                     with self.subTest(fast=fast, deep=deep, peer=peer_state):
                         result = self.result(f"tooltip-states-{fast}-{deep}-{peer_state}")
                         self.assertLessEqual(len(result["tooltip"]), 63)
-                        self.assertEqual(result["tooltip"].split(" | ")[:4],
-                                         ["AGIW", f"fast {fast_label}", f"deep {deep_label}", peer_label])
+                        self.assertEqual(
+                            result["tooltip"].split(" | ")[:4],
+                            ["AGIW", f"fast {fast_label}", f"deep {deep_label}", peer_label],
+                        )
                         self.assertNotIn("...", result["tooltip"])
 
     def test_tooltip_does_not_promote_invalid_or_expired_optional_evidence(self):
@@ -634,8 +724,7 @@ class TraySummaryTest(unittest.TestCase):
                 self.assertTrue(result["menuText"].endswith("Mac reported | Share publish failed"))
                 self.assertIn("GPU 2/0%", result["menuText"])
                 self.assertIn("RAM 48% free", result["menuText"])
-                self.assertEqual(result["tooltip"],
-                                 "AGIW | fast idle | deep idle | Mac reported | Share failed")
+                self.assertEqual(result["tooltip"], "AGIW | fast idle | deep idle | Mac reported | Share failed")
                 self.assertLessEqual(len(result["tooltip"]), 63)
 
     def test_publish_failure_preserves_busy_blue_and_full_menu_cpu(self):
@@ -643,8 +732,7 @@ class TraySummaryTest(unittest.TestCase):
         self.assertEqual(result["tone"], "live")
         self.assertIn("deep 32/32 cpu 100%", result["menuText"])
         self.assertTrue(result["menuText"].endswith("Mac reported | Share publish failed"))
-        self.assertEqual(result["tooltip"],
-                         "AGIW | fast 32/32 | deep 32/32 | Mac reported | Share failed")
+        self.assertEqual(result["tooltip"], "AGIW | fast 32/32 | deep 32/32 | Mac reported | Share failed")
         self.assertLessEqual(len(result["tooltip"]), 63)
 
     def test_stale_busy_lanes_do_not_hide_a_current_publish_failure(self):
@@ -653,8 +741,7 @@ class TraySummaryTest(unittest.TestCase):
         self.assertIn("fast stale | deep stale", result["menuText"])
         self.assertNotIn("32/32", result["menuText"])
         self.assertIn("Share publish failed", result["menuText"])
-        self.assertEqual(result["tooltip"],
-                         "AGIW | fast stale | deep stale | Mac reported | Share failed")
+        self.assertEqual(result["tooltip"], "AGIW | fast stale | deep stale | Mac reported | Share failed")
 
     def test_publish_failure_and_memory_pressure_keep_both_messages(self):
         for name in self.group("share-failed-memory-"):
@@ -663,8 +750,7 @@ class TraySummaryTest(unittest.TestCase):
                 self.assertEqual(result["tone"], "warn")
                 self.assertIn("RAM 10% free", result["menuText"])
                 self.assertTrue(result["menuText"].endswith("Mac answers | Share publish failed"))
-                self.assertEqual(result["tooltip"],
-                                 "AGIW | fast idle | deep idle | Mac answers | Share failed")
+                self.assertEqual(result["tooltip"], "AGIW | fast idle | deep idle | Mac answers | Share failed")
                 self.assertLessEqual(len(result["tooltip"]), 63)
 
     def test_publish_failure_preserves_known_sibling_and_complete_long_lane_mac_tokens(self):
@@ -676,8 +762,7 @@ class TraySummaryTest(unittest.TestCase):
         long_labels = self.result("share-failed-long-labels")
         self.assertEqual(long_labels["tone"], "warn")
         self.assertTrue(long_labels["menuText"].endswith("Mac reported | Share publish failed"))
-        self.assertEqual(long_labels["tooltip"],
-                         "AGIW | fast WRONG MODEL | deep WRONG MODEL | Mac reported")
+        self.assertEqual(long_labels["tooltip"], "AGIW | fast WRONG MODEL | deep WRONG MODEL | Mac reported")
         self.assertNotIn("...", long_labels["tooltip"])
         self.assertLessEqual(len(long_labels["tooltip"]), 63)
 
