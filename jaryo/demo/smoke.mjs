@@ -208,34 +208,56 @@ async function main() {
         layout: root.querySelector('[data-gl-layout="mixed"]').getAttribute('aria-pressed'),
       };
     })()`);
-    if (gpuKeys.pressed !== 'true' || gpuKeys.states.some((state) => state !== 'answering') || gpuKeys.labels.some((label) => label !== 'Answering')) fail('GPU Link keyboard and synchronization', gpuKeys);
+    if (gpuKeys.pressed !== 'true' || gpuKeys.states.some((state) => state !== 'answering') || gpuKeys.labels.some((label) => label !== 'A · breathing')) fail('GPU Link keyboard and synchronization', gpuKeys);
     else pass('GPU Link keyboard and synchronization', gpuKeys);
 
     const frame = page.locator('[data-gl-frame]').first();
-    await page.waitForFunction(() => {
-      const frame = document.querySelector('[data-gl-frame]');
-      return Number.parseFloat(getComputedStyle(frame).getPropertyValue('--jk-frame-angle')) > 10;
-    });
     const animated = await frame.evaluate(async (element) => {
-      const before = getComputedStyle(element).getPropertyValue('--jk-frame-angle');
-      document.querySelector('[data-gl-state="paused"]').click();
-      getComputedStyle(element).animationPlayState;
-      await Promise.all(element.getAnimations().map((animation) => animation.ready));
       const css = getComputedStyle(element);
-      return { before, angle: css.getPropertyValue('--jk-frame-angle'), split: css.getPropertyValue('--jk-frame-white'), motion: css.animationPlayState, duration: css.animationDuration };
+      const timing = [css.animationDuration, css.animationTimingFunction, css.animationIterationCount];
+      const animations = element.getAnimations();
+      if (animations.length !== 1) return { timing, count: animations.length };
+      const [animation] = animations;
+      animation.pause();
+      await animation.ready;
+      const samples = [0, 1400, 2800].map((time) => {
+        animation.currentTime = time;
+        return css.boxShadow;
+      });
+      animation.cancel();
+      return { timing, samples };
     });
-    await sleep(100);
-    const frozen = await frame.evaluate((element) => getComputedStyle(element).getPropertyValue('--jk-frame-angle'));
-    if (animated.angle !== frozen || Math.abs(parseFloat(animated.before) - parseFloat(animated.angle)) > 20 || animated.split !== '60%' ||
-        animated.motion !== 'paused, paused' || animated.duration !== '0.3s, 2.4s') fail('GPU Link frame freezes mid-turn', { animated, frozen });
-    else pass('GPU Link frame freezes mid-turn', { animated, frozen });
+    const bright = 'rgba(255, 255, 255, 0.95)';
+    const dim = 'rgba(255, 255, 255, 0.5)';
+    const stroke = (color, width) => `${color} 0px 0px 0px ${width}px inset`;
+    const expectedAnimation = {
+      timing: ['2.8s', 'ease-in-out', 'infinite'],
+      samples: [stroke(bright, 1.5), stroke(dim, 1.5), stroke(bright, 1.5)],
+    };
+    if (JSON.stringify(animated) !== JSON.stringify(expectedAnimation)) fail('GPU Link white breathing outline', animated);
+    else pass('GPU Link white breathing outline', animated);
+
+    const staticFrames = await frame.evaluate((element) => ['paused', 'idle', 'done', 'error'].map((state) => {
+      document.querySelector(`[data-gl-state="${state}"]`).click();
+      const css = getComputedStyle(element);
+      const mark = element.querySelector('.jk-state-frame-mark');
+      return [css.boxShadow, css.outlineStyle, css.outlineColor, css.animationName, mark.textContent, getComputedStyle(mark).color];
+    }));
+    const expectedStatic = [
+      ['none', 'dashed', bright, 'none', '‖', 'rgb(255, 255, 255)'],
+      [stroke(dim, 0.75), 'none', 'rgb(255, 255, 255)', 'none', '', 'rgb(255, 255, 255)'],
+      [stroke('rgb(0, 122, 54)', 4), 'none', 'rgb(255, 255, 255)', 'none', '✓', 'rgb(255, 255, 255)'],
+      [stroke('rgb(181, 34, 34)', 4), 'none', 'rgb(255, 255, 255)', 'none', '✕', 'rgb(255, 255, 255)'],
+    ];
+    if (JSON.stringify(staticFrames) !== JSON.stringify(expectedStatic)) fail('GPU Link static outlines and marks', staticFrames);
+    else pass('GPU Link static outlines and marks', staticFrames);
 
     await page.emulateMedia({ forcedColors: 'active' });
     const forcedFrames = await frame.evaluate((element) => ['paused', 'done', 'error'].map((state) => {
       document.querySelector(`[data-gl-state="${state}"]`).click();
       const css = getComputedStyle(element);
       const mark = element.querySelector('.jk-state-frame-mark');
-      return [css.borderTopStyle, css.animationName, mark.textContent, getComputedStyle(mark).color !== getComputedStyle(mark).backgroundColor];
+      return [css.outlineStyle, css.animationName, mark.textContent, getComputedStyle(mark).color !== getComputedStyle(mark).backgroundColor];
     }));
     if (JSON.stringify(forcedFrames) !== JSON.stringify([['dashed', 'none', '‖', true], ['solid', 'none', '✓', true], ['solid', 'none', '✕', true]])) fail('GPU Link forced colors', forcedFrames);
     else pass('GPU Link forced colors', forcedFrames);
@@ -295,8 +317,11 @@ async function main() {
     else pass('reduced motion', motion);
     await cdp.evaluate(`document.querySelector('[data-gl-state="answering"]').click()`);
     await waitFor(cdp, `document.querySelector('[data-gl-frame][data-state="answering"]')`);
-    const gpuMotion = await cdp.evaluate(`getComputedStyle(document.querySelector('[data-gl-frame][data-state="answering"]')).animationName`);
-    if (gpuMotion !== 'none') fail('GPU Link reduced motion', gpuMotion);
+    const gpuMotion = await frame.evaluate((element) => {
+      const css = getComputedStyle(element);
+      return { animation: css.animationName, outline: css.boxShadow };
+    });
+    if (gpuMotion.animation !== 'none' || gpuMotion.outline !== stroke(bright, 1.5)) fail('GPU Link reduced motion', gpuMotion);
     else pass('GPU Link reduced motion', gpuMotion);
 
     let axeSource;

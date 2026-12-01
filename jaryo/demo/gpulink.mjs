@@ -36,6 +36,7 @@ export function deriveGpuLinkView(state) {
   const transport = state.status === 'paused' ? 'paused' : state.transport;
   return Object.freeze({
     status: state.status,
+    frameLabel: state.status === 'answering' ? 'A · breathing' : state.status[0].toUpperCase() + state.status.slice(1),
     frameState: state.status === 'idle' ? 'queued' : state.status,
     transport,
     bandLabel: transport === 'paused' ? 'Paused' : 'Connected',
@@ -72,8 +73,8 @@ export function mountGpuLink(root = document.querySelector('[data-gpulink]')) {
     for (const button of buttons) {
       button.setAttribute('aria-pressed', String(button.dataset.glState === state.status));
     }
-    renderGpuLinkView(root, state);
-    if (status) status.textContent = `Current state: ${state.status[0].toUpperCase()}${state.status.slice(1)}`;
+    const view = renderGpuLinkView(root, state);
+    if (status) status.textContent = `Current state: ${view.frameLabel}`;
     if (askButton) askButton.disabled = state.status === 'answering';
     if (stopButton) stopButton.disabled = state.status !== 'answering';
     root.dataset.state = state.status;
