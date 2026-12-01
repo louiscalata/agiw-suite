@@ -82,6 +82,18 @@ class SuiteMonitorTests(unittest.TestCase):
         self.assertNotIn("user@example.com", json.dumps(result))
         self.assertEqual(result["pipeline"]["order"], suite_monitor.DEFAULT_ORDER)
 
+    def test_malformed_pipeline_order_falls_back_without_failing_collection(self):
+        with (
+            mock.patch.object(suite_monitor.suite_lanes_local, "collect_local_lanes", return_value=[]),
+            mock.patch.object(suite_monitor, "collect_tool_lanes", return_value=([], [], [])),
+            mock.patch.object(suite_monitor, "collect_frontier_lanes", return_value=([], [], [])),
+        ):
+            result = suite_monitor.collect_suite(
+                "2026-11-30T20:00:00Z",
+                {"pipeline": {"order": [1]}, "routes_ledger": "/nonexistent"},
+            )
+        self.assertEqual(result["pipeline"]["order"], suite_monitor.DEFAULT_ORDER)
+
     def test_server_route_schema(self):
         class Request:
             path = "/api/suite"
@@ -100,6 +112,30 @@ class SuiteMonitorTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(mime, "application/json")
         self.assertEqual(json.loads(body)["schema"], "agiw-suite-monitor/1")
+
+    def test_server_suite_route_survives_malformed_pipeline_order(self):
+        class Request:
+            path = "/api/suite"
+            headers = {"Host": "127.0.0.1:8765"}
+            server = type("Server", (), {"server_address": ("127.0.0.1", 8765)})()
+
+            def same_origin(self):
+                return True
+
+            def reply(self, status, payload, mime):
+                return status, payload, mime
+
+        with (
+            mock.patch.object(suite_monitor.suite_lanes_local, "collect_local_lanes", return_value=[]),
+            mock.patch.object(suite_monitor, "collect_tool_lanes", return_value=([], [], [])),
+            mock.patch.object(suite_monitor, "collect_frontier_lanes", return_value=([], [], [])),
+            mock.patch.object(suite_monitor, "load_config", return_value={"pipeline": {"order": [1]}}),
+            mock.patch.dict(suite_monitor._CACHE, {"at": 0.0, "value": None}),
+        ):
+            status, body, mime = server.Handler.do_GET(Request())
+        self.assertEqual(status, 200)
+        self.assertEqual(mime, "application/json")
+        self.assertEqual(json.loads(body)["pipeline"]["order"], suite_monitor.DEFAULT_ORDER)
 
     def test_route_cli_and_collector_merge_explicit_codex_and_jev(self):
         with tempfile.TemporaryDirectory() as tmp:
