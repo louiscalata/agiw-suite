@@ -27,6 +27,7 @@ PATH_PART = re.compile(r"[a-zA-Z0-9._-]+")
 DEVICE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", re.IGNORECASE)
 MANIFEST = "manifest.json"
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+MAX_EXTRACTED_BYTES = 64 * 1024 * 1024
 ROOT_ENTRIES = {MANIFEST, "package"}
 AT_FDCWD = -100
 RENAME_NOREPLACE = 1
@@ -189,6 +190,7 @@ def unpack(data: bytes, stage: pathlib.Path, manifest: dict) -> None:
     if len(data) != manifest["archive_bytes"] or digest(data) != manifest["archive_sha256"]:
         raise ValueError("Archive size or SHA-256 mismatch")
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        extracted = 0
         for member in archive:
             parts = path_parts(member.name)
             if parts[0] != "package" or not (member.isdir() or (len(parts) > 1 and member.isfile())):
@@ -199,9 +201,18 @@ def unpack(data: bytes, stage: pathlib.Path, manifest: dict) -> None:
                 continue
             if "/".join(parts[1:]) not in manifest["files"]:
                 raise ValueError(f"Unexpected archive file: {member.name!r}")
+            if member.size < 0 or member.size > MAX_EXTRACTED_BYTES - extracted:
+                raise ValueError(f"Extracted package exceeds {MAX_EXTRACTED_BYTES} bytes")
+            extracted += member.size
             target.parent.mkdir(parents=True, exist_ok=True)
             with archive.extractfile(member) as source, target.open("xb") as output:
-                shutil.copyfileobj(source, output)
+                remaining = member.size
+                while remaining:
+                    chunk = source.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise ValueError(f"Truncated archive file: {member.name!r}")
+                    output.write(chunk)
+                    remaining -= len(chunk)
             if member.mode & 0o111:
                 target.chmod(stat.S_IMODE(target.stat().st_mode) | (member.mode & 0o111))
 
