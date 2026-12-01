@@ -364,6 +364,26 @@ class DurableJournalTests(unittest.TestCase):
         self.assertTrue(control.read()["durableJournal"]["blocked"])
         self.assertEqual(self.journal.read()["phase"], "ready")
 
+    def test_zero_progress_write_never_publishes_pending(self):
+        self.provision()
+        real_write = os.write
+        writes = 0
+
+        def zero_once(fd, data):
+            nonlocal writes
+            writes += 1
+            if writes == 1:
+                return 0
+            return real_write(fd, data)
+
+        with patch("durable_model_journal.os.write", side_effect=zero_once):
+            with self.assertRaisesRegex(JournalError, "no progress"):
+                self.journal.begin(
+                    operation_id="d" * 32, action="unload", model_id=MODEL, model_key=MODEL, started_at=time.time()
+                )
+        self.assertEqual(self.journal.read()["phase"], "ready")
+        self.assertFalse(any(self.path.parent.glob(self.path.name + ".*.tmp")))
+
     def test_failed_final_write_leaves_pending_across_restart(self):
         self.provision()
         control = ModelControl(Store(), runner=lambda *_: None, journal_path=self.path)
