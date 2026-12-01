@@ -42,3 +42,4 @@ htmlcov/
 /.fix*-evidence/
 .venv/
 *.egg-info/
+/vendor/nisi.sync/

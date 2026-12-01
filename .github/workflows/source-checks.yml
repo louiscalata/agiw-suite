@@ -31,6 +31,8 @@ jobs:
         run: ruff check --output-format github .
       - name: Ruff format
         run: ruff format --check --diff .
+      - name: Check vendored Nisi
+        run: python -B scripts/vendor-sync.py check --dest vendor/nisi
 
   tests:
     name: monitor (${{ matrix.python }})
