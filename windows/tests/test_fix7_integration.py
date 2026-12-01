@@ -1,4 +1,5 @@
 """Fix pass 7: enrollment trust, process sampling and incomplete collector evidence."""
+
 import json
 import shutil
 import subprocess
@@ -27,16 +28,20 @@ class EnrollmentPermissions(unittest.TestCase):
         winsys._check_enrollment_permissions("S-1-5-18", [("S-1-15-3-65536-123", 0x100020, False)], "user", True)
 
     def test_untrusted_owner_or_writers_are_refused(self):
-        for owner, entries in (("other", []), ("user", None),
-                               ("user", [("other", 2, False)]), ("user", [("other", 2, True)])):
+        for owner, entries in (
+            ("other", []),
+            ("user", None),
+            ("user", [("other", 2, False)]),
+            ("user", [("other", 2, True)]),
+        ):
             with self.subTest(owner=owner, entries=entries), self.assertRaises(PermissionError):
                 winsys._check_enrollment_permissions(owner, entries, "user", True)
 
     def test_creator_owner_and_owner_rights_only_follow_trusted_ownership(self):
         for sid in ("S-1-3-4", "S-1-3-0"):
-            winsys._check_enrollment_permissions("user", [(sid, 0x1f01ff, sid == "S-1-3-0")], "user", True)
+            winsys._check_enrollment_permissions("user", [(sid, 0x1F01FF, sid == "S-1-3-0")], "user", True)
             with self.assertRaises(PermissionError):
-                winsys._check_enrollment_permissions("other", [(sid, 0x1f01ff, True)], "user", True)
+                winsys._check_enrollment_permissions("other", [(sid, 0x1F01FF, True)], "user", True)
 
     def test_ancestors_allow_siblings_but_not_replacing_the_path(self):
         winsys._check_enrollment_permissions("S-1-5-18", [("other", 2, False)], "user", False)
@@ -44,8 +49,10 @@ class EnrollmentPermissions(unittest.TestCase):
             winsys._check_enrollment_permissions("S-1-5-18", [("other", 0x40, False)], "user", False)
 
     def test_enrollment_refusal_is_logged_without_silently_parking(self):
-        with mock.patch.object(winsys, "_read_local_enrollment", side_effect=PermissionError("parent writable")), \
-                self.assertLogs("agiw_win.winsys", level="WARNING") as log:
+        with (
+            mock.patch.object(winsys, "_read_local_enrollment", side_effect=PermissionError("parent writable")),
+            self.assertLogs("agiw_win.winsys", level="WARNING") as log,
+        ):
             self.assertEqual(winsys.local_lane_identities(Path("unused")), {})
         self.assertIn("parent writable", log.output[0])
 
@@ -54,15 +61,17 @@ class EnrollmentPermissions(unittest.TestCase):
             path = Path(tmp) / "build.json"
             for ignored in ("[" * 65 + "0" + "]" * 65, "1e400"):
                 with self.subTest(ignored=ignored[:10]):
-                    path.write_text('{"extra":' + ignored + '}')
+                    path.write_text('{"extra":' + ignored + "}")
                     with self.assertRaises(ValueError):
                         buildinfo._read(path)
             path.write_text('{"schemaVersion":1,"schemaVersion":1}')
             with self.assertRaises(ValueError):
                 buildinfo._read(path)
-        raw = '{"schema":1,"lanes":{},"ignored":' + '[' * 65 + '0' + ']' * 65 + '}'
-        with mock.patch.object(winsys, "_read_local_enrollment", return_value=raw), \
-                self.assertLogs("agiw_win.winsys", level="WARNING") as log:
+        raw = '{"schema":1,"lanes":{},"ignored":' + "[" * 65 + "0" + "]" * 65 + "}"
+        with (
+            mock.patch.object(winsys, "_read_local_enrollment", return_value=raw),
+            self.assertLogs("agiw_win.winsys", level="WARNING") as log,
+        ):
             self.assertEqual(winsys.local_lane_identities(Path("unused")), {})
         self.assertIn("nested too deeply", log.output[0])
 
@@ -73,21 +82,44 @@ def tcp(state, local, port, remote, remote_port, pid):
 
 class OwnershipRechecks(unittest.TestCase):
     def test_ipv4_http_owner_is_not_the_ipv6_loopback_listener(self):
-        rows = [tcp(winsys.MIB_TCP_STATE_LISTEN, "::1", 1235, "::", 0, 200),
-                tcp(winsys.MIB_TCP_STATE_LISTEN, "0.0.0.0", 1235, "0.0.0.0", 0, 100)]
-        lp = winsys.LaneProcesses(table_fn=lambda: rows, info_fn=lambda pid: {
-            "pid": pid, "name": "llama-server.exe", "created": 1, "cpuTime": 0, "workingSetBytes": 1})
+        rows = [
+            tcp(winsys.MIB_TCP_STATE_LISTEN, "::1", 1235, "::", 0, 200),
+            tcp(winsys.MIB_TCP_STATE_LISTEN, "0.0.0.0", 1235, "0.0.0.0", 0, 100),
+        ]
+        lp = winsys.LaneProcesses(
+            table_fn=lambda: rows,
+            info_fn=lambda pid: {
+                "pid": pid,
+                "name": "llama-server.exe",
+                "created": 1,
+                "cpuTime": 0,
+                "workingSetBytes": 1,
+            },
+        )
         self.assertEqual(lp.sample({1235: "fast"})[0]["fast"]["pid"], 100)
         rows.pop()
         self.assertEqual(lp.sample({1235: "fast"})[0], {})
 
     def test_endpoint_rechecks_do_not_reset_cpu_or_other_lane_callers(self):
         now, cpu = [100.0], [0]
-        rows = [tcp(2, "127.0.0.1", 1235, "0.0.0.0", 0, 10), tcp(2, "127.0.0.1", 1236, "0.0.0.0", 0, 20),
-                tcp(5, "127.0.0.1", 1236, "127.0.0.1", 50000, 20), tcp(5, "127.0.0.1", 50000, "127.0.0.1", 1236, 30)]
-        lp = winsys.LaneProcesses(table_fn=lambda: rows, clock=lambda: now[0], cpus=1,
-                                 info_fn=lambda pid: {"pid": pid, "name": "llama-server.exe", "created": 1,
-                                                      "cpuTime": cpu[0], "workingSetBytes": 1})
+        rows = [
+            tcp(2, "127.0.0.1", 1235, "0.0.0.0", 0, 10),
+            tcp(2, "127.0.0.1", 1236, "0.0.0.0", 0, 20),
+            tcp(5, "127.0.0.1", 1236, "127.0.0.1", 50000, 20),
+            tcp(5, "127.0.0.1", 50000, "127.0.0.1", 1236, 30),
+        ]
+        lp = winsys.LaneProcesses(
+            table_fn=lambda: rows,
+            clock=lambda: now[0],
+            cpus=1,
+            info_fn=lambda pid: {
+                "pid": pid,
+                "name": "llama-server.exe",
+                "created": 1,
+                "cpuTime": cpu[0],
+                "workingSetBytes": 1,
+            },
+        )
         ports = {1235: "fast", 1236: "deep"}
         lp.sample(ports)
         before, callers_before = dict(lp._previous), dict(lp._first_seen)
@@ -114,9 +146,19 @@ class CollectorEvidence(unittest.TestCase):
                 processes = self.processes()
                 if not declared:
                     processes.sample.return_value = ({}, [], dict(safety.LIVE))
-                snapshot = self.collector(processes=processes, fetch=safety.CollectorSafety.fetch,
-                    adapters=[safety.ADAPTERS[0]], gpus=[{**safety.NVIDIA, "utilizationPercent": 92.0,
-                        "engineShares": [{"pid": 77, "percent": 92.0}], "engineSharesComplete": True}]).collect()
+                snapshot = self.collector(
+                    processes=processes,
+                    fetch=safety.CollectorSafety.fetch,
+                    adapters=[safety.ADAPTERS[0]],
+                    gpus=[
+                        {
+                            **safety.NVIDIA,
+                            "utilizationPercent": 92.0,
+                            "engineShares": [{"pid": 77, "percent": 92.0}],
+                            "engineSharesComplete": True,
+                        }
+                    ],
+                ).collect()
                 self.assertIsNone(snapshot["localCallers"])
                 self.assertTrue(all(lane["callers"] is None for lane in snapshot["lanes"]))
                 self.assertEqual(snapshot["handsOff"]["cause"], "unknown")
@@ -141,9 +183,21 @@ class CollectorEvidence(unittest.TestCase):
 
     def test_snapshot_inventory_history_outlives_activity(self):
         store = SnapshotStore()
-        data = {"sampledAt": 1000.0, "sources": [{"id": "llama-slots", "state": "live"}], "models": [
-            {"host": "windows", "id": "fast", "name": "Fast", "source": "llama-slots", "state": "idle",
-             "loaded": True, "ageSeconds": 8.0}]}
+        data = {
+            "sampledAt": 1000.0,
+            "sources": [{"id": "llama-slots", "state": "live"}],
+            "models": [
+                {
+                    "host": "windows",
+                    "id": "fast",
+                    "name": "Fast",
+                    "source": "llama-slots",
+                    "state": "idle",
+                    "loaded": True,
+                    "ageSeconds": 8.0,
+                }
+            ],
+        }
         store.publish(data)
         self.assertIs(store.read()["activityKnown"], False)
         self.assertEqual(store.read()["history"][-1]["loaded"], 1)
@@ -151,8 +205,12 @@ class CollectorEvidence(unittest.TestCase):
     def test_peer_refusal_and_config_failure_reach_mac_presence(self):
         source = {"reason": "report-refused", "refusalHosts": {"mac": "clock-ahead"}, "detail": "clock-ahead: 1"}
         self.assertEqual(collect.mac_from_presence([], "mac.local", peers_source=source)["reason"], "clock-ahead")
-        self.assertEqual(collect.mac_from_presence([], None, config_reason="config-unreadable")["reason"], "config-unreadable")
-        self.assertEqual(collect.mac_from_presence([], "mac", peers_source={"reason": "no-report"})["reason"], "no-report")
+        self.assertEqual(
+            collect.mac_from_presence([], None, config_reason="config-unreadable")["reason"], "config-unreadable"
+        )
+        self.assertEqual(
+            collect.mac_from_presence([], "mac", peers_source={"reason": "no-report"})["reason"], "no-report"
+        )
 
     def test_undeclared_inventory_stays_incomplete_through_mac_summary(self):
         snapshot = self.collector(processes=self.processes()).collect()
@@ -170,12 +228,20 @@ class CollectorEvidence(unittest.TestCase):
         snapshot = self.collector(processes=self.processes()).collect()
         summary = peer_feed._summary(probes.pc_status(snapshot), "share", snapshot["sampledAt"])
         module = (Path(__file__).resolve().parents[2] / "web/map-layout.mjs").as_uri()
-        script = ("import {pcReportView} from " + json.dumps(module) + ";"
-                  "let raw='';for await(const chunk of process.stdin)raw+=chunk;"
-                  "process.stdout.write(JSON.stringify(pcReportView(JSON.parse(raw),{feedFresh:true})));" )
+        script = (
+            "import {pcReportView} from " + json.dumps(module) + ";"
+            "let raw='';for await(const chunk of process.stdin)raw+=chunk;"
+            "process.stdout.write(JSON.stringify(pcReportView(JSON.parse(raw),{feedFresh:true})));"
+        )
         # Node's first start on a cold Windows runner can take longer than the render itself.
-        result = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script],
-                                input=json.dumps(summary), capture_output=True, text=True, check=True, timeout=30)
+        result = subprocess.run(
+            [shutil.which("node"), "--input-type=module", "-e", script],
+            input=json.dumps(summary),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
         view = json.loads(result.stdout)
         self.assertIn("unknown", view["words"].lower())
         self.assertNotIn("no model loaded", result.stdout.lower())

@@ -1,4 +1,5 @@
 """Dormant pairing-service reader: bounded local evidence, not a LAN or model action."""
+
 import copy
 import datetime as dt
 import io
@@ -23,12 +24,27 @@ def iso(at):
 
 
 def document():
-    return {"schemaVersion": 1, "protocol": "agiw-peer/2", "observedAt": iso(NOW),
-            "self": {"node": SELF, "name": "test-pc", "host": "windows"},
-            "peers": [{"node": PEER, "name": "test-mac", "host": "mac", "paired": True,
-                       "state": "connected", "status": {
-                           "schemaVersion": 1, "host": "mac", "observedAt": iso(NOW),
-                           "models": [{"id": "m", "loadedState": "loaded", "activity": "idle"}]}}]}
+    return {
+        "schemaVersion": 1,
+        "protocol": "agiw-peer/2",
+        "observedAt": iso(NOW),
+        "self": {"node": SELF, "name": "test-pc", "host": "windows"},
+        "peers": [
+            {
+                "node": PEER,
+                "name": "test-mac",
+                "host": "mac",
+                "paired": True,
+                "state": "connected",
+                "status": {
+                    "schemaVersion": 1,
+                    "host": "mac",
+                    "observedAt": iso(NOW),
+                    "models": [{"id": "m", "loadedState": "loaded", "activity": "idle"}],
+                },
+            }
+        ],
+    }
 
 
 class PeerLinkFixedPath(unittest.TestCase):
@@ -38,8 +54,9 @@ class PeerLinkFixedPath(unittest.TestCase):
             self.assertEqual(probes.peer_link_status_path(), base / "AGIW" / "peer-link" / "peers.json")
         with mock.patch.dict(os.environ), mock.patch.object(Path, "home", return_value=Path("C:/test-home")):
             os.environ.pop("LOCALAPPDATA", None)
-            self.assertEqual(probes.peer_link_status_path(),
-                             Path("C:/test-home/AppData/Local/AGIW/peer-link/peers.json"))
+            self.assertEqual(
+                probes.peer_link_status_path(), Path("C:/test-home/AppData/Local/AGIW/peer-link/peers.json")
+            )
 
 
 class PeerLinkReader(unittest.TestCase):
@@ -76,26 +93,56 @@ class PeerLinkReader(unittest.TestCase):
         status = peer["status"]
         status.update(secret="secret", gpus=["secret"])
         status["models"][0].update(prompt="secret", host="mac", path="secret", activity="busy")
-        status["components"] = [{"id": "nisi", "label": "Nisi", "state": "ready", "detail": "ok",
-                                 "pin": "123456", "lastJudgedAgeSeconds": 9},
-                                {"id": "secrets", "detail": "secret"}]
+        status["components"] = [
+            {
+                "id": "nisi",
+                "label": "Nisi",
+                "state": "ready",
+                "detail": "ok",
+                "pin": "123456",
+                "lastJudgedAgeSeconds": 9,
+            },
+            {"id": "secrets", "detail": "secret"},
+        ]
         rows, source = self.read(doc)
-        self.assertEqual(rows, [{"node": PEER, "name": "test-mac", "host": "mac", "paired": True,
-                                 "state": "connected", "status": {
-                                     "schemaVersion": 1, "host": "mac", "observedAt": iso(NOW),
-                                     "models": [{"id": "m", "loadedState": "loaded", "activity": "busy"}],
-                                     "components": [{"id": "nisi", "label": "Nisi", "state": "ready", "detail": "ok"}]}}])
+        self.assertEqual(
+            rows,
+            [
+                {
+                    "node": PEER,
+                    "name": "test-mac",
+                    "host": "mac",
+                    "paired": True,
+                    "state": "connected",
+                    "status": {
+                        "schemaVersion": 1,
+                        "host": "mac",
+                        "observedAt": iso(NOW),
+                        "models": [{"id": "m", "loadedState": "loaded", "activity": "busy"}],
+                        "components": [{"id": "nisi", "label": "Nisi", "state": "ready", "detail": "ok"}],
+                    },
+                }
+            ],
+        )
         self.assertEqual(source["state"], "live")
-        self.assertIn("Pairing service reports 1 paired, 1 connected (local pairing service file; not independently verified)",
-                      source["detail"])
+        self.assertIn(
+            "Pairing service reports 1 paired, 1 connected (local pairing service file; not independently verified)",
+            source["detail"],
+        )
         self.assertNotIn("authenticated", source["detail"])
         self.assertNotIn("secret", json.dumps((rows, source)))
         self.assertNotIn("123456", json.dumps((rows, source)))
 
     def test_bad_header_identity_or_root_is_unknown(self):
-        for changes in ({"schemaVersion": True}, {"schemaVersion": 2}, {"protocol": "agiw-peer/3"},
-                        {"peers": {}}, {"self": None}, {"self": {"host": "mac", "node": SELF}},
-                        {"self": {"host": "windows", "node": "invalid"}}):
+        for changes in (
+            {"schemaVersion": True},
+            {"schemaVersion": 2},
+            {"protocol": "agiw-peer/3"},
+            {"peers": {}},
+            {"self": None},
+            {"self": {"host": "mac", "node": SELF}},
+            {"self": {"host": "windows", "node": "invalid"}},
+        ):
             with self.subTest(changes=changes):
                 rows, source = self.read({**document(), **changes})
                 self.assertEqual(rows, [])
@@ -106,8 +153,14 @@ class PeerLinkReader(unittest.TestCase):
 
     def test_oversize_strict_json_and_deep_input_cannot_lose_a_sample(self):
         valid = json.dumps(document())
-        for raw in (valid + " " * probes.PEER_LINK_MAX_BYTES, "{", "[NaN]", "[Infinity]",
-                    '{"schemaVersion":1,"schemaVersion":2}', "[" * 2000 + "0" + "]" * 2000):
+        for raw in (
+            valid + " " * probes.PEER_LINK_MAX_BYTES,
+            "{",
+            "[NaN]",
+            "[Infinity]",
+            '{"schemaVersion":1,"schemaVersion":2}',
+            "[" * 2000 + "0" + "]" * 2000,
+        ):
             with self.subTest(size=len(raw)):
                 self.path.write_text(raw, encoding="utf-8")
                 rows, source = probes.read_peer_link(NOW, enabled=True)
@@ -129,8 +182,9 @@ class PeerLinkReader(unittest.TestCase):
             doc["observedAt"] = clock
             with self.subTest(clock=clock):
                 rows, source = self.read(doc)
-                self.assertEqual((rows[0]["state"], rows[0]["status"], source["state"]),
-                                 ("unknown", None, "unavailable"))
+                self.assertEqual(
+                    (rows[0]["state"], rows[0]["status"], source["state"]), ("unknown", None, "unavailable")
+                )
 
     def test_nested_clock_must_be_fresh_independently_of_the_outer_report(self):
         for age in (-2, 0, 30, -2.001, -5, 30.001, 60):
@@ -183,11 +237,15 @@ class PeerLinkReader(unittest.TestCase):
                 rows, source = self.read(doc)
                 self.assertEqual((rows[0]["state"], rows[0]["status"]), ("unknown", None))
                 self.assertIn("0 connected", source["detail"])
-        for changes in ({"schemaVersion": True}, {"host": "windows"}, {"models": {}},
-                        {"models": [{"id": "m", "loadedState": "busy"}]},
-                        {"models": [{"id": " ", "loadedState": "loaded"}]},
-                        {"models": [{"id": "m", "host": "windows", "loadedState": "loaded"}]},
-                        {"models": [{"id": "m", "loadedState": "loaded"}] * 33}):
+        for changes in (
+            {"schemaVersion": True},
+            {"host": "windows"},
+            {"models": {}},
+            {"models": [{"id": "m", "loadedState": "busy"}]},
+            {"models": [{"id": " ", "loadedState": "loaded"}]},
+            {"models": [{"id": "m", "host": "windows", "loadedState": "loaded"}]},
+            {"models": [{"id": "m", "loadedState": "loaded"}] * 33},
+        ):
             doc = document()
             doc["peers"][0]["status"].update(changes)
             with self.subTest(changes=changes):
@@ -239,27 +297,37 @@ class PeerLinkReader(unittest.TestCase):
         replacement = self.path.with_suffix(".new")
         replacement.write_text(json.dumps(doc), encoding="utf-8")
         os.replace(replacement, self.path)
-        self.assertEqual(probes.read_peer_link(NOW, enabled=True)[0][0]["status"]["models"][0]["loadedState"], "inactive")
+        self.assertEqual(
+            probes.read_peer_link(NOW, enabled=True)[0][0]["status"]["models"][0]["loadedState"], "inactive"
+        )
         rows, _source = probes.read_peer_link(NOW + 30.001, enabled=True)
         self.assertEqual((rows[0]["state"], rows[0]["status"]), ("unknown", None))
         self.assertEqual(self.read()[0][0]["state"], "connected")
 
     def test_a_platform_directory_symlink_does_not_void_the_report(self):
         ancestor = self.path.parent.parent
+
         def is_link(candidate):
             return Path(candidate) == ancestor
-        with mock.patch.object(probes, "is_link_or_junction", side_effect=is_link), \
-                mock.patch.object(probes, "_platform_directory_symlink", side_effect=lambda p: Path(p) == ancestor):
+
+        with (
+            mock.patch.object(probes, "is_link_or_junction", side_effect=is_link),
+            mock.patch.object(probes, "_platform_directory_symlink", side_effect=lambda p: Path(p) == ancestor),
+        ):
             rows, source = self.read()
         self.assertEqual(rows[0]["state"], "connected")
         self.assertEqual(source["state"], "live")
 
     def test_a_non_platform_ancestor_symlink_refuses_the_report(self):
         ancestor = self.path.parent.parent
+
         def is_link(candidate):
             return Path(candidate) == ancestor
-        with mock.patch.object(probes, "is_link_or_junction", side_effect=is_link), \
-                mock.patch.object(Path, "open") as opened:
+
+        with (
+            mock.patch.object(probes, "is_link_or_junction", side_effect=is_link),
+            mock.patch.object(Path, "open") as opened,
+        ):
             rows, source = probes.read_peer_link(NOW, enabled=True)
         self.assertEqual(rows, [])
         self.assertEqual(source["state"], "unavailable")
@@ -268,8 +336,11 @@ class PeerLinkReader(unittest.TestCase):
     def test_reparse_final_and_ancestor_or_redirected_handle_is_refused(self):
         self.read()
         for linked in (self.path, self.path.parent):
-            with self.subTest(linked=linked), mock.patch.object(probes, "is_link_or_junction", side_effect=lambda p: p == linked), \
-                    mock.patch.object(Path, "open") as opened:
+            with (
+                self.subTest(linked=linked),
+                mock.patch.object(probes, "is_link_or_junction", side_effect=lambda p: p == linked),
+                mock.patch.object(Path, "open") as opened,
+            ):
                 rows, source = probes.read_peer_link(NOW, enabled=True)
                 self.assertEqual(rows, [])
                 self.assertEqual(source["state"], "unavailable")
@@ -281,8 +352,11 @@ class PeerLinkReader(unittest.TestCase):
         config = self.path.with_name("config.json")
         for value in (None, False, 1, "true", True):
             config.write_text(json.dumps({"peerLinkReader": value}), encoding="utf-8")
-            with self.subTest(value=value), mock.patch.object(server, "Collector") as collector, \
-                    mock.patch("sys.stdout", new=io.StringIO()):
+            with (
+                self.subTest(value=value),
+                mock.patch.object(server, "Collector") as collector,
+                mock.patch("sys.stdout", new=io.StringIO()),
+            ):
                 collector.return_value.collect.return_value = {"host": "windows"}
                 server.main(["--once", "--no-lan", "--config", str(config)])
                 self.assertEqual(collector.call_args.kwargs["peer_link_reader"], value is True)

@@ -1,4 +1,5 @@
 """PDH ownership and structural checks, runnable without a Windows GPU."""
+
 import ast
 import ctypes
 import sys
@@ -48,9 +49,11 @@ class GpuLifecycle(unittest.TestCase):
 
     def test_query_is_closed_once_and_cleared(self):
         pdh = self.pdh()
-        with mock.patch.object(winsys, "IS_WINDOWS", True), \
-                mock.patch.object(ctypes, "windll", SimpleNamespace(pdh=pdh), create=True), \
-                mock.patch.object(winsys, "dxgi_adapters", return_value=[]):
+        with (
+            mock.patch.object(winsys, "IS_WINDOWS", True),
+            mock.patch.object(ctypes, "windll", SimpleNamespace(pdh=pdh), create=True),
+            mock.patch.object(winsys, "dxgi_adapters", return_value=[]),
+        ):
             counters = winsys.GpuCounters()
         self.assertEqual(counters.query.value, 42)
         counters.close()
@@ -61,8 +64,10 @@ class GpuLifecycle(unittest.TestCase):
 
     def test_failed_initialization_also_releases_the_query(self):
         pdh = self.pdh(add_result=1)
-        with mock.patch.object(winsys, "IS_WINDOWS", True), \
-                mock.patch.object(ctypes, "windll", SimpleNamespace(pdh=pdh), create=True):
+        with (
+            mock.patch.object(winsys, "IS_WINDOWS", True),
+            mock.patch.object(ctypes, "windll", SimpleNamespace(pdh=pdh), create=True),
+        ):
             with self.assertRaisesRegex(OSError, "counter unavailable"):
                 winsys.GpuCounters()
         pdh.PdhCloseQuery.assert_called_once()
@@ -108,18 +113,34 @@ class AttributionCompleteness(unittest.TestCase):
         self.assertEqual(row["utilizationPercent"], (winsys.ENGINE_SHARES_MAX + 1) * 3.0)
 
     def test_missing_or_invalid_process_attribution_is_incomplete(self):
-        for extra in (self.engine("unknown", 10.0), self.engine(0, 10.0), self.engine(200, float("nan")),
-                      ("unidentified engine", 10.0)):
+        for extra in (
+            self.engine("unknown", 10.0),
+            self.engine(0, 10.0),
+            self.engine(200, float("nan")),
+            ("unidentified engine", 10.0),
+        ):
             with self.subTest(extra=extra):
                 self.assertFalse(self.reading([self.engine(100, 90.0), extra])["engineSharesComplete"])
         self.assertFalse(self.reading([])["engineSharesComplete"])
 
     def test_listener_owner_is_known_only_after_valid_process_inspection(self):
-        table = [{"state": winsys.MIB_TCP_STATE_LISTEN, "local": "127.0.0.1", "localPort": 1235,
-                  "remote": "0.0.0.0", "remotePort": 0, "pid": 100}]
+        table = [
+            {
+                "state": winsys.MIB_TCP_STATE_LISTEN,
+                "local": "127.0.0.1",
+                "localPort": 1235,
+                "remote": "0.0.0.0",
+                "remotePort": 0,
+                "pid": 100,
+            }
+        ]
         base = {"pid": 100, "created": 1, "cpuTime": 0, "workingSetBytes": 1024}
-        for info, known in (({**base, "name": "llama-server.exe"}, True),
-                            ({**base, "name": "unknown"}, False), ({**base, "name": ""}, False), (None, False)):
+        for info, known in (
+            ({**base, "name": "llama-server.exe"}, True),
+            ({**base, "name": "unknown"}, False),
+            ({**base, "name": ""}, False),
+            (None, False),
+        ):
             with self.subTest(info=info):
                 reader = winsys.LaneProcesses(table_fn=lambda: table, info_fn=lambda _pid: info)
                 servers, _, _ = reader.sample({1235: "fast"})
@@ -127,8 +148,10 @@ class AttributionCompleteness(unittest.TestCase):
 
 
 class LoadCompleteness(unittest.TestCase):
-    ADAPTERS = [AttributionCompleteness.ADAPTER,
-                {**AttributionCompleteness.ADAPTER, "name": "Other GPU", "luid": "000000000000E2B5"}]
+    ADAPTERS = [
+        AttributionCompleteness.ADAPTER,
+        {**AttributionCompleteness.ADAPTER, "name": "Other GPU", "luid": "000000000000E2B5"},
+    ]
 
     def engine(self, value, luid="D1A4", index=0):
         return f"pid_100_luid_0x00000000_0x0000{luid}_phys_0_eng_{index}_engtype_Compute", value
@@ -145,29 +168,35 @@ class LoadCompleteness(unittest.TestCase):
         invalid.append(("pid_100_luid_0x00000000_0x0000D1A4_phys_0_malformed_engine", 3.0))
         for sample in invalid:
             with self.subTest(sample=sample):
-                rows = winsys.aggregate_gpu_counters([self.engine(3.0), sample, self.engine(2.0, luid="E2B5")],
-                                                     [], self.ADAPTERS)
+                rows = winsys.aggregate_gpu_counters(
+                    [self.engine(3.0), sample, self.engine(2.0, luid="E2B5")], [], self.ADAPTERS
+                )
                 self.assert_unknown(rows[0])
                 self.assertEqual(rows[1]["utilizationPercent"], 2.0)
 
     def test_unidentified_engine_sample_makes_every_adapter_unknown(self):
         for name in (None, "unknown instance"):
             with self.subTest(name=name):
-                rows = winsys.aggregate_gpu_counters([self.engine(3.0), self.engine(2.0, luid="E2B5"), (name, None)],
-                                                     [], self.ADAPTERS)
+                rows = winsys.aggregate_gpu_counters(
+                    [self.engine(3.0), self.engine(2.0, luid="E2B5"), (name, None)], [], self.ADAPTERS
+                )
                 for row in rows:
                     self.assert_unknown(row)
 
     def test_failed_memory_read_does_not_turn_valid_engine_load_unknown(self):
-        rows = winsys.aggregate_gpu_counters([self.engine(3.0)],
-                                             [("luid_0x00000000_0x0000D1A4_phys_0", None)], self.ADAPTERS[:1])
+        rows = winsys.aggregate_gpu_counters(
+            [self.engine(3.0)], [("luid_0x00000000_0x0000D1A4_phys_0", None)], self.ADAPTERS[:1]
+        )
         self.assertEqual(rows[0]["utilizationPercent"], 3.0)
         self.assertIsNone(rows[0]["memoryUsedMiB"])
 
     def test_invalid_pdh_item_status_is_preserved_and_prevents_clear(self):
         entries = (winsys._PdhItem * 2)()
         entries[0].szName, entries[0].FmtValue.doubleValue, entries[0].FmtValue.CStatus = (*self.engine(3.0), 0)
-        entries[1].szName, entries[1].FmtValue.doubleValue, entries[1].FmtValue.CStatus = (*self.engine(90.0, index=1), 0xC0000BBA)
+        entries[1].szName, entries[1].FmtValue.doubleValue, entries[1].FmtValue.CStatus = (
+            *self.engine(90.0, index=1),
+            0xC0000BBA,
+        )
 
         def read_array(_counter, _format, size, count, buffer):
             size._obj.value, count._obj.value = ctypes.sizeof(entries), len(entries)
@@ -185,6 +214,7 @@ class LoadCompleteness(unittest.TestCase):
     def test_array_query_and_read_failures_raise_instead_of_dropping_load(self):
         for fail_query in (True, False):
             with self.subTest(fail_query=fail_query):
+
                 def read_array(_counter, _format, size, count, buffer):
                     size._obj.value, count._obj.value = ctypes.sizeof(winsys._PdhItem), 1
                     return 0xC0000BBA if fail_query or buffer is not None else winsys.PDH_MORE_DATA
