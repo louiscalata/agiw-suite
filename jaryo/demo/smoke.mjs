@@ -214,7 +214,9 @@ async function main() {
           scroll: document.documentElement.scrollWidth,
           client: document.documentElement.clientWidth,
           stations: document.querySelectorAll('.jk-station').length,
-          title: document.getElementById('jk-pipeline-title').textContent
+          title: document.getElementById('jk-pipeline-title').textContent,
+          gpuViewports: document.querySelectorAll('[data-gl-viewport]').length,
+          gpuColumns: getComputedStyle(document.querySelector('.gl-previews')).gridTemplateColumns
         }))()`);
         const file = join(outDir, `after-${theme}-${name}.png`);
         await shot(cdp, file);
@@ -222,6 +224,10 @@ async function main() {
         if (overflow.scroll > overflow.client + 1) fail(`overflow ${theme} ${name}`, overflow);
         else pass(`overflow ${theme} ${name}`, overflow);
         if (overflow.title !== 'Sample lane' || overflow.stations !== 4) fail(`pipeline ${theme} ${name}`, overflow);
+        if (overflow.gpuViewports !== 3) fail(`GPU Link viewports ${theme} ${name}`, overflow);
+        else pass(`GPU Link viewports ${theme} ${name}`, overflow);
+        if (name === 'desktop' && overflow.gpuColumns.split(' ').length !== 3) fail(`GPU Link desktop columns ${theme}`, overflow);
+        if (name === 'narrow' && overflow.gpuColumns.split(' ').length !== 1) fail(`GPU Link narrow stack ${theme}`, overflow);
       }
       await prepare(cdp, 1280, 800, theme, 'no-preference');
       await openPage(cdp, `${report.url}?theme=${theme}`);
@@ -268,12 +274,30 @@ async function main() {
     if (keys.tab !== 'Blocked') fail('tab keys', keys);
     else pass('tab keys', keys);
 
+    const gpuKeys = await cdp.evaluate(`(() => {
+      const root = document.querySelector('[data-gpulink]');
+      const buttons = [...root.querySelectorAll('[data-gl-state]')];
+      buttons[0].focus();
+      buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      return {
+        pressed: root.querySelector('[data-gl-state="answering"]').getAttribute('aria-pressed'),
+        states: [...root.querySelectorAll('[data-gl-frame]')].map((frame) => frame.dataset.state),
+        labels: [...root.querySelectorAll('[data-gl-label]')].map((label) => label.textContent),
+      };
+    })()`);
+    if (gpuKeys.pressed !== 'true' || gpuKeys.states.some((state) => state !== 'answering') || gpuKeys.labels.some((label) => label !== 'Answering')) fail('GPU Link keyboard and synchronization', gpuKeys);
+    else pass('GPU Link keyboard and synchronization', gpuKeys);
+
     await prepare(cdp, 1280, 800, 'dark', 'reduce');
     await openPage(cdp, `${report.url}?theme=dark`);
     await waitFor(cdp, `document.querySelector('.jk-belt')`);
     const motion = await cdp.evaluate(`getComputedStyle(document.querySelector('.jk-belt')).animationName`);
     if (motion !== 'none') fail('reduced motion', motion);
     else pass('reduced motion', motion);
+    await cdp.evaluate(`document.querySelector('[data-gl-state="answering"]').click()`);
+    const gpuMotion = await cdp.evaluate(`getComputedStyle(document.querySelector('[data-gl-frame][data-state="answering"]'), '::after').animationName`);
+    if (gpuMotion !== 'none') fail('GPU Link reduced motion', gpuMotion);
+    else pass('GPU Link reduced motion', gpuMotion);
 
     let axeSource;
     try {
