@@ -10,6 +10,8 @@ import contextlib
 import copy
 import datetime as dt
 import http.client
+import importlib
+import importlib.util
 import io
 import json
 import os
@@ -25,6 +27,8 @@ from unittest import mock
 
 from windows.agiw_win import probes
 from windows.tests import test_probes_security as regressions
+
+SHARED_MODULES = ("machine_state", "speculative_telemetry")
 
 FOCUSED = (
     "windows.tests.test_probes_security",
@@ -50,20 +54,66 @@ FOCUSED = (
 )
 
 
-def load_source(source, label):
-    module = types.ModuleType("windows.agiw_win._" + label)
-    module.__package__ = "windows.agiw_win"
-    module.__file__ = probes.__file__
-    exec(compile(source, probes.__file__, "exec"), module.__dict__)
-    return module
+def baseline_sources(revision, root):
+    environment = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT") if key in os.environ}
+    environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1")
+
+    def git(*args):
+        return subprocess.check_output(["git", "--no-pager", "-C", str(root), *args], env=environment)
+
+    commit = git("rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").decode("ascii").strip()
+    shared = {}
+    for module in SHARED_MODULES:
+        name = f"{module}.py"
+        source = git("show", f"{commit}:{name}")
+        if source != (root / name).read_bytes():
+            raise ValueError(f"{name} differs between baseline {revision} and the working tree")
+        shared[name] = source
+    shared["peer_link.py"] = git("show", f"{commit}:peer_link.py")
+    tree = f"{commit}:windows/agiw_win"
+    names = git("ls-tree", "--name-only", "-z", tree).decode("utf-8").split("\0")
+    dependencies = {"__init__.py", "buildinfo.py", "jsonutil.py", "probes.py", "winsys.py"}
+    return shared, {
+        name: git("show", f"{tree}/{name}")
+        for name in names
+        if name in dependencies or (name.startswith("probes_") and name.endswith(".py"))
+    }
 
 
-def baseline_source(commit):
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
+@contextlib.contextmanager
+def load_baseline(revision):
     root = Path(probes.__file__).resolve().parents[2]
-    return subprocess.check_output(
-        ["git", "-C", str(root), "show", commit + ":windows/agiw_win/probes.py"], env=environment, text=True
-    )
+    shared, sources = baseline_sources(revision, root)
+    with tempfile.TemporaryDirectory(prefix="_agiw_probe_baseline_") as directory:
+        scratch = Path(directory).resolve()
+        package = scratch / scratch.name
+        package.mkdir()
+        for name, source in shared.items():
+            (scratch / name).write_bytes(source)
+        for name, source in sources.items():
+            (package / name).write_bytes(source)
+        original_shared = {name: sys.modules[name] for name in SHARED_MODULES if name in sys.modules}
+        try:
+            for name in SHARED_MODULES:
+                load_file_module(name, scratch / f"{name}.py")
+            load_file_module(package.name, package / "__init__.py")
+            yield importlib.import_module(f"{package.name}.probes")
+        finally:
+            for name in SHARED_MODULES:
+                sys.modules.pop(name, None)
+            sys.modules.update(original_shared)
+            for name in tuple(sys.modules):
+                if name == package.name or name.startswith(f"{package.name}."):
+                    del sys.modules[name]
+            if str(scratch) in sys.path:
+                sys.path.remove(str(scratch))
+
+
+def load_file_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
 
 
 def run_tests(names, module=None):
@@ -89,115 +139,157 @@ def mutation_specs():
     share = "UnverifiedShareEvidence.test_unsigned_health_cannot_promote_machine"
     coverage = "PeerLinkCoverage.test_truncated_list_qualifies_counts"
     return (
-        ("retain-response-socket", "response_socket = conn.sock", "response_socket = None", deadline),
-        ("use-detached-socket", "sock = response_socket", "sock = None", deadline),
-        ("interrupt-read-direction", "sock.shutdown(socket.SHUT_RDWR)", "sock.shutdown(socket.SHUT_WR)", deadline),
-        ("deadline-budget", "threading.Timer(2 * timeout, expire)", "threading.Timer(timeout, expire)", deadline),
-        ("cancel-deadline", "timer.cancel()", "pass", deadline),
         (
+            probes.http_get_json,
+            "retain-response-socket",
+            "response_socket = conn.sock",
+            "response_socket = None",
+            deadline,
+        ),
+        (probes.http_get_json, "use-detached-socket", "sock = response_socket", "sock = None", deadline),
+        (
+            probes.http_get_json,
+            "interrupt-read-direction",
+            "sock.shutdown(socket.SHUT_RDWR)",
+            "sock.shutdown(socket.SHUT_WR)",
+            deadline,
+        ),
+        (
+            probes.http_get_json,
+            "deadline-budget",
+            "threading.Timer(2 * timeout, expire)",
+            "threading.Timer(timeout, expire)",
+            deadline,
+        ),
+        (probes.http_get_json, "cancel-deadline", "timer.cancel()", "pass", deadline),
+        (
+            probes.http_get_json,
             "close-response",
             "            response.close()",
             "            pass",
             "DetachedResponseDeadline.test_detached_response_closed_after_success",
         ),
         (
+            probes._legacy_mac_status,
             "normalize-naive-utc",
             "observed_at = observed_at.replace(tzinfo=dt.timezone.utc)",
             "observed_at = observed_at",
             "LegacyTimestampRegressions.test_naive_timestamp_is_utc_even_when_local_clock_differs",
         ),
         (
+            probes._legacy_mac_status,
             "utc-offset",
             "observed_at = observed_at.replace(tzinfo=dt.timezone.utc)",
             "observed_at = observed_at.replace(tzinfo=dt.timezone(dt.timedelta(hours=1)))",
             "LegacyTimestampRegressions.test_naive_timestamp_is_utc_even_when_local_clock_differs",
         ),
         (
+            probes.top_processes,
             "enumeration-failure",
             'raise OSError("EnumProcesses failed")',
             "return []",
             "ProcessEnumerationRegressions.test_enum_failure_raises_instead_of_empty",
         ),
         (
+            probes.top_processes,
             "enumeration-success",
             "if not psapi.EnumProcesses(ctypes.byref(pids), ctypes.sizeof(pids), ctypes.byref(needed)):",
             "if psapi.EnumProcesses(ctypes.byref(pids), ctypes.sizeof(pids), ctypes.byref(needed)):",
             "ProcessEnumerationRegressions.test_successful_empty_enumeration_remains_known",
         ),
         (
+            probes.memory_block,
             "consumer-uncertainty",
             "                consumers_known = False",
             "                consumers_known = True",
             "ProcessEnumerationRegressions.test_enum_failure_keeps_consumers_unknown",
         ),
         (
+            probes._snapshot_machine_evidence,
             "clear-busy-count",
             "machine.update(busyCount=None, promptTokensPerSecond=None, generationTokensPerSecond=None)",
             "machine.update(busyCount=0, promptTokensPerSecond=None, generationTokensPerSecond=None)",
             slots,
         ),
         (
+            probes._snapshot_machine_evidence,
             "clear-prompt-rate",
             "machine.update(busyCount=None, promptTokensPerSecond=None, generationTokensPerSecond=None)",
             "machine.update(busyCount=None, promptTokensPerSecond=12, generationTokensPerSecond=None)",
             slots,
         ),
         (
+            probes._snapshot_machine_evidence,
             "clear-generation-rate",
             "machine.update(busyCount=None, promptTokensPerSecond=None, generationTokensPerSecond=None)",
             "machine.update(busyCount=None, promptTokensPerSecond=None, generationTokensPerSecond=8)",
             slots,
         ),
         (
+            probes._snapshot_machine_evidence,
             "preserve-known-zero",
             "            if not activity:\n                machine.update",
             "            if activity:\n                machine.update",
             "MachineActivityEvidence.test_current_slots_preserve_known_zero",
         ),
         (
+            probes._peer_machine,
             "unverified-positive-health",
             'state == "up" and record.get("verified") is not True',
             "False",
             share,
         ),
         (
+            probes._peer_machine,
             "verification-requires-boolean",
             'state == "up" and record.get("verified") is not True',
             'state == "up" and not record.get("verified")',
             share,
         ),
         (
+            probes._peer_machine,
             "unverified-degraded-health",
             'state == "up" and record.get("verified") is not True',
             'state == "up" and health == "ok" and record.get("verified") is not True',
             share,
         ),
         (
+            probes.read_peer_link,
             "truncation-boundary",
             'omitted_rows = max(0, len(doc["peers"]) - PEER_LINK_MAX_ROWS)',
             'omitted_rows = max(0, len(doc["peers"]) - PEER_LINK_MAX_ROWS - 1)',
             coverage,
         ),
         (
+            probes.read_peer_link,
             "truncation-flag",
             "source.update(truncated=True, complete=False",
             "source.update(truncated=False, complete=False",
             coverage,
         ),
         (
+            probes.read_peer_link,
             "incomplete-total",
             "source.update(truncated=True, complete=False",
             "source.update(truncated=True, complete=True",
             coverage,
         ),
-        ("omitted-row-total", "omittedRows=omitted_rows)", "omittedRows=omitted_rows + 1)", coverage),
         (
+            probes.read_peer_link,
+            "omitted-row-total",
+            "omittedRows=omitted_rows)",
+            "omittedRows=omitted_rows + 1)",
+            coverage,
+        ),
+        (
+            probes.read_peer_link,
             "nonexact-source-state",
             '"unavailable" if omitted_rows else "live",',
             '"live",',
             coverage,
         ),
         (
+            probes.read_peer_link,
             "stale-truncation-disclosure",
             "        if omitted_rows:\n            source.update",
             "        if omitted_rows and fresh:\n            source.update",
@@ -206,14 +298,26 @@ def mutation_specs():
     )
 
 
-def mutations(source):
+def mutations():
     witnesses = []
-    for name, old, new, test in mutation_specs():
+    for function, name, old, new, test in mutation_specs():
+        path = Path(function.__code__.co_filename)
+        source = path.read_text(encoding="utf-8")
         if source.count(old) != 1:
             raise AssertionError((name, "mutation anchor must be unique", source.count(old)))
         mutated = source.replace(old, new, 1)
-        module = load_source(mutated, "mutation_" + name.replace("-", "_"))
-        result = run_tests(["windows.tests.test_probes_security." + test], module)
+        compiled = compile(mutated, str(path), "exec")
+        code = next(
+            item
+            for item in compiled.co_consts
+            if isinstance(item, types.CodeType) and item.co_name == function.__name__
+        )
+        original = function.__code__
+        try:
+            function.__code__ = code
+            result = run_tests(["windows.tests.test_probes_security." + test])
+        finally:
+            function.__code__ = original
         if result.wasSuccessful() or result.errors:
             raise AssertionError((name, "mutant must be killed by an assertion", result_record(result)))
         witnesses.append({"mutation": name, "test": test, "failures": len(result.failures)})
@@ -371,7 +475,7 @@ def compare_peer_link(base, randomizer, index):
     with mock.patch.object(probes, "_read_peer_link_file", return_value=document):
         actual = probes.read_peer_link(regressions.NOW, enabled=True)
     omitted = max(0, count - probes.PEER_LINK_MAX_ROWS)
-    if omitted:
+    if omitted and "truncated" not in expected_source:
         expected_source.update(
             state="unavailable", ageSeconds=None, truncated=True, complete=False, omittedRows=omitted
         )
@@ -622,22 +726,21 @@ def main():
 
     sys.addaudithook(audit)
     record = {"python": sys.version.split()[0], "mode": args.mode}
-    source = Path(probes.__file__).read_text()
     if args.mode in ("all", "focused"):
         result = run_tests(FOCUSED)
         record["focused"] = result_record(result)
         if not result.wasSuccessful():
             raise AssertionError(record["focused"])
     if args.mode in ("all", "mutations"):
-        record["mutations"] = mutations(source)
+        record["mutations"] = mutations()
     if args.mode in ("all", "baseline", "differential"):
         if not args.baseline:
             parser.error("--baseline is required for a source comparison")
-        base = load_source(baseline_source(args.baseline), "baseline")
-        if args.mode == "baseline":
-            record["baseline"] = result_record(run_tests(["windows.tests.test_probes_security"], base))
-        else:
-            record["differential"] = differential(base)
+        with load_baseline(args.baseline) as base:
+            if args.mode == "baseline":
+                record["baseline"] = result_record(run_tests(["windows.tests.test_probes_security"], base))
+            else:
+                record["differential"] = differential(base)
     record["network_attempts"] = len(denied)
     if denied:
         raise AssertionError(denied)
