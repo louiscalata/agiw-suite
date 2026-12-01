@@ -36,7 +36,7 @@ class MachineLinksTests(unittest.TestCase):
         return replace(
             pair,
             links=tuple(
-                replace(link, source_ip="192.168.1.1", target_ip=f"192.168.1.{index + 2}")
+                replace(link, source_ip="8.8.8.1", target_ip=f"8.8.8.{index + 2}")
                 if link.source_ip
                 in {"192.0.2.1", "192.0.2.3", "198.51.100.1", "198.51.100.3", "203.0.113.1", "203.0.113.3"}
                 else link
@@ -48,7 +48,7 @@ class MachineLinksTests(unittest.TestCase):
         operational = replace(
             self.pair,
             links=tuple(
-                replace(link, source_ip="192.168.1.1", target_ip=f"192.168.1.{index + 2}")
+                replace(link, source_ip="8.8.8.1", target_ip=f"8.8.8.{index + 2}")
                 for index, link in enumerate(self.pair.links)
             ),
         )
@@ -158,7 +158,7 @@ class MachineLinksTests(unittest.TestCase):
         connect.assert_not_called()
 
     def test_documentation_addresses_are_rejected_on_either_endpoint(self):
-        base = replace(self.pair.links[0], source_ip="192.168.1.1", target_ip="192.168.1.2")
+        base = replace(self.pair.links[0], source_ip="8.8.8.1", target_ip="8.8.8.2")
         for field, address in (
             ("source_ip", "192.0.2.10"),
             ("target_ip", "198.51.100.10"),
@@ -499,7 +499,7 @@ class MachineLinksTests(unittest.TestCase):
         for port in (1234, 8080, 8081, 11434, 11435, 4173, 8765, 1235, 1236, 1237, 8767, 18080, 18888):
             with self.subTest(port=port), patch.object(links.socket, "create_connection") as connect:
                 self.records[0]["port"] = port
-                operational_link = replace(self.pair.links[0], source_ip="192.168.1.1", target_ip="192.168.1.2")
+                operational_link = replace(self.pair.links[0], source_ip="8.8.8.1", target_ip="8.8.8.2")
                 with self.assertRaisesRegex(ValueError, "reserved"):
                     self.load_fixture()
                 with self.assertRaisesRegex(ValueError, "reserved"):
