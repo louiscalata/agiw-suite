@@ -13,3 +13,27 @@
   .jk-gallery { grid-template-columns: 1fr 1fr; }
   .jk-span { grid-column: 1 / -1; }
 }
+
+.gl-controls { display: flex; flex-wrap: wrap; gap: var(--j-space-2); }
+.gl-previews { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--j-space-3); }
+.gl-pane { min-width: 0; display: grid; align-content: start; gap: var(--j-space-2); padding: var(--j-space-3); border: var(--j-border-width) solid var(--j-border); }
+.gl-pane h3 { margin: 0; font-size: var(--j-type-name); }
+.gl-dimensions, .gl-model-size { margin: 0; font: 11px/1.4 var(--j-font-mono, "IBM Plex Mono", monospace); }
+.gl-device { min-width: 0; display: grid; place-items: center; padding: var(--j-space-2); background: var(--j-bg); border: var(--j-border-width) solid var(--j-border); }
+.gl-cover { min-height: 150px; }
+.gl-candy { min-height: 250px; }
+.gl-fold { min-height: 180px; }
+.gl-model { --gl-scale: 1; position: relative; box-sizing: border-box; width: min(100%, 200px); aspect-ratio: 720 / 748; padding: 2px; display: grid; place-content: center; justify-items: center; gap: var(--j-space-1); overflow: hidden; color: var(--j-text); background: var(--j-bg); border: 1px solid gray; text-align: center; }
+.gl-candy .gl-model { width: min(100%, 145px); aspect-ratio: 9 / 19; }
+.gl-fold .gl-model { width: min(100%, 300px); aspect-ratio: 1.42 / 1; }
+.gl-model[data-state="answering"] { border: 0; background: transparent; }
+.gl-model[data-state="answering"]::before { content: ""; position: absolute; z-index: 1; inset: 4px; background: var(--j-bg); }
+.gl-model[data-state="answering"]::after { content: ""; position: absolute; z-index: 0; inset: 0; background: conic-gradient(white 0 60%, green 60% 100%); animation: gl-answer-spin 2.4s linear infinite; }
+.gl-model > * { position: relative; z-index: 2; }
+.gl-model[data-state="done"] { border: 4px solid green; }
+.gl-model[data-state="error"] { border: 4px solid red; }
+.gl-model[data-state="paused"] { border: 2px dashed white; animation: none; }
+@keyframes gl-answer-spin { to { transform: rotate(1turn); } }
+@media (min-width: 980px) { .gl-previews { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (prefers-reduced-motion: reduce) { .gl-model[data-state="answering"]::after { animation: none; } }
+@media (forced-colors: active) { .gl-model[data-state] { border: 2px solid CanvasText; background: Canvas; color: CanvasText; } }

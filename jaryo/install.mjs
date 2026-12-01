@@ -32,6 +32,7 @@ export const KIT_FILES = [
   'demo/index.html',
   'demo/pipeline.json',
   'demo/demo.css',
+  'demo/gpulink.mjs',
   'demo/smoke.mjs',
   'marks/d1-stamp.svg',
   'marks/d2-ledger.svg',
