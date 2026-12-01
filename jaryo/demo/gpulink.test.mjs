@@ -2,6 +2,47 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createGpuLinkState, deriveGpuLinkView, GPU_LINK_FIXTURE, GPU_LINK_STATES, reduceGpuLinkState } from './gpulink.mjs';
 import { readFile } from 'node:fs/promises';
+import { mountGpuLink } from './gpulink.mjs';
+
+class Element {
+  constructor(dataset = {}, text = '') { this.dataset = dataset; this.textContent = text; this.attrs = {}; this.listeners = {}; this.children = []; this.disabled = false; this.hidden = false; this.open = false; this.isConnected = true; this.parentElement = null; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  getAttribute(k) { return this.attrs[k] ?? null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(k, fn) { this.listeners[k] = fn; }
+  contains(x) { return x === this || this.all().includes(x); }
+  all() { return this.children.flatMap((c) => [c, ...c.all()]); }
+  querySelectorAll(sel) { const all = this.all(); if (sel === '[data-gl-state]') return all.filter((x) => x.dataset.glState); if (sel === '[data-gl-viewport]') return all.filter((x) => x.dataset.glViewport); if (sel === '[data-gl-layout]') return all.filter((x) => x.dataset.glLayout); if (sel === '[data-gl-destination]') return all.filter((x) => x.dataset.glDestination); if (sel === '[data-gl-label]') return all.filter((x) => x.dataset.glLabel !== undefined); if (sel === '[data-gl-frame]') return all.filter((x) => x.dataset.glFrame !== undefined); if (sel === '[data-gl-sheet]') return all.filter((x) => x.dataset.glSheet); if (sel === 'dialog') return all.filter((x) => x.isDialog); return []; }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  closest(sel) { return null; }
+  closest(sel) { if (sel === '[data-gl-layout]' && this.dataset.glLayout) return this; if (sel === '[data-gl-state]' && this.dataset.glState) return this; if (sel === '[data-gl-destination]' && this.dataset.glDestination) return this; if (sel === '[data-gl-replace]' && this.dataset.glReplace !== undefined) return this; if (sel === '[data-gl-undo-rewrite]' && this.dataset.glUndoRewrite !== undefined) return this; if (sel === 'dialog[open]' && this.isDialog && this.open) return this; return null; }
+  focus() { globalThis.document.activeElement = this; this.focused = true; }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+  replaceChildren(...xs) { this.children = xs; }
+  append(...xs) { this.children.push(...xs); }
+  click() { this.listeners.click?.({ target: this, preventDefault() {} }); }
+}
+
+function fakeDom() {
+  const root = new Element();
+  const ask = new Element({ glAsk: '' }); ask.closest = (s) => s === '[data-gl-ask]' ? ask : null;
+  const stop = new Element({ glStop: '' }); stop.closest = (s) => s === '[data-gl-stop]' ? stop : null;
+  const replace = new Element({ glReplace: '' }); replace.closest = (s) => s === '[data-gl-replace]' ? replace : null;
+  const undoRewrite = new Element({ glUndoRewrite: '' }); undoRewrite.closest = (s) => s === '[data-gl-undo-rewrite]' ? undoRewrite : null;
+  const answer = new Element({ glAnswer: '' }, 'A compact answer appears here.');
+  const proposed = new Element({ glProposed: '' }, 'A concise sample answer, ready to keep.');
+  const label = new Element({ glLabel: '' }, 'Idle');
+  const stateButton = new Element({ glState: 'idle' });
+  const view = new Element({ glViewport: 'cover' }); view.querySelector = (s) => s === '[data-gl-frame]' ? Object.assign(new Element({ glFrame: '' }), { setAttribute() {} }) : label;
+  const rewrite = new Element({ glSheet: 'rewrite' }); rewrite.isDialog = true; rewrite.querySelector = () => new Element();
+  const undo = new Element({ glRewriteUndo: '' }); undo.hidden = true;
+  const status = new Element({ glStatus: '' });
+  root.children = [ask, stop, replace, undoRewrite, answer, proposed, label, stateButton, view, rewrite, undo, status];
+  root.querySelector = (s) => ({ '[data-gl-ask]': ask, '[data-gl-stop]': stop, '[data-gl-answer]': answer, '[data-gl-proposed]': proposed, '[data-gl-rewrite-undo]': undo, '[data-gl-status]': status, '[data-gl-sheet="rewrite"]': rewrite }[s] || null);
+  globalThis.document = { querySelector: () => root, activeElement: ask, createElement: () => new Element() };
+  return { root, ask, stop, replace, undoRewrite, answer, proposed, rewrite, undo, status };
+}
 
 test('one reducer accepts the five named GPU Link states', () => {
   let state = createGpuLinkState();
@@ -49,4 +90,26 @@ test('DOM composition keeps semantic ledger rows and state-specific visuals', as
   assert.match(css, /data-state="error"/);
   assert.match(css, /prefers-reduced-motion/);
   assert.match(css, /data-transport="paused"/);
+});
+
+test('Ask and Stop mock actions move between answering and paused states', () => {
+  const d = fakeDom();
+  const app = mountGpuLink(d.root);
+  const click = (target) => d.root.listeners.click({ target, preventDefault() {} });
+  click(d.ask);
+  assert.equal(app.getState().status, 'answering');
+  assert.equal(d.stop.disabled, false);
+  click(d.stop);
+  assert.equal(app.getState().status, 'paused');
+  assert.equal(d.ask.disabled, false);
+});
+
+test('Rewrite Replace and Undo preserve the original fictional answer', () => {
+  const d = fakeDom(); mountGpuLink(d.root);
+  d.root.listeners.click({ target: d.replace, preventDefault() {} });
+  assert.equal(d.answer.textContent, d.proposed.textContent);
+  assert.equal(d.undo.hidden, false);
+  d.root.listeners.click({ target: d.undoRewrite, preventDefault() {} });
+  assert.equal(d.answer.textContent, 'A compact answer appears here.');
+  assert.equal(d.undo.hidden, true);
 });
