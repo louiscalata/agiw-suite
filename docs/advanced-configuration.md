@@ -45,6 +45,10 @@ AGIW_ECI_TUNING_DATASET_DIR='<absolute-dataset-directory>' ./login-agent.sh inst
 
 The installer stores the path in the private per-user LaunchAgent's `EnvironmentVariables`. An empty or relative value is refused before the LaunchAgent is written. When the variable is unset, no key is stored. It can be combined with the share recovery settings above. The value is read only at install time. Install refuses while the login agent is loaded or the app is running, so this setting never reloads or restarts a running app. Changing the value later needs `login-agent.sh uninstall`, a normal Quit of the app, and a new install, because an existing LaunchAgent with different contents is refused.
 
+## Running the memory guard from source
+
+Keep `mem_guard.py`, `mem_guard_common.py`, `mem_guard_consumers.py`, `mem_guard_events.py`, `mem_guard_policy.py`, and `mem_guard_probes.py` in the same directory. Use `python3 -I /path/to/mem_guard.py --help` to verify the entry point. If a sibling is missing, the Claude Code hook refuses the tool call with exit code 2. The Mac app bundles these six files together.
+
 ## Memory readings for sandboxed callers
 
 When the Mac Monitor can read the kernel memory counters, its sampler writes a short-lived `level.json` under `~/.local/state/agiw/mem-guard/`. The directory is owner-only and the file is mode `0600`. A sandboxed memory-guard caller can use this file for up to three seconds when it cannot read the counters directly. The sampler never renews the file from an older file reading or fallback.
