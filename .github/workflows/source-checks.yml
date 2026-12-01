@@ -137,7 +137,7 @@ jobs:
         env:
           NODE_PATH: ${{ runner.temp }}/pw/node_modules
         run: |
-          export CHROME_BIN="$(node -e "console.log(require('playwright').chromium.executablePath())")"
+          export CHROME_BIN="$(node -e "console.log(require('playwright-core/lib/server/registry/index').registry.findExecutable('chromium-headless-shell').executablePath())")"
           node jaryo/demo/smoke.mjs --out "$RUNNER_TEMP/jaryo-shots"
 
   # Branch protection requires a check named exactly "monitor". A matrix job

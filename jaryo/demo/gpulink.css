@@ -1,0 +1,57 @@
+/* GPU Link Lab composition. Deliberately scoped to the prototype page. */
+.gl-controls { display: flex; flex-wrap: wrap; gap: var(--j-space-2); }
+.gl-layout-controls { display: flex; flex-wrap: wrap; gap: var(--j-space-2); margin-block: var(--j-space-3); }
+.gl-previews { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--j-space-3); }
+.gl-pane { min-width: 0; display: grid; align-content: start; gap: var(--j-space-2); padding: var(--j-space-3); border: var(--j-border-width) solid var(--j-border); }
+.gl-pane h3 { margin: 0; font-size: var(--j-type-name); }
+.gl-dimensions, .gl-model-size { margin: 0; font: 11px/1.4 var(--j-mono); }
+.gl-device { min-width: 0; display: grid; align-content: start; justify-items: center; gap: var(--j-space-2); padding: var(--j-space-2); background: var(--j-bg); border: var(--j-border-width) solid var(--j-border); }
+.gl-model {
+  box-sizing: border-box;
+  width: min(100%, 200px);
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--j-space-1);
+  padding: var(--j-space-2);
+  text-align: center;
+}
+.gl-candy .gl-model { width: min(100%, 145px); }
+.gl-fold .gl-model { width: min(100%, 300px); }
+.gl-fold-details { min-width: 0; width: 100%; max-width: 320px; }
+.gl-ledger { width: 100%; max-width: 320px; margin: 0; font-size: var(--j-type-meta); }
+.gl-cover-ledger { max-width: 190px; --jk-ledger-columns: minmax(0, 44px) minmax(0, 1fr); }
+.gl-band-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--j-space-2); margin-block: var(--j-space-3); }
+.gl-band-controls .jk-device-band { flex: 1 1 235px; max-width: 720px; }
+.gl-bus { display: flex; align-items: center; width: 100%; max-width: 320px; gap: 4px; font: 9px/1.2 var(--j-mono); }
+.gl-bus-segment { height: 2px; flex: 1; min-width: 5px; background: currentColor; }
+.gl-bus-usbc { padding: 2px 4px; border: 1px solid currentColor; border-radius: 999px; white-space: nowrap; }
+.gl-bus[data-transport="paused"] .gl-bus-usbc { border-style: dashed; }
+.gl-fiction { margin: 0; font-size: 12px; color: var(--j-text-muted, var(--j-text)); }
+.gl-actions { display: flex; flex-wrap: wrap; gap: var(--j-space-2); margin-block: var(--j-space-2); }
+.gl-sheet { width: min(92vw, 520px); max-height: min(82vh, 720px); overflow: auto; padding: 20px; color: var(--j-text); background: var(--j-bg); border: 1px solid var(--j-border); }
+.gl-sheet::backdrop { background: rgb(0 0 0 / 55%); }
+.gl-sheet[open] { display: grid; gap: 12px; }
+.gl-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.gl-sheet-head h3, .gl-sheet h4 { margin: 0; }
+.gl-sheet section { padding-block: 10px; border-top: 1px solid var(--j-border); }
+.gl-sheet section p { margin-block: 8px; }
+.gl-notes-list { display: grid; gap: 8px; padding: 0; list-style: none; }
+.gl-notes-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px; border: 1px solid var(--j-border); }
+.gl-undo { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px; background: var(--j-bg); border: 1px solid var(--j-border); }
+.gl-pair-code { justify-self: start; padding: 8px 14px; background: var(--j-surface-2, transparent); font: 700 26px/1.3 var(--j-mono); letter-spacing: .16em; }
+.gl-info-layout { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.gl-info-layout > span { margin-right: auto; }
+.gl-answer-copy { max-width: 320px; margin: 0; font-size: 12px; }
+[data-gpulink][data-layout="front-page"] [data-gl-viewport="candybar"], [data-gpulink][data-layout="front-page"] [data-gl-viewport="fold"] { display: none; }
+[data-gpulink][data-layout="bus"] [data-gl-viewport="cover"] { display: none; }
+[data-gpulink][data-layout="bus"] [data-gl-viewport="candybar"] { grid-column: 1 / -1; }
+@media (min-width: 980px) {
+  .gl-previews { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  [data-gl-viewport="fold"], [data-gpulink][data-layout="front-page"] [data-gl-viewport="cover"] { grid-column: 1 / -1; }
+  .gl-fold { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+}
+@media (min-width: 1200px) {
+  [data-gpulink][data-layout="mixed"] .gl-previews { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr); }
+  [data-gpulink][data-layout="mixed"] [data-gl-viewport="fold"] { grid-column: auto; }
+}

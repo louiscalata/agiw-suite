@@ -1,7 +1,28 @@
-/* F13.02 Event Tick: no looping or decorative animation. State updates remain visible. */
+/* F13.02 Event Tick is the default. The answering frame is an explicit state indicator. */
 @media (prefers-reduced-motion: no-preference) {
   .jk-shell *, .jk-shell *::before, .jk-shell *::after { animation: none; transition: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .jk-shell *, .jk-shell *::before, .jk-shell *::after { animation: none; transition: none; scroll-behavior: auto; }
+}
+
+@property --jk-frame-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+@property --jk-frame-white {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 60%;
+}
+@keyframes jk-frame-fill { from { --jk-frame-white: 100%; } to { --jk-frame-white: 60%; } }
+@keyframes jk-frame-turn { from { --jk-frame-angle: 0deg; } to { --jk-frame-angle: 1turn; } }
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .jk-state-frame:is([data-state="answering"], [data-state="paused"]:not([data-jk-static-pause])) {
+    animation: jk-frame-fill var(--j-frame-fill) linear both var(--jk-frame-play-state, running),
+      jk-frame-turn var(--j-frame-turn) linear var(--j-frame-fill) infinite var(--jk-frame-play-state, running);
+  }
+  .jk-state-frame[data-state="paused"] { --jk-frame-play-state: paused; }
 }
