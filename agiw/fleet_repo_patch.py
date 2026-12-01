@@ -688,6 +688,7 @@ def _legacy_json_files(text):
     if isinstance(data, dict) and isinstance(data.get("files"), dict):
         return data["files"]
     _refused("PATCH_OUTPUT_INVALID", "INVALID_JSON")
+    return None
 
 
 def _edit_path(line):
@@ -799,6 +800,7 @@ def _replace_once(content, search, replace):
         at = content.index(search)
         return content[:at] + replace + content[at + len(search) :]
     _refused("PATCH_OUTPUT_INVALID", "SEARCH_NOT_FOUND")
+    return None
 
 
 def apply_edits(files, edits, allowlist):
