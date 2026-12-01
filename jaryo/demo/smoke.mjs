@@ -1,92 +1,22 @@
 /** Headless Chrome pass: install is not required. Serves this kit, then checks the page. */
-import { spawn } from 'node:child_process';
-import { createServer } from 'node:net';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { installKit, startServer } from '../install.mjs';
+import { createRequire } from 'node:module';
 
 const kitDemo = dirname(fileURLToPath(import.meta.url));
-const chromeBin = process.env.CHROME_BIN
-  || (existsSync('/usr/bin/google-chrome-stable') ? '/usr/bin/google-chrome-stable' : 'google-chrome');
 const outDir = process.argv.includes('--out')
   ? process.argv[process.argv.indexOf('--out') + 1]
   : join(tmpdir(), 'jaryo-shots');
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
-  });
-}
+const require = createRequire(import.meta.url);
+let chromium;
+try { ({ chromium } = require('playwright')); } catch { /* report actionable setup failure below */ }
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-class Cdp {
-  constructor(ws) {
-    this.ws = ws;
-    this.next = 0;
-    this.pending = new Map();
-    this.waiters = [];
-    ws.addEventListener('message', (event) => {
-      const message = JSON.parse(event.data);
-      if (message.id && this.pending.has(message.id)) {
-        const pending = this.pending.get(message.id);
-        this.pending.delete(message.id);
-        clearTimeout(pending.timer);
-        if (message.error) pending.reject(new Error(JSON.stringify(message.error)));
-        else pending.resolve(message.result || {});
-      } else if (message.method) {
-        this.waiters = this.waiters.filter((waiter) => {
-          if (waiter.method !== message.method) return true;
-          clearTimeout(waiter.timer);
-          waiter.resolve(message.params || {});
-          return false;
-        });
-      }
-    });
-  }
-
-  send(method, params = {}, timeout = 20000) {
-    const id = ++this.next;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`timeout ${method}`));
-      }, timeout);
-      this.pending.set(id, { resolve, reject, timer });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  evaluate(expression) {
-    return this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }).then((result) => {
-      if (result.exceptionDetails) {
-        throw new Error(result.exceptionDetails.text || JSON.stringify(result.exceptionDetails));
-      }
-      return result.result.value;
-    });
-  }
-}
-
-async function waitForJson(port) {
-  const started = Date.now();
-  while (Date.now() - started < 15000) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/json/version`);
-      if (response.ok) return response.json();
-    } catch (_) { /* chrome still starting */ }
-    await sleep(100);
-  }
-  throw new Error('Chrome did not open a debugging port');
 }
 
 async function waitFor(cdp, expression, timeout = 8000) {
@@ -100,34 +30,26 @@ async function waitFor(cdp, expression, timeout = 8000) {
 }
 
 async function shot(cdp, file) {
-  const image = await cdp.send('Page.captureScreenshot', { format: 'png' });
-  await writeFile(file, Buffer.from(image.data, 'base64'));
+  await writeFile(file, await cdp.page.screenshot({ type: 'png' }));
 }
 
 async function prepare(cdp, width, height, theme, motion) {
-  await cdp.send('Emulation.setDeviceMetricsOverride', {
-    width,
-    height,
-    deviceScaleFactor: 1,
-    mobile: width < 600,
-  });
-  await cdp.send('Emulation.setEmulatedMedia', {
-    features: [
-      { name: 'prefers-color-scheme', value: theme },
-      { name: 'prefers-reduced-motion', value: motion },
-    ],
-  });
+  await cdp.page.setViewportSize({ width, height });
+  await cdp.page.emulateMedia({ colorScheme: theme, reducedMotion: motion });
 }
 
 async function openPage(cdp, url) {
-  await cdp.send('Page.navigate', { url });
-  await waitFor(cdp, `document.readyState === 'complete'`);
+  await cdp.page.goto(url);
+  await cdp.page.waitForLoadState('load');
 }
 
 const viewports = [
   ['desktop', 1280, 800],
   ['mobile', 390, 844],
-  ['narrow', 280, 640],
+  ['narrow', 260, 640],
+  ['flip6-cover', 720, 748],
+  ['fold8-outer', 555, 876],
+  ['fold8-inner', 1088, 821],
 ];
 
 async function captureBefore(cdp, directory) {
@@ -151,28 +73,14 @@ async function captureBefore(cdp, directory) {
 }
 
 async function main() {
+  if (!chromium) throw new Error('Playwright is required: install Playwright 1.49.1 and its chromium-headless-shell with `npx playwright install chromium`');
   await mkdir(outDir, { recursive: true });
   const installed = await mkdtemp(join(tmpdir(), 'jaryo-smoke-'));
   installKit(installed);
   const running = await startServer(0, installed);
-  const debugPort = await freePort();
-  const profile = await mkdtemp(join(tmpdir(), 'jaryo-chrome-'));
-  const chrome = spawn(chromeBin, [
-    '--headless=new',
-    '--use-mock-keychain',
-    '--password-store=basic',
-    '--disable-gpu',
-    '--no-first-run',
-    '--disable-dev-shm-usage',
-    '--disable-extensions',
-    `--remote-debugging-port=${debugPort}`,
-    `--user-data-dir=${profile}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
-  let chromeStderr = '';
-  chrome.stderr.setEncoding('utf8');
-  chrome.stderr.on('data', (chunk) => { chromeStderr = (chromeStderr + chunk).slice(-4000); });
-  chrome.once('error', (error) => { chromeStderr = (chromeStderr + error.message).slice(-4000); });
+  const browser = await chromium.launch({ headless: true, channel: 'chromium-headless-shell', executablePath: process.env.CHROME_BIN, args: ['--use-mock-keychain', '--password-store=basic', '--disable-dev-shm-usage'] });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
   const report = {
     install: `node jaryo/cli.mjs install --dest ${installed}`,
     demo: `node ${installed}/cli.mjs demo --port ${running.port}`,
@@ -187,22 +95,18 @@ async function main() {
   };
   const pass = (name, detail) => report.checks.push({ name, ok: true, detail });
   try {
-    try {
-      await waitForJson(debugPort);
-    } catch (error) {
-      throw new Error(`${error.message} (exit ${chrome.exitCode ?? chrome.signalCode ?? 'unknown'})\n${chromeStderr.trim()}`);
-    }
-    const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
-    const page = targets.find((target) => target.type === 'page');
-    if (!page) throw new Error('Chrome opened no page');
-    const ws = new WebSocket(page.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => {
-      ws.addEventListener('open', resolve);
-      ws.addEventListener('error', () => reject(new Error('Chrome socket failed')));
-    });
-    const cdp = new Cdp(ws);
-    await cdp.send('Page.enable');
-    await cdp.send('Runtime.enable');
+    const cdp = {
+      page,
+      send: async (method, params = {}) => {
+        if (method === 'Emulation.setDeviceMetricsOverride') return page.setViewportSize({ width: params.width, height: params.height });
+        if (method === 'Emulation.setEmulatedMedia') return page.emulateMedia({ colorScheme: params.features?.find((f) => f.name === 'prefers-color-scheme')?.value, reducedMotion: params.features?.find((f) => f.name === 'prefers-reduced-motion')?.value });
+        if (method === 'Emulation.setFocusEmulationEnabled') return;
+        if (method === 'Runtime.evaluate') return page.addScriptTag({ content: params.expression });
+        if (method === 'Page.navigate') return page.goto(params.url);
+        if (method === 'Page.captureScreenshot') return { data: (await page.screenshot({ type: 'png' })).toString('base64') };
+      },
+      evaluate: (expression) => page.evaluate(expression),
+    };
     report.screenshots.push(...await captureBefore(cdp, outDir));
 
     for (const theme of ['light', 'dark']) {
@@ -214,7 +118,20 @@ async function main() {
           scroll: document.documentElement.scrollWidth,
           client: document.documentElement.clientWidth,
           stations: document.querySelectorAll('.jk-station').length,
-          title: document.getElementById('jk-pipeline-title').textContent
+          title: document.getElementById('jk-pipeline-title').textContent,
+          gpuViewports: document.querySelectorAll('[data-gl-viewport]').length,
+          gpuColumns: getComputedStyle(document.querySelector('.gl-previews')).gridTemplateColumns,
+          ledgerRows: document.querySelector('[data-gl-ledger="full"]')?.children.length || 0,
+          coverRows: document.querySelectorAll('[data-gl-ledger="cover"] .jk-ledger-row').length,
+          bandText: document.querySelector('[data-gl-band]').innerText,
+          bandSingleLine: [...document.querySelector('[data-gl-band]').children].every((child) => {
+            const band = child.parentElement.getBoundingClientRect();
+            const item = child.getBoundingClientRect();
+            return Math.abs(band.y + band.height / 2 - item.y - item.height / 2) < 1;
+          }),
+          foldColumns: getComputedStyle(document.querySelector('.gl-fold')).gridTemplateColumns,
+          ratios: [...document.querySelectorAll('[data-gl-frame]')].map((frame) => getComputedStyle(frame).aspectRatio),
+          installedView: Boolean(document.querySelector('link[href="./gpulink.css"]'))
         }))()`);
         const file = join(outDir, `after-${theme}-${name}.png`);
         await shot(cdp, file);
@@ -222,6 +139,17 @@ async function main() {
         if (overflow.scroll > overflow.client + 1) fail(`overflow ${theme} ${name}`, overflow);
         else pass(`overflow ${theme} ${name}`, overflow);
         if (overflow.title !== 'Sample lane' || overflow.stations !== 4) fail(`pipeline ${theme} ${name}`, overflow);
+        if (overflow.gpuViewports !== 3) fail(`GPU Link viewports ${theme} ${name}`, overflow);
+        else pass(`GPU Link viewports ${theme} ${name}`, overflow);
+        if (overflow.ledgerRows !== 6 || overflow.coverRows !== 4 || !overflow.bandText.includes('Connected')) fail(`GPU Link composition ${theme} ${name}`, overflow);
+        else pass(`GPU Link composition ${theme} ${name}`, overflow);
+        if (!overflow.installedView) fail(`GPU Link installed stylesheet ${theme} ${name}`, overflow);
+        if (name === 'desktop' && overflow.gpuColumns.split(' ').length !== 3) fail(`GPU Link desktop columns ${theme}`, overflow);
+        if (name === 'narrow' && overflow.gpuColumns.split(' ').length !== 1) fail(`GPU Link narrow stack ${theme}`, overflow);
+        if (!overflow.bandSingleLine || overflow.ratios.join(',') !== '720 / 748,555 / 876,1088 / 821' ||
+            (name === 'fold8-inner' && overflow.foldColumns.split(' ').length !== 2)) {
+          fail(`GPU Link preset geometry ${theme} ${name}`, overflow);
+        } else pass(`GPU Link preset geometry ${theme} ${name}`, overflow);
       }
       await prepare(cdp, 1280, 800, theme, 'no-preference');
       await openPage(cdp, `${report.url}?theme=${theme}`);
@@ -268,12 +196,108 @@ async function main() {
     if (keys.tab !== 'Blocked') fail('tab keys', keys);
     else pass('tab keys', keys);
 
+    const gpuKeys = await cdp.evaluate(`(() => {
+      const root = document.querySelector('[data-gpulink]');
+      const buttons = [...root.querySelectorAll('[data-gl-state]')];
+      buttons[0].focus();
+      buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      return {
+        pressed: root.querySelector('[data-gl-state="answering"]').getAttribute('aria-pressed'),
+        states: [...root.querySelectorAll('[data-gl-frame]')].map((frame) => frame.dataset.state),
+        labels: [...root.querySelectorAll('[data-gl-label]')].map((label) => label.textContent),
+        layout: root.querySelector('[data-gl-layout="mixed"]').getAttribute('aria-pressed'),
+      };
+    })()`);
+    if (gpuKeys.pressed !== 'true' || gpuKeys.states.some((state) => state !== 'answering') || gpuKeys.labels.some((label) => label !== 'Answering')) fail('GPU Link keyboard and synchronization', gpuKeys);
+    else pass('GPU Link keyboard and synchronization', gpuKeys);
+
+    const frame = page.locator('[data-gl-frame]').first();
+    await page.waitForFunction(() => {
+      const frame = document.querySelector('[data-gl-frame]');
+      return Number.parseFloat(getComputedStyle(frame).getPropertyValue('--jk-frame-angle')) > 10;
+    });
+    const animated = await frame.evaluate(async (element) => {
+      const before = getComputedStyle(element).getPropertyValue('--jk-frame-angle');
+      document.querySelector('[data-gl-state="paused"]').click();
+      getComputedStyle(element).animationPlayState;
+      await Promise.all(element.getAnimations().map((animation) => animation.ready));
+      const css = getComputedStyle(element);
+      return { before, angle: css.getPropertyValue('--jk-frame-angle'), split: css.getPropertyValue('--jk-frame-white'), motion: css.animationPlayState, duration: css.animationDuration };
+    });
+    await sleep(100);
+    const frozen = await frame.evaluate((element) => getComputedStyle(element).getPropertyValue('--jk-frame-angle'));
+    if (animated.angle !== frozen || Math.abs(parseFloat(animated.before) - parseFloat(animated.angle)) > 20 || animated.split !== '60%' ||
+        animated.motion !== 'paused, paused' || animated.duration !== '0.3s, 2.4s') fail('GPU Link frame freezes mid-turn', { animated, frozen });
+    else pass('GPU Link frame freezes mid-turn', { animated, frozen });
+
+    await page.emulateMedia({ forcedColors: 'active' });
+    const forcedFrames = await frame.evaluate((element) => ['paused', 'done', 'error'].map((state) => {
+      document.querySelector(`[data-gl-state="${state}"]`).click();
+      const css = getComputedStyle(element);
+      const mark = element.querySelector('.jk-state-frame-mark');
+      return [css.borderTopStyle, css.animationName, mark.textContent, getComputedStyle(mark).color !== getComputedStyle(mark).backgroundColor];
+    }));
+    if (JSON.stringify(forcedFrames) !== JSON.stringify([['dashed', 'none', '‖', true], ['solid', 'none', '✓', true], ['solid', 'none', '✕', true]])) fail('GPU Link forced colors', forcedFrames);
+    else pass('GPU Link forced colors', forcedFrames);
+    await page.emulateMedia({ forcedColors: 'none' });
+
+    await cdp.evaluate(`document.querySelector('[data-gl-layout="front-page"]').click()`);
+    const frontPage = await cdp.evaluate(`({ layout: document.querySelector('[data-gpulink]').dataset.layout, visible: getComputedStyle(document.querySelector('[data-gl-viewport="cover"]')).display !== 'none', coverRows: document.querySelectorAll('[data-gl-ledger="cover"] .jk-ledger-row').length })`);
+    if (frontPage.layout !== 'front-page' || !frontPage.visible || frontPage.coverRows !== 4) fail('Front Page layout and compact ledger', frontPage);
+    else pass('Front Page layout and compact ledger', frontPage);
+    const paused = await cdp.evaluate(`(() => {
+      document.querySelector('[data-gl-state="done"]').click();
+      document.querySelector('[data-gl-cable-pull]').click();
+      return { frame: document.querySelector('[data-gl-frame]').dataset.state, label: document.querySelector('[data-gl-band-status]').textContent,
+        cable: getComputedStyle(document.querySelector('[data-gl-cable]')).borderTopStyle, bus: document.querySelector('[data-gl-bus]').dataset.transport };
+    })()`);
+    if (paused.frame !== 'paused' || paused.label !== 'Paused' || paused.cable !== 'dashed' || paused.bus !== 'paused') fail('USB-C cable pull pause visuals', paused);
+    else pass('USB-C cable pull pause visuals', paused);
+
+    const controls = await cdp.evaluate(`(() => {
+      const root = document.querySelector('[data-gpulink]');
+      document.querySelector('[data-gl-ask]').click();
+      const ask = { state: root.dataset.state, disabled: document.querySelector('[data-gl-ask]').disabled, stopEnabled: !document.querySelector('[data-gl-stop]').disabled };
+      document.querySelector('[data-gl-stop]').click();
+      const stopped = root.dataset.state;
+      const notes = document.querySelector('[data-gl-destination="notes"]'); notes.click();
+      const noteDialog = document.querySelector('[data-gl-sheet="notes"]');
+      const focused = noteDialog.contains(document.activeElement);
+      document.querySelector('[data-gl-delete="1"]').click();
+      const undoShown = !document.querySelector('[data-gl-note-undo]').hidden;
+      document.querySelector('[data-gl-undo-note]').click();
+      const restored = Boolean(document.querySelector('[data-gl-note="1"]'));
+      document.querySelector('[data-gl-close]').click();
+      const returned = document.activeElement === notes;
+      document.querySelector('[data-gl-rewrite-open]').click();
+      document.querySelector('[data-gl-replace]').click();
+      const replaced = document.querySelector('[data-gl-answer]').textContent.includes('concise');
+      document.querySelector('[data-gl-undo-rewrite]').click();
+      document.querySelector('[data-gl-close]').click();
+      const rewriteRestored = document.querySelector('[data-gl-answer]').textContent.includes('compact answer appears');
+      document.querySelector('[data-gl-pair-open]').click();
+      const code = document.querySelector('.gl-pair-code').getAttribute('aria-label');
+      document.querySelector('[data-gl-allow]').click();
+      const allowed = document.querySelector('[data-gl-pair-status]').textContent.includes('allowed');
+      document.querySelector('[data-gl-destination="info"]').click();
+      document.querySelector('[data-gl-info-layout] [data-gl-layout="bus"]').click();
+      const infoLayout = document.querySelector('[data-gl-info-layout] [data-gl-layout="bus"]').getAttribute('aria-pressed');
+      return { ask, stopped, focused, undoShown, restored, returned, replaced, rewriteRestored, code, allowed, infoLayout };
+    })()`);
+    if (controls.ask.state !== 'answering' || !controls.ask.stopEnabled || controls.stopped !== 'paused' || !controls.focused || !controls.undoShown || !controls.restored || !controls.returned || !controls.replaced || !controls.rewriteRestored || controls.code !== 'Pairing code 482 731' || !controls.allowed || controls.infoLayout !== 'true') fail('GPU Link controls and sheets', controls);
+    else pass('GPU Link controls and sheets', controls);
+
     await prepare(cdp, 1280, 800, 'dark', 'reduce');
     await openPage(cdp, `${report.url}?theme=dark`);
     await waitFor(cdp, `document.querySelector('.jk-belt')`);
     const motion = await cdp.evaluate(`getComputedStyle(document.querySelector('.jk-belt')).animationName`);
     if (motion !== 'none') fail('reduced motion', motion);
     else pass('reduced motion', motion);
+    await cdp.evaluate(`document.querySelector('[data-gl-state="answering"]').click()`);
+    await waitFor(cdp, `document.querySelector('[data-gl-frame][data-state="answering"]')`);
+    const gpuMotion = await cdp.evaluate(`getComputedStyle(document.querySelector('[data-gl-frame][data-state="answering"]')).animationName`);
+    if (gpuMotion !== 'none') fail('GPU Link reduced motion', gpuMotion);
+    else pass('GPU Link reduced motion', gpuMotion);
 
     let axeSource;
     try {
@@ -299,10 +323,8 @@ async function main() {
       }
     }
   } finally {
-    chrome.kill('SIGKILL');
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await browser.close();
     await new Promise((resolve) => running.server.close(() => resolve()));
-    await rm(profile, { recursive: true, force: true });
     await rm(installed, { recursive: true, force: true });
     await writeFile(join(outDir, 'smoke.json'), `${JSON.stringify(report, null, 2)}\n`);
   }
