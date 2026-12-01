@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agiw_win import probes
+from agiw_win import probes, probes_workload
 
 from tests import test_build_and_feed as build_tests
 from tests.test_integration_fix2 import QueueDirectoryEvidence
@@ -32,7 +32,7 @@ def queue_suite():
 
 def main():
     reports = {'queue-control': run(queue_suite())}
-    source = Path(probes.__file__).read_text(encoding='utf-8')
+    source = Path(probes_workload.__file__).read_text(encoding='utf-8')
     source = ast.get_source_segment(source, next(node for node in ast.parse(source).body
         if isinstance(node, ast.FunctionDef) and node.name == 'route_queue'))
     for name, before, after in (
@@ -42,7 +42,7 @@ def main():
         assert source.count(before) == 1, name
         parsed = ast.parse(source.replace(before, after))
         function = next(node for node in parsed.body if isinstance(node, ast.FunctionDef) and node.name == 'route_queue')
-        namespace = dict(probes.__dict__)
+        namespace = vars(probes).copy()
         exec(compile(ast.Module(body=[function], type_ignores=[]), '<' + name + '>', 'exec'), namespace)
         with mock.patch.object(probes, 'route_queue', namespace['route_queue']):
             reports[name] = run(queue_suite())

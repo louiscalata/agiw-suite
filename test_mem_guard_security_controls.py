@@ -264,8 +264,9 @@ MUTATIONS = (
 @contextlib.contextmanager
 def source_module(source):
     """Compile a source variant in memory, restoring all module bindings afterwards."""
-    name = "_memory_guard_contract_variant"
+    name = "mem_guard"
     module = types.ModuleType(name)
+    module.__file__ = mem_guard.__file__
     previous = sys.modules.get(name)
     sys.modules[name] = module
     try:
@@ -348,9 +349,13 @@ def generated_commands(count=COMMAND_CASES):
 
 def differential_results(before_source, after_source):
     counts = {"cases": 0, "before_mismatches": 0, "after_mismatches": 0, "repaired": 0, "regressions": 0}
-    with source_module(before_source) as before, source_module(after_source) as after:
-        for command, expected in generated_commands():
-            old_match = before.hook_match(regression.bash(command))
+    with source_module(before_source) as before:
+        old_matches = [
+            (command, expected, before.hook_match(regression.bash(command)))
+            for command, expected in generated_commands()
+        ]
+    with source_module(after_source) as after:
+        for command, expected, old_match in old_matches:
             new_match = after.hook_match(regression.bash(command))
             old_category = old_match[1] if old_match else None
             new_category = new_match[1] if new_match else None
@@ -365,6 +370,14 @@ def differential_results(before_source, after_source):
 
 
 class MemGuardSecurityControls(unittest.TestCase):
+    def test_source_variant_uses_its_own_admission_threshold(self):
+        source = Path(mem_guard.__file__).read_text()
+        with source_module(source + "\nHEAVY_BYTES = 1\n") as candidate:
+            self.assertEqual(candidate.admit(2).kind, "heavy")
+            self.assertEqual(mem_guard.HEAVY_BYTES, 2 * mem_guard.GiB)
+        self.assertIs(sys.modules["mem_guard"], mem_guard)
+        self.assertEqual(mem_guard.admit(2).kind, "light")
+
     def test_mutations_are_killed_by_assertions(self):
         source = Path(mem_guard.__file__).read_text()
         baseline = run_security(source)
