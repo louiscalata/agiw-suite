@@ -1233,6 +1233,26 @@ class JournalTests(Base):
         unloader.close()
         self.assertEqual(self.make().state()["unloadsLastHour"], 2)
 
+    def test_partial_journal_write_completes_the_row(self):
+        unloader = self.make()
+        entry = self.journal_row(OTHER, self.clock.wall)
+        fd = unloader._open_journal()
+        self.assertIsNotNone(fd)
+        real_write = os.write
+        calls = 0
+
+        def short_first_write(write_fd, data):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return real_write(write_fd, data[: max(1, len(data) // 2)])
+            return real_write(write_fd, data)
+
+        with mock.patch("auto_unload.os.write", side_effect=short_first_write):
+            self.assertTrue(unloader._append(fd, [entry]))
+        self.assertGreater(calls, 1)
+        self.assertEqual(self.journal_rows(), [entry])
+
     def test_journal_is_bounded_and_keeps_whole_newest_rows(self):
         old = self.journal_row(EMBED, self.clock.wall - 7200)
         line = json.dumps(old) + "\n"
