@@ -1,0 +1,263 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import server
+import suite_monitor
+
+
+class SuiteMonitorTests(unittest.TestCase):
+    def test_retry_duration_humanization(self):
+        expected = {
+            0: "429 retry 0s",
+            59: "429 retry 59s",
+            3599: "429 retry 59m",
+            3600: "429 retry 1h 0m",
+            90000: "429 retry 1d 1h",
+        }
+        for seconds, label in expected.items():
+            with self.subTest(seconds=seconds):
+                self.assertEqual(suite_monitor._format_retry({"limited": True, "retry_after_s": seconds}), label)
+
+    def test_lane_tiers_are_pinned_and_sorted_in_pipeline_order(self):
+        expected = {
+            "agiw-suite": 0,
+            "nisi": 0,
+            "jev": 0,
+            "linux-5080": 1,
+            "mini-ollama": 1,
+            "mbp-muse": 1,
+            "winpc-gptoss": 1,
+            "macpro-router": 1,
+            "codex-cli": 2,
+            "codex-free-pool": 2,
+            "gemini-neon": 2,
+            "claude-code": 2,
+            "mythos": 3,
+            "astra": 3,
+        }
+        self.assertEqual(suite_monitor.LANE_TIERS, expected)
+        rows = [{"id": lane, "tier": 99} for lane in reversed(list(expected))]
+        with (
+            mock.patch.object(suite_monitor.suite_lanes_local, "collect_local_lanes", return_value=[]),
+            mock.patch.object(suite_monitor, "collect_tool_lanes", return_value=(rows[:3], [], [])),
+            mock.patch.object(suite_monitor, "collect_frontier_lanes", return_value=(rows[3:], [], [])),
+        ):
+            result = suite_monitor.collect_suite("2026-11-30T20:00:00Z", {"routes_ledger": "/nonexistent"})
+        actual = result["lanes"]
+        expected_order = [item for group in suite_monitor.DEFAULT_ORDER for item in group]
+        expected_order.insert(expected_order.index("mythos"), "claude-code")
+        self.assertEqual([r["id"] for r in actual], expected_order)
+        self.assertEqual([r["tier"] for r in actual], [expected[i] for i in expected_order])
+
+    def test_schema_and_redaction(self):
+        local = [
+            {
+                "id": "linux-5080",
+                "kind": "local",
+                "tier": 1,
+                "label": "test",
+                "machine": "linux",
+                "model": "Bearer abc123",
+                "state": "unknown",
+                "reason": "email user@example.com",
+                "observed_at": "now",
+                "age_s": 0,
+                "metrics": {},
+                "rate_limit": {},
+                "usage": None,
+                "recent": [],
+            }
+        ]
+        with (
+            mock.patch.object(suite_monitor.suite_lanes_local, "collect_local_lanes", return_value=local),
+            mock.patch.object(suite_monitor, "collect_tool_lanes", return_value=([], [], [])),
+            mock.patch.object(suite_monitor, "collect_frontier_lanes", return_value=([], [], [])),
+        ):
+            result = suite_monitor.collect_suite("2026-11-30T20:00:00Z", {})
+        self.assertEqual(result["schema"], "agiw-suite-monitor/1")
+        self.assertNotIn("abc123", json.dumps(result))
+        self.assertNotIn("user@example.com", json.dumps(result))
+        self.assertEqual(result["pipeline"]["order"], suite_monitor.DEFAULT_ORDER)
+
+    def test_server_route_schema(self):
+        class Request:
+            path = "/api/suite"
+            headers = {"Host": "127.0.0.1:8765"}
+            server = type("Server", (), {"server_address": ("127.0.0.1", 8765)})()
+
+            def same_origin(self):
+                return True
+
+            def reply(self, status, payload, mime):
+                return status, payload, mime
+
+        payload = {"schema": "agiw-suite-monitor/1", "lanes": [], "pipeline": {}, "errors": []}
+        with mock.patch("suite_monitor.cached_suite", return_value=payload):
+            status, body, mime = server.Handler.do_GET(Request())
+        self.assertEqual(status, 200)
+        self.assertEqual(mime, "application/json")
+        self.assertEqual(json.loads(body)["schema"], "agiw-suite-monitor/1")
+
+    def test_route_cli_and_collector_merge_explicit_codex_and_jev(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            session = home / ".codex/sessions/2026/11/session.jsonl"
+            session.parent.mkdir(parents=True)
+            session.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "timestamp": "2026-11-30T19:00:00Z",
+                                "type": "session_meta",
+                                "payload": {"cwd": "/work/task-one"},
+                            }
+                        ),
+                        json.dumps({"timestamp": "2026-11-30T19:02:00Z", "type": "response.completed"}),
+                        json.dumps(
+                            {
+                                "timestamp": "2026-11-30T19:03:00Z",
+                                "type": "event_msg",
+                                "payload": {"type": "turn_failed"},
+                            }
+                        ),
+                    ]
+                )
+            )
+            jev = home / ".local/state/agiw/lanes/jev.jsonl"
+            jev.parent.mkdir(parents=True)
+            jev.write_text(json.dumps({"at": "2026-11-30T19:04:00Z", "kind": "task-pre", "id": "task-jev"}) + "\n")
+            ledger = home / "routes.jsonl"
+            with mock.patch.object(
+                suite_monitor, "load_config", return_value={"home": str(home), "routes_ledger": str(ledger)}
+            ):
+                self.assertEqual(
+                    suite_monitor.main(["route", "--task", "manual", "--lane", "mythos", "--from", "codex-cli"]), 0
+                )
+            config = {
+                "home": str(home),
+                "codex_dir": str(home / ".codex"),
+                "jev_ledger": str(jev),
+                "routes_ledger": str(ledger),
+                "path": "",
+                "nisi_reports": str(home / "missing"),
+                "claude_projects": str(home / "missing"),
+            }
+            with (
+                mock.patch.object(suite_monitor.suite_lanes_local, "collect_local_lanes", return_value=[]),
+                mock.patch.object(suite_monitor, "collect_tool_lanes", return_value=([], [], [])),
+                mock.patch.object(
+                    suite_monitor,
+                    "collect_frontier_lanes",
+                    return_value=(
+                        [],
+                        [
+                            {
+                                "at": "2026-11-30T19:03:00Z",
+                                "task": "task-one",
+                                "lane": "codex-cli",
+                                "tier": 2,
+                                "outcome": "error",
+                                "escalated_from": None,
+                            },
+                            {
+                                "at": "2026-11-30T19:04:00Z",
+                                "task": "task-jev",
+                                "lane": "jev",
+                                "tier": 0,
+                                "outcome": "unknown",
+                                "escalated_from": None,
+                            },
+                        ],
+                        [],
+                    ),
+                ),
+            ):
+                result = suite_monitor.collect_suite("2026-11-30T20:00:00Z", config)
+            routes = result["pipeline"]["routes"]
+            self.assertLessEqual(len(routes), 50)
+            self.assertEqual(routes[0]["task"], "manual")
+            self.assertTrue(
+                any(r["lane"] == "codex-cli" and r["task"] == "task-one" and r["outcome"] == "error" for r in routes)
+            )
+            self.assertTrue(any(r["lane"] == "jev" and r["task"] == "task-jev" for r in routes))
+
+    def test_routes_jsonl_newest_first_capped_and_tier_label_deduplicated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "routes.jsonl"
+            path.write_text(
+                "\n".join(
+                    json.dumps(
+                        {
+                            "at": f"2026-11-30T19:{i:02d}:00Z",
+                            "task": f"suite-monitor-{i}",
+                            "lane": "jev",
+                            "outcome": "ok",
+                        }
+                    )
+                    for i in range(60)
+                )
+                + "\n"
+            )
+            with (
+                mock.patch.object(suite_monitor.suite_lanes_local, "collect_local_lanes", return_value=[]),
+                mock.patch.object(suite_monitor, "collect_tool_lanes", return_value=([], [], [])),
+                mock.patch.object(suite_monitor, "collect_frontier_lanes", return_value=([], [], [])),
+            ):
+                result = suite_monitor.collect_suite(
+                    "2026-11-30T20:00:00Z",
+                    {
+                        "routes_ledger": str(path),
+                        "pipeline": {
+                            "tier_labels": [*suite_monitor.DEFAULT_TIERS[:3], "Mythos / Astra (only if needed)"]
+                        },
+                    },
+                )
+        routes = result["pipeline"]["routes"]
+        self.assertEqual(len(routes), 50)
+        self.assertEqual(routes[0]["task"], "suite-monitor-59")
+        self.assertEqual(routes[-1]["task"], "suite-monitor-10")
+        self.assertEqual(result["pipeline"]["tier_labels"][3], "Mythos / Astra")
+
+    def test_malformed_route_rows_are_skipped_and_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "routes.jsonl"
+            path.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"lane": "unknown"}),
+                        json.dumps({"lane": "jev", "at": 3, "task": "t", "outcome": "ok"}),
+                        "[]",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(suite_monitor.suite_lanes_local, "collect_local_lanes", return_value=[]),
+                mock.patch.object(suite_monitor, "collect_tool_lanes", return_value=([], [], [])),
+                mock.patch.object(suite_monitor, "collect_frontier_lanes", return_value=([], [], [])),
+            ):
+                result = suite_monitor.collect_suite("2026-11-30T20:00:00Z", {"routes_ledger": str(path)})
+        self.assertEqual(result["pipeline"]["routes"], [])
+        self.assertEqual(len(result["errors"]), 3)
+
+    def test_route_write_oserror_returns_one_and_mentions_exception_class(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "routes.jsonl"
+            cfg = {"home": tmp, "routes_ledger": str(path)}
+            with (
+                mock.patch.object(suite_monitor, "load_config", return_value=cfg),
+                mock.patch.object(Path, "mkdir", side_effect=OSError("disk denied")),
+                mock.patch("sys.stderr") as stderr,
+            ):
+                result = suite_monitor.main(["route", "--task", "private", "--lane", "jev"])
+        self.assertEqual(result, 1)
+        self.assertIn("OSError", "".join(call.args[0] for call in stderr.write.call_args_list))
+
+
+if __name__ == "__main__":
+    unittest.main()

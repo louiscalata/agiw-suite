@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1, viewport-fit=cover">
+<title>AGIW Suite Monitor</title>
+<link rel="icon" href="/jaryo/marks/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/jaryo.css"><link rel="stylesheet" href="/suite.css">
+</head>
+<body class="jaryo-app suite-page">
+<a class="j-skip" href="#content">Skip to content</a>
+<header class="j-top"><div class="j-brand"><strong class="j-type">AGIW</strong><span>Suite Monitor</span></div></header>
+<nav class="j-nav" aria-label="Suite Monitor">
+<a href="/">Overview</a><a href="/monitor">Map</a><a href="/suite" aria-current="page">Suite</a><a href="/machines">Machines</a><a href="/components">Components</a>
+<label class="j-theme">Theme<select id="jaryoTheme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+</nav>
+<main id="content">
+<h1>AGIW Suite Monitor</h1><p id="freshness" role="status">Reading suite monitor.</p>
+<section aria-labelledby="pipelineTitle"><h2 id="pipelineTitle">Pipeline</h2><div id="pipeline" class="pipeline"></div></section>
+<section aria-labelledby="lanesTitle"><h2 id="lanesTitle">Lanes</h2><div class="table-scroll"><table><thead><tr><th>Lane</th><th>Model</th><th>State</th><th>Tok/s</th><th>Slots busy/total</th><th>Queue</th><th>Requests/errors</th><th>p95</th><th>Rate limit</th><th>Usage</th><th>Age</th></tr></thead><tbody id="lanes"></tbody></table></div></section>
+<section aria-labelledby="routesTitle"><h2 id="routesTitle">Recent routes</h2><div class="table-scroll"><table><thead><tr><th>Time</th><th>Task</th><th>Lane</th><th>Tier</th><th>Outcome</th><th>Escalated from</th></tr></thead><tbody id="routes"></tbody></table></div></section>
+<section aria-labelledby="errorsTitle"><h2 id="errorsTitle">Errors</h2><ul id="errors"></ul></section>
+</main>
+<script src="/jaryo.mjs" type="module"></script><script src="/suite.mjs" type="module"></script>
+</body></html>

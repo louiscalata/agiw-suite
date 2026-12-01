@@ -54,6 +54,14 @@ The process prints one JSON line, `{"port": 8765, "pid": ...}`, and listens on `
 
 The separate `agiw` command pairs a Mac and a Windows PC. It is not the monitor.
 
+## AGIW Suite Monitor
+
+`/suite` and `/api/suite` show local lanes, frontier and agent lanes, Jev and Nisi, and pipeline tiers with their escalation order. The monitor reads local metadata and read-only lane probes. It never starts a model or coding task.
+
+Run `python3 -B server.py --port 8765`, then open `http://127.0.0.1:8765/suite`. For terminal output, use `python3 -B suite_monitor.py --once`, `--watch 5`, or `--json`. Record a route with `python3 -B suite_monitor.py route --task TASK --lane LANE [--from LANE] [--outcome OUTCOME]`.
+
+Configuration lives at `~/.config/agiw/suite-monitor.json`; see [the example](docs/suite-monitor.example.json). Unknown is never 0. Probes use read-only GET requests, record no completions, never probe port 1234, and show no secrets. See the [suite monitor contract](docs/suite-monitor.md).
+
 ```sh
 python3 -m pip install .
 python3 -m agiw --version
