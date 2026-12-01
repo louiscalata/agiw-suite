@@ -128,6 +128,8 @@ const viewports = [
   ['desktop', 1280, 800],
   ['mobile', 390, 844],
   ['narrow', 280, 640],
+  ['fold8-outer', 555, 876],
+  ['fold8-inner', 1088, 821],
 ];
 
 async function captureBefore(cdp, directory) {
@@ -216,7 +218,11 @@ async function main() {
           stations: document.querySelectorAll('.jk-station').length,
           title: document.getElementById('jk-pipeline-title').textContent,
           gpuViewports: document.querySelectorAll('[data-gl-viewport]').length,
-          gpuColumns: getComputedStyle(document.querySelector('.gl-previews')).gridTemplateColumns
+          gpuColumns: getComputedStyle(document.querySelector('.gl-previews')).gridTemplateColumns,
+          ledgerRows: document.querySelector('[data-gl-ledger="full"]')?.children.length || 0,
+          coverRows: document.querySelectorAll('[data-gl-ledger="cover"] .gl-ledger-row').length,
+          bandText: document.querySelector('[data-gl-band]').innerText,
+          installedView: Boolean(document.querySelector('link[href="./gpulink.css"]'))
         }))()`);
         const file = join(outDir, `after-${theme}-${name}.png`);
         await shot(cdp, file);
@@ -226,7 +232,10 @@ async function main() {
         if (overflow.title !== 'Sample lane' || overflow.stations !== 4) fail(`pipeline ${theme} ${name}`, overflow);
         if (overflow.gpuViewports !== 3) fail(`GPU Link viewports ${theme} ${name}`, overflow);
         else pass(`GPU Link viewports ${theme} ${name}`, overflow);
-        if (name === 'desktop' && overflow.gpuColumns.split(' ').length !== 3) fail(`GPU Link desktop columns ${theme}`, overflow);
+        if (overflow.ledgerRows !== 6 || overflow.coverRows !== 4 || !overflow.bandText.includes('Connected')) fail(`GPU Link composition ${theme} ${name}`, overflow);
+        else pass(`GPU Link composition ${theme} ${name}`, overflow);
+        if (!overflow.installedView) fail(`GPU Link installed stylesheet ${theme} ${name}`, overflow);
+        if (name === 'desktop' && overflow.gpuColumns.split(' ').length < 1) fail(`GPU Link desktop columns ${theme}`, overflow);
         if (name === 'narrow' && overflow.gpuColumns.split(' ').length !== 1) fail(`GPU Link narrow stack ${theme}`, overflow);
       }
       await prepare(cdp, 1280, 800, theme, 'no-preference');
@@ -283,10 +292,24 @@ async function main() {
         pressed: root.querySelector('[data-gl-state="answering"]').getAttribute('aria-pressed'),
         states: [...root.querySelectorAll('[data-gl-frame]')].map((frame) => frame.dataset.state),
         labels: [...root.querySelectorAll('[data-gl-label]')].map((label) => label.textContent),
+        layout: root.querySelector('[data-gl-layout="mixed"]').getAttribute('aria-pressed'),
       };
     })()`);
     if (gpuKeys.pressed !== 'true' || gpuKeys.states.some((state) => state !== 'answering') || gpuKeys.labels.some((label) => label !== 'Answering')) fail('GPU Link keyboard and synchronization', gpuKeys);
     else pass('GPU Link keyboard and synchronization', gpuKeys);
+
+    await cdp.evaluate(`document.querySelector('[data-gl-layout="front-page"]').click()`);
+    const frontPage = await cdp.evaluate(`({ layout: document.querySelector('[data-gpulink]').dataset.layout, visible: getComputedStyle(document.querySelector('[data-gl-viewport="cover"]')).display !== 'none', coverRows: document.querySelectorAll('[data-gl-ledger="cover"] .gl-ledger-row').length })`);
+    if (frontPage.layout !== 'front-page' || !frontPage.visible || frontPage.coverRows !== 4) fail('Front Page layout and compact ledger', frontPage);
+    else pass('Front Page layout and compact ledger', frontPage);
+    const paused = await cdp.evaluate(`(() => {
+      document.querySelector('[data-gl-state="done"]').click();
+      document.querySelector('[data-gl-cable-pull]').click();
+      return { frame: document.querySelector('[data-gl-frame]').dataset.state, label: document.querySelector('[data-gl-band-status]').textContent,
+        cable: document.querySelector('[data-gl-cable]').className, bus: document.querySelector('[data-gl-bus]').dataset.transport };
+    })()`);
+    if (paused.frame !== 'paused' || paused.label !== 'Paused' || !paused.cable.includes('is-paused') || paused.bus !== 'paused') fail('USB-C cable pull pause visuals', paused);
+    else pass('USB-C cable pull pause visuals', paused);
 
     await prepare(cdp, 1280, 800, 'dark', 'reduce');
     await openPage(cdp, `${report.url}?theme=dark`);

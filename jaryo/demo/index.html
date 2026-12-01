@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="../layout.css">
 <link rel="stylesheet" href="../motion.css">
 <link rel="stylesheet" href="./demo.css">
+<link rel="stylesheet" href="./gpulink.css">
 <script src="../boot.js"></script>
 </head>
 <body>
@@ -58,7 +59,7 @@
         <div class="jk-copy">
           <p class="jk-eyebrow">Prototype</p>
           <h2 class="jk-section-title" id="gpu-link-title">GPU Link Lab</h2>
-          <p class="jk-note">One shared model state across three CSS-only device previews. Preset dimensions are design targets, not device measurements.</p>
+          <p class="jk-note">One fixture drives the model frame, ledger, device band, and Bus. Fold 8 presets use dossier dp dimensions.</p>
         </div>
         <div class="gl-controls" role="group" aria-label="GPU Link Lab model state">
           <button type="button" class="jk-button" data-gl-state="idle" aria-pressed="true">Idle</button>
@@ -68,18 +69,34 @@
           <button type="button" class="jk-button" data-gl-state="error" aria-pressed="false">Error</button>
         </div>
         <p class="jk-note" data-gl-status role="status" aria-live="polite">Current state: Idle</p>
+        <div class="gl-layout-controls" role="group" aria-label="GPU Link Lab layout">
+          <button type="button" class="jk-button" data-gl-layout="front-page" aria-pressed="false">Front Page</button>
+          <button type="button" class="jk-button" data-gl-layout="bus" aria-pressed="false">Bus</button>
+          <button type="button" class="jk-button" data-gl-layout="mixed" aria-pressed="true">Mixed</button>
+        </div>
+        <div class="gl-device-band" data-gl-band aria-label="Phone connected to MacBook over USB-C">
+          <span>Phone</span><span class="gl-band-wire" aria-hidden="true"></span>
+          <span class="gl-band-center"><span class="gl-cable is-connected" data-gl-cable>USB-C</span><span data-gl-band-status>Connected</span></span>
+          <span class="gl-band-wire" aria-hidden="true"></span><span>MacBook</span>
+          <button type="button" class="jk-button gl-pull" data-gl-cable-pull aria-label="Simulate USB-C cable pull">Cable pull</button>
+        </div>
         <div class="gl-previews" aria-label="Synchronized device previews">
           <article class="gl-pane" aria-labelledby="gl-cover-title" data-gl-viewport="cover">
-            <h3 id="gl-cover-title">Flip6 cover</h3><p class="gl-dimensions">About 720 × 748 px · scaled</p>
-            <div class="gl-device gl-cover"><div class="gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size">720 × 748</span></div></div>
+            <h3 id="gl-cover-title">Front Page</h3><p class="gl-dimensions">Flip6 cover · compact ledger</p>
+            <div class="gl-device gl-cover"><div class="gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size">555 × 876 dp</span></div>
+              <dl class="gl-ledger gl-cover-ledger" data-gl-ledger="cover" aria-label="Compact answer ledger"></dl></div>
           </article>
           <article class="gl-pane" aria-labelledby="gl-candy-title" data-gl-viewport="candybar">
-            <h3 id="gl-candy-title">Candybar</h3><p class="gl-dimensions">Flip6 inner / Fold 8 outer</p>
-            <div class="gl-device gl-candy"><div class="gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size">Portrait preview</span></div></div>
+            <h3 id="gl-candy-title">Bus</h3><p class="gl-dimensions">Fold 8 outer · 555 × 876 dp</p>
+            <div class="gl-device gl-candy"><div class="gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size">555 × 876 dp</span></div>
+              <div class="gl-bus" data-gl-bus><span>Prompt</span><span class="gl-bus-segment"></span><span class="gl-bus-usbc">USB-C</span><span class="gl-bus-segment"></span><span>Answer</span></div>
+              <dl class="gl-ledger" data-gl-ledger="full" aria-label="Answer ledger"></dl></div>
           </article>
           <article class="gl-pane" aria-labelledby="gl-fold-title" data-gl-viewport="fold">
-            <h3 id="gl-fold-title">Fold 8 unfolded</h3><p class="gl-dimensions">Wide workspace · scaled</p>
-            <div class="gl-device gl-fold"><div class="gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size">Wide preview</span></div></div>
+            <h3 id="gl-fold-title">Fold 8 inner</h3><p class="gl-dimensions">1088 × 821 dp · landscape</p>
+            <div class="gl-device gl-fold"><div class="gl-model" data-gl-frame><span class="gl-model-state" data-gl-label>Idle</span><span class="gl-model-size">1088 × 821 dp</span></div>
+              <div class="gl-bus" data-gl-bus><span>Phone</span><span class="gl-bus-segment"></span><span class="gl-bus-usbc">USB-C</span><span class="gl-bus-segment"></span><span>MacBook</span></div>
+              <dl class="gl-ledger" data-gl-ledger="full" aria-label="Answer ledger"></dl></div>
           </article>
         </div>
       </section>
