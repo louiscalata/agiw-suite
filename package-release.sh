@@ -187,7 +187,7 @@ if [[ "$(lipo -archs "$stage_app/Contents/MacOS/JevKeychain")" != "$arch" ]]; th
 fi
 
 cat > "$stage_dir/INSTALL.txt" <<'EOF'
-AGIW Suite Inference Monitor — installation
+AGIW Suite Inference Monitor: installation
 
 Requires an Apple silicon Mac with macOS 13 or later, plus
 Python 3.9 or later at /opt/homebrew/bin/python3, /usr/local/bin/python3,
