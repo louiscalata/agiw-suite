@@ -25,14 +25,31 @@ test('MCP server handles a valid request with a parseError member', async () => 
   assert.match(text, /"id":2,"result":\{"tools"/);
 });
 
-test('MCP server resynchronizes after a frame without Content-Length', async () => {
+test('MCP server discards ambiguous malformed frame data and handles later requests', async () => {
   const input = new PassThrough(), output = new PassThrough();
   let text = '';
   output.on('data', chunk => { text += chunk.toString(); });
   const done = serveMcp(input, output);
-  const body=JSON.stringify({jsonrpc:'2.0',id:3,method:'tools/list'});
-  input.end('X-Bad: yes\r\n\r\ninvalid body\r\ncontent-length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body);
+  const embedded=JSON.stringify({jsonrpc:'2.0',id:99,method:'tools/list'});
+  const embeddedFrame='content-length: '+Buffer.byteLength(embedded)+'\r\n\r\n'+embedded;
+  input.write('X-Bad: yes\r\n\r\ninvalid body\r\n'+embeddedFrame);
+  await new Promise(resolve=>setImmediate(resolve));
+  input.end(frameMessage({jsonrpc:'2.0',id:3,method:'tools/list'}));
   await done;
   assert.match(text, /"code":-32700/);
   assert.match(text, /"id":3,"result":\{"tools"/);
+  assert.doesNotMatch(text, /"id":99/);
+});
+
+test('MCP server rejects excessive Content-Length and handles later requests', async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  let text = '';
+  output.on('data', chunk => { text += chunk.toString(); });
+  const done = serveMcp(input, output);
+  input.write('Content-Length: '+'9'.repeat(100)+'\r\n\r\n');
+  await new Promise(resolve=>setImmediate(resolve));
+  input.end(frameMessage({jsonrpc:'2.0',id:4,method:'tools/list'}));
+  await done;
+  assert.match(text, /"code":-32700/);
+  assert.match(text, /"id":4,"result":\{"tools"/);
 });
