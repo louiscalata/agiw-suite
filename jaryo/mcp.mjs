@@ -35,6 +35,23 @@ export function frameMessage(message) {
 export function readFrames(buffer) {
   const messages = [];
   let rest = buffer;
+  const findNextHeader = (input, from) => {
+    let lineStart = from;
+    while (lineStart < input.length) {
+      if (lineStart > 0 && !(input[lineStart - 2] === 13 && input[lineStart - 1] === 10)) {
+        const newline = input.indexOf('\r\n', lineStart);
+        if (newline === -1) return -1;
+        lineStart = newline + 2;
+        continue;
+      }
+      const newline = input.indexOf('\r\n', lineStart);
+      const line = input.slice(lineStart, newline === -1 ? input.length : newline).toString('ascii');
+      if (/^Content-Length:\s*\d+\s*$/i.test(line)) return lineStart;
+      if (newline === -1) return -1;
+      lineStart = newline + 2;
+    }
+    return -1;
+  };
   while (rest.length > 0) {
     const headerEnd = rest.indexOf('\r\n\r\n');
     if (headerEnd === -1) break;
@@ -42,7 +59,7 @@ export function readFrames(buffer) {
     const match = /Content-Length:\s*(\d+)/i.exec(header);
     if (!match) {
       messages.push({ [PARSE_ERROR]: 'Missing Content-Length' });
-      const nextFrame = rest.indexOf('Content-Length:', headerEnd + 4);
+      const nextFrame = findNextHeader(rest, headerEnd + 4);
       rest = nextFrame === -1 ? Buffer.alloc(0) : rest.slice(nextFrame);
       continue;
     }

@@ -30,7 +30,8 @@ test('MCP server resynchronizes after a frame without Content-Length', async () 
   let text = '';
   output.on('data', chunk => { text += chunk.toString(); });
   const done = serveMcp(input, output);
-  input.end('X-Bad: yes\r\n\r\ninvalid bodyContent-Length: ' + Buffer.byteLength(JSON.stringify({jsonrpc:'2.0',id:3,method:'tools/list'})) + '\r\n\r\n' + JSON.stringify({jsonrpc:'2.0',id:3,method:'tools/list'}));
+  const body=JSON.stringify({jsonrpc:'2.0',id:3,method:'tools/list'});
+  input.end('X-Bad: yes\r\n\r\ninvalid body\r\ncontent-length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body);
   await done;
   assert.match(text, /"code":-32700/);
   assert.match(text, /"id":3,"result":\{"tools"/);
