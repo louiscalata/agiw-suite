@@ -12,6 +12,8 @@
 
 Earlier release records below describe their own source revisions and artifacts.
 
+<a id="shared-helpers-phase-2--15-november-2026"></a>
+
 ## Shared helpers phase 2: 15 November 2026
 
 - [x] Recheck fresh main `4905bcb`: the numeric helpers and fleet/remote UTC aliases are already shared. Inventory exact production function bodies before selecting changes: 10 cross-file groups / 24 functions; after this lane, 9 / 22 remain, including the two deliberate caller-local Jaryo delegates.
