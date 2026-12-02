@@ -116,6 +116,7 @@ export function serveMcp(input = process.stdin, output = process.stdout) {
         buffer = read.rest;
         read.messages.forEach((message) => write(handleMessage(message)));
       } catch (error) {
+        buffer = Buffer.alloc(0);
         write(failure(null, -32700, error.message));
       }
     });
