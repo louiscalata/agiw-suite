@@ -68,9 +68,10 @@ export function mountSuite({document: doc = document, window: win = window, fetc
   let data = null, lastSuccess = null, failed = false, expanded = null, timer = null, ageTimer = null;
   const render = () => {
     const age = lastSuccess == null ? null : Math.max(0, Math.floor((now() - lastSuccess) / 1000));
-    nodes.freshness.textContent = `${failed ? 'Stale · ' : ''}Last update ${age == null ? UNKNOWN : `${age}s ago`}`;
+    const stale = failed || lastSuccess == null || now() - lastSuccess > 15_000;
+    nodes.freshness.textContent = `${stale ? 'Stale · ' : ''}Last update ${age == null ? UNKNOWN : `${age}s ago`}`;
     if (!data) return;
-    const view = renderModel(data, now(), 15, failed); nodes.pipeline.replaceChildren();
+    const view = renderModel(data, now(), 15, stale); nodes.pipeline.replaceChildren();
     view.tiers.forEach((tier, i) => {
       const col = el(doc, 'div', '', 'pipeline-tier'); col.append(el(doc, 'h3', tier.label));
       for (const lane of tier.lanes) { const chip = el(doc, 'span', `${lane.label} — ${lane.state}`, `lane-chip state-${lane.state}`); chip.setAttribute('aria-label', `${lane.label}: State: ${lane.state}`); if(lane.reason !== UNKNOWN)chip.title=lane.reason; col.append(chip); }

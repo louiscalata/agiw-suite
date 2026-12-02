@@ -123,3 +123,20 @@ test('poll loop pauses while hidden, marks failure stale and keeps prior data', 
   const count=callbacks.length; listeners.visibilitychange(); assert.equal(callbacks.length,count);
   app.stop();
 });
+
+
+test('hung suite poll marks the last successful feed stale', async () => {
+  let clock=now, calls=0;
+  const makeNode=()=>({textContent:'',children:[],append(...items){this.children.push(...items);},replaceChildren(...items){this.children=[...items];},setAttribute(){},addEventListener(){}});
+  const map=Object.fromEntries(['pipeline','lanes','routes','errors','freshness'].map(id=>[id,makeNode()]));
+  const doc={hidden:false,getElementById:id=>map[id],createElement:tag=>({...makeNode(),tag}),addEventListener(){}};
+  let resolveInitial, resolveHang;
+  const app=mountSuite({document:doc,window:{},fetch:()=>++calls===1?new Promise(resolve=>{resolveInitial=resolve}):calls===2?Promise.resolve({ok:true,json:async()=>fixture}):new Promise(resolve=>{resolveHang=resolve}),now:()=>clock,setInterval:fn=>fn,clearInterval(){}});
+  resolveInitial({ok:true,json:async()=>fixture});
+  await new Promise(resolve=>setImmediate(resolve));
+  app.poll(); clock+=20_000; app.render();
+  assert.match(map.freshness.textContent,/^Stale ·/);
+  assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite — unknown');
+  if (resolveHang) { resolveHang({ok:false}); await new Promise(resolve=>setImmediate(resolve)); }
+  app.stop();
+});
