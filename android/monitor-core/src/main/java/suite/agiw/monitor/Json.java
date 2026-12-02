@@ -124,7 +124,7 @@ final class Json {
         String token = text.substring(start, index);
         if (token.indexOf('.') >= 0 || exponent) {
             double value = Double.parseDouble(token);
-            if (!Double.isFinite(value)) throw new IllegalArgumentException("Number out of range");
+            if (Double.isInfinite(value) || Double.isNaN(value)) throw new IllegalArgumentException("Number out of range");
             return value;
         }
         return Long.valueOf(token);
