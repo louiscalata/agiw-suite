@@ -43,7 +43,11 @@ export function readFrames(buffer) {
     const length = Number(match[1]);
     const start = headerEnd + 4;
     if (rest.length < start + length) break;
-    messages.push(JSON.parse(rest.slice(start, start + length).toString('utf8')));
+    try {
+      messages.push(JSON.parse(rest.slice(start, start + length).toString('utf8')));
+    } catch (error) {
+      messages.push({ parseError: error.message });
+    }
     rest = rest.slice(start + length);
   }
   return { messages, rest };
@@ -114,9 +118,11 @@ export function serveMcp(input = process.stdin, output = process.stdout) {
       try {
         const read = readFrames(buffer);
         buffer = read.rest;
-        read.messages.forEach((message) => write(handleMessage(message)));
+        read.messages.forEach((message) => {
+          if (message?.parseError) write(failure(null, -32700, message.parseError));
+          else write(handleMessage(message));
+        });
       } catch (error) {
-        buffer = Buffer.alloc(0);
         write(failure(null, -32700, error.message));
       }
     });
