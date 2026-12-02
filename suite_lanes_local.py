@@ -6,6 +6,7 @@ import concurrent.futures
 import json
 import math
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -156,6 +157,8 @@ def _llama(lane_id, base, now, model):
                     rates.append(count / seconds)
             if rates:
                 metrics["tok_s"] = sum(rates)
+        if metrics["tok_s"] is not None and not math.isfinite(metrics["tok_s"]):
+            metrics["tok_s"] = None
         actual = props.get("model_alias") or props.get("model") if isinstance(props, dict) else None
         actual = _clean(actual) if isinstance(actual, str) else model
         return _lane(
@@ -196,7 +199,8 @@ def collect_local_lanes(now, config):
     for lane_id, (_, _, default, _) in _BASE.items():
         bases[lane_id] = supplied.get(lane_id, default) if isinstance(supplied, dict) else default
     work = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+    try:
         for lane_id in ("linux-5080", "mbp-muse"):
             _, _, _, model = _BASE[lane_id]
             work[lane_id] = pool.submit(_llama, lane_id, bases[lane_id], now, model)
@@ -254,9 +258,12 @@ def collect_local_lanes(now, config):
             )
         )
         result = []
+        deadline = time.monotonic() + 2.1
         for lane_id in _IDS:
             try:
-                result.append(work[lane_id].result(timeout=2.1))
-            except TimeoutError:
+                result.append(work[lane_id].result(timeout=max(0.0, deadline - time.monotonic())))
+            except concurrent.futures.TimeoutError:
                 result.append(_lane(lane_id, now, reason="probe failed or timed out"))
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     return result

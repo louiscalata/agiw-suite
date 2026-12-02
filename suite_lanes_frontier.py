@@ -322,7 +322,9 @@ def _rate_fields(row: dict, now: dt.datetime):
     seconds = row.get("retry_after_s") or row.get("retry_after")
     try:
         seconds = max(0, int(float(seconds))) if seconds is not None else None
-    except (TypeError, ValueError):
+        if seconds is not None and seconds > 31_536_000:
+            seconds = None
+    except (TypeError, ValueError, OverflowError):
         seconds = None
     when = _iso(row.get("at") or row.get("timestamp"))
     return limited, seconds, _stamp(when + dt.timedelta(seconds=seconds)) if when and seconds is not None else None
