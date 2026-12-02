@@ -33,7 +33,7 @@ Stdout is one JSON line, `{"port": 8765, "pid": ...}`. `http://127.0.0.1:8765/` 
 MONITOR_ALLOW_ROUTER_FIXTURE_SKIP=1 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -p 'test_*.py' -q
 node --require ./test_support/warnings-as-errors.cjs --test test_*.mjs
 (cd windows && PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -q)
-bash -n build.sh login-agent.sh package-release.sh
+for f in build.sh login-agent.sh package-release.sh; do bash -n "$f"; done
 python3 -B bundle_nisi.py --verify
 node --check web/components.js
 node --check web/monitor.mjs
