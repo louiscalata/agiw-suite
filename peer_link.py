@@ -86,6 +86,7 @@ PER_SOURCE_CONNECTIONS = 2
 CONTROL_CHALLENGE_TTL = 10.0
 REQUEST_DEADLINE = 6.0  # absolute, from accept to close, so drip-fed headers cannot hold a slot
 FETCH_DEADLINE = 4.0  # absolute, from connect to last byte
+MAX_ENDPOINT_CANDIDATES = 4
 SELF_STATUS_DEADLINE = 3.0  # shared provider wait, below both HTTP request deadlines
 STATUS_MAX_AGE = 60.0  # a status whose observedAt is older (or further ahead) than this is refused
 HOST_KINDS = ("mac", "windows", "linux")
@@ -2042,7 +2043,7 @@ class PeerLink:
                 # and a new endpoint is only tried, then adopted after an authenticated reply from it.
                 endpoint = (address, hello["port"])
                 if endpoint != (seen["address"], seen.get("port")) and endpoint not in seen["candidates"]:
-                    seen["candidates"] = (seen["candidates"] + [endpoint])[-4:]
+                    seen["candidates"] = (seen["candidates"] + [endpoint])[-MAX_ENDPOINT_CANDIDATES:]
             else:
                 seen.update(host=hello["host"], name=hello["name"], port=hello["port"], address=address)
 
@@ -2081,7 +2082,7 @@ class PeerLink:
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join((1 + 4) * FETCH_DEADLINE + 1)
+            thread.join((1 + MAX_ENDPOINT_CANDIDATES) * FETCH_DEADLINE + 1)
         if self.on_change:
             self.on_change(self.snapshot())
 
