@@ -94,7 +94,7 @@ def _fixture_outcome(outcome):
         value = outcome[2][0] if outcome[0] == "error" else None
         if isinstance(value, float) and not math.isfinite(value):
             code = "non_finite_timestamp"
-        elif issubclass(outcome[1], OSError):
+        elif isinstance(outcome[1], type) and issubclass(outcome[1], OSError):
             code = "platform_timestamp_error"
         elif outcome[1] in (OverflowError, ValueError):
             code = "out_of_range"
