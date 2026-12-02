@@ -222,10 +222,6 @@ def _engine_rows(value: Any) -> list[dict[str, Any]] | None:
     return rows
 
 
-def _list_len(value: Any) -> int | None:
-    return len(value) if isinstance(value, list) else None
-
-
 def _node(row: dict[str, Any], now: float) -> dict[str, Any]:
     last_seen = _epoch_seconds(row.get("lastSeen"))
     age = _age(last_seen, now)
