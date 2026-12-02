@@ -99,6 +99,12 @@ public final class ClientTest {
             check(Board.read("{}", Instant.now()).process.equals("UNKNOWN"), "object");
             check(Board.read("[]", Instant.now()).process.equals("UNKNOWN"), "array");
             check(Board.read("null", Instant.now()).process.equals("UNKNOWN"), "null");
+            Object exponent = Json.parse("{\"small\":1e-05,\"large\":2E+3}");
+            check(((Number) ((java.util.Map<?, ?>) exponent).get("small")).doubleValue() == 1.0e-5, "exponent float");
+            check(((Number) ((java.util.Map<?, ?>) exponent).get("large")).doubleValue() == 2000.0, "signed exponent");
+            String deep = "[".repeat(100_000);
+            try { Json.parse(deep); throw new AssertionError("deep nesting accepted"); }
+            catch (IllegalArgumentException expected) { check(true, "deep nesting rejected"); }
             String fresh = Instant.now().toString();
             Board partial = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + fresh
                     + "\",\"pipeline\":{\"status\":\"idle\"}}", Instant.now());
