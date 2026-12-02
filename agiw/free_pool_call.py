@@ -618,7 +618,15 @@ def load_api_key(machine=None):
     return ""
 
 
-_urlopen = urlrequest.urlopen
+class _NoRedirect(urlrequest.HTTPRedirectHandler):
+    """Never follow a redirect: the request carries the bearer key. A 3xx surfaces as an HTTPError."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# No environment proxies and no redirects: the bearer key only ever goes to ENDPOINT.
+_urlopen = urlrequest.build_opener(urlrequest.ProxyHandler({}), _NoRedirect()).open
 
 
 def _credit_error(status, body):
