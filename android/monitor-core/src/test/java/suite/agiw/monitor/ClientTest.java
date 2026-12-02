@@ -102,6 +102,14 @@ public final class ClientTest {
             Object exponent = Json.parse("{\"small\":1e-05,\"large\":2E+3}");
             check(((Number) ((java.util.Map<?, ?>) exponent).get("small")).doubleValue() == 1.0e-5, "exponent float");
             check(((Number) ((java.util.Map<?, ?>) exponent).get("large")).doubleValue() == 2000.0, "signed exponent");
+            for (String malformed : List.of("1e", "1e+", "1e-", "1efoo", "1e309")) {
+                try { Json.parse(malformed); throw new AssertionError("accepted malformed or overflowing number: " + malformed); }
+                catch (IllegalArgumentException expected) { check(true, "reject " + malformed); }
+            }
+            Json.parse("[".repeat(64) + "0" + "]".repeat(64));
+            check(true, "64 nested containers accepted");
+            try { Json.parse("[".repeat(65) + "0" + "]".repeat(65)); throw new AssertionError("deep nesting accepted"); }
+            catch (IllegalArgumentException expected) { check(true, "65 nested containers rejected"); }
             String deep = "[".repeat(100_000);
             try { Json.parse(deep); throw new AssertionError("deep nesting accepted"); }
             catch (IllegalArgumentException expected) { check(true, "deep nesting rejected"); }

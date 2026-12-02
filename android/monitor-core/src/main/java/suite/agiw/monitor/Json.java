@@ -25,13 +25,14 @@ final class Json {
     }
 
     private Object value() {
-        if (++depth > 64) {
+        if (index >= text.length()) throw new IllegalArgumentException("Truncated JSON");
+        char c = text.charAt(index);
+        boolean container = c == '{' || c == '[';
+        if (container && ++depth > 64) {
             depth--;
             throw new IllegalArgumentException("Too deeply nested JSON");
         }
         try {
-            if (index >= text.length()) throw new IllegalArgumentException("Truncated JSON");
-            char c = text.charAt(index);
             if (c == '{') return object();
             if (c == '[') return array();
             if (c == '"') return string();
@@ -39,7 +40,7 @@ final class Json {
             if (c == 'n') return nil();
             return number();
         } finally {
-            depth--;
+            if (container) depth--;
         }
     }
 
@@ -121,7 +122,11 @@ final class Json {
         }
         if (start == index) throw new IllegalArgumentException("Bad number");
         String token = text.substring(start, index);
-        if (token.indexOf('.') >= 0 || exponent) return Double.valueOf(token);
+        if (token.indexOf('.') >= 0 || exponent) {
+            double value = Double.parseDouble(token);
+            if (!Double.isFinite(value)) throw new IllegalArgumentException("Number out of range");
+            return value;
+        }
         return Long.valueOf(token);
     }
 
