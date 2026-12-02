@@ -96,7 +96,9 @@ def _decode(value):
 def _error_code(value, error):
     if isinstance(value, float) and not math.isfinite(value):
         return "non_finite_timestamp"
-    if isinstance(error, (OverflowError, ValueError, OSError)):
+    if isinstance(error, OSError):
+        return "platform_timestamp_error"
+    if isinstance(error, (OverflowError, ValueError)):
         return "out_of_range"
     if isinstance(error, TypeError):
         return "unsupported_input_type"
