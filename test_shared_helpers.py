@@ -55,9 +55,7 @@ def _decode_timestamp_input(descriptor):
 _TIMESTAMP_FIXTURE = json.loads(
     (Path(__file__).parent / "test_support/fixtures/shared-helper-timestamps.json").read_text(encoding="utf-8")
 )
-TIMESTAMP_CASES = tuple(
-    (case["name"], _decode_timestamp_input(case["input"])) for case in _TIMESTAMP_FIXTURE["cases"]
-)
+TIMESTAMP_CASES = tuple((case["name"], _decode_timestamp_input(case["input"])) for case in _TIMESTAMP_FIXTURE["cases"])
 
 
 # Frozen inference_collect._iso body (when) and machine_state.utc_iso body
@@ -92,7 +90,13 @@ def _outcome(function, value):
 
 def _fixture_outcome(outcome):
     if outcome[0] == "error":
-        return {"kind": "error", "type": outcome[1].__name__}
+        error_codes = {
+            TypeError: "unsupported_input_type",
+            OverflowError: "out_of_range",
+            ValueError: "non_finite_timestamp",
+            OSError: "platform_timestamp_error",
+        }
+        return {"kind": "error", "code": error_codes[outcome[1]]}
     return {"kind": "value", "value": outcome[2]}
 
 
@@ -107,7 +111,14 @@ class TimestampDifferentialTests(unittest.TestCase):
         self.assertEqual(len(contracts), 13)
         self.assertEqual(
             {case["name"] for case in _TIMESTAMP_FIXTURE["cases"] if case.get("independently_derived")},
-            {"zero", "positive integer", "negative integer", "negative submillisecond", "microseconds", "millisecond boundary"},
+            {
+                "zero",
+                "positive integer",
+                "negative integer",
+                "negative submillisecond",
+                "microseconds",
+                "millisecond boundary",
+            },
         )
         actual_methods = {
             name

@@ -95,8 +95,14 @@ def _decode(value):
 def _outcome(function, value):
     try:
         return {"kind": "value", "value": function(value)}
-    except (TypeError, ValueError, OverflowError, OSError) as error:
-        return {"kind": "error", "type": type(error).__name__}
+    except TypeError:
+        return {"kind": "error", "code": "unsupported_input_type"}
+    except OverflowError:
+        return {"kind": "error", "code": "out_of_range"}
+    except ValueError:
+        return {"kind": "error", "code": "non_finite_timestamp"}
+    except OSError:
+        return {"kind": "error", "code": "platform_timestamp_error"}
 
 
 def _utc_iso(when):

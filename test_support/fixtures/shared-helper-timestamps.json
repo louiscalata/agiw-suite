@@ -10,11 +10,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         }
       }
     },
@@ -237,11 +237,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "OverflowError"
+          "code": "out_of_range"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "OverflowError"
+          "code": "out_of_range"
         }
       }
     },
@@ -254,11 +254,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "OverflowError"
+          "code": "out_of_range"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "OverflowError"
+          "code": "out_of_range"
         }
       }
     },
@@ -271,11 +271,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "OverflowError"
+          "code": "out_of_range"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "OverflowError"
+          "code": "out_of_range"
         }
       }
     },
@@ -288,11 +288,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "ValueError"
+          "code": "non_finite_timestamp"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "ValueError"
+          "code": "non_finite_timestamp"
         }
       }
     },
@@ -305,11 +305,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "OverflowError"
+          "code": "out_of_range"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "OverflowError"
+          "code": "out_of_range"
         }
       }
     },
@@ -322,11 +322,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "OverflowError"
+          "code": "out_of_range"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "OverflowError"
+          "code": "out_of_range"
         }
       }
     },
@@ -339,11 +339,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         }
       }
     },
@@ -356,11 +356,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         }
       }
     },
@@ -373,11 +373,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         }
       }
     },
@@ -390,11 +390,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         }
       }
     },
@@ -407,11 +407,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         }
       }
     },
@@ -425,11 +425,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         }
       }
     },
@@ -443,11 +443,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         }
       }
     },
@@ -461,11 +461,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         },
         "peer_iso": {
           "kind": "error",
-          "type": "TypeError"
+          "code": "unsupported_input_type"
         }
       }
     },
