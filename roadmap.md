@@ -12,6 +12,10 @@
 
 Earlier release records below describe their own source revisions and artifacts.
 
+## Rust-readiness: shared helper vectors · 2 December 2026
+
+The timestamp and peer-comparison inputs and expected outcomes are stored in `test_support/fixtures/shared-helper-timestamps.json` using language-neutral typed JSON values. `test_shared_helpers.py` reads those vectors, and the generator can reproduce them. The frozen-body contracts are catalogued in `test_support/fixtures/shared-helper-frozen-contracts.json`; Rust work can consume the same fixtures without importing Python test code. Six timestamp expectations are independently derived and marked in the fixture.
+
 ## Shared helpers phase 2: 15 November 2026
 
 - [x] Recheck fresh main `4905bcb`: the numeric helpers and fleet/remote UTC aliases are already shared. Inventory exact production function bodies before selecting changes: 10 cross-file groups / 24 functions; after this lane, 9 / 22 remain, including the two deliberate caller-local Jaryo delegates.
