@@ -262,7 +262,7 @@ def collect_local_lanes(now, config):
         for lane_id in _IDS:
             try:
                 result.append(work[lane_id].result(timeout=max(0.0, deadline - time.monotonic())))
-            except TimeoutError:
+            except concurrent.futures.TimeoutError:
                 result.append(_lane(lane_id, now, reason="probe failed or timed out"))
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
