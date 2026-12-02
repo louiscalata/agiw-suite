@@ -594,7 +594,6 @@ class TraySummaryTest(unittest.TestCase):
         self.assertIn("RAM 15% free", summary["text"])
         self.assertEqual(summary["tone"], "ok")
         self.assertIn("RAM 75% free", self.result("memory-valid")["text"])
-        self.assertIn("RAM 75% free", self.result("memory-valid")["text"])
 
     def test_bad_optional_gpu_reading_preserves_confirmed_activity_and_other_adapter(self):
         for name in self.group("gpu-invalid-"):
