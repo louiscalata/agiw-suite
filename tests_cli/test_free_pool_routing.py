@@ -2,8 +2,10 @@ import io
 import json
 import os
 import socket
+import threading
 import unittest
 from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -466,6 +468,53 @@ class GateTests(RoutingBase):
         env_path.write_text('export OPENAI_API_KEY="from-file-value"\n', encoding="utf-8")
         with patch.dict(os.environ, {"CODEX_API_FREE_POOL_ENV": str(env_path)}, clear=True):
             self.assertEqual(fpc.load_api_key({}), "from-file-value")
+
+
+class RedirectKeyTests(unittest.TestCase):
+    def serve(self, handler_cls):
+        server = HTTPServer(("127.0.0.1", 0), handler_cls)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def test_redirect_is_refused_and_key_not_forwarded(self):
+        seen = []
+
+        class Target(BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.end_headers()
+
+            do_GET = do_POST  # noqa: N815
+
+            def log_message(self, *_args):
+                pass
+
+        target = self.serve(Target)
+        target_url = f"http://127.0.0.1:{target.server_address[1]}/stolen"
+
+        class Origin(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(302)
+                self.send_header("Location", target_url)
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        origin = self.serve(Origin)
+        endpoint = f"http://127.0.0.1:{origin.server_address[1]}/v1/responses"
+        env = {"OPENAI_FREE_POOL_API_KEY": FAKE_KEY}
+        with patch.dict(os.environ, env, clear=False), patch.object(fpc, "ENDPOINT", endpoint):
+            with self.assertRaises(fpc.Refused) as ctx:
+                fpc.post({}, "gpt-5.6-terra", SMALL, 16, 5)
+        self.assertEqual(ctx.exception.code, "API_ERROR")
+        self.assertEqual(seen, [])
 
 
 if __name__ == "__main__":
