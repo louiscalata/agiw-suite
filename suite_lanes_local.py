@@ -52,7 +52,10 @@ def _get(url, timeout=TIMEOUT):
     request = urllib.request.Request(url, headers={"Accept": "application/json, text/plain"}, method="GET")
     connection = http.client.HTTPConnection("127.0.0.1", parsed.port, timeout=min(float(timeout), 2.0))
     try:
-        connection.request("GET", parsed.path or "/", headers=dict(request.header_items()))
+        target = parsed.path or "/"
+        if parsed.query:
+            target += "?" + parsed.query
+        connection.request("GET", target, headers=dict(request.header_items()))
         response = connection.getresponse()
         if response.status == 501:
             return None, 501

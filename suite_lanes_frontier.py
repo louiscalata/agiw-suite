@@ -354,7 +354,7 @@ def _shared_ledger_state(rows: list[dict], now: dt.datetime):
                 for row in reversed(ordered)
                 if row.get("outcome") == "ok"
                 and _iso(row.get("at"))
-                and _iso(row.get("at")) >= (_iso(reset) if reset else _iso(limited_row.get("at")))
+                and _iso(row.get("at")) >= (_iso(reset) if reset else (_iso(limited_row.get("at")) or now))
             ),
             None,
         )
@@ -701,11 +701,7 @@ def collect_tool_lanes(now: dt.datetime, config: dict) -> tuple[list, list, list
     try:
         version = "1.1.0"
         if tomllib:
-            repo_dir = (
-                Path(config["repo_dir"]).expanduser()
-                if isinstance(config.get("repo_dir"), str)
-                else Path(__file__).resolve().parent
-            )
+            repo_dir = Path(config.get("repo_dir") or Path(__file__).resolve().parent).expanduser()
             project = tomllib.loads((repo_dir / "pyproject.toml").read_text()).get("project", {})
             version = project.get("version") if isinstance(project.get("version"), str) else version
         lanes.append(
