@@ -1,6 +1,6 @@
 # Source review and verification · 2026-11-03
 
-This page records the 3 November 2026 review of the working copy labeled **1.2.0 (13)** at base `c0a057dbebecfa4d95469d1b158ce040a541d8f0`. That label was never published. The **1.1.0 (14)** source release is tagged. The review does not update the **1.0.0 (7)** download or establish native, package or release acceptance. The canonical [roadmap](../roadmap.md) retains release gates.
+This page records the 3 November 2026 review of the working copy labeled **1.2.0 (13)** at base `c0a057dbebecfa4d95469d1b158ce040a541d8f0`. That label was never published. On 30 November 2026, this checkout carried the **1.1.0 (14)** label, which is tagged as a source release. The review does not update the **1.0.0 (7)** download or establish native, package or release acceptance. The canonical [roadmap](../roadmap.md) retains release gates.
 
 <a id="local-merge-reconciliation--12-november-2026"></a>
 
