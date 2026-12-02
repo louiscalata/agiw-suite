@@ -9,6 +9,7 @@ import java.util.Map;
 final class Json {
     private final String text;
     private int index;
+    private int depth;
 
     private Json(String text) {
         this.text = text == null ? "" : text;
@@ -24,14 +25,22 @@ final class Json {
     }
 
     private Object value() {
-        if (index >= text.length()) throw new IllegalArgumentException("Truncated JSON");
-        char c = text.charAt(index);
-        if (c == '{') return object();
-        if (c == '[') return array();
-        if (c == '"') return string();
-        if (c == 't' || c == 'f') return bool();
-        if (c == 'n') return nil();
-        return number();
+        if (++depth > 64) {
+            depth--;
+            throw new IllegalArgumentException("Too deeply nested JSON");
+        }
+        try {
+            if (index >= text.length()) throw new IllegalArgumentException("Truncated JSON");
+            char c = text.charAt(index);
+            if (c == '{') return object();
+            if (c == '[') return array();
+            if (c == '"') return string();
+            if (c == 't' || c == 'f') return bool();
+            if (c == 'n') return nil();
+            return number();
+        } finally {
+            depth--;
+        }
     }
 
     private Map<String, Object> object() {
@@ -101,9 +110,18 @@ final class Json {
             index++;
             while (index < text.length() && Character.isDigit(text.charAt(index))) index++;
         }
+        boolean exponent = false;
+        if (peek('e') || peek('E')) {
+            exponent = true;
+            index++;
+            if (peek('+') || peek('-')) index++;
+            int exponentStart = index;
+            while (index < text.length() && Character.isDigit(text.charAt(index))) index++;
+            if (exponentStart == index) throw new IllegalArgumentException("Bad number");
+        }
         if (start == index) throw new IllegalArgumentException("Bad number");
         String token = text.substring(start, index);
-        if (token.indexOf('.') >= 0) return Double.valueOf(token);
+        if (token.indexOf('.') >= 0 || exponent) return Double.valueOf(token);
         return Long.valueOf(token);
     }
 
