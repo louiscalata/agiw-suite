@@ -294,6 +294,9 @@ class TraySummaryTest(unittest.TestCase):
         valid_memory = snapshot()
         valid_memory["memory"] = {"level": "ok", "availablePercent": 75}
         add("memory-valid", valid_memory)
+        watch_memory = snapshot()
+        watch_memory["memory"] = {"level": "watch", "availablePercent": 15}
+        add("memory-watch", watch_memory)
         for index, age in enumerate([None, -1, "0", "bad", True, False, {}, [], *SPECIAL_NUMBERS]):
             data = snapshot()
             data["macPeer"] = {"state": "reachable", "ageSeconds": age}
@@ -585,6 +588,12 @@ class TraySummaryTest(unittest.TestCase):
                 self.assertEqual(summary["tone"], "ok")
                 self.assertIn("fast idle", summary["text"])
                 self.assertNotIn("RAM", summary["text"])
+
+    def test_watch_memory_is_shown_without_warning(self):
+        summary = self.result("memory-watch")
+        self.assertIn("RAM 15% free", summary["text"])
+        self.assertEqual(summary["tone"], "ok")
+        self.assertIn("RAM 75% free", self.result("memory-valid")["text"])
         self.assertIn("RAM 75% free", self.result("memory-valid")["text"])
 
     def test_bad_optional_gpu_reading_preserves_confirmed_activity_and_other_adapter(self):
