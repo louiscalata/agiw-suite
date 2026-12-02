@@ -72,8 +72,15 @@ def _diff_excerpt(diff_text):
 def _changed_line_count(diff_text):
     """Count + and - lines, but not the +++/--- file headers."""
     count = 0
+    in_hunk = False
     for line in diff_text.splitlines():
-        if line.startswith("+++") or line.startswith("---"):
+        if line.startswith("diff --git "):
+            in_hunk = False
+            continue
+        if line.startswith("@@"):
+            in_hunk = True
+            continue
+        if not in_hunk and (line.startswith("+++") or line.startswith("---")):
             continue
         if line.startswith("+") or line.startswith("-"):
             count += 1
@@ -125,7 +132,7 @@ def _validate_allowlist(items):
         if not isinstance(item, str) or not item or "\x00" in item or "\\" in item or item.startswith("-"):
             _ref("ALLOWLIST_REFUSED")
         p = PurePosixPath(item)
-        if p.is_absolute() or ".." in p.parts or ".git" in p.parts or any(part in ("", ".") for part in p.parts):
+        if p.is_absolute() or ".." in p.parts or any(part.casefold().rstrip(" .") == ".git" for part in p.parts) or any(part in ("", ".") for part in p.parts):
             _ref("ALLOWLIST_REFUSED")
         s = p.as_posix()
         if s in seen:
@@ -233,6 +240,8 @@ def _git_out(args, cwd, tmp, timeout):
 def _chmod_writable(path):
     try:
         st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            return
         mode = stat.S_IMODE(st.st_mode) | stat.S_IWRITE
         if stat.S_ISDIR(st.st_mode):
             mode |= stat.S_IREAD | stat.S_IEXEC  # keep the dir searchable after adding write
@@ -311,7 +320,7 @@ def _inside(root, path):
 
 def _safe_target(workdir, rel):
     rel_path = PurePosixPath(rel)
-    if rel_path.is_absolute() or ".." in rel_path.parts or any(part in ("", ".") for part in rel_path.parts):
+    if rel_path.is_absolute() or ".." in rel_path.parts or any(part.casefold().rstrip(" .") == ".git" for part in rel_path.parts) or any(part in ("", ".") for part in rel_path.parts):
         _ref("PATH_ESCAPE")
     cur = Path(workdir)
     parts = list(rel_path.parts)
@@ -346,13 +355,23 @@ def _read_files(workdir, allowlist):
     files = {}
     total = 0
     for rel in allowlist:
-        p = workdir / rel
-        try:
-            st = os.lstat(str(p))
-        except FileNotFoundError:
+        p = Path(workdir)
+        st = None
+        for part in PurePosixPath(rel).parts:
+            p = p / part
+            try:
+                st = os.lstat(str(p))
+            except FileNotFoundError:
+                st = None
+                break
+            if stat.S_ISLNK(st.st_mode):
+                _ref("PATH_ESCAPE")
+        if st is None:
             continue
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
             _ref("FILE_REFUSED")
+        if not _inside(workdir, p):
+            _ref("PATH_ESCAPE")
         total += st.st_size
         if total > 262144:
             _ref("FILE_REFUSED")
