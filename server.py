@@ -22,6 +22,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+# Python isolated mode omits the script directory; add only this bundled directory
+# so sibling observer modules remain importable without inheriting PYTHONPATH.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import eci_tuning
 import remote_machines
 import telemetry
