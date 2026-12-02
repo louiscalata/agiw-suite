@@ -612,16 +612,6 @@ def run(spec, patcher, *, allow_local_source=False, tmp_root=None, jev_pre=None,
         _rmtree(tmp)
 
 
-def _strip_fences(text):
-    """Strip one enclosing code fence; kept for callers of the old JSON-only patcher."""
-    t = text.strip()
-    if t.startswith("```"):
-        t = "\n".join(t.splitlines()[1:])
-        if t.rstrip().endswith("```"):
-            t = "\n".join(t.splitlines()[:-1])
-    return t.strip()
-
-
 _SEARCH_MARK = re.compile(r"^<{5,9}\s*(?:SEARCH)?\s*$", re.I)
 _DIVIDER_MARK = re.compile(r"^={5,9}\s*$")
 _REPLACE_MARK = re.compile(r"^>{5,9}\s*(?:REPLACE)?\s*$", re.I)
@@ -1150,21 +1140,6 @@ def _file_excerpt(content, task):
 def _estimate_max_tokens(task, visible_file_chars):
     estimate = 512 + len(task) // 4 + visible_file_chars // 6
     return max(1024, min(pilot.MAX_MAX_TOKENS, estimate))
-
-
-def _auto_max_tokens(files, task):
-    """Estimate from the same file text used by the user prompt."""
-    total = 0
-    for content in (files or {}).values():
-        if not isinstance(content, str):
-            continue
-        excerpt = _file_excerpt(content, task)
-        if excerpt is None:
-            total += len(content)
-        else:
-            lines, windows = excerpt
-            total += sum(len(_window_text(lines, window)) for window in windows)
-    return _estimate_max_tokens(task, total)
 
 
 def _user_prompt(files, task, allowlist, analysis, excerpts=None, *, file_chars=None):

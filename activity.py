@@ -126,11 +126,6 @@ def _read_record(path: Path) -> dict[str, Any]:
         os.close(fd)
 
 
-def _read_active() -> dict[str, Any]:
-    """The legacy single-run record (kept for callers of the old reader)."""
-    return _read_record(_ACTIVE)
-
-
 def _read_retry(path: Path) -> tuple[str, dict[str, Any] | None]:
     """('ok', value), ('absent', None) or ('unreadable', None); a record being replaced or
     published is read again up to 3 x 20 ms (spec R2.9 rule 2), never failing the sample.
