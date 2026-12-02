@@ -2073,7 +2073,7 @@ class PeerLink:
                 if n in self._seen
             ]
         # Peers are polled in parallel so one dead machine cannot age a healthy one; each peer tries its
-        # known endpoint and at most the newest candidate, so a cycle stays within 2 x FETCH_DEADLINE.
+        # known endpoint and bounded candidate list.
         threads = [
             threading.Thread(target=self._poll_peer, args=(node, trusted[node], seen), daemon=True)
             for node, seen in targets
@@ -2081,13 +2081,13 @@ class PeerLink:
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(2 * FETCH_DEADLINE + 1)
+            thread.join((1 + 4) * FETCH_DEADLINE + 1)
         if self.on_change:
             self.on_change(self.snapshot())
 
     def _poll_peer(self, node: str, pin: dict, seen: dict) -> None:
         tries = [(seen["address"], seen.get("port"))] if seen.get("address") and seen.get("port") else []
-        tries += seen["candidates"][-1:]
+        tries += seen["candidates"]
         update = {"status": None, "statusAt": None, "error": "no known endpoint"}
         adopted = None
         for address, port in tries:
