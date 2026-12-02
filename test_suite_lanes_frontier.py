@@ -60,6 +60,15 @@ class FrontierTests(unittest.TestCase):
         self.assertTrue(codex["recent"])
         self.assertNotIn("PRIVATE PROMPT", json.dumps(found))
 
+    def test_overflowing_retry_after_is_treated_as_missing(self):
+        now = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
+        for huge in (10**400, 10**300, float("inf")):
+            row = {"at": "2026-12-01T00:00:00Z", "outcome": "429", "retry_after_s": huge}
+            limited, seconds, reset = lanes._rate_fields(row, now)
+            self.assertTrue(limited)
+            self.assertIsNone(seconds)
+            self.assertIsNone(reset)
+
     def test_missing_ledger_is_unknown_and_null_not_zero(self):
         found, _, _ = lanes.collect_frontier_lanes(self.now, self.config())
         pool = next(row for row in found if row["id"] == "codex-free-pool")
