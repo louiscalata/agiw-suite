@@ -479,11 +479,6 @@ def wilson_exact(correct, n):
     )
 
 
-def wilson_upper_above(correct, n, threshold):
-    centre, half2 = wilson_exact(correct, n)
-    return threshold < 1 and (threshold < centre or half2 > (threshold - centre) ** 2)
-
-
 def decision(base, reasons, inputs, advisory, order):
     if advisory is not None:
         fields(advisory, "decision reasons")
