@@ -739,12 +739,12 @@ class Spoofing(PeerLinkCase):
     def test_rotating_spoofed_hellos_do_not_hide_real_endpoint_from_poll(self):
         node = self.pc.link.node
         real = ("10.9.9.8", 9000)
+        self.mac.link._seen[node]["authenticatedEndpoint"] = real
         self.mac.link._seen[node]["address"] = "192.0.2.1"
         self.mac.link._seen[node]["port"] = 8999
-        self.mac.link._seen[node]["candidates"] = [real]
         for port in range(9100, 9110):
             self.mac.link.handle_datagram(pl.make_hello(node, "windows", "evil", port, time.time()), "10.9.9.9")
-        self.mac.link._seen[node]["candidates"] = [real, *self.mac.link._seen[node]["candidates"][-3:]]
+        self.assertNotIn(real, self.mac.link._seen[node]["candidates"])
         attempted = []
 
         def fetch(_key, _self_node, address, port, _node, _host, _now):

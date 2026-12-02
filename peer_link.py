@@ -2036,7 +2036,7 @@ class PeerLink:
                     if not unpaired:
                         return
                     del self._seen[min(unpaired, key=lambda n: self._seen[n]["lastHello"])]
-                seen = self._seen[hello["node"]] = {"address": None, "candidates": []}
+                seen = self._seen[hello["node"]] = {"address": None, "authenticatedEndpoint": None, "candidates": []}
             seen["lastHello"] = now
             if paired:
                 # A hello cannot rename or move a paired peer: name and kind come from the trust file,
@@ -2088,6 +2088,8 @@ class PeerLink:
 
     def _poll_peer(self, node: str, pin: dict, seen: dict) -> None:
         tries = [(seen["address"], seen.get("port"))] if seen.get("address") and seen.get("port") else []
+        if seen.get("authenticatedEndpoint") and seen["authenticatedEndpoint"] not in tries:
+            tries.append(seen["authenticatedEndpoint"])
         tries += seen["candidates"]
         update = {"status": None, "statusAt": None, "error": "no known endpoint"}
         adopted = None
@@ -2106,6 +2108,7 @@ class PeerLink:
                 self._seen[node].update(
                     address=adopted[0],
                     port=adopted[1],
+                    authenticatedEndpoint=adopted,
                     candidates=[c for c in self._seen[node]["candidates"] if c != adopted],
                 )
             self._live.setdefault(node, {}).update(update)
