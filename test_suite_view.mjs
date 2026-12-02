@@ -131,9 +131,10 @@ test('hung suite poll marks the last successful feed stale', async () => {
   const map=Object.fromEntries(['pipeline','lanes','routes','errors','freshness'].map(id=>[id,makeNode()]));
   const doc={hidden:false,getElementById:id=>map[id],createElement:tag=>({...makeNode(),tag}),addEventListener(){}};
   let resolveHang;
-  const app=mountSuite({document:doc,window:{},fetch:()=>++calls===1?Promise.resolve({ok:true,json:async()=>fixture}):new Promise(resolve=>{resolveHang=resolve}),now:()=>clock,setInterval:fn=>fn,clearInterval(){}});
+  const callbacks=[];
+  const app=mountSuite({document:doc,window:{},fetch:()=>++calls===1?Promise.resolve({ok:true,json:async()=>fixture}):new Promise(resolve=>{resolveHang=resolve}),now:()=>clock,setInterval:fn=>(callbacks.push(fn),callbacks.length),clearInterval(){}});
   await new Promise(resolve=>setImmediate(resolve));
-  app.poll(); clock+=20_000; app.render();
+  app.poll(); clock+=20_000; callbacks[1]();
   assert.equal(calls,2);
   assert.equal(typeof resolveHang,'function');
   assert.match(map.freshness.textContent,/^Stale ·/);
