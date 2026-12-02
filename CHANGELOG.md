@@ -53,7 +53,7 @@ Merged on 14 November 2026:
 - #122 (`b80607b`) routes Linux CI jobs to hosted Ubuntu and uses Ubuntu 22.04 for the sandboxed kit smoke.
 - #123 (`3a5b4da`) integrates the Plex observer web variant and its font distribution checks.
 
-These entries record local merge history; CI outcomes and current-source native acceptance remain unverified here. See the [source verification addendum](docs/source-verification.md#local-merge-reconciliation--12-november-2026).
+These entries record local merge history; CI outcomes and current-source native acceptance remain unverified here. See the [source verification addendum](docs/source-verification.md#local-merge-reconciliation-12-november-2026).
 
 Previously merged after the v1.1.0 tag:
 
