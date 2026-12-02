@@ -2088,9 +2088,9 @@ class PeerLink:
 
     def _poll_peer(self, node: str, pin: dict, seen: dict) -> None:
         tries = [(seen["address"], seen.get("port"))] if seen.get("address") and seen.get("port") else []
-        if seen.get("authenticatedEndpoint") and seen["authenticatedEndpoint"] not in tries:
-            tries.append(seen["authenticatedEndpoint"])
-        tries += seen["candidates"]
+        for endpoint in (seen.get("authenticatedEndpoint"), *seen["candidates"]):
+            if endpoint and endpoint not in tries:
+                tries.append(endpoint)
         update = {"status": None, "statusAt": None, "error": "no known endpoint"}
         adopted = None
         for address, port in tries:
