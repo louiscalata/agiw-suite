@@ -1,6 +1,5 @@
 """Source contract for the isolated host-Python launch used by Monitor."""
 
-import re
 import subprocess
 import sys
 import unittest
@@ -16,9 +15,9 @@ class MonitorPythonLaunchTests(unittest.TestCase):
         )
         self.assertRegex(
             source,
-            r'var environment\s*=\s*ProcessInfo\.processInfo\.environment\s*\n'
+            r"var environment\s*=\s*ProcessInfo\.processInfo\.environment\s*\n"
             r'\s*for key in environment\.keys\.filter\(\{\s*\$0\.hasPrefix\("PYTHON"\)\s*\}\)\s*\{\s*\n'
-            r'\s*environment\.removeValue\(forKey: key\)\s*\n\s*\}',
+            r"\s*environment\.removeValue\(forKey: key\)\s*\n\s*\}",
         )
         self.assertIn('environment["PYTHONUNBUFFERED"] = "1"', source)
         self.assertIn('environment["PYTHONDONTWRITEBYTECODE"] = "1"', source)
