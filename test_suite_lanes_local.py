@@ -1,3 +1,4 @@
+import time
 import unittest
 from unittest import mock
 
@@ -8,6 +9,20 @@ class LocalLaneTests(unittest.TestCase):
     def test_port_1234_is_hard_blocked(self):
         with self.assertRaises(ValueError):
             local._get("http://127.0.0.1:1234/v1/models")
+
+    def test_hung_probe_does_not_hold_collection_past_the_timeout(self):
+        def slow(*args, **kwargs):
+            time.sleep(4)
+
+        started = time.monotonic()
+        with (
+            mock.patch.object(local, "_get", return_value=({}, 200)),
+            mock.patch.object(local, "_llama", side_effect=slow),
+            mock.patch.object(local, "_ollama", side_effect=slow),
+        ):
+            rows = local.collect_local_lanes("2026-12-01T00:00:00Z", {})
+        self.assertLess(time.monotonic() - started, 3.0)
+        self.assertEqual(len(rows), 5)
 
     def test_redacts_sensitive_strings(self):
         self.assertNotIn("secret-token", local._clean("Bearer secret-token"))
