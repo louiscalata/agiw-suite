@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import http.client
 import json
 import math
 import re
@@ -49,15 +50,17 @@ def _get(url, timeout=TIMEOUT):
     ):
         raise ValueError("refused_url")
     request = urllib.request.Request(url, headers={"Accept": "application/json, text/plain"}, method="GET")
+    connection = http.client.HTTPConnection("127.0.0.1", parsed.port, timeout=min(float(timeout), 2.0))
     try:
-        with urllib.request.urlopen(request, timeout=min(float(timeout), 2.0)) as response:
-            if response.status < 200 or response.status >= 300:
-                raise OSError("http_error")
-            raw = response.read(1024 * 1024 + 1)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 501:
+        connection.request("GET", parsed.path or "/", headers=dict(request.header_items()))
+        response = connection.getresponse()
+        if response.status == 501:
             return None, 501
-        raise OSError("http_error") from exc
+        if response.status < 200 or response.status >= 300:
+            raise OSError("http_error")
+        raw = response.read(1024 * 1024 + 1)
+    finally:
+        connection.close()
     if len(raw) > 1024 * 1024:
         raise ValueError("response_too_large")
     try:
