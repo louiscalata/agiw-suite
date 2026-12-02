@@ -305,11 +305,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "code": "out_of_range"
+          "code": "non_finite_timestamp"
         },
         "peer_iso": {
           "kind": "error",
-          "code": "out_of_range"
+          "code": "non_finite_timestamp"
         }
       }
     },
@@ -322,11 +322,11 @@
       "expected": {
         "utc_iso": {
           "kind": "error",
-          "code": "out_of_range"
+          "code": "non_finite_timestamp"
         },
         "peer_iso": {
           "kind": "error",
-          "code": "out_of_range"
+          "code": "non_finite_timestamp"
         }
       }
     },

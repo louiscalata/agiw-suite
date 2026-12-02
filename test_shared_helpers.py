@@ -14,6 +14,7 @@ import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 import ast
 import datetime as dt
 import json
+import math
 import tempfile
 import time
 import unittest
@@ -84,19 +85,22 @@ def _outcome(function, value):
     try:
         result = function(value)
     except (TypeError, ValueError, OverflowError, OSError) as error:
-        return "error", type(error), error.args
+        return "error", type(error), (value, error.args)
     return "value", type(result), result
 
 
 def _fixture_outcome(outcome):
     if outcome[0] == "error":
-        error_codes = {
-            TypeError: "unsupported_input_type",
-            OverflowError: "out_of_range",
-            ValueError: "non_finite_timestamp",
-            OSError: "platform_timestamp_error",
-        }
-        return {"kind": "error", "code": error_codes[outcome[1]]}
+        value = outcome[2][0] if outcome[0] == "error" else None
+        if isinstance(value, float) and not math.isfinite(value):
+            code = "non_finite_timestamp"
+        elif outcome[1] in (OverflowError, ValueError, OSError):
+            code = "out_of_range"
+        elif outcome[1] is TypeError:
+            code = "unsupported_input_type"
+        else:
+            raise AssertionError(f"unmapped timestamp error: {outcome[1].__name__}")
+        return {"kind": "error", "code": code}
     return {"kind": "value", "value": outcome[2]}
 
 

@@ -3,6 +3,7 @@
 
 import datetime as dt
 import json
+import math
 import time
 from pathlib import Path
 
@@ -92,17 +93,21 @@ def _decode(value):
     raise ValueError(f"unknown timestamp descriptor: {kind}")
 
 
+def _error_code(value, error):
+    if isinstance(value, float) and not math.isfinite(value):
+        return "non_finite_timestamp"
+    if isinstance(error, (OverflowError, ValueError, OSError)):
+        return "out_of_range"
+    if isinstance(error, TypeError):
+        return "unsupported_input_type"
+    raise error
+
+
 def _outcome(function, value):
     try:
         return {"kind": "value", "value": function(value)}
-    except TypeError:
-        return {"kind": "error", "code": "unsupported_input_type"}
-    except OverflowError:
-        return {"kind": "error", "code": "out_of_range"}
-    except ValueError:
-        return {"kind": "error", "code": "non_finite_timestamp"}
-    except OSError:
-        return {"kind": "error", "code": "platform_timestamp_error"}
+    except (TypeError, ValueError, OverflowError, OSError) as error:
+        return {"kind": "error", "code": _error_code(value, error)}
 
 
 def _utc_iso(when):
