@@ -94,7 +94,7 @@ def _fixture_outcome(outcome):
         value = outcome[2][0] if outcome[0] == "error" else None
         if isinstance(value, float) and not math.isfinite(value):
             code = "non_finite_timestamp"
-        elif outcome[1] is OSError:
+        elif issubclass(outcome[1], OSError):
             code = "platform_timestamp_error"
         elif outcome[1] in (OverflowError, ValueError):
             code = "out_of_range"
@@ -133,6 +133,10 @@ class TimestampDifferentialTests(unittest.TestCase):
             if name.startswith("test_") and name != "test_fixtures_cover_29_inputs_and_13_frozen_contracts"
         }
         self.assertEqual({"test_" + contract["test_method"] for contract in contracts}, actual_methods)
+        self.assertEqual(
+            _fixture_outcome(("error", FileNotFoundError, (None, ()))),
+            {"kind": "error", "code": "platform_timestamp_error"},
+        )
 
     def test_datetime_format_matches_old_body_for_every_edge_input(self):
         for fixture, (name, value) in zip(_TIMESTAMP_FIXTURE["cases"], TIMESTAMP_CASES):
