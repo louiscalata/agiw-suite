@@ -65,7 +65,7 @@ function el(doc, tag, text, cls = '') { const node = doc.createElement(tag); if 
 function tableRow(doc, values) { const row = doc.createElement('tr'); for (const item of values) row.append(el(doc, 'td', item)); return row; }
 export function mountSuite({document: doc = document, window: win = window, fetch: request = fetch, now = Date.now, setInterval: every = setInterval, clearInterval: clear = clearInterval} = {}) {
   const nodes = Object.fromEntries(['pipeline','lanes','routes','errors','freshness'].map(id => [id, doc.getElementById(id)]));
-  let data = null, lastSuccess = null, failed = false, expanded = null, timer = null, ageTimer = null;
+  let data = null, lastSuccess = null, failed = false, expanded = null, timer = null, ageTimer = null, pollTask = null;
   const render = () => {
     const currentTime = now();
     const age = lastSuccess == null ? null : Math.max(0, Math.floor((currentTime - lastSuccess) / 1000));
@@ -94,7 +94,15 @@ export function mountSuite({document: doc = document, window: win = window, fetc
     }
     nodes.routes.replaceChildren(...view.routes.map(route=>tableRow(doc,route))); nodes.errors.replaceChildren(...view.errors.map(error=>el(doc,'li',error)));
   };
-  const poll = async () => { if(doc.hidden)return; try { const reply=await request('/api/suite'); if(!reply.ok)throw new Error('unavailable'); const next=await reply.json(); if(!next||!Array.isArray(next.lanes))throw new Error('invalid feed'); data=next; lastSuccess=now(); failed=false; } catch (_) { failed=true; } render(); };
+  const poll = () => {
+    if (doc.hidden) return Promise.resolve();
+    if (pollTask) return pollTask;
+    pollTask = Promise.resolve().then(async () => {
+      try { const reply=await request('/api/suite'); if(!reply.ok)throw new Error('unavailable'); const next=await reply.json(); if(!next||!Array.isArray(next.lanes))throw new Error('invalid feed'); data=next; lastSuccess=now(); failed=false; }
+      catch (_) { failed=true; }
+    }).finally(() => { pollTask=null; render(); });
+    return pollTask;
+  };
   const start = () => { if(!timer)timer=every(poll,3000); if(!ageTimer)ageTimer=every(render,1000); poll(); };
   const stop = () => { if(timer)clear(timer); if(ageTimer)clear(ageTimer); timer=null; ageTimer=null; };
   doc.addEventListener('visibilitychange',()=>{if(doc.hidden)stop();else start();}); if(!doc.hidden)start();

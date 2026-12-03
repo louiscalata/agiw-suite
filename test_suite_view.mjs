@@ -133,13 +133,16 @@ test('hung suite poll marks the last successful feed stale', async () => {
   let resolveHang;
   const callbacks={};
   const app=mountSuite({document:doc,window:{},fetch:()=>++calls===1?Promise.resolve({ok:true,json:async()=>fixture}):new Promise(resolve=>{resolveHang=resolve}),now:()=>clock,setInterval:(fn,delay)=>(callbacks[delay]=fn,delay),clearInterval(){}});
-  await new Promise(resolve=>setImmediate(resolve));
-  app.poll(); clock+=20_000; callbacks[1000]();
+  await app.poll();
+  const pending=app.poll();
+  assert.strictEqual(app.poll(),pending);
+  await Promise.resolve();
+  clock+=20_000; callbacks[1000]();
   assert.equal(calls,2);
   assert.equal(typeof resolveHang,'function');
   assert.match(map.freshness.textContent,/^Stale ·/);
   assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite — unknown');
-  if (resolveHang) { resolveHang({ok:false}); await new Promise(resolve=>setImmediate(resolve)); }
+  if (resolveHang) { resolveHang({ok:false}); await pending; }
   app.stop();
 });
 
@@ -150,6 +153,7 @@ test('initial pending suite poll is unknown without claiming stale history', asy
   const map=Object.fromEntries(['pipeline','lanes','routes','errors','freshness'].map(id=>[id,makeNode()]));
   const doc={hidden:false,getElementById:id=>map[id],createElement:tag=>({...makeNode(),tag}),addEventListener(){}};
   const app=mountSuite({document:doc,window:{},fetch:()=>new Promise(resolve=>{resolvePoll=resolve}),now:()=>now,setInterval:fn=>(callbacks.push(fn),callbacks.length),clearInterval(){}});
+  await Promise.resolve();
   app.render();
   assert.equal(map.freshness.textContent,'Last update unknown');
   resolvePoll({ok:true,json:async()=>fixture});
