@@ -69,6 +69,20 @@ class FrontierTests(unittest.TestCase):
             self.assertIsNone(seconds)
             self.assertIsNone(reset)
 
+    def test_429_without_retry_after_recovers_after_later_ok(self):
+        now = dt.datetime(2026, 12, 1, 2, tzinfo=dt.timezone.utc)
+        rows = [
+            {"at": "2026-12-01T00:00:00Z", "http_status": 429},
+            {"at": "2026-12-01T01:00:00Z", "outcome": "ok"},
+        ]
+        self.assertEqual(lanes._shared_ledger_state(rows, now)[0], "up")
+
+    def test_agiw_suite_lane_reads_its_own_project_file(self):
+        found, _, errors = lanes.collect_tool_lanes(self.now, self.config())
+        suite = next(row for row in found if row["id"] == "agiw-suite")
+        self.assertFalse(any(error["lane"] == "agiw-suite" for error in errors))
+        self.assertEqual(suite["usage"]["version"], "1.1.0")
+
     def test_missing_ledger_is_unknown_and_null_not_zero(self):
         found, _, _ = lanes.collect_frontier_lanes(self.now, self.config())
         pool = next(row for row in found if row["id"] == "codex-free-pool")
