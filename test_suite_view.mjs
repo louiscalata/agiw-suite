@@ -183,7 +183,7 @@ test('late successful suite poll clears the stale state', async () => {
   assert.match(map.freshness.textContent,/^Stale ·/);
   resolveLate({ok:true,json:async()=>next});
   await pending;
-  assert.doesNotMatch(map.freshness.textContent,/^Stale ·/);
+  assert.equal(map.freshness.textContent,'Last update 0s ago');
   assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite — degraded');
   app.stop();
 });
