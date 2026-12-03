@@ -127,10 +127,11 @@ class FrontierRegressionTests(unittest.TestCase):
             outside = root / "outside"
             link = root / "link"
             outside.write_text("x")
-            outside.chmod(0o400)
+            outside.chmod(0o400 if os.name == "nt" else 0o4640)
+            mode_before = os.stat(outside).st_mode & 0o7777
             link.symlink_to(outside)
             rp._chmod_writable(link)
-            self.assertEqual(os.stat(outside).st_mode & 0o777, 0o400)
+            self.assertEqual(os.stat(outside).st_mode & 0o7777, mode_before)
 
     def test_changed_line_count_counts_plus_prefixed_hunk_content(self):
         diff = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1,2 @@\n x\n+++x\n"
@@ -139,6 +140,7 @@ class FrontierRegressionTests(unittest.TestCase):
     def test_allowlist_rejects_case_variant_of_git_directory(self):
         with self.assertRaises(rp.Refused):
             rp._validate_allowlist([".GIT/config"])
+
 
 class EditFormatTests(unittest.TestCase):
     """Pure SEARCH/REPLACE parser and applier; no git, no model."""

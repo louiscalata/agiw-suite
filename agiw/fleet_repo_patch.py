@@ -132,7 +132,12 @@ def _validate_allowlist(items):
         if not isinstance(item, str) or not item or "\x00" in item or "\\" in item or item.startswith("-"):
             _ref("ALLOWLIST_REFUSED")
         p = PurePosixPath(item)
-        if p.is_absolute() or ".." in p.parts or any(part.casefold().rstrip(" .") == ".git" for part in p.parts) or any(part in ("", ".") for part in p.parts):
+        if (
+            p.is_absolute()
+            or ".." in p.parts
+            or any(part.casefold().rstrip(" .") == ".git" for part in p.parts)
+            or any(part in ("", ".") for part in p.parts)
+        ):
             _ref("ALLOWLIST_REFUSED")
         s = p.as_posix()
         if s in seen:
@@ -320,7 +325,12 @@ def _inside(root, path):
 
 def _safe_target(workdir, rel):
     rel_path = PurePosixPath(rel)
-    if rel_path.is_absolute() or ".." in rel_path.parts or any(part.casefold().rstrip(" .") == ".git" for part in rel_path.parts) or any(part in ("", ".") for part in rel_path.parts):
+    if (
+        rel_path.is_absolute()
+        or ".." in rel_path.parts
+        or any(part.casefold().rstrip(" .") == ".git" for part in rel_path.parts)
+        or any(part in ("", ".") for part in rel_path.parts)
+    ):
         _ref("PATH_ESCAPE")
     cur = Path(workdir)
     parts = list(rel_path.parts)
