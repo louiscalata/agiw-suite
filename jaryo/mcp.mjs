@@ -46,7 +46,7 @@ export function readFrames(buffer) {
       }
       break;
     }
-    if (headerEnd > MAX_HEADER_LENGTH) {
+    if (headerEnd + 4 > MAX_HEADER_LENGTH) {
       messages.push({ [PARSE_ERROR]: 'MCP header too large; discarded buffered input' });
       rest = Buffer.alloc(0);
       break;
