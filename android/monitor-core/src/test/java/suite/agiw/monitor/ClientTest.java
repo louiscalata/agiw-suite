@@ -105,14 +105,20 @@ public final class ClientTest {
             List<?> exponentArray = (List<?>) Json.parse("[1e-05,-2E+3]");
             check(((Number) exponentArray.get(0)).doubleValue() == 1.0e-5, "array exponent");
             check(((Number) exponentArray.get(1)).doubleValue() == -2000.0, "negative array exponent");
-            for (String malformed : List.of("1e", "1e+", "1e-", "1efoo", "1e309")) {
-                try { Json.parse(malformed); throw new AssertionError("accepted malformed or overflowing number: " + malformed); }
+            for (String malformed : List.of("1e", "1e+", "1e-", "1efoo")) {
+                try { Json.parse(malformed); throw new AssertionError("accepted malformed number: " + malformed); }
                 catch (IllegalArgumentException expected) { check(true, "reject " + malformed); }
             }
+            try { Json.parse("1e309"); throw new AssertionError("accepted overflowing number"); }
+            catch (IllegalArgumentException expected) { check(true, "reject exponent overflow"); }
             Json.parse("[".repeat(64) + "0" + "]".repeat(64));
             check(true, "64 nested containers accepted");
             try { Json.parse("[".repeat(65) + "0" + "]".repeat(65)); throw new AssertionError("deep nesting accepted"); }
             catch (IllegalArgumentException expected) { check(true, "65 nested containers rejected"); }
+            Json.parse("{\"x\":".repeat(64) + "0" + "}".repeat(64));
+            check(true, "64 nested objects accepted");
+            try { Json.parse("{\"x\":".repeat(65) + "0" + "}".repeat(65)); throw new AssertionError("deep objects accepted"); }
+            catch (IllegalArgumentException expected) { check(true, "65 nested objects rejected"); }
             String deep = "[".repeat(100_000);
             try { Json.parse(deep); throw new AssertionError("deep nesting accepted"); }
             catch (IllegalArgumentException expected) { check(true, "deep nesting rejected"); }
