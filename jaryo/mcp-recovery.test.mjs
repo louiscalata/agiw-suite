@@ -106,6 +106,32 @@ test('MCP server rejects oversized complete headers and handles a later request'
   assertListResponse(replies[1],6);
 });
 
+test('MCP server bounds an incomplete header and accepts a later frame', async () => {
+  const input=new PassThrough(), output=new PassThrough();
+  let text=''; output.on('data',chunk=>{text+=chunk.toString();});
+  const done=serveMcp(input,output);
+  input.write('X: '+'a'.repeat(9_000));
+  await new Promise(resolve=>setImmediate(resolve));
+  input.end(frameMessage({jsonrpc:'2.0',id:11,method:'tools/list'}));
+  await done;
+  const replies=messages(text);
+  assert.equal(replies.length,2);
+  assertParseError(replies[0]);
+  assertListResponse(replies[1],11);
+});
+
+test('MCP server consumes a zero-length invalid body and handles a following frame', async () => {
+  const input=new PassThrough(), output=new PassThrough();
+  let text=''; output.on('data',chunk=>{text+=chunk.toString();});
+  const done=serveMcp(input,output);
+  input.end('Content-Length: 0\r\n\r\n'+frameMessage({jsonrpc:'2.0',id:12,method:'tools/list'}));
+  await done;
+  const replies=messages(text);
+  assert.equal(replies.length,2);
+  assertParseError(replies[0]);
+  assertListResponse(replies[1],12);
+});
+
 test('MCP server rejects a body just over the configured limit', async () => {
   const input = new PassThrough(), output = new PassThrough();
   let text = '';
