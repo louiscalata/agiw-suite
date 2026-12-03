@@ -15,6 +15,17 @@ function messages(text) {
   }
   return found;
 }
+function assertParseError(reply) {
+  assert.equal(reply.jsonrpc,'2.0');
+  assert.equal(reply.id,null);
+  assert.equal(reply.error.code,-32700);
+}
+function assertListResponse(reply,id) {
+  assert.equal(reply.jsonrpc,'2.0');
+  assert.equal(reply.id,id);
+  assert.equal(Array.isArray(reply.result.tools),true);
+  assert.equal(reply.error,undefined);
+}
 
 test('MCP server consumes a malformed frame and handles the next valid frame', async () => {
   const input = new PassThrough(), output = new PassThrough();
@@ -25,9 +36,8 @@ test('MCP server consumes a malformed frame and handles the next valid frame', a
   await new Promise(resolve => setImmediate(resolve));
   input.end(); await done;
   const replies=messages(text);
-  assert.equal(replies[0].error.code,-32700);
-  assert.equal(replies[1].id,1);
-  assert.equal(Array.isArray(replies[1].result.tools),true);
+  assertParseError(replies[0]);
+  assertListResponse(replies[1],1);
 });
 
 test('MCP server handles a valid request with a parseError member', async () => {
@@ -37,7 +47,7 @@ test('MCP server handles a valid request with a parseError member', async () => 
   const done = serveMcp(input, output);
   input.end(frameMessage({jsonrpc:'2.0',id:2,method:'tools/list',parseError:'ordinary parameter'}));
   await done;
-  assert.equal(messages(text)[0].id,2);
+  assertListResponse(messages(text)[0],2);
 });
 
 test('MCP server discards ambiguous malformed frame data and handles later requests', async () => {
@@ -52,8 +62,8 @@ test('MCP server discards ambiguous malformed frame data and handles later reque
   input.end(frameMessage({jsonrpc:'2.0',id:3,method:'tools/list'}));
   await done;
   const replies=messages(text);
-  assert.equal(replies[0].error.code,-32700);
-  assert.equal(replies[1].id,3);
+  assertParseError(replies[0]);
+  assertListResponse(replies[1],3);
   assert.equal(replies.some(reply=>reply.id===99),false);
 });
 
@@ -67,8 +77,8 @@ test('MCP server rejects excessive Content-Length and handles later requests', a
   input.end(frameMessage({jsonrpc:'2.0',id:4,method:'tools/list'}));
   await done;
   const replies=messages(text);
-  assert.equal(replies[0].error.code,-32700);
-  assert.equal(replies[1].id,4);
+  assertParseError(replies[0]);
+  assertListResponse(replies[1],4);
 });
 
 test('MCP frame parser accepts bodies at the configured limit', () => {
@@ -88,8 +98,8 @@ test('MCP server rejects oversized complete headers and handles a later request'
   input.end(frameMessage({jsonrpc:'2.0',id:6,method:'tools/list'}));
   await done;
   const replies=messages(text);
-  assert.equal(replies[0].error.code,-32700);
-  assert.equal(replies[1].id,6);
+  assertParseError(replies[0]);
+  assertListResponse(replies[1],6);
 });
 
 test('MCP server rejects a body just over the configured limit', async () => {
@@ -99,13 +109,14 @@ test('MCP server rejects a body just over the configured limit', async () => {
   const done = serveMcp(input, output);
   input.end('Content-Length: 1000001\r\n\r\nx');
   await done;
-  assert.equal(messages(text)[0].error.code,-32700);
+  assertParseError(messages(text)[0]);
 });
 
 test('MCP server rejects ambiguous or malformed Content-Length headers', async () => {
   for (const header of [
     'Content-Length: 5junk\r\n',
     'Content-Length: 1\r\nContent-Length: 1\r\n',
+    'Content-Length: 1\r\nContent-Length: 2\r\n',
     'Content-Length:\r\n',
     'Content-Length: -1\r\n',
     'Content-Length: 1.5\r\n',
@@ -120,8 +131,8 @@ test('MCP server rejects ambiguous or malformed Content-Length headers', async (
     input.end(frameMessage({jsonrpc:'2.0',id:5,method:'tools/list'}));
     await done;
     const replies=messages(text);
-    assert.equal(replies[0].error.code,-32700);
-    assert.equal(replies[1].id,5);
+    assertParseError(replies[0]);
+    assertListResponse(replies[1],5);
   }
 });
 
@@ -135,5 +146,24 @@ test('MCP server parses headers and bodies split across chunks', async () => {
   input.write(frame.slice(frame.indexOf('\r\n\r\n')+2,frame.length-8));
   input.end(frame.slice(frame.length-8));
   await done;
-  assert.equal(messages(text)[0].id,7);
+  assertListResponse(messages(text)[0],7);
+});
+
+test('MCP server handles multiple complete frames in one chunk', async () => {
+  const input=new PassThrough(), output=new PassThrough();
+  let text=''; output.on('data',chunk=>{text+=chunk.toString();});
+  const done=serveMcp(input,output);
+  const first={jsonrpc:'2.0',id:8,method:'tools/list'};
+  const second={jsonrpc:'2.0',id:9,method:'tools/list'};
+  input.end(frameMessage(first)+frameMessage(second));
+  await done;
+  const replies=messages(text);
+  assertListResponse(replies[0],8);
+  assertListResponse(replies[1],9);
+});
+
+test('MCP frame parser accepts case-insensitive Content-Length names', () => {
+  const body=JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'});
+  const parsed=readFrames(Buffer.from(`content-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`));
+  assert.deepEqual(parsed.messages,[{jsonrpc:'2.0',method:'notifications/initialized'}]);
 });
