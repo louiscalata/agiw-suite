@@ -103,7 +103,7 @@ export function mountSuite({document: doc = document, window: win = window, fetc
     }).finally(() => { pollTask=null; render(); });
     return pollTask;
   };
-  const start = () => { if(!timer)timer=every(poll,3000); if(!ageTimer)ageTimer=every(render,1000); poll(); };
+  const start = () => { if(!timer)timer=every(poll,3000); if(!ageTimer)ageTimer=every(render,1000); render(); poll(); };
   const stop = () => { if(timer)clear(timer); if(ageTimer)clear(ageTimer); timer=null; ageTimer=null; };
   doc.addEventListener('visibilitychange',()=>{if(doc.hidden)stop();else start();}); if(!doc.hidden)start();
   return {poll,render,stop};

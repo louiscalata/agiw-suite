@@ -187,3 +187,21 @@ test('late successful suite poll clears the stale state', async () => {
   assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite — degraded');
   app.stop();
 });
+
+test('resuming the suite page renders age before a hung poll settles', async () => {
+  let calls=0, clock=now, resolveHang;
+  const listeners={}, callbacks={};
+  const makeNode=()=>({textContent:'',children:[],append(...items){this.children.push(...items);},replaceChildren(...items){this.children=[...items];},setAttribute(){},addEventListener(){}});
+  const map=Object.fromEntries(['pipeline','lanes','routes','errors','freshness'].map(id=>[id,makeNode()]));
+  const doc={hidden:false,getElementById:id=>map[id],createElement:tag=>({...makeNode(),tag}),addEventListener:(name,fn)=>listeners[name]=fn};
+  const app=mountSuite({document:doc,window:{},fetch:()=>++calls===1?Promise.resolve({ok:true,json:async()=>fixture}):new Promise(resolve=>{resolveHang=resolve}),now:()=>clock,setInterval:(fn,delay)=>(callbacks[delay]=fn,delay),clearInterval(){}});
+  await app.poll();
+  const pending=app.poll(); await Promise.resolve();
+  doc.hidden=true; listeners.visibilitychange();
+  clock+=20_000;
+  doc.hidden=false; listeners.visibilitychange();
+  assert.match(map.freshness.textContent,/^Stale ·/);
+  assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite — unknown');
+  resolveHang({ok:false}); await pending;
+  app.stop();
+});
