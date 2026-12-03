@@ -134,6 +134,7 @@ test('hung suite poll marks the last successful feed stale', async () => {
   const callbacks={};
   const app=mountSuite({document:doc,window:{},fetch:()=>++calls===1?Promise.resolve({ok:true,json:async()=>fixture}):new Promise(resolve=>{resolveHang=resolve}),now:()=>clock,setInterval:(fn,delay)=>(callbacks[delay]=fn,delay),clearInterval(){}});
   await app.poll();
+  assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite — up');
   const pending=app.poll();
   assert.strictEqual(app.poll(),pending);
   await Promise.resolve();
@@ -142,7 +143,11 @@ test('hung suite poll marks the last successful feed stale', async () => {
   assert.equal(typeof resolveHang,'function');
   assert.match(map.freshness.textContent,/^Stale ·/);
   assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite — unknown');
-  if (resolveHang) { resolveHang({ok:false}); await pending; }
+  if (resolveHang) {
+    resolveHang({ok:false}); await pending;
+    assert.match(map.freshness.textContent,/^Stale ·/);
+    assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite — unknown');
+  }
   app.stop();
 });
 
@@ -156,7 +161,29 @@ test('initial pending suite poll is unknown without claiming stale history', asy
   await Promise.resolve();
   app.render();
   assert.equal(map.freshness.textContent,'Last update unknown');
+  assert.equal(map.pipeline.children.length,0);
   resolvePoll({ok:true,json:async()=>fixture});
   await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(map.freshness.textContent,'Last update 0s ago');
+  assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite — up');
+  app.stop();
+});
+
+test('late successful suite poll clears the stale state', async () => {
+  let calls=0, clock=now, resolveLate;
+  const callbacks={};
+  const makeNode=()=>({textContent:'',children:[],append(...items){this.children.push(...items);},replaceChildren(...items){this.children=[...items];},setAttribute(){},addEventListener(){}});
+  const map=Object.fromEntries(['pipeline','lanes','routes','errors','freshness'].map(id=>[id,makeNode()]));
+  const doc={hidden:false,getElementById:id=>map[id],createElement:tag=>({...makeNode(),tag}),addEventListener(){}};
+  const next={...fixture,lanes:fixture.lanes.map(lane=>lane.id==='agiw-suite'?{...lane,state:'degraded'}:lane)};
+  const app=mountSuite({document:doc,window:{},fetch:()=>++calls===1?Promise.resolve({ok:true,json:async()=>fixture}):new Promise(resolve=>{resolveLate=resolve}),now:()=>clock,setInterval:(fn,delay)=>(callbacks[delay]=fn,delay),clearInterval(){}});
+  await app.poll();
+  const pending=app.poll(); await Promise.resolve();
+  clock+=20_000; callbacks[1000]();
+  assert.match(map.freshness.textContent,/^Stale ·/);
+  resolveLate({ok:true,json:async()=>next});
+  await pending;
+  assert.doesNotMatch(map.freshness.textContent,/^Stale ·/);
+  assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite — degraded');
   app.stop();
 });
