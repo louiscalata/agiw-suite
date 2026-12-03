@@ -27,13 +27,19 @@ function assertListResponse(reply,id) {
   assert.equal(reply.error,undefined);
 }
 function waitForFirstMessage(output) {
-  return new Promise(resolve => {
+  return new Promise((resolve,reject) => {
     let bytes=Buffer.alloc(0);
     const onData=chunk => {
       bytes=Buffer.concat([bytes,Buffer.from(chunk)]);
       const end=bytes.indexOf('\r\n\r\n');
       if (end<0) return;
-      const length=Number(/Content-Length:\s*(\d+)/i.exec(bytes.slice(0,end).toString())[1]);
+      const match=/Content-Length:\s*(\d+)/i.exec(bytes.slice(0,end).toString());
+      if (!match) {
+        output.off('data',onData);
+        reject(new Error('MCP response is missing Content-Length'));
+        return;
+      }
+      const length=Number(match[1]);
       if (bytes.length<end+4+length) return;
       output.off('data',onData);
       resolve(JSON.parse(bytes.slice(end+4,end+4+length).toString()));
