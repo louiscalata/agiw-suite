@@ -33,7 +33,7 @@ Stdout is one JSON line, `{"port": 8765, "pid": ...}`. `http://127.0.0.1:8765/` 
 MONITOR_ALLOW_ROUTER_FIXTURE_SKIP=1 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -p 'test_*.py' -q
 node --require ./test_support/warnings-as-errors.cjs --test test_*.mjs
 (cd windows && PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -q)
-bash -n build.sh login-agent.sh package-release.sh
+for f in build.sh login-agent.sh package-release.sh; do bash -n "$f" || exit 1; done
 python3 -B bundle_nisi.py --verify
 node --check web/components.js
 node --check web/monitor.mjs
@@ -90,6 +90,7 @@ Python tests are unittest. JavaScript tests are `node --test`. Use `python3 -B` 
 
 ## Hard rules
 
+- Do not copy or adapt code from `old-phone-os` into this Apache-2.0 repository. Code may flow from this repository to `old-phone-os` under its GPL-3.0-or-later terms.
 - NEVER edit `AGIW.md`.
 - 1.0.0 (7) is the installable app. It is Developer ID signed, Apple-notarized, and published on GitHub only. Later versions, including the 1.1.0 (14) source in this tree, are source-only. Building this checkout does not reproduce the 1.0.0 ZIP.
 - No device installs. A Galaxy Z Flip6 install needs Louis. Leave the debug APK off a phone.

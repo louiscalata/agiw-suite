@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "source": "test_shared_helpers.py",
+  "contracts": [
+    {
+      "id": "datetime_format_matches_old_body_for_every_edge_input",
+      "test_method": "datetime_format_matches_old_body_for_every_edge_input"
+    },
+    {
+      "id": "peer_format_matches_old_body_for_every_edge_input",
+      "test_method": "peer_format_matches_old_body_for_every_edge_input"
+    },
+    {
+      "id": "formats_keep_their_existing_differences",
+      "test_method": "formats_keep_their_existing_differences"
+    },
+    {
+      "id": "peer_local_copy_and_shared_formatter_agree_for_every_edge_input",
+      "test_method": "peer_local_copy_and_shared_formatter_agree_for_every_edge_input"
+    },
+    {
+      "id": "peer_feed_uses_the_shared_formatter",
+      "test_method": "peer_feed_uses_the_shared_formatter"
+    },
+    {
+      "id": "peer_link_keeps_its_local_formatter_and_stdlib_only_imports",
+      "test_method": "peer_link_keeps_its_local_formatter_and_stdlib_only_imports"
+    },
+    {
+      "id": "inference_wrapper_uses_shared_datetime_formatter",
+      "test_method": "inference_wrapper_uses_shared_datetime_formatter"
+    },
+    {
+      "id": "private_keyword_arguments_remain_accepted",
+      "test_method": "private_keyword_arguments_remain_accepted"
+    },
+    {
+      "id": "lookup_layout_table_and_both_caller_anchors",
+      "test_method": "lookup_layout_table_and_both_caller_anchors"
+    },
+    {
+      "id": "source_symlink_uses_resolved_caller_directory",
+      "test_method": "source_symlink_uses_resolved_caller_directory"
+    },
+    {
+      "id": "symlinked_jaryo_directory_is_returned_unresolved",
+      "test_method": "symlinked_jaryo_directory_is_returned_unresolved"
+    },
+    {
+      "id": "relative_empty_odd_and_invalid_source_values",
+      "test_method": "relative_empty_odd_and_invalid_source_values"
+    },
+    {
+      "id": "each_wrapper_passes_its_own_source_file",
+      "test_method": "each_wrapper_passes_its_own_source_file"
+    }
+  ]
+}

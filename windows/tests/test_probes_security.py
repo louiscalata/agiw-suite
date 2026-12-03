@@ -311,6 +311,14 @@ class ProcessEnumerationRegressions(unittest.TestCase):
 
 
 class MachineActivityEvidence(unittest.TestCase):
+    def test_recorded_empty_peer_scan_keeps_mac_reason(self):
+        source = probes._source("agiw-peers", "AGIW peers", "recorded", "none")
+        source.update(complete=True, truncated=False)
+        original = {"sources": [source], "peers": [], "macPeer": {"state": "unknown", "reason": "unconfigured", "detail": "d"}}
+        published = probes.enforce_snapshot_evidence(original)
+        self.assertTrue(probes.source_current(source))
+        self.assertEqual(published["macPeer"]["reason"], "unconfigured")
+
     def test_missing_slots_clear_counts_but_preserve_residency(self):
         for state in ("unavailable", "error"):
             with self.subTest(state=state):
