@@ -9,6 +9,8 @@ A menu-bar monitor for engineers who run local models: activity, memory pressure
 
 The latest Mac download is **1.1.1 (15)** for Apple silicon, macOS 13 or later. It is Developer ID signed and published on GitHub. It has no Apple notarization ticket, so Gatekeeper may block the first open. There is no Mac App Store release. The earlier [v1.1.0](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.0) tag contains source only. No screen capture of the Jaryo interface is stored in this repository.
 
+AGIW Suite is not published to npm or PyPI. Use the [AGIW Suite GitHub repository](https://github.com/louiscalata/agiw-suite); verify the owner before installing packages with a matching name.
+
 **[Download 1.1.1 (15)](https://github.com/louiscalata/agiw-suite/releases/download/v1.1.1/AGIW-Inference-Monitor-1.1.1-arm64.dmg)** · [SHA-256](https://github.com/louiscalata/agiw-suite/releases/download/v1.1.1/AGIW-Inference-Monitor-1.1.1-arm64.dmg.sha256) · [v1.1.1 release notes](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.1)
 
 The 1.1.1 app requires a per-launch capability on its local control routes. The older 1.0.0 (7) ZIP remains affected by the [local-control authentication issue](SECURITY.md#known-issue-in-v100-build-7-local-control-authentication).
