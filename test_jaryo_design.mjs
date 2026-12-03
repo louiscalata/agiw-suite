@@ -168,7 +168,7 @@ test('javascript files parse', () => {
 
 test('the install manifest includes every kit module', () => {
   const modules = fs.readdirSync(kit, { recursive: true })
-    .filter((file) => /\.m?js$/.test(file))
+    .filter((file) => /\.m?js$/.test(file) && !/\.test\.m?js$/.test(file))
     .map((file) => file.split(path.sep).join('/'))
     .sort();
   assert.deepEqual(KIT_FILES.filter((file) => /\.m?js$/.test(file)).sort(), modules);
