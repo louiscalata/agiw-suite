@@ -33,7 +33,7 @@ Stdout is one JSON line, `{"port": 8765, "pid": ...}`. `http://127.0.0.1:8765/` 
 MONITOR_ALLOW_ROUTER_FIXTURE_SKIP=1 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -p 'test_*.py' -q
 node --require ./test_support/warnings-as-errors.cjs --test test_*.mjs
 (cd windows && PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -q)
-bash -n build.sh login-agent.sh package-release.sh
+for f in build.sh login-agent.sh package-release.sh; do bash -n "$f" || exit 1; done
 python3 -B bundle_nisi.py --verify
 node --check web/components.js
 node --check web/monitor.mjs
@@ -86,7 +86,7 @@ The kit smoke uses Ubuntu 22.04 for compatibility with the pinned Chromium sandb
 
 ## Conventions
 
-Python tests are unittest. JavaScript tests are `node --test`. Use `python3 -B` and `PYTHONDONTWRITEBYTECODE=1`. Keep a change in its tree: Mac files at the root, Windows under `windows/`, the command under `agiw/` and `tests_cli/`, pages under `web/`, the phone under `android/`, the kit under `jaryo/`. The license is Apache-2.0. Leave credentials, private hostnames, and unsanitized machine state out of commits and issues. Use the existing `roadmap.md` as the canonical plan. Preserve source ownership and unrelated work. Push reviewed feature branches, then merge the exact reviewed head with a merge commit after the required checks pass; never bypass them. Longer notes: `CONTRIBUTING.md`, `docs/README.md`, `docs/development.md`, `docs/status.md`.
+Python tests are unittest. JavaScript tests are `node --test`. Use `python3 -B` and `PYTHONDONTWRITEBYTECODE=1`. Keep a change in its tree: Mac files at the root, Windows under `windows/`, the command under `agiw/` and `tests_cli/`, pages under `web/`, the phone under `android/`, the kit under `jaryo/`. The license is Apache-2.0. Do not copy or adapt code from the GPL-licensed `old-phone-os` repository into AGIW Suite. Code may flow from AGIW Suite to `old-phone-os` under its license terms; preserve applicable notices and license obligations. AGIW Suite is not published to npm or PyPI; direct users to its GitHub repository and verify registry ownership before recommending a matching package. Leave credentials, private hostnames, and unsanitized machine state out of commits and issues. Use the existing `roadmap.md` as the canonical plan. Preserve source ownership and unrelated work. Push reviewed feature branches, then merge the exact reviewed head with a merge commit after the required checks pass; never bypass them. Longer notes: `CONTRIBUTING.md`, `docs/README.md`, `docs/development.md`, `docs/status.md`.
 
 ## Hard rules
 

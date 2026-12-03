@@ -1,11 +1,43 @@
+import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
 import suite_lanes_local as local
 
 
 class LocalLaneTests(unittest.TestCase):
+    def test_get_does_not_follow_loopback_redirect(self):
+        hits = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                if self.path == "/start":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/target")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"followed":true}')
+
+            def log_message(self, *_args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with self.assertRaises(OSError):
+                local._get(f"http://127.0.0.1:{server.server_port}/start")
+            self.assertEqual(hits, ["/start"])
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
     def test_port_1234_is_hard_blocked(self):
         with self.assertRaises(ValueError):
             local._get("http://127.0.0.1:1234/v1/models")

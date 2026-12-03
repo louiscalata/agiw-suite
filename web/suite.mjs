@@ -65,12 +65,14 @@ function el(doc, tag, text, cls = '') { const node = doc.createElement(tag); if 
 function tableRow(doc, values) { const row = doc.createElement('tr'); for (const item of values) row.append(el(doc, 'td', item)); return row; }
 export function mountSuite({document: doc = document, window: win = window, fetch: request = fetch, now = Date.now, setInterval: every = setInterval, clearInterval: clear = clearInterval} = {}) {
   const nodes = Object.fromEntries(['pipeline','lanes','routes','errors','freshness'].map(id => [id, doc.getElementById(id)]));
-  let data = null, lastSuccess = null, failed = false, expanded = null, timer = null, ageTimer = null;
+  let data = null, lastSuccess = null, failed = false, expanded = null, timer = null, ageTimer = null, pollTask = null;
   const render = () => {
-    const age = lastSuccess == null ? null : Math.max(0, Math.floor((now() - lastSuccess) / 1000));
-    nodes.freshness.textContent = `${failed ? 'Stale · ' : ''}Last update ${age == null ? UNKNOWN : `${age}s ago`}`;
+    const currentTime = now();
+    const age = lastSuccess == null ? null : Math.max(0, Math.floor((currentTime - lastSuccess) / 1000));
+    const stale = failed || (lastSuccess != null && currentTime - lastSuccess > 15_000);
+    nodes.freshness.textContent = `${stale ? 'Stale · ' : ''}Last update ${age == null ? UNKNOWN : `${age}s ago`}`;
     if (!data) return;
-    const view = renderModel(data, now(), 15, failed); nodes.pipeline.replaceChildren();
+    const view = renderModel(data, currentTime, 15, stale); nodes.pipeline.replaceChildren();
     view.tiers.forEach((tier, i) => {
       const col = el(doc, 'div', '', 'pipeline-tier'); col.append(el(doc, 'h3', tier.label));
       for (const lane of tier.lanes) { const chip = el(doc, 'span', `${lane.label} — ${lane.state}`, `lane-chip state-${lane.state}`); chip.setAttribute('aria-label', `${lane.label}: State: ${lane.state}`); if(lane.reason !== UNKNOWN)chip.title=lane.reason; col.append(chip); }
@@ -92,8 +94,16 @@ export function mountSuite({document: doc = document, window: win = window, fetc
     }
     nodes.routes.replaceChildren(...view.routes.map(route=>tableRow(doc,route))); nodes.errors.replaceChildren(...view.errors.map(error=>el(doc,'li',error)));
   };
-  const poll = async () => { if(doc.hidden)return; try { const reply=await request('/api/suite'); if(!reply.ok)throw new Error('unavailable'); const next=await reply.json(); if(!next||!Array.isArray(next.lanes))throw new Error('invalid feed'); data=next; lastSuccess=now(); failed=false; } catch (_) { failed=true; } render(); };
-  const start = () => { if(!timer)timer=every(poll,3000); if(!ageTimer)ageTimer=every(render,1000); poll(); };
+  const poll = () => {
+    if (doc.hidden) return Promise.resolve();
+    if (pollTask) return pollTask;
+    pollTask = Promise.resolve().then(async () => {
+      try { const reply=await request('/api/suite'); if(!reply.ok)throw new Error('unavailable'); const next=await reply.json(); if(!next||!Array.isArray(next.lanes))throw new Error('invalid feed'); data=next; lastSuccess=now(); failed=false; }
+      catch (_) { failed=true; }
+    }).finally(() => { pollTask=null; render(); });
+    return pollTask;
+  };
+  const start = () => { if(!timer)timer=every(poll,3000); if(!ageTimer)ageTimer=every(render,1000); render(); poll(); };
   const stop = () => { if(timer)clear(timer); if(ageTimer)clear(ageTimer); timer=null; ageTimer=null; };
   doc.addEventListener('visibilitychange',()=>{if(doc.hidden)stop();else start();}); if(!doc.hidden)start();
   return {poll,render,stop};
