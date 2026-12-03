@@ -36,6 +36,7 @@ test('MCP server consumes a malformed frame and handles the next valid frame', a
   await new Promise(resolve => setImmediate(resolve));
   input.end(); await done;
   const replies=messages(text);
+  assert.equal(replies.length,2);
   assertParseError(replies[0]);
   assertListResponse(replies[1],1);
 });
@@ -62,6 +63,7 @@ test('MCP server discards ambiguous malformed frame data and handles later reque
   input.end(frameMessage({jsonrpc:'2.0',id:3,method:'tools/list'}));
   await done;
   const replies=messages(text);
+  assert.equal(replies.length,2);
   assertParseError(replies[0]);
   assertListResponse(replies[1],3);
   assert.equal(replies.some(reply=>reply.id===99),false);
@@ -77,6 +79,7 @@ test('MCP server rejects excessive Content-Length and handles later requests', a
   input.end(frameMessage({jsonrpc:'2.0',id:4,method:'tools/list'}));
   await done;
   const replies=messages(text);
+  assert.equal(replies.length,2);
   assertParseError(replies[0]);
   assertListResponse(replies[1],4);
 });
@@ -98,6 +101,7 @@ test('MCP server rejects oversized complete headers and handles a later request'
   input.end(frameMessage({jsonrpc:'2.0',id:6,method:'tools/list'}));
   await done;
   const replies=messages(text);
+  assert.equal(replies.length,2);
   assertParseError(replies[0]);
   assertListResponse(replies[1],6);
 });
@@ -131,6 +135,7 @@ test('MCP server rejects ambiguous or malformed Content-Length headers', async (
     input.end(frameMessage({jsonrpc:'2.0',id:5,method:'tools/list'}));
     await done;
     const replies=messages(text);
+    assert.equal(replies.length,2);
     assertParseError(replies[0]);
     assertListResponse(replies[1],5);
   }
@@ -158,6 +163,7 @@ test('MCP server handles multiple complete frames in one chunk', async () => {
   input.end(frameMessage(first)+frameMessage(second));
   await done;
   const replies=messages(text);
+  assert.equal(replies.length,2);
   assertListResponse(replies[0],8);
   assertListResponse(replies[1],9);
 });
@@ -166,4 +172,20 @@ test('MCP frame parser accepts case-insensitive Content-Length names', () => {
   const body=JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'});
   const parsed=readFrames(Buffer.from(`content-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`));
   assert.deepEqual(parsed.messages,[{jsonrpc:'2.0',method:'notifications/initialized'}]);
+});
+
+
+test('MCP server parses UTF-8 JSON split across body bytes', async () => {
+  const input=new PassThrough(), output=new PassThrough();
+  let text=''; output.on('data',chunk=>{text+=chunk.toString();});
+  const done=serveMcp(input,output);
+  const frame=Buffer.from(frameMessage({jsonrpc:'2.0',id:10,method:'unknown-λ'}));
+  const split=frame.indexOf(Buffer.from('λ'))+1;
+  input.write(frame.subarray(0,split));
+  input.end(frame.subarray(split));
+  await done;
+  const replies=messages(text);
+  assert.equal(replies.length,1);
+  assert.equal(replies[0].id,10);
+  assert.match(replies[0].error.message,/unknown-λ/);
 });
