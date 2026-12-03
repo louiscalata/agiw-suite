@@ -109,7 +109,9 @@ final class Json {
         while (index < text.length() && Character.isDigit(text.charAt(index))) index++;
         if (peek('.')) {
             index++;
+            int fractionStart = index;
             while (index < text.length() && Character.isDigit(text.charAt(index))) index++;
+            if (fractionStart == index) throw new IllegalArgumentException("Bad number");
         }
         boolean exponent = false;
         if (peek('e') || peek('E')) {
