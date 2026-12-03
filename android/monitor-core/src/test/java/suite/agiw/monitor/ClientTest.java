@@ -105,7 +105,7 @@ public final class ClientTest {
             List<?> exponentArray = (List<?>) Json.parse("[1e-05,-2E+3]");
             check(((Number) exponentArray.get(0)).doubleValue() == 1.0e-5, "array exponent");
             check(((Number) exponentArray.get(1)).doubleValue() == -2000.0, "negative array exponent");
-            for (String malformed : List.of("1e", "1e+", "1e-", "1efoo", "1.e2")) {
+            for (String malformed : List.of("1e", "1e+", "1e-", "1efoo", "1.e2", ".1e2", "-.1e2")) {
                 try { Json.parse(malformed); throw new AssertionError("accepted malformed number: " + malformed); }
                 catch (IllegalArgumentException expected) { check(true, "reject " + malformed); }
             }
