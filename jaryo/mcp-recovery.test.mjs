@@ -26,6 +26,21 @@ function assertListResponse(reply,id) {
   assert.equal(Array.isArray(reply.result.tools),true);
   assert.equal(reply.error,undefined);
 }
+function waitForFirstMessage(output) {
+  return new Promise(resolve => {
+    let bytes=Buffer.alloc(0);
+    const onData=chunk => {
+      bytes=Buffer.concat([bytes,Buffer.from(chunk)]);
+      const end=bytes.indexOf('\r\n\r\n');
+      if (end<0) return;
+      const length=Number(/Content-Length:\s*(\d+)/i.exec(bytes.slice(0,end).toString())[1]);
+      if (bytes.length<end+4+length) return;
+      output.off('data',onData);
+      resolve(JSON.parse(bytes.slice(end+4,end+4+length).toString()));
+    };
+    output.on('data',onData);
+  });
+}
 
 test('MCP server consumes a malformed frame and handles the next valid frame', async () => {
   const input = new PassThrough(), output = new PassThrough();
@@ -109,15 +124,16 @@ test('MCP server rejects oversized complete headers and handles a later request'
 test('MCP server bounds an incomplete header and accepts a later frame', async () => {
   const input=new PassThrough(), output=new PassThrough();
   let text=''; output.on('data',chunk=>{text+=chunk.toString();});
-  const firstReply=new Promise(resolve=>output.once('data',resolve));
+  const firstReply=waitForFirstMessage(output);
   const done=serveMcp(input,output);
   // The parser caps incomplete headers at 8 KiB.
   input.write('x'.repeat(8_193));
-  await firstReply;
+  const first=await firstReply;
   const beforeNextFrame=messages(text);
   assert.equal(beforeNextFrame.length,1);
   assertParseError(beforeNextFrame[0]);
-  assert.match(beforeNextFrame[0].error.message,/header too large/i);
+  assertParseError(first);
+  assert.match(first.error.message,/header too large/i);
   input.end(frameMessage({jsonrpc:'2.0',id:11,method:'tools/list'}));
   await done;
   const replies=messages(text);
