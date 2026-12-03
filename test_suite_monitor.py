@@ -15,10 +15,14 @@ class SuiteMonitorTests(unittest.TestCase):
             stderr.write_text("tokens used: 14290")
             ledger = Path(tmp) / "ledger.jsonl"
             with (
-                mock.patch.object(suite_monitor, "load_config", return_value={"ledgers": {"codex-free-pool": str(ledger)}}),
+                mock.patch.object(
+                    suite_monitor, "load_config", return_value={"ledgers": {"codex-free-pool": str(ledger)}}
+                ),
                 mock.patch.object(suite_monitor.Path, "home", return_value=Path(tmp)),
             ):
-                suite_monitor.main(["record", "--lane", "codex-free-pool", "--exit-code", "0", "--stderr-file", str(stderr)])
+                suite_monitor.main(
+                    ["record", "--lane", "codex-free-pool", "--exit-code", "0", "--stderr-file", str(stderr)]
+                )
             row = json.loads(ledger.read_text())
         self.assertEqual(row["outcome"], "ok")
         self.assertIsNone(row["http_status"])
