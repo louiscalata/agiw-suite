@@ -144,10 +144,10 @@ def collect_suite(now=None, config=None):
         if not route_path.is_absolute():
             route_path = Path(config.get("home") or Path.home()) / route_path
         if route_path.exists():
-            with route_path.open(encoding="utf-8") as stream:
-                for line in stream:
+            with route_path.open("rb") as stream:
+                for raw in stream:
                     try:
-                        row = json.loads(line)
+                        row = json.loads(raw.decode("utf-8"))
                         lane_id = row.get("lane") if isinstance(row, dict) else None
                         if (
                             lane_id not in LANE_TIERS
@@ -319,7 +319,9 @@ def main(argv=None):
                         stderr_text = stream.read(65536).decode("utf-8", "replace")
                 except OSError as exc:
                     print(f"suite_monitor: stderr file unreadable: {type(exc).__name__}", file=sys.stderr)
-            throttled = bool(re.search(r"429|RESOURCE_EXHAUSTED", stderr_text, re.I))
+            throttled = args.exit_code not in (None, 0) and bool(
+                re.search(r"\b429\b|RESOURCE_EXHAUSTED", stderr_text, re.I)
+            )
             delay = None
             patterns = (
                 r'"retryDelay"\s*:\s*"([0-9]+(?:\.[0-9]+)?)s"',

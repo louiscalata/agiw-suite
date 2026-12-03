@@ -2,12 +2,25 @@
 
 A menu-bar monitor for engineers who run local models: activity, memory pressure, worker status, and explicit load and unload.
 
-[![Source checks](https://github.com/louiscalata/agiw-suite/actions/workflows/source-checks.yml/badge.svg)](https://github.com/louiscalata/agiw-suite/actions/workflows/source-checks.yml)
+**Status:** the Apple-silicon Mac app is available as a signed 1.1.1 (15) DMG; notarization is pending. The Windows and Android editions are source previews, and native hardware checks remain incomplete.
+
+**Run the local observer (Python 3.9+):**
+
+```sh
+git clone https://github.com/louiscalata/agiw-suite.git
+cd agiw-suite
+python3 -B server.py --port 8765
+```
+
+Open `http://127.0.0.1:8765/`; this source observer is not the Mac app. See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [LICENSE](LICENSE).
+
 [![CLI](https://github.com/louiscalata/agiw-suite/actions/workflows/cli.yml/badge.svg)](https://github.com/louiscalata/agiw-suite/actions/workflows/cli.yml)
 [![Windows edition](https://github.com/louiscalata/agiw-suite/actions/workflows/windows-edition.yml/badge.svg)](https://github.com/louiscalata/agiw-suite/actions/workflows/windows-edition.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
 The latest Mac download is **1.1.1 (15)** for Apple silicon, macOS 13 or later. It is Developer ID signed and published on GitHub. It has no Apple notarization ticket, so Gatekeeper may block the first open. There is no Mac App Store release. The earlier [v1.1.0](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.0) tag contains source only. No screen capture of the Jaryo interface is stored in this repository.
+
+AGIW Suite is not published to npm or PyPI. Use the [AGIW Suite GitHub repository](https://github.com/louiscalata/agiw-suite); verify the owner before installing packages with a matching name.
 
 **[Download 1.1.1 (15)](https://github.com/louiscalata/agiw-suite/releases/download/v1.1.1/AGIW-Inference-Monitor-1.1.1-arm64.dmg)** · [SHA-256](https://github.com/louiscalata/agiw-suite/releases/download/v1.1.1/AGIW-Inference-Monitor-1.1.1-arm64.dmg.sha256) · [v1.1.1 release notes](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.1)
 

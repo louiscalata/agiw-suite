@@ -13,6 +13,8 @@ import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 # isort: split
 import ast
 import datetime as dt
+import json
+import math
 import tempfile
 import time
 import unittest
@@ -27,48 +29,34 @@ import server
 from windows.agiw_win import server as windows_server
 
 
-class _IntSubclass(int):
-    pass
+def _decode_timestamp_input(descriptor):
+    kind = descriptor["type"]
+    value = descriptor.get("value")
+    if kind == "null":
+        return None
+    if kind == "bool":
+        return value
+    if kind == "int":
+        return int(value)
+    if kind == "int-subclass":
+        return type("IntSubclass", (int,), {})(int(value))
+    if kind == "float":
+        return float(value)
+    if kind == "float-subclass":
+        return type("FloatSubclass", (float,), {})(float(value))
+    if kind == "string":
+        return value
+    if kind == "bytes-hex":
+        return bytes.fromhex(value)
+    if kind == "datetime":
+        return dt.datetime.fromisoformat(value)
+    raise ValueError(f"unknown timestamp input type: {kind}")
 
 
-class _FloatSubclass(float):
-    pass
-
-
-# Cases cover None, bool, integral/fractional/negative/huge numbers, NaN/infinity,
-# strings/bytes (including empty and odd strings), datetime with/without tz, and
-# built-in numeric subclasses. Both old UTC bodies receive every one of them.
-TIMESTAMP_CASES = (
-    ("none", None),
-    ("false", False),
-    ("true", True),
-    ("zero", 0),
-    ("positive integer", 1),
-    ("negative integer", -1),
-    ("negative fraction", -1.5),
-    ("negative submillisecond", -0.000001),
-    ("zero float", 0.0),
-    ("submicrosecond", 0.0000001),
-    ("microseconds", 0.123456),
-    ("millisecond boundary", 1.999999),
-    ("current-scale epoch", 1700000000.123456),
-    ("huge integer", 10**400),
-    ("huge negative integer", -(10**400)),
-    ("huge float", 1e300),
-    ("nan", float("nan")),
-    ("positive infinity", float("inf")),
-    ("negative infinity", float("-inf")),
-    ("numeric string", "0"),
-    ("empty string", ""),
-    ("odd string", "2026-11-15T17:00:00Z\x00?"),
-    ("numeric bytes", b"0"),
-    ("empty bytes", b""),
-    ("naive datetime", dt.datetime(2026, 11, 15, 17)),
-    ("aware datetime", dt.datetime(2026, 11, 15, 17, tzinfo=dt.timezone.utc)),
-    ("offset datetime", dt.datetime(2026, 11, 15, 17, tzinfo=dt.timezone(dt.timedelta(hours=-8)))),
-    ("integer subclass", _IntSubclass(1)),
-    ("float subclass", _FloatSubclass(0.123456)),
+_TIMESTAMP_FIXTURE = json.loads(
+    (Path(__file__).parent / "test_support/fixtures/shared-helper-timestamps.json").read_text(encoding="utf-8")
 )
+TIMESTAMP_CASES = tuple((case["name"], _decode_timestamp_input(case["input"])) for case in _TIMESTAMP_FIXTURE["cases"])
 
 
 # Frozen inference_collect._iso body (when) and machine_state.utc_iso body
@@ -97,21 +85,73 @@ def _outcome(function, value):
     try:
         result = function(value)
     except (TypeError, ValueError, OverflowError, OSError) as error:
-        return "error", type(error), error.args
+        return "error", type(error), (value, error.args)
     return "value", type(result), result
 
 
+def _fixture_outcome(outcome):
+    if outcome[0] == "error":
+        value = outcome[2][0] if outcome[0] == "error" else None
+        if isinstance(value, float) and not math.isfinite(value):
+            code = "non_finite_timestamp"
+        elif isinstance(outcome[1], type) and issubclass(outcome[1], OSError):
+            code = "platform_timestamp_error"
+        elif outcome[1] in (OverflowError, ValueError):
+            code = "out_of_range"
+        elif outcome[1] is TypeError:
+            code = "unsupported_input_type"
+        else:
+            raise AssertionError(f"unmapped timestamp error: {outcome[1].__name__}")
+        return {"kind": "error", "code": code}
+    return {"kind": "value", "value": outcome[2]}
+
+
 class TimestampDifferentialTests(unittest.TestCase):
+    def test_fixtures_cover_29_inputs_and_13_frozen_contracts(self):
+        contracts = json.loads(
+            (Path(__file__).parent / "test_support/fixtures/shared-helper-frozen-contracts.json").read_text(
+                encoding="utf-8"
+            )
+        )["contracts"]
+        self.assertEqual(len(_TIMESTAMP_FIXTURE["cases"]), 29)
+        self.assertEqual(len(contracts), 13)
+        self.assertEqual(
+            {case["name"] for case in _TIMESTAMP_FIXTURE["cases"] if case.get("independently_derived")},
+            {
+                "zero",
+                "positive integer",
+                "negative integer",
+                "negative submillisecond",
+                "microseconds",
+                "millisecond boundary",
+            },
+        )
+        actual_methods = {
+            name
+            for cls in (TimestampDifferentialTests, JaryoRootDifferentialTests)
+            for name in dir(cls)
+            if name.startswith("test_") and name != "test_fixtures_cover_29_inputs_and_13_frozen_contracts"
+        }
+        self.assertEqual({"test_" + contract["test_method"] for contract in contracts}, actual_methods)
+        self.assertEqual(
+            _fixture_outcome(("error", FileNotFoundError, (None, ()))),
+            {"kind": "error", "code": "platform_timestamp_error"},
+        )
+
     def test_datetime_format_matches_old_body_for_every_edge_input(self):
-        for name, value in TIMESTAMP_CASES:
+        for fixture, (name, value) in zip(_TIMESTAMP_FIXTURE["cases"], TIMESTAMP_CASES):
+            expected = fixture["expected"]["utc_iso"]
             for replacement in (machine_state.utc_iso, inference_collect._iso):
                 with self.subTest(case=name, replacement=replacement.__module__):
+                    self.assertEqual(_fixture_outcome(_outcome(replacement, value)), expected)
                     self.assertEqual(_outcome(replacement, value), _outcome(_old_datetime_iso, value))
 
     def test_peer_format_matches_old_body_for_every_edge_input(self):
-        for name, value in TIMESTAMP_CASES:
+        for fixture, (name, value) in zip(_TIMESTAMP_FIXTURE["cases"], TIMESTAMP_CASES):
+            expected = fixture["expected"]["peer_iso"]
             for replacement in (machine_state.utc_iso_milliseconds, peer_link._iso, peer_feed._iso):
                 with self.subTest(case=name, replacement=replacement.__module__):
+                    self.assertEqual(_fixture_outcome(_outcome(replacement, value)), expected)
                     self.assertEqual(_outcome(replacement, value), _outcome(_old_peer_iso, value))
 
     def test_formats_keep_their_existing_differences(self):
