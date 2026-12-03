@@ -9,6 +9,7 @@ import java.util.Map;
 final class Json {
     private final String text;
     private int index;
+    private int depth;
 
     private Json(String text) {
         this.text = text == null ? "" : text;
@@ -26,12 +27,21 @@ final class Json {
     private Object value() {
         if (index >= text.length()) throw new IllegalArgumentException("Truncated JSON");
         char c = text.charAt(index);
-        if (c == '{') return object();
-        if (c == '[') return array();
-        if (c == '"') return string();
-        if (c == 't' || c == 'f') return bool();
-        if (c == 'n') return nil();
-        return number();
+        boolean container = c == '{' || c == '[';
+        if (container && ++depth > 64) {
+            depth--;
+            throw new IllegalArgumentException("Too deeply nested JSON");
+        }
+        try {
+            if (c == '{') return object();
+            if (c == '[') return array();
+            if (c == '"') return string();
+            if (c == 't' || c == 'f') return bool();
+            if (c == 'n') return nil();
+            return number();
+        } finally {
+            if (container) depth--;
+        }
     }
 
     private Map<String, Object> object() {
@@ -96,14 +106,31 @@ final class Json {
     private Object number() {
         int start = index;
         if (peek('-')) index++;
+        int integerStart = index;
         while (index < text.length() && Character.isDigit(text.charAt(index))) index++;
+        if (integerStart == index) throw new IllegalArgumentException("Bad number");
         if (peek('.')) {
             index++;
+            int fractionStart = index;
             while (index < text.length() && Character.isDigit(text.charAt(index))) index++;
+            if (fractionStart == index) throw new IllegalArgumentException("Bad number");
+        }
+        boolean exponent = false;
+        if (peek('e') || peek('E')) {
+            exponent = true;
+            index++;
+            if (peek('+') || peek('-')) index++;
+            int exponentStart = index;
+            while (index < text.length() && Character.isDigit(text.charAt(index))) index++;
+            if (exponentStart == index) throw new IllegalArgumentException("Bad number");
         }
         if (start == index) throw new IllegalArgumentException("Bad number");
         String token = text.substring(start, index);
-        if (token.indexOf('.') >= 0) return Double.valueOf(token);
+        if (token.indexOf('.') >= 0 || exponent) {
+            double value = Double.parseDouble(token);
+            if (Double.isInfinite(value) || Double.isNaN(value)) throw new IllegalArgumentException("Number out of range");
+            return value;
+        }
         return Long.valueOf(token);
     }
 
