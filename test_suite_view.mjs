@@ -200,6 +200,7 @@ test('resuming the suite page renders age before a hung poll settles', async () 
   doc.hidden=true; listeners.visibilitychange();
   clock+=20_000;
   doc.hidden=false; listeners.visibilitychange();
+  await Promise.resolve();
   assert.equal(calls,2);
   assert.match(map.freshness.textContent,/^Stale ·/);
   assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite — unknown');
