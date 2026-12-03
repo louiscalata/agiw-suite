@@ -9,6 +9,37 @@ import suite_monitor
 
 
 class SuiteMonitorTests(unittest.TestCase):
+    def test_record_ignores_429_inside_unrelated_number_on_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stderr = Path(tmp) / "stderr.txt"
+            stderr.write_text("tokens used: 14290")
+            ledger = Path(tmp) / "ledger.jsonl"
+            with (
+                mock.patch.object(
+                    suite_monitor, "load_config", return_value={"ledgers": {"codex-free-pool": str(ledger)}}
+                ),
+                mock.patch.object(suite_monitor.Path, "home", return_value=Path(tmp)),
+            ):
+                suite_monitor.main(
+                    ["record", "--lane", "codex-free-pool", "--exit-code", "0", "--stderr-file", str(stderr)]
+                )
+            row = json.loads(ledger.read_text())
+        self.assertEqual(row["outcome"], "ok")
+        self.assertIsNone(row["http_status"])
+
+    def test_invalid_utf8_route_row_does_not_break_collection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "routes.jsonl"
+            path.write_bytes(b'{"lane":"jev","at":"2026-11-30T19:00:00Z","task":"ok","outcome":"ok"}\n\xff\n')
+            with (
+                mock.patch.object(suite_monitor.suite_lanes_local, "collect_local_lanes", return_value=[]),
+                mock.patch.object(suite_monitor, "collect_tool_lanes", return_value=([], [], [])),
+                mock.patch.object(suite_monitor, "collect_frontier_lanes", return_value=([], [], [])),
+            ):
+                result = suite_monitor.collect_suite("2026-11-30T20:00:00Z", {"routes_ledger": str(path)})
+        self.assertEqual([row["task"] for row in result["pipeline"]["routes"]], ["ok"])
+        self.assertTrue(any(error["lane"] == "routes" for error in result["errors"]))
+
     def test_retry_duration_humanization(self):
         expected = {
             0: "429 retry 0s",

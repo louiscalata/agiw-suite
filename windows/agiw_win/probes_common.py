@@ -83,7 +83,7 @@ def _source(source_id: str, label: str, state: str, detail: str, age: float | No
         "id": source_id,
         "label": label,
         "state": state,
-        "ageSeconds": age if state == "live" else None,
+        "ageSeconds": age if state in ("live", "recorded") else None,
         "detail": detail,
     }
 
