@@ -13,7 +13,7 @@ import bundle_nisi as bundle
 
 class BundleNisiTests(unittest.TestCase):
     def test_exact_payload_and_copy(self):
-        self.assertEqual(bundle.verify()["version"], "0.3.2")
+        self.assertEqual(bundle.verify()["version"], "0.3.3")
         self.assertEqual(len(bundle.resource_inputs()), 23)
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory).resolve() / "nisi"
@@ -66,7 +66,7 @@ class BundleNisiTests(unittest.TestCase):
             cli = target / "package" / "bin" / "nisi.mjs"
             version = subprocess.run([node, str(cli), "--version"], capture_output=True, text=True, timeout=15)
             self.assertEqual(version.returncode, 0, version.stderr)
-            self.assertEqual(version.stdout.strip(), "0.3.2")
+            self.assertEqual(version.stdout.strip(), "0.3.3")
             demo = subprocess.run([node, str(cli), "demo"], cwd=directory, capture_output=True, text=True, timeout=30)
             self.assertEqual(demo.returncode, 0, demo.stderr)
             result = json.loads(demo.stdout)
