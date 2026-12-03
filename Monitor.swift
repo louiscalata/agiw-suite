@@ -707,9 +707,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let errors = Pipe()
         let controlInput = Pipe()
         process.executableURL = URL(fileURLWithPath: python)
-        process.arguments = ["-B", "-u", script.path, "--port", "0", "--parent-pid", String(getpid())]
+        process.arguments = ["-I", "-B", "-u", script.path, "--port", "0", "--parent-pid", String(getpid())]
         process.currentDirectoryURL = resources
         var environment = ProcessInfo.processInfo.environment
+        for key in environment.keys.filter({ $0.hasPrefix("PYTHON") }) {
+            environment.removeValue(forKey: key)
+        }
         environment["PYTHONUNBUFFERED"] = "1"
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
         // launchd and Finder start apps with /usr/bin:/bin:/usr/sbin:/sbin. Give
