@@ -52,9 +52,13 @@ export function readFrames(buffer) {
       break;
     }
     const header = rest.slice(0, headerEnd).toString('utf8');
-    const match = /Content-Length:\s*(\d+)/i.exec(header);
+    const contentLengthLines = header.split('\r\n').filter((line) => /^Content-Length\s*:/i.test(line));
+    const match = contentLengthLines.length === 1
+      ? /^Content-Length:\s*(\d+)\s*$/i.exec(contentLengthLines[0])
+      : null;
     if (!match) {
-      messages.push({ [PARSE_ERROR]: 'Missing Content-Length; discarded buffered input' });
+      const reason = contentLengthLines.length === 0 ? 'Missing Content-Length' : 'Invalid Content-Length header';
+      messages.push({ [PARSE_ERROR]: `${reason}; discarded buffered input` });
       rest = Buffer.alloc(0);
       break;
     }

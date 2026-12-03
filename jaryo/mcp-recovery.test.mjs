@@ -78,3 +78,21 @@ test('MCP server rejects a body just over the configured limit', async () => {
   await done;
   assert.match(text, /"code":-32700/);
 });
+
+test('MCP server rejects ambiguous or malformed Content-Length headers', async () => {
+  for (const header of [
+    'Content-Length: 5junk\r\n',
+    'Content-Length: 1\r\nContent-Length: 1\r\n',
+  ]) {
+    const input = new PassThrough(), output = new PassThrough();
+    let text = '';
+    output.on('data', chunk => { text += chunk.toString(); });
+    const done = serveMcp(input, output);
+    input.write(header + '\r\n');
+    await new Promise(resolve=>setImmediate(resolve));
+    input.end(frameMessage({jsonrpc:'2.0',id:5,method:'tools/list'}));
+    await done;
+    assert.match(text, /"code":-32700/);
+    assert.match(text, /"id":5,"result":\{"tools"/);
+  }
+});
