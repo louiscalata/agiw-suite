@@ -109,13 +109,15 @@ test('MCP server rejects oversized complete headers and handles a later request'
 test('MCP server bounds an incomplete header and accepts a later frame', async () => {
   const input=new PassThrough(), output=new PassThrough();
   let text=''; output.on('data',chunk=>{text+=chunk.toString();});
+  const firstReply=new Promise(resolve=>output.once('data',resolve));
   const done=serveMcp(input,output);
   // The parser caps incomplete headers at 8 KiB.
   input.write('x'.repeat(8_193));
-  await new Promise(resolve=>setImmediate(resolve));
+  await firstReply;
   const beforeNextFrame=messages(text);
   assert.equal(beforeNextFrame.length,1);
   assertParseError(beforeNextFrame[0]);
+  assert.match(beforeNextFrame[0].error.message,/header too large/i);
   input.end(frameMessage({jsonrpc:'2.0',id:11,method:'tools/list'}));
   await done;
   const replies=messages(text);
