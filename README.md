@@ -92,7 +92,7 @@ This describes the 1.1.1 (15) download.
 4. You change state only through explicit controls, such as guarded model load or unload. Opening the app starts no coding task or model.
 5. Optional: run Nisi's self-check, or one fixed Jev connectivity check.
 
-A separate peer link between machines is off by default. When enabled, it listens on the LAN ([SECURITY.md](SECURITY.md#network-surfaces)). All features: [docs/features.md](docs/features.md). Source differences: [docs/status.md](docs/status.md). Notes for 1.1.0: [docs/release-notes/v1.1.0.md](docs/release-notes/v1.1.0.md). Changes: [CHANGELOG.md](CHANGELOG.md).
+A separate peer link between machines is off by default. When enabled, it listens on the LAN ([SECURITY.md](SECURITY.md#network-surfaces)). Feature overview: [docs/features.md](docs/features.md). Source differences: [docs/status.md](docs/status.md). Notes for 1.1.0: [docs/release-notes/v1.1.0.md](docs/release-notes/v1.1.0.md). Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## Limits
 
