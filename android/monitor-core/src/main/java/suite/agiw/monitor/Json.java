@@ -106,7 +106,9 @@ final class Json {
     private Object number() {
         int start = index;
         if (peek('-')) index++;
+        int integerStart = index;
         while (index < text.length() && Character.isDigit(text.charAt(index))) index++;
+        if (integerStart == index) throw new IllegalArgumentException("Bad number");
         if (peek('.')) {
             index++;
             int fractionStart = index;
