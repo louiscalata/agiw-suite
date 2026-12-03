@@ -81,6 +81,7 @@ The CLI workflow runs `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover
 | `.github/workflows/cli.yml` | path-filtered | Python 3.9/3.12: existing `mac-m5` and `pc-win` runners for same-repository Mac/Windows jobs, hosted Mac/Windows for fork PRs, hosted Ubuntu 24.04 for Linux fixture checks. |
 | `.github/workflows/windows-edition.yml` | path-filtered | Existing `pc-win` runner for same-repository events; hosted Windows for fork PRs. Python 3.9/3.12 plus the root Node tests. |
 | `.github/workflows/android.yml` | path-filtered | Hosted Ubuntu unit tests, lint, debug APK and an emulator smoke. |
+| `.github/workflows/nisi-release-pin.yml` | weekly (Monday 16:00 UTC) and workflow_dispatch | Hosted Ubuntu. Compares the manifest SHA-256 and version pinned in `bundle_nisi.py` with the latest Nisi release and fails when the pin is behind. `contents: read` only. No secrets. |
 
 The kit smoke uses Ubuntu 22.04 for compatibility with the pinned Chromium sandbox. Other hosted Ubuntu jobs keep their workflow-selected image. Inspect the workflow and current job receipts before claiming a runner or check passed. Registration and an online runner do not prove execution.
 
