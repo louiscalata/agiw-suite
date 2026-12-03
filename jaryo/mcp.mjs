@@ -26,6 +26,7 @@ const TOOLS = [
   },
 ];
 const PARSE_ERROR = Symbol('parseError');
+const MAX_HEADER_LENGTH = 8_192;
 const MAX_FRAME_LENGTH = 1_000_000;
 
 export function frameMessage(message) {
@@ -39,10 +40,15 @@ export function readFrames(buffer) {
   while (rest.length > 0) {
     const headerEnd = rest.indexOf('\r\n\r\n');
     if (headerEnd === -1) {
-      if (rest.length > MAX_FRAME_LENGTH) {
+      if (rest.length > MAX_HEADER_LENGTH) {
         messages.push({ [PARSE_ERROR]: 'MCP header too large; discarded buffered input' });
         rest = Buffer.alloc(0);
       }
+      break;
+    }
+    if (headerEnd > MAX_HEADER_LENGTH) {
+      messages.push({ [PARSE_ERROR]: 'MCP header too large; discarded buffered input' });
+      rest = Buffer.alloc(0);
       break;
     }
     const header = rest.slice(0, headerEnd).toString('utf8');
