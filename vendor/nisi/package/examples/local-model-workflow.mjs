@@ -28,9 +28,9 @@ export function parseLocalModelCLI(args) {
   return Object.freeze({ endpoint, authorModel, reviewerModel });
 }
 
-export async function runLocalModelExample({ endpoint, authorModel, reviewerModel, fetch, timeoutMs = 180_000 }) {
+export async function runLocalModelExample({ endpoint, authorModel, reviewerModel, fetch, timeoutMs = 180_000, reasoningEffort }) {
   if (authorModel === reviewerModel) throw new Error('This demonstration requires two different configured model names.');
-  const config = { destination: 'LOOPBACK_HTTP', endpoint, timeoutMs, maxOutputTokens: 4096, ...(fetch ? {fetch} : {}) };
+  const config = { destination: 'LOOPBACK_HTTP', endpoint, timeoutMs, maxOutputTokens: 4096, ...(reasoningEffort !== undefined ? { reasoningEffort } : {}), ...(fetch ? {fetch} : {}) };
   const author = createLocalChatAuthorAdapter({ ...config, model: authorModel, id: 'local.author' });
   const reviewer = createLocalChatReviewerAdapter({ ...config, model: reviewerModel, id: 'local.reviewer' });
   const task = {

@@ -317,8 +317,8 @@ function insideJournalDirectory(fs, journalPath, anchorDir, canonical) {
   const identity = identityOf(fs, journalDir);
   if (identity === null) return canonical ? false : null;
   const rootIdentity = identityOf(fs, parse(target).root);
-  // POSIX physical parents also catch volfs aliases. Windows paths have already
-  // had every directory link expanded, so their string parents are now usable.
+  // POSIX physical parents catch volfs aliases. Windows paths are canonicalized
+  // before this check, so their string parents are reliable.
   const seen = new Set();
   for (let probe = target, steps = 0; steps < MAX_DIRECTORY_COMPONENTS; steps++) {
     const current = identityOf(fs, probe);

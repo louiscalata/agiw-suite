@@ -3,7 +3,8 @@
 import {createHash} from 'node:crypto';
 import {types as nodeTypes} from 'node:util';
 
-const STATES = new Set(['QUEUED','RUNNING','SUCCEEDED','FAILED','CANCELLED','REVOKED']);
+const TERMINAL_STATES = new Set(['SUCCEEDED','FAILED','CANCELLED','REVOKED']);
+const STATES = new Set(['QUEUED','RUNNING',...TERMINAL_STATES]);
 const ENTRY_KEYS = ['id','projectId','runId','attempt','candidateId','stage','receiptId','createdAt','ttlMs','state','heartbeatAt','retryOf','revokes','payload'];
 const RECORD_KEYS = ['entry','fingerprint','retained'];
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
@@ -29,10 +30,10 @@ function copy(x, stack = new Set(), budget = { values: 0, units: 0 }) {
   if (stack.size > 64) throw err('ENTRY');
   if (++budget.values > MAX_COPY_VALUES) throw err('ENTRY');
   if (typeof x === 'string' && (budget.units += x.length) > MAX_COPY_STRING_UNITS) throw err('ENTRY');
-  // Reject ordinary and revoked Proxies before reflection, including nested data.
   if (nodeTypes.isProxy(x)) throw err('ENTRY');
-  if (x === null || typeof x === 'string' || typeof x === 'boolean') {
-    if (typeof x === 'string') for (let i=0;i<x.length;i++) { const n=x.charCodeAt(i); if (n>=0xd800&&n<=0xdbff) { const m=x.charCodeAt(++i); if (!(m>=0xdc00&&m<=0xdfff)) throw err('ENTRY'); } else if (n>=0xdc00&&n<=0xdfff) throw err('ENTRY'); }
+  if (x === null || typeof x === 'boolean') return x;
+  if (typeof x === 'string') {
+    if (!x.isWellFormed()) throw err('ENTRY');
     return x;
   }
   if (typeof x === 'number') { if (!Number.isSafeInteger(x) || Object.is(x, -0)) throw err('ENTRY'); return x; }
@@ -41,8 +42,7 @@ function copy(x, stack = new Set(), budget = { values: 0, units: 0 }) {
   stack.add(x);
   let out;
   if (Array.isArray(x)) {
-    const names = Object.getOwnPropertyNames(x);
-    if (names.length !== x.length + 1 || !names.includes('length') || Reflect.ownKeys(x).length !== names.length) throw err('ENTRY');
+    if (Object.getOwnPropertyNames(x).length !== x.length + 1 || Object.getOwnPropertySymbols(x).length !== 0) throw err('ENTRY');
     out = [];
     for (let i=0;i<x.length;i++) {
       const d = Object.getOwnPropertyDescriptor(x, String(i));
@@ -55,6 +55,7 @@ function copy(x, stack = new Set(), budget = { values: 0, units: 0 }) {
     out = {};
     for (const k of keys) {
       if (BAD.has(k) || !k.isWellFormed()) throw err('ENTRY');
+      if ((budget.units += k.length) > MAX_COPY_STRING_UNITS) throw err('ENTRY');
       const d = Object.getOwnPropertyDescriptor(x, k);
       if (!d || !d.enumerable || !('value' in d)) throw err('ENTRY');
       out[k] = copy(d.value, stack, budget);
@@ -81,15 +82,20 @@ function configOf(input) {
       !Number.isSafeInteger(c.heartbeatTtlMs) || c.heartbeatTtlMs < 1) throw err('CONFIG');
   c._paths = pathsOf(c.redactPaths, 'CONFIG'); c.redactPaths = c.redactPaths.slice(); return c;
 }
-// Parses redaction paths. Rejects duplicates and paths that contain one another.
 function pathsOf(list, code) {
   if (!Array.isArray(list)) throw err(code);
-  const paths = []; for (const p of list) {
-    if (typeof p !== 'string' || !p.startsWith('payload.') || p.length < 9) throw err(code);
-    const a = p.split('.'); if (a.some(s => !SEG.test(s) || BAD.has(s))) throw err(code);
-    for (const q of paths) if (a.length === q.length ? a.every((s,i)=>s===q[i]) :
-      (a.length < q.length ? a.every((s,i)=>s===q[i]) : q.every((s,i)=>s===a[i]))) throw err(code);
-    paths.push(a);
+  const paths = [];
+  for (const path of list) {
+    if (typeof path !== 'string' || !path.startsWith('payload.') || path.length < 9) throw err(code);
+    const segments = path.split('.');
+    if (segments.some(segment => !SEG.test(segment) || BAD.has(segment))) throw err(code);
+    paths.push(segments);
+  }
+  const sorted = list.slice().sort();
+  for (let index = 1; index < sorted.length; index += 1) {
+    const previous = sorted[index - 1];
+    const current = sorted[index];
+    if (current === previous || current.startsWith(previous + '.')) throw err(code);
   }
   return paths;
 }
@@ -107,8 +113,8 @@ function expectationProblem(c, now, x) {
   if (now > x.maxNow) return 'CLOCK_AHEAD';
   return null;
 }
-function entryOf(input, now) {
-  let e; try { e = copy(input); } catch (_) { throw err('ENTRY'); }
+function entryOf(input, now, budget) {
+  let e; try { e = copy(input, undefined, budget); } catch (_) { throw err('ENTRY'); }
   if (!exact(e, ENTRY_KEYS) || !id(e.id) || !id(e.projectId) || !id(e.runId) || !id(e.candidateId) || !id(e.stage) ||
       !Number.isSafeInteger(e.attempt) || e.attempt < 0 || !safe(e.createdAt) || !Number.isSafeInteger(e.ttlMs) || e.ttlMs < 1 ||
       !safe(e.createdAt + e.ttlMs) || !STATES.has(e.state) || (e.heartbeatAt !== null && !safe(e.heartbeatAt)) ||
@@ -118,57 +124,99 @@ function entryOf(input, now) {
       (now !== undefined && e.createdAt > now)) throw err('ENTRY');
   return e;
 }
-function redact(e, paths) {
+function stringUnits(value) {
+  if (typeof value === 'string') return value.length;
+  if (value === null || typeof value !== 'object') return 0;
+  return Object.entries(value).reduce((units, [key, child]) => units + key.length + stringUnits(child), 0);
+}
+function redact(e, paths, budget) {
+  let changed = false;
   for (const path of paths) {
     let cur = e;
-    for (const k of path.slice(0, -1)) {
-      if (!cur || typeof cur !== 'object' || !own(cur,k) || Array.isArray(cur) && !/^(0|[1-9][0-9]*)$/.test(k)) { cur=null; break; }
-      cur=cur[k];
+    for (let index = 0; index < path.length; index += 1) {
+      const k = path[index];
+      if (!cur || typeof cur !== 'object' || !own(cur,k) || (Array.isArray(cur) && k === 'length')) break;
+      if (index === path.length - 1) {
+        const value = cur[k];
+        if (value !== MARK) {
+          if (budget !== undefined) budget.units += MARK.length - stringUnits(value);
+          cur[k] = MARK;
+          changed = true;
+        }
+      } else cur = cur[k];
     }
-    const k=path.at(-1);
-    if (cur && typeof cur === 'object' && own(cur,k) && (!Array.isArray(cur) || /^(0|[1-9][0-9]*)$/.test(k))) cur[k]=MARK;
   }
+  return changed;
 }
 const fingerprint = e => H('nisi-run-journal/input/v1\n'+C(e));
 const retryKey = e => e.retryOf+'\0'+e.attempt;
 function expired(r, now) { return now >= r.entry.createdAt + r.entry.ttlMs; }
+
+function referenceProblem(entry, byId, retries, revoked, now) {
+  if (entry.retryOf !== null) {
+    if (retries.has(retryKey(entry))) return 'RETRY_DUPLICATE';
+    const target = byId.get(entry.retryOf);
+    if (!target || entry.state !== 'QUEUED' || target.entry.runId !== entry.runId ||
+        entry.attempt <= target.entry.attempt || entry.createdAt < target.entry.createdAt ||
+        (!TERMINAL_STATES.has(target.entry.state) && !expired(target, now) && !revoked.has(target.entry.id))) return 'RETRY';
+  }
+  if (entry.revokes !== null) {
+    const target = byId.get(entry.revokes);
+    if (!target || target.entry.runId !== entry.runId || target.entry.attempt !== entry.attempt ||
+        target.entry.candidateId !== entry.candidateId || target.entry.createdAt > entry.createdAt) return 'REVOCATION';
+  }
+  return null;
+}
 
 function build(config, watermark = 0, initial = [], sealed = false) {
   const records = initial.slice(), byId = new Map(), revoked = new Set(), active = new Map(), retries = new Set();
   for (const r of records) { byId.set(r.entry.id, r); if (r.retained) active.set(r.entry.id,r); if (r.entry.retryOf!==null) retries.add(retryKey(r.entry)); if (r.entry.revokes !== null) revoked.add(r.entry.revokes); }
   let mark = watermark;
   const prune = now => {
-    const retained = [...active.values()];
-    const retire = r => { r.retained=false; r.entry.payload=null; r.fingerprint=fingerprint(r.entry); active.delete(r.entry.id); };
-    for (const r of retained) if (expired(r,now)) retire(r);
-    for (const r of active.values()) { if (active.size<=config.maxEntries) break; retire(r); }
-    return retained.filter(r=>!r.retained).map(r=>r.entry.id);
+    const retired = [];
+    const retire = r => {
+      const id = r.entry.id;
+      r.retained = false;
+      r.entry.payload = null;
+      r.fingerprint = fingerprint(r.entry);
+      active.delete(id);
+      retired.push(id);
+    };
+    for (const r of active.values()) if (expired(r, now)) retire(r);
+    for (const r of active.values()) {
+      if (active.size <= config.maxEntries) break;
+      retire(r);
+    }
+    return retired;
   };
   const time = now => { if (!safe(now) || now < mark) throw err('TIME'); mark=now; };
   const view = (r, now) => {
-    const terminal = new Set(['SUCCEEDED','FAILED','CANCELLED','REVOKED']);
-    let l = revoked.has(r.entry.id) ? 'REVOKED' : terminal.has(r.entry.state) ? r.entry.state : expired(r,now) ? 'EXPIRED' :
-      r.entry.state === 'RUNNING' && (r.entry.heartbeatAt === null || now-r.entry.heartbeatAt > config.heartbeatTtlMs) ? 'UNKNOWN' : r.entry.state;
-    return freeze({entry:copy(r.entry), historical:r.historical, retained:r.retained, revoked:revoked.has(r.entry.id), expired:expired(r,now), liveness:l, authorizing:false});
+    const isRevoked = revoked.has(r.entry.id);
+    const isExpired = expired(r, now);
+    let liveness = r.entry.state;
+    if (isRevoked) liveness = 'REVOKED';
+    else if (!TERMINAL_STATES.has(liveness)) {
+      if (isExpired) liveness = 'EXPIRED';
+      else if (liveness === 'RUNNING' && (r.entry.heartbeatAt === null || now-r.entry.heartbeatAt > config.heartbeatTtlMs)) liveness = 'UNKNOWN';
+    }
+    return freeze({entry:copy(r.entry), historical:r.historical, retained:r.retained, revoked:isRevoked, expired:isExpired, liveness, authorizing:false});
   };
   const append = (input, now) => {
     if (!safe(now) || now < mark) throw err('TIME');
-    const e=entryOf(input,now);
+    const budget = { values: 0, units: 0 };
+    const e=entryOf(input,now,budget);
     if (sealed) return freeze({status:'REFUSED',id:e.id,reason:'SEALED'});
     if (e.projectId !== config.projectId) return freeze({status:'REFUSED',id:e.id,reason:'PROJECT'});
-    // Never persist a digest of fields that the caller asked to redact.
-    // Identity is intentionally defined over the retained projection.
-    redact(e,config._paths);
-    const fp=fingerprint(e), old=byId.get(e.id);
-    if (old) return freeze(old.fingerprint===fp ? {status:'DUPLICATE',id:e.id} : {status:'CONFLICT',id:e.id,reason:'ID_CONTENT_MISMATCH'});
+    const redactionBudget = budget.units + config._paths.length * MARK.length > MAX_COPY_STRING_UNITS && !expired({entry:e},now)
+      ? budget : undefined;
+    redact(e,config._paths,redactionBudget);
+    const old=byId.get(e.id);
+    if (old) return freeze(old.fingerprint===fingerprint(e) ? {status:'DUPLICATE',id:e.id} : {status:'CONFLICT',id:e.id,reason:'ID_CONTENT_MISMATCH'});
     if (records.length>=MAX_RECORDS) return freeze({status:'REFUSED',id:e.id,reason:'HISTORY_LIMIT'});
-    if (e.retryOf !== null) {
-      if (retries.has(retryKey(e))) return freeze({status:'REFUSED',id:e.id,reason:'RETRY_DUPLICATE'});
-      const t=byId.get(e.retryOf); if (!t || e.state!=='QUEUED' || t.entry.runId!==e.runId || e.attempt<=t.entry.attempt || e.createdAt<t.entry.createdAt ||
-        !(new Set(['SUCCEEDED','FAILED','CANCELLED','REVOKED'])).has(t.entry.state) && !expired(t,now) && !revoked.has(t.entry.id)) return freeze({status:'REFUSED',id:e.id,reason:'RETRY'});
-    }
-    if (e.revokes !== null) { const t=byId.get(e.revokes); if (!t || t.entry.runId!==e.runId || t.entry.attempt!==e.attempt || t.entry.candidateId!==e.candidateId || t.entry.createdAt>e.createdAt) return freeze({status:'REFUSED',id:e.id,reason:'REVOCATION'}); }
-    const r={entry:e,fingerprint:fp,retained:true,historical:false}; records.push(r); byId.set(e.id,r); active.set(e.id,r); if(e.retryOf!==null) retries.add(retryKey(e)); if (e.revokes!==null) revoked.add(e.revokes);
+    const problem = referenceProblem(e, byId, retries, revoked, now);
+    if (problem !== null) return freeze({status:'REFUSED',id:e.id,reason:problem});
+    if (budget.units > MAX_COPY_STRING_UNITS) throw err('ENTRY');
+    const r={entry:e,fingerprint:fingerprint(e),retained:true,historical:false}; records.push(r); byId.set(e.id,r); active.set(e.id,r); if(e.retryOf!==null) retries.add(retryKey(e)); if (e.revokes!==null) revoked.add(e.revokes);
     mark=now; prune(now); return freeze({status:'APPENDED',id:e.id});
   };
   const list = now => { time(now); prune(now); return freeze(records.map(r=>view(r,now))); };
@@ -177,7 +225,9 @@ function build(config, watermark = 0, initial = [], sealed = false) {
     if (sealed) throw err('SEALED');
     time(now); prune(now);
     const header={type:'header',schema:'nisi-run-journal-v1',config:{projectId:config.projectId,maxEntries:config.maxEntries,heartbeatTtlMs:config.heartbeatTtlMs,redactPaths:config.redactPaths.slice()},now:mark};
-    let prev=H('nisi-run-journal/header/v1\n'+C(header)), lines=[C(header)];
+    const serializedHeader = C(header);
+    let prev = H('nisi-run-journal/header/v1\n' + serializedHeader);
+    const lines = [serializedHeader];
     records.forEach((r,i)=>{ const record={entry:r.entry,fingerprint:r.fingerprint,retained:r.retained}, env={type:'entry',seq:i+1,previousHash:prev,record,hash:H('nisi-run-journal/record/v1\n'+C({seq:i+1,previousHash:prev,record}))}; lines.push(C(env)); prev=env.hash; });
     lines.push(C({type:'footer',count:records.length,lastHash:prev})); return lines.join('\n')+'\n';
   };
@@ -203,7 +253,7 @@ function reopenData(serialized, expected) {
   for(let n=1;n<ls.length&&!bad;n++) {
     const v=parseLine(ls[n]); if (!v) { failAt(n+1); break; }
     if (v.type==='footer') {
-      if (!exact(v,['type','count','lastHash']) || v.type!=='footer' || !Number.isSafeInteger(v.count) || v.count!==ids.length || v.lastHash!==prev) failAt(n+1,'FOOTER'); else footer=true;
+      if (!exact(v,['type','count','lastHash']) || !Number.isSafeInteger(v.count) || v.count!==ids.length || v.lastHash!==prev) failAt(n+1,'FOOTER'); else footer=true;
       if (footer && (n+1<ls.length || trailing)) failAt(n+1<ls.length ? n+2 : ls.length+1,'TRAILING_DATA');
       break;
     }
@@ -219,11 +269,9 @@ function reopenData(serialized, expected) {
       if (!legacy) legacy={line:n+1,prefix:ids.length};
     }
     if (v.record.retained) {
-      const redacted=copy(e); redact(redacted,c._paths);
-      if (C(redacted)!==C(e) || expired({entry:e},h.now)) { failAt(n+1); break; }
+      if (redact(e,c._paths) || expired({entry:e},h.now)) { failAt(n+1); break; }
       retained++; if(retained>c.maxEntries){failAt(n+1);break;} }
-    if (e.retryOf!==null) { if(b.retries.has(retryKey(e))){failAt(n+1);break;} const t=b.byId.get(e.retryOf); if(!t || e.state!=='QUEUED' || t.entry.runId!==e.runId || e.attempt<=t.entry.attempt || e.createdAt<t.entry.createdAt || !(new Set(['SUCCEEDED','FAILED','CANCELLED','REVOKED'])).has(t.entry.state) && !expired(t,h.now) && !b.revoked.has(t.entry.id)) { failAt(n+1); break; } }
-    if (e.revokes!==null) { const t=b.byId.get(e.revokes); if(!t || t.entry.runId!==e.runId || t.entry.attempt!==e.attempt || t.entry.candidateId!==e.candidateId || t.entry.createdAt>e.createdAt){failAt(n+1);break;} }
+    if (referenceProblem(e, b.byId, b.retries, b.revoked, h.now) !== null) { failAt(n+1); break; }
     const r={entry:e,fingerprint:v.record.fingerprint,retained:v.record.retained,historical:true}; b.records.push(r); b.byId.set(e.id,r); if(r.retained)b.active.set(e.id,r); if(e.retryOf!==null)b.retries.add(retryKey(e)); if(e.revokes!==null)b.revoked.add(e.revokes); prev=v.hash; ids.push(e.id);
   }
   if (!bad && !footer) bad={line:ls.length+1,reason:trailing?'TRUNCATED':'MISSING_FOOTER',status:'INCOMPLETE'};

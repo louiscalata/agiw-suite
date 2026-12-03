@@ -1,6 +1,6 @@
 {
   "name": "nisi",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": false,
   "description": "A Node.js CLI and library for bounded AI-assisted coding workflows and validated run reports.",
   "license": "Apache-2.0",
@@ -19,6 +19,7 @@
   },
   "scripts": {
     "test": "node scripts/require-node.cjs && node --test tests/*.test.mjs",
+    "test:fuzz": "node scripts/require-node.cjs && node --test tests/fuzz/fuzz.test.mjs",
     "check:structural": "node scripts/require-node.cjs && node scripts/structural-check.mjs",
     "check": "npm run check:structural && npm test",
     "check:cli-package": "node scripts/require-node.cjs && node scripts/check-cli-package.mjs",
