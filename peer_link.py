@@ -86,6 +86,7 @@ PER_SOURCE_CONNECTIONS = 2
 CONTROL_CHALLENGE_TTL = 10.0
 REQUEST_DEADLINE = 6.0  # absolute, from accept to close, so drip-fed headers cannot hold a slot
 FETCH_DEADLINE = 4.0  # absolute, from connect to last byte
+MAX_ENDPOINT_CANDIDATES = 4
 SELF_STATUS_DEADLINE = 3.0  # shared provider wait, below both HTTP request deadlines
 STATUS_MAX_AGE = 60.0  # a status whose observedAt is older (or further ahead) than this is refused
 HOST_KINDS = ("mac", "windows", "linux")
@@ -2035,14 +2036,14 @@ class PeerLink:
                     if not unpaired:
                         return
                     del self._seen[min(unpaired, key=lambda n: self._seen[n]["lastHello"])]
-                seen = self._seen[hello["node"]] = {"address": None, "candidates": []}
+                seen = self._seen[hello["node"]] = {"address": None, "authenticatedEndpoint": None, "candidates": []}
             seen["lastHello"] = now
             if paired:
                 # A hello cannot rename or move a paired peer: name and kind come from the trust file,
                 # and a new endpoint is only tried, then adopted after an authenticated reply from it.
                 endpoint = (address, hello["port"])
                 if endpoint != (seen["address"], seen.get("port")) and endpoint not in seen["candidates"]:
-                    seen["candidates"] = (seen["candidates"] + [endpoint])[-4:]
+                    seen["candidates"] = (seen["candidates"] + [endpoint])[-MAX_ENDPOINT_CANDIDATES:]
             else:
                 seen.update(host=hello["host"], name=hello["name"], port=hello["port"], address=address)
 
@@ -2073,7 +2074,7 @@ class PeerLink:
                 if n in self._seen
             ]
         # Peers are polled in parallel so one dead machine cannot age a healthy one; each peer tries its
-        # known endpoint and at most the newest candidate, so a cycle stays within 2 x FETCH_DEADLINE.
+        # known endpoint and bounded candidate list.
         threads = [
             threading.Thread(target=self._poll_peer, args=(node, trusted[node], seen), daemon=True)
             for node, seen in targets
@@ -2081,13 +2082,15 @@ class PeerLink:
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(2 * FETCH_DEADLINE + 1)
+            thread.join((1 + MAX_ENDPOINT_CANDIDATES) * FETCH_DEADLINE + 1)
         if self.on_change:
             self.on_change(self.snapshot())
 
     def _poll_peer(self, node: str, pin: dict, seen: dict) -> None:
         tries = [(seen["address"], seen.get("port"))] if seen.get("address") and seen.get("port") else []
-        tries += seen["candidates"][-1:]
+        for endpoint in (seen.get("authenticatedEndpoint"), *seen["candidates"]):
+            if endpoint and endpoint not in tries:
+                tries.append(endpoint)
         update = {"status": None, "statusAt": None, "error": "no known endpoint"}
         adopted = None
         for address, port in tries:
@@ -2105,6 +2108,7 @@ class PeerLink:
                 self._seen[node].update(
                     address=adopted[0],
                     port=adopted[1],
+                    authenticatedEndpoint=adopted,
                     candidates=[c for c in self._seen[node]["candidates"] if c != adopted],
                 )
             self._live.setdefault(node, {}).update(update)
