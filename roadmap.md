@@ -2,7 +2,7 @@
 
 ## Current Mac release · November 20, 2026
 
-- [x] Publish [v1.1.1](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.1) for Apple silicon, macOS 13 or later. The Developer ID–signed DMG contains build 15 from `54479a1`, with the per-launch local-control capability and bundled Nisi 0.3.2.
+- [x] Publish [v1.1.1](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.1) for Apple silicon, macOS 13 or later. The Developer ID–signed DMG contains build 15 from `54479a1`, with the per-launch local-control capability. The current source separately pins Nisi 0.3.3; the published DMG is unchanged.
 - [x] Check the published asset digest against the local DMG and verify its image checksum and the mounted app's strict code signature on the maintainer Mac.
 - [ ] Complete notarization for a release candidate, validate its ticket and run a quarantined first install on a clean supported Mac. Native rendering and the full Jev credential lifecycle remain open. Source CI, signatures and archive checks do not establish those results.
 

@@ -655,7 +655,7 @@ def _nisi(config: dict, now: dt.datetime, errors: list) -> dict:
         if recent
         else "nisi executable not found",
         recent[0]["at"] if recent else None,
-        usage={"recent_runs": len(recent), "version": "0.3.2" if executable else None},
+        usage={"recent_runs": len(recent), "version": "0.3.3" if executable else None},
         recent=recent[:8],
     )
 
