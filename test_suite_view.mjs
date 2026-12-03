@@ -142,3 +142,17 @@ test('hung suite poll marks the last successful feed stale', async () => {
   if (resolveHang) { resolveHang({ok:false}); await new Promise(resolve=>setImmediate(resolve)); }
   app.stop();
 });
+
+test('initial pending suite poll is unknown without claiming stale history', async () => {
+  let resolvePoll;
+  const callbacks=[];
+  const makeNode=()=>({textContent:'',children:[],append(...items){this.children.push(...items);},replaceChildren(...items){this.children=[...items];},setAttribute(){},addEventListener(){}});
+  const map=Object.fromEntries(['pipeline','lanes','routes','errors','freshness'].map(id=>[id,makeNode()]));
+  const doc={hidden:false,getElementById:id=>map[id],createElement:tag=>({...makeNode(),tag}),addEventListener(){}};
+  const app=mountSuite({document:doc,window:{},fetch:()=>new Promise(resolve=>{resolvePoll=resolve}),now:()=>now,setInterval:fn=>(callbacks.push(fn),callbacks.length),clearInterval(){}});
+  app.render();
+  assert.equal(map.freshness.textContent,'Last update unknown');
+  resolvePoll({ok:true,json:async()=>fixture});
+  await new Promise(resolve=>setImmediate(resolve));
+  app.stop();
+});

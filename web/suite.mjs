@@ -68,7 +68,7 @@ export function mountSuite({document: doc = document, window: win = window, fetc
   let data = null, lastSuccess = null, failed = false, expanded = null, timer = null, ageTimer = null;
   const render = () => {
     const age = lastSuccess == null ? null : Math.max(0, Math.floor((now() - lastSuccess) / 1000));
-    const stale = failed || lastSuccess == null || now() - lastSuccess > 15_000;
+    const stale = failed || (lastSuccess != null && now() - lastSuccess > 15_000);
     nodes.freshness.textContent = `${stale ? 'Stale · ' : ''}Last update ${age == null ? UNKNOWN : `${age}s ago`}`;
     if (!data) return;
     const view = renderModel(data, now(), 15, stale); nodes.pipeline.replaceChildren();
