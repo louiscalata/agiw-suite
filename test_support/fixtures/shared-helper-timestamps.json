@@ -1,0 +1,507 @@
+{
+  "schema_version": 1,
+  "description": "Timestamp formatter vectors use language-neutral typed inputs and outcomes.",
+  "cases": [
+    {
+      "name": "none",
+      "input": {
+        "type": "null"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        }
+      }
+    },
+    {
+      "name": "false",
+      "input": {
+        "type": "bool",
+        "value": false
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:00Z"
+        },
+        "peer_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "true",
+      "input": {
+        "type": "bool",
+        "value": true
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:01Z"
+        },
+        "peer_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:01.000Z"
+        }
+      }
+    },
+    {
+      "name": "zero",
+      "input": {
+        "type": "int",
+        "value": "0"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:00Z"
+        },
+        "peer_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:00.000Z"
+        }
+      },
+      "independently_derived": true
+    },
+    {
+      "name": "positive integer",
+      "input": {
+        "type": "int",
+        "value": "1"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:01Z"
+        },
+        "peer_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:01.000Z"
+        }
+      },
+      "independently_derived": true
+    },
+    {
+      "name": "negative integer",
+      "input": {
+        "type": "int",
+        "value": "-1"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "value",
+          "value": "1969-12-31T23:59:59Z"
+        },
+        "peer_iso": {
+          "kind": "value",
+          "value": "1969-12-31T23:59:59.000Z"
+        }
+      },
+      "independently_derived": true
+    },
+    {
+      "name": "negative fraction",
+      "input": {
+        "type": "float",
+        "value": "-1.5"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "value",
+          "value": "1969-12-31T23:59:58.500000Z"
+        },
+        "peer_iso": {
+          "kind": "value",
+          "value": "1969-12-31T23:59:58.500Z"
+        }
+      }
+    },
+    {
+      "name": "negative submillisecond",
+      "input": {
+        "type": "float",
+        "value": "-0.000001"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "value",
+          "value": "1969-12-31T23:59:59.999999Z"
+        },
+        "peer_iso": {
+          "kind": "value",
+          "value": "1969-12-31T23:59:59.999Z"
+        }
+      },
+      "independently_derived": true
+    },
+    {
+      "name": "zero float",
+      "input": {
+        "type": "float",
+        "value": "0.0"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:00Z"
+        },
+        "peer_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "submicrosecond",
+      "input": {
+        "type": "float",
+        "value": "0.0000001"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:00Z"
+        },
+        "peer_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "microseconds",
+      "input": {
+        "type": "float",
+        "value": "0.123456"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:00.123456Z"
+        },
+        "peer_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:00.123Z"
+        }
+      },
+      "independently_derived": true
+    },
+    {
+      "name": "millisecond boundary",
+      "input": {
+        "type": "float",
+        "value": "1.999999"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:01.999999Z"
+        },
+        "peer_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:01.999Z"
+        }
+      },
+      "independently_derived": true
+    },
+    {
+      "name": "current-scale epoch",
+      "input": {
+        "type": "float",
+        "value": "1700000000.123456"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "value",
+          "value": "2023-11-14T22:13:20.123456Z"
+        },
+        "peer_iso": {
+          "kind": "value",
+          "value": "2023-11-14T22:13:20.123Z"
+        }
+      }
+    },
+    {
+      "name": "huge integer",
+      "input": {
+        "type": "int",
+        "value": "10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "out_of_range"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "out_of_range"
+        }
+      }
+    },
+    {
+      "name": "huge negative integer",
+      "input": {
+        "type": "int",
+        "value": "-10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "out_of_range"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "out_of_range"
+        }
+      }
+    },
+    {
+      "name": "huge float",
+      "input": {
+        "type": "float",
+        "value": "1e300"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "out_of_range"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "out_of_range"
+        }
+      }
+    },
+    {
+      "name": "nan",
+      "input": {
+        "type": "float",
+        "value": "nan"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "non_finite_timestamp"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "non_finite_timestamp"
+        }
+      }
+    },
+    {
+      "name": "positive infinity",
+      "input": {
+        "type": "float",
+        "value": "inf"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "non_finite_timestamp"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "non_finite_timestamp"
+        }
+      }
+    },
+    {
+      "name": "negative infinity",
+      "input": {
+        "type": "float",
+        "value": "-inf"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "non_finite_timestamp"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "non_finite_timestamp"
+        }
+      }
+    },
+    {
+      "name": "numeric string",
+      "input": {
+        "type": "string",
+        "value": "0"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        }
+      }
+    },
+    {
+      "name": "empty string",
+      "input": {
+        "type": "string",
+        "value": ""
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        }
+      }
+    },
+    {
+      "name": "odd string",
+      "input": {
+        "type": "string",
+        "value": "2026-11-15T17:00:00Z\u0000?"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        }
+      }
+    },
+    {
+      "name": "numeric bytes",
+      "input": {
+        "type": "bytes-hex",
+        "value": "30"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        }
+      }
+    },
+    {
+      "name": "empty bytes",
+      "input": {
+        "type": "bytes-hex",
+        "value": ""
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        }
+      }
+    },
+    {
+      "name": "naive datetime",
+      "input": {
+        "type": "datetime",
+        "value": "2026-11-15T17:00:00",
+        "timezone": "naive"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        }
+      }
+    },
+    {
+      "name": "aware datetime",
+      "input": {
+        "type": "datetime",
+        "value": "2026-11-15T17:00:00+00:00",
+        "timezone": "UTC"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        }
+      }
+    },
+    {
+      "name": "offset datetime",
+      "input": {
+        "type": "datetime",
+        "value": "2026-11-15T17:00:00-08:00",
+        "timezone": "offset"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        },
+        "peer_iso": {
+          "kind": "error",
+          "code": "unsupported_input_type"
+        }
+      }
+    },
+    {
+      "name": "integer subclass",
+      "input": {
+        "type": "int-subclass",
+        "value": "1"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:01Z"
+        },
+        "peer_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:01.000Z"
+        }
+      }
+    },
+    {
+      "name": "float subclass",
+      "input": {
+        "type": "float-subclass",
+        "value": "0.123456"
+      },
+      "expected": {
+        "utc_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:00.123456Z"
+        },
+        "peer_iso": {
+          "kind": "value",
+          "value": "1970-01-01T00:00:00.123Z"
+        }
+      }
+    }
+  ]
+}
