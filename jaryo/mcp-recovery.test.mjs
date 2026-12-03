@@ -40,6 +40,11 @@ function waitForFirstMessage(output) {
         return;
       }
       const length=Number(match[1]);
+      if (!Number.isSafeInteger(length) || length>1_000_000) {
+        output.off('data',onData);
+        reject(new Error('MCP response Content-Length is invalid'));
+        return;
+      }
       if (bytes.length<end+4+length) return;
       output.off('data',onData);
       resolve(JSON.parse(bytes.slice(end+4,end+4+length).toString()));
