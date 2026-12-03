@@ -1,0 +1,37 @@
+name: Nisi release pin
+
+# Read-only. A new Nisi release does not update this repository.
+# The job fails when the vendored pin is behind that release.
+on:
+  schedule:
+    # Monday 16:00 UTC. GitHub runs scheduled workflows on the default branch only.
+    - cron: "0 16 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pin:
+    name: vendored Nisi is current
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Compare the pin in bundle_nisi.py with the latest Nisi release
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONWARNINGS: error
+          # Unauthenticated GET only. Checkout already dropped its credentials.
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: python3 -B nisi_release_pin.py
