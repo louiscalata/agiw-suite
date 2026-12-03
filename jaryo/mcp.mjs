@@ -25,6 +25,9 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {} },
   },
 ];
+const PARSE_ERROR = Symbol('parseError');
+const MAX_HEADER_LENGTH = 8_192;
+const MAX_FRAME_LENGTH = 1_000_000;
 
 export function frameMessage(message) {
   const body = JSON.stringify(message);
@@ -36,14 +39,42 @@ export function readFrames(buffer) {
   let rest = buffer;
   while (rest.length > 0) {
     const headerEnd = rest.indexOf('\r\n\r\n');
-    if (headerEnd === -1) break;
+    if (headerEnd === -1) {
+      if (rest.length > MAX_HEADER_LENGTH) {
+        messages.push({ [PARSE_ERROR]: 'MCP header too large; discarded buffered input' });
+        rest = Buffer.alloc(0);
+      }
+      break;
+    }
+    if (headerEnd + 4 > MAX_HEADER_LENGTH) {
+      messages.push({ [PARSE_ERROR]: 'MCP header too large; discarded buffered input' });
+      rest = Buffer.alloc(0);
+      break;
+    }
     const header = rest.slice(0, headerEnd).toString('utf8');
-    const match = /Content-Length:\s*(\d+)/i.exec(header);
-    if (!match) throw new Error('Missing Content-Length');
+    const contentLengthLines = header.split('\r\n').filter((line) => /^Content-Length\s*:/i.test(line));
+    const match = contentLengthLines.length === 1
+      ? /^Content-Length:\s*(\d+)\s*$/i.exec(contentLengthLines[0])
+      : null;
+    if (!match) {
+      const reason = contentLengthLines.length === 0 ? 'Missing Content-Length' : 'Invalid Content-Length header';
+      messages.push({ [PARSE_ERROR]: `${reason}; discarded buffered input` });
+      rest = Buffer.alloc(0);
+      break;
+    }
     const length = Number(match[1]);
+    if (!Number.isSafeInteger(length) || length > MAX_FRAME_LENGTH) {
+      messages.push({ [PARSE_ERROR]: 'Invalid Content-Length; discarded buffered input' });
+      rest = Buffer.alloc(0);
+      break;
+    }
     const start = headerEnd + 4;
     if (rest.length < start + length) break;
-    messages.push(JSON.parse(rest.slice(start, start + length).toString('utf8')));
+    try {
+      messages.push(JSON.parse(rest.slice(start, start + length).toString('utf8')));
+    } catch (error) {
+      messages.push({ [PARSE_ERROR]: error.message });
+    }
     rest = rest.slice(start + length);
   }
   return { messages, rest };
@@ -114,7 +145,11 @@ export function serveMcp(input = process.stdin, output = process.stdout) {
       try {
         const read = readFrames(buffer);
         buffer = read.rest;
-        read.messages.forEach((message) => write(handleMessage(message)));
+        read.messages.forEach((message) => {
+          if (message?.[PARSE_ERROR]) write(failure(null, -32700, message[PARSE_ERROR]));
+          else if (!message || typeof message !== 'object' || Array.isArray(message)) write(failure(null, -32600, 'Invalid request'));
+          else write(handleMessage(message));
+        });
       } catch (error) {
         write(failure(null, -32700, error.message));
       }

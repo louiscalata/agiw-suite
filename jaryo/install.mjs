@@ -99,7 +99,10 @@ export function installKit(dest, source = here) {
 }
 
 function fileForRequest(root, pathname) {
-  const rel = decodeURIComponent(pathname).replace(/^\/+/, '');
+  let rel;
+  try { rel = decodeURIComponent(pathname); }
+  catch { return null; }
+  rel = rel.replace(/^\/+/, '');
   if (rel.includes('\0') || rel.split('/').includes('..')) return null;
   const file = resolve(root, rel);
   if (file !== root && !file.startsWith(root + sep)) return null;
