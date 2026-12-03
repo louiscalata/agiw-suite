@@ -147,6 +147,7 @@ export function serveMcp(input = process.stdin, output = process.stdout) {
         buffer = read.rest;
         read.messages.forEach((message) => {
           if (message?.[PARSE_ERROR]) write(failure(null, -32700, message[PARSE_ERROR]));
+          else if (!message || typeof message !== 'object' || Array.isArray(message)) write(failure(null, -32600, 'Invalid request'));
           else write(handleMessage(message));
         });
       } catch (error) {

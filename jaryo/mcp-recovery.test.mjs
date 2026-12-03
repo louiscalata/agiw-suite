@@ -77,6 +77,18 @@ test('MCP server handles a valid request with a parseError member', async () => 
   assertListResponse(messages(text)[0],2);
 });
 
+test('MCP server continues after a non-object JSON message', async () => {
+  const input=new PassThrough(), output=new PassThrough();
+  let text=''; output.on('data',chunk=>{text+=chunk.toString();});
+  const done=serveMcp(input,output);
+  input.end(frameMessage(null)+frameMessage({jsonrpc:'2.0',id:13,method:'tools/list'}));
+  await done;
+  const replies=messages(text);
+  assert.equal(replies.length,2);
+  assert.equal(replies[0].error.code,-32600);
+  assertListResponse(replies[1],13);
+});
+
 test('MCP server discards ambiguous malformed frame data and handles later requests', async () => {
   const input = new PassThrough(), output = new PassThrough();
   let text = '';
