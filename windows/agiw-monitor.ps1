@@ -238,7 +238,7 @@ function Get-SnapshotSummary($Snapshot, [double]$NowUnix) {
     # Green only for fresh, confirmed idle on both lanes; activity that cannot be confirmed is grey.
     $tone = if ($busy) { 'live' } elseif ($warn) { 'warn' } elseif ($unknown -or $idle -lt 2) { 'muted' } else { 'ok' }
     $memoryState = if ($snap.memory -is [PSCustomObject] -or $snap.memory -is [Collections.IDictionary]) { $snap.memory } else { $null }
-    $memoryKnown = $memoryState.level -is [string] -and $memoryState.level -cin 'ok', 'tight', 'critical' -and
+    $memoryKnown = $memoryState.level -is [string] -and $memoryState.level -cin 'ok', 'watch', 'tight', 'critical' -and
         (Test-FiniteNumber $memoryState.availablePercent) -and $memoryState.availablePercent -ge 0 -and $memoryState.availablePercent -le 100
     $memory = if ($memoryKnown) { "RAM $([int]$memoryState.availablePercent)% free" } else { $null }
     if ($memoryKnown -and $memoryState.level -cin 'tight', 'critical' -and $tone -ne 'live') { $tone = 'warn' }

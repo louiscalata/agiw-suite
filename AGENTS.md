@@ -90,6 +90,7 @@ Python tests are unittest. JavaScript tests are `node --test`. Use `python3 -B` 
 
 ## Hard rules
 
+- Do not copy or adapt code from `old-phone-os` into this Apache-2.0 repository. Code may flow from this repository to `old-phone-os` under its GPL-3.0-or-later terms.
 - NEVER edit `AGIW.md`.
 - 1.0.0 (7) is the installable app. It is Developer ID signed, Apple-notarized, and published on GitHub only. Later versions, including the 1.1.0 (14) source in this tree, are source-only. Building this checkout does not reproduce the 1.0.0 ZIP.
 - No device installs. A Galaxy Z Flip6 install needs Louis. Leave the debug APK off a phone.

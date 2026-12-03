@@ -736,6 +736,28 @@ class Spoofing(PeerLinkCase):
             (row["name"], row["host"], row["state"], row["address"]), ("winpc01", "windows", "connected", "127.0.0.1")
         )
 
+    def test_rotating_spoofed_hellos_do_not_hide_real_endpoint_from_poll(self):
+        node = self.pc.link.node
+        real = ("10.9.9.8", 9000)
+        self.mac.link._seen[node]["authenticatedEndpoint"] = real
+        self.mac.link._seen[node]["address"] = "192.0.2.1"
+        self.mac.link._seen[node]["port"] = 8999
+        for port in range(9100, 9110):
+            self.mac.link.handle_datagram(pl.make_hello(node, "windows", "evil", port, time.time()), "10.9.9.9")
+        self.assertNotIn(real, self.mac.link._seen[node]["candidates"])
+        attempted = []
+
+        def fetch(_key, _self_node, address, port, _node, _host, _now):
+            attempted.append((address, port))
+            if (address, port) == real:
+                return status("windows")
+            raise OSError("unreachable")
+
+        seen = dict(self.mac.link._seen[node], candidates=list(self.mac.link._seen[node]["candidates"]))
+        with mock.patch.object(pl, "fetch_status", side_effect=fetch):
+            self.mac.link._poll_peer(node, self.mac.link.trusted()[node], seen)
+        self.assertIn(real, attempted)
+
     def test_table_flood_evicts_unpaired_not_paired(self):
         for i in range(pl.MAX_PEERS + 10):
             node = f"{i:08x}-0000-4000-8000-000000000000"
