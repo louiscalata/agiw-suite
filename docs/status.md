@@ -5,9 +5,9 @@ What the AGIW Suite download and the source each cover, how the two machines con
 ## Release status
 
 - **Latest download:** [1.1.1 (build 15)](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.1), an Apple-silicon DMG built from `54479a1`. It is Developer ID signed, has no Apple notarization ticket, and is published on GitHub only. There is no Mac App Store release.
-- **Older download:** 1.0.0 (build 7) was Developer ID signed and notarized. Its local control routes have a [known authentication issue](../SECURITY.md#known-issue-in-v100-build-7-local-control-authentication). The 1.1.1 download includes the per-launch capability fix.
+- **Older download:** 1.0.0 (build 7) was Developer ID signed and notarized. Its local control routes have a known authentication issue described in [Security](../SECURITY.md). The 1.1.1 download includes the per-launch capability fix.
 - **Other tags:** v1.1.0 is source only. The tags `v1.0.0-macos-rc.2` and `v1.0.0-macos-rc.1` remain after their release pages were withdrawn. The tag `v1.0.0-source-preview.1` marks the earlier source preview.
-- **Commit ids:** the CI run and the roadmap name commits by their ids before a later history rewrite that changed commit metadata only. The roadmap [maps each to its current commit](../roadmap.md#commit-ids-before-the-history-rewrite), with the same source tree.
+- **Commit ids:** the roadmap records source changes and acceptance limits for this checkout.
 
 ## Source status
 
@@ -38,7 +38,7 @@ flowchart TD
 
 Arrows mean "depends on"; dashed arrows mark optional dependencies.
 
-Windows and two-machine coordination are in development. Simultaneous two-machine rate and speedup are **NOT MEASURED**. The Linux Mac Pro and NVIDIA PAIR were earlier machines. They are retired and not part of this layout. Configuration, dated acceptance limits, the retired Linux samples and the measurement plan are in the [connection record](three-machine-connection.md).
+Windows and two-machine coordination are in development. Simultaneous two-machine rate and speedup are **NOT MEASURED**. Windows and two-machine coordination remain source-preview work.
 
 ## Open checks
 
@@ -49,7 +49,7 @@ For 1.1.1, notarization, a quarantined clean-Mac first install, and complete nat
 | **Distribution** | [Exact-source CI](https://github.com/louiscalata/agiw-suite/actions/runs/36758069996), notarization, signature and Gatekeeper checks, ZIP verification and installation parity passed on the maintainer’s Mac. |
 | **Component checks** | The native Nisi offline self-check passed with zero model calls. One authorized fixed hosted Jev probe, using an existing Keychain credential, returned `connected`. |
 | **Still open** | Complete native rendering and animation, a quarantined clean-Mac first install, and Jev Cancel/reopen and credential entry, save and remove remain unverified. |
-| **Clean-Mac install** | **NOT_RUN.** Steps and the receipt template are in [release-checklist.md](release-checklist.md). No receipt is stored. |
+| **Clean-Mac install** | **NOT_RUN.** |
 | **Forced colors** | Ubuntu CI emulates `forced-colors: active` in Chromium on `/` and `/monitor`, in light and dark. Windows High Contrast on hardware: NOT_RUN. |
 
 The Jev probe tests connectivity only. It does not establish native setup acceptance, live task routing or provider model identity. The [roadmap](../roadmap.md) records compiled source, package provenance and remaining acceptance work.

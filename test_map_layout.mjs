@@ -1223,8 +1223,8 @@ test('Round 3: the Live activity meaning names the running job or the newest fai
   assert.equal(activitySummary(activityFeed({ inFlight: [{ id: 'p', client: 'pc-llm-probe', lane: 'fast', ageSeconds: 1 }] }, [], { feedFresh: true }), { live: true }).meaning,
     'The PC LLM switch probe is probing the PC fast lane (1 s).');
   const failed = (state, extra = {}) => activitySummary(activityFeed({ recent: [{ id: 'x', state, client: 'codex', lane: 'fast', ageSeconds: 2, ...extra }] }, []), { live: true }).meaning;
-  assert.equal(failed('invalid'), 'Codex → PC fast had its answer rejected as invalid. Select it to open it on the map.');
-  assert.equal(failed('timeout'), 'Codex → PC fast timed out. Select it to open it on the map.');
+  assert.equal(failed('invalid'), 'Local code client → PC fast had its answer rejected as invalid. Select it to open it on the map.');
+  assert.equal(failed('timeout'), 'Local code client → PC fast timed out. Select it to open it on the map.');
   assert.equal(failed('error', { client: 'unknown-agent' }), 'Unknown-agent → PC fast ended in an error. Select it to open it on the map.');
   for (const s of [activitySummary(activityFeed(jobs, [], { feedFresh: true }), { live: true })]) assert.doesNotMatch(s.meaning, /journal|archive|mac-/);
 });
@@ -1872,7 +1872,7 @@ test('macPeerView keeps a current failed LAN probe visible beside a share link',
   assert.equal(layoutModule.macPeerView({...linked, lanFailure: 'timeout', lanFailureAgeSeconds: 44}, {feedFresh: true, snapshotAge: 2}).linkFailure, null);
   assert.equal(layoutModule.macPeerView({...linked, lanFailure: 'timeout'}, {feedFresh: true}).linkFailure, null);
   assert.equal(failed.chip.short, 'No answer · Reported · 1 loaded');
-  assert.equal(failed.chip.link, 'Reported via SharedChami (unverified) · LAN: No answer (timed out)');
+  assert.equal(failed.chip.link, 'Reported via configured share (unverified) · LAN: No answer (timed out)');
   assert.equal(failed.linkSubtitle, 'REPORTED VIA SHARE · LAN NO ANSWER');
   // Only a known reason counts; the unreachable state's own reason field is never read for a link.
   assert.equal(layoutModule.macPeerView({...linked, lanFailure: 'bogus', reason: 'timeout'}, {feedFresh: true}).linkFailure, null);

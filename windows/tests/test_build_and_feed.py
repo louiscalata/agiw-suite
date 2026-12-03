@@ -287,9 +287,7 @@ class Installer(unittest.TestCase):
         on_disk.update(
             path.relative_to(REPO / "web").as_posix() for path in (REPO / "web/fonts").rglob("*") if path.is_file()
         )
-        # The suite page belongs to the Mac monitor; the Windows preview does not serve /suite or /api/suite.
-        excluded = {"suite.html", "suite.mjs", "suite.css"}
-        self.assertEqual(on_disk - set(web), excluded, "an unaccounted web file exists outside the Windows edition")
+        self.assertEqual(on_disk, set(web), "every web asset must be installed and served")
         jaryo = next(names for names in lists if "tokens.json" in names)
         installed = {name.replace("\\", "/") for name in jaryo}
         self.assertEqual({file for file, _kind in server.JARYO_FILES.values()} - installed, set())
@@ -471,6 +469,9 @@ class InstallerOnWindows(unittest.TestCase):
                     "simple-view.css",
                     "online-code-mode.mjs",
                     "monitor.html",
+                    "suite.html",
+                    "suite.mjs",
+                    "suite.css",
                     "monitor.mjs",
                     "monitor.css",
                     "monitor-tabs.mjs",

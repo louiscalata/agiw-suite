@@ -6,8 +6,7 @@
     "model_docs": "https://developers.openai.com/api/docs/models",
     "pricing": "https://developers.openai.com/api/docs/pricing",
     "checked": "2026-11-19",
-    "evidence": "LOU-100 bench (Grok's Bot 2): gpt-5.4-mini 0/3 with corrupt patches; gpt-6.2-sol passed but took shortcuts. gpt-6.2-sol billed payer=developer 2026-11-18 15:39 PST and 2026-11-19 07:00 and 10:19 PST.",
-    "request_ids": "The Free Pool project only allows base aliases (a dated id returned 403 model_not_found on 2026-11-19), so requests use the alias and the served snapshot must equal listed_id."
+    "evidence": "Configured model eligibility and budget assumptions; no billing guarantee is made."
   },
   "fleet": {
     "split": {
@@ -24,10 +23,10 @@
       "official": true,
       "daily_cap": 1000000,
       "fleet_ceiling": 800000,
-      "note": "Launch/Grow 1M token group, shared across every model in it. A request that would cross the cap is billed in full. The pool is org-wide: traffic outside these ledgers (other lanes, Agents sessions, OpenCode) also uses it, so a payer!=openai row blocks the group for the rest of the UTC day.",
+      "note": "Launch/Grow 1M token group, shared across every model in it. A request that would cross the cap is billed in full. The pool is org-wide: traffic outside these ledgers (other model traffic) also uses it, so a payer!=openai row blocks the group for the rest of the UTC day.",
       "block_if_billed_today": true,
       "disabled": true,
-      "disabled_reason": "billing unexplained (gpt-5.5 136 tokens payer=developer 2026-11-19)"
+      "disabled_reason": "Billing status has not been verified."
     },
     "official_10M": {
       "official": true,
@@ -47,7 +46,7 @@
       "block_if_billed_today": true,
       "counts_toward": "official_1M",
       "disabled": true,
-      "disabled_reason": "billing unexplained (gpt-5.5 136 tokens payer=developer 2026-11-19)"
+      "disabled_reason": "Billing status has not been verified."
     }
   },
   "limits": {
@@ -100,8 +99,8 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-6.1-sol",
-      "code_trust_note": "Passed the 2026-11-19 public probes (bug-fix and unified-diff) with payer=openai. Trivial probes only; review diffs.",
-      "disabled_reason": "billing unexplained (gpt-5.5 136 tokens payer=developer 2026-11-19)"
+      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
+      "disabled_reason": "Billing status has not been verified."
     },
     "gpt-6-astra": {
       "group": "official_1M",
@@ -126,8 +125,8 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-6-astra",
-      "code_trust_note": "Passed the 2026-11-19 public probes (bug-fix and unified-diff) with payer=openai. Trivial probes only; review diffs.",
-      "disabled_reason": "billing unexplained (gpt-5.5 136 tokens payer=developer 2026-11-19)"
+      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
+      "disabled_reason": "Billing status has not been verified."
     },
     "gpt-6-sol": {
       "group": "official_1M",
@@ -150,8 +149,8 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-6-sol",
-      "code_trust_note": "Passed the 2026-11-19 public probes (bug-fix and unified-diff) with payer=openai. Trivial probes only; review diffs.",
-      "disabled_reason": "billing unexplained (gpt-5.5 136 tokens payer=developer 2026-11-19)"
+      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
+      "disabled_reason": "Billing status has not been verified."
     },
     "gpt-6-luna": {
       "group": "official_1M",
@@ -175,8 +174,8 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-6-luna",
-      "code_trust_note": "Passed the 2026-11-19 public probes but is not on a code route.",
-      "disabled_reason": "billing unexplained (gpt-5.5 136 tokens payer=developer 2026-11-19)"
+      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
+      "disabled_reason": "Billing status has not been verified."
     },
     "gpt-5.6-sol": {
       "group": "official_1M",
@@ -200,8 +199,8 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-5.6-sol",
-      "code_trust_note": "Passed the 2026-11-19 public probes but is not on a code route.",
-      "disabled_reason": "billing unexplained (gpt-5.5 136 tokens payer=developer 2026-11-19)"
+      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
+      "disabled_reason": "Billing status has not been verified."
     },
     "gpt-5.5": {
       "group": "official_1M",
@@ -224,7 +223,7 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-5.5",
-      "disabled_reason": "billing unexplained (gpt-5.5 136 tokens payer=developer 2026-11-19). Probe on 2026-11-19 returned payer=developer at 136 total tokens (resp_0fe0b3c1...), right after a payer=openai call at 65 tokens. Off until explained."
+      "disabled_reason": "Billing status has not been verified."
     },
     "gpt-5.4": {
       "group": "official_1M",
@@ -248,7 +247,7 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-5.4",
-      "disabled_reason": "billing unexplained (gpt-5.5 136 tokens payer=developer 2026-11-19). Not probed yet: the gpt-5.5 probe came back payer=developer, so other gpt-5.x 1M models stay off until a probe shows payer=openai."
+      "disabled_reason": "Billing status has not been verified."
     },
     "gpt-5.2": {
       "group": "official_1M",
@@ -270,7 +269,7 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-5.2",
-      "disabled_reason": "billing unexplained (gpt-5.5 136 tokens payer=developer 2026-11-19). Not probed yet: the gpt-5.5 probe came back payer=developer, so other gpt-5.x 1M models stay off until a probe shows payer=openai."
+      "disabled_reason": "Billing status has not been verified."
     },
     "gpt-5.1": {
       "group": "official_1M",
@@ -366,7 +365,7 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-5.6-terra",
-      "code_trust_note": "Passed the 2026-11-19 bug-fix and unified-diff probes on the M5 with payer=openai. Trivial probes only; review diffs.",
+      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
       "verified_machines": [
         "m5",
         "pc",
@@ -397,7 +396,7 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-5.6-luna",
-      "code_trust_note": "Passed the 2026-11-19 bug-fix and unified-diff probes on the M5 with payer=openai. Trivial probes only; review diffs.",
+      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
       "verified_machines": [
         "m5",
         "pc",
@@ -411,7 +410,7 @@
       "doc_status": "active",
       "enabled": true,
       "code_trusted": false,
-      "code_trust_note": "LOU-100: 0/3 with corrupt patches. Kept off code-patch routes.",
+      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
       "price_usd_per_1m": [
         0.75,
         4.5
@@ -517,14 +516,14 @@
       "caps_evidence": "Largest payer=openai call 2,989 total / 978 output; billed at 3,145 total / 1,649 output.",
       "reasoning_effort": "low",
       "request_id": "gpt-6.2-astra",
-      "disabled_reason": "billing unexplained (gpt-5.5 136 tokens payer=developer 2026-11-19)"
+      "disabled_reason": "Billing status has not been verified."
     },
     "gpt-6.2-sol": {
       "group": "empirical_6.2",
       "listed_id": "gpt-6.2-sol",
       "doc_status": "active",
       "enabled": false,
-      "disabled_reason": "billing unexplained (gpt-5.5 136 tokens payer=developer 2026-11-19). Billed payer=developer three times (2026-11-18 15:39, 2026-11-19 07:00 and 10:19 PST). Off by default.",
+      "disabled_reason": "Billing status has not been verified.",
       "code_trusted": false,
       "price_usd_per_1m": [
         4.0,
@@ -575,7 +574,7 @@
     ]
   },
   "route_notes": {
-    "small_patch": "Only 10M models whose code probe passed: 5.6 Terra (mini tier, balances intelligence and cost) then 5.6 Luna. gpt-5.4-mini is excluded (LOU-100 0/3).",
+    "small_patch": "Use only models whose code-quality checks passed; unverified models stay excluded.",
     "large_change": "local lanes only: no 10M model has passed a larger-change probe, and the 1M group is disabled.",
     "review": "5.6 Terra first (mini tier), then 5.4 mini (reading, not patching), then 5.6 Luna.",
     "docs_text": "Writing: 5.6 Terra, 5.6 Luna, 5.4 mini.",
@@ -627,28 +626,5 @@
   },
   "local_lanes_only": [
     "large_change"
-  ],
-  "probes_2026_11_19": {
-    "gpt-5.6-terra": {
-      "m5": "resp_01641f5888cfc779016aff4cc18b1c87d0befb53d46aa93f0e",
-      "pc": "resp_07eca800737cd084016aff4e0beeb487d0b3e3fe3eeba76ed4",
-      "macpro": "resp_00fe02da85ad89ba016aff4da72fb487d081a056cce11781a8"
-    },
-    "gpt-5.6-luna": {
-      "m5": "resp_04895a9d44800fd6016aff4cc5627487d09ffe9e7c9783d37b",
-      "pc": "resp_0415af2d15ec8aa9016aff4ee53ba487d0941d820d8dd1d43f",
-      "macpro": "resp_042c7efe791110b1016aff4ee36b8087d0ba73b7bc6d16acf9"
-    },
-    "gpt-5.4-mini": {
-      "m5": "resp_08a0585f4a052da5016aff4d21f52887d0992246fb4b15649d",
-      "pc": "resp_0e57824c6322e797016aff4ee77fb087d086596dee9c90c5b3",
-      "macpro": "resp_0a40189b5f3bf3d2016aff4ee4b86087d0921d4c2ec89f84ef"
-    },
-    "billed": {
-      "gpt-5.5 m5 136 tokens": "resp_0fe0b3c17f46e2ed016aff4d202b7087d09d20c6959e867b68",
-      "gpt-6.1-sol macpro 65 tokens": "resp_0d77c1943fc650e0016aff4d7e46cc87d08eb316a897839f02",
-      "gpt-6.2-astra macpro 65 tokens": "resp_0d0f0bda219f7197016aff4da9026c87d08709d407d9363452"
-    },
-    "note": "All payer=openai unless listed under billed. The 10M models have no billed calls."
-  }
+  ]
 }

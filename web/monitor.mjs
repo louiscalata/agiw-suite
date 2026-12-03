@@ -79,7 +79,7 @@ export function displayModelId(value) {
 
 const caption = value => String(value || '').length > 38 ? `${String(value).slice(0, 35)}…` : String(value || '');
 
-/** The one word for a reading that is missing or unavailable (LOU-59). */
+/** The one word for a reading that is missing or unavailable. */
 export const NOT_MEASURED = 'Not measured';
 
 function number(value, suffix) {

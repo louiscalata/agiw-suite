@@ -33,7 +33,7 @@ concurrency:
 jobs:
   windows:
     name: windows edition (${{ matrix.python }})
-    # Same-repo events use Louis's PC runner; fork pull requests stay on GitHub-hosted Windows.
+    # Same-repository events use the configured Windows runner; fork pull requests use GitHub-hosted Windows.
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","pc-win"]') || 'windows-latest' }}
     timeout-minutes: 25
     strategy:
@@ -68,7 +68,7 @@ jobs:
   # files). It runs once, not once per Python version.
   node:
     name: windows node tests
-    # Same-repo events use Louis's PC runner; fork pull requests stay on GitHub-hosted Windows.
+    # Same-repository events use the configured Windows runner; fork pull requests use GitHub-hosted Windows.
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","pc-win"]') || 'windows-latest' }}
     timeout-minutes: 20
     steps:

@@ -1479,7 +1479,7 @@ class WatchdogTests(ChildCase):
 
 
 class SwallowedErrorLoggingTests(unittest.TestCase):
-    """LOU-99: best-effort handlers log once at debug (type only) and still fail safe."""
+    """Best-effort handlers log once at debug (type only) and still fail safe."""
 
     def setUp(self):
         mem_guard._LOGGED.discard("unit-test-key")

@@ -4,7 +4,7 @@ One reviewed screening check at a time, tracked in an append-only journal.
 The engine starts nothing by itself: no model, no server, no route. It calls an
 injected runner against a lane that is already serving, and ingests a result
 only after the record validates. Every unreviewed, unknown or undecided state
-refuses. The submission gate ships closed. See ``docs/eci-check-jobs.md``.
+refuses. The submission gate ships closed.
 """
 
 import copy

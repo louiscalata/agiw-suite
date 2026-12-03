@@ -1,8 +1,7 @@
 {
-  "artifact": "jaryo-adaptive-lab-choices",
-  "notice": "Choice preference ≠ validation or production change. Demo data fictional.",
-  "saved_at_local": "2026-11-06T17:52:56.877Z",
-  "copper_note": "F17.01 Copper is EXAMPLE only unless Louis explicitly selects it.",
+  "artifact": "agiw-jaryo-choices",
+  "notice": "Choice preference \u2260 validation or production change. Demo data fictional.",
+  "copper_note": "F17.01 records the selected Copper accent for the web variant.",
   "choices": {
     "F02": "F02.04",
     "F01": "F01.01",

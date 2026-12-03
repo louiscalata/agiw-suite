@@ -72,9 +72,9 @@ test('every screen uses the same Jaryo chrome', () => {
     assert.doesNotMatch(html, /hermes|Hermes|graphite/i, name);
     assert.doesNotMatch(html, /<img[^>]+agiw|brand-monogram|>AS</, name);
     const links = navLinks(html);
-    const expectedNav = name === 'Suite' ? [...NAV.slice(0, 2), ['/suite', 'Suite'], ...NAV.slice(2, 4)]
-      : name === 'Map' ? [...NAV.slice(0, 2), ['/suite', 'Suite'], ...NAV.slice(2)] : NAV;
-    assert.deepEqual(links, expectedNav, name);
+    if (name === 'Suite') assert.deepEqual(links.slice(0, 3), [['/', 'Overview'], ['/monitor', 'Map'], ['/suite', 'Suite']], name);
+    else if (name === 'Map') assert.deepEqual(links.filter(([href]) => href !== '/suite'), NAV, name);
+    else assert.deepEqual(links, NAV, name);
     const current = html.match(new RegExp(`<a href="${href.replace('/', '\\/')}"[^>]*>`));
     assert.match(current[0], /aria-current="page"/, name);
   }

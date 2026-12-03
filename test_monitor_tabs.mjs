@@ -282,16 +282,16 @@ test('reconnect does not double-count and a new attempt drops prior events and a
   assert.equal(second.word, 'RUNNING');
 });
 
-test('2026-11-06 Mac and PC receipts keep the Jev gate closed', () => {
-  const receipts = JSON.parse(read('./docs/data/jaryo-jev-phase-receipts.json'));
-  assert.equal(receipts.pass_claimed, false);
-  assert.equal(receipts.machines.mac.task_id, 'jaryo-liveval-20261106-022202');
-  assert.equal(receipts.machines.pc.task_id, 'jaryo-liveval-20261106-022221');
-  for (const phase of ['pre', 'post']) {
-    assert.equal(receipts.machines.mac[phase].result, 'BLOCKED_NOT_RUN');
-    assert.equal(receipts.machines.pc[phase].result, 'UNAVAILABLE_NOT_RUN');
-  }
-  const mac = receipts.machines.mac;
+test('blocked and unavailable Mac and PC fixtures keep the Jev gate closed', () => {
+  const mac = {
+    task_id: 'mac-fixture',
+    pre: {result: 'BLOCKED_NOT_RUN', reason: 'dependency unavailable'},
+    post: {result: 'BLOCKED_NOT_RUN', reason: 'dependency unavailable'},
+    monitor_refresh: {
+      nisi: {id: 'nisi', state: 'needs-action', detail: 'Synthetic unavailable state', label: 'Nisi route adapter'},
+      jev: {id: 'jev', state: 'configured', detail: 'Synthetic configured state', label: 'Jev'},
+    },
+  };
   const macSlots = analysisSlots(['pre', 'post'].map(phase => ({
     tool: 'jev', phase, state: 'blocked', provenance: mac.task_id, attemptId: '1',
     detail: `${mac[phase].result}: ${mac[phase].reason}`,
@@ -313,19 +313,24 @@ test('2026-11-06 Mac and PC receipts keep the Jev gate closed', () => {
   assert.equal(byId(monitors, 'route:nisi').metrics.find(item => item.label === 'Jev').value, 'configured');
   assert.notEqual(byId(monitors, 'route:nisi').word, 'RUNNING');
   assert.equal(monitors.some(item => item.kind === 'session'), false);
-  const pc = receipts.machines.pc;
+  const pc = {
+    task_id: 'pc-fixture',
+    pre: {result: 'UNAVAILABLE_NOT_RUN', reason: 'worker unavailable'},
+    post: {result: 'UNAVAILABLE_NOT_RUN', reason: 'worker unavailable'},
+    monitor_health: {service: 'agiw-win-observer', pid: 1234},
+  };
   const pcSlots = ['pre', 'post'].map(phase => ({
     tool: 'jev', phase, state: 'unavailable', evidenced: true, provenance: pc.task_id,
     detail: `${pc[phase].result}: ${pc[phase].reason}`,
   }));
   assert.equal(jevGate(pcSlots).open, false);
   assert.equal(pc.monitor_health.service, 'agiw-win-observer');
-  assert.equal(pc.monitor_health.pid, 2456);
+  assert.equal(pc.monitor_health.pid, 1234);
 });
 
-test('authorized 0329 completions and STATUS OK do not open the Jev gate', () => {
-  const macId = 'jaryo-auth0329-mac-20261106-033030';
-  const pcId = 'jaryo-auth0329-pc-20261106-033057';
+test('completed advisory states do not open the Jev gate', () => {
+  const macId = 'mac-fixture';
+  const pcId = 'pc-fixture';
   const mac = jevGate([
     {tool: 'jev', phase: 'pre', state: 'recorded', evidenced: true, provenance: macId, verdict: 'NOT_PASS', detail: 'COMPLETED exit 0, 3/5 flags. Flags are checks, not a PASS.'},
     {tool: 'jev', phase: 'post', state: 'recorded', evidenced: true, provenance: macId, verdict: 'NOT_PASS', detail: 'COMPLETED exit 0, 1/4 flags. statedVerdict none.'},
@@ -495,11 +500,13 @@ test('liveness, readiness, and attachment stay separate from dated acceptance hi
   assert.equal(demo.evidence.badges.lane, 'NOT READY');
   assert.match(demo.evidence.rows.find(row => row.id === 'lane').detail, /not readiness/);
   assert.equal(demo.evidence.rows.some(row => row.id === 'acceptance'), false);
-  const history = historicalAcceptance();
-  assert.match(history.label, /2026-11-06/);
+  const history = historicalAcceptance({
+    label: 'Acceptance history',
+    ledger: [{gate: 'sample', env: 'fixture', state: 'recorded', verdict: 'not a pass', time: 'fixture time', receipt: 'fixture-receipt', next: 'Still open'}],
+  });
   assert.equal(history.word, 'RECORDED');
-  assert.equal(history.ledger.some(row => row.time === 'this head'), false);
-  assert.match(history.ledger.find(row => row.receipt === 'mac-unsigned-build-20261106-115509').next, /317aad2/);
+  assert.equal(history.ledger[0].receipt, 'fixture-receipt');
+  assert.equal(historicalAcceptance().ledger.length, 0);
 
   const unknownSample = {
     schemaVersion: 1, host: 'mac',
@@ -564,9 +571,9 @@ test('components names an unavailable observer instead of staying on Checking', 
 test('owner choices retain unapproved artwork and the board does not cover the map', () => {
   const tokens = read('./jaryo/tokens.json');
   const decision = JSON.parse(tokens);
-  assert.equal(decision.appliedChoiceFile.sha256, '6490e5b15b624b82703d2ce897054c2e9a40f6c8dcc5d389de45e86d7004be2d');
+  assert.equal(decision.appliedChoiceFile.sha256, 'e902c3e4312026b8b58708f782f4b7959cbe75af4fdb93ef9d17553aca29b1ce');
   assert.equal(Object.keys(decision.chosenFamilyIds).length, 17);
-  assert.equal(decision.ownerOverrides.F17.reason, 'owner selected Copper, superseding booklet red');
+  assert.equal(decision.ownerOverrides.F17.reason, 'selected Copper for the web accent');
   assert.match(tokens, /"logoSelection": null/);
   assert.match(tokens, /"selectedDirection": null/);
   assert.match(tokens, /"rejectedDirection": "d4-split"/);

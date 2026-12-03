@@ -1,10 +1,10 @@
 # AGIW Suite architecture
 
-AGIW Suite's public application is **Inference Monitor**: a Swift menu-bar shell, a local Python observer and bundled web views. In this source the dashboard window opens the Overview at `/`, which leads with the Fleet ledger, followed by attention reasons, controls and an optional collapsed map. The compact menu-bar popover opens `/monitor`, a map/details page that polls `/api/inference` every two seconds. At tag `v1.0.0` (build 7) the shell loads the observer root `/` and the observer has no `/monitor` page; the downloaded binary itself was not inspected for this guide. The landing pages are source-checked only; rendering in the native window is NOT_RUN. Public **Nisi 0.3.3** is included; the hosted **Jev connection check** is optional.
+AGIW Suite's application is **Inference Monitor**: a Swift menu-bar shell, a local Python observer and bundled web views. In this source the dashboard window opens the Overview at `/`, and the compact menu-bar popover opens `/monitor`. Both views show observations from the local feed. Public **Nisi 0.3.3** is included; the hosted **Jev connection check** is optional.
 
-This guide describes the public repository. The [1.1.1 (15) download](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.1) was compiled from `54479a1`. The older 1.0.0 (7) binary was compiled from `caaa7d4`. Later source and documentation commits do not change either binary. The Mac App Store application, external coding router and worker programs have separate implementation and acceptance boundaries.
+The installable Mac app is version 1.0.0 (build 7). This repository contains later source only; building it does not reproduce or update the installable app. Windows and Android are source previews.
 
-[Install](../README.md#install-the-mac-app) · [Activate the suite](activation.md) · [Run from source](development.md#try-the-local-view) · [Configuration](advanced-configuration.md) · [Release evidence](../roadmap.md) · [Security reporting](../SECURITY.md)
+[Project status](status.md) · [Activate the suite](activation.md) · [Run from source](development.md#run-the-local-observer) · [Configuration](advanced-configuration.md) · [Security](../SECURITY.md)
 
 **In this guide:** [Processes](#1-system-and-process-boundaries) · [Lifecycle](#2-startup-updates-and-shutdown) · [Evidence](#3-evidence-model-and-map-semantics) · [Resources](#4-model-operations-and-resource-budgeting) · [Nisi](#5-nisi-workflow-engine-and-local-pipeline) · [Jev](#6-jev-credential-and-network-boundary) · [Recovery](#7-recovery-workers-and-parallel-work) · [Storage](#8-state-and-storage-ownership) · [HTTP](#9-local-http-interface) · [Verification](#10-platforms-distribution-and-verification)
 
@@ -134,7 +134,7 @@ The Overview lands on a full-width Fleet ledger: feed freshness and answering-la
 | --- | --- | --- |
 | LM Studio API inventory | Catalog and loaded-instance membership | Active token generation |
 | Fresh `lms ps` activity | Reported idle, busy/generating phase and queue state | Percentage completion of a task |
-| Client session metadata | Recorded/configured Codex, Claude or OpenCode model identity | That client is currently working; Cursor's unsupported metadata schema is not guessed |
+| Client session metadata | Recorded or configured model identity from a supported client | That a client is currently working or generating |
 | Router records plus ownership checks | Validated run/checkpoint identity and observed running/queued state | Successful completion from a stale pointer |
 | Sanitized completion receipts | Bounded stage/result evidence tied to the recorded run | Arbitrary model claims or every underlying call ledger |
 | Worker heartbeat/job evidence | Advertised worker capabilities, freshness and retained job state | Native Windows acceptance or a new inference result |
@@ -215,7 +215,7 @@ The [run journal](../vendor/nisi/package/history/run-journal-v1.mjs) records obs
 
 Public Nisi also includes an [Apple Foundation Models adapter](../vendor/nisi/package/adapters/apple-foundation-models.mjs) and content/file-policy modules. A compatible native helper, permission policy and actual host invocation are prerequisites; including those modules or detecting `afm` does not activate an AFM pipeline automatically.
 
-The native self-check excludes Node options, credentials and external router settings from its temporary environment. Its report is checked before the Components page calls the demonstration passed. Use the [development guide](development.md#local-only-model-example) for the model-backed example; loopback addressing alone does not establish local execution if the configured server proxies requests elsewhere.
+The native self-check excludes Node options, credentials and external router settings from its temporary environment. Its report is checked before the Components page calls the demonstration passed. Use the [development guide](development.md#source-checks) for the model-backed example; loopback addressing alone does not establish local execution if the configured server proxies requests elsewhere.
 
 ## 6. Jev credential and network boundary
 
@@ -303,7 +303,7 @@ Authenticated recovery and headless POSTs also require `--l2-open` after verifie
 ### Request and navigation protections
 
 - `server.py` binds only to IPv4 loopback. Require one exact loopback Host header and matching Origin; action POSTs also require the per-launch native capability in `X-AGIW-Control`. The shell sends it over private stdin, injects it for same-origin WebKit POSTs, and never publishes it through an observation route or file. Standalone launches cannot dispatch control POSTs. Observation GETs remain readable to local clients; Host/Origin alone do not authenticate them.
-- The separate opt-in LAN peer link binds `0.0.0.0` on TCP 8768 and UDP 8769. Pairing uses a typed PIN; paired status exchanges use signed requests/replies and replay checks. Local peer-link controls use their own private token challenge protocol. See [network surfaces](../SECURITY.md#network-surfaces).
+- The separate opt-in LAN peer link binds `0.0.0.0` on TCP 8768 and UDP 8769. Pairing uses a typed PIN; paired status exchanges use signed requests/replies and replay checks. Local peer-link controls use their own private token challenge protocol. See [network surfaces](../SECURITY.md#network-boundaries).
 - Require `application/json`, one valid Content-Length of 2–1,024 bytes, no Transfer-Encoding, unique JSON keys and endpoint-specific fields. Reject arbitrary commands, executable arguments and extra fields.
 - Bound the server to eight connections and three live streams. Ordinary connections have deadlines; streams have separate write limits. These are backpressure limits, not task-worker capacity.
 - Restrict WebKit navigation and bridge messages to the selected origin; designated documentation links open externally. Render observed/helper text as data, not authority or executable code.

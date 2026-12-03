@@ -1,7 +1,7 @@
-"""AGIW x ECI Model Tuning Tool. Offline data/policy operations; no model calls.
+"""Model tuning utilities for offline data and policy operations.
 
 Source checkout CLI: python3 -B -m eci_tuning --help
-Contract and adapters: docs/eci-model-tuning.md and eci_tuning.schema.json.
+The record contract is defined in eci_tuning.schema.json.
 """
 
 from __future__ import annotations

@@ -20,13 +20,13 @@ python3 -B -m unittest discover -s tests_cli -q                            # the
 On macOS the Windows edition's native cases skip; the `Windows edition` workflow runs them on Windows. A change to
 `agiw/`, `pyproject.toml`, `machine_state.py` or `docs/cli.md` is also checked by the `CLI` workflow on macOS and Windows.
 
-The R2.9 dual-read integration cases require state writers from the separate router project. If a required writer is missing, the test fails by default. For an isolated source checkout, use the explicit CI allowance:
+Some integration cases require optional state writers. If a required writer is missing, the test fails by default. For an isolated source checkout, use the explicit fixture-skip allowance:
 
 ```sh
 MONITOR_ALLOW_ROUTER_FIXTURE_SKIP=1 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -p 'test_*.py' -q
 ```
 
-This flag permits a skip only when a required writer cannot be found; it does not disable cases whose writers are present. The current clean-runner workflow records 45 such skips. Report the actual skipped count alongside passes and failures. Skipped integration cases do not establish router acceptance. `test_router_contract.py` runs the same cases against public fixture writers, with no router installed; see the [router state contract](docs/router-state-contract.md). A pass there is contract coverage for the Monitor, not router acceptance.
+This flag permits a skip only when a required writer cannot be found; it does not disable cases whose writers are present. Report the actual skipped count alongside passes and failures. Skipped integration cases do not establish hardware or integration acceptance. `test_router_contract.py` runs contract cases against fixture writers; see the [router state contract](docs/router-state-contract.md).
 
 Use existing focused tests appropriate to the change. The source suites use fixtures and mocked model calls; they do not establish live inference, native Windows behavior or clean-Mac distribution acceptance.
 

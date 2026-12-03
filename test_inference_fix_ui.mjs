@@ -14,8 +14,8 @@ test('evaluation navigation and repair compatibility hooks expose separate revie
   assert.ok(select,'repair target is selected before review');
   assert.deepEqual([...select[0].matchAll(/<option value="([^"]+)"/g)].map(match=>match[1]),['local','route','nisi']);
   assert.match(html,/<button id="fixInferenceSubmit"[^>]*type="submit">Review repair[^<]*<\/button>/);
-  assert.match(html,/href="\/eci-tuning">recorded ECI rankings/);
-  assert.match(html,/SharedChami[^<]*manual|manual[^<]*SharedChami/i);
+  assert.match(html,/href="\/eci-tuning">recorded ECI rankings and provisional routing policy/);
+  assert.match(html,/configured share[^<]*manual|manual[^<]*configured share/i);
 });
 
 test('repair toolbar opens passively and form opens a selected-scope review without submitting',()=>{

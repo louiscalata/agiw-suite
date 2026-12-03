@@ -28,7 +28,7 @@ test('linked Mac sidebar entries use the map satellite order and attribute loade
   const view = viewFor(), rows = entries(view);
   assert.deepEqual(keys(rows), ['mac-peer', 'mac-model:0', 'mac-model:1']);
   assert.equal(rows[0].title, 'Mac');
-  assert.match(rows[0].subtitle, /reported.*(?:share|SharedChami).*unverified/i);
+  assert.match(rows[0].subtitle, /reported.*(?:share|configured share).*unverified/i);
   assert.equal(rows[0].tone, 'muted');
   assert.match(rows[1].title, /qwen3\.8.*27b/i);
   assert.match(rows[2].title, /gemma.*4.*26b/i);

@@ -67,7 +67,7 @@ export function checkTwoSided(item,api,$,fail){
   if('peerEmptyKnown' in e){
     const rows=layout.agiwPeersRows(d.peers,{feedFresh:true,source:d.sources.find(s=>s.id==='agiw-peers'),host:'windows'});
     const body=api.inspect({kind:'mac-peer'}).textContent;
-    if(e.peerEmptyKnown){eq('peers.completeEmpty',rows[0][1],'None has published on SharedChami yet');}
+    if(e.peerEmptyKnown){eq('peers.completeEmpty',rows[0][1],'None has published on configured share yet');}
     else for(const [field,value]of [['projection',rows[0][1]],['inspector',body]])if(/None has published/.test(value))fail(item,'peers.'+field,value);
   }
   if(e.emptyUnknown&&/No activity in the observed history|Nothing recorded yet|Nothing running now/.test($('activityList').textContent))fail(item,'activity.cachedAbsence',$('activityList').textContent);

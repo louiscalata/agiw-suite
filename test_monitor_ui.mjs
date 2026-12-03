@@ -1235,8 +1235,8 @@ test('Round 3 (MEDIUM, LOW): Online Code leads with a just-finished check, waits
   const summary = (state, extra = {}) => ({ ...api.onlineCodeSummary(mode(state), { macOwner: true, actionState: 'idle', action: null, isFresh: true, ...extra }) });
   assert.deepEqual(summary('ready', { actionState: 'ready', action: 'check-and-repair', message: 'No pending records; readiness verified.' }),
     { tone: 'ok', line: 'Repair check complete', meaning: 'No pending records; readiness verified. Route idle.' });
-  assert.deepEqual(summary('processing', { actionState: 'needs-action', action: 'fix-route', message: 'SharedChami is still mounted read-only.' }),
-    { tone: 'warn', line: 'Route pipeline needs action', meaning: 'SharedChami is still mounted read-only. A routed task is processing.' });
+  assert.deepEqual(summary('processing', { actionState: 'needs-action', action: 'fix-route', message: 'configured share is still mounted read-only.' }),
+    { tone: 'warn', line: 'Route pipeline needs action', meaning: 'configured share is still mounted read-only. A routed task is processing.' });
   assert.deepEqual(summary('unknown', { actionState: 'error', action: 'headless-on', message: '' }),
     { tone: 'bad', line: 'Turn PC headless on failed', meaning: 'No detail was returned. Route state unknown.' });
   assert.equal(summary('ready', { actionState: 'error', action: null }).line, 'The latest check failed');
@@ -1279,7 +1279,7 @@ test('repair panel asks for one target and explicit consequence review in its id
   api.updateInferenceFix();
   const result = $('fixInferenceResult');
   assert.deepEqual([result.querySelector('strong').textContent, result.querySelector('p').textContent],
-    ['Ready to review', 'Choose one repair target. Review its effects and duration before confirming; SharedChami recovery stays manual.']);
+    ['Ready to review', 'Choose one repair target. Review its effects and duration before confirming; configured share recovery stays manual.']);
   assert.equal($('fixScopeNote').hidden, true);
   api.setAction({ status: 'ready', operationId: 3, action: 'fix-all', message: 'Inference verified.', steps: [] });
   api.updateInferenceFix();
@@ -2925,7 +2925,7 @@ test('Activity displays receipt-bound attempts, models and phase gaps separately
   assert.match(text,/whole-run usage Unknown/);
   for(const phase of ['jev pre','nisi journal','jev post'])assert.ok(text.includes(`${phase} · NOT AVAILABLE YET`));
   assert.doesNotMatch(text,/Windows review is not a pass|astra1103/);
-  assert.match($('activityDetails').querySelector('.activity-acceptance-history').textContent,/2026-11-06/);
+  assert.equal($('activityDetails').querySelector('.activity-acceptance-history'), null);
 });
 
 test('Activity cannot show exact zero when producer inventory expired or sampledAt is missing', () => {
@@ -3019,10 +3019,10 @@ test('Activity summary uses compact rows when separate attempts expand the panel
   assert.equal($('activityList').children.length,2);
 });
 
-test('Activity acceptance note declares its recorded date and static provenance', () => {
+test('Activity guidance avoids historical acceptance claims', () => {
   const {api,$}=harness();api.setFeed(pcSnapshot(nowSeconds(),{}));api.renderActivity([]);
-  assert.match($('activityDetails').textContent,/Recorded historical note · 2026-11-06/);
-  assert.match($('activityDetails').textContent,/not read from run files by this monitor/);
+  assert.doesNotMatch($('activityDetails').textContent,/Recorded historical note|acceptance/);
+  assert.match($('activityDetails').textContent,/Fresh, complete evidence/);
   assert.match(html,/id="activityHeading">Activity</);
   assert.match(html,/aria-label="Close activity"/);
 });

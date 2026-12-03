@@ -1,4 +1,4 @@
-"""telemetry imports and degrades safely where fcntl does not exist (LOU-97, Windows)."""
+"""Telemetry imports and degrades safely when fcntl is unavailable."""
 
 import json
 import subprocess
