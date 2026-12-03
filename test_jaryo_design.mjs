@@ -167,11 +167,12 @@ test('javascript files parse', () => {
 });
 
 test('the install manifest includes every kit module', () => {
+  const isKitModule = (file) => /\.m?js$/.test(file) && !/\.test\.m?js$/.test(file);
   const modules = fs.readdirSync(kit, { recursive: true })
-    .filter((file) => /\.m?js$/.test(file) && !/\.test\.m?js$/.test(file))
+    .filter(isKitModule)
     .map((file) => file.split(path.sep).join('/'))
     .sort();
-  assert.deepEqual(KIT_FILES.filter((file) => /\.m?js$/.test(file)).sort(), modules);
+  assert.deepEqual(KIT_FILES.filter(isKitModule).sort(), modules);
 });
 
 test('a fresh install serves the pipeline page', async () => {
