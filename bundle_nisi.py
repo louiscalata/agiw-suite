@@ -1,4 +1,4 @@
-"""Verify and copy the exact public Nisi 0.3.2 release, entirely offline."""
+"""Verify and copy the exact public Nisi 0.3.3 release, entirely offline."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent / "vendor" / "nisi"
-MANIFEST_SHA256 = "53940edc65d014c163bf5e34c8243835cd3c068f860e25b5e814a20fe6aafb87"
+MANIFEST_SHA256 = "c8ba60a712c86a08003226d3bb8da07f3ae46fb4838fa58573b7826c55eb470b"
 
 
 def _no_symlink_components(path: Path) -> None:

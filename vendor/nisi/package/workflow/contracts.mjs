@@ -27,7 +27,6 @@ export class WorkflowInputError extends Error {
 }
 
 const reject = code => { throw new WorkflowInputError(code); };
-const ownKeys = value => JSON.stringify(Object.keys(value).sort());
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
   (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 const isId = value => typeof value === 'string' && /^[a-z][a-z0-9_.-]{0,95}$/u.test(value);
@@ -55,10 +54,11 @@ export function cloneFreeze(value, seen = new WeakSet(), depth = 0, budget = { v
   seen.add(value);
   let copy;
   const descriptors = Object.getOwnPropertyDescriptors(value);
-  if (Reflect.ownKeys(descriptors).some(key => typeof key !== 'string' ||
+  const descriptorKeys = Reflect.ownKeys(descriptors);
+  if (descriptorKeys.some(key => typeof key !== 'string' ||
       !Object.hasOwn(descriptors[key], 'value'))) reject('INPUT_PROPERTY_INVALID');
   if (Array.isArray(value)) {
-    if (Reflect.ownKeys(descriptors).length !== value.length + 1) reject('INPUT_ARRAY_INVALID');
+    if (descriptorKeys.length !== value.length + 1) reject('INPUT_ARRAY_INVALID');
     copy = [];
     for (let index = 0; index < value.length; index += 1) {
       if (!Object.hasOwn(descriptors, index)) reject('INPUT_ARRAY_INVALID');
@@ -97,12 +97,15 @@ function relativePath(value) {
       value.startsWith('/') || /^[a-zA-Z]:/u.test(value) || value.includes('\0')) reject('PATH_INVALID');
   const parts = value.split('/');
   if (parts.some(part => part === '' || part === '.' || part === '..')) reject('PATH_TRAVERSAL');
-  return parts.join('/');
+  return value;
 }
 
 function exactObject(value, expected, code = 'SCHEMA_INVALID') {
-  if (!isPlainObject(value) || ownKeys(value) !== JSON.stringify([...expected].sort())) reject(code);
-  return value;
+  if (isPlainObject(value)) {
+    const keys = Object.keys(value);
+    if (keys.length === expected.length && keys.every(key => expected.includes(key))) return value;
+  }
+  reject(code);
 }
 
 function normalizeFiles(files, authorId) {
@@ -118,10 +121,10 @@ function normalizeFiles(files, authorId) {
     totalBytes += Buffer.byteLength(raw.content, 'utf8');
     if (totalBytes > 8 * 1_048_576) reject('CANDIDATE_TOO_LARGE');
     seen.add(path);
-    out.push({ path, content: raw.content });
+    out.push(Object.freeze({ __proto__: null, path, content: raw.content }));
   }
   out.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
-  return { schemaVersion: CANDIDATE_SCHEMA_VERSION, authorId, files: out };
+  return { schemaVersion: CANDIDATE_SCHEMA_VERSION, authorId, files: Object.freeze(out) };
 }
 
 export function createCandidate(value, { authorId } = {}) {
@@ -129,9 +132,8 @@ export function createCandidate(value, { authorId } = {}) {
   exactObject(value, ['files'], 'CANDIDATE_SCHEMA');
   if (!isId(authorId)) reject('AUTHOR_ID_INVALID');
   const normalized = normalizeFiles(value.files, authorId);
-  const frozen = cloneFreeze(normalized);
-  const identity = { schemaVersion: CANDIDATE_SCHEMA_VERSION, files: frozen.files };
-  return Object.freeze({ ...frozen, fingerprint: sha256Text(`nisi/workflow-candidate/v1\0${stableStringify(identity)}`) });
+  const identity = { schemaVersion: CANDIDATE_SCHEMA_VERSION, files: normalized.files };
+  return Object.freeze({ ...normalized, fingerprint: sha256Text(`nisi/workflow-candidate/v1\0${stableStringify(identity)}`) });
 }
 
 function normalizePolicy(value) {
@@ -150,19 +152,28 @@ export function createTaskSpecification(value) {
   if (!TASK_MODES.includes(value.mode)) reject('TASK_MODE_INVALID');
   if (typeof value.language !== 'string' || value.language.trim().length === 0 || value.language.length > 64) reject('LANGUAGE_INVALID');
   if (!Array.isArray(value.allowedFiles) || value.allowedFiles.length === 0 || value.allowedFiles.length > 1024) reject('ALLOWED_FILES_INVALID');
-  const allowedFiles = [...new Set(value.allowedFiles.map(relativePath))].sort();
+  const allowedPaths = new Set(value.allowedFiles.map(relativePath));
+  const allowedFiles = [...allowedPaths].sort();
   if (allowedFiles.length !== value.allowedFiles.length) reject('ALLOWED_FILES_DUPLICATE');
   if (!Array.isArray(value.protectedFiles)) reject('PROTECTED_FILES_INVALID');
   const protectedFiles = [...new Set(value.protectedFiles.map(relativePath))].sort();
   if (protectedFiles.length !== value.protectedFiles.length) reject('PROTECTED_FILES_DUPLICATE');
-  if (protectedFiles.some(path => !allowedFiles.includes(path))) reject('PROTECTED_FILE_OUT_OF_SCOPE');
-  if (!isPlainObject(value.protectedSnapshots)) reject('PROTECTED_SNAPSHOTS_INVALID');
-  if (ownKeys(value.protectedSnapshots) !== JSON.stringify(protectedFiles)) reject('PROTECTED_SNAPSHOTS_SCHEMA');
-  for (const path of protectedFiles) if (!isHex64(value.protectedSnapshots[path])) reject('PROTECTED_SNAPSHOT_INVALID');
+  if (protectedFiles.some(path => !allowedPaths.has(path))) reject('PROTECTED_FILE_OUT_OF_SCOPE');
+  const { protectedSnapshots } = value;
+  if (!isPlainObject(protectedSnapshots)) reject('PROTECTED_SNAPSHOTS_INVALID');
+  if (Object.keys(protectedSnapshots).length !== protectedFiles.length ||
+      protectedFiles.some(path => !Object.hasOwn(protectedSnapshots, path))) reject('PROTECTED_SNAPSHOTS_SCHEMA');
+  for (const path of protectedFiles) if (!isHex64(protectedSnapshots[path])) reject('PROTECTED_SNAPSHOT_INVALID');
   if (!Array.isArray(value.acceptanceCriteria) || value.acceptanceCriteria.length === 0 || value.acceptanceCriteria.length > 128 ||
       !value.acceptanceCriteria.every(item => typeof item === 'string' && item.trim().length > 0 && item.length <= 2048)) reject('ACCEPTANCE_CRITERIA_INVALID');
   const policy = normalizePolicy(value.policy);
-  return cloneFreeze({ ...value, allowedFiles, protectedFiles, protectedSnapshots: { ...value.protectedSnapshots }, policy });
+  return Object.freeze({
+    __proto__: null,
+    ...value,
+    allowedFiles: Object.freeze(allowedFiles),
+    protectedFiles: Object.freeze(protectedFiles),
+    policy,
+  });
 }
 
 export function validateCandidateForTask(candidate, task, authorId) {
@@ -193,8 +204,9 @@ export function validateFindings(findings, stage) {
 }
 
 export function validateAdapterIdentity(adapter, label) {
-  if (!isPlainObject(adapter) || !isId(adapter.id)) reject(`${label.toUpperCase()}_IDENTITY_INVALID`);
-  return adapter.id;
+  const id = isPlainObject(adapter) ? adapter.id : undefined;
+  if (!isId(id)) reject(`${label.toUpperCase()}_IDENTITY_INVALID`);
+  return id;
 }
 
 export function freezeReport(value) { return cloneFreeze(value); }

@@ -19,13 +19,15 @@ Usage:
   nisi --help
   nisi --version
   nisi demo
-  nisi local-model ENDPOINT AUTHOR_MODEL REVIEWER_MODEL
+  nisi local-model ENDPOINT AUTHOR_MODEL REVIEWER_MODEL [--timeout-ms N] [--reasoning-effort LEVEL]
   nisi validate --journal FILE
   nisi validate --data-dir DIR
 
 Commands:
   demo          Run the deterministic workflow example. No model is called.
   local-model   Run the JSON workflow against two configured loopback models.
+                --timeout-ms N        Request timeout in ms, 1 to 86400000 (default 180000).
+                --reasoning-effort L  One of none, minimal, low, medium, high (default: not sent).
   validate      Check one run journal, or the .jsonl journals and workflow reports
                 in one directory. NISI_JOURNAL or NISI_DATA_DIR may replace the
                 flag. The summary has counts and reason codes, not payloads.
@@ -162,7 +164,45 @@ export async function runCli(args, options = {}) {
     }
   }
 
-  if (args[0] === 'local-model' && args.length === 4) {
+  if (args[0] === 'local-model') {
+    const positional = args.slice(1, 4);
+    const flags = args.slice(4);
+    const parsedFlags = {};
+    const seenFlags = new Set();
+    for (let index = 0; index < flags.length;) {
+      const flag = flags[index++];
+      if ((flag !== '--timeout-ms' && flag !== '--reasoning-effort') || index >= flags.length || seenFlags.has(flag)) {
+        await emit(stderr, USAGE_ERROR);
+        return 2;
+      }
+      seenFlags.add(flag);
+      const value = flags[index++];
+      if (flag === '--timeout-ms') {
+        if (!/^[1-9][0-9]{0,8}$/u.test(value) || Number(value) > 86_400_000) {
+          await emit(stderr, USAGE_ERROR);
+          return 2;
+        }
+        parsedFlags.timeoutMs = Number(value);
+      } else {
+        parsedFlags.reasoningEffort = value;
+      }
+    }
+    if (args.length < 4 || positional.length !== 3) {
+      await emit(stderr, USAGE_ERROR);
+      return 2;
+    }
+    if (parsedFlags.reasoningEffort !== undefined) {
+      try {
+        const { LOCAL_CHAT_REASONING_EFFORTS } = await import(new URL('../adapters/local-chat.mjs', physicalEntryURL).href);
+        if (!LOCAL_CHAT_REASONING_EFFORTS.includes(parsedFlags.reasoningEffort)) {
+          await emit(stderr, USAGE_ERROR);
+          return 2;
+        }
+      } catch {
+        await emit(stderr, USAGE_ERROR);
+        return 2;
+      }
+    }
     const [, endpoint, authorModel, reviewerModel] = args;
     if (endpoint.length > MAX_ENDPOINT_LENGTH || authorModel.length > MAX_MODEL_NAME_LENGTH || reviewerModel.length > MAX_MODEL_NAME_LENGTH) {
       await emit(stderr, USAGE_ERROR);
@@ -173,6 +213,8 @@ export async function runCli(args, options = {}) {
     try {
       local = options.localModel ?? await import(new URL('../examples/local-model-workflow.mjs', physicalEntryURL).href);
       config = local.parseLocalModelCLI([endpoint, authorModel, reviewerModel]);
+      if (parsedFlags.timeoutMs !== undefined) config = { ...config, timeoutMs: parsedFlags.timeoutMs };
+      if (parsedFlags.reasoningEffort !== undefined) config = { ...config, reasoningEffort: parsedFlags.reasoningEffort };
     } catch {
       await emit(stderr, USAGE_ERROR);
       return 2;

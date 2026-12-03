@@ -20,7 +20,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { canonicalizeJSONV1 } from '../canonical/canonical-json-v1.mjs';
+import { CanonicalJSONErrorV1, canonicalizeJSONV1 } from '../canonical/canonical-json-v1.mjs';
 
 // Every answer from this module carries these four, pinned false: nothing here
 // authorizes, executes, promotes or certifies anything, and a reader can check.
@@ -29,7 +29,6 @@ const FLAGS = Object.freeze({ authorizing: false, modelExecuted: false,
 const answer = (ok, code, fields = {}) => Object.freeze({ ...fields, ok, code, ...FLAGS });
 const fail = (code, fields = {}) => answer(false, code, fields);
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const canonical = value => canonicalizeJSONV1(Buffer.from(JSON.stringify(value), 'utf8')).canonical;
 const isInt = (v, min, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(v) && v >= min && v <= max;
 const isID = v => typeof v === 'string' && v.length >= 1 && v.length <= 96 && /^[a-z][a-z0-9_.-]*$/.test(v);
 
@@ -207,32 +206,37 @@ class ContentConsentGrant {
 
 /** Binds one canonical consent grant. Absence of a valid grant is refusal. */
 export function createContentConsent(grantBytes, options) {
+  let clock;
   try {
     const config = options && typeof options === 'object' && !Array.isArray(options) ? options : null;
     if (!config || Object.keys(config).some(k => k !== 'clock')) return fail('CONFIGURATION_REFUSED');
-    const { clock } = config;
+    clock = config.clock;
     if (typeof clock !== 'function') return fail('CONFIGURATION_REFUSED');
     if (!Buffer.isBuffer(grantBytes) || grantBytes.length === 0 || grantBytes.length > 8192) {
       return fail('CONSENT_BYTES_REFUSED');
     }
     if (grantBytes.buffer instanceof SharedArrayBuffer) return fail('CONSENT_BYTES_REFUSED');
-    let text;
-    try { text = new TextDecoder('utf-8', { fatal: true }).decode(grantBytes); }
-    catch { return fail('CONSENT_BYTES_REFUSED'); }
-    let value;
-    try { value = JSON.parse(canonicalizeJSONV1(grantBytes).canonical); }
-    catch { return fail('CONSENT_NONCANONICAL'); }
-    if (canonical(value) !== text) return fail('CONSENT_NONCANONICAL');
-    if (!grantValid(value)) return fail('CONSENT_DECLARATION_REFUSED');
-    let issuedAtMs;
-    try { issuedAtMs = clock(); } catch { return fail('CONSENT_CLOCK_INVALID'); }
-    if (!isInt(issuedAtMs, 0)) return fail('CONSENT_CLOCK_INVALID');
-    const digest = sha(Buffer.from(`nisi/content-consent/v1\0${text}`, 'utf8'));
-    return answer(true, 'READY_PRIVATE_CONTENT_CONSENT_ONLY', {
-      grant: new ContentConsentGrant(value, digest, clock, issuedAtMs),
-      consentDigest: digest,
-    });
   } catch {
     return fail('CONSTRUCTION_ERROR');
   }
+  let text;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(grantBytes); }
+  catch { return fail('CONSENT_BYTES_REFUSED'); }
+  let document;
+  try { document = canonicalizeJSONV1(grantBytes); }
+  catch (error) {
+    if (error instanceof CanonicalJSONErrorV1) return fail('CONSENT_NONCANONICAL');
+    throw error;
+  }
+  if (document.canonical !== text) return fail('CONSENT_NONCANONICAL');
+  const value = JSON.parse(document.canonical);
+  if (!grantValid(value)) return fail('CONSENT_DECLARATION_REFUSED');
+  let issuedAtMs;
+  try { issuedAtMs = clock(); } catch { return fail('CONSENT_CLOCK_INVALID'); }
+  if (!isInt(issuedAtMs, 0)) return fail('CONSENT_CLOCK_INVALID');
+  const digest = sha(Buffer.from(`nisi/content-consent/v1\0${text}`, 'utf8'));
+  return answer(true, 'READY_PRIVATE_CONTENT_CONSENT_ONLY', {
+    grant: new ContentConsentGrant(value, digest, clock, issuedAtMs),
+    consentDigest: digest,
+  });
 }

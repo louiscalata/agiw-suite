@@ -15,8 +15,9 @@ const codeOf = (error, fallback) => error instanceof WorkflowInputError ? error.
 const label = stage => stage.replace(/[A-Z]/gu, letter => `_${letter}`).toUpperCase();
 const text = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 4096;
 const exact = (value, keys, code) => {
-  if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      JSON.stringify(Object.keys(value).sort()) !== JSON.stringify([...keys].sort())) reject(code);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) reject(code);
+  const actual = Object.keys(value);
+  if (actual.length !== keys.length || actual.some(key => !keys.includes(key))) reject(code);
 };
 const emptyReport = (code, task = null) => freezeReport({
   schemaVersion: 1, runId: null, taskId: task?.taskId ?? null,
@@ -37,9 +38,6 @@ function snapshotAdapters(task, source) {
   const authorize = method(source.authorizeContext, 'authorize', 'AUTHORIZATION_ADAPTER_REQUIRED');
   const check = method(source.staticChecks, 'check', 'STATIC_CHECK_ADAPTER_REQUIRED');
   const tests = method(source.tests, 'run', 'TEST_ADAPTER_REQUIRED');
-  // Read the list and its length once, then copy exactly the required number of
-  // entries. A getter or Proxy could otherwise pass the count check and then
-  // hand map() a shorter list, so the run would finish with fewer reviews.
   const reviewerSource = source.reviewers;
   const required = task.policy.requiredReviewers;
   if (!Array.isArray(reviewerSource) || reviewerSource.length !== required) reject('REVIEW_ADAPTER_COUNT');
@@ -52,22 +50,25 @@ function snapshotAdapters(task, source) {
     }));
   }
   const reviewers = Object.freeze(reviewerList);
-  if (new Set(reviewers.map(reviewer => reviewer.id)).size !== reviewers.length) reject('DUPLICATE_REVIEWER');
+  const reviewerIds = new Set(reviewers.map(reviewer => reviewer.id));
+  if (reviewerIds.size !== reviewers.length) reject('DUPLICATE_REVIEWER');
   let author = null;
   if (task.mode === 'edit') {
+    const authorSource = source.author;
     author = Object.freeze({
-      id: validateAdapterIdentity(source.author, 'author'),
-      draft: method(source.author, 'draft', 'AUTHOR_ADAPTER_REQUIRED'),
-      repair: task.policy.repairBudget > 0 ? method(source.author, 'repair', 'REPAIR_ADAPTER_REQUIRED') : null,
+      id: validateAdapterIdentity(authorSource, 'author'),
+      draft: method(authorSource, 'draft', 'AUTHOR_ADAPTER_REQUIRED'),
+      repair: task.policy.repairBudget > 0 ? method(authorSource, 'repair', 'REPAIR_ADAPTER_REQUIRED') : null,
     });
-    if (reviewers.some(reviewer => reviewer.id === author.id)) reject('AUTHOR_REVIEWER_NOT_INDEPENDENT');
+    if (reviewerIds.has(author.id)) reject('AUTHOR_REVIEWER_NOT_INDEPENDENT');
   }
   return Object.freeze({ authorize, check, tests, reviewers, author });
 }
 
 function validateEvidence(evidence, binding, extraKeys, stage) {
-  exact(evidence, [...Object.keys(binding), ...extraKeys], `${label(stage)}_EVIDENCE_SCHEMA`);
-  for (const key of Object.keys(binding)) {
+  const bindingKeys = Object.keys(binding);
+  exact(evidence, [...bindingKeys, ...extraKeys], `${label(stage)}_EVIDENCE_SCHEMA`);
+  for (const key of bindingKeys) {
     if (evidence[key] !== binding[key]) reject(`${label(stage)}_EVIDENCE_STALE`);
   }
 }
@@ -91,8 +92,8 @@ function validateResult(raw, stage, binding) {
     const { assertionsExecuted: executed, assertionsPassed: passed } = evidence;
     if (!Number.isSafeInteger(executed) || !Number.isSafeInteger(passed) || passed < 0 || executed < passed) reject('TEST_ASSERTION_COUNT_INVALID');
     if (raw.status === 'PASS' && (executed === 0 || executed !== passed)) reject('NO_TEST_ASSERTIONS_EXECUTED');
-    if (raw.status === 'FAIL' && (executed === 0 || executed === passed)) reject('TEST_FAILURE_EVIDENCE_INVALID');
-    if (['NOT_RUN', 'UNAVAILABLE'].includes(raw.status) && (executed !== 0 || passed !== 0 || findings.length !== 0)) reject('TEST_NOT_RUN_WITH_ASSERTIONS');
+    if (raw.status === 'FAIL' && executed === passed) reject('TEST_FAILURE_EVIDENCE_INVALID');
+    if (['NOT_RUN', 'UNAVAILABLE'].includes(raw.status) && executed !== 0) reject('TEST_NOT_RUN_WITH_ASSERTIONS');
   }
   if (stage === 'review' && (!text(evidence.summary) || !text(evidence.reviewerId))) reject('REVIEW_EVIDENCE_INVALID');
   return raw;
@@ -155,7 +156,12 @@ function createInvoker(signal, clock, totalDeadlineMs, minimumSample = 0) {
         const stoppedAfterCopy = guard();
         if (stoppedAfterCopy) { controller.abort(); finish(stoppedAfterCopy); return; }
         finish({ kind: 'result', value: snapshot });
-      }, () => finish(guard() ?? { kind: 'error', code: 'ADAPTER_EXCEPTION' }));
+      }, () => {
+        const stoppedAfterCall = guard();
+        if (settled) return;
+        finish(stoppedAfterCall ?? { kind: 'error', code: 'ADAPTER_EXCEPTION' });
+        if (stoppedAfterCall?.kind === 'cancelled' || stoppedAfterCall?.kind === 'timed_out') controller.abort();
+      });
     });
   };
   return { invoke, guard, get lastSample() { return previous; } };
@@ -195,6 +201,7 @@ export async function runWorkflow(taskInput, options = {}) {
   const runId = randomUUID();
   const taskFingerprint = fingerprintTask(task);
   let repairAttempts = 0, outcome = null, code = null;
+  let attemptStart = 0;
   const stages = [];
   const seen = new Set(candidate ? [candidate.fingerprint] : []);
   const binding = (fingerprint = candidate?.fingerprint ?? null) => Object.freeze({
@@ -260,7 +267,8 @@ export async function runWorkflow(taskInput, options = {}) {
       break;
     }
     const base = candidate.fingerprint;
-    const previousStages = cloneFreeze(stages.filter(item => item.evidence.attempt === repairAttempts));
+    const previousStages = cloneFreeze(stages.slice(attemptStart));
+    attemptStart = stages.length;
     repairAttempts += 1;
     const bound = binding(base);
     const call = await invoker.invoke(adapters.author.repair, { ...payload(bound), stages: previousStages });

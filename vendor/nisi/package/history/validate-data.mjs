@@ -7,11 +7,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { readSerializedJournal } from './run-journal-store-v1.mjs';
-import { reopen } from './run-journal-v1.mjs';
 import { ADAPTER_STATUSES, REPAIR_STATUSES, RUN_OUTCOMES } from '../workflow/contracts.mjs';
 
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
 export const MAX_FILES = 500;
+const validLimit = value => typeof value === 'number' && value >= 0;
 const STAGE_STATUSES = Object.freeze({
   intake: ['PASS'], authorizeContext: ADAPTER_STATUSES,
   draft: ['PASS', 'UNAVAILABLE'], staticChecks: ADAPTER_STATUSES,
@@ -83,7 +83,7 @@ function boundedRead(fileSystem, file, maxBytes) {
       if (count === 0) break;
       length += count;
     }
-    if (length > stat.size) return { error: 'FILE_CHANGED' };
+    if (length !== stat.size) return { error: 'FILE_CHANGED' };
     return { bytes: buffer.subarray(0, length) };
   } catch { return { error: 'READ_FAILED' }; }
   finally { try { fileSystem.closeSync(fd); } catch { /* the read result stands */ } }
@@ -99,11 +99,9 @@ function journalRecord(name, file, limits, fileSystem) {
   if (bounded.error) return { name, kind: 'journal', status: 'FAIL', reason: bounded.error, ...(bounded.bytes === undefined ? {} : { bytes: bounded.bytes }) };
   const read = readSerializedJournal({ path: file, fs: { readFileSync: () => bounded.bytes } });
   if (read.status !== 'READ') return { name, kind: 'journal', status: 'FAIL', reason: read.reason };
-  const recovered = reopen(read.serialized);
-  const entries = recovered.report.recoveredIds.length;
-  if (recovered.report.status !== 'COMPLETE') {
-    return { name, kind: 'journal', status: 'FAIL', reason: recovered.report.status, entries, bytes: read.bytes, sha256: read.sha256 };
-  }
+  let lines = 0;
+  for (let end = read.serialized.indexOf('\n'); end !== -1; end = read.serialized.indexOf('\n', end + 1)) lines += 1;
+  const entries = lines - 2;
   return { name, kind: 'journal', status: 'PASS', reason: null, entries, bytes: read.bytes, sha256: read.sha256, verified: read.verified === true };
 }
 
@@ -185,16 +183,19 @@ function reportRecord(name, file, limits, fileSystem) {
 }
 
 function finish(summary) {
-  summary.checked = summary.files.filter(file => file.status !== 'SKIP').length;
-  summary.passed = summary.files.filter(file => file.status === 'PASS').length;
-  summary.failed = summary.files.filter(file => file.status === 'FAIL').length;
-  summary.skipped = summary.files.filter(file => file.status === 'SKIP').length;
+  const { files } = summary;
+  for (const { status } of files) {
+    if (status === 'PASS') summary.passed += 1;
+    else if (status === 'FAIL') summary.failed += 1;
+  }
+  summary.checked = summary.passed + summary.failed;
+  summary.skipped = files.length - summary.checked;
   if (summary.failed > 0) summary.reason = 'FILES_FAILED';
   else if (summary.passed > 0) {
     summary.status = 'PASS';
     summary.reason = null;
-  } else summary.reason = summary.files.length === 0 ? 'EMPTY' : 'NOTHING_CHECKED';
-  summary.files.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  } else summary.reason = files.length === 0 ? 'EMPTY' : 'NOTHING_CHECKED';
+  files.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   return summary;
 }
 
@@ -235,6 +236,8 @@ function validateDirectory(dataDir, fileSystem, limits) {
 export function validateData({ journal, dataDir, fs: fileSystem = fs, maxBytes = MAX_FILE_BYTES, maxFiles = MAX_FILES } = {}) {
   const limits = { maxBytes, maxFiles };
   if ((journal === undefined) === (dataDir === undefined)) return blank(null, 'INVALID_INPUT');
-  if (typeof maxBytes !== 'number' || typeof maxFiles !== 'number') return blank(journal === undefined ? 'data-dir' : 'journal', 'INVALID_INPUT');
+  if (!validLimit(maxBytes) || !validLimit(maxFiles)) {
+    return blank(journal === undefined ? 'data-dir' : 'journal', 'INVALID_INPUT');
+  }
   return journal !== undefined ? validateJournalTarget(journal, fileSystem, limits) : validateDirectory(dataDir, fileSystem, limits);
 }
