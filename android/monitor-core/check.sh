@@ -89,15 +89,15 @@ if (web.get("scope") != "full-observer-web"
         or web.get("accent") != "#C47A3A"
         or web.get("typeScalePx") != [13, 14, 16, 20, 28, 28]):
     raise SystemExit("web typography/accent contract is missing or unscoped")
-# Owner approval applies to the kit/web only; Android still inherits the foundation above.
+# The recorded web accent applies only to the kit/web; Android still inherits the foundation above.
 import hashlib
 choice_bytes = (android_root.parent / "jaryo/choices.json").read_bytes()
-expected_sha = "6490e5b15b624b82703d2ce897054c2e9a40f6c8dcc5d389de45e86d7004be2d"
+expected_sha = "e902c3e4312026b8b58708f782f4b7959cbe75af4fdb93ef9d17553aca29b1ce"
 if (hashlib.sha256(choice_bytes).hexdigest() != expected_sha
-        or tokens.get("appliedChoiceFile") != {"name": "jaryo-lab-choices.json", "sha256": expected_sha}
+        or tokens.get("appliedChoiceFile") != {"name": "jaryo/choices.json", "sha256": expected_sha}
         or tokens.get("chosenFamilyIds") != json.loads(choice_bytes)["choices"]
         or tokens.get("choiceScope") != "jaryo-kit-and-full-observer-web"
-        or tokens.get("ownerOverrides", {}).get("F17", {}).get("reason") != "owner selected Copper, superseding booklet red"):
+        or tokens.get("ownerOverrides", {}).get("F17", {}).get("reason") != "selected Copper for the web accent"):
     raise SystemExit("owner choices or their web-only scope drifted")
 for rel in ("app/build.gradle.kts", "monitor-core/build.gradle.kts"):
     gradle = (android_root / rel).read_text()

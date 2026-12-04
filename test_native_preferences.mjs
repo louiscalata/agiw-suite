@@ -126,14 +126,32 @@ test('a stale page rewriting the value it already holds reports nothing', () => 
   assert.equal(posted[0].theme, 'light');
 });
 
-test('the docs match the v1.0.0 tag, the frame restore and the disclosed recovery design', () => {
+test('the docs distinguish local builds and releases and describe native recovery', () => {
   const architecture = read('./docs/architecture.md');
-  assert.doesNotMatch(architecture, /1\.0\.0 \(7\) download opens `\/monitor`/);
-  assert.match(architecture, /At tag `v1\.0\.0` \(build 7\) the shell loads the observer root `\/`/);
+  assert.match(architecture, /Mac app downloads are listed in \[release status\]\(status\.md#release-status\)/);
+  assert.match(architecture, /Building this checkout creates a local build/);
   const status = read('./docs/status.md');
-  assert.doesNotMatch(status, /A saved frame is moved onto an attached screen/);
   assert.match(status, /a frame that overlaps no screen is ignored and the window is centred/);
   assert.match(status, /a failed later navigation replaces the page the user was on with the waiting view/);
+  assert.doesNotMatch(status, /A saved frame is moved onto an attached screen/);
+  assert.match(status, /\*\*Latest download:\*\* \[1\.1\.1 \(build 15\)\]/);
+  assert.match(status, /\*\*Older download:\*\* 1\.0\.0 \(build 7\)/);
+  const plist = read('./Info.plist');
+  const mac = plist.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/)[1];
+  const build = plist.match(/<key>CFBundleVersion<\/key>\s*<string>([^<]+)<\/string>/)[1];
+  const cli = read('./pyproject.toml').match(/^version = "([^"]+)"/m)[1];
+  const windows = read('./windows/agiw_win/__init__.py').match(/^VERSION = "([^"]+)"/m)[1];
+  const android = read('./android/app/build.gradle.kts').match(/\bversionName = "([^"]+)"/)[1];
+  for (const [label, version] of [
+    ['Mac app', `${mac} (build ${build})`],
+    ['`agiw` CLI', cli],
+    ['Windows preview', windows],
+    ['Android monitor', android],
+  ]) {
+    assert.ok(status.split('\n').includes(`| ${label} | **${version}** |`),
+      `the documented ${label} version must match the source`);
+  }
+  assert.match(status, /Windows and two-machine coordination remain source-preview work/);
 });
 
 test('a page on another origin is neither seeded nor observed', () => {

@@ -14,7 +14,7 @@ The server prints a JSON line containing its port and process ID, without a capa
 
 ## Source checks
 
-For an isolated source checkout, run the clean GitHub runner's test commands:
+For an isolated source checkout, run the GitHub runner's test commands:
 
 ```sh
 MONITOR_ALLOW_ROUTER_FIXTURE_SKIP=1 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -p 'test_*.py' -q
@@ -24,6 +24,8 @@ node --require ./test_support/warnings-as-errors.cjs --test test_*.mjs
 
 An Ubuntu job emulates `forced-colors: active` in Chromium for `/` and `/monitor`, in light and dark. It checks that the selected option and the focused control keep an outline or a border, and that laid-out text stays painted. That job is browser emulation. Windows High Contrast on hardware: NOT_RUN.
 
+Run these browser checks on hosted Linux CI or the PC. On Linux, the forced-colors job uses:
+
 ```sh
 npm install --prefix /tmp/pw playwright@1.49.1
 (cd /tmp/pw && npx playwright install chromium)
@@ -32,11 +34,11 @@ NODE_PATH=/tmp/pw/node_modules node checks/forced-colors-emulation.mjs
 
 The runner also checks the Mac build inputs: `bash -n` on `build.sh`, `login-agent.sh` and `package-release.sh`, `plutil -lint Info.plist`, an arm64 `swiftc -typecheck` of `Monitor.swift` and `JevKeychain.swift`, `python3 -B bundle_nisi.py --verify` and `node --check` on `web/components.js` and `web/monitor.mjs` ([source-checks.yml](../.github/workflows/source-checks.yml)). On macOS, the Windows tests need a `TMPDIR` without symbolic links anywhere in its path.
 
-CI runs the Python suites on both 3.9 (the supported minimum) and 3.14. The CI app typecheck targets arm64. Source tests and the isolated Swift policy harness run on the CI host architecture; passing those on Intel does not establish native Apple silicon runtime acceptance.
+CI runs the Python suites on both 3.9 (the supported minimum) and 3.14. The CLI suite is `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests_cli -q`. The CI app typecheck targets arm64. Source tests and the isolated Swift policy harness run on the CI host architecture; passing those on Intel does not establish native Apple silicon runtime acceptance.
 
-Forty-five router integration cases need writers from a separate project. The explicit allowance permits a skip only when those writers are absent; without it, missing writers fail the test. Report the actual skips alongside passes. The tests use fixtures and mocked model calls, so a passing source suite does not establish a live route.
+Some router integration cases need writers from a separate project. The explicit allowance permits a skip only when those writers are absent; without it, missing writers fail the test. Report the actual skips alongside passes. The tests use fixtures and mocked model calls, so a passing source suite does not establish a live route.
 
-The same forty-five cases (39 in `test_telemetry.py`, 6 in `test_activity.py`) also run without the router, in `test_router_contract.py`, against the public fixture writers in `test_support/router_contract/`. The `test_telemetry.py` ones need macOS `lsof` and are skipped elsewhere. A pass there shows that the Monitor reads a journal shaped as the [router state contract](router-state-contract.md) describes. It is not router acceptance, and it does not change the skip count above.
+Independent coverage runs without the router in `test_router_contract.py`, against the public fixture writers in `test_support/router_contract/`. The `test_telemetry.py` ones need macOS `lsof` and are skipped elsewhere. A pass there shows that the Monitor reads a journal shaped as the [router state contract](router-state-contract.md) describes. It is not router acceptance, and it does not change the skip count above.
 
 Telemetry fixtures should patch the name where the caller looks it up. For the fallback in `telemetry._native_api_endpoint()`, patch `telemetry_inventory._API_PORT`. For JSON decoding in `telemetry._fold_windows_journal()`, patch `telemetry_windows_evidence._json_object`. For decoding in `telemetry._safe_file()`, patch `telemetry_records._json_object`. Calls made inside `telemetry.py` still use its own bindings.
 
@@ -48,7 +50,7 @@ These instructions package the full Developer ID edition. The Mac App Store edit
 
 `package-release.sh` builds a separate Developer ID signed DMG in `dist/`; it does not install or launch the app. It requires a clean source tree, an exact Developer ID Application identity in `MONITOR_RELEASE_SIGN_IDENTITY`, and secure Apple timestamps. It verifies the mounted DMG against frozen inputs, including LICENSE and NOTICE, and writes a manifest with source, toolchain, input and installation-note hashes. Missing, empty or symlinked legal inputs stop the build before output creation. `MONITOR_RELEASE_ALLOW_DIRTY=1` is only for local candidate checks; it marks the output dirty and must not be used for a release.
 
-The packager always produces an arm64 app for Apple silicon Macs, independent of the macOS build host architecture. The app targets macOS 13 or later and needs Python 3.9 or later at `/opt/homebrew/bin/python3`, `/usr/local/bin/python3`, or `/usr/bin/python3`. The DMG contains the app, an `INSTALL.txt` note, LICENSE and NOTICE. The legal files also travel with the app in `Contents/Resources/Legal`. Distribution verification includes Apple notarization, ticket validation, a recorded final hash and a quarantined clean-Mac assessment. The repository does not contain the Xcode archive/export procedure used to produce the Build 7 ZIP, so `package-release.sh` does not reproduce that release artifact. The Build 7 ZIP was exported through Xcode with its app ticket attached; its clean-Mac assessment remains open as documented in the [status page](status.md#open-checks). The earlier candidate DMG is unsubmitted and is not a download asset.
+The packager always produces an arm64 app for Apple silicon Macs, independent of the macOS build host architecture. The app targets macOS 13 or later and needs Python 3.9 or later at `/opt/homebrew/bin/python3`, `/usr/local/bin/python3`, or `/usr/bin/python3`. The DMG contains the app, an `INSTALL.txt` note, LICENSE and NOTICE. The legal files also travel with the app in `Contents/Resources/Legal`. Distribution verification includes Apple notarization, ticket validation, a recorded final hash and a quarantined clean-Mac assessment. The repository does not contain the Xcode archive/export procedure used to produce the Build 7 ZIP, so `package-release.sh` does not reproduce that release artifact. The Build 7 ZIP was exported through Xcode with its app ticket attached; its clean-Mac assessment remains open as documented in the [status page](status.md#open-checks). See the [release checklist](release-checklist.md) for the clean-Mac procedure and receipt.
 
 The Mac App Store edition and Windows installer have separate build and acceptance processes. Source checks in this repository do not establish a signed App Store build, native rendering, Windows installation, service behavior or release acceptance.
 
@@ -58,7 +60,9 @@ The `wrapper-patch/` directory contains integration material for a separately ma
 
 After choosing the Developer ID Application identity from `security find-identity -v -p codesigning`, run `MONITOR_RELEASE_SIGN_IDENTITY=<certificate-SHA-1> ./package-release.sh` from a clean checkout to create a signed candidate. Notarization, stapling, final hash verification, and a quarantined clean-Mac test remain separate gates.
 
-The [roadmap](../roadmap.md) records this source package's verification state and remaining integration work.
+The packager records the Xcode toolchain selected by `DEVELOPER_DIR` or
+`xcode-select -p` and verifies that selection stays stable through packaging.
+
 ## Public Nisi CLI
 
 To run the fixed demonstrations from this checkout, install **Node.js 22 or newer**, then use:
@@ -69,7 +73,7 @@ node vendor/nisi/package/bin/nisi.mjs --version
 node vendor/nisi/package/bin/nisi.mjs demo
 ```
 
-Expected results are package verification `PASS`, version `0.3.3`, and a demo report with `outcome: COMPLETED`, `reportStored: true`, and `modelCalls: 0`. The native app checks for an Apple-silicon Node installation at `/opt/homebrew/bin/node` or `/usr/local/bin/node`. Node is a separate prerequisite. Nisi's public CLI provides fixed demonstrations; applications can use its library APIs to define broader workflows. It does not include the private shared router or run arbitrary repository tasks from the command line. See the [public Nisi release](https://github.com/louiscalata/nisi/releases/tag/v0.3.3).
+Expected results are package verification `PASS`, version `0.3.3`, and a demo report with `outcome: COMPLETED`, `reportStored: true`, and `modelCalls: 0`. The native app checks for an Apple-silicon Node installation at `/opt/homebrew/bin/node` or `/usr/local/bin/node`. Node is a separate prerequisite. Nisi's public CLI provides fixed demonstrations; applications can use its library APIs to define broader workflows. It does not include the private shared router or run arbitrary repository tasks from the command line. See the [vendored Nisi guide](../vendor/nisi/package/README.md).
 
 ### Local-only model example
 

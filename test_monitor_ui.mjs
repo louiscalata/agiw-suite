@@ -1235,8 +1235,8 @@ test('Round 3 (MEDIUM, LOW): Online Code leads with a just-finished check, waits
   const summary = (state, extra = {}) => ({ ...api.onlineCodeSummary(mode(state), { macOwner: true, actionState: 'idle', action: null, isFresh: true, ...extra }) });
   assert.deepEqual(summary('ready', { actionState: 'ready', action: 'check-and-repair', message: 'No pending records; readiness verified.' }),
     { tone: 'ok', line: 'Repair check complete', meaning: 'No pending records; readiness verified. Route idle.' });
-  assert.deepEqual(summary('processing', { actionState: 'needs-action', action: 'fix-route', message: 'SharedChami is still mounted read-only.' }),
-    { tone: 'warn', line: 'Route pipeline needs action', meaning: 'SharedChami is still mounted read-only. A routed task is processing.' });
+  assert.deepEqual(summary('processing', { actionState: 'needs-action', action: 'fix-route', message: 'The shared folder is still mounted read-only.' }),
+    { tone: 'warn', line: 'Route pipeline needs action', meaning: 'The shared folder is still mounted read-only. A routed task is processing.' });
   assert.deepEqual(summary('unknown', { actionState: 'error', action: 'headless-on', message: '' }),
     { tone: 'bad', line: 'Turn PC headless on failed', meaning: 'No detail was returned. Route state unknown.' });
   assert.equal(summary('ready', { actionState: 'error', action: null }).line, 'The latest check failed');
@@ -1279,7 +1279,7 @@ test('repair panel asks for one target and explicit consequence review in its id
   api.updateInferenceFix();
   const result = $('fixInferenceResult');
   assert.deepEqual([result.querySelector('strong').textContent, result.querySelector('p').textContent],
-    ['Ready to review', 'Choose one repair target. Review its effects and duration before confirming; SharedChami recovery stays manual.']);
+    ['Ready to review', 'Choose one repair target. Review its effects and duration before confirming. Shared-folder recovery stays manual.']);
   assert.equal($('fixScopeNote').hidden, true);
   api.setAction({ status: 'ready', operationId: 3, action: 'fix-all', message: 'Inference verified.', steps: [] });
   api.updateInferenceFix();
@@ -2907,7 +2907,7 @@ test('model review binds exact model and action and rechecks freshness before co
 });
 
 
-test('Activity displays receipt-bound attempts, models and phase gaps separately from dated acceptance history', () => {
+test('Activity displays receipt-bound attempts, models and phase gaps without a static ledger', () => {
   const {api,$}=harness();
   const at=nowSeconds(),attemptId='run-evidence:'+ 'a'.repeat(64);
   const run={runId:'run-evidence',attemptId,source:'monitor-receipt',activity:'completed',status:'RESPONSE_VALIDATED',recordedAt:at-60,ageSeconds:60,
@@ -2924,8 +2924,7 @@ test('Activity displays receipt-bound attempts, models and phase gaps separately
   assert.match(text,/1 of 1 reported calls have measured usage; expected calls unknown/);
   assert.match(text,/whole-run usage Unknown/);
   for(const phase of ['jev pre','nisi journal','jev post'])assert.ok(text.includes(`${phase} · NOT AVAILABLE YET`));
-  assert.doesNotMatch(text,/Windows review is not a pass|astra1103/);
-  assert.match($('activityDetails').querySelector('.activity-acceptance-history').textContent,/2026-11-06/);
+  assert.equal($('activityDetails').querySelectorAll('.activity-acceptance-history').length, 0);
 });
 
 test('Activity cannot show exact zero when producer inventory expired or sampledAt is missing', () => {
@@ -3019,10 +3018,19 @@ test('Activity summary uses compact rows when separate attempts expand the panel
   assert.equal($('activityList').children.length,2);
 });
 
-test('Activity acceptance note declares its recorded date and static provenance', () => {
-  const {api,$}=harness();api.setFeed(pcSnapshot(nowSeconds(),{}));api.renderActivity([]);
-  assert.match($('activityDetails').textContent,/Recorded historical note · 2026-11-06/);
-  assert.match($('activityDetails').textContent,/not read from run files by this monitor/);
+test('Activity guidance avoids historical acceptance claims', () => {
+  const at=1_800_000_000;
+  class ClockDate extends Date { static now() { return at*1000; } }
+  const snapshot=pcSnapshot(at,{}),{api,$}=harness({extra:{Date:ClockDate}});
+  api.setFeed(snapshot);
+  api.renderActivity([]);
+  const panel=$('activityDetails');
+  assert.doesNotMatch(panel.textContent,/Recorded historical (?:note|evidence)|Current acceptance is unknown without a matching receipt/i);
+  const coverage=()=>panel.querySelectorAll('.activity-history-coverage').map(note=>note.textContent);
+  assert.deepEqual(coverage(),['Fresh, complete evidence for the observed run scope. Bounded history; only retained source records are shown.']);
+  api.setPaused(true);
+  api.renderActivity([]);
+  assert.deepEqual(coverage(),['Activity observation is missing, paused, or stale. Bounded history; only retained source records are shown.']);
   assert.match(html,/id="activityHeading">Activity</);
   assert.match(html,/aria-label="Close activity"/);
 });

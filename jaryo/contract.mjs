@@ -75,10 +75,10 @@ export function checkPlatformVariants(tokens) {
     problems.push('foundation must remain Inter and black-white');
   }
   if (!isDeepStrictEqual(tokens?.appliedChoiceFile, CHOICE_FILE)) problems.push('choice file name or SHA-256 drifted');
-  if (!isDeepStrictEqual(tokens?.chosenFamilyIds, CHOSEN)) problems.push('chosen family IDs must equal all 17 owner choices');
-  if (!isDeepStrictEqual(tokens?.ownerOverrides, OVERRIDES)) problems.push('F17 owner choice must record Copper and 2026-11-12');
+  if (!isDeepStrictEqual(tokens?.chosenFamilyIds, CHOSEN)) problems.push('chosen family IDs must equal all 17 family choices');
+  if (!isDeepStrictEqual(tokens?.ownerOverrides, OVERRIDES)) problems.push('F17 choice must record Copper');
   for (const [key, expected] of Object.entries(IMPLEMENTATION)) {
-    if (!isDeepStrictEqual(tokens?.[key], expected)) problems.push(`owner choice implementation drifted: ${key}`);
+    if (!isDeepStrictEqual(tokens?.[key], expected)) problems.push(`choice implementation drifted: ${key}`);
   }
   const web = tokens?.variants?.web;
   if (web?.scope !== 'full-observer-web' || web?.fonts?.text !== 'IBM Plex Sans'
@@ -155,7 +155,7 @@ export function checkKit(root) {
     kit = kitVars(readKit(root));
   } catch (_) { fail('vendor/jaryo.tokens.json is missing or invalid'); }
   for (const [name, value] of Object.entries(SCALE)) {
-    // A step may read a Jaryo kit token (LOU-59) only when that token has the same value.
+    // A step may read a Jaryo kit token only when that token has the same value.
     const viaKit = Object.entries(kit).some(([kitName, kitValue]) => kitValue === value && primitives.includes(`${name}: var(${kitName});`));
     if (!primitives.includes(`${name}: ${value};`) && !viaKit) fail(`primitives.css missing ${name}: ${value}`);
   }

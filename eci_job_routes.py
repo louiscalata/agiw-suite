@@ -3,8 +3,7 @@
 Three reads and nothing else: status, one job, and the preview of a request.
 None of them writes to the journal, calls the runner or contacts a lane. There
 is no submit, resume, cancel or start here, and no thread. The observer serves
-these only when it is handed a ``ReadOnlyRoutes``; it ships with none. See
-``docs/eci-check-jobs.md``.
+these only when it is handed a ``ReadOnlyRoutes``; it ships with none.
 """
 
 import re

@@ -2336,7 +2336,9 @@ class TransportTest(unittest.TestCase):
         self.server.store.snapshot["inference"] = {"schema": "agiw.inference-map.v1", "nodes": [], "edges": []}
         status, raw, _ = self.get("/api/inference")
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(raw)["schema"], "agiw.inference-map.v1")
+        inference = json.loads(raw)
+        self.assertEqual(inference["schema"], "agiw.inference-map.v1")
+        self.assertIs(inference["suitePageAvailable"], True)
 
     def test_suite_page_assets_are_served_with_browser_mime_types(self):
         status, raw, headers = self.get("/suite")

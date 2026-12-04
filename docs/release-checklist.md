@@ -1,9 +1,10 @@
 # Release checklist
 
-Checks for a signed Mac download. See [status](status.md) for the current release
-and [the roadmap](../roadmap.md) for earlier evidence.
+Checks for a signed Mac download. See [release status](status.md#release-status)
+for current downloads and [Development](development.md#build-a-distribution-candidate)
+for candidate packaging.
 
-[1.1.1 (15)](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.1) is a
+The published 1.1.1 (15) download is a
 Developer ID–signed DMG. It has no Apple notarization ticket. The notarization
 and quarantined clean-Mac first-install checks remain open.
 

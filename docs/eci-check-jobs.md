@@ -179,8 +179,9 @@ registry entry only. It contacts no lane and no model.
 | `0` | `context_exceeded` for every request, because the smallest `max_tokens` is 8192. |
 | Any other value | `context_exceeded`. |
 
-A job whose lane advertises too little at start fails with
-"Refused at start: context_exceeded" and the runner is not called.
+A context refusal on preview, submit or resume writes no journal entry. A
+queued job whose lane advertises too little at start gets a `failed` journal
+entry with `Refused at start: context_exceeded`. The runner is never called.
 
 This check saves a whole run that could not be ingested. It does not replace
 the exact comparison in [Record binding](#record-binding). `contextTokens` is
@@ -264,8 +265,7 @@ every check, so a preview follows the registry as it is now. The host opens no
 socket, starts no thread and contacts no lane.
 
 The gate is not configurable. Submit, resume and start refuse with
-`gate_closed`, and every preview lists `gate_closed` first. It stays closed
-until owner decision D1 says what opens it.
+`gate_closed`, and every preview lists `gate_closed` first.
 
 If the file cannot be read safely, or is not valid, no engine is built and no
 folder is created. The status path answers 200 with `status: unknown`, a
@@ -276,36 +276,25 @@ answer 503 with the same reason. An engine that cannot be built answers
 `{"checkJobs": "ok"}` or `{"checkJobs": "error"}` on standard error. The
 engine releases its lock when the observer stops.
 
-### Lanes and budget chosen for this host
+### Example host configuration
 
-Decided under delegation on 15 Nov 2026, from the lane registry on this Mac:
-
-| Lane | Port | `contextTokens` | Allowed | Why |
-| --- | --- | --- | --- | --- |
-| `registry:pc:fast` | 11247 | 32768 | yes | |
-| `registry:pc:review` | 11237 | 16384 | yes | |
-| `registry:pc:glimmer` | 11236 | none | no | Labelled retiring; advertises no context. |
-| `registry:macpro:glimmer` | 11280 | 4096 | no | Below the 8192 minimum `max_tokens`, so no record could be ingested. |
-
-Wall budget cap and default: `"1500"` seconds. The gate stays closed.
+Use absolute paths under a private local directory you own. Replace the example
+lane ID with one from your registry and the sample path with an existing snapshot.
 
 ```json
 {
-  "state_dir": "/Users/<you>/Library/Application Support/AGIW/check-jobs/state",
-  "dataset_dir": "/Users/<you>/Library/Application Support/AGIW/check-jobs/dataset",
+  "state_dir": "/absolute/path/to/check-jobs/state",
+  "dataset_dir": "/absolute/path/to/check-jobs/dataset",
   "sample_sets": {"screening": ["/absolute/path/to/samples.json"]},
-  "allowed_targets": ["registry:pc:fast", "registry:pc:review"],
+  "allowed_targets": ["registry:example:screening"],
   "max_wall_budget_s": "1500",
   "default_wall_budget_s": "1500"
 }
 ```
 
-With this config a preview for `pc:fast` or `pc:review` refuses only with
-`gate_closed`. `pc:glimmer` adds `target_not_allowed`. `macpro:glimmer` adds
-`target_not_allowed` and `context_exceeded`. `pc:review` with `max_tokens`
-32768 adds `context_exceeded`. A budget above 1500 refuses with
-`budget_refused`. The sample sets are not chosen yet; the path above is a
-placeholder.
+Preview still lists `gate_closed`. A lane outside the allowlist also shows
+`target_not_allowed`. A request that exceeds the lane's advertised context
+shows `context_exceeded`, and a budget above the cap shows `budget_refused`.
 
 ## Running a job
 
@@ -450,7 +439,6 @@ the normalized dataset the Model evaluation page reads.
 - A route for `preview_resume`.
 - A read-only or 501 Windows mirror. The Windows observer answers 404 on the
   check-job paths.
-- Opening the gate (owner decision D1).
 - Passing `--check-jobs-config` from `login-agent.sh` and the app. Today the
   flag is used only when the observer is started by hand.
 - Bundling `eci_jobs.py` and the adapter in the Windows installer.
@@ -462,12 +450,8 @@ the normalized dataset the Model evaluation page reads.
 - A context reading from the lane itself. The pre-check trusts the registry
   entry.
 - A worker thread that calls `run_next()` after a reviewed submit.
-- The gate decision, the dataset folder and the sample files. The lanes and
-  the budget are chosen for the host ([Host](#host)); the engine defaults
-  still refuse.
 - Journal rotation.
 - A way for `read_status()` to report whether an engine holds the lock.
-- A link from `docs/README.md` and a roadmap entry.
 
 ## Tests
 

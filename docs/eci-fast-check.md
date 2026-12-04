@@ -3,8 +3,8 @@
 The fast check screens daily model candidates on a fixed sample before spending
 6–12+ hours on a full benchmark. The core remains offline; an explicit
 [loopback HTTP adapter](eci-model-tuning.md#run-a-fast-check-against-an-existing-server)
-can query an already running server. All real fast checks and full runs are
-**NOT_RUN**. No model is selected for live routing from a fast-check result.
+can query an already running server. The examples are instructions for running
+a check. A fast-check result alone cannot select a model for live routing.
 
 The owner's division of responsibility is preserved: pre decides whether a
 model fits the hardware and is worth checking; Nisi supplies the run-journal
@@ -620,18 +620,16 @@ or new dependency is needed. The focused source checks are:
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -p 'test_eci*.py' -v
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest test_package_resources -v
-node --test test_eci_tuning_ui.mjs
+node --require ./test_support/warnings-as-errors.cjs --test test_eci_tuning_ui.mjs
 node --check web/eci-tuning.mjs
-bash -n build.sh package-release.sh
-# Minimum supported interpreter available on this Mac:
+for script in build.sh package-release.sh; do bash -n "$script" || exit 1; done
+# On macOS, if /usr/bin/python3 is Python 3.9:
 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -B -m unittest test_eci_fast_check test_eci_tuning test_package_resources -v
 ```
 
-The fix-round report records the current focused Python, touched Windows-edition
-and Node results, interpreter versions, skip counts and red/green regressions.
-Historical counts do not verify this revision. These are source checks; the
-hosted CI matrix, native Windows installation, Mac packaging and wrapper build
-remain NOT_RUN.
+Record the interpreter versions, pass and skip counts, and source revision for
+each run. These commands exercise source contracts. Hosted CI, native Windows
+installation, Mac packaging and the wrapper build have separate checks.
 
 Tests use only synthetic data, fake callables and fake clocks, including error,
 timeout and budget paths. Browser rendering, hardware/native acceptance, real

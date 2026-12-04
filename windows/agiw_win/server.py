@@ -684,7 +684,7 @@ def publish_source(
     what = {("status",): "Status", ("presence",): "Presence"}.get(tuple(targets), "Status and presence")
     if error is None and ok is None:
         return {
-            **probes._source("share-publish", "Share publish", "unavailable", "First publish to SharedChami pending"),
+            **probes._source("share-publish", "Share publish", "unavailable", "First publish to the shared folder pending"),
             "outcome": "pending",
         }
     if error is not None:
@@ -694,13 +694,13 @@ def publish_source(
                 "share-publish",
                 "Share publish",
                 "unavailable",
-                f"Publishing to SharedChami failed ({error}); {since}; any previous file is kept",
+                f"Publishing to the shared folder failed ({error}); {since}; any previous file is kept",
             ),
             "outcome": "failed",
         }
     return {
         **probes._source(
-            "share-publish", "Share publish", "live", f"{what} published to SharedChami {age:.0f} s ago", age
+            "share-publish", "Share publish", "live", f"{what} published to the shared folder {age:.0f} s ago", age
         ),
         "outcome": "ok",
     }

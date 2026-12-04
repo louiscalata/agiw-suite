@@ -17,7 +17,7 @@ from test_support.exception_outcome import comparable, pinned_exception
 
 def _plain(value):
     if isinstance(value, Path):
-        # The corpus was recorded on POSIX; compare paths the same way on Windows (LOU-97).
+        # The corpus was recorded on POSIX; normalize paths consistently on Windows.
         return value.as_posix()
     if isinstance(value, (list, tuple)):
         return [_plain(item) for item in value]

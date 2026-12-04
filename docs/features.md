@@ -1,10 +1,10 @@
 # Features and components
 
-This guide describes the [1.1.1 Mac download (build 15)](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.1) and labels features that are available only in source. The released app authenticates local controls with a per-launch capability. See [release status](status.md) for distribution and native checks.
+This guide describes the [1.1.1 Mac download (build 15)](status.md#release-status) and labels features that are available only in source. The released app authenticates local controls with a per-launch capability. See [release status](status.md) for distribution and native checks.
 
-- **Nisi**: the public workflow engine, journal and CLI that the app bundles (version 0.3.3).
+- **Nisi**: the public workflow engine, journal and CLI that the app bundles (0.3.2 in the download, 0.3.3 in this checkout).
 - **Jev**: the optional hosted connection to TypeSafe, used with your own TypeSafe API key.
-- **AGIW x ECI Model Tuning Tool** (unreleased source): compare recorded ECI and components by protocol, inspect pending scores, and explicitly apply a provisional PC routing policy. [Guide and CLI](eci-model-tuning.md).
+- **AGIW x ECI Model Tuning Tool**: compare recorded ECI and components by protocol, inspect pending scores and review requirements for applying a provisional PC routing policy. [Guide and CLI](eci-model-tuning.md).
 
 **Older Build 7:** the 1.0.0 (7) download has a [local-control authentication issue](../SECURITY.md#known-issue-in-v100-build-7-local-control-authentication) affecting model load and unload, auto-unload settings, and the Jev check.
 
@@ -16,7 +16,7 @@ This guide describes the [1.1.1 Mac download (build 15)](https://github.com/loui
 | **Understand resources** | See Mac memory pressure and best-effort GPU readings. Model-load admission estimates size and headroom before an explicit load. |
 | **Choose an inventory view** | **Core 6** filters five pinned LLM IDs plus Nomic Embed Text v1.5. **All discovered** expands the Mac inventory; other reported in-use models stay visible. |
 | **Control and recover** | Request guarded local model load or unload. Optional automatic unloading is off by default. |
-| **Inspect public Nisi** | Run the bundled 0.3.3 package’s fixed offline self-check, or explore its workflow engine, journal and CLI. External Node 22+ is required. |
+| **Inspect public Nisi** | Run the bundled package’s fixed offline self-check, or explore its workflow engine, journal and CLI. External Node 22+ is required. |
 | **Check optional Jev** | Set up your TypeSafe key securely and request a fixed connectivity check. The check sends your key and one test request to TypeSafe; charges may apply. See [Jev](#jev-optional). |
 
 Opening the app starts no coding task or model, and changing a catalog view loads or unloads nothing. Missing or stale observations remain unknown. A loaded model or recorded worker state alone does not prove active generation or a successful route.
@@ -31,16 +31,17 @@ Model weights, LM Studio, the private router and external Windows model workers 
 
 ### Related
 
+- [Activation](activation.md): connect local models, configure optional components and set up start at login.
 - [architecture.md](architecture.md): read for process boundaries, data flow, local HTTP routes and guardrails.
 - [advanced-configuration.md](advanced-configuration.md): read for resident-model policy, share recovery and memory admission. It also covers optional Mini-KVM hardware access for nearby headless workers; native AGIW Suite KVM integration is unverified.
 
-## Recorded inference performance
+## Inference measurement
 
 Recorded tokens/s figures come from separately configured workers. They do not measure AGIW Suite speedup or the performance of the download. Windows and Mac figures use different denominators and must not be compared.
 
 No controlled speedup percentage exists for the three before/after conditions: no AGIW Suite, AGIW Suite on Mac, and AGIW Suite on Mac + PC. None has been run. The Mac benchmark’s non-empty-response rate measures availability, not graded accuracy.
 
-Figures, Windows lane layouts, methods, the comparison protocol and the Ollama and vLLM comparison: [performance.md](performance.md). Per-machine speculative-decoding opt-in (default off) and the 19 November 2026 trials: [Speculative decoding opt-in](three-machine-pipeline.md#speculative-decoding-opt-in). Sanitized aggregate data: [inference-performance.json](data/inference-performance.json). These records do not change the signed release or close the open checks in [status](status.md#open-checks).
+See [Performance and measurement](performance.md) for the comparison protocol and measurement limits, and [Speculative decoding opt-in](three-machine-pipeline.md#speculative-decoding-opt-in) for registry configuration.
 
 ## Local-only pipeline
 
@@ -52,13 +53,13 @@ The fixed JSON-configuration example uses a loopback chat endpoint and different
 
 ## Nisi (included)
 
-The 0.3.3 package, its Apache-2.0 license and its pinned manifest are bundled and verified offline. The downloaded app’s **Nisi self-check** is a fixed, model-free example. It uses the external Node runtime, loads no model and installs no weights. Expected report fields:
+The bundled package, its Apache-2.0 license and its pinned manifest are verified offline. The downloaded app’s **Nisi self-check** is a fixed, model-free example. It uses the external Node runtime, loads no model and installs no weights. Expected report fields:
 
 ```json
 {"outcome":"COMPLETED","reportStored":true,"modelCalls":0}
 ```
 
-The public CLI provides fixed demonstrations, not arbitrary repository tasks. Library APIs can define broader workflows. The private shared coding router is separately managed and not bundled. [Public Nisi release](https://github.com/louiscalata/nisi/releases/tag/v0.3.3) · [CLI instructions](development.md#public-nisi-cli)
+The public CLI provides fixed demonstrations, not arbitrary repository tasks. Library APIs can define broader workflows. The private shared coding router is separately managed and not bundled. [Vendored Nisi guide](../vendor/nisi/package/README.md) · [CLI instructions](development.md#public-nisi-cli)
 
 ## Jev (optional)
 

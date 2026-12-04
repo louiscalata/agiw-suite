@@ -1872,7 +1872,7 @@ test('macPeerView keeps a current failed LAN probe visible beside a share link',
   assert.equal(layoutModule.macPeerView({...linked, lanFailure: 'timeout', lanFailureAgeSeconds: 44}, {feedFresh: true, snapshotAge: 2}).linkFailure, null);
   assert.equal(layoutModule.macPeerView({...linked, lanFailure: 'timeout'}, {feedFresh: true}).linkFailure, null);
   assert.equal(failed.chip.short, 'No answer · Reported · 1 loaded');
-  assert.equal(failed.chip.link, 'Reported via SharedChami (unverified) · LAN: No answer (timed out)');
+  assert.equal(failed.chip.link, 'Reported via the shared folder (unverified) · LAN: No answer (timed out)');
   assert.equal(failed.linkSubtitle, 'REPORTED VIA SHARE · LAN NO ANSWER');
   // Only a known reason counts; the unreachable state's own reason field is never read for a link.
   assert.equal(layoutModule.macPeerView({...linked, lanFailure: 'bogus', reason: 'timeout'}, {feedFresh: true}).linkFailure, null);

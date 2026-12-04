@@ -743,7 +743,8 @@ class Handler(BaseHTTPRequestHandler):
             inference = data.get('inference') if isinstance(data, dict) else None
             if not isinstance(inference, dict):
                 return self.reply(503, json.dumps({'status': 'starting', 'collectorDiagnostics': self.server.store.diagnostics()}).encode(), 'application/json')
-            return self.reply(200, json.dumps(inference, allow_nan=False).encode(), 'application/json')
+            view = {**inference, 'suitePageAvailable': True}
+            return self.reply(200, json.dumps(view, allow_nan=False).encode(), 'application/json')
         if path == '/api/suite':
             try:
                 import suite_monitor

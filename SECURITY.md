@@ -1,27 +1,32 @@
-# Security reporting
+# Security
 
-To report a suspected vulnerability privately, email **jlcalata@me.com**. Avoid putting vulnerability details in public issues or discussions.
+## Reporting a vulnerability
 
-Include a brief description, the affected source revision or candidate version, the expected and observed behavior, and minimal reproduction steps. Share only sanitized evidence: remove credentials, tokens, personal data, private hostnames, addresses and unrelated local state. Do not send private keys, account passwords or complete machine-state archives. If sensitive evidence is necessary, first ask how to provide it safely.
+Use GitHub's private vulnerability reporting feature for this repository when it is available. If you cannot submit a private report, open a public issue without sensitive details and ask for a private reporting channel. Do not include credentials, personal data, private machine names, addresses, or complete machine-state archives.
 
-Reports are reviewed by the solo developer. This policy makes no guarantee of response time, fix time or outcome, and is not a security certification.
+Include the affected source revision, expected and observed behavior, and minimal reproduction steps. This project makes no guarantee of response time, fix time, or outcome. Source checks are not a security certification.
 
-## Artifact status
+## Network boundaries
 
-The latest [v1.1.1 release](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.1) is a Developer ID–signed DMG for the 1.1.1 (15) app. It includes the per-launch local-control capability. Apple notarization, a quarantined clean-Mac first install, full native rendering and the Jev credential lifecycle remain open.
+The local observer binds to IPv4 loopback. Observation requests may be readable to other local processes. Standalone observer launches cannot dispatch control requests; the native app supplies a per-launch capability for those requests.
 
-The earlier public v1.0.0 release contains the notarized 1.0.0 (7) application exported through Xcode. Strict signatures, the ticket, Gatekeeper assessment, the ZIP digest and the 53-file app export were verified for that release. The rc.1 and rc.2 source tags remain after their release downloads were withdrawn on October 18, 2026. The Mac App Store edition has its own validation, privacy and runtime requirements.
-
-The canonical roadmap records current evidence. A historical passing test or reviewed source revision does not establish the safety of a different installed application or package.
+The optional peer link is disabled by default. When enabled, it uses local network discovery, PIN pairing, signed status exchanges, and replay checks. Discovery alone does not authenticate a peer. See [the architecture guide](docs/architecture.md) for implementation boundaries.
 
 ## Known issue in v1.0.0 (Build 7): local control authentication
 
-The shipped 1.0.0 observer checks Host and Origin but does not authenticate callers of its local control routes. Another process or account on the same Mac can supply those headers and request model load/unload, change auto-unload settings, or trigger the fixed Jev connection check under the app user's authority. A Jev check can incur provider charges when that user's credential is configured; this finding does not establish disclosure of the credential. Loopback binding and notarization do not prevent these requests. The known issue applies to the older Build 7 ZIP.
+The observer shipped in the 1.0.0 (Build 7) ZIP did not authenticate callers of
+its local control routes. Another process or account on the same Mac could
+request a model load or unload, change auto-unload settings, or trigger the
+fixed Jev connection check under the app user's authority. The Jev check can
+incur provider charges when that user has configured a credential. The finding
+concerns actions made with the saved credential. Loopback binding restricts
+network access and notarization validates the distribution, but neither
+prevents these local requests.
 
-The published v1.1.0 source requires a per-launch capability on every control POST, in addition to Host/Origin and the existing action guards. The native shell creates it in memory, sends it to its child through a private stdin pipe, and injects it into its nonpersistent WebKit pages for same-origin POST headers. It is not put in the startup JSON, endpoint file, environment, URL or logs. A standalone `server.py` launch has no capability and cannot dispatch control POSTs. The check is in the v1.1.0 source tag and the published 1.1.1 (15) app. The older 1.0.0 (7) ZIP remains affected. The check does not protect against compromise of the app user's processes or the native page itself.
-
-## Network surfaces
-
-`server.py` binds only to IPv4 loopback. Its observation GETs, including snapshots and event streams, remain readable by local clients with the accepted Host header; telemetry is not confidential from other local accounts. Control POSTs in the 1.1.1 download require the capability described above.
-
-The separate, default-off LAN peer link listens on `0.0.0.0`, TCP 8768 and UDP 8769, when `peerLink` is enabled. Discovery is not authentication. Pairing uses a typed PIN; status requests and replies use paired keys, signatures, timestamps and nonces. Its local pairing/control interface uses a separate owner-protected control token with challenge proofs. These protections are implemented in `peer_link.py`, independently of the Monitor HTTP capability.
+If you run Build 7, quit the app and replace it with the published
+[1.1.1 (Build 15) download](README.md#install-the-mac-app). The 1.1.1 DMG
+includes the per-launch capability required for control POSTs, is Developer ID
+signed, and has no Apple notarization ticket. If you used Jev with Build 7 and
+suspect unexpected checks, review your TypeSafe usage. The per-launch capability
+protects the local HTTP control boundary. A compromise of the app user's
+processes or native page is outside that boundary.

@@ -649,7 +649,7 @@ function peerMacMonitor(snapshot, options) {
       machine: 'mac',
       machineLabel: text(peer.configuredName, 80) || text(peer.name, 80) || 'Mac',
       provider: 'share',
-      providerLabel: peer.via === 'sharedchami' ? 'SharedChami presence' : 'Mac presence',
+      providerLabel: peer.via === 'sharedchami' ? 'Presence via the shared folder' : 'Mac presence',
       model: text(models[0]?.id, 200),
       session: null,
     }),
@@ -866,32 +866,6 @@ function jevReading(monitor) {
   return {id: 'jev', label: 'Jev correlation', matrix: 'Blocked', word: 'GATE BLOCKED', detail: gate.blocker, evidence};
 }
 
-const ACCEPTANCE_LEDGER = [
-  {gate: 'Jev post', env: 'Mac', state: 'recorded', verdict: '0/4 flags', time: '2026-11-06 09:17 PST', receipt: 'jaryo-codex0917-mac-20261106-092057', next: 'Not PASS'},
-  {gate: 'Jev post', env: 'PC', state: 'recorded', verdict: 'not a pass', time: '2026-11-06 03:29 and 09:17 PST', receipt: 'jaryo-auth0329-pc-20261106-033057', next: 'Remains open'},
-  {gate: 'Jev post', env: 'Mac Astra', state: 'recorded', verdict: '1/4 FLAG', time: '2026-11-06 11:03 PST', receipt: 'astra1103-mac-A-20261106-110643', next: 'Not PASS'},
-  {gate: 'Jev post', env: 'PC Astra', state: 'recorded', verdict: 'not a pass', time: '2026-11-06 11:12 PST', receipt: 'astra1103-pc-A2-20261106-111209', next: 'Remains open'},
-  {gate: 'Mac archive', env: 'Mac Astra', state: 'recorded', verdict: 'not acceptance', time: '2026-11-06 11:41 file stamp', receipt: 'astra1103-mac-DESK-20261106-114103', next: 'Xcode 27B52 is the default. The distribution script pins 27A266a. No archive.'},
-  {gate: 'Web sync', env: 'Mac Astra', state: 'recorded', verdict: 'not acceptance', time: '2026-11-06 11:49 file stamp', receipt: 'astra1103-mac-SYNC-20261106-114919', next: 'Local App Resources web is present. Fresh archive is unproven.'},
-  {gate: 'Android contract', env: 'PC Astra', state: 'recorded', verdict: 'not acceptance', time: '2026-11-06 11:41 file stamp', receipt: 'astra1103-pc-AND-20261106-114125', next: 'Compose proposal. This client stays Java.'},
-  {gate: 'Windows MSI', env: 'PC Astra', state: 'recorded', verdict: 'not acceptance', time: '2026-11-06 11:49 file stamp', receipt: 'astra1103-pc-WIN-20261106-114930', next: 'Visual Studio 18, MSBuild, and the dotnet SDK were present. WiX and the PC checkout were missing. The Windows review is not a pass.'},
-  {gate: 'Mac unsigned Debug', env: 'Mac', state: 'recorded', verdict: '0/4', time: '2026-11-06 11:54 file stamp', receipt: 'mac-unsigned-build-20261106-115509', next: 'Exit 0 on recorded web revision 317aad2; current acceptance is unknown.'},
-  {gate: 'Windows node tests', env: 'PC', state: 'recorded', verdict: 'not acceptance', time: '2026-11-06 11:58 file stamp', receipt: 'pc-win-node-20261106', next: '123 tests passed, excluding pipe-host. pipe-host failed with listen EACCES. The Windows review is not a pass.'},
-  {gate: 'Android parser', env: 'Mac Astra', state: 'recorded', verdict: '0/4', time: '2026-11-06 11:56 file stamp', receipt: 'astra1103-mac-ANDJAVA-20261106-115608', next: 'Not PASS. Missing payload data stays UNKNOWN.'},
-  {gate: 'Mac sync', env: 'Mac', state: 'recorded', verdict: '0/4', time: '2026-11-06 12:09 file stamp', receipt: 'mac-jaryo-sync-52e902d-20261106-120956', next: 'sync-web exit 1. simple-view.mjs is absent. Wrapper rules were not changed. Not PASS.'},
-  {gate: 'Windows installer', env: 'PC', state: 'recorded', verdict: 'not acceptance', time: '2026-11-06 12:16 file stamp', receipt: 'pc-52e902d-windows-tests', next: '532 tests, 14 failed before the jaryo directory allowlist fix. The Windows review is not a pass.'},
-];
-
-const ACCEPTANCE_ROW = {
-  id: 'acceptance',
-  label: 'Acceptance history · 2026-11-06',
-  matrix: 'Observed',
-  word: 'RECORDED',
-  detail: 'The Windows review is not a pass. The Mac Jev check on 6 Nov 2026 at 09:17 had no passing flags. The Astra Mac check had one flag of four. The unsigned Debug build also had no passing flags, and that web tree is not this checkout. A PC analysis marked OK is not app acceptance. Exit 0, STATUS OK, and COMPLETED are not a pass.',
-  evidence: 'jaryo-codex0917-mac-20261106-092057; astra1103-pc-A2-20261106-111209',
-  ledger: ACCEPTANCE_LEDGER,
-};
-
 export function evidenceFor(snapshot, monitor, options = {}) {
   const process = processReading(snapshot, monitor, options);
   const lane = laneReading(snapshot, options, monitor);
@@ -906,11 +880,6 @@ export function evidenceFor(snapshot, monitor, options = {}) {
       jevReading(monitor),
     ],
   };
-}
-
-/** Dated source records belong to history; they never block a current run. */
-export function historicalAcceptance() {
-  return {...ACCEPTANCE_ROW, ledger: ACCEPTANCE_LEDGER.map(row => ({...row}))};
 }
 
 const RUN_PHASES = [['jev', 'pre'], ['nisi', 'journal'], ['jev', 'post']];

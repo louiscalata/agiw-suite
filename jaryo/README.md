@@ -1,14 +1,16 @@
 # Jaryo kit
 
-Shared tokens, theme, controls, and a pipeline page. The kit and the Suite's full observer web now apply Louis's 17 lab choices, with the Copper accent selected on 2026-11-12. This checkout does not publish the kit to a registry.
+Shared tokens, theme, controls, and a pipeline page. The kit and the full observer pages apply the 17 recorded choices, including the Copper accent. This checkout does not publish the kit to a registry.
 
 The dark palette uses the composed spec's graphite surfaces, light text, and cool status tints. The light palette uses the existing black-and-white fallback. Both use Copper `#C47A3A` for accent fills and focus, with black labels on Copper fills. Copper text on white does not meet normal-text contrast and is not used. Forced colors use the operating system's colors. System light/dark remains the default; Light and Dark remain explicit overrides.
 
 ## Decision and provenance
 
-`choices.json` is a byte-for-byte copy of the owner's `jaryo-lab-choices.json`, saved at `2026-11-06T17:52:56.877Z`. Its SHA-256 is `6490e5b15b624b82703d2ce897054c2e9a40f6c8dcc5d389de45e86d7004be2d`. `tokens.json.appliedChoiceFile` records that original name and hash. `chosenFamilyIds` contains all 17 choices, including F17.01.
-
-F17.01 is **Copper Workshop**, the color family. The owner selected Copper on 2026-11-12, superseding the 2026-11-11 booklet-red override. `ownerOverrides.F17` records the Copper accent and focus, black accent ink, and unchanged system forced colors. The remaining dark F17 tokens come from the composed interface spec v0.5c. `decision.mjs` pins the accepted record independently of the editable tokens.
+`tokens.json.appliedChoiceFile` records the checked-in `choices.json` and its
+SHA-256. `chosenFamilyIds` contains all 17 choices. F17.01 is **Copper Workshop**,
+the color family. `ownerOverrides.F17` records Copper accent and focus,
+black accent ink, and system forced colors. `decision.mjs` records the
+accepted choices independently of the editable tokens.
 
 | Family | Choice | Applied pattern |
 | --- | --- | --- |
@@ -57,7 +59,7 @@ Open http://127.0.0.1:8731/ . The server redirects to the pipeline page. The sam
 
 ## Generate and check
 
-There was no token/export generator in this kit. `generate.mjs` now exports `primitives.css` and the marked sections of `web/jaryo.css` and `web/jaryo.mjs`. Edit `tokens.json`, `patterns.css`, or `interactions.mjs`, then regenerate; do not hand-edit those generated sections. Files outside those sections remain ordinary UI source.
+`generate.mjs` exports `primitives.css` and the marked sections of `web/jaryo.css` and `web/jaryo.mjs`. Edit `tokens.json`, `patterns.css`, or `interactions.mjs`, then regenerate; do not hand-edit those generated sections. Files outside those sections remain ordinary UI source.
 
 ```bash
 node jaryo/generate.mjs

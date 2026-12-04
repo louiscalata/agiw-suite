@@ -5,10 +5,10 @@ Start with the [project README](../README.md). Each line says what the page cove
 ## Use the app
 
 - [Activate AGIW Suite](activation.md): after installing the 1.1.1 (15) download, to connect LM Studio, verify Nisi, set up Jev and start at login.
-- [Features and components](features.md): to see every feature, the local-only pipeline, and what Nisi and Jev do and send.
-- [AGIW x ECI Model Tuning Tool](eci-model-tuning.md): ingest score records, rank separate protocols and apply a provisional PC routing policy (unreleased source).
-- [Model fast check](eci-fast-check.md): freeze paired samples, interpret uncertainty, ingest separate screening records and hand off the unrun harness adapter.
-- [ECI check jobs](eci-check-jobs.md): how the check-jobs engine works.
+- [Features and components](features.md): the monitor's controls and what Nisi and Jev do.
+- [ECI model tuning](eci-model-tuning.md): ingest and compare score records, run the CLI, and review requirements for applying a local policy.
+- [Model fast check](eci-fast-check.md): freeze paired samples, interpret uncertainty, and ingest separate screening records.
+- [ECI check jobs](eci-check-jobs.md): the read-only routes, closed host configuration, queue and context checks.
 - [Advanced configuration](advanced-configuration.md): to set resident-model policy, LM Studio port, share recovery, memory readings for sandboxed callers and the Windows edition link.
 - [Remote machine lanes](three-machine-pipeline.md): how to configure lanes in the remote machine registry, including default-off speculative decoding opt-in.
 - [Port roles](three-machine-ports.md): what each port is used for in the pipeline.
@@ -21,11 +21,9 @@ Start with the [project README](../README.md). Each line says what the page cove
 
 - [Status](status.md): what the 1.1.1 (15) download and current source each cover, the two-machine layout and the open checks.
 - [v1.1.0 release notes](release-notes/v1.1.0.md): what changed in the source release.
-- [Release checklist](release-checklist.md): checks before a signed Mac download, including the clean-Mac install. That install is NOT_RUN until a receipt is stored.
-- [Mac and Windows PC connection record](three-machine-connection.md): the dated record of how the two machines connect, plus the retired Linux history.
-- [Remote machine registry fix](remote-machines-fix-results.md): verification results for the registry fix.
-- [Inference performance](performance.md): tables, methods, the Windows lane layouts, the comparison protocol, the comparison with Ollama and vLLM, and the 19 November 2026 speculative-decoding trials.
-- [Source review results](source-verification.md): dated review from 3 November 2026. The review covered a working copy labeled 1.2.0 (13), a label that was never published. On 3 December 2026, this checkout carries the 1.1.1 (15) source label; the v1.1.0 tag remains the latest tagged source release.
+- [Performance and measurement](performance.md): the comparison protocol, measurement boundaries, and unrun conditions.
+- [Release checklist](release-checklist.md): artifact verification, clean-Mac install and the receipt template.
+- [Source review results](source-verification.md): historical source review and its acceptance limits.
 
 ## Build and extend
 
@@ -33,17 +31,17 @@ Start with the [project README](../README.md). Each line says what the page cove
 - [Development](development.md): to run the local view, source checks, the Nisi CLI and a distribution candidate build.
 - [Python style](python-style.md): Python style conventions and how the project uses Ruff.
 - [Router state contract](router-state-contract.md): the versioned list of router files, fields, limits and failure results the Monitor reads, with the fixtures that test it.
-- [Visual identity (Jaryo)](jaryo-identity.md): the logo, icon and theme decisions. Jaryo is the name of the visual-identity work.
 
 ## Data and assets
 
-- [data/](data/): sanitized JSON records behind the performance, comparison and Jaryo receipts, and the 2026-10-16 three-machine checkpoint. [inference-performance.json](data/inference-performance.json) is the aggregate for the performance page.
+- [data/](data/): machine-readable comparison protocol.
 - [remote-machines.example.json](remote-machines.example.json): an example remote machine lane registry.
 - [assets/](assets/): the AGIW mark SVG.
+- [Visual identity](jaryo-identity.md): the theme, marks and icon build procedure.
 
 ## Outside this folder
 
-- [Roadmap and release evidence](../roadmap.md): the canonical release gates and provenance.
+- [Roadmap](../roadmap.md): maintenance priorities and acceptance limits.
 - [Security reporting](../SECURITY.md): to report a vulnerability or check the known 1.0.0 issue.
 - [Contributing](../CONTRIBUTING.md): before opening a pull request.
 

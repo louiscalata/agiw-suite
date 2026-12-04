@@ -1,6 +1,6 @@
 """Deterministic offline fast-check plans, statistics and callable runner seam.
 
-No model, process, network or dataset discovery. See docs/eci-fast-check.md.
+No model, process, network or dataset discovery.
 Python 3.9+, standard library only.
 """
 

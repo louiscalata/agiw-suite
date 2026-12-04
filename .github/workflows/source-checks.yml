@@ -36,7 +36,7 @@ jobs:
 
   tests:
     name: monitor (${{ matrix.python }})
-    # Same-repo events use Louis's Mac runner; fork pull requests stay on GitHub-hosted macOS.
+    # Pushes use the configured Mac runner; pull requests use GitHub-hosted macOS.
     runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","mac-m5"]') || 'macos-latest' }}
     timeout-minutes: 35
     strategy:

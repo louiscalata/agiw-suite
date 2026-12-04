@@ -64,9 +64,9 @@ respect-gitignore = false
 include = ["*.py"]
 
 [tool.ruff.format]
-# LOU-83 enabled linting for these paths. server.py and machine_state.py have exact source-layout assertions in
+# Linting covers these paths. server.py and machine_state.py have exact source-layout assertions in
 # test_setup_page.mjs, test_machines_page.mjs and test_peer_map.mjs (single-quoted route tables, frozenset literal).
-# TODO(#300): reformat windows/ in its own reviewed pull request because the edition has its own CI.
+# Windows still has formatter differences tracked in #300.
 exclude = ["server.py", "machine_state.py", "windows/**"]
 quote-style = "double"
 indent-style = "space"
@@ -493,7 +493,7 @@ max-complexity = 15
 # T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "windows_probe.py" = ["BLE001", "T201"]
 
-# TODO(#300): reduce the remaining LOU-83 lint baseline for server.py and windows/, one rule at a time.
+# Tracked in #300: Reduce the remaining lint baseline for server.py and windows/, one rule at a time.
 
 # BLE001 (16): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 # C901 (6): Splitting an existing complex function changes code structure and needs its own behaviour review.

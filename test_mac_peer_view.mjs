@@ -24,7 +24,7 @@ test('a stale feed or an old probe never reads reachable', () => {
 
 test('unknown Mac presence explains the observed presence reason without claiming a pending LAN probe', () => {
   for (const [reason, expected] of [
-    ['no-report', /no presence report.*SharedChami/i],
+    ['no-report', /no presence report.*the shared folder/i],
     ['stale', /presence report is stale/i],
     ['unconfigured', /no Mac is configured/i],
   ]) {
@@ -145,13 +145,13 @@ test('model ids with control characters or spaces are dropped', () => {
   assert.deepEqual(v.loaded.map(m => m.id), ['ok']);
 });
 
-test('linked through SharedChami reads as connected without claiming the LAN', () => {
+test('linked through the shared folder reads as connected without claiming the LAN', () => {
   const v = macPeerView({state: 'linked', ageSeconds: 1, via: 'sharedchami', linkAgeSeconds: 8, loadedCount: 1,
     models: [{id: 'qwen/qwen3.8-27b', state: 'loaded'}]}, {feedFresh: true});
   assert.equal(v.reachable, true);
   assert.equal(v.linked, true);
   assert.equal(v.subtitle, 'REPORTED VIA SHARE · 1 LOADED');
-  assert.match(v.rows[0][1], /Reported via SharedChami.*unsigned file, not verified/);
+  assert.match(v.rows[0][1], /Reported via the shared folder.*unsigned file, not verified/);
   assert.doesNotMatch(v.rows[0][1], /LM Studio not open|LM Studio.*answer|closed to the LAN/i);
   assert.equal(v.chip.short, 'Reported · 1 loaded');
   assert.equal(v.chip.tone, 'muted');
@@ -268,7 +268,7 @@ test('peer rows name each AGIW instance and its freshness', () => {
   assert.equal(rows.length, 1);
   assert.match(rows[0][1], /^Reported \(unverified\) · macos · mac · 1\.0\.0 · 1 loaded · 4 s ago/);
   assert.deepEqual(agiwPeersRows([], {feedFresh: true}), [['AGIW peers', 'Unknown (no current peer report available)']]);
-  assert.deepEqual(agiwPeersRows([], {feedFresh: true, source:{state:'recorded',scanComplete:true,observedAgeSeconds:0}}), [['AGIW peers', 'None has published on SharedChami yet']]);
+  assert.deepEqual(agiwPeersRows([], {feedFresh: true, source:{state:'recorded',scanComplete:true,observedAgeSeconds:0}}), [['AGIW peers', 'None has published in the shared folder yet']]);
 });
 
 test('peer rows disclose unknown or partial residency instead of zero loaded', () => {
@@ -475,7 +475,7 @@ test('Windows peer count UI: stale feeds and fresh empty peer feeds retain their
       [['AGIW peers', 'Unknown (feed stale)']]);
   }
   assert.deepEqual(agiwPeersRows([], {feedFresh: true, host: 'windows', source:{state:'recorded',scanComplete:true,observedAgeSeconds:0}}),
-    [['AGIW peers', 'None has published on SharedChami yet']]);
+    [['AGIW peers', 'None has published in the shared folder yet']]);
 });
 
 test('a Linux row relayed by the Mac says who carried it and keeps the Linux observation age', () => {

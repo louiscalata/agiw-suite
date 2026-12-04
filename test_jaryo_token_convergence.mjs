@@ -1,4 +1,4 @@
-// LOU-59: the owner's Jaryo calls on the Suite side (2026-11-19).
+// Keep monitor styling aligned with the shared Jaryo token kit.
 // Buttons show words, missing readings say "Not measured", and the kit reads the Jaryo kit tokens.
 import test from 'node:test';
 import assert from 'node:assert/strict';

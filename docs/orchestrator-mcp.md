@@ -26,6 +26,35 @@ briefs as files. It never runs code, pushes, merges or changes a machine.
   withholds the brief. Further `plan` calls are blocked while that file exists.
 - Requests that look like workspace links, secrets, `.env` files or raw logs are refused before any
   model call.
+- `RESPONSE_INVALID` means the caller's response envelope failed validation.
+  `OUTPUT_INVALID` means the returned plan was not a complete, valid JSON brief.
+
+### Maintainer caller options
+
+The standalone `agiw/free_pool_call.py` caller reads its checked-in policy
+from `free_pool_routing.json`. `--routing` selects another policy and
+`--machine-config` selects a local configuration in place of
+`free_pool_machine.json`. `--kind` selects a task category from that policy.
+`--max-output` requests an output token cap within the policy limits. Some
+models require explicit `--hard` selection. It still checks the request's
+size and budget. Real calls require `--source` and `--lane` for usage
+attribution. Use `--dry-run` to check planning without a provider request.
+
+The credential lookup checks `OPENAI_FREE_POOL_API_KEY`, then
+`OPENAI_API_KEY`. It can also read `OPENAI_API_KEY` from the local environment
+file selected by `CODEX_API_FREE_POOL_ENV`. Keep credential files and values
+outside the checkout.
+
+Before sending a request, the caller checks content, per-model token limits,
+the projected daily budget and the worst-case cost cap. It reserves tokens
+under a lock so concurrent calls cannot spend the same budget. A response with
+missing or non-OpenAI payer attribution, or an unlisted served model, exits 7
+and disables that model until the next UTC day.
+
+On credit exhaustion the caller records `free-pool-credit-state.json` in its
+local receipts directory and exits 9. Further requests stay blocked until an
+operator verifies credit availability and clears that state. A timeout exits
+11, records the request as potentially billed, and performs no retry.
 
 ## Run
 

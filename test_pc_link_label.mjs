@@ -9,7 +9,7 @@ import {activityFeed,routeReviewCounts,memoryView,macGpuView,pcGpuView,newestRun
 import {fitGraph,constellationLayout,focusedLaneLayout,prioritizeRuntimeModels,runtimeModelRoster,CORE_MODEL_IDS,hasAdvertisedWindowsWorker,afmView,jevView,modelStarSize,windowsJobsView,windowsJobsEvidence,windowsLaneView,macPeerView,macReportView,agiwPeersRows,friendlyModelName,pcReportView,pcAdaptersView} from './web/map-layout.mjs';
 
 // The Mac map's Windows PC node names the link the PC feed came over, in the PC edition's wording for its own
-// Mac node: the paired, signed LAN link is LINKED, an unsigned SharedChami file only REPORTED, and nothing when
+// Mac node: the paired, signed LAN link is LINKED, an unsigned shared-folder file only REPORTED, and nothing when
 // the feed is stale. Exercised through the production helper and through runtimeGraph itself.
 const app = readFileSync(new URL('./web/app.js', import.meta.url), 'utf8');
 const start = app.indexOf('function pcLiveRows(');
@@ -193,7 +193,7 @@ test('vitalsInput: a current LAN failure survives the share link in every chip f
     models: [{id: 'gpt-oss-20b', loadedState: 'loaded', activity: 'idle'}]};
   const {vitals} = pcChip(null, {host: 'windows', macPeer, peers: [report]});
   assert.deepEqual([vitals.pc.detail, vitals.pc.short, vitals.tiny.pc],
-    ['Reports 1 loaded · idle · Reported via SharedChami (unverified) · LAN: No answer (timed out)', 'No answer · Reports 1 loaded · idle', 'No answer']);
+    ['Reports 1 loaded · idle · Reported via the shared folder (unverified) · LAN: No answer (timed out)', 'No answer · Reports 1 loaded · idle', 'No answer']);
 });
 
 test('vitalsInput: only the configured Mac is credited with a report, never the LAN cache name (Astra merge P2)', () => {

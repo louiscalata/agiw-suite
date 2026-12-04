@@ -21,7 +21,7 @@ import zlib
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BRAND = ROOT / "brand"
 GLYPHS = BRAND / "glyphs.json"
-TRACKING_EM = 0.02  # docs/jaryo-identity.md: the font's own kerning plus 0.02em
+TRACKING_EM = 0.02  # Font kerning plus the selected tracking adjustment.
 INK, PAPER = "#000000", "#ffffff"
 
 

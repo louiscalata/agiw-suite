@@ -220,18 +220,6 @@
    }
   }
  ],
- "supersedes": {
-  "protocol_date": "2026-10-22",
-  "client_hosts": [
-   "Mac",
-   "Linux",
-   "Windows"
-  ],
-  "conditions": 18,
-  "metric_cells": 126,
-  "source_sha256": "46aae416b114b912cb7d3ab397d589117ec553b944de119644f9343db8da4f90",
-  "reason": "Linux node (Mac Pro 5,1) retired from AGIW by Louis on 2026-10-25; AGIW now runs on the MacBook Pro and the Windows PC only. Linux conditions are removed, not measured or carried as null placeholders."
- },
  "design": {
   "conditions": "client_hosts x workflows x jev_treatment.settings",
   "condition_count": 12,

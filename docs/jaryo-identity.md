@@ -10,15 +10,14 @@ These web decisions apply to the full observer pages. `jaryo/tokens.json` record
 
 - Ink and paper for readings. Copper `#C47A3A` is the accent for fills and focus: the AGIW wordmark and primary controls carry black labels on a Copper fill. Copper is not used as text, because on white it is 3.391:1. Status stays a glyph plus a word, so the accent is not an error colour.
 - System light/dark is the default. Light or Dark is an explicit override and follows later system changes only while Theme is System.
-- Factory structure, quiet surfaces, balanced density. Evidence rows expand. The acceptance line stays visible.
+- Factory structure, quiet surfaces, balanced density. Evidence rows expand.
 - Persistent sidebar on a wide desktop. Overview, map, components, and identity stay reachable on a small screen.
 - Motion is the schematic rule and transitions. It is not false telemetry. Reduced motion removes it.
 - Transitions zoom into the new page. Moving between Components, Identity, Machines and Setup grows the page body from 96% to full size in 240 ms while the nav stays put, and the Overview/Simple switch does the same to the whole face. Only transform moves, so no frame is gray. Reduced motion, or a browser without View Transitions, gets an instant change. If a window gets no frames the switch still lands after 400 ms.
 - The app opens on Overview.
 - The chrome name is the word AGIW in IBM Plex Sans, weight 700, in black on a Copper fill. Body text is IBM Plex Sans. Numbers, IDs, and code are IBM Plex Mono. Both faces are SIL Open Font License 1.1. If Plex is absent, the stack uses Liberation Sans, then Noto Sans. The favicon outlines remain Inter.
 - D4 Split is rejected. The geometric files remain in `jaryo/marks/` as a superseded study. They are not on the chrome or the favicon.
-- No choice file is applied. Option ids are not inferred.
-- `c92dab2` is historical. Receipts in `docs/data/` stay. They are not a pass on the current head.
+- The applied choices and their provenance are recorded in [the Jaryo kit](../jaryo/README.md#decision-and-provenance).
 
 ## Directions
 
@@ -34,7 +33,7 @@ The favicon is the letters AG in Inter, white on black, because the full word do
 
 ## Icons
 
-Louis, Nov 7 2026: the logo and every icon use Inter 600 (SemiBold). The letters are outlines taken from Inter 4.1 (SIL Open Font License 1.1) with the font's own kerning plus 0.02em tracking, so no icon needs the font installed. Every icon is black and white. `brand/build-icons.py` builds all of them from `brand/glyphs.json`; run it with `--font Inter-SemiBold.ttf` to re-read the outlines.
+The product icon outlines use Inter 600 (SemiBold). The letters are outlines taken from Inter 4.1 (SIL Open Font License 1.1) with the font's own kerning plus 0.02em tracking, so no icon needs the font installed. Every icon is black and white. `brand/build-icons.py` builds all of them from `brand/glyphs.json`; run it with `--font Inter-SemiBold.ttf` to re-read the outlines.
 
 | Where | File | Mark |
 | --- | --- | --- |

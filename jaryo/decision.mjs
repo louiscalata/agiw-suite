@@ -1,7 +1,7 @@
-/** Owner decision, 2026-11-12. Change only with a new recorded owner decision. */
+/** Recorded design choice. Update only with a reviewed design change. */
 export const CHOICE_FILE = {
-  "name": "jaryo-lab-choices.json",
-  "sha256": "6490e5b15b624b82703d2ce897054c2e9a40f6c8dcc5d389de45e86d7004be2d"
+  "name": "jaryo/choices.json",
+  "sha256": "e902c3e4312026b8b58708f782f4b7959cbe75af4fdb93ef9d17553aca29b1ce"
 };
 export const CHOSEN = {
   "F01": "F01.01",
@@ -25,8 +25,7 @@ export const CHOSEN = {
 export const OVERRIDES = {
   "F17": {
     "choice": "F17.01",
-    "date": "2026-11-12",
-    "reason": "owner selected Copper, superseding booklet red",
+    "reason": "selected Copper for the web accent",
     "light": "#C47A3A",
     "dark": "#C47A3A",
     "forcedColors": "system colors (unchanged)",

@@ -21,7 +21,7 @@ function harness(map = null, clock = Date) {
     setAttribute(key, value) { this.attributes[key] = String(value); }
     addEventListener(name, callback) { this[name] = callback; }
   }
-  const elements = Object.fromEntries(['map', 'tunnel', 'detail', 'detailTitle', 'detailFacts'].map(id => [id, new Element()]));
+  const elements = Object.fromEntries(['map', 'tunnel', 'detail', 'detailTitle', 'detailFacts', 'suiteNav'].map(id => [id, new Element()]));
   let listener;
   const starts = [];
   const state = (inference, error = null) => ({inference, inferenceStatus: {error}});
@@ -43,6 +43,17 @@ test('the map requests the shared inference feed once without its own transport'
   assert.equal(h.starts.length, 1);
   assert.equal(h.starts[0].inference, true);
   assert.equal(h.elements.tunnel.textContent, 'Monitor feed unavailable');
+});
+
+test('the Map links to Suite only when the observer serves the page', () => {
+  const html = readFileSync(new URL('./web/monitor.html', import.meta.url), 'utf8');
+  const map = documentAt(Date.now()), h = harness();
+  assert.equal(h.elements.suiteNav.hidden, true);
+  h.publish(map);
+  assert.equal(h.elements.suiteNav.hidden, true, 'Windows does not advertise the Suite page');
+  h.publish({...map, suitePageAvailable: true});
+  assert.equal(h.elements.suiteNav.hidden, false, 'the Mac observer advertises the Suite page');
+  assert.match(html, /<a href="\/suite" id="suiteNav" hidden>/);
 });
 
 test('a feed failure retains fresh endpoint facts and reports the unavailable feed', () => {

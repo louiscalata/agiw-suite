@@ -1,4 +1,4 @@
-"""Strict local mode stays honest: hosted TypeSafe Jev evidence never rides a strict-local route (LOU-41)."""
+"""Strict local routes exclude hosted TypeSafe Jev evidence."""
 
 import itertools
 import unittest

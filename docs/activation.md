@@ -1,6 +1,6 @@
 # Activate AGIW Suite
 
-Start with the [1.1.1 (15) Apple-silicon download](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.1). Its local control routes require a per-launch capability. The app is Developer ID signed and has no Apple notarization ticket. This guide covers the GitHub edition. The Mac App Store edition has separate menus, runtime packaging and acceptance requirements.
+Start with the [1.1.1 (15) Apple-silicon download](../README.md#install-the-mac-app). Its local control routes require a per-launch capability. The app is Developer ID signed and has no Apple notarization ticket. This guide covers the GitHub edition. The Mac App Store edition has separate menus, runtime packaging and acceptance requirements.
 
 The dashboard window opens **Overview** with the Fleet ledger. The compact popover opens `/monitor`; use **Overview** to reach the ledger and **Components** for component checks. A standalone browser preview has observation access only.
 
@@ -10,7 +10,7 @@ The dashboard window opens **Overview** with the Fleet ledger. The compact popov
 
 1. Download and verify the DMG using the [installation guide](../README.md#install-the-mac-app).
 2. Make sure Python 3.9+ is executable at `/opt/homebrew/bin/python3`, `/usr/local/bin/python3` or `/usr/bin/python3`. The GitHub app uses an external interpreter.
-3. Open the DMG, quit an existing Monitor edition, and copy **Inference Monitor.app** to Applications. Read the [release's Gatekeeper note](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.1) before opening the app.
+3. Open the DMG, quit an existing Monitor edition, and copy **Inference Monitor.app** to Applications. Read the [Gatekeeper note](../README.md#install-the-mac-app) before opening the app.
 4. Click its **chip icon in the Mac menu bar** to open the compact monitor. Right-click that icon and choose **Open Dashboard Window** for the full view. This is a menu-bar app; no Dock icon is expected.
 5. Wait for the first reading. **LIVE · STREAM** or **LIVE · 1s** confirms a fresh observer feed. Select **This Mac** to inspect resources. Model cards can remain unavailable until you connect a model service.
 
@@ -39,18 +39,16 @@ Use **Unload** only for an eligible idle instance with zero queued work. Keep **
 
 1. Install **Node.js 22+ for Apple silicon** at `/opt/homebrew/bin/node` or `/usr/local/bin/node`. The native self-check verifies the runtime version and arm64 architecture when it runs.
 2. In AGIW, open **Browse → Nisi & optional components**.
-3. Confirm **Package integrity: Verified · public 0.3.3 payload**, then press **Run Nisi self-check**.
-4. Expect **Nisi 0.3.3 passed its fixed workflow self-check. No model was called.** The checked report requires `COMPLETED`, `reportStored: true` and `modelCalls: 0`.
+3. Confirm **Package integrity: Verified** for the bundled version, then press **Run Nisi self-check**. The 1.1.1 download bundles Nisi 0.3.2. This checkout bundles 0.3.3.
+4. Expect a pass for the bundled Nisi version with no model calls. The checked report requires `COMPLETED`, `reportStored: true` and `modelCalls: 0`.
 
 This checks the bundled engine and fixed offline example. It does not activate the external coding router or establish model inference. If Node is missing/incompatible, install the required runtime and run the check again; package integrity failure requires repairing the application payload.
 
 ## Run the local-only Nisi model pipeline
 
-For an actual model-backed example, use the public CLI from a source checkout. Configure two **different local language models** and a compatible local chat server with JSON-schema output support. Use models that fit your resource budget; Jev is not required.
+For an actual model-backed example, use the public CLI from the root of a source checkout. Configure two **different local language models** and a compatible local chat server with JSON-schema output support. Use models that fit your resource budget; Jev is not required.
 
 ```sh
-git clone https://github.com/louiscalata/agiw-suite.git
-cd agiw-suite
 python3 -B bundle_nisi.py --verify
 node vendor/nisi/package/bin/nisi.mjs --version
 node vendor/nisi/package/bin/nisi.mjs local-model \
@@ -74,14 +72,32 @@ No files, project prompts or model inventory are sent by this check. Nisi's offl
 
 The GitHub package includes observation/recovery adapters. It does **not install the external coding router, client integrations, Windows worker, models or their credentials**. On a fresh Mac, unknown/unbound routing is expected until those separately managed tools are installed and configured. There is no included command that installs the entire multi-machine development stack.
 
-In the v1.1.0 source, **Check readiness**, the **Model Tuning Tool** Run check and **PC LLM** submit recovery or headless POSTs. The native launcher leaves L2 closed: authenticated requests return HTTP 423 (`l2_closed`) with a read-only diagnosis and no executed steps, and the panel reports the rejection. A standalone `server.py` lacks the native control capability and returns HTTP 403 before the L2 check, even with `--l2-open`.
+Open **Readiness** to inspect cached observations. This action starts no
+diagnostic command, repair or model request. Open **Model tuning** to see
+**Diagnostics and repair** and the link to [recorded ECI rankings](eci-model-tuning.md).
+Opening either view only reads observations.
 
-Neither documented launch path enables these actions. The recovery and headless steps below describe conditional behavior: they require verified L2 handover, an observer started with `--l2-open` through a native launcher that supplies the control capability, and the separately configured owner launcher/router and worker contracts:
+The normal native launcher leaves L2 closed. An authenticated recovery or
+headless request returns HTTP 423 (`l2_closed`) with a read-only diagnosis. A
+standalone `server.py` lacks the native control capability and returns HTTP 403
+before the L2 check, even with `--l2-open`.
 
-1. Confirm the external owner programs and state are configured for this Mac account. If SMB recovery is needed, supply both settings in [Share recovery settings](advanced-configuration.md#share-recovery-settings); do not use Guest/Anonymous.
-2. In AGIW, press **Check readiness**. With those prerequisites met, the button can inspect and safely reconcile exact eligible pending records, then verify readiness. It does not submit a coding task or call a model. Read the returned steps if it reports **needs action**.
-3. Review the recovery scope before requesting repair: it can start a stopped local server, recover eligible Nisi records, reconcile worker state, remount a configured share and send one short Windows probe after its guards pass. The top-bar and inspector **Model tuning** buttons open the **AGIW x ECI Model Tuning Tool** without submitting repair. The tool links recorded ECI rankings at `/eci-tuning` and provides **Check and repair inference**; press **Run check** to confirm and start it. The old Fix inference / Fix Nisi Inference names and control IDs are deprecated aliases. `/api/inference/fix` remains an alias of `/api/eci-tuning/repair`, with all five scopes preserved. The panel's **What this does** explains the scope. Closing it or pressing Escape does not cancel the running repair.
-4. Submit a development task through the separately configured client/router. Then inspect **Activity**, **Nisi Inference** and **Windows PC** for fresh run/job evidence. Idle readiness is not proof that a task has run.
+Repair and headless execution require verified L2 handover, a native launcher
+that supplies the capability and starts the observer with `--l2-open`, and the
+separately configured owner programs and worker contracts. In that setup:
+
+1. Confirm the external programs and scripts are configured for the Mac account.
+   For a shared-folder problem, use the manual [share recovery settings](advanced-configuration.md#share-recovery-settings).
+2. In **Diagnostics and repair**, choose the local runtime, router and Windows
+   route, or Nisi Inference record. Use **Review repair…** and confirm the
+   selected scope. Depending on that scope, repair can start a stopped loopback
+   model API, reconcile eligible pending route records and send a guarded
+   Windows probe, or recover an eligible idle Nisi record. Closing the panel
+   leaves a running repair active. The old `/api/inference/fix` path is an
+   alias of `/api/eci-tuning/repair`. [Repair interface](architecture.md#9-local-http-interface)
+3. Submit development tasks through the separately configured client or router.
+   Inspect **Activity**, **Nisi Inference**, and **Windows PC** for observed run
+   or job evidence. Idle readiness indicates availability.
 
 Do not repeat a request merely because it timed out: an external job can still be pending. Follow the retained job/owner-state instructions. Parallel task scheduling belongs to the external router; the Monitor's HTTP concurrency is not a scheduler. [Recovery architecture](architecture.md#7-recovery-workers-and-parallel-work).
 
@@ -120,4 +136,4 @@ The script validates the signed app and refuses a conflicting launcher or alread
 | Route unknown / launcher unavailable | Install/configure the separately managed router tools. The bundled Nisi self-check cannot provision them. |
 | PC absent or stale | Check the independently managed worker, dispatcher and transport. A KVM is optional console access, not a replacement for the network route. |
 
-For a bug report, use [GitHub Issues](https://github.com/louiscalata/agiw-suite/issues) with sanitized steps and observed status. Keep keys, private hostnames and machine state out of public reports. [Open checks](status.md#open-checks) remain separate from these source-backed instructions.
+For a bug report, use [the repository's issue tracker](../CONTRIBUTING.md) with sanitized steps and observed status. Keep keys, private hostnames and machine state out of public reports. [Open checks](status.md#open-checks) remain separate from these source-backed instructions.

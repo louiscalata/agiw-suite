@@ -341,7 +341,7 @@ class ShippedConfigTests(RoutingBase):
 
     def test_only_the_10m_group_is_enabled_and_1m_is_disabled_with_the_note(self):
         cfg = fpc.load_routing(SHIPPED)
-        note = "billing unexplained (gpt-5.5 136 tokens payer=developer 2026-11-19)"
+        note = "Billing status has not been verified."
         for name in ("official_1M", "empirical_6.2"):
             self.assertTrue(cfg["groups"][name]["disabled"])
             self.assertEqual(cfg["groups"][name]["disabled_reason"], note)
@@ -362,7 +362,7 @@ class ShippedConfigTests(RoutingBase):
                     str(self.prompt), "--model", model, "--hard", "--no-reroute", "--dry-run", routing=routing
                 )
                 self.assertEqual(code, fpc.EXIT_BUDGET, (machine_id, model))
-                self.assertIn("billing unexplained", out["route"][0]["skipped"])
+                self.assertIn("Billing status has not been verified.", out["route"][0]["skipped"])
 
     def test_large_change_is_local_lanes_only(self):
         code, out = self.run_cli(

@@ -18,7 +18,7 @@ The collector reads `~/.config/agiw/remote-machines.json`, or the file selected 
 | Lane `label` | Display text with the same rules as machine labels. |
 | Lane `localPort` | Unique numeric integer from 1024 through 65535, excluding the protected ports below. Booleans and numeric strings are invalid. |
 | Lane `timeoutSeconds` | Optional finite positive number, at most 6 seconds; defaults to 1.5 seconds. Set a longer timeout explicitly for a known slow endpoint. |
-| Lane `contextTokens` | Optional nonnegative integer. Preserved unchanged in the lane record. The monitor does not act on it. The [check-job engine](eci-check-jobs.md#lane-context), which the monitor does not run yet, refuses a check whose `max_tokens` is larger. |
+| Lane `contextTokens` | Optional nonnegative integer. Preserved unchanged in the lane record. The map displays registry data. The [check-job engine](eci-check-jobs.md#lane-context) refuses a check whose `max_tokens` exceeds this value. |
 | Lane `thinking` | Optional `"on"`, `"off"`, or `"unknown"`. Preserved unchanged in the lane record; no behavior consumes it yet. |
 | Machine or lane `speculative` | Optional object that opts a machine or lane into speculative decoding. Omitted or `"enabled": false` leaves a plain load. The feature is off unless `enabled` is true. See [Speculative decoding opt-in](#speculative-decoding-opt-in). |
 
@@ -73,17 +73,9 @@ A lane `speculative` object replaces the machine object entirely. There is no fi
 
 Do not put measured host names, loopback service ports that identify a live machine, or model catalog identifiers in the registry checked into this repository. The [example registry](remote-machines.example.json) shows only `"enabled": false` placeholders.
 
-### Per-machine policy (19 November 2026)
+### Measurement requirements
 
-These are operator trial results, not a speedup claim for the downloadable application. Live launchers stay outside the suite; the registry only records the opt-in.
-
-| Machine class | Opt-in | Result | Policy |
-| --- | --- | --- | --- |
-| Apple silicon workstation | Measured, may stay enabled | About 13.6 → 19.4 tokens/s, 42–62% draft acceptance; a 4096-token official test fell from 286.6 s to 132.6 s | Leave enabled after that passing trial |
-| Intel Mac workstation | Tried and reverted | About 0.685 → 0.050 tokens/s, 0% acceptance (8 drafted, 0 accepted). Generation also stopped almost immediately, so wall time is not a speedup | Keep `"enabled": false`. Do not re-enable unless a later trial is clearly faster |
-| Windows workstation | Not yet measured | Trial still pending | Keep off until a passing live trial. If enabled later, prefer a CPU draft so the draft does not compete with a target that already fills the GPU |
-
-Receipts must not include host paths or raw logs. Tokens/s, acceptance, and the fallback reason are the public evidence fields.
+Speculative decoding remains off by default. Enable it only after a repeatable measurement on the target machine shows a benefit for the intended workload. Keep measured host names, local paths, raw logs, and private runtime details out of the checked-in registry and published reports. See [the comparison protocol](performance.md#protocol-for-a-fair-comparison) for how to measure results.
 
 ## Packaging and validation boundaries
 

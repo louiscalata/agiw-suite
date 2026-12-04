@@ -1,5 +1,5 @@
 // Strict local mode stays honest in the pilot route check: hosted TypeSafe Jev
-// evidence or labels never pass as a strict-local route (LOU-41).
+// evidence or labels never pass as a strict-local route.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {checkRoute} from './preview-pilot/fleet-route.mjs';

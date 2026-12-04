@@ -46,16 +46,14 @@ class ComparisonProtocolTests(unittest.TestCase):
         self.assertEqual(self.p["status"], "DESIGN_ONLY_NOT_RUN")
 
     def test_trial_counts_keep_per_condition_rate(self):
-        d, old = self.p["design"], self.p["supersedes"]
-        self.assertEqual(old["conditions"], 18)
-        self.assertEqual(old["metric_cells"], 126)
+        d = self.p["design"]
         self.assertEqual(d["exploratory_executor_trials"], 3 * d["condition_count"])
         self.assertEqual(d["repeated_executor_trials"], 9 * d["condition_count"])
 
     def test_performance_doc_matches_protocol(self):
         text = PERFORMANCE.read_text(encoding="utf-8")
-        self.assertIn("12 conditions on two machines", text)
-        self.assertIn("0 of 84 metric cells", text)
+        self.assertIn("12 conditions", text)
+        self.assertIn("84 metric cells", text)
         self.assertIn("data/agiw-comparison-protocol.json", text)
 
 

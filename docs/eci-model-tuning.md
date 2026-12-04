@@ -3,71 +3,25 @@
 Use recorded ECI evidence to inspect model results and explicit comparison barriers.
 Recommendations remain NOT_COMPUTED without a target profile and validated selection rule. The tool runs offline from a source checkout with Python 3.9+ and
 the standard library. The Overview's **Model tuning** link opens a read-only page
-at `/eci-tuning`. This source feature is not in the signed 1.0.0 download.
+at `/eci-tuning`. The 1.1.1 Mac download bundles the tuning tool.
+The CLI examples below use a source checkout.
 
-## Recorded evidence · 10 November 2026
+## Choose a dataset
 
-The bundled catalog records one computed baseline local ECI of **105.38**, with
-**90% CI 94.31–115.14**. This dated observation does not establish an overall
-winner or a route for a target machine. The bundled policy has null models and
-status NOT_COMPUTED for general, reasoning and coding. Task-specific routing
-outcomes are NOT_MEASURED; benchmark scoring is not a deployed routing test.
+The bundled `eci_tuning_catalog.json` is a reviewed example with separate
+baseline and pipeline-configured score views. It also contains pending scores.
+To combine inputs for the Model tuning page, run:
 
-The baseline is a local partial four-component scoring protocol. ARC and
-Winogrande use generated choices; Winogrande uses labeled XL validation because
-test labels are unavailable. GSM8K uses a capped 1024-token rerun; its twelve
-truncated completions were scored wrong. GPQA diamond is NOT_RUN because of the
-dataset gate. “Epoch-comparable” identifies this baseline class and does not
-claim exact official harness parity or completely untuned generation.
+```sh
+python3 -B -m eci_tuning ingest eci_tuning_catalog.json results.json \
+  --output /path/to/dataset/dataset.json
+```
 
-The same completions with pipeline-configured lenient extraction have ECI
-**108.59 [98.29, 118.43]**. This is a separate, non-comparable scoring view and
-cannot establish a default route. Its 90% CI overlaps the baseline; no clean
-improvement is established. Published Epoch **111.24 [105.25, 116.30]** belongs to
-a different artifact and component set. That figure is reference context only;
-it is not imported as this local artifact's score.
-
-**Bonsai Q2_0** and **Mac Muse Glimmer Q4_K_M** remain NOT_COMPUTED.
-**LFM3 1.7B** remains NOT_RUN in the snapshot after the earlier backend reported
-an unsupported architecture; a newer-backend run was pending. These labels are
-dated score evidence, not current process or installed-model observations.
-Glimmer's informal/withheld inspect accuracy is not admitted as a component score.
-
-## Measured evidence folder · 15 November 2026
-
-`eci_tuning_data/` is a normalized v1 dataset folder. It holds every run in the
-bundled catalog, unchanged, plus measured Mac results for Muse Glimmer 30B
-Q4_K_M. It was built with the suite's own ingest:
-`python3 -B -m eci_tuning ingest eci_tuning_catalog.json <measured input> --output eci_tuning_data/dataset.json`.
-The bundled catalog keeps its 10 November snapshot. To show the folder on
-`/eci-tuning`, set `AGIW_ECI_TUNING_DATASET_DIR` to the folder's absolute path in
-the observer's environment. The configured folder replaces the bundled view
-rather than adding to it. That is why it includes the catalog runs: with the
-variable set, the computed catalog ECIs (PC Llama 3.1 8B: 105.38 baseline,
-108.59 pipeline-configured) and the pending catalog runs still show. Its `as_of`
-is null because its two sources carry different dates (10 and 15 November).
-
-- `mac-glimmer-pipecfg2`: three full pipeline-configured components on the Mac
-  (Winogrande 0.852, ARC 0.957, GSM8K 0.960; N 1267, 1172 and 1319). These use
-  predeclared local protocol deviations and are not Epoch-official. ECI is
-  NOT_COMPUTED: only Winogrande is inside the 0.1–0.9 normalized band, and the
-  fit needs at least four informative components.
-- One fast check (20 ARC and 20 GSM8K items, 40/40 correct). This is screening,
-  not ECI. With no verified baseline, the comparison is INCONCLUSIVE.
-
-`eci_tuning_data/receipts.json` records each measurement: command, machine,
-requested and served model, model file and SHA-256, dataset id and SHA-256, N,
-seed, wall time and tokens/s. Labels that no receipt records carry a `*_basis`
-field: the machine name is as stated by the operator, quant and backend version
-come from the file and binary names, and scorer ids are mapped to the suite's
-scorer vocabulary. Binding works at three levels. Each number in a measured run
-is bound field by field to a receipt value. Each catalog run is bound as a whole
-record to `eci_tuning_catalog.json` at a recorded SHA-256. The fast-check record
-is bound as a whole by `record_id`; its main counts and identity fields are also
-compared with the receipt. `test_eci_measured_data.py` fails when a measured
-number has no matching receipt, a catalog run differs from the catalog, the
-catalog file changes (rebuild the folder then), or the folder no longer
-validates against the schema. None of this is an improvement or release claim.
+Set `AGIW_ECI_TUNING_DATASET_DIR` to that folder's absolute path in the observer's
+environment. A configured dataset replaces the bundled view. Include the catalog
+in the ingest command if you want its records in the combined dataset. Preserve
+comparability and provenance when merging sources. Fast checks remain screening
+evidence and do not produce ECI scores.
 
 ## Source checkout commands
 
@@ -134,7 +88,7 @@ Adapters accept:
 - `extra_scores` JSON lists using `model_id`, `benchmark`, `raw_score`, status,
   n/stderr and host. Only components marked OK are admitted for ranking.
 - The parallel analysis job's `data/items.jsonl` and `data/runs.csv`, aligned with
-  its `schema.md` read on 10 November 2026. Its `configuration_label` maps baseline
+  its `schema.md`. Its `configuration_label` maps baseline
   and pipeline-configured classes; `mem_bytes`/`gpu_mem_bytes` map to memory
   fields. Execution OK/PARTIAL becomes ECI NOT_COMPUTED while source status is
   retained. Failed, partial, NOT_RUN and withheld aggregates never enter
@@ -304,11 +258,10 @@ the same inference.
 The source label keeps the evidence `as_of` date separate from `ingested_at`.
 An ingestion timestamp cannot establish when a result was measured. Missing
 snapshot dates are shown as unknown. Set the dataset environment variable in
-the environment of the observer process. For a login-agent-started app, place
-`AGIW_ECI_TUNING_DATASET_DIR` in that LaunchAgent's `EnvironmentVariables` and
-restart it through the normal owner-managed procedure; setting it in an unrelated
-terminal does not change an already running app. This feature does not edit or
-reload the LaunchAgent.
+the environment of the observer process. A login-started app gets
+`AGIW_ECI_TUNING_DATASET_DIR` from its LaunchAgent. Follow [the login dataset
+setup](advanced-configuration.md#eci-tuning-dataset-for-a-login-started-app) to
+set or change it at installation time.
 
 ## Policy application and integration boundary
 
@@ -336,7 +289,7 @@ hook. Existing machine admission and model availability checks still apply.
 Nisi's Mac author/reviewer hook remains **NOT_APPLIED**, with null defaults.
 It requires **two distinct LLMs already resident in Mac LM Studio**, as documented
 in [advanced configuration](advanced-configuration.md#resident-model-budget).
-The PC Llama artifact is never assigned to those roles.
+A PC route applies only to the PC target profile.
 
 Recorded evaluation at `/eci-tuning` is separate from Diagnostics and repair.
 Opening diagnostics reads cached observations and starts no repair. Choose one

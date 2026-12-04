@@ -2,6 +2,14 @@
 
 The Suite Monitor is a local, read-only view of configured machine lanes and local tool metadata. Its JSON contract is shared by `GET /api/suite`, `python3 -B suite_monitor.py --once --json`, and the `/suite` page.
 
+## Map navigation
+
+A successful Mac `GET /api/inference` response includes
+`"suitePageAvailable": true`. The Map shows the **Suite** link when it receives
+that field. The link starts hidden while the collector is starting, even though
+the Mac observer already serves `/suite`. The Windows observer omits the field
+and leaves the link hidden. It does not serve the Suite page, assets, or API.
+
 ## Schema
 
 The schema identifier is `agiw-suite-monitor/1`. A response contains `generated_at`, `lanes`, `pipeline`, and `errors`. Each lane has a stable `id`, `kind` (`local`, `frontier`, `agent`, or `tool`), `tier`, generic `machine`, optional `model`, `state`, `reason`, `observed_at`, `age_s`, `metrics`, `rate_limit`, `usage`, and `recent` records. State is `up`, `degraded`, `down`, `rate_limited`, `idle`, `unavailable`, or `unknown`. Missing readings remain null or unknown. `unavailable` means no caller is configured on this machine and is distinct from measured `down`.

@@ -6,7 +6,7 @@ folder, the sample sets, the allowed registry lanes and the wall budget. The
 gate is not in the config: it is ``lambda: False`` here, so submit, resume and
 start refuse with ``gate_closed``. The observer gets the three read-only routes
 and nothing else. This module opens no socket, starts no thread and contacts no
-lane. See ``docs/eci-check-jobs.md``.
+lane.
 """
 
 import json
