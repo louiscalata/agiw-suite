@@ -12,7 +12,9 @@ import unittest
 import urllib.error
 import urllib.request
 from contextlib import redirect_stderr
+from http.client import HTTPResponse
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from agiw import orchestrator_mcp as om
@@ -636,6 +638,57 @@ class HttpTransportTestCase(unittest.TestCase):
 
                 request.shutdown.assert_called_once_with(socket.SHUT_RDWR)
                 dispatch.assert_not_called()
+
+    def test_read_deadline_is_disarmed_before_tool_execution(self) -> None:
+        body = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}}'
+        headers = b"POST /mcp HTTP/1.0\r\nAuthorization: Bearer test-token\r\nContent-Length: %d\r\n\r\n" % len(body)
+        tool_result = {"isError": False}
+        orchestrator = mock.Mock(spec=om.Orchestrator)
+        with (
+            mock.patch.object(om.threading, "Timer") as watchdog,
+            om.make_http_server(self.config, orchestrator) as server,
+            redirect_stderr(io.StringIO()),
+        ):
+
+            def call_tool(_name, _arguments):
+                watchdog.return_value.start.assert_called_once_with()
+                # Reach the deadline while the tool is still executing.
+                if not watchdog.return_value.cancel.called:
+                    watchdog.call_args.args[1]()
+                return tool_result
+
+            orchestrator.call_tool.side_effect = call_tool
+            client, request = socket.socketpair()
+            with client, request:
+                client.settimeout(1)
+                client.sendall(headers + body)
+                server.finish_request(request, ("127.0.0.1", 12345))
+                with HTTPResponse(client) as response:
+                    response.begin()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.load(response), {"jsonrpc": "2.0", "id": 1, "result": tool_result})
+
+        orchestrator.call_tool.assert_called_once_with("status", {})
+
+    def test_handler_sets_one_second_socket_timeout(self) -> None:
+        request = mock.Mock()
+        request.makefile.return_value = io.BytesIO()
+        with mock.patch.object(om.threading, "Timer"), om.make_http_server(self.config) as server:
+            server.finish_request(request, ("127.0.0.1", 12345))
+
+        request.settimeout.assert_called_once_with(1.0)
+
+    def test_access_log_repr_quotes_and_truncates_each_field(self) -> None:
+        command = "M\n" + "c" * 14
+        path = "/\t" + "p" * 158
+        status = "2\r" + "s" * 38
+        fields = SimpleNamespace(command=command + "discarded", path=path + "discarded")
+        handler = om._handler_class(mock.Mock(spec=om.Orchestrator), "test-token", ())
+
+        with redirect_stderr(io.StringIO()) as stderr:
+            handler.log_message(fields, "%s %s", "request line", status + "discarded")
+
+        self.assertEqual(stderr.getvalue(), f"{command!r} {path!r} {status!r}\n")
 
     def test_response_disconnects_do_not_log_tracebacks(self) -> None:
         for error in (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
