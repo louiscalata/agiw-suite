@@ -1384,6 +1384,8 @@ def main():
                              'lanes and budget; serves the read-only check-job routes with the '
                              'submission gate closed (default: none)')
     args = parser.parse_args()
+    if args.config is not None and not args.config.exists():
+        parser.error('--config file does not exist')
     store = SnapshotStore()
     owner_options = {'l2_open': True} if args.l2_open else {}
     capability = read_native_capability(args.parent_pid)
