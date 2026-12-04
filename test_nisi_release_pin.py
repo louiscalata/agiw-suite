@@ -144,8 +144,8 @@ class NisiReleasePinTests(unittest.TestCase):
         self.assertIn("contents: read", text)
         self.assertNotIn("secrets.", text)
         self.assertNotRegex(text, r":\s*write\b")
-        self.assertIn("actions/checkout@v7.0.1", text)
-        self.assertIn("actions/setup-python@v7.0.0", text)
+        self.assertRegex(text, r"actions/checkout@[0-9a-f]{40} # v7\.0\.1\n")
+        self.assertRegex(text, r"actions/setup-python@[0-9a-f]{40} # v7\.0\.0\n")
         self.assertIn("persist-credentials: false", text)
         self.assertIn("python3 -B nisi_release_pin.py", text)
 

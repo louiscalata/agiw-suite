@@ -1297,6 +1297,18 @@ class EndToEnd(unittest.TestCase):
                     conn.close()
 
 
+class ResponseDisconnectTests(unittest.TestCase):
+    def test_reply_handles_disconnects_in_headers_and_body(self):
+        for error in (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            for writes in ((error(),), (None, error())):
+                with self.subTest(error=error, writes=len(writes)):
+                    request = mock.Mock()
+                    request.makefile.return_value = io.BytesIO(b"GET /api/health HTTP/1.0\r\nHost: localhost:12345\r\n\r\n")
+                    request.sendall.side_effect = writes
+                    observer_server.Handler(request, ("127.0.0.1", 12345), mock.Mock(server_address=("127.0.0.1", 12345)))
+                    self.assertEqual(request.sendall.call_count, len(writes))
+
+
 class PostBodyRequests(unittest.TestCase):
     """Rejected POSTs still return readable responses for segmented request bodies."""
 
