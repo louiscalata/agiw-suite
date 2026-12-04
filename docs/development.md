@@ -36,4 +36,4 @@ Report each command's actual result and skip count. Router-fixture skips do not 
 
 ## Distribution boundary
 
-The installable Mac app is 1.0.0 (build 7). Later versions in this repository are source only. `build.sh` installs a local app, and `package-release.sh` creates a local candidate; neither is a routine source check. Do not treat either command as a published or notarized release.
+Published Mac downloads are listed in [release status](status.md#release-status). `build.sh` installs a local app, and `package-release.sh` creates a local candidate. Run the source checks above for routine verification.

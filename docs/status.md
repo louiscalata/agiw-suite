@@ -1,13 +1,12 @@
 # Status
 
-What the AGIW Suite download and the source each cover, how the two machines connect, and which checks are still open. For the evidence trail, see the [roadmap](../roadmap.md).
+What the AGIW Suite download and the source each cover, how the two machines connect, and which checks are still open. For maintenance priorities, see the [roadmap](../roadmap.md).
 
 ## Release status
 
 - **Latest download:** [1.1.1 (build 15)](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.1), an Apple-silicon DMG built from `54479a1`. It is Developer ID signed, has no Apple notarization ticket, and is published on GitHub only. There is no Mac App Store release.
 - **Older download:** 1.0.0 (build 7) was Developer ID signed and notarized. Its local control routes have a known authentication issue described in [Security](../SECURITY.md). The 1.1.1 download includes the per-launch capability fix.
 - **Other tags:** v1.1.0 is source only. The tags `v1.0.0-macos-rc.2` and `v1.0.0-macos-rc.1` remain after their release pages were withdrawn. The tag `v1.0.0-source-preview.1` marks the earlier source preview.
-- **Commit ids:** the roadmap records source changes and acceptance limits for this checkout.
 
 ## Source status
 
@@ -38,7 +37,7 @@ flowchart TD
 
 Arrows mean "depends on"; dashed arrows mark optional dependencies.
 
-Windows and two-machine coordination are in development. Simultaneous two-machine rate and speedup are **NOT MEASURED**. Windows and two-machine coordination remain source-preview work.
+Windows and two-machine coordination remain source-preview work. Simultaneous two-machine rate and speedup are **NOT MEASURED**.
 
 ## Open checks
 
@@ -52,4 +51,4 @@ For 1.1.1, notarization, a quarantined clean-Mac first install, and complete nat
 | **Clean-Mac install** | **NOT_RUN.** |
 | **Forced colors** | Ubuntu CI emulates `forced-colors: active` in Chromium on `/` and `/monitor`, in light and dark. Windows High Contrast on hardware: NOT_RUN. |
 
-The Jev probe tests connectivity only. It does not establish native setup acceptance, live task routing or provider model identity. The [roadmap](../roadmap.md) records compiled source, package provenance and remaining acceptance work.
+The Jev probe tests connectivity only. It does not establish native setup acceptance, live task routing or provider model identity.

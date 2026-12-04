@@ -25,7 +25,6 @@ export const CHOSEN = {
 export const OVERRIDES = {
   "F17": {
     "choice": "F17.01",
-    "date": "2026-12-03",
     "reason": "selected Copper for the web accent",
     "light": "#C47A3A",
     "dark": "#C47A3A",

@@ -21,12 +21,12 @@ test('all 17 source choices and the F17 override are exact',()=>{
   assert.equal(Object.keys(CHOSEN).length,17);
   assert.deepEqual(tokens.ownerOverrides,OVERRIDES);
   assert.equal(tokens.chosenFamilyIds.F17,'F17.01');
-  assert.equal(tokens.ownerOverrides.F17.date,'2026-12-03');
+  assert.equal(Object.hasOwn(tokens.ownerOverrides.F17, 'date'), false);
   assert.equal(tokens.ownerOverrides.F17.reason,'selected Copper for the web accent');
 });
 for (const [name,mutate] of [
   ['choice ID',t=>t.chosenFamilyIds.F08='F08.01'],
-  ['override date',t=>t.ownerOverrides.F17.date='2026-11-11'],
+  ['override provenance',t=>t.ownerOverrides.F17.date='fixture date'],
   ['accent drift',t=>t.palette.dark.accent_identity='#C21A27'],
   ['surface',t=>t.palette.dark.surface='#181E20'],
   ['thumb bar',t=>t.interaction.thumbBar='40px'],

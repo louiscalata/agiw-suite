@@ -2,7 +2,7 @@
 
 AGIW Suite's application is **Inference Monitor**: a Swift menu-bar shell, a local Python observer and bundled web views. In this source the dashboard window opens the Overview at `/`, and the compact menu-bar popover opens `/monitor`. Both views show observations from the local feed. Public **Nisi 0.3.3** is included; the hosted **Jev connection check** is optional.
 
-The installable Mac app is version 1.0.0 (build 7). This repository contains later source only; building it does not reproduce or update the installable app. Windows and Android are source previews.
+The Mac app downloads are listed in [release status](status.md#release-status). Building this checkout creates a local build. Windows and Android are source previews.
 
 [Project status](status.md) · [Activate the suite](activation.md) · [Run from source](development.md#run-the-local-observer) · [Configuration](advanced-configuration.md) · [Security](../SECURITY.md)
 
@@ -332,4 +332,4 @@ The release packager freezes its source/resource inputs, checks hashes and compi
 
 See [development](development.md#source-checks) and [CI configuration](../.github/workflows/source-checks.yml) for actual commands. Isolated CI explicitly skips 45 tests requiring state writers from the separate router project. Fixtures and typechecks do not establish live provider/worker behavior.
 
-Build 7 has recorded exact-source CI, notarization, signature/Gatekeeper, extraction and installation-parity results. Its native offline Nisi check passed with zero model calls; one authorized fixed hosted Jev check returned `connected`. Complete native rendering/animation, quarantined clean-Mac first installation and Jev Cancel/reopen/save/remove remain open. The [canonical roadmap](../roadmap.md) records those limits and release hashes.
+Build 7 has recorded exact-source CI, notarization, signature/Gatekeeper, extraction and installation-parity results. Its native offline Nisi check passed with zero model calls; one authorized fixed hosted Jev check returned `connected`. See [open checks](status.md#open-checks) for the current limits.

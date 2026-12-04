@@ -2,7 +2,7 @@ import {formatTokens,summarizeReportedCalls} from '/usage-format.mjs';
 import {onlineCodeModeView,routeQueueRows,nisiV02View,fixNisiStepsView,nisiRecoveryView,fixNisiEvidence,fixNisiMessage} from '/online-code-mode.mjs';
 import {constellationLayout,fitGraph,prioritizeRuntimeModels,runtimeModelRoster,CORE_MODEL_IDS,hasAdvertisedWindowsWorker,afmView,jevView,modelStarSize,windowsJobsView,windowsJobsEvidence,windowsLaneView,windowsLaneActivitySummary,resolveLabelCollisions,clampCamera,nextNodeInDirection,reviewConsistencyView,headlessSwitchView,activityFeed,vitalsView,windowsLaneRows,nodeCaptionLayout,windowsMacCaptionShift,macGpuView,localCallersView,laneSpeeds,speedsText,jobFlags,activitySummary,pcGpuView,orbWebKey,orbWebLayout,orbWebActivity,orbWebPluck,orbWebPathsAt,orbWebFlashPath,pluckOffsets,createWebMotion,edgeCurvePath,webGlows,glowRadius,memoryView,memoryBannerView,memoryDismissal,memoryHoldAt,memoryAnnouncement,routeQueuedWords,macPeerView,macReportView,windowsMacListEntries,windowsMapListEntries,friendlyModelName,agiwPeersRows,windowsSharePublishRow,pcAdaptersView,newestRunsFirst,routeReviewCounts,pcReportView,machineStatusView,registryMachineRows,registryMachineView,registryModelName,registryMapLayout} from '/map-layout.mjs';
 import {modelControlView,submitModelControl,MODEL_CONTROL_UNKNOWN} from '/model-control-view.mjs';
-import {createMonitorDesk, nodeInMonitor, moveMonitorTab, initialMonitorId, activityEvidence, runEvidence, historicalAcceptance} from '/monitor-tabs.mjs';
+import {createMonitorDesk, nodeInMonitor, moveMonitorTab, initialMonitorId, activityEvidence, runEvidence} from '/monitor-tabs.mjs';
 import {paintMonitorChrome} from '/monitor-board.mjs';
 import {fleetState,fleetMachines,fleetLanes,fleetSummary,fleetWord,fleetAge,fleetMachineCoverage,recordedCheckSummary} from '/fleet-state.mjs';
 import {getMonitorStore} from '/monitor-store.mjs';
@@ -47,7 +47,7 @@ function reviewOnlineCodeAction(action){
   if(snapshot?.host!=='mac'||onlineCodeActionPosting||['running','uncertain'].includes(onlineCodeActionStatus?.status))return;
   const scopes={
     local:{target:'This Mac · LM Studio loopback API',effects:'May start a stopped local model API. Preserves loaded models; no model generation is requested.'},
-    route:{target:'Shared router records and Windows model worker',effects:'May reconcile exact pending records, archive an eligible preflight refusal and write a readiness receipt. Sends one short Windows model request only after the owner and idle guards pass. configured share recovery remains manual.'},
+    route:{target:'Shared router records and Windows model worker',effects:'May reconcile exact pending records, archive an eligible preflight refusal and write a readiness receipt. Sends one short Windows model request only after the owner and idle guards pass. Shared-folder recovery remains manual.'},
     nisi:{target:'This Mac · Nisi Inference pending call record',effects:'May recover an eligible stale call record through the launcher after proving it idle, and append the fix journal. Inspects pair and Jev evidence; no model inference is requested.'}
   };
   const scope=action.startsWith('fix-')?action.slice(4):null;
@@ -734,10 +734,10 @@ function inspectorBody(n,body,{firstBuild=true}={}){if(n.registryLane||n.registr
     const box=tech();detailPairs(box,[['Shared route',p.status],['Unresolved run',recoveryKnown?p.runId||'None recorded':'Unknown'],['Checkpoint',p.stage],['Recovery marker',recoveryKnown?(p.recoveryRequired?'Present':'Not observed'):'Unknown'],...(recovery.needed?[['Pending record age',recovery.age||'Not reported'],['Pending record owner',recovery.owner||'Not reported']]:[]),['Nisi',comp('nisi')?`${comp('nisi').state} · ${comp('nisi').detail}`:'Unknown'],['Jev',comp('jev')?`${comp('jev').state} · ${comp('jev').detail}`:'Unknown']]);box.append(el('p','detail-note',recovery.needed&&snapshot.host==='mac'?'This observer reads their recorded evidence and does not invoke them. Diagnostics opens cached observations; a repair needs a separate review and confirmation.':'This observer reads their recorded evidence and does not invoke them.'));return'runs';}
   if(snapshot?.host==='windows'&&(n.kind==='mac-peer'||n.kind==='mac-model')){const peer=macPeerView(snapshot?.macPeer,{feedFresh:fresh(),snapshotAge:Math.max(0,sampleAge())});
     const modelReportedLoaded=n.kind==='mac-model'&&peer.loaded.some(m=>m.id===n.macModel.id);
-    panelSummary(body,peer.linked?'muted':peer.reachable?'ok':peer.state==='unreachable'?'warn':'muted',peer.linked?'Mac reported through configured share (unverified)':peer.reachable?'Mac answering on the LAN':peer.state==='unreachable'?peer.failureTitle:'Mac presence unknown',
+    panelSummary(body,peer.linked?'muted':peer.reachable?'ok':peer.state==='unreachable'?'warn':'muted',peer.linked?'Mac reported through the shared folder (unverified)':peer.reachable?'Mac answering on the LAN':peer.state==='unreachable'?peer.failureTitle:'Mac presence unknown',
       n.kind==='mac-model'&&!modelReportedLoaded?`${n.macModel.id}: current residency is unknown. A fresh report listing this model as loaded is not available.`:peer.linked?n.kind==='mac-model'?`${n.macModel.id} was reported as loaded by the Mac's AGIW Suite through the shared folder. This does not verify LAN reachability or current activity.`:'A recent status report from the Mac is available in the shared folder. It does not verify a LAN connection or current model activity.':peer.reachable&&n.kind==='mac-model'?`${n.macModel.id} was listed as loaded by the Mac's LM Studio. A loaded model is not proof that it is generating.`:peer.reachable?"The Mac's LM Studio answered this PC's model listing. This is inventory only; it does not prove the Mac is generating.":peer.state==='unreachable'?peer.failureDetail:peer.presenceDetail);
     factTiles(body,[['Reachability',peer.rows[0][1]],['Round trip',peer.rows[2][1]],['Loaded',peer.loadedKnown?String(peer.loadedCount):'Unknown'],['Probe age',peer.rows[5][1]]]);
-    const peersPanel=el('div','panel-section');peersPanel.append(el('p','panel-label','AGIW instances on configured share'));detailPairs(peersPanel,[windowsSharePublishRow(snapshot?.sources,{feedFresh:liveNow(),snapshotAge:sampleAge()}),...agiwPeersRows(snapshot?.peers,{feedFresh:fresh(),snapshotAge:Math.max(0,sampleAge()),host:snapshot?.host,source:Array.isArray(snapshot?.sources)?snapshot.sources.find(s=>s.id==='agiw-peers'):null})]);body.append(peersPanel);
+    const peersPanel=el('div','panel-section');peersPanel.append(el('p','panel-label','AGIW instances in the shared folder'));detailPairs(peersPanel,[windowsSharePublishRow(snapshot?.sources,{feedFresh:liveNow(),snapshotAge:sampleAge()}),...agiwPeersRows(snapshot?.peers,{feedFresh:fresh(),snapshotAge:Math.max(0,sampleAge()),host:snapshot?.host,source:Array.isArray(snapshot?.sources)?snapshot.sources.find(s=>s.id==='agiw-peers'):null})]);body.append(peersPanel);
     const box=tech();detailPairs(box,[['Host','Mac presence'],...peer.rows,['Listed models',peer.models.length?peer.models.map(m=>`${m.id} (${m.state})`).join(', '):'None or unknown']]);
     box.append(el('p','detail-note',peer.linked?'Reported through a shared status file, which expires after 30 seconds. The file does not verify the Mac\'s LAN service.':peer.state==='unknown'?peer.presenceDetail:peer.reachable?'This earlier peer report records an LM Studio model-list answer from this PC. It is inventory only; this view does not send prompts.':'The Mac presence report lists inventory only; this view does not check the Mac over the LAN or send it prompts.'));return null;}
   if(n.kind==='windows-worker'){const worker=n.windowsWorker,jobs=n.windowsJobs||{inFlight:[],recent:[],lastVerified:null},last=jobs.lastVerified,lanes=n.windowsLanes,isFresh=fresh(),age=Math.max(0,sampleAge()),heartbeatAge=Number.isFinite(worker.ageSeconds)?worker.ageSeconds+age:null,heartbeatFresh=isFresh&&['advertised','degraded','stopped','unknown'].includes(worker.state)&&heartbeatAge!==null&&heartbeatAge>=0&&heartbeatAge<=60,advertised=n.workerAdvertised&&heartbeatFresh,condition=heartbeatFresh&&['degraded','stopped'].includes(worker.state)?worker.state:null,workerUnknown=heartbeatFresh&&worker.state==='unknown',jobFeedKnown=jobs.feedAvailable===true&&jobEvidence().current,liveJobFeedKnown=jobs.liveAvailable===true&&jobEvidence().inFlightComplete&&liveNow(),job=liveNow()&&jobEvidence().current&&jobs.running?jobs.inFlight[0]:null,modelIds=advertised&&Array.isArray(worker.modelsAdvertised)?worker.modelsAdvertised.join(', '):'Unknown';
@@ -897,7 +897,7 @@ function pcLiveRows(live,{feedFresh,snapshotAge}){
   // nothing, so the share path is titled an unsigned report and is never called live, and rates are "reported".
   if(!feedFresh||!live||!Array.isArray(live.models)||!['lan','share'].includes(live.via)||!Number.isFinite(live.ageSeconds)||live.ageSeconds<0||!Number.isFinite(snapshotAge)||snapshotAge<0)return null;
   const age=live.ageSeconds+snapshotAge;if(age<0||age>30)return null;
-  const via=live.via==='lan'?'paired LAN link, signed':'configured share files, unsigned';
+  const via=live.via==='lan'?'paired LAN link, signed':'shared-folder files, unsigned';
   const rows=live.models.slice(0,8).map(m=>[String(m.id),[m.loadedState==='loaded'?'Loaded':m.loadedState==='inactive'?'Not loaded':'Unknown',m.activity&&m.activity!=='unknown'?capital(m.activity):null,Number.isInteger(m.slotsTotal)?`${m.slotsBusy??'?'}/${m.slotsTotal} slots busy`:null,Number.isFinite(m.liveTokensPerSecond)?`${m.liveTokensPerSecond} tok/s reported`:null].filter(Boolean).join(' · ')]);
   // Every graphics adapter the PC reports (the AMD card too, which the worker heartbeat leaves out), inside the same
   // 30 s gate. A reading is whole-card load from every app, never a running model.
@@ -956,7 +956,7 @@ function renderFixResult({macOwner,action,state,active,fixAction}){
   list.replaceChildren(...plain.map(step=>{const li=el('li','fix-step'),mark=el('span','fix-step-mark',step.mark),copy=el('span','fix-step-copy');li.dataset.tone=step.tone;mark.setAttribute('aria-hidden','true');copy.append(el('strong',null,step.label),document.createTextNode(' '),el('span',null,step.text));li.append(mark,copy);return li;}));
   $('fixInferenceSteps').hidden=!lines.length;$('fixInferenceStepsLabel').textContent=`Check steps (${lines.length})`;$('fixInferenceStepRows').replaceChildren(...lines.map(value=>el('p','step-line',value)));
 }
-const fixScopeText=()=> 'Choose one repair target. Review its effects and duration before confirming; configured share recovery stays manual.';
+const fixScopeText=()=> 'Choose one repair target. Review its effects and duration before confirming. Shared-folder recovery stays manual.';
 function updateFixScopeNote(){const note=fixScopeText(),result=$('fixInferenceResult'),idle=result.dataset.scopeSummary==='true';$('fixScopeNote').textContent=note;$('fixScopeNote').hidden=idle;if(idle){const line=result.querySelector('p');if(line&&line.textContent!==note)line.textContent=note;}}
 // Diagnostics: what is not live, and why. Each row names its scope, a bounded code and the time of the evidence
 // it comes from. It reads only the current snapshot and the collector diagnostics already in hand: no request is made.
@@ -1240,14 +1240,7 @@ function appendRunEvidence(body,evidence){
   for(const call of evidence.calls)body.append(el('small',null,`${call.role||'Call'} · ${call.requestedModel?'requested '+call.requestedModel:call.recordedModel?'recorded model '+call.recordedModel:'requested unknown'} · served ${call.servedModel||'unknown'} · ${call.bound?'attempt-bound':'unattached'} · tokens ${call.totalTokens===null?'unknown':call.totalTokens}`));
   for(const phase of evidence.phases)body.append(el('small',null,`${phase.tool} ${phase.phase} · ${phase.word}${phase.detail?' · '+phase.detail:''}`));
 }
-function appendActivityHistory(panel){
-  let history=panel.querySelector('.activity-acceptance-history');
-  if(!history){
-    history=el('details','panel-more activity-acceptance-history');history.style.overflowWrap='anywhere';
-    history.append(el('summary',null,'Recorded historical evidence'));
-    history.append(el('p','detail-note','Historical evidence is separate from current observations. It does not establish current acceptance or block the selected run. Current acceptance is unknown without a matching receipt.'));
-    panel.append(history);
-  }
+function updateActivityCoverage(panel){
   let coverage=panel.querySelector('.activity-history-coverage');
   if(!coverage){coverage=el('p','detail-note activity-history-coverage');panel.append(coverage);}
   const evidence=activityEvidence(snapshot?.activity,{feedFresh:liveNow(),paused,now:Date.now()/1000});
@@ -1258,7 +1251,7 @@ let activityKeys=null;
 // Rows are rebuilt only when one enters, leaves or changes state; ages update in place, so keyboard
 // focus, a press in progress and the scroll position survive the once-a-second refresh.
 function renderActivity(compactFeed){const feed=activityPanelRows(compactFeed);const list=$('activityList'),key=JSON.stringify([activityHistoryComplete(),activityComplete(compactFeed),windowsJobsCurrent().liveAvailable,routesAvailable(),feed.map(r=>[r.key,r.state,Boolean(r.limitHit),Boolean(r.cancelRequested),r.runEvidence||null])]);renderActivitySummary(compactFeed);
-  if(list.dataset.key===key){appendActivityHistory($('activityDetails'));const rows=new Map([...list.children].map(li=>[li.dataset.key,li]));for(const row of feed){const small=rows.get(row.key)?.querySelector('small'),text=activityMeta(row);if(small&&small.textContent!==text)small.textContent=text;}return;}
+  if(list.dataset.key===key){updateActivityCoverage($('activityDetails'));const rows=new Map([...list.children].map(li=>[li.dataset.key,li]));for(const row of feed){const small=rows.get(row.key)?.querySelector('small'),text=activityMeta(row);if(small&&small.textContent!==text)small.textContent=text;}return;}
   // The panel section is the scroller (the list grows inside it), so its scroll position is the one kept.
   const scroller=$('activityDetails'),focused=document.activeElement,focusedKey=list.contains(focused)?focused?.closest('button')?.dataset.key:null,scroll=scroller.scrollTop;
   const added=activityKeys?feed.filter(row=>!activityKeys.has(row.key)):[];activityKeys=new Set(feed.map(row=>row.key));
@@ -1273,7 +1266,7 @@ function renderActivity(compactFeed){const feed=activityPanelRows(compactFeed);c
     body.append(title,el('small',null,activityMeta(row)));appendRunEvidence(body,row.runEvidence);const speeds=row.speeds||row.rate;if(speeds)body.append(el('small','activity-speeds',speeds));
     button.append(dot,body);button.addEventListener('click',()=>openActivityRow(row));li.append(button);list.append(li);}
   if(focusedKey)([...list.querySelectorAll('button')].find(b=>b.dataset.key===focusedKey)||$('activityDetails')).focus({preventScroll:true});
-  appendActivityHistory(scroller);
+  updateActivityCoverage(scroller);
   scroller.scrollTop=scroll;
   // The list itself is not a live region (it would re-read every row); only new rows are announced.
   if(added.length)$('activityAnnounce').textContent=`New activity: ${added.map(row=>`${activityWho(row)} → ${row.target}`).join('; ')}`;}

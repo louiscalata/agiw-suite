@@ -1,6 +1,6 @@
 # Activate AGIW Suite
 
-The installable Mac app is version 1.0.0 (build 7). Later versions in this repository are source only. The Mac app requires Apple silicon and macOS 13 or later. Model weights and model-serving software are separate.
+Install the published Mac app from the [project README](../README.md#install-the-mac-app). The Mac app requires Apple silicon and macOS 13 or later. Model weights and model-serving software are separate.
 
 ## Observe local models
 
@@ -19,4 +19,4 @@ Jev is an optional connectivity check that uses a key you provide. The key is st
 
 ## Source preview
 
-To run the observer from a source checkout, use [the development instructions](development.md). A standalone browser preview cannot perform control actions. Building this source does not reproduce the installable 1.0.0 app.
+To run the observer from a source checkout, use [the development instructions](development.md). A standalone browser preview cannot perform control actions. Use [release status](status.md#release-status) to identify the published builds.

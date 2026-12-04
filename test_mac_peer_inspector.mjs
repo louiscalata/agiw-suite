@@ -37,8 +37,8 @@ function inspector(macPeer, {kind = 'mac-peer', peers = [], sources, snapshotAge
 
 function publishingValue(body) {
   const panel = body.children.find(node => node.className === 'panel-section'
-    && node.children.some(child => child.textContent === 'AGIW instances on configured share'));
-  assert.ok(panel, 'the configured share section is rendered');
+    && node.children.some(child => child.textContent === 'AGIW instances in the shared folder'));
+  assert.ok(panel, 'the shared-folder section is rendered');
   const pairs = panel.children.find(node => node.tagName === 'dl');
   assert.ok(pairs, 'publishing is shown with the instance rows');
   const keys = pairs.children.filter(node => node.tagName === 'dt' && node.textContent === 'This PC');
@@ -69,7 +69,7 @@ function inspectorPair(body, label) {
 
 test('the Windows linked-peer inspector identifies a share report without a LAN answer or closed-server claim', () => {
   const body = inspector(linked);
-  assert.match(body.textContent, /Reported via configured share/);
+  assert.match(body.textContent, /Reported via the shared folder/);
   assert.match(body.textContent, /unsigned file, not verified/);
   assert.doesNotMatch(body.textContent, /LM Studio answered|LM Studio not open|closed to the LAN|Mac answering on the LAN/i);
   const summary = body.children.find(child => child.className === 'panel-summary');
@@ -128,7 +128,7 @@ test('both Windows inspectors retain exact counts for complete known peer invent
 
 test('the linked model inspector attributes reported residency to the share source', () => {
   const body = inspector(linked, {kind: 'mac-model'});
-  assert.match(body.textContent, /share|configured share/i);
+  assert.match(body.textContent, /shared folder/i);
   assert.doesNotMatch(body.textContent, /listed as loaded by the Mac's LM Studio|LM Studio answered|LM Studio not open/i);
   assert.match(body.textContent, /not proof|does not (?:prove|verify|establish)/i);
 });
@@ -137,7 +137,7 @@ test('the Windows LAN-peer inspector still explains a proven model-listing answe
   const body = inspector({...linked, state: 'reachable', via: 'mdns', latencyMs: 3});
   assert.match(body.textContent, /Mac answering on the LAN/);
   assert.match(body.textContent, /LM Studio answered/);
-  assert.doesNotMatch(body.textContent, /Reported via configured share/);
+  assert.doesNotMatch(body.textContent, /Reported via the shared folder/);
 });
 
 test('both Windows Mac inspectors distinguish connection refusal from timeout without guessing a cause', () => {
@@ -193,7 +193,7 @@ test('both Windows Mac inspectors ignore an old failure reason on a fresh share 
         const body = inspector({...linked, state, reason}, {kind});
         const summary = body.children.find(node => node.className === 'panel-summary');
         assert.equal(summary.dataset.tone, state === 'linked' ? 'muted' : 'ok');
-        assert.match(summary.textContent, state === 'linked' ? /reported.*configured share/i : /LM Studio/i);
+        assert.match(summary.textContent, state === 'linked' ? /reported.*the shared folder/i : /LM Studio/i);
         assert.doesNotMatch(body.textContent, /refused|timed out|timeout/i);
         assert.equal(inspectorPair(body, 'Loaded models'), 'a');
       }
@@ -253,16 +253,15 @@ test('both Windows Mac inspectors show publishing failure, pending, and recovery
 });
 
 test('both Windows Mac inspectors show one concise publishing failure without losing its evidence', () => {
-  const detail = 'Publishing to configured share failed (status: PermissionError 32); last success 11 s ago; any previous file is kept';
+  const details = ['the shared folder', 'a legacy share name'].map(folder =>
+    `Publishing to ${folder} failed (status: PermissionError 32); last success 11 s ago; any previous file is kept`);
   for (const kind of ['mac-peer', 'mac-model']) {
-    const value = publishingValue(inspector(linked, {kind, sources: [publishSource('failed', {detail})]}));
-    assert.equal(value.textContent,
-      'Publishing failed (status: PermissionError 32); last success 11 s ago; previous file kept');
-    assert.equal((value.textContent.match(/\bpublishing\b/gi) || []).length, 1);
-    assert.match(value.textContent, /PermissionError 32/);
-    assert.match(value.textContent, /last success 11 s ago/);
-    assert.match(value.textContent, /previous file kept/);
-    assert.equal(value.children.length, 0);
+    for (const detail of details) {
+      const value = publishingValue(inspector(linked, {kind, sources: [publishSource('failed', {detail})]}));
+      assert.equal(value?.textContent,
+        'Publishing failed (status: PermissionError 32); last success 11 s ago; previous file kept', kind);
+      assert.equal(value.children.length, 0);
+    }
   }
 });
 
@@ -327,7 +326,7 @@ test('the actual inspector renders malformed publication rows as unknown without
     [publishSource('ok', {ageSeconds: '0'})], [publishSource(['ok'])]]) {
     const body = inspector(linked, {sources});
     publicationUnknown(publishingValue(body).textContent);
-    assert.match(body.textContent, /Mac reported through configured share/i);
+    assert.match(body.textContent, /Mac reported through the shared folder/i);
   }
 });
 

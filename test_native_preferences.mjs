@@ -126,11 +126,13 @@ test('a stale page rewriting the value it already holds reports nothing', () => 
   assert.equal(posted[0].theme, 'light');
 });
 
-test('the docs describe the source-only boundary and current project status', () => {
+test('the docs distinguish local builds, published Mac downloads, and Windows source previews', () => {
   const architecture = read('./docs/architecture.md');
-  assert.match(architecture, /installable Mac app is version 1\.0\.0 \(build 7\)/);
-  assert.match(architecture, /building it does not reproduce or update the installable app/);
+  assert.match(architecture, /Mac app downloads are listed in \[release status\]\(status\.md#release-status\)/);
+  assert.match(architecture, /Building this checkout creates a local build/);
   const status = read('./docs/status.md');
+  assert.match(status, /\*\*Latest download:\*\* \[1\.1\.1 \(build 15\)\]/);
+  assert.match(status, /\*\*Older download:\*\* 1\.0\.0 \(build 7\)/);
   assert.match(status, /Version identifiers in this checkout are \*\*1\.1\.1 \(build 15\)\*\*/);
   assert.match(status, /Windows and two-machine coordination remain source-preview work/);
 });

@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {resolveTheme} from './jaryo/theme.mjs';
 import {
   DEMO_BANNER, analysisSlots, createMonitorDesk, demoSnapshot, deriveMonitors, healthPresentation,
-  evidenceFor, historicalAcceptance, activityEvidence, runEvidence, initialMonitorId, jevGate, mapEvidence, mapMonitors, moveMonitorTab, nextTabFocus, nodeInMonitor,
+  evidenceFor, activityEvidence, runEvidence, initialMonitorId, jevGate, mapEvidence, mapMonitors, moveMonitorTab, nextTabFocus, nodeInMonitor,
 } from './web/monitor-tabs.mjs';
 
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
@@ -487,26 +487,20 @@ test('the demo fixture is labeled fictional and the painter does not inject mark
   assert.match(app, /Switching monitors only changes this view|selectMonitor/);
 });
 
-test('liveness, readiness, and attachment stay separate from dated acceptance history', () => {
+test('liveness, readiness, and attachment are separate observations in live and demo monitors', () => {
   const empty = deriveMonitors(null, {feedFresh: true})[0];
   assert.equal(empty.evidence.rows.find(row => row.id === 'process').matrix, 'Untested');
   assert.equal(empty.evidence.rows.find(row => row.id === 'lane').word, 'Not measured');
   assert.equal(empty.evidence.badges.attachment, 'UNKNOWN');
   assert.equal(empty.evidence.rows.some(row => row.id === 'acceptance'), false);
-  assert.equal(empty.evidence.rows.some(row => row.id === 'acceptance' && row.matrix === 'Observed'), false);
 
-  const demo = byId(deriveMonitors(demoSnapshot(), {feedFresh: true, fictional: true}), 'all');
+  const snapshot = demoSnapshot();
+  assert.equal(snapshot.clients.find(client => client.id === 'codex')?.label, 'Codex');
+  const demo = byId(deriveMonitors(snapshot, {feedFresh: true, fictional: true}), 'all');
   assert.equal(demo.evidence.badges.process, 'UNKNOWN');
   assert.equal(demo.evidence.badges.lane, 'NOT READY');
   assert.match(demo.evidence.rows.find(row => row.id === 'lane').detail, /not readiness/);
   assert.equal(demo.evidence.rows.some(row => row.id === 'acceptance'), false);
-  const history = historicalAcceptance({
-    label: 'Acceptance history',
-    ledger: [{gate: 'sample', env: 'fixture', state: 'recorded', verdict: 'not a pass', time: 'fixture time', receipt: 'fixture-receipt', next: 'Still open'}],
-  });
-  assert.equal(history.word, 'RECORDED');
-  assert.equal(history.ledger[0].receipt, 'fixture-receipt');
-  assert.equal(historicalAcceptance().ledger.length, 0);
 
   const unknownSample = {
     schemaVersion: 1, host: 'mac',

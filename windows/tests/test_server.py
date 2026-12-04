@@ -527,6 +527,12 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.get("/etc/passwd")[0], 404)
         self.assertEqual(json.loads(self.get("/api/models/control")[1])["supported"], False)
 
+    def test_mac_suite_page_and_feed_are_not_served_by_the_windows_observer(self):
+        self.assertIn(b'<a href="/suite" id="suiteNav" hidden>', self.get("/monitor")[1])
+        for path in ("/suite", "/suite.mjs", "/suite.css", "/api/suite"):
+            with self.subTest(path=path):
+                self.assertEqual(self.get(path)[0], 404)
+
     def test_eci_tuning_is_read_only_same_origin_and_reports_unknown(self):
         with mock.patch("agiw_win.server.eci_tuning.status", return_value={"pending": [{"status": "NOT_COMPUTED"}]}):
             status, body, response = self.get("/api/eci-tuning")
@@ -1249,13 +1255,18 @@ class EndToEnd(unittest.TestCase):
 
         pending = publish_source({"ok": None, "error": None}, 5.0)
         self.assertEqual((pending["state"], pending["outcome"]), ("unavailable", "pending"))
+        self.assertEqual(pending["detail"], "First publish to the shared folder pending")
         live = publish_source({"ok": 100.0, "error": None}, 103.0)
         self.assertEqual((live["state"], live["ageSeconds"], live["outcome"]), ("live", 3.0, "ok"))
+        self.assertEqual(live["detail"], "Status and presence published to the shared folder 3 s ago")
         failed = publish_source(
             {"ok": 100.0, "error": publish_error_name(PermissionError(13, "Access is denied", "C:/x"))}, 130.0
         )
         self.assertEqual((failed["state"], failed["ageSeconds"], failed["outcome"]), ("unavailable", None, "failed"))
-        self.assertIn("last success 30 s ago", failed["detail"])
+        self.assertEqual(
+            failed["detail"],
+            "Publishing to the shared folder failed (PermissionError 13); last success 30 s ago; any previous file is kept",
+        )
         self.assertNotIn("C:/x", failed["detail"])
         self.assertIn("no successful publish", publish_source({"ok": None, "error": "OSError"}, 1.0)["detail"])
         # Success names only the files this observer is configured to write.

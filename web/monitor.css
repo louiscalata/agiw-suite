@@ -7,6 +7,7 @@ body.jaryo-app { height: auto; min-height: 100%; overflow: auto; }
 .node .sub { font-size: 13px; }
 #tunnel { margin: 0; padding: 8px 16px; color: var(--j-muted); }
 .j-map #detail[hidden] { display: none; }
+#suiteNav[hidden] { display: none; }
 
 /* Preserve readable graph labels; the named map region scrolls when necessary.
    The graph is drawn one unit per CSS pixel and is never scaled to the column. Its grid track takes the

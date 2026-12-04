@@ -99,7 +99,7 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-6.1-sol",
-      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
+      "code_trust_note": "Excluded from code-patch routes.",
       "disabled_reason": "Billing status has not been verified."
     },
     "gpt-6-astra": {
@@ -125,7 +125,7 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-6-astra",
-      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
+      "code_trust_note": "Excluded from code-patch routes.",
       "disabled_reason": "Billing status has not been verified."
     },
     "gpt-6-sol": {
@@ -149,7 +149,7 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-6-sol",
-      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
+      "code_trust_note": "Excluded from code-patch routes.",
       "disabled_reason": "Billing status has not been verified."
     },
     "gpt-6-luna": {
@@ -174,7 +174,7 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-6-luna",
-      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
+      "code_trust_note": "Excluded from code-patch routes.",
       "disabled_reason": "Billing status has not been verified."
     },
     "gpt-5.6-sol": {
@@ -199,7 +199,7 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-5.6-sol",
-      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
+      "code_trust_note": "Excluded from code-patch routes.",
       "disabled_reason": "Billing status has not been verified."
     },
     "gpt-5.5": {
@@ -365,7 +365,7 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-5.6-terra",
-      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
+      "code_trust_note": "Eligible for code patches under the routing policy.",
       "verified_machines": [
         "m5",
         "pc",
@@ -396,7 +396,7 @@
       "caps_evidence": "No billing evidence above this size yet; conservative default.",
       "reasoning_effort": "low",
       "request_id": "gpt-5.6-luna",
-      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
+      "code_trust_note": "Eligible for code patches under the routing policy.",
       "verified_machines": [
         "m5",
         "pc",
@@ -410,7 +410,7 @@
       "doc_status": "active",
       "enabled": true,
       "code_trusted": false,
-      "code_trust_note": "Excluded from code patches because its code probe did not pass.",
+      "code_trust_note": "Excluded from code-patch routes.",
       "price_usd_per_1m": [
         0.75,
         4.5

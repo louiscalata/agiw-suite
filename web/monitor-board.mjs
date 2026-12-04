@@ -116,13 +116,6 @@ export function appendEvidence(parent, evidence) {
   schematic.setAttribute('aria-label', 'Process liveness, lane readiness, and run attachment. These are separate.');
   schematic.textContent = `PROCESS  ${badges.process || 'UNKNOWN'}\nLANE     ${badges.lane || 'UNKNOWN'}\nATTACH   ${badges.attachment || 'UNKNOWN'}`;
   parent.append(schematic);
-  const acceptance = (evidence.rows || []).find(row => row.id === 'acceptance');
-  if (acceptance) {
-    const line = acceptance.word === 'BLOCKED'
-      ? 'BLOCKED · Acceptance · Windows review is not a pass'
-      : `${acceptance.matrix} · ${acceptance.label} · ${acceptance.word}`;
-    parent.append(el('p', `j-callout ${matrixClass(acceptance.matrix)}`, line));
-  }
   const details = el('details', 'j-evidence');
   const summary = el('summary', null, 'Evidence detail');
   details.append(summary);
@@ -136,17 +129,6 @@ export function appendEvidence(parent, evidence) {
     list.append(item);
   }
   details.append(list);
-  if (Array.isArray(acceptance?.ledger)) {
-    const ledger = el('ul', 'j-steps');
-    for (const row of acceptance.ledger) {
-      const item = el('li', 'j-step j-matrix-blocked');
-      item.append(el('p', 'j-step-hit', `${row.gate} · ${row.env}`));
-      item.append(el('p', 'j-word', row.verdict));
-      item.append(el('p', 'j-step-reason', `${row.state} · ${row.time} · ${row.receipt} · ${row.next}`));
-      ledger.append(item);
-    }
-    details.append(ledger);
-  }
   parent.append(details);
 }
 

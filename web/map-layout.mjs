@@ -499,7 +499,7 @@ export function headlessSwitchView(headless, { macOwner = true, feedFresh = fals
 }
 
 const LANE_TARGET = { fast: 'PC fast', deep: 'PC deep' };
-const CLIENT_NAMES = { codex: 'Local code client', claude: 'Claude', opencode: 'OpenCode', cursor: 'Cursor', grok: 'Grok' };
+const CLIENT_NAMES = { codex: 'Codex', claude: 'Claude', opencode: 'OpenCode', cursor: 'Cursor', grok: 'Grok' };
 const capitalize = text => String(text).replace(/^./, c => c.toUpperCase());
 // Who sent a feed row, in words: a known client's name, the PC LLM switch probe, or the journaled label.
 const who = row => row.probe ? 'the PC LLM switch probe' : CLIENT_NAMES[row.client] || row.client || 'an unknown client';
@@ -607,7 +607,7 @@ export function pcGpuView(worker, { feedFresh = false, snapshotAge = 0 } = {}) {
 const REPORT_BUSY = new Set(['generating', 'busy', 'processing']);
 
 /**
- * The PC's own report (snapshot.windowsLive: the paired LAN link or the configured share status files), which the PC chip
+ * The PC's own report (snapshot.windowsLive: the paired LAN link or status files in the shared folder), which the PC chip
  * and node lead with: "Reports 2 loaded · idle". Read through exactly the gate of the inspector's PC report rows (a
  * fresh, unpaused feed and a report at most 30 s old, both ages finite and non-negative); unknown otherwise. Only the
  * first 8 models count, as there; a truncated or partly unknown list is presented as a lower bound. Every phrase starts "Reports" (the node drops it after its REPORTED / LINKED word),
@@ -641,7 +641,7 @@ export function pcReportView(live, { feedFresh = false, snapshotAge = 0, maxMode
 
 /**
  * The Mac's own report, as the PC edition leads its Mac chip and node with it: the PC snapshot's fresh AGIW peer row
- * for the Mac (its --publish-status presence on configured share; unsigned, so the words stay "Reports"). A legacy
+ * for the Mac (its --publish-status presence in the shared folder; unsigned, so the words stay "Reports"). A legacy
  * mac-status.json row is someone else's summary, not the Mac's own report, and never counts. The same gate and words as
  * pcReportView, except that the whole list the PC reader keeps (32 models) counts: the Mac lists every inventory
  * model and its loaded ones can sit past the eighth. A bad health names the Mac ("MAC REPORTS DOWN"). Only a complete
@@ -1569,7 +1569,7 @@ export function webGlows(nodes, { fresh = false } = {}) {
 }
 
 /**
- * Windows edition: the Mac's own presence report (snapshot.macPeer from the PC observer's configured share reader).
+ * Windows edition: the Mac's own presence report (snapshot.macPeer from the PC observer's shared-folder reader).
  * Shared-folder reports expire after 30 s, matching the Windows peer reader. A report is inventory only: it never
  * says the Mac is generating or establishes LAN reachability.
  */
@@ -1597,7 +1597,7 @@ export function macPeerView(peer, { feedFresh = false, snapshotAge = 0 } = {}) {
       : ({
         unconfigured: 'No Mac is configured for presence reporting; Mac state is unknown.',
         stale: 'The configured Mac presence report is stale; Mac state is unknown.',
-        'no-report': 'No presence report from the configured Mac is available on configured share; Mac state is unknown.',
+        'no-report': 'No presence report from the configured Mac is available in the shared folder; Mac state is unknown.',
       }[block?.reason] || 'Mac presence is unavailable; state is unknown.')) : null;
   // The collector keeps a current failed LAN probe beside a share link (lanFailure), so the share report never hides it;
   // read() has already voided a stale probe's reason.
@@ -1643,9 +1643,9 @@ export function macPeerView(peer, { feedFresh = false, snapshotAge = 0 } = {}) {
     : failure ? failure.subtitle : 'PRESENCE UNKNOWN';
   const subtitle = linked || reachable ? `${linkSubtitle} · ${loadedText.toUpperCase()}` : linkSubtitle;
   const chip = !feedFresh ? { tone: 'muted', detail: 'Signal stale', short: 'Stale', link: 'Signal stale' }
-    : linked ? { tone: 'muted', detail: ['Reported via configured share (unverified)', linkFailure ? `LAN: ${linkFailure.reachability}` : null, loadedText].filter(Boolean).join(' · '),
+    : linked ? { tone: 'muted', detail: ['Reported via the shared folder (unverified)', linkFailure ? `LAN: ${linkFailure.reachability}` : null, loadedText].filter(Boolean).join(' · '),
       short: [linkFailure?.short, loadedKnown ? `Reported · ${loadedCount} loaded` : 'Reported'].filter(Boolean).join(' · '),
-      link: ['Reported via configured share (unverified)', linkFailure ? `LAN: ${linkFailure.reachability}` : null].filter(Boolean).join(' · ') }
+      link: ['Reported via the shared folder (unverified)', linkFailure ? `LAN: ${linkFailure.reachability}` : null].filter(Boolean).join(' · ') }
     : reachable ? { tone: 'ok', detail: [`Reachable${latency !== null ? ` · ${latency} ms` : ''}`, loadedText].join(' · '), short: loadedKnown ? `${loadedCount} loaded` : 'Reachable', link: `Reachable${latency !== null ? ` · ${latency} ms` : ''}` }
       : failure ? { tone: 'warn', detail: failure.reachability, short: failure.short, link: failure.reachability }
       : { tone: 'muted', detail: presenceDetail, short: 'Unknown', link: presenceDetail };
@@ -1654,7 +1654,7 @@ export function macPeerView(peer, { feedFresh = false, snapshotAge = 0 } = {}) {
   const expectedLoaded = expectedModel?.state === 'loaded' ? true : expectedModel?.state === 'not-loaded' ? false
     : state === 'reachable' && loadedKnown && !expectedModel ? false : null;
   const rows = [
-    ['Reachability', linked ? `Reported via configured share${Number.isFinite(block.linkAgeSeconds) ? ` (${Math.round(block.linkAgeSeconds + extra)} s old)` : ''}; unsigned file, not verified; LAN reachability unknown` : reachable ? 'Answering' : failure ? failure.reachability : 'Unknown'],
+    ['Reachability', linked ? `Reported via the shared folder${Number.isFinite(block.linkAgeSeconds) ? ` (${Math.round(block.linkAgeSeconds + extra)} s old)` : ''}; unsigned file, not verified; LAN reachability unknown` : reachable ? 'Answering' : failure ? failure.reachability : 'Unknown'],
     ['Address', address ? `${address}${via ? ` (${via})` : ''}` : 'Unknown'],
     ['Round trip', latency !== null ? `${latency} ms` : 'Unknown'],
     ['Loaded models', loadedKnown ? [loaded.length ? loaded.map(m => m.id).join(', ') : loadedCount ? null : 'None',
@@ -1741,9 +1741,10 @@ export function windowsSharePublishRow(sources, { feedFresh = false, snapshotAge
     return [label, `Published ${Math.floor(age)} s ago`];
   }
   if (source.outcome === 'failed') {
+    // Older observers included the destination's name in this prefix.
     const detail = typeof source.detail === 'string'
       ? source.detail.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 240)
-        .replace(/^Publishing(?: to configured share)? failed\b\s*/i, '')
+        .replace(/^Publishing(?: to [^()]+?)? failed\b\s*/i, '')
         .replace(/\bany previous file is kept\b/i, 'previous file kept') : '';
     return [label, `Publishing failed${detail ? `${detail.startsWith('(') ? ' ' : ' · '}${detail}` : ''}`];
   }
@@ -1751,7 +1752,7 @@ export function windowsSharePublishRow(sources, { feedFresh = false, snapshotAge
   return unknown;
 }
 
-/** Windows edition: every AGIW instance that published presence on configured share (snapshot.peers), for the inspector. */
+/** Windows edition: every AGIW instance that published presence in the shared folder (snapshot.peers), for the inspector. */
 export function agiwPeersRows(peers, { feedFresh = false, snapshotAge = 0, host = 'mac', now = Date.now() / 1000, source = null } = {}) {
   const extra = Math.max(0, Number.isFinite(snapshotAge) ? snapshotAge : 0);
   const scanKnown = source?.scanComplete === true && ['live','recorded'].includes(source.state)
@@ -1777,7 +1778,7 @@ export function agiwPeersRows(peers, { feedFresh = false, snapshotAge = 0, host 
       : source?.reason === 'clock-ahead' ? 'Unknown (peer report is future-dated)' : source?.reason === 'report-refused' ? 'Unknown (peer report refused)'
       : source?.reason === 'report-unreadable' ? 'Unknown (peer report unreadable)'
         : source?.reason === 'scan-truncated' ? 'Unknown (peer scan truncated)'
-        : scanKnown && Array.isArray(peers) && peers.length === 0 ? 'None has published on configured share yet' : 'Unknown (no current peer report available)']];
+        : scanKnown && Array.isArray(peers) && peers.length === 0 ? 'None has published in the shared folder yet' : 'Unknown (no current peer report available)']];
 }
 
 /** Windows edition: every graphics adapter (snapshot.pcGpus). NVIDIA rows carry nvidia-smi temperature and power;

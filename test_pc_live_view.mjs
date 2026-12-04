@@ -28,7 +28,7 @@ test('fresh share feed names the PC and preserves loaded, idle and zero busy slo
   assert.deepEqual(pcLiveRows(feed(), fresh), {
     title: 'Unsigned report from winpc01',
     rows: [['gpt-oss-20b', 'Loaded · Idle · 0/2 slots busy'],
-      ['Observed', '5s ago · via configured share files, unsigned']],
+      ['Observed', '5s ago · via shared-folder files, unsigned']],
   });
 });
 
@@ -36,7 +36,7 @@ test('LAN and share provenance use distinct signed and unsigned wording', () => 
   assert.equal(row(pcLiveRows(feed({via: 'lan'}), fresh), 'Observed'),
     '5s ago · via paired LAN link, signed');
   assert.equal(row(pcLiveRows(feed({via: 'share'}), fresh), 'Observed'),
-    '5s ago · via configured share files, unsigned');
+    '5s ago · via shared-folder files, unsigned');
   assert.equal(pcLiveRows(feed({host: ''}), fresh).title, 'Unsigned report from the PC');
   // The paired link names the peer that signed the report; what the PC says it is doing stays its own report.
   assert.equal(pcLiveRows(feed({via: 'lan'}), fresh).title, 'From winpc01 · paired link');
@@ -49,7 +49,7 @@ test('a stale containing feed hides even a just-observed PC feed', () => {
 
 test('the 30-second freshness boundary includes time since the enclosing snapshot', () => {
   assert.equal(row(pcLiveRows(feed({ageSeconds: 29}), fresh), 'Observed'),
-    '30s ago · via configured share files, unsigned');
+    '30s ago · via shared-folder files, unsigned');
   for (const [ageSeconds, snapshotAge] of [[29.1, 1], [30, 0.1], [31, 0], [0, 31]]) {
     assert.equal(pcLiveRows(feed({ageSeconds}), {feedFresh: true, snapshotAge}), null);
   }
@@ -132,7 +132,7 @@ test('every reported graphics adapter sits between the model rows and PC memory'
     ['AMD Radeon RX 5700 XT', '0% busy · 0.8 of 8.0 GB'],
     ['NVIDIA GeForce RTX 3080 Ti', '0% busy · 11.5 of 12.0 GB · 37 °C'],
     ['PC memory', 'Ok · 53.5% free'],
-    ['Observed', '5s ago · via configured share files, unsigned'],
+    ['Observed', '5s ago · via shared-folder files, unsigned'],
   ]);
   // The attribution stays on the panel: its title and the Observed row name the PC and the unsigned transport.
   assert.equal(view.title, 'Unsigned report from winpc01');

@@ -15,7 +15,7 @@ test('evaluation navigation and repair compatibility hooks expose separate revie
   assert.deepEqual([...select[0].matchAll(/<option value="([^"]+)"/g)].map(match=>match[1]),['local','route','nisi']);
   assert.match(html,/<button id="fixInferenceSubmit"[^>]*type="submit">Review repair[^<]*<\/button>/);
   assert.match(html,/href="\/eci-tuning">recorded ECI rankings and provisional routing policy/);
-  assert.match(html,/configured share[^<]*manual|manual[^<]*configured share/i);
+  assert.match(html,/Shared-folder recovery stays manual\./);
 });
 
 test('repair toolbar opens passively and form opens a selected-scope review without submitting',()=>{

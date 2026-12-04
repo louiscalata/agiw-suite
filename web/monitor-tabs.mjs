@@ -649,7 +649,7 @@ function peerMacMonitor(snapshot, options) {
       machine: 'mac',
       machineLabel: text(peer.configuredName, 80) || text(peer.name, 80) || 'Mac',
       provider: 'share',
-      providerLabel: peer.via === 'sharedchami' ? 'configured share presence' : 'Mac presence',
+      providerLabel: peer.via === 'sharedchami' ? 'Presence via the shared folder' : 'Mac presence',
       model: text(models[0]?.id, 200),
       session: null,
     }),
@@ -864,22 +864,6 @@ function jevReading(monitor) {
     return {id: 'jev', label: 'Jev correlation', matrix: 'Observed', word: 'GATE OPEN', detail: 'Both phases are passed with provenance and verdict PASS.', evidence};
   }
   return {id: 'jev', label: 'Jev correlation', matrix: 'Blocked', word: 'GATE BLOCKED', detail: gate.blocker, evidence};
-}
-
-/** Returns a neutral copy of acceptance history data supplied by the caller. */
-export function historicalAcceptance(record = {}) {
-  const ledger = Array.isArray(record.ledger) ? record.ledger : [];
-  return {
-    id: 'acceptance', label: text(record.label, 120) || 'Acceptance history',
-    matrix: 'Observed', word: 'RECORDED',
-    detail: text(record.detail, 1000) || 'Historical evidence is separate from current observations and does not establish acceptance.',
-    evidence: text(record.evidence, 500),
-    ledger: ledger.slice(0, 50).map(row => ({
-      gate: text(row?.gate, 80), env: text(row?.env, 80), state: text(row?.state, 40),
-      verdict: text(row?.verdict, 100), time: text(row?.time, 100),
-      receipt: text(row?.receipt, 120), next: text(row?.next, 500),
-    })),
-  };
 }
 
 export function evidenceFor(snapshot, monitor, options = {}) {
@@ -1306,7 +1290,7 @@ export function demoSnapshot() {
       {id: 'example-local', host: 'mac', loaded: true, state: 'generating', ageSeconds: 1, name: 'Example local'},
     ],
     clients: [
-      {id: 'codex', label: 'Local code client', model: null, modelState: 'unknown', activity: 'unknown', detail: 'Fictional sample. No local code client model identity was recorded.', models: []},
+      {id: 'codex', label: 'Codex', model: null, modelState: 'unknown', activity: 'unknown', detail: 'Fictional sample. No Codex model identity was recorded.', models: []},
       {id: 'claude', label: 'Claude', model: 'claude-example', modelState: 'observed', activity: 'unknown', detail: 'Fictional recorded identity. Activity comes only from an attributed route in this sample.', models: [{id: 'claude-example', modelState: 'observed'}]},
       {id: 'opencode', label: 'OpenCode', model: null, modelState: 'unknown', activity: 'unknown', detail: 'Fictional sample. No OpenCode session was recorded.', models: []},
       {id: 'cursor', label: 'Cursor', model: null, modelState: 'unknown', activity: 'unknown', detail: 'No supported bounded Cursor model metadata available; activity unknown', models: []},

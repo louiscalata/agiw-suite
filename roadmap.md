@@ -12,7 +12,7 @@ This is the maintenance plan for AGIW Suite. It does not promise new product fea
 
 ## Acceptance limits
 
-- The installable Mac app is 1.0.0 (build 7). Later versions in this repository are source only.
+- The [release status](docs/status.md#release-status) records the published Mac downloads. This checkout is the source for development.
 - Windows and Android are source previews, not released installers.
 - No device installation, release publication, or registry publication is part of source verification.
 - Linux is not a supported product machine. Linux fixture checks do not change that support boundary.

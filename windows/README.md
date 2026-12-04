@@ -11,9 +11,9 @@ observer that serves **the same dashboard** as the Mac edition, in its `host: "w
 | Identity | Exact LM Studio keys | Served model must equal the declared lane alias, or the lane reads **identity mismatch** |
 | GPU | Apple GPU via ioreg | Every adapter's load and memory from Windows GPU counters; NVIDIA temperature and power from `nvidia-smi` |
 | Memory | macOS pressure + guard | Physical memory available and commit charge (no pause/resume guard) |
-| Peer | Windows worker heartbeat | The Mac's own presence on configured share (unsigned, expires after 30 s), attributed only to the Mac named in `hosts.json`; nothing is sent to the Mac |
+| Peer | Windows worker heartbeat | The Mac's own presence report in the shared folder (unsigned, expires after 30 s), attributed only to the Mac named in `hosts.json`; nothing is sent to the Mac |
 | Controls | Guarded load/unload, repair | **Read-only**: nothing loads, unloads or restarts a model |
-| Peers | N/A | AGIW instances meet on configured share (`llm-lab/status/agiw-peers/<host>.json`); opt-in in `config.json`. Linux is retired, so a share file cannot become a machine row |
+| Peers | N/A | AGIW instances publish presence reports in the shared folder (`llm-lab/status/agiw-peers/<host>.json`); opt-in in `config.json`. Linux is retired, so a share file cannot become a machine row |
 | Machines | N/A | `machines[]`: this PC and the Mac, each up / down / unknown with a named reason (unknown is never shown as down). Each row also carries the shared row fields the Mac monitor uses (`host`, `reasonCode`, `observedAt`, `freshForSeconds`, `modelsComplete`, `loadedCount`, `busyCount`, token rates as null), the Mac is named `mac` in `platform`, and the server ages the rows on every read so a stopped sampler turns them `unknown/stale`. The Linux node is retired |
 | NVIDIA PAIR | N/A | Uninstalled. A leftover PAIR row is process and listener ownership only; lane polling requires a positively pinned AGIW process identity and parks for every other owner. PAIR's llama-server is never counted as a lane |
 | Hands off | N/A | `handsOff`: a GPU above 40 %, a full-screen game/app, presentation mode or a Windows Store app, with the cause (AGIW lanes, other processes, mixed, unknown) |
@@ -46,7 +46,7 @@ Use `-B` (or set `PYTHONDONTWRITEBYTECODE=1`) to avoid writing bytecode caches i
 - Python 3.9+ (searched in this order: `AGIW_PYTHON`; `python.exe` in the `Python313`, `Python312`, then `Python311` folders under `%LOCALAPPDATA%\Programs\Python\`; then `python.exe` and `py.exe` on `PATH`, skipping `WindowsApps` shims).
   The tray checks this minimum; `install.ps1` copies source without choosing or installing an interpreter.
   The recorded PC environment uses Python 3.13. Python 3.14 test results on the Mac are not native PC validation.
-- Lanes declared in `<configured-share>\windows-llm-pipeline\config.json` → `runtime.lanes`. There is no built-in
+- Lanes declared in `<shared-folder>\windows-llm-pipeline\config.json` → `runtime.lanes`. There is no built-in
   layout: a lane that is not declared there is shown as "not configured" and never probed (fail closed). The
   separate inference map (`inference_collect.py`) has no built-in PC lanes either. The earlier router (`:1234`) and
   the `:1236` and `:1245` lanes are retired and are not probed.
@@ -55,7 +55,7 @@ Use `-B` (or set `PYTHONDONTWRITEBYTECODE=1`) to avoid writing bytecode caches i
   startup reads that fixed file and passes its PID, creation-time and exact executable-image pins to `LaneProcesses`.
   Missing, malformed or untrusted enrollment leaves lanes unknown and sends no lane HTTP. Neither the share nor
   `--config` can supply these pins. Each endpoint request rechecks the pinned owner.
-- Optional: `<configured-share>\llm-lab\mac-reach\hosts.json` names the Mac whose presence is attributed;
+- Optional: `<shared-folder>\llm-lab\mac-reach\hosts.json` names the Mac whose presence is attributed;
   `nvidia-smi` for NVIDIA load.
 
 ## Model tuning dataset (optional)
@@ -84,7 +84,7 @@ selected PID; it does not decide whether the process belongs to AGIW.
 The file must be owned by the current account, with access limited to that account, SYSTEM and Administrators.
 Its directories may also be owned by SYSTEM, Administrators or TrustedInstaller; other accounts may read them,
 but may not write or replace the enrollment path. The reader requires a fixed local drive beneath the user profile,
-rejects configured share, mapped/network paths, reparse points and hard-linked files, retains parent handles while reading,
+rejects the shared folder, mapped and network paths, reparse points, and hard-linked files. It retains parent handles while reading
 and caps the file at 16 KiB. It only reads; it does not create the file or change ACLs. Paths remain local and are
 excluded from snapshots. The shipped peer-link module supplies the SID/DACL check without starting its service.
 
@@ -128,7 +128,7 @@ to the share, which other machines can write.
 powershell -NoProfile -ExecutionPolicy Bypass -File windows\install.ps1 -Destination $HOME\bin\agiw-win [-StartAtSignIn] [-Launch]
 ```
 
-The destination must be a private local folder: network paths, mapped drives, configured share and any path under a
+The destination must be a private local folder: network paths, mapped drives, the shared folder and any path under a
 junction or symlink are refused. The destination must be beneath the current user profile, with trusted ownership
 and no other-user write ACLs. Checked, no-follow handles retain destination parents and existing targets throughout
 the swap. Updates are staged. Every file is copied into a hidden staging folder first, then

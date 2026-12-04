@@ -1,6 +1,6 @@
 # Source review and verification · 2026-11-03
 
-This page records a historical source review. Its results apply only to the revision examined and do not update the **1.0.0 (7)** download or establish native, package or release acceptance. The current source version is **1.1.1 (15)**; the canonical [roadmap](../roadmap.md) retains release gates.
+This page records a historical source review. Its results apply only to the revision examined and do not update the **1.0.0 (7)** download or establish native, package or release acceptance. The current source version is **1.1.1 (15)**. See [project status](status.md) for release and verification status.
 
 <a id="local-merge-reconciliation--12-november-2026"></a>
 
@@ -16,7 +16,7 @@ Local history at `ef5193b` contains these merges. This establishes source integr
 | #122 | `b80607b` | Hosted Linux CI fallback and Ubuntu 22.04 kit smoke |
 | #123 | `3a5b4da` | Plex observer web variant and font distribution checks |
 
-`Monitor.swift`'s `consumeStartup` schedules a one-second timer; `pollSnapshot` resolves `/api/snapshot` from the origin root and guards against overlapping requests. Current-source native GUI, clean-Mac installation and the full Jev credential lifecycle remain **NOT_RUN** in this source check. The historical Build 6/7 observations in the roadmap do not establish acceptance of this checkout.
+`Monitor.swift`'s `consumeStartup` schedules a one-second timer; `pollSnapshot` resolves `/api/snapshot` from the origin root and guards against overlapping requests. Current-source native GUI, clean-Mac installation and the full Jev credential lifecycle remain **NOT_RUN** in this source check.
 
 ## Source dispositions
 

@@ -397,6 +397,8 @@ function render() {
 
 /** Rendering follows the shared store, including its independent ageing ticks. */
 function followStore(state) {
+  const suiteLink = document.querySelector('#suiteNav');
+  if (suiteLink) suiteLink.hidden = state.inference?.suitePageAvailable !== true;
   // A paused display keeps the captured drawing. The newest state waits for Resume.
   if (paused) { held = state; return; }
   feedUnavailable = Boolean(state.inferenceStatus?.error) || !state.inference;
