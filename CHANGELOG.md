@@ -6,16 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - AGIW Suite Monitor: validate and redact route writes, report malformed ledger rows and collector exceptions safely, humanize retry windows, and count Codex task runs started in the last 24 hours.
-- `agiw-orchestrator` (LOU-103): a small MCP server (Streamable HTTP on loopback with a bearer
+
+## [1.1.1] - 2026-11-20
+
+GitHub published Mac app **1.1.1 (build 15)** as `AGIW-Inference-Monitor-1.1.1-arm64.dmg` for Apple silicon. The app was built from `54479a100a05c29cd7eec182dd7411eaf2ccc219`, bundles Nisi **0.3.2**, and is Developer ID signed without Apple notarization. The CLI, Windows preview and Android monitor remain at **1.1.0**. [Release status](docs/status.md#release-status)
+
+The download includes the per-launch capability check for local control requests. That check was already in the v1.1.0 source. The older 1.0.0 (build 7) download remains affected by the authentication issue. [Security notes](SECURITY.md)
+
+### Changes since the v1.1.0 source tag
+
+- Pairing revocation cancels pending invitations and unsaved exchanges. The inviter releases the link lock before saving trust. (#205 follow-ups)
+- The Android monitor reads fold posture and improves font scaling and TalkBack labels. A CI emulator smoke check covers the monitor. (#79, #81, #86)
+- Nisi moves from 0.2.0 to the published 0.3.2 package. (#224, #231)
+- `agiw-orchestrator` adds a small MCP server (Streamable HTTP on loopback with a bearer
   token, or stdio for Secure MCP Tunnel) with `status`, `plan`, `queue_task` and `task_result` tools.
   `plan` calls only `free_pool_call.py` with gpt-5.6-terra, gpt-5.6-luna or gpt-5.4-mini; it never
-  runs code, pushes or merges. See `docs/orchestrator-mcp.md`.
-- Inference Monitor 1.1.1 (15) bundles public Nisi 0.3.1 instead of 0.2.0
-  (release asset SHA-256 `345840279d6a778d87d5695fe78375e98bf9b8e86d32cafc4b87d9dfd4f97e4f`, commit `be7a5c9`).
-- Vendored public Nisi 0.3.2 (22 files from the published `nisi-0.3.2.tgz`;
-  asset SHA-256 `940752a97c79ce7e8f23ddf103b3405d8fb8397e1471f582c1df8377599a710a`,
-  tag `v0.3.2` -> commit `40f23fee7fa545544a1e5fcbcc95687c8bb97069`). App version stays
-  1.1.1 (15) until a later release is assigned.
+  runs code, pushes or merges. (#256) [MCP server guide](docs/orchestrator-mcp.md)
 
 - Repo-patch: the prompt's format example is now placeholders only (`<path/from/allowlist>`, `<exact existing lines ...>`) with "Never output the example itself." and the allowed paths listed; a reply whose edits all target the old example or other non-allowlisted paths gets the one retry with a corrective note (receipt `firstAttempt.error` `EXAMPLE_COPY` or `OFF_ALLOWLIST`) before `ALLOWLIST_VIOLATION`; the no-op retry note quotes the unchanged SEARCH text and says REPLACE must differ.
 - Repo-patch prompts tell the model the file contents are in the message, require at least one block and show how to insert new text (dropping a sentence that let a small model refuse insertion tasks). Large-file excerpts rank rare task keywords on whole-word matches, add matching headings and their sections, and use a 16,000-character budget. A reply with no blocks is retried once whether it stopped or ran out of tokens, with a reminder naming the allowed paths. `patch.promptChars` and `patch.fileChars` record how much text and of which files reached the prompt.
@@ -79,7 +85,7 @@ Previously merged after the v1.1.0 tag:
 
 ## [1.1.0] - 2026-11-09
 
-Tagged `v1.1.0` and published on 9 November 2026 as a source release. No build assets are attached. The signed Mac download remains **1.0.0 (7)**.
+Tagged `v1.1.0` and published on 9 November 2026 as a source release. No build assets are attached. At the time, the signed Mac download was **1.0.0 (7)**.
 
 Version identifiers for the Mac app, the `agiw` command, the Windows observer, and the Android monitor are **1.1.0**. The Mac build number is **14**. The unreleased source label 1.2.0 (13) was never shipped. Bundled public Nisi stays pinned at **0.2.0**.
 

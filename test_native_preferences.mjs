@@ -133,7 +133,10 @@ test('the docs distinguish local builds, published Mac downloads, and Windows so
   const status = read('./docs/status.md');
   assert.match(status, /\*\*Latest download:\*\* \[1\.1\.1 \(build 15\)\]/);
   assert.match(status, /\*\*Older download:\*\* 1\.0\.0 \(build 7\)/);
-  assert.match(status, /Version identifiers in this checkout are \*\*1\.1\.1 \(build 15\)\*\*/);
+  assert.match(status, /\| Mac app \| \*\*1\.1\.1 \(build 15\)\*\* \|/);
+  assert.match(status, /\| `agiw` CLI \| \*\*1\.1\.0\*\* \|/);
+  assert.match(status, /\| Windows preview \| \*\*1\.1\.0\*\* \|/);
+  assert.match(status, /\| Android monitor \| \*\*1\.1\.0\*\* \|/);
   assert.match(status, /Windows and two-machine coordination remain source-preview work/);
 });
 

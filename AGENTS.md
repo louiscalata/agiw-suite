@@ -75,11 +75,13 @@ The CLI workflow runs `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover
 
 ## CI
 
+The runner mapping below applies once PR #349 lands.
+
 | Workflow | When | Where |
 | --- | --- | --- |
-| `.github/workflows/source-checks.yml` | push to `main`, every pull request | Same-repository Mac source checks use the existing `mac-m5` runner; fork PRs use hosted macOS. Python 3.9/3.14 and Node 22. Hosted Ubuntu runs forced-colors, overview ink and the kit smoke. The combined required check is `monitor`. |
-| `.github/workflows/cli.yml` | path-filtered | Python 3.9/3.12: existing `mac-m5` and `pc-win` runners for same-repository Mac/Windows jobs, hosted Mac/Windows for fork PRs, hosted Ubuntu 24.04 for Linux fixture checks. |
-| `.github/workflows/windows-edition.yml` | path-filtered | Existing `pc-win` runner for same-repository events; hosted Windows for fork PRs. Python 3.9/3.12 plus the root Node tests. |
+| `.github/workflows/source-checks.yml` | push to `main`, every pull request | Mac jobs use self-hosted `mac-m5` on pushes to `main` and GitHub-hosted macOS on every pull request. Python 3.9/3.14 and Node 22. GitHub-hosted Ubuntu runs forced-colors, overview ink and the kit smoke. The combined required check is `monitor`. |
+| `.github/workflows/cli.yml` | path-filtered | Mac and Windows jobs use self-hosted `mac-m5` and `pc-win` on pushes to `main`. Every pull request uses GitHub-hosted runners. Linux fixture jobs use GitHub-hosted Ubuntu 24.04. Python 3.9/3.12. |
+| `.github/workflows/windows-edition.yml` | path-filtered | Pushes to `main` use self-hosted `pc-win`. Every pull request uses GitHub-hosted Windows. Python 3.9/3.12 plus the root Node tests. |
 | `.github/workflows/android.yml` | path-filtered | Hosted Ubuntu unit tests, lint, debug APK and an emulator smoke. |
 | `.github/workflows/nisi-release-pin.yml` | weekly (Monday 16:00 UTC) and workflow_dispatch | Hosted Ubuntu. Compares the manifest SHA-256 and version pinned in `bundle_nisi.py` with the latest Nisi release and fails when the pin is behind. `contents: read` only. No secrets. |
 
@@ -93,7 +95,8 @@ Python tests are unittest. JavaScript tests are `node --test`. Use `python3 -B` 
 
 - Do not copy or adapt code from `old-phone-os` into this Apache-2.0 repository. Code may flow from this repository to `old-phone-os` under its GPL-3.0-or-later terms.
 - NEVER edit `AGIW.md`.
-- 1.0.0 (7) is the installable app. It is Developer ID signed, Apple-notarized, and published on GitHub only. Later versions, including the 1.1.0 (14) source in this tree, are source-only. Building this checkout does not reproduce the 1.0.0 ZIP.
+- This checkout identifies the Mac app as **1.1.1 (build 15)** and vendors Nisi **0.3.3**. The CLI, Windows preview and Android monitor each identify as **1.1.0**.
+- GitHub publishes the Mac app **1.1.1 (build 15)** as `AGIW-Inference-Monitor-1.1.1-arm64.dmg`. It was built from `54479a100a05c29cd7eec182dd7411eaf2ccc219`, bundles Nisi **0.3.2**, and is Developer ID signed without Apple notarization. The older **1.0.0 (build 7)** download remains affected by the local-control authentication issue. [Release status](docs/status.md#release-status)
 - No device installs. A Galaxy Z Flip6 install needs Louis. Leave the debug APK off a phone.
 - No tags and no releases. Leave tags, GitHub releases, and publication alone. `package-release.sh` is not a release.
 - Honest NOT_RUN. A skip, an emulator, a Linux refusal, or a check that did not run stays NOT_RUN or a reported skip. It is not hardware acceptance.
