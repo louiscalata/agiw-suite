@@ -126,6 +126,16 @@ class TransportCases:
         self.assertEqual(response.version, 10)
         self.assertTrue(response.will_close)
 
+    def observe_admission_wait(self, observer, waiting):
+        condition = observer._slots._cond
+        wait = condition.wait
+
+        def record_wait(timeout=None):
+            waiting.set()
+            return wait(timeout)
+
+        return mock.patch.object(condition, "wait", record_wait)
+
     def test_module_graph_over_reused_clients_with_live_streams(self):
         observer = self.start_observer()
         self.open_streams(observer)
@@ -164,6 +174,11 @@ class TransportCases:
 
     def test_module_burst_waits_for_short_lived_connection_contention(self):
         observer = self.start_observer()
+        # Keep the held requests live while the test controls their completion.
+        observer.connection_deadline_seconds = 60
+        observer.connection_wait_seconds = 10
+        if self.module is mac_server:
+            observer.socket_timeout_seconds = None
         self.open_streams(observer)
         paths = ["/map-layout.mjs", "/monitor-board.mjs", "/app.js", "/monitor-tabs.mjs", "/online-code-mode.mjs"]
         payloads = module_payloads()
@@ -190,20 +205,15 @@ class TransportCases:
             )
             held.append((route, sock))
         with started:
-            self.assertTrue(started.wait_for(lambda: started_count[0] == len(held), timeout=2))
+            self.assertTrue(started.wait_for(lambda: started_count[0] == len(held), timeout=5))
 
-        arrived = threading.Event()
-        original_request = observer.process_request
-
-        def record_request(request, address):
-            arrived.set()
-            return original_request(request, address)
-
-        observer.process_request = record_request
-
+        waiting = threading.Event()
         connection = http.client.HTTPConnection(*observer.server_address, timeout=5)
         self.addCleanup(connection.close)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        with (
+            self.observe_admission_wait(observer, waiting),
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool,
+        ):
 
             def final_module():
                 connection.request("GET", "/simple-view.mjs", headers={"Connection": "keep-alive"})
@@ -214,10 +224,7 @@ class TransportCases:
                     response.close()
 
             future = pool.submit(final_module)
-            self.assertTrue(arrived.wait(2), "sixth module request never reached admission")
-            # Keep all eight slots occupied briefly after the sixth module arrives.
-            # Main closes it immediately; bounded admission lets these requests finish.
-            time.sleep(0.05)
+            self.assertTrue(waiting.wait(5), "sixth module request never waited for a slot")
             for _, sock in held:
                 sock.sendall(b"\r\n")
             for route, sock in held:
@@ -231,21 +238,12 @@ class TransportCases:
 
     def test_admission_waits_for_a_slot_without_opening_a_socket(self):
         """Exercise the real admission method even where loopback bind is denied."""
-        attempted = threading.Event()
-
-        class ObservedSlots(threading.BoundedSemaphore):
-            observing = False
-
-            def acquire(self, *args, **kwargs):
-                if self.observing:
-                    attempted.set()
-                return super().acquire(*args, **kwargs)
-
+        waiting = threading.Event()
         observer = self.module.MonitorServer.__new__(self.module.MonitorServer)
-        observer._slots = ObservedSlots(observer.max_connections)
+        observer.connection_wait_seconds = 10
+        observer._slots = threading.BoundedSemaphore(observer.max_connections)
         for _ in range(observer.max_connections):
             observer._slots.acquire()
-        observer._slots.observing = True
         observer._active_lock = threading.Lock()
         observer._active_connections = observer.max_connections
         observer.shutdown_request = mock.Mock()
@@ -253,8 +251,7 @@ class TransportCases:
         address = ("127.0.0.1", 12345)
 
         def release():
-            if attempted.wait(2):
-                time.sleep(0.05)
+            if waiting.wait(5):
                 with observer._active_lock:
                     observer._active_connections -= 1
                 observer._slots.release()
@@ -262,14 +259,18 @@ class TransportCases:
         releaser = threading.Thread(target=release, daemon=True)
         releaser.start()
         try:
-            with mock.patch.object(ThreadingHTTPServer, "process_request") as dispatch:
+            with (
+                self.observe_admission_wait(observer, waiting),
+                mock.patch.object(ThreadingHTTPServer, "process_request") as dispatch,
+            ):
                 observer.process_request(request, address)
+                self.assertTrue(waiting.is_set(), "request never waited for a slot")
                 dispatch.assert_called_once_with(request, address)
                 observer.shutdown_request.assert_not_called()
                 self.assertLessEqual(observer._active_connections, observer.max_connections)
                 self.assertFalse(observer._slots.acquire(blocking=False), "admission did not claim the released slot")
         finally:
-            attempted.set()
+            waiting.set()
             releaser.join(2)
             self.assertFalse(releaser.is_alive(), "slot releaser did not stop")
 
