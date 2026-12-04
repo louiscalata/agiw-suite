@@ -126,17 +126,31 @@ test('a stale page rewriting the value it already holds reports nothing', () => 
   assert.equal(posted[0].theme, 'light');
 });
 
-test('the docs distinguish local builds, published Mac downloads, and Windows source previews', () => {
+test('the docs distinguish local builds and releases and describe native recovery', () => {
   const architecture = read('./docs/architecture.md');
   assert.match(architecture, /Mac app downloads are listed in \[release status\]\(status\.md#release-status\)/);
   assert.match(architecture, /Building this checkout creates a local build/);
   const status = read('./docs/status.md');
+  assert.match(status, /a frame that overlaps no screen is ignored and the window is centred/);
+  assert.match(status, /a failed later navigation replaces the page the user was on with the waiting view/);
+  assert.doesNotMatch(status, /A saved frame is moved onto an attached screen/);
   assert.match(status, /\*\*Latest download:\*\* \[1\.1\.1 \(build 15\)\]/);
   assert.match(status, /\*\*Older download:\*\* 1\.0\.0 \(build 7\)/);
-  assert.match(status, /\| Mac app \| \*\*1\.1\.1 \(build 15\)\*\* \|/);
-  assert.match(status, /\| `agiw` CLI \| \*\*1\.1\.0\*\* \|/);
-  assert.match(status, /\| Windows preview \| \*\*1\.1\.0\*\* \|/);
-  assert.match(status, /\| Android monitor \| \*\*1\.1\.0\*\* \|/);
+  const plist = read('./Info.plist');
+  const mac = plist.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/)[1];
+  const build = plist.match(/<key>CFBundleVersion<\/key>\s*<string>([^<]+)<\/string>/)[1];
+  const cli = read('./pyproject.toml').match(/^version = "([^"]+)"/m)[1];
+  const windows = read('./windows/agiw_win/__init__.py').match(/^VERSION = "([^"]+)"/m)[1];
+  const android = read('./android/app/build.gradle.kts').match(/\bversionName = "([^"]+)"/)[1];
+  for (const [label, version] of [
+    ['Mac app', `${mac} (build ${build})`],
+    ['`agiw` CLI', cli],
+    ['Windows preview', windows],
+    ['Android monitor', android],
+  ]) {
+    assert.ok(status.split('\n').includes(`| ${label} | **${version}** |`),
+      `the documented ${label} version must match the source`);
+  }
   assert.match(status, /Windows and two-machine coordination remain source-preview work/);
 });
 

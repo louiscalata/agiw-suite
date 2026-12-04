@@ -13,6 +13,8 @@ This is the maintenance plan for AGIW Suite. It does not promise new product fea
 ## Acceptance limits
 
 - The [release status](docs/status.md#release-status) records the published Mac downloads. This checkout is the source for development.
+- The [release checklist](docs/release-checklist.md) covers clean-Mac verification.
+- The [fast-check contract](docs/eci-fast-check.md) and [check jobs](docs/eci-check-jobs.md) cover screening and its source-only admission boundary.
 - Windows and Android are source previews, not released installers.
 - No device installation, release publication, or registry publication is part of source verification.
 - Linux is not a supported product machine. Linux fixture checks do not change that support boundary.

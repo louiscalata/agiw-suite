@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - AGIW Suite Monitor: validate and redact route writes, report malformed ledger rows and collector exceptions safely, humanize retry windows, and count Codex task runs started in the last 24 hours.
 
+- The Map shows Suite only after its inference feed advertises `suitePageAvailable`. The Mac observer advertises it in successful responses. Windows omits it and does not serve Suite. [Map navigation](docs/suite-monitor.md#map-navigation)
+
 ## [1.1.1] - 2026-11-20
 
 GitHub published Mac app **1.1.1 (build 15)** as `AGIW-Inference-Monitor-1.1.1-arm64.dmg` for Apple silicon. The app was built from `54479a100a05c29cd7eec182dd7411eaf2ccc219`, bundles Nisi **0.3.2**, and is Developer ID signed without Apple notarization. The CLI, Windows preview and Android monitor remain at **1.1.0**. [Release status](docs/status.md#release-status)

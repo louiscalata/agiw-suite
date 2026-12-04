@@ -1,18 +1,65 @@
 # AGIW Android monitor
 
-The Android monitor is a read-only source preview, version 1.1.0. It is not a store package, and physical-device acceptance has not been established.
+Read-only monitor. Version 1.1.0 (`versionCode` 2). One activity draws two layouts.
 
-The app displays a supplied monitor sample. Missing, malformed, or stale values stay unknown. It does not start desktop observers, open tunnels, change firewall settings, or request model actions. The status widget displays the last sample saved by the app; it does not create a network connection.
+The tall window (`activity_inner.xml`) is the inner screen: the word AGIW, an `https` address field, Read, and labeled rows. The nearly square window (`activity_cover.xml`) is a glance for a window about the size of the Flip 6 cover: the word AGIW, the process, the acceptance line, and Read. It does not scroll a ledger. Read on that window uses the address last typed on the inner screen. Turning the window keeps the board fields (process, lane, attachment, run id, connection, detail, time) and draws them again for that layout. It stores those fields, not a prefixed line, so a cover prefix is not shown on the inner screen and is not doubled on the way back. Large type stacks a label over its value on both windows.
 
-The interface uses the bundled regular and semibold Inter fonts. Their SIL Open Font License 1.1 text and copyright notice ship at `app/src/main/assets/licenses/Inter-OFL-1.1.txt`.
+Receipt ids stay behind Receipts. The blocked acceptance line stays visible. `http` is refused before a socket opens. Cleartext is off in the network security config. The desktop monitors stay on `127.0.0.1` and this module does not open them, change a firewall, or open a tunnel.
 
-## Build a debug APK
+A nearly square window is the window aspect (`Surface.compact`). It is not a hinge angle and it is not proof that Samsung launched the activity on a Flip 6 cover. While the activity is in the foreground it reads fold posture from `WindowInfoTracker`. A half-open horizontal hinge pads the page so the viewport ends at the crease. A half-open vertical hinge keeps the page in the wider pane. The Samsung cover host and a physical Flip 6 are **NOT_RUN**.
 
-Use JDK 17 and Android SDK platform 35 with build tools 35.0.0, as pinned in Gradle. From this directory:
+The name is the word AGIW, set in Inter. Inter is provisional. The files in this module are the regular and semibold cuts, SIL Open Font License 1.1 (the copyright line and licence text ship in the APK at `assets/licenses/Inter-OFL-1.1.txt`). With no sample, the words are PROCESS UNKNOWN, LANE NOT MEASURED, ATTACH NO RUN, CONNECT NONE, TIME not reported, and the acceptance line stays blocked. Empty JSON, a non-object, a missing timestamp, and `pipeline.status` of `idle` without a `pipelines` array stay UNKNOWN. They do not become IDLE. A sample older than 30 seconds is STALE. Stale is not idle and not unknown. Nisi `needs-action` is BLOCKED. A live route wins over that blocked row. A run id without a matching analysis is UNATTACHED. The observation time is the payload string. Missing numbers stay missing. `Surface.compact` multiplies in 64-bit arithmetic so a huge window cannot overflow into a square result.
 
-```sh
-sdkmanager "platforms;android-35" "build-tools;35.0.0"
+The activity is implemented in Java.
+
+## Flip 6 cover widget
+
+The square activity layout above is only a nearly square window. It is not the Samsung cover host. The Flex Window path in this module is the read-only `StatusWidget`: an App Widget at 352 by 339 dp with `display="sub_screen"`. It is not a cover Activity. `MonitorActivity` stays the primary activity and opens from the launcher. A nearly square window uses the short layout. That layout is the window aspect. It does not mean the activity is running on the cover.
+
+The widget shows the last stored sample: process, connection, detail, and the blocked acceptance line. It does not send a repair, load or unload a model, or open a network connection. Its update period only rereads `last-sample.txt`. Cleartext stays off. A tap builds an immutable `PendingIntent` to `MonitorActivity` and does not set `launchDisplayId`. One UI can open that activity on the inner screen. This intent is not a claim that the activity is hosted on the cover.
+
+Samsung metadata is `com.samsung.android.appwidget.provider` with `display="sub_screen"`. The provider is 352 by 339 dp, `resizeMode` `horizontal|vertical`, and `widgetCategory` `home_screen|keyguard`. Samsung's sample uses `keyguard` alone. `home_screen` is included so a normal launcher can host the same widget. Whether a Flip 6 cover list requires the category string to be exactly `keyguard` was not measured on a device.
+
+The person turns the widget on under Settings, Cover screen, Widgets. Labs and Good Lock are phone settings the person can change. This app does not enable them and does not receive an entitlement from them.
+
+Not proven:
+
+- Physical Flip 6 and Samsung cover-host acceptance remain NOT_RUN.
+- A stock emulator, including a 720×748 window, is not Samsung Flex Window.
+- Nothing was installed and nothing was published to a store.
+- The widget does not prove a live observer. With no stored sample it shows UNKNOWN and CONNECT NONE.
+
+## Flip 6 constraints
+
+Sources:
+
+- Samsung UK, Flip 6 versus Flip 5: cover 3.4 inch Super AMOLED 60 Hz, 720×748; inner 6.7 inch, 2640×1080. https://www.samsung.com/uk/support/mobile-devices/what-is-the-difference-between-the-galaxy-z-flip6-and-z-flip5/
+- Samsung developer, Flex Window: the cover path for an app is an App Widget with `display="sub_screen"`, after the person enables it under Cover screen Widgets. https://developer.samsung.com/galaxy-z/flex_window.html
+- Samsung developer note: the cover is primarily for widgets. A full app reaches it through Good Lock, Life up, MultiStar, I ♡ Galaxy Foldable, Launcher Widget. https://developer.samsung.com/sdp/blog/en/2024/01/09/best-practices-of-app-development-for-various-screen-sizespowered-by-good-lock
+- One UI Labs can allow a short list of apps on the cover. That list is the phone setting, not something this repository turns on. https://www.androidcentral.com/apps-software/how-to-set-up-and-use-apps-on-the-samsung-galaxy-z-flip-6-cover-screen
+
+This activity does not start itself on the cover. The square layout is used when the window is nearly square. That is not the operating system placing the activity on the cover. A stock emulator does not reproduce Labs, Good Lock, or the cover-widget list.
+
+The read-only status widget uses the published Flex Window metadata: an `appwidget-provider` at 352 by 339 dp, `resizeMode` horizontal and vertical, `widgetCategory` `home_screen|keyguard`, and `com.samsung.android.appwidget.provider` with `display="sub_screen"`. Samsung's own sample sets the category to `keyguard` alone. This module also sets `home_screen` so a normal launcher can host the same widget. Whether a Flip 6 cover list requires the category string to be exactly `keyguard` was not measured on a device. Sources: [Flex Window](https://developer.samsung.com/galaxy-z/flex_window.html) and [Develop a widget for Flex Window](https://developer.samsung.com/codelab/galaxy-z/widget-flex-window.html). Samsung's pages say the person turns the widget on under Settings, Cover screen, Widgets. This repository does not turn that setting on. The widget shows the last sample stored by a read in the activity. Its update period only rereads that file. It does not open a connection. A tap opens the activity on the normal display. `launchDisplayId` is not set to the cover.
+
+The rule under the wordmark uses a `TextView` supported by `RemoteViews`. A stock API 35 emulator can display the activity at 1080×2400 and with a 720×748 size override. Both are emulator checks. The Samsung cover host remains NOT_RUN.
+
+## Reproduce the debug APK
+
+Tools pinned for the Linux CI build. Run `sh android/ci/sdk.sh` from the repository root to provision the SDK. Pass `--emulator` or set `AGIW_SDK_EMULATOR=1` to also install the API 35 emulator image.
+
+- Command-line tools `commandlinetools-linux-14742923_latest.zip` from https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip
+- SHA-256 checked by [the CI setup script](ci/sdk.sh): `04453066b540409d975c676d781da1477479dde3761310f1a7eb92a1dfb15af7`.
+- Gradle `8.11.1` from https://services.gradle.org/distributions/gradle-8.11.1-bin.zip checked with the published `.sha256` file.
+- SDK packages `platforms;android-35` and `build-tools;35.0.0`, installed with `sdkmanager`.
+- `app/build.gradle.kts` pins `buildToolsVersion = "35.0.0"`. Without the pin the Android Gradle Plugin 8.7.3 asks for build-tools 34.0.0, which is not in the list above and fails with "Failed to find Build Tools revision 34.0.0" on a machine that installed only the pinned packages.
+- On macOS (Apple silicon) the same build works with OpenJDK 17 (`brew install openjdk@17`, then `JAVA_HOME=/opt/homebrew/opt/openjdk@17`). The Android command-line tools zip for macOS is a different file from the pinned Linux zip; verify it against the checksum Google publishes for it.
+
+```bash
+export ANDROID_HOME="$HOME/android-sdk"
+export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+cd android
 ./gradlew assembleDebug --no-daemon
 ```
 
-The debug APK is a local build artifact. It is not a store package or physical-device acceptance result.
+The debug APK is `android/app/build/outputs/apk/debug/app-debug.apk`. It is a build output, not a store package, and it is not installed on a device.

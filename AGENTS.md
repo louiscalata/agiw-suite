@@ -75,13 +75,13 @@ The CLI workflow runs `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover
 
 ## CI
 
-The runner mapping below applies once PR #349 lands.
+For the Mac and Windows jobs below, pushes to `main` use the configured self-hosted runners. Fork pull requests always use GitHub-hosted runners. The current workflow expressions also use self-hosted runners for same-repository pull requests. After PR #349 lands, every pull request uses GitHub-hosted runners.
 
 | Workflow | When | Where |
 | --- | --- | --- |
-| `.github/workflows/source-checks.yml` | push to `main`, every pull request | Mac jobs use self-hosted `mac-m5` on pushes to `main` and GitHub-hosted macOS on every pull request. Python 3.9/3.14 and Node 22. GitHub-hosted Ubuntu runs forced-colors, overview ink and the kit smoke. The combined required check is `monitor`. |
-| `.github/workflows/cli.yml` | path-filtered | Mac and Windows jobs use self-hosted `mac-m5` and `pc-win` on pushes to `main`. Every pull request uses GitHub-hosted runners. Linux fixture jobs use GitHub-hosted Ubuntu 24.04. Python 3.9/3.12. |
-| `.github/workflows/windows-edition.yml` | path-filtered | Pushes to `main` use self-hosted `pc-win`. Every pull request uses GitHub-hosted Windows. Python 3.9/3.12 plus the root Node tests. |
+| `.github/workflows/source-checks.yml` | push to `main`, every pull request | Mac jobs use `mac-m5` or GitHub-hosted macOS as described above. Python 3.9/3.14 and Node 22. GitHub-hosted Ubuntu runs forced-colors, overview ink and the kit smoke. The combined required check is `monitor`. |
+| `.github/workflows/cli.yml` | path-filtered | Mac and Windows jobs use `mac-m5`, `pc-win`, or the corresponding GitHub-hosted runner as described above. Linux fixture jobs use GitHub-hosted Ubuntu 24.04. Python 3.9/3.12. |
+| `.github/workflows/windows-edition.yml` | path-filtered | Windows jobs use `pc-win` or GitHub-hosted Windows as described above. Python 3.9/3.12 plus the root Node tests. |
 | `.github/workflows/android.yml` | path-filtered | Hosted Ubuntu unit tests, lint, debug APK and an emulator smoke. |
 | `.github/workflows/nisi-release-pin.yml` | weekly (Monday 16:00 UTC) and workflow_dispatch | Hosted Ubuntu. Compares the manifest SHA-256 and version pinned in `bundle_nisi.py` with the latest Nisi release and fails when the pin is behind. `contents: read` only. No secrets. |
 

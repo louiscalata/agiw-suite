@@ -24,7 +24,7 @@ AGIW Suite is not published to npm or PyPI. Use the [AGIW Suite GitHub repositor
 
 **[Download 1.1.1 (15)](https://github.com/louiscalata/agiw-suite/releases/download/v1.1.1/AGIW-Inference-Monitor-1.1.1-arm64.dmg)** · [SHA-256](https://github.com/louiscalata/agiw-suite/releases/download/v1.1.1/AGIW-Inference-Monitor-1.1.1-arm64.dmg.sha256) · [v1.1.1 release notes](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.1)
 
-The 1.1.1 app requires a per-launch capability on its local control routes. The older 1.0.0 (7) ZIP remains affected by the local-control authentication issue described in [Security](SECURITY.md).
+The 1.1.1 app requires a per-launch capability on its local control routes. The older 1.0.0 (7) ZIP remains affected by the local-control authentication issue described in [Security](SECURITY.md#known-issue-in-v100-build-7-local-control-authentication).
 
 ## What is verified
 
@@ -98,7 +98,7 @@ A separate peer link between machines is off by default. When enabled, it listen
 
 - **Not yet tested.** The Mac app built from this source has not been tested on a Mac. The Windows installer has not been released. The Android monitor has not been tested on a physical Galaxy Z Flip6.
 - **Not measured.** There is no measured AGIW speedup. Recorded tokens/s describe separately configured workers and cannot be compared across machines. A loaded model alone does not prove active generation. See [docs/performance.md](docs/performance.md).
-- **Jev data.** Check Jev connection sends your key and one fixed test request to TypeSafe. It tests connectivity only, and charges may apply. See [docs/features.md](docs/features.md).
+- **Jev data.** Check Jev connection sends your key and one fixed test request to TypeSafe. It tests connectivity only, and charges may apply. See [Jev](docs/features.md#jev-optional).
 - **Separate pieces.** Model weights, LM Studio, the private router and external Windows workers are not bundled. The Windows edition source in `windows/` is an unreleased preview. The Android tree is a read-only monitor, not a store build.
 
 ## Learn more

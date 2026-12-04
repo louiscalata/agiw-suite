@@ -45,7 +45,7 @@ Use `-B` (or set `PYTHONDONTWRITEBYTECODE=1`) to avoid writing bytecode caches i
 - Windows 10/11, Windows PowerShell 5.1 (built in) or PowerShell 7.
 - Python 3.9+ (searched in this order: `AGIW_PYTHON`; `python.exe` in the `Python313`, `Python312`, then `Python311` folders under `%LOCALAPPDATA%\Programs\Python\`; then `python.exe` and `py.exe` on `PATH`, skipping `WindowsApps` shims).
   The tray checks this minimum; `install.ps1` copies source without choosing or installing an interpreter.
-  The recorded PC environment uses Python 3.13. Python 3.14 test results on the Mac are not native PC validation.
+- **Shared configuration.** `<shared-folder>` is the observer's share root. It defaults to `C:\SharedChami`. Set `--share-root PATH` on the Windows observer command line or set `AGIW_SHARE_ROOT` in its environment. The flag takes precedence.
 - Lanes declared in `<shared-folder>\windows-llm-pipeline\config.json` → `runtime.lanes`. There is no built-in
   layout: a lane that is not declared there is shown as "not configured" and never probed (fail closed). The
   separate inference map (`inference_collect.py`) has no built-in PC lanes either. The earlier router (`:1234`) and
@@ -84,7 +84,8 @@ selected PID; it does not decide whether the process belongs to AGIW.
 The file must be owned by the current account, with access limited to that account, SYSTEM and Administrators.
 Its directories may also be owned by SYSTEM, Administrators or TrustedInstaller; other accounts may read them,
 but may not write or replace the enrollment path. The reader requires a fixed local drive beneath the user profile,
-rejects the shared folder, mapped and network paths, reparse points, and hard-linked files. It retains parent handles while reading
+rejects any path with a component named `SharedChami` (case-insensitive), mapped and network paths,
+reparse points, and hard-linked files. The name check is independent of the observer's configured share root. It retains parent handles while reading
 and caps the file at 16 KiB. It only reads; it does not create the file or change ACLs. Paths remain local and are
 excluded from snapshots. The shipped peer-link module supplies the SID/DACL check without starting its service.
 
@@ -128,8 +129,8 @@ to the share, which other machines can write.
 powershell -NoProfile -ExecutionPolicy Bypass -File windows\install.ps1 -Destination $HOME\bin\agiw-win [-StartAtSignIn] [-Launch]
 ```
 
-The destination must be a private local folder: network paths, mapped drives, the shared folder and any path under a
-junction or symlink are refused. The destination must be beneath the current user profile, with trusted ownership
+The destination must be a private local folder: UNC paths, network drives, and paths under a junction or symlink are refused. The installer also refuses
+`C:\SharedChami` and its descendants using a case-insensitive path comparison. That check uses the fixed path. The destination must be beneath the current user profile, with trusted ownership
 and no other-user write ACLs. Checked, no-follow handles retain destination parents and existing targets throughout
 the swap. Updates are staged. Every file is copied into a hidden staging folder first, then
 swapped in one at a time with the previous copy kept. If any step fails, every previous file is restored and the

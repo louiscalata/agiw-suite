@@ -5,7 +5,7 @@ What the AGIW Suite download and the source each cover, how the two machines con
 ## Release status
 
 - **Latest download:** [1.1.1 (build 15)](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.1) is published on GitHub as `AGIW-Inference-Monitor-1.1.1-arm64.dmg` for Apple silicon and macOS 13 or later. It was built from `54479a100a05c29cd7eec182dd7411eaf2ccc219`, bundles Nisi **0.3.2**, and is Developer ID signed without Apple notarization. Distribution is GitHub only.
-- **Older download:** 1.0.0 (build 7) was Developer ID signed and notarized. Its local control routes have a known authentication issue described in [Security](../SECURITY.md). The 1.1.1 download includes the per-launch capability fix.
+- **Older download:** 1.0.0 (build 7) was Developer ID signed and notarized. Its local control routes have a known authentication issue described in [Security](../SECURITY.md#known-issue-in-v100-build-7-local-control-authentication). The 1.1.1 download includes the per-launch capability fix.
 - **Other tags:** v1.1.0 is source only. The tags `v1.0.0-macos-rc.2` and `v1.0.0-macos-rc.1` remain after their release pages were withdrawn. The tag `v1.0.0-source-preview.1` marks the earlier source preview.
 
 ## Source status
@@ -56,7 +56,7 @@ For 1.1.1, notarization, a quarantined clean-Mac first install, and complete nat
 | **Distribution** | [Exact-source CI](https://github.com/louiscalata/agiw-suite/actions/runs/36758069996), notarization, signature and Gatekeeper checks, ZIP verification and installation parity passed on the maintainer’s Mac. |
 | **Component checks** | The native Nisi offline self-check passed with zero model calls. One authorized fixed hosted Jev probe, using an existing Keychain credential, returned `connected`. |
 | **Still open** | Complete native rendering and animation, a quarantined clean-Mac first install, and Jev Cancel/reopen and credential entry, save and remove remain unverified. |
-| **Clean-Mac install** | **NOT_RUN.** |
+| **Clean-Mac install** | **NOT_RUN.** See the [release checklist and receipt template](release-checklist.md#clean-mac-install). |
 | **Forced colors** | Ubuntu CI emulates `forced-colors: active` in Chromium on `/` and `/monitor`, in light and dark. Windows High Contrast on hardware: NOT_RUN. |
 
 The Jev probe tests connectivity only. It does not establish native setup acceptance, live task routing or provider model identity.

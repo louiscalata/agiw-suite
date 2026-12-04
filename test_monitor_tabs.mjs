@@ -317,15 +317,12 @@ test('blocked and unavailable Mac and PC fixtures keep the Jev gate closed', () 
     task_id: 'pc-fixture',
     pre: {result: 'UNAVAILABLE_NOT_RUN', reason: 'worker unavailable'},
     post: {result: 'UNAVAILABLE_NOT_RUN', reason: 'worker unavailable'},
-    monitor_health: {service: 'agiw-win-observer', pid: 1234},
   };
   const pcSlots = ['pre', 'post'].map(phase => ({
     tool: 'jev', phase, state: 'unavailable', evidenced: true, provenance: pc.task_id,
     detail: `${pc[phase].result}: ${pc[phase].reason}`,
   }));
   assert.equal(jevGate(pcSlots).open, false);
-  assert.equal(pc.monitor_health.service, 'agiw-win-observer');
-  assert.equal(pc.monitor_health.pid, 1234);
 });
 
 test('completed advisory states do not open the Jev gate', () => {

@@ -18,7 +18,7 @@ The collector reads `~/.config/agiw/remote-machines.json`, or the file selected 
 | Lane `label` | Display text with the same rules as machine labels. |
 | Lane `localPort` | Unique numeric integer from 1024 through 65535, excluding the protected ports below. Booleans and numeric strings are invalid. |
 | Lane `timeoutSeconds` | Optional finite positive number, at most 6 seconds; defaults to 1.5 seconds. Set a longer timeout explicitly for a known slow endpoint. |
-| Lane `contextTokens` | Optional nonnegative integer. Preserved unchanged in the lane record. The monitor does not act on it. |
+| Lane `contextTokens` | Optional nonnegative integer. Preserved unchanged in the lane record. The map displays registry data. The [check-job engine](eci-check-jobs.md#lane-context) refuses a check whose `max_tokens` exceeds this value. |
 | Lane `thinking` | Optional `"on"`, `"off"`, or `"unknown"`. Preserved unchanged in the lane record; no behavior consumes it yet. |
 | Machine or lane `speculative` | Optional object that opts a machine or lane into speculative decoding. Omitted or `"enabled": false` leaves a plain load. The feature is off unless `enabled` is true. See [Speculative decoding opt-in](#speculative-decoding-opt-in). |
 
@@ -75,7 +75,7 @@ Do not put measured host names, loopback service ports that identify a live mach
 
 ### Measurement requirements
 
-Speculative decoding remains off by default. Enable it only after a repeatable measurement on the target machine shows a benefit for the intended workload. Keep measured host names, local paths, raw logs, and private runtime details out of the checked-in registry and published reports.
+Speculative decoding remains off by default. Enable it only after a repeatable measurement on the target machine shows a benefit for the intended workload. Keep measured host names, local paths, raw logs, and private runtime details out of the checked-in registry and published reports. See [the comparison protocol](performance.md#protocol-for-a-fair-comparison) for how to measure results.
 
 ## Packaging and validation boundaries
 

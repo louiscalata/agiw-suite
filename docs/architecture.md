@@ -4,7 +4,7 @@ AGIW Suite's application is **Inference Monitor**: a Swift menu-bar shell, a loc
 
 The Mac app downloads are listed in [release status](status.md#release-status). Building this checkout creates a local build. Windows and Android are source previews.
 
-[Project status](status.md) · [Activate the suite](activation.md) · [Run from source](development.md#run-the-local-observer) · [Configuration](advanced-configuration.md) · [Security](../SECURITY.md)
+[Project status](status.md) · [Activate the suite](activation.md) · [Run from source](development.md#try-the-local-view) · [Configuration](advanced-configuration.md) · [Security](../SECURITY.md)
 
 **In this guide:** [Processes](#1-system-and-process-boundaries) · [Lifecycle](#2-startup-updates-and-shutdown) · [Evidence](#3-evidence-model-and-map-semantics) · [Resources](#4-model-operations-and-resource-budgeting) · [Nisi](#5-nisi-workflow-engine-and-local-pipeline) · [Jev](#6-jev-credential-and-network-boundary) · [Recovery](#7-recovery-workers-and-parallel-work) · [Storage](#8-state-and-storage-ownership) · [HTTP](#9-local-http-interface) · [Verification](#10-platforms-distribution-and-verification)
 
@@ -120,7 +120,7 @@ The native `/monitor` page reads the `agiw.inference-map.v1` document from `/api
 
 `fleet_state.build_fleet_state(snapshot, inference=None, now=None)` is a pure join of the observer machine, declared registry roots and lanes, and exactly attributed or unmatched peer reports. It performs no I/O. Both server editions attach its result as `snapshot.fleetState` and `inference.fleetState` at the read boundary. A read does not renew an observation. A `replaces: legacy-pc` declaration is the owner's identity link to the unambiguous legacy Windows peer. Exact report attribution and existing registry IDs take precedence; ambiguous Windows reports stay separate. The matched report remains an extra `evidence.peerReports` source on the configured machine with its original ID, clock, expiry, completeness and evidence.
 
-Each entry in `facts` carries `id`, `scope` (`machine` or `lane`), `parentId`, `label`, `source`, `observedAt`, `expiresAt`, `ageSeconds`, `completeness`, `reason`, `state` and source `evidence`. Missing clocks stay unknown. A fact past its own expiry is `stale` and retains its original age and historical evidence. Registry identity facts use two probe intervals; local and peer facts retain their own producer windows. Browser selectors and the native badge age these same clocks when reading retained data.
+Each entry in `facts` carries `id`, `scope` (`machine` or `lane`), `parentId`, `label`, `source`, `observedAt`, `expiresAt`, `ageSeconds`, `completeness`, `reason`, `state` and source `evidence`. Missing clocks stay unknown. A fact past its own expiry is `stale` and retains its original age and historical evidence. Registry identity facts use two probe intervals; local and peer facts retain their own producer windows. Browser selectors and the native badge age these same clocks when reading retained data. Peer observations use the shared `machine_state.PEER_FUTURE_SKEW` tolerance of two seconds. Larger future timestamps become unknown with `clock_skew`.
 
 Lane states say `endpoint answering`, `endpoint unavailable`, `unknown` or `stale`. An answering `/v1/models` observation includes the reported model ID and establishes no host, hardware or inference-activity health. Registry machine facts retain unknown host state and scoped `endpointCounts`. Actual host reports say `reported`, with their source and completeness retained. Separate configured fields, last probe, in-flight probe/deadline and measured last-success identity/time do not substitute for one another.
 
@@ -215,7 +215,7 @@ The [run journal](../vendor/nisi/package/history/run-journal-v1.mjs) records obs
 
 Public Nisi also includes an [Apple Foundation Models adapter](../vendor/nisi/package/adapters/apple-foundation-models.mjs) and content/file-policy modules. A compatible native helper, permission policy and actual host invocation are prerequisites; including those modules or detecting `afm` does not activate an AFM pipeline automatically.
 
-The native self-check excludes Node options, credentials and external router settings from its temporary environment. Its report is checked before the Components page calls the demonstration passed. Use the [development guide](development.md#source-checks) for the model-backed example; loopback addressing alone does not establish local execution if the configured server proxies requests elsewhere.
+The native self-check excludes Node options, credentials and external router settings from its temporary environment. Its report is checked before the Components page calls the demonstration passed. Use the [development guide](development.md#local-only-model-example) for the model-backed example; loopback addressing alone does not establish local execution if the configured server proxies requests elsewhere.
 
 ## 6. Jev credential and network boundary
 
@@ -266,7 +266,8 @@ The native app chooses its port. For source exploration, `python3 -B server.py -
 | --- | --- | --- |
 | GET | `/monitor` | Native window's map/details page |
 | GET | `/` | Fleet ledger with machine/lane coverage, attention reasons, controls and an optional collapsed map |
-| GET | `/api/inference` | Inference map; 503 `status: starting` before it is available |
+| GET | `/api/inference` | Inference map and [Suite availability](suite-monitor.md#map-navigation). Returns 503 `status: starting` while the map is unavailable. |
+| GET | `/api/eci-jobs`, `/api/eci-jobs/jobs/<job_id>`, `/api/eci-jobs/preview` | [Check-job status, details and preview](eci-check-jobs.md#read-only-routes) |
 | GET | `/api/snapshot` | Read-only export of the latest snapshot. See [below](#read-only-snapshot-export). |
 | GET | `/api/stream` | SSE snapshots, sequence IDs and heartbeat comments |
 | GET | `/api/components` | Public Nisi integrity, Node availability and self-check status |
