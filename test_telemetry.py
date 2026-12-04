@@ -3116,10 +3116,11 @@ _HUGE = "1" + "0" * 400  # a JSON integer too large for a float (math.isfinite r
 
 
 def _private_write(path, text, mode=0o600):
-    """Create a file with an explicit mode (no permission change afterwards)."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    """Write a fixture with the exact mode, including deliberately unsafe modes."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as stream:
         stream.write(text)
+    os.chmod(path, mode)
 
 
 class RouteComponentTests(unittest.TestCase):

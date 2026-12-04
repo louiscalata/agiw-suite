@@ -1,6 +1,17 @@
-# Contributing to AGIW Inference Monitor
+# Contributing to AGIW Suite
 
-This repository contains the macOS Monitor source. Optional router, Windows worker and model services are managed separately. Use issues for focused bug reports and pull requests for proposed changes.
+AGIW Suite monitors local model activity, memory pressure and worker status. It also provides explicit model load and unload controls on supported hosts. Use issues for focused bug reports and pull requests for proposed changes.
+
+| Tree | Scope |
+| --- | --- |
+| Repository root | Menu-bar app and loopback observer for Apple silicon on macOS 13 or later |
+| `windows/` | Tray and loopback observer preview |
+| `agiw/`, `tests_cli/` | CLI for pairing a Mac and Windows PC and reading status over the LAN |
+| `web/` | Overview, Monitor, Suite and setup views served by the observer |
+| `android/` | Read-only monitor source |
+| `jaryo/`, `brand/` | Shared design kit, marks and assets |
+
+Linux is retired as a product machine. Linux CI uses fixtures to exercise source behavior.
 
 ## Propose a focused change
 
@@ -17,8 +28,8 @@ python3 -B -m unittest discover -s tests_cli -q                            # the
 (cd windows && python3 -B -m unittest discover -s tests -p 'test_*.py' -q)  # the Windows edition
 ```
 
-On macOS the Windows edition's native cases skip; the `Windows edition` workflow runs them on Windows. A change to
-`agiw/`, `pyproject.toml`, `machine_state.py` or `docs/cli.md` is also checked by the `CLI` workflow on macOS and Windows.
+On macOS the Windows edition's native cases skip. The `Windows edition` workflow runs them on Windows.
+Changes to paths such as `agiw/`, `pyproject.toml`, `machine_state.py` and `docs/cli.md` also trigger the `CLI` workflow on macOS, Windows and hosted Ubuntu.
 
 Some integration cases require optional state writers. If a required writer is missing, the test fails by default. For an isolated source checkout, use the explicit fixture-skip allowance:
 

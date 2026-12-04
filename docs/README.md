@@ -23,7 +23,7 @@ Start with the [project README](../README.md). Each line says what the page cove
 - [v1.1.0 release notes](release-notes/v1.1.0.md): what changed in the source release.
 - [Performance and measurement](performance.md): the comparison protocol, measurement boundaries, and unrun conditions.
 - [Release checklist](release-checklist.md): artifact verification, clean-Mac install and the receipt template.
-- [Source review results](source-verification.md): historical source review and its acceptance limits.
+- [Source verification](source-verification.md) describes the checks and their acceptance limits.
 
 ## Build and extend
 

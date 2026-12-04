@@ -14,13 +14,14 @@ from pathlib import Path
 from unittest import mock
 
 import nisi_v02
+from test_support.fixture_permissions import private_mkdir
 
 COMMIT = "a1e3ca5aa42ddf65c8314b3a1de5f22ff069a71f"
 NOW = dt.datetime(2026, 9, 25, 12, tzinfo=dt.timezone.utc).timestamp()
 
 
 def write(path: Path, contents: bytes) -> str:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    private_mkdir(path.parent)
     path.write_bytes(contents)
     path.chmod(0o600)
     return hashlib.sha256(contents).hexdigest()

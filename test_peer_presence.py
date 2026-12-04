@@ -10,6 +10,7 @@ import errno
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -911,11 +912,13 @@ class Config(unittest.TestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(self.dir, ignore_errors=True))
         self.path = self.dir / "config.json"
 
-    def test_missing_file_is_off_and_silent(self):
-        self.assertEqual(peer_feed.load_config(self.path), ({"publishStatus": False, "peerLink": False}, None))
+    def test_missing_default_file_is_off_and_silent(self):
+        with mock.patch.object(peer_feed, "CONFIG_PATH", self.path):
+            self.assertEqual(peer_feed.load_config(), ({"publishStatus": False, "peerLink": False}, None))
 
     def test_pc_keys_turn_options_on(self):
         self.path.write_text('{"publishStatus": true, "peerLink": false, "futureKey": 3}')
+        self.path.chmod(0o600)
         self.assertEqual(peer_feed.load_config(self.path), ({"publishStatus": True, "peerLink": False}, None))
         options = peer_feed.link_options(config_path=self.path)
         self.assertEqual(
@@ -1235,12 +1238,14 @@ class SamplerWiring(unittest.TestCase):
         directory = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(directory, ignore_errors=True))
         config = directory / "config.json"
-        options, pub = server.peer_options(config=config, port=8000)
+        with mock.patch.object(peer_feed, "CONFIG_PATH", config):
+            options, pub = server.peer_options(port=8000)
         self.addCleanup(pub.close)
         self.assertEqual(
             (options["presence"], options["lanLink"], pub.enabled, pub.sources()), (False, False, False, [])
         )
         config.write_text('{"peerLink": true}')
+        config.chmod(0o600)
         options, pub = server.peer_options(config=config, port=8000)
         self.addCleanup(pub.close)
         self.assertEqual(
@@ -1373,6 +1378,7 @@ class MainWiring(unittest.TestCase):
         if default_config is not None:
             config_path.parent.mkdir()
             config_path.write_text(default_config)
+            config_path.chmod(0o600)
         seen = {"threads": [], "options": [], "starts": [], "links": [], "published": [], "deferred": []}
 
         class FakeThread:
@@ -1401,6 +1407,7 @@ class MainWiring(unittest.TestCase):
 
         with (
             mock.patch.object(peer_feed, "CONFIG_PATH", config_path),
+            mock.patch.object(peer_feed, "host_id", return_value="fixture-observer"),
             mock.patch.object(server, "MonitorServer", return_value=self.FakeServer()),
             mock.patch.object(server, "memory_guard", return_value=None),
             mock.patch.object(server.threading, "Thread", FakeThread),
@@ -1410,8 +1417,8 @@ class MainWiring(unittest.TestCase):
             mock.patch.object(server, "stop_windows_worker_probe"),
             mock.patch.object(server.signal, "signal"),
             mock.patch.object(sys, "argv", ["server.py", *argv]),
-            redirect_stdout(io.StringIO()),
-            redirect_stderr(io.StringIO()),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
         ):
             server.main()
             if after is not None:
@@ -1421,6 +1428,7 @@ class MainWiring(unittest.TestCase):
         seen["sampler"] = samplers[0]
         self.assertEqual(len(seen["published"]), 1)
         seen["publisher"] = seen["published"][0]
+        seen["stdout"], seen["stderr"] = out.getvalue(), err.getvalue()
         return seen
 
     def test_default_launch_publishes_nothing_and_starts_no_link(self):
@@ -1430,6 +1438,9 @@ class MainWiring(unittest.TestCase):
         self.assertIs(seen["sampler"].kwargs["publisher"], seen["publisher"])
         self.assertFalse(seen["publisher"].enabled)
         self.assertEqual(seen["starts"], [])
+        self.assertEqual(len(seen["stdout"].splitlines()), 1)
+        self.assertEqual(json.loads(seen["stdout"]), {"pid": os.getpid(), "port": 12345})
+        self.assertEqual(seen["stderr"], "")
 
     def test_publish_status_flag_turns_presence_on_without_a_link(self):
         seen = self.run_main(["--publish-status"])
@@ -1454,6 +1465,7 @@ class MainWiring(unittest.TestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(directory, ignore_errors=True))
         chosen = directory / "chosen.json"
         chosen.write_text('{"peerLink": true}')
+        chosen.chmod(0o600)
         seen = self.run_main(["--config", str(chosen)])
         self.assertEqual(seen["options"], [(False, False, chosen, 12345)])
         self.assertEqual(len(seen["starts"]), 1)
@@ -1476,6 +1488,44 @@ class MainWiring(unittest.TestCase):
         seen = self.run_main(["--peer-link"], defer_link=True, after=finish_late)
         self.assertEqual(len(seen["links"]), 1)
         self.assertEqual(seen["links"][0].stopped, 1)
+
+
+class StartupErrors(unittest.TestCase):
+    def run_observer(self, *args):
+        return subprocess.run(
+            [sys.executable, "-B", str(HERE / "server.py"), *args],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    def test_out_of_range_ports_fail_in_argparse(self):
+        for port in ("-1", "65536"):
+            with self.subTest(port=port):
+                result = self.run_observer("--port", port)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("port must be between 0 and 65535", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_occupied_port_suggests_another_port(self):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            result = self.run_observer("--port", str(listener.getsockname()[1]))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(len(result.stderr.splitlines()), 1)
+        self.assertIn("try another --port", result.stderr)
+
+    def test_missing_explicit_config_is_an_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_observer("--config", str(Path(directory) / "missing.json"))
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("--config file does not exist", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":

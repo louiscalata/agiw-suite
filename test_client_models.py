@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import client_models
+from test_support.fixture_permissions import private_mkdir
 
 
 class ClientModelsTests(unittest.TestCase):
@@ -24,19 +25,19 @@ class ClientModelsTests(unittest.TestCase):
             "grok": root / "grok",
         }
         for name in ("codex", "claude", "opencode"):
-            (root / name).mkdir()
+            private_mkdir(root / name)
         self.now = dt.datetime.now(dt.timezone.utc).timestamp()
 
     def _write_jsonl(self, client, records):
         root = self.roots[client]
         if client == "codex":
             root = root / dt.date.today().strftime("%Y/%m/%d")
-            root.mkdir(parents=True)
         else:
             root = root / "project"
-            root.mkdir()
+        private_mkdir(root)
         path = root / "session.jsonl"
         path.write_text("\n".join(json.dumps(item) for item in records) + "\n")
+        path.chmod(0o600)
         return path
 
     def test_records_are_observed_but_activity_remains_unknown(self):
@@ -92,6 +93,7 @@ class ClientModelsTests(unittest.TestCase):
     def test_opencode_observed_wins_over_session_choice(self):
         path = self.roots["opencode"]
         db = sqlite3.connect(path)
+        path.chmod(0o600)
         db.executescript("""
             CREATE TABLE session(id TEXT PRIMARY KEY, model TEXT, time_updated INTEGER);
             CREATE TABLE message(session_id TEXT, data TEXT, time_created INTEGER);
@@ -127,6 +129,7 @@ class ClientModelsTests(unittest.TestCase):
     def test_configured_fallback_and_invalid_model_rejection(self):
         path = self.roots["opencode"]
         db = sqlite3.connect(path)
+        path.chmod(0o600)
         db.executescript(
             "CREATE TABLE session(id TEXT, model TEXT, time_updated INTEGER);"
             "CREATE TABLE message(session_id TEXT, data TEXT, time_created INTEGER);"
@@ -155,15 +158,17 @@ class ClientModelsTests(unittest.TestCase):
     def test_safe_rejects_windows_reparse_point_in_path(self):
         root = self.roots["claude"]
         project = root / "project"
-        project.mkdir()
+        private_mkdir(project)
         record = project / "session.jsonl"
         record.write_text("{}\n")
+        record.chmod(0o600)
         with mock.patch.object(client_models, "_is_windows_reparse_point", side_effect=lambda value: value == project):
             self.assertFalse(client_models._safe(record, root))
 
     def test_opencode_detects_path_swap_after_sqlite_open(self):
         path = self.roots["opencode"]
         original = sqlite3.connect(path)
+        path.chmod(0o600)
         original.executescript(
             "CREATE TABLE session(id TEXT, model TEXT, time_updated INTEGER);"
             "CREATE TABLE message(session_id TEXT, data TEXT, time_created INTEGER);"
@@ -171,6 +176,7 @@ class ClientModelsTests(unittest.TestCase):
         original.close()
         replacement = path.with_name("replacement.db")
         other = sqlite3.connect(replacement)
+        replacement.chmod(0o600)
         other.executescript(
             "CREATE TABLE session(id TEXT, model TEXT, time_updated INTEGER);"
             "CREATE TABLE message(session_id TEXT, data TEXT, time_created INTEGER);"
@@ -190,6 +196,7 @@ class ClientModelsTests(unittest.TestCase):
     def test_opencode_read_only_observer_reads_live_wal(self):
         path = self.roots["opencode"]
         writer = sqlite3.connect(path)
+        path.chmod(0o600)
         self.addCleanup(writer.close)
         writer.execute("PRAGMA journal_mode=WAL")
         writer.execute("PRAGMA wal_autocheckpoint=0")
@@ -207,6 +214,7 @@ class ClientModelsTests(unittest.TestCase):
     def test_resumed_older_opencode_session_is_seen_by_recent_message(self):
         path = self.roots["opencode"]
         db = sqlite3.connect(path)
+        path.chmod(0o600)
         db.executescript(
             "CREATE TABLE session(id TEXT PRIMARY KEY, model TEXT, time_updated INTEGER);"
             "CREATE TABLE message(session_id TEXT, data TEXT, time_created INTEGER);"
@@ -234,11 +242,13 @@ class ClientModelsTests(unittest.TestCase):
     def test_missing_current_codex_day_does_not_hide_prior_day(self):
         yesterday = dt.date.today() - dt.timedelta(days=1)
         folder = self.roots["codex"] / yesterday.strftime("%Y/%m/%d")
-        folder.mkdir(parents=True)
+        private_mkdir(folder)
         instant = dt.datetime.fromtimestamp(self.now - 10, dt.timezone.utc).isoformat()
-        (folder / "session.jsonl").write_text(
+        record = folder / "session.jsonl"
+        record.write_text(
             json.dumps({"type": "turn_context", "timestamp": instant, "payload": {"model": "gpt-6-luna"}}) + "\n"
         )
+        record.chmod(0o600)
         clients, _ = client_models.collect_clients(self.now, roots=self.roots)
         row = next(item for item in clients if item["id"] == "codex")
         self.assertEqual(row["model"], "gpt-6-luna")
@@ -250,17 +260,18 @@ class ClientModelsTests(unittest.TestCase):
             json.dumps({"type": "assistant", "timestamp": instant, "message": {"model": "claude-secret"}}) + "\n"
         )
         link_root = self.roots["claude"] / "other"
-        link_root.mkdir()
+        private_mkdir(link_root)
         (link_root / "session.jsonl").symlink_to(real)
         clients, _ = client_models.collect_clients(self.now, roots=self.roots)
         self.assertIsNone(next(row for row in clients if row["id"] == "claude")["model"])
 
     def test_cursor_and_grok_are_explicitly_unknown_without_supported_identity_records(self):
         cursor = self.roots["cursor"]
-        cursor.parent.mkdir(parents=True)
+        private_mkdir(cursor.parent)
         # A local editor database can exist without exposing a supported,
         # identity-only model record. Presence alone must not imply a model.
         cursor.write_bytes(b"SQLite format 3\x00")
+        cursor.chmod(0o600)
         clients, sources = client_models.collect_clients(self.now, roots=self.roots)
         rows = {row["id"]: row for row in clients}
         source_rows = {row["id"]: row for row in sources}
@@ -275,7 +286,7 @@ class ClientModelsTests(unittest.TestCase):
 
     def test_cursor_symlink_is_not_reported_as_a_present_local_database(self):
         cursor = self.roots["cursor"]
-        cursor.parent.mkdir(parents=True)
+        private_mkdir(cursor.parent)
         target = Path(self.temp.name) / "external-cursor-db"
         target.write_bytes(b"SQLite format 3\x00")
         cursor.symlink_to(target)

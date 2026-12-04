@@ -63,7 +63,7 @@ Python 3.9 or newer. From the repository root:
 python3 -B server.py --port 8765
 ```
 
-The process prints one JSON line, `{"port": 8765, "pid": ...}`, and listens on `127.0.0.1` only. Open [http://127.0.0.1:8765/](http://127.0.0.1:8765/) for Overview and [http://127.0.0.1:8765/monitor](http://127.0.0.1:8765/monitor) for the inference map. Press Ctrl-C to stop. Without LM Studio, readings stay unknown. A standalone process cannot dispatch control requests: those return HTTP 403 until the native Mac app supplies the per-launch capability.
+On successful startup, stdout contains one JSON line with the bound port and process ID, such as `{"port": 8765, "pid": 12345}`. Errors and optional feature diagnostics go to stderr. The observer listens on `127.0.0.1` only. Open [http://127.0.0.1:8765/](http://127.0.0.1:8765/) for Overview and [http://127.0.0.1:8765/monitor](http://127.0.0.1:8765/monitor) for the inference map. Press Ctrl-C to stop. Without LM Studio, readings stay unknown. A standalone process returns HTTP 403 for control requests. The native Mac app supplies the per-launch capability needed for control.
 
 The separate `agiw` command pairs a Mac and a Windows PC. It is not the monitor.
 

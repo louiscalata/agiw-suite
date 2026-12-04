@@ -65,6 +65,7 @@ function el(doc, tag, text, cls = '') { const node = doc.createElement(tag); if 
 function tableRow(doc, values) { const row = doc.createElement('tr'); for (const item of values) row.append(el(doc, 'td', item)); return row; }
 export function mountSuite({document: doc = document, window: win = window, fetch: request = fetch, now = Date.now, setInterval: every = setInterval, clearInterval: clear = clearInterval} = {}) {
   const nodes = Object.fromEntries(['pipeline','lanes','routes','errors','freshness'].map(id => [id, doc.getElementById(id)]));
+  const laneButtons = new Map();
   let data = null, lastSuccess = null, failed = false, expanded = null, timer = null, ageTimer = null, pollTask = null;
   const render = () => {
     const currentTime = now();
@@ -78,6 +79,8 @@ export function mountSuite({document: doc = document, window: win = window, fetc
       for (const lane of tier.lanes) { const chip = el(doc, 'span', `${lane.label} — ${lane.state}`, `lane-chip state-${lane.state}`); chip.setAttribute('aria-label', `${lane.label}: State: ${lane.state}`); if(lane.reason !== UNKNOWN)chip.title=lane.reason; col.append(chip); }
       nodes.pipeline.append(col); if (i < view.tiers.length - 1) nodes.pipeline.append(el(doc, 'span', '→', 'pipeline-arrow'));
     });
+    const focusedLane = [...laneButtons].find(([,button]) => button === doc.activeElement)?.[0];
+    laneButtons.clear();
     nodes.lanes.replaceChildren();
     for (const group of view.laneGroups) {
       const heading = doc.createElement('tr'), title = doc.createElement('th'); title.colSpan = 11; title.scope = 'rowgroup'; title.textContent = group.label; heading.append(title); nodes.lanes.append(heading);
@@ -85,6 +88,7 @@ export function mountSuite({document: doc = document, window: win = window, fetc
         const tr = tableRow(doc, [lane.label,lane.model,lane.state,lane.tok,lane.slots,lane.queue,lane.counts,lane.p95,lane.rate,lane.usage,lane.age]);
         tr.children[0].title=lane.reason;
         const button = el(doc,'button',lane.label,'lane-expand'); button.type='button'; button.setAttribute('aria-expanded',String(expanded===lane.id)); tr.children[0].replaceChildren(button);
+        laneButtons.set(lane.id, button);
         if(lane.reason !== UNKNOWN) tr.children[0].append(el(doc,'span',lane.reason,'lane-reason'));
         button.addEventListener('click',()=>{expanded=expanded===lane.id?null:lane.id;render();}); nodes.lanes.append(tr);
         if (expanded===lane.id) { const detail=doc.createElement('tr'), cell=doc.createElement('td'), list=doc.createElement('ul'); cell.colSpan=11; cell.append(el(doc,'strong','Recent calls'));
@@ -92,6 +96,7 @@ export function mountSuite({document: doc = document, window: win = window, fetc
           if (!lane.recent.length) list.append(el(doc,'li',UNKNOWN)); cell.append(list); detail.append(cell); nodes.lanes.append(detail); }
       });
     }
+    laneButtons.get(focusedLane)?.focus({preventScroll: true});
     nodes.routes.replaceChildren(...view.routes.map(route=>tableRow(doc,route))); nodes.errors.replaceChildren(...view.errors.map(error=>el(doc,'li',error)));
   };
   const poll = () => {

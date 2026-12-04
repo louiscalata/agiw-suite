@@ -160,6 +160,8 @@ class OperationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch("model_control.Path.home", return_value=Path(temp)):
             binary = Path(temp) / ".lmstudio" / "bin" / "lms"
             binary.parent.mkdir(parents=True)
+            binary.parent.parent.chmod(0o700)
+            binary.parent.chmod(0o700)
             binary.write_text("mock")
             binary.chmod(0o700)
             self.assertEqual(_find_lms(), str(binary))

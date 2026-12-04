@@ -21,7 +21,7 @@ Metrics and rate limit details are null when not observed. Usage contains non-se
 | Tier | Lanes | Escalation order |
 | --- | --- | --- |
 | 0 | `agiw-suite`, `nisi`, `jev` | Suite source, Nisi, Jev |
-| 1 | `linux-5080`, `mini-ollama`, `mbp-muse`, `winpc-gptoss`, `macpro-router` | Configured machine LLMs |
+| 1 | Local inference and router lanes | Configured machine LLMs |
 | 2 | `codex-cli`, `codex-free-pool`, `gemini-neon`, `claude-code` | Codex, free pool, Gemini Neon, Claude Code |
 | 3 | `mythos`, `astra` | Only if needed |
 
@@ -34,18 +34,14 @@ The configured pipeline order is returned in `pipeline.order`; route records inc
 | `agiw-suite` | Local `pyproject.toml` source version. It identifies the observer source and is not a health probe. |
 | `nisi` | `nisi` on `PATH` and metadata-only reports under the local Nisi reports directory. |
 | `jev` | Jev ledger metadata and the local `agiw-jev` executable. Payload fields are ignored. |
-| `linux-5080` | Configured loopback health and inference endpoints. |
-| `mini-ollama` | Configured Ollama loopback API. |
-| `mbp-muse` | Configured loopback worker endpoint. |
-| `winpc-gptoss` | Configured Windows router backend metadata. |
-| `macpro-router` | Configured router status metadata. |
-| `codex-cli` | Codex session JSONL metadata, completion and rate limit snapshots. Output contains counters and short labels, not message or tool content. `runs_started_24h` counts `task_started` events, with a session start fallback for files without task events. |
+| Local inference and router lanes | Configured loopback health, inference, worker and Ollama endpoints, plus Windows backend and router status metadata. |
+| `codex-cli` | Codex session JSONL metadata, completion and rate limit snapshots. `runs_started_24h` counts `task_started` events, with a session start fallback for files without task events. |
 | `codex-free-pool` | Free pool ledger status, retry metadata, timestamps and lane choice. |
 | `gemini-neon` | Configured lane ledger. |
 | `claude-code` | Claude Code project JSONL modification times and first-record timestamps. Project paths are not emitted. |
 | `mythos`, `astra` | Configured lane ledgers. |
 
-The local lane URLs and ledger paths can be overridden in `~/.config/agiw/suite-monitor.json`. The starting shape is [suite-monitor.example.json](suite-monitor.example.json). `ledgers.<lane-id>` selects a ledger for a configured lane.
+The local lane URLs and ledger paths can be overridden in `~/.config/agiw/suite-monitor.json`. Use the lane IDs from `GET /api/suite` as keys in `local_urls` or `ledgers`. The starting shape is [suite-monitor.example.json](suite-monitor.example.json).
 
 ## Unknown and pending checks
 
@@ -60,3 +56,5 @@ The Windows tray and Mac app embedding are **NOT_RUN**. Source tests and the web
 ## Read-only and privacy rules
 
 The observer listens on `127.0.0.1`. Lane probes are read-only GET requests. The collector never probes port 1234, launches a model or coding task, or records task completions. It returns no secrets, message content, tool content, private hostnames, or project paths.
+
+Codex task labels default to `Codex run` in both recent activity and route history. To show the final directory name from each session's working directory, set `"codex_show_project_names": true` in `~/.config/agiw/suite-monitor.json`. The opt-in exposes those names on the Suite page and in `/api/suite`.

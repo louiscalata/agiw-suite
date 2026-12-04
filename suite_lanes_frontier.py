@@ -140,6 +140,7 @@ def _event_type(obj: dict) -> str:
 
 def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
     root = _path(config, "codex_dir", ".codex")
+    show_project_names = config.get("codex_show_project_names") is True
     files = _files(root / "sessions", "**/*.jsonl")
     if not files:
         files += _files(root / "logs", "**/*")
@@ -170,7 +171,8 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                     session_start = timestamp
                 if typ == "event_msg" and str(payload.get("type") or "").lower() == "task_started" and timestamp:
                     task_starts += int(timestamp >= cutoff)
-                cwd = cwd or obj.get("cwd") or payload.get("cwd") or obj.get("working_directory")
+                if show_project_names:
+                    cwd = cwd or obj.get("cwd") or payload.get("cwd") or obj.get("working_directory")
                 rl = obj.get("rate_limits") or payload.get("rate_limits")
                 info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
                 if isinstance(rl, dict):
@@ -204,11 +206,12 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                 runs_started += (
                     task_starts if task_starts else int(session_start is not None and session_start >= cutoff)
                 )
-                task = Path(cwd).name if isinstance(cwd, str) and cwd else "Codex run"
+                project = _safe(Path(cwd).name) if isinstance(cwd, str) and cwd else None
+                task = project or "Codex run"
                 recent.append(
                     {
                         "at": _stamp(start),
-                        "task": _safe(task),
+                        "task": task,
                         "outcome": outcome,
                         "duration_s": round(max(0, (last - start).total_seconds()), 1) if last else None,
                     }
@@ -218,7 +221,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                     routes.append(
                         {
                             "at": _stamp(route_at),
-                            "task": _safe(task),
+                            "task": task,
                             "lane": "codex-cli",
                             "tier": 2,
                             "outcome": outcome,

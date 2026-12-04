@@ -1696,10 +1696,12 @@ def load_config(path: Path | str | None = None) -> tuple[dict[str, bool], dict |
     """({publishStatus, peerLink}, source row or None) from the AGIW config.json, as the PC reads its own.
 
     A regular file (never a link) owned by this user and not writable by group or others, holding a strict JSON
-    object of at most 16 KB, booleans only. A missing file means both off, silently. Anything else wrong means
+    object of at most 16 KB, booleans only. A missing default means both off, silently. A missing explicit path
+    raises FileNotFoundError. Anything else wrong means
     both off and an 'agiw-config' error row naming the reason in the snapshot sources; the observer still starts,
     and the --publish-status / --peer-link flags still turn their options on."""
-    path = CONFIG_PATH if path is None else Path(path)
+    explicit = path is not None
+    path = Path(path) if explicit else CONFIG_PATH
     off = dict.fromkeys(CONFIG_KEYS, False)
 
     def bad(why: str) -> tuple[dict[str, bool], dict]:
@@ -1714,6 +1716,8 @@ def load_config(path: Path | str | None = None) -> tuple[dict[str, bool], dict |
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
+        if explicit:
+            raise
         return dict(off), None
     except OSError as exc:
         return bad("symbolic link refused" if exc.errno == errno.ELOOP else "unreadable")

@@ -68,6 +68,57 @@ test('lane reasons remain available to chip and lane table details', async () =>
   app.stop();
 });
 
+test('focused lane follows its stable id through refresh and expansion', async () => {
+  const doc = {hidden: false, addEventListener() {}};
+  const makeNode = () => ({
+    children: [],
+    listeners: {},
+    contains(node) { return this === node || this.children.some(child => child.contains(node)); },
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) {
+      if (this.contains(doc.activeElement)) doc.body.focus();
+      this.children = nodes;
+    },
+    focus() { doc.activeElement = this; },
+    setAttribute(name, value) { this[name] = value; },
+    addEventListener(name, listener) { this.listeners[name] = listener; },
+  });
+  const nodes = Object.fromEntries(['pipeline', 'lanes', 'routes', 'errors', 'freshness'].map(id => [id, makeNode()]));
+  doc.body = makeNode();
+  doc.body.focus();
+  doc.getElementById = id => nodes[id];
+  doc.createElement = makeNode;
+  const intervals = new Map();
+  let lanes = [{id: 'one', label: 'Same label'}, {id: 'two', label: 'Same label'}];
+  const app = mountSuite({
+    document: doc, window: {}, now: () => now,
+    fetch: async () => ({ok: true, json: async () => ({lanes})}),
+    setInterval: (callback, ms) => (intervals.set(ms, callback), ms),
+    clearInterval: ms => intervals.delete(ms),
+  });
+  try {
+    await app.poll();
+    const buttonAt = index => nodes.lanes.children[index].children[0].children[0];
+    buttonAt(2).focus();
+    intervals.get(1000)();
+    assert.equal(doc.activeElement, buttonAt(2));
+    lanes = [lanes[1], lanes[0]];
+    await app.poll();
+    assert.equal(doc.activeElement, buttonAt(1));
+    doc.activeElement.listeners.click();
+    assert.equal(doc.activeElement, buttonAt(1));
+    assert.equal(doc.activeElement['aria-expanded'], 'true');
+    doc.activeElement.listeners.click();
+    assert.equal(doc.activeElement, buttonAt(1));
+    assert.equal(doc.activeElement['aria-expanded'], 'false');
+    lanes = [lanes[1]];
+    await app.poll();
+    assert.equal(doc.activeElement, doc.body);
+  } finally {
+    app.stop();
+  }
+});
+
 test('fixture includes fixed lane ids and all declared states', () => {
   assert.equal(fixture.lanes.length, 14);
   assert.deepEqual(new Set(fixture.lanes.map(lane => lane.state)), new Set(['up','degraded','down','rate_limited','idle','unknown']));

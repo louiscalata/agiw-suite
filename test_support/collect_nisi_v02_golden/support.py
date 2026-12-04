@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_support.exception_outcome import pinned_message
+from test_support.fixture_permissions import private_mkdir
 
 COMMIT = "1234567890abcdef1234567890abcdef12345678"
 GENERATION = "abcdef0123456789abcdef0123456789abcdef01"
@@ -24,7 +25,7 @@ HELPERS = ("_owned", "_latest_receipt", "_json", "_bytes", "_sha", "_relative_fi
 
 
 def _write(path, contents):
-    path.parent.mkdir(parents=True, exist_ok=True)
+    private_mkdir(path.parent)
     path.write_bytes(contents)
     path.chmod(0o600)
     return hashlib.sha256(contents).hexdigest()
@@ -98,11 +99,11 @@ def _runtime(module, case, home, runtime, base, identity):
 
 
 def _fixture(module, case, home):
-    home.mkdir(mode=0o700)
+    private_mkdir(home)
     if case.get("layout") == "empty":
         return
     base = home / ".local/share/nisi-runtime"
-    base.mkdir(parents=True, mode=0o700)
+    private_mkdir(base)
     if case.get("layout") == "no_receipt":
         return
     identity = GENERATION if case["mode"] == "generation" else COMMIT
