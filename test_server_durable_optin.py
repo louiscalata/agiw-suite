@@ -38,6 +38,7 @@ def setUpModule():
 
     _peer_patches[:] = [
         patch.object(peer_feed, "CONFIG_PATH", Path(_config_temp.name) / "config.json"),
+        patch.object(peer_feed, "host_id", return_value="fixture-mac"),
         patch.object(peer_feed, "load_config", recording_load),
         patch.object(server_source, "start_peer_link", side_effect=lambda *a, **k: LINK_STARTS.append(a)),
     ]

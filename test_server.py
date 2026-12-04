@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
@@ -24,7 +24,7 @@ import peer_feed
 
 # LIVE_ENDPOINT is the installed monitor's endpoint.json (agiw-status reads it); no test may write it.
 from server import ENDPOINT_PATH as LIVE_ENDPOINT
-from server import MonitorServer, SnapshotStore, enforce_snapshot_evidence, sample
+from server import Handler, MonitorServer, SnapshotStore, enforce_snapshot_evidence, sample
 
 # The real AGIW config.json (main() reads it by default); no test may read it.
 LIVE_CONFIG = peer_feed.CONFIG_PATH
@@ -54,6 +54,7 @@ def setUpModule():
 
     _peer_patches[:] = [
         patch.object(peer_feed, "CONFIG_PATH", Path(_endpoint_temp.name) / "agiw" / "config.json"),
+        patch.object(peer_feed, "host_id", return_value="fixture-mac"),
         patch.object(peer_feed, "load_config", recording_load),
         patch("server.start_peer_link", side_effect=lambda *a, **k: LINK_STARTS.append(a)),
     ]
@@ -972,8 +973,13 @@ class ShutdownTest(unittest.TestCase):
             patch.object(server.signal, "signal", side_effect=lambda sig, handler: handlers.setdefault(sig, handler)),
             patch.object(sys, "argv", ["server.py"]),
         ):
-            with redirect_stdout(io.StringIO()):
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as stderr:
                 server.main()
+        diagnostics = [json.loads(line) for line in stderr.getvalue().splitlines() if line.startswith("{")]
+        self.assertTrue(
+            any(diagnostic.get("host") == "fixture-mac" for diagnostic in diagnostics),
+            "startup diagnostics should report the fixture publisher host",
+        )
         # main() publishes its port for agiw-status; the test must never overwrite the live monitor's file.
         endpoint.assert_called_once_with(12345)
         cancel.assert_called_once_with()
@@ -1761,6 +1767,19 @@ class TransportTest(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join()
+
+    def test_reply_handles_disconnects_in_headers_and_body(self):
+        for error in (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            for writes in ((error(),), (None, error())):
+                with self.subTest(error=error, writes=len(writes)):
+                    request = unittest.mock.Mock()
+                    port = self.server.server_address[1]
+                    request.makefile.return_value = io.BytesIO(
+                        f"GET /missing HTTP/1.0\r\nHost: localhost:{port}\r\n\r\n".encode()
+                    )
+                    request.sendall.side_effect = writes
+                    Handler(request, ("127.0.0.1", 12345), self.server)
+                    self.assertEqual(request.sendall.call_count, len(writes))
 
     def get(self, path, headers=None, method="GET"):
         c = HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=2)

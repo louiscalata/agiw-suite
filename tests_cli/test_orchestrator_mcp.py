@@ -11,7 +11,9 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest import mock
 
 from agiw import orchestrator_mcp as om
 
@@ -572,6 +574,85 @@ class HttpServerTestCase(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             om.make_http_server(config)
+
+
+class HttpTransportTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.config = om.Config(root=Path(directory.name), port=0, token="test-token")
+
+    def test_over_cap_requests_close_before_a_handler_starts(self) -> None:
+        with (
+            mock.patch.object(om, "MAX_CONNECTIONS", 1, create=True),
+            om.make_http_server(self.config) as server,
+            mock.patch.object(om.ThreadingHTTPServer, "process_request") as start_handler,
+        ):
+            address = ("127.0.0.1", 12345)
+            admitted, excess = mock.Mock(), mock.Mock()
+            server.process_request(admitted, address)
+            server.process_request(excess, address)
+
+        start_handler.assert_called_once_with(admitted, address)
+        admitted.close.assert_not_called()
+        excess.close.assert_called_once()
+
+    def test_absolute_deadline_interrupts_active_header_and_body_reads(self) -> None:
+        body = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
+        headers = b"POST /mcp HTTP/1.0\r\nContent-Length: %d\r\n" % (len(body) + 1)
+        authorization = b"Authorization: Bearer test-token\r\n"
+        for stage, request_head in (
+            ("headers", headers),
+            ("unauthorized body", headers + b"\r\n"),
+            ("authenticated body", headers + authorization + b"\r\n"),
+        ):
+            with (
+                self.subTest(stage=stage),
+                mock.patch.object(om, "REQUEST_DEADLINE_SECONDS", 0.05, create=True),
+                mock.patch.object(om, "dispatch") as dispatch,
+                om.make_http_server(self.config) as server,
+                redirect_stderr(io.StringIO()),
+            ):
+                closed = threading.Event()
+                request = mock.Mock()
+                request.shutdown.side_effect = lambda _, closed=closed: closed.set()
+                stream = io.BytesIO(request_head)
+                reader = request.makefile.return_value
+
+                def read_until_shutdown(size, stream=stream, closed=closed):
+                    data = stream.readline(size)
+                    if data:
+                        return data
+                    self.assertTrue(closed.wait(1), "the request deadline did not interrupt the header read")
+                    return b""
+
+                def read_partial_body(_, closed=closed):
+                    self.assertTrue(closed.wait(1), "the request deadline did not interrupt the body read")
+                    return body
+
+                reader.readline.side_effect = read_until_shutdown
+                reader.read.side_effect = read_partial_body
+                server.finish_request(request, ("127.0.0.1", 12345))
+
+                request.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+                dispatch.assert_not_called()
+
+    def test_response_disconnects_do_not_log_tracebacks(self) -> None:
+        for error in (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            with (
+                self.subTest(error=error),
+                om.make_http_server(self.config) as server,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                request = mock.Mock()
+                request.makefile.return_value = io.BytesIO(b"GET /healthz HTTP/1.0\r\n\r\n")
+                request.sendall.side_effect = (None, error())
+                self.assertTrue(server._slots.acquire(blocking=False))
+                server.process_request_thread(request, ("127.0.0.1", 12345))
+
+                self.assertEqual(request.sendall.call_count, 2)
+                self.assertNotIn("Traceback", stderr.getvalue())
+                self.assertLessEqual(len(stderr.getvalue().splitlines()), 1)
 
 
 class MainValidationTestCase(unittest.TestCase):

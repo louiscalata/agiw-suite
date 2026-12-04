@@ -525,11 +525,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", CSP)
-        self.end_headers()
         try:
+            self.end_headers()
             self.wfile.write(payload)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass
+            self.close_connection = True
 
     def json_reply(self, status: int, value) -> None:
         self.reply(status, json.dumps(value, allow_nan=False).encode(), "application/json")

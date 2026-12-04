@@ -1,5 +1,6 @@
 import contextlib
 import hmac
+import io
 import json
 import os
 import secrets
@@ -981,6 +982,25 @@ class Hardening(PeerLinkCase):
         with self.assertRaises(SystemExit):
             with mock.patch("sys.stderr"):
                 pl.main(["--state-dir", str(self.mac.dir), "run", "--host", "windows"])
+
+
+class LinkResponseTests(unittest.TestCase):
+    def test_disconnected_client_does_not_log_a_traceback(self):
+        for error in (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            with (
+                self.subTest(error=error),
+                pl.LinkServer(("127.0.0.1", 0), mock.Mock(allow_loopback_lan=False)) as server,
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+            ):
+                address = ("127.0.0.1", 12345)
+                request = mock.Mock()
+                request.makefile.return_value = io.BytesIO(b"GET /missing HTTP/1.0\r\n\r\n")
+                request.sendall.side_effect = error
+                self.assertTrue(server._admit(address))
+                server.process_request_thread(request, address)
+
+                self.assertTrue(request.sendall.call_args.args[0].startswith(b"HTTP/1.0 404 "))
+                self.assertEqual(stderr.getvalue(), "")
 
 
 class Regressions(PeerLinkCase):
