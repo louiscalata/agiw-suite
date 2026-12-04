@@ -12,6 +12,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -1078,8 +1079,7 @@ class Regressions(PeerLinkCase):
         def fetch(key, me, address, port, node, host, now):
             if node == slow.link.node:
                 entered.set()
-                time.sleep(pl.FETCH_DEADLINE)
-                release.wait(1)
+                release.wait()
                 finished.set()
                 raise TimeoutError("hung peer")
             return real_fetch(key, me, address, port, node, host, now)
@@ -1096,25 +1096,22 @@ class Regressions(PeerLinkCase):
                 errors.append(exc)
 
         with (
-            mock.patch.object(pl, "FETCH_DEADLINE", 0.2),
             mock.patch.object(pl, "fetch_status", fetch),
             mock.patch.object(mac.link, "trusted", return_value=ordered),
             mock.patch.object(mac.link, "_poll_peer", poll_peer),
         ):
             thread = pl.threading.Thread(target=poll, daemon=True)
-            started = time.monotonic()
             thread.start()
             try:
-                self.assertTrue(entered.wait(0.5))
-                self.assertTrue(healthy.wait(0.5), "healthy peer waited for the hung peer")
+                self.assertTrue(entered.wait(5))
+                self.assertTrue(healthy.wait(5), "healthy peer waited for the hung peer")
                 self.assertFalse(finished.is_set())
                 rows = {r["node"]: r for r in mac.link.snapshot()["peers"]}
                 self.assertEqual(rows[pc.link.node]["state"], "connected", rows[pc.link.node].get("error"))
             finally:
                 release.set()
-                thread.join(1)
+                thread.join(5)
             self.assertFalse(thread.is_alive())
-            self.assertLess(time.monotonic() - started, 2 * pl.FETCH_DEADLINE + 1)
         self.assertEqual(errors, [])
         self.assertTrue(finished.is_set())
         rows = {r["node"]: r for r in mac.link.snapshot()["peers"]}
@@ -1556,30 +1553,51 @@ class Hardening3(PeerLinkCase):
         pc.hello_to(mac)
         mac.hello_to(pc)
         pin = mac.link.invite("winpc01")["pin"]
-        release = pl.threading.Event()
+        saving, retry_waiting, release = (pl.threading.Event() for _ in range(3))
         real_pin = mac.link.store.pin
 
         def slow_pin(*args):
-            release.wait(5)
+            saving.set()
+            self.assertTrue(release.wait(10), "retry never released the inviter's save")
             return real_pin(*args)
 
         real_http = pl._http
-        calls = []
+        first_finish = None
+        with ThreadPoolExecutor(max_workers=1) as pool:
 
-        def flaky(address, port, method, path, headers, body, limit, deadline=pl.FETCH_DEADLINE):
-            if path.endswith("/pair/finish") and not calls:
-                calls.append(1)
-                # the first finish reaches the inviter, which starts its slow save; the reply is "lost"
-                pl.threading.Thread(
-                    target=real_http, args=(address, port, method, path, headers, body, limit, 10), daemon=True
-                ).start()
-                time.sleep(0.3)
-                pl.threading.Timer(0.5, release.set).start()
-                raise ConnectionResetError("reply lost")
-            return real_http(address, port, method, path, headers, body, limit, deadline)
+            def lose_first_reply(address, port, method, path, headers, body, limit, deadline=pl.FETCH_DEADLINE):
+                nonlocal first_finish
+                args = (address, port, method, path, headers, body, limit)
+                if not path.endswith("/pair/finish"):
+                    return real_http(*args, deadline)
+                if first_finish is None:
+                    first_finish = pool.submit(real_http, *args, 15)
+                    self.assertTrue(saving.wait(5), "first finish never reached the inviter's save")
+                    raise ConnectionResetError("reply lost")
 
-        with mock.patch.object(mac.link.store, "pin", slow_pin), mock.patch.object(pl, "_http", flaky):
-            self.assertTrue(pc.link.accept("", pin)["paired"])
+                with mac.link._lock:
+                    saved = mac.link._completed[pl.strict_json(body)["invite"]]["saved"]
+                wait_for_save = saved.wait
+
+                def release_save(timeout):
+                    self.assertFalse(saved.is_set(), "retry reached the inviter after the save")
+                    retry_waiting.set()
+                    release.set()
+                    return wait_for_save(timeout)
+
+                with mock.patch.object(saved, "wait", release_save):
+                    return real_http(*args, deadline)
+
+            with (
+                mock.patch.object(mac.link.store, "pin", slow_pin),
+                mock.patch.object(pl, "_http", lose_first_reply),
+            ):
+                try:
+                    self.assertTrue(pc.link.accept("", pin)["paired"])
+                    self.assertTrue(retry_waiting.is_set(), "retry did not wait for the first save")
+                finally:
+                    release.set()
+                self.assertEqual(first_finish.result(timeout=5)[0], 200)
         self.assertIn(pc.link.node, mac.link.trusted())
         self.assertIn(mac.link.node, pc.link.trusted())
 

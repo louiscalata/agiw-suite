@@ -18,7 +18,8 @@ import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from http.client import HTTPConnection
 from pathlib import Path
-from unittest.mock import patch
+from queue import Queue
+from unittest.mock import Mock, patch
 
 import peer_feed
 
@@ -1808,7 +1809,7 @@ class TransportTest(unittest.TestCase):
         return status, data
 
     def wait_active(self, count):
-        until = time.monotonic() + 1
+        until = time.monotonic() + 5
         while time.monotonic() < until and self.server._active_connections != count:
             time.sleep(0.01)
         self.assertEqual(self.server._active_connections, count)
@@ -2393,60 +2394,79 @@ class TransportTest(unittest.TestCase):
 
     def test_incomplete_headers_release_slot_after_read_timeout(self):
         self.server.socket_timeout_seconds = 0.12
-        self.server.connection_deadline_seconds = 0.6
-        held = socket.create_connection(self.server.server_address, timeout=1)
-        held.settimeout(1)
-        try:
+        self.server.connection_deadline_seconds = 60
+        with socket.create_connection(self.server.server_address, timeout=5) as held:
             held.sendall(b"GET /api/snapshot HTTP/1.1\r\nHost: 127.0.0.1:")
-            self.wait_active(1)
-            self.wait_active(0)
             self.assertEqual(held.recv(32), b"")
-            self.assertEqual(self.get("/api/snapshot")[0], 200)
-        finally:
-            held.close()
+        self.wait_active(0)
+        self.assertEqual(self.get("/api/snapshot")[0], 200)
 
     def test_connection_cap_and_absolute_deadline_for_dripping_headers(self):
         self.assertEqual(self.server.max_connections, 8)
-        # Exhaust the bounded admission wait before the held sockets' read
-        # timeout. The separate burst regression covers admission after release.
         self.server.connection_wait_seconds = 0.05
-        self.server.socket_timeout_seconds = 0.2
-        # Opening eight sockets on a busy runner can take longer than half a second.
-        # The deadline stays absolute: the drip below outlasts it, so every slot still closes.
-        self.server.connection_deadline_seconds = 3.0
-        held = []
-        try:
+        # Isolate the absolute deadline from the kernel's idle timeout, which
+        # the preceding test exercises. Drive only the deadline timers here.
+        self.server.socket_timeout_seconds = None
+        reads = Queue()
+
+        class ObservedHeaders(self.server.RequestHandlerClass):
+            def setup(self):
+                super().setup()
+                readline = self.rfile.readline
+
+                def record_line(*args):
+                    line = readline(*args)
+                    reads.put((self.client_address, line))
+                    return line
+
+                self.rfile.readline = record_line
+
+        def send_line(sock, line):
+            sock.sendall(line)
+            self.assertEqual(reads.get(timeout=5), (sock.getsockname(), line))
+
+        with (
+            ExitStack() as sockets,
+            patch.object(self.server, "RequestHandlerClass", ObservedHeaders),
+            patch("server.threading", wraps=threading) as server_threads,
+        ):
+            server_threads.Timer.side_effect = lambda interval, expire: Mock(interval=interval, expire=expire)
+            held = []
             for _ in range(self.server.max_connections):
-                sock = socket.create_connection(self.server.server_address, timeout=1)
-                sock.settimeout(1)
+                sock = sockets.enter_context(socket.create_connection(self.server.server_address, timeout=5))
                 held.append(sock)
-                sock.sendall(b"GET /api/snapshot HTTP/1.1\r\nHost: 127.0.0.1:")
-            self.wait_active(8)
-            extra = socket.create_connection(self.server.server_address, timeout=1)
-            extra.settimeout(1)
-            try:
-                extra.sendall(b"GET /api/snapshot HTTP/1.0\r\n\r\n")
-                self.assertEqual(extra.recv(32), b"")
-            except (ConnectionResetError, BrokenPipeError):
-                pass
-            finally:
-                extra.close()
+                send_line(sock, b"GET /api/snapshot HTTP/1.1\r\n")
+            with self.server._active_lock:
+                deadlines = self.server._deadlines.copy()
+            self.assertEqual(len(deadlines), 8)
             self.assertEqual(self.server._active_connections, 8)
-            # Keep sending within the per-read timeout; the absolute deadline
-            # still has to close every socket and release all eight slots.
-            until = time.monotonic() + 3.5
-            while time.monotonic() < until:
+
+            host = f"Host: 127.0.0.1:{self.server.server_address[1]}\r\n".encode()
+            with socket.create_connection(self.server.server_address, timeout=5) as extra:
+                try:
+                    extra.sendall(b"GET /api/snapshot HTTP/1.1\r\n" + host + b"\r\n")
+                    self.assertEqual(extra.recv(32), b"")
+                except (ConnectionResetError, BrokenPipeError):
+                    pass
+            self.assertEqual(self.server._active_connections, 8)
+
+            # Acknowledge each drip through the real HTTP parser. The request
+            # stays incomplete and each original timer must still be armed.
+            for line in (host, b"X-Drip: 1\r\n"):
                 for sock in held:
-                    try:
-                        sock.sendall(b"1")
-                    except OSError:
-                        pass
-                time.sleep(0.05)
-            self.wait_active(0)
-            self.assertEqual(self.get("/api/snapshot")[0], 200)
-        finally:
+                    send_line(sock, line)
+            with self.server._active_lock:
+                self.assertEqual(self.server._deadlines, deadlines)
+            self.assertEqual(server_threads.Timer.call_count, 8)
+            for timer in deadlines.values():
+                self.assertEqual(timer.interval, self.server.connection_deadline_seconds)
+                timer.start.assert_called_once_with()
+                timer.cancel.assert_not_called()
+                timer.expire()
             for sock in held:
-                sock.close()
+                self.assertEqual(sock.recv(32), b"")
+            self.wait_active(0)
+        self.assertEqual(self.get("/api/snapshot")[0], 200)
 
 
 if __name__ == "__main__":

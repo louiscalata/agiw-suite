@@ -317,19 +317,26 @@ class StreamTests(unittest.TestCase):
         return buffer
 
     def test_stream_pushes_the_current_and_every_new_snapshot_and_outlives_the_deadline(self):
-        sock = self.open_stream()
-        try:
-            first = self.read_until(sock, b"event: snapshot", 5)
-            self.assertIn(b"200", first.split(b"\r\n")[0])
-            self.assertIn(b"text/event-stream", first)
-            time.sleep(2.5)  # past the ordinary 2 s connection deadline
-            started = time.monotonic()
-            self.store.publish(snapshot(time.time(), marker="second"), partial=True)
-            pushed = self.read_until(sock, b'"marker":"second"', 5)
-            self.assertIn(b'"marker":"second"', pushed)
-            self.assertLess(time.monotonic() - started, 1.0)
-        finally:
-            sock.close()
+        # Make cancellation observable without racing a deadline callback.
+        self.srv.connection_deadline_seconds = 60
+        scheduled = []
+
+        def capture_timer(interval, expire):
+            timer = threading.Timer(interval, expire)
+            scheduled.append(timer)
+            return timer
+
+        with mock.patch.object(server, "threading", wraps=threading) as server_threads:
+            server_threads.Timer.side_effect = capture_timer
+            with self.open_stream() as sock:
+                first = self.read_until(sock, b"event: snapshot", 5)
+                self.assertIn(b"200", first.split(b"\r\n")[0])
+                self.assertIn(b"text/event-stream", first)
+                [timer] = scheduled
+                self.assertTrue(timer.finished.is_set(), "stream did not cancel its connection deadline")
+                self.store.publish(snapshot(time.time(), marker="second"), partial=True)
+                pushed = self.read_until(sock, b'"marker":"second"', 1)
+                self.assertIn(b'"marker":"second"', pushed)
 
     def test_stream_rejects_foreign_hosts_and_caps_concurrent_streams(self):
         bad = self.open_stream(host="evil.example")
