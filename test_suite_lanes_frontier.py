@@ -155,33 +155,43 @@ class FrontierTests(unittest.TestCase):
         self.assertNotIn("secret", json.dumps(row))
         self.assertEqual(row["lane"], "gemini-neon")
 
-    def test_record_unreadable_stderr_still_writes_with_warning(self):
+    def test_record_unreadable_stderr_fails_without_writing(self):
         import contextlib
         import io
+        from unittest import mock
 
         import suite_monitor
 
         config = self.home / "config.json"
         ledger = self.home / "gemini.jsonl"
         config.write_text(json.dumps({"ledgers": {"gemini-neon": str(ledger)}}))
-        old = os.environ.get("AGIW_SUITE_CONFIG")
-        os.environ["AGIW_SUITE_CONFIG"] = str(config)
-        try:
-            for stderr_path in (self.home / "missing", self.home):
+        with mock.patch.dict(os.environ, {"AGIW_SUITE_CONFIG": str(config)}):
+            for stderr_path in (str(self.home / "missing"), str(self.home), ""):
                 output = io.StringIO()
                 with contextlib.redirect_stderr(output):
                     code = suite_monitor.main(
-                        ["record", "--lane", "gemini-neon", "--exit-code", "1", "--stderr-file", str(stderr_path)]
+                        ["record", "--lane", "gemini-neon", "--exit-code", "0", "--stderr-file", stderr_path]
                     )
-                self.assertEqual(code, 0)
+                self.assertEqual(code, 1)
                 self.assertIn("stderr file unreadable", output.getvalue())
-            self.assertEqual(len(ledger.read_text().splitlines()), 2)
-            self.assertTrue(all(json.loads(line)["outcome"] == "error" for line in ledger.read_text().splitlines()))
-        finally:
-            if old is None:
-                os.environ.pop("AGIW_SUITE_CONFIG", None)
-            else:
-                os.environ["AGIW_SUITE_CONFIG"] = old
+                self.assertFalse(ledger.exists())
+
+    def test_record_unknown_lane_and_write_failure_return_nonzero(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        import suite_monitor
+
+        config = {"ledgers": {"gemini-neon": str(self.home)}}
+        with mock.patch.object(suite_monitor, "load_config", return_value=config):
+            for lane, error in (("unknown", "unknown lane"), ("gemini-neon", "write failed")):
+                output = io.StringIO()
+                with contextlib.redirect_stderr(output):
+                    code = suite_monitor.main(["record", "--lane", lane])
+                self.assertEqual(code, 1)
+                self.assertIn(error, output.getvalue())
+        self.assertEqual(list(self.home.iterdir()), [])
 
     def test_record_non_utf8_stderr_is_replaced(self):
         import contextlib
@@ -335,8 +345,16 @@ class FrontierTests(unittest.TestCase):
         self.assertEqual(codex["usage"]["runs_started_24h"], 2)
         self.assertEqual(codex["usage"]["primary_used_percent"], 21)
         self.assertEqual(codex["usage"]["secondary_used_percent"], 7)
-        self.assertEqual(codex["recent"][0]["task"], "sample")
-        self.assertTrue(any(row["lane"] == "codex-cli" and row["task"] == "sample" for row in routes))
+        self.assertEqual(codex["recent"][0]["task"], "Codex run")
+        self.assertTrue(any(row["lane"] == "codex-cli" and row["task"] == "Codex run" for row in routes))
+        for setting, expected in ((False, "Codex run"), ("true", "Codex run"), (True, "sample")):
+            with self.subTest(setting=setting):
+                found, routes, _ = lanes.collect_frontier_lanes(
+                    self.now, {**self.config(), "codex_show_project_names": setting}
+                )
+                codex = next(row for row in found if row["id"] == "codex-cli")
+                self.assertEqual(codex["recent"][0]["task"], expected)
+                self.assertTrue(any(row["lane"] == "codex-cli" and row["task"] == expected for row in routes))
 
 
 if __name__ == "__main__":

@@ -1,14 +1,23 @@
 # Isolated AGIW → Nisi 0.3.1 pilot
 
-This is an executable private integration slice, not a deployment of AGIW Suite or a fleet dispatcher. The main repository's `vendor/nisi` now carries the same public Nisi 0.3.1 release.
+This isolated integration pilot uses Nisi 0.3.1. AGIW Suite's main `vendor/nisi` bundle is Nisi 0.3.3.
 
 Pinned official source: the upstream Nisi repository, tag v0.3.1 object `54b1c64b03fd8f7b2bd892945d17f6fae92057e1`, commit `be7a5c99338947baf130bc0d0364eef12cbef5cb`, tree `b9eee926a54eff6d566385022513ce90f2da5cb2`. Retrieved by public HTTPS with credential helpers/global config disabled. Git fsck passed. This verifies object consistency and public-tag correspondence, not an independently verified publisher signature. No npm install or global changes.
 
-From the preview repository root:
+From the AGIW Suite repository root, use the upstream URL from the main bundle's manifest to create the pilot's separate checkout. Verify its tag, commit and tree against the pins above:
 
+```sh
+mkdir -p preview-pilot/vendor
+nisi_repo=$(python3 -B -c 'import json; from pathlib import Path; print(json.loads(Path("vendor/nisi/manifest.json").read_text(encoding="utf-8"))["source_url"].split("/releases/", 1)[0] + ".git")')
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c credential.helper= clone --depth 1 --branch v0.3.1 "$nisi_repo" preview-pilot/vendor/nisi-0.3.1
+git -C preview-pilot/vendor/nisi-0.3.1 rev-parse refs/tags/v0.3.1 HEAD 'HEAD^{tree}'
 ```
-PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -B -m agiw.fleet_local_pilot --mode fixture
-PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -B -m unittest discover -s tests_cli -p 'test_fleet*.py' -v
+
+With Node.js 22 or later on PATH, run from the same directory:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m agiw.fleet_local_pilot --mode fixture
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests_cli -p 'test_fleet*.py' -v
 ```
 
 The fixture runs the actual Python routing policy, actual pinned Nisi workflow and local-chat adapter with an injected response. It makes ZERO inference requests. The candidate is synthetic JSON, parsed and checked as data, never executed. The checker is deterministic, NOT an independent model reviewer.

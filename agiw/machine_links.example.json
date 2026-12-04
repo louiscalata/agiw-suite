@@ -3,7 +3,7 @@
   "machines": [
     {"id": "laptop", "role": "standard"},
     {"id": "mini", "role": "standard"},
-    {"id": "gk", "role": "gpu-heavy", "labels": ["5080"], "bulk_preference": "ethernet"}
+    {"id": "gpu-worker", "role": "gpu-heavy", "bulk_preference": "ethernet"}
   ],
   "pairs": [
     {
@@ -18,7 +18,7 @@
     },
     {
       "source": "mini",
-      "target": "gk",
+      "target": "gpu-worker",
       "links": [
         {"kind": "thunderbolt", "source_ip": "192.0.2.3", "target_ip": "192.0.2.4", "port": 49170, "measured_mbps": 92.5, "capped": true, "physical_mbps": 40000},
         {"kind": "ethernet", "source_ip": "198.51.100.3", "target_ip": "198.51.100.4", "port": 49170, "measured_mbps": 945}

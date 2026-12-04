@@ -38,7 +38,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           PYTHONWARNINGS: error
         run: python -B -m unittest discover -s tests_cli -v
-      - name: Install and start the command
+      - name: Install and smoke test the packaged CLI
         shell: bash
         run: |
           python -m pip install .
@@ -46,3 +46,8 @@ jobs:
           agiw --help
           agiw --version
           python -m agiw --version
+          outside_checkout=$(mktemp -d)
+          trap 'rmdir "$outside_checkout"' EXIT
+          cd "$outside_checkout"
+          unset AGIW_FREE_POOL_ROUTING AGIW_FREE_POOL_MACHINE
+          python -I -B -m agiw.free_pool_call --budget-only

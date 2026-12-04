@@ -310,15 +310,16 @@ def main(argv=None):
         allowed = {"gemini-neon", "codex-free-pool", "mythos", "astra"}
         if args.lane not in allowed:
             print("suite_monitor: record failed: unknown lane", file=sys.stderr)
-            return 0
+            return 1
         try:
             stderr_text = ""
-            if args.stderr_file:
+            if args.stderr_file is not None:
                 try:
                     with open(args.stderr_file, "rb") as stream:
                         stderr_text = stream.read(65536).decode("utf-8", "replace")
                 except OSError as exc:
                     print(f"suite_monitor: stderr file unreadable: {type(exc).__name__}", file=sys.stderr)
+                    return 1
             throttled = args.exit_code not in (None, 0) and bool(
                 re.search(r"\b429\b|RESOURCE_EXHAUSTED", stderr_text, re.I)
             )
@@ -365,6 +366,7 @@ def main(argv=None):
                 stream.write(json.dumps(record_data, separators=(",", ":"), allow_nan=False) + "\n")
         except Exception as exc:  # noqa: BLE001 - this recorder is a best-effort boundary
             print(f"suite_monitor: record write failed: {type(exc).__name__}", file=sys.stderr)
+            return 1
         return 0
     while True:
         try:

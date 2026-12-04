@@ -24,8 +24,8 @@ TCP connections and acknowledge completed ranges through the caller's protocol.
 - A machine has a unique `id` (1–64 lowercase ASCII letters, digits,
   underscores, or hyphens, starting with a letter or digit), a `role`
   (`standard` or `gpu-heavy`), and optional string `labels`. The
-  `gpu-heavy` role sets `bulk_preference` to `ethernet`. The local fleet
-  table should mark `gk`, the 5080 box, with that role.
+  `gpu-heavy` role sets `bulk_preference` to `ethernet`. The example assigns
+  that role to `gpu-worker`.
 - A pair has distinct `source` and `target` machine IDs and a `links`
   array. Pairs are directional. Add a separate entry for the reverse path.
 - Each pair can list one record per `kind` (`thunderbolt`, `ethernet`,
@@ -75,7 +75,5 @@ includes confirmed bytes, pending ranges, and the final health of each link.
 For bulk transfers to a GPU-heavy target, Ethernet carries the payload while
 healthy. Thunderbolt and Wi-Fi are probed and remain eligible for failover.
 Pass `bulk=False` to weight all healthy links by measured Mbps regardless of
-role. The 5080 lane measured about 90–95 Mbps over Thunderbolt IP on a
-40 Gb/s physical link and 945 Mbps over Ethernet. The example records the
-Thunderbolt cap. The laptop-to-mini sample uses the per-link results of an
-8-second parallel RAM-to-RAM TCP measurement on 2026-11-29 Pacific time.
+role. The example values illustrate a capped Thunderbolt link and a faster
+Ethernet link to the GPU worker. Use measured rates for your own links.

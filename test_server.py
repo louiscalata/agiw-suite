@@ -976,11 +976,7 @@ class ShutdownTest(unittest.TestCase):
         ):
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as stderr:
                 server.main()
-        diagnostics = [json.loads(line) for line in stderr.getvalue().splitlines() if line.startswith("{")]
-        self.assertTrue(
-            any(diagnostic.get("host") == "fixture-mac" for diagnostic in diagnostics),
-            "startup diagnostics should report the fixture publisher host",
-        )
+        self.assertEqual(stderr.getvalue(), "")
         # main() publishes its port for agiw-status; the test must never overwrite the live monitor's file.
         endpoint.assert_called_once_with(12345)
         cancel.assert_called_once_with()

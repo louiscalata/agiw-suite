@@ -1341,6 +1341,8 @@ def peer_options(publish_status=False, peer_link=False, config=None, port=None):
                                                 enabled_by=options['enabledBy'],
                                                 config_source=options['configSource'])
         return options, publisher
+    except FileNotFoundError:
+        raise
     except Exception:
         return {'publishStatus': False, 'peerLink': False, 'presence': False, 'lanLink': False,
                 'enabledBy': '', 'configSource': None}, None
@@ -1354,9 +1356,16 @@ def read_native_capability(parent_pid, stream=None):
     return line[:-1] if re.fullmatch(r'[0-9a-f]{64}\n', line) else None
 
 
+def parse_port(value):
+    port = int(value)
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError('port must be between 0 and 65535')
+    return port
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--port', type=int, default=0)
+    parser.add_argument('--port', type=parse_port, default=0, help='TCP port (0 asks the OS for a free port)')
     parser.add_argument('--parent-pid', type=int)
     parser.add_argument('--durable-model-control', action='store_true')
     parser.add_argument('--l2-open', action='store_true',
@@ -1375,6 +1384,8 @@ def main():
                              'lanes and budget; serves the read-only check-job routes with the '
                              'submission gate closed (default: none)')
     args = parser.parse_args()
+    if args.config is not None and not args.config.exists():
+        parser.error('--config file does not exist')
     store = SnapshotStore()
     owner_options = {'l2_open': True} if args.l2_open else {}
     capability = read_native_capability(args.parent_pid)
@@ -1385,13 +1396,22 @@ def main():
     check_jobs = open_check_jobs(args.check_jobs_config)
     if check_jobs is not None:
         owner_options['check_jobs'] = check_jobs.routes
+    try:
+        server = MonitorServer(('127.0.0.1', args.port), store, **owner_options)
+    except OSError as exc:
+        if check_jobs is not None:
+            check_jobs.close()
+        parser.exit(1, f'server.py: cannot bind to 127.0.0.1:{args.port} ({exc.strerror}); try another --port\n')
+    try:
+        options, publisher = peer_options(args.publish_status, args.peer_link, args.config, server.server_address[1])
+    except FileNotFoundError:
+        server.server_close()
+        if check_jobs is not None:
+            check_jobs.close()
+        parser.error('--config file does not exist')
+    if check_jobs is not None:
         print(json.dumps({'checkJobs': 'ok' if check_jobs.engine is not None else 'error'}),
               file=sys.stderr, flush=True)
-    server = MonitorServer(('127.0.0.1', args.port), store, **owner_options)
-    options, publisher = peer_options(args.publish_status, args.peer_link, args.config, server.server_address[1])
-    print(json.dumps({'host': getattr(publisher, 'host', None), 'publishStatus': options['publishStatus'],
-                      'peerLink': options['peerLink'], 'config': 'error' if options['configSource'] else 'ok'}),
-          file=sys.stderr, flush=True)
     stop = threading.Event()
     # Built before sampling starts: it resumes any job a crashed monitor left paused.
     # Only this production guard publishes valid sysctl readings for sandboxed CLI callers.

@@ -313,10 +313,10 @@ Authenticated recovery and headless POSTs also require `--l2-open` after verifie
 
 | Surface | Current scope |
 | --- | --- |
-| GitHub downloadable app | Developer ID signed/notarized Build 7; Apple silicon, macOS 13+, external Python and arm64 Node for the native Nisi self-check |
+| GitHub downloadable app | 1.1.1 (build 15), Developer ID signed without Apple notarization. Apple silicon, macOS 13+, external Python and arm64 Node for the native Nisi self-check. |
 | Public source | Observer, native shell/helper, dashboard, adapters, tests, packaging and pinned Apache-2.0 public Nisi; no model weights or private router runtime |
 | Mac App Store | Separate sandboxed application, runtime packaging, consent, privacy, screenshots and exact-build acceptance; GitHub checks do not close its release gates |
-| Intel Mac / Windows / Linux | Port development has separate source/native acceptance requirements. The current v1.0.0 asset does not distribute these platforms; Mac-side worker observations are not a Windows application build |
+| Intel Mac / Windows / Linux | The current Mac download targets Apple silicon. Windows has separate preview source and native acceptance requirements. Linux is retired as a product machine. |
 
 The release packager freezes its source/resource inputs, checks hashes and compiled identity, verifies legal/Nisi resources and validates staged/extracted artifacts. Developer ID signing, notarization, Gatekeeper, installation parity and native workflow acceptance are separate layers. Later documentation changes require no binary rebuild.
 
@@ -333,4 +333,4 @@ The release packager freezes its source/resource inputs, checks hashes and compi
 
 See [development](development.md#source-checks) and [CI configuration](../.github/workflows/source-checks.yml) for actual commands. Isolated CI explicitly skips 45 tests requiring state writers from the separate router project. Fixtures and typechecks do not establish live provider/worker behavior.
 
-Build 7 has recorded exact-source CI, notarization, signature/Gatekeeper, extraction and installation-parity results. Its native offline Nisi check passed with zero model calls; one authorized fixed hosted Jev check returned `connected`. See [open checks](status.md#open-checks) for the current limits.
+The historical 1.0.0 (build 7) download had recorded exact-source CI, notarization, signature/Gatekeeper, extraction and installation-parity results. Its native offline Nisi check passed with zero model calls, and one authorized fixed hosted Jev check returned `connected`. The older download remains affected by the [local-control authentication issue](../SECURITY.md#known-issue-in-v100-build-7-local-control-authentication). See the [open checks](status.md#open-checks) for current distribution verification.

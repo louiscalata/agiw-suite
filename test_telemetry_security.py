@@ -17,9 +17,10 @@ import telemetry
 
 
 def _private_write(path, text, mode=0o600):
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w") as stream:
         stream.write(text)
+    os.chmod(path, mode)
 
 
 def _active_route(now):

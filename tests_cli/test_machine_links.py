@@ -20,7 +20,7 @@ class MachineLinksTests(unittest.TestCase):
     def setUp(self):
         self.table = links.load_machine_links(EXAMPLE)
         self.pair = self.operational_pair(self.table["laptop", "mini"])
-        self.gpu = self.operational_pair(self.table["mini", "gk"])
+        self.gpu = self.operational_pair(self.table["mini", "gpu-worker"])
         self.doc = json.loads(EXAMPLE.read_text(encoding="utf-8"))
         self.records = self.doc["pairs"][0]["links"]
         folder = tempfile.TemporaryDirectory()
@@ -79,7 +79,7 @@ class MachineLinksTests(unittest.TestCase):
         self.assertEqual(links.pick_streams(self.gpu, health, bulk=False)[0].weight, Fraction(37, 415))
         del self.doc["machines"][-1]["bulk_preference"]
         self.load_fixture()
-        self.assertEqual(links.load_machine_links(self.path)["mini", "gk"].target.bulk_preference, "ethernet")
+        self.assertEqual(links.load_machine_links(self.path)["mini", "gpu-worker"].target.bulk_preference, "ethernet")
 
     def test_gpu_ethernet_send_failure_falls_back_to_thunderbolt(self):
         attempts = []

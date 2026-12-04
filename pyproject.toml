@@ -36,6 +36,9 @@ packages = ["agiw"]
 py-modules = ["peer_link", "machine_state"]
 include-package-data = false
 
+[tool.setuptools.package-data]
+agiw = ["free_pool_routing.json"]
+
 # Ruff is pinned in CI (.github/workflows/source-checks.yml, job `lint`). See docs/python-style.md.
 [tool.ruff]
 required-version = "==0.17.4"
