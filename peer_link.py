@@ -1518,6 +1518,10 @@ class LinkServer(ThreadingHTTPServer):
             watchdog.cancel()
             self._release(client_address)
 
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            super().handle_error(request, client_address)
+
 
 class LinkHandler(BaseHTTPRequestHandler):
     server_version = "agiw-peer"

@@ -9,10 +9,12 @@ import json
 import os
 import re
 import secrets
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -49,6 +51,8 @@ REFUSED_MARKERS = tuple(
 LANE = "dot-orchestrator"
 MAX_OUTPUT = 600
 MAX_BODY = 64 * 1024
+MAX_CONNECTIONS = 8
+REQUEST_DEADLINE_SECONDS = 2.0
 PROTOCOL_VERSIONS = {"2025-06-18", "2025-03-26", "2024-11-05"}
 DEFAULT_REPOS = [
     "louiscalata/nisi",
@@ -754,6 +758,34 @@ def run_stdio(orchestrator: Orchestrator, input_stream: TextIO, output_stream: T
             output_stream.flush()
 
 
+class _HttpServer(ThreadingHTTPServer):
+    request_queue_size = MAX_CONNECTIONS
+
+    def __init__(self, address, handler):
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            super().handle_error(request, client_address)
+
+
 def _handler_class(  # noqa: C901 - one small HTTP handler class
     orchestrator: Orchestrator, token: str, allow_origins: Iterable[str]
 ) -> type:
@@ -761,9 +793,29 @@ def _handler_class(  # noqa: C901 - one small HTTP handler class
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "agiw-orchestrator"
+        timeout = 1.0
+
+        def handle(self) -> None:
+            # A socket timeout alone does not bound a request that drips bytes.
+            self._read_deadline = threading.Timer(REQUEST_DEADLINE_SECONDS, self._shutdown_connection)
+            self._read_deadline.daemon = True
+            self._read_deadline.start()
+            try:
+                super().handle()
+            finally:
+                self._read_deadline.cancel()
+
+        def _shutdown_connection(self) -> None:
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
         def log_message(self, format_string: str, *args: Any) -> None:
-            sys.stderr.write("{} {} {}\n".format(self.command, self.path, args[1] if len(args) > 1 else "-"))
+            command = (getattr(self, "command", None) or "-")[:16]
+            path = getattr(self, "path", "-")[:160]
+            status = str(args[1])[:40] if len(args) > 1 else "-"
+            sys.stderr.write(f"{command!r} {path!r} {status!r}\n")
 
         def _send(self, status: int, body: bytes = b"", headers: dict[str, str] | None = None) -> None:
             self.send_response(status)
@@ -787,22 +839,10 @@ def _handler_class(  # noqa: C901 - one small HTTP handler class
                 return
             if length <= 0 or length > MAX_BODY:
                 return
-            previous = self.connection.gettimeout()
             try:
-                self.connection.settimeout(1.0)
-                remaining = length
-                while remaining > 0:
-                    chunk = self.rfile.read(min(remaining, 65536))
-                    if not chunk:
-                        break
-                    remaining -= len(chunk)
+                self.rfile.read(length)
             except OSError:
                 pass
-            finally:
-                try:
-                    self.connection.settimeout(previous)
-                except OSError:
-                    pass
 
         def _unauthorized(self) -> None:
             self._send(
@@ -852,6 +892,10 @@ def _handler_class(  # noqa: C901 - one small HTTP handler class
                 self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
                 return
             raw = self.rfile.read(length)
+            if len(raw) != length:
+                return
+            # The watchdog bounds input, while admitted tools have their own execution timeouts.
+            self._read_deadline.cancel()
             try:
                 request = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, ValueError):
@@ -872,7 +916,7 @@ def make_http_server(config: Config, orchestrator: Orchestrator | None = None) -
     if not config.token:
         raise ValueError("token required")
     active = orchestrator or Orchestrator(config)
-    return ThreadingHTTPServer(
+    return _HttpServer(
         (config.host, config.port),
         _handler_class(active, config.token, config.allow_origins),
     )
