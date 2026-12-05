@@ -53,7 +53,11 @@ impl TimestampInput {
                 value: string_value(),
                 timezone: desc.timezone,
             },
-            _ => Self::String(String::new()),
+            other => {
+                return Err(serde::de::Error::custom(format!(
+                    "unknown timestamp input type: {other}"
+                )))
+            }
         })
     }
 }

@@ -43,6 +43,7 @@ fn timestamp_vectors_match() {
     let vectors: Vectors =
         serde_json::from_slice(&fs::read(path).expect("read vectors")).expect("parse vectors");
     assert_eq!(vectors.cases.len(), 29, "fixture case count changed");
+    let mut matched = 0;
     for case in vectors.cases {
         let descriptor = serde_json::to_string(&case.input).expect("serialize descriptor");
         let input = TimestampInput::from_json(&descriptor)
@@ -59,7 +60,10 @@ fn timestamp_vectors_match() {
             peer_iso(&input),
             case.expected.peer_iso,
         );
+        matched += 1;
     }
+    println!("golden vectors: {matched} of 29 cases matched (utc_iso and peer_iso)");
+    assert_eq!(matched, 29);
 }
 
 #[test]
