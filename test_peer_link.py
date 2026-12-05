@@ -18,7 +18,6 @@ from unittest import mock
 
 import peer_link as pl
 
-
 _registry_scope = pl.threading.local()
 _TEST_REGISTRY_PARENT = r"Software\AGIW-test"
 
