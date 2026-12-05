@@ -696,8 +696,7 @@ class RouterContractDocumentTests(unittest.TestCase):
                         "import runpy, sys; runpy.run_path(sys.argv[1])",
                         str(path),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    capture_output=True,
                     timeout=60,
                 )
                 self.assertEqual((result.returncode, result.stderr), (0, b""))
