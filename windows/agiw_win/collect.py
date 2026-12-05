@@ -269,9 +269,9 @@ class Collector:
         lane_wait: float = 0.0,
         runs_root: Path | None = None,
         host: str | None = None,
-        lane_processes: "winsys.LaneProcesses | None" = None,
+        lane_processes: winsys.LaneProcesses | None = None,
         peer_link_reader: bool = False,
-        pair_census: "winsys.PairCensus | None" = None,
+        pair_census: winsys.PairCensus | None = None,
         notification_fn: Callable[[], int | None] | None = None,
         build: dict[str, Any] | None = None,
     ):

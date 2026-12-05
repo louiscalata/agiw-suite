@@ -125,9 +125,8 @@ max-complexity = 15
 
 # UP006 (4): Changing existing annotation syntax changes the AST and needs a Python 3.9 compatibility review.
 # UP035 (2): Changing deprecated typing imports changes the import AST and compatibility assumptions; review it separately.
-# UP037 (2): Removing quoted annotations changes the AST and annotation evaluation assumptions; review compatibility separately.
 # UP045 (7): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
-"agiw/service.py" = ["UP006", "UP035", "UP037", "UP045"]
+"agiw/service.py" = ["UP006", "UP035", "UP045"]
 
 # N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 "agiw/state_lock.py" = ["N818"]
@@ -265,8 +264,7 @@ max-complexity = 15
 # N815 (4): Renaming an existing mixed-case attribute changes references or mirrored external names; review the interface separately.
 # N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 # T201 (6): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
-# UP037 (2): Removing quoted annotations changes the AST and annotation evaluation assumptions; review compatibility separately.
-"peer_link.py" = ["B904", "C901", "N801", "N815", "N818", "T201", "UP037"]
+"peer_link.py" = ["B904", "C901", "N801", "N815", "N818", "T201"]
 
 # BLE001 (2): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
@@ -509,8 +507,7 @@ max-complexity = 15
 
 # B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# UP037 (2): Unquoting annotations changes runtime annotation evaluation on Python 3.9; review it separately.
-"windows/agiw_win/collect.py" = ["B023", "C901", "UP037"]
+"windows/agiw_win/collect.py" = ["B023", "C901"]
 
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 # E402 (5): Moving a late import may change module execution order; review it separately.
