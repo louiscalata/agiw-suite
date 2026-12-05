@@ -270,8 +270,7 @@ max-complexity = 15
 
 # BLE001 (2): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# I001 (1): Import sorting changes AST and may change module execution order; defer it to a reviewed import cleanup.
-"remote_machines.py" = ["BLE001", "C901", "I001"]
+"remote_machines.py" = ["BLE001", "C901"]
 
 # T201 (3): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "scripts/check-wrapper-archive.py" = ["T201"]
@@ -376,11 +375,10 @@ max-complexity = 15
 "test_peer_feed.py" = ["B023"]
 
 # BLE001 (4): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# I001 (1): Import sorting changes AST and may change module execution order; defer it to a reviewed import cleanup.
 # N802 (1): Renaming an existing function or method changes its callable API and references; review it separately.
 # N805 (4): Renaming an existing method argument changes the AST and introspected signature; review the method contract separately.
 # N815 (1): Renaming an existing mixed-case attribute changes references or mirrored external names; review the interface separately.
-"test_peer_link.py" = ["BLE001", "I001", "N802", "N805", "N815"]
+"test_peer_link.py" = ["BLE001", "N802", "N805", "N815"]
 
 # BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 # C901 (2): Splitting an existing complex function changes code structure and needs its own behaviour review.
@@ -391,8 +389,7 @@ max-complexity = 15
 "test_probes.py" = ["B023"]
 
 # B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# I001 (1): Import sorting changes AST and may change module execution order; defer it to a reviewed import cleanup.
-"test_remote_machines.py" = ["B023", "I001"]
+"test_remote_machines.py" = ["B023"]
 
 # B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "test_repair_worker_lifecycle.py" = ["B023"]
@@ -520,9 +517,6 @@ max-complexity = 15
 
 # T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "windows/tests/mutate_install_cleanup.py" = ["T201"]
-
-# I001 (3): Import sorting changes AST and may change module execution order; defer it to a reviewed import cleanup.
-"windows/tests/test_build_and_feed.py" = ["I001"]
 
 # E731 (2): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
 "windows/tests/test_fix7_probes.py" = ["E731"]

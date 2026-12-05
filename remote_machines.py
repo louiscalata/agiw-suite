@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import copy
 import json
 import logging
 import math
 import os
-from pathlib import Path
 import re
 import stat
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from inference_stats import edges_for, expire_map, machine_node, make_node
 from machine_state import utc_iso as _iso

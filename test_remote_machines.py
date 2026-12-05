@@ -8,19 +8,19 @@ import copy
 import json
 import logging
 import os
-from pathlib import Path
 import stat
 import tempfile
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest import mock
 
 import inference_collect
+import remote_machines as remote
 from inference_collect import ProbeError, attach, collect_map
 from inference_stats import MAP_SCHEMA, expire_map, public_map
-import remote_machines as remote
 
 ROOT = Path(__file__).resolve().parent
 

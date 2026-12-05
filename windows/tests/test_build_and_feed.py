@@ -4,7 +4,6 @@ test discovery from the repository root."""
 import importlib.util
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
@@ -12,14 +11,21 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 WINDOWS = Path(__file__).resolve().parents[1]
 REPO = WINDOWS.parent
 sys.path.insert(0, str(WINDOWS))
-from agiw_win import SERVICE, VERSION, buildinfo, probes  # noqa: E402
+from agiw_win import (  # noqa: E402
+    SERVICE,
+    VERSION,
+    buildinfo,
+    probes,
+    server,
+)
 from agiw_win.collect import WORKER_VERSION  # noqa: E402
-from agiw_win import server  # noqa: E402
+
 from tests.install_helpers import install_root  # noqa: E402
 
 COMMIT = "af39471a9e7c0d210ae4e7520c0a2436d130c52c"
@@ -742,8 +748,8 @@ class PeerLinkFeed(unittest.TestCase):
         self.assertNotIn("models\\\\", json.dumps(projected))
 
     def test_sample_writes_the_private_file_and_reports_it(self):
-        from types import SimpleNamespace
         from copy import deepcopy
+        from types import SimpleNamespace
 
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "state" / probes.PEER_LINK_STATUS_FILE_NAME
