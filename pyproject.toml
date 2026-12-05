@@ -294,8 +294,7 @@ max-complexity = 15
 
 # B023 (4): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # BLE001 (2): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# E731 (29): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
-"test_auto_unload.py" = ["B023", "BLE001", "E731"]
+"test_auto_unload.py" = ["B023", "BLE001"]
 
 # UP032 (1): Changing format() calls to f-strings rewrites expressions and evaluation; review the codemod separately.
 "test_build_architecture.py" = ["UP032"]
