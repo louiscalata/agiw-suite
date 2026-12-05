@@ -811,7 +811,7 @@ def sample(
                     outcome["error"] = "; ".join(failures)
                 else:
                     outcome["ok"], outcome["error"] = time.monotonic(), None
-        except Exception as error:
+        except Exception as error:  # a failed sample ages out; it is never re-stamped
             store.publish_error(stage, error)
             print(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} sample failed: {error!r}", file=sys.stderr)
         stop.wait(max(0.05, interval - (time.monotonic() - started)))
