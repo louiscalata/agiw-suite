@@ -176,9 +176,6 @@ max-complexity = 15
 # T201 (6): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "eci_tuning.py" = ["BLE001", "C901", "N818", "T201"]
 
-# UP032 (1): Changing format() calls to f-strings rewrites expressions and evaluation; review the codemod separately.
-"fleet_state.py" = ["UP032"]
-
 # BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 # UP035 (1): Changing deprecated typing imports changes the import AST and compatibility assumptions; review it separately.
 "gpu_probe.py" = ["BLE001", "UP035"]
@@ -366,9 +363,6 @@ max-complexity = 15
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "test_online_code_repair.py" = ["B023", "C901"]
 
-# UP022 (2): Changing subprocess arguments changes the call AST and compatibility assumptions; review the codemod separately.
-"test_package_release.py" = ["UP022"]
-
 # B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "test_pc_lane_defaults.py" = ["B023"]
 
@@ -400,9 +394,8 @@ max-complexity = 15
 # E731 (3): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
 "test_review_regressions.py" = ["E731"]
 
-# UP022 (1): Changing subprocess arguments changes the call AST and compatibility assumptions; review the codemod separately.
 # UP031 (7): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
-"test_router_contract.py" = ["UP022", "UP031"]
+"test_router_contract.py" = ["UP031"]
 
 # UP031 (2): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_run_evidence.py" = ["UP031"]
