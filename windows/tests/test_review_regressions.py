@@ -7,10 +7,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agiw_win import probes  # noqa: E402
+from agiw_win import probes
 
-from tests.test_machines import record, rows  # noqa: E402
-from tests.test_pair_hands_off import gpu  # noqa: E402
+from tests.test_machines import record, rows
+from tests.test_pair_hands_off import gpu
 
 
 class LaneEvidence(unittest.TestCase):

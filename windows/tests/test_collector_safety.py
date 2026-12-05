@@ -10,8 +10,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agiw_win import probes, winsys  # noqa: E402
-from agiw_win.collect import Collector, LanePoller, merge_adapters  # noqa: E402
+from agiw_win import probes, winsys
+from agiw_win.collect import Collector, LanePoller, merge_adapters
 
 NVIDIA = {
     "index": 0,
