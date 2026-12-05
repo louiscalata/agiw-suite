@@ -109,25 +109,19 @@ max-complexity = 15
 # C901 (2): Splitting an existing complex function changes code structure and needs its own behaviour review.
 # N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 # T201 (4): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
-# UP006 (6): Changing existing annotation syntax changes the AST and needs a Python 3.9 compatibility review.
-# UP035 (2): Changing deprecated typing imports changes the import AST and compatibility assumptions; review it separately.
 # UP045 (11): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
-"agiw/cli.py" = ["C901", "N818", "T201", "UP006", "UP035", "UP045"]
+"agiw/cli.py" = ["C901", "N818", "T201", "UP045"]
 
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# UP006 (9): Changing existing annotation syntax changes the AST and needs a Python 3.9 compatibility review.
-# UP035 (2): Changing deprecated typing imports changes the import AST and compatibility assumptions; review it separately.
 # UP045 (3): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
-"agiw/doctor.py" = ["C901", "UP006", "UP035", "UP045"]
+"agiw/doctor.py" = ["C901", "UP045"]
 
 # UP045 (2): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
 "agiw/redact.py" = ["UP045"]
 
-# UP006 (4): Changing existing annotation syntax changes the AST and needs a Python 3.9 compatibility review.
-# UP035 (2): Changing deprecated typing imports changes the import AST and compatibility assumptions; review it separately.
 # UP037 (2): Removing quoted annotations changes the AST and annotation evaluation assumptions; review compatibility separately.
 # UP045 (7): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
-"agiw/service.py" = ["UP006", "UP035", "UP037", "UP045"]
+"agiw/service.py" = ["UP037", "UP045"]
 
 # N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 "agiw/state_lock.py" = ["N818"]
@@ -180,8 +174,7 @@ max-complexity = 15
 "fleet_state.py" = ["UP032"]
 
 # BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# UP035 (1): Changing deprecated typing imports changes the import AST and compatibility assumptions; review it separately.
-"gpu_probe.py" = ["BLE001", "UP035"]
+"gpu_probe.py" = ["BLE001"]
 
 # BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
@@ -211,16 +204,14 @@ max-complexity = 15
 "local_callers.py" = ["BLE001", "C901"]
 
 # C901 (4): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# UP035 (1): Changing deprecated typing imports changes the import AST and compatibility assumptions; review it separately.
 # UP045 (80): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
-"mem_guard.py" = ["C901", "UP035", "UP045"]
+"mem_guard.py" = ["C901", "UP045"]
 
 # UP045 (7): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
 "mem_guard_common.py" = ["UP045"]
 
-# UP035 (1): Changing deprecated typing imports changes the import AST and compatibility assumptions; review it separately.
 # UP045 (12): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
-"mem_guard_consumers.py" = ["UP035", "UP045"]
+"mem_guard_consumers.py" = ["UP045"]
 
 # UP045 (2): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
 "mem_guard_events.py" = ["UP045"]
@@ -286,8 +277,7 @@ max-complexity = 15
 # BLE001 (18): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 # C901 (3): Splitting an existing complex function changes code structure and needs its own behaviour review.
 # N818 (5): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
-# UP035 (1): Changing deprecated typing imports changes the import AST and compatibility assumptions; review it separately.
-"telemetry.py" = ["BLE001", "C901", "N818", "UP035"]
+"telemetry.py" = ["BLE001", "C901", "N818"]
 "telemetry_inventory.py" = ["C901"]
 "telemetry_records.py" = ["N818"]
 "telemetry_windows_evidence.py" = ["C901"]
