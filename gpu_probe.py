@@ -9,7 +9,8 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 _IOREG = "/usr/sbin/ioreg"
 CEILING_ENV = "AGIW_GPU_WORKING_SET_BYTES"
