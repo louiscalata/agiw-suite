@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agiw_win import probes, probes_lanes  # noqa: E402
+from agiw_win import probes, probes_lanes
 
 FAST = {"id": "fast", "port": 1235, "alias": "openai/gpt-oss-20b", "device": "CUDA0", "parallel": 2, "context": 32768}
 

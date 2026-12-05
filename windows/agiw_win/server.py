@@ -737,7 +737,7 @@ def write_peer_link_status(target: Path, data: dict[str, Any], host: str, outcom
             target, probes.peer_link_status_doc(data, host), probes.PEER_MAX_BYTES, stop_at=target.parent
         )
         outcome["ok"], outcome["error"] = time.monotonic(), None
-    except Exception as error:  # noqa: BLE001
+    except Exception as error:
         outcome["error"] = publish_error_name(error)
         print(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} peer link status write failed: {error!r}", file=sys.stderr)
 
@@ -811,7 +811,7 @@ def sample(
                     outcome["error"] = "; ".join(failures)
                 else:
                     outcome["ok"], outcome["error"] = time.monotonic(), None
-        except Exception as error:  # noqa: BLE001 - a failed sample ages out; it is never re-stamped
+        except Exception as error:
             store.publish_error(stage, error)
             print(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} sample failed: {error!r}", file=sys.stderr)
         stop.wait(max(0.05, interval - (time.monotonic() - started)))
@@ -934,7 +934,7 @@ def parent_watch(pid: int):
                 return False
 
         return alive
-    import ctypes  # noqa: PLC0415
+    import ctypes
 
     kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
     kernel32.OpenProcess.restype = ctypes.c_void_p
@@ -1016,7 +1016,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.log_file:
         try:
             args.log_file.parent.mkdir(parents=True, exist_ok=True)
-            sys.stderr = RateLimitedLog(open(args.log_file, "a", encoding="utf-8", buffering=1), args.log_file)  # noqa: SIM115
+            sys.stderr = RateLimitedLog(open(args.log_file, "a", encoding="utf-8", buffering=1), args.log_file)
             print(
                 f"{time.strftime('%Y-%m-%dT%H:%M:%S')} observer {VERSION} starting (pid {os.getpid()})", file=sys.stderr
             )
@@ -1041,10 +1041,10 @@ def main(argv: list[str] | None = None) -> int:
         if (root / "client_models.py").is_file():
             sys.path.insert(0, str(root))
             try:
-                from client_models import collect_clients  # noqa: PLC0415
+                from client_models import collect_clients
 
                 clients_fn = collect_clients
-            except Exception:  # noqa: BLE001
+            except Exception:
                 clients_fn = None
             break
     # After the bundled-module path is set up, the enrollment reader can reuse peer_link's ACL verifier

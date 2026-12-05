@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agiw_win import probes, server  # noqa: E402
+from agiw_win import probes, server
 
 NOW = 1700000000.0
 SELF = "11111111-1111-4111-8111-111111111111"
