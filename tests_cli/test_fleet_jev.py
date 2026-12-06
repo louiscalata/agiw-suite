@@ -108,8 +108,14 @@ class RouterGateTests(unittest.TestCase):
     def test_cli_missing_env_key_blocks_before_post(self):
         workers = {WORKER: {}}
         ready = {"worker_id": WORKER, "busy": False, "model_ready": True}
+        # Windows TLS initialization needs the system directory variables.
+        env = {
+            name: rc.os.environ[name]
+            for name in ("SYSTEMROOT", "WINDIR")
+            if rc.os.name == "nt" and name in rc.os.environ
+        }
         with (
-            patch.dict(rc.os.environ, {}, clear=True),
+            patch.dict(rc.os.environ, env, clear=True),
             patch.object(rc, "load_workers", return_value=(workers, {})),
             patch.object(rc.FleetRouterClient, "request", return_value=(200, ready)) as request,
             patch.object(rc.pilot, "emit") as emit,
