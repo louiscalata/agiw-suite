@@ -70,7 +70,7 @@ _INSTANCE_SUFFIX = re.compile(r":[0-9]{1,4}\Z")
 
 # Every open of a path someone else could have replaced: no symlink, no fd leak into the
 # `lms` child, and never a blocking open (a FIFO fails with ENXIO or is refused by fstat).
-_SAFE_OPEN = os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+_SAFE_OPEN = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
 
 FRESH_SECONDS = 3.0  # model_control.MAX_SNAPSHOT_AGE
 FUTURE_TOLERANCE_SECONDS = 0.5  # model_control._target's clock-skew allowance

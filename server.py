@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime as dt
-import fcntl
 import hmac
 import json
 import math
@@ -21,6 +20,11 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 # Python isolated mode omits the script directory; add only this bundled directory
 # so sibling observer modules remain importable without inheriting PYTHONPATH.
@@ -1052,6 +1056,9 @@ def router_unload_guard(*, lock_path=None, route_read=None, install_read=None):
     A fresh route read under L0 EX closes the gap between the sampler's route check and
     the asynchronous ModelControl action. Never create or replace a router owner lock.
     """
+    if fcntl is None or not hasattr(os, 'getuid') or not hasattr(os, 'O_NOFOLLOW'):
+        raise ControlError(409, 'Router admission locking is not available on this platform; auto-unload stopped.')
+
     import telemetry
 
     path = Path(lock_path) if lock_path is not None else ROUTER_OWNER_LOCK
