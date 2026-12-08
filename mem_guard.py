@@ -2161,6 +2161,8 @@ def _source_note(state: dict) -> str:
 
 def _cmd_admit(ctx: Context, need_gb: float, kind: Optional[str], wait: float, label: str) -> int:
     need = int(need_gb * GiB)
+    if need_gb > 0 and need == 0:
+        need = 1
     deadline = ctx.clock() + wait
     while True:
         state = _read_and_publish(ctx)
