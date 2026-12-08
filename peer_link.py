@@ -2469,9 +2469,10 @@ class PeerLink:
             # Validate its identity and save under the same lock that orders unpair.
             if self._inbound.get(invite["peer"]["node"]) is not pending or self.clock() > invite["expires"]:
                 raise PermissionError("pairing was revoked or expired before it could be saved")
+            # The inviter has consumed the invite, even if the local save fails.
+            self._inbound.pop(invite["peer"]["node"], None)
             self.store.pin(invite["peer"]["node"], invite["peer"]["name"], invite["peer"]["host"], keys["link"])
             self._invalidate()
-            self._inbound.pop(invite["peer"]["node"], None)
             self._seen.setdefault(
                 invite["peer"]["node"],
                 {
