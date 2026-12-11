@@ -7,7 +7,6 @@ alone. Provisioning is an explicit clean-install action, never a startup repair.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import math
 import os
@@ -16,6 +15,11 @@ import stat
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 SCHEMA = 1
 MAX_BYTES = 4096
