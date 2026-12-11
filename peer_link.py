@@ -1457,7 +1457,7 @@ class LinkServer(ThreadingHTTPServer):
     request_queue_size = 16
     allow_reuse_address = os.name != "nt"
 
-    def __init__(self, address, link: "PeerLink"):
+    def __init__(self, address, link: PeerLink):
         self.link = link
         # Loopback control gets its own pool, so LAN connection floods cannot lock the owner out,
         # and no single LAN address may hold more than PER_SOURCE_CONNECTIONS of the LAN pool.
@@ -1958,7 +1958,7 @@ class PeerLink:
             self._trusted_cache = None
 
     # lifecycle
-    def start(self) -> "PeerLink":
+    def start(self) -> PeerLink:
         self.server = LinkServer((self.bind, self.status_port), self)
         self.status_port = self.server.server_address[1]
         try:
