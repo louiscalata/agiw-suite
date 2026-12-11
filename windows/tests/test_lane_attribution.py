@@ -8,8 +8,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agiw_win import probes, winsys  # noqa: E402
-from agiw_win.collect import Collector  # noqa: E402
+from agiw_win import probes, winsys
+from agiw_win.collect import Collector
 
 GIB = 2**30
 LISTEN, ESTAB = winsys.MIB_TCP_STATE_LISTEN, winsys.MIB_TCP_STATE_ESTAB
