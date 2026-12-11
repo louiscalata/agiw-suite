@@ -17,9 +17,10 @@ import socket
 import stat
 import subprocess
 import sys
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, List, Optional, Sequence
+from typing import Callable, Optional
 
 import peer_link as pl
 from agiw import __version__
@@ -84,12 +85,12 @@ def control(state_dir: Path, port: int, method: str, path: str, body: Optional[d
 # ---------- status ----------
 
 
-def machine_rows(snapshot: dict, *, now=None) -> List[dict]:
+def machine_rows(snapshot: dict, *, now=None) -> list[dict]:
     """Frozen contract rows, including local evidence and missing platforms."""
     return status_document(snapshot, now=now)["machines"]
 
 
-def _table(rows: List[List[str]]) -> List[str]:
+def _table(rows: list[list[str]]) -> list[str]:
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     return ["  ".join(cell.ljust(widths[i]) for i, cell in enumerate(r)).rstrip() for r in rows]
 
@@ -240,7 +241,7 @@ def cmd_doctor(args, out, manager: ServiceManager) -> int:
     )
 
 
-def serve_args(args) -> List[str]:
+def serve_args(args) -> list[str]:
     """Options the login service passes to `agiw serve`, as absolute paths."""
     out = ["--state-dir", str(Path(args.state_dir).expanduser().resolve())]
     if args.status_port != pl.STATUS_PORT:
@@ -248,7 +249,7 @@ def serve_args(args) -> List[str]:
     return out
 
 
-def serve_options(args) -> List[str]:
+def serve_options(args) -> list[str]:
     out = []
     for flag, value in (("--host", args.host), ("--name", args.name), ("--lmstudio", args.lmstudio)):
         if value:
