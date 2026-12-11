@@ -259,14 +259,13 @@ max-complexity = 15
 # RUF100 (5): An existing noqa becomes redundant under the exact-file baseline; preserve its comment here and remove obsolete suppressions in a separate cleanup.
 "peer_feed.py" = ["BLE001", "C901", "N818", "RUF100"]
 
-# B904 (4): Adding exception chaining changes exception behaviour and tracebacks; review it outside the format-only lane.
 # C901 (2): Splitting an existing complex function changes code structure and needs its own behaviour review.
 # N801 (1): Renaming an existing class changes its name and references; preserve the API in this format-only lane.
 # N815 (4): Renaming an existing mixed-case attribute changes references or mirrored external names; review the interface separately.
 # N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 # T201 (6): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 # UP037 (2): Removing quoted annotations changes the AST and annotation evaluation assumptions; review compatibility separately.
-"peer_link.py" = ["B904", "C901", "N801", "N815", "N818", "T201", "UP037"]
+"peer_link.py" = ["C901", "N801", "N815", "N818", "T201", "UP037"]
 
 # BLE001 (2): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
