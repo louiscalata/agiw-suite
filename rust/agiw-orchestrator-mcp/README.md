@@ -2,6 +2,10 @@
 
 Phase 1 of the Rust rewrite of AGIW Suite: a port of `agiw/orchestrator_mcp.py` (the `agiw-orchestrator` MCP server) and the parts of `agiw/free_pool_lane.py` it calls. It uses only the Rust standard library. The Python server stays the shipped one; this binary is not wired into `pyproject.toml`, the Mac app or any login agent.
 
+## Rule for failures and proof
+
+Louis set this rule on Dec 14, 2026. Tests and CI prove behaviour, and parity with the Python code is shown by compiling and running them. Expected refusals keep the fixed wire codes the Python server sends. Any other failure aborts the process.
+
 ## Run
 
 ```sh
