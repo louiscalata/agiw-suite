@@ -1702,6 +1702,12 @@ class StatusAndAdmitCliTests(CliCase):
         )
         self.assertEqual(self.run_cli(["admit", "--need-gb", "-1"], OK), 2)
 
+    def test_admit_counts_a_positive_sub_byte_request_at_the_memory_floor(self):
+        at_floor = mem_state(pressure=2, avail=25, ram=16 * GiB)
+        self.assertEqual(self.run_cli(["admit", "--need-gb", "0"], at_floor), 0)
+        self.assertEqual(self.run_cli(["admit", "--need-gb", "0.0000000001"], at_floor), mem_guard.EXIT_REFUSED)
+        self.assertEqual(self.journal()[-1]["needBytes"], 1)
+
     def test_wait_zero_confirms_quiet_swap_with_two_in_process_samples(self):
         probes = SequenceProbes([swap_trend_state(), swap_trend_state(vmStatSampledAt=105.1)])
         sleeps = []

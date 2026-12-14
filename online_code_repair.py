@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import copy
 import errno
-import fcntl
 import ipaddress
 import json
 import math
@@ -54,6 +53,11 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Callable
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 from model_control import ControlError, _find_lms
 from nisi_v02 import probe_nisi_v02_bridge

@@ -10,6 +10,7 @@ Start with the [project README](../README.md). Each line says what the page cove
 - [Model fast check](eci-fast-check.md): freeze paired samples, interpret uncertainty, and ingest separate screening records.
 - [ECI check jobs](eci-check-jobs.md): the read-only routes, closed host configuration, queue and context checks.
 - [Advanced configuration](advanced-configuration.md): to set resident-model policy, LM Studio port, share recovery, memory readings for sandboxed callers and the Windows edition link.
+- [AGIW Suite v1 workflow](workflow.md): how a job moves from a session through the router, the machines and Jev post analysis.
 - [Remote machine lanes](three-machine-pipeline.md): how to configure lanes in the remote machine registry, including default-off speculative decoding opt-in.
 - [Port roles](three-machine-ports.md): what each port is used for in the pipeline.
 - [Inference Monitor map](inference-monitor.md): to learn what the `/monitor` map nodes, tabs and health states mean.

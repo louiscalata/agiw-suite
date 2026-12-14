@@ -42,8 +42,7 @@ class LegalReleaseInputTests(unittest.TestCase):
                 ["git", "init", "--template=", "-q", str(source)],
                 env=isolated_env,
                 check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
             )
             subprocess.run(
                 [
@@ -65,8 +64,7 @@ class LegalReleaseInputTests(unittest.TestCase):
                 ],
                 env=isolated_env,
                 check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
             )
             legal = source / legal_name
             legal.unlink()

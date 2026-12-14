@@ -30,7 +30,6 @@ import calendar
 import contextlib
 import dataclasses
 import errno as errno
-import fcntl
 import importlib
 import importlib.machinery
 import importlib.util
@@ -48,8 +47,14 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Optional
+from typing import Any, Callable, Optional
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 
 @contextlib.contextmanager
@@ -2161,6 +2166,8 @@ def _source_note(state: dict) -> str:
 
 def _cmd_admit(ctx: Context, need_gb: float, kind: Optional[str], wait: float, label: str) -> int:
     need = int(need_gb * GiB)
+    if need_gb > 0 and need == 0:
+        need = 1
     deadline = ctx.clock() + wait
     while True:
         state = _read_and_publish(ctx)

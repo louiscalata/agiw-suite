@@ -727,7 +727,7 @@ class PeerLinkFeed(unittest.TestCase):
         import_path = sys.path[:]
         try:
             sys.path.append(str(REPO))
-            import peer_link  # noqa: PLC0415
+            import peer_link
         finally:
             sys.path[:] = import_path
         doc = probes.peer_link_status_doc(self.snapshot(), "test-pc")
