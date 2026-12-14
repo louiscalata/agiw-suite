@@ -6,6 +6,17 @@ The Rust rewrite of AGIW Suite, phases 1 and 2: a port of `agiw/orchestrator_mcp
 
 Louis set this rule on Dec 14, 2026. Tests and CI prove behaviour, and parity with the Python code is shown by compiling and running them. Expected refusals keep the fixed wire codes the Python server sends. Any other failure aborts the process.
 
+## Phase 3, started by Louis's agents
+
+The pure logic of the observer core was drafted by Louis's own agents on his Mac and checked here against Python 3.13.18 before being wired into `lib.rs`:
+
+| Agent | Modules | Parity suite | Not ported |
+| --- | --- | --- | --- |
+| Codex Astra 6.3 | `mem_guard*.rs` (mem_guard, common, events, policy, probes, consumers, hooks, registry, watchdog) | `tests/mem_guard_parity.rs`, 13 tests | Live OS calls (process sampling, signals, notifications) |
+| Codex Daybreak | `telemetry_records.rs`, `telemetry_inventory.rs`, `telemetry.rs` (5 pure functions) | `tests/telemetry_parity.rs`, 3 tests | Everything in `telemetry.py` that touches processes, sockets, files or threads |
+
+Reviews by Gemini 4 Neon (phase 1) and the Codex free pool (mem_guard_common) are in `reviews/`. Nothing here is called by the server yet.
+
 ## Run
 
 ```sh

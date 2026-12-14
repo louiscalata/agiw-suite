@@ -1,4 +1,5 @@
 mod fuzz_support;
+mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
 use agiw_orchestrator_mcp::telemetry::{
@@ -180,6 +181,7 @@ macro_rules! assert_parity {
 #[test]
 // telemetry_records.py: def _finite(value: Any) -> bool
 fn records_match_python() {
+    python_version::require_python();
     let mut cases = Vec::new();
     for candidate in [
         Value::Null,
@@ -399,6 +401,7 @@ fn records_match_python() {
 #[test]
 // telemetry_inventory.py: def _parse_lms_server_status(value: Any) -> dict[str, Any]
 fn inventory_matches_python() {
+    python_version::require_python();
     let mut cases = vec![
         value!(r#"{"kind":"parse_status","value":[]}"#),
         value!(r#"{"kind":"parse_status","value":null}"#),
@@ -660,6 +663,7 @@ fn inventory_matches_python() {
 #[test]
 // telemetry.py: def _valid_active_route(active: dict[str, Any], *, per_run: bool = False) -> tuple[str, float, float] | None
 fn telemetry_logic_matches_python() {
+    python_version::require_python();
     let digest = "a".repeat(64);
     let started = Value::object(vec![
         ("schemaVersion", Value::integer(1)),

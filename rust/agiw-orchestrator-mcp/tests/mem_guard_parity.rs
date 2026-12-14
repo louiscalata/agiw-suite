@@ -1,4 +1,5 @@
 mod fuzz_support;
+mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
 use agiw_orchestrator_mcp::mem_guard as guard;
@@ -332,6 +333,7 @@ fn corpus() -> (XorShift64Star, usize) {
 #[test]
 // mem_guard_common.py: def _clean_text(value, limit)
 fn common_and_events_match_python() {
+    python_version::require_python();
     let mut cases = Cases::default();
     let (mut rng, count) = corpus();
     let mut texts = vec![
@@ -463,6 +465,7 @@ fn policy_case(
 #[test]
 // mem_guard_policy.py: def classify(state, cfg=None, *, swap_evidence=None)
 fn policy_and_admission_match_python() {
+    python_version::require_python();
     let mut cases = Cases::default();
     let (mut rng, count) = corpus();
     for raw in [
@@ -573,6 +576,7 @@ fn policy_and_admission_match_python() {
 #[test]
 // mem_guard_policy.py: def _quiet_swap_evidence(state, cfg, evidence)
 fn quiet_swap_requires_fresh_evidence_for_this_sample() {
+    python_version::require_python();
     let first = parse(
         r#"{"levelSource":"sysctl","ramBytes":68719476736,"pressure":1,"availablePercent":50,"swapUsedBytes":17179869184,"vmFreeBytes":21474836480,"swapInBytes":100,"swapOutBytes":10,"vmStatSampledAt":15.0}"#,
     );
@@ -640,6 +644,7 @@ fn bytes(raw: &[u8]) -> Value {
 #[test]
 // mem_guard_probes.py: def parse_vm_stat(text, page_size=None)
 fn probe_parsers_match_python() {
+    python_version::require_python();
     let (mut rng, count) = corpus();
     let mut cases = Cases::default();
     let mut texts = vec![
@@ -755,6 +760,7 @@ fn probe_parsers_match_python() {
 #[test]
 // mem_guard_probes.py: def read(self, gpu_alloc_bytes=None)
 fn level_validation_and_fallback_match_python() {
+    python_version::require_python();
     let mut cases = Cases::default();
     for state in [
         "{}",
@@ -832,6 +838,7 @@ fn level_validation_and_fallback_match_python() {
 #[test]
 // mem_guard_consumers.py: def group_consumers(rows, *, models=None, simulators=None, gpu_alloc_bytes=None, top_other=3)
 fn grouping_routes_and_snapshots_match_python() {
+    python_version::require_python();
     let mut cases = Cases::default();
     let ps = "1 200 /LM Studio\n2 250 /CoreSimulator/Chrome\n3 150 /lms\n4 333 Chrome\n5 10 /codex\n6 333 /a/other\n7 11 /a/last\n8 333 /b/another\n9 89 Claude\n10 1 /b/other";
     let rows = probes::parse_ps(ps);
@@ -984,6 +991,7 @@ fn hook_case(cases: &mut Cases, payload: Value, state: &Value, rows: &[Value]) {
 #[test]
 // mem_guard.py: def hook_match(payload)
 fn hook_commands_and_refusals_match_python() {
+    python_version::require_python();
     let mut cases = Cases::default();
     let (mut rng, count) = corpus();
     let mut commands = vec![
@@ -1092,6 +1100,7 @@ fn pids(values: impl IntoIterator<Item = i128>) -> Value {
 #[test]
 // mem_guard.py: def _identities_ps(self, wanted)
 fn process_snapshots_match_python() {
+    python_version::require_python();
     let mut cases = Cases::default();
     for pid in [
         "true",
@@ -1177,6 +1186,7 @@ fn process_snapshots_match_python() {
 #[test]
 // mem_guard.py: def _read_paused(self)
 fn registry_validation_and_recovery_match_python() {
+    python_version::require_python();
     let mut cases = Cases::default();
     let entry = parse(
         r#"{"schemaVersion":1,"pid":99,"label":"  task\tA","startTime":"old","comm":"cmd","registeredAt":1,"noRepauseUntil":13.25}"#,
@@ -1304,6 +1314,7 @@ fn registry_validation_and_recovery_match_python() {
 #[test]
 // mem_guard.py: def register(self, pid, label)
 fn registration_refusals_match_python() {
+    python_version::require_python();
     let mut cases = Cases::default();
     let label = Value::string("  background\n task ");
     let tree = registry::Tree::from([
@@ -1349,6 +1360,7 @@ fn registration_refusals_match_python() {
 #[test]
 // mem_guard.py: def _cmd_hook(ctx)
 fn hook_input_validation_matches_python() {
+    python_version::require_python();
     let mut cases = Cases::default();
     for input in [
         "",
@@ -1380,6 +1392,7 @@ fn hook_input_validation_matches_python() {
 #[test]
 // mem_guard.py: def tick(self, state=None)
 fn watchdog_hysteresis_and_notifications_match_python() {
+    python_version::require_python();
     let mut cases = Cases::default();
     let jobs = [
         parse(
@@ -1493,6 +1506,7 @@ fn watchdog_hysteresis_and_notifications_match_python() {
 #[test]
 // mem_guard_common.py: def _read_small_json(path, limit, uid, *, dir_fd=None, inode=None)
 fn private_record_bounds_match_python() {
+    python_version::require_python();
     let mut cases = Cases::default();
     for regular in [false, true] {
         for owner in [6, 7] {
