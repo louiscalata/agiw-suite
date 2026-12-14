@@ -5,7 +5,7 @@ use crate::json_rpc::{dispatch, error, Reply};
 use crate::orchestrator::Orchestrator;
 use crate::python_str::int_from_str;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -185,9 +185,9 @@ pub fn compare_digest(a: &[u8], b: &[u8]) -> bool {
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _is_loopback(host: str) -> bool
 pub fn is_loopback(host: &str) -> bool {
-    match host.parse::<IpAddr>() {
-        Ok(address) => address.is_loopback(),
-        Err(_) => host.eq_ignore_ascii_case("localhost"),
+    match crate::ip_address::ip_address(host) {
+        Some(address) => address.is_loopback(),
+        None => host.to_lowercase() == "localhost",
     }
 }
 

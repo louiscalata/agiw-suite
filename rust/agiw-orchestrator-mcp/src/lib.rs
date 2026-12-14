@@ -8,6 +8,7 @@ pub mod fleet;
 pub mod free_pool_lane;
 pub mod http;
 pub mod http_client;
+pub mod ip_address;
 pub mod json;
 pub mod json_bytes;
 pub mod json_rpc;

@@ -1,5 +1,3 @@
-use std::net::Ipv6Addr;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SplitResult {
     pub scheme: String,
@@ -36,14 +34,9 @@ fn check_bracketed_host(hostname: &str) -> Result<(), &'static str> {
             && !tail.contains('\n');
         return if valid { Ok(()) } else { Err(VALUE_ERROR) };
     }
-    let address = match hostname.split_once('%') {
-        Some((_, zone)) if zone.is_empty() || zone.contains('%') => return Err(VALUE_ERROR),
-        Some((address, _)) => address,
-        None => hostname,
-    };
-    match address.parse::<Ipv6Addr>() {
-        Ok(_) => Ok(()),
-        Err(_) => Err(VALUE_ERROR),
+    match crate::ip_address::ip_address(hostname) {
+        Some(crate::ip_address::IpAddress::V6(_)) => Ok(()),
+        _ => Err(VALUE_ERROR),
     }
 }
 

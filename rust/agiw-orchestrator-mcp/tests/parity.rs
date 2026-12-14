@@ -564,3 +564,69 @@ fn nfkc_netloc_separators_match_python() {
         agiw_orchestrator_mcp::url_split::NFKC_NETLOC_SEPARATORS
     );
 }
+
+#[test]
+fn ip_address_matches_python_ipaddress() {
+    python_version::require_python();
+    const PARTS: [&str; 22] = [
+        "1", "0", "00", "127", "255", "256", "ffff", "FFFF", "fffff", "a", "g", ":", "::", ".",
+        "%", "%lo0", "/", "0.0.1", "7f00", "١", "", "1.2.3.4",
+    ];
+    let mut rng = XorShift64Star::new(0x1BAD_DE55);
+    let mut candidates: Vec<String> = [
+        "127.0.0.1",
+        "::1",
+        "::ffff:127.0.0.1",
+        "::1%lo0",
+        "::1%",
+        "0:0:0:0:0:0:0:1",
+        "::ffff:7f00:1",
+        "::127.0.0.1",
+        "127.1",
+        "1::",
+        "::",
+        ":1",
+        "1:",
+        "1:2:3:4:5:6:7::",
+        "::2:3:4:5:6:7:8",
+        "1:2:3:4:5:6:7:8:9",
+        "1::2::3",
+        "localhost",
+        "LOCALHOST",
+    ]
+    .iter()
+    .map(|text| text.to_string())
+    .collect();
+    for _ in 0..20000 {
+        let count = 1 + rng.below(12);
+        candidates.push((0..count).map(|_| *rng.choice(&PARTS)).collect());
+    }
+    let script = "import ipaddress, sys\nfor line in sys.stdin.read().split('\\n'):\n    try:\n        a = ipaddress.ip_address(line)\n        print(a.version, int(a.is_loopback))\n    except ValueError:\n        print('-')\n";
+    let mut child = Command::new("python3")
+        .args(["-I", "-c", script])
+        .env("PYTHONIOENCODING", "utf-8")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("python3");
+    let input = candidates.join("\n");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()).expect("feed"));
+    let output = child.wait_with_output().expect("python output");
+    drop(writer);
+    let expected: Vec<String> = String::from_utf8(output.stdout)
+        .expect("UTF-8")
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(expected.len(), candidates.len());
+    use agiw_orchestrator_mcp::ip_address::{ip_address, IpAddress};
+    for (candidate, python) in candidates.iter().zip(&expected) {
+        let rust = match ip_address(candidate) {
+            Some(address @ IpAddress::V4(_)) => format!("4 {}", u8::from(address.is_loopback())),
+            Some(address @ IpAddress::V6(_)) => format!("6 {}", u8::from(address.is_loopback())),
+            None => "-".to_string(),
+        };
+        assert_eq!(&rust, python, "{candidate:?}");
+    }
+}

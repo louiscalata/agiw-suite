@@ -69,23 +69,51 @@ pub fn expanduser(text: &str, home: Option<&str>) -> String {
     }
 }
 
+// CPython 3.13, Lib/posixpath.py: def join(a, *p) with one component
+pub fn posix_join(directory: &str, name: &str) -> String {
+    if name.starts_with('/') || directory.is_empty() {
+        return name.to_string();
+    }
+    if directory.ends_with('/') {
+        format!("{directory}{name}")
+    } else {
+        format!("{directory}/{name}")
+    }
+}
+
 // CPython 3.13, Lib/posixpath.py: def abspath(path)
 pub fn abspath(text: &str) -> String {
     if text.starts_with('/') {
         return normpath(text);
     }
     let cwd = std::env::current_dir().expect("os.getcwd");
-    normpath(&format!("{}/{}", cwd.to_str().expect("cwd is UTF-8"), text))
+    normpath(&posix_join(cwd.to_str().expect("cwd is UTF-8"), text))
 }
 
 // CPython 3.13, Lib/pathlib/_local.py: def joinpath(self, *pathsegments)
 pub fn join(base: &str, name: &str) -> PathBuf {
-    Path::new(&pure(&format!("{base}/{name}"))).to_path_buf()
+    let base = pure(base);
+    let joined = if name.starts_with('/') || base == "." {
+        name.to_string()
+    } else {
+        posix_join(&base, name)
+    };
+    Path::new(&pure(&joined)).to_path_buf()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_matches_pathlib() {
+        assert_eq!(join("/", "inbox"), Path::new("/inbox"));
+        assert_eq!(join("//", "inbox"), Path::new("//inbox"));
+        assert_eq!(join("///", "inbox"), Path::new("/inbox"));
+        assert_eq!(join("//x/", "inbox"), Path::new("//x/inbox"));
+        assert_eq!(join("", "inbox"), Path::new("inbox"));
+        assert_eq!(posix_join("/", "free_pool_call.py"), "/free_pool_call.py");
+    }
 
     #[test]
     fn pure_matches_pathlib() {

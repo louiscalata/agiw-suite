@@ -39,18 +39,6 @@ pub const CS_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 #[cfg(not(target_os = "macos"))]
 pub const CS_PATH: &str = "/bin:/usr/bin";
 
-// CPython 3.13, Lib/posixpath.py: def join(a, *p) with one component
-fn posix_join(directory: &str, name: &str) -> String {
-    if name.starts_with('/') || directory.is_empty() {
-        return name.to_string();
-    }
-    if directory.ends_with('/') {
-        format!("{directory}{name}")
-    } else {
-        format!("{directory}/{name}")
-    }
-}
-
 // CPython 3.13, Lib/shutil.py: def which(cmd, mode=os.F_OK | os.X_OK, path=None)
 pub fn which(name: &str, path_variable: Option<&str>) -> Option<String> {
     let search = path_variable.unwrap_or(CS_PATH);
@@ -63,7 +51,7 @@ pub fn which(name: &str, path_variable: Option<&str>) -> Option<String> {
             continue;
         }
         seen.push(directory);
-        let candidate = posix_join(directory, name);
+        let candidate = crate::posix_path::posix_join(directory, name);
         if executable_file(Path::new(&candidate)) {
             return Some(candidate);
         }
