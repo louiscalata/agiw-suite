@@ -114,16 +114,16 @@ mod tests {
     fn environment_is_replaced() {
         let mut env = path_env();
         env.push(("ONLY".to_string(), "1".to_string()));
-        let outcome = run(
-            &argv(&["sh", "-c", "env | grep -c ="]),
-            None,
-            &env,
-            Duration::from_secs(10),
-        );
+        let outcome = run(&argv(&["env"]), None, &env, Duration::from_secs(10));
         let Outcome::Exited { stdout, .. } = outcome else {
             panic!("{outcome:?}")
         };
-        assert!(stdout.trim().parse::<u32>().expect("count") <= 4);
+        let mut names: Vec<&str> = stdout
+            .lines()
+            .map(|line| line.split_once('=').map_or(line, |(name, _)| name))
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["ONLY", "PATH"]);
     }
 
     #[test]

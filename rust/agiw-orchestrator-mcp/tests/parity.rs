@@ -1,4 +1,5 @@
 mod fuzz_support;
+mod python_version;
 
 use agiw_orchestrator_mcp::free_pool_lane::{json_object, script_fields, PoolRefused};
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
@@ -470,6 +471,7 @@ fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, String)> {
 
 #[test]
 fn rust_matches_python_on_fuzzed_inputs() {
+    python_version::require_python();
     let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x5EED_A61F, |s| s.parse().expect("seed"));
     let per_kind = std::env::var("AGIW_FUZZ_CASES").map_or(1500, |s| s.parse().expect("cases"));
     let cases = corpus(seed, per_kind);
@@ -522,6 +524,7 @@ fn rust_matches_python_on_fuzzed_inputs() {
 
 #[test]
 fn unicode_tables_match_python() {
+    python_version::require_python();
     let script = "import sys\nfor c in range(sys.maxunicode + 1):\n    s = chr(c)\n    sys.stdout.write('%d%d%d\\n' % (s.isspace(), s.isalnum(), s.isdecimal()))\n";
     let output = Command::new("python3")
         .args(["-I", "-c", script])
@@ -545,6 +548,7 @@ fn unicode_tables_match_python() {
 
 #[test]
 fn nfkc_netloc_separators_match_python() {
+    python_version::require_python();
     let script = "import unicodedata\nprint(' '.join(str(c) for c in range(0x80, 0x110000) if not 0xd800 <= c < 0xe000 and any(x in unicodedata.normalize('NFKC', chr(c)) for x in '/?#@:')))";
     let output = Command::new("python3")
         .args(["-I", "-c", script])
