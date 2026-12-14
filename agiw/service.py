@@ -17,9 +17,10 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from enum import Enum
 from pathlib import Path
-from typing import Callable, List, Optional, Sequence
+from typing import Callable, Optional
 from xml.sax.saxutils import escape
 
 LAUNCHD_LABEL = "io.github.louiscalata.agiw.peer-link"
@@ -139,7 +140,7 @@ class ServiceManager:
                     return str(quiet)
         return str(exe)
 
-    def command(self) -> List[str]:
+    def command(self) -> list[str]:
         service = ["--service"] if self.kind in ("mac", "windows") else []
         return [self.python, "-m", "agiw", *self.serve_args, "serve", *service, *self.serve_options]
 
@@ -296,7 +297,7 @@ class ServiceManager:
         except (OSError, subprocess.SubprocessError) as exc:
             raise ServiceError(f"service definition was kept; {guidance}; state query failed: {exc}") from exc
 
-    def _windows_state_command(self) -> List[str]:
+    def _windows_state_command(self) -> list[str]:
         task = self.windows_task()
         prefix = "\\AGIW\\"
         name = task[len(prefix) :] if task.startswith(prefix) else ""
@@ -399,7 +400,7 @@ class ServiceManager:
                 time.sleep(2.0)  # bootout finishes asynchronously
             self._run(bootstrap)
 
-    def install(self) -> List[str]:
+    def install(self) -> list[str]:
         """Write the definition and start it now; returns what was done, one line per step."""
         steps = []
         if self.kind == "mac":
@@ -453,7 +454,7 @@ class ServiceManager:
             steps.append(f"registered the logon task {task} for {self.windows_user()}; confirmed running")
         return steps
 
-    def uninstall(self) -> List[str]:
+    def uninstall(self) -> list[str]:
         steps = []
         path = self.definition_path()
         if self.kind == "mac":

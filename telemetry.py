@@ -36,7 +36,8 @@ try:
     import pair_status
 except ImportError:  # likewise: without it NVIDIA PAIR is simply unknown
     pair_status = None
-from typing import Any, Iterator
+from collections.abc import Iterator
+from typing import Any
 
 from machine_state import CLOCK_SKEW_SECONDS, machines_summary
 from nisi_v02 import collect_nisi_v02
