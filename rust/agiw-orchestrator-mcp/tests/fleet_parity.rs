@@ -34,15 +34,15 @@ fn scratch(name: &str) -> PathBuf {
     path
 }
 
-// CPython 3.13, Lib/socketserver.py: def serve_forever(self, poll_interval=0.5) answering every request with one canned reply
+// CPython 3.13, Lib/socketserver.py: def serve_forever(self, poll_interval=0.5) answering the Python probe and the Rust probe with one canned reply
 fn serve(reply: Vec<u8>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("address").port();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.expect("accept");
-            let reply = reply.clone();
-            std::thread::spawn(move || {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.expect("accept");
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .expect("timeout");
@@ -56,9 +56,9 @@ fn serve(reply: Vec<u8>) -> u16 {
                 }
                 drop(stream.write_all(&reply));
                 drop(stream.shutdown(std::net::Shutdown::Both));
-            });
-        }
-    });
+            }
+        })
+        .expect("spawn fake worker");
     port
 }
 
