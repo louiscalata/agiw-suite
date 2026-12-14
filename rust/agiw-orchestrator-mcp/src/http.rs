@@ -1,4 +1,5 @@
 use crate::civil_time;
+use crate::http_client;
 use crate::json::{self, Parsed};
 use crate::json_rpc::{dispatch, error, Reply};
 use crate::orchestrator::Orchestrator;
@@ -88,14 +89,16 @@ impl Connection {
                     return Line::TooLong;
                 }
                 let rest = self.buffer.split_off(at + 1);
-                let line = std::mem::replace(&mut self.buffer, rest);
-                return Line::Text(latin1(&line).trim_end_matches(['\r', '\n']).to_string());
+                return Line::Text(std::mem::replace(&mut self.buffer, rest));
             }
             if self.buffer.len() > limit {
                 return Line::TooLong;
             }
             if !self.fill() {
-                return Line::Closed;
+                if self.buffer.is_empty() {
+                    return Line::Closed;
+                }
+                return Line::Text(std::mem::take(&mut self.buffer));
             }
         }
     }
@@ -133,7 +136,7 @@ impl Connection {
 }
 
 enum Line {
-    Text(String),
+    Text(Vec<u8>),
     TooLong,
     Closed,
 }
@@ -183,7 +186,7 @@ pub fn is_loopback(host: &str) -> bool {
 // CPython 3.13, Lib/http/server.py: def parse_request(self)
 fn parse_request(connection: &mut Connection) -> Result<Request, Option<u16>> {
     let request_line = match connection.line(MAX_LINE) {
-        Line::Text(text) => text,
+        Line::Text(raw) => latin1(&raw).trim_end_matches(['\r', '\n']).to_string(),
         Line::TooLong => return Err(Some(414)),
         Line::Closed => return Err(None),
     };
@@ -212,26 +215,25 @@ fn parse_request(connection: &mut Connection) -> Result<Request, Option<u16>> {
     if path.starts_with("//") {
         path = format!("/{}", path.trim_start_matches('/'));
     }
-    let mut headers = Vec::new();
+    let mut raw_headers = Vec::new();
+    let mut count = 0usize;
     loop {
         let line = match connection.line(MAX_LINE) {
-            Line::Text(text) => text,
+            Line::Text(raw) => raw,
             Line::TooLong => return Err(Some(431)),
-            Line::Closed => return Err(None),
+            Line::Closed => Vec::new(),
         };
-        if line.is_empty() {
-            break;
-        }
-        if headers.len() >= MAX_HEADERS {
+        let end = matches!(line.as_slice(), b"\r\n" | b"\n" | b"");
+        raw_headers.extend_from_slice(&line);
+        count += 1;
+        if count > MAX_HEADERS {
             return Err(Some(431));
         }
-        if let Some((name, value)) = line.split_once(':') {
-            headers.push((
-                name.to_string(),
-                value.trim_start_matches([' ', '\t']).to_string(),
-            ));
+        if end {
+            break;
         }
     }
+    let headers = http_client::parse_headers(&raw_headers);
     Ok(Request {
         method: words[0].to_string(),
         path,

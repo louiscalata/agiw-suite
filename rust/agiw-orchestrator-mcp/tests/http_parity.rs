@@ -166,6 +166,21 @@ fn rust_http_matches_python_http() {
         format!("POST /mcp HTTP/1.1\r\n{auth}Content-Length: 65537\r\n\r\n").into_bytes(),
         format!("POST /mcp HTTP/1.1\r\n{auth}Content-Length: \u{663}\r\n\r\n").into_bytes(),
         format!("POST /mcp HTTP/1.1\r\n{auth}\r\n").into_bytes(),
+        post(
+            ping,
+            &format!("{auth}Origin: https://chatgpt.com\r\n evil\r\n"),
+        ),
+        post(ping, &format!("Authorization: Bearer\r\n {TOKEN}\r\n")),
+        post(ping, &format!("Bad Header: x\r\n{auth}")),
+        post(
+            ping,
+            &format!("{auth}Origin: https://evil.example\rX: y\r\n"),
+        ),
+        post(ping, &format!("From me\r\n{auth}")),
+        post(ping, &format!("{auth}:no-name\r\n")),
+        post(ping, &format!(" folded first\r\n{auth}")),
+        post(ping, &format!("{auth}{}", "X-Pad: v\r\n".repeat(96))),
+        post(ping, &format!("{auth}{}", "X-Pad: v\r\n".repeat(97))),
     ];
     for raw in &requests {
         let (p_status, p_type, p_body) = exchange(python.port, raw);
