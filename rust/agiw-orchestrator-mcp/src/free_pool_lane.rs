@@ -33,20 +33,37 @@ fn executable_file(path: &Path) -> bool {
         .is_ok_and(|meta| !meta.is_dir() && meta.permissions().mode() & 0o111 != 0)
 }
 
+// POSIX.1-2017, confstr(_CS_PATH) as returned by the platform C library
+#[cfg(target_os = "macos")]
+pub const CS_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+#[cfg(not(target_os = "macos"))]
+pub const CS_PATH: &str = "/bin:/usr/bin";
+
+// CPython 3.13, Lib/posixpath.py: def join(a, *p) with one component
+fn posix_join(directory: &str, name: &str) -> String {
+    if name.starts_with('/') || directory.is_empty() {
+        return name.to_string();
+    }
+    if directory.ends_with('/') {
+        format!("{directory}{name}")
+    } else {
+        format!("{directory}/{name}")
+    }
+}
+
 // CPython 3.13, Lib/shutil.py: def which(cmd, mode=os.F_OK | os.X_OK, path=None)
 pub fn which(name: &str, path_variable: Option<&str>) -> Option<String> {
-    let search = path_variable.unwrap_or("/bin:/usr/bin");
+    let search = path_variable.unwrap_or(CS_PATH);
+    if search.is_empty() {
+        return None;
+    }
     let mut seen: Vec<&str> = Vec::new();
     for directory in search.split(':') {
         if seen.contains(&directory) {
             continue;
         }
         seen.push(directory);
-        let candidate = if directory.is_empty() {
-            name.to_string()
-        } else {
-            format!("{}/{name}", directory.trim_end_matches('/'))
-        };
+        let candidate = posix_join(directory, name);
         if executable_file(Path::new(&candidate)) {
             return Some(candidate);
         }
@@ -300,6 +317,17 @@ mod tests {
             .expect("valid")
             .get("payer")
             .is_none());
+    }
+
+    #[test]
+    fn which_matches_shutil() {
+        assert_eq!(which("sh", Some("")), None);
+        assert_eq!(which("sh", Some("/bin//")), Some("/bin//sh".to_string()));
+        assert_eq!(
+            which("sh", Some("/nonexistent:/bin")),
+            Some("/bin/sh".to_string())
+        );
+        assert_eq!(which("no-such-program-here", None), None);
     }
 
     #[test]

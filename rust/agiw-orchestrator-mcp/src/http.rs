@@ -1,4 +1,5 @@
 use crate::civil_time;
+use crate::http_client;
 use crate::json::{self, Parsed};
 use crate::json_rpc::{dispatch, error, Reply};
 use crate::orchestrator::Orchestrator;
@@ -47,7 +48,7 @@ struct Connection {
 
 impl Connection {
     // CPython 3.13, Lib/socketserver.py: def _rfile.read(n) with socket.settimeout(1.0) and the 2 s watchdog
-    fn fill(&mut self) -> bool {
+    fn fill(&mut self) -> Fill {
         let wait = match self.deadline {
             Some(deadline) => {
                 SOCKET_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()))
@@ -55,17 +56,17 @@ impl Connection {
             None => SOCKET_TIMEOUT,
         };
         if wait.is_zero() {
-            return false;
+            return Fill::Failed;
         }
         self.stream
             .set_read_timeout(Some(wait))
             .expect("set_read_timeout");
         let mut chunk = [0u8; 8192];
         match self.stream.read(&mut chunk) {
-            Ok(0) => false,
+            Ok(0) => Fill::Eof,
             Ok(count) => {
                 self.buffer.extend_from_slice(&chunk[..count]);
-                true
+                Fill::Data
             }
             Err(e)
                 if matches!(
@@ -73,9 +74,9 @@ impl Connection {
                     ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::ConnectionReset
                 ) =>
             {
-                false
+                Fill::Failed
             }
-            Err(e) if e.kind() == ErrorKind::Interrupted => true,
+            Err(e) if e.kind() == ErrorKind::Interrupted => Fill::Data,
             Err(e) => panic!("recv: {e}"),
         }
     }
@@ -88,14 +89,16 @@ impl Connection {
                     return Line::TooLong;
                 }
                 let rest = self.buffer.split_off(at + 1);
-                let line = std::mem::replace(&mut self.buffer, rest);
-                return Line::Text(latin1(&line).trim_end_matches(['\r', '\n']).to_string());
+                return Line::Text(std::mem::replace(&mut self.buffer, rest));
             }
             if self.buffer.len() > limit {
                 return Line::TooLong;
             }
-            if !self.fill() {
-                return Line::Closed;
+            match self.fill() {
+                Fill::Data => {}
+                Fill::Failed => return Line::Failed,
+                Fill::Eof if self.buffer.is_empty() => return Line::Closed,
+                Fill::Eof => return Line::Text(std::mem::take(&mut self.buffer)),
             }
         }
     }
@@ -103,7 +106,7 @@ impl Connection {
     // CPython 3.13, Lib/socket.py: SocketIO.readinto(b) until n bytes or EOF
     fn exact(&mut self, length: usize) -> Option<Vec<u8>> {
         while self.buffer.len() < length {
-            if !self.fill() {
+            if self.fill() != Fill::Data {
                 return None;
             }
         }
@@ -133,9 +136,17 @@ impl Connection {
 }
 
 enum Line {
-    Text(String),
+    Text(Vec<u8>),
     TooLong,
     Closed,
+    Failed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fill {
+    Data,
+    Eof,
+    Failed,
 }
 
 // CPython 3.13, Objects/unicodeobject.c: PyObject *PyUnicode_DecodeLatin1(const char *s, Py_ssize_t size, const char *errors)
@@ -183,9 +194,9 @@ pub fn is_loopback(host: &str) -> bool {
 // CPython 3.13, Lib/http/server.py: def parse_request(self)
 fn parse_request(connection: &mut Connection) -> Result<Request, Option<u16>> {
     let request_line = match connection.line(MAX_LINE) {
-        Line::Text(text) => text,
+        Line::Text(raw) => latin1(&raw).trim_end_matches(['\r', '\n']).to_string(),
         Line::TooLong => return Err(Some(414)),
-        Line::Closed => return Err(None),
+        Line::Closed | Line::Failed => return Err(None),
     };
     let words: Vec<&str> = request_line.split_whitespace().collect();
     if words.is_empty() {
@@ -212,26 +223,26 @@ fn parse_request(connection: &mut Connection) -> Result<Request, Option<u16>> {
     if path.starts_with("//") {
         path = format!("/{}", path.trim_start_matches('/'));
     }
-    let mut headers = Vec::new();
+    let mut raw_headers = Vec::new();
+    let mut count = 0usize;
     loop {
         let line = match connection.line(MAX_LINE) {
-            Line::Text(text) => text,
+            Line::Text(raw) => raw,
             Line::TooLong => return Err(Some(431)),
-            Line::Closed => return Err(None),
+            Line::Closed => Vec::new(),
+            Line::Failed => return Err(None),
         };
-        if line.is_empty() {
-            break;
-        }
-        if headers.len() >= MAX_HEADERS {
+        let end = matches!(line.as_slice(), b"\r\n" | b"\n" | b"");
+        raw_headers.extend_from_slice(&line);
+        count += 1;
+        if count > MAX_HEADERS {
             return Err(Some(431));
         }
-        if let Some((name, value)) = line.split_once(':') {
-            headers.push((
-                name.to_string(),
-                value.trim_start_matches([' ', '\t']).to_string(),
-            ));
+        if end {
+            break;
         }
     }
+    let headers = http_client::parse_headers(&raw_headers);
     Ok(Request {
         method: words[0].to_string(),
         path,

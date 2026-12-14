@@ -164,7 +164,7 @@ fn header_source_parse(lines: &[&str]) -> (String, String) {
 }
 
 // CPython 3.13, Lib/email/feedparser.py: def _parse_headers(self, lines) after def _parsegen(self) header loop
-fn parse_headers(raw: &[u8]) -> Vec<(String, String)> {
+pub fn parse_headers(raw: &[u8]) -> Vec<(String, String)> {
     let text: String = raw.iter().map(|b| char::from(*b)).collect();
     let lines: Vec<&str> = crack_lines(&text)
         .into_iter()
