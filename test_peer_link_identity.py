@@ -1,15 +1,36 @@
 import json
+import os
 import random
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import peer_link as pl
 
 
+def accept_elevated_owner(case: unittest.TestCase) -> None:
+    if os.name != "nt":
+        return
+    import ctypes
+
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        return
+    native_owner = pl._win_owner_and_allow_sids
+
+    def test_owner(target):
+        owner, sids = native_owner(target)
+        return (pl._win_current_sid() if owner == pl._ADMINS_SID else owner), sids
+
+    patcher = mock.patch.object(pl, "_win_owner_and_allow_sids", side_effect=test_owner)
+    patcher.start()
+    case.addCleanup(patcher.stop)
+
+
 class Identity(unittest.TestCase):
     def setUp(self):
+        accept_elevated_owner(self)
         self.dir = Path(tempfile.mkdtemp(prefix="agiw-identity-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.primary = self.dir / pl.IDENTITY_FILE

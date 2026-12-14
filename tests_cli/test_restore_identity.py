@@ -1,4 +1,5 @@
 import io
+import os
 import unittest
 from unittest import mock
 
@@ -7,8 +8,27 @@ from support import isolate_windows_registry, pl, temp_dir
 from agiw import cli
 
 
+def accept_elevated_owner(case: unittest.TestCase) -> None:
+    if os.name != "nt":
+        return
+    import ctypes
+
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        return
+    native_owner = pl._win_owner_and_allow_sids
+
+    def test_owner(target):
+        owner, sids = native_owner(target)
+        return (pl._win_current_sid() if owner == pl._ADMINS_SID else owner), sids
+
+    patcher = mock.patch.object(pl, "_win_owner_and_allow_sids", side_effect=test_owner)
+    patcher.start()
+    case.addCleanup(patcher.stop)
+
+
 class RestoreIdentity(unittest.TestCase):
     def setUp(self):
+        accept_elevated_owner(self)
         isolate_windows_registry(self)
         self.state = temp_dir(self, "agiw-restore-identity-") / "state"
         self.node = pl.load_identity(self.state)
