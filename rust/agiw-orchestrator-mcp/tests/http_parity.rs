@@ -207,3 +207,62 @@ fn rust_http_matches_python_http() {
     drop(rust);
     std::fs::remove_dir_all(scratch).expect("cleanup");
 }
+
+#[test]
+fn rust_token_file_refusals_match_python() {
+    python_version::require_python();
+    let scratch = std::env::temp_dir().join(format!("agiw-token-parity-{}", std::process::id()));
+    drop(std::fs::remove_dir_all(&scratch));
+    std::fs::create_dir_all(scratch.join("directory")).expect("scratch");
+    let cases: [(&[u8], u32); 8] = [
+        (b"\xff", 0o600),
+        (b"tok\xe2\x82", 0o600),
+        (b"t\xc0\xafk", 0o600),
+        (b"\xed\xa0\x80", 0o600),
+        (b"", 0o600),
+        (b" \r\n\t", 0o600),
+        (b"token\r\n", 0o644),
+        (b"\xff", 0o644),
+    ];
+    let mut paths: Vec<PathBuf> = vec![scratch.join("missing"), scratch.join("directory")];
+    for (index, (bytes, mode)) in cases.iter().enumerate() {
+        let path = scratch.join(format!("token-{index}"));
+        std::fs::write(&path, bytes).expect("token");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(*mode)).expect("chmod");
+        paths.push(path);
+    }
+    let bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); from agiw.orchestrator_mcp import main; raise SystemExit(main())";
+    for path in &paths {
+        let mut answers = Vec::new();
+        for python in [true, false] {
+            let mut command = if python {
+                let mut command = Command::new("python3");
+                command.args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    bootstrap,
+                    repository_root().to_str().expect("UTF-8"),
+                ]);
+                command
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator"))
+            };
+            let output = command
+                .args(["--port", "1", "--token-file", path.to_str().expect("UTF-8")])
+                .env_clear()
+                .env("PATH", std::env::var("PATH").expect("PATH"))
+                .env("HOME", &scratch)
+                .stdin(Stdio::null())
+                .output()
+                .expect("run server");
+            answers.push((
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr).to_string(),
+            ));
+        }
+        assert_eq!(answers[0], answers[1], "{path:?}");
+        assert_eq!(answers[0].0, Some(2), "{path:?}");
+    }
+    std::fs::remove_dir_all(scratch).expect("cleanup");
+}

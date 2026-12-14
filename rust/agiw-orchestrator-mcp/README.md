@@ -35,13 +35,14 @@ cargo test --release --locked
 cargo kani --lib
 ```
 
-`cargo test` runs the unit tests in every module and six Python-vs-Rust parity suites. They need `python3` to be CPython 3.13.18, and each suite stops with a message when it is not. Patch releases of 3.13 differ in exactly what these suites compare: 3.13.14 accepts a lowercase `v` only in bracketed IPvFuture hosts and has no `_check_bracketed_netloc`. The suites import `agiw/` from this checkout, and CI pins 3.13.18. On a Mac, `uv python install 3.13.18` and put it first on `PATH`.
+`cargo test` runs the unit tests in every module and seven Python-vs-Rust parity suites. They need `python3` to be CPython 3.13.18, and each suite stops with a message when it is not. Patch releases of 3.13 differ in exactly what these suites compare: 3.13.14 accepts a lowercase `v` only in bracketed IPvFuture hosts and has no `_check_bracketed_netloc`. The suites import `agiw/` from this checkout, and CI pins 3.13.18. On a Mac, `uv python install 3.13.18` and put it first on `PATH`.
 
 | Suite | What it compares |
 | --- | --- |
 | `tests/parity.rs` | JSON load/dump, secret and raw-log filters, `_json_object`, `_script_fields`, `_parse_plan_brief`, `_ci_status`, slug, task id, `int()`, `splitlines`, `strip`, float repr and SHA-256 on fuzzed inputs, plus the Unicode tables over every code point. |
 | `tests/stdio_parity.rs` | Both servers in `--stdio` mode on the same fuzzed JSON-RPC stream, and `plan`/`status` through a fake `free_pool_call.py` (replies, receipt codes, the PAUSED marker). |
-| `tests/http_parity.rs` | Both servers over HTTP: status codes and JSON bodies for the routes, auth, origin and body-size cases. |
+| `tests/http_parity.rs` | Both servers over HTTP: status codes and JSON bodies for the routes, auth, origin, body-size, request-line and HTTP/0.9 cases, and the exit code and message for refused token files. |
+| `tests/rmtree_parity.rs` | `_cleanup` (the `shutil.rmtree` retry) on fuzzed temp trees with mixed modes and symlinks: what is left, every mode, and when Python raises `TypeError`. Permissions only matter when it runs as a normal user, as CI does; as root everything is removable. |
 | `tests/fleet_parity.rs` | `status` → `machines` from both servers over fuzzed fleet configs: token files (modes, symlinks, sizes, whitespace, encodings), worker URLs (ports, brackets, userinfo, NFKC netloc characters), lane options, and fake workers whose `/v1/ready` replies vary the status line, headers, chunked framing, lengths and JSON bodies. |
 
 `AGIW_FUZZ_SEED` and `AGIW_FUZZ_CASES` change the corpus. Kani harnesses (`#[cfg(kani)]`) cover `civil_from_days`, `decimal_value`, `compare_digest` and JSON loading of short inputs.
@@ -54,6 +55,9 @@ cargo kani --lib
 - `free_pool_call.py` and a `.py` `--gh` run with `python3` from `PATH`, not the Python that runs the server.
 - Failures abort the process. Python's named wire codes are kept (every refusal code, `INBOX_FULL`, `RESULT_UNREADABLE`, `QUEUE_COLLISION`, `BUDGET_UNAVAILABLE`, `TIMEOUT`, and for `gh` `FILENOTFOUNDERROR`, `PERMISSIONERROR`, `TIMEOUTEXPIRED`, `RUNTIMEERROR`). Other failures that Python's catch-all turned into a code, such as an unexpected I/O error, abort instead. In HTTP mode one abort stops the whole server; Python's threaded server keeps serving.
 - No per-request log line on stderr.
+- Ctrl-C in HTTP mode ends the process with the default SIGINT status. Python catches `KeyboardInterrupt` and exits 0. Catching the signal needs `unsafe` FFI, which this crate forbids.
+- Temp cleanup ports `shutil.rmtree` with path-based calls instead of `dir_fd`. The results match; only protection against a symlink swapped in during the walk differs.
+- `task_result` without an id aborts on a file name in `inbox/` or `results/` that is not UTF-8. Python lists it with surrogate escapes.
 - HTTP errors raised while parsing the request line or headers (400, 414, 431, 501, 505) have the standard reason phrase and no HTML body, and the `Server` header has no Python version. HTTP/0.9 requests (`GET /path` with no version) are answered like Python: the body only, with no status line.
 - A JSON `\uD800`-style lone surrogate becomes U+FFFD. The nesting limit is fixed at 9,998 levels.
 - `argparse` prefix abbreviations such as `--std` are not accepted.

@@ -630,3 +630,66 @@ fn ip_address_matches_python_ipaddress() {
         assert_eq!(&rust, python, "{candidate:?}");
     }
 }
+
+#[test]
+fn utf8_decode_matches_python_unicode_decode_error() {
+    python_version::require_python();
+    const PIECES: [&[u8]; 16] = [
+        b"a", b"\x80", b"\xbf", b"\xc0", b"\xc1", b"\xc2", b"\xdf", b"\xe0", b"\xed", b"\xef",
+        b"\xf0", b"\xf4", b"\xf5", b"\xff", b"\xa0", b"\x9f",
+    ];
+    let mut rng = XorShift64Star::new(0x00C0_DEC5);
+    let mut candidates: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..20000 {
+        let count = 1 + rng.below(6);
+        candidates.push(
+            (0..count)
+                .flat_map(|_| rng.choice(&PIECES).to_vec())
+                .collect(),
+        );
+    }
+    let script = "import sys\nfor line in sys.stdin.read().split('\\n'):\n    try:\n        print('OK', bytes.fromhex(line).decode('utf-8').encode('utf-8').hex())\n    except UnicodeDecodeError as exc:\n        print(exc)\n";
+    let mut child = Command::new("python3")
+        .args(["-I", "-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("python3");
+    let input = candidates
+        .iter()
+        .map(|bytes| {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        })
+        .collect::<Vec<String>>()
+        .join("\n");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()).expect("feed"));
+    let output = child.wait_with_output().expect("python output");
+    drop(writer);
+    let expected: Vec<String> = String::from_utf8(output.stdout)
+        .expect("UTF-8")
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(expected.len(), candidates.len());
+    let mut failures = 0;
+    for (candidate, python) in candidates.iter().zip(&expected) {
+        let rust = match agiw_orchestrator_mcp::python_str::utf8_decode(candidate) {
+            Ok(text) => format!(
+                "OK {}",
+                text.bytes()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            ),
+            Err(message) => {
+                failures += 1;
+                message
+            }
+        };
+        assert_eq!(&rust, python, "{candidate:02x?}");
+    }
+    assert!(failures > 10000, "{failures}");
+}

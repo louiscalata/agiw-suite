@@ -127,6 +127,32 @@ pub fn int_from_str(text: &str) -> Option<i128> {
     Some(if negative { -value } else { value })
 }
 
+// CPython 3.13, Objects/exceptions.c: static PyObject * UnicodeDecodeError_str(PyObject *self)
+pub fn utf8_decode(bytes: &[u8]) -> Result<String, String> {
+    let error = match std::str::from_utf8(bytes) {
+        Ok(text) => return Ok(text.to_string()),
+        Err(error) => error,
+    };
+    let start = error.valid_up_to();
+    let (end, reason) = match error.error_len() {
+        None => (bytes.len(), "unexpected end of data"),
+        Some(length) if matches!(bytes[start], 0x80..=0xC1 | 0xF5..=0xFF) => {
+            (start + length, "invalid start byte")
+        }
+        Some(length) => (start + length, "invalid continuation byte"),
+    };
+    if end - start == 1 {
+        return Err(format!(
+            "'utf-8' codec can't decode byte 0x{:02x} in position {start}: {reason}",
+            bytes[start]
+        ));
+    }
+    Err(format!(
+        "'utf-8' codec can't decode bytes in position {start}-{}: {reason}",
+        end - 1
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

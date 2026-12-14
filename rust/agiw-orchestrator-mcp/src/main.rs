@@ -1,7 +1,7 @@
 use agiw_orchestrator_mcp::http::{self, Settings};
 use agiw_orchestrator_mcp::orchestrator::{Config, Orchestrator, DEFAULT_REPOS};
 use agiw_orchestrator_mcp::posix_path;
-use agiw_orchestrator_mcp::python_str::strip;
+use agiw_orchestrator_mcp::python_str::{strip, universal_newlines, utf8_decode};
 use agiw_orchestrator_mcp::stdio::run_stdio;
 use std::os::unix::fs::PermissionsExt;
 use std::process::ExitCode;
@@ -95,20 +95,17 @@ fn parse_arguments(argv: &[String], home: &str) -> Arguments {
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _read_token(path: Path) -> str
-fn read_token(path: &str) -> Result<String, &'static str> {
-    let Ok(info) = std::fs::metadata(path) else {
-        return Err("token file is required");
-    };
-    let Ok(bytes) = std::fs::read(path) else {
-        return Err("token file is required");
-    };
-    let text = String::from_utf8(bytes).expect("token file is UTF-8");
+fn read_token(path: &str) -> Result<String, String> {
+    let required = || "token file is required".to_string();
+    let info = std::fs::metadata(path).map_err(|_| required())?;
+    let bytes = std::fs::read(path).map_err(|_| required())?;
+    let text = universal_newlines(&utf8_decode(&bytes)?);
     let token = strip(&text).to_string();
     if token.is_empty() {
-        return Err("token file is empty");
+        return Err("token file is empty".to_string());
     }
     if info.permissions().mode() & 0o077 != 0 {
-        return Err("token file permissions are too broad");
+        return Err("token file permissions are too broad".to_string());
     }
     Ok(token)
 }

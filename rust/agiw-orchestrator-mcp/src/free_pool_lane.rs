@@ -3,7 +3,7 @@ use crate::python_str::{splitlines, strip};
 use crate::secret_scan::contains_secret;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub const CALL_ENV: &str = "AGIW_FREE_POOL_CALL";
@@ -119,9 +119,126 @@ pub fn write_prompt(workdir: &Path, text: &str) -> PathBuf {
     path
 }
 
+#[cfg(target_os = "linux")]
+const O_NONBLOCK: i32 = 0o4000;
+#[cfg(target_os = "macos")]
+const O_NONBLOCK: i32 = 0x0004;
+
+#[derive(Clone, Copy)]
+enum Func {
+    Lstat,
+    Open,
+    Islink,
+    Scandir,
+    Unlink,
+    Rmdir,
+}
+
+enum Step {
+    Lstat(PathBuf, bool),
+    Close(std::fs::File),
+    Rmdir(PathBuf, bool),
+}
+
+enum Raised {
+    Os(Func, std::io::Error),
+    Type(PoolRefused),
+}
+
+// agiw-suite, agiw/free_pool_lane.py: def retry(func, path, _exc)
+fn retry(func: Func, path: &Path) -> Result<(), PoolRefused> {
+    drop(std::fs::set_permissions(
+        path,
+        std::fs::Permissions::from_mode(0o700),
+    ));
+    match func {
+        Func::Lstat => drop(std::fs::symlink_metadata(path)),
+        Func::Open => return Err(PoolRefused("TYPEERROR")),
+        Func::Islink => {}
+        Func::Scandir => drop(std::fs::read_dir(path)),
+        Func::Unlink => drop(std::fs::remove_file(path)),
+        Func::Rmdir => drop(std::fs::remove_dir(path)),
+    }
+    Ok(())
+}
+
+// CPython 3.13, Lib/shutil.py: def _rmtree_safe_fd(stack, onexc)
+fn descend(path: &Path, top: bool, stack: &mut Vec<Step>) -> Result<(), Raised> {
+    let original = std::fs::symlink_metadata(path).map_err(|e| Raised::Os(Func::Lstat, e))?;
+    let opened = std::fs::File::options()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+        .map_err(|e| Raised::Os(Func::Open, e))?;
+    let fstat = opened.metadata();
+    let same =
+        matches!(&fstat, Ok(meta) if meta.dev() == original.dev() && meta.ino() == original.ino());
+    if same {
+        stack.push(Step::Rmdir(path.to_path_buf(), top));
+    }
+    stack.push(Step::Close(opened));
+    match fstat {
+        Err(error) => return Err(Raised::Os(Func::Islink, error)),
+        Ok(_) if !same => {
+            return Err(Raised::Os(
+                Func::Islink,
+                std::io::Error::other("Cannot call rmtree on a symbolic link"),
+            ))
+        }
+        Ok(_) => {}
+    }
+    let entries: Vec<std::fs::DirEntry> = std::fs::read_dir(path)
+        .and_then(Iterator::collect)
+        .map_err(|e| Raised::Os(Func::Scandir, e))?;
+    for entry in entries {
+        let fullname = path.join(entry.file_name());
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => {
+                stack.push(Step::Lstat(fullname, false));
+                continue;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => {}
+        }
+        match std::fs::remove_file(&fullname) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => retry(Func::Unlink, &fullname).map_err(Raised::Type)?,
+        }
+    }
+    Ok(())
+}
+
+// CPython 3.13, Lib/shutil.py: def _rmtree_safe_fd(stack, onexc)
+fn rmtree_safe_fd(step: Step, stack: &mut Vec<Step>) -> Result<(), PoolRefused> {
+    let (func, path, top, error) = match step {
+        Step::Close(opened) => {
+            drop(opened);
+            return Ok(());
+        }
+        Step::Rmdir(path, top) => match std::fs::remove_dir(&path) {
+            Ok(()) => return Ok(()),
+            Err(error) => (Func::Rmdir, path, top, error),
+        },
+        Step::Lstat(path, top) => match descend(&path, top, stack) {
+            Ok(()) => return Ok(()),
+            Err(Raised::Type(refused)) => return Err(refused),
+            Err(Raised::Os(func, error)) => (func, path, top, error),
+        },
+    };
+    if error.kind() == std::io::ErrorKind::NotFound && !top {
+        return Ok(());
+    }
+    retry(func, &path)
+}
+
 // agiw-suite, agiw/free_pool_lane.py: def _cleanup(workdir)
-pub fn cleanup(workdir: &Path) {
-    drop(std::fs::remove_dir_all(workdir));
+pub fn cleanup(workdir: &Path) -> Result<(), PoolRefused> {
+    let mut stack = vec![Step::Lstat(workdir.to_path_buf(), true)];
+    while let Some(step) = stack.pop() {
+        rmtree_safe_fd(step, &mut stack)?;
+    }
+    Ok(())
 }
 
 // agiw-suite, agiw/free_pool_lane.py: def _json_object(stdout)

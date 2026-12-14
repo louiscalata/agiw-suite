@@ -11,10 +11,10 @@ use crate::sha256;
 use crate::urandom;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 pub const MODELS: [(&str, &str); 3] = [
     ("terra", "gpt-5.6-terra"),
@@ -535,7 +535,7 @@ impl Orchestrator {
             &lane::child_env(Some(&workdir), &host),
             Duration::from_secs(30),
         );
-        lane::cleanup(&workdir);
+        lane::cleanup(&workdir)?;
         let data = match outcome {
             Outcome::Exited {
                 code: Some(0),
@@ -832,7 +832,7 @@ Do not execute anything. Request:\n"
             ),
         ]);
         self.append_receipt(&receipt);
-        lane::cleanup(&workdir);
+        lane::cleanup(&workdir)?;
         answer
     }
 
@@ -956,12 +956,7 @@ Do not execute anything. Request:\n"
                 let Ok(meta) = path.metadata() else {
                     break;
                 };
-                let since = meta
-                    .modified()
-                    .expect("mtime")
-                    .duration_since(UNIX_EPOCH)
-                    .expect("mtime after 1970");
-                let mtime = since.as_secs() as f64 + f64::from(since.subsec_nanos()) * 1e-9;
+                let mtime = meta.mtime() as f64 + meta.mtime_nsec() as f64 * 1e-9;
                 let stem = path
                     .file_stem()
                     .and_then(|s| s.to_str())

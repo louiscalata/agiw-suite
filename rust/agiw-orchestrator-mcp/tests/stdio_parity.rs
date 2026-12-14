@@ -3,9 +3,11 @@ mod python_version;
 
 use agiw_orchestrator_mcp::json;
 use fuzz_support::{soup, XorShift64Star};
+use std::fs::FileTimes;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, UNIX_EPOCH};
 
 fn repository_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -457,4 +459,46 @@ fn rust_status_token_totals_match_python_exact_integers() {
             answers[0]
         );
     }
+}
+
+#[test]
+fn rust_task_listing_orders_by_signed_mtime_like_python() {
+    python_version::require_python();
+    let files: [(&str, &str, i64, u32); 8] = [
+        ("inbox", "before-epoch.json", -10, 0),
+        ("inbox", "far-before.md", -2_000_000_000, 500_000_000),
+        ("results", "epoch.json", 0, 0),
+        ("results", "fraction.md", -1, 999_999_999),
+        ("inbox", "tie-a.json", 1_700_000_000, 123_456_789),
+        ("results", "tie-b.md", 1_700_000_000, 123_456_789),
+        ("results", "before-epoch.md", 5, 0),
+        ("inbox", "ignored.txt", -5, 0),
+    ];
+    let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"task_result\",\"arguments\":{}}}\n";
+    let mut answers = Vec::new();
+    for (name, server) in [("python", python_server()), ("rust", rust_server())] {
+        let root = scratch(&format!("mtime-{name}"));
+        for (directory, file, seconds, nanos) in files {
+            std::fs::create_dir_all(root.join(directory)).expect("directory");
+            let path = root.join(directory).join(file);
+            std::fs::write(&path, "{}").expect("write");
+            let offset = Duration::new(seconds.unsigned_abs(), 0);
+            let whole = if seconds < 0 {
+                UNIX_EPOCH - offset
+            } else {
+                UNIX_EPOCH + offset
+            };
+            let when = whole + Duration::new(0, nanos);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .expect("open")
+                .set_times(FileTimes::new().set_modified(when).set_accessed(when))
+                .expect("set mtime");
+        }
+        answers.push(run(server, &root, request));
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert!(answers[0][0].contains("before-epoch"), "{:?}", answers[0]);
 }
