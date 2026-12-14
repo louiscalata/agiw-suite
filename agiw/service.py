@@ -28,7 +28,7 @@ WINDOWS_TASK = "\\AGIW\\PeerLink"
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess"]
 
 
-def real_runner(argv: Sequence[str]) -> "subprocess.CompletedProcess":
+def real_runner(argv: Sequence[str]) -> subprocess.CompletedProcess:
     """The only place a service command is executed."""
     result = subprocess.run(list(argv), capture_output=True, timeout=60)
     encoding = locale.getpreferredencoding(False)
@@ -266,7 +266,7 @@ class ServiceManager:
             self._windows_task = WINDOWS_TASK + "-" + sid
         return self._windows_task
 
-    def _run(self, argv: Sequence[str], check: bool = True) -> "subprocess.CompletedProcess":
+    def _run(self, argv: Sequence[str], check: bool = True) -> subprocess.CompletedProcess:
         result = self.runner(list(argv))
         if check and result.returncode != 0:
             tool = re.split(r"[\\/]", argv[0])[-1]
