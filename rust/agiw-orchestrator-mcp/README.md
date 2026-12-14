@@ -20,7 +20,7 @@ cargo test --release --locked
 cargo kani --lib
 ```
 
-`cargo test` runs the unit tests in every module and three Python-vs-Rust parity suites. They need `python3` (3.13 was used) and import `agiw/` from this checkout.
+`cargo test` runs the unit tests in every module and three Python-vs-Rust parity suites. They need `python3` 3.13, whose Unicode 15.1 tables and HTTP server behaviour they compare against, and import `agiw/` from this checkout. CI pins 3.13 for that reason.
 
 | Suite | What it compares |
 | --- | --- |
