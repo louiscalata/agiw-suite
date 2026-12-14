@@ -402,13 +402,11 @@ max-complexity = 15
 "test_static_module_transport.py" = ["UP031"]
 
 # B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# E741 (2): Renaming an existing ambiguous variable changes identifiers in the AST; review its uses separately.
-"test_support/fix10_dimensions.py" = ["B023", "E741"]
+"test_support/fix10_dimensions.py" = ["B023"]
 
 # B023 (4): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# E741 (1): Renaming an existing ambiguous variable changes identifiers in the AST; review its uses separately.
-"test_support/fix11_dimensions.py" = ["B023", "C901", "E741"]
+"test_support/fix11_dimensions.py" = ["B023", "C901"]
 
 # B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # E402 (6): Moving an existing import changes module execution order; defer it to a separately reviewed import cleanup.
@@ -525,16 +523,12 @@ max-complexity = 15
 # B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "windows/tests/test_peer_link_reader.py" = ["B023"]
 
-# E741 (2): Renaming an ambiguous variable changes code; defer it to a reviewed cleanup.
-"windows/tests/test_probes.py" = ["E741"]
-
 # T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "windows/tests/test_run_evidence.py" = ["T201"]
 
 # B007 (1): Renaming an unused loop variable changes code; defer it to a reviewed cleanup.
 # B023 (3): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# E741 (4): Renaming an ambiguous variable changes code; defer it to a reviewed cleanup.
-"windows/tests/test_server.py" = ["B007", "B023", "E741"]
+"windows/tests/test_server.py" = ["B007", "B023"]
 
 # B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "windows/tests/test_sol_review_regressions.py" = ["B023"]

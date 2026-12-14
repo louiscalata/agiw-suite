@@ -983,9 +983,9 @@ class LaneConfig(unittest.TestCase):
         calls = []
         lanes = [probes.probe_lane(spec, lambda *args: calls.append(args) or fetch(*args)) for spec in specs]
         self.assertEqual(calls, [])
-        self.assertEqual([(l["status"], l["port"], l["endpoint"], l["configReason"]) for l in lanes],
+        self.assertEqual([(lane["status"], lane["port"], lane["endpoint"], lane["configReason"]) for lane in lanes],
                          [("undeclared", None, None, "ambiguous")] * 2)
-        self.assertTrue(all("more than once" in l["detail"] and "not probed" in l["detail"] for l in lanes))
+        self.assertTrue(all("more than once" in lane["detail"] and "not probed" in lane["detail"] for lane in lanes))
         self.assertEqual(probes.lanes_health(lanes), "unknown")
         status = probes.pc_status({"observedAt": "2026-10-17T00:00:00Z", "observerVersion": "0.2.0", "lanes": lanes})
         self.assertEqual((status["health"], status["models"]), ("unknown", []))

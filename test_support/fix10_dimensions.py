@@ -199,9 +199,11 @@ def lane_cases(healthy):
                 }
                 for src in data["sources"]:
                     if src["id"] == "llama-slots":
-                        src["state"] = "live" if all(l["status"] in ("idle", "busy") for l in lanes) else "error"
+                        src["state"] = "live" if all(lane["status"] in ("idle", "busy") for lane in lanes) else "error"
                     if src["id"] == "lane-inventory":
-                        src["state"] = "live" if all(l["status"] in probes.LANE_UP for l in lanes) else "unavailable"
+                        src["state"] = (
+                            "live" if all(lane["status"] in probes.LANE_UP for lane in lanes) else "unavailable"
+                        )
                 # Compare timestamps to their deadline, not rounded elapsed values.
                 inventory = observed <= sampled <= observed + data["laneFreshSeconds"]
                 active = observed <= sampled <= observed + 5.0
