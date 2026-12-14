@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Exited { code: Option<i32>, stdout: String },
+    Undecodable,
     TimedOut,
     NotStarted(ErrorKind),
 }
@@ -63,12 +64,14 @@ pub fn run(
     let Ok(bytes) = stdout.recv_timeout(remaining(deadline)) else {
         return expire(child);
     };
-    if stderr.recv_timeout(remaining(deadline)).is_err() {
+    let Ok(errors) = stderr.recv_timeout(remaining(deadline)) else {
         return expire(child);
-    }
+    };
     loop {
         if let Some(status) = child.try_wait().expect("poll child") {
-            let text = String::from_utf8(bytes).expect("child stdout is UTF-8");
+            let (Ok(text), Ok(_)) = (String::from_utf8(bytes), std::str::from_utf8(&errors)) else {
+                return Outcome::Undecodable;
+            };
             return Outcome::Exited {
                 code: status.code(),
                 stdout: crate::python_str::universal_newlines(&text),

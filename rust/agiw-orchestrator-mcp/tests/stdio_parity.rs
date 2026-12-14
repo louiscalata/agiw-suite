@@ -293,6 +293,12 @@ if mode == "noisy":
     print("starting")
 if mode == "payer":
     answer["payer"] = "developer"
+if mode == "stderr":
+    sys.stderr.buffer.write(b"\xff")
+    sys.stderr.flush()
+if mode == "stdout":
+    sys.stdout.buffer.write(b"\xff")
+    sys.stdout.flush()
 print(json.dumps(answer))
 "#;
 
@@ -300,7 +306,8 @@ print(json.dumps(answer))
 fn rust_plan_and_status_match_python_with_fake_free_pool() {
     python_version::require_python();
     let modes = [
-        "ok", "noisy", "badbrief", "dupbrief", "secret", "garbage", "exit3", "ok", "exit7", "ok",
+        "ok", "noisy", "badbrief", "dupbrief", "secret", "garbage", "exit3", "ok", "stderr",
+        "stdout", "ok", "exit7", "ok", "stderr", "stdout", "ok",
     ];
     let mut lines: Vec<String> = Vec::new();
     for (index, mode) in modes.iter().enumerate() {
@@ -357,10 +364,35 @@ fn rust_plan_and_status_match_python_with_fake_free_pool() {
         python.0
     );
     assert!(python.2, "exit 7 pauses planning");
+    assert_eq!(
+        python
+            .1
+            .iter()
+            .filter(|code| code.as_str() == "\"UNICODEDECODEERROR\"")
+            .count(),
+        2,
+        "{:?}",
+        python.1
+    );
     for (index, (p, r)) in python.0.iter().zip(&rust.0).enumerate() {
         assert_eq!(p, r, "reply {index}");
     }
     assert_eq!(python.1, rust.1, "receipt codes");
     assert_eq!(python.2, rust.2, "PAUSED marker");
     assert_eq!(python.3, rust.3, "pool_today");
+}
+
+#[test]
+fn rust_stdio_splits_lines_on_newline_only_like_python() {
+    python_version::require_python();
+    let ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
+    let input = format!("{ping}\r{ping}\r\n{ping}\r\r{ping}\n\r\n\r{ping}\r");
+    let python_root = scratch("universal-python");
+    let rust_root = scratch("universal-rust");
+    let python = run(python_server(), &python_root, &input);
+    let rust = run(rust_server(), &rust_root, &input);
+    assert_eq!(python, rust);
+    assert_eq!(python.len(), 4);
+    std::fs::remove_dir_all(python_root).expect("cleanup");
+    std::fs::remove_dir_all(rust_root).expect("cleanup");
 }
