@@ -30,7 +30,6 @@ import calendar
 import contextlib
 import dataclasses
 import errno as errno
-import fcntl
 import importlib
 import importlib.machinery
 import importlib.util
@@ -51,6 +50,11 @@ import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 
 @contextlib.contextmanager
