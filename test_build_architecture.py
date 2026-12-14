@@ -203,6 +203,8 @@ else:
                 self.assertEqual(result.returncode, 99, result.stderr)
                 signs = [call for call in calls if call[0] == "codesign" and "--sign" in call]
                 self.assertEqual([call[call.index("--sign") + 1] for call in signs], [chosen, chosen])
+                self.assertEqual(signs[0][signs[0].index("--identifier") + 1], "JevKeychain")
+                self.assertTrue(signs[0][-1].endswith("/Contents/MacOS/JevKeychain"))
                 self.assertTrue(all("-" != call[call.index("--sign") + 1] for call in signs))
                 self.assertEqual(any(call[0] == "security" for call in calls), explicit is None)
                 self.assertIn("Team ID TEAM000001", result.stdout)

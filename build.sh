@@ -118,7 +118,7 @@ for mark in AppIcon.icns MenuBarMark.png MenuBarMark@2x.png; do
     cp "$input_dir/brand/macos/$mark" "$stage_app/Contents/Resources/$mark"
 done
 plutil -lint "$stage_app/Contents/Info.plist"
-codesign --force --sign "$sign_identity" --options runtime --timestamp=none "$stage_app/Contents/MacOS/JevKeychain"
+codesign --force --sign "$sign_identity" --identifier JevKeychain --options runtime --timestamp=none "$stage_app/Contents/MacOS/JevKeychain"
 codesign --force --sign "$sign_identity" --options runtime --timestamp=none "$stage_app"
 for signed in "$stage_app/Contents/MacOS/JevKeychain" "$stage_app"; do
     team="$(codesign -d --verbose=2 "$signed" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
