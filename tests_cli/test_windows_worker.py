@@ -315,6 +315,32 @@ class WorkerTests(unittest.TestCase):
             ww.load_token(str(short))
         self.assertEqual(ww.load_token(str(self.token_file)), TOKEN)
 
+    def test_keychain_token_reads_security_cli(self):
+        done = subprocess.CompletedProcess([], 0, stdout=TOKEN + b"\n", stderr=b"")
+        with patch.object(ww.sys, "platform", "darwin"), patch.object(ww.subprocess, "run", return_value=done) as run:
+            self.assertEqual(ww.load_token("keychain:agiw.m5-worker"), TOKEN)
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[:2], ["/usr/bin/security", "find-generic-password"])
+        self.assertEqual(argv[-3:], ["-s", "agiw.m5-worker", "-w"])
+        self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_keychain_token_refusals(self):
+        with patch.object(ww.sys, "platform", "win32"), self.assertRaises(ww.Refused):
+            ww.load_token("keychain:agiw.m5-worker")
+        with patch.object(ww.sys, "platform", "darwin"):
+            for bad in ("", "a b", "x;id", "../x", "s" * 129):
+                with self.assertRaises(ww.Refused):
+                    ww.load_token("keychain:" + bad)
+            short = subprocess.CompletedProcess([], 0, stdout=b"short\n", stderr=b"")
+            with patch.object(ww.subprocess, "run", return_value=short), self.assertRaises(ww.Refused):
+                ww.load_token("keychain:agiw.m5-worker")
+            missing = subprocess.CalledProcessError(44, ["/usr/bin/security"])
+            with (
+                patch.object(ww.subprocess, "run", side_effect=missing),
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                ww.load_token("keychain:agiw.m5-worker")
+
     def test_authorized_uses_constant_time_compare(self):
         self.assertTrue(ww.authorized("Bearer " + TOKEN.decode(), TOKEN))
         self.assertFalse(ww.authorized("bearer " + TOKEN.decode(), TOKEN))
