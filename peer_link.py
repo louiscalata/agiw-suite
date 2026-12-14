@@ -6,7 +6,9 @@ PAIR's 6-digit PIN feeds EAP-NOOB and can be brute-forced offline by an active L
 PIN feeds SPAKE2, a password-authenticated key exchange, so an attacker gets one online guess per
 attempt and nothing to brute-force afterwards.
 
-  * Identity. A random UUID per install (identity.json). The UUID is the principal, never the hostname.
+  * Identity. A random UUID per install (identity.json, copied to identity.backup.json). The UUID is the
+    principal, never the hostname. A damaged copy stops the link; `agiw restore-identity` rewrites it from
+    the other copy, so existing pairings keep working without a PIN. A new UUID is made only on first run.
   * Discovery. Every 5 s each node broadcasts an unsigned hello on UDP 8769: uuid, name, host kind,
     port. A hello proves nothing. It only puts a machine in the "available" list or suggests a new
     address for a paired peer, and that address is used only after an authenticated status reply
@@ -786,17 +788,72 @@ def _write_private(path: Path, text: str) -> None:
         raise
 
 
-def load_identity(state_dir: Path) -> str:
-    path = state_dir / "identity.json"
+IDENTITY_FILE = "identity.json"
+IDENTITY_BACKUP = "identity.backup.json"
+
+
+class IdentityDamaged(RuntimeError):
+    pass
+
+
+def _read_identity(path: Path) -> tuple[str, str]:
     try:
-        value = strict_json(_read_private(path, secret=False)).get("nodeUuid")
-        if isinstance(value, str) and UUID_RE.fullmatch(value):
-            return value
-    except (OSError, ValueError, AttributeError):
-        pass
-    value = str(uuidlib.uuid4())
-    _write_private(path, json.dumps({"nodeUuid": value, "createdAt": int(time.time() * 1000)}))
-    return value
+        text = _read_private(path, secret=False)
+        value = strict_json(text).get("nodeUuid")
+    except FileNotFoundError:
+        raise
+    except (OSError, ValueError, AttributeError) as exc:
+        raise IdentityDamaged(f"{path.name} is unreadable ({type(exc).__name__}); run `agiw restore-identity`") from exc
+    if not (isinstance(value, str) and UUID_RE.fullmatch(value)):
+        raise IdentityDamaged(f"{path.name} holds no node UUID; run `agiw restore-identity`")
+    return value, text
+
+
+def _identity_or_none(path: Path) -> tuple[str, str] | None:
+    try:
+        return _read_identity(path)
+    except FileNotFoundError:
+        return None
+
+
+def _identity_or_damaged(path: Path) -> tuple[str, str] | None:
+    try:
+        return _read_identity(path)
+    except (FileNotFoundError, IdentityDamaged):
+        return None
+
+
+def load_identity(state_dir: Path) -> str:
+    primary = _identity_or_none(state_dir / IDENTITY_FILE)
+    backup = _identity_or_none(state_dir / IDENTITY_BACKUP)
+    if primary is None and backup is None:
+        value = str(uuidlib.uuid4())
+        text = json.dumps({"nodeUuid": value, "createdAt": int(time.time() * 1000)})
+        _write_private(state_dir / IDENTITY_FILE, text)
+        primary = (value, text)
+    if primary is None:
+        raise IdentityDamaged(f"{IDENTITY_FILE} is missing but {IDENTITY_BACKUP} exists; run `agiw restore-identity`")
+    if backup is None:
+        _write_private(state_dir / IDENTITY_BACKUP, primary[1])
+        backup = primary
+    if primary[0] != backup[0]:
+        raise IdentityDamaged(f"{IDENTITY_FILE} and {IDENTITY_BACKUP} name different nodes; nothing was changed")
+    return primary[0]
+
+
+def restore_identity(state_dir: Path) -> str:
+    primary = _identity_or_damaged(state_dir / IDENTITY_FILE)
+    backup = _identity_or_damaged(state_dir / IDENTITY_BACKUP)
+    if primary is None and backup is None:
+        raise IdentityDamaged(f"neither {IDENTITY_FILE} nor {IDENTITY_BACKUP} holds a node UUID; nothing was changed")
+    if primary is not None and backup is not None and primary[0] != backup[0]:
+        raise IdentityDamaged(f"{IDENTITY_FILE} and {IDENTITY_BACKUP} name different nodes; nothing was changed")
+    if primary is None:
+        _write_private(state_dir / IDENTITY_FILE, backup[1])
+        return backup[0]
+    if backup is None:
+        _write_private(state_dir / IDENTITY_BACKUP, primary[1])
+    return primary[0]
 
 
 def _read_private(path: Path, secret: bool = True) -> str:
