@@ -139,7 +139,7 @@ mod tests {
         );
         assert_eq!(
             PyInt::from_f64(1e39).lexeme(),
-            "1000000000000000019884624838656000000000"
+            "999999999999999939709166371603178586112"
         );
         assert_eq!(PyInt::from_f64(-2.9).lexeme(), "-2");
         assert_eq!(PyInt::from_f64(0.5).lexeme(), "0");
