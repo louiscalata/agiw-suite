@@ -16,10 +16,10 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agiw_win import probes  # noqa: E402
-from agiw_win import server as observer_server  # noqa: E402
-from agiw_win.collect import LANE_FRESH_SECONDS, Collector  # noqa: E402
-from agiw_win.server import MonitorServer, SnapshotStore, activity_is_known, find_web_root, sample  # noqa: E402
+from agiw_win import probes
+from agiw_win import server as observer_server
+from agiw_win.collect import LANE_FRESH_SECONDS, Collector
+from agiw_win.server import MonitorServer, SnapshotStore, activity_is_known, find_web_root, sample
 
 
 def lane_server(model, state):

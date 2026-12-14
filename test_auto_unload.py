@@ -265,7 +265,10 @@ class Base(unittest.TestCase):
 class StartupGraceTests(Base):
     def test_first_sample_counts_as_active_even_under_critical_memory(self):
         unloader = self.make()
-        make = lambda: snapshot(self.clock, self.pair_and(row(OTHER)), memory="critical")
+
+        def make():
+            return snapshot(self.clock, self.pair_and(row(OTHER)), memory="critical")
+
         state = unloader.tick(make())
         self.assertEqual(self.control.calls, [])
         # Critical has not held yet, so the normal threshold still applies.
@@ -276,7 +279,10 @@ class StartupGraceTests(Base):
 
     def test_unloads_exactly_when_twenty_observed_minutes_have_passed(self):
         unloader = self.make()
-        make = lambda: snapshot(self.clock, self.pair_and(row(OTHER)))
+
+        def make():
+            return snapshot(self.clock, self.pair_and(row(OTHER)))
+
         unloader.tick(make())
         self.drive(unloader, 20 * MINUTE - 5, make)
         self.assertEqual(self.control.calls, [])
@@ -287,7 +293,10 @@ class StartupGraceTests(Base):
         self.write_config({"enabled": False})
         self.clock.mono = 0.0
         unloader = self.make()
-        make = lambda: snapshot(self.clock, self.pair_and(row(OTHER)))
+
+        def make():
+            return snapshot(self.clock, self.pair_and(row(OTHER)))
+
         unloader.tick(make())
         elapsed = math.nextafter(1.0, 0.0)
         self.clock.mono = elapsed
@@ -302,7 +311,10 @@ class StartupGraceTests(Base):
     def test_newly_loaded_model_gets_its_own_grace(self):
         unloader = self.make()
         self.drive(unloader, 30 * MINUTE, lambda: snapshot(self.clock, self.pair_and()))
-        make = lambda: snapshot(self.clock, self.pair_and(row(OTHER)))
+
+        def make():
+            return snapshot(self.clock, self.pair_and(row(OTHER)))
+
         self.drive(unloader, 19 * MINUTE, make)
         self.assertEqual(self.control.calls, [])
         self.drive(unloader, 1 * MINUTE + 5, make)
@@ -318,7 +330,10 @@ class StartupGraceTests(Base):
             with self.subTest(busy=busy["state"], queued=busy["queued"]):
                 self.setUp()
                 unloader = self.make()
-                idle = lambda: snapshot(self.clock, self.pair_and(row(OTHER)))
+
+                def idle():
+                    return snapshot(self.clock, self.pair_and(row(OTHER)))
+
                 unloader.tick(idle())
                 self.drive(unloader, 15 * MINUTE, idle)
                 self.clock.advance(5)
@@ -391,7 +406,10 @@ class ThresholdTests(Base):
         if config is not None:
             self.write_config(dict(config, enabled=True))
         unloader = self.make()
-        make = lambda: snapshot(self.clock, self.pair_and(row(OTHER)), memory=memory, guard=guard)
+
+        def make():
+            return snapshot(self.clock, self.pair_and(row(OTHER)), memory=memory, guard=guard)
+
         unloader.tick(make())
         for second in range(5, int(limit * MINUTE) + 5, 5):
             self.clock.advance(5)
@@ -437,8 +455,13 @@ class ThresholdTests(Base):
 
     def test_memory_turning_tight_unloads_an_already_idle_model_once_it_holds(self):
         unloader = self.make()
-        ok = lambda: snapshot(self.clock, self.pair_and(row(OTHER)), memory="ok")
-        tight = lambda: snapshot(self.clock, self.pair_and(row(OTHER)), memory="tight")
+
+        def ok():
+            return snapshot(self.clock, self.pair_and(row(OTHER)), memory="ok")
+
+        def tight():
+            return snapshot(self.clock, self.pair_and(row(OTHER)), memory="tight")
+
         unloader.tick(ok())
         self.drive(unloader, 7 * MINUTE, ok)
         self.clock.advance(1)
@@ -456,7 +479,9 @@ class ThresholdTests(Base):
         self.assertGreaterEqual(entry["idleSeconds"], 8 * 60)
 
     def test_flapping_tight_samples_never_switch_the_threshold(self):
-        make = lambda memory: lambda: snapshot(self.clock, self.pair_and(row(OTHER)), memory=memory)
+        def make(memory):
+            return lambda: snapshot(self.clock, self.pair_and(row(OTHER)), memory=memory)
+
         for name, spike, calm in (("every-30s", 5, 25), ("every-other-sample", 5, 5)):
             with self.subTest(pattern=name):
                 self.setUp()
@@ -470,9 +495,9 @@ class ThresholdTests(Base):
                 self.tearDown()
 
     def test_a_gap_in_tight_samples_restarts_the_hold(self):
-        make = lambda memory, **options: (
-            lambda: snapshot(self.clock, self.pair_and(row(OTHER)), memory=memory, **options)
-        )
+        def make(memory, **options):
+            return lambda: snapshot(self.clock, self.pair_and(row(OTHER)), memory=memory, **options)
+
         for name, gap in (
             ("mem-guard-unavailable", make("tight", guard="unavailable")),
             ("stale-sample", make("tight", age=3.5)),
@@ -494,11 +519,14 @@ class ThresholdTests(Base):
     def test_embedding_models_keep_the_normal_threshold_under_tight_memory(self):
         vectors = "lab/vectors"
         unloader = self.make()
-        make = lambda: snapshot(
-            self.clock,
-            self.live(row(OTHER), row(EMBED), row(vectors, metadata=metadata(vectors, kind="embedding"))),
-            memory="tight",
-        )
+
+        def make():
+            return snapshot(
+                self.clock,
+                self.live(row(OTHER), row(EMBED), row(vectors, metadata=metadata(vectors, kind="embedding"))),
+                memory="tight",
+            )
+
         unloader.tick(make())
         self.drive(unloader, 19 * MINUTE, make)
         self.assertEqual(self.control.calls, [OTHER])
@@ -520,9 +548,12 @@ class ProtectionTests(Base):
     def test_selected_resident_pair_is_protected_and_unselected_qwen_can_unload(self):
         unloader = self.make()
         rows = [row(GEMMA), row(GEMMA3), row(QWEN)]
-        make = lambda: snapshot(
-            self.clock, [item for item in rows if item["id"] not in self.control.calls], memory="critical"
-        )
+
+        def make():
+            return snapshot(
+                self.clock, [item for item in rows if item["id"] not in self.control.calls], memory="critical"
+            )
+
         state = self.drive(unloader, 25 * MINUTE, make)
         self.assertEqual(self.control.calls, [QWEN])
         self.assertEqual(state["protect"], [GEMMA, GEMMA3])
@@ -553,7 +584,10 @@ class ProtectionTests(Base):
     def test_config_cannot_remove_the_pair_but_can_add(self):
         self.write_config({"protect": [OTHER], "enabled": True})
         unloader = self.make()
-        make = lambda: snapshot(self.clock, self.live(row(OTHER), row(EMBED)), memory="tight")
+
+        def make():
+            return snapshot(self.clock, self.live(row(OTHER), row(EMBED)), memory="tight")
+
         state = self.drive(unloader, 30 * MINUTE, make)
         self.assertEqual(self.control.calls, [EMBED])
         self.assertEqual(state["protect"], [GEMMA, QWEN, OTHER])
@@ -715,7 +749,10 @@ class FreshRouteCheckTests(Base):
             return fresh["value"]
 
         unloader = self.make(route_check_fn=check)
-        make = lambda: snapshot(self.clock, self.pair_and(row(OTHER)))
+
+        def make():
+            return snapshot(self.clock, self.pair_and(row(OTHER)))
+
         unloader.tick(make())
         self.drive(unloader, 20 * MINUTE - 5, make)
         self.assertEqual(consulted, [])  # only consulted when an unload is about to happen
@@ -786,7 +823,10 @@ class FeedTests(Base):
 
     def test_observation_gap_restarts_the_idle_clock(self):
         unloader = self.make()
-        fresh = lambda: snapshot(self.clock, self.pair_and(row(OTHER)))
+
+        def fresh():
+            return snapshot(self.clock, self.pair_and(row(OTHER)))
+
         unloader.tick(fresh())
         self.drive(unloader, 19 * MINUTE, fresh)
         self.drive(unloader, 30, lambda: snapshot(self.clock, self.pair_and(row(OTHER)), lms="error"))
@@ -797,7 +837,10 @@ class FeedTests(Base):
 
     def test_one_missed_sample_inside_the_gap_allowance_keeps_idle(self):
         unloader = self.make()
-        fresh = lambda: snapshot(self.clock, self.pair_and(row(OTHER)))
+
+        def fresh():
+            return snapshot(self.clock, self.pair_and(row(OTHER)))
+
         unloader.tick(fresh())
         self.drive(unloader, 19 * MINUTE, fresh, step=4)
         self.drive(unloader, 4, lambda: snapshot(self.clock, self.pair_and(row(OTHER)), lms="error"), step=4)
@@ -809,7 +852,10 @@ class RateLimitTests(Base):
     def test_at_most_one_unload_per_tick_most_idle_first(self):
         unloader = self.make()
         unloader.tick(snapshot(self.clock, self.live(row("z/early"))))
-        make_three = lambda: snapshot(self.clock, self.live(row(OTHER), row(EMBED), row("z/early")))
+
+        def make_three():
+            return snapshot(self.clock, self.live(row(OTHER), row(EMBED), row("z/early")))
+
         self.until_call(unloader, make_three, 21 * MINUTE)
         self.assertEqual(self.control.calls, ["z/early"])  # seen 5 s before the others
         self.clock.advance(5)
@@ -821,7 +867,10 @@ class RateLimitTests(Base):
 
     def test_same_model_waits_two_minutes_after_an_attempt(self):
         unloader = self.make()
-        make = lambda: snapshot(self.clock, self.pair_and(row(OTHER)))  # the unload never lands
+
+        def make():
+            return snapshot(self.clock, self.pair_and(row(OTHER)))  # the unload never lands
+
         self.until_call(unloader, make, 21 * MINUTE)
         state = self.drive(unloader, 115, make)
         self.assertEqual(self.control.calls, [OTHER])
@@ -831,12 +880,16 @@ class RateLimitTests(Base):
 
     def test_cooldown_covers_every_instance_of_the_model_key(self):
         unloader = self.make()
-        make = lambda: snapshot(
-            self.clock,
-            self.live(
-                row(OTHER, loadedInstanceIds=[OTHER, f"{OTHER}:2"]), row(OTHER, instance=f"{OTHER}:2", confirm=False)
-            ),
-        )
+
+        def make():
+            return snapshot(
+                self.clock,
+                self.live(
+                    row(OTHER, loadedInstanceIds=[OTHER, f"{OTHER}:2"]),
+                    row(OTHER, instance=f"{OTHER}:2", confirm=False),
+                ),
+            )
+
         state = self.drive(unloader, 21 * MINUTE, make)
         self.assertEqual(self.control.calls, [])
         self.assertEqual(state["blocked"], "Nisi resident model pair is uncertain")
@@ -844,7 +897,10 @@ class RateLimitTests(Base):
 
     def test_hourly_limit(self):
         models = [row(f"lab/model-{index}") for index in range(8)]
-        make = lambda: snapshot(self.clock, self.live(*models), memory="tight")
+
+        def make():
+            return snapshot(self.clock, self.live(*models), memory="tight")
+
         unloader = self.make()
         state = self.drive(unloader, 10 * MINUTE, make)
         self.assertEqual(len(self.control.calls), 6)
@@ -858,7 +914,10 @@ class RateLimitTests(Base):
     def test_hourly_count_survives_a_restart(self):
         self.write_config({"maxPerHour": 2, "enabled": True})
         models = [row(f"lab/model-{index}") for index in range(4)]
-        make = lambda: snapshot(self.clock, self.live(*models), memory="tight")
+
+        def make():
+            return snapshot(self.clock, self.live(*models), memory="tight")
+
         first = self.make()
         self.drive(first, 10 * MINUTE, make)
         self.assertEqual(len(self.control.calls), 2)
@@ -873,7 +932,10 @@ class RateLimitTests(Base):
 
     def test_cooldown_survives_a_restart(self):
         self.write_config({"tightIdleMinutes": 1, "enabled": True})
-        make = lambda: snapshot(self.clock, self.pair_and(row(OTHER)), memory="tight")  # never lands
+
+        def make():
+            return snapshot(self.clock, self.pair_and(row(OTHER)), memory="tight")  # never lands
+
         first = self.make()
         self.until_call(first, make, 5 * MINUTE)
         first.close()
@@ -891,7 +953,10 @@ class RateLimitTests(Base):
         state = unloader.state()
         self.assertEqual(state["unloadsLastHour"], 1)
         self.assertEqual(state["recent"][0]["ageSeconds"], 0.0)
-        make = lambda: snapshot(self.clock, self.pair_and(row(OTHER)), memory="tight")
+
+        def make():
+            return snapshot(self.clock, self.pair_and(row(OTHER)), memory="tight")
+
         self.drive(unloader, 115, make)
         self.assertEqual(self.control.calls, [])  # cooldown from now, not from 10 min ahead
         self.drive(unloader, 10, make)
@@ -901,7 +966,10 @@ class RateLimitTests(Base):
         self.write_config({"maxPerHour": 1, "enabled": True})
         self.write_journal([self.journal_row(SECOND, self.clock.wall + 600)])
         unloader = self.make()
-        make = lambda: snapshot(self.clock, self.pair_and(row(OTHER)))
+
+        def make():
+            return snapshot(self.clock, self.pair_and(row(OTHER)))
+
         state = self.drive(unloader, 59 * MINUTE, make)
         self.assertEqual(state["blocked"], "hourly limit reached (1/1)")
         self.drive(unloader, 1 * MINUTE + 5, make)
@@ -909,7 +977,10 @@ class RateLimitTests(Base):
 
     def test_waits_for_the_previous_unload_to_confirm(self):
         unloader = self.make(status_fn=self.control.read)
-        make = lambda: snapshot(self.clock, self.live(row(OTHER), row(SECOND)), memory="tight")
+
+        def make():
+            return snapshot(self.clock, self.live(row(OTHER), row(SECOND)), memory="tight")
+
         state = self.drive(unloader, 5.5 * MINUTE, make)
         self.assertEqual(self.control.calls, [OTHER])
         self.assertEqual(state["blocked"], "waiting for the previous auto-unload to confirm")
@@ -929,7 +1000,10 @@ class RateLimitTests(Base):
 
     def test_an_operation_that_replaced_ours_is_unconfirmed_at_once(self):
         unloader = self.make(status_fn=self.control.read)
-        make = lambda: snapshot(self.clock, self.pair_and(row(OTHER)))
+
+        def make():
+            return snapshot(self.clock, self.pair_and(row(OTHER)))
+
         self.until_call(unloader, make, 21 * MINUTE)
         self.control.status = {"status": "running", "operationId": "someone-else", "message": "load"}
         self.clock.advance(1)
@@ -959,15 +1033,18 @@ class SingleOwnerTests(Base):
         self.assertEqual(len(self.journal_rows()), 6)
         # The owner exits: the other takes over and inherits the budget from the journal.
         first.close()
-        live = lambda: snapshot(
-            self.clock,
-            [
-                item
-                for item in self.pair_and(*models)
-                if item["id"] not in set(first_control.calls) | set(second_control.calls)
-            ],
-            memory="tight",
-        )
+
+        def live():
+            return snapshot(
+                self.clock,
+                [
+                    item
+                    for item in self.pair_and(*models)
+                    if item["id"] not in set(first_control.calls) | set(second_control.calls)
+                ],
+                memory="tight",
+            )
+
         state = self.drive(second, 5, live)
         self.assertEqual(state["unloadsLastHour"], 6)
         self.assertEqual(state["blocked"], "hourly limit reached (6/6)")
@@ -1064,7 +1141,10 @@ class UnknownStateTests(Base):
 
     def test_refusals_and_errors_are_journaled_and_never_raise(self):
         unloader = self.make()
-        make = lambda: snapshot(self.clock, self.pair_and(row(OTHER)))
+
+        def make():
+            return snapshot(self.clock, self.pair_and(row(OTHER)))
+
         self.control.raise_next = FakeControlError(409, "Selected model is busy or its activity is unknown.")
         self.drive(unloader, 21 * MINUTE, make)
         self.control.raise_next = RuntimeError("boom")
@@ -1216,7 +1296,10 @@ class JournalTests(Base):
 
     def test_an_unwritten_row_blocks_unloads_until_it_is_journaled(self):
         unloader = self.make()
-        make = lambda: snapshot(self.clock, self.live(row(OTHER), row(SECOND)))
+
+        def make():
+            return snapshot(self.clock, self.live(row(OTHER), row(SECOND)))
+
         unloader.tick(make())
         self.drive(unloader, 20 * MINUTE - 5, make)
         with mock.patch.object(au.os, "write", side_effect=OSError(errno.ENOSPC, "disk full")):
@@ -1306,7 +1389,10 @@ class ConfigTests(Base):
 
     def test_missing_config_tracks_idle_but_requires_explicit_opt_in(self):
         unloader = self.make(default_enabled=False)
-        make = lambda: snapshot(self.clock, self.pair_and(row(OTHER)))
+
+        def make():
+            return snapshot(self.clock, self.pair_and(row(OTHER)))
+
         state = self.drive(unloader, 25 * MINUTE, make)
         self.assertEqual(self.control.calls, [])
         self.assertEqual(state["blocked"], "auto-unload is off")

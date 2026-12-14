@@ -37,17 +37,17 @@ def verify(source: Path = SOURCE) -> dict:
     manifest = json.loads(manifest_bytes)
     expected = {"package/" + name for name in manifest["files"]} | {"manifest.json"}
     actual = set()
-    expected_dirs = {str(p) for name in expected for p in Path(name).parents if str(p) != "."}
+    expected_dirs = {p.as_posix() for name in expected for p in Path(name).parents if str(p) != "."}
     for base, directories, filenames in os.walk(source, followlinks=False):
         for name in directories:
             path = Path(base) / name
-            if path.is_symlink() or str(path.relative_to(source)) not in expected_dirs:
+            if path.is_symlink() or path.relative_to(source).as_posix() not in expected_dirs:
                 raise ValueError("Unexpected or symlink directory")
         for name in filenames:
             path = Path(base) / name
             if not stat.S_ISREG(path.lstat().st_mode):
                 raise ValueError("Nonregular payload file")
-            actual.add(str(path.relative_to(source)))
+            actual.add(path.relative_to(source).as_posix())
     if actual != expected:
         raise ValueError("Nisi payload file set mismatch")
     for name, digest in manifest["files"].items():

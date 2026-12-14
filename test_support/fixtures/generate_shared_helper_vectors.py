@@ -147,14 +147,18 @@ def generate():
     return timestamps, contracts
 
 
-def main():
+def render():
     timestamps, contracts = generate()
-    (ROOT / "test_support/fixtures/shared-helper-timestamps.json").write_text(
-        json.dumps(timestamps, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    return (
+        json.dumps(timestamps, indent=2, ensure_ascii=False) + "\n",
+        json.dumps(contracts, indent=2) + "\n",
     )
-    (ROOT / "test_support/fixtures/shared-helper-frozen-contracts.json").write_text(
-        json.dumps(contracts, indent=2) + "\n", encoding="utf-8"
-    )
+
+
+def main():
+    timestamps, contracts = render()
+    (ROOT / "test_support/fixtures/shared-helper-timestamps.json").write_text(timestamps, encoding="utf-8")
+    (ROOT / "test_support/fixtures/shared-helper-frozen-contracts.json").write_text(contracts, encoding="utf-8")
 
 
 if __name__ == "__main__":

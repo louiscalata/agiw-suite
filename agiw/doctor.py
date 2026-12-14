@@ -10,12 +10,12 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Optional
 
 import peer_link as pl
 from agiw.redact import redact, show_path
 
-Row = Tuple[str, str]  # (ok | warn | fail | info, text)
+Row = tuple[str, str]  # (ok | warn | fail | info, text)
 LEVELS = {"ok": "[ok]  ", "warn": "[warn]", "fail": "[FAIL]", "info": "[info]"}
 _IN_USE = {errno.EADDRINUSE, 10048, 10013}  # POSIX; WSAEADDRINUSE; WSAEACCES (an exclusive Windows bind)
 
@@ -39,7 +39,7 @@ def probe_port(port: int, proto: str, *, address: str = "0.0.0.0") -> str:
         sock.close()
 
 
-def firewall_hints(kind: str, tcp: int, udp: int) -> List[Row]:
+def firewall_hints(kind: str, tcp: int, udp: int) -> list[Row]:
     if kind == "mac":
         return [
             (
@@ -62,7 +62,7 @@ def firewall_hints(kind: str, tcp: int, udp: int) -> List[Row]:
     ]
 
 
-def _secret_files(state_dir: Path) -> List[Path]:
+def _secret_files(state_dir: Path) -> list[Path]:
     names = [state_dir / "control-token", state_dir / "identity.json"]
     trusted = state_dir / "trusted"
     try:
@@ -79,7 +79,7 @@ def paired_count(state_dir: Path) -> int:
         return 0
 
 
-def check_state_dir(state_dir: Path, home: Optional[str] = None) -> List[Row]:
+def check_state_dir(state_dir: Path, home: Optional[str] = None) -> list[Row]:
     shown = show_path(state_dir, home)
     try:
         info = os.lstat(state_dir)
@@ -89,7 +89,7 @@ def check_state_dir(state_dir: Path, home: Optional[str] = None) -> List[Row]:
         return [("fail", f"state folder {shown}: cannot be read ({type(exc).__name__})")]
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
         return [("fail", f"state folder {shown}: not a plain folder (a link or a file); the peer link refuses it")]
-    rows: List[Row] = []
+    rows: list[Row] = []
     if os.name == "nt":
         try:
             pl._win_check_private(str(state_dir), state_dir.name)
@@ -152,9 +152,9 @@ def check_state_dir(state_dir: Path, home: Optional[str] = None) -> List[Row]:
     return rows
 
 
-def check_ports(tcp: int, udp: int, probe: Callable[[int, str], str]) -> List[Row]:
+def check_ports(tcp: int, udp: int, probe: Callable[[int, str], str]) -> list[Row]:
     """Observe port occupancy only; a bind probe cannot establish the listener's identity."""
-    rows: List[Row] = []
+    rows: list[Row] = []
     for port, proto in ((tcp, "tcp"), (udp, "udp")):
         state = probe(port, proto)
         if proto == "tcp":
@@ -183,10 +183,10 @@ def run(
     service_installed: Optional[bool] = None,
     write: Callable[[str], None] = print,
     home: Optional[str] = None,
-    version: Tuple[int, ...] = tuple(sys.version_info[:3]),
+    version: tuple[int, ...] = tuple(sys.version_info[:3]),
 ) -> int:
     """Inspect local metadata and port occupancy without contacting the peer link or reading secrets."""
-    rows: List[Row] = []
+    rows: list[Row] = []
     shown_version = ".".join(str(v) for v in version[:3])
     rows.append(("ok" if tuple(version[:2]) >= (3, 9) else "fail", f"Python {shown_version} (3.9 or later needed)"))
     rows.append(("info", f"this machine: {kind} (agiw-peer/2, tcp/{tcp} status, udp/{udp} discovery)"))

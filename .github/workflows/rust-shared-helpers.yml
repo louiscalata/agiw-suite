@@ -1,0 +1,32 @@
+name: Rust shared helpers
+
+on:
+  pull_request:
+    paths:
+      - 'rust/shared-helpers/**'
+      - 'test_support/fixtures/shared-helper-*'
+      - '.github/workflows/rust-shared-helpers.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'rust/shared-helpers/**'
+      - 'test_support/fixtures/shared-helper-*'
+      - '.github/workflows/rust-shared-helpers.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  shared-helpers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
+        working-directory: rust/shared-helpers
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: rust/shared-helpers
+      - run: cargo test --locked
+        working-directory: rust/shared-helpers

@@ -408,7 +408,7 @@ def _compose_summary(lanes, counts, registry_partial, registry):
                 )
                 for fact in affected
             )
-            summary += "; {} {}: {}".format(len(affected), key, names)
+            summary += f"; {len(affected)} {key}: {names}"
     if registry_partial:
         summary = "Partial coverage; {}; ".format(registry["reason"].replace("_", " ")) + summary
     return summary

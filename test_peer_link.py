@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import hmac
 import io
 import json
@@ -603,6 +604,20 @@ class Pairing(PeerLinkCase):
         result = self.mac.link.invite("winpc01")
         self.assertRegex(result["pin"], r"^\d{6}$")
         self.assertTrue(self.pc.link.snapshot()["peers"][0]["inviteWaiting"])
+
+    def test_failed_joiner_save_retires_the_confirmed_invite(self):
+        self.pc.hello_to(self.mac)
+        self.mac.hello_to(self.pc)
+        pin = self.mac.link.invite("winpc01")["pin"]
+        with mock.patch.object(self.pc.link.store, "pin", side_effect=OSError(errno.ENOSPC, "disk full")):
+            with self.assertRaises(OSError) as error:
+                self.pc.link.accept("example-mac", pin)
+        self.assertEqual(error.exception.errno, errno.ENOSPC)
+        self.assertIn(self.pc.link.node, self.mac.link.trusted())
+        self.assertEqual(self.pc.link.trusted(), {})
+        self.assertFalse(self.pc.link.snapshot()["peers"][0]["inviteWaiting"])
+        with self.assertRaises(LookupError):
+            self.pc.link.accept("example-mac", pin)
 
     def test_wrong_pin_pins_nothing_and_three_failures_end_the_invite(self):
         self.pc.hello_to(self.mac)
