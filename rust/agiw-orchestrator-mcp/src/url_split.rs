@@ -1,0 +1,167 @@
+use std::net::Ipv6Addr;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SplitResult {
+    pub scheme: String,
+    pub netloc: String,
+    pub path: String,
+    pub query: String,
+    pub fragment: String,
+}
+
+pub const VALUE_ERROR: &str = "VALUEERROR";
+
+// CPython 3.13, Lib/urllib/parse.py: def _splitnetloc(url, start=0)
+fn splitnetloc(url: &str) -> (String, String) {
+    let rest = &url[2..];
+    let delim = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    (rest[..delim].to_string(), rest[delim..].to_string())
+}
+
+// CPython 3.13, Lib/urllib/parse.py: def _check_bracketed_host(hostname)
+fn check_bracketed_host(hostname: &str) -> Result<(), &'static str> {
+    if let Some(rest) = hostname.strip_prefix(['v', 'V']) {
+        let Some((hex, tail)) = rest.split_once('.') else {
+            return Err(VALUE_ERROR);
+        };
+        let valid = !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) && !tail.is_empty() && !tail.contains('\n');
+        return if valid { Ok(()) } else { Err(VALUE_ERROR) };
+    }
+    let address = match hostname.split_once('%') {
+        Some((_, zone)) if zone.is_empty() || zone.contains('%') => return Err(VALUE_ERROR),
+        Some((address, _)) => address,
+        None => hostname,
+    };
+    match address.parse::<Ipv6Addr>() {
+        Ok(_) => Ok(()),
+        Err(_) => Err(VALUE_ERROR),
+    }
+}
+
+// CPython 3.13, Lib/urllib/parse.py: def urlsplit(url, scheme='', allow_fragments=True)
+pub fn urlsplit(raw: &str) -> Result<SplitResult, &'static str> {
+    let mut url: String = raw.trim_start_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\r' | '\n')).collect();
+    let mut scheme = String::new();
+    if let Some(colon) = url.find(':') {
+        let head = &url[..colon];
+        let first_alpha = head.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        if colon > 0 && first_alpha && head.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) {
+            scheme = head.to_ascii_lowercase();
+            url = url[colon + 1..].to_string();
+        }
+    }
+    let mut netloc = String::new();
+    if url.starts_with("//") {
+        let (found, rest) = splitnetloc(&url);
+        netloc = found;
+        url = rest;
+        if netloc.contains('[') != netloc.contains(']') {
+            return Err(VALUE_ERROR);
+        }
+        if netloc.contains('[') {
+            let after = netloc.split_once('[').map_or("", |(_, after)| after);
+            let bracketed = after.split_once(']').map_or(after, |(inside, _)| inside);
+            check_bracketed_host(bracketed)?;
+        }
+    }
+    let mut fragment = String::new();
+    if let Some((before, after)) = url.split_once('#') {
+        fragment = after.to_string();
+        url = before.to_string();
+    }
+    let mut query = String::new();
+    if let Some((before, after)) = url.split_once('?') {
+        query = after.to_string();
+        url = before.to_string();
+    }
+    Ok(SplitResult { scheme, netloc, path: url, query, fragment })
+}
+
+impl SplitResult {
+    // CPython 3.13, Lib/urllib/parse.py: _NetlocResultMixinStr._userinfo
+    fn userinfo(&self) -> (Option<&str>, Option<&str>) {
+        match self.netloc.rsplit_once('@') {
+            Some((info, _)) => match info.split_once(':') {
+                Some((user, password)) => (Some(user), Some(password)),
+                None => (Some(info), None),
+            },
+            None => (None, None),
+        }
+    }
+
+    // CPython 3.13, Lib/urllib/parse.py: _NetlocResultMixinStr._hostinfo
+    fn hostinfo(&self) -> (&str, Option<&str>) {
+        let hostinfo = self.netloc.rsplit_once('@').map_or(self.netloc.as_str(), |(_, host)| host);
+        let (hostname, port) = match hostinfo.split_once('[') {
+            Some((_, bracketed)) => {
+                let (hostname, rest) = bracketed.split_once(']').unwrap_or((bracketed, ""));
+                (hostname, rest.split_once(':').map_or("", |(_, port)| port))
+            }
+            None => hostinfo.split_once(':').unwrap_or((hostinfo, "")),
+        };
+        (hostname, (!port.is_empty()).then_some(port))
+    }
+
+    // CPython 3.13, Lib/urllib/parse.py: _NetlocResultMixinBase.username
+    pub fn username(&self) -> Option<&str> {
+        self.userinfo().0
+    }
+
+    // CPython 3.13, Lib/urllib/parse.py: _NetlocResultMixinBase.password
+    pub fn password(&self) -> Option<&str> {
+        self.userinfo().1
+    }
+
+    // CPython 3.13, Lib/urllib/parse.py: _NetlocResultMixinBase.hostname
+    pub fn hostname(&self) -> Option<String> {
+        let hostname = self.hostinfo().0;
+        if hostname.is_empty() {
+            return None;
+        }
+        Some(match hostname.split_once('%') {
+            Some((host, zone)) => format!("{}%{zone}", host.to_lowercase()),
+            None => hostname.to_lowercase(),
+        })
+    }
+
+    // CPython 3.13, Lib/urllib/parse.py: _NetlocResultMixinBase.port
+    pub fn port(&self) -> Result<Option<u16>, &'static str> {
+        let Some(port) = self.hostinfo().1 else {
+            return Ok(None);
+        };
+        if !port.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(VALUE_ERROR);
+        }
+        let digits = port.trim_start_matches('0');
+        if digits.len() > 5 {
+            return Err(VALUE_ERROR);
+        }
+        let value: u32 = if digits.is_empty() { 0 } else { digits.parse().expect("ASCII digits") };
+        u16::try_from(value).map(Some).map_err(|_| VALUE_ERROR)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_like_python() {
+        let parts = urlsplit("HTTP://u:p@Host.Example:080//x?q#f").expect("valid");
+        assert_eq!(parts.scheme, "http");
+        assert_eq!(parts.netloc, "u:p@Host.Example:080");
+        assert_eq!(parts.path, "//x");
+        assert_eq!((parts.query.as_str(), parts.fragment.as_str()), ("q", "f"));
+        assert_eq!((parts.username(), parts.password()), (Some("u"), Some("p")));
+        assert_eq!(parts.hostname().as_deref(), Some("host.example"));
+        assert_eq!(parts.port(), Ok(Some(80)));
+        let ipv6 = urlsplit("http://[::1]:80").expect("valid");
+        assert_eq!(ipv6.hostname().as_deref(), Some("::1"));
+        assert_eq!(urlsplit("http://[127.0.0.1]:80"), Err(VALUE_ERROR));
+        assert_eq!(urlsplit("http://[::1:80"), Err(VALUE_ERROR));
+        assert_eq!(urlsplit("http://h:99999").expect("valid").port(), Err(VALUE_ERROR));
+        assert_eq!(urlsplit("http://h:+1").expect("valid").port(), Err(VALUE_ERROR));
+        assert_eq!(urlsplit("http://h:").expect("valid").port(), Ok(None));
+        assert_eq!(urlsplit(" \thttp://h:1\n").expect("valid").netloc, "h:1");
+    }
+}
