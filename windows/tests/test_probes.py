@@ -1,4 +1,5 @@
 """Probe behaviour with fakes; runs on any OS."""
+
 import importlib
 import inspect
 import json
@@ -26,36 +27,78 @@ def fake_fetch(routes):
                     raise value
                 return value
         raise ConnectionRefusedError(url)
+
     return fetch
 
 
 def slots(*states):
-    return [{"id": i, "is_processing": busy, "n_ctx": 16384, "next_token": [{"n_decoded": decoded}]}
-            for i, (busy, decoded) in enumerate(states)]
+    return [
+        {"id": i, "is_processing": busy, "n_ctx": 16384, "next_token": [{"n_decoded": decoded}]}
+        for i, (busy, decoded) in enumerate(states)
+    ]
 
 
 class LaneProbe(unittest.TestCase):
     def test_idle_lane(self):
-        lane = probes.probe_lane(FAST, fake_fetch({"/health": {"status": "ok"},
-                                                   "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
-                                                   "/slots": slots((False, 0), (False, 0))}))
+        lane = probes.probe_lane(
+            FAST,
+            fake_fetch(
+                {
+                    "/health": {"status": "ok"},
+                    "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
+                    "/slots": slots((False, 0), (False, 0)),
+                }
+            ),
+        )
         self.assertEqual((lane["status"], lane["phase"], lane["slotsBusy"], lane["slotsTotal"]), ("idle", "idle", 0, 2))
 
     def test_generating_vs_prompt_phase(self):
-        gen = probes.probe_lane(FAST, fake_fetch({"/health": {"status": "ok"}, "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
-                                                  "/slots": slots((True, 12), (False, 0))}))
+        gen = probes.probe_lane(
+            FAST,
+            fake_fetch(
+                {
+                    "/health": {"status": "ok"},
+                    "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
+                    "/slots": slots((True, 12), (False, 0)),
+                }
+            ),
+        )
         self.assertEqual((gen["status"], gen["phase"], gen["slotsBusy"]), ("busy", "generating", 1))
-        prompt = probes.probe_lane(FAST, fake_fetch({"/health": {"status": "ok"}, "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
-                                                     "/slots": slots((True, 0), (False, 0))}))
+        prompt = probes.probe_lane(
+            FAST,
+            fake_fetch(
+                {
+                    "/health": {"status": "ok"},
+                    "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
+                    "/slots": slots((True, 0), (False, 0)),
+                }
+            ),
+        )
         self.assertEqual(prompt["phase"], "busy")
         # A busy slot without a decode count is not proof of prompt reading.
-        unknown = probes.probe_lane(FAST, fake_fetch({"/health": {"status": "ok"}, "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
-                                                      "/slots": slots((True, None), (True, 0))}))
+        unknown = probes.probe_lane(
+            FAST,
+            fake_fetch(
+                {
+                    "/health": {"status": "ok"},
+                    "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
+                    "/slots": slots((True, None), (True, 0)),
+                }
+            ),
+        )
         self.assertEqual((unknown["status"], unknown["phase"]), ("busy", "unknown"))
 
     def test_identity_mismatch_never_claims_activity(self):
-        lane = probes.probe_lane(FAST, fake_fetch({"/health": {"status": "ok"}, "/v1/models": {"data": [{"id": "qwen3.8-27b"}]},
-                                                   "/slots": slots((True, 5))}))
+        lane = probes.probe_lane(
+            FAST,
+            fake_fetch(
+                {
+                    "/health": {"status": "ok"},
+                    "/v1/models": {"data": [{"id": "qwen3.8-27b"}]},
+                    "/slots": slots((True, 5)),
+                }
+            ),
+        )
         self.assertEqual(lane["status"], "identity_mismatch")
         self.assertIsNone(lane["slotsBusy"])
         row = probes.lane_model_row(lane, FAST, time.time())
@@ -74,15 +117,31 @@ class LaneProbe(unittest.TestCase):
 
     def test_malformed_slots_are_unknown_not_idle(self):
         for payload in ([], [{"id": 0}], "text", [{"is_processing": "yes"}]):
-            lane = probes.probe_lane(FAST, fake_fetch({"/health": {"status": "ok"}, "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
-                                                       "/slots": payload}))
+            lane = probes.probe_lane(
+                FAST,
+                fake_fetch(
+                    {
+                        "/health": {"status": "ok"},
+                        "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
+                        "/slots": payload,
+                    }
+                ),
+            )
             self.assertEqual(lane["status"], "slots_unknown", payload)
             row = probes.lane_model_row(lane, FAST, 0)
             self.assertEqual((row["state"], row["source"], row["loaded"]), ("loaded", "llama-models", True))
 
     def test_row_shape(self):
-        lane = probes.probe_lane(FAST, fake_fetch({"/health": {"status": "ok"}, "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
-                                                   "/slots": slots((True, 3), (True, 0))}))
+        lane = probes.probe_lane(
+            FAST,
+            fake_fetch(
+                {
+                    "/health": {"status": "ok"},
+                    "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
+                    "/slots": slots((True, 3), (True, 0)),
+                }
+            ),
+        )
         row = probes.lane_model_row(lane, FAST, 0)
         self.assertEqual(row["host"], "windows")
         self.assertEqual(row["source"], "llama-slots")
@@ -90,25 +149,34 @@ class LaneProbe(unittest.TestCase):
         self.assertEqual(row["parallel"], 2)
         self.assertEqual(row["context"], 32768)
 
-
     def test_slot_speculative_counts_are_optional_evidence(self):
         raw = slots((True, 12), (False, 0))
         raw[0]["speculative"] = {"draft_n": 8, "draft_n_accepted": 4}
-        lane = probes.probe_lane(FAST, fake_fetch({
-            "/health": {"status": "ok"},
-            "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
-            "/slots": raw,
-        }))
+        lane = probes.probe_lane(
+            FAST,
+            fake_fetch(
+                {
+                    "/health": {"status": "ok"},
+                    "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
+                    "/slots": raw,
+                }
+            ),
+        )
         self.assertEqual((lane["status"], lane["phase"]), ("busy", "generating"))
         self.assertEqual(
             (lane["slots"][0]["draftN"], lane["slots"][0]["draftNAccepted"], lane["slots"][0]["draftAcceptanceRate"]),
             (8, 4, 0.5),
         )
-        idle = probes.probe_lane(FAST, fake_fetch({
-            "/health": {"status": "ok"},
-            "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
-            "/slots": slots((False, 0)),
-        }))
+        idle = probes.probe_lane(
+            FAST,
+            fake_fetch(
+                {
+                    "/health": {"status": "ok"},
+                    "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
+                    "/slots": slots((False, 0)),
+                }
+            ),
+        )
         self.assertEqual(idle["status"], "idle")
         self.assertEqual(
             (idle["slots"][0]["draftN"], idle["slots"][0]["draftNAccepted"], idle["slots"][0]["draftAcceptanceRate"]),
@@ -116,11 +184,16 @@ class LaneProbe(unittest.TestCase):
         )
         raw_bad = slots((False, 0))
         raw_bad[0]["speculative"] = "not-a-dict"
-        malformed = probes.probe_lane(FAST, fake_fetch({
-            "/health": {"status": "ok"},
-            "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
-            "/slots": raw_bad,
-        }))
+        malformed = probes.probe_lane(
+            FAST,
+            fake_fetch(
+                {
+                    "/health": {"status": "ok"},
+                    "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
+                    "/slots": raw_bad,
+                }
+            ),
+        )
         self.assertEqual(malformed["status"], "idle")
         self.assertIsNone(malformed["slots"][0]["draftN"])
 
@@ -128,10 +201,13 @@ class LaneProbe(unittest.TestCase):
 class SlowSlots(unittest.TestCase):
     def test_slots_get_a_longer_timeout_than_health(self):
         seen = {}
+
         def fetch(url, timeout, _limit):
             seen[url.rsplit("/", 1)[-1]] = timeout
             return {"/health": {"status": "ok"}, "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]}}.get(
-                url[url.index("/", 8):], slots((True, 2)))
+                url[url.index("/", 8) :], slots((True, 2))
+            )
+
         self.assertEqual(probes.probe_lane(FAST, fetch)["status"], "busy")
         self.assertGreaterEqual(seen["slots"], 3.0)
         self.assertLess(seen["health"], 1.0)
@@ -143,11 +219,13 @@ class Round2(unittest.TestCase):
     def test_http_query_and_validated_host_header(self):
         import socket
         import threading
+
         server = socket.socket()
         server.bind(("127.0.0.1", 0))
         server.listen(1)
         port = server.getsockname()[1]
         request = []
+
         def answer():
             conn, _ = server.accept()
             try:
@@ -155,6 +233,7 @@ class Round2(unittest.TestCase):
                 conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
             finally:
                 conn.close()
+
         thread = threading.Thread(target=answer, daemon=True)
         thread.start()
         try:
@@ -170,11 +249,13 @@ class Round2(unittest.TestCase):
     def test_deadline_cuts_a_trickling_server(self):
         import socket as s_
         import threading as t_
+
         server = s_.socket()
         server.bind(("127.0.0.1", 0))
         server.listen(1)
         port = server.getsockname()[1]
         stop = t_.Event()
+
         def trickle():
             conn, _ = server.accept()
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
@@ -185,6 +266,7 @@ class Round2(unittest.TestCase):
                     break
                 time.sleep(0.15)
             conn.close()
+
         t_.Thread(target=trickle, daemon=True).start()
         started = time.monotonic()
         try:
@@ -200,15 +282,28 @@ class Round2(unittest.TestCase):
             probes.loads_strict('{"observedUnix": NaN}')
         with self.assertRaises(ValueError):
             probes.loads_strict("[" * 100000 + "]" * 100000)
-        self.assertIsNone(probes._validate_peer({"schemaVersion": 1, "kind": "agiw-peer", "host": "m",
-                                                 "observedUnix": float("nan")}, 1000.0))
+        self.assertIsNone(
+            probes._validate_peer(
+                {"schemaVersion": 1, "kind": "agiw-peer", "host": "m", "observedUnix": float("nan")}, 1000.0
+            )
+        )
 
     def test_duplicate_or_missing_slot_ids_are_not_evidence(self):
-        for payload in ([{"id": 0, "is_processing": False}, {"id": 0, "is_processing": False}],
-                        [{"is_processing": False}, {"id": 1, "is_processing": False}],
-                        [{"id": 0.5, "is_processing": False}]):
-            lane = probes.probe_lane(FAST, fake_fetch({"/health": {"status": "ok"}, "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
-                                                       "/slots": payload}))
+        for payload in (
+            [{"id": 0, "is_processing": False}, {"id": 0, "is_processing": False}],
+            [{"is_processing": False}, {"id": 1, "is_processing": False}],
+            [{"id": 0.5, "is_processing": False}],
+        ):
+            lane = probes.probe_lane(
+                FAST,
+                fake_fetch(
+                    {
+                        "/health": {"status": "ok"},
+                        "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
+                        "/slots": payload,
+                    }
+                ),
+            )
             self.assertEqual(lane["status"], "slots_unknown", payload)
 
 
@@ -216,14 +311,20 @@ class Hardening(unittest.TestCase):
     """Codex security review (2026-10-10, PC-run): share inputs are untrusted."""
 
     def peer(self, host, observed=995.0):
-        return {"schemaVersion": 1, "kind": "agiw-peer", "host": host, "platform": "macos", "observedUnix": observed,
-                "models": [{"id": "m", "loadedState": "loaded"}]}
+        return {
+            "schemaVersion": 1,
+            "kind": "agiw-peer",
+            "host": host,
+            "platform": "macos",
+            "observedUnix": observed,
+            "models": [{"id": "m", "loadedState": "loaded"}],
+        }
 
     def test_file_name_must_match_host_and_hosts_count_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = probes.peer_dir(Path(tmp))
             directory.mkdir(parents=True)
-            (directory / "evil.json").write_text(json.dumps(self.peer("example-mac")))       # name != host
+            (directory / "evil.json").write_text(json.dumps(self.peer("example-mac")))  # name != host
             (directory / "example-mac.json").write_text(json.dumps(self.peer("example-mac")))
             (directory / "not a host!.json").write_text(json.dumps(self.peer("x")))
             peers, source = probes.read_peers(Path(tmp), "pc", 1000.0)
@@ -273,24 +374,35 @@ class Hardening(unittest.TestCase):
         if os.name == "nt":
             import ctypes
             import threading
+
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 target = root / "x.json"
                 target.write_text("old")
                 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
                 create = kernel32.CreateFileW
-                create.argtypes = (ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
-                                   ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
+                create.argtypes = (
+                    ctypes.c_wchar_p,
+                    ctypes.c_uint32,
+                    ctypes.c_uint32,
+                    ctypes.c_void_p,
+                    ctypes.c_uint32,
+                    ctypes.c_uint32,
+                    ctypes.c_void_p,
+                )
                 create.restype = ctypes.c_void_p
                 held = create(str(target), 0x80000000, 0x1, None, 3, 0, None)
                 self.assertNotEqual(held, ctypes.c_void_p(-1).value)
+
                 def release():
                     time.sleep(0.15)
                     kernel32.CloseHandle(ctypes.c_void_p(held))
+
                 thread = threading.Thread(target=release)
                 thread.start()
                 try:
                     import unittest.mock as m
+
                     with m.patch.object(probes.time, "sleep", wraps=time.sleep) as retry_sleep:
                         probes.write_json_atomic(target, {"ok": 1}, stop_at=root)
                     self.assertTrue(any(call.args == (0.05,) for call in retry_sleep.call_args_list))
@@ -299,13 +411,16 @@ class Hardening(unittest.TestCase):
                 self.assertEqual(json.loads(target.read_text()), {"ok": 1})
             return
         import unittest.mock as m
+
         real = os.replace
         calls = []
+
         def flaky(src, dst, **kwargs):
             calls.append(1)
             if len(calls) < 3:
                 raise PermissionError(13, "Access is denied")
             return real(src, dst, **kwargs)
+
         with tempfile.TemporaryDirectory() as tmp, m.patch.object(probes.os, "replace", flaky):
             probes.write_json_atomic(Path(tmp) / "a" / "x.json", {"ok": 1}, stop_at=Path(tmp))
             self.assertEqual(json.loads((Path(tmp) / "a" / "x.json").read_text()), {"ok": 1})
@@ -316,9 +431,17 @@ class Hardening(unittest.TestCase):
         # Live 2026-10-10: the SMB server held windows-status.json open for the Mac with delete sharing,
         # and classic rename failed with access denied on every publish.
         import ctypes
+
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CreateFileW.argtypes = (ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
-                                         ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
+        kernel32.CreateFileW.argtypes = (
+            ctypes.c_wchar_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        )
         kernel32.CreateFileW.restype = ctypes.c_void_p
         kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
         with tempfile.TemporaryDirectory() as tmp:
@@ -336,6 +459,7 @@ class Hardening(unittest.TestCase):
 
     def test_publisher_holds_parent_against_directory_swap(self):
         from unittest import mock
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             directory = root / "publish"
@@ -344,6 +468,7 @@ class Hardening(unittest.TestCase):
             outside.mkdir()
             original_check = probes.is_link_or_junction
             attempted = []
+
             def swap_during_check(path):
                 result = original_check(path)
                 if path == directory and not attempted:
@@ -354,6 +479,7 @@ class Hardening(unittest.TestCase):
                     except OSError:
                         attempted.append(False)  # the open directory handle blocks replacement
                 return result
+
             with mock.patch.object(probes, "is_link_or_junction", side_effect=swap_during_check):
                 try:
                     probes.write_json_atomic(directory / "x.json", {"ok": 1}, stop_at=root)
@@ -371,6 +497,7 @@ class Hardening(unittest.TestCase):
     def test_peer_removed_during_stat_does_not_hide_other_peers(self):
         import contextlib
         from unittest import mock
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             directory = probes.peer_dir(root)
@@ -378,19 +505,24 @@ class Hardening(unittest.TestCase):
             (directory / "mac.json").write_text(json.dumps(self.peer("mac")))
             with os.scandir(directory) as scan:
                 live = next(iter(scan))
+
             class Vanished:
                 name = "gone.json"
                 path = str(directory / name)
+
                 def is_file(self, follow_symlinks=False):
                     return True
+
                 def stat(self, follow_symlinks=False):
                     raise FileNotFoundError()
+
             with mock.patch.object(probes.os, "scandir", return_value=contextlib.nullcontext(iter([Vanished(), live]))):
                 peers, _ = probes.read_peers(root, "pc", 1000.0)
         self.assertEqual([peer["host"] for peer in peers], ["mac"])
 
     def test_legacy_mac_replaces_stale_duplicate(self):
         import datetime as dt
+
         now = 2_000_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -405,6 +537,7 @@ class Hardening(unittest.TestCase):
 
     def test_legacy_mac_keeps_a_newer_stale_peer_and_survives_bad_models(self):
         import datetime as dt
+
         now = 2_000_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -417,19 +550,32 @@ class Hardening(unittest.TestCase):
             peers, _ = probes.read_peers(root, "pc", now)
             self.assertEqual([(peer["host"], peer["source"]) for peer in peers], [("mac", "agiw-peers")])
             for models in (5, {"id": "x"}):
-                status.write_text(json.dumps({"schemaVersion": 1, "host": "mac", "observedAt": observed, "models": models}))
+                status.write_text(
+                    json.dumps({"schemaVersion": 1, "host": "mac", "observedAt": observed, "models": models})
+                )
                 peers, _ = probes.read_peers(root, "pc", now)  # malformed legacy file is ignored, not fatal
                 self.assertEqual([peer["source"] for peer in peers], ["agiw-peers"])
 
     def test_nvidia_path_does_not_search_user_path(self):
         from unittest import mock
-        with mock.patch.object(Path, "is_file", return_value=False), mock.patch.dict(os.environ, {"PATH": "C:\\untrusted"}):
+
+        with (
+            mock.patch.object(Path, "is_file", return_value=False),
+            mock.patch.dict(os.environ, {"PATH": "C:\\untrusted"}),
+        ):
             self.assertIsNone(probes.nvidia_smi_path())
 
     def test_the_mac_lan_probe_is_gone(self):
         # 0.2.0 reads the Mac from its presence only: nothing on the PC sends a request to the Mac's LM Studio.
-        for name in ("MacPeer", "probe_mac", "mac_hosts", "candidate_addresses", "parse_mac_models", "PEER_PROBE_MAX_AGE",
-                     "DEFAULT_LANES"):
+        for name in (
+            "MacPeer",
+            "probe_mac",
+            "mac_hosts",
+            "candidate_addresses",
+            "parse_mac_models",
+            "PEER_PROBE_MAX_AGE",
+            "DEFAULT_LANES",
+        ):
             self.assertFalse(hasattr(probes, name), name)
         shim = Path(probes.__file__)
         for path in (shim, *sorted(shim.parent.glob("probes_*.py"))):
@@ -476,10 +622,15 @@ class Hardening(unittest.TestCase):
                 self.assertEqual(probes.lane_health(lane)["state"], "up")
             self.assertEqual(probes.lane_health(lane)["state"], "unknown")
 
+
 class LiveRate(unittest.TestCase):
     def lane(self, *slots, task=7):
-        return {"slots": [{"id": i, "isProcessing": busy, "decodedTokens": dec, "taskId": task + i}
-                          for i, (busy, dec) in enumerate(slots)]}
+        return {
+            "slots": [
+                {"id": i, "isProcessing": busy, "decodedTokens": dec, "taskId": task + i}
+                for i, (busy, dec) in enumerate(slots)
+            ]
+        }
 
     def test_rate_from_two_polls_of_one_request(self):
         rate, prev = probes.live_decode_rate({}, self.lane((True, 10), (False, None)), 100.0)
@@ -556,10 +707,42 @@ class Codemode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp) / "20260924-053702-fd15a3"
             run.mkdir()
-            (run / "manifest.json").write_text(json.dumps({"run_id": run.name, "verification": "CERTIFIED", "metrics": [
-                {"stage": "draft", "kind": "local", "served": "q", "endpoint": "http://127.0.0.1:1234", "tok": 334, "sec": 32.2, "finish": "stop"},
-                {"stage": "verify", "kind": "local", "served": "g", "endpoint": "http://127.0.0.1:1235", "tok": 499, "sec": 6.4, "finish": "length"},
-                {"stage": "verify", "kind": "cloud", "served": "x", "endpoint": "https://e", "tok": 1, "sec": 1}]}))
+            (run / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "run_id": run.name,
+                        "verification": "CERTIFIED",
+                        "metrics": [
+                            {
+                                "stage": "draft",
+                                "kind": "local",
+                                "served": "q",
+                                "endpoint": "http://127.0.0.1:1234",
+                                "tok": 334,
+                                "sec": 32.2,
+                                "finish": "stop",
+                            },
+                            {
+                                "stage": "verify",
+                                "kind": "local",
+                                "served": "g",
+                                "endpoint": "http://127.0.0.1:1235",
+                                "tok": 499,
+                                "sec": 6.4,
+                                "finish": "length",
+                            },
+                            {
+                                "stage": "verify",
+                                "kind": "cloud",
+                                "served": "x",
+                                "endpoint": "https://e",
+                                "tok": 1,
+                                "sec": 1,
+                            },
+                        ],
+                    }
+                )
+            )
             jobs, source = probes.codemode_jobs(Path(tmp), specs, time.time())
         rows = {r["stage"]: r for r in jobs["recent"]}
         self.assertEqual(set(rows), {"draft", "verify"})
@@ -576,8 +759,24 @@ class Codemode(unittest.TestCase):
             run = Path(tmp) / "20260924-053702-fd15a3"
             run.mkdir()
             manifest = run / "manifest.json"
-            manifest.write_text(json.dumps({"run_id": run.name, "metrics": [
-                {"stage": "draft", "kind": "local", "served": "q", "endpoint": "http://127.0.0.1:1234", "tok": 10, "sec": 1.0, "finish": "stop"}]}))
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "run_id": run.name,
+                        "metrics": [
+                            {
+                                "stage": "draft",
+                                "kind": "local",
+                                "served": "q",
+                                "endpoint": "http://127.0.0.1:1234",
+                                "tok": 10,
+                                "sec": 1.0,
+                                "finish": "stop",
+                            }
+                        ],
+                    }
+                )
+            )
             now = time.time()
             os.utime(manifest, (now + 0.05, now + 0.05))
             jobs, _ = probes.codemode_jobs(Path(tmp), specs, now)
@@ -599,9 +798,18 @@ class PeerLink(unittest.TestCase):
         (directory / name).write_text(json.dumps(value))
 
     def peer(self, host, observed, **extra):
-        return {"schemaVersion": 1, "kind": "agiw-peer", "host": host, "platform": "macos", "edition": "mac",
-                "version": "1.0.0", "observedUnix": observed, "health": "ok",
-                "models": [{"id": "qwen/qwen3.8-27b", "loadedState": "loaded", "activity": "idle"}], **extra}
+        return {
+            "schemaVersion": 1,
+            "kind": "agiw-peer",
+            "host": host,
+            "platform": "macos",
+            "edition": "mac",
+            "version": "1.0.0",
+            "observedUnix": observed,
+            "health": "ok",
+            "models": [{"id": "qwen/qwen3.8-27b", "loadedState": "loaded", "activity": "idle"}],
+            **extra,
+        }
 
     def test_reads_fresh_and_stale_peers_and_skips_itself(self):
         now = 1000.0
@@ -619,15 +827,27 @@ class PeerLink(unittest.TestCase):
 
     def test_legacy_mac_status_counts_when_no_fresh_mac_peer(self):
         import datetime as dt
+
         now = 2_000_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             status = root / "llm-lab" / "status"
             status.mkdir(parents=True)
             observed = dt.datetime.fromtimestamp(now - 10, dt.timezone.utc).isoformat().replace("+00:00", "Z")
-            (status / "mac-status.json").write_text(json.dumps({"schemaVersion": 1, "host": "mac", "observedAt": observed,
-                "health": "partial", "models": [{"id": "qwen/qwen3.8-27b", "host": "mac", "loadedState": "loaded"},
-                                                {"id": "x", "host": "windows", "loadedState": "loaded"}]}))
+            (status / "mac-status.json").write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 1,
+                        "host": "mac",
+                        "observedAt": observed,
+                        "health": "partial",
+                        "models": [
+                            {"id": "qwen/qwen3.8-27b", "host": "mac", "loadedState": "loaded"},
+                            {"id": "x", "host": "windows", "loadedState": "loaded"},
+                        ],
+                    }
+                )
+            )
             peers, source = probes.read_peers(root, "pc", now)
         self.assertEqual((peers[0]["host"], peers[0]["source"], peers[0]["fresh"]), ("mac", "mac-status.json", True))
         self.assertEqual([m["id"] for m in peers[0]["models"]], ["qwen/qwen3.8-27b"])
@@ -649,6 +869,7 @@ class PeerLink(unittest.TestCase):
 
     def test_legacy_freshness_uses_unrounded_age(self):
         import datetime as dt
+
         now = 2_000_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -657,9 +878,16 @@ class PeerLink(unittest.TestCase):
             for age in (29.999, 30.0, 30.04, 30.05):
                 with self.subTest(age=age):
                     observed = dt.datetime.fromtimestamp(now - age, dt.timezone.utc).isoformat()
-                    (status / "mac-status.json").write_text(json.dumps({
-                        "schemaVersion": 1, "host": "mac", "observedAt": observed,
-                        "models": [{"id": "reported-model", "host": "mac", "loadedState": "loaded"}]}))
+                    (status / "mac-status.json").write_text(
+                        json.dumps(
+                            {
+                                "schemaVersion": 1,
+                                "host": "mac",
+                                "observedAt": observed,
+                                "models": [{"id": "reported-model", "host": "mac", "loadedState": "loaded"}],
+                            }
+                        )
+                    )
                     peers, source = probes.read_peers(root, "pc", now)
                     self.assertEqual(len(peers), 1)
                     self.assertEqual(peers[0]["fresh"], age <= 30)
@@ -670,17 +898,24 @@ class PeerLink(unittest.TestCase):
 
     def test_expired_presence_allows_a_fresh_legacy_fallback(self):
         import datetime as dt
+
         now = 2_000_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for presence_age, legacy_age, expected in ((30.04, 10, "mac-status.json"),
-                                                       (10, 30.04, "agiw-peers")):
+            for presence_age, legacy_age, expected in ((30.04, 10, "mac-status.json"), (10, 30.04, "agiw-peers")):
                 with self.subTest(presence_age=presence_age, legacy_age=legacy_age):
                     self.write(root, "mac.json", self.peer("mac", now - presence_age))
                     observed = dt.datetime.fromtimestamp(now - legacy_age, dt.timezone.utc).isoformat()
-                    (probes.peer_dir(root).parent / "mac-status.json").write_text(json.dumps({
-                        "schemaVersion": 1, "host": "mac", "observedAt": observed,
-                        "models": [{"id": "legacy-model", "host": "mac", "loadedState": "inactive"}]}))
+                    (probes.peer_dir(root).parent / "mac-status.json").write_text(
+                        json.dumps(
+                            {
+                                "schemaVersion": 1,
+                                "host": "mac",
+                                "observedAt": observed,
+                                "models": [{"id": "legacy-model", "host": "mac", "loadedState": "inactive"}],
+                            }
+                        )
+                    )
                     peers, source = probes.read_peers(root, "pc", now)
                     self.assertEqual([(p["source"], p["fresh"]) for p in peers], [(expected, True)])
                     self.assertEqual(peers[0]["ageSeconds"], 10)
@@ -698,8 +933,19 @@ class PeerLink(unittest.TestCase):
 
     def test_invalid_clock_keeps_a_valid_peer(self):
         now = 2_000_000_000.0
-        invalid = (10**1000, -10**1000, 10**12 + 1, -10**12 - 1,
-                   1e12 + 1, -1e12 - 1, True, None, "2000000000", float("nan"), float("inf"))
+        invalid = (
+            10**1000,
+            -(10**1000),
+            10**12 + 1,
+            -(10**12) - 1,
+            1e12 + 1,
+            -1e12 - 1,
+            True,
+            None,
+            "2000000000",
+            float("nan"),
+            float("inf"),
+        )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for index, observed in enumerate(invalid):
@@ -711,8 +957,10 @@ class PeerLink(unittest.TestCase):
                         with self.subTest(bad_newest=bad_newest):
                             self.write(root, "bad-peer.json", bad)
                             self.write(root, "good-peer.json", self.peer("good-peer", now - 4))
-                            for name, mtime in (("bad-peer.json", now if bad_newest else now - 1),
-                                                ("good-peer.json", now - 1 if bad_newest else now)):
+                            for name, mtime in (
+                                ("bad-peer.json", now if bad_newest else now - 1),
+                                ("good-peer.json", now - 1 if bad_newest else now),
+                            ):
                                 os.utime(probes.peer_dir(root) / name, (mtime, mtime))
                             peers, source = probes.read_peers(root, "pc", now)
                             self.assertEqual([(p["host"], p["fresh"]) for p in peers], [("good-peer", True)])
@@ -720,6 +968,7 @@ class PeerLink(unittest.TestCase):
 
     def test_oversized_clock_keeps_fresh_legacy_fallback(self):
         import datetime as dt
+
         now = 2_000_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -727,20 +976,34 @@ class PeerLink(unittest.TestCase):
                 with self.subTest(sign=sign):
                     self.write(root, "bad-peer.json", self.peer("bad-peer", sign * 10**1000))
                     observed = dt.datetime.fromtimestamp(now - 4, dt.timezone.utc).isoformat()
-                    (probes.peer_dir(root).parent / "mac-status.json").write_text(json.dumps({
-                        "schemaVersion": 1, "host": "mac", "observedAt": observed,
-                        "models": [{"id": "legacy-model", "host": "mac", "loadedState": "loaded"}]}))
+                    (probes.peer_dir(root).parent / "mac-status.json").write_text(
+                        json.dumps(
+                            {
+                                "schemaVersion": 1,
+                                "host": "mac",
+                                "observedAt": observed,
+                                "models": [{"id": "legacy-model", "host": "mac", "loadedState": "loaded"}],
+                            }
+                        )
+                    )
                     peers, source = probes.read_peers(root, "pc", now)
-                    self.assertEqual([(p["host"], p["source"], p["fresh"]) for p in peers],
-                                     [("mac", "mac-status.json", True)])
+                    self.assertEqual(
+                        [(p["host"], p["source"], p["fresh"]) for p in peers], [("mac", "mac-status.json", True)]
+                    )
                     self.assertEqual(peers[0]["models"][0]["id"], "legacy-model")
                     self.assertEqual(source["state"], "live")
 
     def test_clock_future_and_freshness_boundaries(self):
         now = 2_000_000_000.0
         # The future limit is the Mac reader's 2 s (PEER_FUTURE_SKEW), so both editions refuse the same reports.
-        for offset, accepted, fresh in ((1, True, True), (2, True, True), (2.5, False, None), (5, False, None),
-                                         (-30, True, True), (-30.04, True, False)):
+        for offset, accepted, fresh in (
+            (1, True, True),
+            (2, True, True),
+            (2.5, False, None),
+            (5, False, None),
+            (-30, True, True),
+            (-30.04, True, False),
+        ):
             with self.subTest(offset=offset):
                 peer = probes._validate_peer(self.peer("mac", now + offset), now)
                 if accepted:
@@ -752,6 +1015,7 @@ class PeerLink(unittest.TestCase):
 
     def test_overflow_in_one_candidate_keeps_other_peer_reports(self):
         from unittest import mock
+
         now = 2_000_000_000.0
         validate = probes._validate_peer
 
@@ -777,8 +1041,15 @@ class PeerInventoryCompleteness(unittest.TestCase):
         return {"id": model_id, "loadedState": loaded, "activity": "idle"}
 
     def peer(self, models, **extra):
-        return {"schemaVersion": 1, "kind": "agiw-peer", "host": "configured-mac", "platform": "macos",
-                "observedUnix": self.NOW - 4, "models": models, **extra}
+        return {
+            "schemaVersion": 1,
+            "kind": "agiw-peer",
+            "host": "configured-mac",
+            "platform": "macos",
+            "observedUnix": self.NOW - 4,
+            "models": models,
+            **extra,
+        }
 
     def validate(self, document):
         peer = probes._validate_peer(document, self.NOW)
@@ -843,8 +1114,9 @@ class PeerInventoryCompleteness(unittest.TestCase):
         for first_id, second_id in cases:
             for total in (1, 2):
                 with self.subTest(truncated=len(first_id) > 120, total=total):
-                    peer = self.validate(self.peer([self.row(first_id, "inactive"), self.row(second_id)],
-                                                   modelsTotal=total))
+                    peer = self.validate(
+                        self.peer([self.row(first_id, "inactive"), self.row(second_id)], modelsTotal=total)
+                    )
                     self.assertEqual(peer["models"], [self.row(first_id[:120], "inactive")])
                     self.assertIs(peer.get("modelsComplete"), False)
 
@@ -864,13 +1136,16 @@ class PeerInventoryCompleteness(unittest.TestCase):
 
 class PeerPresenceCompleteness(unittest.TestCase):
     def test_loaded_models_are_first_stable_and_total_precedes_the_cap(self):
-        lanes = [{"id": f"lane-{i}", "expectedModel": f"model-{i}", "status": "idle" if i in (33, 35) else "unknown"}
-                 for i in range(36)]
+        lanes = [
+            {"id": f"lane-{i}", "expectedModel": f"model-{i}", "status": "idle" if i in (33, 35) else "unknown"}
+            for i in range(36)
+        ]
         snapshot = {"sampledAt": 1000.0, "lanes": lanes}
         presence = probes.peer_presence(snapshot, "pc")
         self.assertEqual(presence["modelsTotal"], 36)
-        self.assertEqual([row["id"] for row in presence["models"]],
-                         ["model-33", "model-35"] + [f"model-{i}" for i in range(30)])
+        self.assertEqual(
+            [row["id"] for row in presence["models"]], ["model-33", "model-35"] + [f"model-{i}" for i in range(30)]
+        )
         row = probes._validate_peer(presence, 1001.0)
         self.assertFalse(row["modelsComplete"])
         self.assertEqual(sum(model["loadedState"] == "loaded" for model in row["models"]), 2)
@@ -887,10 +1162,16 @@ class PeerPresenceCompleteness(unittest.TestCase):
 class LegacyPeerCompleteness(unittest.TestCase):
     def row(self, age=1.0, **over):
         import datetime as dt
+
         now = 2_000_000_000.0
         observed = dt.datetime.fromtimestamp(now - age, dt.timezone.utc).isoformat().replace("+00:00", "Z")
-        value = {"schemaVersion": 1, "host": "mac", "observedAt": observed,
-                 "models": [{"id": "model", "host": "mac", "loadedState": "loaded", "activity": "idle"}], **over}
+        value = {
+            "schemaVersion": 1,
+            "host": "mac",
+            "observedAt": observed,
+            "models": [{"id": "model", "host": "mac", "loadedState": "loaded", "activity": "idle"}],
+            **over,
+        }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             path = root / "llm-lab" / "status" / "mac-status.json"
@@ -905,16 +1186,29 @@ class LegacyPeerCompleteness(unittest.TestCase):
             self.assertEqual((len(row["models"]), row["modelsComplete"]), (count, True))
 
     def test_nonlists_invalid_dropped_and_capped_rows_are_incomplete(self):
-        for models in (None, False, 0, "model", {}, [{"id": ""}], [{"id": "model", "host": "windows"}],
-                       [None], [{"id": "m", "host": "mac"}, {"id": 7, "host": "mac"}]):
+        for models in (
+            None,
+            False,
+            0,
+            "model",
+            {},
+            [{"id": ""}],
+            [{"id": "model", "host": "windows"}],
+            [None],
+            [{"id": "m", "host": "mac"}, {"id": 7, "host": "mac"}],
+        ):
             with self.subTest(models=models):
                 self.assertFalse(self.row(models=models)["modelsComplete"])
         row = self.row(models=[{"id": f"model-{i}", "host": "mac"} for i in range(33)])
         self.assertEqual((len(row["models"]), row["modelsComplete"]), (32, False))
 
     def test_duplicates_keep_the_first_occurrence(self):
-        row = self.row(models=[{"id": "same", "host": "mac", "loadedState": "inactive"},
-                               {"id": "same", "host": "mac", "loadedState": "loaded"}])
+        row = self.row(
+            models=[
+                {"id": "same", "host": "mac", "loadedState": "inactive"},
+                {"id": "same", "host": "mac", "loadedState": "loaded"},
+            ]
+        )
         self.assertEqual(row["models"], [{"id": "same", "loadedState": "inactive", "activity": "unknown"}])
         self.assertFalse(row["modelsComplete"])
 
@@ -940,9 +1234,20 @@ class LaneConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "windows-llm-pipeline"
             path.mkdir()
-            (path / "config.json").write_text(json.dumps({"runtime": {"lane_layout": {"name": "L"}, "lanes": {
-                "fast": {"port": 1235, "alias": "a", "device": "CUDA0"},
-                "deep": {"port": 1234, "alias": "b", "device": "none"}}}}), encoding="utf-8-sig")
+            (path / "config.json").write_text(
+                json.dumps(
+                    {
+                        "runtime": {
+                            "lane_layout": {"name": "L"},
+                            "lanes": {
+                                "fast": {"port": 1235, "alias": "a", "device": "CUDA0"},
+                                "deep": {"port": 1234, "alias": "b", "device": "none"},
+                            },
+                        }
+                    }
+                ),
+                encoding="utf-8-sig",
+            )
             specs, source = probes.lane_specs(Path(tmp))
         self.assertEqual([(s["id"], s["port"], s["alias"]) for s in specs], [("fast", 1235, "a"), ("deep", 1234, "b")])
         self.assertEqual(source["state"], "live")
@@ -953,7 +1258,9 @@ class LaneConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "windows-llm-pipeline"
             path.mkdir()
-            (path / "config.json").write_text(json.dumps({"runtime": {"lanes": {"fast": {"port": 1235, "alias": "a"}}}}))
+            (path / "config.json").write_text(
+                json.dumps({"runtime": {"lanes": {"fast": {"port": 1235, "alias": "a"}}}})
+            )
             specs, source = probes.lane_specs(Path(tmp))
         self.assertEqual([s["id"] for s in specs], ["fast", "deep"])
         self.assertTrue(specs[1]["undeclared"])
@@ -973,8 +1280,10 @@ class LaneConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.write_lanes(tmp, {"fast": {"port": 1235, "alias": "a"}, "deep": {"port": 1235, "alias": "b"}})
             specs, source = probes.lane_specs(Path(tmp))
-        self.assertEqual([(s["id"], s["port"], s["undeclared"], s["configReason"]) for s in specs],
-                         [("fast", None, True, "ambiguous"), ("deep", None, True, "ambiguous")])
+        self.assertEqual(
+            [(s["id"], s["port"], s["undeclared"], s["configReason"]) for s in specs],
+            [("fast", None, True, "ambiguous"), ("deep", None, True, "ambiguous")],
+        )
         self.assertEqual(source["state"], "error")
         self.assertIn("fast, deep lane port or alias declared more than once", source["detail"])
         # Neither declared value is carried forward, so nothing can be probed or attributed by it.
@@ -983,14 +1292,17 @@ class LaneConfig(unittest.TestCase):
         calls = []
         lanes = [probes.probe_lane(spec, lambda *args: calls.append(args) or fetch(*args)) for spec in specs]
         self.assertEqual(calls, [])
-        self.assertEqual([(l["status"], l["port"], l["endpoint"], l["configReason"]) for l in lanes],
-                         [("undeclared", None, None, "ambiguous")] * 2)
+        self.assertEqual(
+            [(l["status"], l["port"], l["endpoint"], l["configReason"]) for l in lanes],
+            [("undeclared", None, None, "ambiguous")] * 2,
+        )
         self.assertTrue(all("more than once" in l["detail"] and "not probed" in l["detail"] for l in lanes))
         self.assertEqual(probes.lanes_health(lanes), "unknown")
         status = probes.pc_status({"observedAt": "2026-10-17T00:00:00Z", "observerVersion": "0.2.0", "lanes": lanes})
         self.assertEqual((status["health"], status["models"]), ("unknown", []))
-        self.assertIn("lane port or alias declared more than once; lane ambiguous, not probed: fast, deep",
-                      status["limitations"])
+        self.assertIn(
+            "lane port or alias declared more than once; lane ambiguous, not probed: fast, deep", status["limitations"]
+        )
         self.assertFalse(any("lanes not configured" in item for item in status["limitations"]))
 
     def test_lanes_sharing_an_alias_are_ambiguous_and_never_probed(self):
@@ -998,8 +1310,10 @@ class LaneConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.write_lanes(tmp, {"fast": {"port": 1235, "alias": "same"}, "deep": {"port": 1234, "alias": "same"}})
             specs, source = probes.lane_specs(Path(tmp))
-        self.assertEqual([(s["id"], s["port"], s["configReason"]) for s in specs],
-                         [("fast", None, "ambiguous"), ("deep", None, "ambiguous")])
+        self.assertEqual(
+            [(s["id"], s["port"], s["configReason"]) for s in specs],
+            [("fast", None, "ambiguous"), ("deep", None, "ambiguous")],
+        )
         self.assertEqual(source["state"], "error")
         self.assertNotIn("same", json.dumps(specs))
 
@@ -1008,20 +1322,33 @@ class LaneConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.write_lanes(tmp, {"fast": {"port": 1235, "alias": "a"}, "deep": {"port": 1235, "alias": 5}})
             specs, source = probes.lane_specs(Path(tmp))
-        self.assertEqual([(s["id"], s["port"], s.get("configReason")) for s in specs],
-                         [("fast", 1235, None), ("deep", None, "missing")])
+        self.assertEqual(
+            [(s["id"], s["port"], s.get("configReason")) for s in specs],
+            [("fast", 1235, None), ("deep", None, "missing")],
+        )
         self.assertIn("deep lane missing or malformed", source["detail"])
         self.assertNotIn("more than once", source["detail"])
         with tempfile.TemporaryDirectory() as tmp:
             self.write_lanes(tmp, {"fast": {"port": 1235, "alias": "a"}, "deep": {"port": 1236, "alias": "b"}})
             specs, source = probes.lane_specs(Path(tmp))
-        self.assertEqual((source["state"], [(s["id"], s["port"]) for s in specs]), ("live", [("fast", 1235), ("deep", 1236)]))
+        self.assertEqual(
+            (source["state"], [(s["id"], s["port"]) for s in specs]), ("live", [("fast", 1235), ("deep", 1236)])
+        )
         self.assertEqual(probes.ambiguous_lane_ids(specs), [])
 
     def test_malformed_shapes_fall_back(self):
         # Codex finding 1: valid JSON with the wrong shape must not raise.
-        for config in ([], {"runtime": []}, {"runtime": {"lanes": []}},
-                       {"runtime": {"lane_layout": "x", "lanes": {"fast": {"port": 1, "alias": "a"}, "deep": {"port": 2, "alias": "b"}}}}):
+        for config in (
+            [],
+            {"runtime": []},
+            {"runtime": {"lanes": []}},
+            {
+                "runtime": {
+                    "lane_layout": "x",
+                    "lanes": {"fast": {"port": 1, "alias": "a"}, "deep": {"port": 2, "alias": "b"}},
+                }
+            },
+        ):
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "windows-llm-pipeline"
                 path.mkdir()
@@ -1031,50 +1358,93 @@ class LaneConfig(unittest.TestCase):
 
     def test_unreadable_config_fails_closed(self):
         specs, source = probes.lane_specs(Path("/nonexistent"))
-        self.assertEqual([(s["id"], s["port"], s.get("undeclared")) for s in specs],
-                         [("fast", None, True), ("deep", None, True)])
+        self.assertEqual(
+            [(s["id"], s["port"], s.get("undeclared")) for s in specs], [("fast", None, True), ("deep", None, True)]
+        )
         self.assertEqual(source["state"], "unavailable")
         self.assertIn("no lane is probed", source["detail"])
         self.assertNotIn("1234", json.dumps([specs, source]))
 
 
 class Memory(unittest.TestCase):
-    def assert_reading(self, available_units, commit_available_units, level, available_percent,
-                       commit_percent, available_reason, commit_reason):
+    def assert_reading(
+        self,
+        available_units,
+        commit_available_units,
+        level,
+        available_percent,
+        commit_percent,
+        available_reason,
+        commit_reason,
+    ):
         from unittest import mock
 
-        unit = 2 ** 20
-        status = mock.Mock(return_value={"totalPhys": 10000 * unit, "availPhys": available_units * unit,
-                                         "commitLimit": 10000 * unit, "commitAvail": commit_available_units * unit})
+        unit = 2**20
+        status = mock.Mock(
+            return_value={
+                "totalPhys": 10000 * unit,
+                "availPhys": available_units * unit,
+                "commitLimit": 10000 * unit,
+                "commitAvail": commit_available_units * unit,
+            }
+        )
         rows = [{"label": "fixture.exe", "residentBytes": unit, "processCount": 1, "gpuAllocBytes": None}]
         consumers = mock.Mock(return_value=rows)
         block, source = probes.memory_block(status_fn=status, consumers_fn=consumers)
         # Publication remains rounded even when the raw reading changes the level.
-        self.assertEqual(set(block), {"level", "availablePercent", "totalBytes", "availableBytes", "commitPercent",
-                                      "swapUsedBytes", "compressedBytes", "gpuAllocBytes", "consumers", "consumersKnown",
-                                      "suggestions", "reasons", "paused"})
+        self.assertEqual(
+            set(block),
+            {
+                "level",
+                "availablePercent",
+                "totalBytes",
+                "availableBytes",
+                "commitPercent",
+                "swapUsedBytes",
+                "compressedBytes",
+                "gpuAllocBytes",
+                "consumers",
+                "consumersKnown",
+                "suggestions",
+                "reasons",
+                "paused",
+            },
+        )
         self.assertEqual(block["availablePercent"], available_percent)
         self.assertEqual(block["commitPercent"], commit_percent)
         self.assertEqual((block["totalBytes"], block["availableBytes"]), (10000 * unit, available_units * unit))
-        self.assertEqual(block["reasons"], [f"{available_reason}% of 10 GB RAM available",
-                                           f"commit charge {commit_reason}% of limit"])
-        self.assertEqual((block["swapUsedBytes"], block["compressedBytes"], block["gpuAllocBytes"], block["paused"]),
-                         (None, None, None, []))
+        self.assertEqual(
+            block["reasons"],
+            [f"{available_reason}% of 10 GB RAM available", f"commit charge {commit_reason}% of limit"],
+        )
+        self.assertEqual(
+            (block["swapUsedBytes"], block["compressedBytes"], block["gpuAllocBytes"], block["paused"]),
+            (None, None, None, []),
+        )
         self.assertEqual(source["state"], "live")
         status.assert_called_once_with()
         self.assertEqual(block["level"], level)
-        self.assertEqual(block["suggestions"], ["Close apps you are not using before loading another model"]
-                         if level in ("tight", "critical") else [])
+        self.assertEqual(
+            block["suggestions"],
+            ["Close apps you are not using before loading another model"] if level in ("tight", "critical") else [],
+        )
         self.assertEqual(block["consumers"], rows if level != "ok" else [])
         self.assertEqual(consumers.call_count, int(level != "ok"))
 
     def test_physical_thresholds_classify_raw_readings_and_preserve_rounded_publication(self):
         # Below and at 20, 12, 6 percent, then ordinary readings exercising one decimal place.
-        cases = ((1996, "watch", 20.0, "20"), (2000, "ok", 20.0, "20"),
-                 (1196, "tight", 12.0, "12"), (1200, "watch", 12.0, "12"),
-                 (596, "critical", 6.0, "6"), (600, "tight", 6.0, "6"),
-                 (3012, "ok", 30.1, "30"), (1513, "watch", 15.1, "15"),
-                 (812, "tight", 8.1, "8"), (312, "critical", 3.1, "3"))
+        cases = (
+            (1996, "watch", 20.0, "20"),
+            (2000, "ok", 20.0, "20"),
+            (1196, "tight", 12.0, "12"),
+            (1200, "watch", 12.0, "12"),
+            (596, "critical", 6.0, "6"),
+            (600, "tight", 6.0, "6"),
+            (3012, "ok", 30.1, "30"),
+            (1513, "watch", 15.1, "15"),
+            (812, "tight", 8.1, "8"),
+            (312, "critical", 3.1, "3"),
+        )
         for available, level, display, reason in cases:
             with self.subTest(raw_available_percent=available / 100):
                 self.assert_reading(available, 2500, level, display, 75.0, reason, "75")
@@ -1092,11 +1462,19 @@ class Memory(unittest.TestCase):
         self.assertEqual(probes.memory_level(50, 97), "tight")
 
     def test_block(self):
-        gib = 2 ** 30
-        block, source = probes.memory_block(lambda: {"totalPhys": 64 * gib, "availPhys": 4 * gib,
-                                                     "commitLimit": 80 * gib, "commitAvail": 20 * gib},
-                                            lambda: [{"label": "llama-server.exe", "residentBytes": 30 * gib,
-                                                      "processCount": 2, "gpuAllocBytes": None, "lane": True}])
+        gib = 2**30
+        block, source = probes.memory_block(
+            lambda: {"totalPhys": 64 * gib, "availPhys": 4 * gib, "commitLimit": 80 * gib, "commitAvail": 20 * gib},
+            lambda: [
+                {
+                    "label": "llama-server.exe",
+                    "residentBytes": 30 * gib,
+                    "processCount": 2,
+                    "gpuAllocBytes": None,
+                    "lane": True,
+                }
+            ],
+        )
         self.assertEqual(block["level"], "tight")
         self.assertEqual(block["availablePercent"], 6.2)
         self.assertEqual(block["consumers"][0]["label"], "Local LLM server")
@@ -1105,6 +1483,7 @@ class Memory(unittest.TestCase):
     def test_unreadable(self):
         def broken():
             raise OSError("no")
+
         block, source = probes.memory_block(broken)
         self.assertEqual(block["level"], "unknown")
         self.assertEqual(source["state"], "unavailable")
@@ -1129,6 +1508,7 @@ class Gpu(unittest.TestCase):
     def test_runner_failure_is_a_source_not_a_crash(self):
         def runner(*_):
             raise RuntimeError("exit 9")
+
         gpus, source = probes.nvidia_gpus(runner)
         self.assertEqual((gpus, source["state"]), ([], "error"))
 
@@ -1235,20 +1615,29 @@ class ConfiguredMacName(unittest.TestCase):
         return helper(self.root)
 
     def test_hostname_wins_over_mdns_without_depending_on_probe_configuration(self):
-        self.assertEqual(self.name({"mac": {"hostname": "Configured-Mac", "mdns": "different.local",
-                                              "ips": None, "lm_studio_port": []}}), "Configured-Mac")
+        self.assertEqual(
+            self.name(
+                {"mac": {"hostname": "Configured-Mac", "mdns": "different.local", "ips": None, "lm_studio_port": []}}
+            ),
+            "Configured-Mac",
+        )
 
     def test_mdns_is_used_when_hostname_is_missing_or_invalid(self):
         for hostname in (None, "", " ", True, [], "bad/name", "bad..name"):
             with self.subTest(hostname=hostname):
-                self.assertEqual(self.name({"mac": {"hostname": hostname, "mdns": "Configured-Mac.local"}}),
-                                 "Configured-Mac.local")
+                self.assertEqual(
+                    self.name({"mac": {"hostname": hostname, "mdns": "Configured-Mac.local"}}), "Configured-Mac.local"
+                )
         self.assertEqual(self.name({"mac": {"mdns": "Configured-Mac.local"}}), "Configured-Mac.local")
 
     def test_case_domain_and_trailing_dns_dot_preserve_the_configured_identity(self):
         for field in ("hostname", "mdns"):
-            for value in ("Configured-Mac", "CONFIGURED-MAC.local", "Configured-Mac.EXAMPLE.local.",
-                          "  Configured-Mac.local  "):
+            for value in (
+                "Configured-Mac",
+                "CONFIGURED-MAC.local",
+                "Configured-Mac.EXAMPLE.local.",
+                "  Configured-Mac.local  ",
+            ):
                 with self.subTest(field=field, value=value):
                     name = self.name({"mac": {field: value}})
                     self.assertEqual(name, value.strip())
@@ -1259,8 +1648,23 @@ class ConfiguredMacName(unittest.TestCase):
         for value in shapes:
             with self.subTest(config=value):
                 self.assertIsNone(self.name(value))
-        names = (None, False, [], {}, "", " ", ".", ".mac", "mac..local", "mac/name", "mac:1234",
-                 "mac\n.local", "mac\x00.local", "x" * 64, ".".join(["x" * 63] * 5))
+        names = (
+            None,
+            False,
+            [],
+            {},
+            "",
+            " ",
+            ".",
+            ".mac",
+            "mac..local",
+            "mac/name",
+            "mac:1234",
+            "mac\n.local",
+            "mac\x00.local",
+            "x" * 64,
+            ".".join(["x" * 63] * 5),
+        )
         for field in ("hostname", "mdns"):
             for index, value in enumerate(names):
                 with self.subTest(field=field, name_case=index):
@@ -1280,37 +1684,86 @@ class PCPresenceModels(unittest.TestCase):
     def snapshot(self):
         import datetime as dt
 
-        return {"sampledAt": self.NOW,
-                "observedAt": dt.datetime.fromtimestamp(self.NOW, dt.timezone.utc).isoformat(),
-                "observerVersion": "test", "dashboardPort": 8767,
-                "lanes": [{"id": "fast", "port": 1235, "expectedModel": "openai/gpt-oss-20b",
-                           "status": "busy", "phase": "decoding", "slotsBusy": 1, "slotsTotal": 2,
-                           "servedModel": r"C:\private\models\gpt-oss-20b.gguf", "liveTokensPerSecond": 12.5},
-                          {"id": "deep", "port": 1234, "expectedModel": "qwen3.8-27b",
-                           "status": "idle", "phase": "idle", "slotsBusy": 0, "slotsTotal": 2,
-                           "servedModel": "/private/models/qwen.gguf", "liveTokensPerSecond": 0}]}
+        return {
+            "sampledAt": self.NOW,
+            "observedAt": dt.datetime.fromtimestamp(self.NOW, dt.timezone.utc).isoformat(),
+            "observerVersion": "test",
+            "dashboardPort": 8767,
+            "lanes": [
+                {
+                    "id": "fast",
+                    "port": 1235,
+                    "expectedModel": "openai/gpt-oss-20b",
+                    "status": "busy",
+                    "phase": "decoding",
+                    "slotsBusy": 1,
+                    "slotsTotal": 2,
+                    "servedModel": r"C:\private\models\gpt-oss-20b.gguf",
+                    "liveTokensPerSecond": 12.5,
+                },
+                {
+                    "id": "deep",
+                    "port": 1234,
+                    "expectedModel": "qwen3.8-27b",
+                    "status": "idle",
+                    "phase": "idle",
+                    "slotsBusy": 0,
+                    "slotsTotal": 2,
+                    "servedModel": "/private/models/qwen.gguf",
+                    "liveTokensPerSecond": 0,
+                },
+            ],
+        }
 
     def mixed_snapshot(self, count):
         snapshot = self.snapshot()
         template = snapshot["lanes"][0]
         loaded = {1, 5, count - 2, count - 1}
-        snapshot["lanes"] = [{**template, "id": f"lane-{index:02d}", "port": 2000 + index,
-                              "expectedModel": f"model-{index:02d}", "servedModel": f"model-{index:02d}",
-                              "status": "idle" if index in loaded else "stale", "phase": "idle",
-                              "slotsBusy": 0, "liveTokensPerSecond": 0 if index in loaded else None}
-                             for index in range(count)]
+        snapshot["lanes"] = [
+            {
+                **template,
+                "id": f"lane-{index:02d}",
+                "port": 2000 + index,
+                "expectedModel": f"model-{index:02d}",
+                "servedModel": f"model-{index:02d}",
+                "status": "idle" if index in loaded else "stale",
+                "phase": "idle",
+                "slotsBusy": 0,
+                "liveTokensPerSecond": 0 if index in loaded else None,
+            }
+            for index in range(count)
+        ]
         return snapshot
 
     def test_presence_total_counts_both_required_model_rows(self):
         presence = probes.peer_presence(self.snapshot(), "test-pc")
-        self.assertEqual(presence["models"], [
-            {"id": "gpt-oss-20b", "aliases": ["openai/gpt-oss-20b"], "loadedState": "loaded",
-             "activity": "decoding", "slotsBusy": 1, "slotsTotal": 2, "lane": "fast",
-             "servedModel": "gpt-oss-20b.gguf", "liveTokensPerSecond": 12.5},
-            {"id": "Qwen3.8-27B Q4_K_M", "aliases": ["qwen3.8-27b"], "loadedState": "loaded",
-             "activity": "idle", "slotsBusy": 0, "slotsTotal": 2, "lane": "deep",
-             "servedModel": "qwen.gguf", "liveTokensPerSecond": 0},
-        ])
+        self.assertEqual(
+            presence["models"],
+            [
+                {
+                    "id": "gpt-oss-20b",
+                    "aliases": ["openai/gpt-oss-20b"],
+                    "loadedState": "loaded",
+                    "activity": "decoding",
+                    "slotsBusy": 1,
+                    "slotsTotal": 2,
+                    "lane": "fast",
+                    "servedModel": "gpt-oss-20b.gguf",
+                    "liveTokensPerSecond": 12.5,
+                },
+                {
+                    "id": "Qwen3.8-27B Q4_K_M",
+                    "aliases": ["qwen3.8-27b"],
+                    "loadedState": "loaded",
+                    "activity": "idle",
+                    "slotsBusy": 0,
+                    "slotsTotal": 2,
+                    "lane": "deep",
+                    "servedModel": "qwen.gguf",
+                    "liveTokensPerSecond": 0,
+                },
+            ],
+        )
         self.assertIs(type(presence.get("modelsTotal")), int)
         self.assertEqual(presence["modelsTotal"], 2)
 
@@ -1320,8 +1773,7 @@ class PCPresenceModels(unittest.TestCase):
                 snapshot = self.snapshot()
                 snapshot["lanes"][0]["status"] = state
                 presence = probes.peer_presence(snapshot, "test-pc")
-                self.assertEqual([row["id"] for row in presence["models"]],
-                                 ["gpt-oss-20b", "Qwen3.8-27B Q4_K_M"])
+                self.assertEqual([row["id"] for row in presence["models"]], ["gpt-oss-20b", "Qwen3.8-27B Q4_K_M"])
                 self.assertEqual([row["loadedState"] for row in presence["models"]], ["unknown", "loaded"])
                 self.assertEqual([row["activity"] for row in presence["models"]], ["unknown", "idle"])
                 self.assertIs(type(presence.get("modelsTotal")), int)
@@ -1329,8 +1781,9 @@ class PCPresenceModels(unittest.TestCase):
         for count in (31, 32):
             with self.subTest(count=count):
                 presence = probes.peer_presence(self.mixed_snapshot(count), "test-pc")
-                self.assertEqual([row["id"] for row in presence["models"]],
-                                 [f"model-{index:02d}" for index in range(count)])
+                self.assertEqual(
+                    [row["id"] for row in presence["models"]], [f"model-{index:02d}" for index in range(count)]
+                )
                 self.assertEqual(presence["models"][0]["loadedState"], "unknown")
                 self.assertIs(type(presence.get("modelsTotal")), int)
                 self.assertEqual(presence["modelsTotal"], count)
@@ -1346,12 +1799,13 @@ class PCPresenceModels(unittest.TestCase):
                 self.assertEqual(len(presence["models"]), 32)
                 loaded = [1, 5, count - 2, count - 1]
                 retained = loaded + [index for index in range(count) if index not in loaded][:28]
-                self.assertEqual([row["id"] for row in presence["models"]],
-                                 [f"model-{index:02d}" for index in retained])
-                self.assertEqual([row["loadedState"] for row in presence["models"]],
-                                 ["loaded"] * 4 + ["unknown"] * 28)
-                self.assertEqual([row["lane"] for row in presence["models"]],
-                                 [f"lane-{index:02d}" for index in retained])
+                self.assertEqual(
+                    [row["id"] for row in presence["models"]], [f"model-{index:02d}" for index in retained]
+                )
+                self.assertEqual([row["loadedState"] for row in presence["models"]], ["loaded"] * 4 + ["unknown"] * 28)
+                self.assertEqual(
+                    [row["lane"] for row in presence["models"]], [f"lane-{index:02d}" for index in retained]
+                )
                 self.assertIs(type(presence.get("modelsTotal")), int)
                 self.assertEqual(presence["modelsTotal"], count)
                 self.assertLessEqual(len(json.dumps(presence, allow_nan=False).encode("utf-8")), probes.PEER_MAX_BYTES)
@@ -1399,11 +1853,19 @@ class PCPresenceModels(unittest.TestCase):
         presence = probes.peer_presence(snapshot, "test-pc")
         self.assertEqual(presence["observedAt"], status["observedAt"])
         self.assertEqual(presence["observedUnix"], snapshot["sampledAt"])
-        self.assertEqual([row["id"] for row in presence["models"]],
-                         ["gpt-oss-20b", "Qwen3.8-27B Q4_K_M"])
+        self.assertEqual([row["id"] for row in presence["models"]], ["gpt-oss-20b", "Qwen3.8-27B Q4_K_M"])
         for row, status_row in zip(presence["models"], status["models"]):
-            for key in ("id", "aliases", "loadedState", "activity", "slotsBusy", "slotsTotal",
-                        "lane", "servedModel", "liveTokensPerSecond"):
+            for key in (
+                "id",
+                "aliases",
+                "loadedState",
+                "activity",
+                "slotsBusy",
+                "slotsTotal",
+                "lane",
+                "servedModel",
+                "liveTokensPerSecond",
+            ):
                 with self.subTest(model=row["id"], key=key):
                     self.assertIn(key, row)
                     self.assertEqual(row[key], status_row[key])
@@ -1414,10 +1876,8 @@ class PCPresenceModels(unittest.TestCase):
 
     def test_presence_omits_invalid_optional_model_details(self):
         bad_text = (None, True, 4, [], {}, "", "fast\n", "fast\x00")
-        bad_rates = (None, True, False, "12.5", [], {}, -0.01, float("nan"),
-                     float("inf"), -float("inf"), 10 ** 1000)
-        for key, values in (("id", bad_text), ("servedModel", bad_text),
-                            ("liveTokensPerSecond", bad_rates)):
+        bad_rates = (None, True, False, "12.5", [], {}, -0.01, float("nan"), float("inf"), -float("inf"), 10**1000)
+        for key, values in (("id", bad_text), ("servedModel", bad_text), ("liveTokensPerSecond", bad_rates)):
             for value in values:
                 with self.subTest(key=key, value_type=type(value).__name__, value=repr(value)[:80]):
                     snapshot = self.snapshot()
@@ -1455,35 +1915,72 @@ class PCPresenceModels(unittest.TestCase):
 
 class PCStatusComponents(unittest.TestCase):
     def publish(self, *components):
-        snapshot = {"observedAt": "2023-11-14T22:13:20Z", "observerVersion": "test",
-                    "lanes": [{"id": "fast", "expectedModel": "openai/gpt-oss-20b", "status": "idle"},
-                              {"id": "deep", "expectedModel": "qwen3.8-27b", "status": "busy"}]}
+        snapshot = {
+            "observedAt": "2023-11-14T22:13:20Z",
+            "observerVersion": "test",
+            "lanes": [
+                {"id": "fast", "expectedModel": "openai/gpt-oss-20b", "status": "idle"},
+                {"id": "deep", "expectedModel": "qwen3.8-27b", "status": "busy"},
+            ],
+        }
         baseline = probes.pc_status(snapshot)
         out = probes.pc_status({**snapshot, "components": list(components)})
         probes.validate_status(out)
-        self.assertEqual({k: v for k, v in out.items() if k != "components"},
-                         {k: v for k, v in baseline.items() if k != "components"})
+        self.assertEqual(
+            {k: v for k, v in out.items() if k != "components"},
+            {k: v for k, v in baseline.items() if k != "components"},
+        )
         return out
 
     def test_known_components_keep_peer_fields_and_legacy_reader_fields(self):
-        nisi = {"id": "nisi", "label": "Nisi gate", "state": "ready", "detail": "pins verified",
-                "authorModel": "private-extra", "secretPath": "do not publish"}
-        jev = {"id": "jev", "label": "Jev", "state": "unknown", "detail": "no passive record",
-               "lastJudgedAgeSeconds": 12.5, "prompt": "do not publish"}
+        nisi = {
+            "id": "nisi",
+            "label": "Nisi gate",
+            "state": "ready",
+            "detail": "pins verified",
+            "authorModel": "private-extra",
+            "secretPath": "do not publish",
+        }
+        jev = {
+            "id": "jev",
+            "label": "Jev",
+            "state": "unknown",
+            "detail": "no passive record",
+            "lastJudgedAgeSeconds": 12.5,
+            "prompt": "do not publish",
+        }
         out = self.publish(nisi, jev)
-        self.assertEqual(out["components"], [
-            {"id": "nisi", "label": "Nisi gate", "state": "ready", "detail": "pins verified",
-             "name": "Nisi gate", "status": "ready"},
-            {"id": "jev", "label": "Jev", "state": "unknown", "detail": "no passive record",
-             "lastJudgedAgeSeconds": 12.5, "name": "Jev", "status": "unknown"}])
+        self.assertEqual(
+            out["components"],
+            [
+                {
+                    "id": "nisi",
+                    "label": "Nisi gate",
+                    "state": "ready",
+                    "detail": "pins verified",
+                    "name": "Nisi gate",
+                    "status": "ready",
+                },
+                {
+                    "id": "jev",
+                    "label": "Jev",
+                    "state": "unknown",
+                    "detail": "no passive record",
+                    "lastJudgedAgeSeconds": 12.5,
+                    "name": "Jev",
+                    "status": "unknown",
+                },
+            ],
+        )
         self.assertLessEqual(len(json.dumps(out, allow_nan=False).encode("utf-8")), probes.STATUS_MAX_BYTES)
         self.assertEqual(nisi["secretPath"], "do not publish")  # publishing does not mutate its snapshot
 
     def test_canonical_text_removes_controls_then_caps_without_changing_legacy_fields(self):
         text = "\x00\n" + "a\t" * 130 + "\x7f\x85"
         row = self.publish({"id": "nisi", "label": text, "state": text, "detail": text})["components"][0]
-        self.assertEqual({k: row[k] for k in ("label", "state", "detail")},
-                         {k: "a" * 128 for k in ("label", "state", "detail")})
+        self.assertEqual(
+            {k: row[k] for k in ("label", "state", "detail")}, {k: "a" * 128 for k in ("label", "state", "detail")}
+        )
         self.assertEqual((row["name"], row["status"]), (text, text))
         row = self.publish({"id": "jev", "label": "Jev", "state": "unknown", "detail": "caf\u00e9"})["components"][0]
         self.assertEqual(row["detail"], "caf\u00e9")
@@ -1493,16 +1990,14 @@ class PCStatusComponents(unittest.TestCase):
             with self.subTest(value=value):
                 row = self.publish({"id": "jev", "label": value, "state": value, "detail": value})["components"][0]
                 self.assertEqual(row, {"id": "jev", "name": value, "status": value})
-        self.assertEqual(self.publish({"id": "nisi"})["components"],
-                         [{"id": "nisi", "name": None, "status": None}])
+        self.assertEqual(self.publish({"id": "nisi"})["components"], [{"id": "nisi", "name": None, "status": None}])
 
     def test_judgment_age_requires_a_finite_nonnegative_number_and_preserves_zero(self):
         for age in (0, -0.0, 12.5, 10**13, 1e300, sys.float_info.max):
             with self.subTest(age=age):
                 row = self.publish({"id": "jev", "lastJudgedAgeSeconds": age})["components"][0]
                 self.assertEqual(row["lastJudgedAgeSeconds"], age)
-        for age in (None, True, False, -0.001, float("nan"), float("inf"), -float("inf"),
-                    "12", [], {}, 10**400):
+        for age in (None, True, False, -0.001, float("nan"), float("inf"), -float("inf"), "12", [], {}, 10**400):
             with self.subTest(age_type=type(age).__name__):
                 row = self.publish({"id": "jev", "lastJudgedAgeSeconds": age})["components"][0]
                 self.assertNotIn("lastJudgedAgeSeconds", row)
@@ -1510,17 +2005,26 @@ class PCStatusComponents(unittest.TestCase):
     def test_other_or_missing_ids_keep_exactly_the_existing_reader_shape(self):
         for component_id in ("other", "NISI", "", None, True, [], {}):
             with self.subTest(component_id=component_id):
-                component = {"id": component_id, "label": "original\nlabel", "state": ["unknown"],
-                             "detail": "not exported", "lastJudgedAgeSeconds": 4}
-                self.assertEqual(self.publish(component)["components"],
-                                 [{"name": "original\nlabel", "status": ["unknown"]}])
-        self.assertEqual(self.publish({"label": "Jev", "state": "unknown"})["components"],
-                         [{"name": "Jev", "status": "unknown"}])
+                component = {
+                    "id": component_id,
+                    "label": "original\nlabel",
+                    "state": ["unknown"],
+                    "detail": "not exported",
+                    "lastJudgedAgeSeconds": 4,
+                }
+                self.assertEqual(
+                    self.publish(component)["components"], [{"name": "original\nlabel", "status": ["unknown"]}]
+                )
+        self.assertEqual(
+            self.publish({"label": "Jev", "state": "unknown"})["components"], [{"name": "Jev", "status": "unknown"}]
+        )
 
     def test_malformed_component_rows_cannot_drop_the_status_sample(self):
         out = self.publish(None, True, [], "nisi", {"id": "nisi", "label": "Nisi gate", "state": "ready"})
-        self.assertEqual(out["components"],
-                         [{"id": "nisi", "label": "Nisi gate", "state": "ready", "name": "Nisi gate", "status": "ready"}])
+        self.assertEqual(
+            out["components"],
+            [{"id": "nisi", "label": "Nisi gate", "state": "ready", "name": "Nisi gate", "status": "ready"}],
+        )
         for malformed in (True, 123, "nisi", {"id": "nisi"}):
             with self.subTest(container=malformed):
                 self.assertEqual(probes.pc_status({"components": malformed})["components"], [])
@@ -1530,12 +2034,31 @@ class PCStatusLimitations(unittest.TestCase):
     NOW = 1700000000.0
 
     def status(self, peer=Ellipsis, mismatch=False, sampled_at=1700000000.0):
-        data = {"observedAt": "2023-11-14T22:13:20Z", "sampledAt": sampled_at, "observerVersion": "test",
-                "lanes": [{"id": "fast", "expectedModel": "openai/gpt-oss-20b", "port": 1235,
-                           "status": "idle", "phase": "idle", "slotsBusy": 0, "slotsTotal": 2},
-                          {"id": "deep", "expectedModel": "qwen3.8-27b", "port": 1236,
-                           "status": "identity_mismatch" if mismatch else "busy", "phase": "generating",
-                           "slotsBusy": 1, "slotsTotal": 2}]}
+        data = {
+            "observedAt": "2023-11-14T22:13:20Z",
+            "sampledAt": sampled_at,
+            "observerVersion": "test",
+            "lanes": [
+                {
+                    "id": "fast",
+                    "expectedModel": "openai/gpt-oss-20b",
+                    "port": 1235,
+                    "status": "idle",
+                    "phase": "idle",
+                    "slotsBusy": 0,
+                    "slotsTotal": 2,
+                },
+                {
+                    "id": "deep",
+                    "expectedModel": "qwen3.8-27b",
+                    "port": 1236,
+                    "status": "identity_mismatch" if mismatch else "busy",
+                    "phase": "generating",
+                    "slotsBusy": 1,
+                    "slotsTotal": 2,
+                },
+            ],
+        }
         if peer is not Ellipsis:
             data["macPeer"] = peer
         status = probes.pc_status(data)
@@ -1543,12 +2066,28 @@ class PCStatusLimitations(unittest.TestCase):
         self.assertEqual((status["schemaVersion"], status["host"]), (1, "windows"))
         self.assertEqual([m["id"] for m in status["models"]], ["gpt-oss-20b", "Qwen3.8-27B Q4_K_M"])
         self.assertEqual([m["aliases"] for m in status["models"]], [["openai/gpt-oss-20b"], ["qwen3.8-27b"]])
-        self.assertEqual([m["loadedState"] for m in status["models"]],
-                         ["loaded", "unknown" if mismatch else "loaded"])
+        self.assertEqual([m["loadedState"] for m in status["models"]], ["loaded", "unknown" if mismatch else "loaded"])
         self.assertEqual(status["observedAt"], data["observedAt"])
-        self.assertEqual(set(status), {"schemaVersion", "observedAt", "host", "producer", "health", "tasks",
-                                      "models", "modelsComplete", "gpus", "adapters", "memory", "routeQueue", "components", "limitations",
-                                      "handsOff"})
+        self.assertEqual(
+            set(status),
+            {
+                "schemaVersion",
+                "observedAt",
+                "host",
+                "producer",
+                "health",
+                "tasks",
+                "models",
+                "modelsComplete",
+                "gpus",
+                "adapters",
+                "memory",
+                "routeQueue",
+                "components",
+                "limitations",
+                "handsOff",
+            },
+        )
         self.assertLessEqual(len(status["limitations"]), 3)
         for limitation in status["limitations"]:
             self.assertIsInstance(limitation, str)
@@ -1562,31 +2101,62 @@ class PCStatusLimitations(unittest.TestCase):
                 self.assertEqual(self.status({"state": "linked", **extra})["limitations"], [])
 
     def test_no_lan_wording_survives(self):
-        for peer in (Ellipsis, None, {}, {"state": "reachable"}, {"state": "unreachable", "reason": "refused"},
-                     {"state": "unknown", "reason": "no-report"}, {"state": "unknown", "reason": "stale"}):
+        for peer in (
+            Ellipsis,
+            None,
+            {},
+            {"state": "reachable"},
+            {"state": "unreachable", "reason": "refused"},
+            {"state": "unknown", "reason": "no-report"},
+            {"state": "unknown", "reason": "stale"},
+        ):
             with self.subTest(peer=peer):
                 limitations = self.status(peer)["limitations"]
                 self.assertNotIn("LAN", " ".join(limitations))
                 self.assertNotIn("LM Studio", " ".join(limitations))
 
     def test_missing_stale_and_malformed_mac_evidence_is_unknown(self):
-        for peer in (Ellipsis, None, {}, {"state": "unknown"}, {"state": "unknown", "reason": "no-report"},
-                     {"state": "unknown", "reason": "stale"}, {"state": "reachable"}, [], ["linked"], "linked", True,
-                     {"state": ["linked"]}, {"state": {"value": "linked"}}):
+        for peer in (
+            Ellipsis,
+            None,
+            {},
+            {"state": "unknown"},
+            {"state": "unknown", "reason": "no-report"},
+            {"state": "unknown", "reason": "stale"},
+            {"state": "reachable"},
+            [],
+            ["linked"],
+            "linked",
+            True,
+            {"state": ["linked"]},
+            {"state": {"value": "linked"}},
+        ):
             with self.subTest(peer=peer):
-                self.assertEqual(self.status(peer)["limitations"], ["mac presence on SharedChami not fresh; Mac state unknown"])
+                self.assertEqual(
+                    self.status(peer)["limitations"], ["mac presence on SharedChami not fresh; Mac state unknown"]
+                )
 
     def test_an_unconfigured_mac_is_named_as_such(self):
-        self.assertEqual(self.status({"state": "unknown", "reason": "unconfigured"})["limitations"],
-                         ["no Mac configured in hosts.json; Mac reports not attributed"])
+        self.assertEqual(
+            self.status({"state": "unknown", "reason": "unconfigured"})["limitations"],
+            ["no Mac configured in hosts.json; Mac reports not attributed"],
+        )
 
     def test_identity_mismatch_and_pair_owned_lanes_are_listed_first(self):
         status = self.status({"state": "unknown", "reason": "stale"}, mismatch=True)
-        self.assertEqual(status["limitations"], ["lane identity mismatch: deep",
-                                                "mac presence on SharedChami not fresh; Mac state unknown"])
-        data = {"observedAt": "2023-11-14T22:13:20Z", "observerVersion": "test", "macPeer": {"state": "linked"},
-                "lanes": [{"id": "fast", "expectedModel": "openai/gpt-oss-20b", "status": "idle", "phase": "idle"},
-                          {"id": "deep", "expectedModel": "qwen3.8-27b", "status": "not_agiw"}]}
+        self.assertEqual(
+            status["limitations"],
+            ["lane identity mismatch: deep", "mac presence on SharedChami not fresh; Mac state unknown"],
+        )
+        data = {
+            "observedAt": "2023-11-14T22:13:20Z",
+            "observerVersion": "test",
+            "macPeer": {"state": "linked"},
+            "lanes": [
+                {"id": "fast", "expectedModel": "openai/gpt-oss-20b", "status": "idle", "phase": "idle"},
+                {"id": "deep", "expectedModel": "qwen3.8-27b", "status": "not_agiw"},
+            ],
+        }
         out = probes.pc_status(data)
         self.assertEqual(out["limitations"], ["lane port held by NVIDIA PAIR, not counted: deep"])
         self.assertEqual([m["loadedState"] for m in out["models"]], ["loaded", "unknown"])
@@ -1595,7 +2165,10 @@ class PCStatusLimitations(unittest.TestCase):
 
 class Nisi(unittest.TestCase):
     def lanes(self, fast, deep):
-        return [{"id": "fast", "status": fast, "expectedModel": "gpt"}, {"id": "deep", "status": deep, "expectedModel": "qwen"}]
+        return [
+            {"id": "fast", "status": fast, "expectedModel": "gpt"},
+            {"id": "deep", "status": deep, "expectedModel": "qwen"},
+        ]
 
     def test_states(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1606,7 +2179,9 @@ class Nisi(unittest.TestCase):
             ready = probes.nisi_component(self.lanes("idle", "busy"), root)
             self.assertEqual((ready["state"], ready["authorModel"], ready["reviewerModel"]), ("ready", "qwen", "gpt"))
             self.assertEqual(probes.nisi_component(self.lanes("idle", "unreachable"), root)["state"], "unknown")
-            self.assertEqual(probes.nisi_component(self.lanes("identity_mismatch", "idle"), root)["state"], "needs-action")
+            self.assertEqual(
+                probes.nisi_component(self.lanes("identity_mismatch", "idle"), root)["state"], "needs-action"
+            )
 
 
 class Share(unittest.TestCase):

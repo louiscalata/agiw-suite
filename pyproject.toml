@@ -69,8 +69,7 @@ include = ["*.py"]
 [tool.ruff.format]
 # Linting covers these paths. server.py and machine_state.py have exact source-layout assertions in
 # test_setup_page.mjs, test_machines_page.mjs and test_peer_map.mjs (single-quoted route tables, frozenset literal).
-# Windows still has formatter differences tracked in #300.
-exclude = ["server.py", "machine_state.py", "windows/**"]
+exclude = ["server.py", "machine_state.py"]
 quote-style = "double"
 indent-style = "space"
 skip-magic-trailing-comma = false
