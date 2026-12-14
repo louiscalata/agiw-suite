@@ -24,6 +24,7 @@ pub mod mem_guard_watchdog;
 pub mod orchestrator;
 pub mod posix_path;
 pub mod process;
+pub mod py_int;
 pub mod python_str;
 pub mod secret_scan;
 pub mod sha256;

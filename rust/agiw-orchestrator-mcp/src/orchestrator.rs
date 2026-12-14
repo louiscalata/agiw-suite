@@ -4,7 +4,8 @@ use crate::free_pool_lane::{self as lane, PoolRefused};
 use crate::json::{self, Parsed, Value};
 use crate::posix_path;
 use crate::process::{self, Outcome};
-use crate::python_str::{int_from_str, strip, universal_newlines};
+use crate::py_int::PyInt;
+use crate::python_str::{int_digits, strip, universal_newlines};
 use crate::secret_scan::{check_text, contains_secret};
 use crate::sha256;
 use crate::urandom;
@@ -94,39 +95,46 @@ pub fn private_file_write(path: &Path, content: &str) {
 }
 
 // CPython 3.13, Objects/abstract.c: PyObject *PyNumber_Long(PyObject *o)
-fn int_of(value: &Value) -> Result<i128, PoolRefused> {
+fn int_of(value: &Value) -> Result<PyInt, PoolRefused> {
     match value {
-        Value::Null => Err(PoolRefused("TYPEERROR")),
-        Value::Bool(b) => Ok(i128::from(*b)),
+        Value::Null | Value::Array(_) | Value::Object(_) => Err(PoolRefused("TYPEERROR")),
+        Value::Bool(b) => Ok(PyInt::from_i128(i128::from(*b))),
         Value::Integer(lexeme) => {
-            Ok(lexeme
-                .parse::<i128>()
-                .unwrap_or(if lexeme.starts_with('-') {
-                    i128::MIN
-                } else {
-                    i128::MAX
-                }))
+            let (negative, digits) = int_digits(lexeme).expect("JSON integer lexeme");
+            Ok(PyInt::from_digits(negative, &digits))
         }
         Value::Float(f) if f.is_nan() => Err(PoolRefused("VALUEERROR")),
         Value::Float(f) if f.is_infinite() => Err(PoolRefused("OVERFLOWERROR")),
-        Value::Float(f) => Ok(f.trunc() as i128),
-        Value::String(text) => int_from_str(text).ok_or(PoolRefused("VALUEERROR")),
-        Value::Array(_) | Value::Object(_) => Err(PoolRefused("TYPEERROR")),
+        Value::Float(f) => Ok(PyInt::from_f64(*f)),
+        Value::String(text) => match int_digits(text) {
+            Some((negative, digits)) => Ok(PyInt::from_digits(negative, &digits)),
+            None => Err(PoolRefused("VALUEERROR")),
+        },
     }
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: int((row.get("usage") or {}).get("total_tokens") or 0)
-fn row_tokens(row: &Value) -> Result<i128, PoolRefused> {
+fn row_tokens(row: &Value) -> Result<PyInt, PoolRefused> {
     let usage = match row.get("usage") {
         Some(usage) if usage.truthy() => usage,
-        _ => return Ok(0),
+        _ => return Ok(PyInt::from_i128(0)),
     };
     if !matches!(usage, Value::Object(_)) {
         return Err(PoolRefused("ATTRIBUTEERROR"));
     }
     match usage.get("total_tokens") {
         Some(total) if total.truthy() => int_of(total),
-        _ => Ok(0),
+        _ => Ok(PyInt::from_i128(0)),
+    }
+}
+
+// CPython 3.13, Objects/longobject.c: static int long_to_decimal_string_internal(PyObject *aa, ...) _PY_LONG_MAX_STR_DIGITS_THRESHOLD check
+fn exceeds_int_digits(value: &Value) -> bool {
+    match value {
+        Value::Integer(lexeme) => lexeme.trim_start_matches('-').len() > json::INT_MAX_STR_DIGITS,
+        Value::Array(items) => items.iter().any(exceeds_int_digits),
+        Value::Object(pairs) => pairs.iter().any(|(_, item)| exceeds_int_digits(item)),
+        _ => false,
     }
 }
 
@@ -585,17 +593,17 @@ impl Orchestrator {
                 |row| matches!(row.get("at"), Some(Value::String(at)) if at.starts_with(&today)),
             )
             .collect();
-        let mut total_tokens = 0i128;
+        let mut total_tokens = PyInt::from_i128(0);
         let mut billed_calls = 0usize;
-        let mut billed_tokens = 0i128;
+        let mut billed_tokens = PyInt::from_i128(0);
         for row in &today_rows {
-            total_tokens = total_tokens.saturating_add(row_tokens(row)?);
+            total_tokens = total_tokens.add(&row_tokens(row)?);
         }
         for row in &today_rows {
             let payer = row.get("payer");
             if payer.is_some_and(Value::truthy) && payer != Some(&Value::string("openai")) {
                 billed_calls += 1;
-                billed_tokens = billed_tokens.saturating_add(row_tokens(row)?);
+                billed_tokens = billed_tokens.add(&row_tokens(row)?);
             }
         }
         let recent = rows[rows.len().saturating_sub(10)..].to_vec();
@@ -605,9 +613,9 @@ impl Orchestrator {
                 "today",
                 Value::object(vec![
                     ("calls", Value::integer(today_rows.len() as i128)),
-                    ("total_tokens", Value::integer(total_tokens)),
+                    ("total_tokens", Value::Integer(total_tokens.lexeme())),
                     ("billed_calls", Value::integer(billed_calls as i128)),
-                    ("billed_tokens", Value::integer(billed_tokens)),
+                    ("billed_tokens", Value::Integer(billed_tokens.lexeme())),
                 ]),
             ),
             ("pool_today", self.pool_today()?),
@@ -1044,6 +1052,7 @@ Do not execute anything. Request:\n"
             _ => self.task_result(arguments),
         };
         match outcome {
+            Ok(result) if exceeds_int_digits(&result) => tool_error("VALUEERROR"),
             Ok(result) => tool_result(result, false),
             Err(PoolRefused(code)) => tool_error(code),
         }

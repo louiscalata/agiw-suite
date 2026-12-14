@@ -88,16 +88,15 @@ fn int_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r') || (!c.is_ascii() && isspace(c))
 }
 
-// CPython 3.13, Objects/longobject.c: PyObject *PyLong_FromUnicodeObject(PyObject *u, int base)
-pub fn int_from_str(text: &str) -> Option<i128> {
+// CPython 3.13, Objects/longobject.c: PyObject *PyLong_FromUnicodeObject(PyObject *u, int base) as sign and ASCII digits
+pub fn int_digits(text: &str) -> Option<(bool, String)> {
     let body = text.trim_matches(int_space);
     let (negative, digits) = match body.chars().next() {
         Some('-') => (true, &body[1..]),
         Some('+') => (false, &body[1..]),
         _ => (false, body),
     };
-    let mut value: i128 = 0;
-    let mut count = 0usize;
+    let mut ascii = String::new();
     let mut previous_underscore = true;
     for c in digits.chars() {
         if c == '_' {
@@ -109,12 +108,22 @@ pub fn int_from_str(text: &str) -> Option<i128> {
         }
         let digit = decimal_value(c)?;
         previous_underscore = false;
-        count += 1;
-        value = value.saturating_mul(10).saturating_add(i128::from(digit));
+        ascii.push(char::from(b'0' + digit as u8));
     }
-    if count == 0 || previous_underscore || count > crate::json::INT_MAX_STR_DIGITS {
+    if ascii.is_empty() || previous_underscore || ascii.len() > crate::json::INT_MAX_STR_DIGITS {
         return None;
     }
+    Some((negative, ascii))
+}
+
+// CPython 3.13, Objects/longobject.c: PyObject *PyLong_FromUnicodeObject(PyObject *u, int base) saturated to i128
+pub fn int_from_str(text: &str) -> Option<i128> {
+    let (negative, digits) = int_digits(text)?;
+    let value = digits.bytes().fold(0i128, |value, digit| {
+        value
+            .saturating_mul(10)
+            .saturating_add(i128::from(digit - b'0'))
+    });
     Some(if negative { -value } else { value })
 }
 

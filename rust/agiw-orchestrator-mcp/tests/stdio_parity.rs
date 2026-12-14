@@ -396,3 +396,65 @@ fn rust_stdio_splits_lines_on_newline_only_like_python() {
     std::fs::remove_dir_all(python_root).expect("cleanup");
     std::fs::remove_dir_all(rust_root).expect("cleanup");
 }
+
+#[test]
+fn rust_status_token_totals_match_python_exact_integers() {
+    python_version::require_python();
+    let today = agiw_orchestrator_mcp::civil_time::now().day_text();
+    let huge = "9".repeat(4300);
+    let rows_sets: Vec<Vec<String>> = vec![
+        vec![
+            "1000000000000000000000000000000000000000".to_string(),
+            "1e39".to_string(),
+            "\"-170141183460469231731687303715884105728\"".to_string(),
+            "\" 7_0 \"".to_string(),
+            "true".to_string(),
+            "2.9".to_string(),
+            "-3.5".to_string(),
+        ],
+        vec![huge.clone(), huge],
+        vec!["\"x\"".to_string()],
+        vec!["[1]".to_string()],
+    ];
+    let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"status\",\"arguments\":{\"include_github\":false}}}\n";
+    for (set, totals) in rows_sets.iter().enumerate() {
+        let mut answers = Vec::new();
+        for (name, server) in [("python", python_server()), ("rust", rust_server())] {
+            let root = scratch(&format!("totals-{set}-{name}"));
+            std::fs::create_dir_all(root.join("receipts")).expect("receipts");
+            let rows: Vec<String> = totals
+                .iter()
+                .map(|total| {
+                    format!("{{\"at\":\"{today}T00:00:00Z\",\"payer\":\"developer\",\"usage\":{{\"total_tokens\":{total}}}}}")
+                })
+                .collect();
+            std::fs::write(
+                root.join("receipts/orchestrator-lane.jsonl"),
+                rows.join("\n") + "\n",
+            )
+            .expect("write receipts");
+            let output = run(server, &root, request);
+            answers.push(
+                output
+                    .join("\n")
+                    .split("\"pool_today\"")
+                    .next()
+                    .expect("prefix")
+                    .to_string(),
+            );
+            std::fs::remove_dir_all(root).expect("cleanup");
+        }
+        assert_eq!(answers[0], answers[1], "row set {set}");
+        let expected = [
+            "1829858816539530707977479067887294480454",
+            "VALUEERROR",
+            "VALUEERROR",
+            "TYPEERROR",
+        ][set];
+        assert!(
+            answers[0].contains(expected),
+            "row set {set}: {}",
+            answers[0]
+        );
+    }
+}
