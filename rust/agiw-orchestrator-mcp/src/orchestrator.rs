@@ -1,4 +1,5 @@
 use crate::civil_time;
+use crate::fleet;
 use crate::free_pool_lane::{self as lane, PoolRefused};
 use crate::json::{self, Parsed, Value};
 use crate::posix_path;
@@ -376,18 +377,34 @@ impl Orchestrator {
 
     // agiw-suite, agiw/orchestrator_mcp.py: def _machines(self) -> list[dict[str, Any]]
     fn machines(&self) -> Value {
-        Value::Array(
-            self.config
-                .fleet_configs
-                .iter()
-                .map(|filename| {
-                    Value::object(vec![
-                        ("config", Value::String(path_name(filename))),
-                        ("error", Value::string("NOT_PORTED")),
-                    ])
-                })
-                .collect(),
-        )
+        let mut answer = Vec::new();
+        for filename in &self.config.fleet_configs {
+            match fleet::load_workers(filename) {
+                Err(code) => answer.push(Value::object(vec![
+                    ("config", Value::String(path_name(filename))),
+                    ("error", Value::string(code)),
+                ])),
+                Ok(workers) => {
+                    let mut evidence: Vec<(String, Option<fleet::Evidence>)> = workers
+                        .iter()
+                        .map(|worker| (worker.name.clone(), fleet::probe(worker)))
+                        .collect();
+                    evidence.sort_by(|left, right| left.0.cmp(&right.0));
+                    for (name, item) in evidence {
+                        answer.push(Value::object(vec![
+                            ("worker", Value::String(name)),
+                            ("reachable", Value::Bool(item.is_some())),
+                            (
+                                "model_ready",
+                                Value::Bool(item.is_some_and(|item| item.model_ready)),
+                            ),
+                            ("busy", Value::Bool(item.is_some_and(|item| item.busy))),
+                        ]));
+                    }
+                }
+            }
+        }
+        Value::Array(answer)
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def _github(self) -> dict[str, Any] one repository
@@ -1218,7 +1235,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("\"machines\":[{\"config\":\"a.json\",\"error\":\"NOT_PORTED\"}]"),
+            text.contains("\"machines\":[{\"config\":\"a.json\",\"error\":\"FILENOTFOUNDERROR\"}]"),
             "{text}"
         );
         assert!(

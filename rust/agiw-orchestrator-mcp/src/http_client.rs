@@ -81,7 +81,8 @@ impl Reader {
 pub fn illegal_header_value(value: &[u8]) -> bool {
     value.iter().enumerate().any(|(at, byte)| {
         let next = value.get(at + 1).copied();
-        (*byte == b'\n' && !matches!(next, Some(b' ' | b'\t'))) || (*byte == b'\r' && !matches!(next, Some(b' ' | b'\t' | b'\n')))
+        (*byte == b'\n' && !matches!(next, Some(b' ' | b'\t')))
+            || (*byte == b'\r' && !matches!(next, Some(b' ' | b'\t' | b'\n')))
     })
 }
 
@@ -96,86 +97,272 @@ fn connect(host: &str, port: u16, timeout: Duration) -> Option<TcpStream> {
     None
 }
 
-// CPython 3.13, Lib/http/client.py: def parse_headers(fp, _class=HTTPMessage)
-fn headers(reader: &mut Reader) -> Option<Vec<(String, String)>> {
-    let mut answer = Vec::new();
+// CPython 3.13, Lib/http/client.py: def _read_headers(fp)
+fn read_headers(reader: &mut Reader) -> Option<Vec<u8>> {
+    let mut joined = Vec::new();
+    let mut count = 0usize;
     loop {
         let line = reader.line()?;
-        if matches!(line.as_slice(), b"\r\n" | b"\n" | b"") {
-            return Some(answer);
-        }
-        if answer.len() >= MAX_HEADERS {
+        let end = matches!(line.as_slice(), b"\r\n" | b"\n" | b"");
+        joined.extend_from_slice(&line);
+        count += 1;
+        if count > MAX_HEADERS {
             return None;
         }
-        let text: String = line.iter().map(|b| char::from(*b)).collect();
-        if let Some((name, value)) = text.split_once(':') {
-            answer.push((name.to_ascii_lowercase(), value.trim_matches(|c: char| c == ' ' || c == '\t' || c == '\r' || c == '\n').to_string()));
+        if end {
+            return Some(joined);
         }
     }
+}
+
+// CPython 3.13, Lib/email/feedparser.py: class BufferedSubFile NLCRE_crack = re.compile(r'(\r\n|\r|\n)')
+fn crack_lines(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    let mut at = 0usize;
+    while at < bytes.len() {
+        let end = match bytes[at] {
+            b'\r' if bytes.get(at + 1) == Some(&b'\n') => at + 2,
+            b'\r' | b'\n' => at + 1,
+            _ => {
+                at += 1;
+                continue;
+            }
+        };
+        lines.push(&text[start..end]);
+        start = end;
+        at = end;
+    }
+    if start < bytes.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+// CPython 3.13, Lib/email/feedparser.py: headerRE = re.compile(r'^(From |[\041-\071\073-\176]*:|[\t ])')
+fn header_line(line: &str) -> bool {
+    if line.starts_with("From ") || line.starts_with(['\t', ' ']) {
+        return true;
+    }
+    line.chars()
+        .find(|c| !matches!(*c, '\u{21}'..='\u{39}' | '\u{3b}'..='\u{7e}'))
+        == Some(':')
+}
+
+// CPython 3.13, Lib/email/_policybase.py: Compat32.header_source_parse(self, sourcelines)
+fn header_source_parse(lines: &[&str]) -> (String, String) {
+    let (name, value) = lines[0].split_once(':').expect("header line has a colon");
+    let mut value = value.trim_start_matches([' ', '\t']).to_string();
+    for line in &lines[1..] {
+        value.push_str(line);
+    }
+    (
+        name.to_string(),
+        value.trim_end_matches(['\r', '\n']).to_string(),
+    )
+}
+
+// CPython 3.13, Lib/email/feedparser.py: def _parse_headers(self, lines) after def _parsegen(self) header loop
+fn parse_headers(raw: &[u8]) -> Vec<(String, String)> {
+    let text: String = raw.iter().map(|b| char::from(*b)).collect();
+    let lines: Vec<&str> = crack_lines(&text)
+        .into_iter()
+        .take_while(|line| header_line(line))
+        .collect();
+    let mut answer = Vec::new();
+    let mut pending: Vec<&str> = Vec::new();
+    for (lineno, line) in lines.iter().enumerate() {
+        if line.starts_with([' ', '\t']) {
+            if !pending.is_empty() {
+                pending.push(line);
+            }
+            continue;
+        }
+        if !pending.is_empty() {
+            answer.push(header_source_parse(&pending));
+            pending.clear();
+        }
+        if line.starts_with("From ") {
+            if lineno != 0 && lineno == lines.len() - 1 {
+                return answer;
+            }
+            continue;
+        }
+        if !line.starts_with(':') {
+            pending.push(line);
+        }
+    }
+    if !pending.is_empty() {
+        answer.push(header_source_parse(&pending));
+    }
+    answer
+}
+
+// CPython 3.13, Lib/email/message.py: def get(self, name, failobj=None)
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.to_ascii_lowercase() == name)
+        .map(|(_, value)| value.as_str())
+}
+
+// CPython 3.13, Objects/bytes_methods.c: PyObject *_Py_bytes_strip(const char *s, Py_ssize_t len) with Py_ISSPACE
+pub fn bytes_strip(bytes: &[u8]) -> &[u8] {
+    let space = |b: &u8| matches!(*b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c');
+    let start = bytes.iter().position(|b| !space(b)).unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|b| !space(b))
+        .map_or(start, |at| at + 1);
+    &bytes[start..end]
+}
+
+// CPython 3.13, Objects/longobject.c: PyObject *_PyLong_FromBytes(const char *s, Py_ssize_t len, int base) with base 16
+fn int_from_hex_bytes(line: &[u8]) -> Option<i128> {
+    let body = bytes_strip(line);
+    let (negative, rest) = match body.first() {
+        Some(b'-') => (true, &body[1..]),
+        Some(b'+') => (false, &body[1..]),
+        _ => (false, body),
+    };
+    let (digits, mut previous_underscore) = match rest {
+        [b'0', b'x' | b'X', tail @ ..] => (tail, false),
+        _ => (rest, true),
+    };
+    let mut value: i128 = 0;
+    let mut count = 0usize;
+    for byte in digits {
+        if *byte == b'_' {
+            if previous_underscore {
+                return None;
+            }
+            previous_underscore = true;
+            continue;
+        }
+        let digit = char::from(*byte).to_digit(16)?;
+        previous_underscore = false;
+        count += 1;
+        value = value.saturating_mul(16).saturating_add(i128::from(digit));
+    }
+    if count == 0 || previous_underscore {
+        return None;
+    }
+    Some(if negative { -value } else { value })
 }
 
 // CPython 3.13, Lib/http/client.py: def _read_chunked(self, amt=None)
 fn chunked(reader: &mut Reader, limit: usize) -> Option<Vec<u8>> {
     let mut body = Vec::new();
-    while body.len() < limit {
+    let mut amount = limit as i128;
+    let mut first = true;
+    loop {
+        if !first {
+            reader.exact(2)?;
+        }
+        first = false;
         let line = reader.line()?;
-        let text = String::from_utf8_lossy(&line);
-        let size_text = text.split(';').next().unwrap_or("").trim();
-        let size = usize::from_str_radix(size_text, 16).ok()?;
+        let size_text = line
+            .split(|b| *b == b';')
+            .next()
+            .expect("split yields one part");
+        let size = int_from_hex_bytes(size_text)?;
         if size == 0 {
+            loop {
+                let trailer = reader.line()?;
+                if matches!(trailer.as_slice(), b"\r\n" | b"\n" | b"") {
+                    return Some(body);
+                }
+            }
+        }
+        if size < 0 {
+            return None;
+        }
+        if amount <= size {
+            body.extend(reader.exact(usize::try_from(amount).expect("amount fits"))?);
             return Some(body);
         }
-        let take = size.min(limit - body.len());
-        body.extend(reader.exact(take)?);
-        if take < size {
-            return Some(body);
-        }
-        reader.exact(2)?;
+        body.extend(reader.exact(usize::try_from(size).expect("size below amount"))?);
+        amount -= size;
     }
-    Some(body)
+}
+
+// CPython 3.13, Lib/http/client.py: def _read_status(self)
+fn read_status(reader: &mut Reader) -> Option<(String, i128)> {
+    let line = reader.line()?;
+    let text: String = line.iter().map(|b| char::from(*b)).collect();
+    let mut words = text
+        .split(crate::python_str::isspace)
+        .filter(|word| !word.is_empty());
+    let version = words.next()?.to_string();
+    let status = crate::python_str::int_from_str(words.next()?)?;
+    if !version.starts_with("HTTP/") || !(100..=999).contains(&status) {
+        return None;
+    }
+    Some((version, status))
 }
 
 // CPython 3.13, Lib/urllib/request.py: OpenerDirector.open(fullurl, data=None, timeout) then HTTPResponse.read(amt)
-pub fn get(host: &str, host_header: &str, port: u16, path: &str, headers_out: &[(&str, &str)], timeout: Duration, limit: usize) -> Option<Response> {
+pub fn get(
+    host: &str,
+    host_header: &str,
+    port: u16,
+    path: &str,
+    headers_out: &[(&str, &[u8])],
+    timeout: Duration,
+    limit: usize,
+) -> Option<Response> {
     let mut stream = connect(host, port, timeout)?;
-    stream.set_read_timeout(Some(timeout)).expect("set_read_timeout");
-    stream.set_write_timeout(Some(timeout)).expect("set_write_timeout");
-    let mut request = format!("GET {path} HTTP/1.1\r\nAccept-Encoding: identity\r\nHost: {host_header}\r\nUser-Agent: Python-urllib/3.13\r\n");
+    stream
+        .set_read_timeout(Some(timeout))
+        .expect("set_read_timeout");
+    stream
+        .set_write_timeout(Some(timeout))
+        .expect("set_write_timeout");
+    let mut request = format!("GET {path} HTTP/1.1\r\nAccept-Encoding: identity\r\nHost: {host_header}\r\nUser-Agent: Python-urllib/3.13\r\n").into_bytes();
     for (name, value) in headers_out {
-        request.push_str(&format!("{name}: {value}\r\n"));
+        request.extend_from_slice(name.as_bytes());
+        request.extend_from_slice(b": ");
+        request.extend_from_slice(value);
+        request.extend_from_slice(b"\r\n");
     }
-    request.push_str("Connection: close\r\n\r\n");
-    stream.write_all(request.as_bytes()).ok()?;
-    let mut reader = Reader { stream, buffer: Vec::new(), closed: false };
-    let (status, response_headers) = loop {
-        let line = reader.line()?;
-        let text: String = line.iter().map(|b| char::from(*b)).collect();
-        let mut words = text.trim_end_matches(['\r', '\n']).splitn(3, ' ');
-        let version = words.next().unwrap_or("");
-        let code = words.next().unwrap_or("");
-        if !version.starts_with("HTTP/") || code.len() != 3 || !code.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let status: u16 = code.parse().expect("three digits");
-        if status < 100 {
-            return None;
-        }
-        let parsed = headers(&mut reader)?;
-        if status != 100 {
-            break (status, parsed);
-        }
+    request.extend_from_slice(b"Connection: close\r\n\r\n");
+    stream.write_all(&request).ok()?;
+    let mut reader = Reader {
+        stream,
+        buffer: Vec::new(),
+        closed: false,
     };
-    if status != 200 {
-        return Some(Response { status, body: Vec::new() });
+    let (version, status) = loop {
+        let (version, status) = read_status(&mut reader)?;
+        if status != 100 {
+            break (version, status);
+        }
+        read_headers(&mut reader)?;
+    };
+    if !(version == "HTTP/1.0" || version == "HTTP/0.9" || version.starts_with("HTTP/1.")) {
+        return None;
     }
-    let header = |name: &str| response_headers.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
-    let body = if header("transfer-encoding").is_some_and(|value| value.eq_ignore_ascii_case("chunked")) {
+    let response_headers = parse_headers(&read_headers(&mut reader)?);
+    let status = u16::try_from(status).expect("status below 1000");
+    if status != 200 {
+        return Some(Response {
+            status,
+            body: Vec::new(),
+        });
+    }
+    let encoding = header(&response_headers, "transfer-encoding").filter(|value| !value.is_empty());
+    let body = if encoding.is_some_and(|value| value.eq_ignore_ascii_case("chunked")) {
         chunked(&mut reader, limit)?
     } else {
-        match header("content-length").and_then(|value| value.parse::<usize>().ok()) {
-            Some(length) => reader.exact(length.min(limit))?,
-            None => reader.up_to(limit)?,
-        }
+        let length = header(&response_headers, "content-length")
+            .filter(|value| !value.is_empty())
+            .and_then(crate::python_str::int_from_str)
+            .filter(|length| *length >= 0);
+        let amount = length.map_or(limit, |length| {
+            usize::try_from(length).unwrap_or(usize::MAX).min(limit)
+        });
+        reader.up_to(amount)?
     };
     Some(Response { status, body })
 }
@@ -199,16 +386,39 @@ mod tests {
 
     fn fetch(raw: &'static [u8]) -> Option<Response> {
         let port = serve(raw);
-        get("127.0.0.1", &format!("127.0.0.1:{port}"), port, "/v1/ready", &[], Duration::from_secs(3), 65537)
+        get(
+            "127.0.0.1",
+            &format!("127.0.0.1:{port}"),
+            port,
+            "/v1/ready",
+            &[],
+            Duration::from_secs(3),
+            65537,
+        )
     }
 
     #[test]
     fn bodies() {
-        assert_eq!(fetch(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n{}").expect("ok").body, b"{}");
+        assert_eq!(
+            fetch(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                .expect("ok")
+                .body,
+            b"{}"
+        );
         assert_eq!(fetch(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{\r\n1;x\r\n}\r\n0\r\n\r\n").expect("ok").body, b"{}");
         assert_eq!(fetch(b"HTTP/1.1 200 OK\r\n\r\n{}").expect("ok").body, b"{}");
-        assert_eq!(fetch(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n{}"), None);
-        assert_eq!(fetch(b"HTTP/1.1 302 Found\r\nLocation: /\r\n\r\n").expect("ok").status, 302);
+        assert_eq!(
+            fetch(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n{}")
+                .expect("ok")
+                .body,
+            b"{}"
+        );
+        assert_eq!(
+            fetch(b"HTTP/1.1 302 Found\r\nLocation: /\r\n\r\n")
+                .expect("ok")
+                .status,
+            302
+        );
         assert_eq!(fetch(b"garbage\r\n\r\n"), None);
     }
 

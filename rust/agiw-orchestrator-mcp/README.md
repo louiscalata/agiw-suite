@@ -1,6 +1,6 @@
 # agiw-orchestrator-mcp
 
-Phase 1 of the Rust rewrite of AGIW Suite: a port of `agiw/orchestrator_mcp.py` (the `agiw-orchestrator` MCP server) and the parts of `agiw/free_pool_lane.py` it calls. It uses only the Rust standard library. The Python server stays the shipped one; this binary is not wired into `pyproject.toml`, the Mac app or any login agent.
+The Rust rewrite of AGIW Suite, phases 1 and 2: a port of `agiw/orchestrator_mcp.py` (the `agiw-orchestrator` MCP server), the parts of `agiw/free_pool_lane.py` it calls, and the fleet probe behind `--fleet-config` (`load_workers` and `FleetRouterClient.probe` from `agiw/fleet_router_client.py`, `load_token` from `agiw/windows_worker.py`, and the lane defaults from `agiw/fleet_local_pilot.py`). It uses only the Rust standard library. The Python server stays the shipped one; this binary is not wired into `pyproject.toml`, the Mac app or any login agent.
 
 ## Rule for failures and proof
 
@@ -24,19 +24,21 @@ cargo test --release --locked
 cargo kani --lib
 ```
 
-`cargo test` runs the unit tests in every module and three Python-vs-Rust parity suites. They need `python3` 3.13, whose Unicode 15.1 tables and HTTP server behaviour they compare against, and import `agiw/` from this checkout. CI pins 3.13 for that reason.
+`cargo test` runs the unit tests in every module and four Python-vs-Rust parity suites. They need `python3` 3.13, whose Unicode 15.1 tables, `urllib.parse` checks and HTTP behaviour they compare against, and import `agiw/` from this checkout. CI pins 3.13 for that reason.
 
 | Suite | What it compares |
 | --- | --- |
 | `tests/parity.rs` | JSON load/dump, secret and raw-log filters, `_json_object`, `_script_fields`, `_parse_plan_brief`, `_ci_status`, slug, task id, `int()`, `splitlines`, `strip`, float repr and SHA-256 on fuzzed inputs, plus the Unicode tables over every code point. |
 | `tests/stdio_parity.rs` | Both servers in `--stdio` mode on the same fuzzed JSON-RPC stream, and `plan`/`status` through a fake `free_pool_call.py` (replies, receipt codes, the PAUSED marker). |
 | `tests/http_parity.rs` | Both servers over HTTP: status codes and JSON bodies for the routes, auth, origin and body-size cases. |
+| `tests/fleet_parity.rs` | `status` → `machines` from both servers over fuzzed fleet configs: token files (modes, symlinks, sizes, whitespace, encodings), worker URLs (ports, brackets, userinfo, NFKC netloc characters), lane options, and fake workers whose `/v1/ready` replies vary the status line, headers, chunked framing, lengths and JSON bodies. |
 
 `AGIW_FUZZ_SEED` and `AGIW_FUZZ_CASES` change the corpus. Kani harnesses (`#[cfg(kani)]`) cover `civil_from_days`, `decimal_value`, `compare_digest` and JSON loading of short inputs.
 
 ## Differences from the Python server
 
-- `--fleet-config` is not ported. Each configured file reports `{"config": <name>, "error": "NOT_PORTED"}` under `machines`.
+- A worker with `allow_lan: true` and a non-loopback URL is probed at the `hostname` and `port` that `urlsplit` gives, with the netloc as the `Host` header. Python's `urllib.request` re-parses the raw URL; the two agree for plain `http://host:port` values, which is all the parity suite checks in LAN mode.
+- Lane defaults are read from `preview-pilot/fleet-workers.json` in the checkout the binary was built from.
 - Unix only. Windows builds stop with a `compile_error!`.
 - `free_pool_call.py` and a `.py` `--gh` run with `python3` from `PATH`, not the Python that runs the server.
 - Failures abort the process. Python's named wire codes are kept (every refusal code, `INBOX_FULL`, `RESULT_UNREADABLE`, `QUEUE_COLLISION`, `BUDGET_UNAVAILABLE`, `TIMEOUT`, and for `gh` `FILENOTFOUNDERROR`, `PERMISSIONERROR`, `TIMEOUTEXPIRED`, `RUNTIMEERROR`). Other failures that Python's catch-all turned into a code, such as an unexpected I/O error, abort instead. In HTTP mode one abort stops the whole server; Python's threaded server keeps serving.

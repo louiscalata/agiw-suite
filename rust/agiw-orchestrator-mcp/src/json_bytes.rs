@@ -25,10 +25,18 @@ pub fn detect_encoding(b: &[u8]) -> Encoding {
     }
     if b.len() >= 4 {
         if b[0] == 0 {
-            return if b[1] != 0 { Encoding::Utf16Be } else { Encoding::Utf32Be };
+            return if b[1] != 0 {
+                Encoding::Utf16Be
+            } else {
+                Encoding::Utf32Be
+            };
         }
         if b[1] == 0 {
-            return if b[2] != 0 || b[3] != 0 { Encoding::Utf16Le } else { Encoding::Utf32Le };
+            return if b[2] != 0 || b[3] != 0 {
+                Encoding::Utf16Le
+            } else {
+                Encoding::Utf32Le
+            };
         }
     } else if b.len() == 2 {
         if b[0] == 0 {
@@ -48,9 +56,19 @@ fn utf16(bytes: &[u8], big_endian: bool) -> Option<String> {
     }
     let units: Vec<u16> = bytes
         .chunks(2)
-        .map(|pair| if big_endian { u16::from_be_bytes([pair[0], pair[1]]) } else { u16::from_le_bytes([pair[0], pair[1]]) })
+        .map(|pair| {
+            if big_endian {
+                u16::from_be_bytes([pair[0], pair[1]])
+            } else {
+                u16::from_le_bytes([pair[0], pair[1]])
+            }
+        })
         .collect();
-    Some(char::decode_utf16(units).map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER)).collect())
+    Some(
+        char::decode_utf16(units)
+            .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect(),
+    )
 }
 
 // CPython 3.13, Objects/unicodeobject.c: PyObject *PyUnicode_DecodeUTF32Stateful(const char *s, Py_ssize_t size, const char *errors, int *byteorder, Py_ssize_t *consumed) with errors="surrogatepass"
@@ -61,7 +79,11 @@ fn utf32(bytes: &[u8], big_endian: bool) -> Option<String> {
     let mut text = String::new();
     for quad in bytes.chunks(4) {
         let array = [quad[0], quad[1], quad[2], quad[3]];
-        let code = if big_endian { u32::from_be_bytes(array) } else { u32::from_le_bytes(array) };
+        let code = if big_endian {
+            u32::from_be_bytes(array)
+        } else {
+            u32::from_le_bytes(array)
+        };
         match char::from_u32(code) {
             Some(c) => text.push(c),
             None if (0xD800..0xE000).contains(&code) => text.push(char::REPLACEMENT_CHARACTER),
@@ -100,21 +122,33 @@ mod tests {
     #[test]
     fn decodes_every_detected_encoding() {
         let text = "{\"a\":\"\u{e9}\"}";
-        let mut encodings: Vec<Vec<u8>> = vec![text.as_bytes().to_vec(), [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat()];
+        let mut encodings: Vec<Vec<u8>> = vec![
+            text.as_bytes().to_vec(),
+            [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat(),
+        ];
         let be: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
         let le: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
         encodings.push(be.clone());
         encodings.push(le.clone());
         encodings.push([&[0xFE, 0xFF][..], &be].concat());
         encodings.push([&[0xFF, 0xFE][..], &le].concat());
-        let be32: Vec<u8> = text.chars().flat_map(|c| (c as u32).to_be_bytes()).collect();
-        let le32: Vec<u8> = text.chars().flat_map(|c| (c as u32).to_le_bytes()).collect();
+        let be32: Vec<u8> = text
+            .chars()
+            .flat_map(|c| (c as u32).to_be_bytes())
+            .collect();
+        let le32: Vec<u8> = text
+            .chars()
+            .flat_map(|c| (c as u32).to_le_bytes())
+            .collect();
         encodings.push(be32.clone());
         encodings.push(le32.clone());
         encodings.push([&[0, 0, 0xFE, 0xFF][..], &be32].concat());
         encodings.push([&[0xFF, 0xFE, 0, 0][..], &le32].concat());
         for bytes in encodings {
-            assert!(matches!(loads(&bytes, json::LOADS), Parsed::Value(_)), "{bytes:?}");
+            assert!(
+                matches!(loads(&bytes, json::LOADS), Parsed::Value(_)),
+                "{bytes:?}"
+            );
         }
         assert_eq!(loads(b"\xff", json::LOADS), Parsed::Invalid);
     }
