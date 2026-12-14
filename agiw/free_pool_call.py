@@ -18,6 +18,8 @@ Guards, all fail closed:
 - Post-call tripwire: billing.payer other than "openai" disables that model until 00:00 UTC and exits 7.
 - Credit exhausted (402, insufficient_quota or billing errors) exits 9 and blocks later calls until cleared.
 - A client timeout exits 11, is recorded as possibly billed and is never retried.
+- Key: only OPENAI_FREE_POOL_API_KEY or the private free-pool key file (owner-only on macOS). OPENAI_API_KEY is the
+  paid key and is never used; with no free-pool key it is refused as PAID_KEY_REFUSED (exit 2).
 Blocked models fail over to the next model in the same task kind's ordered list.
 
 Exit codes: 0 ok, 2 usage, 4 API error, 5 empty, 6 model refused, 7 payer not openai (model disabled for
@@ -32,6 +34,7 @@ import math
 import os
 import re
 import socket
+import stat
 import sys
 import time
 from fnmatch import fnmatchcase
@@ -580,18 +583,35 @@ def plan(cfg, req, state):
 # ---------------------------------------------------------------- API call
 
 
-def _read_env_file(path):
+def _read_private_key_file(path):
+    fd = None
     try:
-        with open(path, encoding="utf-8") as handle:
-            lines = handle.read().splitlines()
-    except OSError:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Refused("KEY_FILE_REFUSED", EXIT_USAGE, reason="the free-pool key file is not a regular file")
+        if os.name != "nt" and info.st_uid != os.getuid():
+            raise Refused("KEY_FILE_REFUSED", EXIT_USAGE, reason="the free-pool key file belongs to another user")
+        if os.name != "nt" and info.st_mode & 0o077:
+            raise Refused("KEY_FILE_REFUSED", EXIT_USAGE, reason="the free-pool key file is readable by other users")
+        with os.fdopen(os.dup(fd), encoding="utf-8") as handle:
+            return handle.read()
+    except FileNotFoundError:
         return ""
-    for line in lines:
+    except OSError:
+        raise Refused("KEY_FILE_REFUSED", EXIT_USAGE, reason="the free-pool key file cannot be read") from None
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _read_env_file(path):
+    for line in _read_private_key_file(path).splitlines():
         text = line.strip()
         if text.startswith("export "):
             text = text[7:].strip()
         name, sep, value = text.partition("=")
-        if sep and name.strip() == "OPENAI_API_KEY":
+        if sep and name.strip() in ("OPENAI_FREE_POOL_API_KEY", "OPENAI_API_KEY"):
             value = value.strip()
             if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
                 value = value[1:-1]
@@ -599,22 +619,34 @@ def _read_env_file(path):
     return ""
 
 
-def load_api_key(machine=None):
-    """Return the free-pool key from the environment or the machine's private key file. Never print it."""
-    machine = machine or {}
-    for name in ("OPENAI_FREE_POOL_API_KEY", "OPENAI_API_KEY"):
-        if os.environ.get(name, "").strip():
-            return os.environ[name].strip()
+def _free_pool_key(machine):
+    if os.environ.get("OPENAI_FREE_POOL_API_KEY", "").strip():
+        return os.environ["OPENAI_FREE_POOL_API_KEY"].strip()
     env_file = os.environ.get("CODEX_API_FREE_POOL_ENV") or machine.get("key_env_file") or DEFAULT_KEY_ENV_PATH
     key = _read_env_file(os.path.expanduser(env_file))
     if key:
         return key
     key_file = machine.get("key_file")
     if key_file:
-        try:
-            return Path(os.path.expanduser(key_file)).read_text(encoding="utf-8").strip()
-        except OSError:
-            return ""
+        return _read_private_key_file(os.path.expanduser(key_file)).strip()
+    return ""
+
+
+def load_api_key(machine=None):
+    """Return the free-pool key from OPENAI_FREE_POOL_API_KEY or the machine's private key file. Never print it.
+
+    OPENAI_API_KEY in the environment is the paid key and is never read here. When no free-pool key exists and
+    OPENAI_API_KEY is set, the call is refused with PAID_KEY_REFUSED so the paid key is never billed by mistake.
+    """
+    key = _free_pool_key(machine or {})
+    if key:
+        return key
+    if os.environ.get("OPENAI_API_KEY", "").strip():
+        raise Refused(
+            "PAID_KEY_REFUSED",
+            EXIT_USAGE,
+            reason="no free-pool key found; OPENAI_API_KEY is the paid key and the free pool lane never uses it",
+        )
     return ""
 
 

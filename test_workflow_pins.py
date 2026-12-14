@@ -20,12 +20,18 @@ class WorkflowPinTests(unittest.TestCase):
 
     def test_every_action_uses_the_release_commit_and_version_comment(self):
         found = {}
+        local = {}
         for workflow in WORKFLOWS:
             for number, line in enumerate(workflow.read_text(encoding="utf-8").splitlines(), 1):
                 match = re.fullmatch(r"\s*(?:-\s+)?uses:\s*(.+)", line)
-                if match:
+                if match and match.group(1).startswith("./.github/workflows/"):
+                    local[f"{workflow.name}:{number}"] = match.group(1)
+                elif match:
                     found[f"{workflow.name}:{number}"] = match.group(1)
         self.assertEqual(set(found.values()), ACTION_PINS, found)
+        for where, ref in local.items():
+            with self.subTest(where=where):
+                self.assertIn("\n  workflow_call:\n", (ROOT / ref).read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

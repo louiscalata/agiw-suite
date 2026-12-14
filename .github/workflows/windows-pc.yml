@@ -1,0 +1,27 @@
+name: Windows PC
+
+on:
+  push:
+    branches: [main]
+    paths: ['windows/**', 'peer_link.py', 'peer_feed.py', 'machine_state.py', 'inference_collect.py',
+            'fleet_state.py', 'remote_machines.py', 'speculative_config.py', 'speculative_launch.py',
+            'speculative_telemetry.py', 'eci_tuning.py', 'eci_fast_check.py', 'eci_fast_check.schema.json',
+            'eci_tuning_catalog.json', 'eci_tuning_routes.json', 'eci_tuning.schema.json', 'online_code_repair.py',
+            'inference_stats.py', 'client_models.py', 'usage-format.mjs', 'web/**', 'jaryo/**', 'test_*.mjs',
+            'test_eci_fast_check*.py', 'test_support/eci_tuning/**', 'android/**', 'wrapper-patch/**',
+            '.gitattributes', '.github/workflows/windows-edition.yml', 'agiw/**', 'tests_cli/**', 'pyproject.toml',
+            'README.md', 'docs/cli.md', '.github/workflows/cli.yml', '.github/workflows/windows-pc.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cli:
+    uses: ./.github/workflows/cli.yml
+    with:
+      windows_runner: '["self-hosted","pc-win"]'
+  windows:
+    uses: ./.github/workflows/windows-edition.yml
+    with:
+      windows_runner: '["self-hosted","pc-win"]'

@@ -1,7 +1,9 @@
 import io
 import json
 import os
+import random
 import socket
+import string
 import threading
 import unittest
 from contextlib import redirect_stdout
@@ -466,8 +468,131 @@ class GateTests(RoutingBase):
     def test_key_loader_does_not_recurse_and_reads_env_file(self):
         env_path = self.root / "fp.env"
         env_path.write_text('export OPENAI_API_KEY="from-file-value"\n', encoding="utf-8")
+        os.chmod(env_path, 0o600)
         with patch.dict(os.environ, {"CODEX_API_FREE_POOL_ENV": str(env_path)}, clear=True):
             self.assertEqual(fpc.load_api_key({}), "from-file-value")
+
+
+PAID_KEY = "paid-fixture-key-value"
+FREE_FILE_KEY = "free-file-fixture-key-value"
+
+
+class PaidKeyTests(RoutingBase):
+    def key_file(self, name, text, mode=0o600):
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        os.chmod(path, mode)
+        return path
+
+    def missing(self):
+        return str(self.root / "absent.env")
+
+    def refused(self, env, machine=None):
+        with patch.dict(os.environ, env, clear=True), self.assertRaises(fpc.Refused) as ctx:
+            fpc.load_api_key(machine or {})
+        self.assertNotIn(PAID_KEY, repr(ctx.exception.detail))
+        self.assertNotIn(FREE_FILE_KEY, repr(ctx.exception.detail))
+        return ctx.exception
+
+    def loaded(self, env, machine=None):
+        with patch.dict(os.environ, env, clear=True):
+            return fpc.load_api_key(machine or {})
+
+    def test_paid_key_alone_is_refused_loudly(self):
+        exc = self.refused({"OPENAI_API_KEY": PAID_KEY, "CODEX_API_FREE_POOL_ENV": self.missing()})
+        self.assertEqual((exc.code, exc.exit_code), ("PAID_KEY_REFUSED", fpc.EXIT_USAGE))
+
+    def test_no_key_at_all_is_unavailable_not_paid(self):
+        self.assertEqual(self.loaded({"CODEX_API_FREE_POOL_ENV": self.missing()}), "")
+
+    def test_free_pool_env_key_wins_over_paid_key(self):
+        env = {
+            "OPENAI_API_KEY": PAID_KEY,
+            "OPENAI_FREE_POOL_API_KEY": FAKE_KEY,
+            "CODEX_API_FREE_POOL_ENV": self.missing(),
+        }
+        self.assertEqual(self.loaded(env), FAKE_KEY)
+
+    def test_free_pool_file_wins_over_paid_key(self):
+        for name in ("OPENAI_API_KEY", "OPENAI_FREE_POOL_API_KEY"):
+            with self.subTest(name=name):
+                path = self.key_file(f"{name}.env", f'export {name}="{FREE_FILE_KEY}"\n')
+                env = {"OPENAI_API_KEY": PAID_KEY, "CODEX_API_FREE_POOL_ENV": str(path)}
+                self.assertEqual(self.loaded(env), FREE_FILE_KEY)
+
+    def test_machine_key_file_wins_over_paid_key(self):
+        path = self.key_file("free.key", FREE_FILE_KEY + "\n")
+        env = {"OPENAI_API_KEY": PAID_KEY, "CODEX_API_FREE_POOL_ENV": self.missing()}
+        self.assertEqual(self.loaded(env, {"key_file": str(path)}), FREE_FILE_KEY)
+
+    @unittest.skipIf(os.name == "nt", "POSIX permission bits")
+    def test_key_file_readable_by_others_is_refused(self):
+        for mode in (0o644, 0o640, 0o604, 0o660):
+            with self.subTest(mode=oct(mode)):
+                path = self.key_file(f"loose-{mode:o}.env", f'OPENAI_API_KEY="{FREE_FILE_KEY}"\n', mode)
+                exc = self.refused({"OPENAI_API_KEY": PAID_KEY, "CODEX_API_FREE_POOL_ENV": str(path)})
+                self.assertEqual((exc.code, exc.exit_code), ("KEY_FILE_REFUSED", fpc.EXIT_USAGE))
+                self.assertIn("readable by other users", exc.detail["reason"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_key_file_symlink_and_directory_are_refused(self):
+        target = self.key_file("target.env", f'OPENAI_API_KEY="{FREE_FILE_KEY}"\n')
+        link = self.root / "link.env"
+        link.symlink_to(target)
+        folder = self.root / "folder.env"
+        folder.mkdir()
+        for path in (link, folder):
+            with self.subTest(path=path.name):
+                exc = self.refused({"CODEX_API_FREE_POOL_ENV": str(path)})
+                self.assertEqual(exc.code, "KEY_FILE_REFUSED")
+
+    def test_cli_with_only_the_paid_key_never_reaches_the_api(self):
+        env = {"OPENAI_API_KEY": PAID_KEY, "CODEX_API_FREE_POOL_ENV": self.missing()}
+        out = io.StringIO()
+        argv = [
+            *self.real("--kind", "review"),
+            "--machine-config",
+            str(self.machine_path),
+            "--routing",
+            str(self.routing),
+        ]
+        with patch.dict(os.environ, env, clear=True), self.opener(api_payload()), redirect_stdout(out):
+            code = fpc.main(argv)
+        self.assertEqual(code, fpc.EXIT_USAGE)
+        self.assertEqual(self.calls, [])
+        self.assertNotIn(PAID_KEY, out.getvalue())
+        self.assertEqual(json.loads(out.getvalue().splitlines()[-1])["refused"], "PAID_KEY_REFUSED")
+        self.assertEqual(self.ledger_rows()[-1]["outcome"], "PAID_KEY_REFUSED")
+
+    def test_fuzz_key_sources_never_yield_the_paid_key(self):
+        rng = random.Random(20261214)
+        alphabet = string.ascii_letters + string.digits + "-_"
+        for case in range(400):
+            paid = "paid-" + "".join(rng.choice(alphabet) for _ in range(rng.randint(8, 40)))
+            free = "free-" + "".join(rng.choice(alphabet) for _ in range(rng.randint(8, 40)))
+            env = {"OPENAI_API_KEY": paid} if rng.random() < 0.8 else {}
+            free_env = rng.random() < 0.3
+            file_kind = rng.choice(("none", "private", "loose", "paid_only_name_other"))
+            if free_env:
+                env["OPENAI_FREE_POOL_API_KEY"] = rng.choice(("", " ", free))
+            if file_kind == "none":
+                env["CODEX_API_FREE_POOL_ENV"] = self.missing()
+            else:
+                name = rng.choice(("OPENAI_API_KEY", "OPENAI_FREE_POOL_API_KEY"))
+                if file_kind == "paid_only_name_other":
+                    name = "OTHER_KEY"
+                mode = 0o644 if file_kind == "loose" and os.name != "nt" else 0o600
+                path = self.key_file(f"fuzz-{case}.env", f"export {name}='{free}'\n", mode)
+                env["CODEX_API_FREE_POOL_ENV"] = str(path)
+            with self.subTest(case=case), patch.dict(os.environ, env, clear=True):
+                try:
+                    key = fpc.load_api_key({})
+                except fpc.Refused as exc:
+                    self.assertIn(exc.code, ("PAID_KEY_REFUSED", "KEY_FILE_REFUSED"))
+                    self.assertNotIn(paid, repr(exc.detail))
+                    continue
+                self.assertNotEqual(key, paid)
+                self.assertIn(key, ("", free))
 
 
 class RedirectKeyTests(unittest.TestCase):

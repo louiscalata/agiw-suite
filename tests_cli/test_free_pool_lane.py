@@ -312,6 +312,22 @@ class FreePoolLaneTests(unittest.TestCase):
         self.assertFalse(Path(script + ".calls").exists())
 
 
+class ChildEnvTests(unittest.TestCase):
+    def test_paid_key_is_never_forwarded(self):
+        host = {"PATH": "/bin", "HOME": "/home/fixture", "OPENAI_API_KEY": "paid-fixture"}
+        self.assertNotIn("OPENAI_API_KEY", pool._child_env(environ=host))
+        self.assertNotIn("paid-fixture", json.dumps(pool._child_env(environ=host)))
+
+    def test_free_pool_key_and_env_file_are_forwarded(self):
+        host = {"PATH": "/bin", "OPENAI_FREE_POOL_API_KEY": FAKE_KEY, "CODEX_API_FREE_POOL_ENV": "/fixture/fp.env"}
+        env = pool._child_env(environ=host)
+        self.assertEqual(env["OPENAI_FREE_POOL_API_KEY"], FAKE_KEY)
+        self.assertEqual(env["CODEX_API_FREE_POOL_ENV"], "/fixture/fp.env")
+        self.assertEqual(
+            pool._child_env(env_file="/explicit.env", environ=host)["CODEX_API_FREE_POOL_ENV"], "/explicit.env"
+        )
+
+
 class FreePoolCliTests(unittest.TestCase):
     def test_dry_run_only_prints_code_and_never_loads_key_or_transport(self):
         with TemporaryDirectory() as directory:

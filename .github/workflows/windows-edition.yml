@@ -22,19 +22,23 @@ on:
             'test_*.mjs', 'test_eci_fast_check*.py', 'test_support/eci_tuning/**', 'android/**', 'wrapper-patch/**',
             '.gitattributes',
             '.github/workflows/windows-edition.yml']
+  workflow_call:
+    inputs:
+      windows_runner:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: windows-edition-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(inputs.windows_runner, '[') }}
 
 jobs:
   windows:
     name: windows edition (${{ matrix.python }})
-    # Pushes use the configured Windows runner; pull requests use GitHub-hosted Windows.
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","pc-win"]') || 'windows-latest' }}
+    runs-on: ${{ startsWith(inputs.windows_runner, '[') && fromJSON(inputs.windows_runner) || 'windows-latest' }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -60,8 +64,7 @@ jobs:
   # files). It runs once, not once per Python version.
   node:
     name: windows node tests
-    # Pushes use the configured Windows runner; pull requests use GitHub-hosted Windows.
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","pc-win"]') || 'windows-latest' }}
+    runs-on: ${{ startsWith(inputs.windows_runner, '[') && fromJSON(inputs.windows_runner) || 'windows-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

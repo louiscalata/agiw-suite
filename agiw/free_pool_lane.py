@@ -217,8 +217,9 @@ def _command(script):
 def _child_env(workdir=None, env_file=None, environ=None):
     """Minimal child environment: no extra host secrets, no key on the argv.
 
-    OPENAI_API_KEY is forwarded only when already present (operator sourced the
-    env file). Otherwise the script reads CODEX_API_FREE_POOL_ENV or its default path.
+    OPENAI_FREE_POOL_API_KEY is forwarded only when already present. OPENAI_API_KEY is
+    the paid key and is never forwarded. Otherwise the script reads
+    CODEX_API_FREE_POOL_ENV or its default path.
     """
     host = os.environ if environ is None else environ
     env = {"PATH": host.get("PATH", "")}
@@ -226,8 +227,10 @@ def _child_env(workdir=None, env_file=None, environ=None):
         env["HOME"] = host["HOME"]
     if env_file is not None:
         env["CODEX_API_FREE_POOL_ENV"] = str(env_file)
-    if host.get("OPENAI_API_KEY"):
-        env["OPENAI_API_KEY"] = host["OPENAI_API_KEY"]
+    elif host.get("CODEX_API_FREE_POOL_ENV"):
+        env["CODEX_API_FREE_POOL_ENV"] = host["CODEX_API_FREE_POOL_ENV"]
+    if host.get("OPENAI_FREE_POOL_API_KEY"):
+        env["OPENAI_FREE_POOL_API_KEY"] = host["OPENAI_FREE_POOL_API_KEY"]
     if os.name == "nt":
         root = host.get("SYSTEMROOT") or r"C:\Windows"
         env["SYSTEMROOT"] = root
