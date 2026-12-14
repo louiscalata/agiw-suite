@@ -1,0 +1,34 @@
+name: Rust orchestrator MCP
+
+on:
+  pull_request:
+    paths:
+      - 'rust/agiw-orchestrator-mcp/**'
+      - 'agiw/orchestrator_mcp.py'
+      - 'agiw/free_pool_lane.py'
+      - '.github/workflows/rust-orchestrator-mcp.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'rust/agiw-orchestrator-mcp/**'
+      - 'agiw/orchestrator_mcp.py'
+      - 'agiw/free_pool_lane.py'
+      - '.github/workflows/rust-orchestrator-mcp.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  orchestrator-mcp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
+        working-directory: rust/agiw-orchestrator-mcp
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: rust/agiw-orchestrator-mcp
+      - run: cargo test --release --locked
+        working-directory: rust/agiw-orchestrator-mcp
