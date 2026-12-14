@@ -20,6 +20,27 @@ class FrontierTests(unittest.TestCase):
     def config(self):
         return {"home": str(self.home), "path": ""}
 
+    def test_nisi_reads_version_from_package_json(self):
+        pkg_dir = self.home / "prefix" / "lib" / "node_modules" / "nisi"
+        bin_dir = pkg_dir / "bin"
+        bin_dir.mkdir(parents=True)
+        entry = bin_dir / "nisi.mjs"
+        entry.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+        entry.chmod(0o755)
+        pkg_json = pkg_dir / "package.json"
+        pkg_json.write_text('{"version": "0.4.1"}', encoding="utf-8")
+        shim_dir = self.home / "bin"
+        shim_dir.mkdir()
+        (shim_dir / "nisi").symlink_to(entry)
+
+        config = {"home": str(self.home), "path": str(self.home / "bin")}
+        lane = lanes._nisi(config, self.now, [])
+        self.assertEqual(lane["usage"]["version"], "0.4.1")
+
+        pkg_json.write_text('{"version": "x"}', encoding="utf-8")
+        lane = lanes._nisi(config, self.now, [])
+        self.assertIsNone(lane["usage"]["version"])
+
     def test_codex_rate_limit_and_content_is_not_emitted(self):
         path = self.home / ".codex/sessions/2026/11"
         path.mkdir(parents=True)
