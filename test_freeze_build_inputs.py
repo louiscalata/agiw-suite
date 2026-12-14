@@ -234,6 +234,7 @@ esac
                     "PATH": str(tools) + ":/usr/bin:/bin:/usr/sbin:/sbin",
                     "HOME": str(root / "home"),
                     "PYTHONDONTWRITEBYTECODE": "1",
+                    "MONITOR_SIGN_IDENTITY": "0" * 40,
                     "MONITOR_RELEASE_SIGN_IDENTITY": "0" * 40,
                     "MONITOR_RELEASE_ALLOW_DIRTY": "1",
                     "MONITOR_RELEASE_OUTPUT_DIR": str(root / "output"),
