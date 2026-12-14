@@ -525,7 +525,7 @@ fn rust_matches_python_on_fuzzed_inputs() {
 #[test]
 fn unicode_tables_match_python() {
     python_version::require_python();
-    let script = "import sys\nfor c in range(sys.maxunicode + 1):\n    s = chr(c)\n    sys.stdout.write('%d%d%d\\n' % (s.isspace(), s.isalnum(), s.isdecimal()))\n";
+    let script = "import sys\nfor c in range(sys.maxunicode + 1):\n    s = chr(c)\n    sys.stdout.write('%d%d%d%d\\n' % (s.isspace(), s.isalnum(), s.isdecimal(), s.isprintable()))\n";
     let output = Command::new("python3")
         .args(["-I", "-c", script])
         .output()
@@ -535,12 +535,13 @@ fn unicode_tables_match_python() {
         let Some(c) = char::from_u32(code as u32) else {
             continue;
         };
-        use agiw_orchestrator_mcp::python_str::{decimal_value, isalnum, isspace};
+        use agiw_orchestrator_mcp::python_str::{decimal_value, isalnum, isprintable, isspace};
         let rust = format!(
-            "{}{}{}",
+            "{}{}{}{}",
             u8::from(isspace(c)),
             u8::from(isalnum(c)),
-            u8::from(decimal_value(c).is_some())
+            u8::from(decimal_value(c).is_some()),
+            u8::from(isprintable(c))
         );
         assert_eq!(rust, line, "U+{code:04X}");
     }

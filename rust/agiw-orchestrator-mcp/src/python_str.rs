@@ -1,4 +1,4 @@
-use crate::unicode_15_1::{ALNUM_RANGES, DECIMAL_ZEROS, SPACE_RANGES};
+use crate::unicode_15_1::{ALNUM_RANGES, DECIMAL_ZEROS, PRINTABLE_RANGES, SPACE_RANGES};
 
 // CPython 3.13, Objects/unicodeobject.c: static int bisect_ranges(...) as used by _PyUnicode_IsAlpha
 fn in_ranges(ranges: &[(u32, u32)], c: char) -> bool {
@@ -26,6 +26,39 @@ pub fn isspace(c: char) -> bool {
 // CPython 3.13, Objects/unicodeobject.c: static PyObject *unicode_isalnum_impl(PyObject *self)
 pub fn isalnum(c: char) -> bool {
     in_ranges(&ALNUM_RANGES, c)
+}
+
+// CPython 3.13, Objects/unicodeobject.c: static PyObject *unicode_isprintable_impl(PyObject *self)
+pub fn isprintable(c: char) -> bool {
+    in_ranges(&PRINTABLE_RANGES, c)
+}
+
+// CPython 3.13, Objects/unicodeobject.c: static PyObject *unicode_repr(PyObject *unicode)
+pub fn repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::from(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ if isprintable(c) => out.push(c),
+            _ if (c as u32) < 0x100 => out.push_str(&format!("\\x{:02x}", c as u32)),
+            _ if (c as u32) < 0x10000 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            _ => out.push_str(&format!("\\U{:08x}", c as u32)),
+        }
+    }
+    out.push(quote);
+    out
 }
 
 // CPython 3.13, Modules/_sre/sre.c: #define SRE_UNI_IS_WORD(ch) (SRE_UNI_IS_ALNUM(ch) || (ch) == '_')

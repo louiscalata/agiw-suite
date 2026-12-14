@@ -3,6 +3,7 @@
 #[cfg(not(unix))]
 compile_error!("agiw-orchestrator-mcp targets Unix (macOS) hosts");
 
+pub mod argparse;
 pub mod civil_time;
 pub mod fleet;
 pub mod free_pool_lane;

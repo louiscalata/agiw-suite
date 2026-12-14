@@ -35,13 +35,14 @@ cargo test --release --locked
 cargo kani --lib
 ```
 
-`cargo test` runs the unit tests in every module and seven Python-vs-Rust parity suites. They need `python3` to be CPython 3.13.18, and each suite stops with a message when it is not. Patch releases of 3.13 differ in exactly what these suites compare: 3.13.14 accepts a lowercase `v` only in bracketed IPvFuture hosts and has no `_check_bracketed_netloc`. The suites import `agiw/` from this checkout, and CI pins 3.13.18. On a Mac, `uv python install 3.13.18` and put it first on `PATH`.
+`cargo test` runs the unit tests in every module and eight Python-vs-Rust parity suites. They need `python3` to be CPython 3.13.18, and each suite stops with a message when it is not. Patch releases of 3.13 differ in exactly what these suites compare: 3.13.14 accepts a lowercase `v` only in bracketed IPvFuture hosts and has no `_check_bracketed_netloc`. The suites import `agiw/` from this checkout, and CI pins 3.13.18. On a Mac, `uv python install 3.13.18` and put it first on `PATH`.
 
 | Suite | What it compares |
 | --- | --- |
 | `tests/parity.rs` | JSON load/dump, secret and raw-log filters, `_json_object`, `_script_fields`, `_parse_plan_brief`, `_ci_status`, slug, task id, `int()`, `splitlines`, `strip`, float repr and SHA-256 on fuzzed inputs, plus the Unicode tables over every code point. |
 | `tests/stdio_parity.rs` | Both servers in `--stdio` mode on the same fuzzed JSON-RPC stream, and `plan`/`status` through a fake `free_pool_call.py` (replies, receipt codes, the PAUSED marker). |
 | `tests/http_parity.rs` | Both servers over HTTP: status codes and JSON bodies for the routes, auth, origin, body-size, request-line and HTTP/0.9 cases, and the exit code and message for refused token files. |
+| `tests/argparse_parity.rs` | Fuzzed command lines and `COLUMNS` values through Python's `_parser()` and the Rust port: the parsed values, or the exit code with the exact help, usage and error text. |
 | `tests/rmtree_parity.rs` | `_cleanup` (the `shutil.rmtree` retry) on fuzzed temp trees with mixed modes and symlinks: what is left, every mode, and when Python raises `TypeError`. Permissions only matter when it runs as a normal user, as CI does; as root everything is removable. |
 | `tests/fleet_parity.rs` | `status` → `machines` from both servers over fuzzed fleet configs: token files (modes, symlinks, sizes, whitespace, encodings), worker URLs (ports, brackets, userinfo, NFKC netloc characters), lane options, and fake workers whose `/v1/ready` replies vary the status line, headers, chunked framing, lengths and JSON bodies. |
 
@@ -60,6 +61,6 @@ cargo kani --lib
 - `task_result` without an id aborts on a file name in `inbox/` or `results/` that is not UTF-8. Python lists it with surrogate escapes.
 - HTTP errors raised while parsing the request line or headers (400, 414, 431, 501, 505) have the standard reason phrase and no HTML body, and the `Server` header has no Python version. HTTP/0.9 requests (`GET /path` with no version) are answered like Python: the body only, with no status line.
 - A JSON `\uD800`-style lone surrogate becomes U+FFFD. The nesting limit is fixed at 9,998 levels.
-- `argparse` prefix abbreviations such as `--std` are not accepted.
+- The command line is parsed by a port of `argparse` for this parser, including abbreviations such as `--std`. Help and usage wrap at `COLUMNS`, or at 80 columns when it is unset; Python also asks the terminal for its width, which needs `unsafe` here. Arguments that are not UTF-8 abort. An out-of-range `--port` in HTTP mode aborts where Python exits 1 with a traceback.
 - `shutil.which` is approximated with execute mode bits, `gettempdir` takes `TMPDIR`, `TEMP` or `TMP` when it is a directory and otherwise `/tmp`, and `~` expands from `HOME` only.
 - `str.isspace`, `str.isalnum` and `\d` use tables generated from Unicode 15.1 (Python 3.13); lowercasing uses Rust's Unicode version.
