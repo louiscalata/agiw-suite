@@ -1529,18 +1529,19 @@ test('a verified model aura follows busy to generating cadence and stops when ac
   const busy = webFeed(true); busy.models[0].state = 'busy';
   w.api.setFeed(busy); w.api.build(); w.api.renderGlows();
   assert.equal(w.api.graph.nodes.find(node => node.kind === 'model').auraPeriodMs, 2400);
-  assert.equal(modelGlow()?.getAttribute('style'), 'animation-duration:2400ms');
+  assert.equal(modelGlow()?.style.animationDuration, '2400ms');
   const first = modelGlow();
   const generating = webFeed(true);
   w.api.setFeed(generating); w.api.build(); w.api.renderGlows();
   assert.equal(w.api.graph.nodes.find(node => node.kind === 'model').auraPeriodMs, 1200);
-  assert.equal(modelGlow()?.getAttribute('style'), 'animation-duration:1200ms');
+  assert.equal(modelGlow()?.style.animationDuration, '1200ms');
   assert.notEqual(modelGlow(), first, 'the phase change refreshes the glow cadence');
   w.api.setPaused(true); w.api.build(); w.api.renderGlows();
   assert.equal(modelGlow(), undefined, 'a paused model has no active aura');
   w.api.setPaused(false); w.api.setFeed(webFeed(false)); w.api.build(); w.api.renderGlows();
   assert.equal(modelGlow(), undefined, 'an idle model has no active aura');
-  assert.match(appSource, /halo\.setAttribute\('style',n\.auraPeriodMs\?`animation-duration:\$\{n\.auraPeriodMs\}ms`:''\)/);
+  assert.match(appSource, /halo\.style\.animationDuration=n\.auraPeriodMs\?`\$\{n\.auraPeriodMs\}ms`:'';/);
+  assert.doesNotMatch(appSource, /setAttribute\('style'|[{,]style:/, "style-src 'self' blocks style attributes, so cadence goes through the CSSOM");
 });
 
 test('Orb web: a live job arms one heartbeat on the next 2 s boundary; pause, a stale feed or reduced motion disarm it', () => {
