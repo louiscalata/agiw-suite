@@ -44,6 +44,7 @@ struct Connection {
     stream: TcpStream,
     buffer: Vec<u8>,
     deadline: Option<Instant>,
+    http09: bool,
 }
 
 impl Connection {
@@ -116,6 +117,10 @@ impl Connection {
 
     // CPython 3.13, Lib/http/server.py: def send_response(self, code, message=None) and def end_headers(self)
     fn send(&mut self, status: u16, body: &[u8], headers: &[(&str, &str)]) {
+        if self.http09 {
+            drop(self.stream.write_all(body));
+            return;
+        }
         let mut head = format!(
             "HTTP/1.0 {status} {}\r\nServer: agiw-orchestrator\r\nDate: {}\r\n",
             reason(status),
@@ -198,30 +203,46 @@ fn parse_request(connection: &mut Connection) -> Result<Request, Option<u16>> {
         Line::TooLong => return Err(Some(414)),
         Line::Closed | Line::Failed => return Err(None),
     };
-    let words: Vec<&str> = request_line.split_whitespace().collect();
+    let words: Vec<&str> = request_line
+        .split(crate::python_str::isspace)
+        .filter(|word| !word.is_empty())
+        .collect();
     if words.is_empty() {
         return Err(None);
     }
-    if words.len() != 3 {
+    if words.len() >= 3 {
+        let Some(version) = words[words.len() - 1].strip_prefix("HTTP/") else {
+            return Err(Some(400));
+        };
+        let numbers: Vec<&str> = version.split('.').collect();
+        let valid = numbers.len() == 2
+            && numbers
+                .iter()
+                .all(|n| !n.is_empty() && n.len() <= 10 && n.bytes().all(|b| b.is_ascii_digit()));
+        if !valid {
+            return Err(Some(400));
+        }
+        if numbers[0].parse::<u64>().expect("digits") >= 2 {
+            return Err(Some(505));
+        }
+    }
+    if !(2..=3).contains(&words.len()) {
         return Err(Some(400));
     }
-    let Some(version) = words[2].strip_prefix("HTTP/") else {
+    if words.len() == 2 && words[0] != "GET" {
         return Err(Some(400));
-    };
-    let numbers: Vec<&str> = version.split('.').collect();
-    let valid = numbers.len() == 2
-        && numbers
-            .iter()
-            .all(|n| !n.is_empty() && n.len() <= 10 && n.bytes().all(|b| b.is_ascii_digit()));
-    if !valid {
-        return Err(Some(400));
-    }
-    if numbers[0].parse::<u64>().expect("digits") >= 2 {
-        return Err(Some(505));
     }
     let mut path = words[1].to_string();
     if path.starts_with("//") {
         path = format!("/{}", path.trim_start_matches('/'));
+    }
+    if words.len() == 2 {
+        connection.http09 = true;
+        return Ok(Request {
+            method: words[0].to_string(),
+            path,
+            headers: Vec::new(),
+        });
     }
     let mut raw_headers = Vec::new();
     let mut count = 0usize;
@@ -333,6 +354,7 @@ fn handle(stream: TcpStream, settings: &Settings) {
         stream,
         buffer: Vec::new(),
         deadline: Some(Instant::now() + REQUEST_DEADLINE),
+        http09: false,
     };
     let request = match parse_request(&mut connection) {
         Ok(request) => request,

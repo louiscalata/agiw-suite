@@ -77,6 +77,9 @@ fn exchange(port: u16, raw: &[u8]) -> (u16, String, String) {
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).expect("read");
     let text = String::from_utf8_lossy(&answer).to_string();
+    if !text.is_empty() && !text.starts_with("HTTP/") {
+        return (0, String::new(), text);
+    }
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let status = head
         .split(' ')
@@ -181,6 +184,15 @@ fn rust_http_matches_python_http() {
         post(ping, &format!(" folded first\r\n{auth}")),
         post(ping, &format!("{auth}{}", "X-Pad: v\r\n".repeat(96))),
         post(ping, &format!("{auth}{}", "X-Pad: v\r\n".repeat(97))),
+        b"GET /healthz extra HTTP/2.0\r\n\r\n".to_vec(),
+        b"GET /healthz extra HTTP/1.1\r\n\r\n".to_vec(),
+        b"GET\x1c/healthz\x1cHTTP/1.1\r\n\r\n".to_vec(),
+        b"GET\xa0/healthz\x85HTTP/1.1\r\n\r\n".to_vec(),
+        b"GET /healthz HTTP/\xb2.0\r\n\r\n".to_vec(),
+        b"POST /mcp\r\n\r\n".to_vec(),
+        b"GET /healthz\r\n".to_vec(),
+        b"GET /mcp\r\n".to_vec(),
+        b"GET /nothing\r\n".to_vec(),
     ];
     for raw in &requests {
         let (p_status, p_type, p_body) = exchange(python.port, raw);

@@ -35,7 +35,7 @@ cargo test --release --locked
 cargo kani --lib
 ```
 
-`cargo test` runs the unit tests in every module and four Python-vs-Rust parity suites. They need `python3` to be CPython 3.13.18, and each suite stops with a message when it is not. Patch releases of 3.13 differ in exactly what these suites compare: 3.13.14 still sends HTTP/0.9 replies without a status line and accepts a lowercase `v` only in bracketed IPvFuture hosts. The suites import `agiw/` from this checkout, and CI pins 3.13.18. On a Mac, `uv python install 3.13.18` and put it first on `PATH`.
+`cargo test` runs the unit tests in every module and six Python-vs-Rust parity suites. They need `python3` to be CPython 3.13.18, and each suite stops with a message when it is not. Patch releases of 3.13 differ in exactly what these suites compare: 3.13.14 accepts a lowercase `v` only in bracketed IPvFuture hosts and has no `_check_bracketed_netloc`. The suites import `agiw/` from this checkout, and CI pins 3.13.18. On a Mac, `uv python install 3.13.18` and put it first on `PATH`.
 
 | Suite | What it compares |
 | --- | --- |
@@ -54,7 +54,7 @@ cargo kani --lib
 - `free_pool_call.py` and a `.py` `--gh` run with `python3` from `PATH`, not the Python that runs the server.
 - Failures abort the process. Python's named wire codes are kept (every refusal code, `INBOX_FULL`, `RESULT_UNREADABLE`, `QUEUE_COLLISION`, `BUDGET_UNAVAILABLE`, `TIMEOUT`, and for `gh` `FILENOTFOUNDERROR`, `PERMISSIONERROR`, `TIMEOUTEXPIRED`, `RUNTIMEERROR`). Other failures that Python's catch-all turned into a code, such as an unexpected I/O error, abort instead. In HTTP mode one abort stops the whole server; Python's threaded server keeps serving.
 - No per-request log line on stderr.
-- HTTP errors raised while parsing the request line or headers (400, 414, 431, 501, 505) have no HTML body, the `Server` header has no Python version, HTTP/0.9 requests get 400, and header lines without a colon are ignored.
+- HTTP errors raised while parsing the request line or headers (400, 414, 431, 501, 505) have the standard reason phrase and no HTML body, and the `Server` header has no Python version. HTTP/0.9 requests (`GET /path` with no version) are answered like Python: the body only, with no status line.
 - A JSON `\uD800`-style lone surrogate becomes U+FFFD. The nesting limit is fixed at 9,998 levels.
 - `argparse` prefix abbreviations such as `--std` are not accepted.
 - `shutil.which` is approximated with execute mode bits, `gettempdir` takes `TMPDIR`, `TEMP` or `TMP` when it is a directory and otherwise `/tmp`, and `~` expands from `HOME` only.
