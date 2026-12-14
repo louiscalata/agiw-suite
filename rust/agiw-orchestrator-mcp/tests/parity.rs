@@ -542,3 +542,21 @@ fn unicode_tables_match_python() {
         assert_eq!(rust, line, "U+{code:04X}");
     }
 }
+
+#[test]
+fn nfkc_netloc_separators_match_python() {
+    let script = "import unicodedata\nprint(' '.join(str(c) for c in range(0x80, 0x110000) if not 0xd800 <= c < 0xe000 and any(x in unicodedata.normalize('NFKC', chr(c)) for x in '/?#@:')))";
+    let output = Command::new("python3")
+        .args(["-I", "-c", script])
+        .output()
+        .expect("python3");
+    let expected: Vec<char> = String::from_utf8(output.stdout)
+        .expect("ASCII")
+        .split_whitespace()
+        .map(|code| char::from_u32(code.parse().expect("code point")).expect("scalar"))
+        .collect();
+    assert_eq!(
+        expected,
+        agiw_orchestrator_mcp::url_split::NFKC_NETLOC_SEPARATORS
+    );
+}

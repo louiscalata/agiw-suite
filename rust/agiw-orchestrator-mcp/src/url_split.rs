@@ -11,6 +11,12 @@ pub struct SplitResult {
 
 pub const VALUE_ERROR: &str = "VALUEERROR";
 
+pub const NFKC_NETLOC_SEPARATORS: [char; 19] = [
+    '\u{2047}', '\u{2048}', '\u{2049}', '\u{2100}', '\u{2101}', '\u{2105}', '\u{2106}', '\u{2a74}',
+    '\u{fe13}', '\u{fe16}', '\u{fe55}', '\u{fe56}', '\u{fe5f}', '\u{fe6b}', '\u{ff03}', '\u{ff0f}',
+    '\u{ff1a}', '\u{ff1f}', '\u{ff20}',
+];
+
 // CPython 3.13, Lib/urllib/parse.py: def _splitnetloc(url, start=0)
 fn splitnetloc(url: &str) -> (String, String) {
     let rest = &url[2..];
@@ -24,7 +30,10 @@ fn check_bracketed_host(hostname: &str) -> Result<(), &'static str> {
         let Some((hex, tail)) = rest.split_once('.') else {
             return Err(VALUE_ERROR);
         };
-        let valid = !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) && !tail.is_empty() && !tail.contains('\n');
+        let valid = !hex.is_empty()
+            && hex.chars().all(|c| c.is_ascii_hexdigit())
+            && !tail.is_empty()
+            && !tail.contains('\n');
         return if valid { Ok(()) } else { Err(VALUE_ERROR) };
     }
     let address = match hostname.split_once('%') {
@@ -38,14 +47,52 @@ fn check_bracketed_host(hostname: &str) -> Result<(), &'static str> {
     }
 }
 
+// CPython 3.13, Lib/urllib/parse.py: def _check_bracketed_netloc(netloc)
+fn check_bracketed_netloc(netloc: &str) -> Result<(), &'static str> {
+    let host_and_port = netloc.rsplit_once('@').map_or(netloc, |(_, host)| host);
+    let hostname = match host_and_port.split_once('[') {
+        Some((before, bracketed)) => {
+            if !before.is_empty() {
+                return Err(VALUE_ERROR);
+            }
+            let (hostname, port) = bracketed.split_once(']').unwrap_or((bracketed, ""));
+            if !port.is_empty() && !port.starts_with(':') {
+                return Err(VALUE_ERROR);
+            }
+            hostname
+        }
+        None => host_and_port
+            .split_once(':')
+            .map_or(host_and_port, |(hostname, _)| hostname),
+    };
+    check_bracketed_host(hostname)
+}
+
+// CPython 3.13, Lib/urllib/parse.py: def _checknetloc(netloc)
+fn checknetloc(netloc: &str) -> Result<(), &'static str> {
+    if netloc.chars().any(|c| NFKC_NETLOC_SEPARATORS.contains(&c)) {
+        return Err(VALUE_ERROR);
+    }
+    Ok(())
+}
+
 // CPython 3.13, Lib/urllib/parse.py: def urlsplit(url, scheme='', allow_fragments=True)
 pub fn urlsplit(raw: &str) -> Result<SplitResult, &'static str> {
-    let mut url: String = raw.trim_start_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\r' | '\n')).collect();
+    let mut url: String = raw
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+        .collect();
     let mut scheme = String::new();
     if let Some(colon) = url.find(':') {
         let head = &url[..colon];
         let first_alpha = head.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
-        if colon > 0 && first_alpha && head.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) {
+        if colon > 0
+            && first_alpha
+            && head
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        {
             scheme = head.to_ascii_lowercase();
             url = url[colon + 1..].to_string();
         }
@@ -59,9 +106,7 @@ pub fn urlsplit(raw: &str) -> Result<SplitResult, &'static str> {
             return Err(VALUE_ERROR);
         }
         if netloc.contains('[') {
-            let after = netloc.split_once('[').map_or("", |(_, after)| after);
-            let bracketed = after.split_once(']').map_or(after, |(inside, _)| inside);
-            check_bracketed_host(bracketed)?;
+            check_bracketed_netloc(&netloc)?;
         }
     }
     let mut fragment = String::new();
@@ -74,7 +119,14 @@ pub fn urlsplit(raw: &str) -> Result<SplitResult, &'static str> {
         query = after.to_string();
         url = before.to_string();
     }
-    Ok(SplitResult { scheme, netloc, path: url, query, fragment })
+    checknetloc(&netloc)?;
+    Ok(SplitResult {
+        scheme,
+        netloc,
+        path: url,
+        query,
+        fragment,
+    })
 }
 
 impl SplitResult {
@@ -91,7 +143,10 @@ impl SplitResult {
 
     // CPython 3.13, Lib/urllib/parse.py: _NetlocResultMixinStr._hostinfo
     fn hostinfo(&self) -> (&str, Option<&str>) {
-        let hostinfo = self.netloc.rsplit_once('@').map_or(self.netloc.as_str(), |(_, host)| host);
+        let hostinfo = self
+            .netloc
+            .rsplit_once('@')
+            .map_or(self.netloc.as_str(), |(_, host)| host);
         let (hostname, port) = match hostinfo.split_once('[') {
             Some((_, bracketed)) => {
                 let (hostname, rest) = bracketed.split_once(']').unwrap_or((bracketed, ""));
@@ -136,7 +191,11 @@ impl SplitResult {
         if digits.len() > 5 {
             return Err(VALUE_ERROR);
         }
-        let value: u32 = if digits.is_empty() { 0 } else { digits.parse().expect("ASCII digits") };
+        let value: u32 = if digits.is_empty() {
+            0
+        } else {
+            digits.parse().expect("ASCII digits")
+        };
         u16::try_from(value).map(Some).map_err(|_| VALUE_ERROR)
     }
 }
@@ -159,8 +218,14 @@ mod tests {
         assert_eq!(ipv6.hostname().as_deref(), Some("::1"));
         assert_eq!(urlsplit("http://[127.0.0.1]:80"), Err(VALUE_ERROR));
         assert_eq!(urlsplit("http://[::1:80"), Err(VALUE_ERROR));
-        assert_eq!(urlsplit("http://h:99999").expect("valid").port(), Err(VALUE_ERROR));
-        assert_eq!(urlsplit("http://h:+1").expect("valid").port(), Err(VALUE_ERROR));
+        assert_eq!(
+            urlsplit("http://h:99999").expect("valid").port(),
+            Err(VALUE_ERROR)
+        );
+        assert_eq!(
+            urlsplit("http://h:+1").expect("valid").port(),
+            Err(VALUE_ERROR)
+        );
         assert_eq!(urlsplit("http://h:").expect("valid").port(), Ok(None));
         assert_eq!(urlsplit(" \thttp://h:1\n").expect("valid").netloc, "h:1");
     }
