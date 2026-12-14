@@ -504,9 +504,6 @@ max-complexity = 15
 # T201 (4): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "server.py" = ["BLE001", "C901", "E731", "T201"]
 
-# RUF100 (1): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
-"windows/agiw_observer.py" = ["RUF100"]
-
 # B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 # UP037 (2): Unquoting annotations changes runtime annotation evaluation on Python 3.9; review it separately.
@@ -515,9 +512,8 @@ max-complexity = 15
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 # E402 (5): Moving a late import may change module execution order; review it separately.
 # N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
-# RUF100 (3): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
 # T201 (11): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
-"windows/agiw_win/server.py" = ["C901", "E402", "N818", "RUF100", "T201"]
+"windows/agiw_win/server.py" = ["C901", "E402", "N818", "T201"]
 
 # T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "windows/tests/mutate_fix2.py" = ["T201"]
@@ -526,11 +522,7 @@ max-complexity = 15
 "windows/tests/mutate_install_cleanup.py" = ["T201"]
 
 # I001 (3): Import sorting changes AST and may change module execution order; defer it to a reviewed import cleanup.
-# RUF100 (1): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
-"windows/tests/test_build_and_feed.py" = ["I001", "RUF100"]
-
-# RUF100 (2): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
-"windows/tests/test_collector_safety.py" = ["RUF100"]
+"windows/tests/test_build_and_feed.py" = ["I001"]
 
 # E731 (2): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
 "windows/tests/test_fix7_probes.py" = ["E731"]
@@ -549,29 +541,14 @@ max-complexity = 15
 # B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "windows/tests/test_integration_fix2.py" = ["B023"]
 
-# RUF100 (2): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
-"windows/tests/test_lane_attribution.py" = ["RUF100"]
-
-# RUF100 (3): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
-"windows/tests/test_mac_peer.py" = ["RUF100"]
-
 # B023 (4): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# RUF100 (2): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
-"windows/tests/test_memory_parity.py" = ["B023", "RUF100"]
-
-# RUF100 (2): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
-"windows/tests/test_pair_hands_off.py" = ["RUF100"]
+"windows/tests/test_memory_parity.py" = ["B023"]
 
 # B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# RUF100 (1): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
-"windows/tests/test_peer_link_reader.py" = ["B023", "RUF100"]
+"windows/tests/test_peer_link_reader.py" = ["B023"]
 
 # E741 (2): Renaming an ambiguous variable changes code; defer it to a reviewed cleanup.
-# RUF100 (1): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
-"windows/tests/test_probes.py" = ["E741", "RUF100"]
-
-# RUF100 (3): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
-"windows/tests/test_review_regressions.py" = ["RUF100"]
+"windows/tests/test_probes.py" = ["E741"]
 
 # T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "windows/tests/test_run_evidence.py" = ["T201"]
@@ -579,17 +556,13 @@ max-complexity = 15
 # B007 (1): Renaming an unused loop variable changes code; defer it to a reviewed cleanup.
 # B023 (3): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # E741 (4): Renaming an ambiguous variable changes code; defer it to a reviewed cleanup.
-# RUF100 (4): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
-"windows/tests/test_server.py" = ["B007", "B023", "E741", "RUF100"]
+"windows/tests/test_server.py" = ["B007", "B023", "E741"]
 
 # B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "windows/tests/test_sol_review_regressions.py" = ["B023"]
 
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "windows/tests/test_tray.py" = ["C901"]
-
-# RUF100 (1): Unused noqa comments are removed separately; keep bytes stable in this lint-coverage change.
-"windows/tests/test_winsys.py" = ["RUF100"]
 
 # C901: The collectors keep their probe/metadata interpretation in one bounded unit; splitting these newly added paths needs focused behavior review.
 # T201: suite_monitor is an explicit CLI whose table and diagnostics are its user-facing output.

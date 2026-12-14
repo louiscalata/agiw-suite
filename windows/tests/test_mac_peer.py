@@ -8,9 +8,9 @@ from pathlib import Path
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agiw_win import probes  # noqa: E402
-from agiw_win.collect import Collector  # noqa: E402
-from agiw_win.server import Handler  # noqa: E402
+from agiw_win import probes
+from agiw_win.collect import Collector
+from agiw_win.server import Handler
 
 
 class NoLaneProcesses:

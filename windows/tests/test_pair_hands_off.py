@@ -8,8 +8,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agiw_win import probes, winsys  # noqa: E402
-from agiw_win.collect import Collector, merge_adapters  # noqa: E402
+from agiw_win import probes, winsys
+from agiw_win.collect import Collector, merge_adapters
 
 LISTEN = winsys.MIB_TCP_STATE_LISTEN
 PC_CENSUS = {  # the 10-16 native snapshot's layout: PAIR.exe + children, the proxy on ::, the engine on loopback
