@@ -44,6 +44,8 @@ Telemetry fixtures should patch the name where the caller looks it up. For the f
 
 The native app supports Apple silicon only. `build.sh` requires a native arm64 macOS terminal; Intel Macs and Rosetta shells are refused before creating installation paths. It compiles and signs the app, then replaces `$HOME/Applications/Inference Monitor.app` when its owner lock permits. Do not run it as a read-only build check. The installer intentionally writes into the local Applications directory and does not publish content elsewhere.
 
+`build.sh` signs with a certificate that carries an Apple Team ID and refuses ad hoc or self-signed identities. Keychain items made by a program without a Team ID are tied to that one build's code hash, so a rebuild loses the saved Jev key. With a Team ID, every rebuild signed by the same team keeps access. Without `MONITOR_SIGN_IDENTITY`, it uses the only Developer ID Application identity from `security find-identity -v -p codesigning`, or else the only Apple Development identity; any other count stops the build. A Jev key saved by an earlier ad hoc build stays tied to that build: save it again once from Components after the first Team ID build.
+
 ### Build a distribution candidate
 
 These instructions package the full Developer ID edition. The Mac App Store edition is a separate application with its own feature scope and validation; it has a separate release process.

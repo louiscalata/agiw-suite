@@ -7,6 +7,29 @@ if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
     exit 2
 fi
 
+sign_identity="${MONITOR_SIGN_IDENTITY:-}"
+if [[ -z "$sign_identity" ]]; then
+    identities="$(security find-identity -v -p codesigning)"
+    for kind in "Developer ID Application" "Apple Development"; do
+        candidates=()
+        while IFS= read -r candidate; do
+            candidates+=("$candidate")
+        done < <(sed -nE "s/^ *[0-9]+\\) ([0-9A-F]{40}) \"$kind: .*/\\1/p" <<<"$identities")
+        if (( ${#candidates[@]} > 0 )); then
+            break
+        fi
+    done
+    if (( ${#candidates[@]} != 1 )); then
+        echo "Exactly one Developer ID Application or Apple Development signing identity is required; found ${#candidates[@]}. Set MONITOR_SIGN_IDENTITY to the certificate SHA-1 from: security find-identity -v -p codesigning" >&2
+        exit 1
+    fi
+    sign_identity="${candidates[0]}"
+fi
+if [[ ! "$sign_identity" =~ ^[0-9a-fA-F]{40}$ ]]; then
+    echo "MONITOR_SIGN_IDENTITY must be an exact 40-character certificate SHA-1." >&2
+    exit 1
+fi
+
 project_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 applications_dir="$HOME/Applications"
 app_path="$applications_dir/Inference Monitor.app"
@@ -95,23 +118,16 @@ for mark in AppIcon.icns MenuBarMark.png MenuBarMark@2x.png; do
     cp "$input_dir/brand/macos/$mark" "$stage_app/Contents/Resources/$mark"
 done
 plutil -lint "$stage_app/Contents/Info.plist"
-sign_identity="${MONITOR_SIGN_IDENTITY:-}"
-if [[ -n "$sign_identity" ]]; then
-    if [[ ! "$sign_identity" =~ ^[0-9a-fA-F]{40}$ ]]; then
-        echo "MONITOR_SIGN_IDENTITY must be an exact 40-character certificate SHA-1." >&2
+codesign --force --sign "$sign_identity" --options runtime --timestamp=none "$stage_app/Contents/MacOS/JevKeychain"
+codesign --force --sign "$sign_identity" --options runtime --timestamp=none "$stage_app"
+for signed in "$stage_app/Contents/MacOS/JevKeychain" "$stage_app"; do
+    team="$(codesign -d --verbose=2 "$signed" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+    if [[ ! "$team" =~ ^[A-Z0-9]{10}$ ]]; then
+        echo "The signing identity has no Apple Team ID; the Keychain would tie the Jev key to this one build. Installation refused." >&2
         exit 1
     fi
-    # Local installation only. The explicit identity gives macOS a stable
-    # certificate-based requirement across source rebuilds; it does not
-    # notarize or publish the app.
-    codesign --force --sign "$sign_identity" --options runtime --timestamp=none "$stage_app/Contents/MacOS/JevKeychain"
-    codesign --force --sign "$sign_identity" --options runtime --timestamp=none "$stage_app"
-    echo "Signing mode: explicit certificate identity ($sign_identity)."
-else
-    codesign --force --sign - "$stage_app/Contents/MacOS/JevKeychain"
-    codesign --force --sign - "$stage_app"
-    echo "Signing mode: ad hoc (the designated requirement is build-specific)."
-fi
+done
+echo "Signing mode: certificate identity ($sign_identity), Team ID $team."
 codesign --verify --deep --strict "$stage_app"
 
 # Hold the same observer-only lock across replacement. A running application is

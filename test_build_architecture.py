@@ -8,11 +8,28 @@ import tempfile
 import unittest
 from pathlib import Path
 
+APPLE_DEVELOPMENT = "A" * 40
+DEVELOPER_ID = "B" * 40
+SELF_SIGNED = "C" * 40
+APPLE_DEVELOPMENT_LINE = f'  1) {APPLE_DEVELOPMENT} "Apple Development: Fixture Person (PERSON0001)"'
+DEVELOPER_ID_LINE = f'  2) {DEVELOPER_ID} "Developer ID Application: Fixture Person (TEAM000001)"'
+SELF_SIGNED_LINE = f'  3) {SELF_SIGNED} "Fixture Local Signing"'
+DEVELOPER_ID_LISTING = "\n".join((APPLE_DEVELOPMENT_LINE, DEVELOPER_ID_LINE, "     2 valid identities found"))
+
 
 @unittest.skipUnless(sys.platform == "darwin", "build entry points require macOS")
 class ArchitectureTests(unittest.TestCase):
     def run_script(
-        self, script, architecture="arm64", system="Darwin", compiled_architecture=None, inspect_resources=False
+        self,
+        script,
+        architecture="arm64",
+        system="Darwin",
+        compiled_architecture=None,
+        inspect_resources=False,
+        identities=None,
+        team=None,
+        explicit_identity=None,
+        expected_sign_calls=None,
     ):
         repo = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory(prefix="agiw-architecture-test-") as temporary:
@@ -20,8 +37,6 @@ class ArchitectureTests(unittest.TestCase):
             tool_dir = root / "tools"
             tool_dir.mkdir()
             calls = root / "calls.jsonl"
-            # Every compiler/signing/image operation is intercepted. A compiler
-            # placeholder lets the installer's executable gate be exercised.
             shim = """#!{python}
 import json, os, pathlib, sys
 name = pathlib.Path(sys.argv[0]).name
@@ -30,6 +45,8 @@ with open(os.environ['ARCH_TEST_CALLS'], 'a') as stream:
     stream.write(json.dumps([name, *args]) + '\\n')
 if name == 'uname':
     print(os.environ['ARCH_TEST_SYSTEM'] if args == ['-s'] else os.environ['ARCH_TEST_HOST'])
+elif name == 'security' and args == ['find-identity', '-v', '-p', 'codesigning']:
+    print(os.environ['ARCH_TEST_IDENTITIES'])
 elif name == 'xcode-select':
     print('/fake/Developer')
 elif name == 'xcodebuild':
@@ -46,6 +63,13 @@ elif name == 'xcrun' and args[:2] == ['swiftc', '-O']:
     pathlib.Path(args[args.index('-o') + 1]).write_bytes(b'fixture only')
 elif name == 'lipo':
     print(os.environ['ARCH_TEST_BINARY'])
+elif name == 'codesign' and os.environ.get('ARCH_TEST_TEAM'):
+    if '--sign' in args:
+        sys.exit(0)
+    if args[:1] == ['-d']:
+        print('TeamIdentifier=' + os.environ['ARCH_TEST_TEAM'], file=sys.stderr)
+        sys.exit(0)
+    sys.exit(99)
 elif name == 'codesign' and os.environ.get('ARCH_TEST_RESOURCES'):
     app = next(path for path in pathlib.Path(args[-1]).parents if path.name.endswith('.app'))
     resources = app / 'Contents' / 'Resources'
@@ -60,11 +84,12 @@ elif name == 'codesign' and os.environ.get('ARCH_TEST_RESOURCES'):
 else:
     sys.exit(98)
 """.format(python=sys.executable)
-            for name in ("uname", "xcrun", "xcodebuild", "xcode-select", "codesign", "hdiutil", "lipo"):
+            for name in ("uname", "security", "xcrun", "xcodebuild", "xcode-select", "codesign", "hdiutil", "lipo"):
                 tool = tool_dir / name
                 tool.write_text(shim)
                 tool.chmod(0o700)
             environment = dict(os.environ)
+            environment.pop("MONITOR_SIGN_IDENTITY", None)
             environment.update(
                 {
                     "PATH": str(tool_dir) + ":/usr/bin:/bin:/usr/sbin:/sbin",
@@ -75,11 +100,15 @@ else:
                     "ARCH_TEST_HOST": architecture,
                     "ARCH_TEST_BINARY": compiled_architecture or "",
                     "ARCH_TEST_RESOURCES": str(repo) if inspect_resources else "",
+                    "ARCH_TEST_IDENTITIES": DEVELOPER_ID_LISTING if identities is None else identities,
+                    "ARCH_TEST_TEAM": team or "",
                     "MONITOR_RELEASE_SIGN_IDENTITY": "0" * 40,
                     "MONITOR_RELEASE_ALLOW_DIRTY": "1",
                     "MONITOR_RELEASE_OUTPUT_DIR": str(root / "output"),
                 }
             )
+            if explicit_identity is not None:
+                environment["MONITOR_SIGN_IDENTITY"] = explicit_identity
             result = subprocess.run(
                 ["/bin/bash", str(repo / script)], cwd=repo, env=environment, capture_output=True, text=True, timeout=20
             )
@@ -88,8 +117,8 @@ else:
             self.assertFalse((root / "home/.local").exists())
             self.assertFalse(any(call[0] == "hdiutil" for call in observed), observed)
             sign_calls = [call for call in observed if call[0] == "codesign"]
-            self.assertEqual(len(sign_calls), int(inspect_resources), observed)
-            # Refused installers must not even create the Applications directory.
+            expected = int(inspect_resources) if expected_sign_calls is None else expected_sign_calls
+            self.assertEqual(len(sign_calls), expected, observed)
             if result.returncode == 2 and script == "build.sh":
                 self.assertFalse((root / "home/Applications").exists())
             return result, observed
@@ -133,6 +162,59 @@ else:
                 self.assertEqual(
                     resources, [["machine_state.py", True], ["agiw_status.py", True], ["agiw-status", True]]
                 )
+
+    def test_installer_refuses_without_exactly_one_team_identity_before_compiling(self):
+        for listing in (
+            "     0 valid identities found",
+            "\n".join((SELF_SIGNED_LINE, "     1 valid identities found")),
+            "\n".join(
+                (DEVELOPER_ID_LINE, DEVELOPER_ID_LINE.replace(DEVELOPER_ID, "D" * 40), "     2 valid identities found")
+            ),
+        ):
+            with self.subTest(listing=listing):
+                result, calls = self.run_script("build.sh", identities=listing)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(
+                    "Developer ID Application or Apple Development signing identity is required", result.stderr
+                )
+                self.assertFalse(any(call[0] == "xcrun" for call in calls), calls)
+
+    def test_installer_refuses_malformed_explicit_identity(self):
+        result, calls = self.run_script("build.sh", explicit_identity="-")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("exact 40-character certificate SHA-1", result.stderr)
+        self.assertFalse(any(call[0] in ("security", "xcrun") for call in calls), calls)
+
+    def test_installer_signs_with_selected_team_identity(self):
+        for listing, explicit, chosen in (
+            (DEVELOPER_ID_LISTING, None, DEVELOPER_ID),
+            ("\n".join((APPLE_DEVELOPMENT_LINE, "     1 valid identities found")), None, APPLE_DEVELOPMENT),
+            (DEVELOPER_ID_LISTING, APPLE_DEVELOPMENT, APPLE_DEVELOPMENT),
+        ):
+            with self.subTest(chosen=chosen, explicit=explicit):
+                result, calls = self.run_script(
+                    "build.sh",
+                    compiled_architecture="arm64",
+                    identities=listing,
+                    team="TEAM000001",
+                    explicit_identity=explicit,
+                    expected_sign_calls=5,
+                )
+                self.assertEqual(result.returncode, 99, result.stderr)
+                signs = [call for call in calls if call[0] == "codesign" and "--sign" in call]
+                self.assertEqual([call[call.index("--sign") + 1] for call in signs], [chosen, chosen])
+                self.assertTrue(all("-" != call[call.index("--sign") + 1] for call in signs))
+                self.assertEqual(any(call[0] == "security" for call in calls), explicit is None)
+                self.assertIn("Team ID TEAM000001", result.stdout)
+
+    def test_installer_refuses_signature_without_team_id(self):
+        for team in ("not set", "short"):
+            with self.subTest(team=team):
+                result, calls = self.run_script(
+                    "build.sh", compiled_architecture="arm64", team=team, expected_sign_calls=3
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("no Apple Team ID", result.stderr)
 
 
 if __name__ == "__main__":
