@@ -1147,10 +1147,10 @@ class EndToEnd(unittest.TestCase):
             log.write("2026-10-10T10:00:00 sample failed: boom\n")
         log.write("2026-10-10T10:00:01 forged\r2026-01-01T00:00:00 fake line\x1b[31m\n")
         lines = sink.getvalue().splitlines()
-        self.assertEqual(sum("boom" in l for l in lines), 1)
-        self.assertFalse(any("\x1b" in l for l in lines))
-        self.assertEqual(sum("forged" in l for l in lines), 1)
-        self.assertFalse(any(l.startswith("2026-01-01T00:00:00") for l in lines))
+        self.assertEqual(sum("boom" in line for line in lines), 1)
+        self.assertFalse(any("\x1b" in line for line in lines))
+        self.assertEqual(sum("forged" in line for line in lines), 1)
+        self.assertFalse(any(line.startswith("2026-01-01T00:00:00") for line in lines))
 
     def test_observer_log_rotates_during_long_run(self):
         from agiw_win.server import RateLimitedLog

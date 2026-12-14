@@ -170,7 +170,7 @@ def dimensions(healthy):
             loaded=len(data["models"]),
             working=working,
             answered=len(data["windowsJobs"]["recent"]),
-            slotsBusy=sum(l["slotsBusy"] for l in data["windowsWorker"]["lanes"].values()),
+            slotsBusy=sum(lane["slotsBusy"] for lane in data["windowsWorker"]["lanes"].values()),
             rendererNow=NOW + elapsed,
         )
 

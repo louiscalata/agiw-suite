@@ -481,12 +481,12 @@ def _unseal(stored: str, purpose: str) -> str:
         raise LooseSecret("a Windows secret that is not sealed to this account is never used")
     try:
         raw = base64.b64decode(stored[len(SEAL_PREFIX) :], validate=True)
-    except (ValueError, TypeError):
-        raise LooseSecret("sealed secret is malformed")
+    except (ValueError, TypeError) as err:
+        raise LooseSecret("sealed secret is malformed") from err
     try:
         return _win_unprotect(raw, purpose.encode("ascii")).decode("ascii")
-    except UnicodeDecodeError:
-        raise LooseSecret("sealed secret is malformed")
+    except UnicodeDecodeError as err:
+        raise LooseSecret("sealed secret is malformed") from err
 
 
 def _win_sid_text(sid: Any) -> str:
@@ -1128,8 +1128,8 @@ def validate_status(doc: Any, host: str, now: float | None = None) -> dict:
     if now is not None:
         try:
             observed = _parse_iso(doc["observedAt"])
-        except (ValueError, OverflowError):
-            raise ValueError("status observedAt is not a time")
+        except (ValueError, OverflowError) as err:
+            raise ValueError("status observedAt is not a time") from err
         if not math.isfinite(observed) or abs(now - observed) > STATUS_MAX_AGE:
             raise ValueError("status is not fresh")
     for model in doc["models"]:
@@ -1816,9 +1816,9 @@ def _http(
             raise TimeoutError("peer exceeded the deadline")
         reusable = keep_alive and connection is not None
         return response.status, {k.lower(): v for k, v in response.getheaders()}, b"".join(chunks)
-    except OSError:
+    except OSError as err:
         if expired.is_set():
-            raise TimeoutError("peer exceeded the deadline")
+            raise TimeoutError("peer exceeded the deadline") from err
         raise
     finally:
         watchdog.cancel()
