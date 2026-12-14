@@ -24,7 +24,7 @@ cargo test --release --locked
 cargo kani --lib
 ```
 
-`cargo test` runs the unit tests in every module and four Python-vs-Rust parity suites. They need `python3` 3.13, whose Unicode 15.1 tables, `urllib.parse` checks and HTTP behaviour they compare against, and import `agiw/` from this checkout. CI pins 3.13 for that reason.
+`cargo test` runs the unit tests in every module and four Python-vs-Rust parity suites. They need `python3` to be CPython 3.13.18, and each suite stops with a message when it is not. Patch releases of 3.13 differ in exactly what these suites compare: 3.13.14 still sends HTTP/0.9 replies without a status line and accepts a lowercase `v` only in bracketed IPvFuture hosts. The suites import `agiw/` from this checkout, and CI pins 3.13.18. On a Mac, `uv python install 3.13.18` and put it first on `PATH`.
 
 | Suite | What it compares |
 | --- | --- |

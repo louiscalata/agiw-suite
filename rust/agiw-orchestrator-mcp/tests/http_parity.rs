@@ -1,3 +1,4 @@
+mod python_version;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
@@ -104,6 +105,7 @@ fn post(body: &[u8], headers: &str) -> Vec<u8> {
 
 #[test]
 fn rust_http_matches_python_http() {
+    python_version::require_python();
     let scratch = std::env::temp_dir().join(format!("agiw-http-parity-{}", std::process::id()));
     drop(std::fs::remove_dir_all(&scratch));
     let python_scratch = scratch.join("python");

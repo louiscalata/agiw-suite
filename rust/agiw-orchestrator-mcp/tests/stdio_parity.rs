@@ -1,4 +1,5 @@
 mod fuzz_support;
+mod python_version;
 
 use agiw_orchestrator_mcp::json;
 use fuzz_support::{soup, XorShift64Star};
@@ -219,6 +220,7 @@ fn request(rng: &mut XorShift64Star) -> String {
 
 #[test]
 fn rust_stdio_matches_python_stdio() {
+    python_version::require_python();
     let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0xA61F_0001, |s| s.parse().expect("seed"));
     let count = std::env::var("AGIW_FUZZ_CASES").map_or(1500, |s| s.parse().expect("cases"));
     let mut rng = XorShift64Star::new(seed);
@@ -296,6 +298,7 @@ print(json.dumps(answer))
 
 #[test]
 fn rust_plan_and_status_match_python_with_fake_free_pool() {
+    python_version::require_python();
     let modes = [
         "ok", "noisy", "badbrief", "dupbrief", "secret", "garbage", "exit3", "ok", "exit7", "ok",
     ];

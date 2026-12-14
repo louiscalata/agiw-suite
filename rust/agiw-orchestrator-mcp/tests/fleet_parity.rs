@@ -1,4 +1,5 @@
 mod fuzz_support;
+mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value, LOADS};
 use fuzz_support::{soup, XorShift64Star};
@@ -510,6 +511,7 @@ fn machines(mut command: Command, root: &Path, configs: &[String]) -> Value {
 
 #[test]
 fn rust_machines_match_python_machines() {
+    python_version::require_python();
     let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0xF1EE_0001, |s| s.parse().expect("seed"));
     let rounds = std::env::var("AGIW_FUZZ_CASES").map_or(20, |s| s.parse().expect("cases"));
     let mut rng = XorShift64Star::new(seed);
