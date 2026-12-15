@@ -1,0 +1,9 @@
+disallowed-types = [
+    { path = "std::any::Any", reason = "Rust Reference, Trait objects: no runtime type information" },
+    { path = "std::any::TypeId", reason = "Rust Reference, Trait objects: no runtime type information" },
+]
+disallowed-methods = [
+    { path = "std::panic::catch_unwind", reason = "failures abort the process" },
+    { path = "std::panic::set_hook", reason = "failures abort the process" },
+    { path = "std::thread::JoinHandle::join", reason = "a panicking thread aborts the process" },
+]

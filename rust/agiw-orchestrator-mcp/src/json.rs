@@ -1,0 +1,799 @@
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Null,
+    Bool(bool),
+    Integer(String),
+    Float(f64),
+    String(String),
+    Array(Vec<Value>),
+    Object(Vec<(String, Value)>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grammar {
+    pub constants: bool,
+    pub unique_keys: bool,
+}
+
+pub const LOADS: Grammar = Grammar {
+    constants: true,
+    unique_keys: false,
+};
+pub const LOADS_UNIQUE: Grammar = Grammar {
+    constants: true,
+    unique_keys: true,
+};
+pub const LOADS_UNIQUE_FINITE: Grammar = Grammar {
+    constants: false,
+    unique_keys: true,
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Parsed {
+    Value(Value),
+    Invalid,
+    TooDeep,
+}
+
+pub const DEPTH_LIMIT: usize = 9998;
+pub const INT_MAX_STR_DIGITS: usize = 4300;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Separators {
+    pub item: &'static str,
+    pub key: &'static str,
+}
+
+pub const COMPACT: Separators = Separators {
+    item: ",",
+    key: ":",
+};
+pub const DEFAULT: Separators = Separators {
+    item: ", ",
+    key: ": ",
+};
+pub const INDENTED: Separators = Separators {
+    item: ",",
+    key: ": ",
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dumps {
+    pub separators: Separators,
+    pub indent: Option<usize>,
+    pub sort_keys: bool,
+}
+
+pub const DUMPS_COMPACT: Dumps = Dumps {
+    separators: COMPACT,
+    indent: None,
+    sort_keys: false,
+};
+pub const DUMPS_COMPACT_SORTED: Dumps = Dumps {
+    separators: COMPACT,
+    indent: None,
+    sort_keys: true,
+};
+pub const DUMPS_DEFAULT_SORTED: Dumps = Dumps {
+    separators: DEFAULT,
+    indent: None,
+    sort_keys: true,
+};
+pub const DUMPS_INDENT_1: Dumps = Dumps {
+    separators: INDENTED,
+    indent: Some(1),
+    sort_keys: false,
+};
+
+impl Value {
+    // CPython 3.13, Objects/object.c: int PyObject_IsTrue(PyObject *v)
+    pub fn truthy(&self) -> bool {
+        match self {
+            Value::Null => false,
+            Value::Bool(b) => *b,
+            Value::Integer(lexeme) => lexeme != "0",
+            Value::Float(f) => *f != 0.0,
+            Value::String(s) => !s.is_empty(),
+            Value::Array(items) => !items.is_empty(),
+            Value::Object(pairs) => !pairs.is_empty(),
+        }
+    }
+
+    // CPython 3.13, Objects/dictobject.c: PyObject *dict_get(PyDictObject *self, PyObject *key, PyObject *default_value)
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        match self {
+            Value::Object(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    // CPython 3.13, Objects/dictobject.c: int PyDict_Contains(PyObject *op, PyObject *key)
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    // CPython 3.13, Objects/dictobject.c: int PyDict_SetItem(PyObject *op, PyObject *key, PyObject *value)
+    pub fn set(&mut self, key: &str, value: Value) {
+        match self {
+            Value::Object(pairs) => match pairs.iter_mut().find(|(k, _)| k == key) {
+                Some(slot) => slot.1 = value,
+                None => pairs.push((key.to_string(), value)),
+            },
+            _ => panic!("PyDict_SetItem on a non-object"),
+        }
+    }
+
+    // CPython 3.13, Objects/unicodeobject.c: PyObject *PyUnicode_FromString(const char *u)
+    pub fn string(text: &str) -> Value {
+        Value::String(text.to_string())
+    }
+
+    // CPython 3.13, Objects/longobject.c: PyObject *PyLong_FromLongLong(long long ival)
+    pub fn integer(number: i128) -> Value {
+        Value::Integer(number.to_string())
+    }
+
+    // CPython 3.13, Objects/dictobject.c: PyObject *PyDict_New(void)
+    pub fn object(pairs: Vec<(&str, Value)>) -> Value {
+        let mut answer = Value::Object(Vec::new());
+        for (key, value) in pairs {
+            answer.set(key, value);
+        }
+        answer
+    }
+}
+
+struct Scanner<'a> {
+    chars: &'a [char],
+    index: usize,
+    grammar: Grammar,
+    too_deep: bool,
+}
+
+impl Scanner<'_> {
+    // CPython 3.13, Lib/json/decoder.py: WHITESPACE = re.compile(r'[ \t\n\r]*', FLAGS)
+    fn skip_whitespace(&mut self) {
+        while self.index < self.chars.len()
+            && matches!(self.chars[self.index], ' ' | '\t' | '\n' | '\r')
+        {
+            self.index += 1;
+        }
+    }
+
+    // CPython 3.13, Modules/_json.c: static int _match_literal(...) as used by scan_once_unicode
+    fn literal(&mut self, word: &str) -> bool {
+        let wanted: Vec<char> = word.chars().collect();
+        let end = self.index + wanted.len();
+        if end <= self.chars.len() && self.chars[self.index..end] == wanted[..] {
+            self.index = end;
+            return true;
+        }
+        false
+    }
+
+    // CPython 3.13, Modules/_json.c: static PyObject *scan_once_unicode(PyScannerObject *s, PyObject *memo, PyObject *pystr, Py_ssize_t idx, Py_ssize_t *next_idx_ptr)
+    fn value(&mut self, depth: usize) -> Option<Value> {
+        let current = *self.chars.get(self.index)?;
+        match current {
+            '"' => {
+                self.index += 1;
+                self.string().map(Value::String)
+            }
+            '{' | '[' => {
+                if depth >= DEPTH_LIMIT {
+                    self.too_deep = true;
+                    return None;
+                }
+                self.index += 1;
+                if current == '{' {
+                    self.object(depth + 1)
+                } else {
+                    self.array(depth + 1)
+                }
+            }
+            'n' if self.literal("null") => Some(Value::Null),
+            't' if self.literal("true") => Some(Value::Bool(true)),
+            'f' if self.literal("false") => Some(Value::Bool(false)),
+            'N' if self.grammar.constants && self.literal("NaN") => Some(Value::Float(f64::NAN)),
+            'I' if self.grammar.constants && self.literal("Infinity") => {
+                Some(Value::Float(f64::INFINITY))
+            }
+            '-' if self.grammar.constants && self.literal("-Infinity") => {
+                Some(Value::Float(f64::NEG_INFINITY))
+            }
+            '-' | '0'..='9' => self.number(),
+            _ => None,
+        }
+    }
+
+    // CPython 3.13, Modules/_json.c: static PyObject *_match_number_unicode(PyScannerObject *s, PyObject *pystr, Py_ssize_t start, Py_ssize_t *next_idx_ptr)
+    fn number(&mut self) -> Option<Value> {
+        let start = self.index;
+        let digit =
+            |scanner: &Self, at: usize| scanner.chars.get(at).is_some_and(char::is_ascii_digit);
+        if self.chars[self.index] == '-' {
+            self.index += 1;
+        }
+        if !digit(self, self.index) {
+            return None;
+        }
+        if self.chars[self.index] == '0' {
+            self.index += 1;
+        } else {
+            while digit(self, self.index) {
+                self.index += 1;
+            }
+        }
+        let mut float = false;
+        if self.chars.get(self.index) == Some(&'.') && digit(self, self.index + 1) {
+            float = true;
+            self.index += 1;
+            while digit(self, self.index) {
+                self.index += 1;
+            }
+        }
+        if matches!(self.chars.get(self.index), Some('e' | 'E')) {
+            let mut cursor = self.index + 1;
+            if matches!(self.chars.get(cursor), Some('+' | '-')) {
+                cursor += 1;
+            }
+            if digit(self, cursor) {
+                float = true;
+                self.index = cursor;
+                while digit(self, self.index) {
+                    self.index += 1;
+                }
+            }
+        }
+        let lexeme: String = self.chars[start..self.index].iter().collect();
+        if float {
+            return Some(Value::Float(
+                lexeme
+                    .parse::<f64>()
+                    .expect("float lexeme matched the number grammar"),
+            ));
+        }
+        let digits = lexeme.trim_start_matches('-');
+        if digits.len() > INT_MAX_STR_DIGITS {
+            return None;
+        }
+        if digits == "0" {
+            return Some(Value::Integer("0".to_string()));
+        }
+        Some(Value::Integer(lexeme))
+    }
+
+    // CPython 3.13, Modules/_json.c: static PyObject *scanstring_unicode(PyObject *pystr, Py_ssize_t end, int strict, Py_ssize_t *next_end_ptr)
+    fn string(&mut self) -> Option<String> {
+        let mut answer = String::new();
+        loop {
+            let current = *self.chars.get(self.index)?;
+            self.index += 1;
+            match current {
+                '"' => return Some(answer),
+                '\\' => {
+                    let escape = *self.chars.get(self.index)?;
+                    self.index += 1;
+                    match escape {
+                        '"' => answer.push('"'),
+                        '\\' => answer.push('\\'),
+                        '/' => answer.push('/'),
+                        'b' => answer.push('\u{8}'),
+                        'f' => answer.push('\u{c}'),
+                        'n' => answer.push('\n'),
+                        'r' => answer.push('\r'),
+                        't' => answer.push('\t'),
+                        'u' => answer.push(self.unicode_escape()?),
+                        _ => return None,
+                    }
+                }
+                c if (c as u32) < 0x20 => return None,
+                c => answer.push(c),
+            }
+        }
+    }
+
+    // CPython 3.13, Modules/_json.c: static Py_UCS4 scanstring_unicode(...) \uXXXX branch
+    fn hex4(&mut self) -> Option<u32> {
+        let end = self.index + 4;
+        if end > self.chars.len() {
+            return None;
+        }
+        let mut code = 0u32;
+        for c in &self.chars[self.index..end] {
+            code = code * 16 + c.to_digit(16)?;
+        }
+        self.index = end;
+        Some(code)
+    }
+
+    // CPython 3.13, Modules/_json.c: static PyObject *scanstring_unicode(...) surrogate pair branch
+    fn unicode_escape(&mut self) -> Option<char> {
+        let first = self.hex4()?;
+        if (0xD800..0xDC00).contains(&first)
+            && self.chars.get(self.index) == Some(&'\\')
+            && self.chars.get(self.index + 1) == Some(&'u')
+        {
+            let saved = self.index;
+            self.index += 2;
+            let second = self.hex4()?;
+            if (0xDC00..0xE000).contains(&second) {
+                let combined = 0x10000 + (((first - 0xD800) << 10) | (second - 0xDC00));
+                return char::from_u32(combined);
+            }
+            self.index = saved;
+        }
+        Some(char::from_u32(first).unwrap_or(char::REPLACEMENT_CHARACTER))
+    }
+
+    // CPython 3.13, Modules/_json.c: static PyObject *_parse_object_unicode(PyScannerObject *s, PyObject *memo, PyObject *pystr, Py_ssize_t idx, Py_ssize_t *next_idx_ptr)
+    fn object(&mut self, depth: usize) -> Option<Value> {
+        let mut pairs: Vec<(String, Value)> = Vec::new();
+        let mut count = 0usize;
+        self.skip_whitespace();
+        if self.chars.get(self.index) == Some(&'}') {
+            self.index += 1;
+            return Some(Value::Object(pairs));
+        }
+        loop {
+            if self.chars.get(self.index) != Some(&'"') {
+                return None;
+            }
+            self.index += 1;
+            let key = self.string()?;
+            self.skip_whitespace();
+            if self.chars.get(self.index) != Some(&':') {
+                return None;
+            }
+            self.index += 1;
+            self.skip_whitespace();
+            let item = self.value(depth)?;
+            count += 1;
+            match pairs.iter_mut().find(|(k, _)| *k == key) {
+                Some(slot) => slot.1 = item,
+                None => pairs.push((key, item)),
+            }
+            self.skip_whitespace();
+            match self.chars.get(self.index) {
+                Some('}') => {
+                    self.index += 1;
+                    break;
+                }
+                Some(',') => {
+                    self.index += 1;
+                    self.skip_whitespace();
+                }
+                _ => return None,
+            }
+        }
+        if self.grammar.unique_keys && pairs.len() != count {
+            return None;
+        }
+        Some(Value::Object(pairs))
+    }
+
+    // CPython 3.13, Modules/_json.c: static PyObject *_parse_array_unicode(PyScannerObject *s, PyObject *memo, PyObject *pystr, Py_ssize_t idx, Py_ssize_t *next_idx_ptr)
+    fn array(&mut self, depth: usize) -> Option<Value> {
+        let mut items = Vec::new();
+        self.skip_whitespace();
+        if self.chars.get(self.index) == Some(&']') {
+            self.index += 1;
+            return Some(Value::Array(items));
+        }
+        loop {
+            items.push(self.value(depth)?);
+            self.skip_whitespace();
+            match self.chars.get(self.index) {
+                Some(']') => {
+                    self.index += 1;
+                    return Some(Value::Array(items));
+                }
+                Some(',') => {
+                    self.index += 1;
+                    self.skip_whitespace();
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+// CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
+pub fn loads(text: &str, grammar: Grammar) -> Parsed {
+    let chars: Vec<char> = text.chars().collect();
+    let mut scanner = Scanner {
+        chars: &chars,
+        index: 0,
+        grammar,
+        too_deep: false,
+    };
+    scanner.skip_whitespace();
+    let value = scanner.value(0);
+    if scanner.too_deep {
+        return Parsed::TooDeep;
+    }
+    let Some(value) = value else {
+        return Parsed::Invalid;
+    };
+    scanner.skip_whitespace();
+    if scanner.index != chars.len() {
+        return Parsed::Invalid;
+    }
+    Parsed::Value(value)
+}
+
+// David M. Gay, Correctly Rounded Binary-Decimal and Decimal-Binary Conversions (1990): exact decimal expansion of a finite double
+pub fn exact_digits(number: f64) -> (String, i64) {
+    let bits = number.abs().to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i64;
+    let fraction = bits & ((1u64 << 52) - 1);
+    let (mantissa, exponent) = if biased == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1u64 << 52), biased - 1075)
+    };
+    let mut limbs: Vec<u64> = vec![
+        mantissa % 1_000_000_000,
+        mantissa / 1_000_000_000 % 1_000_000_000,
+        mantissa / 1_000_000_000_000_000_000,
+    ];
+    let multiply = |limbs: &mut Vec<u64>, factor: u64| {
+        let mut carry = 0u64;
+        for limb in limbs.iter_mut() {
+            let product = *limb * factor + carry;
+            *limb = product % 1_000_000_000;
+            carry = product / 1_000_000_000;
+        }
+        while carry > 0 {
+            limbs.push(carry % 1_000_000_000);
+            carry /= 1_000_000_000;
+        }
+    };
+    let (factor, count, shift) = if exponent >= 0 {
+        (2, exponent, 0)
+    } else {
+        (5, -exponent, -exponent)
+    };
+    for _ in 0..count {
+        multiply(&mut limbs, factor);
+    }
+    let mut text = String::new();
+    for (position, limb) in limbs.iter().rev().enumerate() {
+        if position == 0 {
+            text.push_str(&limb.to_string());
+        } else {
+            text.push_str(&format!("{limb:09}"));
+        }
+    }
+    let digits = text.trim_start_matches('0').to_string();
+    let decpt = digits.len() as i64 - shift;
+    (digits, decpt)
+}
+
+// David M. Gay, dtoa.c: mode 0 shortest digits with ROUND_EVEN on an exact half-way tie
+fn shortest_digits(number: f64) -> (String, i64) {
+    let scientific = format!("{:e}", number.abs());
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .expect("LowerExp always writes an exponent");
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let decpt = exponent
+        .parse::<i64>()
+        .expect("LowerExp exponent is an integer")
+        + 1;
+    if number == 0.0 {
+        return (digits, decpt);
+    }
+    let (exact, exact_decpt) = exact_digits(number);
+    let count = digits.len();
+    if exact_decpt != decpt || exact.len() <= count {
+        return (digits, decpt);
+    }
+    let remainder = &exact[count..];
+    if !(remainder.starts_with('5') && remainder[1..].bytes().all(|b| b == b'0')) {
+        return (digits, decpt);
+    }
+    let truncated = exact[..count].to_string();
+    let mut bumped: Vec<u8> = truncated.clone().into_bytes();
+    let mut index = bumped.len();
+    while index > 0 && bumped[index - 1] == b'9' {
+        bumped[index - 1] = b'0';
+        index -= 1;
+    }
+    if index == 0 {
+        return (digits, decpt);
+    }
+    bumped[index - 1] += 1;
+    let bumped = String::from_utf8(bumped).expect("ASCII digits");
+    let even = if truncated.as_bytes()[count - 1] % 2 == 0 {
+        truncated
+    } else {
+        bumped
+    };
+    let round_trips = format!("0.{even}e{decpt}")
+        .parse::<f64>()
+        .expect("digits parse")
+        == number.abs();
+    if round_trips {
+        (even.trim_end_matches('0').to_string(), decpt)
+    } else {
+        (digits, decpt)
+    }
+}
+
+// CPython 3.13, Python/pystrtod.c: char *PyOS_double_to_string(double val, char format_code, int precision, int flags, int *type)
+pub fn float_repr(number: f64) -> String {
+    if number.is_nan() {
+        return "NaN".to_string();
+    }
+    if number.is_infinite() {
+        return if number > 0.0 {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }
+        .to_string();
+    }
+    let (digits, decpt) = shortest_digits(number);
+    let count = digits.len() as i64;
+    let mut answer = String::new();
+    if number.is_sign_negative() {
+        answer.push('-');
+    }
+    if decpt <= -4 || decpt > 16 {
+        answer.push_str(&digits[..1]);
+        if count > 1 {
+            answer.push('.');
+            answer.push_str(&digits[1..]);
+        }
+        let shown = decpt - 1;
+        answer.push('e');
+        answer.push(if shown < 0 { '-' } else { '+' });
+        answer.push_str(&format!("{:02}", shown.abs()));
+    } else if decpt <= 0 {
+        answer.push_str("0.");
+        answer.push_str(&"0".repeat((-decpt) as usize));
+        answer.push_str(&digits);
+    } else if decpt >= count {
+        answer.push_str(&digits);
+        answer.push_str(&"0".repeat((decpt - count) as usize));
+        answer.push_str(".0");
+    } else {
+        answer.push_str(&digits[..decpt as usize]);
+        answer.push('.');
+        answer.push_str(&digits[decpt as usize..]);
+    }
+    answer
+}
+
+// CPython 3.13, Lib/json/encoder.py: def py_encode_basestring_ascii(s)
+pub fn encode_basestring_ascii(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            ' '..='~' => out.push(c),
+            _ => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    out.push('"');
+}
+
+// CPython 3.13, Lib/json/encoder.py: def _make_iterencode(...) _iterencode(o, _current_indent_level)
+fn encode(value: &Value, options: Dumps, level: usize, out: &mut String) {
+    let newline = |out: &mut String, level: usize| {
+        if let Some(width) = options.indent {
+            out.push('\n');
+            out.push_str(&" ".repeat(width * level));
+        }
+    };
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(true) => out.push_str("true"),
+        Value::Bool(false) => out.push_str("false"),
+        Value::Integer(lexeme) => out.push_str(lexeme),
+        Value::Float(number) => out.push_str(&float_repr(*number)),
+        Value::String(text) => encode_basestring_ascii(text, out),
+        Value::Array(items) if items.is_empty() => out.push_str("[]"),
+        Value::Object(pairs) if pairs.is_empty() => out.push_str("{}"),
+        Value::Array(items) => {
+            out.push('[');
+            for (position, item) in items.iter().enumerate() {
+                if position > 0 {
+                    out.push_str(options.separators.item);
+                }
+                newline(out, level + 1);
+                encode(item, options, level + 1, out);
+            }
+            newline(out, level);
+            out.push(']');
+        }
+        Value::Object(pairs) => {
+            let mut ordered: Vec<&(String, Value)> = pairs.iter().collect();
+            if options.sort_keys {
+                ordered.sort_by(|a, b| a.0.cmp(&b.0));
+            }
+            out.push('{');
+            for (position, (key, item)) in ordered.into_iter().enumerate() {
+                if position > 0 {
+                    out.push_str(options.separators.item);
+                }
+                newline(out, level + 1);
+                encode_basestring_ascii(key, out);
+                out.push_str(options.separators.key);
+                encode(item, options, level + 1, out);
+            }
+            newline(out, level);
+            out.push('}');
+        }
+    }
+}
+
+// CPython 3.13, Lib/json/__init__.py: def dumps(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_nan=True, cls=None, indent=None, separators=None, default=None, sort_keys=False, **kw)
+pub fn dumps(value: &Value, options: Dumps) -> String {
+    let mut out = String::new();
+    encode(value, options, 0, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value(text: &str) -> Value {
+        match loads(text, LOADS) {
+            Parsed::Value(v) => v,
+            other => panic!("{text:?} parsed as {other:?}"),
+        }
+    }
+
+    #[test]
+    fn loads_scalars() {
+        assert_eq!(value(" null "), Value::Null);
+        assert_eq!(value("true"), Value::Bool(true));
+        assert_eq!(value("-0"), Value::Integer("0".into()));
+        assert_eq!(value("-12"), Value::Integer("-12".into()));
+        assert_eq!(value("1.5e3"), Value::Float(1500.0));
+        assert_eq!(value("1E400"), Value::Float(f64::INFINITY));
+        assert_eq!(
+            value("\"\\ud83d\\ude00\""),
+            Value::String("\u{1F600}".into())
+        );
+        assert_eq!(value("\"\\ud800x\""), Value::String("\u{FFFD}x".into()));
+    }
+
+    #[test]
+    fn loads_rejects() {
+        for text in [
+            "",
+            "01",
+            "1.",
+            "[1,]",
+            "{\"a\" 1}",
+            "\"\u{1}\"",
+            "\u{feff}1",
+            "{1:2}",
+            "nul",
+            "[] x",
+            "\"\\x\"",
+        ] {
+            assert_eq!(loads(text, LOADS), Parsed::Invalid, "{text:?}");
+        }
+        assert_eq!(loads("NaN", LOADS_UNIQUE_FINITE), Parsed::Invalid);
+        assert_eq!(loads("{\"a\":1,\"a\":2}", LOADS_UNIQUE), Parsed::Invalid);
+        assert_eq!(
+            loads(&"1".repeat(INT_MAX_STR_DIGITS + 1), LOADS),
+            Parsed::Invalid
+        );
+    }
+
+    #[test]
+    fn loads_depth() {
+        let ok = "[".repeat(DEPTH_LIMIT) + &"]".repeat(DEPTH_LIMIT);
+        assert!(matches!(loads(&ok, LOADS), Parsed::Value(_)));
+        let deep = "[".repeat(DEPTH_LIMIT + 1) + &"]".repeat(DEPTH_LIMIT + 1);
+        assert_eq!(loads(&deep, LOADS), Parsed::TooDeep);
+    }
+
+    #[test]
+    fn duplicate_keys_keep_first_position_last_value() {
+        assert_eq!(
+            dumps(&value("{\"a\":1,\"b\":2,\"a\":3}"), DUMPS_COMPACT),
+            "{\"a\":3,\"b\":2}"
+        );
+    }
+
+    #[test]
+    fn float_repr_matches_cpython() {
+        let cases = [
+            (0.0, "0.0"),
+            (-0.0, "-0.0"),
+            (1e16, "1e+16"),
+            (1e15, "1000000000000000.0"),
+            (1.5e-7, "1.5e-07"),
+            (0.0001, "0.0001"),
+            (0.00001, "1e-05"),
+            (123.456, "123.456"),
+            (1e300, "1e+300"),
+            (f64::NAN, "NaN"),
+            (f64::from_bits(0xc304_b5b1_dc55_d502), "-728659380583072.2"),
+            (f64::from_bits(0xc2ea_e15e_d227_3724), "-236442086357433.12"),
+            (5e-324, "5e-324"),
+        ];
+        for (number, text) in cases {
+            assert_eq!(float_repr(number), text);
+        }
+    }
+
+    #[test]
+    fn exact_digits_of_small_values() {
+        assert_eq!(
+            (
+                exact_digits(0.5).0.trim_end_matches('0'),
+                exact_digits(0.5).1
+            ),
+            ("5", 0)
+        );
+        assert_eq!(
+            (
+                exact_digits(1024.0).0.trim_end_matches('0'),
+                exact_digits(1024.0).1
+            ),
+            ("1024", 4)
+        );
+        assert_eq!(exact_digits(0.1).0.trim_end_matches('0').len(), 55);
+    }
+
+    #[test]
+    fn dumps_indent_and_ascii() {
+        let v = value("{\"a\":[1,{}],\"b\":[],\"c\":\"\u{e9}\u{1F600}\u{7f}\"}");
+        assert_eq!(
+            dumps(&v, DUMPS_INDENT_1),
+            "{\n \"a\": [\n  1,\n  {}\n ],\n \"b\": [],\n \"c\": \"\\u00e9\\ud83d\\ude00\\u007f\"\n}"
+        );
+        assert_eq!(
+            dumps(&value("{\"b\":1,\"a\":[2,3]}"), DUMPS_DEFAULT_SORTED),
+            "{\"a\": [2, 3], \"b\": 1}"
+        );
+    }
+
+    #[test]
+    fn truthiness() {
+        for (text, truth) in [
+            ("0", false),
+            ("0.0", false),
+            ("NaN", true),
+            ("\"\"", false),
+            ("[]", false),
+            ("{}", false),
+            ("1", true),
+        ] {
+            assert_eq!(value(text).truthy(), truth, "{text}");
+        }
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn loads_never_panics_on_short_ascii() {
+        let bytes: [u8; 2] = kani::any();
+        kani::assume(bytes.iter().all(|b| b.is_ascii()));
+        let text: String = bytes.iter().map(|b| *b as char).collect();
+        let _ = loads(&text, LOADS);
+    }
+}

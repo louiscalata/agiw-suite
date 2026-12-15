@@ -1,0 +1,157 @@
+use std::io::{ErrorKind, Read};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Exited { code: Option<i32>, stdout: String },
+    Undecodable,
+    TimedOut,
+    NotStarted(ErrorKind),
+}
+
+// CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout) reader thread
+fn drain(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        pipe.read_to_end(&mut buffer).expect("read child pipe");
+        drop(sender.send(buffer));
+    });
+    receiver
+}
+
+// CPython 3.13, Lib/subprocess.py: def _remaining_time(self, endtime)
+fn remaining(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
+}
+
+// CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs) TimeoutExpired branch
+fn expire(mut child: Child) -> Outcome {
+    child.kill().expect("kill timed-out child");
+    child.wait().expect("reap timed-out child");
+    Outcome::TimedOut
+}
+
+// CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+pub fn run(
+    argv: &[String],
+    cwd: Option<&Path>,
+    env: &[(String, String)],
+    timeout: Duration,
+) -> Outcome {
+    let deadline = Instant::now() + timeout;
+    let mut command = Command::new(&argv[0]);
+    command
+        .args(&argv[1..])
+        .env_clear()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    if let Some(directory) = cwd {
+        command.current_dir(directory);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return Outcome::NotStarted(error.kind()),
+    };
+    let stdout = drain(child.stdout.take().expect("stdout is piped"));
+    let stderr = drain(child.stderr.take().expect("stderr is piped"));
+    let Ok(bytes) = stdout.recv_timeout(remaining(deadline)) else {
+        return expire(child);
+    };
+    let Ok(errors) = stderr.recv_timeout(remaining(deadline)) else {
+        return expire(child);
+    };
+    loop {
+        if let Some(status) = child.try_wait().expect("poll child") {
+            let (Ok(text), Ok(_)) = (String::from_utf8(bytes), std::str::from_utf8(&errors)) else {
+                return Outcome::Undecodable;
+            };
+            return Outcome::Exited {
+                code: status.code(),
+                stdout: crate::python_str::universal_newlines(&text),
+            };
+        }
+        if remaining(deadline).is_zero() {
+            return expire(child);
+        }
+        std::thread::sleep(Duration::from_millis(5).min(remaining(deadline)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    fn path_env() -> Vec<(String, String)> {
+        vec![("PATH".to_string(), std::env::var("PATH").expect("PATH"))]
+    }
+
+    #[test]
+    fn captures_stdout_and_code() {
+        let outcome = run(
+            &argv(&["sh", "-c", "printf 'a\\r\\nb'; exit 3"]),
+            None,
+            &path_env(),
+            Duration::from_secs(10),
+        );
+        assert_eq!(
+            outcome,
+            Outcome::Exited {
+                code: Some(3),
+                stdout: "a\nb".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn environment_is_replaced() {
+        let mut env = path_env();
+        env.push(("ONLY".to_string(), "1".to_string()));
+        let outcome = run(&argv(&["env"]), None, &env, Duration::from_secs(10));
+        let Outcome::Exited { stdout, .. } = outcome else {
+            panic!("{outcome:?}")
+        };
+        let mut names: Vec<&str> = stdout
+            .lines()
+            .map(|line| line.split_once('=').map_or(line, |(name, _)| name))
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["ONLY", "PATH"]);
+    }
+
+    #[test]
+    fn times_out() {
+        assert_eq!(
+            run(
+                &argv(&["sleep", "5"]),
+                None,
+                &path_env(),
+                Duration::from_millis(200)
+            ),
+            Outcome::TimedOut
+        );
+    }
+
+    #[test]
+    fn not_started() {
+        assert_eq!(
+            run(
+                &argv(&["/nonexistent/agiw"]),
+                None,
+                &[],
+                Duration::from_secs(1)
+            ),
+            Outcome::NotStarted(ErrorKind::NotFound)
+        );
+    }
+}

@@ -1,0 +1,33 @@
+[package]
+name = "agiw-orchestrator-mcp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+license = "Apache-2.0"
+
+[lib]
+name = "agiw_orchestrator_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agiw-orchestrator"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints.rust]
+warnings = "deny"
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)"] }
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+disallowed_types = "deny"
+disallowed_methods = "deny"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

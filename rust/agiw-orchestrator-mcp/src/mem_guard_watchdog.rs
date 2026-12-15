@@ -1,0 +1,279 @@
+use crate::json::Value;
+use crate::mem_guard::list;
+use crate::mem_guard_common::{number, py_str};
+use crate::mem_guard_consumers::{describe_consumer, suggestions};
+use crate::mem_guard_policy::{cfg, classify_with_config, setting};
+use crate::mem_guard_registry::valid_pid;
+use std::collections::{BTreeSet, HashMap};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resume {
+    Recovered,
+    Limit(BTreeSet<i128>),
+}
+
+pub struct Watchdog {
+    cfg: Value,
+    pub level: Option<&'static str>,
+    pub reasons: Vec<String>,
+    critical_since: Option<f64>,
+    calm_since: Option<f64>,
+    last_notice: HashMap<&'static str, f64>,
+    critical_episode: bool,
+    pub exempt: BTreeSet<(i128, String)>,
+    last_pause_try: Option<f64>,
+    last_resume_try: Option<f64>,
+}
+
+// mem_guard.py: def _job_summary(job)
+pub fn job_summary(job: &Value) -> Value {
+    let mut summary = Value::object(vec![
+        ("pid", job.get("pid").cloned().unwrap_or(Value::Null)),
+        ("label", job.get("label").cloned().unwrap_or(Value::Null)),
+        (
+            "members",
+            Value::integer(list(job, "members").len() as i128),
+        ),
+    ]);
+    if let Some(failed) = job.get("failed").filter(|v| v.truthy()) {
+        summary.set("notContinued", failed.clone());
+    }
+    summary
+}
+
+// mem_guard.py: def _body(self, level, reasons, state)
+pub fn body(level: &str, reasons: &[String], state: &Value) -> String {
+    let consumers = list(state, "consumers");
+    let mut text = format!("Memory is {level}");
+    if let Some(reason) = reasons.first() {
+        text.push_str(": ");
+        text.push_str(reason);
+    }
+    text.push('.');
+    if !consumers.is_empty() {
+        text.push_str(" Top: ");
+        text.push_str(
+            &consumers
+                .iter()
+                .take(2)
+                .map(describe_consumer)
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        text.push('.');
+    }
+    let tip = match list(state, "suggestions").first() {
+        Some(tip) => Some(py_str(Some(tip))),
+        None => suggestions(
+            consumers,
+            Some(list(state, "models")),
+            list(state, "paused").len(),
+            None,
+            false,
+        )
+        .into_iter()
+        .next(),
+    };
+    if let Some(tip) = tip {
+        text.push(' ');
+        text.push_str(&tip);
+        text.push('.');
+    }
+    text
+}
+
+// mem_guard.py: def _notifications(self, level, previous, reasons, state, now, events)
+fn notice(level: &str, body: String) -> Value {
+    Value::object(vec![
+        ("type", Value::string("notify")),
+        ("level", Value::string(level)),
+        ("body", Value::String(body)),
+    ])
+}
+
+// mem_guard.py: def _relief(self, level, now, events)
+fn job_pid(job: &Value) -> i128 {
+    valid_pid(job.get("pid").expect("job pid")).expect("validated job")
+}
+
+impl Watchdog {
+    // mem_guard.py: def __init__(self, clock=None, probes=None, notifier=None, registry=None, cfg=None, *, journal=None)
+    pub fn new(config: Option<&Value>) -> Self {
+        Self {
+            cfg: cfg(config),
+            level: None,
+            reasons: Vec::new(),
+            critical_since: None,
+            calm_since: None,
+            last_notice: HashMap::new(),
+            critical_episode: false,
+            exempt: BTreeSet::new(),
+            last_pause_try: None,
+            last_resume_try: None,
+        }
+    }
+
+    // mem_guard.py: def tick(self, state=None)
+    pub fn tick(&mut self, now: f64, state: &Value) -> Vec<Value> {
+        let (level, reasons) = classify_with_config(state, &self.cfg, None);
+        let previous = self.level.replace(level);
+        let mut events = Vec::new();
+        if previous != Some(level) {
+            events.push(Value::object(vec![
+                ("type", Value::string("level")),
+                ("from", previous.map_or(Value::Null, Value::string)),
+                ("to", Value::string(level)),
+                (
+                    "reasons",
+                    Value::Array(reasons.iter().take(4).cloned().map(Value::String).collect()),
+                ),
+            ]));
+        }
+        self.reasons = reasons;
+        if level == "critical" {
+            self.critical_since.get_or_insert(now);
+            self.critical_episode = true;
+        } else {
+            self.critical_since = None;
+        }
+        if matches!(level, "ok" | "watch") {
+            self.calm_since.get_or_insert(now);
+            if self.recovered(now) {
+                self.exempt.clear();
+            }
+        } else {
+            self.calm_since = None;
+        }
+        self.notifications(level, previous, state, now, &mut events);
+        events
+    }
+
+    // mem_guard.py: def _notifications(self, level, previous, reasons, state, now, events)
+    fn notifications(
+        &mut self,
+        level: &'static str,
+        previous: Option<&str>,
+        state: &Value,
+        now: f64,
+        events: &mut Vec<Value>,
+    ) {
+        let escalated = match level {
+            "critical" => previous != Some("critical"),
+            "tight" => !matches!(previous, Some("critical" | "tight")),
+            _ => false,
+        };
+        if escalated
+            && self
+                .last_notice
+                .get(level)
+                .is_none_or(|&last| now - last >= setting(&self.cfg, "notify_cooldown_seconds"))
+        {
+            self.last_notice.insert(level, now);
+            events.push(notice(level, body(level, &self.reasons, state)));
+        }
+        if level == "ok" && !matches!(previous, None | Some("ok")) && self.critical_episode {
+            self.critical_episode = false;
+            events.push(notice(
+                level,
+                "Memory recovered: back to ok after a critical episode.".into(),
+            ));
+        }
+    }
+
+    // mem_guard.py: def _relief(self, level, now, events)
+    fn recovered(&self, now: f64) -> bool {
+        self.calm_since
+            .is_some_and(|since| now - since >= setting(&self.cfg, "resume_after_seconds"))
+    }
+
+    // mem_guard.py: def _relief(self, level, now, events)
+    pub fn pause_due(&mut self, now: f64, has_entries: bool) -> bool {
+        if has_entries
+            && self
+                .critical_since
+                .is_some_and(|since| now - since >= setting(&self.cfg, "pause_after_seconds"))
+            && self.last_pause_try.is_none_or(|last| now - last >= 5.0)
+        {
+            self.last_pause_try = Some(now);
+            true
+        } else {
+            false
+        }
+    }
+
+    // mem_guard.py: def _relief(self, level, now, events)
+    pub fn pause_event(&self, jobs: &[Value]) -> Option<Value> {
+        (!jobs.is_empty()).then(|| {
+            Value::object(vec![
+                ("type", Value::string("pause")),
+                ("level", Value::string(self.level.expect("sampled level"))),
+                ("jobs", Value::Array(jobs.iter().map(job_summary).collect())),
+            ])
+        })
+    }
+
+    // mem_guard.py: def _relief(self, level, now, events)
+    pub fn resume_due(&mut self, now: f64, paused: &[Value]) -> Option<Resume> {
+        if paused.is_empty()
+            || self
+                .last_resume_try
+                .is_some_and(|last| (0.0..5.0).contains(&(now - last)))
+        {
+            return None;
+        }
+        let cause = if self.recovered(now) {
+            Resume::Recovered
+        } else {
+            let limit = setting(&self.cfg, "max_pause_seconds");
+            let overdue: BTreeSet<_> = paused
+                .iter()
+                .filter(|job| now - number(job.get("pausedAt")).expect("pause time") >= limit)
+                .map(job_pid)
+                .collect();
+            if overdue.is_empty() {
+                return None;
+            }
+            Resume::Limit(overdue)
+        };
+        self.last_resume_try = Some(now);
+        Some(cause)
+    }
+
+    // mem_guard.py: def _resume(self, why, pids=None, timeout=2.0)
+    pub fn resume_events(
+        &mut self,
+        cause: &Resume,
+        paused: &[Value],
+        resumed: &[Value],
+    ) -> Vec<Value> {
+        if resumed.is_empty() {
+            return Vec::new();
+        }
+        let why = match cause {
+            Resume::Recovered => "recovered",
+            Resume::Limit(_) => "limit",
+        };
+        let mut events = vec![Value::object(vec![
+            ("type", Value::string("resume")),
+            ("why", Value::string(why)),
+            (
+                "jobs",
+                Value::Array(resumed.iter().map(job_summary).collect()),
+            ),
+        ])];
+        if let Resume::Limit(overdue) = cause {
+            self.exempt.extend(
+                paused
+                    .iter()
+                    .filter(|job| overdue.contains(&job_pid(job)))
+                    .map(|job| (job_pid(job), py_str(job.get("startTime")))),
+            );
+            let count = resumed.len();
+            let plural = if count == 1 { "" } else { "s" };
+            let minutes = setting(&self.cfg, "max_pause_seconds") / 60.0;
+            let level = self.level.expect("sampled level");
+            events.push(notice(level,format!("{count} paused job{plural} resumed after the {minutes:.0}-minute limit; memory is still {level}.")));
+        }
+        events
+    }
+}

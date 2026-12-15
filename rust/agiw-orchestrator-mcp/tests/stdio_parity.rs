@@ -1,0 +1,504 @@
+mod fuzz_support;
+mod python_version;
+
+use agiw_orchestrator_mcp::json;
+use fuzz_support::{soup, XorShift64Star};
+use std::fs::FileTimes;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, UNIX_EPOCH};
+
+fn repository_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repository root")
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let path =
+        std::env::temp_dir().join(format!("agiw-stdio-parity-{}-{name}", std::process::id()));
+    drop(std::fs::remove_dir_all(&path));
+    std::fs::create_dir_all(&path).expect("scratch root");
+    path
+}
+
+fn run(mut command: Command, root: &Path, input: &str) -> Vec<String> {
+    command
+        .args([
+            "--stdio",
+            "--no-auth",
+            "--root",
+            root.to_str().expect("UTF-8"),
+            "--gh",
+            "/nonexistent/gh",
+            "--repo",
+            "o/r",
+        ])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").expect("PATH"))
+        .env("HOME", root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut child = command.spawn().expect("spawn server");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let feed = input.to_string();
+    let writer = std::thread::spawn(move || stdin.write_all(feed.as_bytes()).expect("feed server"));
+    let output = child.wait_with_output().expect("server output");
+    drop(writer);
+    assert!(
+        output.status.success(),
+        "server exited with {:?}",
+        output.status
+    );
+    String::from_utf8(output.stdout)
+        .expect("UTF-8")
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn python_server() -> Command {
+    let mut command = Command::new("python3");
+    let bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); from agiw.orchestrator_mcp import main; raise SystemExit(main())";
+    command.args([
+        "-I",
+        "-B",
+        "-c",
+        bootstrap,
+        repository_root().to_str().expect("UTF-8"),
+    ]);
+    command
+}
+
+fn rust_server() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator"))
+}
+
+fn scalar(rng: &mut XorShift64Star) -> String {
+    let mut text = String::new();
+    json::encode_basestring_ascii(&soup(rng, 3), &mut text);
+    match rng.below(9) {
+        0 => "null".to_string(),
+        1 => "true".to_string(),
+        2 => format!("{}", rng.below(1000)),
+        3 => "1.5e300".to_string(),
+        4 => "[]".to_string(),
+        5 => "{\"a\":[1,2]}".to_string(),
+        6 => "-0".to_string(),
+        _ => text,
+    }
+}
+
+fn arguments(rng: &mut XorShift64Star, tool: &str) -> String {
+    let text = |rng: &mut XorShift64Star, pieces: usize| {
+        let mut out = String::new();
+        json::encode_basestring_ascii(&soup(rng, pieces), &mut out);
+        out
+    };
+    let mut fields: Vec<String> = Vec::new();
+    match tool {
+        "status" => fields.push(format!(
+            "\"include_github\":{}",
+            ["false", "0", "[]", "\"\"", "null", "true"][rng.below(6)]
+        )),
+        "plan" => {
+            fields.push(format!(
+                "\"request\":{}",
+                if rng.below(6) == 0 {
+                    scalar(rng)
+                } else {
+                    text(rng, 30)
+                }
+            ));
+            fields.push(format!(
+                "\"project\":{}",
+                ["\"nisi\"", "\"none\"", "\"agiw-suite\"", "[]", "null"][rng.below(5)]
+            ));
+            if rng.below(2) == 0 {
+                fields.push(format!(
+                    "\"model\":{}",
+                    [
+                        "\"terra\"",
+                        "\"luna\"",
+                        "\"mini\"",
+                        "\"x\"",
+                        "null",
+                        "{}",
+                        "[1]",
+                        "3"
+                    ][rng.below(8)]
+                ));
+            }
+        }
+        "queue_task" => {
+            fields.push(format!(
+                "\"title\":{}",
+                ["\"\"", "null", "7", &format!("\"{}\"", "t".repeat(121))][rng.below(4)]
+            ));
+            fields.push(format!("\"brief\":{}", scalar(rng)));
+            fields.push(format!(
+                "\"project\":{}",
+                ["\"nisi\"", "\"none\"", "[]", "{}", "\"other\""][rng.below(5)]
+            ));
+            if rng.below(2) == 0 {
+                fields.push(format!("\"lane_hint\":{}", scalar(rng)));
+            }
+        }
+        _ => {
+            if rng.below(3) > 0 {
+                fields.push(format!(
+                    "\"id\":{}",
+                    [
+                        "null",
+                        "\"20261214T115211Z-a-0a1b2c\"",
+                        "\"../etc\"",
+                        "5",
+                        &text(rng, 4)
+                    ][rng.below(5)]
+                ));
+            }
+        }
+    }
+    if rng.below(10) == 0 {
+        fields.push("\"extra\":1".to_string());
+    }
+    format!("{{{}}}", fields.join(","))
+}
+
+fn request(rng: &mut XorShift64Star) -> String {
+    let id = scalar(rng);
+    let tools = ["status", "plan", "queue_task", "task_result", "nope"];
+    match rng.below(12) {
+        0 => soup(rng, 6).replace(['\n', '\r'], " "),
+        1 => format!("[{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"ping\"}}]"),
+        2 => format!("{{\"jsonrpc\":\"1.0\",\"id\":{id},\"method\":\"ping\"}}"),
+        3 => format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":{}}}",
+            [
+                "\"ping\"",
+                "\"tools/list\"",
+                "\"other\"",
+                "7",
+                "\"notifications/x\""
+            ][rng.below(5)]
+        ),
+        4 => format!(
+            "{{\"jsonrpc\":\"2.0\",\"method\":\"{}\"}}",
+            ["ping", "notifications/initialized", "nope", "tools/list"][rng.below(4)]
+        ),
+        5 => format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"initialize\",\"params\":{}}}",
+            [
+                "{\"protocolVersion\":\"2024-11-05\"}",
+                "{\"protocolVersion\":\"1999\"}",
+                "{}",
+                "null",
+                "{\"protocolVersion\":5}"
+            ][rng.below(5)]
+        ),
+        6 => format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":{}}}",
+            ["{}", "[]", "{\"name\":7}", "null"][rng.below(4)]
+        ),
+        _ => {
+            let tool = tools[rng.below(tools.len())];
+            let args = if rng.below(12) == 0 {
+                "[]".to_string()
+            } else {
+                arguments(rng, tool)
+            };
+            let notify = rng.below(15) == 0;
+            let id_field = if notify {
+                String::new()
+            } else {
+                format!("\"id\":{id},")
+            };
+            format!("{{\"jsonrpc\":\"2.0\",{id_field}\"method\":\"tools/call\",\"params\":{{\"name\":\"{tool}\",\"arguments\":{args}}}}}")
+        }
+    }
+}
+
+#[test]
+fn rust_stdio_matches_python_stdio() {
+    python_version::require_python();
+    let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0xA61F_0001, |s| s.parse().expect("seed"));
+    let count = std::env::var("AGIW_FUZZ_CASES").map_or(1500, |s| s.parse().expect("cases"));
+    let mut rng = XorShift64Star::new(seed);
+    let lines: Vec<String> = (0..count).map(|_| request(&mut rng)).collect();
+    let input = lines.join("\n") + "\n";
+    if let Ok(path) = std::env::var("AGIW_FUZZ_INPUT_COPY") {
+        std::fs::write(path, &input).expect("copy fuzz input");
+    }
+    let python_root = scratch("python");
+    let rust_root = scratch("rust");
+    let python = run(python_server(), &python_root, &input);
+    let rust = run(rust_server(), &rust_root, &input);
+    let mut differences = Vec::new();
+    for (index, (p, r)) in python.iter().zip(&rust).enumerate() {
+        if p != r {
+            differences.push(format!("#{index}\n  python {p}\n  rust   {r}"));
+        }
+    }
+    assert_eq!(python.len(), rust.len(), "response counts differ");
+    let errors = python
+        .iter()
+        .filter(|line| line.contains("\"isError\":true"))
+        .count();
+    let successes = python
+        .iter()
+        .filter(|line| line.contains("\"isError\":false"))
+        .count();
+    assert!(
+        errors > 0 && successes > 0,
+        "corpus must reach tool errors and tool successes"
+    );
+    assert!(
+        differences.is_empty(),
+        "{} of {} responses differ (seed {seed}):\n{}",
+        differences.len(),
+        python.len(),
+        differences
+            .iter()
+            .take(8)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    std::fs::remove_dir_all(python_root).expect("cleanup");
+    std::fs::remove_dir_all(rust_root).expect("cleanup");
+}
+
+const FAKE_FREE_POOL: &str = r#"import json, sys
+prompt = open(sys.argv[1], encoding="utf-8").read()
+if "--budget-only" in sys.argv:
+    print(json.dumps({"precheck": "budget-only", "budget": {"utc_day": "2026-01-01", "developer_billed": 7, "ceiling": 100, "extra": 1}}))
+    raise SystemExit(0)
+mode = prompt.rsplit("MODE:", 1)[-1].split()[0] if "MODE:" in prompt else "ok"
+brief = {"title": "t", "goal": "g", "steps": ["a"], "acceptance": [], "risks": [], "lane_hint": "human"}
+answer = {"output_text": json.dumps(brief), "model": "gpt-5.6-terra", "response_id": "resp_1", "usage": {"input_tokens": 1, "output_tokens": 2, "total_tokens": 3}, "payer": "openai"}
+if mode == "exit7":
+    raise SystemExit(7)
+if mode == "exit3":
+    raise SystemExit(3)
+if mode == "garbage":
+    print("not json")
+    raise SystemExit(0)
+if mode == "badbrief":
+    answer["output_text"] = json.dumps({"title": "t"})
+if mode == "dupbrief":
+    answer["output_text"] = '{"title":"t","title":"u"}'
+if mode == "secret":
+    answer["output_text"] = "token=abcdefghijklmnopq"
+if mode == "noisy":
+    print("starting")
+if mode == "payer":
+    answer["payer"] = "developer"
+if mode == "stderr":
+    sys.stderr.buffer.write(b"\xff")
+    sys.stderr.flush()
+if mode == "stdout":
+    sys.stdout.buffer.write(b"\xff")
+    sys.stdout.flush()
+print(json.dumps(answer))
+"#;
+
+#[test]
+fn rust_plan_and_status_match_python_with_fake_free_pool() {
+    python_version::require_python();
+    let modes = [
+        "ok", "noisy", "badbrief", "dupbrief", "secret", "garbage", "exit3", "ok", "stderr",
+        "stdout", "ok", "exit7", "ok", "stderr", "stdout", "ok",
+    ];
+    let mut lines: Vec<String> = Vec::new();
+    for (index, mode) in modes.iter().enumerate() {
+        lines.push(format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{index},\"method\":\"tools/call\",\"params\":{{\"name\":\"plan\",\"arguments\":{{\"request\":\"Fix it MODE:{mode}\",\"project\":\"nisi\",\"model\":\"luna\"}}}}}}"
+        ));
+    }
+    lines.push("{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"tools/call\",\"params\":{\"name\":\"status\",\"arguments\":{\"include_github\":false}}}".to_string());
+    let input = lines.join("\n") + "\n";
+    let tools = scratch("tools");
+    let script = tools.join("free_pool_call.py");
+    std::fs::write(&script, FAKE_FREE_POOL).expect("fake script");
+    let mut answers = Vec::new();
+    for (name, server) in [("python", python_server()), ("rust", rust_server())] {
+        let root = scratch(&format!("plan-{name}"));
+        let mut command = server;
+        command.args(["--free-pool-call", script.to_str().expect("UTF-8")]);
+        let mut output = run(command, &root, &input);
+        let status = output.pop().expect("status reply");
+        let receipts = std::fs::read_to_string(root.join("receipts/orchestrator-lane.jsonl"))
+            .expect("receipts");
+        let codes: Vec<String> = receipts
+            .lines()
+            .map(|row| {
+                row.split("\"code\":")
+                    .nth(1)
+                    .expect("code")
+                    .split(',')
+                    .next()
+                    .expect("value")
+                    .to_string()
+            })
+            .collect();
+        let paused = root.join("receipts/PAUSED").exists();
+        let pool_today = status
+            .split("\"pool_today\":")
+            .nth(1)
+            .expect("pool_today")
+            .split('}')
+            .next()
+            .expect("object")
+            .to_string();
+        answers.push((output, codes, paused, pool_today));
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+    std::fs::remove_dir_all(tools).expect("cleanup");
+    let (python, rust) = (&answers[0], &answers[1]);
+    assert!(
+        python
+            .0
+            .iter()
+            .any(|line| line.contains("\"brief\":{\"title\":\"t\"")),
+        "{:?}",
+        python.0
+    );
+    assert!(python.2, "exit 7 pauses planning");
+    assert_eq!(
+        python
+            .1
+            .iter()
+            .filter(|code| code.as_str() == "\"UNICODEDECODEERROR\"")
+            .count(),
+        2,
+        "{:?}",
+        python.1
+    );
+    for (index, (p, r)) in python.0.iter().zip(&rust.0).enumerate() {
+        assert_eq!(p, r, "reply {index}");
+    }
+    assert_eq!(python.1, rust.1, "receipt codes");
+    assert_eq!(python.2, rust.2, "PAUSED marker");
+    assert_eq!(python.3, rust.3, "pool_today");
+}
+
+#[test]
+fn rust_stdio_splits_lines_on_newline_only_like_python() {
+    python_version::require_python();
+    let ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
+    let input = format!("{ping}\r{ping}\r\n{ping}\r\r{ping}\n\r\n\r{ping}\r");
+    let python_root = scratch("universal-python");
+    let rust_root = scratch("universal-rust");
+    let python = run(python_server(), &python_root, &input);
+    let rust = run(rust_server(), &rust_root, &input);
+    assert_eq!(python, rust);
+    assert_eq!(python.len(), 4);
+    std::fs::remove_dir_all(python_root).expect("cleanup");
+    std::fs::remove_dir_all(rust_root).expect("cleanup");
+}
+
+#[test]
+fn rust_status_token_totals_match_python_exact_integers() {
+    python_version::require_python();
+    let today = agiw_orchestrator_mcp::civil_time::now().day_text();
+    let huge = "9".repeat(4300);
+    let rows_sets: Vec<Vec<String>> = vec![
+        vec![
+            "1000000000000000000000000000000000000000".to_string(),
+            "1e39".to_string(),
+            "\"-170141183460469231731687303715884105728\"".to_string(),
+            "\" 7_0 \"".to_string(),
+            "true".to_string(),
+            "2.9".to_string(),
+            "-3.5".to_string(),
+        ],
+        vec![huge.clone(), huge],
+        vec!["\"x\"".to_string()],
+        vec!["[1]".to_string()],
+    ];
+    let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"status\",\"arguments\":{\"include_github\":false}}}\n";
+    for (set, totals) in rows_sets.iter().enumerate() {
+        let mut answers = Vec::new();
+        for (name, server) in [("python", python_server()), ("rust", rust_server())] {
+            let root = scratch(&format!("totals-{set}-{name}"));
+            std::fs::create_dir_all(root.join("receipts")).expect("receipts");
+            let rows: Vec<String> = totals
+                .iter()
+                .map(|total| {
+                    format!("{{\"at\":\"{today}T00:00:00Z\",\"payer\":\"developer\",\"usage\":{{\"total_tokens\":{total}}}}}")
+                })
+                .collect();
+            std::fs::write(
+                root.join("receipts/orchestrator-lane.jsonl"),
+                rows.join("\n") + "\n",
+            )
+            .expect("write receipts");
+            let output = run(server, &root, request);
+            answers.push(
+                output
+                    .join("\n")
+                    .split("\"pool_today\"")
+                    .next()
+                    .expect("prefix")
+                    .to_string(),
+            );
+            std::fs::remove_dir_all(root).expect("cleanup");
+        }
+        assert_eq!(answers[0], answers[1], "row set {set}");
+        let expected = [
+            "1829858816539530707977479067887294480454",
+            "VALUEERROR",
+            "VALUEERROR",
+            "TYPEERROR",
+        ][set];
+        assert!(
+            answers[0].contains(expected),
+            "row set {set}: {}",
+            answers[0]
+        );
+    }
+}
+
+#[test]
+fn rust_task_listing_orders_by_signed_mtime_like_python() {
+    python_version::require_python();
+    let files: [(&str, &str, i64, u32); 8] = [
+        ("inbox", "before-epoch.json", -10, 0),
+        ("inbox", "far-before.md", -2_000_000_000, 500_000_000),
+        ("results", "epoch.json", 0, 0),
+        ("results", "fraction.md", -1, 999_999_999),
+        ("inbox", "tie-a.json", 1_700_000_000, 123_456_789),
+        ("results", "tie-b.md", 1_700_000_000, 123_456_789),
+        ("results", "before-epoch.md", 5, 0),
+        ("inbox", "ignored.txt", -5, 0),
+    ];
+    let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"task_result\",\"arguments\":{}}}\n";
+    let mut answers = Vec::new();
+    for (name, server) in [("python", python_server()), ("rust", rust_server())] {
+        let root = scratch(&format!("mtime-{name}"));
+        for (directory, file, seconds, nanos) in files {
+            std::fs::create_dir_all(root.join(directory)).expect("directory");
+            let path = root.join(directory).join(file);
+            std::fs::write(&path, "{}").expect("write");
+            let offset = Duration::new(seconds.unsigned_abs(), 0);
+            let whole = if seconds < 0 {
+                UNIX_EPOCH - offset
+            } else {
+                UNIX_EPOCH + offset
+            };
+            let when = whole + Duration::new(0, nanos);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .expect("open")
+                .set_times(FileTimes::new().set_modified(when).set_accessed(when))
+                .expect("set mtime");
+        }
+        answers.push(run(server, &root, request));
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert!(answers[0][0].contains("before-epoch"), "{:?}", answers[0]);
+}

@@ -1,0 +1,1262 @@
+use crate::civil_time;
+use crate::fleet;
+use crate::free_pool_lane::{self as lane, PoolRefused};
+use crate::json::{self, Parsed, Value};
+use crate::posix_path;
+use crate::process::{self, Outcome};
+use crate::py_int::PyInt;
+use crate::python_str::{int_digits, strip, universal_newlines};
+use crate::secret_scan::{check_text, contains_secret};
+use crate::sha256;
+use crate::urandom;
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub const MODELS: [(&str, &str); 3] = [
+    ("terra", "gpt-5.6-terra"),
+    ("luna", "gpt-5.6-luna"),
+    ("mini", "gpt-5.4-mini"),
+];
+pub const POOL_PROJECTS: [&str; 4] = ["nisi", "jaryo", "opos", "agiw-suite"];
+pub const REFUSED_MARKERS: [&str; 5] =
+    ["linear.app", "notion.so", "notion.site", "granola", ".env"];
+pub const LANE: &str = "dot-orchestrator";
+pub const MAX_OUTPUT: u32 = 600;
+pub const DEFAULT_REPOS: [&str; 5] = [
+    "louiscalata/nisi",
+    "louiscalata/jaryo",
+    "louiscalata/old-phone-os",
+    "louiscalata/agiw-suite",
+    "louiscalata/agiw-mcp",
+];
+pub const PYTHON: &str = "python3";
+pub const INBOX_LIMIT: usize = 200;
+pub const GITHUB_CACHE_SECONDS: u64 = 60;
+
+const TOOL_SCHEMAS: &str = r#"[
+{"name":"status","title":"Orchestrator status","description":"Use this when you need queue, lane, machine, or pull request status.","inputSchema":{"type":"object","properties":{"include_github":{"type":"boolean","default":true}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}},
+{"name":"plan","title":"Draft task brief","description":"Use this when you need a reviewed task brief before queueing work.","inputSchema":{"type":"object","properties":{"request":{"type":"string"},"project":{"type":"string","enum":["nisi","jaryo","opos","agiw-suite"]},"model":{"type":"string","enum":["terra","luna","mini"]}},"required":["request","project"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true}},
+{"name":"queue_task","title":"Queue task","description":"Use this when a task brief is ready to be placed in the inbox.","inputSchema":{"type":"object","properties":{"title":{"type":"string","maxLength":120},"brief":{},"project":{"type":"string","enum":["nisi","jaryo","opos","agiw-suite","none"]},"lane_hint":{"type":"string"}},"required":["title","brief","project"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
+{"name":"task_result","title":"Task result","description":"Use this when you need queued task state or a completed task result.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}}
+]"#;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub root: String,
+    pub free_pool_call: Option<String>,
+    pub fleet_configs: Vec<String>,
+    pub gh: String,
+    pub repos: Vec<String>,
+}
+
+pub struct Orchestrator {
+    pub config: Config,
+    github_cache: Mutex<Option<(Instant, Value)>>,
+}
+
+// agiw-suite, agiw/orchestrator_mcp.py: def tool_schemas(self) -> list[dict[str, Any]]
+pub fn tool_schemas() -> Value {
+    match json::loads(TOOL_SCHEMAS, json::LOADS) {
+        Parsed::Value(value) => value,
+        other => panic!("TOOL_SCHEMAS is not JSON: {other:?}"),
+    }
+}
+
+// agiw-suite, agiw/orchestrator_mcp.py: def _error_code(exc: BaseException) -> str
+pub fn spawn_error_code(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::NotFound => "FILENOTFOUNDERROR",
+        ErrorKind::PermissionDenied => "PERMISSIONERROR",
+        other => panic!("subprocess could not start: {other:?}"),
+    }
+}
+
+// agiw-suite, agiw/orchestrator_mcp.py: def _private_file_write(path: Path, content: str) -> None
+pub fn private_file_write(path: &Path, content: &str) {
+    lane::mkdir_private(path.parent().expect("file has a parent"));
+    let mut handle = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .expect("open private file");
+    handle
+        .write_all(content.as_bytes())
+        .expect("write private file");
+    drop(std::fs::set_permissions(
+        path,
+        std::fs::Permissions::from_mode(0o600),
+    ));
+}
+
+// CPython 3.13, Objects/abstract.c: PyObject *PyNumber_Long(PyObject *o)
+fn int_of(value: &Value) -> Result<PyInt, PoolRefused> {
+    match value {
+        Value::Null | Value::Array(_) | Value::Object(_) => Err(PoolRefused("TYPEERROR")),
+        Value::Bool(b) => Ok(PyInt::from_i128(i128::from(*b))),
+        Value::Integer(lexeme) => {
+            let (negative, digits) = int_digits(lexeme).expect("JSON integer lexeme");
+            Ok(PyInt::from_digits(negative, &digits))
+        }
+        Value::Float(f) if f.is_nan() => Err(PoolRefused("VALUEERROR")),
+        Value::Float(f) if f.is_infinite() => Err(PoolRefused("OVERFLOWERROR")),
+        Value::Float(f) => Ok(PyInt::from_f64(*f)),
+        Value::String(text) => match int_digits(text) {
+            Some((negative, digits)) => Ok(PyInt::from_digits(negative, &digits)),
+            None => Err(PoolRefused("VALUEERROR")),
+        },
+    }
+}
+
+// agiw-suite, agiw/orchestrator_mcp.py: int((row.get("usage") or {}).get("total_tokens") or 0)
+fn row_tokens(row: &Value) -> Result<PyInt, PoolRefused> {
+    let usage = match row.get("usage") {
+        Some(usage) if usage.truthy() => usage,
+        _ => return Ok(PyInt::from_i128(0)),
+    };
+    if !matches!(usage, Value::Object(_)) {
+        return Err(PoolRefused("ATTRIBUTEERROR"));
+    }
+    match usage.get("total_tokens") {
+        Some(total) if total.truthy() => int_of(total),
+        _ => Ok(PyInt::from_i128(0)),
+    }
+}
+
+// CPython 3.13, Objects/longobject.c: static int long_to_decimal_string_internal(PyObject *aa, ...) _PY_LONG_MAX_STR_DIGITS_THRESHOLD check
+fn exceeds_int_digits(value: &Value) -> bool {
+    match value {
+        Value::Integer(lexeme) => lexeme.trim_start_matches('-').len() > json::INT_MAX_STR_DIGITS,
+        Value::Array(items) => items.iter().any(exceeds_int_digits),
+        Value::Object(pairs) => pairs.iter().any(|(_, item)| exceeds_int_digits(item)),
+        _ => false,
+    }
+}
+
+// CPython 3.13, Lib/json/__init__.py: def loads(s, ...) on one line in a hashable membership test
+fn hashable(value: &Value) -> bool {
+    !matches!(value, Value::Array(_) | Value::Object(_))
+}
+
+// agiw-suite, agiw/orchestrator_mcp.py: str(item.get(...) or "").upper()
+fn ci_word(value: Option<&Value>) -> String {
+    match value {
+        None => String::new(),
+        Some(v) if !v.truthy() => String::new(),
+        Some(Value::String(text)) => text.to_uppercase(),
+        Some(Value::Bool(true)) => "TRUE".to_string(),
+        Some(Value::Integer(lexeme)) => lexeme.clone(),
+        Some(Value::Float(f)) if f.is_nan() => "NAN".to_string(),
+        Some(Value::Float(f)) if f.is_infinite() => {
+            if *f > 0.0 { "INF" } else { "-INF" }.to_string()
+        }
+        Some(Value::Float(f)) => json::float_repr(*f).to_uppercase(),
+        Some(other) => json::dumps(other, json::DUMPS_DEFAULT_SORTED),
+    }
+}
+
+// agiw-suite, agiw/orchestrator_mcp.py: def _ci_status(rollup: Any) -> str
+pub fn ci_status(rollup: Option<&Value>) -> Result<&'static str, PoolRefused> {
+    let Some(rollup) = rollup.filter(|r| r.truthy()) else {
+        return Ok("none");
+    };
+    let items = match rollup {
+        Value::Array(items) => items,
+        Value::String(_) | Value::Object(_) => return Ok("pending"),
+        _ => return Err(PoolRefused("TYPEERROR")),
+    };
+    const FAILURES: [&str; 5] = [
+        "FAILURE",
+        "CANCELLED",
+        "TIMED_OUT",
+        "ACTION_REQUIRED",
+        "STARTUP_FAILURE",
+    ];
+    const SUCCESS: [&str; 3] = ["SUCCESS", "NEUTRAL", "SKIPPED"];
+    for item in items {
+        if !matches!(item, Value::Object(_)) {
+            return Ok("pending");
+        }
+        let conclusion = ci_word(item.get("conclusion"));
+        let status = item
+            .get("status")
+            .filter(|v| v.truthy())
+            .or_else(|| item.get("state"));
+        let state = ci_word(status);
+        if FAILURES.contains(&conclusion.as_str()) {
+            return Ok("failure");
+        }
+        if state == "PENDING" || state == "EXPECTED" || (!state.is_empty() && state != "COMPLETED")
+        {
+            return Ok("pending");
+        }
+        if !conclusion.is_empty() && !SUCCESS.contains(&conclusion.as_str()) {
+            return Ok("pending");
+        }
+    }
+    Ok("success")
+}
+
+// agiw-suite, agiw/orchestrator_mcp.py: def _slug(title: str) -> str
+pub fn slug(title: &str) -> String {
+    let mut answer = String::new();
+    for c in title.to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            answer.push(c);
+        } else if !answer.ends_with('-') || answer.is_empty() {
+            answer.push('-');
+        }
+    }
+    let trimmed = answer.trim_matches('-');
+    let base = if trimmed.is_empty() { "task" } else { trimmed };
+    base.chars().take(40).collect()
+}
+
+// agiw-suite, agiw/orchestrator_mcp.py: ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[a-z0-9-]{1,40}-[0-9a-f]{6}$")
+pub fn is_task_id(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if !text.is_ascii() || bytes.len() < 25 {
+        return false;
+    }
+    let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(u8::is_ascii_digit);
+    let tail = bytes.len() - 6;
+    let middle = &bytes[17..tail - 1];
+    digits(0..8)
+        && bytes[8] == b'T'
+        && digits(9..15)
+        && &bytes[15..17] == b"Z-"
+        && bytes[tail - 1] == b'-'
+        && bytes[tail..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        && (1..=40).contains(&middle.len())
+        && middle
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+// agiw-suite, agiw/orchestrator_mcp.py: def _parse_plan_brief(output: str) -> dict[str, Any]
+pub fn parse_plan_brief(output: &str) -> Result<Value, PoolRefused> {
+    let invalid = PoolRefused("OUTPUT_INVALID");
+    let Parsed::Value(brief @ Value::Object(_)) = json::loads(output, json::LOADS_UNIQUE) else {
+        return Err(invalid);
+    };
+    let Value::Object(pairs) = &brief else {
+        return Err(invalid);
+    };
+    let wanted = ["title", "goal", "steps", "acceptance", "risks", "lane_hint"];
+    if pairs.len() != wanted.len() || !wanted.iter().all(|key| brief.contains_key(key)) {
+        return Err(invalid);
+    }
+    let nonblank = |value: &Value| matches!(value, Value::String(text) if !strip(text).is_empty());
+    for key in ["title", "goal"] {
+        if !brief.get(key).is_some_and(nonblank) {
+            return Err(invalid);
+        }
+    }
+    for (key, maximum) in [("steps", 8), ("acceptance", 5), ("risks", 3)] {
+        match brief.get(key) {
+            Some(Value::Array(items)) if items.len() <= maximum && items.iter().all(nonblank) => {}
+            _ => return Err(invalid),
+        }
+    }
+    match brief.get("lane_hint") {
+        Some(Value::String(lane))
+            if ["codex", "opencode", "pc-worker", "monterey-worker", "human"]
+                .contains(&lane.as_str()) =>
+        {
+            Ok(brief)
+        }
+        _ => Err(invalid),
+    }
+}
+
+// CPython 3.13, Lib/pathlib/_abc.py: PurePathBase.name
+fn path_name(text: &str) -> String {
+    let pure = posix_path::pure(text);
+    let last = pure.rsplit('/').next().unwrap_or_default();
+    if last == "." {
+        String::new()
+    } else {
+        last.to_string()
+    }
+}
+
+// CPython 3.13, Lib/pathlib/_abc.py: PathBase.home()
+fn home() -> String {
+    std::env::var("HOME").expect("HOME is set")
+}
+
+// agiw-suite, agiw/orchestrator_mcp.py: def _tool_result(result: dict[str, Any], is_error: bool) -> dict[str, Any]
+pub fn tool_result(result: Value, is_error: bool) -> Value {
+    let text = json::dumps(&result, json::DUMPS_INDENT_1);
+    Value::object(vec![
+        (
+            "content",
+            Value::Array(vec![Value::object(vec![
+                ("type", Value::string("text")),
+                ("text", Value::String(text)),
+            ])]),
+        ),
+        ("structuredContent", result),
+        ("isError", Value::Bool(is_error)),
+    ])
+}
+
+// agiw-suite, agiw/orchestrator_mcp.py: def _tool_error(self, code: str) -> dict[str, Any]
+pub fn tool_error(code: &str) -> Value {
+    tool_result(Value::object(vec![("code", Value::string(code))]), true)
+}
+
+impl Orchestrator {
+    // agiw-suite, agiw/orchestrator_mcp.py: def __init__(self, config: Config)
+    pub fn new(config: Config) -> Orchestrator {
+        Orchestrator {
+            config,
+            github_cache: Mutex::new(None),
+        }
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def inbox(self) -> Path
+    pub fn inbox(&self) -> PathBuf {
+        posix_path::join(&self.config.root, "inbox")
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def results(self) -> Path
+    pub fn results(&self) -> PathBuf {
+        posix_path::join(&self.config.root, "results")
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def receipts(self) -> Path
+    pub fn receipts(&self) -> PathBuf {
+        posix_path::join(&self.config.root, "receipts")
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def paused_path(self) -> Path
+    pub fn paused_path(&self) -> PathBuf {
+        self.receipts().join("PAUSED")
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def receipt_path(self) -> Path
+    pub fn receipt_path(&self) -> PathBuf {
+        self.receipts().join("orchestrator-lane.jsonl")
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def _receipt_rows(self) -> list[dict[str, Any]]
+    fn receipt_rows(&self) -> Result<Vec<Value>, PoolRefused> {
+        let Ok(bytes) = std::fs::read(self.receipt_path()) else {
+            return Ok(Vec::new());
+        };
+        let text = String::from_utf8(bytes).map_err(|_| PoolRefused("UNICODEDECODEERROR"))?;
+        let mut rows = Vec::new();
+        for line in universal_newlines(&text).split_inclusive('\n') {
+            match json::loads(line, json::LOADS) {
+                Parsed::Value(row @ Value::Object(_)) => rows.push(row),
+                Parsed::TooDeep => return Err(PoolRefused("RECURSIONERROR")),
+                _ => {}
+            }
+        }
+        Ok(rows)
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def _append_receipt(self, row: dict[str, Any]) -> None
+    fn append_receipt(&self, row: &Value) {
+        lane::mkdir_private(&self.receipts());
+        let path = self.receipt_path();
+        let mut handle = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .open(&path)
+            .expect("open receipt file");
+        handle
+            .write_all((json::dumps(row, json::DUMPS_COMPACT_SORTED) + "\n").as_bytes())
+            .expect("write receipt");
+        drop(std::fs::set_permissions(
+            &path,
+            std::fs::Permissions::from_mode(0o600),
+        ));
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def _machines(self) -> list[dict[str, Any]]
+    fn machines(&self) -> Value {
+        let mut answer = Vec::new();
+        for filename in &self.config.fleet_configs {
+            match fleet::load_workers(filename) {
+                Err(code) => answer.push(Value::object(vec![
+                    ("config", Value::String(path_name(filename))),
+                    ("error", Value::string(code)),
+                ])),
+                Ok(workers) => {
+                    let mut evidence: Vec<(String, Option<fleet::Evidence>)> = workers
+                        .iter()
+                        .map(|worker| (worker.name.clone(), fleet::probe(worker)))
+                        .collect();
+                    evidence.sort_by(|left, right| left.0.cmp(&right.0));
+                    for (name, item) in evidence {
+                        answer.push(Value::object(vec![
+                            ("worker", Value::String(name)),
+                            ("reachable", Value::Bool(item.is_some())),
+                            (
+                                "model_ready",
+                                Value::Bool(item.is_some_and(|item| item.model_ready)),
+                            ),
+                            ("busy", Value::Bool(item.is_some_and(|item| item.busy))),
+                        ]));
+                    }
+                }
+            }
+        }
+        Value::Array(answer)
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def _github(self) -> dict[str, Any] one repository
+    fn github_repo(&self, repo: &str, environment: &[(String, String)]) -> Value {
+        let mut command: Vec<String> = [
+            self.config.gh.as_str(),
+            "pr",
+            "list",
+            "-R",
+            repo,
+            "--state",
+            "open",
+            "--limit",
+            "20",
+            "--json",
+        ]
+        .iter()
+        .map(|word| word.to_string())
+        .collect();
+        command.push("number,title,url,isDraft,headRefName,statusCheckRollup".to_string());
+        if self.config.gh.ends_with(".py") {
+            command.insert(0, PYTHON.to_string());
+        }
+        let error = |code: &str| Value::object(vec![("error", Value::string(code))]);
+        let stdout = match process::run(&command, None, environment, Duration::from_secs(20)) {
+            Outcome::NotStarted(kind) => return error(spawn_error_code(kind)),
+            Outcome::TimedOut => return error("TIMEOUTEXPIRED"),
+            Outcome::Exited {
+                code: Some(0),
+                stdout,
+            } => stdout,
+            Outcome::Undecodable => return error("UNICODEDECODEERROR"),
+            Outcome::Exited { .. } => return error("RUNTIMEERROR"),
+        };
+        let rows = match json::loads(&stdout, json::LOADS) {
+            Parsed::Value(Value::Array(rows)) => rows,
+            Parsed::TooDeep => return error("RECURSIONERROR"),
+            _ => return error("RUNTIMEERROR"),
+        };
+        let mut answer = Vec::new();
+        for row in rows.iter().filter(|row| matches!(row, Value::Object(_))) {
+            let ci = match ci_status(row.get("statusCheckRollup")) {
+                Ok(ci) => ci,
+                Err(PoolRefused(code)) => return error(code),
+            };
+            let field = |key: &str| row.get(key).cloned().unwrap_or(Value::Null);
+            answer.push(Value::object(vec![
+                ("number", field("number")),
+                ("title", field("title")),
+                ("url", field("url")),
+                (
+                    "draft",
+                    Value::Bool(row.get("isDraft").is_some_and(Value::truthy)),
+                ),
+                ("ci", Value::string(ci)),
+            ]));
+        }
+        Value::Array(answer)
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def _github(self) -> dict[str, Any]
+    fn github(&self) -> Value {
+        let mut cache = self.github_cache.lock().expect("github cache lock");
+        if let Some((at, value)) = cache.as_ref() {
+            if at.elapsed() < Duration::from_secs(GITHUB_CACHE_SECONDS) {
+                return value.clone();
+            }
+        }
+        let mut environment = vec![
+            (
+                "PATH".to_string(),
+                std::env::var("PATH").unwrap_or_default(),
+            ),
+            (
+                "HOME".to_string(),
+                std::env::var("HOME").unwrap_or_default(),
+            ),
+        ];
+        environment.extend(std::env::vars().filter(|(key, _)| key.starts_with("GH_")));
+        let mut result = Value::Object(Vec::new());
+        for repo in &self.config.repos {
+            result.set(repo, self.github_repo(repo, &environment));
+        }
+        *cache = Some((Instant::now(), result.clone()));
+        result
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def _pool_today(self) -> dict[str, Any]
+    fn pool_today(&self) -> Result<Value, PoolRefused> {
+        let error = |code: &str| Ok(Value::object(vec![("error", Value::string(code))]));
+        let Some(script) = lane::resolve_free_pool_call(self.config.free_pool_call.as_deref())
+        else {
+            return error("FREE_POOL_UNAVAILABLE");
+        };
+        let workdir = urandom::mkdtemp("agiw-orchestrator-");
+        let prompt_path = lane::write_prompt(&workdir, "status");
+        let command: Vec<String> = [
+            PYTHON,
+            &script,
+            prompt_path.to_str().expect("UTF-8 path"),
+            "--model",
+            "gpt-5.4-mini",
+            "--max-output",
+            "16",
+            "--budget-only",
+        ]
+        .iter()
+        .map(|word| word.to_string())
+        .collect();
+        let host = vec![
+            (
+                "PATH".to_string(),
+                std::env::var("PATH").unwrap_or_default(),
+            ),
+            ("HOME".to_string(), home()),
+        ];
+        let outcome = process::run(
+            &command,
+            Some(&workdir),
+            &lane::child_env(Some(&workdir), &host),
+            Duration::from_secs(30),
+        );
+        lane::cleanup(&workdir)?;
+        let data = match outcome {
+            Outcome::Exited {
+                code: Some(0),
+                stdout,
+            } => lane::json_object(&stdout)?,
+            Outcome::Undecodable => return Err(PoolRefused("UNICODEDECODEERROR")),
+            _ => None,
+        };
+        let Some(data) = data else {
+            return error("BUDGET_UNAVAILABLE");
+        };
+        let pick = |source: &Value, fields: &[&str]| {
+            let mut answer = Value::Object(Vec::new());
+            for field in fields {
+                if let Some(value) = source.get(field) {
+                    answer.set(field, value.clone());
+                }
+            }
+            answer
+        };
+        if let Some(budget @ Value::Object(_)) = data.get("budget") {
+            return Ok(pick(
+                budget,
+                &[
+                    "utc_day",
+                    "developer_billed",
+                    "possibly_billed",
+                    "totals",
+                    "ceiling",
+                    "published_cap",
+                ],
+            ));
+        }
+        let Some(Value::Object(groups)) = data.get("groups") else {
+            return error("BUDGET_UNAVAILABLE");
+        };
+        let mut answer = pick(&data, &["utc_day", "machine_id", "share"]);
+        let mut picked = Value::Object(Vec::new());
+        for (name, row) in groups {
+            if matches!(row, Value::Object(_)) {
+                picked.set(name, pick(row, &["used", "allowed", "billed_models_today"]));
+            }
+        }
+        answer.set("groups", picked);
+        Ok(answer)
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def status(self, arguments: dict[str, Any]) -> dict[str, Any]
+    pub fn status(&self, arguments: &Value) -> Result<Value, PoolRefused> {
+        let rows = self.receipt_rows()?;
+        let today = civil_time::now().day_text();
+        let today_rows: Vec<&Value> = rows
+            .iter()
+            .filter(
+                |row| matches!(row.get("at"), Some(Value::String(at)) if at.starts_with(&today)),
+            )
+            .collect();
+        let mut total_tokens = PyInt::from_i128(0);
+        let mut billed_calls = 0usize;
+        let mut billed_tokens = PyInt::from_i128(0);
+        for row in &today_rows {
+            total_tokens = total_tokens.add(&row_tokens(row)?);
+        }
+        for row in &today_rows {
+            let payer = row.get("payer");
+            if payer.is_some_and(Value::truthy) && payer != Some(&Value::string("openai")) {
+                billed_calls += 1;
+                billed_tokens = billed_tokens.add(&row_tokens(row)?);
+            }
+        }
+        let recent = rows[rows.len().saturating_sub(10)..].to_vec();
+        let free_pool = Value::object(vec![
+            ("recent", Value::Array(recent)),
+            (
+                "today",
+                Value::object(vec![
+                    ("calls", Value::integer(today_rows.len() as i128)),
+                    ("total_tokens", Value::Integer(total_tokens.lexeme())),
+                    ("billed_calls", Value::integer(billed_calls as i128)),
+                    ("billed_tokens", Value::Integer(billed_tokens.lexeme())),
+                ]),
+            ),
+            ("pool_today", self.pool_today()?),
+        ]);
+        let models = Value::Object(
+            MODELS
+                .iter()
+                .map(|(k, v)| (k.to_string(), Value::string(v)))
+                .collect(),
+        );
+        let lane_state = Value::object(vec![
+            ("models", models),
+            ("default", Value::string("terra")),
+            ("paused", Value::Bool(self.paused_path().exists())),
+            (
+                "free_pool_call_found",
+                Value::Bool(
+                    lane::resolve_free_pool_call(self.config.free_pool_call.as_deref()).is_some(),
+                ),
+            ),
+        ]);
+        let mut result = Value::object(vec![
+            ("lanes", Value::object(vec![(LANE, lane_state)])),
+            ("machines", self.machines()),
+            ("free_pool", free_pool),
+        ]);
+        if arguments.get("include_github").is_none_or(Value::truthy) {
+            result.set("github", self.github());
+        }
+        Ok(result)
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def _pause_planning(self) -> None
+    fn pause_planning(&self) {
+        private_file_write(&self.paused_path(), "payer requires review\n");
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def _require_guard_success(self, returncode: int) -> None
+    fn require_guard_success(&self, code: Option<i32>) -> Result<(), PoolRefused> {
+        if code == Some(0) {
+            return Ok(());
+        }
+        let mapped = lane::map_exit(code);
+        if mapped == "PAYER_REFUSED" {
+            self.pause_planning();
+        }
+        Err(PoolRefused(mapped))
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def plan(self, arguments: dict[str, Any]) -> dict[str, Any] argument checks
+    fn plan_admission(
+        &self,
+        arguments: &Value,
+    ) -> Result<(String, String, &'static str, String), PoolRefused> {
+        let request = match arguments.get("request") {
+            Some(Value::String(text)) if !text.is_empty() && text.chars().count() <= 4000 => {
+                text.clone()
+            }
+            _ => return Err(PoolRefused("REQUEST_INVALID")),
+        };
+        let project = match arguments.get("project") {
+            Some(Value::String(project)) if POOL_PROJECTS.contains(&project.as_str()) => {
+                project.clone()
+            }
+            _ => return Err(PoolRefused("PROJECT_INVALID")),
+        };
+        let model = match arguments.get("model") {
+            None => MODELS[0].1,
+            Some(value) if !hashable(value) => return Err(PoolRefused("TYPEERROR")),
+            Some(Value::String(name)) => match MODELS.iter().find(|(key, _)| key == name) {
+                Some((_, model)) => model,
+                None => return Err(PoolRefused("MODEL_REFUSED")),
+            },
+            Some(_) => return Err(PoolRefused("MODEL_REFUSED")),
+        };
+        let lower = request.to_lowercase();
+        if REFUSED_MARKERS.iter().any(|marker| lower.contains(marker)) {
+            return Err(PoolRefused("SOURCE_REFUSED"));
+        }
+        if contains_secret(&request) {
+            return Err(PoolRefused("SECRET_VALUE_REFUSED"));
+        }
+        if check_text(&request).is_some() {
+            return Err(PoolRefused("RAW_LOG_REFUSED"));
+        }
+        if self.paused_path().exists() {
+            return Err(PoolRefused("PAYER_PAUSED"));
+        }
+        let Some(script) = lane::resolve_free_pool_call(self.config.free_pool_call.as_deref())
+        else {
+            return Err(PoolRefused("FREE_POOL_UNAVAILABLE"));
+        };
+        Ok((request, project, model, script))
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def plan(self, arguments: dict[str, Any]) -> dict[str, Any] try block
+    fn plan_call(
+        &self,
+        command: &[String],
+        workdir: &Path,
+        fields: &mut Option<Value>,
+    ) -> Result<Value, PoolRefused> {
+        let host = lane::host_environment();
+        let stdout = match process::run(
+            command,
+            Some(workdir),
+            &lane::child_env(Some(workdir), &host),
+            Duration::from_secs(150),
+        ) {
+            Outcome::TimedOut => return Err(PoolRefused("TIMEOUT")),
+            Outcome::Undecodable => return Err(PoolRefused("UNICODEDECODEERROR")),
+            Outcome::NotStarted(kind) => return Err(PoolRefused(spawn_error_code(kind))),
+            Outcome::Exited { code, stdout } => {
+                self.require_guard_success(code)?;
+                stdout
+            }
+        };
+        let data = lane::json_object(&stdout)?.ok_or(PoolRefused("OUTPUT_INVALID"))?;
+        let found = lane::script_fields(&data)?;
+        *fields = Some(found.clone());
+        if found.get("payer") != Some(&Value::string("openai")) {
+            self.pause_planning();
+            return Err(PoolRefused("PAYER_REFUSED"));
+        }
+        let output = match found.get("output_text") {
+            Some(Value::String(text)) => text.clone(),
+            _ => String::new(),
+        };
+        let parsed = parse_plan_brief(&output)?;
+        let field = |key: &str| found.get(key).cloned().unwrap_or(Value::Null);
+        Ok(Value::object(vec![
+            ("brief", parsed),
+            ("model_served", field("model_served")),
+            ("response_id", field("response_id")),
+            (
+                "usage",
+                found
+                    .get("usage")
+                    .cloned()
+                    .unwrap_or(Value::Object(Vec::new())),
+            ),
+            ("payer", field("payer")),
+        ]))
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def plan(self, arguments: dict[str, Any]) -> dict[str, Any]
+    pub fn plan(&self, arguments: &Value) -> Result<Value, PoolRefused> {
+        let (request, project, model, script) = self.plan_admission(arguments)?;
+        let prompt =
+            "Draft a concise task brief as a JSON object. Keys: title, goal, steps (at most 8), \
+acceptance (at most 5), risks (at most 3), lane_hint \
+(codex, opencode, pc-worker, monterey-worker, or human). \
+Do not execute anything. Request:\n"
+                .to_string()
+                + &request;
+        let workdir = urandom::mkdtemp("agiw-orchestrator-");
+        let prompt_path = lane::write_prompt(&workdir, &prompt);
+        let command: Vec<String> = [
+            PYTHON,
+            &script,
+            prompt_path.to_str().expect("UTF-8 path"),
+            "--model",
+            model,
+            "--project",
+            &project,
+            "--source",
+            "spec",
+            "--lane",
+            LANE,
+            "--no-reroute",
+            "--timeout",
+            "120",
+            "--max-output",
+            &MAX_OUTPUT.to_string(),
+        ]
+        .iter()
+        .map(|word| word.to_string())
+        .collect();
+        let mut fields: Option<Value> = None;
+        let answer = self.plan_call(&command, &workdir, &mut fields);
+        let found = fields.unwrap_or(Value::Object(Vec::new()));
+        let field = |key: &str| found.get(key).cloned().unwrap_or(Value::Null);
+        let code = match &answer {
+            Ok(_) => "COMPLETED",
+            Err(PoolRefused(code)) => code,
+        };
+        let receipt = Value::object(vec![
+            ("at", Value::String(civil_time::now().iso())),
+            ("lane", Value::string(LANE)),
+            ("tool", Value::string("plan")),
+            ("model_requested", Value::string(model)),
+            ("model_served", field("model_served")),
+            ("response_id", field("response_id")),
+            ("payer", field("payer")),
+            (
+                "usage",
+                found
+                    .get("usage")
+                    .cloned()
+                    .unwrap_or(Value::Object(Vec::new())),
+            ),
+            (
+                "outcome",
+                Value::string(if code == "COMPLETED" {
+                    "COMPLETED"
+                } else {
+                    "BLOCKED"
+                }),
+            ),
+            ("code", Value::string(code)),
+            (
+                "prompt_sha256",
+                Value::String(sha256::hexdigest(prompt.as_bytes())),
+            ),
+        ]);
+        self.append_receipt(&receipt);
+        lane::cleanup(&workdir)?;
+        answer
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def queue_task(self, arguments: dict[str, Any]) -> dict[str, Any]
+    pub fn queue_task(&self, arguments: &Value) -> Result<Value, PoolRefused> {
+        let title = match arguments.get("title") {
+            Some(Value::String(title)) if !title.is_empty() && title.chars().count() <= 120 => {
+                title.clone()
+            }
+            _ => return Err(PoolRefused("TITLE_INVALID")),
+        };
+        let brief = match arguments.get("brief") {
+            Some(brief @ Value::String(text)) if text.chars().count() <= 20000 => brief.clone(),
+            Some(brief @ Value::Object(_)) => brief.clone(),
+            _ => return Err(PoolRefused("BRIEF_INVALID")),
+        };
+        let project = arguments.get("project").cloned().unwrap_or(Value::Null);
+        if !hashable(&project) {
+            return Err(PoolRefused("TYPEERROR"));
+        }
+        if !matches!(&project, Value::String(p) if POOL_PROJECTS.contains(&p.as_str()) || p == "none")
+        {
+            return Err(PoolRefused("PROJECT_INVALID"));
+        }
+        let lane_hint = arguments.get("lane_hint").cloned().unwrap_or(Value::Null);
+        if !matches!(lane_hint, Value::Null | Value::String(_)) {
+            return Err(PoolRefused("LANE_HINT_INVALID"));
+        }
+        let brief_text = match &brief {
+            Value::String(text) => text.clone(),
+            other => json::dumps(other, json::DUMPS_DEFAULT_SORTED),
+        };
+        if contains_secret(&brief_text) {
+            return Err(PoolRefused("SECRET_VALUE_REFUSED"));
+        }
+        let inbox = self.inbox();
+        lane::mkdir_private(&inbox);
+        let count = match std::fs::read_dir(&inbox) {
+            Ok(entries) => entries
+                .map(|entry| entry.expect("inbox entry"))
+                .filter(|entry| entry.path().is_file())
+                .count(),
+            Err(_) => INBOX_LIMIT,
+        };
+        if count >= INBOX_LIMIT {
+            return Err(PoolRefused("INBOX_FULL"));
+        }
+        let identifier = format!(
+            "{}-{}-{}",
+            civil_time::now().stamp(),
+            slug(&title),
+            urandom::token_hex(3)
+        );
+        let record = Value::object(vec![
+            ("id", Value::String(identifier.clone())),
+            ("created_at", Value::String(civil_time::now().iso())),
+            ("lane", Value::string(LANE)),
+            ("title", Value::String(title)),
+            ("project", project),
+            ("lane_hint", lane_hint),
+            ("brief", brief),
+            ("status", Value::string("queued")),
+            (
+                "note",
+                Value::string("Queued only. agiw-orchestrator never executes tasks."),
+            ),
+        ]);
+        let path = inbox.join(format!("{identifier}.json"));
+        let mut handle = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(handle) => handle,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                return Err(PoolRefused("QUEUE_COLLISION"))
+            }
+            Err(error) => panic!("create {}: {error}", path.display()),
+        };
+        handle
+            .write_all(json::dumps(&record, json::DUMPS_COMPACT).as_bytes())
+            .expect("write queued task");
+        Ok(Value::object(vec![
+            ("id", Value::String(identifier)),
+            (
+                "path",
+                Value::String(path.to_str().expect("UTF-8 path").to_string()),
+            ),
+        ]))
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def _safe_result_path(self, identifier: str, suffix: str) -> Path | None
+    fn safe_result_path(&self, identifier: &str, suffix: &str) -> Option<PathBuf> {
+        let results = self.results();
+        let path = results.join(format!("{identifier}{suffix}"));
+        if path.is_symlink() || !path.is_file() {
+            return None;
+        }
+        let resolved = std::fs::canonicalize(&path).expect("resolve result path");
+        let base = std::fs::canonicalize(&results).expect("resolve results directory");
+        resolved.starts_with(&base).then_some(resolved)
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def task_result(self, arguments: dict[str, Any]) -> dict[str, Any] listing branch
+    fn task_listing(&self) -> Value {
+        let mut entries: Vec<(f64, String)> = Vec::new();
+        for directory in [self.inbox(), self.results()] {
+            let Ok(listing) = std::fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in listing {
+                let path = entry.expect("directory entry").path();
+                let suffix_ok = matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("json" | "md")
+                );
+                if !(path.is_file() && !path.is_symlink() && suffix_ok) {
+                    continue;
+                }
+                let Ok(meta) = path.metadata() else {
+                    break;
+                };
+                let mtime = meta.mtime() as f64 + meta.mtime_nsec() as f64 * 1e-9;
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .expect("UTF-8 file stem")
+                    .to_string();
+                entries.push((mtime, stem));
+            }
+        }
+        entries.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        let mut answer: Vec<Value> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        for (_, item_id) in entries {
+            if seen.contains(&item_id) {
+                continue;
+            }
+            let exists = [".json", ".md"]
+                .iter()
+                .any(|suffix| self.safe_result_path(&item_id, suffix).is_some());
+            answer.push(Value::object(vec![
+                ("id", Value::String(item_id.clone())),
+                (
+                    "status",
+                    Value::string(if exists { "done" } else { "queued" }),
+                ),
+            ]));
+            seen.push(item_id);
+            if answer.len() == 20 {
+                break;
+            }
+        }
+        Value::object(vec![("tasks", Value::Array(answer))])
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def task_result(self, arguments: dict[str, Any]) -> dict[str, Any]
+    pub fn task_result(&self, arguments: &Value) -> Result<Value, PoolRefused> {
+        let identifier = match arguments.get("id") {
+            None | Some(Value::Null) => return Ok(self.task_listing()),
+            Some(Value::String(id)) if is_task_id(id) => id.clone(),
+            Some(_) => return Err(PoolRefused("ID_INVALID")),
+        };
+        for suffix in [".json", ".md"] {
+            if let Some(path) = self.safe_result_path(&identifier, suffix) {
+                let bytes = std::fs::read(&path).map_err(|_| PoolRefused("RESULT_UNREADABLE"))?;
+                let text =
+                    String::from_utf8(bytes).map_err(|_| PoolRefused("UNICODEDECODEERROR"))?;
+                let content: String = universal_newlines(&text).chars().take(20000).collect();
+                return Ok(Value::object(vec![
+                    ("id", Value::String(identifier)),
+                    ("status", Value::string("done")),
+                    ("result", Value::String(content)),
+                ]));
+            }
+        }
+        let inbox_path = self.inbox().join(format!("{identifier}.json"));
+        let status = if inbox_path.is_file() && !inbox_path.is_symlink() {
+            "queued"
+        } else {
+            "unknown"
+        };
+        Ok(Value::object(vec![
+            ("id", Value::String(identifier)),
+            ("status", Value::string(status)),
+        ]))
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def call_tool(self, name: str, arguments: Any) -> dict[str, Any]
+    pub fn call_tool(&self, name: &str, arguments: &Value) -> Value {
+        let Value::Object(pairs) = arguments else {
+            return tool_error("ARGUMENTS_INVALID");
+        };
+        let allowed: &[&str] = match name {
+            "status" => &["include_github"],
+            "plan" => &["request", "project", "model"],
+            "queue_task" => &["title", "brief", "project", "lane_hint"],
+            "task_result" => &["id"],
+            _ => return tool_error("TOOL_NOT_FOUND"),
+        };
+        if pairs
+            .iter()
+            .any(|(key, _)| !allowed.contains(&key.as_str()))
+        {
+            return tool_error("ARGUMENTS_INVALID");
+        }
+        let outcome = match name {
+            "status" => self.status(arguments),
+            "plan" => self.plan(arguments),
+            "queue_task" => self.queue_task(arguments),
+            _ => self.task_result(arguments),
+        };
+        match outcome {
+            Ok(result) if exceeds_int_digits(&result) => tool_error("VALUEERROR"),
+            Ok(result) => tool_result(result, false),
+            Err(PoolRefused(code)) => tool_error(code),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Value {
+        match json::loads(text, json::LOADS) {
+            Parsed::Value(v) => v,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn orchestrator() -> (Orchestrator, PathBuf) {
+        let root = urandom::mkdtemp("agiw-orchestrator-test-");
+        let config = Config {
+            root: root.to_str().expect("UTF-8").to_string(),
+            free_pool_call: Some("/nonexistent/free_pool_call.py".to_string()),
+            fleet_configs: vec!["/etc/fleet/a.json".to_string()],
+            gh: "/nonexistent/gh".to_string(),
+            repos: vec!["o/r".to_string()],
+        };
+        (Orchestrator::new(config), root)
+    }
+
+    #[test]
+    fn slug_matches_python() {
+        assert_eq!(slug("Hello, World!"), "hello-world");
+        assert_eq!(slug("!!!"), "task");
+        assert_eq!(slug(&"a".repeat(50)), "a".repeat(40));
+        assert_eq!(slug("\u{212a}elvin"), "kelvin");
+    }
+
+    #[test]
+    fn task_ids() {
+        assert!(is_task_id("20261214T115211Z-hello-world-0a1b2c"));
+        assert!(is_task_id("20261214T115211Z---0a1b2c"));
+        assert!(!is_task_id("20261214T115211Z--0a1b2c"));
+        assert!(!is_task_id("20261214T115211Z-UPPER-0a1b2c"));
+        assert!(!is_task_id(&format!(
+            "20261214T115211Z-{}-0a1b2c",
+            "a".repeat(41)
+        )));
+        assert!(is_task_id(&format!(
+            "20261214T115211Z-{}-0a1b2c",
+            "a".repeat(40)
+        )));
+    }
+
+    #[test]
+    fn ci_status_cases() {
+        assert_eq!(ci_status(None), Ok("none"));
+        assert_eq!(
+            ci_status(Some(&parse("[{\"conclusion\":\"failure\"}]"))),
+            Ok("failure")
+        );
+        assert_eq!(
+            ci_status(Some(&parse("[{\"status\":\"IN_PROGRESS\"}]"))),
+            Ok("pending")
+        );
+        assert_eq!(
+            ci_status(Some(&parse(
+                "[{\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]"
+            ))),
+            Ok("success")
+        );
+        assert_eq!(
+            ci_status(Some(&parse("[{\"state\":\"SUCCESS\"}]"))),
+            Ok("pending")
+        );
+        assert_eq!(ci_status(Some(&parse("5"))), Err(PoolRefused("TYPEERROR")));
+    }
+
+    #[test]
+    fn plan_brief_contract() {
+        let good = "{\"title\":\"t\",\"goal\":\"g\",\"steps\":[\"s\"],\"acceptance\":[],\"risks\":[],\"lane_hint\":\"human\"}";
+        assert!(parse_plan_brief(good).is_ok());
+        assert_eq!(
+            parse_plan_brief(&good.replace("human", "robot")),
+            Err(PoolRefused("OUTPUT_INVALID"))
+        );
+        assert_eq!(
+            parse_plan_brief(&good.replace("\"g\"", "\" \"")),
+            Err(PoolRefused("OUTPUT_INVALID"))
+        );
+    }
+
+    #[test]
+    fn queue_then_result() {
+        let (orchestrator, root) = orchestrator();
+        let queued = orchestrator.call_tool(
+            "queue_task",
+            &parse("{\"title\":\"Fix it\",\"brief\":{\"b\":1},\"project\":\"nisi\"}"),
+        );
+        assert_eq!(queued.get("isError"), Some(&Value::Bool(false)));
+        let id = match queued.get("structuredContent").and_then(|c| c.get("id")) {
+            Some(Value::String(id)) => id.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(is_task_id(&id));
+        let state = orchestrator
+            .task_result(&Value::object(vec![("id", Value::String(id.clone()))]))
+            .expect("state");
+        assert_eq!(state.get("status"), Some(&Value::string("queued")));
+        std::fs::create_dir_all(orchestrator.results()).expect("results");
+        std::fs::write(orchestrator.results().join(format!("{id}.md")), "done\r\n").expect("write");
+        let done = orchestrator
+            .task_result(&Value::object(vec![("id", Value::String(id))]))
+            .expect("done");
+        assert_eq!(done.get("result"), Some(&Value::string("done\n")));
+        let listing = orchestrator
+            .task_result(&Value::Object(Vec::new()))
+            .expect("listing");
+        assert_eq!(
+            json::dumps(&listing, json::DUMPS_COMPACT)
+                .matches("\"done\"")
+                .count(),
+            1
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn refusals() {
+        let (orchestrator, root) = orchestrator();
+        let code = |name: &str, args: &str| {
+            let reply = orchestrator.call_tool(name, &parse(args));
+            reply
+                .get("structuredContent")
+                .and_then(|c| c.get("code"))
+                .cloned()
+        };
+        assert_eq!(code("nope", "{}"), Some(Value::string("TOOL_NOT_FOUND")));
+        assert_eq!(
+            code("status", "{\"x\":1}"),
+            Some(Value::string("ARGUMENTS_INVALID"))
+        );
+        assert_eq!(
+            code(
+                "queue_task",
+                "{\"title\":\"t\",\"brief\":\"b\",\"project\":[1]}"
+            ),
+            Some(Value::string("TYPEERROR"))
+        );
+        assert_eq!(
+            code(
+                "queue_task",
+                "{\"title\":\"t\",\"brief\":\"token=abcdefghijklmnopq\",\"project\":\"none\"}"
+            ),
+            Some(Value::string("SECRET_VALUE_REFUSED"))
+        );
+        assert_eq!(
+            code(
+                "plan",
+                "{\"request\":\"see notion.so page\",\"project\":\"nisi\"}"
+            ),
+            Some(Value::string("SOURCE_REFUSED"))
+        );
+        assert_eq!(
+            code(
+                "plan",
+                "{\"request\":\"x\",\"project\":\"nisi\",\"model\":{}}"
+            ),
+            Some(Value::string("TYPEERROR"))
+        );
+        assert_eq!(
+            code("plan", "{\"request\":\"x\",\"project\":\"nisi\"}"),
+            Some(Value::string("FREE_POOL_UNAVAILABLE"))
+        );
+        assert_eq!(
+            code("task_result", "{\"id\":\"../x\"}"),
+            Some(Value::string("ID_INVALID"))
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn status_without_github() {
+        let (orchestrator, root) = orchestrator();
+        let reply = orchestrator
+            .status(&parse("{\"include_github\":false}"))
+            .expect("status");
+        let text = json::dumps(&reply, json::DUMPS_COMPACT);
+        assert!(
+            text.starts_with(
+                "{\"lanes\":{\"dot-orchestrator\":{\"models\":{\"terra\":\"gpt-5.6-terra\""
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("\"machines\":[{\"config\":\"a.json\",\"error\":\"FILENOTFOUNDERROR\"}]"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\"pool_today\":{\"error\":\"FREE_POOL_UNAVAILABLE\"}"),
+            "{text}"
+        );
+        assert!(!text.contains("github"));
+        let with_github = orchestrator
+            .status(&Value::Object(Vec::new()))
+            .expect("status");
+        assert_eq!(
+            with_github.get("github"),
+            Some(&parse("{\"o/r\":{\"error\":\"FILENOTFOUNDERROR\"}}"))
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+}
