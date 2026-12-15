@@ -1,4 +1,4 @@
-import {hasFreshRunInventory,checkUnknownActivity} from './fix11_assertions.mjs';
+import {hasFreshRunInventory,checkUnknownActivity} from './two_sided_assertions.mjs';
 import {layout,onlineMode} from './production.mjs';
 const pairs=body=>Object.fromEntries(body.querySelectorAll('dt').map(dt=>[dt.textContent,dt.parentNode.children[dt.parentNode.children.indexOf(dt)+1].textContent]));
 export function checkDimensions(item,api,$,fail){

@@ -184,7 +184,7 @@ peer = dict(
 )
 linked = collect.mac_from_presence([peer], "mac")
 record(
-    "A4-fix10-Windows-LAN-failure",
+    "A4-Windows-LAN-failure",
     linked.get("lanFailure") != "refused",
     dict(
         state=linked.get("state"),

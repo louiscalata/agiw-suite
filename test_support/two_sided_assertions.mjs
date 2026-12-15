@@ -27,7 +27,7 @@ export function checkUnknownActivity({$, check}) {
 // activity and slots, GPU, memory, callers, lane health, peer residency, route and
 // job counts. Features without evidence (client sessions, AFM, Jev) are outside
 // this contract and must continue to say unknown, even in a healthy runtime.
-export function checkFix11({packet, api, $, input, check}) {
+export function checkTwoSided({packet, api, $, input, check}) {
   const {snapshot, host} = packet, {dimension, expected: e} = snapshot.fixtureScenario;
   const tiles = $('activityTiles').textContent;
   if (dimension === 'healthy-exact') {
