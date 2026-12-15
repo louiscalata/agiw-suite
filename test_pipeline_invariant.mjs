@@ -6,7 +6,7 @@ import {writeFileSync} from 'node:fs';
 import {createInterface} from 'node:readline';
 import * as layout from './web/map-layout.mjs';
 import * as onlineMode from './web/online-code-mode.mjs';
-import {hasFreshRunInventory,checkUnknownActivity} from './test_support/fix11_assertions.mjs';
+import {hasFreshRunInventory,checkUnknownActivity} from './test_support/two_sided_assertions.mjs';
 import {harness, fleetTileExpectations} from './test_support/monitor-harness.mjs';
 
 // The shared fake DOM keeps endpoint summaries canonical while generated

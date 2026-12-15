@@ -401,21 +401,21 @@ max-complexity = 15
 "test_static_module_transport.py" = ["UP031"]
 
 # B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-"test_support/fix10_dimensions.py" = ["B023"]
+"test_support/renderer_bound_dimensions.py" = ["B023"]
 
 # B023 (4): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-"test_support/fix11_dimensions.py" = ["B023", "C901"]
+"test_support/two_sided_oracles.py" = ["B023", "C901"]
 
 # B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # E402 (6): Moving an existing import changes module execution order; defer it to a separately reviewed import cleanup.
 # T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
-"test_support/fix9_cases.py" = ["B023", "E402", "T201"]
+"test_support/degradation_cases.py" = ["B023", "E402", "T201"]
 
 # B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 # E731 (3): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
-"test_support/fix9_raw.py" = ["B023", "C901", "E731"]
+"test_support/raw_transport_cases.py" = ["B023", "C901", "E731"]
 
 # BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.

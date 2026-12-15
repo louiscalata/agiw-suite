@@ -41,7 +41,7 @@ test('Python resolver skips explicitly only after every platform candidate fails
 
 test('Mac server and POSIX publisher tests skip on win32 before launching Python', () => {
   const expected = [
-    ['fix9 generative invariant: Python publishers -> JSON -> actual web renderer, two-sided exact/degraded/frozen properties and every single/pair degradation',
+    ['publisher-renderer generative invariant: Python publishers -> JSON -> actual web renderer, two-sided exact/degraded/frozen properties and every single/pair degradation',
       'Requires POSIX fcntl through the Mac telemetry publisher'],
     ['generative invariant: real Python probes/publisher -> JSON -> dashboard renderer',
       'Requires POSIX fcntl imported by telemetry.py in the Mac publisher'],
