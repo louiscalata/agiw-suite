@@ -1,0 +1,300 @@
+mod python_version;
+
+use agiw_orchestrator_mcp::json::{self, Value, DUMPS_COMPACT_SORTED};
+use agiw_orchestrator_mcp::mem_guard_common as common;
+use agiw_orchestrator_mcp::mem_guard_events as events;
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const ORACLE: &str = r#"
+import json, math, os, sys
+sys.path.insert(0, sys.argv[1])
+import mem_guard as g
+from mem_guard_events import Journal
+uid = os.getuid()
+for line in sys.stdin:
+    op, path, arg = json.loads(line)
+    try:
+        if op == "dir":
+            g._ensure_private_dir(g.Path(path), uid)
+            result = "OK"
+        elif op == "read":
+            inode = []
+            value = g._read_small_json(path, arg, uid, inode=inode)
+            result = [json.dumps(value, sort_keys=True, separators=(",", ":")), bool(inode)]
+        elif op == "write":
+            obj, exclusive = arg
+            if obj == "nan":
+                obj = {"x": math.nan}
+            g._write_file(g.Path(path), "state.json", obj, exclusive=exclusive)
+            result = "OK"
+        else:
+            event, max_bytes = arg
+            result = Journal(path, clock=lambda: 1765800000.12345, max_bytes=max_bytes).write(event)
+    except Exception as exc:
+        result = type(exc).__name__.upper()
+    print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+"#;
+
+fn repository_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repository root")
+}
+
+// CPython 3.13, Lib/os.py: def walk(top, topdown=True, onerror=None, followlinks=False)
+fn listing(base: &Path, directory: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.map(|entry| entry.expect("entry").path()).collect();
+    paths.sort();
+    for path in paths {
+        let shown = path
+            .strip_prefix(base)
+            .expect("inside")
+            .display()
+            .to_string();
+        let meta = std::fs::symlink_metadata(&path).expect("lstat");
+        let content = if meta.is_file() {
+            String::from_utf8_lossy(&std::fs::read(&path).expect("read")).to_string()
+        } else {
+            String::new()
+        };
+        let shown = if shown.contains(".tmp") {
+            "<tmp>".to_string()
+        } else {
+            shown
+        };
+        out.push(format!("{shown} {:o} {content}", meta.mode()));
+        if meta.is_dir() {
+            listing(base, &path, out);
+        }
+    }
+}
+
+// CPython 3.13, Lib/os.py: def makedirs(name, mode=0o777, exist_ok=False)
+fn setup(base: &Path, kind: &str) {
+    std::fs::create_dir_all(base).expect("base");
+    let mode = |path: &Path, bits: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).expect("chmod")
+    };
+    match kind {
+        "dir-open" => {
+            std::fs::create_dir(base.join("t")).expect("dir");
+            mode(&base.join("t"), 0o755);
+        }
+        "file" => std::fs::write(base.join("t"), "x").expect("file"),
+        "link-dir" => {
+            std::fs::create_dir(base.join("real")).expect("dir");
+            std::os::unix::fs::symlink(base.join("real"), base.join("t")).expect("link");
+        }
+        "link-file" => {
+            std::fs::write(base.join("real"), "{}").expect("file");
+            std::os::unix::fs::symlink(base.join("real"), base.join("t")).expect("link");
+        }
+        "parent-file" => std::fs::write(base.join("p"), "x").expect("file"),
+        "json-ok" => {
+            std::fs::write(base.join("t"), "{\"a\": [1, 2.5, \"\\u00e9\"]}").expect("file")
+        }
+        "json-big" => {
+            std::fs::write(base.join("t"), format!("\"{}\"", "a".repeat(64))).expect("file")
+        }
+        "json-edge" => {
+            std::fs::write(base.join("t"), format!("\"{}\"", "a".repeat(30))).expect("file")
+        }
+        "json-bad" => std::fs::write(base.join("t"), b"\xff{").expect("file"),
+        "json-deep" => {
+            std::fs::write(base.join("t"), "[".repeat(5000) + &"]".repeat(5000)).expect("file")
+        }
+        "json-nan" => std::fs::write(base.join("t"), "NaN").expect("file"),
+        "fifo" => {
+            let status = Command::new("mkfifo")
+                .arg(base.join("t"))
+                .status()
+                .expect("mkfifo");
+            assert!(status.success());
+        }
+        "target-exists" => {
+            std::fs::write(base.join("state.json"), "old").expect("file");
+        }
+        "target-dir" => std::fs::create_dir(base.join("state.json")).expect("dir"),
+        "journal-big" => {
+            std::fs::write(base.join("journal.jsonl"), "x".repeat(40)).expect("file");
+            mode(&base.join("journal.jsonl"), 0o600);
+        }
+        "journal-link" => {
+            std::fs::write(base.join("real"), "").expect("file");
+            std::os::unix::fs::symlink(base.join("real"), base.join("journal.jsonl"))
+                .expect("link");
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn private_files_and_journal_match_python() {
+    python_version::require_python();
+    let scratch = std::env::temp_dir().join(format!("agiw-mg-files-{}", std::process::id()));
+    drop(std::fs::remove_dir_all(&scratch));
+    let object = r#"{"b":1,"a":[true,null,"x"]}"#;
+    let cases: Vec<(&str, &str, &str, String)> = vec![
+        ("dir", "none", "a/b/t", "null".into()),
+        ("dir", "none", "t", "null".into()),
+        ("dir", "dir-open", "t", "null".into()),
+        ("dir", "file", "t", "null".into()),
+        ("dir", "link-dir", "t", "null".into()),
+        ("dir", "link-file", "t", "null".into()),
+        ("dir", "parent-file", "p/t", "null".into()),
+        ("read", "json-ok", "t", "64".into()),
+        ("read", "json-big", "t", "64".into()),
+        ("read", "json-edge", "t", "32".into()),
+        ("read", "json-bad", "t", "64".into()),
+        ("read", "json-deep", "t", "20000".into()),
+        ("read", "json-nan", "t", "64".into()),
+        ("read", "link-file", "t", "64".into()),
+        ("read", "dir-open", "t", "64".into()),
+        ("read", "fifo", "t", "64".into()),
+        ("read", "none", "t", "64".into()),
+        ("write", "none", "", format!("[{object},false]")),
+        ("write", "none", "", format!("[{object},true]")),
+        ("write", "target-exists", "", format!("[{object},false]")),
+        ("write", "target-exists", "", format!("[{object},true]")),
+        ("write", "target-dir", "", format!("[{object},false]")),
+        ("write", "none", "", "[\"nan\",false]".into()),
+        ("write", "none", "missing", format!("[{object},false]")),
+        (
+            "journal",
+            "none",
+            "j/journal.jsonl",
+            "[{\"event\":\"x\",\"n\":1.5},1048576]".into(),
+        ),
+        (
+            "journal",
+            "journal-big",
+            "journal.jsonl",
+            "[{\"event\":\"y\"},40]".into(),
+        ),
+        (
+            "journal",
+            "journal-big",
+            "journal.jsonl",
+            "[{\"event\":\"y\"},41]".into(),
+        ),
+        (
+            "journal",
+            "journal-link",
+            "journal.jsonl",
+            "[{\"event\":\"z\"},100]".into(),
+        ),
+        ("journal", "none", "journal.jsonl", "[[1,2],100]".into()),
+        (
+            "journal",
+            "parent-file",
+            "p/journal.jsonl",
+            "[{\"event\":\"z\"},100]".into(),
+        ),
+    ];
+    let mut input = String::new();
+    for (index, (op, kind, name, arg)) in cases.iter().enumerate() {
+        for side in ["python", "rust"] {
+            setup(&scratch.join(format!("{side}-{index}")), kind);
+        }
+        let target = scratch.join(format!("python-{index}")).join(name);
+        input.push_str(&format!(
+            "[\"{op}\",{},{arg}]\n",
+            json::dumps(
+                &Value::string(target.to_str().expect("UTF-8")),
+                DUMPS_COMPACT_SORTED
+            )
+        ));
+    }
+    let mut child = Command::new("python3")
+        .args([
+            "-I",
+            "-B",
+            "-c",
+            ORACLE,
+            repository_root().to_str().expect("UTF-8"),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("python3");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()).expect("feed"));
+    let output = child.wait_with_output().expect("python output");
+    drop(writer);
+    assert!(output.status.success(), "oracle failed");
+    let expected: Vec<String> = String::from_utf8(output.stdout)
+        .expect("UTF-8")
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(expected.len(), cases.len());
+    let uid = agiw_posix_sys::getuid();
+    for (index, (op, kind, name, arg)) in cases.iter().enumerate() {
+        let base = scratch.join(format!("rust-{index}"));
+        let target = base.join(name);
+        let parsed = match json::loads(arg, json::LOADS) {
+            json::Parsed::Value(value) => value,
+            _ => panic!("case argument"),
+        };
+        let string = |text: &str| json::dumps(&Value::string(text), DUMPS_COMPACT_SORTED);
+        let rust = match *op {
+            "dir" => string(
+                common::ensure_private_dir(&target, uid)
+                    .err()
+                    .unwrap_or("OK"),
+            ),
+            "read" => {
+                let limit = arg.parse().expect("limit");
+                let (value, inode) = common::read_small_json_file(&target, limit, uid);
+                let value = json::dumps(&value.unwrap_or(Value::Null), DUMPS_COMPACT_SORTED);
+                json::dumps(
+                    &Value::Array(vec![Value::String(value), Value::Bool(inode.is_some())]),
+                    DUMPS_COMPACT_SORTED,
+                )
+            }
+            "write" => {
+                let Value::Array(items) = &parsed else {
+                    panic!("write args")
+                };
+                let obj = match &items[0] {
+                    Value::String(_) => Value::object(vec![("x", Value::Float(f64::NAN))]),
+                    other => other.clone(),
+                };
+                let exclusive = matches!(items[1], Value::Bool(true));
+                string(
+                    common::write_file(&target, "state.json", &obj, exclusive)
+                        .err()
+                        .unwrap_or("OK"),
+                )
+            }
+            _ => {
+                let Value::Array(items) = &parsed else {
+                    panic!("journal args")
+                };
+                let max_bytes = match &items[1] {
+                    Value::Integer(text) => text.parse().expect("max"),
+                    _ => panic!("max"),
+                };
+                match events::journal_write(&target, &items[0], 1765800000.12345, max_bytes) {
+                    Ok(written) => json::dumps(&Value::Bool(written), DUMPS_COMPACT_SORTED),
+                    Err(code) => string(code),
+                }
+            }
+        };
+        assert_eq!(rust, expected[index], "case {index}: {op} {kind} {name}");
+        let mut python_tree = Vec::new();
+        let mut rust_tree = Vec::new();
+        let python_base = scratch.join(format!("python-{index}"));
+        listing(&python_base, &python_base, &mut python_tree);
+        listing(&base, &base, &mut rust_tree);
+        assert_eq!(python_tree, rust_tree, "case {index}: {op} {kind} {name}");
+    }
+    std::fs::remove_dir_all(&scratch).expect("cleanup");
+}

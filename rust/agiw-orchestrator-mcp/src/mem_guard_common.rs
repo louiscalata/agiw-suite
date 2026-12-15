@@ -330,3 +330,126 @@ const PRINTABLE_15_1: &[u32] = &[
     0x2b73a, 0x2b740, 0x2b81e, 0x2b820, 0x2cea2, 0x2ceb0, 0x2ebe1, 0x2ebf0, 0x2ee5e, 0x2f800,
     0x2fa1e, 0x30000, 0x3134b, 0x31350, 0x323b0, 0xe0100, 0xe01f0,
 ];
+
+// CPython 3.13, Lib/posixpath.py: def split(p)
+fn split(path: &str) -> (&str, &str) {
+    let at = path.rfind('/').map_or(0, |index| index + 1);
+    let (head, tail) = path.split_at(at);
+    let trimmed = head.trim_end_matches('/');
+    (if trimmed.is_empty() { head } else { trimmed }, tail)
+}
+
+// CPython 3.13, Lib/os.py: def makedirs(name, mode=0o777, exist_ok=False)
+fn makedirs(name: &str, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let (mut head, mut tail) = split(name);
+    if tail.is_empty() {
+        (head, tail) = split(head);
+    }
+    if !head.is_empty() && !tail.is_empty() && !std::path::Path::new(head).exists() {
+        match makedirs(head, 0o777) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+        if tail == "." {
+            return Ok(());
+        }
+    }
+    match std::fs::DirBuilder::new().mode(mode).create(name) {
+        Err(error) if !std::path::Path::new(name).is_dir() => Err(error),
+        _ => Ok(()),
+    }
+}
+
+// mem_guard_common.py: def _ensure_private_dir(path, uid=None)
+pub fn ensure_private_dir(path: &std::path::Path, uid: u32) -> Result<(), &'static str> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let os = |error: std::io::Error| crate::fleet::os_error_code(&error);
+    makedirs(path.to_str().expect("UTF-8 state path"), 0o700).map_err(os)?;
+    let info = std::fs::symlink_metadata(path).map_err(os)?;
+    if let Some(mode) = private_dir_mode(info.is_dir(), info.uid(), uid, info.mode())? {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(os)?;
+    }
+    Ok(())
+}
+
+// mem_guard_common.py: def _read_small_json(path, limit, uid, *, dir_fd=None, inode=None)
+pub fn read_small_json_file(
+    path: &std::path::Path,
+    limit: usize,
+    uid: u32,
+) -> (Option<Value>, Option<u64>) {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let Ok(file) = std::fs::File::options()
+        .read(true)
+        .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
+        .open(path)
+    else {
+        return (None, None);
+    };
+    let Ok(info) = file.metadata() else {
+        return (None, None);
+    };
+    if !info.is_file() || info.uid() != uid || info.size() > limit as u64 {
+        return (None, None);
+    }
+    let mut data = Vec::new();
+    if file.take(limit as u64 + 1).read_to_end(&mut data).is_err() {
+        return (None, Some(info.ino()));
+    }
+    (
+        read_small_json(&data, limit, true, uid, uid),
+        Some(info.ino()),
+    )
+}
+
+// mem_guard_common.py: def _write_file(directory, name, obj, *, exclusive)
+pub fn write_file(
+    directory: &std::path::Path,
+    name: &str,
+    obj: &Value,
+    exclusive: bool,
+) -> Result<(), &'static str> {
+    use std::io::{Read, Seek, Write as _};
+    use std::os::unix::fs::OpenOptionsExt;
+    let data = dumps(obj)?;
+    let tmp = directory.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        crate::urandom::token_hex(4)
+    ));
+    let os = |error: std::io::Error| crate::fleet::os_error_code(&error);
+    let mut file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(agiw_posix_sys::O_NOFOLLOW)
+        .open(&tmp)
+        .map_err(os)?;
+    let mut install = || {
+        file.write_all(&data).map_err(os)?;
+        file.sync_all().map_err(os)?;
+        file.rewind().map_err(os)?;
+        let mut back = Vec::new();
+        (&mut file)
+            .take(data.len() as u64 + 1)
+            .read_to_end(&mut back)
+            .map_err(os)?;
+        if back != data {
+            return Err("OSERROR");
+        }
+        if exclusive {
+            std::fs::hard_link(&tmp, directory.join(name)).map_err(os)
+        } else {
+            std::fs::rename(&tmp, directory.join(name)).map_err(os)
+        }
+    };
+    let installed = install();
+    drop(file);
+    match std::fs::remove_file(&tmp) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(os(error)),
+        _ => installed,
+    }
+}
