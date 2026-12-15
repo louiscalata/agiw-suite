@@ -167,6 +167,12 @@ def cmd_unpair(args, out) -> int:
     return 0
 
 
+def cmd_restore_identity(args, out) -> int:
+    with hold_state_lock(args.state_dir, busy_code=EXIT_TEMPFAIL):
+        out(f"this machine keeps node {pl.restore_identity(args.state_dir)}; its pairings stay valid")
+    return 0
+
+
 def cmd_peers(args, out) -> int:
     doc = control(args.state_dir, args.status_port, "GET", "/control/peers")
     if args.json:
@@ -308,7 +314,7 @@ def _show_paths_in(step: str, home: Optional[str] = None) -> str:
 
 # ---------- uninstall ----------
 
-_KNOWN_FILES = ("identity.json", "control-token", "peers.json")
+_KNOWN_FILES = (pl.IDENTITY_FILE, pl.IDENTITY_BACKUP, "control-token", "peers.json")
 
 
 def _link_or_reparse(path: Path, info) -> bool:
@@ -544,6 +550,10 @@ def build_parser() -> argparse.ArgumentParser:
     service.add_argument("action", choices=("install", "uninstall", "status"))
     service.add_argument("--json", action="store_true", help="with status")
     serve_flags(service)
+    sub.add_parser(
+        "restore-identity",
+        help="repair a damaged identity.json from its backup so existing pairings keep working (no PIN)",
+    )
     uninstall = sub.add_parser("uninstall", help="remove the login service; --purge-keys also lists the keys")
     uninstall.add_argument("--purge-keys", action="store_true", help="list pairing keys to delete (dry run)")
     uninstall.add_argument("--yes", action="store_true", help="with --purge-keys: really delete them")
@@ -585,6 +595,8 @@ def main(
             return cmd_peers(args, out)
         if args.command == "status":
             return cmd_status(args, out)
+        if args.command == "restore-identity":
+            return cmd_restore_identity(args, out)
         manager = make_manager(args, runner, kind, home, env)
         if args.command == "doctor":
             return cmd_doctor(args, out, manager)
