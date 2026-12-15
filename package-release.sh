@@ -52,6 +52,7 @@ resources=(
     brand/macos/AppIcon.icns brand/macos/MenuBarMark.png brand/macos/MenuBarMark@2x.png
     bundle_nisi.py bundled_components.py jev_connection.py web/components.html web/components.js web/components.css
     suite_monitor.py suite_lanes_local.py suite_lanes_frontier.py web/suite.html web/suite.mjs web/suite.css
+    agiw/__init__.py agiw/state_lock.py
 )
 legal_files=(LICENSE NOTICE)
 for legal_file in "${legal_files[@]}"; do

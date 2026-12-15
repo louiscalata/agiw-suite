@@ -78,7 +78,7 @@ async function refreshJev(){
     if(response.status===501){jevAvailable=false;const refusal=await response.json().catch(()=>null);const message=refusal&&typeof refusal.message==='string'?refusal.message:'Not available in the Windows edition yet.';$('jevStatus').textContent=message;$('jevCheck').disabled=true;return;}
     if(!response.ok)throw new Error('unavailable');
     const data=await response.json();
-    $('jevStatus').textContent=data.configured?'API key saved in Keychain.':'Not configured. '+(!bridge?'Open this page in the installed AGIW app to set it up.':'Set up a connection with your own TypeSafe key.');
+    $('jevStatus').textContent=data.state==='unavailable'?'Keychain can\'t be read right now, so whether a key is saved is unknown. Unlock your login keychain, then reopen this page to retry.':data.configured?'API key saved in Keychain.':'Not configured. '+(!bridge?'Open this page in the installed AGIW app to set it up.':'Set up a connection with your own TypeSafe key.');
     $('jevCheck').disabled=jevPosting||!data.configured||data.state==='checking';
     jevAvailable=data.configured===true&&data.state!=='checking';
     $('jevResult').textContent=data.message||'No connection check has run.';
