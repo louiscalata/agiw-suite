@@ -123,7 +123,7 @@ const definitions = readFileSync(new URL('./web/app.js', import.meta.url), 'utf8
 class Element {
   constructor(document, tag) {
     Object.assign(this, {document, tagName: tag.toUpperCase(), children: [], parentNode: null,
-      dataset: {}, attributes: {}, listeners: {}, className: '', ownText: '', scrollTop: 0});
+      dataset: {}, style: {}, attributes: {}, listeners: {}, className: '', ownText: '', scrollTop: 0});
     this.classList = {add: (...names) => { this.className += ' ' + names.join(' '); },
       toggle: (name, force) => {
         const names = new Set(this.className.split(/\s+/).filter(Boolean));
