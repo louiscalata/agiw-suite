@@ -12,6 +12,7 @@ pub mod free_pool_lane;
 pub mod gpu_probe;
 pub mod http;
 pub mod http_client;
+pub mod inference_stats;
 pub mod ip_address;
 pub mod jev_connection;
 pub mod json;
