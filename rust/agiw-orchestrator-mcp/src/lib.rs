@@ -7,6 +7,7 @@ pub mod argparse;
 pub mod civil_time;
 pub mod client_models;
 pub mod fleet;
+pub mod fleet_state;
 pub mod free_pool_lane;
 pub mod gpu_probe;
 pub mod http;
