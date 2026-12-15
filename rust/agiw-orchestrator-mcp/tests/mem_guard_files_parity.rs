@@ -3,6 +3,7 @@ mod python_version;
 use agiw_orchestrator_mcp::json::{self, Value, DUMPS_COMPACT_SORTED};
 use agiw_orchestrator_mcp::mem_guard_common as common;
 use agiw_orchestrator_mcp::mem_guard_events as events;
+use agiw_orchestrator_mcp::mem_guard_probes::LevelFile;
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ import json, math, os, sys
 sys.path.insert(0, sys.argv[1])
 import mem_guard as g
 from mem_guard_events import Journal
+from mem_guard_probes import LevelFile
 uid = os.getuid()
 for line in sys.stdin:
     op, path, arg = json.loads(line)
@@ -30,6 +32,11 @@ for line in sys.stdin:
                 obj = {"x": math.nan}
             g._write_file(g.Path(path), "state.json", obj, exclusive=exclusive)
             result = "OK"
+        elif op == "lwrite":
+            result = LevelFile(path, clock=lambda: 1765800000.12345).write(arg)
+        elif op == "lread":
+            value = LevelFile(path, clock=lambda: 1765800001.5).read()
+            result = json.dumps(value, sort_keys=True, separators=(",", ":"))
         else:
             event, max_bytes = arg
             result = Journal(path, clock=lambda: 1765800000.12345, max_bytes=max_bytes).write(event)
@@ -59,8 +66,22 @@ fn listing(base: &Path, directory: &Path, out: &mut Vec<String>) {
             .display()
             .to_string();
         let meta = std::fs::symlink_metadata(&path).expect("lstat");
-        let content = if meta.is_file() {
+        let raw = if meta.is_file() {
             String::from_utf8_lossy(&std::fs::read(&path).expect("read")).to_string()
+        } else {
+            String::new()
+        };
+        let content = match json::loads(&raw, json::LOADS) {
+            json::Parsed::Value(Value::Object(pairs)) if shown.ends_with("level.json") => {
+                json::dumps(
+                    &Value::Object(pairs.into_iter().filter(|(k, _)| k != "pid").collect()),
+                    DUMPS_COMPACT_SORTED,
+                )
+            }
+            _ => raw,
+        };
+        let content = if meta.is_file() {
+            content
         } else {
             String::new()
         };
@@ -131,8 +152,35 @@ fn setup(base: &Path, kind: &str) {
             std::os::unix::fs::symlink(base.join("real"), base.join("journal.jsonl"))
                 .expect("link");
         }
+        "level-ok" | "level-open" | "level-stale" | "level-future" | "level-bom" | "level-big"
+        | "level-empty" | "level-schema" => {
+            let body = match kind {
+                "level-stale" => r#"{"schemaVersion":1,"source":"sysctl","writtenAt":1765799990.0,"pid":7,"pressure":2,"availablePercent":40,"ramBytes":68719476736}"#.to_string(),
+                "level-future" => r#"{"schemaVersion":1,"source":"sysctl","writtenAt":1765800003.0,"pid":7,"pressure":2,"availablePercent":40,"ramBytes":68719476736}"#.to_string(),
+                "level-bom" => format!("\u{feff}{}", r#"{"schemaVersion":1,"source":"sysctl","writtenAt":1765800000.0,"pid":7,"pressure":2,"availablePercent":40,"ramBytes":68719476736}"#),
+                "level-big" => r#"{"schemaVersion":1,"source":"sysctl","writtenAt":1765800000.0,"pid":7,"pressure":2,"availablePercent":40,"ramBytes":68719476736,"pad":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}"#.to_string(),
+                "level-empty" => r#"{"schemaVersion":1,"source":"sysctl","writtenAt":1765800000.0,"pressure":null}"#.to_string(),
+                "level-schema" => r#"{"schemaVersion":2,"source":"sysctl","writtenAt":1765800000.0,"pressure":2}"#.to_string(),
+                _ => r#"{"schemaVersion":1,"source":"sysctl","writtenAt":1765800000.0,"pid":7,"pressure":2,"availablePercent":40,"ramBytes":68719476736}"#.to_string(),
+            };
+            std::fs::write(base.join("level.json"), body).expect("file");
+            mode(
+                &base.join("level.json"),
+                if kind == "level-open" { 0o644 } else { 0o600 },
+            );
+        }
         _ => {}
     }
+}
+
+// CPython 3.13, Modules/timemodule.c: static PyObject *time_time(PyObject *self, PyObject *unused)
+fn written_clock() -> f64 {
+    1765800000.12345
+}
+
+// CPython 3.13, Modules/timemodule.c: static PyObject *time_time(PyObject *self, PyObject *unused)
+fn read_clock() -> f64 {
+    1765800001.5
 }
 
 #[test]
@@ -197,6 +245,26 @@ fn private_files_and_journal_match_python() {
             "p/journal.jsonl",
             "[{\"event\":\"z\"},100]".into(),
         ),
+        ("lwrite", "none", "s/level.json", r#"{"levelSource":"sysctl","pressure":2,"availablePercent":40,"ramBytes":68719476736,"swapUsedBytes":1024,"swapTotalBytes":2048}"#.into()),
+        ("lwrite", "dir-open", "t/level.json", r#"{"levelSource":"sysctl","pressure":2,"availablePercent":40,"ramBytes":68719476736,"swapUsedBytes":1024,"swapTotalBytes":2048}"#.into()),
+        ("lwrite", "none", "level.json", r#"{"levelSource":"level-file","pressure":2}"#.into()),
+        ("lwrite", "none", "level.json", r#"{"levelSource":"sysctl","pressure":9}"#.into()),
+        ("lwrite", "none", "level.json", "[1]".into()),
+        ("lwrite", "parent-file", "p/level.json", r#"{"levelSource":"sysctl","pressure":2,"availablePercent":40,"ramBytes":68719476736,"swapUsedBytes":1024,"swapTotalBytes":2048}"#.into()),
+        ("lwrite", "level-ok", "level.json", r#"{"levelSource":"sysctl","pressure":2,"availablePercent":40,"ramBytes":68719476736,"swapUsedBytes":1024,"swapTotalBytes":2048}"#.into()),
+        ("lwrite", "link-dir", "t/level.json", r#"{"levelSource":"sysctl","pressure":2,"availablePercent":40,"ramBytes":68719476736,"swapUsedBytes":1024,"swapTotalBytes":2048}"#.into()),
+        ("lread", "level-ok", "level.json", "null".into()),
+        ("lread", "level-open", "level.json", "null".into()),
+        ("lread", "level-stale", "level.json", "null".into()),
+        ("lread", "level-future", "level.json", "null".into()),
+        ("lread", "level-bom", "level.json", "null".into()),
+        ("lread", "level-big", "level.json", "null".into()),
+        ("lread", "level-empty", "level.json", "null".into()),
+        ("lread", "level-schema", "level.json", "null".into()),
+        ("lread", "link-file", "t", "null".into()),
+        ("lread", "fifo", "t", "null".into()),
+        ("lread", "none", "level.json", "null".into()),
+        ("lread", "dir-open", "t", "null".into()),
     ];
     let mut input = String::new();
     for (index, (op, kind, name, arg)) in cases.iter().enumerate() {
@@ -273,6 +341,20 @@ fn private_files_and_journal_match_python() {
                         .err()
                         .unwrap_or("OK"),
                 )
+            }
+            "lwrite" => {
+                let level = LevelFile::new(target.clone(), 3.0, written_clock, uid);
+                match level.write(&parsed) {
+                    Ok(written) => json::dumps(&Value::Bool(written), DUMPS_COMPACT_SORTED),
+                    Err(code) => string(code),
+                }
+            }
+            "lread" => {
+                let level = LevelFile::new(target.clone(), 3.0, read_clock, uid);
+                string(&json::dumps(
+                    &level.read().unwrap_or(Value::Null),
+                    DUMPS_COMPACT_SORTED,
+                ))
             }
             _ => {
                 let Value::Array(items) = &parsed else {

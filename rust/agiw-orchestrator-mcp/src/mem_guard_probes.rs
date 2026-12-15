@@ -432,3 +432,92 @@ pub fn read(probes: &Value, level: Option<&Value>, memory_pressure: Option<i128>
     );
     state
 }
+
+pub struct LevelFile {
+    pub path: std::path::PathBuf,
+    max_age: f64,
+    clock: fn() -> f64,
+    uid: u32,
+}
+
+impl LevelFile {
+    // mem_guard_probes.py: def __init__(self, path=None, *, max_age=DEFAULTS["level_file_max_age_seconds"], clock=None, uid=None)
+    pub fn new(path: std::path::PathBuf, max_age: f64, clock: fn() -> f64, uid: u32) -> LevelFile {
+        LevelFile {
+            path,
+            max_age,
+            clock,
+            uid,
+        }
+    }
+
+    // mem_guard_probes.py: def write(self, state)
+    pub fn write(&self, state: &Value) -> Result<bool, &'static str> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let pid = i128::from(std::process::id());
+        let Some(record) = level_record(state, (self.clock)(), pid) else {
+            return Ok(false);
+        };
+        let directory = self.path.parent().expect("level file has a parent");
+        match crate::mem_guard_common::ensure_private_dir(directory, self.uid) {
+            Err("REGISTRYERROR") => return Err("REGISTRYERROR"),
+            Err(_) => return Ok(false),
+            Ok(()) => {}
+        }
+        let name = self
+            .path
+            .file_name()
+            .expect("level file name")
+            .to_string_lossy();
+        let tmp = directory.join(format!(
+            ".{name}.{pid}.{}.tmp",
+            crate::urandom::token_hex(4)
+        ));
+        let Ok(mut file) = std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(agiw_posix_sys::O_NOFOLLOW)
+            .open(&tmp)
+        else {
+            return Ok(false);
+        };
+        let written = crate::mem_guard_common::dumps(&record)
+            .is_ok_and(|bytes| file.write_all(&bytes).is_ok());
+        drop(file);
+        let replaced = written && std::fs::rename(&tmp, &self.path).is_ok();
+        let cleaned = match std::fs::remove_file(&tmp) {
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            Ok(()) => true,
+        };
+        Ok(replaced && cleaned)
+    }
+
+    // mem_guard_probes.py: def read(self)
+    pub fn read(&self) -> Option<Value> {
+        use std::io::Read;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let file = std::fs::File::options()
+            .read(true)
+            .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
+            .open(&self.path)
+            .ok()?;
+        let info = file.metadata().ok()?;
+        let mut data = Vec::new();
+        if info.is_file() && info.size() <= LEVEL_FILE_MAX as u64 {
+            file.take(LEVEL_FILE_MAX as u64 + 1)
+                .read_to_end(&mut data)
+                .ok()?;
+        }
+        parse_level_file(
+            &data,
+            info.is_file(),
+            info.uid(),
+            self.uid,
+            info.mode(),
+            (self.clock)(),
+            self.max_age,
+        )
+    }
+}
