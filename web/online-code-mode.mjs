@@ -258,7 +258,7 @@ export function fixNisiStepsView(steps) {
 
 /**
  * How old a pending record must be before Model Tuning Tool repair recovers it: online_code_repair.NISI_MARKER_MIN_AGE, which is
- * max(600, 4 * NISI_CALL_CAP_SECONDS). test_fix_nisi_memory_ui.mjs reads both from the controller and fails on drift.
+ * max(600, 4 * NISI_CALL_CAP_SECONDS). test_repair_and_memory_ui.mjs reads both from the controller and fails on drift.
  */
 export const NISI_MARKER_MIN_AGE_SECONDS = 600;
 const MARKER_OWNER = /^[\x20-\x7e]{1,128}$/;

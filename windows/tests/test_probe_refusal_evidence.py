@@ -1,4 +1,4 @@
-"""Fix pass 7: refused or incomplete evidence never becomes a known absence."""
+"""Refused or incomplete evidence never becomes a known absence."""
 
 import json
 import os

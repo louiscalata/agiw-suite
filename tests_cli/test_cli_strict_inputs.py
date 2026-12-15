@@ -1,4 +1,4 @@
-"""PUBCLI round 5 regressions; no listeners, native services or real account data."""
+"""Strict peer schema, JSON and guide checks; no listeners, native services or real account data."""
 
 import ctypes
 import json
@@ -16,7 +16,7 @@ from test_contract_adapter import LOCAL_NODE, NODE, NOW, document, peer, snapsho
 from agiw import cli, contract, doctor, service
 
 
-class Fix5(unittest.TestCase):
+class CliStrictInputs(unittest.TestCase):
     def cli_status(self, source):
         lines = []
         with (

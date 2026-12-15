@@ -1,4 +1,4 @@
-"""Integrated review replays. All observations and files belong to local fixtures."""
+"""Idle evidence through the integrated collectors. All observations and files belong to local fixtures."""
 
 import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 
@@ -38,7 +38,7 @@ def publish(pipeline, **fields):
     return store.read()
 
 
-class IntegratedReviewReplays(unittest.TestCase):
+class IdleEvidenceIntegration(unittest.TestCase):
     def test_idle_scan_uses_observation_age_not_absent_checkpoint(self):
         router = dict(
             primary=None,

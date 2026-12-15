@@ -1,4 +1,4 @@
-"""PR 07: successful slow lanes, partial inventory and post-expiry rollups."""
+"""Collection: successful slow lanes, partial inventory and post-expiry rollups."""
 
 import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 
@@ -54,7 +54,7 @@ def mac_row(loaded, **extra):
     return dict(id="qwen", modelKey="qwen", host="mac", loaded=loaded, ageSeconds=0, context=8192, **extra)
 
 
-class CollectionReviewFixes(unittest.TestCase):
+class CollectionInventoryExpiry(unittest.TestCase):
     def test_slow_successful_lanes_keep_qwen_inside_shared_deadline(self):
         def slow_get(url, timeout=0.4):
             # 0.05s keeps three serial reads inside the 0.8s lane budget on a busy runner.

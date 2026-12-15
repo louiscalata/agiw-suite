@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { activitySummary } from './web/map-layout.mjs';
 
-test('fix9: completed PC history cannot prove total inactivity with unknown routes', () => {
+test('completed PC history cannot prove total inactivity with unknown routes', () => {
   for (const state of ['success', 'error', 'unknown']) {
     const summary = activitySummary([{ kind: 'pc-job', state, target: 'PC', client: 'Codex' }],
       { live: true, jobsAvailable: true, liveJobsAvailable: true, routesAvailable: false });
@@ -12,7 +12,7 @@ test('fix9: completed PC history cannot prove total inactivity with unknown rout
   }
 });
 
-test('fix9: capped activity rows give lower bounds, never exact totals or an idle claim', () => {
+test('capped activity rows give lower bounds, never exact totals or an idle claim', () => {
   const summary = activitySummary([{ kind: 'pc-job', state: 'success', target: 'PC', client: 'Codex' }],
     { live: true, jobsAvailable: true, liveJobsAvailable: true, routesAvailable: true, countsComplete: false });
   assert.equal(summary.tiles.find(([label]) => label === 'Answered')[1], 'At least 1');

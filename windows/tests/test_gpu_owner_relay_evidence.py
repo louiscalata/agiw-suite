@@ -1,4 +1,4 @@
-"""Sol A3 review: no false clear, no inferred owner, and no unsigned relay authority."""
+"""GPU, owner and relay evidence: no false clear, no inferred owner, and no unsigned relay authority."""
 
 import json
 import sys
