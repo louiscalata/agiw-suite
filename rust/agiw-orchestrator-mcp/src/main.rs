@@ -85,21 +85,25 @@ fn main() -> ExitCode {
                     std::io::stdin().lock(),
                     std::io::stdout().lock(),
                 ),
-                Some(token) => http::serve_forever(
-                    http::bind(
+                Some(token) => {
+                    let listener = http::bind(
                         &arguments.host,
                         arguments
                             .port
                             .lexeme()
                             .parse()
                             .expect("bind(): port must be 0-65535."),
-                    ),
-                    Settings {
-                        orchestrator,
-                        token,
-                        allow_origins,
-                    },
-                ),
+                    );
+                    agiw_posix_sys::exit_zero_on_sigint();
+                    http::serve_forever(
+                        listener,
+                        Settings {
+                            orchestrator,
+                            token,
+                            allow_origins,
+                        },
+                    );
+                }
             }
             sender.send(()).expect("main thread waits");
         })

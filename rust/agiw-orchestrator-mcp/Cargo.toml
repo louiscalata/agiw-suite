@@ -15,6 +15,7 @@ name = "agiw-orchestrator"
 path = "src/main.rs"
 
 [dependencies]
+agiw-posix-sys = { path = "../agiw-posix-sys" }
 
 [lints.rust]
 warnings = "deny"

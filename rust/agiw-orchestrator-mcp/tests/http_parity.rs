@@ -266,3 +266,42 @@ fn rust_token_file_refusals_match_python() {
     }
     std::fs::remove_dir_all(scratch).expect("cleanup");
 }
+
+#[test]
+fn rust_sigint_exit_matches_python() {
+    python_version::require_python();
+    let scratch = std::env::temp_dir().join(format!("agiw-sigint-parity-{}", std::process::id()));
+    drop(std::fs::remove_dir_all(&scratch));
+    let python_scratch = scratch.join("python");
+    let rust_scratch = scratch.join("rust");
+    std::fs::create_dir_all(&python_scratch).expect("scratch");
+    std::fs::create_dir_all(&rust_scratch).expect("scratch");
+    let mut python_command = Command::new("python3");
+    let bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); from agiw.orchestrator_mcp import main; raise SystemExit(main())";
+    python_command.args([
+        "-I",
+        "-B",
+        "-c",
+        bootstrap,
+        repository_root().to_str().expect("UTF-8"),
+    ]);
+    let mut codes = Vec::new();
+    for mut server in [
+        start(python_command, &python_scratch),
+        start(
+            Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator")),
+            &rust_scratch,
+        ),
+    ] {
+        let (status, _, _) = exchange(server.port, b"GET /healthz HTTP/1.1\r\n\r\n");
+        assert_eq!(status, 200);
+        let pid = i32::try_from(server.child.id()).expect("pid");
+        agiw_posix_sys::kill(pid, agiw_posix_sys::SIGINT).expect("SIGINT");
+        let status = server.child.wait().expect("wait");
+        use std::os::unix::process::ExitStatusExt;
+        codes.push((status.code(), status.signal()));
+    }
+    assert_eq!(codes[0], codes[1]);
+    assert_eq!(codes[0], (Some(0), None));
+    std::fs::remove_dir_all(scratch).expect("cleanup");
+}
