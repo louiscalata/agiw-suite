@@ -1348,9 +1348,8 @@ class StartPeerLink(unittest.TestCase):
             pass
 
     def test_a_running_link_holds_the_state_lock_until_it_stops(self):
-        from agiw.state_lock import StateLock, StateLockBusy
-
         import server
+        from agiw.state_lock import StateLock, StateLockBusy
 
         with mock.patch.object(peer_link.PeerLink, "start", lambda link: link):
             link = server.start_peer_link(server.SnapshotStore())
