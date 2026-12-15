@@ -1,4 +1,4 @@
-"""Pass 8 regressions: discovery, activity expiry, installer scope and peer reasons."""
+"""Discovery, activity expiry, installer scope and peer reasons."""
 
 import datetime as dt
 import json

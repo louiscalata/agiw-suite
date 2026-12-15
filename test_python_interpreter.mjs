@@ -58,7 +58,7 @@ test('Mac server and POSIX publisher tests skip on win32 before launching Python
   delete env.NODE_TEST_CONTEXT;
   const child = spawnSync(process.execPath, ['--test-reporter=tap', '--input-type=module', '--eval',
     "Object.defineProperty(process, 'platform', {value: 'win32'}); " +
-    "await import('./test_fix9_invariant.mjs'); " +
+    "await import('./test_publisher_renderer_invariant.mjs'); " +
     "await import('./test_pipeline_invariant.mjs'); await import('./test_pipeline_invariants.mjs'); " +
     "await import('./test_eci_tuning_ui.mjs');"],
   {cwd: new URL('.', import.meta.url), env, encoding: 'utf8', timeout: 10000});

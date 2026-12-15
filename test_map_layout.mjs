@@ -52,7 +52,7 @@ test('three-machine map groups lanes into separate caption bands at readable sca
   assert.ok(fit.scale>=.85,`three-machine overview shrank to ${fit.scale}`);
 });
 
-test('Sol7: a partial PC inventory with only inactive retained rows has no numeric loaded count', () => {
+test('a partial PC inventory with only inactive retained rows has no numeric loaded count', () => {
   const view = layoutModule.pcReportView({via: 'share', ageSeconds: 0, health: 'ok', modelsComplete: false,
     models: [{id: 'inactive', loadedState: 'inactive', activity: 'unknown'}]}, {feedFresh: true});
   assert.equal(view.words, 'Reports loaded unknown · activity unknown');
@@ -1963,7 +1963,7 @@ test('app wires Mac reports to live feeds, attributes share-only evidence, and n
   assert.match(app, /Open memory details for this \$\{snapshot\?\.host==='windows'\?'PC':'Mac'\}/);
 });
 
-test('Sol7: represented catalog is retained in telemetry but excluded from runtime stars and counts', () => {
+test('represented catalog is retained in telemetry but excluded from runtime stars and counts', () => {
   const rows = [{id: 'provider/a', host: 'mac', loaded: true, representedByInstances: true},
     {id: 'alias-a', modelKey: 'provider/a', host: 'mac', loaded: true}];
   for (const scope of ['core', 'all']) {

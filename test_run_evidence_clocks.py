@@ -15,7 +15,7 @@ from windows.agiw_win.server import SnapshotStore as WindowsStore
 from windows.tests.test_run_evidence import NOW, windows_collector_read
 
 
-class Stage7Regressions(unittest.TestCase):
+class RunEvidenceClocks(unittest.TestCase):
     def test_real_windows_collector_preserves_exact_job_evidence(self):
         snapshot = windows_collector_read()
         evidence = snapshot["activity"]

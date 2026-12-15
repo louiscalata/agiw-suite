@@ -1,4 +1,4 @@
-"""Sol7 regressions: hidden sockets, partial aliases and per-instance advice."""
+"""Caller evidence: hidden sockets, partial aliases and per-instance advice."""
 
 import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 
@@ -12,7 +12,7 @@ import server
 import telemetry
 
 
-class Sol7Findings(unittest.TestCase):
+class CallerAliasEvidence(unittest.TestCase):
     def test_hidden_lan_server_socket_is_not_zero_callers(self):
         for address in ("10.99.0.176", "[fd00::176]"):
             with self.subTest(address=address):
