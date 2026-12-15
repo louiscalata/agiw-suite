@@ -440,6 +440,90 @@ class JevConnectionTests(unittest.TestCase):
                     )
                     helper.assert_called_once_with("status-revision")
 
+    def _slow_status_run(self, slow):
+        inner = self._run()
+
+        def run(args, **kwargs):
+            if args[-1] == "status-revision" and slow.is_set():
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+            return inner(args, **kwargs)
+
+        return run
+
+    def test_slow_status_keeps_finished_check(self):
+        connection = jev_connection.JevConnection(self.helper)
+        slow = threading.Event()
+        connected = {"configured": True, "state": "connected", "message": "The hosted Jev connection check succeeded."}
+        with mock.patch.object(jev_connection.subprocess, "run", side_effect=self._slow_status_run(slow)):
+            connection.request_check()
+            connection._worker.join(2)
+            self.assertEqual(connection.status(), connected)
+            slow.set()
+            self.assertEqual(connection.status(), connected)
+            self.assertEqual(connection.request_check()["state"], "checking")
+            connection._worker.join(2)
+            self.assertEqual(connection.status(), connected)
+            slow.clear()
+            self.assertEqual(connection.status(), connected)
+
+    def test_slow_status_during_check_keeps_result(self):
+        connection = jev_connection.JevConnection(self.helper)
+        slow = threading.Event()
+        inner = self._slow_status_run(slow)
+
+        def run(args, **kwargs):
+            if args[-1] == "check":
+                slow.set()
+            return inner(args, **kwargs)
+
+        with mock.patch.object(jev_connection.subprocess, "run", side_effect=run):
+            connection.request_check()
+            connection._worker.join(2)
+            self.assertFalse(connection._worker.is_alive())
+            self.assertEqual(connection.status()["state"], "connected")
+
+    def test_slow_status_before_first_answer_is_unavailable(self):
+        connection = jev_connection.JevConnection(self.helper)
+        slow = threading.Event()
+        slow.set()
+        with mock.patch.object(jev_connection.subprocess, "run", side_effect=self._slow_status_run(slow)) as run:
+            self.assertEqual(
+                connection.request_check(),
+                {
+                    "configured": False,
+                    "state": "unavailable",
+                    "message": "Secure Jev credential storage is unavailable.",
+                },
+            )
+        self.assertEqual([call.args[0][-1] for call in run.call_args_list], ["status-revision"])
+
+    def test_unstartable_helper_still_resets_check(self):
+        connection = jev_connection.JevConnection(self.helper)
+        with mock.patch.object(jev_connection.subprocess, "run", side_effect=self._run()):
+            connection.request_check()
+            connection._worker.join(2)
+            self.assertEqual(connection.status()["state"], "connected")
+        with mock.patch.object(jev_connection.subprocess, "run", side_effect=OSError("private")):
+            status = connection.status()
+        self.assertEqual(status["state"], "unavailable")
+        self.assertNotIn("private", repr(status))
+        with mock.patch.object(jev_connection.subprocess, "run", side_effect=self._run()):
+            self.assertEqual(connection.status()["state"], "idle")
+
+    def test_check_timeout_maps_to_error(self):
+        connection = jev_connection.JevConnection(self.helper)
+        inner = self._run()
+
+        def run(args, **kwargs):
+            if args[-1] == "check":
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+            return inner(args, **kwargs)
+
+        with mock.patch.object(jev_connection.subprocess, "run", side_effect=run):
+            connection.request_check()
+            connection._worker.join(2)
+            self.assertEqual(connection.status()["state"], "error")
+
 
 if __name__ == "__main__":
     unittest.main()
