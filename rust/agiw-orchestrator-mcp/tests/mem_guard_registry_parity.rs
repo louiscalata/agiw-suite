@@ -323,3 +323,167 @@ fn registry_matches_python_on_live_process_trees() {
         drop(std::fs::remove_dir_all(root.parent().expect("base")));
     }
 }
+
+const WATCH_ORACLE: &str = r#"
+import json, os, subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+import mem_guard as g
+root, guard, job, child = sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+watched = [int(p) for p in sys.argv[6].split(",")]
+plan = json.loads(sys.argv[7])
+clock = [1765800000.0]
+notes = []
+reg = g.Registry(root, runner=subprocess.run, uid=os.getuid(), pid=guard, clock=lambda: clock[0])
+reg.register(job, "job")
+reg.register(child, "child")
+dog = g.Watchdog(clock=lambda: clock[0], notifier=lambda title, body: notes.append([title, body]), registry=reg, cfg=plan["cfg"])
+def state():
+    time.sleep(0.2)
+    found = []
+    for pid in watched:
+        with open(f"/proc/{pid}/stat") as stat:
+            found.append(stat.read().rsplit(") ", 1)[1][0])
+    return found
+out = [[dog.startup_events, state()]]
+for at, sample in plan["ticks"]:
+    clock[0] = 1765800000.0 + at
+    out.append([dog.tick(sample), state()])
+out.append([dog.close(), state()])
+with open(os.path.join(root, "events.jsonl")) as journal:
+    lines = [json.loads(line) for line in journal]
+print(json.dumps([out, notes, lines], sort_keys=True, separators=(",", ":")))
+"#;
+
+const WATCH_PLAN: &str = r#"{"cfg":{"pause_after_seconds":1,"resume_after_seconds":1,"max_pause_seconds":60},"ticks":[[0,{"levelSource":"sysctl","pressure":1,"ramBytes":68719476736,"availablePercent":90}],[1,{"levelSource":"sysctl","pressure":4,"ramBytes":68719476736,"availablePercent":5}],[2,{"levelSource":"sysctl","pressure":4,"ramBytes":68719476736,"availablePercent":5}],[3,{"levelSource":"sysctl","pressure":4,"ramBytes":68719476736,"availablePercent":5}],[70,{"levelSource":"sysctl","pressure":4,"ramBytes":68719476736,"availablePercent":5}],[80,{"levelSource":"sysctl","pressure":4,"ramBytes":68719476736,"availablePercent":5}],[81,{"levelSource":"sysctl","pressure":2,"ramBytes":68719476736,"availablePercent":30}],[82,{"levelSource":"sysctl","pressure":1,"ramBytes":68719476736,"availablePercent":90}],[84,{"levelSource":"sysctl","pressure":1,"ramBytes":68719476736,"availablePercent":90}],[90,{"levelSource":"sysctl","pressure":4,"ramBytes":68719476736,"availablePercent":5}],[92,{"levelSource":"sysctl","pressure":4,"ramBytes":68719476736,"availablePercent":5}],[200,{"levelSource":"sysctl","pressure":4,"ramBytes":68719476736,"availablePercent":5}],[202,{"levelSource":"sysctl","pressure":4,"ramBytes":68719476736,"availablePercent":5}],[203,{"levelSource":"sysctl","pressure":1,"ramBytes":68719476736,"availablePercent":90}],[205,{"levelSource":"sysctl","pressure":1,"ramBytes":68719476736,"availablePercent":90}],[206,{"levelSource":"sysctl","pressure":4,"ramBytes":68719476736,"availablePercent":5}]]}"#;
+
+static WATCH_CLOCK: AtomicU64 = AtomicU64::new(0);
+static NOTES: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+
+// CPython 3.13, Modules/timemodule.c: static PyObject *time_time(PyObject *self, PyObject *unused)
+fn watch_clock() -> f64 {
+    f64::from_bits(WATCH_CLOCK.load(Ordering::SeqCst))
+}
+
+// CPython 3.13, Objects/listobject.c: static PyObject *list_append(PyListObject *self, PyObject *object)
+fn record_note(title: &str, body: &str) {
+    NOTES.lock().expect("notes").push(Value::Array(vec![
+        Value::string(title),
+        Value::string(body),
+    ]));
+}
+
+// CPython 3.13, Lib/json/__init__.py: def loads(s, *, cls=None, object_hook=None, parse_float=None, parse_int=None, parse_constant=None, object_pairs_hook=None, **kw)
+fn parse(text: &str) -> Value {
+    match json::loads(text, json::LOADS) {
+        Parsed::Value(value) => value,
+        _ => panic!("json: {text}"),
+    }
+}
+
+// mem_guard.py: class Watchdog
+fn python_watch(root: &Path, tree: &Tree) -> Value {
+    python_version::require_python();
+    let watched: Vec<String> = tree.watched.iter().map(u32::to_string).collect();
+    let output = Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            WATCH_ORACLE,
+            repository_root().to_str().expect("utf-8 path"),
+            root.to_str().expect("utf-8 path"),
+            &tree.guard.to_string(),
+            &tree.job.to_string(),
+            &tree.child.to_string(),
+            &watched.join(","),
+            WATCH_PLAN,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .expect("python oracle");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    parse(String::from_utf8(output.stdout).expect("utf-8").trim())
+}
+
+// mem_guard.py: class Watchdog
+fn rust_watch(root: &Path, tree: &Tree) -> Value {
+    use agiw_orchestrator_mcp::mem_guard_watchdog::LiveWatchdog;
+    WATCH_CLOCK.store(1_765_800_000.0_f64.to_bits(), Ordering::SeqCst);
+    let plan = parse(WATCH_PLAN);
+    let reg = Registry::new(
+        root.to_path_buf(),
+        agiw_posix_sys::getuid(),
+        i128::from(tree.guard),
+        watch_clock,
+    );
+    reg.register(&Value::integer(i128::from(tree.job)), &Value::string("job"))
+        .expect("register job");
+    reg.register(
+        &Value::integer(i128::from(tree.child)),
+        &Value::string("child"),
+    )
+    .expect("register child");
+    let mut dog =
+        LiveWatchdog::new(reg, plan.get("cfg"), watch_clock, Some(record_note)).expect("watchdog");
+    let mut out = vec![Value::Array(vec![
+        Value::Array(dog.startup_events.clone()),
+        states(&tree.watched),
+    ])];
+    let Some(Value::Array(ticks)) = plan.get("ticks") else {
+        panic!("plan ticks")
+    };
+    for tick in ticks {
+        let Value::Array(pair) = tick else {
+            panic!("tick pair")
+        };
+        let at = agiw_orchestrator_mcp::mem_guard_common::number(pair.first()).expect("time");
+        WATCH_CLOCK.store((1_765_800_000.0 + at).to_bits(), Ordering::SeqCst);
+        let events = dog.tick(&pair[1]);
+        out.push(Value::Array(vec![
+            Value::Array(events),
+            states(&tree.watched),
+        ]));
+    }
+    out.push(Value::Array(vec![
+        Value::Array(dog.close(2.0)),
+        states(&tree.watched),
+    ]));
+    let journal = std::fs::read_to_string(root.join("events.jsonl")).expect("journal");
+    let lines = journal.lines().map(parse).collect();
+    let notes = NOTES.lock().expect("notes").clone();
+    Value::Array(vec![
+        Value::Array(out),
+        Value::Array(notes),
+        Value::Array(lines),
+    ])
+}
+
+#[test]
+fn watchdog_matches_python_on_live_process_trees() {
+    let python_tree = spawn_tree();
+    let python_root = fresh_root("watch-python");
+    let python = python_watch(&python_root, &python_tree);
+    let python_roles = python_tree.roles.clone();
+    reap(python_tree);
+
+    let rust_tree = spawn_tree();
+    let rust_root = fresh_root("watch-rust");
+    let rust = rust_watch(&rust_root, &rust_tree);
+    let rust_roles = rust_tree.roles.clone();
+    reap(rust_tree);
+
+    let expected = json::dumps(&normalize(&python, &python_roles, ""), DUMPS_COMPACT_SORTED);
+    let actual = json::dumps(&normalize(&rust, &rust_roles, ""), DUMPS_COMPACT_SORTED);
+    assert_eq!(expected, actual);
+    assert!(
+        expected.contains("\"pause\"")
+            && expected.contains("\"limit\"")
+            && expected.contains("\"recovered\"")
+    );
+    for root in [python_root, rust_root] {
+        drop(std::fs::remove_dir_all(root.parent().expect("base")));
+    }
+}

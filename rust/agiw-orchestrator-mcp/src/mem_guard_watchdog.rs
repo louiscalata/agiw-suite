@@ -277,3 +277,166 @@ impl Watchdog {
         events
     }
 }
+
+pub struct LiveWatchdog {
+    pub core: Watchdog,
+    pub registry: crate::mem_guard_registry::Registry,
+    journal: std::path::PathBuf,
+    clock: fn() -> f64,
+    notifier: Option<fn(&str, &str)>,
+    notifications: bool,
+    max_pause_seconds: f64,
+    pub startup_events: Vec<Value>,
+}
+
+impl LiveWatchdog {
+    // mem_guard.py: def __init__(self, clock=None, probes=None, notifier=None, registry=None, cfg=None, *, journal=None)
+    pub fn new(
+        registry: crate::mem_guard_registry::Registry,
+        config: Option<&Value>,
+        clock: fn() -> f64,
+        notifier: Option<fn(&str, &str)>,
+    ) -> Result<Self, &'static str> {
+        let merged = cfg(config);
+        let mut live = Self {
+            core: Watchdog::new(config),
+            journal: registry.root.join("events.jsonl"),
+            registry,
+            clock,
+            notifier,
+            notifications: merged.get("notifications").is_none_or(Value::truthy),
+            max_pause_seconds: setting(&merged, "max_pause_seconds"),
+            startup_events: Vec::new(),
+        };
+        live.startup_events = live.resume("startup", 2.0)?;
+        Ok(live)
+    }
+
+    // mem_guard.py: def _log(self, event)
+    fn log(&self, event: &Value) -> Result<(), &'static str> {
+        crate::mem_guard_events::journal_write(
+            &self.journal,
+            event,
+            (self.clock)(),
+            crate::mem_guard_events::JOURNAL_MAX,
+        )
+        .map(drop)
+    }
+
+    // mem_guard.py: def _notify(self, body)
+    fn notify(&self, event: &Value) {
+        if let (Some(notifier), true, Some(Value::String(body))) =
+            (self.notifier, self.notifications, event.get("body"))
+        {
+            notifier("AGIW memory", body);
+        }
+    }
+
+    // mem_guard.py: def _resume(self, why, pids=None, timeout=2.0)
+    fn resumed(&self, pids: Option<&BTreeSet<i128>>, timeout: f64) -> Vec<Value> {
+        if self.registry.paused_jobs().is_empty() {
+            return Vec::new();
+        }
+        self.registry.resume(pids, timeout).unwrap_or_default()
+    }
+
+    // mem_guard.py: def _resume(self, why, pids=None, timeout=2.0)
+    fn resume(&self, why: &str, timeout: f64) -> Result<Vec<Value>, &'static str> {
+        let resumed = self.resumed(None, timeout);
+        if resumed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let event = Value::object(vec![
+            ("type", Value::string("resume")),
+            ("why", Value::string(why)),
+            (
+                "jobs",
+                Value::Array(resumed.iter().map(job_summary).collect()),
+            ),
+        ]);
+        self.log(&event)?;
+        Ok(vec![event])
+    }
+
+    // mem_guard.py: def close(self, timeout=2.0)
+    pub fn close(&self, timeout: f64) -> Vec<Value> {
+        self.resume("shutdown", timeout).unwrap_or_default()
+    }
+
+    // mem_guard.py: def tick(self, state=None)
+    pub fn tick(&mut self, state: &Value) -> Vec<Value> {
+        let mut events = Vec::new();
+        let _ = self.tick_into(state, &mut events);
+        events
+    }
+
+    // mem_guard.py: def tick(self, state=None)
+    fn tick_into(&mut self, state: &Value, events: &mut Vec<Value>) -> Result<(), &'static str> {
+        let now = (self.clock)();
+        for event in self.core.tick(now, state) {
+            events.push(event.clone());
+            if event.get("type") == Some(&Value::string("level")) {
+                self.log(&event)?;
+            } else {
+                self.notify(&event);
+            }
+        }
+        self.relief(now, events)
+    }
+
+    // mem_guard.py: def _relief(self, level, now, events)
+    fn relief(&mut self, now: f64, events: &mut Vec<Value>) -> Result<(), &'static str> {
+        if self.core.level == Some("critical")
+            && self.core.pause_due(now, self.registry.has_entries())
+        {
+            let exempt: Vec<(Value, Value)> = self
+                .core
+                .exempt
+                .iter()
+                .map(|(pid, start)| (Value::integer(*pid), Value::String(start.clone())))
+                .collect();
+            let jobs = self
+                .registry
+                .pause_all(&exempt, Some(self.max_pause_seconds))
+                .unwrap_or_default();
+            if let Some(event) = self.core.pause_event(&jobs) {
+                events.push(event.clone());
+                self.log(&event)?;
+            }
+        }
+        let paused = self.registry.paused_jobs();
+        let Some(cause) = self.core.resume_due(now, &paused) else {
+            return Ok(());
+        };
+        let pids = match &cause {
+            Resume::Recovered => None,
+            Resume::Limit(overdue) => Some(overdue),
+        };
+        let resumed = self.resumed(pids, 2.0);
+        let fresh = self.core.resume_events(&cause, &paused, &resumed);
+        let Some(first) = fresh.first() else {
+            return Ok(());
+        };
+        self.log(first)?;
+        if let Resume::Limit(overdue) = &cause {
+            let held: Vec<(Value, Value)> = paused
+                .iter()
+                .filter(|job| overdue.contains(&job_pid(job)))
+                .map(|job| {
+                    (
+                        job.get("pid").expect("validated job").clone(),
+                        job.get("startTime").expect("validated job").clone(),
+                    )
+                })
+                .collect();
+            let _ = self.registry.hold(&held, self.max_pause_seconds);
+        }
+        for event in &fresh {
+            if event.get("type") == Some(&Value::string("notify")) {
+                self.notify(event);
+            }
+            events.push(event.clone());
+        }
+        Ok(())
+    }
+}
