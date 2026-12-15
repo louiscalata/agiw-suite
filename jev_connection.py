@@ -89,12 +89,14 @@ class JevConnection:
                 stdin=subprocess.DEVNULL,
                 env={"PATH": "/usr/bin:/bin"},
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except OSError:
             return None
 
-    def _key_status(self) -> Credential:
-        # Private metadata-only receipt; the public native `status` is unchanged.
-        result = self._helper_command("status-revision")
+    def _key_status(self) -> Credential | None:
+        try:
+            result = self._helper_command("status-revision")
+        except subprocess.TimeoutExpired:
+            return None
         if result is None or result.returncode != 0 or len(result.stdout) > _MAX_STATUS:
             return Credential()
         try:
@@ -128,8 +130,7 @@ class JevConnection:
         if event == "reset":
             self._credential, self._probe = Credential(), Probe()
         elif event == "observe":
-            assert credential is not None
-            if credential != self._credential:
+            if credential is not None and credential != self._credential:
                 self._credential, self._probe = credential, Probe()
         elif event == "start":
             assert self._credential.state is CredentialState.CONFIGURED

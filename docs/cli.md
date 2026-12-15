@@ -85,6 +85,7 @@ agiw accept
 | `agiw status [--json [--full]]` | Contract state for the local machine, paired peers and every platform. `--full` includes projected source documents in JSON. |
 | `agiw doctor` | Local read-only checks: Python, port occupancy, firewall hints, state folder and token privacy, service definition. |
 | `agiw service install\|uninstall\|status` | User-level login service. |
+| `agiw restore-identity` | Rewrite a damaged `identity.json` from `identity.backup.json`, or the backup from it. Existing pairings keep working; no PIN. |
 | `agiw uninstall [--purge-keys [--yes]]` | Remove the service; optionally list, then delete, pairing keys. |
 
 Global options: `--state-dir` (default below) and `--status-port` (default 8768). Exit codes: 0 done,
@@ -93,6 +94,13 @@ Global options: `--state-dir` (default below) and `--status-port` (default 8768)
 turns the last two into unknown rows and exits 0. Exit 75 applies to a busy state-folder lock only for foreground
 `agiw serve`. The LaunchAgent and Windows task use `serve --service` and exit 0
 on a busy folder. Key deletion with `uninstall --purge-keys --yes` exits 1 when the lock is held.
+`restore-identity` exits 75 on a busy folder.
+
+**Identity.** The node UUID is made once, on first run, and kept in `identity.json` and
+`identity.backup.json`. If either copy is missing, truncated, unreadable or names another node, the peer link
+refuses to start and says so; it never makes a new UUID, which would break every pairing. Stop the link and run
+`agiw restore-identity`: it copies the good file over the damaged one. If both copies are damaged, or they
+name different nodes, it changes nothing and exits 1; then pair again with a PIN.
 
 **Status meanings.** Each row is a `machine_state.machine_summary` row, the same shape the monitor's
 `snapshot.machines[]` uses; the envelope's `contract` value `machine-state/1` names that row format.
@@ -181,7 +189,7 @@ error behavior, including exit 1 for both JSON and human output.
 error strings wherever those fields are included. Text output is redacted. Treat JSON captures as local
 diagnostics and remove private values before sharing them.
 
-All commands except `serve`, `doctor`, `service` and `uninstall` talk to your own peer link on
+All commands except `serve`, `doctor`, `service`, `restore-identity` and `uninstall` talk to your own peer link on
 127.0.0.1. It must first prove that it holds the control token in your state folder, so another program on
 the port learns nothing.
 
