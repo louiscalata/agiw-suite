@@ -558,3 +558,790 @@ pub fn resume_overdue(
     }
     due
 }
+
+const ENTRY_MAX: usize = 4 << 10;
+const PS_ENV: [(&str, &str); 3] = [
+    ("LC_ALL", "C"),
+    ("TZ", "UTC0"),
+    ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+];
+
+pub struct Registry {
+    pub root: std::path::PathBuf,
+    uid: u32,
+    pid: i128,
+    clock: fn() -> f64,
+    closing: std::sync::atomic::AtomicBool,
+    signal_lock: std::sync::Mutex<()>,
+}
+
+// mem_guard.py: def same_start(recorded, current)
+fn same_start_here(recorded: &Value, current: &Value) -> bool {
+    let offset = match current {
+        Value::String(text) => start_epoch(text)
+            .and_then(|epoch| i64::try_from(epoch).ok())
+            .and_then(agiw_posix_sys::utc_offset),
+        _ => None,
+    };
+    match offset {
+        Some(seconds) => same_start(recorded, current, seconds),
+        None => matches!((recorded, current), (Value::String(a), Value::String(b)) if a == b),
+    }
+}
+
+// Python 3.13, Python/bltinmodule.c: round(number, ndigits=None)
+fn round3(value: f64) -> f64 {
+    format!("{value:.3}").parse().expect("rounded clock")
+}
+
+// mem_guard.py: def _run(runner, args, timeout, env=None)
+fn ps(args: &[&str]) -> crate::process::Outcome {
+    let argv: Vec<String> = std::iter::once("/bin/ps")
+        .chain(args.iter().copied())
+        .map(str::to_string)
+        .collect();
+    let env: Vec<(String, String)> = PS_ENV
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
+    crate::process::run(&argv, None, &env, std::time::Duration::from_secs(2))
+}
+
+// mem_guard.py: _ENTRY_NAME = re.compile(r"^(\d{1,10})\.json$")
+fn entry_pid(name: &str) -> Option<i128> {
+    let digits = name.strip_suffix(".json")?;
+    let count = digits.chars().count();
+    ((1..=10).contains(&count) && digits.chars().all(|c| decimal_value(c).is_some()))
+        .then(|| int_from_str(digits))
+        .flatten()
+}
+
+// mem_guard.py: def _job_summary(job)
+fn key(job: &Value) -> (Value, Value) {
+    (
+        job.get("pid").cloned().unwrap_or(Value::Null),
+        job.get("startTime").cloned().unwrap_or(Value::Null),
+    )
+}
+
+impl Registry {
+    // mem_guard.py: def __init__(self, root=None, *, runner=None, kill=None, uid=None, pid=None, clock=None, procs=None)
+    pub fn new(root: std::path::PathBuf, uid: u32, pid: i128, clock: fn() -> f64) -> Registry {
+        Registry {
+            root,
+            uid,
+            pid,
+            clock,
+            closing: std::sync::atomic::AtomicBool::new(false),
+            signal_lock: std::sync::Mutex::new(()),
+        }
+    }
+
+    fn pausable_dir(&self) -> std::path::PathBuf {
+        self.root.join("pausable")
+    }
+
+    fn paused_path(&self) -> std::path::PathBuf {
+        self.root.join("paused.json")
+    }
+
+    // mem_guard.py: def stop_pausing(self, timeout=2.0)
+    pub fn stop_pausing(&self, timeout: f64) {
+        self.closing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(self.signal_lock.lock().expect("signal lock"));
+        if self.root.is_dir() {
+            drop(self.lock(timeout));
+        }
+    }
+
+    // mem_guard.py: def identities(self, pids)
+    pub fn identities(
+        &self,
+        pids: impl IntoIterator<Item = i128>,
+    ) -> Option<BTreeMap<i128, Value>> {
+        let wanted: Vec<i128> = pids
+            .into_iter()
+            .filter(|pid| 1 < *pid && *pid <= PID_MAX)
+            .collect::<BTreeSet<i128>>()
+            .into_iter()
+            .collect();
+        if wanted.is_empty() {
+            return Some(BTreeMap::new());
+        }
+        let list: Vec<String> = wanted.iter().map(i128::to_string).collect();
+        match ps(&["-o", "pid=,ppid=,uid=,lstart=,comm=", "-p", &list.join(",")]) {
+            crate::process::Outcome::Exited {
+                code,
+                stdout,
+                stderr,
+            } => identities_ps(&wanted, &stdout, &stderr, code.unwrap_or(-1)),
+            _ => None,
+        }
+    }
+
+    // mem_guard.py: def tree(self)
+    pub fn tree(&self) -> Option<Tree> {
+        match ps(&["-axo", "pid=,ppid=,uid="]) {
+            crate::process::Outcome::Exited {
+                code: Some(0),
+                stdout,
+                ..
+            } => tree(&stdout, self.pid),
+            _ => None,
+        }
+    }
+
+    // mem_guard.py: def _protected(self, tree)
+    fn protected(&self, tree: &Tree) -> BTreeSet<i128> {
+        let own = self.pid == i128::from(std::process::id());
+        protected(
+            tree,
+            self.pid,
+            own.then(|| i128::from(agiw_posix_sys::getppid())),
+        )
+    }
+
+    // mem_guard.py: def _lock(self, timeout=2.0)
+    fn lock(&self, timeout: f64) -> Result<std::fs::File, &'static str> {
+        use std::os::unix::fs::OpenOptionsExt;
+        crate::mem_guard_common::ensure_private_dir(&self.root, self.uid)?;
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(agiw_posix_sys::O_NOFOLLOW)
+            .open(self.root.join(".lock"))
+            .map_err(|error| crate::fleet::os_error_code(&error))?;
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs_f64(timeout.max(0.0));
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err("REGISTRYERROR");
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(std::fs::TryLockError::Error(error)) => {
+                    return Err(crate::fleet::os_error_code(&error))
+                }
+            }
+        }
+    }
+
+    // mem_guard.py: def _pausable_fd(self)
+    fn pausable_ok(&self) -> bool {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        std::fs::File::options()
+            .read(true)
+            .custom_flags(agiw_posix_sys::O_DIRECTORY | agiw_posix_sys::O_NOFOLLOW)
+            .open(self.pausable_dir())
+            .and_then(|dir| dir.metadata())
+            .is_ok_and(|info| info.is_dir() && info.uid() == self.uid)
+    }
+
+    // mem_guard.py: def _entries(self, fd)
+    fn entries(&self) -> Vec<(String, Option<Value>, Option<u64>)> {
+        let Ok(listing) = std::fs::read_dir(self.pausable_dir()) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = listing
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        let mut found = Vec::new();
+        for name in names {
+            let Some(pid) = entry_pid(&name) else {
+                continue;
+            };
+            let (data, inode) = crate::mem_guard_common::read_small_json_file(
+                &self.pausable_dir().join(&name),
+                ENTRY_MAX,
+                self.uid,
+            );
+            let entry = data
+                .as_ref()
+                .and_then(valid_entry)
+                .filter(|entry| entry.get("pid") == Some(&Value::integer(pid)));
+            found.push((name, entry, inode));
+            if found.len() >= MAX_ENTRIES {
+                break;
+            }
+        }
+        found
+    }
+
+    // mem_guard.py: def _unlink_if_same(fd, name, inode)
+    fn unlink_if_same(&self, name: &str, inode: Option<u64>) {
+        use std::os::unix::fs::MetadataExt;
+        let path = self.pausable_dir().join(name);
+        let same = match inode {
+            None => true,
+            Some(number) => std::fs::symlink_metadata(&path).is_ok_and(|info| info.ino() == number),
+        };
+        if same {
+            drop(std::fs::remove_file(path));
+        }
+    }
+
+    // mem_guard.py: def has_entries(self)
+    pub fn has_entries(&self) -> bool {
+        self.pausable_ok()
+            && std::fs::read_dir(self.pausable_dir()).is_ok_and(|listing| {
+                listing
+                    .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                    .any(|name| entry_pid(&name).is_some())
+            })
+    }
+
+    // mem_guard.py: def _read_paused(self)
+    fn read_paused(&self) -> Vec<Value> {
+        let (data, _) = crate::mem_guard_common::read_small_json_file(
+            &self.paused_path(),
+            PAUSED_MAX,
+            self.uid,
+        );
+        data.map_or_else(Vec::new, |data| read_paused(&data))
+    }
+
+    // mem_guard.py: def _write_paused(self, jobs)
+    fn write_paused(&self, jobs: Vec<Value>) -> Result<(), &'static str> {
+        if jobs.is_empty() {
+            return match std::fs::remove_file(self.paused_path()) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    Err(crate::fleet::os_error_code(&error))
+                }
+                _ => Ok(()),
+            };
+        }
+        let record = Value::object(vec![
+            ("schemaVersion", Value::integer(1)),
+            ("jobs", Value::Array(jobs)),
+        ]);
+        crate::mem_guard_common::write_file(&self.root, "paused.json", &record, false)
+    }
+
+    // mem_guard.py: def _signal(self, pid, sig)
+    fn signal(&self, pid: i128, sig: i32) -> &'static str {
+        if pid <= 1 || pid == self.pid {
+            return "failed";
+        }
+        let Ok(pid) = i32::try_from(pid) else {
+            return "failed";
+        };
+        match agiw_posix_sys::kill(pid, sig) {
+            Ok(()) => "sent",
+            Err(error) if error.raw_os_error() == Some(3) => "gone",
+            Err(_) => "failed",
+        }
+    }
+
+    // mem_guard.py: def register(self, pid, label)
+    pub fn register(&self, pid: &Value, label: &Value) -> Result<Value, &'static str> {
+        let number = valid_pid(pid)?;
+        if number == self.pid {
+            return Err("REGISTRYERROR");
+        }
+        let tree = self.tree().ok_or("REGISTRYERROR")?;
+        let ids = self.identities([number]).ok_or("REGISTRYERROR")?;
+        let entry = registration(
+            pid,
+            label,
+            Some(&tree),
+            self.pid,
+            i128::from(self.uid),
+            ids.get(&number),
+            (self.clock)(),
+        )?;
+        let _lock = self.lock(2.0)?;
+        crate::mem_guard_common::ensure_private_dir(&self.pausable_dir(), self.uid)?;
+        let name = format!("{number}.json");
+        let path = self.pausable_dir().join(&name);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            let (data, _) =
+                crate::mem_guard_common::read_small_json_file(&path, ENTRY_MAX, self.uid);
+            if let Some(existing) = data.as_ref().and_then(valid_entry) {
+                if same_start_here(
+                    existing.get("startTime").expect("validated"),
+                    entry.get("startTime").expect("identity"),
+                ) && existing.get("comm") == entry.get("comm")
+                {
+                    return Ok(existing);
+                }
+            }
+            std::fs::remove_file(&path).map_err(|error| crate::fleet::os_error_code(&error))?;
+        }
+        match crate::mem_guard_common::write_file(&self.pausable_dir(), &name, &entry, true) {
+            Err("FILEEXISTSERROR") => Err("REGISTRYERROR"),
+            other => other.map(|()| entry),
+        }
+    }
+
+    // mem_guard.py: def _has_entry(self, name)
+    fn has_entry(&self, name: &str) -> bool {
+        self.pausable_ok() && std::fs::symlink_metadata(self.pausable_dir().join(name)).is_ok()
+    }
+
+    // mem_guard.py: def unregister(self, pid)
+    pub fn unregister(&self, pid: &Value) -> Result<bool, &'static str> {
+        let number = valid_pid(pid)?;
+        let name = format!("{number}.json");
+        let mut removed = false;
+        if self.has_entry(&name) {
+            let _lock = self.lock(2.0)?;
+            if self.pausable_ok() {
+                match std::fs::remove_file(self.pausable_dir().join(&name)) {
+                    Ok(()) => removed = true,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(crate::fleet::os_error_code(&error)),
+                }
+            }
+        }
+        if self
+            .read_paused()
+            .iter()
+            .any(|job| job.get("pid") == Some(&Value::integer(number)))
+        {
+            self.resume(Some(&BTreeSet::from([number])), 2.0)?;
+        }
+        Ok(removed)
+    }
+
+    // mem_guard.py: def list_pausable(self)
+    pub fn list_pausable(&self) -> Vec<Value> {
+        if !self.pausable_ok() {
+            return Vec::new();
+        }
+        let entries = self.entries();
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        let pids = entries
+            .iter()
+            .filter_map(|(_, entry, _)| int_in(entry.as_ref()?.get("pid"), 2, PID_MAX));
+        let Some(ids) = self.identities(pids.collect::<Vec<i128>>()) else {
+            return Vec::new();
+        };
+        let mut valid = Vec::new();
+        for (name, entry, inode) in entries {
+            let current = entry
+                .as_ref()
+                .and_then(|entry| int_in(entry.get("pid"), 2, PID_MAX))
+                .and_then(|pid| ids.get(&pid));
+            match (entry, current) {
+                (Some(entry), Some(current))
+                    if current.get("uid") == Some(&Value::integer(i128::from(self.uid)))
+                        && same_start_here(
+                            entry.get("startTime").expect("validated"),
+                            current.get("startTime").expect("identity"),
+                        )
+                        && current.get("comm") == entry.get("comm") =>
+                {
+                    valid.push(entry);
+                }
+                _ => self.unlink_if_same(&name, inode),
+            }
+        }
+        valid
+    }
+
+    // mem_guard.py: def hold(self, keys, seconds)
+    pub fn hold(&self, keys: &[(Value, Value)], seconds: f64) -> Result<(), &'static str> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let until = round3((self.clock)() + seconds);
+        let _lock = self.lock(2.0)?;
+        crate::mem_guard_common::ensure_private_dir(&self.pausable_dir(), self.uid)?;
+        let entries = if self.pausable_ok() {
+            self.entries()
+        } else {
+            Vec::new()
+        };
+        for (name, entry, _) in entries {
+            if let Some(mut entry) = entry.filter(|entry| keys.contains(&key(entry))) {
+                entry.set("noRepauseUntil", Value::Float(until));
+                crate::mem_guard_common::write_file(&self.pausable_dir(), &name, &entry, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    // mem_guard.py: def paused(self)
+    pub fn paused(&self) -> Vec<Value> {
+        paused(&self.read_paused())
+    }
+
+    // mem_guard.py: def paused_jobs(self)
+    pub fn paused_jobs(&self) -> Vec<Value> {
+        self.read_paused()
+    }
+
+    // mem_guard.py: def pause_all(self, exclude=(), *, max_pause_seconds=None)
+    pub fn pause_all(
+        &self,
+        exclude: &[(Value, Value)],
+        max_pause_seconds: Option<f64>,
+    ) -> Result<Vec<Value>, &'static str> {
+        if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(Vec::new());
+        }
+        let now = (self.clock)();
+        let limit = max_pause_seconds.unwrap_or(MAX_PAUSE_SECONDS);
+        let already: Vec<(Value, Value)> = self.read_paused().iter().map(key).collect();
+        let todo: Vec<Value> = self
+            .list_pausable()
+            .into_iter()
+            .filter(|entry| {
+                !already.contains(&key(entry))
+                    && !exclude.contains(&key(entry))
+                    && number(entry.get("noRepauseUntil"))
+                        .unwrap_or(0.0)
+                        .partial_cmp(&now)
+                        != Some(std::cmp::Ordering::Greater)
+            })
+            .collect();
+        if todo.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(tree) = self.tree() else {
+            return Ok(Vec::new());
+        };
+        let jobs = self.pause_plans(&todo, &tree, now, limit);
+        if jobs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _lock = self.lock(2.0)?;
+        if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(Vec::new());
+        }
+        let mut record = self.read_paused();
+        let keys: Vec<(Value, Value)> = record.iter().map(key).collect();
+        let mut added = Vec::new();
+        for job in jobs {
+            let pid = int_in(job.get("pid"), 2, PID_MAX).expect("planned job");
+            if keys.contains(&key(&job))
+                || record.len() >= MAX_ENTRIES
+                || !self.has_entry(&format!("{pid}.json"))
+                || !recovery_fits(&record, &job)?
+            {
+                continue;
+            }
+            record.push(job.clone());
+            added.push(job);
+        }
+        if added.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.write_paused(record.clone())?;
+        let mut pruned = false;
+        for job in &mut added {
+            let root = int_in(job.get("pid"), 2, PID_MAX).expect("planned job");
+            let Some(Value::Array(members)) = job.get("members").cloned() else {
+                panic!("expected planned members")
+            };
+            let stopped: Vec<Value> = members
+                .iter()
+                .filter(|member| self.stop_member(member, root, &tree))
+                .cloned()
+                .collect();
+            pruned = pruned || stopped.len() != members.len();
+            job.set("members", Value::Array(stopped));
+        }
+        if pruned {
+            let kept: Vec<Value> = record
+                .iter()
+                .map(|job| {
+                    added
+                        .iter()
+                        .find(|fresh| key(fresh) == key(job))
+                        .unwrap_or(job)
+                        .clone()
+                })
+                .filter(|job| matches!(job.get("members"), Some(Value::Array(m)) if !m.is_empty()))
+                .collect();
+            self.write_paused(kept)?;
+        }
+        Ok(added
+            .into_iter()
+            .filter(|job| matches!(job.get("members"), Some(Value::Array(m)) if !m.is_empty()))
+            .collect())
+    }
+
+    // mem_guard.py: def pause_all(self, exclude=(), *, max_pause_seconds=None)
+    fn pause_plans(&self, todo: &[Value], tree: &Tree, now: f64, limit: f64) -> Vec<Value> {
+        let uid = i128::from(self.uid);
+        let protected = self.protected(tree);
+        let mut plans = Vec::new();
+        for entry in todo {
+            let root = int_in(entry.get("pid"), 2, PID_MAX).expect("validated entry");
+            if protected.contains(&root) {
+                continue;
+            }
+            let pids: Vec<i128> = std::iter::once(root)
+                .chain(descendants(tree, root, MEMBERS_MAX - 1))
+                .filter(|p| {
+                    *p > 1
+                        && !protected.contains(p)
+                        && tree.get(p).map_or(-1, |&(_, owner)| owner) == uid
+                })
+                .collect();
+            plans.push((entry, pids));
+        }
+        let wanted = std::iter::once(self.pid).chain(plans.iter().flat_map(|(_, p)| p.clone()));
+        let Some(ids) = self.identities(wanted.collect::<Vec<i128>>()) else {
+            return Vec::new();
+        };
+        let pauser = ids.get(&self.pid).map_or(Value::Null, |me| {
+            Value::object(vec![
+                ("pid", Value::integer(self.pid)),
+                ("startTime", me.get("startTime").expect("identity").clone()),
+            ])
+        });
+        let mut jobs = Vec::new();
+        for (entry, pids) in plans {
+            let root = int_in(entry.get("pid"), 2, PID_MAX).expect("validated entry");
+            let fits = ids.get(&root).is_some_and(|current| {
+                current.get("uid") == Some(&Value::integer(uid))
+                    && same_start_here(
+                        entry.get("startTime").expect("validated entry"),
+                        current.get("startTime").expect("identity"),
+                    )
+                    && current.get("comm") == entry.get("comm")
+            });
+            if !fits {
+                continue;
+            }
+            let members: Vec<Value> = pids
+                .iter()
+                .filter_map(|p| {
+                    let ident = ids.get(p)?;
+                    if ident.get("uid") != Some(&Value::integer(uid)) {
+                        return None;
+                    }
+                    if *p != root && ident.get("ppid") != Some(&Value::integer(tree[p].0)) {
+                        return None;
+                    }
+                    Some(Value::object(vec![
+                        ("pid", Value::integer(*p)),
+                        (
+                            "startTime",
+                            ident.get("startTime").expect("identity").clone(),
+                        ),
+                        ("comm", ident.get("comm").expect("identity").clone()),
+                    ]))
+                })
+                .take(MEMBERS_MAX)
+                .collect();
+            jobs.push(Value::object(vec![
+                ("pid", Value::integer(root)),
+                (
+                    "startTime",
+                    entry.get("startTime").expect("validated").clone(),
+                ),
+                ("comm", entry.get("comm").expect("validated").clone()),
+                ("label", entry.get("label").expect("validated").clone()),
+                ("pausedAt", Value::Float(round3(now))),
+                ("resumeBy", Value::Float(round3(now + limit))),
+                ("pauser", pauser.clone()),
+                ("members", Value::Array(members)),
+            ]));
+        }
+        jobs
+    }
+
+    // mem_guard.py: def _stop_member(self, member, root_pid, tree)
+    fn stop_member(&self, member: &Value, root: i128, tree: &Tree) -> bool {
+        let _guard = self.signal_lock.lock().expect("signal lock");
+        if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        let pid = int_in(member.get("pid"), 2, PID_MAX).expect("planned member");
+        let fresh = self.identities([pid]);
+        let Some(current) = fresh.as_ref().and_then(|ids| ids.get(&pid)) else {
+            return false;
+        };
+        if self.closing.load(std::sync::atomic::Ordering::SeqCst)
+            || current.get("uid") != Some(&Value::integer(i128::from(self.uid)))
+            || !same_start_here(
+                member.get("startTime").expect("planned member"),
+                current.get("startTime").expect("identity"),
+            )
+            || current.get("comm") != member.get("comm")
+            || (pid != root && current.get("ppid") != Some(&Value::integer(tree[&pid].0)))
+        {
+            return false;
+        }
+        self.signal(pid, agiw_posix_sys::SIGSTOP) != "gone"
+    }
+
+    // mem_guard.py: def resume(self, pids=None, *, timeout=2.0)
+    pub fn resume(
+        &self,
+        pids: Option<&BTreeSet<i128>>,
+        timeout: f64,
+    ) -> Result<Vec<Value>, &'static str> {
+        let targets: Vec<Value> = self
+            .read_paused()
+            .into_iter()
+            .filter(|job| pids.is_none_or(|wanted| wanted.contains(&job_pid(job))))
+            .collect();
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fetched: BTreeSet<i128> = targets.iter().flat_map(member_pids).collect();
+        let Some(ids) = self.identities(fetched.iter().copied()) else {
+            return Ok(Vec::new());
+        };
+        let _lock = self.lock(timeout)?;
+        self.resume_locked(pids, ids, &fetched)
+    }
+
+    // mem_guard.py: def _resume_locked(self, pids, ids, fetched)
+    fn resume_locked(
+        &self,
+        pids: Option<&BTreeSet<i128>>,
+        mut ids: BTreeMap<i128, Value>,
+        fetched: &BTreeSet<i128>,
+    ) -> Result<Vec<Value>, &'static str> {
+        let jobs = self.read_paused();
+        let targeted = |job: &Value| pids.is_none_or(|wanted| wanted.contains(&job_pid(job)));
+        if !jobs.iter().any(targeted) {
+            return Ok(Vec::new());
+        }
+        let missing: BTreeSet<i128> = jobs
+            .iter()
+            .filter(|job| targeted(job))
+            .flat_map(member_pids)
+            .filter(|pid| !fetched.contains(pid))
+            .collect();
+        if !missing.is_empty() {
+            let Some(more) = self.identities(missing) else {
+                return Ok(Vec::new());
+            };
+            ids.extend(more);
+        }
+        let uid = Value::integer(i128::from(self.uid));
+        let mut resumed = Vec::new();
+        let mut keep = Vec::new();
+        for job in jobs {
+            if !targeted(&job) {
+                keep.push(job);
+                continue;
+            }
+            let Some(Value::Array(members)) = job.get("members") else {
+                panic!("expected validated members")
+            };
+            let mut sent = Vec::new();
+            let mut left = Vec::new();
+            for member in members.iter().rev() {
+                let pid = int_in(member.get("pid"), 2, PID_MAX).expect("validated member");
+                let alive = ids.get(&pid).is_some_and(|now| {
+                    now.get("uid") == Some(&uid)
+                        && same_start_here(
+                            member.get("startTime").expect("validated member"),
+                            now.get("startTime").expect("identity"),
+                        )
+                });
+                if !alive {
+                    continue;
+                }
+                match self.signal(pid, agiw_posix_sys::SIGCONT) {
+                    "sent" => sent.push(Value::integer(pid)),
+                    "failed" => left.push(member.clone()),
+                    _ => {}
+                }
+            }
+            let kept: Vec<Value> = members
+                .iter()
+                .filter(|m| left.contains(m))
+                .cloned()
+                .collect();
+            let mut report = job.clone();
+            report.set("resumed", Value::Array(sent));
+            report.set(
+                "failed",
+                Value::Array(
+                    left.iter()
+                        .map(|m| m.get("pid").expect("member").clone())
+                        .collect(),
+                ),
+            );
+            resumed.push(report);
+            if !kept.is_empty() {
+                let mut held = job.clone();
+                held.set("members", Value::Array(kept));
+                keep.push(held);
+            }
+        }
+        self.write_paused(keep)?;
+        Ok(resumed)
+    }
+
+    // mem_guard.py: def resume_overdue(self)
+    pub fn resume_overdue(&self) -> Result<Vec<Value>, &'static str> {
+        let jobs = self.read_paused();
+        if jobs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let now = (self.clock)();
+        let pausers: BTreeSet<i128> = jobs
+            .iter()
+            .filter_map(|job| int_in(job.get("pauser")?.get("pid"), i128::MIN, i128::MAX))
+            .collect();
+        let ids = if pausers.is_empty() {
+            Some(BTreeMap::new())
+        } else {
+            self.identities(pausers)
+        };
+        let mut due = BTreeSet::new();
+        for job in &jobs {
+            let pauser = job.get("pauser").filter(|p| p.truthy());
+            if now >= number(job.get("resumeBy")).expect("validated deadline") {
+                due.insert(job_pid(job));
+                continue;
+            }
+            let (Some(pauser), Some(ids)) = (pauser, ids.as_ref()) else {
+                continue;
+            };
+            let pauser_pid =
+                int_in(pauser.get("pid"), i128::MIN, i128::MAX).expect("validated pauser");
+            if pauser_pid == self.pid {
+                continue;
+            }
+            let same = ids.get(&pauser_pid).is_some_and(|current| {
+                same_start_here(
+                    pauser.get("startTime").expect("validated pauser"),
+                    current.get("startTime").expect("identity"),
+                )
+            });
+            if !same {
+                due.insert(job_pid(job));
+            }
+        }
+        if due.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.resume(Some(&due), 2.0)
+    }
+}
+
+// mem_guard.py: def _resume_locked(self, pids, ids, fetched)
+fn job_pid(job: &Value) -> i128 {
+    int_in(job.get("pid"), 2, PID_MAX).expect("validated job")
+}
+
+// mem_guard.py: def resume(self, pids=None, *, timeout=2.0)
+fn member_pids(job: &Value) -> Vec<i128> {
+    let Some(Value::Array(members)) = job.get("members") else {
+        panic!("expected validated members")
+    };
+    members
+        .iter()
+        .map(|member| int_in(member.get("pid"), 2, PID_MAX).expect("validated member"))
+        .collect()
+}

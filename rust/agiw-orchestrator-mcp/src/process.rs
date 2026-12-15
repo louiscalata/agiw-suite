@@ -6,7 +6,11 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Exited { code: Option<i32>, stdout: String },
+    Exited {
+        code: Option<i32>,
+        stdout: String,
+        stderr: String,
+    },
     Undecodable,
     TimedOut,
     NotStarted(ErrorKind),
@@ -69,12 +73,14 @@ pub fn run(
     };
     loop {
         if let Some(status) = child.try_wait().expect("poll child") {
-            let (Ok(text), Ok(_)) = (String::from_utf8(bytes), std::str::from_utf8(&errors)) else {
+            let (Ok(text), Ok(errors)) = (String::from_utf8(bytes), String::from_utf8(errors))
+            else {
                 return Outcome::Undecodable;
             };
             return Outcome::Exited {
                 code: status.code(),
                 stdout: crate::python_str::universal_newlines(&text),
+                stderr: crate::python_str::universal_newlines(&errors),
             };
         }
         if remaining(deadline).is_zero() {
@@ -108,7 +114,8 @@ mod tests {
             outcome,
             Outcome::Exited {
                 code: Some(3),
-                stdout: "a\nb".to_string()
+                stdout: "a\nb".to_string(),
+                stderr: String::new()
             }
         );
     }

@@ -74,3 +74,53 @@ fn getppid_is_the_parent_of_a_child() {
     assert_eq!(parent, std::process::id());
     assert!(agiw_posix_sys::getppid() > 0);
 }
+
+#[test]
+fn utc_offset_matches_date() {
+    for zone in [
+        "UTC0",
+        "America/Los_Angeles",
+        "Asia/Kolkata",
+        "Australia/Lord_Howe",
+    ] {
+        let output = Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", "utc_offset_child", "--nocapture"])
+            .env("TZ", zone)
+            .env("AGIW_UTC_OFFSET_CHILD", "1")
+            .output()
+            .expect("child");
+        assert!(
+            output.status.success(),
+            "{zone}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn utc_offset_child() {
+    if std::env::var("AGIW_UTC_OFFSET_CHILD").is_err() {
+        return;
+    }
+    for epoch in [0_i64, 1_700_000_000, 1_719_800_000, 1_735_700_000] {
+        let offset = Command::new("date")
+            .args(["-d", &format!("@{epoch}"), "+%z"])
+            .output()
+            .or_else(|_| {
+                Command::new("date")
+                    .args(["-r", &epoch.to_string(), "+%z"])
+                    .output()
+            })
+            .expect("date");
+        let text = String::from_utf8(offset.stdout).expect("UTF-8");
+        let text = text.trim();
+        let sign = if text.starts_with('-') { -1 } else { 1 };
+        let hours: i64 = text[1..3].parse().expect("hours");
+        let minutes: i64 = text[3..5].parse().expect("minutes");
+        assert_eq!(
+            agiw_posix_sys::utc_offset(epoch),
+            Some(sign * (hours * 3600 + minutes * 60)),
+            "epoch {epoch}"
+        );
+    }
+}

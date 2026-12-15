@@ -30,6 +30,21 @@ pub const O_NOFOLLOW: i32 = 0o100_000;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub const O_DIRECTORY: i32 = 0o40_000;
 
+#[repr(C)]
+struct Tm {
+    tm_sec: i32,
+    tm_min: i32,
+    tm_hour: i32,
+    tm_mday: i32,
+    tm_mon: i32,
+    tm_year: i32,
+    tm_wday: i32,
+    tm_yday: i32,
+    tm_isdst: i32,
+    tm_gmtoff: i64,
+    tm_zone: *const u8,
+}
+
 mod ffi {
     extern "C" {
         // POSIX.1-2017, unistd.h: uid_t getuid(void)
@@ -40,6 +55,10 @@ mod ffi {
         pub fn kill(pid: i32, sig: i32) -> i32;
         // POSIX.1-2017, signal.h: void (*signal(int sig, void (*func)(int)))(int)
         pub fn signal(sig: i32, func: extern "C" fn(i32)) -> usize;
+        // POSIX.1-2017, time.h: void tzset(void)
+        pub fn tzset();
+        // POSIX.1-2017, time.h: struct tm *localtime_r(const time_t *restrict timer, struct tm *restrict result)
+        pub fn localtime_r(timer: *const i64, result: *mut super::Tm) -> *mut super::Tm;
         // POSIX.1-2017, unistd.h: void _exit(int status)
         pub fn _exit(status: i32) -> !;
     }
@@ -63,6 +82,26 @@ pub fn kill(pid: i32, sig: i32) -> std::io::Result<()> {
     } else {
         Err(std::io::Error::last_os_error())
     }
+}
+
+// POSIX.1-2017, time.h: struct tm *localtime_r(const time_t *restrict timer, struct tm *restrict result) as read by CPython 3.13, Modules/timemodule.c: static PyObject * time_localtime(PyObject *module, PyObject *args)
+pub fn utc_offset(epoch: i64) -> Option<i64> {
+    let mut result = Tm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_year: 0,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        tm_gmtoff: 0,
+        tm_zone: std::ptr::null(),
+    };
+    unsafe { ffi::tzset() };
+    let filled = unsafe { ffi::localtime_r(&epoch, &mut result) };
+    (!filled.is_null()).then_some(result.tm_gmtoff)
 }
 
 // POSIX.1-2017, unistd.h: void _exit(int status)

@@ -443,6 +443,7 @@ impl Orchestrator {
             Outcome::Exited {
                 code: Some(0),
                 stdout,
+                ..
             } => stdout,
             Outcome::Undecodable => return error("UNICODEDECODEERROR"),
             Outcome::Exited { .. } => return error("RUNTIMEERROR"),
@@ -540,6 +541,7 @@ impl Orchestrator {
             Outcome::Exited {
                 code: Some(0),
                 stdout,
+                ..
             } => lane::json_object(&stdout)?,
             Outcome::Undecodable => return Err(PoolRefused("UNICODEDECODEERROR")),
             _ => None,
@@ -728,7 +730,7 @@ impl Orchestrator {
             Outcome::TimedOut => return Err(PoolRefused("TIMEOUT")),
             Outcome::Undecodable => return Err(PoolRefused("UNICODEDECODEERROR")),
             Outcome::NotStarted(kind) => return Err(PoolRefused(spawn_error_code(kind))),
-            Outcome::Exited { code, stdout } => {
+            Outcome::Exited { code, stdout, .. } => {
                 self.require_guard_success(code)?;
                 stdout
             }
