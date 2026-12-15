@@ -40,10 +40,14 @@ models require explicit `--hard` selection. It still checks the request's
 size and budget. Real calls require `--source` and `--lane` for usage
 attribution. Use `--dry-run` to check planning without a provider request.
 
-The credential lookup checks `OPENAI_FREE_POOL_API_KEY`, then
-`OPENAI_API_KEY`. It can also read `OPENAI_API_KEY` from the local environment
-file selected by `CODEX_API_FREE_POOL_ENV`. Keep credential files and values
-outside the checkout.
+The credential lookup checks `OPENAI_FREE_POOL_API_KEY`, then the private
+environment file selected by `CODEX_API_FREE_POOL_ENV` (default
+`~/.config/agiw/codex-api-free-pool.env`), which may name the key
+`OPENAI_FREE_POOL_API_KEY` or `OPENAI_API_KEY`. On macOS that file must belong to
+you and be readable by you only (`chmod 600`); otherwise the call is refused with
+`KEY_FILE_REFUSED`. `OPENAI_API_KEY` in the environment is the paid key and is
+never used: with no free-pool key the call is refused with `PAID_KEY_REFUSED`.
+Keep credential files and values outside the checkout.
 
 Before sending a request, the caller checks content, per-model token limits,
 the projected daily budget and the worst-case cost cap. It reserves tokens
@@ -67,8 +71,8 @@ agiw-orchestrator --port 18795 --free-pool-call /path/to/free_pool_call.py \
 # MCP endpoint: http://127.0.0.1:18795/mcp  (POST, Authorization: Bearer <token file contents>)
 ```
 
-The free-pool script reads `OPENAI_API_KEY` from the server's environment. Start the server from a
-launcher that sources the private env file; the key is passed only to that child process.
+The free-pool script reads the private env file itself. The server passes only
+`OPENAI_FREE_POOL_API_KEY` and `CODEX_API_FREE_POOL_ENV` to that child process, never `OPENAI_API_KEY`.
 
 ## ChatGPT
 

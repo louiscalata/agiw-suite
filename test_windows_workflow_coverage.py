@@ -90,6 +90,40 @@ class WindowsWorkflowCoverageTests(unittest.TestCase):
                         f"{event} misses {path}, which a Windows test reads",
                     )
 
+    def test_pc_runner_workflow_covers_every_windows_and_cli_push_path(self):
+        def push_paths(name):
+            workflow = (ROOT / ".github/workflows" / name).read_text()
+            return re.findall(r"'([^']+)'", re.findall(r"paths: \[(.*?)\]", workflow, re.S)[0])
+
+        pc = set(push_paths("windows-pc.yml"))
+        for name in ("windows-edition.yml", "cli.yml"):
+            for path in push_paths(name):
+                with self.subTest(workflow=name, path=path):
+                    self.assertIn(path, pc)
+        self.assertIn(".github/workflows/windows-pc.yml", pc)
+
+    def test_only_the_pc_workflow_names_the_pc_runner(self):
+        for workflow in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            text = workflow.read_text()
+            with self.subTest(workflow=workflow.name):
+                if workflow.name == "windows-pc.yml":
+                    self.assertEqual(text.count("""windows_runner: '["self-hosted","pc-win"]"""), 2)
+                    self.assertNotIn("concurrency:", text)
+                else:
+                    self.assertNotIn("pc-win", text)
+
+    def test_reusable_windows_workflows_cancel_a_stale_pc_run(self):
+        for name, group in (("windows-edition.yml", "windows-edition-"), ("cli.yml", "cli-")):
+            text = (ROOT / ".github/workflows" / name).read_text()
+            with self.subTest(workflow=name):
+                self.assertIn("  workflow_call:\n    inputs:\n      windows_runner:\n", text)
+                self.assertIn(f"  group: {group}${{{{ github.workflow }}}}-", text)
+                self.assertIn(
+                    "cancel-in-progress: ${{ github.event_name == 'pull_request' || "
+                    "startsWith(inputs.windows_runner, '[') }}",
+                    text,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,13 +6,18 @@ on:
     paths: ['agiw/**', 'tests_cli/**', 'peer_link.py', 'machine_state.py', 'pyproject.toml', 'README.md', 'docs/cli.md', '.github/workflows/cli.yml']
   pull_request:
     paths: ['agiw/**', 'tests_cli/**', 'peer_link.py', 'machine_state.py', 'pyproject.toml', 'README.md', 'docs/cli.md', '.github/workflows/cli.yml']
+  workflow_call:
+    inputs:
+      windows_runner:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: cli-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(inputs.windows_runner, '[') }}
 
 jobs:
   cli:
@@ -23,10 +28,9 @@ jobs:
         # Linux, so this job is not a Linux host. The product still refuses Linux
         # when kind is omitted. macos-latest here is GitHub-hosted, not the Mac.
         # Pin 24.04: ubuntu-latest is 26.04, and setup-python has no CPython 3.9 there.
-        os: [macos-latest, windows-latest, ubuntu-24.04]
+        os: ${{ fromJSON(startsWith(inputs.windows_runner, '[') && '["windows-latest"]' || '["macos-latest","windows-latest","ubuntu-24.04"]') }}
         python: ['3.9', '3.12']
-    # Pushes to main use the matching self-hosted runner; pull requests always run on GitHub-hosted runners.
-    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'push' && fromJSON('["self-hosted","mac-m5"]') || matrix.os == 'windows-latest' && github.event_name == 'push' && fromJSON('["self-hosted","pc-win"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'push' && fromJSON('["self-hosted","mac-m5"]') || startsWith(inputs.windows_runner, '[') && fromJSON(inputs.windows_runner) || matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
