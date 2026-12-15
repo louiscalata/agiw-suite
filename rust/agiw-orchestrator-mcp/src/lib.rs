@@ -23,6 +23,7 @@ pub mod mem_guard_probes;
 pub mod mem_guard_registry;
 pub mod mem_guard_watchdog;
 pub mod orchestrator;
+pub mod pc_tunnel;
 pub mod posix_path;
 pub mod process;
 pub mod py_int;
