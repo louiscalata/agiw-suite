@@ -124,3 +124,46 @@ fn utc_offset_child() {
         );
     }
 }
+
+#[test]
+fn statvfs_available_matches_python() {
+    for path in ["/", "/tmp", "/nonexistent-agiw"] {
+        let output = std::process::Command::new("python3")
+            .args([
+                "-I",
+                "-c",
+                "import os,sys\ntry:\n i=os.statvfs(sys.argv[1]); print(int(i.f_bavail)*int(i.f_frsize))\nexcept OSError as e: print('E', e.errno)",
+                path,
+            ])
+            .output()
+            .expect("python3");
+        let expected = String::from_utf8(output.stdout).expect("utf-8");
+        let actual = match agiw_posix_sys::statvfs_available(std::path::Path::new(path)) {
+            Ok(bytes) => bytes.to_string(),
+            Err(error) => format!("E {}", error.raw_os_error().expect("errno")),
+        };
+        let expected = expected.trim();
+        if expected.starts_with('E') {
+            assert_eq!(expected, actual, "{path}");
+        } else {
+            let python: u128 = expected.parse().expect("bytes");
+            let rust: u128 = actual.parse().expect("bytes");
+            assert!(
+                python.abs_diff(rust) < 64 << 20,
+                "{path}: {python} vs {rust}"
+            );
+        }
+    }
+    assert!(agiw_posix_sys::statvfs_available(std::path::Path::new("a\0b")).is_err());
+}
+
+#[test]
+fn sysctl_by_name_reads_memsize_on_macos_only() {
+    let memsize = agiw_posix_sys::sysctl_by_name("hw.memsize", 8);
+    if cfg!(target_os = "macos") {
+        assert_eq!(memsize.map(|raw| raw.len()), Some(8));
+        assert_eq!(agiw_posix_sys::sysctl_by_name("agiw.no.such", 8), None);
+    } else {
+        assert_eq!(memsize, None);
+    }
+}

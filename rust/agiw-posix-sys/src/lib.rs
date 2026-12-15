@@ -45,8 +45,58 @@ struct Tm {
     tm_zone: *const u8,
 }
 
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct Statvfs {
+    f_bsize: u64,
+    f_frsize: u64,
+    f_blocks: u32,
+    f_bfree: u32,
+    f_bavail: u32,
+    f_files: u32,
+    f_ffree: u32,
+    f_favail: u32,
+    f_fsid: u64,
+    f_flag: u64,
+    f_namemax: u64,
+    spare: [u64; 8],
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct Statvfs {
+    f_bsize: u64,
+    f_frsize: u64,
+    f_blocks: u64,
+    f_bfree: u64,
+    f_bavail: u64,
+    f_files: u64,
+    f_ffree: u64,
+    f_favail: u64,
+    f_fsid: u64,
+    f_flag: u64,
+    f_namemax: u64,
+    spare: [u64; 8],
+}
+
+#[cfg(target_os = "macos")]
+mod darwin {
+    extern "C" {
+        // macOS SDK, sys/sysctl.h: int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen)
+        pub fn sysctlbyname(
+            name: *const std::ffi::c_char,
+            oldp: *mut u8,
+            oldlenp: *mut usize,
+            newp: *mut u8,
+            newlen: usize,
+        ) -> i32;
+    }
+}
+
 mod ffi {
     extern "C" {
+        // POSIX.1-2017, sys/statvfs.h: int statvfs(const char *restrict path, struct statvfs *restrict buf)
+        pub fn statvfs(path: *const std::ffi::c_char, buf: *mut super::Statvfs) -> i32;
         // POSIX.1-2017, unistd.h: uid_t getuid(void)
         pub fn getuid() -> u32;
         // POSIX.1-2017, unistd.h: pid_t getppid(void)
@@ -113,4 +163,58 @@ extern "C" fn exit_zero(_sig: i32) {
 pub fn exit_zero_on_sigint() {
     let previous = unsafe { ffi::signal(SIGINT, exit_zero) };
     assert_ne!(previous, usize::MAX, "signal(SIGINT) returned SIG_ERR");
+}
+
+// POSIX.1-2017, sys/statvfs.h: int statvfs(const char *restrict path, struct statvfs *restrict buf) as read by CPython 3.13, Modules/posixmodule.c: static PyObject * os_statvfs_impl(PyObject *module, path_t *path)
+pub fn statvfs_available(path: &std::path::Path) -> std::io::Result<u128> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let mut info = Statvfs {
+        f_bsize: 0,
+        f_frsize: 0,
+        f_blocks: 0,
+        f_bfree: 0,
+        f_bavail: 0,
+        f_files: 0,
+        f_ffree: 0,
+        f_favail: 0,
+        f_fsid: 0,
+        f_flag: 0,
+        f_namemax: 0,
+        spare: [0; 8],
+    };
+    let status = unsafe { ffi::statvfs(name.as_ptr(), &mut info) };
+    if status != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(u128::from(info.f_bavail) * u128::from(info.f_frsize))
+}
+
+// macOS SDK, sys/sysctl.h: int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) as called by agiw-suite mem_guard.py: def _ctypes_sysctl(name, size)
+#[cfg(target_os = "macos")]
+pub fn sysctl_by_name(name: &str, size: usize) -> Option<Vec<u8>> {
+    let key = std::ffi::CString::new(name).ok()?;
+    let mut buffer = vec![0_u8; size];
+    let mut length = size;
+    let status = unsafe {
+        darwin::sysctlbyname(
+            key.as_ptr(),
+            buffer.as_mut_ptr(),
+            &mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    buffer.truncate(length);
+    Some(buffer)
+}
+
+// agiw-suite mem_guard.py: def _ctypes_sysctl(name, size)
+#[cfg(not(target_os = "macos"))]
+pub fn sysctl_by_name(_name: &str, _size: usize) -> Option<Vec<u8>> {
+    None
 }

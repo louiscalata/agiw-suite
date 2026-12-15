@@ -7,6 +7,7 @@ on:
       - 'rust/agiw-posix-sys/**'
       - 'agiw/orchestrator_mcp.py'
       - 'agiw/free_pool_lane.py'
+      - 'mem_guard*.py'
       - '.github/workflows/rust-orchestrator-mcp.yml'
   push:
     branches: [main]
@@ -15,6 +16,7 @@ on:
       - 'rust/agiw-posix-sys/**'
       - 'agiw/orchestrator_mcp.py'
       - 'agiw/free_pool_lane.py'
+      - 'mem_guard*.py'
       - '.github/workflows/rust-orchestrator-mcp.yml'
 
 permissions:
@@ -39,3 +41,16 @@ jobs:
         working-directory: rust/agiw-orchestrator-mcp
       - run: cargo test --release --locked
         working-directory: rust/agiw-orchestrator-mcp
+
+  posix-sys-macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13.18'
+      - run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --release --locked
+        working-directory: rust/agiw-posix-sys
