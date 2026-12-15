@@ -1328,6 +1328,38 @@ class StartPeerLink(unittest.TestCase):
             self.assertIsNone(server.start_peer_link(server.SnapshotStore(), report=boom))
             self.assertIsNone(server.start_peer_link(server.SnapshotStore()))
 
+    def test_a_held_state_lock_stops_the_link_before_it_reads_or_creates_the_identity(self):
+        from agiw.state_lock import StateLock, StateLockBusy
+
+        with StateLock(self.state):
+            link, reported, _ = self.start()
+        self.assertIsNone(link)
+        self.assertEqual([type(e) for e in reported], [StateLockBusy])
+        self.assertEqual(self.binds, [])
+        self.assertFalse((self.state / peer_link.IDENTITY_FILE).exists())
+
+    def test_a_failed_start_releases_the_state_lock(self):
+        from agiw.state_lock import StateLock
+
+        link, reported, _ = self.start()
+        self.assertIsNone(link)
+        self.assertEqual([type(e) for e in reported], [AssertionError])
+        with StateLock(self.state):
+            pass
+
+    def test_a_running_link_holds_the_state_lock_until_it_stops(self):
+        import server
+        from agiw.state_lock import StateLock, StateLockBusy
+
+        with mock.patch.object(peer_link.PeerLink, "start", lambda link: link):
+            link = server.start_peer_link(server.SnapshotStore())
+        self.assertIsNotNone(link)
+        with self.assertRaises(StateLockBusy):
+            StateLock(self.state).acquire()
+        server.stop_peer_link(link)
+        with StateLock(self.state):
+            pass
+
     def test_the_failure_shows_as_an_agiw_peer_link_source_row(self):
         token = self.state / "control-token"
         fd = os.open(token, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
