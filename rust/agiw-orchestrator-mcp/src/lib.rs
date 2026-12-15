@@ -8,6 +8,7 @@ pub mod civil_time;
 pub mod client_models;
 pub mod fleet;
 pub mod free_pool_lane;
+pub mod gpu_probe;
 pub mod http;
 pub mod http_client;
 pub mod ip_address;
