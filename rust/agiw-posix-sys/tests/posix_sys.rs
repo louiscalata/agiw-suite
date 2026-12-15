@@ -103,23 +103,20 @@ fn utc_offset_child() {
         return;
     }
     for epoch in [0_i64, 1_700_000_000, 1_719_800_000, 1_735_700_000] {
-        let offset = Command::new("date")
-            .args(["-d", &format!("@{epoch}"), "+%z"])
+        let output = Command::new("python3")
+            .args([
+                "-I",
+                "-c",
+                "import sys, time; print(time.localtime(int(sys.argv[1])).tm_gmtoff)",
+                &epoch.to_string(),
+            ])
             .output()
-            .or_else(|_| {
-                Command::new("date")
-                    .args(["-r", &epoch.to_string(), "+%z"])
-                    .output()
-            })
-            .expect("date");
-        let text = String::from_utf8(offset.stdout).expect("UTF-8");
-        let text = text.trim();
-        let sign = if text.starts_with('-') { -1 } else { 1 };
-        let hours: i64 = text[1..3].parse().expect("hours");
-        let minutes: i64 = text[3..5].parse().expect("minutes");
+            .expect("python3");
+        assert!(output.status.success(), "python3 localtime");
+        let text = String::from_utf8(output.stdout).expect("UTF-8");
         assert_eq!(
             agiw_posix_sys::utc_offset(epoch),
-            Some(sign * (hours * 3600 + minutes * 60)),
+            Some(text.trim().parse().expect("offset")),
             "epoch {epoch}"
         );
     }
