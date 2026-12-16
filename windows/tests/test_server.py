@@ -698,7 +698,7 @@ class EndToEnd(unittest.TestCase):
         deep = data["windowsWorker"]["lanes"]["deep"]
         self.assertEqual(
             (deep["status"], deep["up"]), ("stale", None)
-        )  # stale is unknown, never down (Sol round 2, finding 2)
+        )  # stale is unknown, never down
         self.assertNotEqual(next(s for s in data["sources"] if s["id"] == "llama-slots")["state"], "live")
         self.assertFalse(activity_is_known(data["models"], {s["id"]: s["state"] for s in data["sources"]}))
 
@@ -809,7 +809,7 @@ class EndToEnd(unittest.TestCase):
         conn.close()
 
     def test_removed_lane_does_not_keep_old_evidence(self):
-        # Codex round 2, finding 4: an undeclared lane must not be served from its old poller.
+        # An undeclared lane must not be served from its old poller.
         self.collector.collect()
         share = Path(self.tmp.name)
         config = share / "windows-llm-pipeline" / "config.json"
@@ -821,7 +821,6 @@ class EndToEnd(unittest.TestCase):
         self.assertFalse(any(k[0] == "deep" for k in self.collector._pollers))
 
     def test_failed_tcp_read_is_unknown_not_empty(self):
-        # Codex round 2, finding 11.
         class Broken:
             def sample(self, _ports):
                 return (
@@ -842,7 +841,6 @@ class EndToEnd(unittest.TestCase):
         self.assertIsNone(snap["models"][0]["metadata"]["callers"])
 
     def test_share_link_is_aged_by_presence_and_normalized(self):
-        # Codex round 2, findings 12 and 13.
         self.configure_mac(hostname="example-mac")
         share = Path(self.tmp.name)
         data = self.collector.collect()

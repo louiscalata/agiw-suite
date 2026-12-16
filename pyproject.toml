@@ -423,7 +423,6 @@ max-complexity = 15
 
 # E402 (4): Moving an existing import changes module execution order; defer it to a separately reviewed import cleanup.
 # T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
-"test_support/reproduce-integration-findings.py" = ["E402", "T201"]
 
 # N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 # UP031 (2): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.

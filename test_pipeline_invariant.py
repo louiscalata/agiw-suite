@@ -12,7 +12,7 @@ from invariant_pipeline import NOW, collect
 
 
 class CombinedInventoryTests(unittest.TestCase):
-    def test_sol7_combined_cap_withholds_counts_history_and_presence(self):
+    def test_combined_cap_withholds_counts_history_and_presence(self):
         api = {"models": [{"key": f"inactive-{i}", "loaded_instances": []} for i in range(256)]}
         cli = {"models": [{"identifier": "outside", "status": "generating"}]}
         snapshot = collect(api=api, cli=cli)

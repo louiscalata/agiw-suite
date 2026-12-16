@@ -18,7 +18,7 @@ from agiw.state_lock import StateLockBusy
 class CliLockRefusals(unittest.TestCase):
     def setUp(self):
         forbid_real_commands(self)
-        self.home = temp_dir(self, "agiw-cli-fix3-").resolve()
+        self.home = temp_dir(self, "agiw-cli-lock-").resolve()
         self.state = self.home / "state"
         self.state.mkdir()
         self.key = self.state / "identity.json"

@@ -232,7 +232,7 @@ class CliStrictInputs(unittest.TestCase):
             )
 
 
-class Fix5Docs(unittest.TestCase):
+class CliGuideDocs(unittest.TestCase):
     def test_9_cli_guide_windows_source_and_pairing_order(self):
         text = (ROOT / "docs" / "cli.md").read_text(encoding="utf-8")
         self.assertIn("IPv4 LAN", text)

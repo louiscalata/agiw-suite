@@ -675,7 +675,7 @@ test('F5: shown captions select their node; hidden ones never take clicks', () =
 test('F10: About stays reachable in the popover through a map-controls button', () => {
   assert.match(html, /<div class="map-controls">[^\n]*<button id="aboutCompact" class="about-compact" type="button" aria-expanded="false" aria-controls="aboutPanel" aria-label="About this map" title="About this map">About<\/button><\/div>/);
   const rules = cssRules(css);
-  // Round 3 review: page-footer rules are scoped to the page footer (body>footer), never a panel's <footer>.
+  // Page-footer rules are scoped to the page footer (body>footer), never a panel's <footer>.
   const footerHidden = rules.find(([, head, body]) => head === 'body>footer' && /display:none/.test(body))[0];
   assert.ok(rules.some(([media, head]) => !media && selectors(head).includes('.map-controls .about-compact') && /display:none/.test(rules.find(r => r[1] === head)[2])));
   assert.ok(rules.some(([media, head, body]) => media === footerHidden && selectors(head).includes('.map-controls .about-compact') && /display:block/.test(body)),
@@ -730,7 +730,7 @@ test('C: activity rows show both speeds, a hit-token-limit badge and "Answer rej
     { id: 'mac-b', state: 'invalid', client: 'claude', lane: 'deep', ageSeconds: 20 }] }));
   api.toggleActivity();
   const [first, second] = $('activityList').children;
-  // Round 3 review: two lines under the title (what, how long, when; then both speeds); the badge rides on the title.
+  // Two lines under the title (what, how long, when; then both speeds); the badge rides on the title.
   assert.match(first.querySelector('small').textContent, /^Answered · 1\.2 s · \d+s ago$/);
   assert.equal(first.querySelector('.activity-speeds').textContent, 'reads 210 tok/s · writes 104 tok/s');
   assert.equal(first.querySelector('.activity-title').textContent, 'Codex → PC fasthit token limit');
@@ -750,7 +750,7 @@ test('C: unjoined GPU readings cannot establish fleet machine state', () => {
   const gpu = { model: 'Apple M5 Max', cores: 40, utilizationPercent: 46, rendererPercent: 40, tilerPercent: 12, allocatedBytes: 40_500_000_000, inUseBytes: 30_000_000_000, ageSeconds: 0 };
   api.setFeed({ ...pcSnapshot(nowSeconds(), {}), macGpu: gpu });
   api.renderVitals();
-  // Round 3 review: the GPU follows what the models are doing, so it never reads as a model at work.
+  // The GPU follows what the models are doing, so it never reads as a model at work.
   assert.equal($('vitalMac').querySelector('small').textContent, 'Machine evidence unknown');
   api.setFeed({ ...pcSnapshot(nowSeconds() - 12, {}), macGpu: gpu });
   api.renderVitals();
@@ -925,7 +925,6 @@ test('B: panels share one structure; technical detail starts closed; one sticky 
     for (const [, size] of body.matchAll(/font(?:-size)?:[^;]*?(\d+(?:\.\d+)?)px/g)) assert.ok(Number(size) >= 10, `${head} sets ${size}px`);
 });
 
-// Round 3 review follow-ups, 26 Sep 2026.
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 function netHarness(options = {}) {
@@ -936,7 +935,7 @@ function netHarness(options = {}) {
   return { ...harness({ ...options, extra }), fetches, reply };
 }
 
-test('Round 3 (HIGH 2): an idle page polls nothing; model control only with its footer; the entry once, then with a panel or a check', async () => {
+test('An idle page polls nothing; model control only with its footer; the entry once, then with a panel or a check', async () => {
   const { api, $, fetches, reply } = netHarness();
   // Model control: only while the Load/Unload footer shows, a request is posting, or one is running.
   assert.equal(api.modelControlPollWanted(), false);
@@ -1034,7 +1033,7 @@ test('A3 fix 6 finding 1: runtime counts require the fleet contract and caller c
   }
 });
 
-test('Round 3 (MEDIUM): the drawer patches aged text in place; it rebuilds only for a new structure, and a new node opens at the top', () => {
+test('The drawer patches aged text in place; it rebuilds only for a new structure, and a new node opens at the top', () => {
   const { api, doc, drawer, body } = drawerHarness();
   const at = nowSeconds();
   const snap = pcSnapshot(at, { inFlight: [deepJob], recent: [{ id: 'mac-r1', state: 'success', model: 'gpt-oss-20b', client: 'codex', lane: 'fast', ageSeconds: 30, elapsedSeconds: 1.2 }] });
@@ -1074,7 +1073,7 @@ test('Round 3 (MEDIUM): the drawer patches aged text in place; it rebuilds only 
   assert.match(appSource, /if\(sameNode&&shape===inspectorShape\)\{patchPanel\(body,next\);return;\}/);
 });
 
-test('Round 3: the PC inspector shows the heartbeat GPU, the worker version and each in-flight job’s own timeout', () => {
+test('The PC inspector shows the heartbeat GPU, the worker version and each in-flight job’s own timeout', () => {
   const { api, body } = drawerHarness();
   api.setFeed({ ...pcSnapshot(nowSeconds(), { inFlight: [{ ...deepJob, cancelRequested: true }] }), windowsWorker: pcWorker({ workerVersion: '1.2', gpus: [pcGpu] }) });
   api.select('windows-worker');
@@ -1217,7 +1216,7 @@ test('A3 UI: the Windows Mac chip labels absent reports as Mac presence in its t
   assert.doesNotMatch(chip.title, /LAN peer/);
 });
 
-test('Round 3 (LOW): a cancelled PC job reads "Cancelled"; a cancel request shows on the running row', () => {
+test('A cancelled PC job reads "Cancelled"; a cancel request shows on the running row', () => {
   const { api, $ } = harness();
   api.setFeed(pcSnapshot(nowSeconds(), { inFlight: [{ ...deepJob, cancelRequested: true }],
     recent: [{ id: 'mac-c', state: 'cancelled', client: 'claude', lane: 'deep', elapsedSeconds: 11.5, ageSeconds: 30 }] }));
@@ -1229,7 +1228,7 @@ test('Round 3 (LOW): a cancelled PC job reads "Cancelled"; a cancel request show
   assert.equal(cancelled.querySelector('.activity-speeds'), null);
 });
 
-test('Round 3 (MEDIUM, LOW): Online Code leads with a just-finished check, waits for the feed, and hides an empty footer', () => {
+test('Online Code leads with a just-finished check, waits for the feed, and hides an empty footer', () => {
   const { api } = harness();
   const mode = state => ({ state, setupLabel: 'Checked 12s ago' });
   const summary = (state, extra = {}) => ({ ...api.onlineCodeSummary(mode(state), { macOwner: true, actionState: 'idle', action: null, isFresh: true, ...extra }) });
@@ -1248,7 +1247,7 @@ test('Round 3 (MEDIUM, LOW): Online Code leads with a just-finished check, waits
     assert.ok(s.line.length <= 60);
 });
 
-test('Round 3: the Online Code panel hides the duplicate result for a finished check and has no empty footer without a feed', () => {
+test('The Online Code panel hides the duplicate result for a finished check and has no empty footer without a feed', () => {
   const { api, $ } = harness();
   api.updateOnlineCodeMode();
   assert.deepEqual([$('onlineCodeStatus').textContent, $('onlineCodeActions').hidden], ['Waiting for the live feed', true]);
@@ -1298,7 +1297,7 @@ test('fleet chip wording stays scoped at narrow widths', () => {
   }
 });
 
-test('Round 3 (LOW): the PC chip stops pulsing when paused, like the Activity chip', () => {
+test('The PC chip stops pulsing when paused, like the Activity chip', () => {
   const { api, $ } = harness();
   api.setFeed({ ...pcSnapshot(nowSeconds(), { inFlight: [deepJob] }), windowsJobs: { schemaVersion: 1, journal: 'recorded', complete: true, inFlight: [deepJob], recent: [], lastSuccess: null } });
   api.renderVitals();
@@ -1308,7 +1307,7 @@ test('Round 3 (LOW): the PC chip stops pulsing when paused, like the Activity ch
   assert.deepEqual([$('vitalPc').dataset.tone, $('vitalActivity').dataset.tone], ['muted', 'muted']);
 });
 
-test('Round 3 (HIGH 1, MEDIUM, LOW): panel footers never inherit page-footer rules; the compact sheet, map text and chrome text sizes', () => {
+test('Panel footers never inherit page-footer rules; the compact sheet, map text and chrome text sizes', () => {
   const rules = cssRules(css);
   // Every page-footer rule is scoped to the page footer; nothing styles a bare `footer`.
   for (const [media, head] of rules)

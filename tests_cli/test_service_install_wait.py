@@ -19,7 +19,7 @@ REAL_RUNNER = service.real_runner
 class ServiceInstallWait(unittest.TestCase):
     def setUp(self):
         forbid_real_commands(self)
-        self.home = temp_dir(self, "agiw-service-fix4-")
+        self.home = temp_dir(self, "agiw-service-install-")
 
     def manager(self, kind, runner=None):
         return ServiceManager(
