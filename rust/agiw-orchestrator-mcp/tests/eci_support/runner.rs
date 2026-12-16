@@ -95,7 +95,7 @@ fn callback_result(action: &Value) -> AdapterResult {
     Ok(decode(value))
 }
 
-const OBSERVER: &str = include_str!("runner_oracle.py");
+const OBSERVER: &str = include_str!("runner_oracle.pyfragment");
 
 // eci_fast_check.py: def json_value(value)
 fn validate_tagged(value: &Value) -> EciResult<()> {
@@ -519,7 +519,7 @@ mod gates;
 fn run_check_gates_golden() {
     let indexes: Vec<_> = (0..341).map(num).collect();
     let receipts = oracle(
-        &format!("{OBSERVER}\n{}", include_str!("gates_oracle.py")),
+        &format!("{OBSERVER}\n{}", include_str!("gates_oracle.pyfragment")),
         &indexes,
     );
     let dir = Temporary::new();
