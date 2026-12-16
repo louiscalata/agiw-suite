@@ -6,6 +6,20 @@ pub struct PyInt {
     magnitude: String,
 }
 
+impl Ord for PyInt {
+    // telemetry.py: def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.compare(other)
+    }
+}
+
+impl PartialOrd for PyInt {
+    // telemetry.py: def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 // CPython 3.13, Objects/longobject.c: static int long_compare(PyLongObject *a, PyLongObject *b) on magnitudes
 fn compare_magnitude(left: &str, right: &str) -> Ordering {
     left.len().cmp(&right.len()).then_with(|| left.cmp(right))

@@ -4,6 +4,22 @@ compile_error!("agiw-posix-sys targets Unix (macOS) hosts");
 pub const SIGINT: i32 = 2;
 pub const SIGKILL: i32 = 9;
 pub const SIGTERM: i32 = 15;
+const F_GETFD: i32 = 1;
+const F_SETFD: i32 = 2;
+const F_GETFL: i32 = 3;
+const F_SETFL: i32 = 4;
+const FD_CLOEXEC: i32 = 1;
+const X_OK: i32 = 1;
+#[cfg(target_os = "linux")]
+const CS_PATH: i32 = 0;
+#[cfg(target_os = "macos")]
+const CS_PATH: i32 = 1;
+#[cfg(target_os = "linux")]
+const SC_OPEN_MAX: i32 = 4;
+#[cfg(target_os = "linux")]
+const CLOSE_RANGE_CLOEXEC: i32 = 4;
+#[cfg(target_os = "macos")]
+const SEEK_SET: i32 = 0;
 #[cfg(target_os = "macos")]
 pub const SIGSTOP: i32 = 17;
 #[cfg(target_os = "macos")]
@@ -29,6 +45,47 @@ pub const O_DIRECTORY: i32 = 0o200_000;
 pub const O_NOFOLLOW: i32 = 0o100_000;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub const O_DIRECTORY: i32 = 0o40_000;
+
+const P_PID: i32 = 1;
+const WNOHANG: i32 = 1;
+const WEXITED: i32 = 4;
+#[cfg(target_os = "macos")]
+const WNOWAIT: i32 = 0x20;
+#[cfg(target_os = "linux")]
+const WNOWAIT: i32 = 0x0100_0000;
+const CLD_EXITED: i32 = 1;
+const CLD_KILLED: i32 = 2;
+const CLD_DUMPED: i32 = 3;
+const POLLIN: i16 = 1;
+
+#[repr(C)]
+#[derive(Default)]
+struct ChildInfo {
+    signo: i32,
+    errno: i32,
+    code: i32,
+    #[cfg(target_os = "linux")]
+    alignment: i32,
+    pid: i32,
+    uid: u32,
+    status: i32,
+    #[cfg(target_os = "macos")]
+    rest: [u64; 10],
+    #[cfg(target_os = "linux")]
+    rest: [u64; 12],
+}
+
+#[cfg(target_os = "macos")]
+type PollCount = u32;
+#[cfg(target_os = "linux")]
+type PollCount = usize;
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
 
 #[repr(C)]
 struct Tm {
@@ -82,6 +139,10 @@ struct Statvfs {
 #[cfg(target_os = "macos")]
 mod darwin {
     extern "C" {
+        // POSIX.1-2017, unistd.h: off_t lseek(int fildes, off_t offset, int whence) as called for telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+        pub fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
+        // Darwin libSystem: ssize_t __getdirentries64(int fd, void *buf, size_t bufsize, off_t *basep) as called for telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+        pub fn __getdirentries64(fd: i32, buf: *mut u8, bufsize: usize, basep: *mut i64) -> isize;
         // macOS SDK, sys/sysctl.h: int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen)
         pub fn sysctlbyname(
             name: *const std::ffi::c_char,
@@ -90,6 +151,12 @@ mod darwin {
             newp: *mut u8,
             newlen: usize,
         ) -> i32;
+    }
+
+    #[link(name = "proc")]
+    extern "C" {
+        // macOS SDK, libproc.h: int proc_pidpath(int pid, void *buffer, uint32_t buffersize) as called by telemetry.py: def _listener_executable(pid: int) -> str | None
+        pub fn proc_pidpath(pid: i32, buffer: *mut u8, buffer_size: u32) -> i32;
     }
 }
 
@@ -103,6 +170,24 @@ mod ffi {
         pub fn getppid() -> i32;
         // POSIX.1-2017, signal.h: int kill(pid_t pid, int sig)
         pub fn kill(pid: i32, sig: i32) -> i32;
+        // POSIX.1-2017, sys/wait.h: int waitid(idtype_t, id_t, siginfo_t *, int) as called for telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+        pub fn waitid(kind: i32, id: u32, info: *mut super::ChildInfo, flags: i32) -> i32;
+        // POSIX.1-2017, poll.h: int poll(struct pollfd *, nfds_t, int) as called for telemetry.py: def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any
+        pub fn poll(fds: *mut super::PollFd, count: super::PollCount, timeout: i32) -> i32;
+        // POSIX.1-2017, fcntl.h: int fcntl(int fildes, int cmd, ...) as called by telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+        pub fn fcntl(fd: i32, command: i32, ...) -> i32;
+        // POSIX.1-2017, unistd.h: pid_t setsid(void) as called by telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+        pub fn setsid() -> i32;
+        #[cfg(target_os = "linux")]
+        // POSIX.1-2017, unistd.h: long sysconf(int name) as called by telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+        pub fn sysconf(name: i32) -> i64;
+        // POSIX.1-2017, unistd.h: int access(const char *path, int amode) as called by telemetry.py: def _find_lms() -> str | None
+        pub fn access(path: *const std::ffi::c_char, mode: i32) -> i32;
+        // POSIX.1-2017, unistd.h: size_t confstr(int name, char *buf, size_t len) as called by telemetry.py: def _find_lms() -> str | None
+        pub fn confstr(name: i32, buffer: *mut std::ffi::c_char, length: usize) -> usize;
+        #[cfg(target_os = "linux")]
+        // Linux man-pages 6.15, close_range(2): int close_range(unsigned int first, unsigned int last, int flags) as called by telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+        pub fn close_range(first: u32, last: u32, flags: i32) -> i32;
         // POSIX.1-2017, signal.h: void (*signal(int sig, void (*func)(int)))(int)
         pub fn signal(sig: i32, func: extern "C" fn(i32)) -> usize;
         // POSIX.1-2017, time.h: void tzset(void)
@@ -134,6 +219,315 @@ pub fn kill(pid: i32, sig: i32) -> std::io::Result<()> {
     } else {
         Err(std::io::Error::last_os_error())
     }
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+pub fn peek_exit_code(child: &std::process::Child) -> std::io::Result<Option<i32>> {
+    let mut info = ChildInfo::default();
+    let flags = WEXITED | WNOHANG | WNOWAIT;
+    let result = unsafe { ffi::waitid(P_PID, child.id(), &mut info, flags) };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if info.pid == 0 {
+        return Ok(None);
+    }
+    match info.code {
+        CLD_EXITED => Ok(Some(info.status)),
+        CLD_KILLED | CLD_DUMPED => Ok(Some(-info.status)),
+        _ => panic!("unexpected child status"),
+    }
+}
+
+// telemetry.py: def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any
+pub fn pipe_ready(pipe: &impl std::os::fd::AsFd) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    let mut fd = PollFd {
+        fd: pipe.as_fd().as_raw_fd(),
+        events: POLLIN,
+        revents: 0,
+    };
+    let ready = unsafe { ffi::poll(&mut fd, 1, 0) };
+    if ready < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(ready != 0)
+    }
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn file_status_flags(fd: i32) -> std::io::Result<i32> {
+    let flags = unsafe { ffi::fcntl(fd, F_GETFL) };
+    if flags == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(flags)
+    }
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn replace_file_status_flags(fd: i32, flags: i32) -> std::io::Result<()> {
+    let status = unsafe { ffi::fcntl(fd, F_SETFL, flags) };
+    if status == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+pub fn set_nonblocking<F>(descriptor: &F) -> std::io::Result<()>
+where
+    F: std::os::fd::AsFd,
+{
+    use std::os::fd::AsRawFd;
+    let fd = descriptor.as_fd().as_raw_fd();
+    replace_file_status_flags(fd, file_status_flags(fd)? | O_NONBLOCK)
+}
+
+// telemetry.py: def _find_lms() -> str | None
+pub fn access_executable(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    (unsafe { ffi::access(path.as_ptr(), X_OK) }) == 0
+}
+
+// telemetry.py: def _find_lms() -> str | None
+pub fn default_search_path() -> Option<std::ffi::OsString> {
+    search_path_with(read_search_path)
+}
+
+// telemetry.py: def _find_lms() -> str | None
+fn read_search_path(buffer: &mut [u8]) -> usize {
+    unsafe { ffi::confstr(CS_PATH, buffer.as_mut_ptr().cast(), buffer.len()) }
+}
+
+// telemetry.py: def _find_lms() -> str | None
+fn search_path_with(mut read: impl FnMut(&mut [u8]) -> usize) -> Option<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buffer = vec![0_u8; 256];
+    loop {
+        let length = read(&mut buffer);
+        if length == 0 {
+            return None;
+        }
+        if length <= buffer.len() {
+            buffer.truncate(length - 1);
+            return Some(std::ffi::OsString::from_vec(buffer));
+        }
+        buffer.resize(length, 0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+// telemetry.py: def _listener_executable(pid: int) -> str | None
+pub fn process_path(pid: i32) -> Option<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buffer = vec![0_u8; 4096];
+    let status = unsafe { darwin::proc_pidpath(pid, buffer.as_mut_ptr(), buffer.len() as u32) };
+    if status <= 0 {
+        return None;
+    }
+    let length = buffer
+        .iter()
+        .position(|value| *value == 0)
+        .unwrap_or(buffer.len());
+    buffer.truncate(length);
+    Some(std::ffi::OsString::from_vec(buffer))
+}
+
+#[cfg(not(target_os = "macos"))]
+// telemetry.py: def _listener_executable(pid: int) -> str | None
+pub fn process_path(_pid: i32) -> Option<std::ffi::OsString> {
+    None
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn descriptor_flags(fd: i32) -> std::io::Result<i32> {
+    let flags = unsafe { ffi::fcntl(fd, F_GETFD) };
+    if flags == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(flags)
+    }
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn replace_descriptor_flags(fd: i32, flags: i32) -> std::io::Result<()> {
+    let status = unsafe { ffi::fcntl(fd, F_SETFD, flags) };
+    if status == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn create_session() -> std::io::Result<()> {
+    let session = unsafe { ffi::setsid() };
+    if session == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+pub fn set_inheritable<F>(descriptor: &F) -> std::io::Result<()>
+where
+    F: std::os::fd::AsFd,
+{
+    use std::os::fd::AsRawFd;
+    let fd = descriptor.as_fd().as_raw_fd();
+    replace_descriptor_flags(fd, descriptor_flags(fd)? & !FD_CLOEXEC)
+}
+
+#[cfg(target_os = "linux")]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn open_descriptor_limit() -> i64 {
+    unsafe { ffi::sysconf(SC_OPEN_MAX) }
+}
+
+#[cfg(target_os = "linux")]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn mark_descriptor_range_close_on_exec(limit: i32) -> std::io::Result<()> {
+    for fd in 3..limit {
+        if let Ok(flags) = descriptor_flags(fd) {
+            replace_descriptor_flags(fd, flags | FD_CLOEXEC)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn close_range_on_exec() -> std::io::Result<()> {
+    let status = unsafe { ffi::close_range(3, u32::MAX, CLOSE_RANGE_CLOEXEC) };
+    if status == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn rewind_directory(fd: i32) -> std::io::Result<()> {
+    if unsafe { darwin::lseek(fd, 0, SEEK_SET) } == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn read_directory_entries(fd: i32, buffer: &mut [u8], base: &mut i64) -> std::io::Result<usize> {
+    let count = unsafe { darwin::__getdirentries64(fd, buffer.as_mut_ptr(), buffer.len(), base) };
+    if count < 0 {
+        Err(std::io::Error::last_os_error())
+    } else if count as usize > buffer.len() {
+        Err(std::io::Error::from(std::io::ErrorKind::InvalidData))
+    } else {
+        Ok(count as usize)
+    }
+}
+
+#[cfg(target_os = "macos")]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn mark_descriptors_close_on_exec(directory: &std::fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    rewind_directory(directory.as_raw_fd())?;
+    let mut buffer = [0_u8; 16_384];
+    let mut base = 0_i64;
+    loop {
+        let count = read_directory_entries(directory.as_raw_fd(), &mut buffer, &mut base)?;
+        if count == 0 {
+            return Ok(());
+        }
+        let mut offset = 0;
+        while offset < count {
+            if offset + 21 > count {
+                return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
+            }
+            let record_length = usize::from(u16::from_ne_bytes([
+                buffer[offset + 16],
+                buffer[offset + 17],
+            ]));
+            let name_length = usize::from(u16::from_ne_bytes([
+                buffer[offset + 18],
+                buffer[offset + 19],
+            ]));
+            if record_length < 21
+                || offset + record_length > count
+                || 21 + name_length > record_length
+            {
+                return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
+            }
+            let name = &buffer[offset + 21..offset + 21 + name_length];
+            if let Ok(fd) = std::str::from_utf8(name).unwrap_or("").parse::<i32>() {
+                if fd > 2 {
+                    if let Ok(flags) = descriptor_flags(fd) {
+                        replace_descriptor_flags(fd, flags | FD_CLOEXEC)?;
+                    }
+                }
+            }
+            offset += record_length;
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn mark_linux_descriptors(
+    limit: i64,
+    close_range: impl FnOnce() -> std::io::Result<()>,
+    fallback: impl FnOnce(i32) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match close_range() {
+        Err(error) if matches!(error.raw_os_error(), Some(1 | 22 | 38)) => {
+            let limit = i32::try_from(limit)
+                .ok()
+                .filter(|value| *value > 3)
+                .ok_or(error)?;
+            fallback(limit)
+        }
+        result => result,
+    }
+}
+
+#[cfg(target_os = "macos")]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+pub fn start_new_session(command: &mut std::process::Command) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let directory = std::fs::File::open("/dev/fd")?;
+    unsafe {
+        command.pre_exec(move || {
+            create_session()?;
+            mark_descriptors_close_on_exec(&directory)
+        })
+    };
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+pub fn start_new_session(command: &mut std::process::Command) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let limit = open_descriptor_limit();
+    unsafe {
+        command.pre_exec(move || {
+            create_session()?;
+            mark_linux_descriptors(
+                limit,
+                close_range_on_exec,
+                mark_descriptor_range_close_on_exec,
+            )
+        })
+    };
+    Ok(())
 }
 
 // POSIX.1-2017, time.h: struct tm *localtime_r(const time_t *restrict timer, struct tm *restrict result) as read by CPython 3.13, Modules/timemodule.c: static PyObject * time_localtime(PyObject *module, PyObject *args)
@@ -227,4 +621,50 @@ pub fn strerror(errnum: i32) -> String {
     assert!(!text.is_null(), "strerror returned NULL");
     let owned = unsafe { std::ffi::CStr::from_ptr(text) };
     owned.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    // telemetry.py: def _find_lms() -> str | None
+    fn long_confstr_is_not_truncated() {
+        let expected = "/path/to/bin:".repeat(512);
+        let path = search_path_with(|buffer| {
+            if buffer.len() > expected.len() {
+                buffer[..expected.len()].copy_from_slice(expected.as_bytes());
+                buffer[expected.len()] = 0;
+            }
+            expected.len() + 1
+        });
+        assert_eq!(path.as_deref(), Some(std::ffi::OsStr::new(&expected)));
+    }
+
+    #[test]
+    // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+    fn linux_close_range_does_not_need_open_max() {
+        for limit in [-1, i64::from(i32::MAX) + 1] {
+            mark_linux_descriptors(limit, || Ok(()), |_| panic!("unexpected fallback"))
+                .expect("close_range succeeded");
+        }
+    }
+
+    #[test]
+    // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+    fn linux_close_range_falls_back_after_eperm() {
+        for errno in [1, 22, 38] {
+            let mut scanned = None;
+            mark_linux_descriptors(
+                1234,
+                || Err(std::io::Error::from_raw_os_error(errno)),
+                |limit| {
+                    scanned = Some(limit);
+                    Ok(())
+                },
+            )
+            .expect("fcntl fallback");
+            assert_eq!(scanned, Some(1234));
+        }
+    }
 }

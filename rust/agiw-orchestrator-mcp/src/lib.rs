@@ -33,6 +33,7 @@ pub mod sha256;
 pub mod stdio;
 pub mod telemetry;
 pub mod telemetry_inventory;
+pub mod telemetry_live;
 pub mod telemetry_records;
 pub mod textwrap;
 pub mod unicode_15_1;

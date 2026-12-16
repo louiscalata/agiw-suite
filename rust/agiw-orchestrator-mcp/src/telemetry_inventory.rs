@@ -434,32 +434,40 @@ pub fn parse_api(payload: &Value, now: f64) -> Result<Value, TelemetryError> {
 
 // telemetry_inventory.py: def _parse_lms(payload: dict[str, Any], now: float) -> list[dict[str, Any]]
 pub fn parse_lms(payload: &Value, now: f64) -> Result<Value, TelemetryError> {
-    let _ = now;
+    parse_lms_detailed(payload, now).map_err(|failure| match failure {
+        LmsFailure::MissingList => TelemetryError("VALUEERROR"),
+        LmsFailure::Incomplete(_) => TelemetryError("_INCOMPLETEINVENTORYERROR"),
+    })
+}
+
+pub(crate) enum LmsFailure {
+    MissingList,
+    Incomplete(&'static str),
+}
+
+// telemetry_inventory.py: def _parse_lms(payload: dict[str, Any], now: float) -> list[dict[str, Any]]
+pub(crate) fn parse_lms_detailed(payload: &Value, _now: f64) -> Result<Value, LmsFailure> {
     let Value::Object(_) = payload else {
         panic!("lms payload annotation violated")
     };
     let Some(Value::Array(entries)) = payload.get("models") else {
-        return Err(TelemetryError("VALUEERROR"));
+        return Err(LmsFailure::MissingList);
     };
     if entries.len() > 256 {
-        return Err(TelemetryError("_INCOMPLETEINVENTORYERROR"));
+        return Err(LmsFailure::Incomplete("Local inventory incomplete: model list exceeds 256 entries; this source cannot establish the loaded count"));
     }
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
     for item in entries {
         let Value::Object(_) = item else {
-            return Err(TelemetryError("_INCOMPLETEINVENTORYERROR"));
+            return Err(LmsFailure::Incomplete("Local inventory incomplete: invalid model row; this source cannot establish the loaded count"));
         };
         let candidate = text(item.get("identifier"), 160)
             .or_else(|| text(item.get("modelKey"), 160))
             .or_else(|| text(item.get("key"), 160))
-            .or_else(|| text(item.get("id"), 160));
-        let Some(candidate) = candidate else {
-            return Err(TelemetryError("_INCOMPLETEINVENTORYERROR"));
-        };
-        if !valid_model_id(&candidate) || !seen.insert(candidate.clone()) {
-            return Err(TelemetryError("_INCOMPLETEINVENTORYERROR"));
-        }
+            .or_else(|| text(item.get("id"), 160))
+            .filter(|id| valid_model_id(id) && seen.insert(id.clone()))
+            .ok_or(LmsFailure::Incomplete("Local inventory incomplete: invalid or duplicate model identifier; this source cannot establish the loaded count"))?;
         let name = metadata_label(item.get("displayName"), 96).unwrap_or_else(|| candidate.clone());
         let raw = Value::object(vec![
             ("status", item.get("status").cloned().unwrap_or(Value::Null)),

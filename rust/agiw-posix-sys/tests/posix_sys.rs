@@ -1,5 +1,137 @@
+use std::io::Read;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn python(script: &str) -> Command {
+    let mut command = Command::new("python3");
+    command.args(["-I", "-B", "-c"]).arg(format!(
+        "import os, sys\nassert sys.implementation.name == 'cpython' and sys.version_info[:3] == (3, 13, 18)\n{script}"
+    ));
+    command
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn output(command: &mut Command) -> Vec<u8> {
+    let mut child = ChildGuard(command.stdout(Stdio::piped()).spawn().expect("spawn"));
+    let mut bytes = Vec::new();
+    child
+        .0
+        .stdout
+        .take()
+        .expect("pipe")
+        .read_to_end(&mut bytes)
+        .expect("read");
+    assert!(child.0.wait().expect("wait").success());
+    bytes
+}
+
+#[test]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn session_closes_inheritable_fds_on_every_spawn() {
+    let file = std::fs::File::open("Cargo.toml").expect("file");
+    let mut command = python(
+        r#"
+import errno
+try:
+    inherited = os.path.samestat(os.fstat(int(sys.argv[1])), os.stat("Cargo.toml"))
+except OSError as exc:
+    assert exc.errno == errno.EBADF
+    inherited = False
+sys.stdout.buffer.write(bytes([inherited, os.getsid(0) == os.getpid()]))
+"#,
+    );
+    command.arg(file.as_raw_fd().to_string());
+    assert_eq!(output(&mut command), [0, 0]);
+    agiw_posix_sys::set_inheritable(&file).expect("inheritable");
+    assert_eq!(output(&mut command), [1, 0]);
+    agiw_posix_sys::start_new_session(&mut command).expect("session");
+    assert_eq!(output(&mut command), [0, 1]);
+    assert_eq!(output(&mut command), [0, 1]);
+}
+
+#[test]
+// telemetry.py: def _find_lms() -> str | None
+fn access_executable_matches_python() {
+    let paths = ["/bin/sh", "/bin", "Cargo.toml", "no-such-lms"];
+    let expected = output(
+        python("sys.stdout.buffer.write(bytes(os.access(p, os.X_OK) for p in sys.argv[1:]))")
+            .args(paths),
+    );
+    assert_eq!(
+        paths
+            .map(|p| u8::from(agiw_posix_sys::access_executable(p.as_ref())))
+            .as_slice(),
+        expected
+    );
+}
+
+#[test]
+// telemetry.py: def _find_lms() -> str | None
+fn default_search_path_matches_python() {
+    let expected = output(&mut python(
+        "sys.stdout.buffer.write(os.fsencode(os.confstr('CS_PATH')))",
+    ));
+    assert_eq!(
+        agiw_posix_sys::default_search_path(),
+        Some(std::ffi::OsString::from_vec(expected))
+    );
+}
+
+#[test]
+// telemetry.py: def _listener_executable(pid: int) -> str | None
+fn process_path_matches_python() {
+    let oracle = r#"
+sys.path.insert(0, "../..")
+import telemetry
+path = telemetry._listener_executable(int(sys.argv[1]))
+sys.stdout.buffer.write(os.fsencode(path or ""))
+"#;
+    for pid in [i32::try_from(std::process::id()).expect("pid"), i32::MAX] {
+        let expected = output(python(oracle).arg(pid.to_string()));
+        assert_eq!(
+            agiw_posix_sys::process_path(pid),
+            (!expected.is_empty()).then(|| std::ffi::OsString::from_vec(expected))
+        );
+    }
+}
+
+#[test]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn pipe_reader_can_be_nonblocking() {
+    use std::io::{Read, Write};
+    let (mut reader, mut writer) = std::io::pipe().expect("pipe");
+    agiw_posix_sys::set_nonblocking(&reader).expect("nonblocking");
+    assert!(!agiw_posix_sys::pipe_ready(&reader).expect("no writer data"));
+    let mut buffer = [0_u8; 1];
+    assert_eq!(
+        reader.read(&mut buffer).expect_err("empty pipe").kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    writer.write_all(b"x").expect("write");
+    assert!(agiw_posix_sys::pipe_ready(&reader).expect("readable"));
+    assert_eq!(reader.read(&mut buffer).expect("read"), 1);
+    assert_eq!(buffer, *b"x");
+    drop(writer);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while !agiw_posix_sys::pipe_ready(&reader).expect("poll for EOF") {
+        assert!(std::time::Instant::now() < deadline, "writer still open");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(reader.read(&mut buffer).expect("EOF"), 0);
+}
 
 #[test]
 fn getuid_owns_new_files() {
@@ -11,19 +143,22 @@ fn getuid_owns_new_files() {
 }
 
 #[test]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 fn kill_reports_errno_and_delivers_signals() {
     let missing = agiw_posix_sys::kill(i32::MAX, 0).expect_err("no such pid");
     assert_eq!(missing.raw_os_error(), Some(3));
-    let mut child = Command::new("sleep")
-        .arg("30")
-        .spawn()
-        .expect("spawn sleep");
-    let pid = i32::try_from(child.id()).expect("pid");
+    let mut child = ChildGuard(
+        Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep"),
+    );
+    let pid = i32::try_from(child.0.id()).expect("pid");
     agiw_posix_sys::kill(pid, 0).expect("child exists");
     agiw_posix_sys::kill(pid, agiw_posix_sys::SIGSTOP).expect("stop");
     agiw_posix_sys::kill(pid, agiw_posix_sys::SIGCONT).expect("continue");
     agiw_posix_sys::kill(pid, agiw_posix_sys::SIGTERM).expect("terminate");
-    let status = child.wait().expect("wait");
+    let status = child.0.wait().expect("wait");
     use std::os::unix::process::ExitStatusExt;
     assert_eq!(status.signal(), Some(agiw_posix_sys::SIGTERM));
 }
@@ -181,4 +316,36 @@ fn strerror_matches_python() {
         .map(|n| agiw_posix_sys::strerror(*n))
         .collect();
     assert_eq!(expected.lines().collect::<Vec<_>>(), actual);
+}
+
+#[test]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn observing_exit_keeps_pid_until_wait() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+    for (script, code) in [("exit 7", 7), ("kill -TERM $$", -15)] {
+        let mut guard = ChildGuard(
+            Command::new("/bin/sh")
+                .args(["-c", script])
+                .spawn()
+                .expect("child"),
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while agiw_posix_sys::peek_exit_code(&guard.0)
+            .expect("peek")
+            .is_none()
+        {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            agiw_posix_sys::peek_exit_code(&guard.0).expect("second peek"),
+            Some(code)
+        );
+        let status = guard.0.wait().expect("still waitable");
+        assert_eq!(
+            status.code().or_else(|| status.signal().map(|sig| -sig)),
+            Some(code)
+        );
+    }
 }

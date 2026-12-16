@@ -161,44 +161,42 @@ pub fn valid_active_route(active: &Value, per_run: bool) -> Option<(String, f64,
 }
 
 // telemetry.py: def _parse_lsof(listing: str) -> list[tuple[int, str, str]]
+pub(crate) fn lsof_pid(raw: &str) -> Result<Option<String>, TelemetryError> {
+    if raw.is_empty()
+        || !raw.chars().all(|character| {
+            let code = character as u32;
+            decimal_value(character).is_some()
+                || NON_DECIMAL_DIGIT_RANGES
+                    .iter()
+                    .any(|(low, high)| *low <= code && code <= *high)
+        })
+    {
+        return Ok(None);
+    }
+    if raw.chars().count() > json::INT_MAX_STR_DIGITS {
+        return Err(TelemetryError("VALUEERROR"));
+    }
+    let digits: String = raw
+        .chars()
+        .map(|character| decimal_value(character).and_then(|value| char::from_digit(value, 10)))
+        .collect::<Option<_>>()
+        .ok_or(TelemetryError("VALUEERROR"))?;
+    let normalized = digits.trim_start_matches('0');
+    Ok(Some(if normalized.is_empty() {
+        "0".to_string()
+    } else {
+        normalized.to_string()
+    }))
+}
+
+// telemetry.py: def _parse_lsof(listing: str) -> list[tuple[int, str, str]]
 pub fn parse_lsof(listing: &str) -> Result<Value, TelemetryError> {
     let mut rows = Vec::new();
     let mut pid: Option<String> = None;
     let mut access: Option<String> = None;
     for line in splitlines(listing) {
         if let Some(rest) = line.strip_prefix('p') {
-            let digit_only = !rest.is_empty()
-                && rest.chars().all(|character| {
-                    let code = character as u32;
-                    decimal_value(character).is_some()
-                        || NON_DECIMAL_DIGIT_RANGES
-                            .iter()
-                            .any(|(low, high)| *low <= code && code <= *high)
-                });
-            if digit_only {
-                if rest.chars().count() > json::INT_MAX_STR_DIGITS
-                    || rest
-                        .chars()
-                        .any(|character| decimal_value(character).is_none())
-                {
-                    return Err(TelemetryError("VALUEERROR"));
-                }
-                let digits: String = rest
-                    .chars()
-                    .map(|character| {
-                        char::from_digit(decimal_value(character).expect("decimal digit"), 10)
-                            .expect("base ten digit")
-                    })
-                    .collect();
-                let normalized = digits.trim_start_matches('0');
-                pid = Some(if normalized.is_empty() {
-                    "0".to_string()
-                } else {
-                    normalized.to_string()
-                });
-            } else {
-                pid = None;
-            }
+            pid = lsof_pid(rest)?;
             access = None;
         } else if line.starts_with('f') {
             access = None;
