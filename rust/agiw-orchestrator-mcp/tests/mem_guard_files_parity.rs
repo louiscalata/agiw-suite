@@ -42,6 +42,8 @@ for line in sys.stdin:
             result = Journal(path, clock=lambda: 1765800000.12345, max_bytes=max_bytes).write(event)
     except Exception as exc:
         result = type(exc).__name__.upper()
+        if isinstance(exc, (OSError, g.RegistryError)):
+            result += ": " + str(exc).replace("/python-", "/rust-")
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
 "#;
 
@@ -171,6 +173,32 @@ fn setup(base: &Path, kind: &str) {
         }
         _ => {}
     }
+}
+
+// CPython 3.13, Lib/traceback.py: def format_exception_only(exc, /, value=_sentinel, *, show_group=False)
+fn shown(error: &common::Error) -> String {
+    match error {
+        common::Error::ValueError(code) => code.to_string(),
+        _ => format!("{}: {}", error.code(), error.text()),
+    }
+}
+
+// CPython 3.13, Lib/re/__init__.py: def sub(pattern, repl, string, count=0, flags=0)
+fn untemp(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest
+        .find("/.state.json.")
+        .or_else(|| rest.find("/.level.json."))
+    {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let end = tail.find(".tmp").expect("temp suffix") + 4;
+        out.push_str("/<tmp>");
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 // CPython 3.13, Modules/timemodule.c: static PyObject *time_time(PyObject *self, PyObject *unused)
@@ -314,9 +342,9 @@ fn private_files_and_journal_match_python() {
         let string = |text: &str| json::dumps(&Value::string(text), DUMPS_COMPACT_SORTED);
         let rust = match *op {
             "dir" => string(
-                common::ensure_private_dir(&target, uid)
+                &common::ensure_private_dir(&target, uid)
                     .err()
-                    .unwrap_or("OK"),
+                    .map_or("OK".to_string(), |error| shown(&error)),
             ),
             "read" => {
                 let limit = arg.parse().expect("limit");
@@ -337,16 +365,16 @@ fn private_files_and_journal_match_python() {
                 };
                 let exclusive = matches!(items[1], Value::Bool(true));
                 string(
-                    common::write_file(&target, "state.json", &obj, exclusive)
+                    &common::write_file(&target, "state.json", &obj, exclusive)
                         .err()
-                        .unwrap_or("OK"),
+                        .map_or("OK".to_string(), |error| shown(&error)),
                 )
             }
             "lwrite" => {
                 let level = LevelFile::new(target.clone(), 3.0, written_clock, uid);
                 match level.write(&parsed) {
                     Ok(written) => json::dumps(&Value::Bool(written), DUMPS_COMPACT_SORTED),
-                    Err(code) => string(code),
+                    Err(error) => string(&shown(&error)),
                 }
             }
             "lread" => {
@@ -366,11 +394,15 @@ fn private_files_and_journal_match_python() {
                 };
                 match events::journal_write(&target, &items[0], 1765800000.12345, max_bytes) {
                     Ok(written) => json::dumps(&Value::Bool(written), DUMPS_COMPACT_SORTED),
-                    Err(code) => string(code),
+                    Err(error) => string(&shown(&error)),
                 }
             }
         };
-        assert_eq!(rust, expected[index], "case {index}: {op} {kind} {name}");
+        assert_eq!(
+            untemp(&rust),
+            untemp(&expected[index]),
+            "case {index}: {op} {kind} {name}"
+        );
         let mut python_tree = Vec::new();
         let mut rust_tree = Vec::new();
         let python_base = scratch.join(format!("python-{index}"));

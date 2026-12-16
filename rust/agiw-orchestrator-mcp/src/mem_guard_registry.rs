@@ -1,6 +1,7 @@
 use crate::civil_time::{from_unix_seconds, Civil};
 use crate::json::Value;
 use crate::mem_guard_common::{clean_text, dumps, int_in, number, schema_one, PID_MAX};
+use crate::mem_guard_common::{filename, os_error, Error};
 use crate::mem_guard_policy::MAX_PAUSE_SECONDS;
 use crate::python_str::{decimal_value, int_from_str, isspace, lstrip, splitlines, strip};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -73,8 +74,9 @@ pub fn same_start(recorded: &Value, current: &Value, utc_offset_seconds: i64) ->
 }
 
 // mem_guard.py: def _valid_pid(pid)
-pub fn valid_pid(pid: &Value) -> Result<i128, &'static str> {
-    int_in(Some(pid), 2, PID_MAX).ok_or("REGISTRYERROR")
+pub fn valid_pid(pid: &Value) -> Result<i128, Error> {
+    int_in(Some(pid), 2, PID_MAX)
+        .ok_or_else(|| Error::RegistryError("pid must be an integer greater than 1".into()))
 }
 
 // mem_guard.py: def _identities_ps(self, wanted)
@@ -377,30 +379,78 @@ pub fn registration(
     uid: i128,
     identity: Option<&Value>,
     now: f64,
-) -> Result<Value, &'static str> {
-    let pid = valid_pid(pid)?;
+) -> Result<Value, Error> {
+    let number = valid_pid(pid)?;
+    let guarded = tree.map_or_else(BTreeSet::new, |tree| protected(tree, guard_pid, None));
+    registration_tree(number, guard_pid, tree, &guarded)?;
+    let ids: BTreeMap<i128, Value> = identity
+        .map(|found| (number, found.clone()))
+        .into_iter()
+        .collect();
+    registration_entry(number, label, Some(&ids), uid, now)
+}
+
+// mem_guard.py: def register(self, pid, label)
+pub fn registration_tree(
+    pid: i128,
+    guard_pid: i128,
+    tree: Option<&Tree>,
+    guarded: &BTreeSet<i128>,
+) -> Result<(), Error> {
+    let refuse = |text: String| Err(Error::RegistryError(text));
     if pid == guard_pid {
-        return Err("REGISTRYERROR");
+        return refuse("refusing to register mem-guard itself".into());
     }
-    let tree = tree.ok_or("REGISTRYERROR")?;
-    let parent = tree.get(&pid).ok_or("REGISTRYERROR")?.0;
+    let Some(tree) = tree else {
+        return refuse("cannot read the process table (ps failed)".into());
+    };
+    let Some(&(parent, _)) = tree.get(&pid) else {
+        return refuse(format!("no process {pid}"));
+    };
     let caller = tree.get(&guard_pid).expect("tree includes guard").0;
-    if caller <= 1
-        || !descends_from(tree, pid, caller)
-        || (pid != caller && protected(tree, guard_pid, None).contains(&pid))
-        || parent <= 1
-    {
-        return Err("REGISTRYERROR");
+    if caller <= 1 {
+        return refuse("run `mem-guard register` from the job's own script".into());
     }
-    let identity = identity.ok_or("REGISTRYERROR")?;
+    if !descends_from(tree, pid, caller) {
+        return refuse(format!("process {pid} was not started by the calling script; a job may register only itself ($$) or what it started ($!)"));
+    }
+    if pid != caller && guarded.contains(&pid) {
+        return refuse("refusing to register mem-guard or one of its ancestors".into());
+    }
+    if parent <= 1 {
+        return refuse(format!(
+            "process {pid} was started by launchd (an app or a daemon); refusing"
+        ));
+    }
+    Ok(())
+}
+
+// mem_guard.py: def register(self, pid, label)
+pub fn registration_entry(
+    pid: i128,
+    label: &Value,
+    ids: Option<&BTreeMap<i128, Value>>,
+    uid: i128,
+    now: f64,
+) -> Result<Value, Error> {
+    let refuse = |text: String| Err(Error::RegistryError(text));
+    let Some(ids) = ids else {
+        return refuse("cannot read the process identity (ps failed)".into());
+    };
+    let Some(identity) = ids.get(&pid) else {
+        return refuse(format!("no process {pid}"));
+    };
     if identity.get("uid") != Some(&Value::integer(uid)) {
-        return Err("REGISTRYERROR");
+        return refuse(format!("process {pid} belongs to another user"));
     }
     let Some(Value::String(path)) = identity.get("path") else {
         panic!("expected process path")
     };
     if path.contains(".app/Contents/MacOS/") {
-        return Err("REGISTRYERROR");
+        return refuse(format!(
+            "process {pid} is an app ({}); refusing",
+            crate::mem_guard_common::py_str(identity.get("comm"))
+        ));
     }
     let at = format!("{now:.3}").parse().expect("rounded clock");
     Ok(Value::object(vec![
@@ -703,9 +753,10 @@ impl Registry {
     }
 
     // mem_guard.py: def _lock(self, timeout=2.0)
-    fn lock(&self, timeout: f64) -> Result<std::fs::File, &'static str> {
+    fn lock(&self, timeout: f64) -> Result<std::fs::File, Error> {
         use std::os::unix::fs::OpenOptionsExt;
         crate::mem_guard_common::ensure_private_dir(&self.root, self.uid)?;
+        let path = self.root.join(".lock");
         let file = std::fs::File::options()
             .read(true)
             .write(true)
@@ -713,8 +764,8 @@ impl Registry {
             .truncate(false)
             .mode(0o600)
             .custom_flags(agiw_posix_sys::O_NOFOLLOW)
-            .open(self.root.join(".lock"))
-            .map_err(|error| crate::fleet::os_error_code(&error))?;
+            .open(&path)
+            .map_err(|error| os_error(&error, Some(filename(&path)), None))?;
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_secs_f64(timeout.max(0.0));
         loop {
@@ -722,12 +773,12 @@ impl Registry {
                 Ok(()) => return Ok(file),
                 Err(std::fs::TryLockError::WouldBlock) => {
                     if std::time::Instant::now() >= deadline {
-                        return Err("REGISTRYERROR");
+                        return Err(Error::RegistryError("mem-guard state is busy".into()));
                     }
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 Err(std::fs::TryLockError::Error(error)) => {
-                    return Err(crate::fleet::os_error_code(&error))
+                    return Err(os_error(&error, None, None))
                 }
             }
         }
@@ -809,11 +860,11 @@ impl Registry {
     }
 
     // mem_guard.py: def _write_paused(self, jobs)
-    fn write_paused(&self, jobs: Vec<Value>) -> Result<(), &'static str> {
+    fn write_paused(&self, jobs: Vec<Value>) -> Result<(), Error> {
         if jobs.is_empty() {
             return match std::fs::remove_file(self.paused_path()) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    Err(crate::fleet::os_error_code(&error))
+                    Err(os_error(&error, Some(filename(&self.paused_path())), None))
                 }
                 _ => Ok(()),
             };
@@ -841,20 +892,23 @@ impl Registry {
     }
 
     // mem_guard.py: def register(self, pid, label)
-    pub fn register(&self, pid: &Value, label: &Value) -> Result<Value, &'static str> {
+    pub fn register(&self, pid: &Value, label: &Value) -> Result<Value, Error> {
         let number = valid_pid(pid)?;
-        if number == self.pid {
-            return Err("REGISTRYERROR");
-        }
-        let tree = self.tree().ok_or("REGISTRYERROR")?;
-        let ids = self.identities([number]).ok_or("REGISTRYERROR")?;
-        let entry = registration(
-            pid,
+        let tree = if number == self.pid {
+            None
+        } else {
+            self.tree()
+        };
+        let guarded = tree
+            .as_ref()
+            .map_or_else(BTreeSet::new, |tree| self.protected(tree));
+        registration_tree(number, self.pid, tree.as_ref(), &guarded)?;
+        let ids = self.identities([number]);
+        let entry = registration_entry(
+            number,
             label,
-            Some(&tree),
-            self.pid,
+            ids.as_ref(),
             i128::from(self.uid),
-            ids.get(&number),
             (self.clock)(),
         )?;
         let _lock = self.lock(2.0)?;
@@ -873,10 +927,13 @@ impl Registry {
                     return Ok(existing);
                 }
             }
-            std::fs::remove_file(&path).map_err(|error| crate::fleet::os_error_code(&error))?;
+            std::fs::remove_file(&path)
+                .map_err(|error| os_error(&error, Some(filename(&path)), None))?;
         }
         match crate::mem_guard_common::write_file(&self.pausable_dir(), &name, &entry, true) {
-            Err("FILEEXISTSERROR") => Err("REGISTRYERROR"),
+            Err(error) if error.code() == "FILEEXISTSERROR" => Err(Error::RegistryError(format!(
+                "process {number} is already registered"
+            ))),
             other => other.map(|()| entry),
         }
     }
@@ -887,7 +944,7 @@ impl Registry {
     }
 
     // mem_guard.py: def unregister(self, pid)
-    pub fn unregister(&self, pid: &Value) -> Result<bool, &'static str> {
+    pub fn unregister(&self, pid: &Value) -> Result<bool, Error> {
         let number = valid_pid(pid)?;
         let name = format!("{number}.json");
         let mut removed = false;
@@ -897,7 +954,9 @@ impl Registry {
                 match std::fs::remove_file(self.pausable_dir().join(&name)) {
                     Ok(()) => removed = true,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(crate::fleet::os_error_code(&error)),
+                    Err(error) => {
+                        return Err(os_error(&error, Some(crate::python_str::repr(&name)), None))
+                    }
                 }
             }
         }
@@ -950,7 +1009,7 @@ impl Registry {
     }
 
     // mem_guard.py: def hold(self, keys, seconds)
-    pub fn hold(&self, keys: &[(Value, Value)], seconds: f64) -> Result<(), &'static str> {
+    pub fn hold(&self, keys: &[(Value, Value)], seconds: f64) -> Result<(), Error> {
         if keys.is_empty() {
             return Ok(());
         }
@@ -986,7 +1045,7 @@ impl Registry {
         &self,
         exclude: &[(Value, Value)],
         max_pause_seconds: Option<f64>,
-    ) -> Result<Vec<Value>, &'static str> {
+    ) -> Result<Vec<Value>, Error> {
         if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(Vec::new());
         }
@@ -1027,7 +1086,7 @@ impl Registry {
             if keys.contains(&key(&job))
                 || record.len() >= MAX_ENTRIES
                 || !self.has_entry(&format!("{pid}.json"))
-                || !recovery_fits(&record, &job)?
+                || !recovery_fits(&record, &job).map_err(Error::ValueError)?
             {
                 continue;
             }
@@ -1180,11 +1239,7 @@ impl Registry {
     }
 
     // mem_guard.py: def resume(self, pids=None, *, timeout=2.0)
-    pub fn resume(
-        &self,
-        pids: Option<&BTreeSet<i128>>,
-        timeout: f64,
-    ) -> Result<Vec<Value>, &'static str> {
+    pub fn resume(&self, pids: Option<&BTreeSet<i128>>, timeout: f64) -> Result<Vec<Value>, Error> {
         let targets: Vec<Value> = self
             .read_paused()
             .into_iter()
@@ -1207,7 +1262,7 @@ impl Registry {
         pids: Option<&BTreeSet<i128>>,
         mut ids: BTreeMap<i128, Value>,
         fetched: &BTreeSet<i128>,
-    ) -> Result<Vec<Value>, &'static str> {
+    ) -> Result<Vec<Value>, Error> {
         let jobs = self.read_paused();
         let targeted = |job: &Value| pids.is_none_or(|wanted| wanted.contains(&job_pid(job)));
         if !jobs.iter().any(targeted) {
@@ -1283,7 +1338,7 @@ impl Registry {
     }
 
     // mem_guard.py: def resume_overdue(self)
-    pub fn resume_overdue(&self) -> Result<Vec<Value>, &'static str> {
+    pub fn resume_overdue(&self) -> Result<Vec<Value>, Error> {
         let jobs = self.read_paused();
         if jobs.is_empty() {
             return Ok(Vec::new());

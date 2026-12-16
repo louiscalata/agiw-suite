@@ -1,6 +1,7 @@
 mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value, DUMPS_COMPACT_SORTED};
+use agiw_orchestrator_mcp::mem_guard_common as common;
 use agiw_orchestrator_mcp::mem_guard_registry::Registry;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,7 +28,7 @@ def step(fn):
     try:
         result = fn()
     except Exception as exc:
-        result = type(exc).__name__.upper()
+        result = [type(exc).__name__.upper(), str(exc)]
     out.append([result, state()])
 start = lambda pid: reg.identities([pid])[pid]["startTime"]
 step(lambda: reg.register(guard, "guard"))
@@ -247,8 +248,13 @@ fn rust_run(root: &Path, tree: &Tree) -> Vec<Value> {
     let job = Value::integer(i128::from(tree.job));
     let child = i128::from(tree.child);
     let mut out = Vec::new();
-    let mut step = |result: Result<Value, &str>| {
-        let shown = result.unwrap_or_else(Value::string);
+    let mut step = |result: Result<Value, common::Error>| {
+        let shown = result.unwrap_or_else(|error| {
+            Value::Array(vec![
+                Value::string(error.code()),
+                Value::String(error.text()),
+            ])
+        });
         out.push(Value::Array(vec![shown, states(&tree.watched)]));
     };
     let list = |jobs: Vec<Value>| Value::Array(jobs);

@@ -111,6 +111,8 @@ mod ffi {
         pub fn localtime_r(timer: *const i64, result: *mut super::Tm) -> *mut super::Tm;
         // POSIX.1-2017, unistd.h: void _exit(int status)
         pub fn _exit(status: i32) -> !;
+        // POSIX.1-2017, string.h: char *strerror(int errnum)
+        pub fn strerror(errnum: i32) -> *const std::ffi::c_char;
     }
 }
 
@@ -217,4 +219,12 @@ pub fn sysctl_by_name(name: &str, size: usize) -> Option<Vec<u8>> {
 #[cfg(not(target_os = "macos"))]
 pub fn sysctl_by_name(_name: &str, _size: usize) -> Option<Vec<u8>> {
     None
+}
+
+// POSIX.1-2017, string.h: char *strerror(int errnum) as read by CPython 3.13, Python/errors.c: static PyObject * PyErr_SetFromErrnoWithFilenameObjects(PyObject *exc, PyObject *filenameObject, PyObject *filenameObject2)
+pub fn strerror(errnum: i32) -> String {
+    let text = unsafe { ffi::strerror(errnum) };
+    assert!(!text.is_null(), "strerror returned NULL");
+    let owned = unsafe { std::ffi::CStr::from_ptr(text) };
+    owned.to_string_lossy().into_owned()
 }

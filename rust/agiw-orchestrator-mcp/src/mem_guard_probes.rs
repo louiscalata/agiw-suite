@@ -452,7 +452,7 @@ impl LevelFile {
     }
 
     // mem_guard_probes.py: def write(self, state)
-    pub fn write(&self, state: &Value) -> Result<bool, &'static str> {
+    pub fn write(&self, state: &Value) -> Result<bool, crate::mem_guard_common::Error> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let pid = i128::from(std::process::id());
@@ -461,7 +461,7 @@ impl LevelFile {
         };
         let directory = self.path.parent().expect("level file has a parent");
         match crate::mem_guard_common::ensure_private_dir(directory, self.uid) {
-            Err("REGISTRYERROR") => return Err("REGISTRYERROR"),
+            Err(error @ crate::mem_guard_common::Error::RegistryError(_)) => return Err(error),
             Err(_) => return Ok(false),
             Ok(()) => {}
         }

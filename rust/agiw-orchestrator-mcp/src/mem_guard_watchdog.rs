@@ -296,7 +296,7 @@ impl LiveWatchdog {
         config: Option<&Value>,
         clock: fn() -> f64,
         notifier: Option<fn(&str, &str)>,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Self, crate::mem_guard_common::Error> {
         let merged = cfg(config);
         let mut live = Self {
             core: Watchdog::new(config),
@@ -313,7 +313,7 @@ impl LiveWatchdog {
     }
 
     // mem_guard.py: def _log(self, event)
-    fn log(&self, event: &Value) -> Result<(), &'static str> {
+    fn log(&self, event: &Value) -> Result<(), crate::mem_guard_common::Error> {
         crate::mem_guard_events::journal_write(
             &self.journal,
             event,
@@ -341,7 +341,11 @@ impl LiveWatchdog {
     }
 
     // mem_guard.py: def _resume(self, why, pids=None, timeout=2.0)
-    fn resume(&self, why: &str, timeout: f64) -> Result<Vec<Value>, &'static str> {
+    fn resume(
+        &self,
+        why: &str,
+        timeout: f64,
+    ) -> Result<Vec<Value>, crate::mem_guard_common::Error> {
         let resumed = self.resumed(None, timeout);
         if resumed.is_empty() {
             return Ok(Vec::new());
@@ -371,7 +375,11 @@ impl LiveWatchdog {
     }
 
     // mem_guard.py: def tick(self, state=None)
-    fn tick_into(&mut self, state: &Value, events: &mut Vec<Value>) -> Result<(), &'static str> {
+    fn tick_into(
+        &mut self,
+        state: &Value,
+        events: &mut Vec<Value>,
+    ) -> Result<(), crate::mem_guard_common::Error> {
         let now = (self.clock)();
         for event in self.core.tick(now, state) {
             events.push(event.clone());
@@ -385,7 +393,11 @@ impl LiveWatchdog {
     }
 
     // mem_guard.py: def _relief(self, level, now, events)
-    fn relief(&mut self, now: f64, events: &mut Vec<Value>) -> Result<(), &'static str> {
+    fn relief(
+        &mut self,
+        now: f64,
+        events: &mut Vec<Value>,
+    ) -> Result<(), crate::mem_guard_common::Error> {
         if self.core.level == Some("critical")
             && self.core.pause_due(now, self.registry.has_entries())
         {

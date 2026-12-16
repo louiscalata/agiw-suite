@@ -340,7 +340,7 @@ fn split(path: &str) -> (&str, &str) {
 }
 
 // CPython 3.13, Lib/os.py: def makedirs(name, mode=0o777, exist_ok=False)
-fn makedirs(name: &str, mode: u32) -> std::io::Result<()> {
+fn makedirs(name: &str, mode: u32) -> Result<(), Error> {
     use std::os::unix::fs::DirBuilderExt;
     let (mut head, mut tail) = split(name);
     if tail.is_empty() {
@@ -348,7 +348,7 @@ fn makedirs(name: &str, mode: u32) -> std::io::Result<()> {
     }
     if !head.is_empty() && !tail.is_empty() && !std::path::Path::new(head).exists() {
         match makedirs(head, 0o777) {
-            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error),
+            Err(error) if error.code() != "FILEEXISTSERROR" => return Err(error),
             _ => {}
         }
         if tail == "." {
@@ -356,21 +356,28 @@ fn makedirs(name: &str, mode: u32) -> std::io::Result<()> {
         }
     }
     match std::fs::DirBuilder::new().mode(mode).create(name) {
-        Err(error) if !std::path::Path::new(name).is_dir() => Err(error),
+        Err(error) if !std::path::Path::new(name).is_dir() => {
+            Err(os_error(&error, Some(crate::python_str::repr(name)), None))
+        }
         _ => Ok(()),
     }
 }
 
 // mem_guard_common.py: def _ensure_private_dir(path, uid=None)
-pub fn ensure_private_dir(path: &std::path::Path, uid: u32) -> Result<(), &'static str> {
+pub fn ensure_private_dir(path: &std::path::Path, uid: u32) -> Result<(), Error> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let os = |error: std::io::Error| crate::fleet::os_error_code(&error);
-    makedirs(path.to_str().expect("UTF-8 state path"), 0o700).map_err(os)?;
-    let info = std::fs::symlink_metadata(path).map_err(os)?;
-    if let Some(mode) = private_dir_mode(info.is_dir(), info.uid(), uid, info.mode())? {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(os)?;
+    let text = path.to_str().expect("UTF-8 state path");
+    let shown = || Some(filename(path));
+    makedirs(text, 0o700)?;
+    let info = std::fs::symlink_metadata(path).map_err(|error| os_error(&error, shown(), None))?;
+    match private_dir_mode(info.is_dir(), info.uid(), uid, info.mode()) {
+        Err(_) => Err(Error::RegistryError(format!(
+            "{text} is not a private directory owned by you"
+        ))),
+        Ok(Some(mode)) => std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .map_err(|error| os_error(&error, shown(), None)),
+        Ok(None) => Ok(()),
     }
-    Ok(())
 }
 
 // mem_guard_common.py: def _read_small_json(path, limit, uid, *, dir_fd=None, inode=None)
@@ -410,16 +417,17 @@ pub fn write_file(
     name: &str,
     obj: &Value,
     exclusive: bool,
-) -> Result<(), &'static str> {
+) -> Result<(), Error> {
     use std::io::{Read, Seek, Write as _};
     use std::os::unix::fs::OpenOptionsExt;
-    let data = dumps(obj)?;
+    let data = dumps(obj).map_err(Error::ValueError)?;
     let tmp = directory.join(format!(
         ".{name}.{}.{}.tmp",
         std::process::id(),
         crate::urandom::token_hex(4)
     ));
-    let os = |error: std::io::Error| crate::fleet::os_error_code(&error);
+    let target = directory.join(name);
+    let bare = |error: std::io::Error| os_error(&error, None, None);
     let mut file = std::fs::File::options()
         .read(true)
         .write(true)
@@ -427,29 +435,105 @@ pub fn write_file(
         .mode(0o600)
         .custom_flags(agiw_posix_sys::O_NOFOLLOW)
         .open(&tmp)
-        .map_err(os)?;
+        .map_err(|error| os_error(&error, Some(filename(&tmp)), None))?;
     let mut install = || {
-        file.write_all(&data).map_err(os)?;
-        file.sync_all().map_err(os)?;
-        file.rewind().map_err(os)?;
+        file.write_all(&data).map_err(bare)?;
+        file.sync_all().map_err(bare)?;
+        file.rewind().map_err(bare)?;
         let mut back = Vec::new();
         (&mut file)
             .take(data.len() as u64 + 1)
             .read_to_end(&mut back)
-            .map_err(os)?;
+            .map_err(bare)?;
         if back != data {
-            return Err("OSERROR");
+            return Err(Error::OSError {
+                errno: 5,
+                strerror: format!("{name} did not read back as written"),
+                filename: None,
+                filename2: None,
+            });
         }
-        if exclusive {
-            std::fs::hard_link(&tmp, directory.join(name)).map_err(os)
+        let linked = if exclusive {
+            std::fs::hard_link(&tmp, &target)
         } else {
-            std::fs::rename(&tmp, directory.join(name)).map_err(os)
-        }
+            std::fs::rename(&tmp, &target)
+        };
+        linked.map_err(|error| os_error(&error, Some(filename(&tmp)), Some(filename(&target))))
     };
     let installed = install();
     drop(file);
     match std::fs::remove_file(&tmp) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(os(error)),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(os_error(&error, Some(filename(&tmp)), None))
+        }
         _ => installed,
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    RegistryError(String),
+    OSError {
+        errno: i32,
+        strerror: String,
+        filename: Option<String>,
+        filename2: Option<String>,
+    },
+    ValueError(&'static str),
+}
+
+impl Error {
+    // CPython 3.13, Objects/exceptions.c: static PyObject * OSError_str(PyOSErrorObject *self)
+    pub fn text(&self) -> String {
+        match self {
+            Error::RegistryError(message) => message.clone(),
+            Error::OSError {
+                errno,
+                strerror,
+                filename: Some(first),
+                filename2: Some(second),
+            } => format!("[Errno {errno}] {strerror}: {first} -> {second}"),
+            Error::OSError {
+                errno,
+                strerror,
+                filename: Some(first),
+                ..
+            } => format!("[Errno {errno}] {strerror}: {first}"),
+            Error::OSError {
+                errno, strerror, ..
+            } => format!("[Errno {errno}] {strerror}"),
+            Error::ValueError(code) => panic!("{code} has no message"),
+        }
+    }
+
+    // CPython 3.13, Objects/exceptions.c: static PyObject * OSError_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::RegistryError(_) => "REGISTRYERROR",
+            Error::OSError { errno, .. } => {
+                crate::fleet::os_error_code(&std::io::Error::from_raw_os_error(*errno))
+            }
+            Error::ValueError(code) => code,
+        }
+    }
+}
+
+// CPython 3.13, Python/errors.c: PyObject * PyErr_SetFromErrnoWithFilenameObjects(PyObject *exc, PyObject *filenameObject, PyObject *filenameObject2)
+pub fn os_error(
+    error: &std::io::Error,
+    filename: Option<String>,
+    filename2: Option<String>,
+) -> Error {
+    let errno = error.raw_os_error().expect("file errors carry an errno");
+    Error::OSError {
+        errno,
+        strerror: agiw_posix_sys::strerror(errno),
+        filename,
+        filename2,
+    }
+}
+
+// CPython 3.13, Modules/posixmodule.c: static PyObject * path_error(path_t *path)
+pub fn filename(path: &std::path::Path) -> String {
+    crate::python_str::repr(path.to_str().expect("UTF-8 state path"))
 }

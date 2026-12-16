@@ -1116,7 +1116,10 @@ fn process_snapshots_match_python() {
         cases.add(
             "pid",
             vec![v.clone()],
-            outcome(registry::valid_pid(&v), Value::integer),
+            outcome(
+                registry::valid_pid(&v).map_err(|e| e.code()),
+                Value::integer,
+            ),
         );
     }
     for stamp in [
@@ -1350,7 +1353,7 @@ fn registration_refusals_match_python() {
             cases.add(
                 "register",
                 vec![v, label.clone(), snapshot.clone(), identity],
-                outcome(entry, |v| v),
+                outcome(entry.map_err(|e| e.code()), |v| v),
             );
         }
     }

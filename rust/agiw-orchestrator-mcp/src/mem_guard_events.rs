@@ -53,12 +53,12 @@ pub fn journal_write(
     event: &Value,
     now: f64,
     max_bytes: usize,
-) -> Result<bool, &'static str> {
+) -> Result<bool, crate::mem_guard_common::Error> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let parent = path.parent().expect("journal path has a parent");
     match crate::mem_guard_common::ensure_private_dir(parent, agiw_posix_sys::getuid()) {
-        Err("REGISTRYERROR") => return Err("REGISTRYERROR"),
+        Err(error @ crate::mem_guard_common::Error::RegistryError(_)) => return Err(error),
         Err(_) => return Ok(false),
         Ok(()) => {}
     }
