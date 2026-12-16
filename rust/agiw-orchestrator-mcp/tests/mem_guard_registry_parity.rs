@@ -1,3 +1,4 @@
+#![cfg(target_os = "linux")]
 mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value, DUMPS_COMPACT_SORTED};
@@ -131,46 +132,64 @@ fn spawn_tree() -> Tree {
             "sleep 1000 & /bin/sh -c 'sleep 1000 & sleep 1000 & wait' & wait",
         ])
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .expect("spawn tree");
-    let top = children(shell.id(), 2);
-    let (guard, job) = if command(top[0]) == "sleep" {
-        (top[0], top[1])
-    } else {
-        (top[1], top[0])
-    };
-    let mut leaves = children(job, 2);
-    leaves.sort_unstable();
-    let roles = BTreeMap::from([
-        (shell.id(), "S"),
-        (guard, "G"),
-        (job, "J"),
-        (leaves[0], "c0"),
-        (leaves[1], "c1"),
-    ]);
-    Tree {
+    let mut tree = Tree {
+        roles: BTreeMap::from([(shell.id(), "S")]),
         shell,
-        roles,
-        guard,
-        job,
-        child: leaves[0],
-        watched: vec![job, leaves[0], leaves[1]],
+        guard: 0,
+        job: 0,
+        child: 0,
+        watched: Vec::new(),
+    };
+    for _ in 0..500 {
+        let top = children(tree.shell.id(), 2);
+        let sleeping: Vec<u32> = top
+            .iter()
+            .copied()
+            .filter(|p| command(*p) == "sleep")
+            .collect();
+        if let [guard] = sleeping[..] {
+            tree.guard = guard;
+            tree.job = top.into_iter().find(|p| *p != guard).expect("job");
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    assert_ne!(tree.guard, 0, "guard never became sleep");
+    tree.roles.insert(tree.guard, "G");
+    tree.roles.insert(tree.job, "J");
+    let mut leaves = children(tree.job, 2);
+    leaves.sort_unstable();
+    tree.roles.insert(leaves[0], "c0");
+    tree.roles.insert(leaves[1], "c1");
+    for _ in 0..500 {
+        if leaves.iter().all(|p| command(*p) == "sleep") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        leaves.iter().all(|p| command(*p) == "sleep"),
+        "leaves never became sleep"
+    );
+    tree.child = leaves[0];
+    tree.watched = vec![tree.job, leaves[0], leaves[1]];
+    tree
 }
 
-// POSIX.1-2017, kill(2): int kill(pid_t pid, int sig)
-fn reap(mut tree: Tree) {
-    for pid in tree.roles.keys() {
-        drop(agiw_posix_sys::kill(
-            i32::try_from(*pid).expect("pid"),
-            agiw_posix_sys::SIGCONT,
-        ));
-        drop(agiw_posix_sys::kill(
-            i32::try_from(*pid).expect("pid"),
-            agiw_posix_sys::SIGKILL,
-        ));
+impl Drop for Tree {
+    // POSIX.1-2017, kill(2): int kill(pid_t pid, int sig)
+    fn drop(&mut self) {
+        for pid in self.roles.keys() {
+            let pid = i32::try_from(*pid).expect("pid");
+            drop(agiw_posix_sys::kill(pid, agiw_posix_sys::SIGCONT));
+            drop(agiw_posix_sys::kill(pid, agiw_posix_sys::SIGKILL));
+        }
+        drop(self.shell.wait());
     }
-    drop(tree.shell.wait());
 }
 
 // CPython 3.13, Lib/copy.py: def deepcopy(x, memo=None, _nil=[])
@@ -308,13 +327,13 @@ fn registry_matches_python_on_live_process_trees() {
     let python_root = fresh_root("python");
     let python = python_run(&python_root, &python_tree);
     let python_roles = python_tree.roles.clone();
-    reap(python_tree);
+    drop(python_tree);
 
     let rust_tree = spawn_tree();
     let rust_root = fresh_root("rust");
     let rust = rust_run(&rust_root, &rust_tree);
     let rust_roles = rust_tree.roles.clone();
-    reap(rust_tree);
+    drop(rust_tree);
 
     assert_eq!(python.len(), rust.len(), "step count");
     for (index, (expected, actual)) in python.iter().zip(&rust).enumerate() {
@@ -473,13 +492,13 @@ fn watchdog_matches_python_on_live_process_trees() {
     let python_root = fresh_root("watch-python");
     let python = python_watch(&python_root, &python_tree);
     let python_roles = python_tree.roles.clone();
-    reap(python_tree);
+    drop(python_tree);
 
     let rust_tree = spawn_tree();
     let rust_root = fresh_root("watch-rust");
     let rust = rust_watch(&rust_root, &rust_tree);
     let rust_roles = rust_tree.roles.clone();
-    reap(rust_tree);
+    drop(rust_tree);
 
     let expected = json::dumps(&normalize(&python, &python_roles, ""), DUMPS_COMPACT_SORTED);
     let actual = json::dumps(&normalize(&rust, &rust_roles, ""), DUMPS_COMPACT_SORTED);
@@ -699,13 +718,13 @@ fn cli_commands_match_python_on_live_process_trees() {
     let python_root = fresh_root("cli-python");
     let python = python_cli(&python_root, &python_tree);
     let python_roles = python_tree.roles.clone();
-    reap(python_tree);
+    drop(python_tree);
 
     let rust_tree = spawn_tree();
     let rust_root = fresh_root("cli-rust");
     let rust = rust_cli(&rust_root, &rust_tree);
     let rust_roles = rust_tree.roles.clone();
-    reap(rust_tree);
+    drop(rust_tree);
 
     let expected = shown_cli(&python, &python_roles);
     let actual = shown_cli(&rust, &rust_roles);
