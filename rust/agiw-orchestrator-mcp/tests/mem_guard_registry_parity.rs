@@ -493,3 +493,227 @@ fn watchdog_matches_python_on_live_process_trees() {
         drop(std::fs::remove_dir_all(root.parent().expect("base")));
     }
 }
+
+const CLI_ORACLE: &str = r#"
+import argparse, io, json, os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import mem_guard as g
+root, guard, job, child = sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+clock = [1765800000.0]
+reg = g.Registry(root, runner=subprocess.run, uid=os.getuid(), pid=guard, clock=lambda: clock[0])
+out, err = io.StringIO(), io.StringIO()
+ctx = g.Context(state_root=root, registry=reg, clock=lambda: clock[0], stdout=out, stderr=err)
+steps = []
+def step(fn):
+    code = fn()
+    steps.append([code, out.getvalue(), err.getvalue()])
+    out.seek(0); out.truncate(); err.seek(0); err.truncate()
+ns = argparse.Namespace
+step(lambda: g._cmd_register(ctx, ns(pid=guard, label="guard", json=True)))
+step(lambda: g._cmd_register(ctx, ns(pid=1, label="init", json=False)))
+step(lambda: g._cmd_register(ctx, ns(pid=job, label="jobé", json=True)))
+step(lambda: g._cmd_register(ctx, ns(pid=job, label="again", json=False)))
+step(lambda: g._cmd_register(ctx, ns(pid=child, label="child", json=False)))
+step(lambda: len(reg.pause_all()))
+step(lambda: g._cmd_resume_all(ctx))
+step(lambda: g._cmd_resume_all(ctx))
+step(lambda: g._cmd_unregister(ctx, ns(pid=job)))
+step(lambda: g._cmd_unregister(ctx, ns(pid=job)))
+step(lambda: len(reg.pause_all()))
+clock[0] += 100000.0
+step(lambda: len(g._resume_overdue(ctx)))
+step(lambda: len(g._resume_overdue(ctx)))
+with open(os.path.join(root, "events.jsonl")) as journal:
+    lines = [json.loads(line) for line in journal]
+print(json.dumps([steps, lines], sort_keys=True, separators=(",", ":")))
+"#;
+
+static CLI_CLOCK: AtomicU64 = AtomicU64::new(0);
+
+// CPython 3.13, Modules/timemodule.c: static PyObject *time_time(PyObject *self, PyObject *unused)
+fn cli_clock() -> f64 {
+    f64::from_bits(CLI_CLOCK.load(Ordering::SeqCst))
+}
+
+// CPython 3.13, Lib/re/__init__.py: def sub(pattern, repl, string, count=0, flags=0)
+fn rename_pids(text: &str, roles: &BTreeMap<u32, &'static str>) -> String {
+    let mut out = String::new();
+    let mut digits = String::new();
+    let flush = |digits: &mut String, out: &mut String| {
+        match digits.parse::<u32>().ok().and_then(|n| roles.get(&n)) {
+            Some(role) => out.push_str(role),
+            None => out.push_str(digits),
+        }
+        digits.clear();
+    };
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+        } else {
+            flush(&mut digits, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut digits, &mut out);
+    out
+}
+
+// CPython 3.13, Lib/json/__init__.py: def loads(s, *, cls=None, object_hook=None, parse_float=None, parse_int=None, parse_constant=None, object_pairs_hook=None, **kw)
+fn normalize_output(text: &str, roles: &BTreeMap<u32, &'static str>) -> String {
+    text.lines()
+        .map(|line| match json::loads(line, json::LOADS) {
+            Parsed::Value(value @ Value::Object(_)) => {
+                json::dumps(&normalize(&value, roles, ""), DUMPS_COMPACT_SORTED)
+            }
+            _ => rename_pids(line, roles),
+        })
+        .collect::<Vec<String>>()
+        .join("\n")
+}
+
+// mem_guard.py: def main(argv=None, ctx=None)
+fn rust_cli(root: &Path, tree: &Tree) -> Value {
+    use agiw_orchestrator_mcp::mem_guard_cli::{
+        cmd_register, cmd_resume_all, cmd_unregister, resume_overdue, Context,
+    };
+    CLI_CLOCK.store(1_765_800_000.0_f64.to_bits(), Ordering::SeqCst);
+    let registry = Registry::new(
+        root.to_path_buf(),
+        agiw_posix_sys::getuid(),
+        i128::from(tree.guard),
+        cli_clock,
+    );
+    let mut ctx = Context {
+        state_root: root.to_path_buf(),
+        clock: cli_clock,
+        registry,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    };
+    let mut steps = Vec::new();
+    let mut step = |ctx: &mut Context<Vec<u8>, Vec<u8>>, code: i128| {
+        let out = String::from_utf8(std::mem::take(&mut ctx.stdout)).expect("utf-8");
+        let err = String::from_utf8(std::mem::take(&mut ctx.stderr)).expect("utf-8");
+        steps.push(Value::Array(vec![
+            Value::integer(code),
+            Value::String(out),
+            Value::String(err),
+        ]));
+    };
+    let pid = |n: u32| Value::integer(i128::from(n));
+    let code = cmd_register(&mut ctx, &pid(tree.guard), &Value::string("guard"), true);
+    step(&mut ctx, code.into());
+    let code = cmd_register(&mut ctx, &Value::integer(1), &Value::string("init"), false);
+    step(&mut ctx, code.into());
+    let code = cmd_register(&mut ctx, &pid(tree.job), &Value::string("job\u{e9}"), true);
+    step(&mut ctx, code.into());
+    let code = cmd_register(&mut ctx, &pid(tree.job), &Value::string("again"), false);
+    step(&mut ctx, code.into());
+    let code = cmd_register(&mut ctx, &pid(tree.child), &Value::string("child"), false);
+    step(&mut ctx, code.into());
+    let paused = ctx.registry.pause_all(&[], None).expect("pause").len();
+    step(&mut ctx, paused as i128);
+    let code = cmd_resume_all(&mut ctx).expect("resume-all");
+    step(&mut ctx, code.into());
+    let code = cmd_resume_all(&mut ctx).expect("resume-all");
+    step(&mut ctx, code.into());
+    let code = cmd_unregister(&mut ctx, &pid(tree.job));
+    step(&mut ctx, code.into());
+    let code = cmd_unregister(&mut ctx, &pid(tree.job));
+    step(&mut ctx, code.into());
+    let paused = ctx.registry.pause_all(&[], None).expect("pause").len();
+    step(&mut ctx, paused as i128);
+    CLI_CLOCK.store((cli_clock() + 100_000.0).to_bits(), Ordering::SeqCst);
+    let resumed = resume_overdue(&mut ctx, false).expect("overdue").len();
+    step(&mut ctx, resumed as i128);
+    let resumed = resume_overdue(&mut ctx, false).expect("overdue").len();
+    step(&mut ctx, resumed as i128);
+    let journal = std::fs::read_to_string(root.join("events.jsonl")).expect("journal");
+    Value::Array(vec![
+        Value::Array(steps),
+        Value::Array(journal.lines().map(parse).collect()),
+    ])
+}
+
+// mem_guard.py: def main(argv=None, ctx=None)
+fn python_cli(root: &Path, tree: &Tree) -> Value {
+    python_version::require_python();
+    let output = Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            CLI_ORACLE,
+            repository_root().to_str().expect("utf-8 path"),
+            root.to_str().expect("utf-8 path"),
+            &tree.guard.to_string(),
+            &tree.job.to_string(),
+            &tree.child.to_string(),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .expect("python oracle");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    parse(String::from_utf8(output.stdout).expect("utf-8").trim())
+}
+
+// mem_guard.py: def main(argv=None, ctx=None)
+fn shown_cli(result: &Value, roles: &BTreeMap<u32, &'static str>) -> Vec<String> {
+    let Value::Array(parts) = result else {
+        panic!("cli transcript")
+    };
+    let Value::Array(steps) = &parts[0] else {
+        panic!("steps")
+    };
+    let mut shown: Vec<String> = steps
+        .iter()
+        .map(|step| {
+            let Value::Array(fields) = step else {
+                panic!("step")
+            };
+            let text = |value: &Value| match value {
+                Value::String(text) => normalize_output(text, roles),
+                _ => panic!("output text"),
+            };
+            format!(
+                "{} | {} | {}",
+                json::dumps(&fields[0], DUMPS_COMPACT_SORTED),
+                text(&fields[1]),
+                text(&fields[2])
+            )
+        })
+        .collect();
+    shown.push(json::dumps(
+        &normalize(&parts[1], roles, ""),
+        DUMPS_COMPACT_SORTED,
+    ));
+    shown
+}
+
+#[test]
+fn cli_commands_match_python_on_live_process_trees() {
+    let python_tree = spawn_tree();
+    let python_root = fresh_root("cli-python");
+    let python = python_cli(&python_root, &python_tree);
+    let python_roles = python_tree.roles.clone();
+    reap(python_tree);
+
+    let rust_tree = spawn_tree();
+    let rust_root = fresh_root("cli-rust");
+    let rust = rust_cli(&rust_root, &rust_tree);
+    let rust_roles = rust_tree.roles.clone();
+    reap(rust_tree);
+
+    let expected = shown_cli(&python, &python_roles);
+    let actual = shown_cli(&rust, &rust_roles);
+    assert_eq!(expected, actual);
+    assert!(expected
+        .iter()
+        .any(|line| line.contains("resumed 2 paused jobs")));
+    for root in [python_root, rust_root] {
+        drop(std::fs::remove_dir_all(root.parent().expect("base")));
+    }
+}

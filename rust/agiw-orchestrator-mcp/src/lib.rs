@@ -14,6 +14,7 @@ pub mod json;
 pub mod json_bytes;
 pub mod json_rpc;
 pub mod mem_guard;
+pub mod mem_guard_cli;
 pub mod mem_guard_common;
 pub mod mem_guard_consumers;
 pub mod mem_guard_events;
