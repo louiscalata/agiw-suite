@@ -1695,6 +1695,17 @@ mod files;
 #[path = "telemetry_live_parity/parsing.rs"]
 mod parsing;
 
+// POSIX.1-2017, ps: -o stat= state code Z for a terminated process its parent has not reaped
+fn is_zombie(pid: i32) -> bool {
+    let output = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("ps");
+    String::from_utf8_lossy(&output.stdout)
+        .trim_start()
+        .starts_with('Z')
+}
+
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 fn assert_descendant_gone(executable: &Path) {
     let pid_file = executable.with_extension("child.pid");
@@ -1704,8 +1715,14 @@ fn assert_descendant_gone(executable: &Path) {
         .expect("child PID");
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
-        if let Err(error) = agiw_posix_sys::kill(pid, 0) {
-            assert_eq!(error.raw_os_error(), Some(3));
+        let gone = match agiw_posix_sys::kill(pid, 0) {
+            Err(error) => {
+                assert_eq!(error.raw_os_error(), Some(3));
+                true
+            }
+            Ok(()) => is_zombie(pid),
+        };
+        if gone {
             std::fs::remove_file(&pid_file).expect("discard reaped PID");
             return;
         }
