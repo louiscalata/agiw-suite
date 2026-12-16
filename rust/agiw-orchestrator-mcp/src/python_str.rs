@@ -160,6 +160,55 @@ pub fn int_from_str(text: &str) -> Option<i128> {
     Some(if negative { -value } else { value })
 }
 
+// CPython 3.13, Objects/unicodeobject.c: PyObject *_PyUnicode_TransformDecimalAndSpaceToASCII(PyObject *unicode)
+fn transform_decimal_and_space_to_ascii(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            _ if c.is_ascii() => c,
+            _ if isspace(c) => ' ',
+            _ => decimal_value(c).map_or('?', |digit| char::from(b'0' + digit as u8)),
+        })
+        .collect()
+}
+
+// CPython 3.13, Python/pystrtod.c: const char *_Py_string_to_number_with_underscores(const char *s, Py_ssize_t orig_len, const char *what, PyObject *obj, void *arg, PyObject *(*innerfunc)(const char *, Py_ssize_t, void *))
+fn remove_underscores(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut prev = '\0';
+    for c in text.chars() {
+        if c == '_' {
+            if !prev.is_ascii_digit() {
+                return None;
+            }
+        } else {
+            out.push(c);
+            if prev == '_' && !c.is_ascii_digit() {
+                return None;
+            }
+        }
+        prev = c;
+    }
+    (prev != '_').then_some(out)
+}
+
+// CPython 3.13, Objects/floatobject.c: PyObject *PyFloat_FromString(PyObject *v)
+pub fn float_from_str(text: &str) -> Option<f64> {
+    if text.contains('\0') {
+        return None;
+    }
+    let ascii = transform_decimal_and_space_to_ascii(text);
+    let digits = if ascii.contains('_') {
+        remove_underscores(&ascii)?
+    } else {
+        ascii
+    };
+    let body = digits.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r'));
+    if body.is_empty() {
+        return None;
+    }
+    body.parse::<f64>().ok()
+}
+
 // CPython 3.13, Objects/exceptions.c: static PyObject * UnicodeDecodeError_str(PyObject *self)
 pub fn utf8_decode(bytes: &[u8]) -> Result<String, String> {
     let error = match std::str::from_utf8(bytes) {

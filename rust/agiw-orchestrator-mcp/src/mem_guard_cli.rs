@@ -1,3 +1,4 @@
+use crate::argparse::{self, ArgumentParser, Help, Kind, Type};
 use crate::json::{self, Value};
 use crate::mem_guard_common::{clean_text, Error};
 use crate::mem_guard_registry::Registry;
@@ -164,4 +165,61 @@ pub fn cmd_resume_all<O: Write, E: Write>(ctx: &mut Context<O, E>) -> Result<i32
     )
     .expect("stderr");
     Ok(1)
+}
+
+// agiw-suite, mem_guard.py: def _parser() -> argparse.ArgumentParser
+pub fn parser() -> ArgumentParser {
+    let mut parser = ArgumentParser::new(
+        "mem-guard",
+        Some("mem-guard: the memory safeguard rail for this Mac (AGIW suite / Inference Monitor)."),
+    );
+    parser.add_subparsers("command", true);
+    let status = parser.add_parser(
+        "status",
+        Some("level, reasons, numbers, consumers, paused jobs"),
+    );
+    status.add_argument(&["--json"], Kind::StoreTrue);
+    let admit = parser.add_parser("admit", Some("exit 0 admitted, 75 refused"));
+    let need_gb = admit.add_argument(&["--need-gb"], Kind::Store);
+    need_gb.type_func = Type::Float;
+    need_gb.required = true;
+    admit.add_argument(&["--kind"], Kind::Store).choices =
+        Some(vec!["light".to_string(), "heavy".to_string()]);
+    let wait = admit.add_argument(&["--wait"], Kind::Store);
+    wait.type_func = Type::Float;
+    wait.default = Some(argparse::Value::Float(0.0));
+    admit.add_argument(&["--label"], Kind::Store).default =
+        Some(argparse::Value::Str(String::new()));
+    let register = parser.add_parser("register", Some("make a job we started pausable"));
+    let pid = register.add_argument(&["--pid"], Kind::Store);
+    pid.type_func = Type::Int;
+    pid.required = true;
+    register.add_argument(&["--label"], Kind::Store).required = true;
+    register.add_argument(&["--json"], Kind::StoreTrue).help =
+        Help::Text("print the entry (or the error) as JSON".to_string());
+    let unregister = parser.add_parser(
+        "unregister",
+        Some("forget a job (resumes it first if paused)"),
+    );
+    let pid = unregister.add_argument(&["--pid"], Kind::Store);
+    pid.type_func = Type::Int;
+    pid.required = true;
+    parser.add_parser("resume-all", Some("SIGCONT everything mem-guard paused"));
+    parser.add_parser(
+        "resume-overdue",
+        Some("SIGCONT paused jobs past their limit or whose pauser is gone"),
+    );
+    let watch = parser.add_parser("watch", Some("foreground watchdog loop"));
+    let interval = watch.add_argument(&["--interval"], Kind::Store);
+    interval.type_func = Type::Float;
+    interval.default = Some(argparse::Value::Float(2.0));
+    let ticks = watch.add_argument(&["--ticks"], Kind::Store);
+    ticks.type_func = Type::Int;
+    ticks.default = Some(argparse::Value::Int(crate::py_int::PyInt::from_i128(0)));
+    ticks.help = Help::Suppress;
+    parser.add_parser(
+        "hook",
+        Some("Claude Code PreToolUse hook (reads JSON on stdin)"),
+    );
+    parser
 }

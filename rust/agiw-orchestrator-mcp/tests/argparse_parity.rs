@@ -1,8 +1,11 @@
 mod fuzz_support;
 mod python_version;
 
-use agiw_orchestrator_mcp::argparse::{parse_args, Parsed};
+use agiw_orchestrator_mcp::argparse::ArgumentParser;
+use agiw_orchestrator_mcp::argparse::{self, Parsed};
 use agiw_orchestrator_mcp::json::{self, Value, DUMPS_COMPACT_SORTED};
+use agiw_orchestrator_mcp::mem_guard_cli;
+use agiw_orchestrator_mcp::orchestrator::parser;
 use fuzz_support::{soup, XorShift64Star};
 use std::io::Write;
 use std::path::PathBuf;
@@ -14,7 +17,8 @@ const ORACLE: &str = r#"
 import contextlib, io, json, os, sys
 sys.path.insert(0, sys.argv[1])
 os.environ["HOME"] = "/home/fuzz"
-from agiw.orchestrator_mcp import _parser
+import importlib
+_parser = getattr(importlib.import_module(sys.argv[2]), "_parser")
 for line in sys.stdin:
     case = json.loads(line)
     if case["columns"] is None:
@@ -25,7 +29,7 @@ for line in sys.stdin:
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             ns = vars(_parser().parse_args(case["argv"]))
-        ns["port"] = str(ns["port"])
+        ns = {k: str(v) if type(v) is int else v for k, v in ns.items()}
         result = {"ns": ns}
     except SystemExit as exc:
         result = {"exit": exc.code, "stdout": out.getvalue(), "stderr": err.getvalue()}
@@ -112,6 +116,76 @@ const VALUES: [&str; 44] = [
     "\\",
 ];
 
+const MEM_GUARD_COMMANDS: [&str; 10] = [
+    "status",
+    "admit",
+    "register",
+    "unregister",
+    "resume-all",
+    "resume-overdue",
+    "watch",
+    "hook",
+    "stat",
+    "Status",
+];
+
+const MEM_GUARD_OPTIONS: [&str; 26] = [
+    "-h",
+    "--help",
+    "--json",
+    "--need-gb",
+    "--kind",
+    "--wait",
+    "--label",
+    "--pid",
+    "--interval",
+    "--ticks",
+    "--n",
+    "--ne",
+    "--w",
+    "--wa",
+    "--i",
+    "--t",
+    "--l",
+    "--j",
+    "--k",
+    "--p",
+    "--",
+    "-",
+    "status",
+    "admit",
+    "-j",
+    "--h",
+];
+
+const MEM_GUARD_VALUES: [&str; 25] = [
+    "1_",
+    "_1",
+    "1__0",
+    "1.5",
+    "nan",
+    "-inf",
+    "+Infinity",
+    "infinit",
+    "1_0",
+    "1_.5",
+    "1e400",
+    "1e-400",
+    " 2 ",
+    "\u{661}.\u{662}",
+    ".",
+    "5.",
+    ".e1",
+    "light",
+    "heavy",
+    "mid",
+    "4096",
+    "86400.5",
+    "-0",
+    "0x1",
+    "\u{3000}3\u{3000}",
+];
+
 const COLUMNS: [Option<&str>; 14] = [
     None,
     Some("80"),
@@ -137,42 +211,39 @@ fn repository_root() -> PathBuf {
 }
 
 // CPython 3.13, Lib/random.py: def choice(self, seq)
-fn token(rng: &mut XorShift64Star) -> String {
+fn token(rng: &mut XorShift64Star, options: &[&str], values: &[&str]) -> String {
     match rng.below(7) {
-        0 | 1 => rng.choice(&OPTIONS).to_string(),
-        2 | 3 => rng.choice(&VALUES).to_string(),
-        4 => format!("{}={}", rng.choice(&OPTIONS), rng.choice(&VALUES)),
-        5 => format!("{}{}", rng.choice(&OPTIONS), rng.choice(&VALUES)),
+        0 | 1 => rng.choice(options).to_string(),
+        2 | 3 => rng.choice(values).to_string(),
+        4 => format!("{}={}", rng.choice(options), rng.choice(values)),
+        5 => format!("{}{}", rng.choice(options), rng.choice(values)),
         _ => soup(rng, 3),
     }
 }
 
+// CPython 3.13, Lib/json/encoder.py: def _iterencode(o, _current_indent_level) over vars(Namespace)
+fn value_json(value: &argparse::Value) -> Value {
+    match value {
+        argparse::Value::None => Value::Null,
+        argparse::Value::Bool(flag) => Value::Bool(*flag),
+        argparse::Value::Str(text) => Value::string(text),
+        argparse::Value::Int(number) => Value::String(number.lexeme()),
+        argparse::Value::Float(number) => Value::Float(*number),
+        argparse::Value::List(items) => Value::Array(items.iter().map(value_json).collect()),
+    }
+}
+
 // CPython 3.13, Lib/argparse.py: def parse_args(self, args=None, namespace=None)
-fn rust_result(argv: &[String], columns: Option<&str>) -> String {
-    let strings = |items: &[String]| Value::Array(items.iter().map(|s| Value::string(s)).collect());
-    let optional = |items: &Option<Vec<String>>| items.as_deref().map_or(Value::Null, strings);
-    let value = match parse_args(argv, HOME, columns) {
-        Parsed::Namespace(arguments) => Value::object(vec![(
+fn rust_result(parser: &ArgumentParser, argv: &[String], columns: Option<&str>) -> String {
+    let value = match parser.parse_args(argv, columns) {
+        Parsed::Namespace(namespace) => Value::object(vec![(
             "ns",
-            Value::object(vec![
-                ("stdio", Value::Bool(arguments.stdio)),
-                ("host", Value::string(&arguments.host)),
-                ("port", Value::String(arguments.port.lexeme())),
-                ("token_file", Value::string(&arguments.token_file)),
-                ("no_auth", Value::Bool(arguments.no_auth)),
-                ("allow_origins", optional(&arguments.allow_origins)),
-                ("root", Value::string(&arguments.root)),
-                (
-                    "free_pool_call",
-                    arguments
-                        .free_pool_call
-                        .as_deref()
-                        .map_or(Value::Null, Value::string),
-                ),
-                ("fleet_config", strings(&arguments.fleet_config)),
-                ("gh", Value::string(&arguments.gh)),
-                ("repos", optional(&arguments.repos)),
-            ]),
+            Value::Object(
+                namespace
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value_json(value)))
+                    .collect(),
+            ),
         )]),
         Parsed::Exit {
             code,
@@ -187,29 +258,36 @@ fn rust_result(argv: &[String], columns: Option<&str>) -> String {
     json::dumps(&value, DUMPS_COMPACT_SORTED)
 }
 
-#[test]
-fn rust_argparse_matches_python_argparse() {
+// CPython 3.13, Lib/argparse.py: def parse_args(self, args=None, namespace=None) against Python
+fn check_parity(
+    module: &str,
+    parser: &ArgumentParser,
+    mut corpus: Vec<(Vec<String>, Option<&str>)>,
+    commands: &[&str],
+    options: &[&str],
+    values: &[&str],
+) {
     python_version::require_python();
     let cases: usize =
         std::env::var("AGIW_FUZZ_CASES").map_or(20000, |text| text.parse().expect("cases"));
     let seed: u64 =
         std::env::var("AGIW_FUZZ_SEED").map_or(0xA26_9A25, |text| text.parse().expect("seed"));
     let mut rng = XorShift64Star::new(seed);
-    let mut corpus: Vec<(Vec<String>, Option<&str>)> = vec![
-        (vec![], None),
-        (vec!["--help".to_string()], None),
-        (vec!["foo".to_string(), "bar".to_string()], None),
-        (vec!["--stdio=false".to_string()], None),
-        (vec!["--port".to_string(), "\u{1c}18795".to_string()], None),
-        (vec!["--root".to_string(), "-a b".to_string()], None),
-    ];
     for columns in COLUMNS {
         corpus.push((vec!["-h".to_string()], columns));
         corpus.push((vec!["--bogus".to_string()], columns));
     }
     for _ in 0..cases {
         let count = rng.below(6);
-        let argv: Vec<String> = (0..count).map(|_| token(&mut rng)).collect();
+        let mut argv: Vec<String> = (0..count)
+            .map(|_| token(&mut rng, options, values))
+            .collect();
+        if !commands.is_empty() && rng.below(4) != 0 {
+            argv.insert(
+                rng.below(2).min(argv.len()),
+                rng.choice(commands).to_string(),
+            );
+        }
         let columns = *rng.choice(&COLUMNS);
         corpus.push((argv, columns));
     }
@@ -233,6 +311,7 @@ fn rust_argparse_matches_python_argparse() {
             "-c",
             ORACLE,
             repository_root().to_str().expect("UTF-8"),
+            module,
         ])
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::piped())
@@ -252,7 +331,7 @@ fn rust_argparse_matches_python_argparse() {
     assert_eq!(expected.len(), corpus.len());
     let mut exits = [0usize; 3];
     for ((argv, columns), python) in corpus.iter().zip(&expected) {
-        let rust = rust_result(argv, *columns);
+        let rust = rust_result(parser, argv, *columns);
         assert_eq!(&rust, python, "argv {argv:?} COLUMNS {columns:?}");
         if python.starts_with("{\"exit\":0") {
             exits[0] += 1;
@@ -264,4 +343,44 @@ fn rust_argparse_matches_python_argparse() {
     }
     eprintln!("help {} errors {} parsed {}", exits[0], exits[1], exits[2]);
     assert!(exits.iter().all(|count| *count > 100), "{exits:?}");
+}
+
+#[test]
+fn rust_argparse_matches_python_argparse() {
+    let corpus = vec![
+        (vec![], None),
+        (vec!["--help".to_string()], None),
+        (vec!["foo".to_string(), "bar".to_string()], None),
+        (vec!["--stdio=false".to_string()], None),
+        (vec!["--port".to_string(), "\u{1c}18795".to_string()], None),
+        (vec!["--root".to_string(), "-a b".to_string()], None),
+    ];
+    check_parity(
+        "agiw.orchestrator_mcp",
+        &parser(HOME),
+        corpus,
+        &[],
+        &OPTIONS,
+        &VALUES,
+    );
+}
+
+#[test]
+fn rust_mem_guard_parser_matches_python() {
+    let mut corpus: Vec<(Vec<String>, Option<&str>)> = vec![(vec![], None)];
+    for command in MEM_GUARD_COMMANDS {
+        for columns in COLUMNS {
+            corpus.push((vec![command.to_string(), "-h".to_string()], columns));
+            corpus.push((vec![command.to_string(), "--bogus".to_string()], columns));
+        }
+    }
+    let values: Vec<&str> = VALUES.iter().chain(&MEM_GUARD_VALUES).copied().collect();
+    check_parity(
+        "mem_guard",
+        &mem_guard_cli::parser(),
+        corpus,
+        &MEM_GUARD_COMMANDS,
+        &MEM_GUARD_OPTIONS,
+        &values,
+    );
 }

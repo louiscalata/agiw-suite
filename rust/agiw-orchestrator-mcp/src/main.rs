@@ -1,6 +1,6 @@
-use agiw_orchestrator_mcp::argparse::{parse_args, Parsed};
+use agiw_orchestrator_mcp::argparse::Parsed;
 use agiw_orchestrator_mcp::http::{self, Settings};
-use agiw_orchestrator_mcp::orchestrator::{Config, Orchestrator, DEFAULT_REPOS};
+use agiw_orchestrator_mcp::orchestrator::{parser, Config, Orchestrator, DEFAULT_REPOS};
 use agiw_orchestrator_mcp::posix_path;
 use agiw_orchestrator_mcp::python_str::{strip, universal_newlines, utf8_decode};
 use agiw_orchestrator_mcp::stdio::run_stdio;
@@ -28,7 +28,7 @@ fn main() -> ExitCode {
     let home = std::env::var("HOME").expect("HOME is set");
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let columns = std::env::var("COLUMNS").ok();
-    let arguments = match parse_args(&argv, &home, columns.as_deref()) {
+    let arguments = match parser(&home).parse_args(&argv, columns.as_deref()) {
         Parsed::Namespace(arguments) => arguments,
         Parsed::Exit {
             code,
@@ -40,16 +40,22 @@ fn main() -> ExitCode {
             return ExitCode::from(code);
         }
     };
-    if arguments.no_auth && !arguments.stdio {
+    let stdio = arguments["stdio"].as_bool();
+    let host = arguments["host"].as_str().expect("host").to_string();
+    let port = arguments["port"].as_int().lexeme();
+    if arguments["no_auth"].as_bool() && !stdio {
         eprintln!("--no-auth is allowed only with --stdio");
         return ExitCode::from(2);
     }
-    if !arguments.stdio && !http::is_loopback(&arguments.host) {
+    if !stdio && !http::is_loopback(&host) {
         eprintln!("host must be a loopback address");
         return ExitCode::from(2);
     }
-    let token_file = posix_path::pure(&posix_path::expanduser(&arguments.token_file, Some(&home)));
-    let token = if arguments.stdio {
+    let token_file = posix_path::pure(&posix_path::expanduser(
+        arguments["token_file"].as_str().expect("token_file"),
+        Some(&home),
+    ));
+    let token = if stdio {
         None
     } else {
         match read_token(&token_file) {
@@ -61,17 +67,22 @@ fn main() -> ExitCode {
         }
     };
     let config = Config {
-        root: posix_path::pure(&posix_path::expanduser(&arguments.root, Some(&home))),
-        free_pool_call: arguments.free_pool_call,
-        fleet_configs: arguments.fleet_config,
-        gh: arguments.gh,
-        repos: match arguments.repos {
+        root: posix_path::pure(&posix_path::expanduser(
+            arguments["root"].as_str().expect("root"),
+            Some(&home),
+        )),
+        free_pool_call: arguments["free_pool_call"].as_str().map(str::to_string),
+        fleet_configs: arguments["fleet_config"]
+            .as_strings()
+            .expect("fleet_config"),
+        gh: arguments["gh"].as_str().expect("gh").to_string(),
+        repos: match arguments["repos"].as_strings() {
             Some(repos) if !repos.is_empty() => repos,
             _ => DEFAULT_REPOS.iter().map(|r| r.to_string()).collect(),
         },
     };
     let orchestrator = Orchestrator::new(config);
-    let allow_origins = match arguments.allow_origins {
+    let allow_origins = match arguments["allow_origins"].as_strings() {
         Some(origins) if !origins.is_empty() => origins,
         _ => vec!["https://chatgpt.com".to_string()],
     };
@@ -86,14 +97,8 @@ fn main() -> ExitCode {
                     std::io::stdout().lock(),
                 ),
                 Some(token) => {
-                    let listener = http::bind(
-                        &arguments.host,
-                        arguments
-                            .port
-                            .lexeme()
-                            .parse()
-                            .expect("bind(): port must be 0-65535."),
-                    );
+                    let listener =
+                        http::bind(&host, port.parse().expect("bind(): port must be 0-65535."));
                     agiw_posix_sys::exit_zero_on_sigint();
                     http::serve_forever(
                         listener,

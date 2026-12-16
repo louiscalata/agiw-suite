@@ -34,6 +34,7 @@ pub mod stdio;
 pub mod telemetry;
 pub mod telemetry_inventory;
 pub mod telemetry_records;
+pub mod textwrap;
 pub mod unicode_15_1;
 pub mod urandom;
 pub mod url_split;
