@@ -301,7 +301,7 @@ def normalize_run(row, hint=None, run_id=None):
     normalized = row.get("normalized_scores") or {}
     if not all(isinstance(obj, dict) for obj in (components, raw, normalized)):
         raise ValidationError("component score maps must be objects")
-    for name in components.keys() | raw.keys() | normalized.keys():
+    for name in sorted(components.keys() | raw.keys() | normalized.keys()):
         component = components.get(name, {})
         if not isinstance(component, dict):
             component = {"score": component}

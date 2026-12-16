@@ -9,6 +9,8 @@ import copy
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -684,6 +686,26 @@ class TuningTests(unittest.TestCase):
         self.assertEqual(comparison["verdict"], "INCONCLUSIVE")
         ranked = e.rank(ingested)["fast_check"]["hardware_views"][0]
         self.assertTrue(all(row["verdict"] == "INCONCLUSIVE" for row in ranked["rows"]))
+
+    def test_component_order_does_not_depend_on_hash_seed(self):
+        script = (
+            "import copy, json, sys\n"
+            "import eci_tuning as e\n"
+            "run = copy.deepcopy(e.ingest([e.CATALOG])['runs'][0])\n"
+            "template = next(iter(run['components'].values()))\n"
+            "for name in ('zeta', 'alpha', 'eta', 'beta', 'gamma', 'delta', 'epsilon'):\n"
+            "    run['components'][name] = dict(template)\n"
+            "print(json.dumps(list(e.normalize_run(run)['components'])))\n"
+        )
+        orders = set()
+        for seed in ("0", "1", "12345"):
+            env = dict(os.environ, PYTHONHASHSEED=seed)
+            output = subprocess.run(
+                [sys.executable, "-c", script], cwd=e.ROOT, env=env, check=True, capture_output=True, text=True
+            ).stdout
+            orders.add(tuple(json.loads(output)))
+        self.assertEqual(len(orders), 1)
+        self.assertEqual(list(next(iter(orders))), sorted(next(iter(orders))))
 
     def test_protocol_alias_preserved_and_conflicts_rejected(self):
         base = copy.deepcopy(self.data["runs"][0])
