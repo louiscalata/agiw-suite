@@ -8,6 +8,21 @@ on:
       - 'agiw/orchestrator_mcp.py'
       - 'agiw/free_pool_lane.py'
       - 'mem_guard*.py'
+      - 'telemetry.py'
+      - 'machine_state.py'
+      - 'inference_stats.py'
+      - 'fleet_state.py'
+      - 'pc_tunnel.py'
+      - 'gpu_probe.py'
+      - 'local_callers.py'
+      - 'jev_connection.py'
+      - 'client_models.py'
+      - 'eci_fast_check.py'
+      - 'eci_tuning.py'
+      - 'activity.py'
+      - 'auto_unload.py'
+      - 'model_control.py'
+      - 'inference_collect.py'
       - '.github/workflows/rust-orchestrator-mcp.yml'
   push:
     branches: [main]
@@ -17,6 +32,21 @@ on:
       - 'agiw/orchestrator_mcp.py'
       - 'agiw/free_pool_lane.py'
       - 'mem_guard*.py'
+      - 'telemetry.py'
+      - 'machine_state.py'
+      - 'inference_stats.py'
+      - 'fleet_state.py'
+      - 'pc_tunnel.py'
+      - 'gpu_probe.py'
+      - 'local_callers.py'
+      - 'jev_connection.py'
+      - 'client_models.py'
+      - 'eci_fast_check.py'
+      - 'eci_tuning.py'
+      - 'activity.py'
+      - 'auto_unload.py'
+      - 'model_control.py'
+      - 'inference_collect.py'
       - '.github/workflows/rust-orchestrator-mcp.yml'
 
 permissions:
@@ -44,7 +74,7 @@ jobs:
 
   posix-sys-macos:
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,3 +82,5 @@ jobs:
       - run: brew install uv && uv python install 3.13.18 && dirname "$(uv python find 3.13.18)" >> "$GITHUB_PATH"
       - run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --release --locked
         working-directory: rust/agiw-posix-sys
+      - run: cargo test --release --locked
+        working-directory: rust/agiw-orchestrator-mcp
