@@ -368,7 +368,7 @@ impl Scanner<'_> {
             }
         }
         if self.grammar.unique_keys && pairs.len() != count {
-            self.refusal = "VALIDATIONERROR";
+            self.refusal = "OBJECT_PAIRS_HOOK";
             return None;
         }
         Some(Value::Object(pairs))
@@ -405,7 +405,7 @@ pub fn loads(text: &str, grammar: Grammar) -> Parsed {
     match decode(text, grammar) {
         Ok(value) => Parsed::Value(value),
         Err("RECURSIONERROR") => Parsed::TooDeep,
-        Err("JSONDECODEERROR" | "VALUEERROR" | "VALIDATIONERROR") => Parsed::Invalid,
+        Err("JSONDECODEERROR" | "VALUEERROR" | "OBJECT_PAIRS_HOOK") => Parsed::Invalid,
         Err(code) => panic!("unexpected JSON refusal {code}"),
     }
 }
@@ -657,6 +657,7 @@ pub fn dumps(value: &Value, options: Dumps) -> String {
 mod tests {
     use super::*;
 
+    // CPython 3.13, Lib/json/__init__.py: def loads(s, ...)
     fn value(text: &str) -> Value {
         match loads(text, LOADS) {
             Parsed::Value(v) => v,
@@ -665,6 +666,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/json/__init__.py: def loads(s, ...)
     fn loads_scalars() {
         assert_eq!(value(" null "), Value::Null);
         assert_eq!(value("true"), Value::Bool(true));
@@ -680,6 +682,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/json/__init__.py: def loads(s, ...)
     fn loads_rejects() {
         for text in [
             "",
@@ -705,6 +708,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/json/__init__.py: def loads(s, ...)
     fn loads_depth() {
         let ok = "[".repeat(DEPTH_LIMIT) + &"]".repeat(DEPTH_LIMIT);
         assert!(matches!(loads(&ok, LOADS), Parsed::Value(_)));
@@ -713,6 +717,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/json/decoder.py: def JSONObject(s_and_end, strict, scan_once, object_hook, object_pairs_hook, ...)
     fn duplicate_keys_keep_first_position_last_value() {
         assert_eq!(
             dumps(&value("{\"a\":1,\"b\":2,\"a\":3}"), DUMPS_COMPACT),
@@ -721,6 +726,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/json/encoder.py: def floatstr(o, ...)
     fn float_repr_matches_cpython() {
         let cases = [
             (0.0, "0.0"),
@@ -743,6 +749,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/json/encoder.py: def floatstr(o, ...)
     fn exact_digits_of_small_values() {
         assert_eq!(
             (
@@ -762,6 +769,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/json/__init__.py: def dumps(obj, ...)
     fn dumps_indent_and_ascii() {
         let v = value("{\"a\":[1,{}],\"b\":[],\"c\":\"\u{e9}\u{1F600}\u{7f}\"}");
         assert_eq!(
@@ -775,6 +783,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Objects/object.c: int PyObject_IsTrue(PyObject *v)
     fn truthiness() {
         for (text, truth) in [
             ("0", false),
@@ -796,6 +805,7 @@ mod verification {
 
     #[kani::proof]
     #[kani::unwind(4)]
+    // CPython 3.13, Lib/json/__init__.py: def loads(s, ...)
     fn loads_never_panics_on_short_ascii() {
         let bytes: [u8; 2] = kani::any();
         kani::assume(bytes.iter().all(|b| b.is_ascii()));

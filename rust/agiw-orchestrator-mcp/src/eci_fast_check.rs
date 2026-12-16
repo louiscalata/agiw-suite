@@ -279,7 +279,7 @@ pub fn load(path: &Path) -> EciResult<Value> {
 fn load_text(data: &str) -> Option<EciResult<Value>> {
     let value = match json::decode(data, json::LOADS_UNIQUE) {
         Ok(value) => value,
-        Err("VALIDATIONERROR") => return Some(Err(ValidationError::new("duplicate JSON key"))),
+        Err("OBJECT_PAIRS_HOOK") => return Some(Err(ValidationError::new("duplicate JSON key"))),
         Err(_) => return None,
     };
     Some(json_value(&value).map(|()| value))

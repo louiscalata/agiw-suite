@@ -530,6 +530,11 @@ pub fn start_new_session(command: &mut std::process::Command) -> std::io::Result
     Ok(())
 }
 
+// POSIX.1-2017, time.h: void tzset(void) as used by CPython 3.13, Modules/timemodule.c: time.tzset()
+fn tzset() {
+    unsafe { ffi::tzset() };
+}
+
 // POSIX.1-2017, time.h: struct tm *localtime_r(const time_t *restrict timer, struct tm *restrict result) as read by CPython 3.13, Modules/timemodule.c: static PyObject * time_localtime(PyObject *module, PyObject *args)
 pub fn utc_offset(epoch: i64) -> Option<i64> {
     let mut result = Tm {
@@ -545,7 +550,7 @@ pub fn utc_offset(epoch: i64) -> Option<i64> {
         tm_gmtoff: 0,
         tm_zone: std::ptr::null(),
     };
-    unsafe { ffi::tzset() };
+    tzset();
     let filled = unsafe { ffi::localtime_r(&epoch, &mut result) };
     (!filled.is_null()).then_some(result.tm_gmtoff)
 }
@@ -587,8 +592,8 @@ pub fn statvfs_available(path: &std::path::Path) -> std::io::Result<u128> {
     Ok(u128::from(info.f_bavail) * u128::from(info.f_frsize))
 }
 
-// macOS SDK, sys/sysctl.h: int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) as called by agiw-suite mem_guard.py: def _ctypes_sysctl(name, size)
 #[cfg(target_os = "macos")]
+// macOS SDK, sys/sysctl.h: int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) as called by agiw-suite mem_guard.py: def _ctypes_sysctl(name, size)
 pub fn sysctl_by_name(name: &str, size: usize) -> Option<Vec<u8>> {
     let key = std::ffi::CString::new(name).ok()?;
     let mut buffer = vec![0_u8; size];
@@ -609,18 +614,24 @@ pub fn sysctl_by_name(name: &str, size: usize) -> Option<Vec<u8>> {
     Some(buffer)
 }
 
-// agiw-suite mem_guard.py: def _ctypes_sysctl(name, size)
 #[cfg(not(target_os = "macos"))]
+// agiw-suite mem_guard.py: def _ctypes_sysctl(name, size)
 pub fn sysctl_by_name(_name: &str, _size: usize) -> Option<Vec<u8>> {
     None
 }
 
-// POSIX.1-2017, string.h: char *strerror(int errnum) as read by CPython 3.13, Python/errors.c: static PyObject * PyErr_SetFromErrnoWithFilenameObjects(PyObject *exc, PyObject *filenameObject, PyObject *filenameObject2)
+// POSIX.1-2017, string.h: char *strerror(int errnum) as used by CPython 3.13, Modules/posixmodule.c: os.strerror(code)
+fn strerror_ptr(errnum: i32) -> *const std::ffi::c_char {
+    unsafe { ffi::strerror(errnum) }
+}
+
+// CPython 3.13, Modules/posixmodule.c: os.strerror(code)
 pub fn strerror(errnum: i32) -> String {
-    let text = unsafe { ffi::strerror(errnum) };
+    let text = strerror_ptr(errnum);
     assert!(!text.is_null(), "strerror returned NULL");
-    let owned = unsafe { std::ffi::CStr::from_ptr(text) };
-    owned.to_string_lossy().into_owned()
+    unsafe { std::ffi::CStr::from_ptr(text) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]

@@ -93,8 +93,8 @@ fn utf32(bytes: &[u8], big_endian: bool) -> Option<String> {
     Some(text)
 }
 
-// CPython 3.13, Lib/encodings/utf_16.py and utf_32.py: Codec.decode with a leading BOM
-fn decode(bytes: &[u8]) -> Option<String> {
+// CPython 3.13, Lib/json/__init__.py: def loads(s, ...) with bytes input
+pub(crate) fn decode(bytes: &[u8]) -> Option<String> {
     match detect_encoding(bytes) {
         Encoding::Utf8 => String::from_utf8(bytes.to_vec()).ok(),
         Encoding::Utf8Sig => String::from_utf8(bytes[3..].to_vec()).ok(),
@@ -120,6 +120,7 @@ mod tests {
     use super::*;
 
     #[test]
+    // CPython 3.13, Lib/json/__init__.py: def detect_encoding(b)
     fn decodes_every_detected_encoding() {
         let text = "{\"a\":\"\u{e9}\"}";
         let mut encodings: Vec<Vec<u8>> = vec![

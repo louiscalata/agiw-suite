@@ -134,6 +134,7 @@ fn pipe_reader_can_be_nonblocking() {
 }
 
 #[test]
+// mem_guard_common.py: def _ensure_private_dir(path, uid=None)
 fn getuid_owns_new_files() {
     let path = std::env::temp_dir().join(format!("agiw-posix-sys-{}", std::process::id()));
     std::fs::write(&path, "x").expect("write");
@@ -143,7 +144,7 @@ fn getuid_owns_new_files() {
 }
 
 #[test]
-// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+// CPython 3.13, Modules/posixmodule.c: os.kill(pid, signal)
 fn kill_reports_errno_and_delivers_signals() {
     let missing = agiw_posix_sys::kill(i32::MAX, 0).expect_err("no such pid");
     assert_eq!(missing.raw_os_error(), Some(3));
@@ -164,6 +165,7 @@ fn kill_reports_errno_and_delivers_signals() {
 }
 
 #[test]
+// mem_guard_common.py: def _read_small_json(path, ...)
 fn open_flags_match_the_platform() {
     use std::os::unix::fs::OpenOptionsExt;
     let base = std::env::temp_dir().join(format!("agiw-posix-flags-{}", std::process::id()));
@@ -196,6 +198,7 @@ fn open_flags_match_the_platform() {
 }
 
 #[test]
+// mem_guard.py: def _protected(self, tree)
 fn getppid_is_the_parent_of_a_child() {
     let output = Command::new("sh")
         .args(["-c", "echo $PPID"])
@@ -211,6 +214,7 @@ fn getppid_is_the_parent_of_a_child() {
 }
 
 #[test]
+// mem_guard.py: def same_start(recorded, current)
 fn utc_offset_matches_date() {
     for zone in [
         "UTC0",
@@ -233,6 +237,7 @@ fn utc_offset_matches_date() {
 }
 
 #[test]
+// mem_guard.py: def same_start(recorded, current)
 fn utc_offset_child() {
     if std::env::var("AGIW_UTC_OFFSET_CHILD").is_err() {
         return;
@@ -258,6 +263,7 @@ fn utc_offset_child() {
 }
 
 #[test]
+// mem_guard_probes.py: def vm_free(self)
 fn statvfs_available_matches_python() {
     for path in ["/", "/tmp", "/nonexistent-agiw"] {
         let output = std::process::Command::new("python3")
@@ -290,6 +296,7 @@ fn statvfs_available_matches_python() {
 }
 
 #[test]
+// mem_guard.py: def _ctypes_sysctl(name, size)
 fn sysctl_by_name_reads_memsize_on_macos_only() {
     let memsize = agiw_posix_sys::sysctl_by_name("hw.memsize", 8);
     if cfg!(target_os = "macos") {
@@ -301,6 +308,7 @@ fn sysctl_by_name_reads_memsize_on_macos_only() {
 }
 
 #[test]
+// CPython 3.13, Modules/posixmodule.c: os.strerror(code)
 fn strerror_matches_python() {
     let output = std::process::Command::new("python3")
         .args([
