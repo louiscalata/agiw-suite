@@ -86,6 +86,12 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(dw.overall_state(self.dock, bad_smart, HUBS), "degraded")
         self.assertEqual(dw.overall_state(self.dock, self.ssd, dict(HUBS, **{"x.git": None})), "degraded")
 
+    def test_hubs_unreadable_is_degraded(self):
+        s = dw.build_status("T1", self.dock, self.ssd, {}, False, None, "cannot list /x: Operation not permitted")
+        self.assertEqual(s["state"], "degraded")
+        self.assertEqual(s["hubs_error"], "cannot list /x: Operation not permitted")
+        self.assertEqual(dw.overall_state(self.dock, self.ssd, {}), "degraded")
+
     def test_last_change_kept_when_nothing_changes(self):
         first = dw.build_status("T1", self.dock, self.ssd, HUBS, False, None)
         second = dw.build_status("T2", self.dock, self.ssd, HUBS, False, first)

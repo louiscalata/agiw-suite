@@ -12,7 +12,6 @@ DOCK_WATCH_STATE (default ~/.local/state/agiw/dock.json).
 """
 
 import datetime
-import glob
 import json
 import os
 import plistlib
@@ -73,10 +72,10 @@ def fastssd_info(mounted, diskinfo):
     }
 
 
-def overall_state(dock, fastssd, hubs):
+def overall_state(dock, fastssd, hubs, hubs_error=None):
     if not fastssd["mounted"]:
         return "missing"
-    if (not dock["present"] or fastssd["smart"] != "Verified" or fastssd["low_space"]
+    if (not dock["present"] or hubs_error or not hubs or fastssd["smart"] != "Verified" or fastssd["low_space"]
             or any(sha is None for sha in hubs.values())):
         return "degraded"
     return "ok"
@@ -87,8 +86,8 @@ def came_back(previous, fastssd):
     return bool(previous) and previous["fastssd"]["mounted"] is False and fastssd["mounted"]
 
 
-def build_status(now, dock, fastssd, hubs, backup_hook_present, previous):
-    state = overall_state(dock, fastssd, hubs)
+def build_status(now, dock, fastssd, hubs, backup_hook_present, previous, hubs_error=None):
+    state = overall_state(dock, fastssd, hubs, hubs_error)
     changed = (previous is None or previous.get("state") != state
                or previous["dock"]["present"] != dock["present"]
                or previous["fastssd"]["mounted"] != fastssd["mounted"])
@@ -97,6 +96,7 @@ def build_status(now, dock, fastssd, hubs, backup_hook_present, previous):
         "dock": dock,
         "fastssd": fastssd,
         "hubs": hubs,
+        "hubs_error": hubs_error,
         "backup_hook": {"present": backup_hook_present, "run": False},
         "last_change": now if changed else previous.get("last_change"),
         "state": state,
@@ -122,14 +122,21 @@ def read_fastssd():
 
 
 def read_hubs(mounted):
+    """Return (hubs, error). A listing refused by macOS privacy (no removable-volume access
+    for this interpreter under launchd) is reported as an error, not as zero hubs."""
     hubs = {}
     if not mounted:
-        return hubs
-    for hub in sorted(glob.glob(os.path.join(MOUNT, "repos", "*.git"))):
+        return hubs, None
+    repos = os.path.join(MOUNT, "repos")
+    try:
+        names = os.listdir(repos)
+    except PermissionError as e:
+        return hubs, f"cannot list {repos}: {e.strerror}"
+    for hub in sorted(os.path.join(repos, n) for n in names if n.endswith(".git")):
         p = subprocess.run(["/usr/bin/git", "--git-dir", hub, "rev-parse", "--verify", "-q", "main"],
                            capture_output=True, text=True, timeout=30)
         hubs[os.path.basename(hub)] = p.stdout.strip() if p.returncode == 0 else None
-    return hubs
+    return hubs, None
 
 
 def read_previous():
@@ -154,10 +161,10 @@ def main():
     previous = read_previous()
     dock = read_dock()
     fastssd = read_fastssd()
-    hubs = read_hubs(fastssd["mounted"])
+    hubs, hubs_error = read_hubs(fastssd["mounted"])
     hook = os.path.isfile(BACKUP_HOOK) and os.access(BACKUP_HOOK, os.X_OK)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    status = build_status(now, dock, fastssd, hubs, hook, previous)
+    status = build_status(now, dock, fastssd, hubs, hook, previous, hubs_error)
     write_state(status)
     if came_back(previous, fastssd):
         subprocess.run(["/bin/launchctl", "kickstart", f"gui/{os.getuid()}/{REPO_SYNC_LABEL}"],
