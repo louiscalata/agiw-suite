@@ -39,7 +39,7 @@ fn field<'a>(row: &'a Value, key: &str) -> &'a Value {
 }
 
 // fleet_state.py: def build_fleet_state(snapshot, inference=None, now=None)
-fn text(value: &Value) -> Option<&str> {
+pub(crate) fn text(value: &Value) -> Option<&str> {
     match value {
         Value::String(s) => Some(s),
         _ => None,
@@ -86,7 +86,7 @@ fn hashable(value: &Value) -> Outcome<()> {
 }
 
 // fleet_state.py: def _report_metadata(row, sources)
-fn equal(a: &Value, b: &Value) -> bool {
+pub(crate) fn equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Bool(flag), Value::Integer(n)) | (Value::Integer(n), Bool(flag)) => {
             n == if *flag { "1" } else { "0" }

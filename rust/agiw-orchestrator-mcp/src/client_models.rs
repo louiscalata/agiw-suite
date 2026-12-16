@@ -166,7 +166,7 @@ fn iso_clock(s: &str, offset: bool) -> Option<i64> {
 }
 
 // client_models.py: def _timestamp(value: Any) -> float | None
-fn fromisoformat(s: &str) -> Option<(i64, Option<i64>)> {
+pub(crate) fn fromisoformat(s: &str) -> Option<(i64, Option<i64>)> {
     let (day, tail) = iso_date(s)?;
     let midnight = day * 86400 * MICROS;
     if tail.is_empty() {
