@@ -258,7 +258,13 @@ impl ArgumentParser {
     // CPython 3.13, Lib/argparse.py: def add_argument(self, *args, **kwargs)
     pub fn add_argument(&mut self, option_strings: &[&str], kind: Kind) -> &mut Action {
         assert!(kind != Kind::Parsers && kind != Kind::Help);
-        self.actions.push(Action::optional(option_strings, kind));
+        let mut action = Action::optional(option_strings, kind);
+        if kind == Kind::Store && option_strings.len() == 1 && !option_strings[0].starts_with('-') {
+            action.option_strings.clear();
+            action.dest = option_strings[0].to_owned();
+            action.required = true;
+        }
+        self.actions.push(action);
         self.actions.last_mut().expect("action")
     }
 
@@ -860,6 +866,13 @@ impl ArgumentParser {
         let dashes = selected.iter().take_while(|c| **c == b'-').count();
         if selected.get(dashes) != Some(&b'A') {
             return Ok(start_index);
+        }
+        if self.actions[index].kind == Kind::Store {
+            let first = start_index + dashes;
+            state.positionals.remove(0);
+            self.take_action(index, &arg_strings[first..=first], state)?;
+            let end = first + 1;
+            return Ok(end + usize::from(pattern.get(end) == Some(&b'-')));
         }
         let mut args = arg_strings[start_index..].to_vec();
         if pattern[start_index] == b'-' {

@@ -152,12 +152,12 @@ pub fn int_digits(text: &str) -> Option<(bool, String)> {
 // CPython 3.13, Objects/longobject.c: PyObject *PyLong_FromUnicodeObject(PyObject *u, int base) saturated to i128
 pub fn int_from_str(text: &str) -> Option<i128> {
     let (negative, digits) = int_digits(text)?;
-    let value = digits.bytes().fold(0i128, |value, digit| {
+    let sign = if negative { -1 } else { 1 };
+    Some(digits.bytes().fold(0i128, |value, digit| {
         value
             .saturating_mul(10)
-            .saturating_add(i128::from(digit - b'0'))
-    });
-    Some(if negative { -value } else { value })
+            .saturating_add(sign * i128::from(digit - b'0'))
+    }))
 }
 
 // CPython 3.13, Objects/unicodeobject.c: PyObject *_PyUnicode_TransformDecimalAndSpaceToASCII(PyObject *unicode)
@@ -240,6 +240,7 @@ mod tests {
     use super::*;
 
     #[test]
+    // CPython 3.13, Objects/unicodeobject.c: unicode_splitlines_impl(self, keepends)
     fn splitlines_matches_cpython() {
         assert_eq!(
             splitlines("a\r\nb\rc\nd\u{2028}e\u{c}"),
@@ -251,6 +252,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Objects/longobject.c: PyLong_FromUnicodeObject(u, base)
     fn int_from_str_matches_cpython() {
         assert_eq!(int_from_str(" 12 "), Some(12));
         assert_eq!(int_from_str("+1_000"), Some(1000));
@@ -263,6 +265,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Objects/unicodeobject.c: unicode_isspace_impl(self) and unicode_isalnum_impl(self)
     fn character_classes() {
         assert!(isspace('\u{1c}'));
         assert!(!isspace('\u{200b}'));
@@ -277,6 +280,7 @@ mod verification {
     use super::*;
 
     #[kani::proof]
+    // CPython 3.13, Objects/unicodectype.c: _PyUnicode_ToDecimalDigit(ch)
     fn decimal_value_is_below_ten() {
         let code: u32 = kani::any();
         if let Some(c) = char::from_u32(code) {

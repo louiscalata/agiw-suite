@@ -148,6 +148,7 @@ struct Scanner<'a> {
     index: usize,
     grammar: Grammar,
     too_deep: bool,
+    duplicate_key: bool,
 }
 
 impl Scanner<'_> {
@@ -367,6 +368,7 @@ impl Scanner<'_> {
             }
         }
         if self.grammar.unique_keys && pairs.len() != count {
+            self.duplicate_key = true;
             return None;
         }
         Some(Value::Object(pairs))
@@ -400,26 +402,37 @@ impl Scanner<'_> {
 
 // CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
 pub fn loads(text: &str, grammar: Grammar) -> Parsed {
+    loads_checked(text, grammar).unwrap_or(Parsed::Invalid)
+}
+
+pub(crate) struct DuplicateKey;
+
+// CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match) with an object_pairs_hook
+pub(crate) fn loads_checked(text: &str, grammar: Grammar) -> Result<Parsed, DuplicateKey> {
     let chars: Vec<char> = text.chars().collect();
     let mut scanner = Scanner {
         chars: &chars,
         index: 0,
         grammar,
         too_deep: false,
+        duplicate_key: false,
     };
     scanner.skip_whitespace();
     let value = scanner.value(0);
+    if scanner.duplicate_key {
+        return Err(DuplicateKey);
+    }
     if scanner.too_deep {
-        return Parsed::TooDeep;
+        return Ok(Parsed::TooDeep);
     }
     let Some(value) = value else {
-        return Parsed::Invalid;
+        return Ok(Parsed::Invalid);
     };
     scanner.skip_whitespace();
     if scanner.index != chars.len() {
-        return Parsed::Invalid;
+        return Ok(Parsed::Invalid);
     }
-    Parsed::Value(value)
+    Ok(Parsed::Value(value))
 }
 
 // David M. Gay, Correctly Rounded Binary-Decimal and Decimal-Binary Conversions (1990): exact decimal expansion of a finite double
