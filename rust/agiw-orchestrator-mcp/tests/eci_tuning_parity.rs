@@ -77,9 +77,9 @@ impl Interpreter {
                 .args([
                     "-c",
                     concat!(
-                        include_str!("eci_tuning/dataset.py"),
+                        include_str!("eci_tuning/dataset.pyfragment"),
                         "\n",
-                        include_str!("eci_tuning/oracle.py")
+                        include_str!("eci_tuning/oracle.pyfragment")
                     ),
                     ROOT,
                 ])

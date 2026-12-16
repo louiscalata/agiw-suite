@@ -88,7 +88,7 @@ fn oracle(root: &Path, cases: &[Value]) -> Vec<String> {
             "-B".into(),
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/tests/auto_unload_parity/oracle.py"
+                "/tests/auto_unload_parity/oracle.pyfragment"
             )
             .into(),
             repo.to_str().unwrap().into(),
