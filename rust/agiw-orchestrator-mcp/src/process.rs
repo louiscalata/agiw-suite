@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -46,16 +47,29 @@ pub fn run(
     env: &[(String, String)],
     timeout: Duration,
 ) -> Outcome {
+    run_with_env(
+        argv,
+        cwd,
+        env.iter().map(|(key, value)| (key, value)),
+        timeout,
+    )
+}
+
+// CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+pub(crate) fn run_with_env<S: AsRef<OsStr>>(
+    argv: &[impl AsRef<OsStr>],
+    cwd: Option<&Path>,
+    env: impl IntoIterator<Item = (S, S)>,
+    timeout: Duration,
+) -> Outcome {
     let deadline = Instant::now() + timeout;
     let mut command = Command::new(&argv[0]);
     command
         .args(&argv[1..])
         .env_clear()
+        .envs(env)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for (key, value) in env {
-        command.env(key, value);
-    }
     if let Some(directory) = cwd {
         command.current_dir(directory);
     }
@@ -94,15 +108,18 @@ pub fn run(
 mod tests {
     use super::*;
 
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
     }
 
+    // agiw/free_pool_lane.py: def _child_env(workdir=None, env_file=None, environ=None)
     fn path_env() -> Vec<(String, String)> {
         vec![("PATH".to_string(), std::env::var("PATH").expect("PATH"))]
     }
 
     #[test]
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
     fn captures_stdout_and_code() {
         let outcome = run(
             &argv(&["sh", "-c", "printf 'a\\r\\nb'; exit 3"]),
@@ -121,6 +138,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
     fn environment_is_replaced() {
         let mut env = path_env();
         env.push(("ONLY".to_string(), "1".to_string()));
@@ -137,6 +155,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
     fn times_out() {
         assert_eq!(
             run(
@@ -150,6 +169,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
     fn not_started() {
         assert_eq!(
             run(
