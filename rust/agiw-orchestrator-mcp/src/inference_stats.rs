@@ -60,7 +60,7 @@ fn field<'a>(row: &'a Value, name: &str) -> &'a Value {
 }
 
 // inference_stats.py: def client_nodes(nodes)
-fn type_name(value: &Value) -> &'static str {
+pub(crate) fn type_name(value: &Value) -> &'static str {
     match value {
         Null => "NoneType",
         Value::Bool(_) => "bool",

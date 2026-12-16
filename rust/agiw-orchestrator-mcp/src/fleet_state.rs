@@ -86,7 +86,7 @@ fn hashable(value: &Value) -> Outcome<()> {
 }
 
 // fleet_state.py: def _report_metadata(row, sources)
-fn equal(a: &Value, b: &Value) -> bool {
+pub(crate) fn equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Bool(flag), Value::Integer(n)) | (Value::Integer(n), Bool(flag)) => {
             n == if *flag { "1" } else { "0" }

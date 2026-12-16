@@ -250,7 +250,7 @@ pub struct RunCallbacks<'a> {
 }
 
 // eci_fast_check.py: def run_check(plan, datasets, answer, *, model, hardware, runtime_settings, pre, ...)
-fn utc_now() -> Value {
+pub(crate) fn utc_now() -> Value {
     let epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let date = crate::civil_time::from_unix_seconds(epoch.as_secs() as i64).iso();
     let micros = epoch.subsec_micros();

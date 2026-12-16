@@ -3,6 +3,8 @@ compile_error!("agiw-posix-sys targets Unix (macOS) hosts");
 
 #[cfg(target_os = "macos")]
 pub mod libproc;
+mod passwd;
+pub use passwd::passwd_home;
 
 pub const SIGINT: i32 = 2;
 pub const SIGKILL: i32 = 9;
@@ -38,6 +40,10 @@ pub const O_NONBLOCK: i32 = 0x0004;
 pub const O_NOFOLLOW: i32 = 0x0100;
 #[cfg(target_os = "macos")]
 pub const O_DIRECTORY: i32 = 0x0010_0000;
+#[cfg(target_os = "macos")]
+const O_CLOEXEC: i32 = 0x0100_0000;
+#[cfg(target_os = "linux")]
+const O_CLOEXEC: i32 = 0o2_000_000;
 #[cfg(target_os = "linux")]
 pub const O_NONBLOCK: i32 = 0o4000;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -187,6 +193,8 @@ mod darwin {
 
 mod ffi {
     extern "C" {
+        // POSIX.1-2017, fcntl.h: int openat(int fd, const char *path, int oflag, ...) as called by eci_tuning.py: def _read_dataset(source, expected)
+        pub fn openat(fd: i32, path: *const std::ffi::c_char, oflag: i32, ...) -> i32;
         // POSIX.1-2017, sys/statvfs.h: int statvfs(const char *restrict path, struct statvfs *restrict buf)
         pub fn statvfs(path: *const std::ffi::c_char, buf: *mut super::Statvfs) -> i32;
         // POSIX.1-2017, unistd.h: uid_t getuid(void)
@@ -232,6 +240,33 @@ mod ffi {
         // POSIX.1-2017, string.h: char *strerror(int errnum)
         pub fn strerror(errnum: i32) -> *const std::ffi::c_char;
     }
+}
+
+// eci_tuning.py: def _read_dataset(source, expected)
+fn read_descriptor_at(parent: &std::fs::File, name: &std::ffi::CStr, directory: bool) -> i32 {
+    use std::os::fd::AsRawFd;
+    let flags = O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | if directory { O_DIRECTORY } else { 0 };
+    unsafe { ffi::openat(parent.as_raw_fd(), name.as_ptr(), flags) }
+}
+
+// eci_tuning.py: def _read_dataset(source, expected)
+pub fn openat_read(
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+    directory: bool,
+) -> std::io::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    if name.as_bytes().contains(&b'/') || name == ".." {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let name = std::ffi::CString::new(name.as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let fd = read_descriptor_at(parent, &name, directory);
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
 // POSIX.1-2017, unistd.h: uid_t getuid(void)

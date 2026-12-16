@@ -7,6 +7,7 @@ pub mod argparse;
 pub mod civil_time;
 pub mod client_models;
 pub mod eci_fast_check;
+pub mod eci_tuning;
 pub mod fleet;
 pub mod fleet_state;
 pub mod fraction;

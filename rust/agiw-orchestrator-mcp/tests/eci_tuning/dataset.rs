@@ -1,0 +1,376 @@
+use super::*;
+use std::os::unix::fs::{symlink, PermissionsExt};
+
+const EMPTY: &str = r#"{"schema_version":1,"runs":[],"items":[]}"#;
+
+struct RestorePermissions<'a>(&'a Path, fs::Permissions);
+
+impl Drop for RestorePermissions<'_> {
+    // eci_tuning.py: def _configured_view(configured)
+    fn drop(&mut self) {
+        fs::set_permissions(self.0, self.1.clone()).unwrap();
+    }
+}
+
+// eci_tuning.py: def _fingerprint(info)
+fn identity((dev, ino, len, mtime, ctime): e::Fingerprint) -> Value {
+    Value::Array(
+        [
+            i128::from(dev),
+            i128::from(ino),
+            i128::from(len),
+            mtime,
+            ctime,
+        ]
+        .into_iter()
+        .map(Value::integer)
+        .collect(),
+    )
+}
+
+// eci_tuning.py: def _dataset_source(configured)
+fn check_source(oracle: &mut Oracle, name: &str) {
+    let result = e::_dataset_source(name)
+        .map(|(source, id)| Value::Array(vec![s(source.to_str().unwrap()), identity(id)]));
+    oracle.check("_dataset_source", vec![s(name)], result);
+}
+
+// eci_tuning.py: def _read_dataset(source, expected)
+fn check_read(oracle: &mut Oracle, path: &Path, id: e::Fingerprint) {
+    oracle.check(
+        "_read_dataset",
+        vec![s(path.to_str().unwrap()), identity(id)],
+        e::_read_dataset(path, id),
+    );
+}
+
+#[test]
+// eci_tuning.py: def _read_dataset(source, expected)
+fn descriptor_identity_and_link_replacements() {
+    let mut oracle = Oracle::new();
+    let home = oracle.home.canonicalize().unwrap();
+    let dir = home.join("data");
+    let name = dir.to_str().unwrap();
+    let moved = home.join("moved");
+    let source = dir.join("dataset.json");
+    let other = dir.join("other.json");
+    fs::create_dir(&dir).unwrap();
+    for value in [
+        "",
+        " \n",
+        "relative",
+        &format!("{name}/../data"),
+        &format!("{name}\0"),
+        name,
+        &format!("{name}/absent"),
+    ] {
+        check_source(&mut oracle, value);
+    }
+    fs::write(&source, EMPTY).unwrap();
+    let fingerprint = |oracle: &mut Oracle| {
+        let id = e::_fingerprint(&source.symlink_metadata().unwrap());
+        oracle.check(
+            "_fingerprint",
+            vec![s(source.to_str().unwrap())],
+            Ok(identity(id)),
+        );
+        id
+    };
+    let initial = fingerprint(&mut oracle);
+    check_source(&mut oracle, name);
+    check_read(&mut oracle, &source, initial);
+    fs::write(&source, format!("{EMPTY}\n")).unwrap();
+    let changed = fingerprint(&mut oracle);
+    check_read(&mut oracle, &source, initial);
+    fs::rename(&dir, &moved).unwrap();
+    symlink(&moved, &dir).unwrap();
+    check_source(&mut oracle, name);
+    check_read(&mut oracle, &source, changed);
+    fs::remove_file(&dir).unwrap();
+    fs::rename(&moved, &dir).unwrap();
+    fs::hard_link(&source, &other).unwrap();
+    check_source(&mut oracle, name);
+    check_read(&mut oracle, &source, changed);
+    fs::remove_file(&source).unwrap();
+    symlink(&other, &source).unwrap();
+    check_source(&mut oracle, name);
+    check_read(&mut oracle, &source, changed);
+    fs::remove_file(&source).unwrap();
+    fs::create_dir(&source).unwrap();
+    check_source(&mut oracle, name);
+    fs::remove_dir(&source).unwrap();
+    fs::File::create(&source)
+        .unwrap()
+        .set_len(e::MAX_DATASET_BYTES + 1)
+        .unwrap();
+    let large = fingerprint(&mut oracle);
+    check_source(&mut oracle, name);
+    check_read(&mut oracle, &source, large);
+    oracle.finish(&[
+        ("_fingerprint", 3),
+        ("_dataset_source", 13),
+        ("_read_dataset", 6),
+    ]);
+}
+
+// eci_tuning.py: def _configured_view(configured)
+fn check_configured(oracle: &mut Oracle, dir: &Path) {
+    let name = dir.to_str().unwrap();
+    for _ in 0..100 {
+        let (view, ids) = e::_configured_view(name);
+        if at(at(&view, "dataset"), "pending") == &Value::Bool(false) {
+            let ids = Value::Array(ids.into_iter().map(Value::String).collect());
+            oracle.check(
+                "_configured_view",
+                vec![s(name)],
+                Ok(Value::Array(vec![view, ids])),
+            );
+            return;
+        }
+    }
+    panic!("configured view did not settle");
+}
+
+// eci_tuning.py: def status(data=None)
+fn check_status(oracle: &mut Oracle, data: Option<&Value>, directory: Option<&str>) {
+    let policy = oracle.home.join("policy.json");
+    for _ in 0..100 {
+        let result = e::status_from(data, directory, Some(&policy), &oracle.home);
+        if result
+            .as_ref()
+            .is_ok_and(|v| at(at(v, "dataset"), "pending") == &Value::Bool(true))
+        {
+            continue;
+        }
+        oracle.check(
+            "status",
+            vec![
+                data.cloned().unwrap_or(Value::Null),
+                directory.map_or(Value::Null, s),
+            ],
+            result,
+        );
+        return;
+    }
+    panic!("status did not settle");
+}
+
+#[test]
+// eci_tuning.py: def _configured_view(configured)
+fn configured_limits_cache_and_failures() {
+    let mut oracle = Oracle::new();
+    let dir = oracle.home.canonicalize().unwrap().join("configured");
+    fs::create_dir(&dir).unwrap();
+    let source = dir.join("dataset.json");
+    let name = dir.to_str().unwrap();
+    check_configured(&mut oracle, &dir);
+    check_status(&mut oracle, None, Some(name));
+    let payloads = [
+        b"{".to_vec(),
+        b"\xff".to_vec(),
+        br#"{"runs":[],"runs":[]}"#.to_vec(),
+        br#"{"schema_version":1,"runs":null,"items":[]}"#.to_vec(),
+        br#"{"schema_version":1,"runs":[null],"items":[]}"#.to_vec(),
+        br#"{"schema_version":1,"runs":[],"items":[],"fast_checks":{}}"#.to_vec(),
+        format!(r#"{{"schema_version":1,"runs":[{}],"items":[]}}"#, ["null"; 129].join(",")).into_bytes(),
+        format!(r#"{{"schema_version":1,"runs":[{}],"items":[]}}"#, [r#"{"status":"COMPUTED"}"#; 65].join(",")).into_bytes(),
+        format!(r#"{{"schema_version":1,"runs":[],"items":[],"fast_checks":[{}]}}"#, ["null"; 65].join(",")).into_bytes(),
+        format!(r#"{{"schema_version":1,"runs":[{{"note":"{}"}}],"items":[]}}"#, "Ω".repeat(11_000)).into_bytes(),
+        EMPTY.as_bytes().to_vec(),
+        br#"{"schema_version":1,"runs":[{"model":"x","run_id":"r"}],"items":[],"fast_checks":[{"record_id":"private text"}],"as_of":"fixture-date"}"#.to_vec(),
+    ];
+    let count = payloads.len();
+    for payload in payloads {
+        fs::write(&source, payload).unwrap();
+        let id = e::_fingerprint(&source.metadata().unwrap());
+        check_read(&mut oracle, &source, id);
+        check_configured(&mut oracle, &dir);
+    }
+    let (mut cached, _) = e::_configured_view(name);
+    cached.set("dataset", Value::Null);
+    check_configured(&mut oracle, &dir);
+    check_status(&mut oracle, None, Some(name));
+    fs::write(&source, r#"{"schema_version":1,"runs":[{"model":"m","run_id":"r","status":"COMPUTED","components":{"beta":1,"alpha":0}}],"items":[]}"#).unwrap();
+    check_read(
+        &mut oracle,
+        &source,
+        e::_fingerprint(&source.metadata().unwrap()),
+    );
+    check_configured(&mut oracle, &dir);
+    check_status(&mut oracle, None, Some(name));
+    fs::write(&source, format!("{EMPTY}  ")).unwrap();
+    let restore = RestorePermissions(&dir, dir.metadata().unwrap().permissions());
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o100)).unwrap();
+    check_configured(&mut oracle, &dir);
+    drop(restore);
+    check_configured(&mut oracle, &dir);
+    let large = (0..36)
+        .map(|i| {
+            format!(
+                r#"{{"run_id":"r{i}","model":"x","reason":"{}"}}"#,
+                "x".repeat(60_000)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    fs::write(
+        &source,
+        format!(r#"{{"schema_version":1,"runs":[{large}],"items":[]}}"#),
+    )
+    .unwrap();
+    check_configured(&mut oracle, &dir);
+    fs::write(
+        &source,
+        format!("{}0{}", "[".repeat(1_200), "]".repeat(1_200)),
+    )
+    .unwrap();
+    check_configured(&mut oracle, &dir);
+    oracle.finish(&[
+        ("_read_dataset", count + 1),
+        ("_configured_view", count + 7),
+        ("status", 3),
+    ]);
+}
+
+#[test]
+// eci_tuning.py: def _dataset_failure(error)
+fn dataset_error_redaction() {
+    let mut oracle = Oracle::new();
+    for pending in [false, true] {
+        let reason = if pending {
+            "Dataset validation is in progress; retry shortly."
+        } else {
+            "No data"
+        };
+        oracle.check(
+            "_unknown_dataset",
+            vec![s(reason), Value::Bool(pending)],
+            Ok(e::_unknown_dataset(reason, pending)),
+        );
+    }
+    let errors = [
+        ("FileNotFoundError", "private path"),
+        ("PermissionError", "private file"),
+        ("UnicodeError", "private bytes"),
+        ("OSError", "private failure"),
+        ("ValidationError", "private input"),
+        (
+            "ValidationError",
+            "Dataset directory must be an absolute path without parent segments.",
+        ),
+        (
+            "ValidationError",
+            "dataset.json must be a regular file, not a link.",
+        ),
+        (
+            "ValidationError",
+            "dataset.json changed during validation or is not a regular file, not a link.",
+        ),
+        (
+            "ValidationError",
+            "Configured dataset exceeds the size limit.",
+        ),
+        (
+            "ValidationError",
+            "Configured dataset exceeds the comparison limit; select fewer runs.",
+        ),
+        (
+            "ValidationError",
+            "Configured dataset exceeds the per-run size limit.",
+        ),
+        (
+            "ValidationError",
+            "Configured dataset exceeds the response size limit; select fewer runs.",
+        ),
+        (
+            "ValidationError",
+            "Configured dataset changed during validation; retry.",
+        ),
+        (
+            "TypeError",
+            "Configured dataset changed during validation; retry.",
+        ),
+    ];
+    for (class, message) in errors {
+        let error = e::Error::new(class, message);
+        oracle.check(
+            "_dataset_failure",
+            vec![s(class), s(message)],
+            Ok(e::_dataset_failure(&error)),
+        );
+    }
+    oracle.finish(&[("_unknown_dataset", 2), ("_dataset_failure", errors.len())]);
+}
+
+#[test]
+// eci_tuning.py: def _data_view(data, origin)
+fn dataset_views_and_public_policy() {
+    let mut oracle = Oracle::new();
+    let mut rng = rng(9);
+    let mut data = oracle.fixture("cross_class");
+    let entries = oracle.fixture("rejected");
+    for origin in ["bundled", "configured", "supplied"] {
+        oracle.check(
+            "_data_view",
+            vec![data.clone(), s(origin)],
+            e::_data_view(&data, origin),
+        );
+    }
+    let fixed = 9;
+    for i in 0..fixed + cases() {
+        let rejected = match i {
+            0..=3 => Value::Array(array(&entries)[..[0, 1, 32, 37][i]].to_vec()),
+            4 => Value::Null,
+            5 => Value::Object(Vec::new()),
+            6 => Value::Array(vec![Value::object(vec![
+                ("record_id", s("private text")),
+                ("reason", s("r")),
+            ])]),
+            7 => Value::Array(vec![Value::object(vec![
+                ("record_id", Value::Null),
+                ("reason", s(&"x".repeat(201))),
+            ])]),
+            8 => Value::Array(vec![Value::object(vec![
+                ("record_id", Value::Null),
+                ("reason", s("r")),
+                ("extra", s("private")),
+            ])]),
+            _ => {
+                let mut batch = array(&entries)[..rng.below(38)].to_vec();
+                if let Some(first) = batch.first_mut() {
+                    first.set(
+                        rng.choice(&["reason", "record_id"]),
+                        Value::String(soup(&mut rng, 10)),
+                    );
+                }
+                Value::Array(batch)
+            }
+        };
+        let mut supplied = data.clone();
+        supplied.set("rejected_fast_checks", rejected);
+        oracle.check(
+            "_data_view",
+            vec![supplied.clone(), s("supplied")],
+            e::_data_view(&supplied, "supplied"),
+        );
+    }
+    check_status(&mut oracle, None, None);
+    check_status(&mut oracle, Some(&data), Some("invalid path"));
+    let policy = oracle.home.join("policy.json");
+    let policies = [
+        r#"{"schema_version":1,"routes":{"general":{"status":"PROVISIONAL","run_id":"missing","secret":"private"},"coding":{"status":"PROVISIONAL"},"reasoning":{"status":"PROVISIONAL","run_id":"left","model":"fixture"},"other":{"model":"private"}}}"#,
+        r#"{"schema_version":1,"routes":{"general":{"status":"PROVISIONAL","run_id":[]}}}"#,
+        r#"{"schema_version":1,"routes":{"general":{"status":"invalid"}}}"#,
+        "{",
+    ];
+    for contents in policies {
+        fs::write(&policy, contents).unwrap();
+        check_status(&mut oracle, Some(&data), None);
+    }
+    data.set("rejected_fast_checks", Value::Array(vec![Value::Null]));
+    check_status(&mut oracle, Some(&data), None);
+    oracle.finish(&[
+        ("_data_view", 3 + fixed + cases()),
+        ("status", 3 + policies.len()),
+    ]);
+}
