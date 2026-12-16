@@ -147,7 +147,7 @@ struct Scanner<'a> {
     chars: &'a [char],
     index: usize,
     grammar: Grammar,
-    too_deep: bool,
+    refusal: &'static str,
 }
 
 impl Scanner<'_> {
@@ -181,7 +181,7 @@ impl Scanner<'_> {
             }
             '{' | '[' => {
                 if depth >= DEPTH_LIMIT {
-                    self.too_deep = true;
+                    self.refusal = "RECURSIONERROR";
                     return None;
                 }
                 self.index += 1;
@@ -255,6 +255,7 @@ impl Scanner<'_> {
         }
         let digits = lexeme.trim_start_matches('-');
         if digits.len() > INT_MAX_STR_DIGITS {
+            self.refusal = "VALUEERROR";
             return None;
         }
         if digits == "0" {
@@ -400,26 +401,30 @@ impl Scanner<'_> {
 
 // CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
 pub fn loads(text: &str, grammar: Grammar) -> Parsed {
+    match decode(text, grammar) {
+        Ok(value) => Parsed::Value(value),
+        Err("RECURSIONERROR") => Parsed::TooDeep,
+        Err("JSONDECODEERROR" | "VALUEERROR") => Parsed::Invalid,
+        Err(code) => panic!("unexpected JSON refusal {code}"),
+    }
+}
+
+// CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
+pub(crate) fn decode(text: &str, grammar: Grammar) -> Result<Value, &'static str> {
     let chars: Vec<char> = text.chars().collect();
     let mut scanner = Scanner {
         chars: &chars,
         index: 0,
         grammar,
-        too_deep: false,
+        refusal: "JSONDECODEERROR",
     };
     scanner.skip_whitespace();
-    let value = scanner.value(0);
-    if scanner.too_deep {
-        return Parsed::TooDeep;
-    }
-    let Some(value) = value else {
-        return Parsed::Invalid;
-    };
+    let value = scanner.value(0).ok_or(scanner.refusal)?;
     scanner.skip_whitespace();
     if scanner.index != chars.len() {
-        return Parsed::Invalid;
+        return Err("JSONDECODEERROR");
     }
-    Parsed::Value(value)
+    Ok(value)
 }
 
 // David M. Gay, Correctly Rounded Binary-Decimal and Decimal-Binary Conversions (1990): exact decimal expansion of a finite double

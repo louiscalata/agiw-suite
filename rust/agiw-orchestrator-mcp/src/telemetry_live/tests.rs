@@ -1,0 +1,310 @@
+use super::*;
+use crate::json::Parsed;
+use std::cell::Cell;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+
+struct Oracle(Child);
+
+impl Drop for Oracle {
+    // telemetry_records.py: def _safe_file(path: Path, limit: int) -> dict[str, Any]
+    fn drop(&mut self) {
+        drop(self.0.kill());
+        drop(self.0.wait());
+    }
+}
+
+// telemetry_records.py: def _safe_file(path: Path, limit: int) -> dict[str, Any]
+fn python(script: &str, args: &[&str]) -> String {
+    let code = format!("import sys, os, json, pathlib, shlex\nassert sys.implementation.name == 'cpython' and sys.version_info[:3] == (3,13,18)\nsys.path.insert(0, '../..')\n{script}");
+    let mut guard = Oracle(
+        Command::new("python3")
+            .args(["-I", "-B", "-c", &code])
+            .args(args)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("CPython oracle"),
+    );
+    let mut reply = String::new();
+    guard
+        .0
+        .stdout
+        .take()
+        .expect("pipe")
+        .read_to_string(&mut reply)
+        .expect("reply");
+    assert!(guard.0.wait().expect("wait").success());
+    reply.trim_end().to_string()
+}
+
+#[test]
+// telemetry.py: def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]
+fn escaped_newline_matches_shlex() {
+    for text in ["a\\\nb", "'a\\\nb'", "\"a\\\nb\""] {
+        let expected = python("print(json.dumps(shlex.split(sys.argv[1])))", &[text]);
+        let words = shell_words(text)
+            .expect("shlex")
+            .into_iter()
+            .map(Value::String)
+            .collect();
+        assert_eq!(
+            json::loads(&expected, json::LOADS),
+            Parsed::Value(Value::Array(words))
+        );
+    }
+}
+
+#[test]
+// telemetry_records.py: def _safe_file(path: Path, limit: int) -> dict[str, Any]
+fn syscall_errors_match_python() {
+    #[cfg(target_os = "macos")]
+    let timed_out = 60;
+    #[cfg(target_os = "linux")]
+    let timed_out = 110;
+    let codes = [22, timed_out];
+    let oracle = python(
+        "print(' '.join(type(OSError(int(n), 'fixture')).__name__.upper() for n in sys.argv[1:]))",
+        &["22", &timed_out.to_string()],
+    );
+    let actual = codes.map(|code| error_code(&std::io::Error::from_raw_os_error(code)).0);
+    assert_eq!(actual.join(" "), oracle);
+}
+
+struct Record(PathBuf);
+
+impl Drop for Record {
+    // telemetry_records.py: def _safe_file(path: Path, limit: int) -> dict[str, Any]
+    fn drop(&mut self) {
+        drop(std::fs::remove_dir_all(&self.0));
+    }
+}
+
+#[test]
+// telemetry_records.py: def _safe_file(path: Path, limit: int) -> dict[str, Any]
+fn record_changed_during_read_matches_python() {
+    let directory = std::env::temp_dir().join(format!("agiw-record-race-{}", std::process::id()));
+    std::fs::create_dir(&directory).expect("scratch");
+    let scratch = Record(directory);
+    let record = scratch.0.join("record");
+    let replacement = scratch.0.join("next");
+    for action in ["replace", "unlink"] {
+        let prepare = || {
+            for path in [&record, &replacement] {
+                std::fs::write(path, b"{}").expect("file");
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                    .expect("mode");
+            }
+        };
+        prepare();
+        let expected = python(
+            r#"
+import telemetry_records
+path = pathlib.Path(sys.argv[1])
+read = os.read
+def race(fd, size):
+    os.read = read
+    part = read(fd, 1)
+    if sys.argv[2] == "unlink":
+        path.unlink()
+    else:
+        path.with_name("next").replace(path)
+    return part
+os.read = race
+try:
+    telemetry_records._safe_file(path, 64)
+except Exception as error:
+    print(type(error).__name__.upper())
+"#,
+            &[record.to_str().expect("UTF-8"), action],
+        );
+        prepare();
+        let result = safe_file_with(&record, 64, agiw_posix_sys::getuid(), |reader, bytes| {
+            bytes.resize(1, 0);
+            reader.read_exact(bytes)?;
+            if action == "unlink" {
+                std::fs::remove_file(&record)?;
+            } else {
+                std::fs::rename(&replacement, &record)?;
+            }
+            reader.read_to_end(bytes)
+        });
+        assert_eq!(result.expect_err("identity changed").0, expected);
+    }
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn command_fixture(lms: bool) -> (CommandSpec, ChildGuard, PipeReader, std::io::PipeWriter) {
+    let request = CommandSpec {
+        arguments: vec!["/usr/bin/true".into()],
+        limit: 2,
+        timeout: Duration::from_millis(50),
+        cancel: None,
+        ok_codes: vec![0],
+        merge_stderr: false,
+        return_on_exit: lms,
+        kill_process_group: !lms,
+        env_remove: vec![],
+        env_set: vec![],
+    };
+    let (reader, writer) = std::io::pipe().expect("pipe");
+    agiw_posix_sys::set_nonblocking(&reader).expect("non-blocking");
+    let mut command = Command::new(&request.arguments[0]);
+    agiw_posix_sys::start_new_session(&mut command).expect("session");
+    let child = command.stdout(Stdio::piped()).spawn().expect("true");
+    let mut guard = ChildGuard {
+        group: child.id() as i32,
+        child: Some(child),
+        kill_process_group: !lms,
+    };
+    let mut stdout = guard
+        .child
+        .as_mut()
+        .expect("child")
+        .stdout
+        .take()
+        .expect("stdout");
+    assert_eq!(stdout.read(&mut [0]).expect("child EOF"), 0);
+    (request, guard, reader, writer)
+}
+
+#[test]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn deadline_precedes_late_pipe_events() {
+    let mut outcomes = Vec::new();
+    for (lms, bytes, close) in [
+        (false, "ok", true),
+        (false, "big", true),
+        (true, "", true),
+        (true, "{}", false),
+    ] {
+        let (request, guard, reader, writer) = command_fixture(lms);
+        let mut writer = Some(writer);
+        let observer = reader.try_clone().expect("readiness probe");
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        outcomes.push(read_command(
+            &request,
+            guard,
+            reader,
+            || clock.get(),
+            |_| {
+                assert_eq!(clock.get(), start);
+                clock.set(start + request.timeout + Duration::from_millis(1));
+                writer
+                    .as_mut()
+                    .expect("writer")
+                    .write_all(bytes.as_bytes())
+                    .expect("late bytes");
+                if close {
+                    drop(writer.take());
+                }
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while !agiw_posix_sys::pipe_ready(&observer).expect("poll late event") {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            },
+        ));
+    }
+    assert_eq!(outcomes, vec![CommandOutcome::TimedOut; 4]);
+}
+
+#[test]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn command_preserves_leader_until_pipe_eof() {
+    let (request, guard, reader, _writer) = command_fixture(false);
+    let leader = guard.group;
+    let seen = Cell::new(false);
+    let outcome = read_command(&request, guard, reader, Instant::now, |wait| {
+        seen.set(true);
+        agiw_posix_sys::kill(leader, 0).expect("leader PID held while writer remains open");
+        std::thread::sleep(wait);
+    });
+    assert!(seen.get());
+    assert_eq!(outcome, CommandOutcome::TimedOut);
+    assert!(agiw_posix_sys::kill(leader, 0).is_err());
+}
+
+#[test]
+// telemetry.py: def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any
+fn lms_held_writer_only_delivers_before_quiet_poll() {
+    for (delay, expected) in [(30, b"{}".as_slice()), (110, b"".as_slice())] {
+        let (mut request, mut guard, reader, mut writer) = command_fixture(true);
+        request.timeout = Duration::from_secs(1);
+        assert!(guard
+            .child
+            .as_mut()
+            .expect("child")
+            .wait()
+            .expect("exit")
+            .success());
+        let start = Instant::now();
+        let now = Cell::new(start);
+        let write_at = start + Duration::from_millis(delay);
+        let outcome = read_command(
+            &request,
+            guard,
+            reader,
+            || now.get(),
+            |wait| {
+                let wake = now.get() + wait;
+                if now.get() < write_at && wake >= write_at {
+                    writer.write_all(b"{}").expect("descendant write");
+                }
+                now.set(wake);
+            },
+        );
+        assert_eq!(
+            outcome,
+            CommandOutcome::Exited {
+                code: Some(0),
+                stdout: expected.to_vec()
+            }
+        );
+    }
+}
+
+#[test]
+// telemetry.py: def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any
+fn lms_short_idle_pipe_matches_python() {
+    let expected = python(
+        r#"
+import telemetry
+from types import SimpleNamespace
+reader, writer = os.pipe()
+try:
+    os.write(writer, b"{}")
+    telemetry._find_lms = lambda: "lms"
+    telemetry.subprocess.Popen = lambda *args, **kw: SimpleNamespace(
+        stdout=os.fdopen(reader, "rb"), poll=lambda: 0, wait=lambda timeout: 0)
+    print(json.dumps(telemetry._bounded_lms_json([], 2, timeout=0.05)))
+finally:
+    os.close(writer)
+"#,
+        &[],
+    );
+    let (request, mut guard, reader, mut writer) = command_fixture(true);
+    assert!(guard
+        .child
+        .as_mut()
+        .expect("child")
+        .wait()
+        .expect("exit")
+        .success());
+    writer.write_all(b"{}").expect("output");
+    let clock = Cell::new(Instant::now());
+    let outcome = read_command(
+        &request,
+        guard,
+        reader,
+        || clock.get(),
+        |delay| clock.set(clock.get() + delay),
+    );
+    assert_eq!(
+        outcome,
+        CommandOutcome::Exited {
+            code: Some(0),
+            stdout: expected.into_bytes()
+        }
+    );
+}
