@@ -696,9 +696,7 @@ class EndToEnd(unittest.TestCase):
         poller._latest = (at - LANE_FRESH_SECONDS - 1, lane)
         data = self.collector.collect()
         deep = data["windowsWorker"]["lanes"]["deep"]
-        self.assertEqual(
-            (deep["status"], deep["up"]), ("stale", None)
-        )  # stale is unknown, never down
+        self.assertEqual((deep["status"], deep["up"]), ("stale", None))  # stale is unknown, never down
         self.assertNotEqual(next(s for s in data["sources"] if s["id"] == "llama-slots")["state"], "live")
         self.assertFalse(activity_is_known(data["models"], {s["id"]: s["state"] for s in data["sources"]}))
 
