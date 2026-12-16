@@ -10,7 +10,7 @@
 	<true/>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/louiscalata/.local/bin/python3</string>
+		<string>/usr/bin/python3</string>
 		<string>-I</string>
 		<string>/Users/louiscalata/.local/share/agiw/dock_watch.py</string>
 	</array>
