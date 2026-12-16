@@ -1939,7 +1939,7 @@ class WindowsSecurity(PeerLinkCase):
             self.assertEqual(unsealed(pl._read_private(self.secret).strip()), fresh)
 
     def test_windows_widened_folder_retires_secrets_that_only_look_private(self):
-        # Daybreak round 4: someone with write + WRITE_DAC on the folder writes their own token / trust record
+        # Someone with write + WRITE_DAC on the folder writes their own token / trust record
         # into the victim-owned files, then sets each file's DACL to the victim only. Leaf metadata now looks
         # private, but the folder is still open, so nothing below it can be trusted.
         trusted, record = self.trust_record()
@@ -1966,7 +1966,7 @@ class WindowsSecurity(PeerLinkCase):
         self.assertEqual(len(list(trusted.glob(f"{PEER}.json.quarantined-*"))), 1)
 
     def test_windows_case_variant_secrets_are_retired_from_a_widened_folder(self):
-        # Daybreak round 5: Windows opens 'Control-Token' and 'trusted/<UUID>.JSON' for the canonical names.
+        # Windows opens 'Control-Token' and 'trusted/<UUID>.JSON' for the canonical names.
         trusted, record = self.trust_record()
         os.rename(self.secret, self.folder / "Control-Token.tmp")  # two steps: a case-only rename
         os.rename(self.folder / "Control-Token.tmp", self.folder / "Control-Token")
@@ -1997,7 +1997,7 @@ class WindowsSecurity(PeerLinkCase):
         self.assertEqual(len([n for n in os.listdir(trusted) if ".quarantined-" in n]), 1)
 
     def test_windows_records_in_a_renamed_trust_folder_are_retired_too(self):
-        # Daybreak round 6: 'trusted' renamed to 'trust-container' (then given the 8.3 alias TRUSTED) must not
+        # 'trusted' renamed to 'trust-container' (then given the 8.3 alias TRUSTED) must not
         # shelter its records from retirement.
         trusted, record = self.trust_record()
         moved = self.folder / "trust-container"
@@ -2144,7 +2144,7 @@ class WindowsSecurity(PeerLinkCase):
             self.assertIn(PEER, store.load())
 
     def test_windows_unsealed_or_foreign_sealed_token_is_never_used(self):
-        # Daybreak round 7: a handle kept from before tightening can put back a file; it must not carry a
+        # A handle kept from before tightening can put back a file; it must not carry a
         # token the other account knows. Plain text, or a blob sealed by another account, is rotated away.
         private = mock.Mock(return_value=(ME, [ME]))
         for planted in ("a" * 64, sealed("b" * 64, "agiw-peer control-token", key=b"another account")):
@@ -2173,7 +2173,7 @@ class WindowsSecurity(PeerLinkCase):
         self.assertEqual(len([n for n in names if ".quarantined-" in n]), 2)
 
     def test_windows_restored_record_after_unpair_or_quarantine_is_never_trusted(self):
-        # Daybreak round 8: a genuine sealed record, put back unchanged after unpairing or quarantine, must not
+        # A genuine sealed record, put back unchanged after unpairing or quarantine, must not
         # bring that trust back (its former peer still knows the link key).
         private = mock.Mock(return_value=(ME, [ME]))
         store = pl.TrustStore(self.folder)
@@ -2197,7 +2197,7 @@ class WindowsSecurity(PeerLinkCase):
         self.assertNotEqual(fresh, original)
 
     def test_windows_record_hidden_under_another_name_is_revoked_by_a_widened_folder(self):
-        # Daybreak round 9: rename trusted/<uuid>.json to stash.bin before the cleanup, put it back after.
+        # Rename trusted/<uuid>.json to stash.bin before the cleanup, put it back after.
         private = mock.Mock(return_value=(ME, [ME]))
         store = pl.TrustStore(self.folder)
         trusted = self.folder / "trusted"
@@ -2246,7 +2246,7 @@ class WindowsSecurity(PeerLinkCase):
             self.assertIn(PEER, store.load(), "trusted again once the registry answers")
 
     def test_windows_stale_load_cannot_revoke_a_newer_pairing(self):
-        # Astra round 9: load reads the old record, someone unpairs and re-pairs, load must not quarantine the new one.
+        # Load reads the old record, someone unpairs and re-pairs, load must not quarantine the new one.
         private = mock.Mock(return_value=(ME, [ME]))
         store = pl.TrustStore(self.folder)
         with as_windows(private):
@@ -2345,7 +2345,7 @@ class WindowsSecurity(PeerLinkCase):
         self.assertEqual(values, {PEER: "a" * 32})
 
     def test_windows_decision_to_revoke_is_taken_under_the_lock(self):
-        # Astra round 10: the folder's access list must be read after the lock is held.
+        # The folder's access list must be read after the lock is held.
         seen_locked = []
 
         def security(_target):

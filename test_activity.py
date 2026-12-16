@@ -602,7 +602,7 @@ class DualReadActivityTests(unittest.TestCase):
             result = activity.collect_activity()
         self.assertEqual((result["runs"], result["sources"][0]["state"]), ([], "error"))
 
-    def test_p2conv_a_deeply_nested_archive_or_receipt_is_skipped_never_raised(self):
+    def test_a_deeply_nested_archive_or_receipt_is_skipped_never_raised(self):
         """Claude reviewer (Low): json.loads raises RecursionError on a deeply nested archive or
         receipt (2 MB, under the 3 MiB cap); it escaped collect_activity, so server.py published no
         full snapshot while that archive stayed among the newest 12.  It is now skipped."""
@@ -663,7 +663,7 @@ class DualReadActivityTests(unittest.TestCase):
         rows = {row["runId"]: row for row in activity.collect_activity()["runs"]}
         self.assertEqual({key: row["activity"] for key, row in rows.items()}, {"run-live": "unknown"})
 
-    def test_p2conv_an_unreadable_record_is_never_promoted_by_an_observation(self):
+    def test_an_unreadable_record_is_never_promoted_by_an_observation(self):
         """Sol N2: the observation may be up to 3 s old; a record read here that is not whole is
         never promoted to running, even by an observation row that names no input (defensive:
         telemetry never marks such a row live)."""
