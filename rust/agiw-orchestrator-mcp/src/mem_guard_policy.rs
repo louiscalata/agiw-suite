@@ -54,6 +54,11 @@ pub fn config_from_record(raw: &Value, regular: bool, owner: u32, uid: u32, size
     } else {
         return load_config(Some(raw));
     };
+    config_ignored(why)
+}
+
+// mem_guard_policy.py: def load_config(path=None, *, uid=None)
+fn config_ignored(why: &str) -> Value {
     let mut result = default_config();
     result.set(
         "notes",
@@ -90,6 +95,64 @@ pub fn load_config(raw: Option<&Value>) -> Value {
     }
     result.set("notes", Value::Array(notes));
     result
+}
+
+// mem_guard_policy.py: def load_config(path=None, *, uid=None)
+pub fn config_read_error(why: &str) -> Value {
+    let note = crate::mem_guard_common::clean_text(Some(&Value::string(why)), 80);
+    config_ignored(if note.is_empty() { "unreadable" } else { &note })
+}
+
+// mem_guard_policy.py: def load_config(path=None, *, uid=None)
+pub fn load_config_file(path: &std::path::Path, uid: u32) -> Value {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::path::Component;
+    const ELOOP: i32 = if cfg!(target_os = "linux") { 40 } else { 62 };
+    let file = match std::fs::File::options()
+        .read(true)
+        .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return default_config(),
+        Err(error) => {
+            let name = match path.components().next_back() {
+                Some(Component::Normal(name)) => name.to_string_lossy(),
+                Some(Component::ParentDir) => "..".into(),
+                _ => "".into(),
+            };
+            let why = if error.raw_os_error() == Some(ELOOP) {
+                "a symlink"
+            } else {
+                "unreadable"
+            };
+            return config_ignored(&format!("{name} is {why}"));
+        }
+    };
+    let describe = |error: std::io::Error| {
+        config_read_error(&crate::mem_guard_common::os_error(&error, None, None).text())
+    };
+    let info = match file.metadata() {
+        Ok(info) => info,
+        Err(error) => return describe(error),
+    };
+    let mut data = Vec::new();
+    if info.is_file() && info.uid() == uid && info.size() <= CONFIG_MAX as u64 {
+        if let Err(error) = file.take(CONFIG_MAX as u64 + 1).read_to_end(&mut data) {
+            return describe(error);
+        }
+    }
+    let size = data.len().max(info.size() as usize);
+    if !info.is_file() || info.uid() != uid || size > CONFIG_MAX {
+        return config_from_record(&Value::Null, info.is_file(), info.uid(), uid, size);
+    }
+    match crate::python_str::utf8_decode(&data)
+        .and_then(|text| crate::json::loads_with_message(&text))
+    {
+        Ok(raw) => load_config(Some(&raw)),
+        Err(why) => config_read_error(&why),
+    }
 }
 
 // mem_guard_policy.py: def _cfg(cfg)

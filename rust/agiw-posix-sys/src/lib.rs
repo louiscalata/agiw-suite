@@ -1,6 +1,9 @@
 #[cfg(not(unix))]
 compile_error!("agiw-posix-sys targets Unix (macOS) hosts");
 
+#[cfg(target_os = "macos")]
+pub mod libproc;
+
 pub const SIGINT: i32 = 2;
 pub const SIGKILL: i32 = 9;
 pub const SIGTERM: i32 = 15;
@@ -79,6 +82,28 @@ struct ChildInfo {
 type PollCount = u32;
 #[cfg(target_os = "linux")]
 type PollCount = usize;
+
+#[repr(C)]
+#[derive(Default)]
+struct SigAction {
+    handler: usize,
+    #[cfg(target_os = "macos")]
+    mask: u32,
+    #[cfg(target_os = "linux")]
+    mask: [u64; 16],
+    flags: i32,
+    #[cfg(target_os = "linux")]
+    restorer: usize,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct WinSize {
+    rows: u16,
+    cols: u16,
+    xpixel: u16,
+    ypixel: u16,
+}
 
 #[repr(C)]
 struct PollFd {
@@ -172,6 +197,8 @@ mod ffi {
         pub fn kill(pid: i32, sig: i32) -> i32;
         // POSIX.1-2017, sys/wait.h: int waitid(idtype_t, id_t, siginfo_t *, int) as called for telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
         pub fn waitid(kind: i32, id: u32, info: *mut super::ChildInfo, flags: i32) -> i32;
+        // Unix sys/ioctl.h: int ioctl(int fd, unsigned long request, ...) as used by CPython 3.13, Lib/shutil.py: def get_terminal_size(fallback=(80, 24))
+        pub fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
         // POSIX.1-2017, poll.h: int poll(struct pollfd *, nfds_t, int) as called for telemetry.py: def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any
         pub fn poll(fds: *mut super::PollFd, count: super::PollCount, timeout: i32) -> i32;
         // POSIX.1-2017, fcntl.h: int fcntl(int fildes, int cmd, ...) as called by telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
@@ -188,6 +215,12 @@ mod ffi {
         #[cfg(target_os = "linux")]
         // Linux man-pages 6.15, close_range(2): int close_range(unsigned int first, unsigned int last, int flags) as called by telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
         pub fn close_range(first: u32, last: u32, flags: i32) -> i32;
+        // POSIX.1-2017, signal.h: int sigaction(int sig, const struct sigaction *act, struct sigaction *oldact) as used by mem_guard.py: def _cmd_watch(ctx, interval, ticks)
+        pub fn sigaction(
+            sig: i32,
+            action: *const super::SigAction,
+            old: *mut super::SigAction,
+        ) -> i32;
         // POSIX.1-2017, signal.h: void (*signal(int sig, void (*func)(int)))(int)
         pub fn signal(sig: i32, func: extern "C" fn(i32)) -> usize;
         // POSIX.1-2017, time.h: void tzset(void)
@@ -237,6 +270,19 @@ pub fn peek_exit_code(child: &std::process::Child) -> std::io::Result<Option<i32
         CLD_KILLED | CLD_DUMPED => Ok(Some(-info.status)),
         _ => panic!("unexpected child status"),
     }
+}
+
+// CPython 3.13, Lib/shutil.py: def get_terminal_size(fallback=(80, 24))
+pub fn terminal_columns(output: &impl std::os::fd::AsFd) -> Option<u16> {
+    use std::os::fd::AsRawFd;
+    #[cfg(target_os = "macos")]
+    const TIOCGWINSZ: std::ffi::c_ulong = 0x4008_7468;
+    #[cfg(target_os = "linux")]
+    const TIOCGWINSZ: std::ffi::c_ulong = 0x5413;
+    let mut size = WinSize::default();
+    let fd = output.as_fd().as_raw_fd();
+    let status = unsafe { ffi::ioctl(fd, TIOCGWINSZ, std::ptr::from_mut(&mut size)) };
+    (status == 0 && size.cols > 0).then_some(size.cols)
 }
 
 // telemetry.py: def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any
@@ -566,6 +612,38 @@ pub fn exit_zero_on_sigint() {
     assert_ne!(previous, usize::MAX, "signal(SIGINT) returned SIG_ERR");
 }
 
+// mem_guard.py: def _cmd_watch(ctx, interval, ticks)
+fn sigint_action(action: Option<&SigAction>) -> SigAction {
+    let mut old = SigAction::default();
+    let action = action.map_or(std::ptr::null(), std::ptr::from_ref);
+    let status = unsafe { ffi::sigaction(SIGINT, action, &mut old) };
+    assert_eq!(status, 0, "sigaction: {}", std::io::Error::last_os_error());
+    old
+}
+
+static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// mem_guard.py: def _cmd_watch(ctx, interval, ticks)
+extern "C" fn record_interrupt(_sig: i32) {
+    INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+// mem_guard.py: def _cmd_watch(ctx, interval, ticks)
+pub fn record_sigint() {
+    const SIG_IGN: usize = 1;
+    if sigint_action(None).handler != SIG_IGN {
+        sigint_action(Some(&SigAction {
+            handler: record_interrupt as *const () as usize,
+            ..SigAction::default()
+        }));
+    }
+}
+
+// mem_guard.py: def _cmd_watch(ctx, interval, ticks)
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 // POSIX.1-2017, sys/statvfs.h: int statvfs(const char *restrict path, struct statvfs *restrict buf) as read by CPython 3.13, Modules/posixmodule.c: static PyObject * os_statvfs_impl(PyObject *module, path_t *path)
 pub fn statvfs_available(path: &std::path::Path) -> std::io::Result<u128> {
     use std::os::unix::ffi::OsStrExt;
@@ -637,6 +715,20 @@ pub fn strerror(errnum: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    // mem_guard.py: def _cmd_watch(ctx, interval, ticks)
+    fn sigint_does_not_restart_blocking_calls() {
+        #[cfg(target_os = "macos")]
+        const SA_RESTART: i32 = 2;
+        #[cfg(target_os = "linux")]
+        const SA_RESTART: i32 = 0x1000_0000;
+        let previous = sigint_action(Some(&SigAction::default()));
+        record_sigint();
+        let recorded = sigint_action(Some(&previous));
+        assert_eq!(recorded.flags & SA_RESTART, 0);
+        assert_eq!(recorded.handler, record_interrupt as *const () as usize);
+    }
 
     #[test]
     // telemetry.py: def _find_lms() -> str | None

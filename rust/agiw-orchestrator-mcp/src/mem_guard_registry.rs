@@ -133,6 +133,17 @@ fn ps_start(rest: &mut &str) -> Option<String> {
 }
 
 // mem_guard.py: def _identities_ps(self, wanted)
+fn identity(ppid: i128, uid: i128, start: String, comm: String, path: String) -> Value {
+    Value::object(vec![
+        ("ppid", Value::integer(ppid)),
+        ("uid", Value::integer(uid)),
+        ("startTime", Value::String(start)),
+        ("comm", Value::String(comm)),
+        ("path", Value::String(path)),
+    ])
+}
+
+// mem_guard.py: def _identities_ps(self, wanted)
 pub fn identities_ps(
     wanted: &[i128],
     stdout: &str,
@@ -165,16 +176,7 @@ pub fn identities_ps(
                 .skip(path.chars().count().saturating_sub(255))
                 .collect();
         }
-        found.insert(
-            pid,
-            Value::object(vec![
-                ("ppid", Value::integer(ppid)),
-                ("uid", Value::integer(uid)),
-                ("startTime", Value::String(start)),
-                ("comm", Value::String(comm)),
-                ("path", Value::String(path)),
-            ]),
-        );
+        found.insert(pid, identity(ppid, uid, start, comm, path));
     }
     Some(found)
 }
@@ -390,6 +392,15 @@ pub fn registration(
     registration_entry(number, label, Some(&ids), uid, now)
 }
 
+// mem_guard.py: def _sources_failed(self)
+fn sources_failed() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "libproc and ps both failed"
+    } else {
+        "ps failed"
+    }
+}
+
 // mem_guard.py: def register(self, pid, label)
 pub fn registration_tree(
     pid: i128,
@@ -402,7 +413,10 @@ pub fn registration_tree(
         return refuse("refusing to register mem-guard itself".into());
     }
     let Some(tree) = tree else {
-        return refuse("cannot read the process table (ps failed)".into());
+        return refuse(format!(
+            "cannot read the process table ({})",
+            sources_failed()
+        ));
     };
     let Some(&(parent, _)) = tree.get(&pid) else {
         return refuse(format!("no process {pid}"));
@@ -435,7 +449,10 @@ pub fn registration_entry(
 ) -> Result<Value, Error> {
     let refuse = |text: String| Err(Error::RegistryError(text));
     let Some(ids) = ids else {
-        return refuse("cannot read the process identity (ps failed)".into());
+        return refuse(format!(
+            "cannot read the process identity ({})",
+            sources_failed()
+        ));
     };
     let Some(identity) = ids.get(&pid) else {
         return refuse(format!("no process {pid}"));
@@ -616,11 +633,20 @@ const PS_ENV: [(&str, &str); 3] = [
     ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
 ];
 
+type ReadIdentities = fn(&[i128]) -> Option<BTreeMap<i128, Value>>;
+
+struct Processes {
+    tree: fn() -> Option<Tree>,
+    identities: ReadIdentities,
+    kill: fn(i32, i32) -> std::io::Result<()>,
+}
+
 pub struct Registry {
     pub root: std::path::PathBuf,
     uid: u32,
     pid: i128,
     clock: fn() -> f64,
+    processes: Option<Processes>,
     closing: std::sync::atomic::AtomicBool,
     signal_lock: std::sync::Mutex<()>,
 }
@@ -682,15 +708,33 @@ impl Registry {
             uid,
             pid,
             clock,
+            processes: None,
             closing: std::sync::atomic::AtomicBool::new(false),
             signal_lock: std::sync::Mutex::new(()),
         }
     }
 
+    // mem_guard.py: def __init__(self, root=None, *, runner=None, kill=None, uid=None, pid=None, clock=None, procs=None)
+    pub fn with_processes(
+        mut self,
+        tree: fn() -> Option<Tree>,
+        identities: ReadIdentities,
+        kill: fn(i32, i32) -> std::io::Result<()>,
+    ) -> Self {
+        self.processes = Some(Processes {
+            tree,
+            identities,
+            kill,
+        });
+        self
+    }
+
+    // mem_guard.py: def __init__(self, root=None, *, runner=None, kill=None, uid=None, pid=None, clock=None, procs=None)
     fn pausable_dir(&self) -> std::path::PathBuf {
         self.root.join("pausable")
     }
 
+    // mem_guard.py: def __init__(self, root=None, *, runner=None, kill=None, uid=None, pid=None, clock=None, procs=None)
     fn paused_path(&self) -> std::path::PathBuf {
         self.root.join("paused.json")
     }
@@ -719,6 +763,13 @@ impl Registry {
         if wanted.is_empty() {
             return Some(BTreeMap::new());
         }
+        if let Some(processes) = &self.processes {
+            return (processes.identities)(&wanted);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(found) = self.identities_libproc(&wanted) {
+            return Some(found);
+        }
         let list: Vec<String> = wanted.iter().map(i128::to_string).collect();
         match ps(&["-o", "pid=,ppid=,uid=,lstart=,comm=", "-p", &list.join(",")]) {
             crate::process::Outcome::Exited {
@@ -730,8 +781,89 @@ impl Registry {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    // mem_guard.py: def _identities_libproc(self, wanted)
+    fn identities_libproc(&self, wanted: &[i128]) -> Option<BTreeMap<i128, Value>> {
+        use agiw_posix_sys::libproc;
+        let mut found = BTreeMap::new();
+        for &number in wanted {
+            let pid = i32::try_from(number).expect("validated pid");
+            let info = match libproc::bsd(pid) {
+                Ok(None) => continue,
+                Ok(Some(info)) => info,
+                Err(_) => {
+                    let Some(short) = libproc::short(pid).ok()? else {
+                        continue;
+                    };
+                    if short.uid == self.uid {
+                        return None;
+                    }
+                    found.insert(
+                        number,
+                        identity(
+                            short.ppid.into(),
+                            short.uid.into(),
+                            String::new(),
+                            "?".into(),
+                            String::new(),
+                        ),
+                    );
+                    continue;
+                }
+            };
+            let moment = from_unix_seconds(i64::try_from(info.start_sec).ok()?);
+            i32::try_from(moment.year - 1900).ok()?;
+            let path = agiw_posix_sys::process_path(pid).unwrap_or_default();
+            let path = clean_text(Some(&Value::string(&path.to_string_lossy())), 1024);
+            let basename = path.rsplit('/').next().expect("basename");
+            let mut comm = clean_text(Some(&Value::string(basename)), 255);
+            if comm.is_empty() {
+                let bytes = info
+                    .comm
+                    .split(|byte| *byte == 0)
+                    .next()
+                    .expect("kernel comm");
+                comm = clean_text(Some(&Value::string(&String::from_utf8_lossy(bytes))), 255);
+                if comm.is_empty() {
+                    comm.push('?');
+                }
+            }
+            found.insert(
+                number,
+                identity(
+                    info.ppid.into(),
+                    info.uid.into(),
+                    lstart_text(moment),
+                    comm,
+                    path,
+                ),
+            );
+        }
+        Some(found)
+    }
+
+    #[cfg(target_os = "macos")]
+    // mem_guard.py: def _tree_libproc(self)
+    fn tree_libproc(&self) -> Option<Tree> {
+        use agiw_posix_sys::libproc;
+        let mut rows = Tree::new();
+        for pid in libproc::pids()?.into_iter().take(50_000) {
+            if let Ok(Some(info)) = libproc::short(pid) {
+                rows.insert(pid.into(), (info.ppid.into(), info.uid.into()));
+            }
+        }
+        rows.contains_key(&self.pid).then_some(rows)
+    }
+
     // mem_guard.py: def tree(self)
     pub fn tree(&self) -> Option<Tree> {
+        if let Some(processes) = &self.processes {
+            return (processes.tree)();
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(rows) = self.tree_libproc() {
+            return Some(rows);
+        }
         match ps(&["-axo", "pid=,ppid=,uid="]) {
             crate::process::Outcome::Exited {
                 code: Some(0),
@@ -884,7 +1016,11 @@ impl Registry {
         let Ok(pid) = i32::try_from(pid) else {
             return "failed";
         };
-        match agiw_posix_sys::kill(pid, sig) {
+        let result = match &self.processes {
+            Some(processes) => (processes.kill)(pid, sig),
+            None => agiw_posix_sys::kill(pid, sig),
+        };
+        match result {
             Ok(()) => "sent",
             Err(error) if error.raw_os_error() == Some(3) => "gone",
             Err(_) => "failed",

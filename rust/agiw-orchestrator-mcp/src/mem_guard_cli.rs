@@ -1,9 +1,16 @@
 use crate::argparse::{self, ArgumentParser, Help, Kind, Type};
 use crate::json::{self, Value};
-use crate::mem_guard_common::{clean_text, Error};
+use crate::mem_guard::{
+    self, memory_block, source_note, EXIT_REFUSED, HOOK_MAX, SWAP_CONFIRM_SECONDS,
+};
+use crate::mem_guard_common::{bytes_or_none, clean_text, Error, GIB};
+use crate::mem_guard_hooks::hook_match;
+use crate::mem_guard_policy::{self as policy, admit, classify, Decision, SwapEvidence};
+use crate::mem_guard_probes::LevelFile;
 use crate::mem_guard_registry::Registry;
-use crate::mem_guard_watchdog::job_summary;
-use std::io::Write;
+use crate::mem_guard_watchdog::{job_summary, LiveWatchdog};
+use std::io::{Read, Write};
+use std::path::Path;
 
 const DUMPS: json::Dumps = json::Dumps {
     sort_keys: false,
@@ -222,4 +229,412 @@ pub fn parser() -> ArgumentParser {
         Some("Claude Code PreToolUse hook (reads JSON on stdin)"),
     );
     parser
+}
+
+pub trait Inputs {
+    // mem_guard.py: def cfg(self)
+    fn cfg(&self) -> &Value;
+
+    // mem_guard_probes.py: def read(self, gpu_alloc_bytes=None)
+    fn read(&self, gpu: Option<&Value>) -> Value;
+
+    // mem_guard_probes.py: def consumers(self, models=None, gpu_alloc_bytes=None)
+    fn consumers(&self, gpu: Option<&Value>) -> Vec<Value>;
+
+    // mem_guard.py: def _default_gpu()
+    fn gpu(&self) -> Option<Value>;
+
+    // mem_guard.py: def __init__(self, *, state_root=None, config_path=None, cfg=None, probes=None, registry=None, notifier=None, clock=None, sleep=None, gpu=None, stdin=None, stdout=None, stderr=None)
+    fn sleep(&self, seconds: f64);
+
+    // mem_guard.py: def notifier(self)
+    fn notifier(&self) -> Option<fn(&str, &str)> {
+        None
+    }
+
+    // mem_guard.py: def _cmd_watch(ctx, interval, ticks)
+    fn interrupted(&self) -> bool {
+        false
+    }
+}
+
+// mem_guard.py: def level_file(self)
+pub fn level_file(root: &Path, clock: fn() -> f64, cfg: &Value) -> LevelFile {
+    let age = "level_file_max_age_seconds";
+    let max_age = crate::mem_guard_common::number(cfg.get(age))
+        .unwrap_or_else(|| policy::setting(&policy::default_config(), age));
+    LevelFile::new(
+        root.join("level.json"),
+        max_age,
+        clock,
+        agiw_posix_sys::getuid(),
+    )
+}
+
+impl<O: Write, E: Write> Context<O, E> {
+    // mem_guard.py: def _cmd_admit(ctx, need_gb, kind, wait, label)
+    fn refusal(&self, via: &str, label: &str, decision: &Decision) -> Result<bool, Error> {
+        self.journal(&Value::object(vec![
+            ("type", Value::string("refusal")),
+            ("via", Value::string(via)),
+            ("label", Value::string(label)),
+            ("kind", Value::string(decision.kind)),
+            ("needBytes", Value::integer(decision.need_bytes)),
+            ("level", Value::string(decision.level)),
+            ("reason", Value::string(&decision.reason)),
+        ]))
+    }
+}
+
+// mem_guard.py: def _read_and_publish(ctx, gpu=None)
+fn read_and_publish(
+    inputs: &dyn Inputs,
+    file: &LevelFile,
+    gpu: Option<&Value>,
+) -> Result<Value, Error> {
+    let state = inputs.read(gpu);
+    file.write(&state)?;
+    Ok(state)
+}
+
+// mem_guard.py: def _cmd_status(ctx, as_json)
+pub fn cmd_status<O: Write, E: Write>(
+    ctx: &mut Context<O, E>,
+    inputs: &dyn Inputs,
+    as_json: bool,
+) -> Result<i32, Error> {
+    let gpu = inputs.gpu();
+    let cfg = inputs.cfg();
+    let state = read_and_publish(
+        inputs,
+        &level_file(&ctx.state_root, ctx.clock, cfg),
+        gpu.as_ref(),
+    )?;
+    let (level, _) = classify(&state, Some(cfg), None);
+    let consumers = if level == "ok" {
+        Vec::new()
+    } else {
+        inputs.consumers(state.get("gpuAllocBytes"))
+    };
+    let block = memory_block(
+        &state,
+        Some(cfg),
+        &consumers,
+        &ctx.registry.paused(),
+        None,
+        None,
+        false,
+    );
+    let text = if as_json {
+        if !crate::mem_guard_common::finite(&block) {
+            return Err(Error::ValueError("VALUEERROR"));
+        }
+        json::dumps(
+            &block,
+            json::Dumps {
+                indent: Some(2),
+                ..json::DUMPS_INDENT_1
+            },
+        )
+    } else {
+        mem_guard::status_text(&block)
+    };
+    ctx.out(&text);
+    Ok(mem_guard::status_exit(level))
+}
+
+// mem_guard.py: def _cmd_admit(ctx, need_gb, kind, wait, label)
+pub fn cmd_admit<O: Write, E: Write>(
+    ctx: &mut Context<O, E>,
+    inputs: &dyn Inputs,
+    need_gb: f64,
+    kind: Option<&str>,
+    wait: f64,
+    label: &str,
+) -> Result<i32, Error> {
+    let mut bytes = (need_gb * GIB as f64) as i128;
+    if need_gb > 0.0 && bytes == 0 {
+        bytes = 1;
+    }
+    let need = Value::integer(bytes);
+    let deadline = (ctx.clock)() + wait;
+    let cfg = policy::cfg(Some(inputs.cfg()));
+    let file = level_file(&ctx.state_root, ctx.clock, &cfg);
+    loop {
+        let mut state = read_and_publish(inputs, &file, None)?;
+        let mut decision = admit(&need, kind, &state, Some(&cfg), None);
+        if !decision.allowed && decision.kind == "heavy" && policy::swap_only_tight(&state, &cfg) {
+            let first = state;
+            let first_at = (ctx.clock)();
+            inputs.sleep(SWAP_CONFIRM_SECONDS);
+            state = read_and_publish(inputs, &file, None)?;
+            let last_at = (ctx.clock)();
+            let evidence = SwapEvidence {
+                first: &first,
+                second: &state,
+                window_seconds: last_at - first_at,
+                age_seconds: (ctx.clock)() - last_at,
+            };
+            decision = admit(&need, kind, &state, Some(&cfg), Some(&evidence));
+        }
+        if decision.allowed {
+            ctx.out(&format!(
+                "admitted: {}{}",
+                decision.reason,
+                source_note(&state)
+            ));
+            return Ok(0);
+        }
+        let remaining = deadline - (ctx.clock)();
+        if remaining <= 0.0 {
+            ctx.refusal("admit", label, &decision)?;
+            ctx.out(&format!(
+                "refused: {}{}",
+                decision.reason,
+                source_note(&state)
+            ));
+            return Ok(EXIT_REFUSED);
+        }
+        inputs.sleep(remaining.min(2.0));
+    }
+}
+
+// mem_guard.py: def show(events)
+fn show(stdout: &mut impl Write, events: &[Value]) -> Result<(), Error> {
+    for event in events {
+        let line = crate::mem_guard_common::encode(event, false).map_err(Error::ValueError)?;
+        writeln!(stdout, "{line}")
+            .map_err(|error| crate::mem_guard_common::os_error(&error, None, None))?;
+    }
+    Ok(())
+}
+
+// mem_guard.py: def _cmd_watch(ctx, interval, ticks)
+pub fn cmd_watch<O: Write, E: Write>(
+    mut ctx: Context<O, E>,
+    inputs: &dyn Inputs,
+    interval: f64,
+    ticks: u64,
+) -> Result<i32, Error> {
+    let cfg = inputs.cfg();
+    let file = level_file(&ctx.state_root, ctx.clock, cfg);
+    let mut watchdog = LiveWatchdog::new(ctx.registry, Some(cfg), ctx.clock, inputs.notifier())?;
+    show(&mut ctx.stdout, &watchdog.startup_events)?;
+    let result = (|| {
+        let mut count = 0;
+        while !inputs.interrupted() {
+            let mut state = inputs.read(None);
+            if inputs.interrupted() {
+                break;
+            }
+            file.write(&state)?;
+            let (level, _) = classify(&state, Some(cfg), None);
+            let consumers = if matches!(level, "tight" | "critical") {
+                let gpu = bytes_or_none(inputs.gpu().as_ref()).map(Value::integer);
+                if inputs.interrupted() {
+                    break;
+                }
+                state.set("gpuAllocBytes", gpu.clone().unwrap_or(Value::Null));
+                inputs.consumers(gpu.as_ref())
+            } else {
+                Vec::new()
+            };
+            let block = memory_block(
+                &state,
+                Some(cfg),
+                &consumers,
+                &watchdog.registry.paused(),
+                None,
+                None,
+                false,
+            );
+            if inputs.interrupted() {
+                break;
+            }
+            let events = watchdog.tick_with_consumers(
+                &block,
+                || inputs.consumers(block.get("gpuAllocBytes")),
+                || inputs.interrupted(),
+            );
+            if inputs.interrupted() {
+                break;
+            }
+            show(&mut ctx.stdout, &events)?;
+            count += 1;
+            if ticks != 0 && count >= ticks {
+                break;
+            }
+            inputs.sleep(interval);
+        }
+        Ok(0)
+    })();
+    show(&mut ctx.stdout, &watchdog.close(2.0))?;
+    result
+}
+
+// mem_guard.py: def _cmd_hook(ctx)
+fn hook_io_code(error: std::io::Error) -> &'static str {
+    match error.raw_os_error() {
+        Some(_) => crate::fleet::os_error_code(&error),
+        None => "OSERROR",
+    }
+}
+
+// mem_guard.py: def _read_stdin(stream, limit)
+fn read_stdin(stream: impl Read, limit: usize) -> Result<Vec<u8>, &'static str> {
+    let mut raw = Vec::new();
+    stream
+        .take(limit as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(hook_io_code)?;
+    Ok(raw)
+}
+
+// mem_guard.py: def _cmd_hook(ctx)
+fn check_hook<O: Write, E: Write>(
+    ctx: &mut Context<O, E>,
+    inputs: &dyn Inputs,
+    stdin: impl Read,
+) -> Result<i32, &'static str> {
+    let raw = read_stdin(stdin, HOOK_MAX)?;
+    if inputs.interrupted() {
+        return Err("KEYBOARDINTERRUPT");
+    }
+    let payload = mem_guard::hook_payload(&raw)?;
+    if hook_match(&payload)?.is_none() {
+        return Ok(0);
+    }
+    resume_overdue(ctx, true).map_err(|error| error.code())?;
+    let cfg = inputs.cfg();
+    let state = inputs.read(None);
+    if inputs.interrupted() {
+        return Err("KEYBOARDINTERRUPT");
+    }
+    let _ = level_file(&ctx.state_root, ctx.clock, cfg).write(&state);
+    let Some((decision, what)) = mem_guard::hook_decide(&payload, &state, Some(cfg))? else {
+        return Ok(0);
+    };
+    let gpu = bytes_or_none(inputs.gpu().as_ref()).map(Value::integer);
+    if inputs.interrupted() {
+        return Err("KEYBOARDINTERRUPT");
+    }
+    let consumers = inputs.consumers(gpu.as_ref());
+    if inputs.interrupted() {
+        return Err("KEYBOARDINTERRUPT");
+    }
+    ctx.refusal("hook", &what, &decision)
+        .map_err(|error| error.code())?;
+    writeln!(
+        ctx.stderr,
+        "{}",
+        mem_guard::hook_message(&decision, &what, &consumers)
+    )
+    .map_err(hook_io_code)?;
+    Ok(2)
+}
+
+// mem_guard.py: def _cmd_hook(ctx)
+pub fn cmd_hook<O: Write, E: Write>(
+    ctx: &mut Context<O, E>,
+    inputs: &dyn Inputs,
+    stdin: impl Read,
+) -> i32 {
+    match check_hook(ctx, inputs, stdin) {
+        Ok(code) => code,
+        Err(_) => {
+            let _ = writeln!(
+                ctx.stderr,
+                "mem-guard refused: hook check unavailable; check memory status and retry."
+            );
+            2
+        }
+    }
+}
+
+// mem_guard.py: def main(argv=None, ctx=None)
+pub fn main<O: Write, E: Write>(
+    argv: &[String],
+    mut ctx: Context<O, E>,
+    inputs: &dyn Inputs,
+    stdin: impl Read,
+    columns: Option<&str>,
+) -> i32 {
+    if argv.first().is_some_and(|arg| arg == "hook") {
+        return cmd_hook(&mut ctx, inputs, stdin);
+    }
+    let args = match parser().parse_args(argv, columns) {
+        argparse::Parsed::Namespace(args) => args,
+        argparse::Parsed::Exit {
+            code,
+            stdout,
+            stderr,
+        } => {
+            write!(ctx.stdout, "{stdout}").expect("stdout");
+            write!(ctx.stderr, "{}", crate::python_str::fs_text(&stderr, None)).expect("stderr");
+            return i32::from(code);
+        }
+    };
+    let command = args["command"].as_str().expect("command");
+    if matches!(
+        command,
+        "status" | "admit" | "register" | "unregister" | "resume-overdue"
+    ) {
+        let resumed = resume_overdue(&mut ctx, false).expect("resume overdue");
+        if command == "resume-overdue" {
+            let count = resumed.len();
+            ctx.out(&format!(
+                "resumed {count} overdue paused job{}",
+                if count == 1 { "" } else { "s" }
+            ));
+            return 0;
+        }
+    }
+    let pid = || Value::Integer(args["pid"].as_int().lexeme());
+    let label = || {
+        let text = args["label"].as_str().expect("label");
+        Value::String(crate::python_str::fs_text(text, Some(' ')))
+    };
+    match command {
+        "status" => cmd_status(&mut ctx, inputs, args["json"].as_bool()).expect("status"),
+        "admit" => {
+            let need = args["need_gb"].as_float();
+            let wait = args["wait"].as_float();
+            if !(0.0..=4096.0).contains(&need) || !(0.0..=86400.0).contains(&wait) {
+                writeln!(
+                    ctx.stderr,
+                    "mem-guard: --need-gb must be 0..4096 and --wait 0..86400"
+                )
+                .expect("stderr");
+                return 2;
+            }
+            cmd_admit(
+                &mut ctx,
+                inputs,
+                need,
+                args["kind"].as_str(),
+                wait,
+                &clean_text(Some(&label()), 80),
+            )
+            .expect("admit")
+        }
+        "register" => cmd_register(&mut ctx, &pid(), &label(), args["json"].as_bool()),
+        "unregister" => cmd_unregister(&mut ctx, &pid()),
+        "resume-all" => cmd_resume_all(&mut ctx).expect("resume all"),
+        "watch" => {
+            let interval = args["interval"].as_float();
+            let interval = if interval.is_nan() {
+                0.5
+            } else {
+                interval.clamp(0.5, 3600.0)
+            };
+            let ticks = args["ticks"].as_int();
+            let ticks = if ticks.is_negative() {
+                0
+            } else {
+                ticks.lexeme().parse().unwrap_or(u64::MAX)
+            };
+            cmd_watch(ctx, inputs, interval, ticks).expect("watch")
+        }
+        _ => 2,
+    }
 }

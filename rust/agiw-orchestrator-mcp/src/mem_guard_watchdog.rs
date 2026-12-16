@@ -43,7 +43,16 @@ pub fn job_summary(job: &Value) -> Value {
 
 // mem_guard.py: def _body(self, level, reasons, state)
 pub fn body(level: &str, reasons: &[String], state: &Value) -> String {
-    let consumers = list(state, "consumers");
+    body_with_consumers(level, reasons, state, list(state, "consumers"))
+}
+
+// mem_guard.py: def _body(self, level, reasons, state)
+fn body_with_consumers(
+    level: &str,
+    reasons: &[String],
+    state: &Value,
+    consumers: &[Value],
+) -> String {
     let mut text = format!("Memory is {level}");
     if let Some(reason) = reasons.first() {
         text.push_str(": ");
@@ -115,9 +124,16 @@ impl Watchdog {
 
     // mem_guard.py: def tick(self, state=None)
     pub fn tick(&mut self, now: f64, state: &Value) -> Vec<Value> {
-        let (level, reasons) = classify_with_config(state, &self.cfg, None);
-        let previous = self.level.replace(level);
         let mut events = Vec::new();
+        let sample = self.transition(state, &mut events);
+        self.advance(now, state, sample, &mut events, Vec::new);
+        events
+    }
+
+    // mem_guard.py: def tick(self, state=None)
+    fn transition(&self, state: &Value, events: &mut Vec<Value>) -> (&'static str, Vec<String>) {
+        let (level, reasons) = classify_with_config(state, &self.cfg, None);
+        let previous = self.level;
         if previous != Some(level) {
             events.push(Value::object(vec![
                 ("type", Value::string("level")),
@@ -129,6 +145,19 @@ impl Watchdog {
                 ),
             ]));
         }
+        (level, reasons)
+    }
+
+    // mem_guard.py: def tick(self, state=None)
+    fn advance(
+        &mut self,
+        now: f64,
+        state: &Value,
+        (level, reasons): (&'static str, Vec<String>),
+        events: &mut Vec<Value>,
+        fallback: impl FnOnce() -> Vec<Value>,
+    ) {
+        let previous = self.level.replace(level);
         self.reasons = reasons;
         if level == "critical" {
             self.critical_since.get_or_insert(now);
@@ -144,8 +173,7 @@ impl Watchdog {
         } else {
             self.calm_since = None;
         }
-        self.notifications(level, previous, state, now, &mut events);
-        events
+        self.notifications(level, previous, state, now, events, fallback);
     }
 
     // mem_guard.py: def _notifications(self, level, previous, reasons, state, now, events)
@@ -156,6 +184,7 @@ impl Watchdog {
         state: &Value,
         now: f64,
         events: &mut Vec<Value>,
+        fallback: impl FnOnce() -> Vec<Value>,
     ) {
         let escalated = match level {
             "critical" => previous != Some("critical"),
@@ -169,7 +198,12 @@ impl Watchdog {
                 .is_none_or(|&last| now - last >= setting(&self.cfg, "notify_cooldown_seconds"))
         {
             self.last_notice.insert(level, now);
-            events.push(notice(level, body(level, &self.reasons, state)));
+            let message = if list(state, "consumers").is_empty() {
+                body_with_consumers(level, &self.reasons, state, &fallback())
+            } else {
+                body(level, &self.reasons, state)
+            };
+            events.push(notice(level, message));
         }
         if level == "ok" && !matches!(previous, None | Some("ok")) && self.critical_episode {
             self.critical_episode = false;
@@ -369,8 +403,18 @@ impl LiveWatchdog {
 
     // mem_guard.py: def tick(self, state=None)
     pub fn tick(&mut self, state: &Value) -> Vec<Value> {
+        self.tick_with_consumers(state, Vec::new, || false)
+    }
+
+    // mem_guard.py: def tick(self, state=None)
+    pub(crate) fn tick_with_consumers(
+        &mut self,
+        state: &Value,
+        fallback: impl FnOnce() -> Vec<Value>,
+        interrupted: impl Fn() -> bool,
+    ) -> Vec<Value> {
         let mut events = Vec::new();
-        let _ = self.tick_into(state, &mut events);
+        let _ = self.tick_into(state, &mut events, fallback, interrupted);
         events
     }
 
@@ -379,15 +423,24 @@ impl LiveWatchdog {
         &mut self,
         state: &Value,
         events: &mut Vec<Value>,
+        fallback: impl FnOnce() -> Vec<Value>,
+        interrupted: impl Fn() -> bool,
     ) -> Result<(), crate::mem_guard_common::Error> {
         let now = (self.clock)();
-        for event in self.core.tick(now, state) {
-            events.push(event.clone());
-            if event.get("type") == Some(&Value::string("level")) {
-                self.log(&event)?;
-            } else {
-                self.notify(&event);
+        let sample = self.core.transition(state, events);
+        if let Some(event) = events.first() {
+            self.log(event)?;
+        }
+        let notices = events.len();
+        self.core.advance(now, state, sample, events, fallback);
+        for event in &events[notices..] {
+            if interrupted() {
+                return Ok(());
             }
+            self.notify(event);
+        }
+        if interrupted() {
+            return Ok(());
         }
         self.relief(now, events)
     }

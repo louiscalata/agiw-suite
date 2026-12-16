@@ -148,9 +148,17 @@ struct Scanner<'a> {
     index: usize,
     grammar: Grammar,
     refusal: &'static str,
+    reason: &'static str,
 }
 
 impl Scanner<'_> {
+    // CPython 3.13, Lib/json/decoder.py: def __init__(self, msg, doc, pos)
+    fn invalid<T>(&mut self, reason: &'static str, position: usize) -> Option<T> {
+        self.reason = reason;
+        self.index = position;
+        None
+    }
+
     // CPython 3.13, Lib/json/decoder.py: WHITESPACE = re.compile(r'[ \t\n\r]*', FLAGS)
     fn skip_whitespace(&mut self) {
         while self.index < self.chars.len()
@@ -182,6 +190,7 @@ impl Scanner<'_> {
             '{' | '[' => {
                 if depth >= DEPTH_LIMIT {
                     self.refusal = "RECURSIONERROR";
+                    self.reason = if current == '[' { "array" } else { "object" };
                     return None;
                 }
                 self.index += 1;
@@ -215,6 +224,7 @@ impl Scanner<'_> {
             self.index += 1;
         }
         if !digit(self, self.index) {
+            self.index = start;
             return None;
         }
         if self.chars[self.index] == '0' {
@@ -266,14 +276,19 @@ impl Scanner<'_> {
 
     // CPython 3.13, Modules/_json.c: static PyObject *scanstring_unicode(PyObject *pystr, Py_ssize_t end, int strict, Py_ssize_t *next_end_ptr)
     fn string(&mut self) -> Option<String> {
+        let start = self.index - 1;
         let mut answer = String::new();
         loop {
-            let current = *self.chars.get(self.index)?;
+            let Some(&current) = self.chars.get(self.index) else {
+                return self.invalid("Unterminated string starting at", start);
+            };
             self.index += 1;
             match current {
                 '"' => return Some(answer),
                 '\\' => {
-                    let escape = *self.chars.get(self.index)?;
+                    let Some(&escape) = self.chars.get(self.index) else {
+                        return self.invalid("Unterminated string starting at", start);
+                    };
                     self.index += 1;
                     match escape {
                         '"' => answer.push('"'),
@@ -284,11 +299,16 @@ impl Scanner<'_> {
                         'n' => answer.push('\n'),
                         'r' => answer.push('\r'),
                         't' => answer.push('\t'),
-                        'u' => answer.push(self.unicode_escape()?),
-                        _ => return None,
+                        'u' => match self.unicode_escape() {
+                            Some(c) => answer.push(c),
+                            None => return self.invalid(r"Invalid \uXXXX escape", self.index - 1),
+                        },
+                        _ => return self.invalid(r"Invalid \escape", self.index - 2),
                     }
                 }
-                c if (c as u32) < 0x20 => return None,
+                c if (c as u32) < 0x20 => {
+                    return self.invalid("Invalid control character at", self.index - 1)
+                }
                 c => answer.push(c),
             }
         }
@@ -338,13 +358,16 @@ impl Scanner<'_> {
         }
         loop {
             if self.chars.get(self.index) != Some(&'"') {
-                return None;
+                return self.invalid(
+                    "Expecting property name enclosed in double quotes",
+                    self.index,
+                );
             }
             self.index += 1;
             let key = self.string()?;
             self.skip_whitespace();
             if self.chars.get(self.index) != Some(&':') {
-                return None;
+                return self.invalid("Expecting ':' delimiter", self.index);
             }
             self.index += 1;
             self.skip_whitespace();
@@ -361,10 +384,14 @@ impl Scanner<'_> {
                     break;
                 }
                 Some(',') => {
+                    let comma = self.index;
                     self.index += 1;
                     self.skip_whitespace();
+                    if self.chars.get(self.index) == Some(&'}') {
+                        return self.invalid("Illegal trailing comma before end of object", comma);
+                    }
                 }
-                _ => return None,
+                _ => return self.invalid("Expecting ',' delimiter", self.index),
             }
         }
         if self.grammar.unique_keys && pairs.len() != count {
@@ -391,10 +418,14 @@ impl Scanner<'_> {
                     return Some(Value::Array(items));
                 }
                 Some(',') => {
+                    let comma = self.index;
                     self.index += 1;
                     self.skip_whitespace();
+                    if self.chars.get(self.index) == Some(&']') {
+                        return self.invalid("Illegal trailing comma before end of array", comma);
+                    }
                 }
-                _ => return None,
+                _ => return self.invalid("Expecting ',' delimiter", self.index),
             }
         }
     }
@@ -412,20 +443,49 @@ pub fn loads(text: &str, grammar: Grammar) -> Parsed {
 
 // CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
 pub(crate) fn decode(text: &str, grammar: Grammar) -> Result<Value, &'static str> {
+    decode_at(text, grammar).map_err(|(code, _, _)| code)
+}
+
+// CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
+fn decode_at(text: &str, grammar: Grammar) -> Result<Value, (&'static str, &'static str, usize)> {
     let chars: Vec<char> = text.chars().collect();
     let mut scanner = Scanner {
         chars: &chars,
         index: 0,
         grammar,
         refusal: "JSONDECODEERROR",
+        reason: "Expecting value",
     };
     scanner.skip_whitespace();
-    let value = scanner.value(0).ok_or(scanner.refusal)?;
+    let value = scanner
+        .value(0)
+        .ok_or((scanner.refusal, scanner.reason, scanner.index))?;
     scanner.skip_whitespace();
     if scanner.index != chars.len() {
-        return Err("JSONDECODEERROR");
+        return Err(("JSONDECODEERROR", "Extra data", scanner.index));
     }
     Ok(value)
+}
+
+// CPython 3.13, Lib/json/decoder.py: def __init__(self, msg, doc, pos)
+pub(crate) fn loads_with_message(text: &str) -> Result<Value, String> {
+    decode_at(text, LOADS).map_err(|(code, reason, at)| {
+        let prefix: String = text.chars().take(at).collect();
+        match code {
+            "VALUEERROR" => {
+                let count = prefix.chars().rev().take_while(char::is_ascii_digit).count();
+                format!("Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion: value has {count} digits; use sys.set_int_max_str_digits() to increase the limit")
+            }
+            "RECURSIONERROR" => format!("maximum recursion depth exceeded while decoding a JSON {reason} from a unicode string"),
+            "JSONDECODEERROR" => {
+                let reason = if text.starts_with('\u{feff}') { "Unexpected UTF-8 BOM (decode using utf-8-sig)" } else { reason };
+                let line = prefix.matches('\n').count()+1;
+                let col = prefix.chars().rev().take_while(|c| *c != '\n').count()+1;
+                format!("{reason}: line {line} column {col} (char {at})")
+            }
+            _ => panic!("unexpected JSON refusal {code}"),
+        }
+    })
 }
 
 // David M. Gay, Correctly Rounded Binary-Decimal and Decimal-Binary Conversions (1990): exact decimal expansion of a finite double

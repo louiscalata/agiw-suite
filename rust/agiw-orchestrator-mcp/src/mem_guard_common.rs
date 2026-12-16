@@ -1,5 +1,6 @@
 use crate::json::{self, Parsed, Value};
 use std::fmt::Write;
+use std::path::Path;
 
 pub const GIB: i128 = 1 << 30;
 pub const PID_MAX: i128 = (1 << 31) - 1;
@@ -111,7 +112,7 @@ pub fn read_small_json(
 }
 
 // mem_guard_common.py: def _dumps(obj)
-fn finite(obj: &Value) -> bool {
+pub(crate) fn finite(obj: &Value) -> bool {
     match obj {
         Value::Float(v) => v.is_finite(),
         Value::Array(items) => items.iter().all(finite),
@@ -332,21 +333,26 @@ const PRINTABLE_15_1: &[u32] = &[
 ];
 
 // CPython 3.13, Lib/posixpath.py: def split(p)
-fn split(path: &str) -> (&str, &str) {
-    let at = path.rfind('/').map_or(0, |index| index + 1);
-    let (head, tail) = path.split_at(at);
-    let trimmed = head.trim_end_matches('/');
-    (if trimmed.is_empty() { head } else { trimmed }, tail)
+fn split(path: &Path) -> (&Path, &std::ffi::OsStr) {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    let at = bytes.iter().rposition(|b| *b == b'/').map_or(0, |i| i + 1);
+    let (head, tail) = bytes.split_at(at);
+    let end = head.iter().rposition(|b| *b != b'/').map_or(at, |i| i + 1);
+    (
+        Path::new(std::ffi::OsStr::from_bytes(&head[..end])),
+        std::ffi::OsStr::from_bytes(tail),
+    )
 }
 
 // CPython 3.13, Lib/os.py: def makedirs(name, mode=0o777, exist_ok=False)
-fn makedirs(name: &str, mode: u32) -> Result<(), Error> {
+fn makedirs(name: &Path, mode: u32) -> Result<(), Error> {
     use std::os::unix::fs::DirBuilderExt;
     let (mut head, mut tail) = split(name);
     if tail.is_empty() {
         (head, tail) = split(head);
     }
-    if !head.is_empty() && !tail.is_empty() && !std::path::Path::new(head).exists() {
+    if !head.as_os_str().is_empty() && !tail.is_empty() && !head.exists() {
         match makedirs(head, 0o777) {
             Err(error) if error.code() != "FILEEXISTSERROR" => return Err(error),
             _ => {}
@@ -356,9 +362,7 @@ fn makedirs(name: &str, mode: u32) -> Result<(), Error> {
         }
     }
     match std::fs::DirBuilder::new().mode(mode).create(name) {
-        Err(error) if !std::path::Path::new(name).is_dir() => {
-            Err(os_error(&error, Some(crate::python_str::repr(name)), None))
-        }
+        Err(error) if !name.is_dir() => Err(os_error(&error, Some(filename(name)), None)),
         _ => Ok(()),
     }
 }
@@ -366,13 +370,13 @@ fn makedirs(name: &str, mode: u32) -> Result<(), Error> {
 // mem_guard_common.py: def _ensure_private_dir(path, uid=None)
 pub fn ensure_private_dir(path: &std::path::Path, uid: u32) -> Result<(), Error> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let text = path.to_str().expect("UTF-8 state path");
     let shown = || Some(filename(path));
-    makedirs(text, 0o700)?;
+    makedirs(path, 0o700)?;
     let info = std::fs::symlink_metadata(path).map_err(|error| os_error(&error, shown(), None))?;
     match private_dir_mode(info.is_dir(), info.uid(), uid, info.mode()) {
         Err(_) => Err(Error::RegistryError(format!(
-            "{text} is not a private directory owned by you"
+            "{} is not a private directory owned by you",
+            crate::python_str::fs_text(&crate::python_str::fsdecode(path.as_os_str()), None)
         ))),
         Ok(Some(mode)) => std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
             .map_err(|error| os_error(&error, shown(), None)),
@@ -535,5 +539,5 @@ pub fn os_error(
 
 // CPython 3.13, Modules/posixmodule.c: static PyObject * path_error(path_t *path)
 pub fn filename(path: &std::path::Path) -> String {
-    crate::python_str::repr(path.to_str().expect("UTF-8 state path"))
+    crate::python_str::fs_repr(&crate::python_str::fsdecode(path.as_os_str()))
 }

@@ -1,5 +1,7 @@
 use crate::py_int::PyInt;
-use crate::python_str::{decimal_value, float_from_str, int_digits, int_from_str, repr, strip};
+use crate::python_str::{
+    decimal_value, float_from_str, fs_repr as repr, int_digits, int_from_str, strip,
+};
 use crate::textwrap;
 use std::collections::BTreeMap;
 

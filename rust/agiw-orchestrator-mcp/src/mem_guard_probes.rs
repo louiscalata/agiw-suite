@@ -594,20 +594,14 @@ pub struct ProbeOptions {
     pub memory_pressure: bool,
 }
 
-// mem_guard.py: def _run(runner, args, timeout, env=None)
-fn run_command(args: &[&str], timeout: Duration, env: Option<&[(&str, &str)]>) -> Outcome {
-    match env {
-        Some(pairs) => crate::process::run_with_env(args, None, pairs.iter().copied(), timeout),
-        None => crate::process::run_with_env(args, None, std::env::vars_os(), timeout),
-    }
-}
-
 impl Default for ProbeOptions {
     // mem_guard_probes.py: def __init__(self, *, sysctl=None, runner=None, statvfs=None, clock=None, wall=None, vm_path=VM_PATH, background=False, level_file=None, memory_pressure=False)
     fn default() -> Self {
         static START: OnceLock<Instant> = OnceLock::new();
         Self {
-            runner: Box::new(run_command),
+            runner: Box::new(|args, timeout, env| {
+                crate::process::run_interruptible(args, timeout, env)
+            }),
             sysctl: Box::new(agiw_posix_sys::sysctl_by_name),
             statvfs: Box::new(agiw_posix_sys::statvfs_available),
             clock: Box::new(|| START.get_or_init(Instant::now).elapsed().as_secs_f64()),
