@@ -62,6 +62,8 @@ DEFAULT_REPOS = [
     "louiscalata/agiw-suite",
     "louiscalata/agiw-mcp",
 ]
+REPO_COMPARE_SCHEMA = "agiw.repo-compare.v1"
+MAX_REPO_STATUS_BYTES = 4 * 1024 * 1024
 ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[a-z0-9-]{1,40}-[0-9a-f]{6}$")
 
 
@@ -239,6 +241,19 @@ class Orchestrator:
                 },
                 "annotations": {
                     "readOnlyHint": False,
+                    "destructiveHint": False,
+                    "openWorldHint": False,
+                },
+            },
+            {
+                "name": "repo_status",
+                "title": "Repository status",
+                "description": (
+                    "Use this when you need local commits, branches and uncommitted work on each Mac compared with GitHub."
+                ),
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+                "annotations": {
+                    "readOnlyHint": True,
                     "destructiveHint": False,
                     "openWorldHint": False,
                 },
@@ -675,6 +690,23 @@ class Orchestrator:
             return {"id": identifier, "status": "queued"}
         return {"id": identifier, "status": "unknown"}
 
+    def repo_status(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        path = Path.home() / ".local" / "state" / "agiw" / "repos-compare.json"
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            raise PoolRefused("REPO_STATUS_UNAVAILABLE") from None
+        if len(raw) > MAX_REPO_STATUS_BYTES:
+            raise PoolRefused("REPO_STATUS_TOO_LARGE")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise PoolRefused("REPO_STATUS_INVALID") from None
+        data = _safe_json_loads(text)
+        if not isinstance(data, dict) or data.get("schema") != REPO_COMPARE_SCHEMA:
+            raise PoolRefused("REPO_STATUS_INVALID")
+        return data
+
     def call_tool(self, name: str, arguments: Any) -> dict[str, Any]:
         if not isinstance(arguments, dict):
             return self._tool_error("ARGUMENTS_INVALID")
@@ -683,6 +715,7 @@ class Orchestrator:
             "plan": {"request", "project", "model"},
             "queue_task": {"title", "brief", "project", "lane_hint"},
             "task_result": {"id"},
+            "repo_status": set(),
         }
         if name not in allowed:
             return self._tool_error("TOOL_NOT_FOUND")
@@ -725,7 +758,8 @@ def dispatch(orchestrator: Orchestrator, request: Any) -> dict[str, Any] | None:
             "serverInfo": {"name": "agiw-orchestrator", "version": "0.1.0"},
             "instructions": (
                 "Use status to inspect the front desk, plan to draft a brief, queue_task to queue a "
-                "brief, and task_result to inspect queued or completed work. This server never executes tasks."
+                "brief, task_result to inspect queued or completed work, and repo_status to compare "
+                "repositories across Macs. This server never executes tasks."
             ),
         }
     elif method == "ping":

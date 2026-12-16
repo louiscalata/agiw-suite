@@ -169,18 +169,40 @@ class InspectTests(GitConfigIsolation):
         repo = make_repo(self.tmp / "r")
         git(repo, "remote", "add", "origin", "https://user:secret@github.com/louis/r.git")
         calls = []
+        real = rs._git
 
         def fake(path, args, timeout=rs.GIT_TIMEOUT):
             calls.append(list(args))
-            return None
+            return None if args[0] == "fetch" else real(path, args, timeout)
 
+        fetched: set[str] = set()
         with mock.patch.object(rs, "_git", fake):
-            self.assertEqual(rs.fetch(repo, "louis/r"), "failed")
-        self.assertEqual(calls, [["fetch", "--prune", "--quiet", "origin"]])
+            self.assertEqual(rs.fetch(repo, "louis/r", fetched), "failed")
+            self.assertEqual(rs.fetch(repo, "louis/r", fetched), "shared")
+        self.assertEqual(calls.count(["fetch", "--prune", "--quiet", "origin"]), 1)
+        self.assertEqual(fetched, {str((repo / ".git").resolve())})
         info = rs.inspect(repo, do_fetch=False)
         self.assertEqual(info["origin"], "https://github.com/louis/r.git")
         self.assertEqual(info["github"], "louis/r")
         self.assertNotIn("secret", json.dumps(info))
+
+    def test_worktrees_share_one_fetch(self) -> None:
+        repo = make_repo(self.tmp / "src" / "r")
+        git(repo, "remote", "add", "origin", "git@github.com:louis/r.git")
+        git(repo, "worktree", "add", "-q", str(self.tmp / "src" / "w"), "-b", "w")
+        fetches = []
+        real = rs._git
+
+        def fake(path, args, timeout=rs.GIT_TIMEOUT):
+            if args[0] == "fetch":
+                fetches.append(Path(path).name)
+                return ""
+            return real(path, args, timeout)
+
+        with mock.patch.object(rs, "_git", fake):
+            data = rs.snapshot([self.tmp / "src"], "m", do_fetch=True, now=1)
+        self.assertEqual([repo["fetch"] for repo in data["repos"]], ["ok", "shared"])
+        self.assertEqual(fetches, ["r"])
 
     def test_git_environment_never_prompts(self) -> None:
         environment = rs._git_env()
@@ -281,6 +303,71 @@ class CompareTests(unittest.TestCase):
         result = rs.compare([{"machine": "m", "generated_at": 1, "repos": [row]}], now=1)
         self.assertEqual(result["needs_attention"][0]["attention"], ["upstream_gone"])
         self.assertIsNone(result["repos"][0]["dirty_files"])
+
+
+def peer_snapshot(machine: str, heads: str = "1") -> dict:
+    return {
+        "schema": rs.SCHEMA,
+        "machine": machine,
+        "generated_at": 50,
+        "truncated": False,
+        "repos": [repo_row("l/a", [branch("main", heads)])],
+    }
+
+
+class SyncTests(GitConfigIsolation):
+    def test_sync_writes_snapshot_and_compare_with_peers(self) -> None:
+        make_repo(self.tmp / "src" / "r")
+        state = self.tmp / "state"
+        state.mkdir()
+        (state / "repos-peer-mini.json").write_text(json.dumps(peer_snapshot("mini")))
+        (state / "repos-peer-mbp.json").write_text(json.dumps(peer_snapshot("mbp")))
+        (state / "repos-peer-bad.json").write_text("{")
+        merged = rs.sync(state, [self.tmp / "src"], "mbp", do_fetch=False)
+        self.assertEqual(sorted(merged["machines"]), ["mbp", "mini"])
+        self.assertEqual(rs.load(state / "repos.json")["machine"], "mbp")
+        self.assertEqual(json.loads((state / "repos-compare.json").read_text()), merged)
+        self.assertEqual(stat.S_IMODE((state / "repos-compare.json").stat().st_mode), 0o600)
+
+    def test_accept_peer_validates_and_names_the_file_by_machine(self) -> None:
+        state = self.tmp / "state"
+        self.assertEqual(rs.accept_peer(state, json.dumps(peer_snapshot("mbp")).encode()), "mbp")
+        self.assertEqual(rs.load(state / "repos-peer-mbp.json"), peer_snapshot("mbp"))
+        refused = [
+            b"\xff",
+            b"{",
+            b"[" * 100000,
+            json.dumps(peer_snapshot("../etc")).encode(),
+            json.dumps(peer_snapshot("a" * 41)).encode(),
+            json.dumps({**peer_snapshot("x"), "schema": rs.COMPARE_SCHEMA}).encode(),
+            json.dumps({**peer_snapshot("x"), "generated_at": "1"}).encode(),
+            json.dumps({**peer_snapshot("x"), "repos": {}}).encode(),
+        ]
+        for raw in refused:
+            with self.subTest(raw=raw[:30]):
+                self.assertIsNone(rs.accept_peer(state, raw))
+        with mock.patch.object(rs, "MAX_SNAPSHOT_BYTES", 10):
+            self.assertIsNone(rs.accept_peer(state, json.dumps(peer_snapshot("y")).encode()))
+        self.assertEqual(sorted(os.listdir(state)), ["repos-peer-mbp.json"])
+
+    def test_main_sync_and_accept_peer(self) -> None:
+        make_repo(self.tmp / "src" / "r")
+        state = self.tmp / "state"
+        stdin = mock.Mock()
+        stdin.buffer.read.return_value = json.dumps(peer_snapshot("mini")).encode()
+        with mock.patch.object(sys, "stdin", stdin):
+            self.assertEqual(rs.main(["accept-peer", "--state", str(state)], "darwin"), 0)
+        stdin.buffer.read.assert_called_once_with(rs.MAX_SNAPSHOT_BYTES + 1)
+        code = rs.main(["sync", "--root", str(self.tmp / "src"), "--machine", "mbp", "--state", str(state)], "darwin")
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(json.loads((state / "repos-compare.json").read_text())["machines"]), ["mbp", "mini"])
+        stdin.buffer.read.return_value = b"{"
+        with mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stderr") as err:
+            self.assertEqual(rs.main(["accept-peer", "--state", str(state)], "darwin"), 2)
+        err.write.assert_called_once_with("SNAPSHOT_INVALID\n")
+        with mock.patch.object(sys, "stderr") as err:
+            self.assertEqual(rs.main(["sync", "--root", "x", "--machine", "a/b", "--state", str(state)], "darwin"), 2)
+        err.write.assert_called_once_with("MACHINE_INVALID\n")
 
 
 class MainTests(GitConfigIsolation):

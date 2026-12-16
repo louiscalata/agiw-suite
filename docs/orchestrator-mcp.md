@@ -12,6 +12,7 @@ briefs as files. It never runs code, pushes, merges or changes a machine.
 | `plan` | Turns a request (up to 4,000 characters) for Nisi, Jaryo, OPOS or AGIW Suite into a JSON task brief. Supply the project with every request. |
 | `queue_task` | Writes a brief to `~/pending-review/dot-orchestrator/inbox/<id>.json` (mode 0600). Queue only. |
 | `task_result` | Lists recent tasks, or reads `results/<id>.json` or `results/<id>.md` for one id. |
+| `repo_status` | Returns `~/.local/state/agiw/repos-compare.json` (schema `agiw.repo-compare.v1`, at most 4 MiB): git working copies on each Mac, unpushed and uncommitted work, and branch heads that differ between Macs. `python3 -m agiw.repo_status` writes it; this tool never runs git. A missing, oversized or invalid file is `REPO_STATUS_UNAVAILABLE`, `REPO_STATUS_TOO_LARGE` or `REPO_STATUS_INVALID`. |
 
 ## Model calls
 

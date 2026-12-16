@@ -110,7 +110,44 @@ class OrchestratorMcpTestCase(unittest.TestCase):
         responses = [json.loads(line) for line in output_stream.getvalue().splitlines()]
         self.assertEqual(responses[0]["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual(responses[1]["result"]["tools"][0]["name"], "status")
-        self.assertEqual(len(responses[1]["result"]["tools"]), 4)
+        self.assertEqual(len(responses[1]["result"]["tools"]), 5)
+
+    def repo_status_call(self, content: bytes | None) -> dict:
+        home = Path(self.temporary_directory.name) / "home"
+        target = home / ".local" / "state" / "agiw" / "repos-compare.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if content is not None:
+            target.write_bytes(content)
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            return om.Orchestrator(self.config()).call_tool("repo_status", {})
+
+    def test_repo_status_returns_the_compare_snapshot(self) -> None:
+        snapshot = {"schema": om.REPO_COMPARE_SCHEMA, "machines": {"mbp": {"age_seconds": 3}}, "repos": []}
+        result = self.repo_status_call(json.dumps(snapshot).encode())
+        self.assertFalse(result["isError"])
+        self.assertEqual(result["structuredContent"], snapshot)
+
+    def test_repo_status_refusals_are_named(self) -> None:
+        cases = [
+            (None, "REPO_STATUS_UNAVAILABLE"),
+            (b"\xff", "REPO_STATUS_INVALID"),
+            (b"[]", "REPO_STATUS_INVALID"),
+            (b'{"schema": "agiw.repo-status.v1"}', "REPO_STATUS_INVALID"),
+            (b'{"schema": "agiw.repo-compare.v1", "n": ' + b"9" * 4301 + b"}", "REPO_STATUS_INVALID"),
+            (b"[" * 200000 + b"]" * 200000, "RECURSIONERROR"),
+            (b'{"schema":"' + b"a" * om.MAX_REPO_STATUS_BYTES + b'"}', "REPO_STATUS_TOO_LARGE"),
+        ]
+        for content, code in cases:
+            with self.subTest(code=code, head=(content or b"")[:20]):
+                result = self.repo_status_call(content)
+                self.assertTrue(result["isError"])
+                self.assertEqual(result["structuredContent"], {"code": code})
+                path = Path(self.temporary_directory.name) / "home/.local/state/agiw/repos-compare.json"
+                path.unlink(missing_ok=True)
+
+    def test_repo_status_takes_no_arguments(self) -> None:
+        result = om.Orchestrator(self.config()).call_tool("repo_status", {"x": 1})
+        self.assertEqual(result["structuredContent"], {"code": "ARGUMENTS_INVALID"})
 
     def test_plan_invokes_free_pool_and_writes_private_receipt(self) -> None:
         script = self.write_free_pool_script()
@@ -491,7 +528,7 @@ class HttpServerTestCase(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         names = [tool["name"] for tool in json.loads(body)["result"]["tools"]]
-        self.assertEqual(names, ["status", "plan", "queue_task", "task_result"])
+        self.assertEqual(names, ["status", "plan", "queue_task", "repo_status", "task_result"])
 
         status, _body = self.request(
             self.url,

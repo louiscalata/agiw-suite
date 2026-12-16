@@ -5,7 +5,8 @@ pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-0
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
 pub const INSTRUCTIONS: &str =
     "Use status to inspect the front desk, plan to draft a brief, queue_task to queue a \
-brief, and task_result to inspect queued or completed work. This server never executes tasks.";
+brief, task_result to inspect queued or completed work, and repo_status to compare \
+repositories across Macs. This server never executes tasks.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply {

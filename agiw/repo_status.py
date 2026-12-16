@@ -14,7 +14,11 @@ from typing import Any
 
 SCHEMA = "agiw.repo-status.v1"
 COMPARE_SCHEMA = "agiw.repo-compare.v1"
-DEFAULT_OUT = Path.home() / ".local" / "state" / "agiw" / "repos.json"
+DEFAULT_STATE = Path.home() / ".local" / "state" / "agiw"
+DEFAULT_OUT = DEFAULT_STATE / "repos.json"
+COMPARE_NAME = "repos-compare.json"
+PEER_PREFIX = "repos-peer-"
+MACHINE_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 SKIPPED_DIRS = frozenset({"Library", "node_modules", "Applications", "Pictures", "Music", "Movies"})
 MAX_DEPTH = 4
 MAX_REPOS = 1000
@@ -154,13 +158,18 @@ def _last_commit(path: Path) -> dict[str, Any] | None:
     return {"sha": parts[0], "time": int(parts[1])}
 
 
-def fetch(path: Path, slug: str | None) -> str:
+def fetch(path: Path, slug: str | None, fetched: set[str]) -> str:
     if slug is None:
         return "skipped"
+    common = _git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    key = common.strip() if common else str(path)
+    if key in fetched:
+        return "shared"
+    fetched.add(key)
     return "ok" if _git(path, ["fetch", "--prune", "--quiet", "origin"], FETCH_TIMEOUT) is not None else "failed"
 
 
-def inspect(path: Path, do_fetch: bool) -> dict[str, Any]:
+def inspect(path: Path, do_fetch: bool, fetched: set[str] | None = None) -> dict[str, Any]:
     origin = _git(path, ["remote", "get-url", "origin"])
     url = clean_url(origin) if origin else None
     slug = github_slug(url)
@@ -170,7 +179,7 @@ def inspect(path: Path, do_fetch: bool) -> dict[str, Any]:
         "path": str(path),
         "origin": url,
         "github": slug,
-        "fetch": fetch(path, slug) if do_fetch else "not_run",
+        "fetch": fetch(path, slug, set() if fetched is None else fetched) if do_fetch else "not_run",
         "branch": None if branch == "HEAD" else branch,
         "detached": branch == "HEAD",
         "dirty_files": _dirty_count(path),
@@ -181,6 +190,7 @@ def inspect(path: Path, do_fetch: bool) -> dict[str, Any]:
 
 def snapshot(roots: Sequence[Path], machine: str, do_fetch: bool, now: float | None = None) -> dict[str, Any]:
     found = discover(roots, limit=MAX_REPOS + 1)
+    fetched: set[str] = set()
     return {
         "schema": SCHEMA,
         "machine": machine,
@@ -188,7 +198,7 @@ def snapshot(roots: Sequence[Path], machine: str, do_fetch: bool, now: float | N
         "fetch": do_fetch,
         "roots": [str(root) for root in roots],
         "truncated": len(found) > MAX_REPOS,
-        "repos": [inspect(path, do_fetch) for path in found[:MAX_REPOS]],
+        "repos": [inspect(path, do_fetch, fetched) for path in found[:MAX_REPOS]],
     }
 
 
@@ -285,6 +295,43 @@ def compare(snapshots: Sequence[dict[str, Any]], now: float | None = None) -> di
     }
 
 
+def peers(state: Path, machine: str) -> list[dict[str, Any]]:
+    found = []
+    for path in sorted(state.glob(PEER_PREFIX + "*.json")):
+        data = load(path)
+        if data is not None and data["machine"] != machine:
+            found.append(data)
+    return found
+
+
+def sync(state: Path, roots: Sequence[Path], machine: str, do_fetch: bool) -> dict[str, Any]:
+    local = snapshot(roots, machine, do_fetch)
+    write_atomic(state / DEFAULT_OUT.name, local)
+    merged = compare([local, *peers(state, machine)])
+    write_atomic(state / COMPARE_NAME, merged)
+    return merged
+
+
+def accept_peer(state: Path, raw: bytes) -> str | None:
+    if len(raw) > MAX_SNAPSHOT_BYTES:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA or not isinstance(data.get("repos"), list):
+        return None
+    machine = data.get("machine")
+    if (
+        not isinstance(machine, str)
+        or not MACHINE_RE.fullmatch(machine)
+        or not isinstance(data.get("generated_at"), int)
+    ):
+        return None
+    write_atomic(state / f"{PEER_PREFIX}{machine}.json", data)
+    return machine
+
+
 def open_in_fork(path: Path) -> int:
     if not (path / ".git").exists():
         return 2
@@ -299,6 +346,13 @@ def _parser() -> argparse.ArgumentParser:
     scan.add_argument("--machine", required=True)
     scan.add_argument("--fetch", action="store_true")
     scan.add_argument("--out", default=str(DEFAULT_OUT))
+    together = commands.add_parser("sync")
+    together.add_argument("--root", action="append", required=True)
+    together.add_argument("--machine", required=True)
+    together.add_argument("--fetch", action="store_true")
+    together.add_argument("--state", default=str(DEFAULT_STATE))
+    peer = commands.add_parser("accept-peer")
+    peer.add_argument("--state", default=str(DEFAULT_STATE))
     show = commands.add_parser("compare")
     show.add_argument("snapshot", nargs="+")
     fork = commands.add_parser("open")
@@ -314,6 +368,18 @@ def main(argv: Sequence[str] | None = None, platform: str = sys.platform) -> int
     if args.command == "scan":
         roots = [Path(root).expanduser() for root in args.root]
         write_atomic(Path(args.out).expanduser(), snapshot(roots, args.machine, args.fetch))
+        return 0
+    if args.command == "sync":
+        if not MACHINE_RE.fullmatch(args.machine):
+            sys.stderr.write("MACHINE_INVALID\n")
+            return 2
+        roots = [Path(root).expanduser() for root in args.root]
+        sync(Path(args.state).expanduser(), roots, args.machine, args.fetch)
+        return 0
+    if args.command == "accept-peer":
+        if accept_peer(Path(args.state).expanduser(), sys.stdin.buffer.read(MAX_SNAPSHOT_BYTES + 1)) is None:
+            sys.stderr.write("SNAPSHOT_INVALID\n")
+            return 2
         return 0
     if args.command == "compare":
         loaded = [load(Path(item).expanduser()) for item in args.snapshot]

@@ -36,11 +36,14 @@ pub const DEFAULT_REPOS: [&str; 5] = [
 pub const PYTHON: &str = "python3";
 pub const INBOX_LIMIT: usize = 200;
 pub const GITHUB_CACHE_SECONDS: u64 = 60;
+pub const REPO_COMPARE_SCHEMA: &str = "agiw.repo-compare.v1";
+pub const MAX_REPO_STATUS_BYTES: usize = 4 * 1024 * 1024;
 
 const TOOL_SCHEMAS: &str = r#"[
 {"name":"status","title":"Orchestrator status","description":"Use this when you need queue, lane, machine, or pull request status.","inputSchema":{"type":"object","properties":{"include_github":{"type":"boolean","default":true}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}},
 {"name":"plan","title":"Draft task brief","description":"Use this when you need a reviewed task brief before queueing work.","inputSchema":{"type":"object","properties":{"request":{"type":"string"},"project":{"type":"string","enum":["nisi","jaryo","opos","agiw-suite"]},"model":{"type":"string","enum":["terra","luna","mini"]}},"required":["request","project"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true}},
 {"name":"queue_task","title":"Queue task","description":"Use this when a task brief is ready to be placed in the inbox.","inputSchema":{"type":"object","properties":{"title":{"type":"string","maxLength":120},"brief":{},"project":{"type":"string","enum":["nisi","jaryo","opos","agiw-suite","none"]},"lane_hint":{"type":"string"}},"required":["title","brief","project"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
+{"name":"repo_status","title":"Repository status","description":"Use this when you need local commits, branches and uncommitted work on each Mac compared with GitHub.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}},
 {"name":"task_result","title":"Task result","description":"Use this when you need queued task state or a completed task result.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}}
 ]"#;
 
@@ -1022,6 +1025,29 @@ Do not execute anything. Request:\n"
         ]))
     }
 
+    // agiw-suite, agiw/orchestrator_mcp.py: def repo_status(self, arguments: dict[str, Any]) -> dict[str, Any]
+    pub fn repo_status(&self) -> Result<Value, PoolRefused> {
+        let path = PathBuf::from(home()).join(".local/state/agiw/repos-compare.json");
+        let raw = std::fs::read(&path).map_err(|_| PoolRefused("REPO_STATUS_UNAVAILABLE"))?;
+        if raw.len() > MAX_REPO_STATUS_BYTES {
+            return Err(PoolRefused("REPO_STATUS_TOO_LARGE"));
+        }
+        let text = String::from_utf8(raw).map_err(|_| PoolRefused("REPO_STATUS_INVALID"))?;
+        let data = match json::loads(&text, json::LOADS) {
+            Parsed::Value(value) if !exceeds_int_digits(&value) => value,
+            Parsed::TooDeep => return Err(PoolRefused("RECURSIONERROR")),
+            _ => return Err(PoolRefused("REPO_STATUS_INVALID")),
+        };
+        match data.get("schema") {
+            Some(Value::String(schema))
+                if matches!(data, Value::Object(_)) && schema == REPO_COMPARE_SCHEMA =>
+            {
+                Ok(data)
+            }
+            _ => Err(PoolRefused("REPO_STATUS_INVALID")),
+        }
+    }
+
     // agiw-suite, agiw/orchestrator_mcp.py: def call_tool(self, name: str, arguments: Any) -> dict[str, Any]
     pub fn call_tool(&self, name: &str, arguments: &Value) -> Value {
         let Value::Object(pairs) = arguments else {
@@ -1032,6 +1058,7 @@ Do not execute anything. Request:\n"
             "plan" => &["request", "project", "model"],
             "queue_task" => &["title", "brief", "project", "lane_hint"],
             "task_result" => &["id"],
+            "repo_status" => &[],
             _ => return tool_error("TOOL_NOT_FOUND"),
         };
         if pairs
@@ -1044,6 +1071,7 @@ Do not execute anything. Request:\n"
             "status" => self.status(arguments),
             "plan" => self.plan(arguments),
             "queue_task" => self.queue_task(arguments),
+            "repo_status" => self.repo_status(),
             _ => self.task_result(arguments),
         };
         match outcome {

@@ -169,7 +169,14 @@ fn arguments(rng: &mut XorShift64Star, tool: &str) -> String {
 
 fn request(rng: &mut XorShift64Star) -> String {
     let id = scalar(rng);
-    let tools = ["status", "plan", "queue_task", "task_result", "nope"];
+    let tools = [
+        "status",
+        "plan",
+        "queue_task",
+        "task_result",
+        "repo_status",
+        "nope",
+    ];
     match rng.below(12) {
         0 => soup(rng, 6).replace(['\n', '\r'], " "),
         1 => format!("[{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"ping\"}}]"),
