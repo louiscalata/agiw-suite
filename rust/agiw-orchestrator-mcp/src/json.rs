@@ -368,6 +368,7 @@ impl Scanner<'_> {
             }
         }
         if self.grammar.unique_keys && pairs.len() != count {
+            self.refusal = "VALIDATIONERROR";
             return None;
         }
         Some(Value::Object(pairs))
@@ -404,7 +405,7 @@ pub fn loads(text: &str, grammar: Grammar) -> Parsed {
     match decode(text, grammar) {
         Ok(value) => Parsed::Value(value),
         Err("RECURSIONERROR") => Parsed::TooDeep,
-        Err("JSONDECODEERROR" | "VALUEERROR") => Parsed::Invalid,
+        Err("JSONDECODEERROR" | "VALUEERROR" | "VALIDATIONERROR") => Parsed::Invalid,
         Err(code) => panic!("unexpected JSON refusal {code}"),
     }
 }
