@@ -143,15 +143,18 @@ impl Value {
     }
 }
 
-struct Scanner<'a> {
+type ReplacementObserver<'a> = &'a mut dyn FnMut(&str, &[(usize, u32)]);
+
+struct Scanner<'a, 'observer> {
     chars: &'a [char],
     index: usize,
     grammar: Grammar,
+    replacements: Option<ReplacementObserver<'observer>>,
     refusal: &'static str,
     reason: &'static str,
 }
 
-impl Scanner<'_> {
+impl Scanner<'_, '_> {
     // CPython 3.13, Lib/json/decoder.py: def __init__(self, msg, doc, pos)
     fn invalid<T>(&mut self, reason: &'static str, position: usize) -> Option<T> {
         self.reason = reason;
@@ -278,13 +281,21 @@ impl Scanner<'_> {
     fn string(&mut self) -> Option<String> {
         let start = self.index - 1;
         let mut answer = String::new();
+        let mut lone = Vec::new();
         loop {
             let Some(&current) = self.chars.get(self.index) else {
                 return self.invalid("Unterminated string starting at", start);
             };
             self.index += 1;
             match current {
-                '"' => return Some(answer),
+                '"' => {
+                    if let Some(observe) = &mut self.replacements {
+                        if answer.contains(char::REPLACEMENT_CHARACTER) {
+                            observe(&answer, &lone);
+                        }
+                    }
+                    return Some(answer);
+                }
                 '\\' => {
                     let Some(&escape) = self.chars.get(self.index) else {
                         return self.invalid("Unterminated string starting at", start);
@@ -300,7 +311,12 @@ impl Scanner<'_> {
                         'r' => answer.push('\r'),
                         't' => answer.push('\t'),
                         'u' => match self.unicode_escape() {
-                            Some(c) => answer.push(c),
+                            Some(code) => answer.push(char::from_u32(code).unwrap_or_else(|| {
+                                if self.replacements.is_some() {
+                                    lone.push((answer.len(), code));
+                                }
+                                char::REPLACEMENT_CHARACTER
+                            })),
                             None => return self.invalid(r"Invalid \uXXXX escape", self.index - 1),
                         },
                         _ => return self.invalid(r"Invalid \escape", self.index - 2),
@@ -329,7 +345,7 @@ impl Scanner<'_> {
     }
 
     // CPython 3.13, Modules/_json.c: static PyObject *scanstring_unicode(...) surrogate pair branch
-    fn unicode_escape(&mut self) -> Option<char> {
+    fn unicode_escape(&mut self) -> Option<u32> {
         let first = self.hex4()?;
         if (0xD800..0xDC00).contains(&first)
             && self.chars.get(self.index) == Some(&'\\')
@@ -340,11 +356,11 @@ impl Scanner<'_> {
             let second = self.hex4()?;
             if (0xDC00..0xE000).contains(&second) {
                 let combined = 0x10000 + (((first - 0xD800) << 10) | (second - 0xDC00));
-                return char::from_u32(combined);
+                return Some(combined);
             }
             self.index = saved;
         }
-        Some(char::from_u32(first).unwrap_or(char::REPLACEMENT_CHARACTER))
+        Some(first)
     }
 
     // CPython 3.13, Modules/_json.c: static PyObject *_parse_object_unicode(PyScannerObject *s, PyObject *memo, PyObject *pystr, Py_ssize_t idx, Py_ssize_t *next_idx_ptr)
@@ -447,12 +463,25 @@ pub(crate) fn decode(text: &str, grammar: Grammar) -> Result<Value, &'static str
 }
 
 // CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
-fn decode_at(text: &str, grammar: Grammar) -> Result<Value, (&'static str, &'static str, usize)> {
+pub(crate) fn decode_at(
+    text: &str,
+    grammar: Grammar,
+) -> Result<Value, (&'static str, &'static str, usize)> {
+    decode_with_replacements(text, grammar, None)
+}
+
+// CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
+pub(crate) fn decode_with_replacements(
+    text: &str,
+    grammar: Grammar,
+    replacements: Option<ReplacementObserver<'_>>,
+) -> Result<Value, (&'static str, &'static str, usize)> {
     let chars: Vec<char> = text.chars().collect();
     let mut scanner = Scanner {
         chars: &chars,
         index: 0,
         grammar,
+        replacements,
         refusal: "JSONDECODEERROR",
         reason: "Expecting value",
     };
