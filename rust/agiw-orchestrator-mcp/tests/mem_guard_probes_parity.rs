@@ -594,6 +594,11 @@ state = p.read(2**28)
 vm = p.vm_stat()
 print(json.dumps(dict(state=state,vm=vm,page=page,unit=unit,ps=groups is not None,sim=sims is not None)))
 "#;
+    Command::new("/usr/bin/xcrun")
+        .args(["simctl", "list", "devices", "booted", "-j"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("warm xcrun simctl");
     let wall = || {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
