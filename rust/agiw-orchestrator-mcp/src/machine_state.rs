@@ -258,11 +258,14 @@ fn iso_clock(mut input: &str, zone: bool) -> Option<i64> {
     let mut micros = 0;
     for (index, field) in fields.iter_mut().enumerate() {
         *field = digits(&mut input, 2)?;
-        if input.is_empty() || (zone && input.starts_with('\0') && input.len() == 1) {
+        if input.is_empty() {
             break;
         }
         let decimal = input.starts_with(['.', ',']);
-        if !zone && input.len() == 1 && !decimal {
+        if input.len() == 1 && !decimal {
+            if zone && input != "\0" {
+                return None;
+            }
             break;
         }
         if index == 0 {
@@ -520,6 +523,15 @@ pub(crate) fn key(value: &Value) -> Outcome<Key<'_>> {
 }
 
 // machine_state.py: def _local_model_counts(models, cli_live)
+fn json_key(value: &Value) -> Outcome<Key<'_>> {
+    static JSON_NAN: f64 = f64::NAN;
+    Ok(match key(value)? {
+        Key::NaN(_) => Key::NaN(&JSON_NAN),
+        other => other,
+    })
+}
+
+// machine_state.py: def _local_model_counts(models, cli_live)
 fn records(value: &Value) -> Outcome<&[Value]> {
     match value {
         Value::Array(items) => Ok(items),
@@ -555,7 +567,7 @@ fn activity(loaded: &[&Value], cli_live: bool) -> Outcome<&'static str> {
             .get("instanceId")
             .filter(|v| v.truthy())
             .unwrap_or_else(|| field(row, "id"));
-        instances.insert(key(id)?);
+        instances.insert(json_key(id)?);
     }
     for row in loaded {
         match field(row, "loadedInstanceIds") {
@@ -563,7 +575,7 @@ fn activity(loaded: &[&Value], cli_live: bool) -> Outcome<&'static str> {
             Value::Array(ids) if !ids.is_empty() => {
                 let mut covered = true;
                 for id in ids {
-                    covered &= instances.contains(&key(id)?);
+                    covered &= instances.contains(&json_key(id)?);
                 }
                 if !covered {
                     return Ok("unknown");
@@ -591,7 +603,7 @@ pub fn local_model_counts<'a>(
             .filter(|v| v.truthy())
             .or_else(|| model.get("id").filter(|v| v.truthy()));
         let group = match id {
-            Some(id) => key(id)?,
+            Some(id) => json_key(id)?,
             None => Key::Integer(index.to_string()),
         };
         let slot = positions.entry(group).or_insert_with(|| {
@@ -655,7 +667,7 @@ pub fn local_summary(snapshot: &Value) -> Outcome<Value> {
         if !matches!(source, Value::Object(_)) {
             return Err("ATTRIBUTEERROR");
         }
-        sources.insert(key(field(source, "id"))?, source);
+        sources.insert(json_key(field(source, "id"))?, source);
     }
     let api = sources.get(&Key::Text("lmstudio-api")).copied();
     let cli = sources.get(&Key::Text("lms-ps")).copied();
@@ -755,7 +767,7 @@ pub fn machines_summary(snapshot: &Value, peers: &Value) -> Outcome<Value> {
             continue;
         }
         let identity = source.get("node").filter(|v| v.truthy()).unwrap_or(host);
-        if !seen.insert((platform, key(identity)?)) {
+        if !seen.insert((platform, json_key(identity)?)) {
             continue;
         }
         let reason = match text(field(source, "state")) {

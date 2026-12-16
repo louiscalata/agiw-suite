@@ -8,10 +8,14 @@ use agiw_orchestrator_mcp::jev_connection::{
 };
 use agiw_orchestrator_mcp::json::{self, Value};
 use fuzz_support::{soup, XorShift64Star};
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::process::Command;
 
 const ORACLE: &str = r#"
-import json, subprocess, sys, threading
+import json, os, subprocess, sys, threading
 from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0, sys.argv[1])
@@ -27,6 +31,16 @@ def credential(revision):
 def evidence(c):
     return [c._credential.state.name, c._credential.revision, c._probe.state.name,
             c._probe.revision, c._probe.result, c._snapshot_locked()]
+
+def finished(result):
+    c = j.JevConnection("fixture")
+    c._transition_locked("observe", credential=credential("A"))
+    c._transition_locked("start")
+    c._transition_locked("finish", revision="A", result=result)
+    try:
+        return c._snapshot_locked()
+    except KeyError as exc:
+        return [type(exc).__name__, exc.args[0]]
 
 def receipts(code, raw):
     c = j.JevConnection("fixture")
@@ -96,19 +110,28 @@ def sequence(steps):
 
 def bundle(darwin, module, exists):
     j.os = SimpleNamespace(name="posix", uname=lambda: SimpleNamespace(sysname="Darwin" if darwin else "Linux"))
-    j.__file__ = module
+    j.__file__ = os.fsdecode(bytes(module))
     Path.resolve = lambda self: self
     Path.is_file = lambda self: exists
     path = j._default_helper()
-    return str(path) if path is not None else None
+    return list(os.fsencode(str(path))) if path is not None else None
 
 def unavailable(path):
+    if isinstance(path, list):
+        path = os.fsdecode(bytes(path))
     c = j.JevConnection(path)
     return [c.status(), c.request_check()]
 
+def inherited_pipes(path):
+    c = j.JevConnection(path)
+    before, after = c.status(), c.status()
+    report = subprocess.check_output([path, "report"], timeout=10)
+    return [before, after, report.decode()]
+
 for line in sys.stdin:
     kind, args = json.loads(line)
-    answer = {"receipts":receipts, "sequence":sequence, "bundle":bundle, "unavailable":unavailable}[kind](*args)
+    answer = {"receipts":receipts, "sequence":sequence, "bundle":bundle, "unavailable":unavailable,
+              "finished":finished, "inherited_pipes":inherited_pipes}[kind](*args)
     print(json.dumps(answer, sort_keys=True, separators=(",",":")))
 "#;
 
@@ -417,6 +440,37 @@ fn sequence(cases: &mut Cases, steps: &[Step<'_>]) {
     cases.add("sequence", vec![Value::Array(input)], Value::Array(trace));
 }
 
+// jev_connection.py: def _snapshot_locked(self) -> dict[str, Any]
+fn invalid_finished_result(result: &str) {
+    python_version::require_python();
+    let mut cases = Cases::default();
+    cases.add(
+        "finished",
+        vec![Value::string(result)],
+        Value::Array(vec![Value::string("KeyError"), Value::string(result)]),
+    );
+    cases.compare();
+
+    let mut a = Association::default();
+    let revision = a
+        .start_check(credential(Some("A")), false)
+        .expect("configured");
+    a.finish(&revision, result);
+    a.snapshot_locked();
+}
+
+#[test]
+#[should_panic(expected = "validated check state")]
+fn finished_idle_matches_python() {
+    invalid_finished_result("idle");
+}
+
+#[test]
+#[should_panic(expected = "validated check state")]
+fn finished_checking_matches_python() {
+    invalid_finished_result("checking");
+}
+
 #[test]
 // jev_connection.py: def _key_status(self) -> Credential | None
 fn helper_timeouts_match_python() {
@@ -440,6 +494,72 @@ fn helper_timeouts_match_python() {
             ("status", None, None, None, "connected"),
             status,
         ],
+    );
+    cases.compare();
+}
+
+#[test]
+// jev_connection.py: def _helper_command(self, command: str, *, timeout: float = 1.5) -> subprocess.CompletedProcess[bytes] | None
+fn timeout_closes_inherited_pipes_like_python() {
+    use std::os::unix::fs::PermissionsExt;
+
+    python_version::require_python();
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).expect("remove helper fixtures");
+        }
+    }
+    let dir = Scratch(agiw_orchestrator_mcp::urandom::mkdtemp("jev-pipes-"));
+    let path = dir.0.join("helper");
+    let python = leaf_oracle::run(
+        Command::new("python3").args(["-IBS", "-c", "import sys; print(sys.executable)"]),
+        "",
+    );
+    let script = r#"
+import os, sys, time
+from pathlib import Path
+os.chdir(Path(__file__).parent)
+def wait(path):
+    deadline = time.monotonic() + 6
+    while not path.exists():
+        if time.monotonic() >= deadline:
+            sys.exit("pipe handshake timed out")
+        time.sleep(0.01)
+
+primed, release, result = map(Path, ("primed", "release", "result"))
+if sys.argv[1] == "report":
+    release.touch()
+    wait(result)
+    print(result.read_text(), end="")
+    for path in (primed, release, result):
+        path.unlink()
+elif not primed.exists():
+    primed.touch()
+    print('{"configured":true,"available":true,"revision":"A"}')
+elif os.fork() == 0:
+    wait(release)
+    closed = []
+    for fd in (1, 2):
+        try:
+            os.write(fd, b"x")
+        except BrokenPipeError:
+            closed.append(fd)
+    Path("writing").write_text(str(closed))
+    os.replace("writing", result)
+    os._exit(0)
+"#;
+    fs::write(&path, format!("#!{} -IBS\n{script}", python.trim())).expect("write helper");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("executable helper");
+    let connection = JevConnection::new(Some(&path));
+    let before = connection.status();
+    let after = connection.status();
+    let report = leaf_oracle::run(Command::new(&path).arg("report"), "");
+    let mut cases = Cases::default();
+    cases.add(
+        "inherited_pipes",
+        vec![Value::string(path.to_str().expect("fixture path"))],
+        Value::Array(vec![before, after, Value::String(report)]),
     );
     cases.compare();
 }
@@ -523,6 +643,11 @@ fn association_sequences_match_python() {
     cases.compare();
 }
 
+// jev_connection.py: def _default_helper() -> Path | None
+fn path_bytes(raw: &[u8]) -> Value {
+    Value::Array(raw.iter().map(|&b| Value::integer(b.into())).collect())
+}
+
 #[test]
 // jev_connection.py: def _default_helper() -> Path | None
 fn helper_discovery_matches_python() {
@@ -532,6 +657,9 @@ fn helper_discovery_matches_python() {
     let mut paths = vec![
         "/Contents/Resources/jev_connection.py".to_owned(),
         "/Example.app/Contents/Resources/jev_connection.py".to_owned(),
+        "/Apps//Example.app///Contents/Resources/jev_connection.py".to_owned(),
+        "//Apps/./Example.app/Contents//Resources/jev_connection.py".to_owned(),
+        "///Example.app/Contents/Resources/jev_connection.py".to_owned(),
         "/Example.app/Contents/MacOS/jev_connection.py".to_owned(),
         "/Resources/jev_connection.py".to_owned(),
         "/checkout/jev_connection.py".to_owned(),
@@ -544,18 +672,27 @@ fn helper_discovery_matches_python() {
             "/Test{prefix}.app/{contents}/{resources}/jev_connection.py"
         ));
     }
-    for path in paths {
+    let non_utf8: &[&[u8]] = &[
+        b"/Apps/Example-\xff.app/Contents/Resources/jev_connection.py",
+        b"/Apps//Example-\xff.app///Contents/Resources/jev_connection.py",
+        b"//Apps/./Example-\xff.app/Contents/Resources/jev_connection.py",
+        b"///Apps/Example-\xff.app/Contents/Resources/jev_connection.py",
+        b"./Example-\xff.app/../Contents/Resources/jev_connection.py/",
+        b"./Contents/Resources/jev-\xff",
+    ];
+    for raw in paths
+        .iter()
+        .map(String::as_bytes)
+        .chain(non_utf8.iter().copied())
+    {
+        let path = Path::new(OsStr::from_bytes(raw));
         for darwin in [true, false] {
             for exists in [true, false] {
-                let candidate = bundled_helper(darwin, Path::new(&path)).filter(|_| exists);
+                let candidate = bundled_helper(darwin, path).filter(|_| exists);
                 cases.add(
                     "bundle",
-                    vec![
-                        Value::Bool(darwin),
-                        Value::string(&path),
-                        Value::Bool(exists),
-                    ],
-                    candidate.map_or(Value::Null, |p| Value::string(p.to_str().expect("UTF-8"))),
+                    vec![Value::Bool(darwin), path_bytes(raw), Value::Bool(exists)],
+                    candidate.map_or(Value::Null, |p| path_bytes(p.as_os_str().as_bytes())),
                 );
             }
         }
@@ -582,5 +719,21 @@ fn unavailable_helpers_match_python() {
             Value::Array(vec![connection.status(), connection.request_check()]),
         );
     }
+    cases.compare();
+}
+
+#[test]
+// jev_connection.py: def __init__(self, helper_path: str | os.PathLike[str] | None = None)
+fn non_utf8_helper_matches_python() {
+    python_version::require_python();
+    let raw = b"/nonexistent/jev-\xff";
+    let path = Path::new(OsStr::from_bytes(raw));
+    let connection = JevConnection::new(Some(path));
+    let mut cases = Cases::default();
+    cases.add(
+        "unavailable",
+        vec![path_bytes(raw)],
+        Value::Array(vec![connection.status(), connection.request_check()]),
+    );
     cases.compare();
 }

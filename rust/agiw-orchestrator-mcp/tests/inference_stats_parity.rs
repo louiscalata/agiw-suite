@@ -31,7 +31,7 @@ def run(kind, args):
     return getattr(s, kind)(*args)
 
 for line in sys.stdin:
-    kind, args = json.loads(line, parse_constant=float)
+    kind, args = json.loads(line)
     try:
         result = {"ok": run(kind, args)}
     except (ValueError, TypeError, AttributeError, KeyError, OverflowError) as exc:
@@ -593,6 +593,61 @@ fn rollup(
     );
 }
 
+// inference_stats.py: def _sum(nodes, machine, key)
+fn sum_for_machines(cases: &mut Cases, machine: &str, child: &str) {
+    let machine = parse(machine);
+    let rate = "promptTokensPerSecond";
+    let nodes = vec![Value::object(vec![
+        ("machine", parse(child)),
+        (rate, Value::integer(5)),
+    ])];
+    let result = stats::sum(&nodes, &machine, rate);
+    cases.add(
+        "_sum",
+        vec![Array(nodes), machine, Value::string(rate)],
+        result,
+    );
+}
+
+#[test]
+// inference_stats.py: def _sum(nodes, machine, key)
+fn machine_equality_in_sums_matches_python() {
+    python_version::require_python();
+    let mut cases = Cases::default();
+    for (machine, child) in [
+        ("1", "1.0"),
+        ("true", "1"),
+        ("1.0", "true"),
+        ("false", "-0.0"),
+        ("9007199254740993", "9007199254740992.0"),
+        (r#"{"a":1,"b":2}"#, r#"{"b":2,"a":1}"#),
+        (r#"{"a":[1],"b":2}"#, r#"{"b":2.0,"a":[true]}"#),
+        (r#"{"a":null}"#, r#"{"b":null}"#),
+        ("[1,2]", "[2,1]"),
+    ] {
+        sum_for_machines(&mut cases, machine, child);
+    }
+    cases.compare();
+}
+
+#[test]
+// inference_stats.py: def _sum(nodes, machine, key)
+fn nan_machines_in_sums_match_python() {
+    python_version::require_python();
+    let mut cases = Cases::default();
+    for machine in ["NaN", "[NaN]", r#"{"a":NaN}"#, r#"{"a":[NaN]}"#] {
+        sum_for_machines(&mut cases, machine, machine);
+    }
+    for (machine, child) in [
+        ("[NaN]", "[1.0]"),
+        ("[1.0]", "[NaN]"),
+        (r#"{"a":NaN}"#, r#"{"a":1.0}"#),
+    ] {
+        sum_for_machines(&mut cases, machine, child);
+    }
+    cases.compare();
+}
+
 #[test]
 // inference_stats.py: def apply_rates(machines, nodes)
 fn totals_and_local_rows_match_python() {
@@ -777,6 +832,21 @@ fn snapshot(machine: &str, stamp: Value, registry: bool, interval: Value) -> Val
     doc.set("observedAt", Value::string("1970-01-01T00:16:40Z"));
     doc.set("tunnel", parse(r#"{"state":"ok"}"#));
     doc
+}
+
+#[test]
+// inference_stats.py: def expire_map(document, now)
+fn machine_equality_in_expiry_matches_python() {
+    python_version::require_python();
+    let mut cases = Cases::default();
+    let doc = parse(
+        r#"{"observedAt":"1970-01-01T00:16:40Z","nodes":[
+            {"role":"machine","machine":{"a":1,"b":2},"label":"Host"},
+            {"role":"llama","machine":{"b":2,"a":1}}
+        ]}"#,
+    );
+    expire(&mut cases, doc, Float(1000.0));
+    cases.compare();
 }
 
 #[test]

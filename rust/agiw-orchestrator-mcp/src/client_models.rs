@@ -97,7 +97,8 @@ fn iso_date(s: &str) -> Option<(i64, &str)> {
                 && tail.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
                 && !tail.as_bytes().get(2).is_some_and(u8::is_ascii_digit)
         } else {
-            tail.bytes().take_while(u8::is_ascii_digit).count() % 2 == 1
+            let run = tail.bytes().take_while(u8::is_ascii_digit).count();
+            run == 1 || (run >= 4 && run.is_multiple_of(2))
         };
         let weekday = if has_day {
             let at = usize::from(extended);
@@ -137,7 +138,11 @@ fn iso_date(s: &str) -> Option<(i64, &str)> {
 
 // client_models.py: def _timestamp(value: Any) -> float | None
 fn iso_clock(s: &str, offset: bool) -> Option<i64> {
-    let (clock, fraction) = match s.split_once(['.', ',']) {
+    // CPython also accepts fractional digits immediately after compact HHMMSS.
+    let parts = s
+        .split_once(['.', ','])
+        .or_else(|| (s.len() >= 8 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.split_at(6)));
+    let (clock, fraction) = match parts {
         Some((clock, f)) => {
             if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
@@ -178,7 +183,17 @@ pub(crate) fn fromisoformat(s: &str) -> Option<(i64, Option<i64>)> {
             let sign = if time.as_bytes()[i] == b'-' { -1 } else { 1 };
             (&time[..i], Some(sign * iso_clock(&time[i + 1..], true)?))
         }
-        None => (time, None),
+        None => time
+            .strip_suffix('Z')
+            .map_or((time, None), |clock| (clock, Some(0))),
+    };
+    let clock = if offset.is_some()
+        && matches!(clock.len(), 3 | 5 | 7)
+        && clock.bytes().all(|b| b.is_ascii_digit())
+    {
+        &clock[..clock.len() - 1]
+    } else {
+        clock
     };
     Some((midnight + iso_clock(clock, false)?, offset))
 }
@@ -269,8 +284,7 @@ pub fn normalize_claude_subagent_hook(
         Some(Value::String(s)) if s.chars().count() <= 80 => s,
         _ => return Err(INVALID),
     };
-    let (wall, Some(zone)) = fromisoformat(&observed_at.replace('Z', "+00:00")).ok_or(INVALID)?
-    else {
+    let (wall, Some(zone)) = fromisoformat(observed_at).ok_or(INVALID)? else {
         return Err(INVALID);
     };
     let utc = wall - zone;
@@ -410,6 +424,7 @@ pub fn is_windows_reparse_point(path: &Path) -> io::Result<bool> {
 // client_models.py: def _roots() -> dict[str, Path]
 pub fn roots() -> Roots {
     let home = std::env::var("HOME").expect("home directory");
+    let home = posix_path::expanduser("~", Some(&home));
     let base = |xdg, win, windows_dir, unix_dir| {
         std::env::var(xdg).unwrap_or_else(|_| {
             if cfg!(windows) {
@@ -451,7 +466,17 @@ fn trusted(info: &Metadata) -> bool {
 }
 
 // client_models.py: def _safe(path: Path, root: Path, *, directory: bool = False) -> bool
+fn pathlib_path(path: &Path) -> &Path {
+    match path.strip_prefix(".").unwrap_or(path) {
+        p if p.as_os_str().is_empty() => Path::new("."),
+        p => p,
+    }
+}
+
+// client_models.py: def _safe(path: Path, root: Path, *, directory: bool = False) -> bool
 pub fn safe(path: &Path, root: &Path, directory: bool) -> bool {
+    let path = pathlib_path(path);
+    let root = pathlib_path(root);
     let relative = if root == Path::new(".") && path.is_relative() {
         path
     } else if let Ok(relative) = path.strip_prefix(root) {
@@ -832,11 +857,19 @@ pub fn opencode_query() -> String {
     let message = pair("data", "time_created", MAX_LINE);
     let choice = pair("model", "time_updated", 4096);
     format!("SELECT {message} FROM message ORDER BY rowid DESC LIMIT 64;
-        WITH recent AS (SELECT rowid AS seq, id, model, time_updated FROM session ORDER BY rowid DESC LIMIT 32),
-        selected AS (SELECT * FROM recent ORDER BY coalesce(time_updated,0) DESC, seq DESC LIMIT 8)
-        SELECT json_array(json({choice}), json((SELECT json_group_array(json({message})) FROM
+        WITH recent AS (
+          SELECT rowid AS seq, id, model, time_updated,
+            CASE WHEN time_updated IS NULL OR time_updated COLLATE BINARY IN ('', X'')
+                 THEN 0 ELSE time_updated END AS sort_key
+          FROM session ORDER BY rowid DESC LIMIT 32
+        ), key_types AS (
+          SELECT DISTINCT CASE typeof(sort_key) WHEN 'real' THEN 'integer' ELSE typeof(sort_key) END
+          FROM recent
+        ), selected AS (SELECT * FROM recent ORDER BY sort_key DESC, seq DESC LIMIT 8)
+        SELECT CASE WHEN (SELECT count(*) FROM key_types) > 1 THEN json_array('TYPEERROR')
+          ELSE json_array(json({choice}), json((SELECT json_group_array(json({message})) FROM
           (SELECT data,time_created FROM message WHERE session_id=selected.id ORDER BY time_created DESC LIMIT 12))))
-        FROM selected ORDER BY coalesce(time_updated,0) DESC, seq DESC;\n")
+        END FROM selected ORDER BY sort_key DESC, seq DESC;\n")
 }
 
 // client_models.py: def _opencode_observations(path: Path, deadline: float) -> list[tuple[str, float, str, str]]
@@ -859,6 +892,18 @@ fn sqlite_pair(row: &Value) -> io::Result<(&Value, Value)> {
     Ok((raw, when))
 }
 
+#[derive(Debug)]
+struct SessionTimeTypeError;
+
+impl std::fmt::Display for SessionTimeTypeError {
+    // client_models.py: def _opencode_observations(path: Path, deadline: float) -> list[tuple[str, float, str, str]]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TypeError: incomparable OpenCode session timestamps")
+    }
+}
+
+impl std::error::Error for SessionTimeTypeError {}
+
 // client_models.py: def _opencode_observations(path: Path, deadline: float) -> list[tuple[str, float, str, str]]
 pub fn parse_opencode_rows(rows: &str) -> io::Result<Vec<Observation>> {
     let mut found = Vec::new();
@@ -869,6 +914,12 @@ pub fn parse_opencode_rows(rows: &str) -> io::Result<Vec<Observation>> {
         let Value::Array(fields) = &value else {
             return Err(io::Error::other("invalid SQLite row"));
         };
+        if matches!(fields.as_slice(), [Value::String(kind)] if kind == "TYPEERROR") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                SessionTimeTypeError,
+            ));
+        }
         if let [configured, Value::Array(messages)] = fields.as_slice() {
             for message in messages {
                 let (raw, created) = sqlite_pair(message)?;

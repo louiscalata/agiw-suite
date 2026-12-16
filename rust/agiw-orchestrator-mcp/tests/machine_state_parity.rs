@@ -36,7 +36,7 @@ def run(kind, args):
     return getattr(m, kind)(*args)
 
 for line in sys.stdin:
-    kind, args = json.loads(line, parse_constant=float)
+    kind, args = json.loads(line)
     try:
         result = run(kind, args)
     except (AttributeError, TypeError, ValueError, KeyError, OverflowError, OSError) as exc:
@@ -137,6 +137,7 @@ fn numbers_and_utc_match_python() {
         "-93724128000.125",
         "-377705116800",
         "-3958062278400",
+        "-1784495856348885.2",
         "-10000000000000000",
         "-10000000000000001",
         "-1.0e16",
@@ -148,6 +149,7 @@ fn numbers_and_utc_match_python() {
         "-9223372036854775809",
         "253402300799.99997",
         "253402300800",
+        "1784371535971200",
         "67767976233532799",
         "67767976233532800",
         "67768036191676799",
@@ -335,6 +337,21 @@ fn observation_colon_after_seconds_matches_python() {
 
 #[test]
 // machine_state.py: def observation_age(report, now)
+fn observation_basic_offsets_match_python() {
+    python_version::require_python();
+    let mut cases = Cases::default();
+    for offset in ["+0000001", "-0102034", "+000000", "+00000012", "+000000.1"] {
+        let stamp = Value::String(format!("1970-01-01T00:00:00{offset}"));
+        let report = Value::object(vec![("observedAt", stamp), ("ageSeconds", Float(1.0))]);
+        let now = Float(0.0);
+        let result = state::observation_age(&report, &now).map(|age| age.unwrap_or(Null));
+        cases.add("observation_age", vec![report, now], result);
+    }
+    cases.compare();
+}
+
+#[test]
+// machine_state.py: def observation_age(report, now)
 fn ages_match_python() {
     python_version::require_python();
     let (mut rng, count) = corpus();
@@ -348,6 +365,8 @@ fn ages_match_python() {
         "Z",
         "0001-01-01T00:00:00.123456+23:59",
         "9999-12-31T23:59:59.999999-23:59",
+        "2255-06-05T23:47:34.740993Z",
+        "1684-07-28T00:12:25.259007Z",
         "2000-02-29T00:00:00Z",
         "1900-02-29T00:00:00Z",
         "2024-00-01T00Z",
@@ -725,6 +744,17 @@ fn nan_model_groups_match_python() {
     let row = Value::object(vec![("id", Float(f64::NAN)), ("loaded", Bool(true))]);
     let result = state::local_model_counts([&row, &row], false);
     cases.add("repeat_model", vec![row], result);
+    let other_nan = Float(f64::from_bits(f64::NAN.to_bits() ^ 1));
+    let models = vec![
+        parse(r#"{"id":NaN,"loaded":true}"#),
+        Value::object(vec![("modelKey", other_nan), ("loaded", Bool(false))]),
+    ];
+    let result = state::local_model_counts(&models, false);
+    cases.add(
+        "_local_model_counts",
+        vec![Array(models), Bool(false)],
+        result,
+    );
     for key in ["id", "modelKey"] {
         let models = [true, false]
             .map(|loaded| Value::object(vec![(key, Float(f64::NAN)), ("loaded", Bool(loaded))]));

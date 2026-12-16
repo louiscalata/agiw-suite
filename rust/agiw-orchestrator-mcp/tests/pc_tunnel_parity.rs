@@ -6,6 +6,11 @@ use agiw_orchestrator_mcp::json::{self, Value};
 use agiw_orchestrator_mcp::pc_tunnel::{self as tunnel, ForwardProcess};
 use fuzz_support::{soup, XorShift64Star};
 use std::cell::RefCell;
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 const ORACLE: &str = r#"
@@ -69,6 +74,8 @@ def run(kind, args):
         t.Path = FakePath
         selected = t._config_file(path, env, use_home)
         return str(selected) if selected is not None else None
+    if kind == "load":
+        return t.load_config(*args)
     if kind == "supervise":
         return lifecycle(*args)
     if kind == "config":
@@ -340,6 +347,150 @@ fn paths_match_python() {
         invalid
     );
     cases.compare();
+}
+
+#[test]
+// pc_tunnel.py: def load_config(path=None, environ=None)
+fn non_string_config_paths_match_python() {
+    python_version::require_python();
+    let mut cases = Cases::default();
+    for value in [
+        Value::integer(1),
+        Value::Bool(true),
+        Value::Array(vec![Value::string("path")]),
+        Value::object(vec![("path", Value::string("file"))]),
+        Value::integer(0),
+        Value::Bool(false),
+        Value::Array(vec![]),
+        Value::Object(vec![]),
+    ] {
+        let env = Value::object(vec![
+            ("AGIW_PC_SSH_CONFIG", value),
+            ("AGIW_PC_SSH_USER", Value::string("override")),
+        ]);
+        for path in [None, Some("")] {
+            cases.add(
+                "load",
+                vec![path.map_or(Value::Null, Value::string), env.clone()],
+                tunnel::load_config(path, Some(&env)),
+            );
+        }
+    }
+    cases.compare();
+
+    let env = Value::object(vec![("AGIW_PC_SSH_CONFIG", Value::integer(1))]);
+    assert!(tunnel::config_file(None, &env, true, || panic!("home fallback")).is_none());
+}
+
+// pc_tunnel.py: def load_config(path=None, environ=None)
+fn process_configs(vars: &[(&str, &OsStr)]) {
+    check_process_configs(vars, |actual, expected| assert_eq!(actual, expected));
+}
+
+// pc_tunnel.py: def load_config(path=None, environ=None)
+fn check_process_configs(vars: &[(&str, &OsStr)], check: impl FnOnce(Value, Value)) {
+    const CHILD: &str = "AGIW_PC_TUNNEL_PARITY_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let output = leaf_oracle::run(
+            Command::new("python3").args([
+                "-I",
+                "-B",
+                "-c",
+                "import json, sys
+sys.path.insert(0, sys.argv[1])
+import pc_tunnel
+print(json.dumps(pc_tunnel.load_config()))",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+            ]),
+            "",
+        );
+        let json::Parsed::Value(expected) = json::loads(&output, json::LOADS) else {
+            panic!("invalid oracle JSON");
+        };
+        check(tunnel::load_config(None, None), expected);
+        return;
+    }
+
+    python_version::require_python();
+    let thread = std::thread::current();
+    let test = thread.name().expect("test name");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{test}-{}", std::process::id()));
+    for &(name, value) in vars {
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir_all(dir.join(".config/agiw")).unwrap();
+        fs::write(
+            dir.join(".config/agiw/pc-tunnel.json"),
+            json::dumps(
+                &fixture(vec![forward("test", 20001, 30001)]),
+                json::DUMPS_COMPACT,
+            ),
+        )
+        .unwrap();
+        fs::write(dir.join("bad\u{fffd}"), "{}").unwrap();
+        let lossy_home = dir.join("home\u{fffd}/.config/agiw");
+        fs::create_dir_all(&lossy_home).unwrap();
+        fs::write(lossy_home.join("pc-tunnel.json"), r#"{"user":"decoy"}"#).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", test])
+            .current_dir(&dir)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env(CHILD, "1")
+            .env("HOME", ".")
+            .env(name, value);
+        if name == "AGIW_PC_SSH_IDENTITY" {
+            child
+                .env("AGIW_PC_SSH_USER", "override")
+                .env("AGIW_PC_SSH_HOST", "env.example");
+        }
+        let output = child.output().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            output.status.success(),
+            "{name}={value:?}\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+// pc_tunnel.py: def _config_file(path, env, use_home)
+fn empty_home_matches_python() {
+    assert!(!Path::new("/.config/agiw/pc-tunnel.json").is_file());
+    process_configs(&[("HOME", OsStr::new(".")), ("HOME", OsStr::new(""))]);
+}
+
+#[test]
+// pc_tunnel.py: def load_config(path=None, environ=None)
+fn non_utf8_environment_matches_python() {
+    process_configs(&[
+        ("AGIW_PC_SSH_USER", OsStr::from_bytes(b"bad\xff")),
+        ("AGIW_PC_SSH_HOST", OsStr::from_bytes(b"bad\xe2\x82")),
+        ("AGIW_PC_SSH_IDENTITY", OsStr::from_bytes(b"bad\xff")),
+        ("AGIW_PC_SSH_IDENTITY", OsStr::from_bytes(b"/bad\xff\n")),
+        ("AGIW_PC_SSH_CONFIG", OsStr::from_bytes(b"bad\xff")),
+        ("HOME", OsStr::from_bytes(b"home\xff")),
+    ]);
+}
+
+#[test]
+// pc_tunnel.py: def ssh_command(config)
+fn non_utf8_absolute_identity_is_refused() {
+    let vars = [("AGIW_PC_SSH_IDENTITY", OsStr::from_bytes(b"/key\xff"))];
+    check_process_configs(&vars, |actual, mut expected| {
+        assert!(tunnel::runnable(&expected));
+        expected.set("error", Value::string("config_invalid"));
+        assert_eq!(actual, expected);
+        assert_eq!(tunnel::ssh_command(&actual), Err("VALUEERROR"));
+
+        let without_file = tunnel::load_config(Some(""), None);
+        assert_eq!(
+            without_file.get("error"),
+            Some(&Value::string("config_invalid"))
+        );
+    });
 }
 
 // pc_tunnel.py: def ssh_command(config)

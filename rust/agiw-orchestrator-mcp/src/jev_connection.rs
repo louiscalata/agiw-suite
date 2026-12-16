@@ -1,11 +1,13 @@
 use crate::json::{self, Parsed, Value};
 use crate::process::ChildGuard;
-use crate::{posix_path, python_str};
-use std::io::{self, Read};
+use crate::python_str;
+use std::ffi::OsString;
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -67,8 +69,33 @@ pub struct Probe {
     pub result: Option<String>,
 }
 
+// CPython 3.13, Lib/pathlib/_local.py: def _parse_path(cls, path)
+fn normalized_path(path: &Path) -> PathBuf {
+    let raw = path.as_os_str().as_bytes();
+    let mut normalized = Vec::with_capacity(raw.len());
+    if raw.starts_with(b"//") && !raw.starts_with(b"///") {
+        normalized.extend_from_slice(b"//");
+    } else if raw.starts_with(b"/") {
+        normalized.push(b'/');
+    }
+    for part in raw.split(|&b| b == b'/') {
+        if part.is_empty() || part == b"." {
+            continue;
+        }
+        if !normalized.is_empty() && !normalized.ends_with(b"/") {
+            normalized.push(b'/');
+        }
+        normalized.extend_from_slice(part);
+    }
+    if normalized.is_empty() {
+        normalized.push(b'.');
+    }
+    OsString::from_vec(normalized).into()
+}
+
 // jev_connection.py: def _default_helper() -> Path | None
 pub fn bundled_helper(darwin: bool, module: &Path) -> Option<PathBuf> {
+    let module = normalized_path(module);
     let resources = module.parent()?;
     let contents = resources.parent()?;
     if !darwin || resources.file_name()? != "Resources" || contents.file_name()? != "Contents" {
@@ -104,21 +131,25 @@ pub struct HelperOutput {
 type HelperResult = Result<Option<HelperOutput>, &'static str>;
 
 // jev_connection.py: def _helper_command(self, command: str, *, timeout: float = 1.5) -> subprocess.CompletedProcess[bytes] | None
-fn drain(
-    mut pipe: impl Read + Send + 'static,
-    limit: usize,
-) -> io::Result<mpsc::Receiver<io::Result<Vec<u8>>>> {
-    let (sender, receiver) = mpsc::channel();
-    thread::Builder::new().spawn(move || {
-        let mut bytes = Vec::new();
-        let read = pipe
-            .by_ref()
-            .take(limit as u64)
-            .read_to_end(&mut bytes)
-            .and_then(|_| io::copy(&mut pipe, &mut io::sink()));
-        drop(sender.send(read.map(|_| bytes)));
-    })?;
-    Ok(receiver)
+fn drain(pipe: &mut Option<impl Read>, stdout: Option<&mut Vec<u8>>) -> io::Result<bool> {
+    let Some(reader) = pipe else {
+        return Ok(false);
+    };
+    let mut buf = [0; 8192];
+    match reader.read(&mut buf) {
+        Ok(0) => *pipe = None,
+        Ok(n) => {
+            if let Some(bytes) = stdout {
+                let keep = n.min(MAX_STATUS + 1 - bytes.len());
+                bytes.extend_from_slice(&buf[..keep]);
+            }
+        }
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+            return Ok(false)
+        }
+        Err(e) => return Err(e),
+    }
+    Ok(true)
 }
 
 // jev_connection.py: def _helper_command(self, command: str, *, timeout: float = 1.5) -> subprocess.CompletedProcess[bytes] | None
@@ -141,23 +172,24 @@ fn helper_command(helper: Option<&Path>, command: &str, timeout: Duration) -> He
     let child = &mut guard.0;
     let deadline = Instant::now() + timeout;
     let remaining = || deadline.saturating_duration_since(Instant::now());
-    let Ok(stdout) = drain(child.stdout.take().expect("piped stdout"), MAX_STATUS + 1) else {
+    if agiw_posix_sys::set_nonblocking(child.stdout.as_ref().expect("piped stdout")).is_err()
+        || agiw_posix_sys::set_nonblocking(child.stderr.as_ref().expect("piped stderr")).is_err()
+    {
         return Ok(None);
-    };
-    let Ok(stderr) = drain(child.stderr.take().expect("piped stderr"), 0) else {
-        return Ok(None);
-    };
-    let receive = |pipe: mpsc::Receiver<io::Result<Vec<u8>>>| {
-        pipe.recv_timeout(remaining()).map_err(|error| match error {
-            mpsc::RecvTimeoutError::Timeout => "TIMEOUTEXPIRED",
-            mpsc::RecvTimeoutError::Disconnected => panic!("helper reader disconnected"),
-        })
-    };
-    let Ok(stdout) = receive(stdout)? else {
-        return Ok(None);
-    };
-    if receive(stderr)?.is_err() {
-        return Ok(None);
+    }
+    let mut stdout = Vec::new();
+    while child.stdout.is_some() || child.stderr.is_some() {
+        if remaining().is_zero() {
+            return Err("TIMEOUTEXPIRED");
+        }
+        match (
+            drain(&mut child.stdout, Some(&mut stdout)),
+            drain(&mut child.stderr, None),
+        ) {
+            (Ok(false), Ok(false)) => thread::sleep(Duration::from_millis(5).min(remaining())),
+            (Ok(_), Ok(_)) => {}
+            _ => return Ok(None),
+        }
     }
     loop {
         let status = match child.try_wait() {
@@ -331,8 +363,12 @@ impl Association {
             },
         };
         let (state, message) = match state {
-            "idle" => (state, "Connection check has not been run."),
-            "checking" => (state, "Checking the hosted Jev connection."),
+            "idle" if self.probe.state == ProbeState::NotRun => {
+                (state, "Connection check has not been run.")
+            }
+            "checking" if self.probe.state == ProbeState::Checking => {
+                (state, "Checking the hosted Jev connection.")
+            }
             "start-failed" => ("error", "The connection check could not be started."),
             _ => *CHECK_STATES
                 .iter()
@@ -368,9 +404,7 @@ impl JevConnection {
     // jev_connection.py: def __init__(self, helper_path: str | os.PathLike[str] | None = None)
     pub fn new(helper_path: Option<&Path>) -> Self {
         let helper = match helper_path {
-            Some(path) => Some(PathBuf::from(posix_path::pure(
-                path.to_str().expect("UTF-8 helper path"),
-            ))),
+            Some(path) => Some(normalized_path(path)),
             None => default_helper(),
         };
         Self {
@@ -442,6 +476,7 @@ impl JevConnection {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc;
 
     #[test]
     // jev_connection.py: def _run_probe(self, revision: str) -> None

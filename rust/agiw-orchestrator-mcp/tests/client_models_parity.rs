@@ -4,9 +4,12 @@ mod python_version;
 
 use agiw_orchestrator_mcp::client_models::{self as m, Observation};
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
+use agiw_orchestrator_mcp::urandom::mkdtemp;
 use fuzz_support::{soup, XorShift64Star};
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 const ORACLE: &str = r#"
@@ -28,12 +31,14 @@ def fixture(raw):
     m.os.lseek = lambda fd,n,whence: stream.seek(n,whence)
     return SimpleNamespace(lstat=lambda: info)
 
-def database(sessions, messages):
+def database(sessions, messages, setup=""):
     db = sqlite3.connect(":memory:")
     db.executescript("CREATE TABLE session(id TEXT, model TEXT, time_updated);"
                      "CREATE TABLE message(session_id TEXT, data TEXT, time_created);")
     db.executemany("INSERT INTO session VALUES (?,?,?)", sessions)
     db.executemany("INSERT INTO message VALUES (?,?,?)", messages)
+    if setup:
+        db.executescript(setup)
     path = SimpleNamespace(parent=Path("/fixture"),lstat=fixture(b"").lstat,as_uri=lambda: "file:///fixture/db")
     m.sqlite3 = SimpleNamespace(connect=lambda *a,**kw:db,Error=sqlite3.Error)
     m._safe = lambda *a,**kw:True
@@ -84,6 +89,9 @@ def run(kind,a):
         return list(map(str,m._recent_files(root,codex=False,deadline=float("inf"))))
     if kind=="opencode":
         return database(*a)
+    if kind=="session_sql":
+        try: return database([],[],a[0])
+        except TypeError: return {"raised":"TYPEERROR"}
     if kind=="project":
         return m._project(*a)
     if kind=="cache":
@@ -201,6 +209,57 @@ fn clock(rng: &mut XorShift64Star) -> Value {
     }
 }
 
+// client_models.py: def _timestamp(value: Any) -> float | None
+fn scalar(cases: &mut Cases, v: Value) {
+    let answer = Value::Array(vec![
+        m::model(&v).map_or(Value::Null, Value::string),
+        m::timestamp(&v).map_or(Value::Null, Value::Float),
+    ]);
+    cases.add("scalar", vec![v], answer);
+}
+
+#[test]
+// client_models.py: def _timestamp(value: Any) -> float | None
+fn compact_week_separators_match_python() {
+    python_version::require_python();
+    let mut cases = Cases::default();
+    for at in [
+        "2024W01212:00Z",
+        "2024W01200Z",
+        "2024W011012Z",
+        "2024W012000Z",
+        "2024W012T12:00Z",
+        "2024W018012Z",
+        "2024W0121Z",
+    ] {
+        scalar(&mut cases, Value::string(at));
+    }
+    cases.compare();
+}
+
+#[test]
+// client_models.py: def _timestamp(value: Any) -> float | None
+fn compact_fractional_clocks_match_python() {
+    python_version::require_python();
+    let mut cases = Cases::default();
+    for at in [
+        "2024-01-01T201200123456Z",
+        "20240101T20120099",
+        "2024W012T201200123456789+01",
+        "2024W0120201200123456Z",
+        "2024-01-01T20:12:00+00000099",
+        "2024-01-01T201Z",
+        "2024-01-01T20123+01",
+        "2024-01-01T2012001Z",
+        "2024-01-01T2012001",
+        "2024-01-01T20:12:00+0000001",
+        "2024-01-01T2012001xZ",
+    ] {
+        scalar(&mut cases, Value::string(at));
+    }
+    cases.compare();
+}
+
 #[test]
 // client_models.py: def _timestamp(value: Any) -> float | None
 fn models_and_timestamps_match_python() {
@@ -265,11 +324,38 @@ fn models_and_timestamps_match_python() {
         values.push(clock(&mut rng));
     }
     for v in values {
-        let answer = Value::Array(vec![
-            m::model(&v).map_or(Value::Null, Value::string),
-            m::timestamp(&v).map_or(Value::Null, Value::Float),
-        ]);
-        cases.add("scalar", vec![v], answer);
+        scalar(&mut cases, v);
+    }
+    cases.compare();
+}
+
+// client_models.py: def normalize_claude_subagent_hook(payload: dict[str, Any], observed_at: dt.datetime) -> dict[str, Any]
+fn hook(cases: &mut Cases, payload: Value, at: &str) {
+    let answer =
+        m::normalize_claude_subagent_hook(&payload, at).unwrap_or_else(|(kind, message)| {
+            Value::object(vec![
+                ("raised", Value::string(kind)),
+                ("message", Value::string(message)),
+            ])
+        });
+    cases.add("hook", vec![payload, Value::string(at)], answer);
+}
+
+#[test]
+// client_models.py: def normalize_claude_subagent_hook(payload: dict[str, Any], observed_at: dt.datetime) -> dict[str, Any]
+fn hook_z_separator_matches_python() {
+    python_version::require_python();
+    let mut cases = Cases::default();
+    let payload =
+        parse(r#"{"hook_event_name":"SubagentStart","session_id":"owner","agent_id":"a"}"#);
+    for at in [
+        "2024-01-01Z00:00:00Z",
+        "2024-01-01Z00:00:00+02",
+        "20240101Z123456789012Z",
+        "20240101Z1200",
+    ] {
+        hook(&mut cases, payload.clone(), at);
+        scalar(&mut cases, Value::string(at));
     }
     cases.compare();
 }
@@ -283,16 +369,6 @@ fn normalization_matches_python() {
     let valid = parse(
         r#"{"hook_event_name":"SubagentStart","session_id":"owner","agent_id":"a","prompt":"ignored"}"#,
     );
-    let mut check = |payload: Value, at: &str| {
-        let answer =
-            m::normalize_claude_subagent_hook(&payload, at).unwrap_or_else(|(kind, message)| {
-                Value::object(vec![
-                    ("raised", Value::string(kind)),
-                    ("message", Value::string(message)),
-                ])
-            });
-        cases.add("hook", vec![payload, Value::string(at)], answer);
-    };
     for at in [
         "2024-01-01T00:00:00.000001+02:30",
         "2024-01-01",
@@ -300,7 +376,7 @@ fn normalization_matches_python() {
         "0001-01-01T00:00+01:00",
         "9999-12-31T23:59-02:00",
     ] {
-        check(valid.clone(), at);
+        hook(&mut cases, valid.clone(), at);
     }
     for _ in 0..count {
         let mut payload = valid.clone();
@@ -326,7 +402,7 @@ fn normalization_matches_python() {
             rng.below(1_000_000),
             rng.choice(&["Z", "-03:30", "+05:45", "", "+13:00"])
         );
-        check(payload, &at);
+        hook(&mut cases, payload, &at);
     }
     cases.compare();
 }
@@ -683,6 +759,84 @@ fn messages_and_session_choices_match_python() {
     cases.compare();
 }
 
+// client_models.py: def _opencode_observations(path: Path, deadline: float) -> list[tuple[str, float, str, str]]
+fn query_opencode(setup: &str) -> std::io::Result<Vec<Observation>> {
+    let sql = format!(
+        "CREATE TABLE session(id TEXT,model TEXT,time_updated);
+         CREATE TABLE message(session_id TEXT,data TEXT,time_created);
+         {setup}\n{}",
+        m::opencode_query()
+    );
+    let rows = leaf_oracle::run(
+        Command::new("/usr/bin/sqlite3").args([
+            "-init",
+            "/dev/null",
+            "-batch",
+            "-safe",
+            "-bail",
+            ":memory:",
+        ]),
+        &sql,
+    );
+    m::parse_opencode_rows(&rows)
+}
+
+// client_models.py: def _opencode_observations(path: Path, deadline: float) -> list[tuple[str, float, str, str]]
+fn session_order(cases: &mut Cases, times: &[&str]) {
+    let mut setup = String::new();
+    for (i, time) in times.iter().enumerate() {
+        setup.push_str(&format!(
+            r#"INSERT INTO session VALUES('s{i}',NULL,{time});
+INSERT INTO message VALUES('s{i}','{{"role":"assistant","modelID":"m{i}"}}',1700000000);
+"#
+        ));
+    }
+    let answer = match query_opencode(&setup) {
+        Ok(found) => observations(&found),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            let message = e.to_string();
+            let (kind, _) = message.split_once(':').expect("Python exception class");
+            Value::object(vec![("raised", Value::String(kind.to_ascii_uppercase()))])
+        }
+        Err(e) => panic!("unexpected SQLite error: {e}"),
+    };
+    cases.add("session_sql", vec![Value::String(setup)], answer);
+}
+
+#[test]
+// client_models.py: def _opencode_observations(path: Path, deadline: float) -> list[tuple[str, float, str, str]]
+fn session_sort_empty_keys_match_python() {
+    python_version::require_python();
+    let mut cases = Cases::default();
+    session_order(&mut cases, &["''", "X''", "1", "0", "0.0", "NULL", "-1"]);
+    for empty in ["''", "X''"] {
+        session_order(&mut cases, &[empty, "1", "2", "3", "4", "5", "6", "7", "8"]);
+    }
+    cases.compare();
+}
+
+#[test]
+// client_models.py: def _opencode_observations(path: Path, deadline: float) -> list[tuple[str, float, str, str]]
+fn session_sort_mixed_keys_match_python() {
+    python_version::require_python();
+    let mut cases = Cases::default();
+    session_order(&mut cases, &["1", "'2024-01-01'"]);
+    session_order(&mut cases, &["X'01'", "1.5"]);
+    session_order(&mut cases, &["'z'", "X'01'"]);
+    session_order(&mut cases, &["'z'", "'a'", "'z'"]);
+    session_order(&mut cases, &["X'02'", "X'01'"]);
+    let mut times = ["'a'"; 33];
+    times[0] = "''";
+    session_order(&mut cases, &times[..32]);
+    session_order(&mut cases, &times);
+    cases.compare();
+
+    assert!(
+        !include_str!("../src/client_models.rs").contains("pub struct SessionTimeTypeError"),
+        "SessionTimeTypeError must stay private"
+    );
+}
+
 #[test]
 // client_models.py: def _opencode_observations(path: Path, deadline: float) -> list[tuple[str, float, str, str]]
 fn bounded_sql_queries_match_python() {
@@ -690,7 +844,7 @@ fn bounded_sql_queries_match_python() {
     let mut cases = Cases::default();
     let mut sessions = Vec::new();
     let mut messages = Vec::new();
-    let mut sql="CREATE TABLE session(id TEXT,model TEXT,time_updated); CREATE TABLE message(session_id TEXT,data TEXT,time_created);\n".to_owned();
+    let mut sql = String::new();
     for i in 0..45 {
         let model = format!(r#"{{"id":"choice-{i}"}}"#);
         let time = 1700000000 + i % 11;
@@ -716,19 +870,7 @@ fn bounded_sql_queries_match_python() {
             "INSERT INTO message VALUES('s{session}','{raw}',{time});\n"
         ));
     }
-    sql.push_str(&m::opencode_query());
-    let rows = leaf_oracle::run(
-        Command::new("/usr/bin/sqlite3").args([
-            "-init",
-            "/dev/null",
-            "-batch",
-            "-safe",
-            "-bail",
-            ":memory:",
-        ]),
-        &sql,
-    );
-    let found = m::parse_opencode_rows(&rows).expect("sqlite rows");
+    let found = query_opencode(&sql).expect("sqlite rows");
     cases.add(
         "opencode",
         vec![Value::Array(sessions), Value::Array(messages)],
@@ -820,6 +962,101 @@ fn paths(roots: &m::Roots) -> Value {
             .map(|(k, p)| (k.clone(), Value::string(p.to_str().expect("UTF-8 path"))))
             .collect(),
     )
+}
+
+// CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+fn fixture_command() -> Command {
+    let mut child = Command::new(std::env::current_exe().expect("test binary"));
+    child.args([
+        "--exact",
+        std::thread::current().name().expect("test name"),
+        "--nocapture",
+    ]);
+    child
+}
+
+// CPython 3.13, Lib/subprocess.py: def check_returncode(self)
+fn assert_fixture_passed(output: Output) {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+// client_models.py: def _safe(path: Path, root: Path, *, directory: bool = False) -> bool
+fn relative_paths_match_python() {
+    const CHILD: &str = "AGIW_CLIENT_MODELS_RELATIVE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = mkdtemp("agiw-client-models-");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dir.join("src"))
+            .expect("private source directory");
+        for file in ["Cargo.toml", "src/lib.rs"] {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(dir.join(file))
+                .expect("private file");
+        }
+        let output = fixture_command().current_dir(&dir).env(CHILD, "1").output();
+        fs::remove_dir_all(dir).expect("remove relative path fixture");
+        assert_fixture_passed(output.expect("run relative path fixture"));
+        return;
+    }
+    python_version::require_python();
+    let mut cases = Cases::default();
+    for (path, root, directory, expected) in [
+        ("Cargo.toml", "", false, true),
+        ("", ".", true, true),
+        (".", "", true, true),
+        ("./", "", true, true),
+        ("./src/lib.rs", "src", false, true),
+        ("src/lib.rs", "./src", false, true),
+        ("././src/lib.rs", "src", false, true),
+        ("src/lib.rs", "././src", false, true),
+        ("././src/lib.rs", "././src", false, true),
+        ("./Cargo.toml", "src", false, false),
+    ] {
+        let safe = m::safe(Path::new(path), Path::new(root), directory);
+        assert_eq!(safe, expected, "path {path:?}, root {root:?}");
+        cases.add(
+            "safe",
+            vec![
+                Value::string(path),
+                Value::string(root),
+                Value::Bool(directory),
+            ],
+            Value::Bool(safe),
+        );
+    }
+    cases.compare();
+}
+
+#[test]
+// client_models.py: def _roots() -> dict[str, Path]
+fn empty_home_matches_python() {
+    if std::env::var("HOME").as_deref() != Ok("")
+        || std::env::var_os("XDG_DATA_HOME").is_some()
+        || std::env::var_os("XDG_CONFIG_HOME").is_some()
+    {
+        let output = fixture_command()
+            .env("HOME", "")
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .expect("run empty HOME fixture");
+        assert_fixture_passed(output);
+        return;
+    }
+    python_version::require_python();
+    let mut cases = Cases::default();
+    cases.add("roots", vec![], paths(&m::roots()));
+    cases.compare();
 }
 
 #[test]

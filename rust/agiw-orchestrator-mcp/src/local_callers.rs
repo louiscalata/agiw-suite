@@ -1,8 +1,9 @@
 use crate::ip_address::{ip_address, IpAddress};
 use crate::json::{Value, INT_MAX_STR_DIGITS};
+use crate::mem_guard_common::os_error;
 use crate::process::ChildGuard;
 use crate::py_int::PyInt;
-use crate::python_str::{isprintable, splitlines, strip};
+use crate::python_str::{isprintable, repr, splitlines, strip};
 use crate::telemetry_records::integer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -271,7 +272,13 @@ fn bounded_command(
             .stderr(OwnedFd::from(stderr))
             .process_group(0)
             .spawn()
-            .map_err(unavailable("spawn"))?,
+            .map_err(|err| match err.raw_os_error() {
+                Some(_) => {
+                    let error = os_error(&err, Some(repr(&args[0])), None);
+                    CallerError(error.code(), error.text())
+                }
+                None => unavailable("spawn")(err),
+            })?,
     );
     let timeout = Duration::from_secs_f64(timeout);
     let started = Instant::now();

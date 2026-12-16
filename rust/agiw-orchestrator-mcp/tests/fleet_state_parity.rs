@@ -187,6 +187,28 @@ fn clock_nan_default_matches_python() {
 
 #[test]
 // fleet_state.py: def _clock(row, now, default)
+fn clock_infinite_default_matches_python() {
+    python_version::require_python();
+    let mut cases = Cases::default();
+    for observed in [EPOCH, "0001-01-01T00:00+01:00"] {
+        let mut row = Value::object(vec![("observedAt", Value::string(observed))]);
+        for interval in [
+            Value::integer(0),
+            Value::integer(-1),
+            Value::Integer(format!("1{}", "0".repeat(309))),
+            Value::Integer(format!("1{}", "0".repeat(308))),
+            Float(1e308),
+        ] {
+            row.set("probeIntervalSeconds", interval);
+            cases.clock(row.clone(), 0.0, f64::INFINITY);
+            cases.clock(row.clone(), 0.0, f64::NEG_INFINITY);
+        }
+    }
+    cases.compare();
+}
+
+#[test]
+// fleet_state.py: def _clock(row, now, default)
 fn producer_clocks_match_python() {
     python_version::require_python();
     let (mut rng, count) = corpus();
@@ -288,6 +310,8 @@ fn shared_fixture_and_errors_match_python() {
         "Infinity",
         "-Infinity",
         "-62135596801",
+        "9467023432780799",
+        "-9467147767219201",
         "-67768040609740800",
         "-67768040609740801",
         "67767976233532799",

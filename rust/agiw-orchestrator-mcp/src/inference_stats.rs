@@ -186,6 +186,9 @@ pub fn callers(value: &Value) -> Outcome<Value> {
 
 // inference_stats.py: def edges_for(nodes)
 fn key(value: &Value) -> Outcome<Key<'_>> {
+    if matches!(value, Float(n) if n.is_nan()) {
+        return Ok(Key::Float(f64::NAN.to_bits()));
+    }
     machine_state::key(value)
         .map_err(|_| TypeError(format!("unhashable type: '{}'", type_name(value))))
 }
@@ -437,13 +440,34 @@ fn add(total: Value, value: &Value) -> Outcome<Value> {
 }
 
 // inference_stats.py: def _sum(nodes, machine, key)
+fn machine_equal(left: &Value, right: &Value) -> bool {
+    let items_match = |a: &Value, b: &Value| match (a, b) {
+        (Float(x), Float(y)) if x.is_nan() => y.is_nan(),
+        _ => machine_equal(a, b),
+    };
+    match (left, right) {
+        (Array(a), Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| items_match(x, y))
+        }
+        (Object(a), Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, v)| right.get(k).is_some_and(|w| items_match(v, w)))
+        }
+        _ => crate::fleet_state::equal(left, right),
+    }
+}
+
+// inference_stats.py: def _sum(nodes, machine, key)
 pub fn sum(nodes: &[Value], machine: &Value, key: &str) -> Outcome<Value> {
     let mut total = Null;
     let mut unmeasured_busy = false;
     for node in nodes {
         record(node)?;
         let role = string(field(node, "role"));
-        if field(node, "machine") != machine || matches!(role, Some("machine" | "client")) {
+        if !machine_equal(field(node, "machine"), machine)
+            || matches!(role, Some("machine" | "client"))
+        {
             continue;
         }
         let value = field(node, key);
@@ -749,7 +773,7 @@ fn expire_nodes(nodes: &mut [Value], snapshot: &Value, now: &Value) -> Outcome<V
         let children: Vec<_> = nodes
             .iter()
             .filter(|child| {
-                field(child, "machine") == machine
+                machine_equal(field(child, "machine"), machine)
                     && !matches!(string(field(child, "role")), Some("machine" | "client"))
             })
             .cloned()

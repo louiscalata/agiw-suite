@@ -6,6 +6,9 @@ use agiw_orchestrator_mcp::json::{self, Parsed, Value};
 use agiw_orchestrator_mcp::local_callers::{
     endpoint, listeners, parse, CallerError, CommandOutput, LocalCallers,
 };
+use agiw_orchestrator_mcp::{
+    ip_address, mem_guard_common, process, py_int, python_str, telemetry_records,
+};
 use fuzz_support::{soup, XorShift64Star};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -49,6 +52,9 @@ def run(kind, args):
     if kind == "parse":
         output, pids, port, wildcard = args
         return lc.parse(output, set(pids), port, wildcard=wildcard)
+    if kind == "bounded_command":
+        from telemetry import _bounded_command
+        return _bounded_command(args, ok_codes=(0, 1), merge_stderr=True)
     if kind == "pids":
         state, port, deadline, fields = args
         feed = lc.LocalCallers(lambda *a, **kw: result(fields), clock=lambda: 0.0)
@@ -61,7 +67,7 @@ for line in sys.stdin:
     kind, args = json.loads(line)
     try:
         answer = run(kind, args)
-    except (ValueError, TimeoutError) as exc:
+    except (ValueError, OSError) as exc:
         answer = {"error": type(exc).__name__.upper(), "detail": str(exc)}
     print(json.dumps(answer, sort_keys=True, separators=(",", ":")))
 "#;
@@ -265,6 +271,11 @@ fn socket_pairs_and_grouping_match_python() {
             connection("11", "CAFÉ", 50125),
             connection("23", "A", 50126)
         ),
+        &format!(
+            "{}{}",
+            connection(&format!("1{}", "0".repeat(39)), "Client", 50127),
+            connection(&"9".repeat(39), "client", 50128)
+        ),
     ] {
         parse_case(&mut cases, listing, &[982], 4321);
     }
@@ -325,6 +336,55 @@ fn socket_pairs_and_grouping_match_python() {
         parse_case(&mut cases, &listing, servers, port);
     }
     cases.compare();
+}
+
+pub mod metadata {
+    // telemetry.py: def _bounded_command(arguments, *, limit, timeout, ok_codes, merge_stderr)
+    pub(super) fn run(command: &str) -> Result<String, super::CallerError> {
+        bounded_command(&[command.into()], 0.5, 8192, &[0, 1])
+            .map_err(|CallerError(code, detail)| super::CallerError(code, detail))
+    }
+
+    include!("../src/local_callers.rs");
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit, timeout, ok_codes, merge_stderr)
+fn metadata_spawn_case(command: &str, expected_code: &str) {
+    python_version::require_python();
+    let result = metadata::run(command);
+    let code = result.as_ref().expect_err("command must fail to start").0;
+    let mut cases = Cases::default();
+    cases.add(
+        "bounded_command",
+        vec![Value::string(command)],
+        outcome(result, Value::String),
+    );
+    cases.compare();
+    assert_eq!(code, expected_code, "{command}");
+}
+
+#[test]
+fn metadata_spawn_missing_command_matches_python() {
+    metadata_spawn_case(
+        concat!(env!("CARGO_MANIFEST_DIR"), r"/missing 'caller'\command"),
+        "FILENOTFOUNDERROR",
+    );
+}
+
+#[test]
+fn metadata_spawn_non_executable_matches_python() {
+    metadata_spawn_case(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
+        "PERMISSIONERROR",
+    );
+}
+
+#[test]
+fn metadata_spawn_not_a_directory_matches_python() {
+    metadata_spawn_case(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml/sub"),
+        "NOTADIRECTORYERROR",
+    );
 }
 
 // local_callers.py: def _pids(self, state: str, port: int, deadline: float) -> str
@@ -617,6 +677,9 @@ fn sampling_identity_budget_and_cache_match_python() {
         "[982]",
         r#"[true,"x"]"#,
         r#"[0,"x"]"#,
+        r#"[-1,"/Applications/Model Server"]"#,
+        r#"[2147483648,"/Applications/Model Server"]"#,
+        r#"[982.0,"/Applications/Model Server"]"#,
         r#"[982,""]"#,
         r#"[982,null]"#,
         r#"[982,"changed"]"#,

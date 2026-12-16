@@ -1,9 +1,10 @@
 use crate::json::{self, Parsed, Value};
 use crate::posix_path;
-use crate::python_str::{universal_newlines, utf8_decode};
+use crate::python_str::{fs_text, fsdecode, universal_newlines, utf8_decode};
 use crate::telemetry_records::integer;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, TcpStream};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -130,25 +131,44 @@ pub fn config_file(
     use_home: bool,
     home_file: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
+    select_file(path, env, use_home, home_file).ok().flatten()
+}
+
+// pc_tunnel.py: def _config_file(path, env, use_home)
+fn select_file<P: From<String>>(
+    path: Option<&str>,
+    env: &Value,
+    use_home: bool,
+    home_file: impl FnOnce() -> Option<P>,
+) -> Result<Option<P>, &'static str> {
     if let Some(path) = path {
-        return Some(path.to_string());
+        return Ok(Some(path.to_string().into()));
     }
-    if let Some(Value::String(path)) = env.get(CONFIG).filter(|v| v.truthy()) {
-        return Some(path.clone());
-    }
-    if use_home {
-        home_file()
-    } else {
-        None
+    match env.get(CONFIG).filter(|v| v.truthy()) {
+        Some(Value::String(path)) => Ok(Some(path.clone().into())),
+        Some(_) => Err("TYPEERROR"),
+        None if use_home => Ok(home_file()),
+        None => Ok(None),
     }
 }
 
 // pc_tunnel.py: def _config_file(path, env, use_home)
-fn home_file() -> Option<String> {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let path = posix_path::join(&home, ".config/agiw/pc-tunnel.json");
-    path.is_file()
-        .then(|| path.to_str().expect("UTF-8 home").to_string())
+fn system_file() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os(CONFIG).filter(|path| !path.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
+    let mut path = PathBuf::from(std::env::var_os("HOME").expect("HOME is set"));
+    if path.as_os_str().is_empty() {
+        path.push("/");
+    }
+    path.push(".config/agiw/pc-tunnel.json");
+    path.is_file().then_some(path)
+}
+
+// pc_tunnel.py: def load_config(path=None, environ=None)
+fn invalid(mut config: Value) -> Value {
+    config.set("error", Value::string("config_invalid"));
+    config
 }
 
 // pc_tunnel.py: def load_config(path=None, environ=None)
@@ -167,8 +187,7 @@ fn apply_file(config: &mut Value, bytes: &[u8]) -> Result<(), &'static str> {
 pub fn config_from_bytes(raw: Option<&[u8]>, env: &Value) -> Value {
     let mut config = blank();
     if raw.is_some_and(|bytes| apply_file(&mut config, bytes).is_err()) {
-        config.set("error", Value::string("config_invalid"));
-        return config;
+        return invalid(config);
     }
     for (var, key) in OVERRIDES {
         if let Some(value) = env.get(var).filter(|v| v.truthy()) {
@@ -182,10 +201,7 @@ pub fn config_from_bytes(raw: Option<&[u8]>, env: &Value) -> Value {
         }
         match field(key, value) {
             Ok(valid) => config.set(key, valid),
-            Err(_) => {
-                config.set("error", Value::string("config_invalid"));
-                break;
-            }
+            Err(_) => return invalid(config),
         }
     }
     config
@@ -194,27 +210,42 @@ pub fn config_from_bytes(raw: Option<&[u8]>, env: &Value) -> Value {
 // pc_tunnel.py: def load_config(path=None, environ=None)
 pub fn load_config(path: Option<&str>, environ: Option<&Value>) -> Value {
     let mut system = Value::Object(Vec::new());
+    let mut reject_identity = false;
     if environ.is_none() {
-        for var in OVERRIDES.iter().map(|&(var, _)| var).chain([CONFIG]) {
+        for (var, key) in OVERRIDES {
             match std::env::var(var) {
                 Ok(value) => system.set(var, Value::String(value)),
                 Err(std::env::VarError::NotPresent) => (),
-                Err(std::env::VarError::NotUnicode(_)) => panic!("non-UTF-8 environment value"),
+                Err(std::env::VarError::NotUnicode(bytes)) => {
+                    if key == "identityFile" && Path::new(&bytes).is_absolute() {
+                        reject_identity = true;
+                    }
+                    let text = fs_text(&fsdecode(&bytes), Some(char::REPLACEMENT_CHARACTER));
+                    system.set(var, Value::String(text));
+                }
             }
         }
     }
     let env = environ.unwrap_or(&system);
-    let file = config_file(path, env, environ.is_none(), home_file);
-    let Some(path) = file.filter(|s| !s.is_empty()) else {
-        return config_from_bytes(None, env);
+    let Ok(file) = select_file(path, env, environ.is_none(), system_file) else {
+        return invalid(blank());
     };
-    match std::fs::read(posix_path::pure(&path)) {
-        Ok(bytes) => config_from_bytes(Some(&bytes), env),
-        Err(_) => {
-            let mut config = blank();
-            config.set("error", Value::string("config_invalid"));
-            config
-        }
+    let config = if let Some(path) = file.filter(|path| !path.as_os_str().is_empty()) {
+        let path = match path.to_str() {
+            Some(text) => PathBuf::from(posix_path::pure(text)),
+            None => path.components().collect(),
+        };
+        let Ok(bytes) = std::fs::read(path) else {
+            return invalid(blank());
+        };
+        config_from_bytes(Some(&bytes), env)
+    } else {
+        config_from_bytes(None, env)
+    };
+    if reject_identity {
+        invalid(config)
+    } else {
+        config
     }
 }
 

@@ -140,13 +140,12 @@ pub fn clock(row: &Value, now: f64, default: f64) -> Outcome<(Value, &'static st
             .and_then(|v| number(Some(v)))
             .filter(|v| *v > 0.0)
     };
-    let window = positive("freshForSeconds")
-        .or_else(|| positive("probeIntervalSeconds").map(|v| 2.0 * v))
-        .unwrap_or(default);
+    let window =
+        positive("freshForSeconds").or_else(|| positive("probeIntervalSeconds").map(|v| 2.0 * v));
     let mut expires = stamp(field(row, "expiresAt"));
     let invalid = expires.zip(observed).is_some_and(|(e, o)| e < o);
     if expires.is_none() && observed.is_some() {
-        if window.is_infinite()
+        if window.is_some_and(f64::is_infinite)
             && matches!(row.get("probeIntervalSeconds"), Some(Value::Integer(_)))
         {
             return Err(FleetError {
@@ -154,7 +153,7 @@ pub fn clock(row: &Value, now: f64, default: f64) -> Outcome<(Value, &'static st
                 message: "int too large to convert to float".into(),
             });
         }
-        expires = observed.map(|o| o + window);
+        expires = observed.map(|o| o + window.unwrap_or(default));
     }
     let age = observed.map(|o| now - o);
     let freshness = if invalid {
