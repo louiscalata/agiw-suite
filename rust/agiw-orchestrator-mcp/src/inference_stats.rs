@@ -73,7 +73,7 @@ pub(crate) fn type_name(value: &Value) -> &'static str {
 }
 
 // inference_stats.py: def client_nodes(nodes)
-fn record(row: &Value) -> Outcome<()> {
+pub(crate) fn record(row: &Value) -> Outcome<()> {
     if matches!(row, Object(_)) {
         Ok(())
     } else {
@@ -85,7 +85,7 @@ fn record(row: &Value) -> Outcome<()> {
 }
 
 // inference_stats.py: def edges_for(nodes)
-fn required<'a>(row: &'a Value, key: &'static str) -> Outcome<&'a Value> {
+pub(crate) fn required<'a>(row: &'a Value, key: &'static str) -> Outcome<&'a Value> {
     match row {
         Object(_) => row.get(key).ok_or(KeyError(key)),
         Array(_) => Err(TypeError(
@@ -102,7 +102,7 @@ fn required<'a>(row: &'a Value, key: &'static str) -> Outcome<&'a Value> {
 }
 
 // inference_stats.py: def client_nodes(nodes)
-fn records(value: &Value) -> Outcome<&[Value]> {
+pub(crate) fn records(value: &Value) -> Outcome<&[Value]> {
     match value {
         Array(rows) => Ok(rows),
         Object(_) | Value::String(_) if !value.truthy() => Ok(&[]),

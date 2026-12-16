@@ -219,7 +219,7 @@ pub fn bytes_strip(bytes: &[u8]) -> &[u8] {
 }
 
 // CPython 3.13, Objects/longobject.c: PyObject *_PyLong_FromBytes(const char *s, Py_ssize_t len, int base) with base 16
-fn int_from_hex_bytes(line: &[u8]) -> Option<i128> {
+pub(crate) fn int_from_hex_bytes(line: &[u8]) -> Option<i128> {
     let body = bytes_strip(line);
     let (negative, rest) = match body.first() {
         Some(b'-') => (true, &body[1..]),
@@ -289,7 +289,11 @@ fn chunked(reader: &mut Reader, limit: usize) -> Option<Vec<u8>> {
 
 // CPython 3.13, Lib/http/client.py: def _read_status(self)
 fn read_status(reader: &mut Reader) -> Option<(String, i128)> {
-    let line = reader.line()?;
+    parse_status(&reader.line()?)
+}
+
+// CPython 3.13, Lib/http/client.py: def _read_status(self)
+pub(crate) fn parse_status(line: &[u8]) -> Option<(String, i128)> {
     let text: String = line.iter().map(|b| char::from(*b)).collect();
     let mut words = text
         .split(crate::python_str::isspace)
