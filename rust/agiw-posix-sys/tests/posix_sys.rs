@@ -1,7 +1,18 @@
 use std::os::unix::fs::MetadataExt;
-use std::process::Command;
+use std::process::{Child, Command};
+
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+    fn drop(&mut self) {
+        drop(self.0.kill());
+        drop(self.0.wait());
+    }
+}
 
 #[test]
+// mem_guard_common.py: def _ensure_private_dir(path, uid=None)
 fn getuid_owns_new_files() {
     let path = std::env::temp_dir().join(format!("agiw-posix-sys-{}", std::process::id()));
     std::fs::write(&path, "x").expect("write");
@@ -11,24 +22,28 @@ fn getuid_owns_new_files() {
 }
 
 #[test]
+// CPython 3.13, Modules/posixmodule.c: os.kill(pid, signal)
 fn kill_reports_errno_and_delivers_signals() {
     let missing = agiw_posix_sys::kill(i32::MAX, 0).expect_err("no such pid");
     assert_eq!(missing.raw_os_error(), Some(3));
-    let mut child = Command::new("sleep")
-        .arg("30")
-        .spawn()
-        .expect("spawn sleep");
-    let pid = i32::try_from(child.id()).expect("pid");
+    let mut child = ChildGuard(
+        Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep"),
+    );
+    let pid = i32::try_from(child.0.id()).expect("pid");
     agiw_posix_sys::kill(pid, 0).expect("child exists");
     agiw_posix_sys::kill(pid, agiw_posix_sys::SIGSTOP).expect("stop");
     agiw_posix_sys::kill(pid, agiw_posix_sys::SIGCONT).expect("continue");
     agiw_posix_sys::kill(pid, agiw_posix_sys::SIGTERM).expect("terminate");
-    let status = child.wait().expect("wait");
+    let status = child.0.wait().expect("wait");
     use std::os::unix::process::ExitStatusExt;
     assert_eq!(status.signal(), Some(agiw_posix_sys::SIGTERM));
 }
 
 #[test]
+// mem_guard_common.py: def _read_small_json(path, ...)
 fn open_flags_match_the_platform() {
     use std::os::unix::fs::OpenOptionsExt;
     let base = std::env::temp_dir().join(format!("agiw-posix-flags-{}", std::process::id()));
@@ -61,6 +76,7 @@ fn open_flags_match_the_platform() {
 }
 
 #[test]
+// mem_guard.py: def _protected(self, tree)
 fn getppid_is_the_parent_of_a_child() {
     let output = Command::new("sh")
         .args(["-c", "echo $PPID"])
@@ -76,6 +92,7 @@ fn getppid_is_the_parent_of_a_child() {
 }
 
 #[test]
+// mem_guard.py: def same_start(recorded, current)
 fn utc_offset_matches_date() {
     for zone in [
         "UTC0",
@@ -98,6 +115,7 @@ fn utc_offset_matches_date() {
 }
 
 #[test]
+// mem_guard.py: def same_start(recorded, current)
 fn utc_offset_child() {
     if std::env::var("AGIW_UTC_OFFSET_CHILD").is_err() {
         return;
@@ -123,6 +141,7 @@ fn utc_offset_child() {
 }
 
 #[test]
+// mem_guard_probes.py: def vm_free(self)
 fn statvfs_available_matches_python() {
     for path in ["/", "/tmp", "/nonexistent-agiw"] {
         let output = std::process::Command::new("python3")
@@ -155,6 +174,7 @@ fn statvfs_available_matches_python() {
 }
 
 #[test]
+// mem_guard.py: def _ctypes_sysctl(name, size)
 fn sysctl_by_name_reads_memsize_on_macos_only() {
     let memsize = agiw_posix_sys::sysctl_by_name("hw.memsize", 8);
     if cfg!(target_os = "macos") {
@@ -166,6 +186,7 @@ fn sysctl_by_name_reads_memsize_on_macos_only() {
 }
 
 #[test]
+// CPython 3.13, Modules/posixmodule.c: os.strerror(code)
 fn strerror_matches_python() {
     let output = std::process::Command::new("python3")
         .args([

@@ -4,6 +4,16 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+pub struct ChildGuard(pub Child);
+
+impl Drop for ChildGuard {
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+    fn drop(&mut self) {
+        drop(self.0.kill());
+        drop(self.0.wait());
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Exited {
@@ -33,7 +43,7 @@ fn remaining(deadline: Instant) -> Duration {
 }
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs) TimeoutExpired branch
-fn expire(mut child: Child) -> Outcome {
+fn expire(child: &mut Child) -> Outcome {
     child.kill().expect("kill timed-out child");
     child.wait().expect("reap timed-out child");
     Outcome::TimedOut
@@ -59,10 +69,11 @@ pub fn run(
     if let Some(directory) = cwd {
         command.current_dir(directory);
     }
-    let mut child = match command.spawn() {
-        Ok(child) => child,
+    let mut guard = match command.spawn() {
+        Ok(child) => ChildGuard(child),
         Err(error) => return Outcome::NotStarted(error.kind()),
     };
+    let child = &mut guard.0;
     let stdout = drain(child.stdout.take().expect("stdout is piped"));
     let stderr = drain(child.stderr.take().expect("stderr is piped"));
     let Ok(bytes) = stdout.recv_timeout(remaining(deadline)) else {
@@ -94,15 +105,18 @@ pub fn run(
 mod tests {
     use super::*;
 
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, **kwargs)
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
     }
 
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, **kwargs)
     fn path_env() -> Vec<(String, String)> {
         vec![("PATH".to_string(), std::env::var("PATH").expect("PATH"))]
     }
 
     #[test]
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, **kwargs)
     fn captures_stdout_and_code() {
         let outcome = run(
             &argv(&["sh", "-c", "printf 'a\\r\\nb'; exit 3"]),
@@ -121,6 +135,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, **kwargs)
     fn environment_is_replaced() {
         let mut env = path_env();
         env.push(("ONLY".to_string(), "1".to_string()));
@@ -137,6 +152,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, **kwargs)
     fn times_out() {
         assert_eq!(
             run(
@@ -150,6 +166,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, **kwargs)
     fn not_started() {
         assert_eq!(
             run(
