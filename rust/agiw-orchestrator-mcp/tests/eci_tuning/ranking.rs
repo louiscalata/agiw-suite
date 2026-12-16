@@ -244,7 +244,7 @@ fn complete_ranking_matches_one_seed() {
         let ranking = e::rank(&data);
         if i == 0 {
             let replies = oracle.request("rank_normalized", &rows);
-            assert_ne!(replies[0], replies[1]);
+            assert_eq!(replies[0], replies[1]);
             assert_eq!(replies[1], replies[2]);
         }
         oracle.check("rank_normalized", rows, ranking.clone());

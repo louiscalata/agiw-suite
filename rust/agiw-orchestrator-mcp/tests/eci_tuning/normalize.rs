@@ -318,18 +318,9 @@ fn component_name_order_and_error_precedence() {
     let orders = oracle
         .request("normalize_run", std::slice::from_ref(&row))
         .map(|raw| names(&array(&parse(&raw))[1]));
-    assert_eq!(
-        orders[0],
-        ["zeta", "alpha", "eta", "beta", "gamma", "delta", "epsilon"]
-    );
-    assert_eq!(
-        orders[1],
-        ["epsilon", "zeta", "beta", "delta", "gamma", "alpha", "eta"]
-    );
-    assert_eq!(
-        orders[2],
-        ["beta", "eta", "zeta", "delta", "gamma", "epsilon", "alpha"]
-    );
+    for order in &orders {
+        assert_eq!(order, &names(&run));
+    }
     assert_eq!(
         names(&run),
         ["alpha", "beta", "delta", "epsilon", "eta", "gamma", "zeta"]
@@ -346,8 +337,8 @@ fn component_name_order_and_error_precedence() {
     let errors = oracle.request("normalize_run", std::slice::from_ref(&row));
     for (reply, message) in errors.iter().zip([
         "component admitted must be boolean",
-        "unknown component scorer_id",
-        "unknown component scorer_id",
+        "component admitted must be boolean",
+        "component admitted must be boolean",
     ]) {
         assert_eq!(
             array(&parse(reply)),
@@ -372,7 +363,7 @@ fn component_name_order_and_error_precedence() {
 
 #[test]
 // eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
-fn coincident_hash_orders_still_sort_by_name() {
+fn coincident_hash_orders_sort_by_name() {
     let mut oracle = Oracle::new();
     let row = parse(r#"{"run_id":"r","model":"m","components":{"d":1,"a":0}}"#);
     let replies = oracle.request("normalize_run", std::slice::from_ref(&row));
@@ -381,9 +372,8 @@ fn coincident_hash_orders_still_sort_by_name() {
     let python = pairs(at(&array(&response)[1], "components"));
     let run = e::normalize_run(&row, None, None).unwrap();
     let rust = pairs(at(&run, "components"));
-    assert_eq!(python[0].0, "d");
     assert_eq!(rust[0].0, "a");
-    assert_eq!((&rust[0], &rust[1]), (&python[1], &python[0]));
+    assert_eq!(rust, python);
     oracle.check("normalize_run", vec![row], Ok(run));
     oracle.finish(&[("normalize_run", 1)]);
 }
