@@ -184,6 +184,19 @@ pub fn decimal(
     {
         return Err(invalid());
     }
+    if oversized_decimal(value) {
+        let count = if whole.len() > json::INT_MAX_STR_DIGITS {
+            whole.len()
+        } else {
+            fraction.unwrap().len()
+        };
+        let limit = json::INT_MAX_STR_DIGITS;
+        return Err(ValidationError(
+            format!("Exceeds the limit ({limit} digits) for integer string conversion: \
+                     value has {count} digits; use sys.set_int_max_str_digits() to increase the limit"),
+            "VALUEERROR",
+        ));
+    }
     let result = frac(value);
     if result.compare(&low.parse().unwrap()).is_lt()
         || high.is_some_and(|h| result.compare(&h.parse().unwrap()).is_gt())
@@ -1218,21 +1231,27 @@ fn group_fields(record: &Value) -> Value {
 
 // eci_fast_check.py: def rank(records)
 fn screening_row(record: &Value) -> Value {
-    let mut reasons = array(at(at(record, "pre"), "reasons")).to_vec();
-    reasons.extend_from_slice(array(at(at(record, "post"), "reasons")));
     Value::object(vec![
         ("record_id", at(record, "record_id").clone()),
         ("model", at(at(record, "model"), "name").clone()),
-        ("label", s("fast check")),
-        ("reasons", Value::Array(reasons)),
-        (
-            "baseline_id",
-            get(at(record, "baseline"), "record_id").clone(),
-        ),
-        ("baseline_comparison", screening_baseline_evidence(record)),
-        ("created_at", at(record, "created_at").clone()),
-        ("benchmarks", screening_evidence(record)),
     ])
+}
+
+// eci_fast_check.py: def rank(records)
+fn screening_reasons(record: &Value) -> Value {
+    let mut reasons = array(at(at(record, "pre"), "reasons")).to_vec();
+    reasons.extend_from_slice(array(at(at(record, "post"), "reasons")));
+    Value::Array(reasons)
+}
+
+// eci_fast_check.py: def rank(records)
+fn add_baseline(row: &mut Value, record: &Value) {
+    row.set(
+        "baseline_id",
+        get(at(record, "baseline"), "record_id").clone(),
+    );
+    row.set("baseline_comparison", screening_baseline_evidence(record));
+    row.set("created_at", at(record, "created_at").clone());
 }
 
 // eci_fast_check.py: def rank(records)
@@ -1280,7 +1299,10 @@ fn ranked_row(record: &Value, eligible: &[&Value]) -> EciResult<Value> {
     };
     let mut row = screening_row(record);
     row.set("artifact_sha256", at(model, "file_sha256").clone());
+    add_baseline(&mut row, record);
+    row.set("reasons", screening_reasons(record));
     row.set("quantization", at(model, "quantization").clone());
+    row.set("label", s("fast check"));
     row.set("normalized_score", mean(None)?);
     row.set(
         "interval",
@@ -1290,6 +1312,7 @@ fn ranked_row(record: &Value, eligible: &[&Value]) -> EciResult<Value> {
         "interval_basis",
         s("mean of component Wilson 95% endpoints; not a joint 95% interval"),
     );
+    row.set("benchmarks", screening_evidence(record));
     row.set("tie_with", Value::Array(ties));
     row.set("verdict", s(verdict));
     row.set("finalist", Value::Bool(!dominated));
@@ -1360,6 +1383,7 @@ pub fn rank(records: &Value) -> EciResult<Value> {
             let post = at(at(record, "post"), "decision");
             if loaded || pre != &s("CHECK") || post != &s("ADMIT") || !known {
                 let mut row = screening_row(record);
+                row.set("label", s("fast check"));
                 row.set("pre", pre.clone());
                 row.set("post", post.clone());
                 let reason = if loaded {
@@ -1373,6 +1397,9 @@ pub fn rank(records: &Value) -> EciResult<Value> {
                 if loaded {
                     row.set("fit_gate", s("already_loaded"));
                 }
+                row.set("reasons", screening_reasons(record));
+                add_baseline(&mut row, record);
+                row.set("benchmarks", screening_evidence(record));
                 pending.push(row);
             } else {
                 eligible.push(record);

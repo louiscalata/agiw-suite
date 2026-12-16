@@ -20,6 +20,7 @@ pub enum Kind {
     Help,
     StoreTrue,
     Store,
+    ZeroOrMore,
     Append,
     Parsers,
 }
@@ -261,7 +262,14 @@ impl ArgumentParser {
     pub fn add_argument(&mut self, option_strings: &[&str], kind: Kind) -> &mut Action {
         assert!(kind != Kind::Parsers && kind != Kind::Help);
         let mut action = Action::optional(option_strings, kind);
-        if kind == Kind::Store && option_strings.len() == 1 && !option_strings[0].starts_with('-') {
+        if kind == Kind::ZeroOrMore {
+            assert_eq!(option_strings.len(), 1);
+            action.option_strings.clear();
+            action.default = Some(Value::List(Vec::new()));
+        } else if kind == Kind::Store
+            && option_strings.len() == 1
+            && !option_strings[0].starts_with('-')
+        {
             action.option_strings.clear();
             action.dest = option_strings[0].to_owned();
             action.required = true;
@@ -321,6 +329,8 @@ impl ArgumentParser {
     fn format_args(&self, action: &Action) -> String {
         if action.kind == Kind::Parsers {
             format!("{} ...", self.metavar(action))
+        } else if action.kind == Kind::ZeroOrMore {
+            format!("[{} ...]", self.metavar(action))
         } else {
             self.metavar(action)
         }
@@ -730,6 +740,14 @@ impl ArgumentParser {
                 namespace.insert(action.dest.clone(), value);
                 Ok(())
             }
+            Kind::ZeroOrMore => {
+                let values = argument_strings
+                    .iter()
+                    .map(|arg| Self::get_value(action, arg))
+                    .collect::<Result<_, _>>()?;
+                namespace.insert(action.dest.clone(), Value::List(values));
+                Ok(())
+            }
             Kind::Append => {
                 let value = Self::get_value(action, &argument_strings[0])?;
                 let mut items = match namespace.get(&action.dest) {
@@ -865,6 +883,16 @@ impl ArgumentParser {
             return Ok(start_index);
         };
         let selected = &pattern[start_index..];
+        if self.actions[index].kind == Kind::ZeroOrMore {
+            let count = selected.iter().take_while(|&&c| c != b'O').count();
+            let mut args = arg_strings[start_index..start_index + count].to_vec();
+            if let Some(split) = selected[..count].iter().position(|&c| c == b'-') {
+                args.remove(split);
+            }
+            state.positionals.remove(0);
+            self.take_action(index, &args, state)?;
+            return Ok(start_index + count);
+        }
         let dashes = selected.iter().take_while(|c| **c == b'-').count();
         if selected.get(dashes) != Some(&b'A') {
             return Ok(start_index);

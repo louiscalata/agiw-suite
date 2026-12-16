@@ -1,0 +1,209 @@
+use super::*;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+
+#[path = "unified_diff.rs"]
+mod unified_diff;
+
+// eci_tuning.py: def policy_path()
+fn expand(path: &Path, home: Option<&str>) -> Result<PathBuf> {
+    let path = posix_path::pure(path.to_str().unwrap());
+    if !path.starts_with('~') {
+        return Ok(path.into());
+    }
+    let (user, tail) = path[1..].split_once('/').unwrap_or((&path[1..], ""));
+    let directory = match (user, home) {
+        ("", Some(home)) => Some(home.into()),
+        ("", None) => agiw_posix_sys::passwd_home(None),
+        _ => agiw_posix_sys::passwd_home(Some(user)),
+    };
+    let expanded =
+        posix_path::expanduser("~", directory.as_deref().and_then(std::ffi::OsStr::to_str));
+    if expanded.starts_with('~') {
+        return Err(Error::new(
+            "RuntimeError",
+            "Could not determine home directory.",
+        ));
+    }
+    Ok(posix_path::pure(&posix_path::posix_join(&expanded, tail)).into())
+}
+
+// eci_tuning.py: def policy_path()
+pub(super) fn expanduser(path: &Path) -> Result<PathBuf> {
+    expand(path, std::env::var("HOME").ok().as_deref())
+}
+
+// eci_tuning.py: def policy_path()
+pub fn policy_path_with(config: Option<&str>, home: Option<&str>) -> Result<PathBuf> {
+    let default = expand(Path::new("~"), home)?.join(".config/agiw/eci-tuning.json");
+    expand(config.map_or(&default, Path::new), home)
+}
+
+// eci_tuning.py: def policy_path()
+pub fn policy_path() -> Result<PathBuf> {
+    policy_path_with(
+        std::env::var("AGIW_ECI_TUNING_CONFIG").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    )
+}
+
+// eci_tuning.py: def read_policy(path=None)
+pub fn read_policy(path: Option<&Path>) -> Result<Value> {
+    read_policy_from(path, Path::new(ROOT))
+}
+
+// eci_tuning.py: def read_policy(path=None)
+pub fn read_policy_from(path: Option<&Path>, root: &Path) -> Result<Value> {
+    let target = match path {
+        Some(path) => path.to_owned(),
+        None => policy_path()?,
+    };
+    let saved = target
+        .try_exists()
+        .map_err(|error| Error::io(error, &target))?;
+    let mut policy = if saved {
+        load(&target)?
+    } else {
+        load(&root.join("eci_tuning_routes.json"))?
+    };
+    if !equal(get(&policy, "schema_version"), &num(1))
+        || !matches!(get(&policy, "routes"), Value::Object(_))
+    {
+        return Err(Error::validation("invalid routing policy"));
+    }
+    policy.set(
+        "origin",
+        s(if saved { "saved" } else { "bundled reference" }),
+    );
+    for task in ["general", "reasoning", "coding"] {
+        let route = get(at(&policy, "routes"), task);
+        if route != &Value::Null
+            && !matches!(get(route,"status"),Value::String(status) if matches!(status.as_str(),"PROVISIONAL"|"NOT_COMPUTED"|"NOT_RUN"|"UNKNOWN"))
+        {
+            return Err(Error::validation("invalid route status"));
+        }
+    }
+    Ok(policy)
+}
+
+// eci_tuning.py: def select_route(task_type, machine, policy=None)
+pub fn select_route(task_type: &str, machine: &Value, policy: Option<&Value>) -> Result<Value> {
+    let saved;
+    let policy = match policy {
+        Some(p) => p,
+        None => {
+            saved = read_policy(None)?;
+            &saved
+        }
+    };
+    let Some(routes) = mapping(policy)?.get("routes") else {
+        return Ok(Value::Null);
+    };
+    let route = get(mapping(routes)?, task_type);
+    if get(policy, "origin") == &s("bundled reference")
+        || py_str(machine).to_lowercase() != "pc"
+        || get(route, "machine") != &s("pc")
+        || get(route, "status") != &s("PROVISIONAL")
+    {
+        Ok(Value::Null)
+    } else {
+        Ok(route.clone())
+    }
+}
+
+// eci_tuning.py: def apply_policy(data, target, write=False)
+fn write_policy(path: &Path, new: &str) -> Result<()> {
+    let parent = path.parent().unwrap();
+    fs::create_dir_all(parent).map_err(|err| Error::io(err, parent))?;
+    let (temp, mut file) = loop {
+        let temp = parent.join(format!(".eci-policy-{}", crate::urandom::token_hex(8)));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)
+        {
+            Ok(file) => break (temp, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(Error::io(error, &temp)),
+        }
+    };
+    let result = file
+        .write_all(new.as_bytes())
+        .map_err(|e| Error::io(e, &temp));
+    drop(file);
+    let result = result.and_then(|_| fs::rename(&temp, path).map_err(|e| Error::io(e, path)));
+    if result.is_err() {
+        drop(fs::remove_file(&temp));
+    }
+    result
+}
+
+// eci_tuning.py: def apply_policy(data, target, write=False)
+pub fn apply_policy_with(
+    data: &Value,
+    target: &Path,
+    write: bool,
+    propose: impl FnOnce(&Value) -> Result<Value>,
+) -> Result<String> {
+    let path = expanduser(target)?;
+    if path.is_symlink() {
+        return Err(Error::validation("refusing a symlink config target"));
+    }
+    let old = if path.try_exists().map_err(|e| Error::io(e, &path))? {
+        read_text(&path, true)?
+    } else {
+        String::new()
+    };
+    let mut policy = if old.is_empty() {
+        Value::Object(Vec::new())
+    } else {
+        parse_json(&old, false)?
+    };
+    if !matches!(policy, Value::Object(_)) {
+        return Err(Error::validation("policy must be an object"));
+    }
+    let mut proposed = propose(data)?;
+    let routes = required(&proposed, "routes")?;
+    if !required(required(routes, "general")?, "model")?.truthy() {
+        return Err(Error::new(
+            "NoRecommendation",
+            "No recommendation is available; policy unchanged.",
+        ));
+    }
+    let mut merged = policy
+        .get("routes")
+        .cloned()
+        .unwrap_or(Value::Object(Vec::new()));
+    if !matches!(merged, Value::Object(_)) {
+        return Err(Error::validation("routes must be an object"));
+    }
+    for (task, route) in pairs(routes) {
+        merged.set(task, route.clone());
+    }
+    proposed.set("routes", merged);
+    for (key, value) in pairs(&proposed) {
+        if key != "nisi_mac" {
+            policy.set(key, value.clone());
+        }
+    }
+    if !policy.contains_key("nisi_mac") {
+        policy.set("nisi_mac", required(&proposed, "nisi_mac")?.clone());
+    }
+    ensure_finite(&policy)?;
+    let new = json::dumps(&policy, INDENT) + "\n";
+    if new == old {
+        return Ok(String::new());
+    }
+    let diff = unified_diff::diff(&old, &new);
+    if write {
+        write_policy(&path, &new)?;
+    }
+    Ok(diff)
+}
+
+// eci_tuning.py: def apply_policy(data, target, write=False)
+pub fn apply_policy(data: &Value, target: &Path, write: bool) -> Result<String> {
+    apply_policy_with(data, target, write, recommend)
+}
