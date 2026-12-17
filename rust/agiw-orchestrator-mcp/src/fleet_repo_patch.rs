@@ -199,7 +199,7 @@ pub(crate) fn validate_spec(payload: &V, allow_local_source: bool) -> Result<V, 
             "allowlist",
             V::Array(allow.into_iter().map(V::String).collect()),
         ),
-        ("task", V::string(task)),
+        ("task", V::unicode(task)),
         ("max_diff_bytes", number(bytes)),
         ("max_changed_lines", lines.clone()),
         ("timeout_seconds", number(timeout)),
@@ -526,7 +526,24 @@ fn replace_lines<'a>(mut lines: Vec<&'a str>, at: usize, count: usize, replace: 
 }
 
 // fleet_repo_patch.py: def _replace_once(content, search, replace)
-pub fn replace_once(content: &str, search: &str, replace: &str) -> Result<String, EditRefused> {
+pub fn replace_once(
+    content: &str,
+    search_utf8: &str,
+    replace_utf8: &str,
+) -> Result<String, EditRefused> {
+    replace_once_unicode(
+        content,
+        &json::text::from_utf8(search_utf8),
+        &json::text::from_utf8(replace_utf8),
+    )
+}
+
+// fleet_repo_patch.py: def _replace_once(content, search, replace)
+pub fn replace_once_unicode(
+    content: &str,
+    search: &str,
+    replace: &str,
+) -> Result<String, EditRefused> {
     let lines: Vec<_> = content.split('\n').collect();
     let exact: Vec<_> = search.split('\n').collect();
     if let Some(at) = unique_hit(&lines, &exact)? {
@@ -596,13 +613,13 @@ pub fn apply_edits(files: &V, edits: &[Edit], allowlist: &[String]) -> Result<V,
             }
             lf(replace)
         } else {
-            replace_once(
+            replace_once_unicode(
                 existing.ok_or(EditRefused::invalid("SEARCH_NOT_FOUND"))?,
                 &lf(search),
                 &lf(replace),
             )?
         };
-        current.set(path, V::string(&updated));
+        current.set(path, V::unicode(&updated));
         out.set(
             path,
             match_line_endings(field(files, path), &V::String(updated)),
@@ -1256,7 +1273,7 @@ fn patch_chat(
     let message = |role: &str, content: &str| {
         V::object(vec![
             ("role", V::string(role)),
-            ("content", V::string(content)),
+            ("content", V::unicode(content)),
         ])
     };
     let mut messages = vec![

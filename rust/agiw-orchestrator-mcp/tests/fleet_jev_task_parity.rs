@@ -3,19 +3,122 @@ use agiw_orchestrator_mcp::{
     fleet_jev_task as j,
     json::{self, Value as V},
     posix_path,
-    process::Outcome,
+    process::{self, Outcome},
+    python_str::strip,
     urandom,
 };
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{
+    fs,
+    os::unix::fs::{symlink, PermissionsExt},
+    time::Duration,
+};
+
+// fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
+fn isolated_resolver(vary_home: bool) -> bool {
+    if let Some(root) = std::env::var_os("AGIW_RESOLVER_CHILD") {
+        assert_eq!(
+            std::env::current_dir().unwrap(),
+            fs::canonicalize(root).unwrap()
+        );
+        return true;
+    }
+    let tmp = l18::Temp(urandom::mkdtemp("resolver-"));
+    let home = tmp.0.to_str().unwrap();
+    symlink(l18::interpreter::python(), tmp.0.join("python3")).unwrap();
+    fs::create_dir(tmp.0.join("bin")).unwrap();
+    let mut env = vec![
+        ("AGIW_RESOLVER_CHILD".into(), home.into()),
+        ("TMPDIR".into(), home.into()),
+        ("PATH".into(), format!("{home}:{home}/bin")),
+    ];
+    for name in ["AGIW_FUZZ_SEED", "AGIW_FUZZ_CASES"] {
+        if let Ok(value) = std::env::var(name) {
+            env.push((name.into(), value));
+        }
+    }
+    let mut homes = vec![Some(home.to_owned())];
+    if vary_home {
+        homes.extend([Some(format!("{home}///")), Some(String::new()), None]);
+    }
+    for process_home in homes {
+        let mut child_env = env.clone();
+        if let Some(value) = process_home {
+            child_env.push(("HOME".into(), value));
+        }
+        let outcome = process::run(
+            &[
+                std::env::current_exe().unwrap().to_str().unwrap().into(),
+                "--exact".into(),
+                std::thread::current().name().unwrap().into(),
+            ],
+            Some(&tmp.0),
+            &child_env,
+            Duration::from_secs(120),
+        );
+        assert!(
+            matches!(&outcome, Outcome::Exited {code: Some(0), stderr, stdout} if stderr.is_empty() && stdout.contains("1 passed")),
+            "{outcome:?}"
+        );
+    }
+    false
+}
+
+// fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
+fn compare_resolver(inputs: Vec<(String, V, bool)>) {
+    let home = std::env::var("HOME").ok();
+    let mut process = V::object(vec![("PATH", V::String(std::env::var("PATH").unwrap()))]);
+    if let Some(home) = &home {
+        process.set("HOME", V::string(home));
+    }
+    let mut cases = Vec::new();
+    let mut expected = Vec::new();
+    for (i, (path, mut env, exists)) in inputs.into_iter().enumerate() {
+        let configured = (i % 2 == 0).then_some(path.as_str());
+        env.set("AGIW_JEV_TASK", V::string(&path));
+        let mut checked = V::Null;
+        let resolved = j::resolve_jev_task_bin_with(configured, &env, |p| {
+            checked = V::string(p);
+            exists
+        });
+        let expanded = match posix_path::try_expanduser(&path, home.as_deref()) {
+            Ok(value) => V::String(value),
+            Err(message) => V::Array(vec![V::string("VALUEERROR"), V::string(message)]),
+        };
+        let result = match resolved {
+            Ok(value) => value.map_or(V::Null, V::String),
+            Err(e) => V::Array(vec![V::string(e.code), V::String(e.message)]),
+        };
+        expected.push(V::Array(vec![
+            expanded,
+            result,
+            checked,
+            V::String(j::keyword(strip(&path))),
+            V::string(""),
+            V::string(""),
+        ]));
+        cases.push(V::Array(vec![
+            configured.map_or(V::Null, V::string),
+            env,
+            V::Bool(exists),
+            process.clone(),
+        ]));
+    }
+    let replies = l18::oracle(include_str!("fleet_jev_task_expanduser.pyfragment"), &cases);
+    for (i, (want, got)) in expected.iter().zip(replies).enumerate() {
+        assert_eq!(want, &got, "case {i}");
+    }
+}
 
 #[test]
 // fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
 fn expanduser_parity() {
+    if !isolated_resolver(true) {
+        return;
+    }
     let (mut seed, n) = l18::fuzz();
     let tmp = l18::Temp(urandom::mkdtemp("resolver-"));
     let home = tmp.0.to_str().unwrap();
-    let trailing = format!("{home}///");
-    let homes = [Some(home), Some(trailing.as_str()), Some(""), None];
+    let env = V::object(vec![("HOME", V::string(home))]);
     let paths = [
         "~",
         "~/x",
@@ -29,56 +132,107 @@ fn expanduser_parity() {
         "~root\0bad/x",
     ];
     let mut cases = Vec::new();
-    let mut expected = Vec::new();
-    let fixed = paths.len() * homes.len();
-    for i in 0..fixed + n {
-        let (path, home) = if i < fixed {
-            (paths[i / homes.len()].to_owned(), homes[i % homes.len()])
+    for i in 0..paths.len() + n {
+        let path = if i < paths.len() {
+            paths[i].to_owned()
         } else {
             let user = ["", "root", "agiw_missing_user_81c52"][l18::next(&mut seed) as usize % 3];
             let slash = "/".repeat(1 + l18::next(&mut seed) as usize % 4);
             let tail = l18::next(&mut seed);
-            (
-                format!("~{user}{slash}x-{tail:x}/../é"),
-                homes[l18::next(&mut seed) as usize % homes.len()],
-            )
+            format!("~{user}{slash}x-{tail:x}/../é")
         };
-        let configured = (i % 2 == 0).then_some(path.as_str());
-        let mut env = V::object(vec![("AGIW_JEV_TASK", V::string(&path))]);
-        if let Some(home) = home {
-            env.set("HOME", V::string(home));
-        }
-        let exists = i % 3 != 1;
-        let mut checked = V::Null;
-        let resolved = j::resolve_jev_task_bin_with(configured, &env, |p| {
-            checked = V::string(p);
-            exists
-        });
-        let expanded = match posix_path::try_expanduser(&path, home) {
-            Ok(value) => V::String(value),
-            Err(message) => V::Array(vec![V::string("VALUEERROR"), V::string(message)]),
-        };
-        let result = match resolved {
-            Ok(value) => value.map_or(V::Null, V::String),
-            Err(e) => V::Array(vec![V::string(e.code), V::String(e.message)]),
-        };
-        expected.push(V::Array(vec![
-            expanded,
-            result,
-            checked,
-            V::string(""),
-            V::string(""),
-        ]));
-        cases.push(V::Array(vec![
-            configured.map_or(V::Null, V::string),
-            env,
-            V::Bool(exists),
-        ]));
+        cases.push((path, env.clone(), i % 3 != 1));
     }
-    let replies = l18::oracle(include_str!("fleet_jev_task_expanduser.pyfragment"), &cases);
-    for (i, (want, got)) in expected.iter().zip(replies).enumerate() {
-        assert_eq!(want, &got, "case {i}");
+    compare_resolver(cases);
+}
+
+// fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
+fn fixture(path: &str, mode: u32) {
+    fs::File::create_new(path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+// fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
+fn auto_parity() {
+    if !isolated_resolver(false) {
+        return;
     }
+    let (mut seed, n) = l18::fuzz();
+    fs::create_dir("supplied").unwrap();
+    fixture("supplied/jev-task", 0o700);
+    let supplied = std::env::current_dir().unwrap().join("supplied");
+    let env = V::object(vec![("PATH", V::string(supplied.to_str().unwrap()))]);
+    compare_resolver(vec![("auto".into(), env.clone(), true)]);
+    fixture("bin/jev-task", 0o700);
+    let mut cases = vec![
+        ("auto".into(), env.clone(), true),
+        (
+            " AuTo ".into(),
+            V::object(vec![("PATH", V::string(""))]),
+            false,
+        ),
+        ("AUTO".into(), V::object(vec![]), true),
+    ];
+    for _ in 0..n {
+        let value = "auto"
+            .chars()
+            .map(|c| {
+                if l18::next(&mut seed).is_multiple_of(2) {
+                    c
+                } else {
+                    c.to_ascii_uppercase()
+                }
+            })
+            .collect();
+        cases.push((value, env.clone(), false));
+    }
+    compare_resolver(cases);
+}
+
+#[test]
+// CPython 3.13, Lib/shutil.py: def _access_check(fn, mode)
+fn auto_access_parity() {
+    if !isolated_resolver(false) {
+        return;
+    }
+    let env = V::object(vec![("PATH", V::String(std::env::var("PATH").unwrap()))]);
+    fixture("bin/jev-task", 0o700);
+    fs::File::create_new("jev-task").unwrap();
+    for mode in [0o001, 0o010, 0o600, 0o100] {
+        fs::set_permissions("jev-task", fs::Permissions::from_mode(mode)).unwrap();
+        compare_resolver(vec![("auto".into(), env.clone(), false)]);
+    }
+}
+
+#[test]
+// fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
+fn keyword_parity() {
+    if !isolated_resolver(false) {
+        return;
+    }
+    let (seed, n) = l18::fuzz();
+    let mut rng = l18::fuzz_support::XorShift64Star::new(seed);
+    let words = [
+        "K",
+        "İ",
+        "ΟΣ",
+        "ＦＡＬＳＥ",
+        "falſe",
+        "ΑUTO",
+        "Off",
+        "FALSE",
+        "0",
+        "",
+    ];
+    compare_resolver(
+        words
+            .iter()
+            .map(|s| s.to_string())
+            .chain((0..n).map(|_| l18::fuzz_support::soup(&mut rng, 10)))
+            .map(|word| (word, V::object(vec![]), true))
+            .collect(),
+    );
 }
 
 #[test]

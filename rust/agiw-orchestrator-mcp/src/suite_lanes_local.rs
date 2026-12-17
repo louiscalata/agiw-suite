@@ -475,7 +475,7 @@ pub fn lane(
         ("tier", Value::integer(1)),
         ("label", Value::string(item.label)),
         ("machine", Value::string(item.machine)),
-        ("model", model.map_or(Value::Null, Value::string)),
+        ("model", model.map_or(Value::Null, Value::unicode)),
         ("state", Value::string(state)),
         ("reason", Value::String(clean(reason))),
         ("observed_at", Value::string(now)),

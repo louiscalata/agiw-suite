@@ -501,7 +501,7 @@ impl Worker {
                 "schema_version",
                 Value::integer(receipt::JOB_SCHEMA_VERSION),
             ),
-            ("job_id", Value::string(id)),
+            ("job_id", Value::unicode(id)),
             ("worker_id", Value::string(&self.worker_id)),
             ("workerCommit", self.commit.clone()),
             ("route", route),

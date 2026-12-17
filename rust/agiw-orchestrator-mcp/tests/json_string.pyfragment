@@ -1,0 +1,6 @@
+import json
+import sys
+
+for line in sys.stdin:
+    literal = bytes.fromhex(line).decode("utf-8")
+    print(json.dumps([literal, {literal: literal}], separators=(",", ":")))

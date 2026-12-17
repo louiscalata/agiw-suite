@@ -1,7 +1,7 @@
 #[path = "../fuzz_support/mod.rs"]
 pub mod fuzz_support;
 #[path = "../oracle_io/python.rs"]
-mod interpreter;
+pub mod interpreter;
 #[path = "../oracle_io/stderr.rs"]
 mod oracle_stderr;
 use agiw_orchestrator_mcp::{

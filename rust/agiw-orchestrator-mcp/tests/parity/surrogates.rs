@@ -72,6 +72,20 @@ fn corpus(seed: u64, count: usize) -> Vec<(bool, Vec<u8>)> {
     cases.push((false, b"\"\xed\xa0\x80\\udc00\"".to_vec()));
     cases.push((false, b"{\"\\ud800\":1,\"\xed\xa0\x81\":2}".to_vec()));
     cases.push((false, utf8.to_vec()));
+    for invalid in [
+        b"\xff".as_slice(),
+        b"\xc2",
+        b"\"\x80\"",
+        b"\"\xe2\x82x\"",
+        b"\xff\xfe1",
+    ] {
+        cases.push((false, invalid.to_vec()));
+    }
+    for _ in 0..count {
+        let mut invalid = vec![b' '; rng.below(12)];
+        invalid.push(*rng.choice(&[0x80, 0x9f, 0xc0, 0xc1, 0xfe, 0xff]));
+        cases.push((false, invalid));
+    }
     cases.push((false, [b"\xef\xbb\xbf".as_slice(), utf8].concat()));
     for big in [false, true] {
         for wide in [false, true] {
@@ -116,10 +130,14 @@ fn answer(string: bool, bytes: &[u8]) -> Value {
         parsed
     };
     let Parsed::Value(value) = load(json::LOADS) else {
-        let message = json::loads_with_message(std::str::from_utf8(bytes).unwrap()).unwrap_err();
-        let refusal = auto_unload::strict_json(bytes).unwrap_err();
-        assert_eq!(refusal.message, message);
-        return error(refusal.code, &message);
+        let (code, message) = json_bytes::decode_with_message(bytes, json::LOADS).unwrap_err();
+        if string {
+            let text = std::str::from_utf8(bytes).expect("string case");
+            assert_eq!(json::loads_with_message(text).unwrap_err(), message);
+            let refusal = auto_unload::strict_json(bytes).unwrap_err();
+            assert_eq!((refusal.code, &refusal.message), (code, &message));
+        }
+        return error(code, &message);
     };
     let unique = load(json::LOADS_UNIQUE);
     assert_eq!(unique, load(json::LOADS_UNIQUE_FINITE));
@@ -241,5 +259,60 @@ fn surrogate_round_trips_match_python() {
     for ((string, bytes), python) in cases.iter().zip(stdout.lines()) {
         let rust = json::dumps(&answer(*string, bytes), json::DUMPS_COMPACT);
         assert_eq!(rust, python, "seed {seed}, input {bytes:?}");
+    }
+}
+
+#[test]
+// CPython 3.13, Lib/json/__init__.py: def dumps(obj, **kw)
+fn rust_strings_match_python() {
+    let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x5EED_A61F, |s| s.parse().expect("seed"));
+    let count = std::env::var("AGIW_FUZZ_CASES").map_or(1500, |s| s.parse().expect("cases"));
+    let mut rng = XorShift64Star::new(seed);
+    let mut literals: Vec<String> = (0x10f7ff..=0x10ffff)
+        .map(|n| format!("\u{d7ff}{}", char::from_u32(n).unwrap()))
+        .collect();
+    for _ in 0..count {
+        let mut literal = String::new();
+        for _ in 0..1 + rng.below(12) {
+            literal.push(*rng.choice(&[
+                '\u{d7ff}',
+                '\u{d7ff}',
+                '\u{10f7fe}',
+                '\u{10f7ff}',
+                '\u{10f800}',
+                '\u{10ffff}',
+                '\0',
+                '"',
+                'x',
+            ]));
+        }
+        literals.push(literal);
+    }
+    let mut input = String::new();
+    for literal in &literals {
+        for byte in literal.as_bytes() {
+            write!(input, "{byte:02x}").unwrap();
+        }
+        input.push('\n');
+    }
+    let stdout = super::oracle_batch::run(
+        std::process::Command::new(super::oracle_batch::python())
+            .env_clear()
+            .args(["-I", "-B", "-c", include_str!("../json_string.pyfragment")]),
+        &input,
+    );
+    assert_eq!(stdout.lines().count(), literals.len());
+    assert!(stdout.ends_with('\n') && !stdout.contains('\r'));
+    for (literal, python) in literals.iter().zip(stdout.lines()) {
+        let value = Value::string(literal);
+        let object = Value::object(vec![(literal, value.clone())]);
+        assert_eq!(object.get(&json::text::from_utf8(literal)), Some(&value));
+        let row = Value::Array(vec![value, object]);
+        assert_eq!(
+            json::dumps(&row, json::DUMPS_COMPACT),
+            python,
+            "seed {seed}"
+        );
+        assert_eq!(json::loads_with_message(python).unwrap(), row);
     }
 }

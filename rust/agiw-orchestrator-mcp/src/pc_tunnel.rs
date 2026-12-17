@@ -101,7 +101,7 @@ fn field(key: &'static str, value: &Value) -> Result<Value, &'static str> {
         {
             Ok(value.clone())
         }
-        ("identityFile", _) => identity(value).map(|path| path.map_or(Value::Null, Value::string)),
+        ("identityFile", _) => identity(value).map(|path| path.map_or(Value::Null, Value::unicode)),
         ("forwards", _) => forwards(value),
         _ => Err("VALUEERROR"),
     }

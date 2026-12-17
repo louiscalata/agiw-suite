@@ -38,7 +38,7 @@ fn spec(task: &str) -> V {
             "allowlist",
             V::Array(vec![V::string("a"), V::string("dir/b")]),
         ),
-        ("task", V::string(task)),
+        ("task", V::unicode(task)),
         ("max_diff_bytes", n(65536)),
         ("commit", V::String("A".repeat(40))),
     ])
@@ -162,9 +162,9 @@ fn edit_blocks_and_replacements() {
             11 => block.split_once('\n').unwrap().1.to_owned(),
             _ => block,
         };
-        let input = V::string(&value);
-        let files = V::object(vec![("a", V::string(&source))]);
-        let result = V::object(vec![(&path, V::string(&replacement))]);
+        let input = V::unicode(&value);
+        let files = V::object(vec![("a", V::unicode(&source))]);
+        let result = V::object(vec![(&path, V::unicode(&replacement))]);
         let edits = [(path.clone(), search.clone(), replacement.clone())];
         let parsed = patch::parse_edits(&input, &allow)
             .map(|edits| {
@@ -185,14 +185,14 @@ fn edit_blocks_and_replacements() {
                 .unwrap_or_else(edit_error),
             patch::edit_path(&path).map_or(V::Null, V::string),
             parsed,
-            patch::replace_once(&source, &search, &replacement)
+            patch::replace_once_unicode(&source, &search, &replacement)
                 .map(V::String)
                 .unwrap_or_else(edit_error),
             patch::apply_edits(&files, &edits, &allow).unwrap_or_else(edit_error),
             V::String(patch::normalize_edit_text(&value)),
             n(patch::noop_file_count(&files, &result)),
             n(patch::noop_edit_count(&files, &edits, &result)),
-            patch::match_line_endings(&V::string(&source), &V::string(&replacement)),
+            patch::match_line_endings(&V::unicode(&source), &V::unicode(&replacement)),
             patch::misdirected(&edits, &allow).map_or(V::Null, V::string),
             V::String(patch::retry_note(
                 "NOOP_EDITS",
@@ -321,7 +321,7 @@ fn specs_advice_and_excerpts() {
         let reply = match i % 7 {
             _ if boundary => V::object(vec![
                 ("status", V::string("ok")),
-                ("plan", V::string(&body)),
+                ("plan", V::unicode(&body)),
                 ("verdict", V::String("p".repeat(63) + &surrogate())),
             ]),
             0 => V::string("timeout"),
@@ -345,7 +345,7 @@ fn specs_advice_and_excerpts() {
         };
         let mut seen = vec![];
         let mut advise = |input: &str| {
-            seen.push(V::string(input));
+            seen.push(V::unicode(input));
             match &reply {
                 V::String(s) if s == "timeout" => Err("TIMEOUTERROR"),
                 V::String(_) => Err("VALUEERROR"),
@@ -363,7 +363,7 @@ fn specs_advice_and_excerpts() {
         let lines = agiw_orchestrator_mcp::python_str::splitlines(&body);
         let (prefix, levels, above) = patch::line_index(&lines);
         let prompt = patch::user_prompt(
-            &V::object(vec![("a", V::string(&body))]),
+            &V::object(vec![("a", V::unicode(&body))]),
             task,
             &["a".into(), "b".into()],
             Some(&body),
@@ -421,7 +421,7 @@ fn specs_advice_and_excerpts() {
             V::String(patch::fence_for(&body)),
             patch::file_excerpt(&body, task).map_or(V::Null, |(lines, ranges)| {
                 V::Array(vec![
-                    V::Array(lines.into_iter().map(V::string).collect()),
+                    V::Array(lines.into_iter().map(V::unicode).collect()),
                     windows(ranges),
                 ])
             }),
@@ -441,7 +441,7 @@ fn specs_advice_and_excerpts() {
             payload,
             V::String(body),
             reply,
-            V::string(diff),
+            V::unicode(diff),
             V::Bool(active),
         ]));
     }
@@ -531,7 +531,7 @@ fn git_fixture(
 // fleet_repo_patch.py: def _chat_reply(opener, endpoint, prompt, timeout, last)
 fn choice(content: &str, finish: &str) -> V {
     V::object(vec![
-        ("message", V::object(vec![("content", V::string(content))])),
+        ("message", V::object(vec![("content", V::unicode(content))])),
         ("finish_reason", V::string(finish)),
     ])
 }
@@ -586,7 +586,7 @@ fn stored_reports_and_callbacks() {
     {
         let mut payload = spec("fix colour and license");
         if mode == "surrogate" {
-            payload.set("task", V::string(&surrogate()));
+            payload.set("task", V::String(surrogate()));
         }
         if mode == "lines" {
             payload.set("max_changed_lines", n(1));
@@ -648,14 +648,14 @@ fn stored_reports_and_callbacks() {
         let mut staged = vec![];
         let analysis = RefCell::new(vec![]);
         let mut before = |value: &str| {
-            analysis.borrow_mut().push(V::string(value));
+            analysis.borrow_mut().push(V::unicode(value));
             Ok(V::object(vec![
                 ("status", V::string("ok")),
                 ("plan", V::string("update a")),
             ]))
         };
         let mut after = |value: &str| {
-            analysis.borrow_mut().push(V::string(value));
+            analysis.borrow_mut().push(V::unicode(value));
             Ok(V::object(vec![
                 ("status", V::string("ok")),
                 ("verdict", V::string("PASS")),
@@ -1186,4 +1186,59 @@ fn diff_limits_count_surrogateescape_bytes() {
         }
     }
     assert_eq!(l18::oracle(BYTE_ORACLE, &cases), observed);
+}
+
+#[test]
+// fleet_repo_patch.py: def _replace_once(content, search, replace)
+fn literal_and_surrogate_replacements() {
+    let (mut seed, count) = l18::fuzz();
+    let mut cases = Vec::new();
+    let mut actual = Vec::new();
+    for i in 0..3 + count {
+        let code = match i {
+            0 => 0xd800,
+            1 => 0xdfff,
+            2 => 0xdc80,
+            _ => 0xd800 + (l18::next(&mut seed) as u32 % 0x800),
+        };
+        let V::String(lone) = json::loads_with_message(&format!(r#""\u{code:04x}""#)).unwrap()
+        else {
+            panic!("surrogate fixture")
+        };
+        let raw = format!(
+            "\u{d7ff}{}",
+            char::from_u32(0x10f800 + code - 0xd800).unwrap()
+        );
+        let literal = json::text::from_utf8(&raw);
+        for (content, search, replacement) in [
+            (lone.clone(), raw.as_str(), "x"),
+            (format!(" {lone} "), raw.as_str(), "x"),
+            (format!("a{lone}b"), raw.as_str(), "x"),
+            (format!("{lone}\n{literal}"), raw.as_str(), "x"),
+            (format!("{lone}x"), "x", raw.as_str()),
+        ] {
+            let observed = patch::replace_once(&content, search, replacement)
+                .map(V::String)
+                .unwrap_or_else(edit_error);
+            actual.push(vec![observed]);
+            cases.push(V::Array(vec![
+                V::string("replace"),
+                V::String(content),
+                V::String(json::text::from_utf8(search).into_owned()),
+                V::String(json::text::from_utf8(replacement).into_owned()),
+            ]));
+        }
+        let content = V::String(format!("{literal}\n{lone}"));
+        let block = V::String(format!(
+            "a\n<<<<<<< SEARCH\n{literal}\n=======\nfirst\n>>>>>>> REPLACE\na\n<<<<<<< SEARCH\n{lone}\n=======\n{literal}\n>>>>>>> REPLACE"
+        ));
+        let files = V::object(vec![("a", content.clone())]);
+        let allow = ["a".to_owned()];
+        let edits = patch::parse_edits(&block, &allow).unwrap();
+        actual.push(vec![
+            patch::apply_edits(&files, &edits, &allow).unwrap_or_else(edit_error)
+        ]);
+        cases.push(V::Array(vec![V::string("chained"), content, block]));
+    }
+    compare(&cases, actual);
 }

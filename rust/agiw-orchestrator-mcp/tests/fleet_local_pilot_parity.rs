@@ -108,7 +108,7 @@ fn evidence() {
     let mut rng = XorShift64Star::new(seed);
     let mut cases = vec![];
     let mut expected = vec![];
-    let s = V::string;
+    let s = V::unicode;
     let examples = [
         "",
         "x\0\u{1f}y",
