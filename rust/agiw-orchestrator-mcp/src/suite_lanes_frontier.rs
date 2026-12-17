@@ -1020,7 +1020,7 @@ fn toml_error(text: &str, offset: usize, message: &str) -> Failure {
 }
 
 // suite_lanes_frontier.py: def collect_tool_lanes(now, config)
-fn version_end(text: &str, end: usize, inline: bool) -> Result<(), Failure> {
+fn statement_end(text: &str, end: usize, inline: bool) -> Result<(), Failure> {
     let mut tail = text[end..].trim_start_matches([' ', '\t']);
     if inline {
         if tail.starts_with(',') {
@@ -1058,11 +1058,11 @@ fn version_end(text: &str, end: usize, inline: bool) -> Result<(), Failure> {
 }
 
 // suite_lanes_frontier.py: def collect_tool_lanes(now, config)
-fn inline_version(entries: &str) -> Option<&str> {
+fn inline_field<'a>(entries: &'a str, field: &str) -> Option<&'a str> {
     let mut start = 0;
     for entry in entries.split_inclusive(',') {
         if let Some((key, _)) = entry.split_once('=') {
-            if key.trim() == "version" {
+            if key.trim() == field {
                 return Some(entries[start + key.len() + 1..].trim_start());
             }
         }
@@ -1138,9 +1138,9 @@ fn scalar_len(value: &str) -> Option<usize> {
 }
 
 // suite_lanes_frontier.py: def collect_tool_lanes(now, config)
-fn project_version(text: &str) -> Result<Value, Failure> {
+pub(crate) fn project_field(text: &str, field: &str) -> Result<Value, Failure> {
     let mut section = String::new();
-    let mut version = None;
+    let mut found = None;
     let mut open_array = false;
     let mut multiline = None;
     let mut offset = 0;
@@ -1164,13 +1164,16 @@ fn project_version(text: &str) -> Result<Value, Failure> {
             continue;
         }
         if trimmed.starts_with('[') {
-            let Some((header, _)) = trimmed.split_once(']') else {
+            let Some((header, tail)) = trimmed.split_once(']') else {
                 return Err(malformed(
                     "Expected ']' at the end of a table declaration",
                     line.len(),
                 ));
             };
             section = header[1..].trim().trim_matches(['\'', '"']).to_string();
+            if section == "project" {
+                statement_end(text, start + line.len() - tail.len(), false)?;
+            }
             if section.is_empty() {
                 return Err(malformed(
                     "Invalid initial character for a key part",
@@ -1190,6 +1193,7 @@ fn project_version(text: &str) -> Result<Value, Failure> {
                 line.len() - key.trim_start().len(),
             ));
         };
+        let dotted = section.is_empty() && key.trim().strip_prefix("project.") == Some(field);
         let key = key.trim().trim_matches(['\'', '"']);
         let value = value.trim_start();
         if value.starts_with('[') {
@@ -1205,13 +1209,11 @@ fn project_version(text: &str) -> Result<Value, Failure> {
         }
         let project = section.is_empty() && key == "project";
         let value = if project && value.starts_with('{') {
-            let Some(v) = inline_version(&value[1..]) else {
+            let Some(v) = inline_field(&value[1..], field) else {
                 continue;
             };
             v
-        } else if section == "project" && key == "version"
-            || section.is_empty() && key == "project.version"
-        {
+        } else if section == "project" && key == field || dotted {
             value
         } else if project {
             let ty = match value.chars().next() {
@@ -1227,7 +1229,7 @@ fn project_version(text: &str) -> Result<Value, Failure> {
         } else {
             continue;
         };
-        if version.is_some() {
+        if found.is_some() {
             return Err(malformed("Cannot overwrite a value", line.len()));
         }
         let column = line.len() - value.len();
@@ -1257,7 +1259,7 @@ fn project_version(text: &str) -> Result<Value, Failure> {
                 }
             };
             parsed.push_str(&rest[..extra]);
-            version_end(text, text.len() - rest.len() + extra, project)?;
+            statement_end(text, text.len() - rest.len() + extra, project)?;
             Text(parsed)
         } else if let Some(raw) = value.strip_prefix('\'') {
             let Some((content, _)) = raw.split_once('\'') else {
@@ -1266,7 +1268,7 @@ fn project_version(text: &str) -> Result<Value, Failure> {
                     "Expected \"'\" (at end of document)".into(),
                 ));
             };
-            version_end(text, value_start + content.len() + 2, project)?;
+            statement_end(text, value_start + content.len() + 2, project)?;
             s(content)
         } else if let Some(raw) = value.strip_prefix('"') {
             let mut escaped = false;
@@ -1288,17 +1290,17 @@ fn project_version(text: &str) -> Result<Value, Failure> {
             let Parsed::Value(parsed) = json::loads(&value[..end + 2], json::LOADS) else {
                 return Err(malformed("Invalid value", column));
             };
-            version_end(text, value_start + end + 2, project)?;
+            statement_end(text, value_start + end + 2, project)?;
             parsed
         } else if value.starts_with(['[', '{']) {
-            s("1.1.0")
+            Null
         } else if let Some(len) = scalar_len(value) {
-            version_end(text, value_start + len, project)?;
-            s("1.1.0")
+            statement_end(text, value_start + len, project)?;
+            Null
         } else {
             return Err(malformed("Invalid value", column));
         };
-        version = Some(parsed);
+        found = Some(parsed);
     }
     if open_array {
         return Err((
@@ -1306,7 +1308,7 @@ fn project_version(text: &str) -> Result<Value, Failure> {
             "Unclosed array (at end of document)".into(),
         ));
     }
-    Ok(version.unwrap_or_else(|| s("1.1.0")))
+    Ok(found.unwrap_or(Null))
 }
 
 // suite_lanes_frontier.py: def collect_tool_lanes(now, config)
@@ -1324,7 +1326,10 @@ fn suite_version(root: &Path, config: &Value) -> Result<Value, Failure> {
     }
     let bytes = fs::read(&source).map_err(|e| file_error(&source, e))?;
     let text = crate::python_str::utf8_decode(&bytes).map_err(|msg| ("UnicodeDecodeError", msg))?;
-    project_version(&crate::python_str::universal_newlines(&text))
+    match project_field(&crate::python_str::universal_newlines(&text), "version")? {
+        Null => Ok(s("1.1.0")),
+        version => Ok(version),
+    }
 }
 
 // suite_lanes_frontier.py: def collect_tool_lanes(now, config)

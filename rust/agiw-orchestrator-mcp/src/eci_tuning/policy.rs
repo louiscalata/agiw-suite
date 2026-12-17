@@ -8,9 +8,14 @@ mod unified_diff;
 
 // eci_tuning.py: def policy_path()
 fn expand(path: &Path, home: Option<&str>) -> Result<PathBuf> {
-    let path = posix_path::pure(path.to_str().unwrap());
+    let path = posix_path::pure(&python_str::fsdecode(path.as_os_str()));
+    let encode = |path: &str| {
+        python_str::fsencode_with_message(path)
+            .map(PathBuf::from)
+            .map_err(|(_, message)| Error::new("UnicodeEncodeError", message))
+    };
     if !path.starts_with('~') {
-        return Ok(path.into());
+        return encode(&path);
     }
     let (head, tail) = path.split_once('/').unwrap_or((&path, ""));
     let expanded = posix_path::expanduser(head, home);
@@ -20,12 +25,15 @@ fn expand(path: &Path, home: Option<&str>) -> Result<PathBuf> {
             "Could not determine home directory.",
         ));
     }
-    Ok(posix_path::pure(&posix_path::posix_join(&expanded, tail)).into())
+    encode(&posix_path::pure(&posix_path::posix_join(&expanded, tail)))
 }
 
 // eci_tuning.py: def policy_path()
 pub(super) fn expanduser(path: &Path) -> Result<PathBuf> {
-    expand(path, std::env::var("HOME").ok().as_deref())
+    let home = std::env::var_os("HOME")
+        .as_deref()
+        .map(python_str::fsdecode);
+    expand(path, home.as_deref())
 }
 
 // eci_tuning.py: def policy_path()

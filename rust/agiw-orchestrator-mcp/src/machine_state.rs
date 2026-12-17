@@ -1,7 +1,6 @@
 use crate::civil_time::{civil_from_days, from_unix_seconds, weekday_from_days, Civil};
 use crate::json::Value;
 use crate::mem_guard_common::number;
-use crate::posix_path;
 use crate::py_int::PyInt;
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
@@ -97,8 +96,7 @@ pub fn utc_iso_milliseconds(ts: &Value) -> Outcome<String> {
 
 // machine_state.py: def find_jaryo_root(source_file: str | Path) -> Path
 pub(crate) fn resolve(source_file: &Path) -> Outcome<PathBuf> {
-    let path = source_file.to_str().expect("UTF-8 source path");
-    if path.contains('\0') {
+    if source_file.as_os_str().as_encoded_bytes().contains(&0) {
         return Err("VALUEERROR");
     }
     let mut resolved = if source_file.is_absolute() {
@@ -106,7 +104,7 @@ pub(crate) fn resolve(source_file: &Path) -> Outcome<PathBuf> {
     } else {
         std::env::current_dir().expect("os.getcwd")
     };
-    let mut pending = vec![(PathBuf::from(posix_path::pure(path)), None)];
+    let mut pending = vec![(source_file.to_path_buf(), None)];
     let mut active = HashSet::new();
     while let Some((path, link)) = pending.pop() {
         if let Some(link) = link {

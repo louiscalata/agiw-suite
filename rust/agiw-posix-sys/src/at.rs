@@ -5,6 +5,10 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::ptr;
 
+#[cfg(test)]
+#[path = "../tests/socket/parity.rs"]
+mod tests;
+
 #[repr(C)]
 struct SockAddrIn {
     #[cfg(target_os = "macos")]
@@ -90,12 +94,23 @@ pub fn unlink_at(directory: &File, name: &OsStr) -> io::Result<()> {
 }
 
 // peer_link.py: def start(self)
-pub(crate) fn socket_fd(domain: i32, kind: i32) -> io::Result<OwnedFd> {
+fn create_socket(domain: i32, kind: i32) -> io::Result<i32> {
+    #[cfg(target_os = "linux")]
+    let kind = kind | super::O_CLOEXEC;
     let fd = unsafe { socket(domain, kind, 0) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    Ok(fd)
+}
+
+// peer_link.py: def start(self)
+pub(crate) fn socket_fd(domain: i32, kind: i32) -> io::Result<OwnedFd> {
+    let fd = create_socket(domain, kind)?;
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    #[cfg(target_os = "macos")]
+    super::replace_descriptor_flags(socket.as_raw_fd(), super::FD_CLOEXEC)?;
+    Ok(socket)
 }
 
 // peer_link.py: def start(self)

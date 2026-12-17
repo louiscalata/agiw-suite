@@ -10,7 +10,7 @@ use agiw_orchestrator_mcp::{
 };
 use fuzz_support::{soup, XorShift64Star};
 use std::fs::{self, File};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{symlink, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 use Value::{Array, Bool, Float, Null};
@@ -505,6 +505,57 @@ fn document(data: &pair::Readings) -> Value {
     ])
 }
 
+// pair_status.py: def _open_directory(path, *, dir_fd=None)
+fn directory_result((file, status): (Option<File>, &str)) -> Value {
+    let inode = file.map_or(Null, |f| {
+        Value::Integer(f.metadata().unwrap().ino().to_string())
+    });
+    Array(vec![inode, s(status)])
+}
+
+#[test]
+// pair_status.py: def _open_directory(path, *, dir_fd=None)
+fn directory_paths_at_parent_parity() {
+    let mut suite = Suite::new();
+    let (mut rng, n) = corpus();
+    let root = suite.home.join("parent");
+    fs::create_dir_all(root.join("a/b")).unwrap();
+    fs::write(root.join("a/file"), []).unwrap();
+    symlink("b", root.join("a/link")).unwrap();
+    symlink("a", root.join("alias")).unwrap();
+    let parent = File::open(&root).unwrap();
+    let absolute = root.join("a/b");
+    let paths = [
+        "..",
+        "a/b",
+        "./a//b",
+        "../parent/a",
+        "a/b/..",
+        "alias/b",
+        "a/link",
+        "a/file",
+        "a/missing",
+        "a/file/b",
+        "a/\0",
+        "",
+        absolute.to_str().unwrap(),
+    ];
+    let generated = (0..n).map(|_| {
+        let prefix = rng.choice(&["a", "alias", "a/b/..", "../parent/a", "./a/"]);
+        let child = rng.choice(&["b", "file", "link", "..", ".", "missing"]);
+        format!("{prefix}/{child}")
+    });
+    for path in paths.map(str::to_owned).into_iter().chain(generated) {
+        let result = pair::open_directory(Path::new(&path), Some(&parent)).map(directory_result);
+        suite.case(
+            "_open_directory",
+            vec![s(root.to_str().unwrap()), s(&path), Bool(false)],
+            result,
+        );
+    }
+    suite.check();
+}
+
 #[test]
 // pair_status.py: def _open_directory(path, *, dir_fd=None)
 fn replaced_parent_parity() {
@@ -534,12 +585,12 @@ fn replaced_parent_parity() {
             fs::rename(&root, &old).unwrap();
             fs::rename(&new, &root).unwrap();
         })
-        .map(|(file, status)| Array(vec![Bool(file.is_some()), s(status)]));
+        .map(directory_result);
         fs::rename(&root, &new).unwrap();
         fs::rename(&old, &root).unwrap();
         suite.case(
             "_open_directory",
-            vec![s(root.to_str().unwrap()), s(&name)],
+            vec![s(root.to_str().unwrap()), s(&name), Bool(true)],
             result,
         );
     }
@@ -683,8 +734,7 @@ fn descriptor_and_freshness_parity() {
         &plain,
     ] {
         let root = s(path.to_str().unwrap());
-        let state = pair::open_directory(path, None)
-            .map(|(file, status)| Array(vec![Bool(file.is_some()), s(status)]));
+        let state = pair::open_directory(path, None).map(directory_result);
         suite.case("_open_directory", vec![root.clone()], state);
         let files = pair::read_pair_files(Some(path)).unwrap();
         suite.case("read_pair_files", vec![root.clone()], Ok(document(&files)));

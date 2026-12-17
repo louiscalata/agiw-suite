@@ -271,21 +271,23 @@ fn read_config(path: &Path) -> Result<Value> {
 }
 
 // fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
-pub fn lane_defaults(root: &Path, worker: &str, path: Option<&Path>) -> Result<Value> {
-    if let Some(path) = path {
-        let config = read_config(path)?;
-        let empty = Object(Vec::new());
-        let lanes = config.get("lanes").unwrap_or(&empty);
-        let lane = lanes.get(worker).unwrap_or(&empty);
-        if !matches!(lanes, Object(_)) || !matches!(lane, Object(_)) {
-            return Err(refused("ROUTER_CONFIG_INVALID"));
-        }
-        return Ok(lane.clone());
+fn read_router_config(root: &Path, path: Option<&Path>) -> Result<Value> {
+    match path {
+        Some(path) if !path.as_os_str().is_empty() => read_config(path),
+        _ => read_config(&root.join(fleet::ROUTER_CONFIG)),
     }
-    fleet::lane_defaults(root, worker).map_err(|code| PilotError {
-        code,
-        message: "ROUTER_CONFIG_INVALID".into(),
-    })
+}
+
+// fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
+pub fn lane_defaults(root: &Path, worker: &str, path: Option<&Path>) -> Result<Value> {
+    let config = read_router_config(root, path)?;
+    let empty = Object(Vec::new());
+    let lanes = config.get("lanes").unwrap_or(&empty);
+    let lane = lanes.get(worker).unwrap_or(&empty);
+    if !matches!(lanes, Object(_)) || !matches!(lane, Object(_)) {
+        return Err(refused("ROUTER_CONFIG_INVALID"));
+    }
+    Ok(lane.clone())
 }
 
 // fleet_local_pilot.py: def model_timeout_s(worker_id, value=None)
@@ -807,7 +809,7 @@ pub fn check_child_plan(data: &mut Value, route: &Value) -> Result<Option<&'stat
 
 // fleet_local_pilot.py: def known_workers(path=None)
 pub fn known_workers(root: &Path, path: Option<&Path>) -> Result<Vec<String>> {
-    let config = read_config(path.unwrap_or(&root.join(fleet::ROUTER_CONFIG)))?;
+    let config = read_router_config(root, path)?;
     let workers = items(field(&config, "workers"));
     let mut names = Vec::new();
     let invalid = || refused("ROUTER_CONFIG_INVALID");

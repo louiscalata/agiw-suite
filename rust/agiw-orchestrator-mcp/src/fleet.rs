@@ -1,5 +1,5 @@
 use crate::http_client::{self, illegal_header_value};
-use crate::json::{Parsed, Value, LOADS, LOADS_UNIQUE_FINITE};
+use crate::json::{Parsed, Value, LOADS_UNIQUE_FINITE};
 use crate::json_bytes;
 use crate::posix_path;
 use crate::python_str::int_from_str;
@@ -112,31 +112,7 @@ pub fn worker_url(value: Option<&Value>, allow_lan: bool) -> Result<String, &'st
 
 // agiw-suite, agiw/fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
 pub fn lane_defaults(root: &Path, name: &str) -> Result<Value, &'static str> {
-    let raw = std::fs::read(root.join(ROUTER_CONFIG)).map_err(|error| os_error_code(&error))?;
-    let text = String::from_utf8(raw).map_err(|_| "UNICODEDECODEERROR")?;
-    let config = match crate::json::loads(&text, LOADS) {
-        Parsed::Value(config) => config,
-        Parsed::Invalid => return Err("JSONDECODEERROR"),
-        Parsed::TooDeep => return Err("RECURSIONERROR"),
-    };
-    let lanes = match &config {
-        Value::Object(_) => config
-            .get("lanes")
-            .cloned()
-            .unwrap_or(Value::Object(Vec::new())),
-        _ => Value::Object(Vec::new()),
-    };
-    if !matches!(lanes, Value::Object(_)) {
-        return Err(REFUSED);
-    }
-    let lane = lanes
-        .get(name)
-        .cloned()
-        .unwrap_or(Value::Object(Vec::new()));
-    if !matches!(lane, Value::Object(_)) {
-        return Err(REFUSED);
-    }
-    Ok(lane)
+    crate::fleet_local_pilot::lane_defaults(root, name, None).map_err(|error| error.code)
 }
 
 // CPython 3.13, Objects/abstract.c: PyObject *PyNumber_Add(PyObject *v, PyObject *w) with w = 60
@@ -154,10 +130,14 @@ fn plus_sixty(value: &Value) -> Result<Value, &'static str> {
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def job_timeout(name, value=None)
-pub fn job_timeout(root: &Path, name: &str, value: Option<&Value>) -> Result<(), &'static str> {
+pub fn job_timeout(
+    root: impl AsRef<Path>,
+    name: &str,
+    value: Option<&Value>,
+) -> Result<(), &'static str> {
     let chosen = match value {
         None | Some(Value::Null) => {
-            let lane = lane_defaults(root, name)?;
+            let lane = lane_defaults(root.as_ref(), name)?;
             if let Some(configured) = lane.get("job_timeout_s") {
                 configured.clone()
             } else if let Some(model) = lane.get("model_timeout_s") {
@@ -184,14 +164,14 @@ pub fn job_timeout(root: &Path, name: &str, value: Option<&Value>) -> Result<(),
 
 // agiw-suite, agiw/fleet_local_pilot.py: def response_format(worker_id, value=None) and def request_mode(worker_id, value=None)
 pub fn lane_choice(
-    root: &Path,
+    root: impl AsRef<Path>,
     name: &str,
     value: Option<&Value>,
     key: &str,
     allowed: &[&str],
 ) -> Result<(), &'static str> {
     let chosen = match value {
-        None | Some(Value::Null) => lane_defaults(root, name)?
+        None | Some(Value::Null) => lane_defaults(root.as_ref(), name)?
             .get(key)
             .cloned()
             .unwrap_or(Value::Null),
@@ -205,7 +185,7 @@ pub fn lane_choice(
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def load_workers(path)
-pub fn load_workers(root: &Path, path: &str) -> Result<Vec<Worker>, &'static str> {
+pub fn load_workers(root: impl AsRef<Path>, path: &str) -> Result<Vec<Worker>, &'static str> {
     let raw = std::fs::read(posix_path::pure(path)).map_err(|error| os_error_code(&error))?;
     let config = match json_bytes::loads(&raw, LOADS_UNIQUE_FINITE) {
         Parsed::Value(config @ Value::Object(_)) => config,
@@ -235,16 +215,16 @@ pub fn load_workers(root: &Path, path: &str) -> Result<Vec<Worker>, &'static str
             row.get("url"),
             row.get("allow_lan") == Some(&Value::Bool(true)),
         )?;
-        job_timeout(root, name, row.get("job_timeout_s"))?;
+        job_timeout(&root, name, row.get("job_timeout_s"))?;
         lane_choice(
-            root,
+            &root,
             name,
             row.get("response_format"),
             "response_format",
             &RESPONSE_FORMATS,
         )?;
         lane_choice(
-            root,
+            &root,
             name,
             row.get("request_mode"),
             "request_mode",

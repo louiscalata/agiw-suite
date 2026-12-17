@@ -20,7 +20,7 @@ def run(name, args):
         if len(args) == 1:
             fd, status = p._open_directory(args[0])
         else:
-            root, child = args
+            root, child, replace = args
             stat = os.stat
             def replace_parent(*a, **kw):
                 os.rename(root, root + ".old")
@@ -28,13 +28,16 @@ def run(name, args):
                 return stat(*a, **kw)
             parent, _ = p._open_directory(root)
             try:
-                with patch.object(p.os, "stat", replace_parent):
+                with patch.object(p.os, "stat", replace_parent) if replace else contextlib.nullcontext():
                     fd, status = p._open_directory(child, dir_fd=parent)
             finally:
                 os.close(parent)
-        if fd is not None:
+        if fd is None:
+            return [None, status]
+        try:
+            return [os.fstat(fd).st_ino, status]
+        finally:
             os.close(fd)
-        return [fd is not None, status]
     if name == "_read":
         root, rel, limit, tail = args
         fd, _ = p._open_directory(root)

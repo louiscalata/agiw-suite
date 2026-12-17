@@ -147,7 +147,7 @@ pub fn write_receipt(directory: &Path, receipt: &mut Value, now_ns: u128) -> Res
         .map_err(|error| receipt::path_error(error, &tmp))?;
     receipt.set(
         "receiptPath",
-        Value::string(path.to_str().expect("receipt path")),
+        Value::String(python_str::fsdecode(path.as_os_str())),
     );
     let install = || -> io::Result<()> {
         writeln!(file, "{}", json::dumps(receipt, json::DUMPS_DEFAULT_SORTED))?;
@@ -914,13 +914,9 @@ pub fn parser(root: &Path, prog: &str) -> ArgumentParser {
     for option in ["--token-file", "--model-endpoint", "--model"] {
         p.add_argument(&[option], Kind::Store).required = true;
     }
-    let pilot = root.join("preview-pilot");
+    let receipts = root.join("preview-pilot/worker-receipts");
     p.add_argument(&["--receipt-dir"], Kind::Store).default = Some(argparse::Value::Str(
-        pilot
-            .join("worker-receipts")
-            .to_str()
-            .expect("pilot path")
-            .into(),
+        python_str::fsdecode(receipts.as_os_str()),
     ));
     p.add_argument(&["--report-store"], Kind::Store);
     for (option,help) in [
@@ -1004,13 +1000,16 @@ pub fn main<T: Serve>(
             };
             options.set(key, value);
         }
+        let receipt_dir =
+            python_str::fsencode_with_message(&posix_path::pure(required("receipt_dir")))
+                .map_err(|(code, message)| FleetError { code, message })?;
         let worker = Worker::new(
             &id,
             required("model"),
             required("model_endpoint"),
             WorkerPaths {
                 root: ctx.root,
-                receipt_dir: Path::new(&posix_path::pure(required("receipt_dir"))),
+                receipt_dir: Path::new(&receipt_dir),
             },
             &options,
             ctx.env,

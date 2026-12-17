@@ -21,6 +21,7 @@ The Python column names the code that needs each Unix operation. Links point to 
 | File under `src/` | What it does | Python source |
 | --- | --- | --- |
 | [`at.rs`](src/at.rs) | Works from open directories and creates sockets for peer communication. | [`peer_feed.py`](../../peer_feed.py), [`peer_link.py`](../../peer_link.py) |
+| [`pair_status.rs`](src/pair_status.rs) | Opens directory paths relative to a parent descriptor and identifies final symlinks. | [`pair_status.py`](../../pair_status.py) |
 | [`listdir.rs`](src/listdir.rs) | Lists build inputs through a directory that is already open. | [`freeze_build_inputs.py`](../../freeze_build_inputs.py) |
 | [`online_code_repair.rs`](src/online_code_repair.rs) | Opens private repair files, lists recovery files and checks local ports. | [`online_code_repair.py`](../../online_code_repair.py) |
 | [`peer_feed.rs`](src/peer_feed.rs) | Checks permissions and creates files for shared machine reports. | [`peer_feed.py`](../../peer_feed.py) |
@@ -39,7 +40,7 @@ The Python column names the code that needs each Unix operation. Links point to 
 
 This crate is a library. It never calls `current_exe` or reads `CARGO_MANIFEST_DIR`. Its callers supply paths or open files.
 
-Each binary in [agiw-orchestrator-mcp](../agiw-orchestrator-mcp/README.md#checkout-root) calls `checkout::checkout_root` once. The search starts in the executable’s directory and walks up to the nearest `pyproject.toml`. It panics if the file is absent. Functions that need the checkout receive `root: &Path`. Only code under `tests/` uses `CARGO_MANIFEST_DIR`.
+The [orchestrator](../agiw-orchestrator-mcp/README.md#checkout-root) resolves the checkout once when it needs worker defaults. It looks for the `agiw` project and `bundle_nisi.py` together. `mem-guard` needs no checkout.
 
 ## Tests
 
