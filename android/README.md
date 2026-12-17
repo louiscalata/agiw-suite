@@ -14,7 +14,7 @@ The activity is implemented in Java.
 
 ## Flip 6 cover widget
 
-The square activity layout above is only a nearly square window. It is not the Samsung cover host. The Flex Window path in this module is the read-only `StatusWidget`: an App Widget at 352 by 339 dp with `display="sub_screen"`. It is not a cover Activity. `MonitorActivity` stays the primary activity and opens from the launcher. A nearly square window uses the short layout. That layout is the window aspect. It does not mean the activity is running on the cover.
+The Flex Window path is the read-only `StatusWidget`: an App Widget at 352 by 339 dp with `display="sub_screen"`. `MonitorActivity` opens from the launcher; its square layout does not establish Samsung cover-host support.
 
 The widget shows the last stored sample: process, connection, detail, and the blocked acceptance line. It does not send a repair, load or unload a model, or open a network connection. Its update period only rereads `last-sample.txt`. Cleartext stays off. A tap builds an immutable `PendingIntent` to `MonitorActivity` and does not set `launchDisplayId`. One UI can open that activity on the inner screen. This intent is not a claim that the activity is hosted on the cover.
 
@@ -26,7 +26,6 @@ Not proven:
 
 - Physical Flip 6 and Samsung cover-host acceptance remain NOT_RUN.
 - A stock emulator, including a 720×748 window, is not Samsung Flex Window.
-- Nothing was installed and nothing was published to a store.
 - The widget does not prove a live observer. With no stored sample it shows UNKNOWN and CONNECT NONE.
 
 ## Flip 6 constraints
@@ -35,12 +34,9 @@ Sources:
 
 - Samsung UK, Flip 6 versus Flip 5: cover 3.4 inch Super AMOLED 60 Hz, 720×748; inner 6.7 inch, 2640×1080. https://www.samsung.com/uk/support/mobile-devices/what-is-the-difference-between-the-galaxy-z-flip6-and-z-flip5/
 - Samsung developer, Flex Window: the cover path for an app is an App Widget with `display="sub_screen"`, after the person enables it under Cover screen Widgets. https://developer.samsung.com/galaxy-z/flex_window.html
+- Samsung's [widget example](https://developer.samsung.com/codelab/galaxy-z/widget-flex-window.html) documents the provider metadata.
 - Samsung developer note: the cover is primarily for widgets. A full app reaches it through Good Lock, Life up, MultiStar, I ♡ Galaxy Foldable, Launcher Widget. https://developer.samsung.com/sdp/blog/en/2024/01/09/best-practices-of-app-development-for-various-screen-sizespowered-by-good-lock
 - One UI Labs can allow a short list of apps on the cover. That list is the phone setting, not something this repository turns on. https://www.androidcentral.com/apps-software/how-to-set-up-and-use-apps-on-the-samsung-galaxy-z-flip-6-cover-screen
-
-This activity does not start itself on the cover. The square layout is used when the window is nearly square. That is not the operating system placing the activity on the cover. A stock emulator does not reproduce Labs, Good Lock, or the cover-widget list.
-
-The read-only status widget uses the published Flex Window metadata: an `appwidget-provider` at 352 by 339 dp, `resizeMode` horizontal and vertical, `widgetCategory` `home_screen|keyguard`, and `com.samsung.android.appwidget.provider` with `display="sub_screen"`. Samsung's own sample sets the category to `keyguard` alone. This module also sets `home_screen` so a normal launcher can host the same widget. Whether a Flip 6 cover list requires the category string to be exactly `keyguard` was not measured on a device. Sources: [Flex Window](https://developer.samsung.com/galaxy-z/flex_window.html) and [Develop a widget for Flex Window](https://developer.samsung.com/codelab/galaxy-z/widget-flex-window.html). Samsung's pages say the person turns the widget on under Settings, Cover screen, Widgets. This repository does not turn that setting on. The widget shows the last sample stored by a read in the activity. Its update period only rereads that file. It does not open a connection. A tap opens the activity on the normal display. `launchDisplayId` is not set to the cover.
 
 The rule under the wordmark uses a `TextView` supported by `RemoteViews`. A stock API 35 emulator can display the activity at 1080×2400 and with a 720×748 size override. Both are emulator checks. The Samsung cover host remains NOT_RUN.
 

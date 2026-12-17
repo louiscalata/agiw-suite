@@ -80,8 +80,6 @@ _LOG_LINE = re.compile(
     re.IGNORECASE,
 )
 _LOG_KEYS = {"level", "severity", "ts", "timestamp", "time"}
-_KEY_FORMAT = re.compile(r"[A-Za-z0-9._~+/-]+=*")
-_ENV_ASSIGNMENT = re.compile(r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)")
 
 
 class PoolRefused(RuntimeError):  # noqa: N818 - public exception name

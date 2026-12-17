@@ -6,7 +6,7 @@ The Rust rewrite of AGIW Suite, phases 1 and 2: a port of `agiw/orchestrator_mcp
 
 Louis set this rule on Dec 14, 2026. Tests and CI prove behaviour, and parity with the Python code is shown by compiling and running them. Expected refusals keep the fixed wire codes the Python server sends. Any other failure aborts the process.
 
-## Phase 3, started by Louis's agents
+## Observer modules
 
 The pure logic of the observer core was drafted by Louis's own agents on his Mac and checked here against Python 3.13.18 before being wired into `lib.rs`:
 
@@ -15,9 +15,11 @@ The pure logic of the observer core was drafted by Louis's own agents on his Mac
 | Codex Astra 6.3 | `mem_guard*.rs` (mem_guard, common, events, policy, probes, consumers, hooks, registry, watchdog) | `tests/mem_guard_parity.rs`, 13 tests | Live OS calls (process sampling, signals, notifications) |
 | Codex Daybreak | `telemetry_records.rs`, `telemetry_inventory.rs`, `telemetry.rs` (5 pure functions) | `tests/telemetry_parity.rs`, 3 tests | Everything in `telemetry.py` that touches processes, sockets, files or threads |
 
-Reviews by Gemini 4 Neon (phase 1) and the Codex free pool (mem_guard_common) are in `reviews/`. Nothing here is called by the server yet.
+Reviews by Gemini 4 Neon (phase 1) and the Codex free pool (mem_guard_common) are in `reviews/`. The observer modules are not called by the Rust MCP server.
 
 ## Run
+
+From `rust/agiw-orchestrator-mcp`:
 
 ```sh
 cargo run --release -- --stdio --no-auth --root /tmp/agiw-root
@@ -32,10 +34,9 @@ The flags, defaults, exit codes and messages follow `agiw-orchestrator --help`.
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --release --locked
-cargo kani --lib
 ```
 
-`cargo test` runs the unit tests in every module and eight Python-vs-Rust parity suites. They need `python3` to be CPython 3.13.18, and each suite stops with a message when it is not. Patch releases of 3.13 differ in exactly what these suites compare: 3.13.14 accepts a lowercase `v` only in bracketed IPvFuture hosts and has no `_check_bracketed_netloc`. The suites import `agiw/` from this checkout, and CI pins 3.13.18. On a Mac, `uv python install 3.13.18` and put it first on `PATH`.
+`cargo test` runs the unit tests and eight Python-vs-Rust parity suites. They need `python3` to be CPython 3.13.18, and each suite stops with a message when it is not. Patch releases of 3.13 differ in exactly what these suites compare: 3.13.14 accepts a lowercase `v` only in bracketed IPvFuture hosts and has no `_check_bracketed_netloc`. The suites import Python modules from this checkout, and CI pins 3.13.18. On a Mac, install that interpreter with `uv python install 3.13.18` and put it first on `PATH`.
 
 | Suite | What it compares |
 | --- | --- |
@@ -46,7 +47,7 @@ cargo kani --lib
 | `tests/rmtree_parity.rs` | `_cleanup` (the `shutil.rmtree` retry) on fuzzed temp trees with mixed modes and symlinks: what is left, every mode, and when Python raises `TypeError`. Permissions only matter when it runs as a normal user, as CI does; as root everything is removable. |
 | `tests/fleet_parity.rs` | `status` → `machines` from both servers over fuzzed fleet configs: token files (modes, symlinks, sizes, whitespace, encodings), worker URLs (ports, brackets, userinfo, NFKC netloc characters), lane options, and fake workers whose `/v1/ready` replies vary the status line, headers, chunked framing, lengths and JSON bodies. |
 
-`AGIW_FUZZ_SEED` and `AGIW_FUZZ_CASES` change the corpus. Kani harnesses (`#[cfg(kani)]`) cover `civil_from_days`, `decimal_value`, `compare_digest` and JSON loading of short inputs.
+`AGIW_FUZZ_SEED` and `AGIW_FUZZ_CASES` change the corpus. With Kani installed, `cargo kani --lib` runs the `#[cfg(kani)]` harnesses for `civil_from_days`, `decimal_value`, `compare_digest` and JSON loading of short inputs.
 
 ## Differences from the Python server
 

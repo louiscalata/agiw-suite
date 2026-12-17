@@ -1,7 +1,6 @@
 """Shared test helpers. The repository root goes first on sys.path, so these tests exercise the checkout
 (agiw/ and peer_link.py) whether or not the package is installed."""
 
-import os
 import shutil
 import subprocess
 import sys
@@ -23,7 +22,6 @@ import peer_link as pl  # noqa: E402
 NISI_AVAILABLE = (
     ROOT / "preview-pilot" / "vendor" / "nisi-0.3.1" / "workflow" / "engine.mjs"
 ).is_file() and shutil.which("node") is not None
-SKIP_NO_NISI = "pinned Nisi 0.3.1 or node is not available"
 
 
 def temp_dir(case: unittest.TestCase, prefix: str = "agiw-") -> Path:
@@ -106,10 +104,6 @@ def status_doc(host: str, name: str, health: str = "ok") -> dict:
         "health": health,
         "models": [{"id": "test-model", "loadedState": "loaded"}],
     }
-
-
-def env_without(*names: str) -> dict:
-    return {k: v for k, v in os.environ.items() if k not in names}
 
 
 _cli_main = cli.main

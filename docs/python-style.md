@@ -1,7 +1,7 @@
 # Python style
 
 This repository uses one formatter and one linter: Ruff, pinned in CI. The configuration lives in
-`pyproject.toml` (or `ruff.toml` in repositories that are not Python packages). CI is the gate.
+`pyproject.toml`. CI checks formatting and lint.
 A local pre-commit hook is optional.
 
 ## Formatting
@@ -13,7 +13,10 @@ A local pre-commit hook is optional.
   The formatter does not change string values.
 
 ## Lint (`ruff check`)
-Baseline rule set for every repository:
+
+The configured rule set is:
+
+```text
   E4, E7, E9, F    pyflakes and pycodestyle errors
   W                whitespace
   I                import order
@@ -22,7 +25,10 @@ Baseline rule set for every repository:
   N                pep8-naming
   C90              complexity, max-complexity 15
   RUF100           unused noqa
-Per repository additions are listed in Repository settings (for example BLE, T20, S).
+  BLE              broad exceptions
+  T20              library output
+```
+
 A `# noqa: CODE` always carries a reason: `# noqa: BLE001 - thread boundary, logged`.
 
 ## Imports
@@ -100,11 +106,11 @@ A `# noqa: CODE` always carries a reason: `# noqa: BLE001 - thread boundary, log
 | extra rules | `BLE` (broad exceptions), `T20` (library output) |
 | complexity | 15 |
 | Python scope | `*.py` only; Python blocks in Markdown are excluded |
-| excluded trees | `windows/` (separate edition), `vendor/` (pinned Nisi bundle), `android/`, `jaryo/`, `web/`; build, generated and evidence copies are excluded as recorded in `pyproject.toml` |
-| per-file baseline | Existing findings are listed by exact file and rule in `pyproject.toml`, with the reason for deferral. New files are checked. Removing an existing finding removes that rule from the file's baseline. |
-| change discipline | This lane uses `ruff format` only. Import sorting, lint autofixes and manual code cleanup each need their own reviewed change; the docstring-normalising AST gate must stay equal. |
+| excluded trees | `vendor/` (pinned Nisi bundle), `android/`, `jaryo/`, `web/`; build, generated and evidence copies are excluded as recorded in `pyproject.toml`. Windows Python is included. |
+| per-file baseline | Existing findings are listed by exact file and rule in `pyproject.toml`; a shared legend explains the deferrals. New files are checked. Removing an existing finding removes that rule from the file's baseline. |
+| change discipline | Review lint fixes and refactors for behavior and Python 3.9 compatibility; formatting alone does not establish either. |
 | checks | `ruff check .` and `ruff format --check --diff .`; CI installs `ruff==0.17.4`. Existing root, Windows and CLI unittest suites remain the behaviour checks. |
 
-`server.py` and `machine_state.py` retain their source bytes because JavaScript tests assert on their quote/layout spelling. The per-file lint baseline in `pyproject.toml` records the remaining rules and reasons; this lane runs no autofixes. The `monitor` aggregate includes the lint job.
+`server.py` and `machine_state.py` are excluded from formatting because JavaScript tests assert on their quote/layout spelling. They remain linted. The `monitor` aggregate includes the lint job.
 
-Discovery is restricted to `.py` files and ignores parent Git ignore rules. The rebuild requires Ruff discovery to match its tracked, non-excluded Python manifest.
+Discovery is restricted to `.py` files and ignores parent Git ignore rules.

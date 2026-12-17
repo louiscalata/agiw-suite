@@ -18,7 +18,7 @@ Open `http://127.0.0.1:8765/`; this source observer is not the Mac app. See [CON
 [![Windows edition](https://github.com/louiscalata/agiw-suite/actions/workflows/windows-edition.yml/badge.svg)](https://github.com/louiscalata/agiw-suite/actions/workflows/windows-edition.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-The latest Mac download is **1.1.1 (15)** for Apple silicon, macOS 13 or later. It is Developer ID signed and published on GitHub. It has no Apple notarization ticket, so Gatekeeper may block the first open. There is no Mac App Store release. The earlier [v1.1.0](https://github.com/louiscalata/agiw-suite/releases/tag/v1.1.0) tag contains source only. No screen capture of the Jaryo interface is stored in this repository.
+The Mac download requires Apple silicon and macOS 13 or later. Gatekeeper may block the first open because it has no notarization ticket. There is no Mac App Store release. See [release status](docs/status.md#release-status) for older downloads and source-only tags.
 
 AGIW Suite is not published to npm or PyPI. Use the [AGIW Suite GitHub repository](https://github.com/louiscalata/agiw-suite); verify the owner before installing packages with a matching name.
 
@@ -34,8 +34,8 @@ The 1.1.1 app requires a per-launch capability on its local control routes. The 
 | Native macOS GUI of this source | **Not yet verified on hardware.** |
 | Windows installer | **Not yet released.** The Windows code in this repository is a preview. |
 | Galaxy Z Flip6 inner and cover screens | **Not yet tested on a physical Galaxy Z Flip6.** |
-| This checkout's loopback observer | Starts with the command below. It does not replace the Mac app. |
-| `agiw` command | Installs from this checkout. On Linux every command refuses and changes nothing. |
+| This checkout's loopback observer | Starts with the command above. It does not replace the Mac app. |
+| `agiw` command | Installs from this checkout. On Linux product commands refuse; `--help` and `--version` still work. |
 
 <a id="install-the-100-download"></a>
 
@@ -57,30 +57,26 @@ Next: [docs/activation.md](docs/activation.md) connects LM Studio, Nisi and Jev 
 
 ## Quickstart from this checkout
 
-Python 3.9 or newer. From the repository root:
+The observer command above prints one JSON line with the bound port and process ID, such as `{"port": 8765, "pid": 12345}`. Errors and optional feature diagnostics go to stderr. The observer listens on `127.0.0.1` only. Open [http://127.0.0.1:8765/](http://127.0.0.1:8765/) for Overview and [http://127.0.0.1:8765/monitor](http://127.0.0.1:8765/monitor) for the inference map. Press Ctrl-C to stop. Without LM Studio, readings stay unknown. A standalone process returns HTTP 403 for control requests. The native Mac app supplies the per-launch capability needed for control.
 
-```sh
-python3 -B server.py --port 8765
-```
+### Pairing CLI
 
-On successful startup, stdout contains one JSON line with the bound port and process ID, such as `{"port": 8765, "pid": 12345}`. Errors and optional feature diagnostics go to stderr. The observer listens on `127.0.0.1` only. Open [http://127.0.0.1:8765/](http://127.0.0.1:8765/) for Overview and [http://127.0.0.1:8765/monitor](http://127.0.0.1:8765/monitor) for the inference map. Press Ctrl-C to stop. Without LM Studio, readings stay unknown. A standalone process returns HTTP 403 for control requests. The native Mac app supplies the per-launch capability needed for control.
-
-The separate `agiw` command pairs a Mac and a Windows PC. It is not the monitor.
-
-## AGIW Suite Monitor
-
-`/suite` and `/api/suite` show local lanes, frontier and agent lanes, Jev and Nisi, and pipeline tiers with their escalation order. The monitor reads local metadata and read-only lane probes. It never starts a model or coding task.
-
-Run `python3 -B server.py --port 8765`, then open `http://127.0.0.1:8765/suite`. For terminal output, use `python3 -B suite_monitor.py --once`, `--watch 5`, or `--json`. Record a route with `python3 -B suite_monitor.py route --task TASK --lane LANE [--from LANE] [--outcome OUTCOME]`.
-
-Configuration lives at `~/.config/agiw/suite-monitor.json`; see [the example](docs/suite-monitor.example.json). Unknown is never 0. Probes use read-only GET requests, record no completions, never probe port 1234, and show no secrets. See the [suite monitor contract](docs/suite-monitor.md).
+The separate `agiw` command pairs a Mac and a Windows PC:
 
 ```sh
 python3 -m pip install .
 python3 -m agiw --version
 ```
 
-Expect `agiw 1.1.0 (agiw-peer/2)`. A user install may also place an `agiw` script in `~/.local/bin`. If that directory is not on `PATH`, `python3 -m agiw` is the form that runs. On Linux the version flag prints, and every command exits 2 with `Linux is not supported`.
+Expect `agiw 1.1.0 (agiw-peer/2)`. A user install may also place an `agiw` script in `~/.local/bin`. If that directory is not on `PATH`, use `python3 -m agiw`. On Linux, `--help` and `--version` work; product commands exit 2 with `Linux is not supported`.
+
+## AGIW Suite Monitor
+
+`/suite` and `/api/suite` show local lanes, frontier and agent lanes, Jev and Nisi, and pipeline tiers with their escalation order. The monitor reads local metadata and read-only lane probes. It never starts a model or coding task.
+
+With the observer running, open `http://127.0.0.1:8765/suite`. For terminal output, use `python3 -B suite_monitor.py --once`, `--watch 5`, or `--json`. Record a route with `python3 -B suite_monitor.py route --task TASK --lane LANE [--from LANE] [--outcome OUTCOME]`.
+
+Configuration lives at `~/.config/agiw/suite-monitor.json`; see [the example](docs/suite-monitor.example.json). Unknown is never 0. Probes use read-only GET requests, record no completions, never probe port 1234, and show no secrets. See the [suite monitor contract](docs/suite-monitor.md).
 
 ## How it works
 
@@ -96,7 +92,6 @@ A separate peer link between machines is off by default. When enabled, it listen
 
 ## Limits
 
-- **Not yet tested.** The Mac app built from this source has not been tested on a Mac. The Windows installer has not been released. The Android monitor has not been tested on a physical Galaxy Z Flip6.
 - **Not measured.** There is no measured AGIW speedup. Recorded tokens/s describe separately configured workers and cannot be compared across machines. A loaded model alone does not prove active generation. See [docs/performance.md](docs/performance.md).
 - **Jev data.** Check Jev connection sends your key and one fixed test request to TypeSafe. It tests connectivity only, and charges may apply. See [Jev](docs/features.md#jev-optional).
 - **Separate pieces.** Model weights, LM Studio, the private router and external Windows workers are not bundled. The Windows edition source in `windows/` is an unreleased preview. The Android tree is a read-only monitor, not a store build.
