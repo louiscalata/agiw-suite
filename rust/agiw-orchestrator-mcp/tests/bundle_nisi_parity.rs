@@ -12,7 +12,7 @@ use std::{
     fs,
     os::unix::ffi::OsStringExt,
     os::unix::fs::{symlink, PermissionsExt},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 // bundle_nisi.py: def copy_bundle(destination, source=SOURCE)
@@ -78,11 +78,40 @@ fn run(op: &str, args: &[V]) -> Result<(V, String, String), bundle::Error> {
     Ok((value, String::new(), String::new()))
 }
 
+// bundle_nisi.py: def copy_bundle(destination, source=SOURCE)
+fn traversal_destination(temp: &l15::Temp) -> PathBuf {
+    let child = temp.0.canonicalize().expect("private root").join("child");
+    fs::create_dir(&child).expect("nested directory");
+    child.join("../out")
+}
+
+#[test]
+// bundle_nisi.py: def copy_bundle(destination, source=SOURCE)
+fn traversal_refusal_cannot_write_outside_fixture() {
+    let temp = l15::Temp::new();
+    let target = traversal_destination(&temp);
+    assert_eq!(
+        target
+            .parent()
+            .expect("parent")
+            .canonicalize()
+            .expect("resolved parent"),
+        temp.0.canonicalize().expect("private root")
+    );
+    let error =
+        bundle::copy_bundle(&target, &bundle::source(checkout::root())).expect_err("traversal");
+    assert_eq!(error.code, "VALUEERROR");
+    assert_eq!(error.message, "Traversal path refused");
+    assert!(!target.try_exists().expect("destination absent"));
+}
+
 #[test]
 // bundle_nisi.py: def main()
 fn bundle_parity() {
     let temp = l15::Temp::new();
-    let root = temp.0.canonicalize().expect("root");
+    let traversal = l15::Temp::new();
+    let root = temp.0.canonicalize().expect("root").join("bundle");
+    fs::create_dir(&root).expect("bundle directory");
     let valid = bundle::source(checkout::root());
     let link = root.join("link");
     symlink(&root, &link).expect("link");
@@ -109,7 +138,7 @@ fn bundle_parity() {
         root.clone(),
         root.join("absent/out"),
         link.join("out"),
-        root.join("../out"),
+        traversal_destination(&traversal),
     ] {
         add("copy_bundle", vec![path_value(&path), path_value(&valid)]);
     }

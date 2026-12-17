@@ -9,8 +9,19 @@ sys.path.insert(0, sys.argv[1])
 root = Path(sys.argv[2])
 os.environ["PATH"] = str(root / "empty")
 blocked = []
+signalled = set()
 
 def restrict(event, args):
+    if event == "os.killpg":
+        pid = args[0]
+        if pid in signalled:
+            try:
+                os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            except ChildProcessError:
+                os.getpgid(pid)
+                blocked.append(event)
+                raise AssertionError("session leader PID was reused")
+        signalled.add(pid)
     if event in ("socket.connect", "socket.bind", "socket.getaddrinfo") or (
         event == "subprocess.Popen"
         and args[0] != "/usr/bin/env"
@@ -25,6 +36,7 @@ import online_code_repair as m
 exec(sys.argv[3])
 
 for line in sys.stdin:
+    signalled.clear()
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:

@@ -1,0 +1,40 @@
+def retain_session_leader(run):
+    import os
+    import subprocess
+    import time
+    from unittest.mock import patch
+
+    def invoke(*args, **kwargs):
+        children = []
+
+        class Leader(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                assert kwargs.get("start_new_session") is True
+                super().__init__(*args, **kwargs)
+                children.append(self)
+
+            def poll(self):
+                info = os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                if not info or not info.si_pid:
+                    return None
+                return info.si_status if info.si_code == os.CLD_EXITED else -info.si_status
+
+            def wait(self, timeout=None):
+                deadline = None if timeout is None else time.monotonic() + timeout
+                while (code := self.poll()) is None:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(self.args, timeout)
+                    time.sleep(0.001)
+                return code
+
+        try:
+            with patch.object(subprocess, "Popen", Leader):
+                return run(*args, **kwargs)
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                subprocess.Popen.wait(child)
+
+    return invoke
+

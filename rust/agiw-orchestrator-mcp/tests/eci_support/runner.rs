@@ -2,7 +2,6 @@ use super::*;
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 struct Temporary(PathBuf);
@@ -10,14 +9,7 @@ struct Temporary(PathBuf);
 impl Temporary {
     // test_eci_fast_check_run_check_golden.py: def replay_case(case, module=f)
     fn new() -> Self {
-        static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "eci-golden-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(agiw_orchestrator_mcp::urandom::mkdtemp("eci-golden-"))
     }
 }
 
@@ -354,20 +346,44 @@ fn capture_run(
     result
 }
 
-struct PanicTrace<'a>(Trace<'a>, PathBuf);
-
-impl Drop for PanicTrace<'_> {
-    // test_eci_fast_check_run_check_golden.py: def capture_run(case, config, module, path)
-    fn drop(&mut self) {
-        fs::write(&self.1, canonical(&self.0.receipt())).unwrap();
+// test_eci_fast_check_run_check_golden.py: def capture_run(case, config, module, path)
+fn checkpoint_data(path: &Path) -> Value {
+    if path.try_exists().unwrap() {
+        Value::String(fs::read_to_string(path).unwrap())
+    } else {
+        Value::Null
     }
 }
 
 // test_eci_fast_check_run_check_golden.py: def capture_run(case, config, module, path)
-fn child_run(folder: &Path) {
-    let args = load(&folder.join("input.json")).unwrap();
-    let path = folder.join("checkpoint.jsonl");
-    let trace = PanicTrace(Trace::new(&path), folder.join("trace.json"));
+fn read_packet(data: &str) -> Value {
+    let json::Parsed::Value(value) = json::loads(data, json::LOADS_UNIQUE) else {
+        panic!("invalid callback fixture")
+    };
+    json_value(&value).unwrap();
+    value
+}
+
+struct PanicTrace<'a>(Trace<'a>);
+
+impl Drop for PanicTrace<'_> {
+    // test_eci_fast_check_run_check_golden.py: def capture_run(case, config, module, path)
+    fn drop(&mut self) {
+        use std::io::Write;
+        let reply = Value::Array(vec![self.0.receipt(), checkpoint_data(self.0.path)]);
+        writeln!(std::io::stdout().lock(), "\n{}", canonical(&reply)).unwrap();
+    }
+}
+
+// test_eci_fast_check_run_check_golden.py: def capture_run(case, config, module, path)
+fn child_run() {
+    let args = read_packet(&std::io::read_to_string(std::io::stdin().lock()).unwrap());
+    let folder = Temporary::new();
+    let path = folder.0.join("checkpoint.jsonl");
+    if let Value::String(data) = at(&args, "checkpoint") {
+        fs::write(&path, data).unwrap();
+    }
+    let trace = PanicTrace(Trace::new(&path));
     let _ = capture_run(
         at(&args, "input"),
         at(&args, "config"),
@@ -393,14 +409,22 @@ fn panic_receipt(
         ("input", input.clone()),
         ("config", config.clone()),
         ("calls", Value::Array(calls.to_vec())),
+        ("checkpoint", checkpoint_data(path)),
     ]);
-    fs::write(folder.join("input.json"), canonical(&args)).unwrap();
+    let exchange = Temporary::new();
+    let input = exchange.0.join("input.json");
+    let output = exchange.0.join("output");
+    fs::write(&input, canonical(&args)).unwrap();
     let mut child = agiw_orchestrator_mcp::process::ChildGuard(
         Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "runner::run_check_golden", "--nocapture"])
-            .env("ECI_PANIC_CASE", folder)
+            .env_clear()
+            .env("HOME", folder)
+            .env("TMPDIR", folder)
+            .env("ECI_PANIC_CASE", "stdin")
             .env("RUST_BACKTRACE", "0")
-            .stdout(Stdio::null())
+            .stdin(fs::File::open(input).unwrap())
+            .stdout(fs::File::create_new(&output).unwrap())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -423,7 +447,22 @@ fn panic_receipt(
         stderr.lines().any(|line| line == message),
         "expected {message}, got {stderr}"
     );
-    load(&folder.join("trace.json")).unwrap()
+    let stdout = fs::read_to_string(output).unwrap();
+    let reply = read_packet(
+        stdout
+            .lines()
+            .find(|line| line.starts_with('['))
+            .expect("panic trace"),
+    );
+    let [receipt, checkpoint] = array(&reply) else {
+        panic!("invalid panic trace")
+    };
+    if let Value::String(data) = checkpoint {
+        fs::write(path, data).unwrap();
+    } else {
+        assert!(!path.try_exists().unwrap());
+    }
+    receipt.clone()
 }
 
 // test_eci_fast_check_run_check_golden.py: def replay_case(case, module=f)
@@ -482,8 +521,8 @@ fn compare_run(case: &Value, expected: &Value, folder: &Path) {
 #[test]
 // eci_fast_check.py: def run_check(plan, datasets, answer, *, model, hardware, runtime_settings, pre, ...)
 fn run_check_golden() {
-    if let Some(folder) = std::env::var_os("ECI_PANIC_CASE") {
-        child_run(Path::new(&folder));
+    if std::env::var("ECI_PANIC_CASE").as_deref() == Ok("stdin") {
+        child_run();
         return;
     }
     let cases = corpus();

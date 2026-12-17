@@ -1,0 +1,18 @@
+import fcntl
+import os
+from pathlib import Path
+import sys
+
+script = Path(__file__)
+assert os.getsid(0) == os.getpgrp() and os.getpgrp() in (os.getpid(), os.getppid())
+pending = script.with_suffix(".pending")
+with script.with_suffix(".release").open("rb") as release, pending.open("wb") as lifetime:
+    fcntl.flock(lifetime, fcntl.LOCK_EX)
+    if not os.fork():
+        for fd in (0, 1, 2):
+            os.close(fd)
+        fcntl.flock(release, fcntl.LOCK_SH)
+        os._exit(0)
+    pending.rename(script.with_suffix(".live"))
+if len(sys.argv) > 1:
+    os.execv(sys.argv[1], sys.argv[1:])

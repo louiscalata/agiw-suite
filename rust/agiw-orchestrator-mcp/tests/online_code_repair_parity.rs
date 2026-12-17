@@ -399,11 +399,53 @@ fn cancel_and_refuse_overlap() {
     oracle.finish();
 }
 
+struct PrivateGroup {
+    _release: fs::File,
+    marker: PathBuf,
+}
+
+impl PrivateGroup {
+    // online_code_repair.py: def _run_bounded(command, data, timeout)
+    fn new(path: &Path) -> Self {
+        let release = fs::File::create_new(path.with_extension("release")).expect("release file");
+        release.lock().expect("hold fixture group");
+        std::os::unix::fs::symlink(oracle_io::python(), path.with_extension("python"))
+            .expect("fixture interpreter");
+        fs::write(
+            path.with_extension("py"),
+            include_str!("online_code_repair_group.pyfragment"),
+        )
+        .expect("group fixture");
+        Self {
+            _release: release,
+            marker: path.with_extension("live"),
+        }
+    }
+
+    // online_code_repair.py: def _kill_private_group(child)
+    fn assert_stopped(&self) {
+        let lifetime =
+            fs::File::open(&self.marker).expect("fixture spawned a private group member");
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match lifetime.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(error) => panic!("private group member survived cleanup: {error}"),
+            }
+        }
+        fs::remove_file(&self.marker).expect("remove lifetime marker");
+    }
+}
+
 #[test]
 // online_code_repair.py: def _headless(self, action)
 fn headless_switch() {
     let root = Temp::new();
     let path = root.0.join("switch");
+    let group = PrivateGroup::new(&path);
     let mut oracle = Oracle::new(SOURCE, &root.0);
     for (action, mode, code, output) in [
         ("on", 0, 0, ""),
@@ -429,7 +471,7 @@ fn headless_switch() {
         if mode != 0 {
             fs::write(
                 &path,
-                format!("#!/bin/sh\nprintf '%s\\n' '{output}'\nexit {code}\n"),
+                format!("#!/bin/sh\n\"$0.python\" -IB \"$0.py\" || exit 99\nprintf '%s\\n' '{output}'\nexit {code}\n"),
             )
             .expect("switch fixture");
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("switch mode");
@@ -440,10 +482,16 @@ fn headless_switch() {
         let repair = r::OnlineCodeRepair::new(options);
         let first = repair.request_headless(action).expect("switch");
         assert!(repair.join(5.0));
+        if mode == 0o700 {
+            group.assert_stopped();
+        }
         oracle.check(
             arr(vec![s("headless"), s(action)]),
             Ok(arr(vec![first, repair.read()])),
         );
+        if mode == 0o700 {
+            group.assert_stopped();
+        }
     }
     oracle.finish();
 }

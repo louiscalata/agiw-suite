@@ -1,0 +1,23 @@
+import sys
+
+sys.path.insert(0, sys.argv.pop(1))
+owned = {("127.0.0.1", int(port)) for port in sys.argv.pop(1).split(",") if port}
+blocked = []
+
+def restrict(event, args):
+    if event == "socket.getaddrinfo":
+        endpoint = args[:2]
+    elif event == "socket.connect":
+        endpoint = args[1]
+    else:
+        return
+    if endpoint not in owned:
+        blocked.append(event)
+        raise AssertionError("unowned fleet endpoint")
+
+sys.addaudithook(restrict)
+from agiw.orchestrator_mcp import main
+
+status = main()
+assert not blocked, blocked
+raise SystemExit(status)

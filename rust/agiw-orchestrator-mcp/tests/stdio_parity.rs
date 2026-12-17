@@ -1,14 +1,18 @@
+mod fixture_dir;
 mod fuzz_support;
 mod oracle_batch;
 mod python_version;
 
 use agiw_orchestrator_mcp::json;
+use fixture_dir::FixtureDir;
 use fuzz_support::{soup, XorShift64Star};
 use std::fs::FileTimes;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
+// agiw/orchestrator_mcp.py: def main(argv=None)
 fn repository_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -16,12 +20,55 @@ fn repository_root() -> PathBuf {
         .expect("repository root")
 }
 
+// CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
 fn scratch(name: &str) -> PathBuf {
-    let path =
-        std::env::temp_dir().join(format!("agiw-stdio-parity-{}-{name}", std::process::id()));
-    drop(std::fs::remove_dir_all(&path));
-    std::fs::create_dir_all(&path).expect("scratch root");
-    path
+    agiw_orchestrator_mcp::urandom::mkdtemp(&format!("agiw-stdio-{name}-"))
+}
+
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
+fn copy_input(root: &Path, path: &Path, input: &str) -> std::io::Result<()> {
+    let name = path.strip_prefix(root).unwrap_or(path);
+    let Some(leaf) = name.file_name().filter(|leaf| *leaf == name.as_os_str()) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "AGIW_FUZZ_INPUT_COPY must name a new file directly inside the test directory",
+        ));
+    };
+    std::fs::File::create_new(root.join(leaf))?.write_all(input.as_bytes())
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
+fn fuzz_copy_refuses_escape_and_existing_files() {
+    let base = scratch("copy");
+    let root = base.join("private");
+    std::fs::create_dir(&root).expect("private root");
+    let outside = base.join("outside");
+    std::fs::write(&outside, "unchanged").expect("fixture");
+    std::os::unix::fs::symlink(&outside, root.join("link")).expect("symlink");
+    std::os::unix::fs::symlink(&base, root.join("directory")).expect("symlink directory");
+    std::fs::hard_link(&outside, root.join("hard")).expect("hard link");
+    for refused in [
+        outside.as_path(),
+        Path::new("../outside"),
+        &root.join("../outside"),
+        Path::new("link"),
+        Path::new("hard"),
+        Path::new("directory/new"),
+    ] {
+        assert!(
+            copy_input(&root, refused, "overwrite").is_err(),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "unchanged");
+    assert!(!base.join("new").exists());
+    for path in [Path::new("stream"), &root.join("absolute")] {
+        copy_input(&root, path, "stream").expect("new private copy");
+        assert!(copy_input(&root, path, "overwrite").is_err());
+        assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), "stream");
+    }
+    std::fs::remove_dir_all(base).expect("cleanup");
 }
 
 // agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
@@ -61,10 +108,12 @@ fn python_server() -> Command {
     command
 }
 
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
 fn rust_server() -> Command {
     Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator"))
 }
 
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
 fn scalar(rng: &mut XorShift64Star) -> String {
     let mut text = String::new();
     json::encode_basestring_ascii(&soup(rng, 3), &mut text);
@@ -80,6 +129,7 @@ fn scalar(rng: &mut XorShift64Star) -> String {
     }
 }
 
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
 fn arguments(rng: &mut XorShift64Star, tool: &str) -> String {
     let text = |rng: &mut XorShift64Star, pieces: usize| {
         let mut out = String::new();
@@ -156,6 +206,7 @@ fn arguments(rng: &mut XorShift64Star, tool: &str) -> String {
     format!("{{{}}}", fields.join(","))
 }
 
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
 fn request(rng: &mut XorShift64Star) -> String {
     let id = scalar(rng);
     let tools = ["status", "plan", "queue_task", "task_result", "nope"];
@@ -222,9 +273,12 @@ fn rust_stdio_matches_python_stdio() {
             .into(),
     );
     let input = lines.join("\n") + "\n";
-    if let Ok(path) = std::env::var("AGIW_FUZZ_INPUT_COPY") {
-        std::fs::write(path, &input).expect("copy fuzz input");
-    }
+    let _copy = std::env::var_os("AGIW_FUZZ_INPUT_COPY").map(|path| {
+        let copy = FixtureDir::new("agiw-stdio-copy-");
+        copy_input(&copy.0, Path::new(&path), &input)
+            .expect("refused unsafe or unwritable AGIW_FUZZ_INPUT_COPY");
+        copy
+    });
     let python_root = scratch("python");
     let rust_root = scratch("rust");
     let python = run(python_server(), &python_root, &input);
@@ -381,6 +435,7 @@ fn rust_plan_and_status_match_python_with_fake_free_pool() {
 }
 
 #[test]
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
 fn rust_stdio_splits_lines_on_newline_only_like_python() {
     python_version::require_python();
     let ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
@@ -396,6 +451,7 @@ fn rust_stdio_splits_lines_on_newline_only_like_python() {
 }
 
 #[test]
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
 fn rust_status_token_totals_match_python_exact_integers() {
     python_version::require_python();
     let today = agiw_orchestrator_mcp::civil_time::now().day_text();
@@ -458,6 +514,7 @@ fn rust_status_token_totals_match_python_exact_integers() {
 }
 
 #[test]
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
 fn rust_task_listing_orders_by_signed_mtime_like_python() {
     python_version::require_python();
     let files: [(&str, &str, i64, u32); 8] = [
