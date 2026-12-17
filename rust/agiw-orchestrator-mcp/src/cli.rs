@@ -1,0 +1,859 @@
+mod parser;
+mod purge;
+
+pub use parser::build_parser;
+pub use purge::{cmd_uninstall, peer_link_answers, purge_plan, purge_token, PurgePlan};
+
+use crate::argparse::{Namespace, Parsed, Value as Arg};
+use crate::contract::{self, status_document, PROTOCOL};
+use crate::doctor;
+use crate::json::{self, Value};
+use crate::mem_guard_common::{number, py_str};
+use crate::posix_path::{expanduser, pure};
+use crate::python_str::{isspace, strip};
+use crate::redact::{redact, show_path};
+use crate::service::{ServiceError, ServiceIo, ServiceManager};
+use crate::state_lock::{self, StateLock};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const EXIT_FAILED: i32 = 1;
+pub const EXIT_USAGE: i32 = 2;
+pub const EXIT_NOT_RUNNING: i32 = 3;
+pub const EXIT_TEMPFAIL: i32 = 75;
+pub const STATUS_PORT: i64 = 8768;
+pub const BEACON_PORT: i64 = 8769;
+pub const SUPPORTED_KINDS: [&str; 2] = contract::PLATFORMS;
+pub const NOT_RUNNING: &str = "the peer link is not running on this machine; start it with `agiw serve` (or `agiw service install` to start it at login)";
+pub const WINDOWS_SOURCE: &str = r"on Windows, pass --status-file with the Windows observer's status file (<observer folder>\state\peer-link-status.json)";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CliError {
+    pub code: &'static str,
+    pub message: String,
+    pub exit: i32,
+    pub reason: Option<&'static str>,
+    pub may_have_applied: bool,
+}
+
+pub type Result<T> = std::result::Result<T, CliError>;
+
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+fn class(code: &str) -> &'static str {
+    match code {
+        "FILENOTFOUNDERROR" => "FileNotFoundError",
+        "PERMISSIONERROR" => "PermissionError",
+        "ISADIRECTORYERROR" => "IsADirectoryError",
+        "NOTADIRECTORYERROR" => "NotADirectoryError",
+        "FILEEXISTSERROR" => "FileExistsError",
+        "INTERRUPTEDERROR" => "InterruptedError",
+        "BLOCKINGIOERROR" => "BlockingIOError",
+        "TIMEOUTERROR" => "TimeoutError",
+        "BROKENPIPEERROR" => "BrokenPipeError",
+        "CONNECTIONREFUSEDERROR" => "ConnectionRefusedError",
+        "CONNECTIONABORTEDERROR" => "ConnectionAbortedError",
+        "CONNECTIONRESETERROR" => "ConnectionResetError",
+        "OSERROR" => "OSError",
+        "VALUEERROR" => "ValueError",
+        "UNICODEDECODEERROR" => "UnicodeDecodeError",
+        "SUBPROCESSERROR" => "SubprocessError",
+        "CALLEDPROCESSERROR" => "CalledProcessError",
+        "TIMEOUTEXPIRED" => "TimeoutExpired",
+        _ => panic!("unexpected exception {code}"),
+    }
+}
+
+impl CliError {
+    // agiw/cli.py: def __init__(self, message, code=EXIT_FAILED)
+    pub fn new(message: impl Into<String>, exit: i32) -> Self {
+        Self {
+            code: "CLIERROR",
+            message: message.into(),
+            exit,
+            reason: None,
+            may_have_applied: false,
+        }
+    }
+
+    // agiw/cli.py: def control(state_dir, port, method, path, body=None)
+    pub fn raised(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            ..Self::new(message, EXIT_FAILED)
+        }
+    }
+
+    // agiw/cli.py: def __init__(self, reason, *, may_have_applied=False)
+    pub fn unreachable(reason: &'static str, may_have_applied: bool) -> Self {
+        let detail = if reason == "timeout" {
+            "timeout"
+        } else {
+            "read error"
+        };
+        let mut message = format!("the peer link is running but did not answer: {detail}");
+        if may_have_applied {
+            message.push_str(
+                "; the request may or may not have taken effect; run `agiw peers` to see",
+            );
+        }
+        Self {
+            code: "CONTROLUNREACHABLE",
+            reason: Some(reason),
+            may_have_applied,
+            ..Self::new(message, EXIT_FAILED)
+        }
+    }
+}
+
+impl From<ServiceError> for CliError {
+    // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+    fn from(e: ServiceError) -> Self {
+        Self::raised(e.code, e.message)
+    }
+}
+
+impl From<state_lock::Error> for CliError {
+    // agiw/cli.py: def hold_state_lock(state_dir, *, busy_code=EXIT_FAILED)
+    fn from(e: state_lock::Error) -> Self {
+        Self::raised(e.code, e.message)
+    }
+}
+
+pub struct Context<'a> {
+    pub kind: &'a str,
+    pub detected: &'a str,
+    pub hostname: &'a str,
+    pub platform: &'a str,
+    pub version: &'a [i64],
+    pub home: &'a Path,
+    pub python: &'a str,
+    pub env: BTreeMap<String, String>,
+    pub now: Value,
+    pub columns: Option<&'a str>,
+}
+
+impl Context<'_> {
+    // agiw/cli.py: def make_manager(args, runner=None, kind=None, home=None, env=None)
+    fn host_kind(&self) -> &str {
+        if self.kind.is_empty() {
+            self.detected
+        } else {
+            self.kind
+        }
+    }
+
+    // peer_link.py: def default_state_dir()
+    fn default_state_dir(&self) -> PathBuf {
+        let base = |key: &str, fallback: &str| {
+            self.env
+                .get(key)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .unwrap_or_else(|| self.home.join(fallback))
+        };
+        match self.platform {
+            "win32" => base("LOCALAPPDATA", "AppData/Local").join("AGIW/peer-link"),
+            platform if platform.starts_with("linux") => {
+                base("XDG_STATE_HOME", ".local/state").join("agiw/peer-link")
+            }
+            _ => self.home.join("Library/Application Support/AGIW/peer-link"),
+        }
+    }
+}
+
+pub trait Inputs: ServiceIo {
+    // agiw/cli.py: def hold_state_lock(state_dir, *, busy_code=EXIT_FAILED)
+    fn state_lock(&self, path: &Path) -> std::result::Result<StateLock, state_lock::Error> {
+        StateLock::new(path)
+    }
+    // agiw/cli.py: def control(state_dir, port, method, path, body=None)
+    fn control_request(
+        &mut self,
+        state_dir: &Path,
+        port: i64,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(i32, Value)>;
+    // agiw/cli.py: def cmd_accept(args, out, read_pin)
+    fn read_pin(&mut self, prompt: &str) -> Result<String>;
+    // agiw/cli.py: def cmd_serve(args, out)
+    fn serve(&mut self, argv: &[String]) -> Result<i32>;
+    // agiw/cli.py: def cmd_restore_identity(args, out)
+    fn restore_identity(&mut self, state_dir: &Path) -> Result<String>;
+    // agiw/cli.py: def peer_link_answers(state_dir, port, probe=None)
+    fn probe(&self, port: i64, proto: &str) -> Result<String>;
+    // agiw/cli.py: def cmd_doctor(args, out, manager)
+    fn acl(&self, path: &Path, directory: bool) -> std::result::Result<(), &'static str>;
+    // agiw/cli.py: def _link_or_reparse(path, info)
+    fn is_reparse(&self, path: &Path, info: &std::fs::Metadata) -> bool;
+    // agiw/cli.py: def _purge_token(state_dir)
+    fn unseal_private(&self, path: &Path, purpose: &str) -> Result<String>;
+    // agiw/cli.py: def _cmd_uninstall(args, out, manager, probe=None)
+    fn revoke_all(&mut self) -> Result<()>;
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Output {
+    // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+    fn line(&mut self, line: &str) {
+        self.stdout.push_str(line);
+        self.stdout.push('\n');
+    }
+
+    // agiw/cli.py: def cmd_status(args, out)
+    fn json(&mut self, doc: &Value) {
+        self.line(&json::dumps(
+            doc,
+            json::Dumps {
+                sort_keys: true,
+                ..json::DUMPS_INDENT_1
+            },
+        ));
+    }
+}
+
+pub struct Args {
+    pub state_dir: PathBuf,
+    pub values: Namespace,
+}
+
+impl Args {
+    // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+    pub fn new(mut values: Namespace, ctx: &Context<'_>) -> Self {
+        for key in ["state_dir", "status_file"] {
+            if let Some(Arg::Str(path)) = values.get_mut(key) {
+                *path = pure(path);
+            }
+        }
+        let state_dir = values["state_dir"]
+            .as_str()
+            .map_or_else(|| ctx.default_state_dir(), PathBuf::from);
+        Self { state_dir, values }
+    }
+
+    // agiw/cli.py: def build_parser()
+    fn flag(&self, name: &str) -> bool {
+        self.values.get(name).is_some_and(Arg::as_bool)
+    }
+
+    // agiw/cli.py: def build_parser()
+    fn text(&self, name: &str) -> &str {
+        self.values.get(name).and_then(Arg::as_str).unwrap_or("")
+    }
+
+    // agiw/cli.py: def build_parser()
+    fn port(&self, name: &str) -> i64 {
+        self.values[name]
+            .as_int()
+            .lexeme()
+            .parse()
+            .expect("port fits i64")
+    }
+
+    // agiw/cli.py: def control(state_dir, port, method, path, body=None)
+    fn request(&self, io: &mut impl Inputs, path: &str, body: Option<Value>) -> Result<Value> {
+        control(
+            io,
+            &self.state_dir,
+            self.port("status_port"),
+            if body.is_none() { "GET" } else { "POST" },
+            path,
+            body,
+        )
+    }
+}
+
+// agiw/cli.py: def control(state_dir, port, method, path, body=None)
+pub fn control(
+    io: &mut impl Inputs,
+    state_dir: &Path,
+    port: i64,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value> {
+    let unreachable = |reason| CliError::unreachable(reason, method != "GET");
+    let (status, doc) = io
+        .control_request(state_dir, port, method, path, body)
+        .map_err(|e| match e.code {
+            "PERMISSIONERROR" => CliError::new(e.message, EXIT_FAILED),
+            "CONNECTIONREFUSEDERROR" | "FILENOTFOUNDERROR" => {
+                CliError::new(NOT_RUNNING, EXIT_NOT_RUNNING)
+            }
+            "TIMEOUTERROR" => unreachable("timeout"),
+            "KEYBOARDINTERRUPT" => e,
+            "HTTPEXCEPTION"
+            | "BADSTATUSLINE"
+            | "INCOMPLETEREAD"
+            | "REMOTEDISCONNECTED"
+            | "JSONDECODEERROR"
+            | "LINETOOLONG"
+            | "INVALIDURL"
+            | "NOTCONNECTED"
+            | "UNKNOWNPROTOCOL"
+            | "UNKNOWNTRANSFERENCODING"
+            | "CANNOTSENDREQUEST"
+            | "CANNOTSENDHEADER"
+            | "RESPONSENOTREADY"
+            | "IMPROPERCONNECTIONSTATE"
+            | "UNIMPLEMENTEDFILEMODE"
+            | "CONNECTIONERROR"
+            | "GAIERROR"
+            | "HERROR"
+            | "UNICODEERROR"
+            | "UNICODEENCODEERROR" => unreachable("read_error"),
+            code => {
+                class(code);
+                unreachable("read_error")
+            }
+        })?;
+    if status != 200 {
+        return Err(CliError::new(
+            doc.get("error").filter(|v| v.truthy()).map_or_else(
+                || format!("the peer link answered {status}"),
+                |v| py_str(Some(v)),
+            ),
+            EXIT_FAILED,
+        ));
+    }
+    if !matches!(doc, Value::Object(_)) {
+        return Err(unreachable("read_error"));
+    }
+    Ok(doc)
+}
+
+// agiw/cli.py: def machine_rows(snapshot, *, now=None)
+pub fn machine_rows(
+    snapshot: &Value,
+    now: &Value,
+) -> std::result::Result<Vec<Value>, &'static str> {
+    let doc = status_document(Some(snapshot), now, false, None, PROTOCOL, None)?;
+    Ok(items(&doc, "machines").to_vec())
+}
+
+// agiw/cli.py: def _table(rows)
+pub fn table(rows: &[Vec<String>]) -> Vec<String> {
+    let widths = (0..rows[0].len())
+        .map(|i| {
+            rows.iter()
+                .map(|r| r[i].chars().count())
+                .max()
+                .expect("rows")
+        })
+        .collect::<Vec<_>>();
+    rows.iter()
+        .map(|row| {
+            let cells = row
+                .iter()
+                .zip(&widths)
+                .map(|(cell, width)| format!("{cell:width$}"))
+                .collect::<Vec<_>>();
+            cells.join("  ").trim_end_matches(isspace).into()
+        })
+        .collect()
+}
+
+// agiw/cli.py: def needs_status_file(args)
+pub fn needs_status_file(args: &Args, detected: &str) -> bool {
+    let host = args.text("host");
+    (if host.is_empty() { detected } else { host }) == "windows"
+        && args.text("status_file").is_empty()
+        && args.text("lmstudio").is_empty()
+}
+
+// agiw/cli.py: def hold_state_lock(state_dir, *, busy_code=EXIT_FAILED)
+pub fn hold_state_lock(io: &impl Inputs, state_dir: &Path, busy_code: i32) -> Result<StateLock> {
+    let mut lock = io.state_lock(state_dir)?;
+    lock.acquire().map_err(|e| {
+        if e.code == "STATELOCKBUSY" {
+            CliError::new(
+                "the peer link is running with this state folder; stop it first; nothing was deleted",
+                busy_code,
+            )
+        } else {
+            CliError::new(
+                format!("the state folder could not be locked ({}); nothing was deleted", class(e.code)),
+                EXIT_FAILED,
+            )
+        }
+    })?;
+    Ok(lock)
+}
+
+// agiw/cli.py: def cmd_serve(args, out)
+pub fn cmd_serve(args: &Args, detected: &str, io: &mut impl Inputs) -> Result<i32> {
+    if needs_status_file(args, detected) {
+        return Err(CliError::new(WINDOWS_SOURCE, EXIT_USAGE));
+    }
+    let mut argv = vec![
+        "--state-dir".into(),
+        args.state_dir.display().to_string(),
+        "--status-port".into(),
+        args.values["status_port"].as_int().lexeme(),
+        "run".into(),
+        "--beacon-port".into(),
+        args.values["beacon_port"].as_int().lexeme(),
+    ];
+    for key in ["host", "name", "status_file", "lmstudio"] {
+        let value = args.text(key);
+        if !value.is_empty() {
+            argv.extend([format!("--{}", key.replace('_', "-")), value.into()]);
+        }
+    }
+    let _lock = hold_state_lock(
+        io,
+        &args.state_dir,
+        if args.flag("service") {
+            0
+        } else {
+            EXIT_TEMPFAIL
+        },
+    )?;
+    io.serve(&argv)
+}
+
+// agiw/cli.py: def cmd_pair(args, out)
+pub fn cmd_pair(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result<i32> {
+    let doc = args.request(
+        io,
+        "/control/invite",
+        Some(Value::object(vec![(
+            "peer",
+            Value::string(args.text("name")),
+        )])),
+    )?;
+    out.line(&format!("PIN {}", py_str(doc.get("pin"))));
+    let minutes = py_str(doc.get("expiresInSeconds"))
+        .parse::<i64>()
+        .expect("invite lifetime")
+        .div_euclid(60);
+    out.line(&format!(
+        "On {}, run `agiw accept` and type this PIN within {minutes} minutes.",
+        py_str(doc.get("peer"))
+    ));
+    Ok(0)
+}
+
+// agiw/cli.py: def cmd_accept(args, out, read_pin)
+pub fn cmd_accept(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result<i32> {
+    let pin = io.read_pin("PIN shown on the other machine: ")?;
+    let doc = args.request(
+        io,
+        "/control/accept",
+        Some(Value::object(vec![
+            ("peer", Value::string(args.text("name"))),
+            ("pin", Value::string(strip(&pin))),
+        ])),
+    )?;
+    out.line(&format!("paired with {}", py_str(doc.get("peer"))));
+    Ok(0)
+}
+
+// agiw/cli.py: def cmd_unpair(args, out)
+pub fn cmd_unpair(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result<i32> {
+    let name = args.text("name");
+    args.request(
+        io,
+        "/control/unpair",
+        Some(Value::object(vec![("peer", Value::string(name))])),
+    )?;
+    out.line(&format!("unpaired {name}; on that machine, run `agiw unpair <this machine's name>` for this one too"));
+    Ok(0)
+}
+
+// agiw/cli.py: def cmd_restore_identity(args, out)
+pub fn cmd_restore_identity(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result<i32> {
+    let _lock = hold_state_lock(io, &args.state_dir, EXIT_TEMPFAIL)?;
+    out.line(&format!(
+        "this machine keeps node {}; its pairings stay valid",
+        io.restore_identity(&args.state_dir)?
+    ));
+    Ok(0)
+}
+
+// agiw/cli.py: def cmd_peers(args, out)
+fn items<'a>(doc: &'a Value, key: &str) -> &'a [Value] {
+    match doc.get(key) {
+        Some(Value::Array(items)) => items,
+        None => &[],
+        _ => panic!("expected list for {key}"),
+    }
+}
+
+// agiw/cli.py: def cmd_peers(args, out)
+fn cell(row: &Value, key: &str) -> String {
+    row.get(key)
+        .filter(|v| v.truthy())
+        .map_or_else(|| "?".into(), |v| py_str(Some(v)))
+}
+
+// agiw/cli.py: def cmd_peers(args, out)
+pub fn cmd_peers(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result<i32> {
+    let doc = args.request(io, "/control/peers", None)?;
+    if args.flag("json") {
+        out.json(&doc);
+        return Ok(0);
+    }
+    let me = doc.get("self").unwrap_or(&Value::Null);
+    out.line(&format!(
+        "this machine: {} ({})",
+        py_str(me.get("name")),
+        py_str(me.get("host"))
+    ));
+    let mut rows = vec![["STATE", "NAME", "KIND", "PAIRED", "NOTE"]
+        .map(String::from)
+        .to_vec()];
+    for row in items(&doc, "peers") {
+        let note = if row.get("inviteWaiting").is_some_and(Value::truthy) {
+            "invite waiting: run `agiw accept`"
+        } else {
+            ""
+        };
+        let paired = if row.get("paired").is_some_and(Value::truthy) {
+            "yes"
+        } else {
+            "no"
+        };
+        rows.push(vec![
+            py_str(row.get("state")),
+            cell(row, "name"),
+            cell(row, "host"),
+            paired.into(),
+            note.into(),
+        ]);
+    }
+    if rows.len() == 1 {
+        out.line("no AGIW machines seen yet (both machines need `agiw serve` on the same LAN, udp/8769 allowed)");
+    } else {
+        for line in table(&rows) {
+            out.line(&line);
+        }
+    }
+    for invite in items(&doc, "invitesShowingPin") {
+        out.line(&format!("showing a PIN for {}", py_str(invite.get("name"))));
+    }
+    let count = items(&doc, "quarantined").len();
+    if count > 0 {
+        out.line(&format!(
+            "{count} pairing(s) set aside because their keys could have been read; pair again"
+        ));
+    }
+    Ok(0)
+}
+
+// agiw/cli.py: def cmd_status(args, out)
+pub fn cmd_status(
+    args: &Args,
+    out: &mut Output,
+    ctx: &Context<'_>,
+    io: &mut impl Inputs,
+) -> Result<i32> {
+    let (snapshot, reason) = match args.request(io, "/control/status", None) {
+        Ok(doc) => (Some(doc), None),
+        Err(e) if args.flag("json") && (e.reason.is_some() || e.exit == EXIT_NOT_RUNNING) => {
+            (None, e.reason)
+        }
+        Err(e) => return Err(e),
+    };
+    let local = Value::object(vec![
+        ("node", Value::string(ctx.detected)),
+        (
+            "name",
+            Value::string(ctx.hostname.split('.').next().expect("hostname")),
+        ),
+        ("host", Value::string(ctx.detected)),
+    ]);
+    let doc = status_document(
+        snapshot.as_ref(),
+        &ctx.now,
+        args.flag("full"),
+        Some(&local),
+        PROTOCOL,
+        reason,
+    )
+    .expect("status document");
+    if args.flag("json") {
+        out.json(&doc);
+        return Ok(0);
+    }
+    let mut rows = vec![["MACHINE", "PLATFORM", "STATE", "REASON", "AGE", "MODELS"]
+        .map(String::from)
+        .to_vec()];
+    for row in items(&doc, "machines") {
+        let age = number(row.get("ageSeconds")).map_or_else(|| "?".into(), |n| format!("{n:.1}s"));
+        let count = match row.get("loadedCount") {
+            None | Some(Value::Null) => "?".into(),
+            count => py_str(count),
+        };
+        let name = row
+            .get("label")
+            .filter(|v| v.truthy())
+            .or_else(|| row.get("host"));
+        rows.push(vec![
+            py_str(name),
+            cell(row, "platform"),
+            py_str(row.get("state")),
+            py_str(row.get("reasonCode")),
+            age,
+            count,
+        ]);
+    }
+    for line in table(&rows) {
+        out.line(&redact(&line, ctx.home.to_str()));
+    }
+    if !items(&snapshot.expect("readable snapshot"), "peers")
+        .iter()
+        .any(|p| p.get("paired").is_some_and(Value::truthy))
+    {
+        out.line("no paired machines yet: `agiw peers`, then `agiw pair <name>`");
+    }
+    Ok(0)
+}
+
+// agiw/cli.py: def cmd_doctor(args, out, manager)
+pub fn cmd_doctor(
+    args: &Args,
+    out: &mut Output,
+    manager: &ServiceManager,
+    ctx: &Context<'_>,
+    io: &impl Inputs,
+) -> Result<i32> {
+    let mut error = None;
+    let options = doctor::Options {
+        kind: &manager.kind,
+        home: manager.home.to_str(),
+        service_installed: Some(manager.definition_path().exists()),
+        version: ctx.version,
+        os: ctx.platform,
+    };
+    let (code, lines) = doctor::run(
+        &args.state_dir,
+        args.port("status_port"),
+        args.port("beacon_port"),
+        options,
+        |port, proto| {
+            if error.is_some() {
+                return "unknown".into();
+            }
+            io.probe(port, proto).unwrap_or_else(|e| {
+                error = Some(e);
+                "unknown".into()
+            })
+        },
+        |path, directory| io.acl(path, directory),
+    );
+    if let Some(e) = error {
+        return Err(e);
+    }
+    for line in lines {
+        out.line(&line);
+    }
+    Ok(code)
+}
+
+// agiw/cli.py: def serve_args(args)
+fn absolute(path: &Path, home: &Path) -> String {
+    let text = path.to_str().expect("UTF-8 path");
+    let expanded = if let Some(rest) = text.strip_prefix('~') {
+        let name = rest.split('/').next().expect("user");
+        let directory = if name.is_empty() {
+            home.as_os_str().to_owned()
+        } else {
+            agiw_posix_sys::passwd_home(Some(name)).expect("Could not determine home directory.")
+        };
+        expanduser(&format!("~{}", &rest[name.len()..]), directory.to_str())
+    } else {
+        text.to_owned()
+    };
+    crate::machine_state::resolve(Path::new(&expanded))
+        .expect("service path")
+        .display()
+        .to_string()
+}
+
+// agiw/cli.py: def serve_args(args)
+pub fn serve_args(args: &Args, home: &Path) -> Vec<String> {
+    let mut result = vec!["--state-dir".into(), absolute(&args.state_dir, home)];
+    let port = args.values["status_port"].as_int().lexeme();
+    if port != STATUS_PORT.to_string() {
+        result.extend(["--status-port".into(), port]);
+    }
+    result
+}
+
+// agiw/cli.py: def serve_options(args)
+pub fn serve_options(args: &Args, home: &Path) -> Vec<String> {
+    let mut result = Vec::new();
+    for key in ["host", "name", "lmstudio"] {
+        let value = args.text(key);
+        if !value.is_empty() {
+            result.extend([format!("--{key}"), value.into()]);
+        }
+    }
+    let file = args.text("status_file");
+    if !file.is_empty() {
+        result.extend(["--status-file".into(), absolute(Path::new(file), home)]);
+    }
+    let port = args.values["beacon_port"].as_int().lexeme();
+    if port != BEACON_PORT.to_string() {
+        result.extend(["--beacon-port".into(), port]);
+    }
+    result
+}
+
+// agiw/cli.py: def make_manager(args, runner=None, kind=None, home=None, env=None)
+pub fn make_manager(args: &Args, ctx: &Context<'_>) -> Result<ServiceManager> {
+    let options = if args.text("action") == "install" {
+        serve_options(args, ctx.home)
+    } else {
+        Vec::new()
+    };
+    Ok(ServiceManager::new(
+        ctx.host_kind(),
+        serve_args(args, ctx.home),
+        options,
+        ctx.home,
+        ctx.python,
+        ctx.env.clone(),
+    )?)
+}
+
+// agiw/cli.py: def cmd_service(args, out, manager)
+pub fn cmd_service(
+    args: &Args,
+    out: &mut Output,
+    manager: &mut ServiceManager,
+    io: &mut impl Inputs,
+) -> Result<i32> {
+    let steps = match args.text("action") {
+        "install" => {
+            if needs_status_file(args, &manager.kind) {
+                return Err(CliError::new(
+                    format!("{WINDOWS_SOURCE}; nothing was installed"),
+                    EXIT_USAGE,
+                ));
+            }
+            manager.install(io)?
+        }
+        "uninstall" => manager.uninstall(io)?,
+        "status" => {
+            let mut state = manager.status(io)?;
+            let path = show_path(
+                Path::new(&py_str(state.get("definition"))),
+                manager.home.to_str(),
+            );
+            if args.flag("json") {
+                state.set("definition", Value::String(path));
+                out.json(&state);
+                return Ok(0);
+            }
+            let installed = if state.get("installed").is_some_and(Value::truthy) {
+                "installed"
+            } else {
+                "not installed"
+            };
+            let answer = |key: &str| match state.get(key) {
+                Some(Value::Bool(true)) => "yes",
+                Some(Value::Bool(false)) => "no",
+                _ => "unknown",
+            };
+            vec![
+                format!("service ({}): {installed}, definition {path}", manager.kind),
+                format!(
+                    "loaded: {}, running: {}",
+                    answer("loaded"),
+                    answer("running")
+                ),
+            ]
+        }
+        _ => unreachable!("service action"),
+    };
+    let home = manager.home.to_str();
+    for step in steps {
+        out.line(&redact(&show_paths_in(&step, home), home));
+    }
+    Ok(0)
+}
+
+// agiw/cli.py: def _show_paths_in(step, home=None)
+pub fn show_paths_in(step: &str, home: Option<&str>) -> String {
+    for prefix in ["wrote ", "removed "] {
+        if let Some(path) = step.strip_prefix(prefix) {
+            return format!("{prefix}{}", show_path(Path::new(path), home));
+        }
+    }
+    step.into()
+}
+
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+fn dispatch(args: &Args, ctx: &Context<'_>, out: &mut Output, io: &mut impl Inputs) -> Result<i32> {
+    if !SUPPORTED_KINDS.contains(&ctx.host_kind()) {
+        return Err(CliError::new(
+            "agiw supports macOS and Windows only; Linux is not supported. Nothing was changed.",
+            EXIT_USAGE,
+        ));
+    }
+    if args.flag("yes") && !args.flag("purge_keys") {
+        return Err(CliError::new(
+            "--yes requires --purge-keys; nothing was changed",
+            EXIT_USAGE,
+        ));
+    }
+    match args.text("command") {
+        "serve" => cmd_serve(args, ctx.detected, io),
+        "pair" => cmd_pair(args, out, io),
+        "accept" => cmd_accept(args, out, io),
+        "unpair" => cmd_unpair(args, out, io),
+        "peers" => cmd_peers(args, out, io),
+        "status" => cmd_status(args, out, ctx, io),
+        "restore-identity" => cmd_restore_identity(args, out, io),
+        command => {
+            let mut manager = make_manager(args, ctx)?;
+            match command {
+                "doctor" => cmd_doctor(args, out, &manager, ctx, io),
+                "service" => cmd_service(args, out, &mut manager, io),
+                "uninstall" => cmd_uninstall(args, out, &mut manager, ctx.platform == "win32", io),
+                _ => unreachable!("parsed command"),
+            }
+        }
+    }
+}
+
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+pub fn main(argv: &[String], ctx: &Context<'_>, io: &mut impl Inputs) -> Output {
+    let args = match build_parser().parse_args(argv, ctx.columns) {
+        Parsed::Exit {
+            code,
+            stdout,
+            stderr,
+        } => {
+            return Output {
+                code: code.into(),
+                stdout,
+                stderr,
+            }
+        }
+        Parsed::Namespace(values) => Args::new(values, ctx),
+    };
+    let mut out = Output::default();
+    out.code = match dispatch(&args, ctx, &mut out, io) {
+        Ok(code) => code,
+        Err(e) if e.code == "KEYBOARDINTERRUPT" => 130,
+        Err(e) => {
+            let message = match e.code {
+                "CLIERROR" | "CONTROLUNREACHABLE" | "SERVICEERROR" => e.message,
+                code => format!("{}: {}", class(code), e.message),
+            };
+            out.stderr = format!("agiw: {}\n", redact(&message, ctx.home.to_str()));
+            e.exit
+        }
+    };
+    out
+}

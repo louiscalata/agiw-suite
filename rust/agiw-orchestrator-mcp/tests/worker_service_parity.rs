@@ -1,0 +1,319 @@
+pub mod cli_support;
+mod service_io;
+use agiw_orchestrator_mcp::fleet::WORKERS;
+use agiw_orchestrator_mcp::json::Value as V;
+use agiw_orchestrator_mcp::service::{CompletedProcess, ServiceError};
+use agiw_orchestrator_mcp::worker_service::{self as worker, WorkerService};
+use cli_support::{fuzz, Oracle};
+use service_io::{exception, hex, strings, written, Fixture};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+struct Case<'a> {
+    op: &'a str,
+    args: Vec<String>,
+    node: &'a str,
+    git: &'a str,
+    uid: Option<u32>,
+    rc: i32,
+    load: bool,
+    width: usize,
+}
+
+impl Case<'_> {
+    // agiw/worker_service.py: def main(argv=None)
+    fn run(self, oracle: &mut Oracle) {
+        let input = V::Array(vec![
+            V::string(self.op),
+            strings(&self.args),
+            V::string(self.node),
+            V::string(self.git),
+            self.uid.map_or(V::Null, |uid| V::integer(uid.into())),
+            V::integer(self.rc.into()),
+            V::Bool(self.load),
+            V::integer(self.width as i128),
+        ]);
+        let expected = oracle.ask(&input);
+        let home = oracle.home.join("worker");
+        let env = [
+            ("AGIW_NODE".into(), self.node.into()),
+            ("AGIW_GIT".into(), self.git.into()),
+            ("PATH".into(), String::new()),
+        ]
+        .into();
+        let mut service = WorkerService::new(&home, "python", env);
+        service.uid = self.uid;
+        service.repo_root = home.join("root");
+        service.fallback_dirs.clear();
+        if self.op == "fallback" {
+            service.fallback_dirs.push("~/.local/bin".into());
+            let path = home.join(".local/bin/node");
+            fs::create_dir_all(path.parent().expect("tool dir")).expect("mkdir");
+            fs::write(&path, []).expect("empty tool");
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
+        }
+        let mut io = Fixture {
+            home: home.clone(),
+            calls: vec![],
+            responses: vec![CompletedProcess {
+                returncode: self.rc,
+                ..Default::default()
+            }]
+            .into_iter(),
+        };
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        let args = &self.args;
+        let actual = (|| -> Result<V, ServiceError> {
+            Ok(match self.op {
+                "worker_id" => V::string(worker::worker_id_of(args)?),
+                "render" => {
+                    let (worker, data) = service.render_plist(args)?;
+                    V::Array(vec![V::String(worker), hex(&data)])
+                }
+                "mac_path" => V::String(worker::mac_path(self.node)?),
+                "minimal_path" => V::String(worker::minimal_path(
+                    &args.iter().map(String::as_str).collect::<Vec<_>>(),
+                )),
+                "plist_path" => {
+                    V::String(worker::plist_path(&args[0], &home)?.display().to_string())
+                }
+                "resolve" | "fallback" => {
+                    let (node, git) = worker::resolve_tools(&service, |_| None)?;
+                    strings(&[node, git])
+                }
+                "install" => {
+                    let (path, cmd) = service.install(args, self.load, &mut io)?;
+                    V::Array(vec![V::String(path.display().to_string()), strings(&cmd)])
+                }
+                "main" => {
+                    let exit = worker::main(
+                        "worker_service.py",
+                        args,
+                        Some(&self.width.to_string()),
+                        &service,
+                        &mut io,
+                    )?;
+                    stdout = exit.stdout;
+                    stderr = exit.stderr;
+                    if exit.system_exit {
+                        V::Array(vec![
+                            V::string("SYSTEMEXIT"),
+                            V::String(exit.code.to_string()),
+                        ])
+                    } else {
+                        V::integer(exit.code.into())
+                    }
+                }
+                _ => unreachable!(),
+            })
+        })()
+        .unwrap_or_else(exception);
+        let definition = WORKERS
+            .iter()
+            .map(|id| worker::plist_path(id, &home).expect("known worker"))
+            .find(|p| p.exists());
+        let result = V::Array(vec![
+            actual,
+            V::Array(io.calls),
+            definition.as_deref().map_or(V::Null, written),
+            V::Bool(home.join("Library/Logs/agiw").is_dir()),
+            V::String(stdout),
+            V::String(stderr),
+        ]);
+        assert_eq!(result, expected, "{input:?}");
+        if home.exists() {
+            fs::remove_dir_all(home).expect("cleanup");
+        }
+    }
+}
+
+#[test]
+// agiw/worker_service.py: def main(argv=None)
+fn worker_service_parity() {
+    let mut oracle = Oracle::new(include_str!("worker_service.pyfragment"));
+    let (mut rng, count) = fuzz(0x51748, 192);
+    let valid = [
+        "--worker-id",
+        WORKERS[0],
+        "--token-file",
+        "fixture",
+        "--label",
+        "a & b<>\r\n😀",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for (op, args) in [
+        ("render", valid.clone()),
+        ("install", valid.clone()),
+        ("worker_id", valid.clone()),
+        ("worker_id", vec!["--token".into()]),
+        ("worker_id", vec!["--token-file=".into()]),
+        (
+            "worker_id",
+            vec!["--worker-id=bad".into(), "--token-file".into()],
+        ),
+        ("fallback", vec![]),
+        ("main", vec![]),
+        ("main", vec!["--help".into()]),
+        ("main", vec!["bad".into()]),
+        ("main", vec!["--oops".into(), "render".into()]),
+        ("main", vec!["install".into(), "--load".into()]),
+        (
+            "main",
+            [
+                vec!["--load".into(), "install".into(), "--".into()],
+                valid.clone(),
+            ]
+            .concat(),
+        ),
+        (
+            "main",
+            [vec!["render".into(), "--".into()], valid.clone()].concat(),
+        ),
+    ] {
+        for (rc, uid) in [(0, Some(42)), (3, Some(42)), (0, None)] {
+            Case {
+                op,
+                args: args.clone(),
+                node: if op == "fallback" { "" } else { "/bin/node" },
+                git: "/usr/bin/git",
+                uid,
+                rc,
+                load: true,
+                width: 80,
+            }
+            .run(&mut oracle);
+        }
+    }
+    for rc in (-35..=-1).chain([-64, -65, i32::MIN]) {
+        Case {
+            op: "install",
+            args: valid.clone(),
+            node: "/bin/node",
+            git: "/usr/bin/git",
+            uid: Some(42),
+            rc,
+            load: true,
+            width: 80,
+        }
+        .run(&mut oracle);
+    }
+    let prefixes: &[&[&str]] = &[
+        &["--load", "install"],
+        &["install", "--load"],
+        &["install", "--", "--load"],
+        &["--load", "install", "--", "--"],
+        &["--", "install", "--", "--"],
+        &["--lo", "--load", "install", "--", "--", "--"],
+        &["render", "--help"],
+        &["render", "-h", "--load"],
+        &["--load", "--", "render", "--"],
+        &["--load=true", "install"],
+        &["--l", "install", "--worker-id=unknown"],
+        &["--bad", "--lo", "render", "--"],
+        &["-1", "--help"],
+        &["--", "--load", "install"],
+        &["--help", "--load", "install"],
+        &["install", "--", "--", "--", "--"],
+    ];
+    for prefix in prefixes {
+        let args = prefix
+            .iter()
+            .map(|s| s.to_string())
+            .chain(valid.iter().cloned())
+            .collect();
+        Case {
+            op: "main",
+            args,
+            node: "/bin/node",
+            git: "/usr/bin/git",
+            uid: Some(42),
+            rc: -15,
+            load: true,
+            width: 80,
+        }
+        .run(&mut oracle);
+    }
+    let paths = [
+        "/bin/git",
+        "/usr/bin/node",
+        "/bin/tool",
+        "a",
+        "/a/../b",
+        "/opt/./bin/",
+        "//dir//node",
+        "///",
+        "/abc/b&c",
+        "bad-dir/name",
+        "",
+        "../../p",
+        "q<r",
+        "a\r\nb",
+        "🐛",
+        "\x01",
+    ];
+    for _ in 0..count {
+        let op = *rng.choice(&[
+            "mac_path",
+            "minimal_path",
+            "worker_id",
+            "plist_path",
+            "resolve",
+            "render",
+            "install",
+            "main",
+            "main",
+        ]);
+        let mut args = match op {
+            "minimal_path" | "plist_path" => (0..=rng.below(6))
+                .map(|_| rng.choice(&paths).to_string())
+                .collect(),
+            _ => match rng.below(6) {
+                0 => vec!["--worker-id".into()],
+                1 => vec!["--token-file=".into(), "--worker-id=unknown".into()],
+                _ => vec![
+                    format!("--worker-id={}", rng.choice(&WORKERS)),
+                    "--token-file=fixture".into(),
+                    rng.choice(&paths).to_string(),
+                ],
+            },
+        };
+        if op == "main" {
+            let prefix: &[&str] = rng.choice(&[
+                &["--help"][..],
+                &["--lo", "install", "--"],
+                &["--load", "install"],
+                &["--", "render", "--"],
+                &["render"],
+                &["install", "--load"],
+                &["install"],
+                &["bad"],
+                &["--bad", "render"],
+            ]);
+            args.splice(..0, prefix.iter().map(|s| s.to_string()));
+        }
+        let node = if rng.below(2) == 0 {
+            "/usr/bin/node"
+        } else {
+            rng.choice(&paths)
+        };
+        let git = if rng.below(2) == 0 {
+            "/usr/bin/git"
+        } else {
+            rng.choice(&paths)
+        };
+        Case {
+            op,
+            args,
+            node,
+            git,
+            uid: *rng.choice(&[Some(0), Some(42), None]),
+            rc: rng.below(3) as i32,
+            load: rng.below(2) == 0,
+            width: 40 + rng.below(70),
+        }
+        .run(&mut oracle);
+    }
+    oracle.finish();
+}

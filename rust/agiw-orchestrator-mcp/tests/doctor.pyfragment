@@ -1,0 +1,31 @@
+import errno, json, os, socket, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+sys.path.insert(0, sys.argv[1])
+from agiw import doctor
+
+for line in sys.stdin:
+    path, kind, platform, version, tcp, udp, installed, acl_error, states, proto, fault = json.loads(line)
+    folder = Path(path)
+    home = sys.argv[2]
+    nt = platform == 'win32'
+    doctor.os = SimpleNamespace(name='nt' if nt else 'posix', listdir=os.listdir, lstat=os.lstat, getuid=os.getuid)
+    doctor.sys = SimpleNamespace(platform=platform)
+    doctor.pl._win_check_private = doctor.pl._only_me = Mock(side_effect=PermissionError if acl_error else None)
+    bind = Mock(side_effect=None if not fault else OSError(fault if fault != -1 else errno.EADDRINUSE, 'test'))
+    sock = Mock(bind=bind)
+    create = Mock(return_value=sock)
+    doctor.socket = SimpleNamespace(socket=create, AF_INET=socket.AF_INET, SOCK_STREAM=socket.SOCK_STREAM,
+        SOCK_DGRAM=socket.SOCK_DGRAM, SOL_SOCKET=socket.SOL_SOCKET,
+        SO_EXCLUSIVEADDRUSE='exclusive', SO_REUSEADDR='reuse')
+    result = doctor.probe_port(0, proto, address='127.0.0.1')
+    sock.close.assert_called_once_with()
+    sock.bind.assert_called_once_with(('127.0.0.1', 0))
+    option = sock.setsockopt.call_args.args[1] if sock.setsockopt.called else 'default'
+    tcp_socket = create.call_args.args[1] == socket.SOCK_STREAM
+    probe = lambda port, proto: states[int(proto == 'udp')]
+    lines = []
+    code = doctor.run(folder, tcp, udp, kind=kind, probe=probe, service_installed=installed, write=lines.append, home=home, version=tuple(version))
+    print(json.dumps([result, option, tcp_socket, doctor.firewall_hints(kind, tcp, udp), list(map(str, doctor._secret_files(folder))),
+        doctor.paired_count(folder), doctor.check_state_dir(folder, home), doctor.check_ports(tcp, udp, probe), code, lines]))

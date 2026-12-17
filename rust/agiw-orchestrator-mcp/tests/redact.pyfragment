@@ -1,0 +1,8 @@
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from agiw import redact
+
+for line in sys.stdin:
+    text, home, path = json.loads(line)
+    print(json.dumps([redact._home_variants(home.replace("\\", "/")), redact.redact(text, home), redact.show_path(Path(path), home)]))

@@ -18,6 +18,7 @@ pub enum Value {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Help,
+    Version(&'static str),
     StoreTrue,
     Store,
     ZeroOrMore,
@@ -43,6 +44,8 @@ pub enum Help {
 pub struct Action {
     pub option_strings: Vec<String>,
     pub dest: String,
+    pub metavar: Option<String>,
+    pub exclusive_group: Option<&'static str>,
     pub kind: Kind,
     pub type_func: Type,
     pub choices: Option<Vec<String>>,
@@ -153,7 +156,10 @@ struct OptionTuple {
 // CPython 3.13, Lib/argparse.py: def _get_action_name(argument)
 fn action_name(action: &Action) -> String {
     if action.option_strings.is_empty() {
-        action.dest.clone()
+        action
+            .metavar
+            .clone()
+            .unwrap_or_else(|| action.dest.clone())
     } else {
         action.option_strings.join("/")
     }
@@ -226,13 +232,15 @@ impl Action {
         Action {
             option_strings: option_strings.iter().map(|s| s.to_string()).collect(),
             dest: long.trim_start_matches('-').replace('-', "_"),
+            metavar: None,
+            exclusive_group: None,
             kind,
             type_func: Type::Str,
             choices: None,
             required: false,
             help: Help::Absent,
             default: match kind {
-                Kind::Help => None,
+                Kind::Help | Kind::Version(_) => None,
                 Kind::StoreTrue => Some(Value::Bool(false)),
                 _ => Some(Value::None),
             },
@@ -287,6 +295,8 @@ impl ArgumentParser {
         self.actions.push(Action {
             option_strings: Vec::new(),
             dest: dest.to_string(),
+            metavar: None,
+            exclusive_group: None,
             kind: Kind::Parsers,
             type_func: Type::Str,
             choices: None,
@@ -314,6 +324,9 @@ impl ArgumentParser {
 
     // CPython 3.13, Lib/argparse.py: def _metavar_formatter(self, action, default_metavar)
     fn metavar(&self, action: &Action) -> String {
+        if let Some(text) = &action.metavar {
+            return text.clone();
+        }
         if action.kind == Kind::Parsers {
             let names: Vec<&str> = self.commands.iter().map(|c| c.name.as_str()).collect();
             return format!("{{{}}}", names.join(","));
@@ -331,6 +344,8 @@ impl ArgumentParser {
             format!("{} ...", self.metavar(action))
         } else if action.kind == Kind::ZeroOrMore {
             format!("[{} ...]", self.metavar(action))
+        } else if action.option_strings.is_empty() && !action.required {
+            format!("[{}]", self.metavar(action))
         } else {
             self.metavar(action)
         }
@@ -364,7 +379,17 @@ impl ArgumentParser {
         } else {
             action.option_strings[0].clone()
         };
-        Some(if action.required {
+        Some(if let Some(group) = action.exclusive_group {
+            let mut members = self
+                .actions
+                .iter()
+                .filter(|a| a.exclusive_group == Some(group) && a.help != Help::Suppress);
+            let first = members.next().expect("exclusive option");
+            let last = members.next_back().unwrap_or(first);
+            let open = if first.dest == action.dest { "[" } else { "" };
+            let close = if last.dest == action.dest { "]" } else { " |" };
+            format!("{open}{part}{close}")
+        } else if action.required {
             part
         } else {
             format!("[{part}]")
@@ -723,9 +748,27 @@ impl ArgumentParser {
         state: &mut ParseState,
     ) -> Result<(), Failure> {
         let action = &self.actions[index];
+        if let Some(group) = action.exclusive_group {
+            if let Some(&prior) = state
+                .seen
+                .iter()
+                .find(|&&i| i != index && self.actions[i].exclusive_group == Some(group))
+            {
+                return Err(Failure::Argument(format!(
+                    "argument {}: not allowed with argument {}",
+                    action_name(action),
+                    action_name(&self.actions[prior])
+                )));
+            }
+        }
         state.seen.push(index);
         let namespace = &mut *state.namespace;
         match action.kind {
+            Kind::Version(version) => Err(Failure::Exit(Parsed::Exit {
+                code: 0,
+                stdout: textwrap::fill(version, (state.columns - 2).max(11), "", "") + "\n",
+                stderr: String::new(),
+            })),
             Kind::Help => Err(Failure::Exit(Parsed::Exit {
                 code: 0,
                 stdout: self.format_help(state.columns),
@@ -895,6 +938,9 @@ impl ArgumentParser {
         }
         let dashes = selected.iter().take_while(|c| **c == b'-').count();
         if selected.get(dashes) != Some(&b'A') {
+            if self.actions[index].kind == Kind::Store && !self.actions[index].required {
+                return Ok(start_index + dashes);
+            }
             return Ok(start_index);
         }
         if self.actions[index].kind == Kind::Store {

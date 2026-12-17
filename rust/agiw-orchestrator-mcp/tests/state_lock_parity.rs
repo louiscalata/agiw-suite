@@ -1,0 +1,225 @@
+pub mod cli_support;
+
+use agiw_orchestrator_mcp::json::Value;
+use agiw_orchestrator_mcp::state_lock::{Error, StateLock};
+use cli_support::{fuzz, Oracle};
+use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::Path;
+
+// agiw/state_lock.py: def acquire(self)
+fn observe(path: &Path, op: &str) -> Result<Value, Error> {
+    let mut lock = StateLock::new(path)?;
+    if op == "unheld" {
+        lock.remove_if_state_gone()?;
+        return Ok(Value::Null);
+    }
+    if op == "twice" {
+        lock.release()?;
+        lock.release()?;
+        return Ok(Value::Null);
+    }
+    lock.acquire()?;
+    match op {
+        "reentrant" => {
+            lock.acquire()?;
+        }
+        "replaced" => {
+            fs::remove_file(lock.path()).unwrap();
+            fs::File::create(lock.path()).unwrap();
+        }
+        "missing" => fs::remove_file(lock.path()).unwrap(),
+        _ => {}
+    }
+    let mode = lock.path().metadata().map_or(Value::Null, |m| {
+        Value::integer((m.permissions().mode() & 0o7777).into())
+    });
+    if op != "keep" {
+        lock.remove_if_state_gone()?;
+    }
+    Ok(Value::Array(vec![
+        Value::Bool(lock.path().exists()),
+        mode,
+        Value::Bool(true),
+    ]))
+}
+
+// agiw/state_lock.py: def acquire(self)
+fn result(path: &Path, op: &str) -> Value {
+    observe(path, op)
+        .unwrap_or_else(|e| Value::Array(vec![Value::string(e.code), Value::String(e.message)]))
+}
+
+// agiw/state_lock.py: def __enter__(self)
+fn ask(oracle: &mut Oracle, path: &Path, op: &str) -> Value {
+    oracle.ask(&Value::Array(vec![
+        Value::string(path.to_str().unwrap()),
+        Value::string(op),
+    ]))
+}
+
+#[test]
+// agiw/state_lock.py: def remove_if_state_gone(self)
+fn state_lifecycle() {
+    let (mut rng, n) = fuzz(0x51a7e, 128);
+    let mut oracle = Oracle::new(include_str!("state_lock.pyfragment"));
+    let ops = [
+        "keep",
+        "remove",
+        "reentrant",
+        "replaced",
+        "missing",
+        "existing",
+        "directory",
+        "symlink",
+        "unheld",
+        "twice",
+        "busy",
+        "alias",
+    ];
+    for i in 0..ops.len() + n {
+        let op = if i < ops.len() {
+            ops[i]
+        } else {
+            *rng.choice(&ops)
+        };
+        let root = oracle.home.join(i.to_string());
+        fs::create_dir(&root).unwrap();
+        let path = root.join("state");
+        let lock = root.join("state.agiw-lock");
+        match op {
+            "existing" => fs::create_dir(&path).unwrap(),
+            "directory" => fs::create_dir(&lock).unwrap(),
+            "symlink" => symlink(&path, &lock).unwrap(),
+            "alias" => symlink(root.join("target"), &path).unwrap(),
+            "busy" => {
+                let guard = StateLock::enter(&path).unwrap();
+                let expected = ask(&mut oracle, &path, "keep");
+                drop(guard);
+                assert_eq!(ask(&mut oracle, &path, "hold"), Value::Bool(true));
+                assert_eq!(result(&path, "keep"), expected);
+                assert_eq!(ask(&mut oracle, &path, "free"), Value::Bool(true));
+                continue;
+            }
+            _ => {}
+        }
+        let expected = ask(&mut oracle, &path, op);
+        if !matches!(op, "directory" | "symlink") && lock.exists() {
+            fs::remove_file(&lock).unwrap();
+        }
+        assert_eq!(result(&path, op), expected, "{op} {i}");
+    }
+    let path = Path::new("/");
+    assert_eq!(result(path, "unheld"), ask(&mut oracle, path, "unheld"));
+    oracle.finish();
+}
+
+use agiw_orchestrator_mcp::state_lock::WindowsLock;
+use std::cell::RefCell;
+use std::io::{self, Seek};
+use std::os::unix::fs::OpenOptionsExt;
+use std::rc::Rc;
+
+#[derive(Debug, Clone)]
+struct Api {
+    op: &'static str,
+    calls: Rc<RefCell<Vec<Value>>>,
+}
+
+impl Api {
+    // agiw/state_lock.py: def acquire(self)
+    fn record(&self, mut file: &fs::File, mode: i128, count: u32) -> io::Result<()> {
+        self.calls.borrow_mut().push(Value::Array(vec![
+            Value::integer(mode),
+            Value::integer(count.into()),
+            Value::integer(file.stream_position()?.into()),
+            Value::integer(file.metadata()?.len().into()),
+        ]));
+        Ok(())
+    }
+}
+
+impl WindowsLock for Api {
+    // agiw/state_lock.py: def _open_lock(path)
+    fn open_shared(
+        &self,
+        path: &Path,
+        access: u32,
+        share: u32,
+        disposition: u32,
+        flags: u32,
+    ) -> Result<fs::File, Error> {
+        self.calls.borrow_mut().push(Value::Array(
+            [access, share, disposition, flags]
+                .into_iter()
+                .map(|v| Value::integer(v.into()))
+                .collect(),
+        ));
+        Ok(fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(agiw_posix_sys::O_NOFOLLOW)
+            .open(path)
+            .unwrap())
+    }
+    // agiw/state_lock.py: def acquire(self)
+    fn is_reparse(&self, _: &fs::File) -> bool {
+        self.op == "win-reparse"
+    }
+    // agiw/state_lock.py: def acquire(self)
+    fn try_lock(&self, file: &fs::File, count: u32) -> io::Result<()> {
+        self.record(file, 1, count)?;
+        if self.op == "win-busy" {
+            return Err(io::Error::from_raw_os_error(13));
+        }
+        Ok(())
+    }
+    // agiw/state_lock.py: def release(self)
+    fn unlock(&self, file: &fs::File, count: u32) -> io::Result<()> {
+        self.record(file, 0, count)
+    }
+}
+
+#[test]
+// agiw/state_lock.py: def _open_lock(path)
+fn windows_lock_callbacks() {
+    let mut oracle = Oracle::new(include_str!("state_lock.pyfragment"));
+    for op in ["win-empty", "win-existing", "win-busy", "win-reparse"] {
+        let state = oracle.home.join(op);
+        let path = state.with_file_name(format!("{op}.agiw-lock"));
+        let prepare = || {
+            if path.exists() {
+                fs::remove_file(&path).unwrap();
+            }
+            if op == "win-existing" {
+                fs::write(&path, [0, 0, 0]).unwrap();
+            }
+        };
+        prepare();
+        let expected = ask(&mut oracle, &state, op);
+        prepare();
+        let api = Api {
+            op,
+            calls: Default::default(),
+        };
+        let mut lock = StateLock::windows(&state, Box::new(api.clone())).unwrap();
+        let result = match lock.acquire() {
+            Ok(held) => {
+                held.remove_if_state_gone().unwrap();
+                let exists = held.path().exists();
+                held.release().unwrap();
+                Value::Bool(exists)
+            }
+            Err(e) => Value::Array(vec![Value::string(e.code), Value::String(e.message)]),
+        };
+        assert_eq!(
+            Value::Array(vec![result, Value::Array(api.calls.take())]),
+            expected,
+            "{op}"
+        );
+    }
+    oracle.finish();
+}
