@@ -30,7 +30,7 @@ pub fn map_exit(code: Option<i32>) -> &'static str {
 // CPython 3.13, Lib/shutil.py: def _access_check(fn, mode)
 fn executable_file(path: &Path) -> bool {
     path.metadata()
-        .is_ok_and(|meta| !meta.is_dir() && meta.permissions().mode() & 0o111 != 0)
+        .is_ok_and(|meta| !meta.is_dir() && agiw_posix_sys::access_executable(path))
 }
 
 // POSIX.1-2017, confstr(_CS_PATH) as returned by the platform C library

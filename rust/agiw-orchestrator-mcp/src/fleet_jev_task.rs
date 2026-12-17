@@ -12,6 +12,11 @@ pub fn resolve_jev_task_bin(
 }
 
 // fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
+pub fn keyword(value: &str) -> String {
+    value.to_lowercase()
+}
+
+// fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
 pub fn resolve_jev_task_bin_with(
     configured: Option<&str>,
     env: &Value,
@@ -21,15 +26,16 @@ pub fn resolve_jev_task_bin_with(
         return Ok(None);
     };
     let value = strip(value);
-    Ok(match value.to_ascii_lowercase().as_str() {
+    Ok(match keyword(value).as_str() {
         "" | "off" | "0" | "false" => None,
-        "auto" => crate::free_pool_lane::which("jev-task", env.get("PATH").and_then(text)),
+        "auto" => crate::free_pool_lane::which("jev-task", std::env::var("PATH").ok().as_deref()),
         _ => {
-            let path = crate::posix_path::try_expanduser(value, env.get("HOME").and_then(text))
-                .map_err(|message| FleetError {
-                    code: "VALUEERROR",
-                    message: message.into(),
-                })?;
+            let path =
+                crate::posix_path::try_expanduser(value, std::env::var("HOME").ok().as_deref())
+                    .map_err(|message| FleetError {
+                        code: "VALUEERROR",
+                        message: message.into(),
+                    })?;
             is_file(&path).then_some(path)
         }
     })

@@ -166,7 +166,7 @@ fn decode_error(codec: &str, bytes: &[u8], start: usize, length: usize, reason: 
 }
 
 // CPython 3.13, Lib/json/__init__.py: def loads(s, ...) with bytes input
-pub(crate) fn decode_with_message(
+pub fn decode_with_message(
     bytes: &[u8],
     grammar: Grammar,
 ) -> Result<json::Value, (&'static str, String)> {

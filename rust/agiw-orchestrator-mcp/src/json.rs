@@ -127,7 +127,12 @@ impl Value {
 
     // CPython 3.13, Objects/unicodeobject.c: PyObject *PyUnicode_FromString(const char *u)
     pub fn string(text: &str) -> Value {
-        Value::String(text.to_string())
+        Value::String(text::from_utf8(text).into_owned())
+    }
+
+    // CPython 3.13, Objects/unicodeobject.c: PyUnicode_FromObject(obj)
+    pub fn unicode(text: &str) -> Value {
+        Value::String(text.to_owned())
     }
 
     // CPython 3.13, Objects/longobject.c: PyObject *PyLong_FromLongLong(long long ival)
@@ -139,7 +144,7 @@ impl Value {
     pub fn object(pairs: Vec<(&str, Value)>) -> Value {
         let mut answer = Value::Object(Vec::new());
         for (key, value) in pairs {
-            answer.set(key, value);
+            answer.set(&text::from_utf8(key), value);
         }
         answer
     }

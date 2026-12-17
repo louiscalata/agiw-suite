@@ -255,7 +255,7 @@ fn sealed_values() {
     expected.push(outcome(seal(&lone, "a", protect).map(Value::String)));
     cases.push(Array(vec![
         Value::string("seal"),
-        Value::string(&lone),
+        Value::unicode(&lone),
         Value::string("a"),
     ]));
     expected.push(outcome(

@@ -370,11 +370,11 @@ fn job(case: &J) -> Result<J, FleetError> {
             .unwrap_or_else(raised),
         worker
             .validate_job(request)
-            .map(J::string)
+            .map(J::unicode)
             .unwrap_or_else(raised),
         worker
             .validate_job_route(request)
-            .map(|(id, route)| J::Array(vec![J::string(id), route]))
+            .map(|(id, route)| J::Array(vec![J::unicode(id), route]))
             .unwrap_or_else(raised),
         worker.run_job(request).unwrap_or_else(raised),
     ];

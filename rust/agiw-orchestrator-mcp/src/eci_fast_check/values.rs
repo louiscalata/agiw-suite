@@ -39,7 +39,7 @@ pub fn pairs(value: &Value) -> &[(String, Value)] {
 
 // eci_fast_check.py: def make_plan(datasets, count=200, version=PLAN_VERSION, wall_budget_s=None)
 pub fn s(value: &str) -> Value {
-    Value::string(value)
+    Value::unicode(value)
 }
 
 // eci_fast_check.py: def make_plan(datasets, count=200, version=PLAN_VERSION, wall_budget_s=None)

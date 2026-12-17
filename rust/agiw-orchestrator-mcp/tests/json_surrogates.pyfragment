@@ -14,7 +14,7 @@ def error(exc):
 def answer(data):
     try:
         value = json.loads(data)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         return error(exc)
     try:
         json.loads(data, object_pairs_hook=distinct)

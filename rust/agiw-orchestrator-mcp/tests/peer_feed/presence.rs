@@ -103,7 +103,7 @@ fn identifiers_and_hostnames() {
         ids.push(Value::String(name));
     }
     check("_strip_model_suffix", &ids, |v| {
-        Ok(Value::string(strip_model_suffix(as_str(v))))
+        Ok(Value::unicode(strip_model_suffix(as_str(v))))
     });
     check("_final_name", &ids, |v| {
         Ok(final_name(as_str(v)).map_or(Null, Value::String))

@@ -16,6 +16,13 @@ def capture(fn, *args):
             error.extend([exc.diff_bytes, exc.changed_lines, exc.excerpt])
         return error
 
+def replacement(content, search, replace):
+    return [capture(p._replace_once, content, search, replace)]
+
+def chained(content, block):
+    edits = p.parse_edits(block, ["a"])
+    return [capture(p.apply_edits, {"a": content}, edits, ["a"])]
+
 def editing(value, source, search, replacement, path, allow):
     files = {"a": source}
     edits = [(path, search, replacement)]
@@ -168,4 +175,6 @@ def local(directory):
 
 for raw in sys.stdin:
     name, *args = json.loads(raw)
-    print(json.dumps({"raw": raw_files, "local": local, "editing": editing, "planning": planning, "workflow": workflow}[name](*args)))
+    operations = {"replace": replacement, "chained": chained, "raw": raw_files, "local": local,
+                  "editing": editing, "planning": planning, "workflow": workflow}
+    print(json.dumps(operations[name](*args)))

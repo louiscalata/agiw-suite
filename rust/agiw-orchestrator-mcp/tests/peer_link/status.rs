@@ -311,7 +311,7 @@ fn status_providers() {
     };
     cases.add(
         "_parse_iso",
-        vec![Value::string(&stamp)],
+        vec![Value::unicode(&stamp)],
         parse_iso(&stamp).map(Float),
     );
     cases.inventory(Some(r#"{"data":[{"id":"\ud800"}]}"#), None, 0.);

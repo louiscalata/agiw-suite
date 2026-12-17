@@ -190,7 +190,7 @@ fn pairing_retries_revocation_and_discovery() {
     opts.name.clone_from(&name);
     let link = PeerLink::new(opts).unwrap();
     actual.push(Array(vec![
-        Value::string(&link.options.name),
+        Value::unicode(&link.options.name),
         outcome(link.invite(&name)),
         outcome(link.accept(&name, "000000")),
         outcome(link.accept("", &name)),
