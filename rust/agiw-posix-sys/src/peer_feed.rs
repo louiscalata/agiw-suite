@@ -1,8 +1,11 @@
-use std::ffi::{c_char, c_void, CStr, CString, OsStr, OsString};
+use std::ffi::{c_char, c_void, CStr, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
+
+use crate::at::{component, status};
+pub use crate::at::{entries, rename_at, unlink_at};
 
 #[cfg(target_os = "macos")]
 #[repr(C)]
@@ -29,26 +32,6 @@ struct Stat {
 }
 
 extern "C" {
-    // POSIX.1-2017, unistd.h: int gethostname(char *, size_t) as called by peer_feed.py: def host_id()
-    fn gethostname(name: *mut c_char, size: usize) -> i32;
-    #[cfg_attr(
-        all(target_os = "macos", target_arch = "x86_64"),
-        link_name = "fdopendir$INODE64"
-    )]
-    // POSIX.1-2017, dirent.h: DIR *fdopendir(int) as called by peer_feed.py: def _peer_names(directory)
-    fn fdopendir(fd: i32) -> *mut c_void;
-    #[cfg_attr(
-        all(target_os = "macos", target_arch = "x86_64"),
-        link_name = "readdir$INODE64"
-    )]
-    // POSIX.1-2017, dirent.h: struct dirent *readdir(DIR *) as called by peer_feed.py: def _peer_names(directory)
-    fn readdir(dir: *mut c_void) -> *const c_char;
-    // POSIX.1-2017, dirent.h: int closedir(DIR *) as called by peer_feed.py: def _peer_names(directory)
-    fn closedir(dir: *mut c_void) -> i32;
-    #[cfg_attr(target_os = "macos", link_name = "__error")]
-    #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
-    // errno.h: int * __error(void) or int *__errno_location(void) as called by peer_feed.py: def _peer_names(directory)
-    fn errno_location() -> *mut i32;
     #[cfg(target_os = "macos")]
     #[cfg_attr(target_arch = "x86_64", link_name = "fstatat$INODE64")]
     // POSIX.1-2017, sys/stat.h: int fstatat(int, const char *, struct stat *, int) as called by peer_feed.py: def _peer_names(directory)
@@ -64,10 +47,6 @@ extern "C" {
     fn acl_free(acl: *mut c_void) -> i32;
     // POSIX.1-2017, sys/stat.h: int mkdirat(int, const char *, mode_t) as called by peer_feed.py: def _open_dirs(root, parts, create_last=False)
     fn mkdirat(fd: i32, path: *const c_char, mode: Mode) -> i32;
-    // POSIX.1-2017, unistd.h: int unlinkat(int, const char *, int) as called by peer_feed.py: def _sweep_own_temps(directory, host, now=None)
-    fn unlinkat(fd: i32, path: *const c_char, flags: i32) -> i32;
-    // POSIX.1-2017, stdio.h: int renameat(int, const char *, int, const char *) as called by peer_feed.py: def write_presence(doc, share_root, require_mount=None)
-    fn renameat(fd: i32, old: *const c_char, new_fd: i32, new: *const c_char) -> i32;
     // POSIX.1-2017, unistd.h: int close(int) as called by peer_feed.py: def write_presence(doc, share_root, require_mount=None)
     fn close(fd: i32) -> i32;
 }
@@ -79,47 +58,15 @@ type Mode = u32;
 
 // peer_feed.py: def host_id()
 pub fn hostname() -> io::Result<OsString> {
-    let mut name = [0u8; 1024];
-    status(unsafe { gethostname(name.as_mut_ptr().cast(), name.len()) })?;
+    let name = crate::at::hostname_buffer()?;
     let name = CStr::from_bytes_until_nul(&name).map_err(|_| io::ErrorKind::InvalidData)?;
     Ok(OsStr::from_bytes(name.to_bytes()).to_owned())
-}
-
-// peer_feed.py: def write_presence(doc, share_root, require_mount=None)
-fn status(code: i32) -> io::Result<()> {
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-// peer_feed.py: def _open_dirs(root, parts, create_last=False)
-fn component(name: &OsStr) -> io::Result<CString> {
-    if name.is_empty() || name.as_bytes().contains(&b'/') || name == "." || name == ".." {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    CString::new(name.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
 // peer_feed.py: def _open_dirs(root, parts, create_last=False)
 pub fn mkdir_at(directory: &File, name: &OsStr) -> io::Result<()> {
     let name = component(name)?;
     status(unsafe { mkdirat(directory.as_raw_fd(), name.as_ptr(), 0o700) })
-}
-
-// peer_feed.py: def _sweep_own_temps(directory, host, now=None)
-pub fn unlink_at(directory: &File, name: &OsStr) -> io::Result<()> {
-    let name = component(name)?;
-    status(unsafe { unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) })
-}
-
-// peer_feed.py: def write_presence(doc, share_root, require_mount=None)
-pub fn rename_at(directory: &File, old: &OsStr, new: &OsStr) -> io::Result<()> {
-    let fd = directory.as_raw_fd();
-    let old = component(old)?;
-    let new = component(new)?;
-    status(unsafe { renameat(fd, old.as_ptr(), fd, new.as_ptr()) })
 }
 
 // peer_feed.py: def write_presence(doc, share_root, require_mount=None)
@@ -195,68 +142,6 @@ pub fn stat_at(directory: &File, name: &OsStr) -> io::Result<EntryInfo> {
     })
 }
 
-struct Stream(*mut c_void);
-
-impl Drop for Stream {
-    // peer_feed.py: def _peer_names(directory)
-    fn drop(&mut self) {
-        unsafe { closedir(self.0) };
-    }
-}
-
-// peer_feed.py: def _peer_names(directory)
-fn stream(directory: &File) -> io::Result<Stream> {
-    let handle = super::openat_read(directory, OsStr::new("."), true)?;
-    let dir = unsafe { fdopendir(handle.as_raw_fd()) };
-    if dir.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    let _ = handle.into_raw_fd();
-    Ok(Stream(dir))
-}
-
-// peer_feed.py: def _peer_names(directory)
-fn clear_errno() {
-    let errno = errno_pointer();
-    unsafe { *errno = 0 };
-}
-
-// peer_feed.py: def _peer_names(directory)
-fn errno_pointer() -> *mut i32 {
-    unsafe { errno_location() }
-}
-
-// peer_feed.py: def _peer_names(directory)
-fn next_entry(dir: &mut Stream) -> *const c_char {
-    clear_errno();
-    unsafe { readdir(dir.0) }
-}
-
-// peer_feed.py: def _peer_names(directory)
-pub fn entries(directory: &File, limit: usize) -> io::Result<Vec<OsString>> {
-    #[cfg(target_os = "macos")]
-    const NAME_OFFSET: usize = 21;
-    #[cfg(target_os = "linux")]
-    const NAME_OFFSET: usize = 19;
-    let mut dir = stream(directory)?;
-    let mut names = Vec::new();
-    while names.len() < limit {
-        let entry = next_entry(&mut dir);
-        if entry.is_null() {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(0) {
-                return Err(error);
-            }
-            break;
-        }
-        let name = unsafe { CStr::from_ptr(entry.wrapping_add(NAME_OFFSET)) }.to_bytes();
-        if name != b"." && name != b".." {
-            names.push(OsString::from_vec(name.to_vec()));
-        }
-    }
-    Ok(names)
-}
-
 #[cfg(target_os = "macos")]
 struct Acl(*mut c_void);
 
@@ -278,7 +163,7 @@ fn has_entry(acl: Acl) -> bool {
 #[cfg(target_os = "macos")]
 // peer_feed.py: def _fd_has_extended_acl(fd)
 pub fn fd_has_extended_acl(file: &File) -> io::Result<bool> {
-    clear_errno();
+    crate::at::clear_errno();
     let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), 0x100) };
     if acl.is_null() {
         let error = io::Error::last_os_error();

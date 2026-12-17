@@ -1,6 +1,7 @@
 #[cfg(not(unix))]
 compile_error!("agiw-posix-sys targets Unix (macOS) hosts");
 
+mod at;
 #[cfg(target_os = "macos")]
 pub mod libproc;
 pub mod listdir;
@@ -204,8 +205,6 @@ mod ffi {
         pub fn statvfs(path: *const std::ffi::c_char, buf: *mut super::Statvfs) -> i32;
         // POSIX.1-2017, unistd.h: uid_t getuid(void)
         pub fn getuid() -> u32;
-        // POSIX.1-2017, unistd.h: int gethostname(char *name, size_t namelen) as called by eci_fast_check_adapter.py: def safe_text(value)
-        pub fn gethostname(name: *mut std::ffi::c_char, length: usize) -> i32;
         // POSIX.1-2017, unistd.h: pid_t getppid(void)
         pub fn getppid() -> i32;
         // POSIX.1-2017, signal.h: int kill(pid_t pid, int sig)
@@ -283,10 +282,7 @@ pub fn getuid() -> u32 {
 
 // eci_fast_check_adapter.py: def safe_text(value)
 pub fn gethostname() -> std::io::Result<String> {
-    let mut name = [0_u8; 1024];
-    if unsafe { ffi::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
+    let name = at::hostname_buffer()?;
     let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
     Ok(String::from_utf8_lossy(&name[..end]).into_owned())
 }
