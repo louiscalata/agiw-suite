@@ -3,6 +3,39 @@ use crate::fleet_state::text;
 use crate::json::Value;
 use crate::mem_guard_common::{int_in, number as numeric};
 
+pub struct BoundEvidence<'a> {
+    share_present: bool,
+    transport_bound: bool,
+    observed_at: Option<f64>,
+    served_model: Option<&'a str>,
+    reservation_job: Option<&'a str>,
+    reservation_model: Option<&'a str>,
+    reservation_expires_at: Option<f64>,
+}
+
+// fleet_windows_admission.py: def BoundEvidence.__init__(self, transport_bound, share_present, observed_at, served_model, model_verified, reservation_valid, reservation_job, reservation_model, reservation_expires_at)
+pub fn bind_evidence(fields: &Value) -> Option<BoundEvidence<'_>> {
+    let Value::Object(_) = fields else {
+        return None;
+    };
+    let verified = |name| fields.get(name) == Some(&Value::Bool(true));
+    Some(BoundEvidence {
+        share_present: verified("share_present"),
+        transport_bound: verified("transport_bound"),
+        observed_at: number(fields.get("observed_at")),
+        served_model: fields
+            .get("served_model")
+            .and_then(text)
+            .filter(|_| verified("model_verified")),
+        reservation_job: fields
+            .get("reservation_job")
+            .and_then(text)
+            .filter(|_| verified("reservation_valid")),
+        reservation_model: fields.get("reservation_model").and_then(text),
+        reservation_expires_at: number(fields.get("reservation_expires_at")),
+    })
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Assessment {
     pub reason: &'static str,
@@ -15,18 +48,19 @@ fn number(x: Option<&Value>) -> Option<f64> {
 }
 
 // fleet_windows_admission.py: def _evidence_problem(evidence, now)
-pub fn evidence_problem(evidence: &Value, now: &Value) -> Result<(f64, f64), &'static str> {
-    if !matches!(evidence, Value::Object(_)) {
-        return Err("evidence-unknown");
-    }
-    if evidence.get("share_present") != Some(&Value::Bool(true)) {
+pub fn evidence_problem(
+    evidence: Option<&BoundEvidence<'_>>,
+    now: &Value,
+) -> Result<(f64, f64), &'static str> {
+    let evidence = evidence.ok_or("evidence-unknown")?;
+    if !evidence.share_present {
         return Err("share-missing-or-unknown");
     }
-    if evidence.get("transport_bound") != Some(&Value::Bool(true)) {
+    if !evidence.transport_bound {
         return Err("transport-identity-unverified");
     }
     number(Some(now))
-        .zip(number(evidence.get("observed_at")))
+        .zip(evidence.observed_at)
         .filter(|(now, observed)| (0.0..=MAX_AGE_SECONDS).contains(&(now - observed)))
         .ok_or("observation-stale-or-unknown")
 }
@@ -34,7 +68,7 @@ pub fn evidence_problem(evidence: &Value, now: &Value) -> Result<(f64, f64), &'s
 // fleet_windows_admission.py: def assess(status, evidence, *, requested_model, job_id, lane, now)
 pub fn assess(
     status: &Value,
-    evidence: &Value,
+    evidence: Option<&BoundEvidence<'_>>,
     requested_model: &Value,
     job_id: &Value,
     lane: &Value,
@@ -48,6 +82,7 @@ pub fn assess(
         Ok(pair) => pair,
         Err(reason) => return reject(reason),
     };
+    let evidence = evidence.expect("bound evidence");
     if status.get("schemaVersion") != Some(&Value::integer(1)) {
         return reject("unsupported-status");
     }
@@ -85,9 +120,7 @@ pub fn assess(
     {
         return reject("advertised-model-mismatch");
     }
-    if evidence.get("model_verified") != yes
-        || evidence.get("served_model") != Some(requested_model)
-    {
+    if evidence.served_model != text(requested_model) {
         return reject("served-model-unverified-or-mismatch");
     }
     let zero = Value::integer(0);
@@ -108,10 +141,11 @@ pub fn assess(
         return reject("remote-idle-or-capacity-unverified");
     }
     if text(job_id).is_none_or(str::is_empty)
-        || evidence.get("reservation_valid") != yes
-        || evidence.get("reservation_job") != Some(job_id)
-        || evidence.get("reservation_model") != Some(requested_model)
-        || number(evidence.get("reservation_expires_at")).is_none_or(|expires| expires <= now)
+        || evidence.reservation_job != text(job_id)
+        || evidence.reservation_model != text(requested_model)
+        || evidence
+            .reservation_expires_at
+            .is_none_or(|expires| expires <= now)
     {
         return reject("reservation-missing-invalid-or-expired");
     }

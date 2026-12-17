@@ -4,6 +4,7 @@ import json
 import os
 import stat
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -41,8 +42,14 @@ def http(worker, c):
     handler.headers = {"Authorization": "Bearer z" if c["authorized"] else None, "Content-Length": c["length"]}
     handler.path = c["path"]
     handler.close_connection = False
-    handler.connection = SimpleNamespace(settimeout=lambda n: None)
-    handler.rfile = io.BytesIO(c["body"].encode())
+    timeouts = []
+    handler.connection = SimpleNamespace(settimeout=timeouts.append)
+    class SlowBody(io.BytesIO):
+        def read(self, length):
+            time.sleep(3)
+            return super().read(length)
+    body = SlowBody if c.get("slow") else io.BytesIO
+    handler.rfile = body(c["body"].encode())
     handler.wfile = io.BytesIO()
     result = []
     handler.send_response = result.append
@@ -52,6 +59,9 @@ def http(worker, c):
         handler.do_POST()
     else:
         handler.do_GET()
+    assert timeouts == ([2] if handler.close_connection else [])
+    if c.get("wire"):
+        return [result, handler.wfile.getvalue().decode()]
     return [result, handler.wfile.getvalue().decode(), handler.rfile.tell()]
 
 def job(c):
@@ -63,11 +73,17 @@ def job(c):
         if c["reply"] == "raise":
             raise RuntimeError("no files: /private/data.txt")
         return c["reply"]
+    def lookup():
+        if c.get("lookup_error"):
+            raise OSError("fixture")
+        return c["commit"]
     worker = w.Worker(c["id"], "m", c["endpoint"], c["dir"], execute=execute, repo_patch=execute,
-                      probe=probe, commit=lambda: c["commit"], **c["options"])
+                      probe=probe, commit=lookup, **c["options"])
     if c["op"] == "http":
         return http(worker, c)
     request = c["job"]
+    if c.get("publication_error"):
+        return [raised(lambda: worker.run_job(request)), worker.ready(), raised(lambda: worker.run_job(request))]
     answer = [worker.ready(),
               raised(lambda: w._validated_route(request.get("route"), c["id"], request.get("program"))),
               raised(lambda: worker._validate_repo_patch_job(request)),

@@ -496,3 +496,71 @@ fn execution() {
     }
     compare(&cases, expected)
 }
+
+// fleet_local_pilot.py: def readiness(url, model, getter=get)
+fn assert_attribute_error(case: V, call: impl FnOnce() + Send) {
+    let oracle = l18::oracle(include_str!("fleet_local_pilot.pyfragment"), &[case]);
+    let V::Array(error) = &oracle[0] else {
+        panic!("missing Python exception")
+    };
+    assert_eq!(error[0], V::string("ATTRIBUTEERROR"));
+    let V::String(message) = &error[1] else {
+        panic!("expected exception message")
+    };
+    let failure =
+        std::thread::scope(|scope| scope.spawn(call).join()).expect_err("expected Rust panic");
+    assert_eq!(
+        failure.downcast_ref::<String>().unwrap(),
+        &format!("ATTRIBUTEERROR: {message}")
+    );
+}
+
+#[test]
+// fleet_local_pilot.py: def _verify_stored(store, data)
+fn stored_list_has_no_get() {
+    let tmp = l18::Temp(urandom::mkdtemp("pilot-report-"));
+    let store = tmp.0.canonicalize().unwrap();
+    let path = store.join("report.json");
+    fs::write(&path, "[]").unwrap();
+    let data = V::object(vec![
+        ("report", V::object(vec![("reportStored", V::Bool(true))])),
+        ("reportStorePath", V::string(path.to_str().unwrap())),
+    ]);
+    assert_attribute_error(
+        V::Array(vec![
+            V::string("stored"),
+            V::string(store.to_str().unwrap()),
+            data.clone(),
+        ]),
+        || {
+            p::verify_stored(&store, &data);
+        },
+    );
+}
+
+#[test]
+// fleet_local_pilot.py: def readiness(url, model, getter=get)
+fn null_slot_has_no_get() {
+    let s = V::string;
+    let replies = V::object(vec![
+        ("/health", V::object(vec![("status", s("ok"))])),
+        (
+            "/v1/models",
+            V::object(vec![(
+                "data",
+                V::Array(vec![V::object(vec![("id", s("demo"))])]),
+            )]),
+        ),
+        ("/slots", V::Array(vec![V::Null])),
+    ]);
+    let base = p::endpoint(URL).unwrap();
+    assert_attribute_error(V::Array(vec![s("slots"), s(URL), replies.clone()]), || {
+        let getter = |url: &str| {
+            Ok(replies
+                .get(url.strip_prefix(&base).unwrap())
+                .unwrap()
+                .clone())
+        };
+        let _ = p::readiness(URL, "demo", getter, || 88.0);
+    });
+}

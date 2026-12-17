@@ -26,7 +26,11 @@ def run(argv, **kw):
     return SimpleNamespace(returncode=code, stdout=out, stderr=err)
 
 for line in sys.stdin:
-    phase, code, out, err, sibling, mode, timeout, env, binary, path = json.loads(line)
+    case = json.loads(line)
+    if case[0] == "sibling":
+        print(json.dumps(j._sibling_verdict(case[1])))
+        continue
+    phase, code, out, err, sibling, mode, timeout, env, binary, path = case
     prior, trace, dirs = None, [], []
     paths = j._sibling_paths(path)
     if sibling:

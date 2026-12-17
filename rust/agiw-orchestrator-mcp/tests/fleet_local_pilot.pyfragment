@@ -83,6 +83,13 @@ def execute(root, scenario, url, cli, options, child):
             value = result(lambda:p.execute("live" if scenario==9 else "fixture",url,"demo",**options))
         return [value,trace]
 
+def stored(store, data):
+    return result(p._verify_stored, Path(store), data)
+
+def slots(url, replies):
+    base = p.endpoint(url)
+    return result(lambda: asdict(p.readiness(url, "demo", lambda uri: replies[uri[len(base):]])))
+
 for line in sys.stdin:
     name,*args = json.loads(line)
-    print(json.dumps({"logic":logic,"probe":probe,"execute":execute}[name](*args)))
+    print(json.dumps({"stored":stored,"slots":slots,"logic":logic,"probe":probe,"execute":execute}[name](*args)))

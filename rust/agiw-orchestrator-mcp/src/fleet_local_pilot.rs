@@ -209,6 +209,15 @@ pub fn lmstudio_loaded(item: &Value, model: &str) -> bool {
 }
 
 // fleet_local_pilot.py: def readiness(url, model, getter=get)
+fn require_dict(value: &Value) {
+    if let Err(crate::inference_stats::StatsError::AttributeError(message)) =
+        crate::inference_stats::record(value)
+    {
+        panic!("ATTRIBUTEERROR: {message}");
+    }
+}
+
+// fleet_local_pilot.py: def readiness(url, model, getter=get)
 fn ready(now: f64) -> WorkerEvidence {
     WorkerEvidence {
         observed_at: now,
@@ -235,9 +244,10 @@ pub fn readiness(
         }
         let slots = getter(&format!("{base}/slots"))?;
         if items(&slots).is_empty()
-            || items(&slots)
-                .iter()
-                .any(|s| s.get("is_processing") != Some(&Bool(false)))
+            || items(&slots).iter().any(|s| {
+                require_dict(s);
+                s.get("is_processing") != Some(&Bool(false))
+            })
         {
             return Err(refused("IDLE_NOT_VERIFIED"));
         }
@@ -863,6 +873,7 @@ pub fn verify_stored(store: &Path, data: &Value) -> Option<&'static str> {
     let Ok(written) = read_config(path) else {
         return Some("REPORT_UNREADABLE");
     };
+    require_dict(&written);
     if ["runId", "outcome"]
         .iter()
         .any(|k| !equal(field(&written, k), field(report, k)))
