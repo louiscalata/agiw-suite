@@ -185,3 +185,32 @@ fn analyzers() {
         assert_eq!(a, &b, "case {i}")
     }
 }
+
+#[test]
+// fleet_jev_task.py: def _sibling_verdict(text_path)
+fn sibling_invalid_utf8() {
+    let tmp = l18::Temp(urandom::mkdtemp("sibling-"));
+    let mut cases = vec![];
+    let mut actual = vec![];
+    for (i, bytes) in [
+        b"{\"note\":\"\xff\",\"statedVerdict\":\"READY\"}".as_slice(),
+        b"{\"statedVerdict\":\"NOT_READY\",\"\x80\":\"extra\"}",
+        b"{\"statedVerdict\":\"RE\xffADY\"}",
+        b"{\"statedVerdict\":\"READY\"}\xff",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = tmp.0.join(format!("input-{i}.txt"));
+        fs::write(&j::sibling_paths(&path)[i % 2], bytes).unwrap();
+        cases.push(V::Array(vec![
+            V::string("sibling"),
+            V::string(path.to_str().unwrap()),
+        ]));
+        actual.push(j::sibling_verdict(&path).map_or(V::Null, V::String));
+    }
+    assert_eq!(
+        actual,
+        l18::oracle(include_str!("fleet_jev_task.pyfragment"), &cases)
+    );
+}

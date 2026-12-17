@@ -411,7 +411,11 @@ impl f::Runtime for Transport<'_> {
     // free_pool_call.py: def _free_pool_key(machine)
     fn credentials(&self, _: &Json) -> f::Credentials<'_> {
         f::Credentials {
-            free_available: at(self.c, "availability").truthy(),
+            free_key: if at(self.c, "availability").truthy() {
+                "fixture"
+            } else {
+                ""
+            },
             ..Default::default()
         }
     }
@@ -420,6 +424,10 @@ impl f::Runtime for Transport<'_> {
     fn send(&mut self, req: f::Post<'_>) -> f::Reply {
         assert!(!req.follow_redirects);
         assert_eq!(req.source, f::Source::Free);
+        assert!(
+            get(&req.headers, "Authorization") == &s("Bearer fixture"),
+            "incorrect authorization header"
+        );
         self.trace.push(Array(vec![
             s("POST"),
             s(req.endpoint),
@@ -834,6 +842,41 @@ fn ledgers_and_configuration() {
     compare(cases, state)
 }
 
+#[test]
+// free_pool_call.py: def usage_today(cfg, machine, day=None)
+fn numeric_and_text_response_ids_are_distinct() {
+    let tmp = Temp(urandom::mkdtemp("pool-ids-"));
+    let cfg = parse(CONFIG);
+    let dir = s(tmp.0.to_str().unwrap());
+    let case = Json::object(vec![
+        ("op", s("usage")),
+        ("cfg", cfg.clone()),
+        ("dir", dir.clone()),
+    ]);
+    let machine = Json::object(vec![("receipts_dir", dir)]);
+    let numeric = r#"{"utc_day":"2024-01-01","response_id":1,"tokens":10,"model":"a"}"#;
+    let textual = r#"{"utc_day":"2024-01-01","response_id":"1","tokens":50,"model":"a"}"#;
+    for rows in [[numeric, textual], [textual, numeric]] {
+        fs::write(tmp.0.join(f::LEDGER_NAME), rows.join("\n")).unwrap();
+        let failure = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _ = f::usage_today(&cfg, &machine, DAY);
+                })
+                .join()
+        })
+        .expect_err("numeric response id must panic");
+        let (code, message) = failure
+            .downcast_ref::<String>()
+            .unwrap()
+            .split_once(": ")
+            .unwrap();
+        assert_eq!(code, "ATTRIBUTEERROR");
+        let actual = Array(vec![Array(vec![s(code), s(message)]), s(""), s("")]);
+        assert_eq!(oracle(SCRIPT, std::slice::from_ref(&case)), [actual]);
+    }
+}
+
 // free_pool_call.py: def load_api_key(machine=None)
 fn credentials(c: &Json) -> Json {
     let environment = f::PrivateFile::Present {
@@ -844,12 +887,16 @@ fn credentials(c: &Json) -> Json {
     };
     let input = f::Credentials {
         environment,
-        free_available: at(c, "free").truthy(),
+        free_key: if at(c, "free").truthy() {
+            "fixture"
+        } else {
+            ""
+        },
         paid_present: at(c, "paid").truthy(),
         ..Default::default()
     };
     Array(vec![
-        result(f::read_env_file(environment, false).map(Bool)),
+        result(f::read_env_file(environment, false).map(|v| Bool(!v.is_empty()))),
         result(f::free_pool_key(&input).map(|v| Bool(v.is_some()))),
         result(f::load_api_key(&input).map(|v| Bool(v.is_some()))),
     ])
@@ -1016,4 +1063,30 @@ fn injected_file_metadata() {
         }
     }
     compare(cases, private)
+}
+
+#[test]
+// free_pool_call.py: def _read_private_key_file(path)
+fn private_file_open_does_not_follow_symlinks() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let tmp = Temp(urandom::mkdtemp("pool-nofollow-"));
+    let target = tmp.0.join("regular");
+    fs::write(&target, "fixture").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink("regular", tmp.0.join("link")).unwrap();
+    let parent = fs::File::open(&tmp.0).unwrap();
+    let cases = ["regular", "link", "missing"].map(|name| {
+        Json::object(vec![
+            ("op", s("private")),
+            ("path", s(tmp.0.join(name).to_str().unwrap())),
+        ])
+    });
+    compare(cases.into(), |case| {
+        let name = Path::new(text(at(case, "path"))).file_name().unwrap();
+        let mut storage = String::new();
+        let file = f::PrivateFile::open_at(&parent, name, &mut storage);
+        Array(vec![result(
+            f::read_private_key_file(file, false).map(|v| Bool(!v.is_empty())),
+        )])
+    })
 }

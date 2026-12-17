@@ -12,7 +12,8 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use crate::fleet::load_token;
@@ -72,32 +73,36 @@ pub fn safe_name(value: &str) -> String {
 }
 
 // windows_worker.py: def _git_commit()
-pub fn git_commit(services: &dyn Services) -> Option<String> {
+pub fn git_commit(services: &dyn Services) -> io::Result<Option<String>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
-        .canonicalize()
-        .expect("checkout");
-    let out = services.git(
+        .canonicalize()?;
+    let Some(out) = services.git(
         &[
             "git",
             "-C",
-            root.to_str().expect("checkout"),
+            root.to_str().ok_or(io::ErrorKind::InvalidData)?,
             "rev-parse",
             "HEAD",
         ],
         ("GIT_OPTIONAL_LOCKS", "0"),
         5,
-    )?;
+    )?
+    else {
+        return Ok(None);
+    };
     if !out.is_ascii() {
-        return None;
+        return Err(io::ErrorKind::InvalidData.into());
     }
     let out = python_str::universal_newlines(&out);
-    Some(out.strip_suffix('\n').unwrap_or(&out).to_owned())
+    Ok(Some(out.strip_suffix('\n').unwrap_or(&out).to_owned()))
 }
 
 // windows_worker.py: def _resolve_commit(lookup)
-pub fn resolve_commit(lookup: impl FnOnce() -> Option<String>) -> Value {
+pub fn resolve_commit(lookup: impl FnOnce() -> io::Result<Option<String>>) -> Value {
     lookup()
+        .ok()
+        .flatten()
         .map(Value::String)
         .filter(receipt::valid_commit)
         .unwrap_or(Value::Null)
@@ -192,7 +197,12 @@ pub type JobResult = std::result::Result<Value, JobFailure>;
 
 pub trait Services: Send + Sync {
     // windows_worker.py: def _git_commit()
-    fn git(&self, args: &[&str], environment: (&str, &str), timeout: u64) -> Option<String>;
+    fn git(
+        &self,
+        args: &[&str],
+        environment: (&str, &str),
+        timeout: u64,
+    ) -> io::Result<Option<String>>;
     // windows_worker.py: def ready(self)
     fn probe(&self, base_url: &str) -> Option<Value>;
     // windows_worker.py: def run_job(self, job)
@@ -231,7 +241,7 @@ pub struct Worker {
     analysis: Option<Analysis>,
     commit: Value,
     services: Arc<dyn Services>,
-    slot: Mutex<()>,
+    busy: AtomicBool,
 }
 
 // windows_worker.py: def _validate_job(self, job)
@@ -303,7 +313,7 @@ impl Worker {
             analysis,
             commit,
             services,
-            slot: Mutex::new(()),
+            busy: AtomicBool::new(false),
         })
     }
 
@@ -313,11 +323,7 @@ impl Worker {
             Some(Value::Array(v)) => v,
             _ => vec![],
         };
-        let busy = match self.slot.try_lock() {
-            Ok(_) => false,
-            Err(TryLockError::WouldBlock) => true,
-            Err(TryLockError::Poisoned(_)) => panic!("worker lock poisoned"),
-        };
+        let busy = self.busy.load(Ordering::Acquire);
         Value::object(vec![
             ("worker_id", Value::string(&self.worker_id)),
             ("commit", self.commit.clone()),
@@ -397,16 +403,12 @@ impl Worker {
     // windows_worker.py: def run_job(self, job)
     pub fn run_job(&self, job: &Value) -> Result<Value> {
         let (id, route) = self.validate_job_route(job)?;
-        let _guard = match self.slot.try_lock() {
-            Ok(lock) => lock,
-            Err(TryLockError::WouldBlock) => {
-                return Err(FleetError {
-                    code: "BUSY",
-                    message: "BUSY".into(),
-                })
-            }
-            Err(TryLockError::Poisoned(_)) => panic!("worker lock poisoned"),
-        };
+        if self.busy.swap(true, Ordering::AcqRel) {
+            return Err(FleetError {
+                code: "BUSY",
+                message: "BUSY".into(),
+            });
+        }
         let started = self.services.time();
         let timeout = pilot::model_timeout_s(
             &self.worker_id,
@@ -533,7 +535,9 @@ impl Worker {
                 }
             }
         }
-        write_receipt(&self.receipt_dir, &mut receipt, self.services.time_ns())?;
+        write_receipt(&self.receipt_dir, &mut receipt, self.services.time_ns())
+            .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        self.busy.store(false, Ordering::Release);
         Ok(receipt)
     }
 }
@@ -572,9 +576,17 @@ fn error(code: u16, reason: &str) -> Response {
 }
 
 // windows_worker.py: def _reject(self, code, payload)
-fn reject(code: u16, reason: &str, length: Option<i128>, input: &mut impl Read) -> Response {
+fn reject(
+    code: u16,
+    reason: &str,
+    length: Option<i128>,
+    input: &mut impl Read,
+    stream: Option<&TcpStream>,
+) -> Response {
     let remaining = length.unwrap_or(0).clamp(0, BODY_LIMIT as i128) as u64;
-    let _ = io::copy(&mut input.take(remaining), &mut io::sink());
+    if stream.is_none_or(|s| s.set_read_timeout(Some(Duration::from_secs(2))).is_ok()) {
+        let _ = io::copy(&mut input.take(remaining), &mut io::sink());
+    }
     Response {
         close: true,
         ..error(code, reason)
@@ -634,18 +646,30 @@ impl Handler {
         declared: Option<&str>,
         input: &mut impl Read,
     ) -> io::Result<Response> {
+        self.post_with_stream(path, header, declared, input, None)
+    }
+
+    // windows_worker.py: def do_POST(self)
+    fn post_with_stream(
+        &self,
+        path: &str,
+        header: Option<&str>,
+        declared: Option<&str>,
+        input: &mut impl Read,
+        stream: Option<&TcpStream>,
+    ) -> io::Result<Response> {
         let length = python_str::int_from_str(declared.unwrap_or("0"));
         if !self.authorized(header) {
-            return Ok(reject(401, "UNAUTHORIZED", length, input));
+            return Ok(reject(401, "UNAUTHORIZED", length, input, stream));
         }
         if path != "/v1/jobs" {
-            return Ok(reject(404, "NOT_FOUND", length, input));
+            return Ok(reject(404, "NOT_FOUND", length, input, stream));
         }
         let Some(len) = length else {
-            return Ok(reject(400, "LENGTH_INVALID", length, input));
+            return Ok(reject(400, "LENGTH_INVALID", length, input, stream));
         };
         if !(1..=BODY_LIMIT as i128).contains(&len) {
-            return Ok(reject(413, "BODY_TOO_LARGE", length, input));
+            return Ok(reject(413, "BODY_TOO_LARGE", length, input, stream));
         }
         let mut raw = vec![];
         input.take(len as u64).read_to_end(&mut raw)?;
@@ -668,7 +692,17 @@ impl Handler {
     }
 
     // CPython 3.13, Lib/http/server.py: def handle_one_request(self)
-    pub fn handle(&self, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    pub fn handle(&self, input: impl BufRead, output: impl Write) -> io::Result<()> {
+        self.handle_with_stream(input, output, None)
+    }
+
+    // CPython 3.13, Lib/http/server.py: def handle_one_request(self)
+    fn handle_with_stream(
+        &self,
+        mut input: impl BufRead,
+        mut output: impl Write,
+        stream: Option<&TcpStream>,
+    ) -> io::Result<()> {
         loop {
             let mut line = Vec::new();
             let size = input
@@ -747,7 +781,9 @@ impl Handler {
             let header = get("Authorization");
             let response = match *method {
                 "GET" => self.do_get(&path, header),
-                "POST" => self.do_post(&path, header, get("Content-Length"), &mut input)?,
+                "POST" => {
+                    self.post_with_stream(&path, header, get("Content-Length"), &mut input, stream)?
+                }
                 _ => return request_error(&mut output, 501),
             };
             response.send(&mut output)?;
@@ -821,9 +857,8 @@ impl Server {
     }
 
     // CPython 3.13, Lib/socketserver.py: def process_request_thread(self, request, client_address)
-    fn serve_request(stream: TcpStream, handler: &Handler) -> io::Result<()> {
-        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-        handler.handle(BufReader::new(&stream), &stream)
+    pub fn serve_request(stream: TcpStream, handler: &Handler) -> io::Result<()> {
+        handler.handle_with_stream(BufReader::new(&stream), &stream, Some(&stream))
     }
 }
 

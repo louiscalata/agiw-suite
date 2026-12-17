@@ -1,9 +1,11 @@
 use crate::argparse::{self, ArgumentParser, Help, Kind, Type};
 use crate::eci_fast_check::values::{array, at, get, number, pairs, s, text};
+use crate::inference_stats::type_name;
 use crate::json::{
     self, Value as Json,
     Value::{Array, Bool, Float, Null},
 };
+use crate::machine_state::{key, Key};
 use crate::mem_guard_common::{filename, os_error, py_str};
 use crate::python_str::{
     decimal_value, float_from_str, int_from_str, is_word, isspace, splitlines, strip,
@@ -11,10 +13,10 @@ use crate::python_str::{
 };
 use crate::secret_scan::{self, TextRefusal};
 use crate::{civil_time, json_bytes, posix_path, python_datetime, sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -699,10 +701,13 @@ pub fn ledger_paths(machine: &Json) -> Vec<PathBuf> {
 }
 
 // free_pool_call.py: def usage_today(cfg, machine, day=None)
+fn ledger_key(value: &Json) -> Key<'_> {
+    key(value).unwrap_or_else(|code| panic!("{code}: unhashable type: '{}'", type_name(value)))
+}
+
+// free_pool_call.py: def usage_today(cfg, machine, day=None)
 pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json)> {
-    let mut finished = BTreeSet::new();
-    let mut locations = BTreeMap::new();
-    let mut best: Vec<(String, Json)> = Vec::new();
+    let mut entries = Vec::new();
     let mut seen = BTreeSet::new();
     for path in ledger_paths(machine) {
         if !seen.insert(path.clone()) {
@@ -712,36 +717,59 @@ pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json
             if row_day(&row) != s(day) {
                 continue;
             }
-            let reservation = field(&row, "kind") == "reservation";
-            if !reservation && get(&row, "reservation_id").truthy() {
-                finished.insert(field(&row, "reservation_id").to_owned());
-            }
             let mut rid = ["response_id", "reservation_id", "entry_id"]
                 .iter()
-                .find_map(|k| row.get(k).filter(|v| v.truthy()).map(|v| py_str(Some(v))))
+                .find_map(|k| row.get(k).filter(|v| v.truthy()))
+                .cloned()
                 .unwrap_or_else(|| {
-                    sha256::hexdigest(json::dumps(&row, json::DUMPS_DEFAULT_SORTED).as_bytes())
+                    Json::String(sha256::hexdigest(
+                        json::dumps(&row, json::DUMPS_DEFAULT_SORTED).as_bytes(),
+                    ))
                 });
-            if reservation {
-                rid.insert_str(0, "reservation:");
+            if field(&row, "kind") == "reservation" {
+                let Json::String(id) = &mut rid else {
+                    panic!(
+                        "TYPEERROR: can only concatenate str (not \"{}\") to str",
+                        type_name(&rid)
+                    );
+                };
+                id.insert_str(0, "reservation:");
             }
-            let index = *locations.entry(rid.clone()).or_insert(best.len());
-            if index == best.len() {
-                best.push((rid, row));
-            } else if row_tokens(&row) > row_tokens(&best[index].1) {
-                best[index].1 = row;
-            }
+            entries.push((rid, row));
+        }
+    }
+    let mut finished = HashSet::new();
+    let mut locations = HashMap::new();
+    let mut best = Vec::new();
+    for (rid, row) in &entries {
+        let reservation = get(row, "reservation_id");
+        if field(row, "kind") != "reservation" && reservation.truthy() {
+            finished.insert(ledger_key(reservation));
+        }
+        let index = *locations.entry(ledger_key(rid)).or_insert(best.len());
+        if index == best.len() {
+            best.push((rid, row));
+        } else if row_tokens(row) > row_tokens(best[index].1) {
+            best[index].1 = row;
         }
     }
     let mut totals = Json::object(vec![]);
     let mut billed = Json::object(vec![]);
     for (rid, row) in best {
-        if rid.starts_with("reservation:") && finished.contains(field(&row, "reservation_id")) {
+        let Json::String(id) = rid else {
+            panic!(
+                "ATTRIBUTEERROR: '{}' object has no attribute 'startswith'",
+                type_name(rid)
+            );
+        };
+        if id.starts_with("reservation:")
+            && finished.contains(&ledger_key(get(row, "reservation_id")))
+        {
             continue;
         }
         let model = ["resolved", "model", "bucket"]
             .iter()
-            .map(|k| field(&row, k))
+            .map(|k| field(row, k))
             .find(|t| !t.is_empty())
             .unwrap_or("");
         let group = row
@@ -751,9 +779,9 @@ pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json
         for pool in pools(cfg, &normalize_group(cfg, &group)) {
             totals.set(
                 pool,
-                Json::integer(totals.get(pool).map_or(0, integer) + row_tokens(&row)),
+                Json::integer(totals.get(pool).map_or(0, integer) + row_tokens(row)),
             );
-            if field(&row, "payer") == "developer" {
+            if field(row, "payer") == "developer" {
                 let mut list = items(get(&billed, pool)).to_vec();
                 list.push(Json::String(model_base(model)));
                 billed.set(pool, Array(list));
@@ -1079,6 +1107,7 @@ pub enum PrivateFile<'a> {
     #[default]
     Missing,
     Unreadable,
+    NoFollowRefused,
     Present {
         regular: bool,
         owner: bool,
@@ -1087,9 +1116,41 @@ pub enum PrivateFile<'a> {
     },
 }
 
+impl<'a> PrivateFile<'a> {
+    // free_pool_call.py: def _read_private_key_file(path)
+    pub fn open_at(parent: &fs::File, name: &std::ffi::OsStr, storage: &'a mut String) -> Self {
+        let mut file = match agiw_posix_sys::openat_read(parent, name, false) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Self::Missing,
+            Err(_) => return Self::NoFollowRefused,
+        };
+        let Ok(info) = file.metadata() else {
+            return Self::Unreadable;
+        };
+        let present = |contents| Self::Present {
+            regular: info.is_file(),
+            owner: info.uid() == agiw_posix_sys::getuid(),
+            mode: info.mode(),
+            contents,
+        };
+        let metadata = present("");
+        if read_private_key_file(metadata, false).is_err() {
+            return metadata;
+        }
+        let mut bytes = Vec::new();
+        if file.read_to_end(&mut bytes).is_err() {
+            return Self::Unreadable;
+        }
+        let contents =
+            utf8_decode(&bytes).unwrap_or_else(|message| panic!("UNICODEDECODEERROR: {message}"));
+        *storage = universal_newlines(&contents);
+        present(storage)
+    }
+}
+
 #[derive(Default)]
 pub struct Credentials<'a> {
-    pub free_available: bool,
+    pub free_key: &'a str,
     pub paid_present: bool,
     pub windows: bool,
     pub environment: PrivateFile<'a>,
@@ -1108,7 +1169,9 @@ pub fn read_private_key_file(file: PrivateFile<'_>, windows: bool) -> Outcome<&s
     let refuse = |reason| Err(Refused::new("KEY_FILE_REFUSED", EXIT_USAGE).reason(reason));
     match file {
         PrivateFile::Missing => Ok(""),
-        PrivateFile::Unreadable => refuse("the free-pool key file cannot be read"),
+        PrivateFile::Unreadable | PrivateFile::NoFollowRefused => {
+            refuse("the free-pool key file cannot be read")
+        }
         PrivateFile::Present { regular: false, .. } => {
             refuse("the free-pool key file is not a regular file")
         }
@@ -1123,7 +1186,7 @@ pub fn read_private_key_file(file: PrivateFile<'_>, windows: bool) -> Outcome<&s
 }
 
 // free_pool_call.py: def _read_env_file(path)
-pub fn read_env_file(file: PrivateFile<'_>, windows: bool) -> Outcome<bool> {
+pub fn read_env_file(file: PrivateFile<'_>, windows: bool) -> Outcome<&str> {
     for line in splitlines(read_private_key_file(file, windows)?) {
         let mut t = strip(line);
         if let Some(plain) = t.strip_prefix("export ") {
@@ -1131,29 +1194,33 @@ pub fn read_env_file(file: PrivateFile<'_>, windows: bool) -> Outcome<bool> {
         }
         if let Some((name, value)) = t.split_once('=') {
             if matches!(strip(name), "OPENAI_FREE_POOL_API_KEY" | "OPENAI_API_KEY") {
-                return Ok(!matches!(strip(value), "" | "''" | "\"\""));
+                let value = strip(value);
+                return Ok(match value.as_bytes() {
+                    [b'\'', .., b'\''] | [b'"', .., b'"'] => &value[1..value.len() - 1],
+                    _ => value,
+                });
             }
         }
     }
-    Ok(false)
+    Ok("")
 }
 
 // free_pool_call.py: def _free_pool_key(machine)
-pub fn free_pool_key(input: &Credentials<'_>) -> Outcome<Option<Source>> {
-    if input.free_available {
-        return Ok(Some(Source::Free));
+pub fn free_pool_key<'a>(input: &Credentials<'a>) -> Outcome<Option<(Source, &'a str)>> {
+    let free = strip(input.free_key);
+    if !free.is_empty() {
+        return Ok(Some((Source::Free, free)));
     }
-    if read_env_file(input.environment, input.windows)? {
-        return Ok(Some(Source::EnvironmentFile));
+    let environment = read_env_file(input.environment, input.windows)?;
+    if !environment.is_empty() {
+        return Ok(Some((Source::EnvironmentFile, environment)));
     }
-    if !strip(read_private_key_file(input.configured, input.windows)?).is_empty() {
-        return Ok(Some(Source::ConfiguredFile));
-    }
-    Ok(None)
+    let configured = strip(read_private_key_file(input.configured, input.windows)?);
+    Ok((!configured.is_empty()).then_some((Source::ConfiguredFile, configured)))
 }
 
 // free_pool_call.py: def load_api_key(machine=None)
-pub fn load_api_key(input: &Credentials<'_>) -> Outcome<Option<Source>> {
+pub fn load_api_key<'a>(input: &Credentials<'a>) -> Outcome<Option<(Source, &'a str)>> {
     let source = free_pool_key(input)?;
     if source.is_none() && input.paid_present {
         return Err(Refused::new("PAID_KEY_REFUSED",EXIT_USAGE).reason("no free-pool key found; OPENAI_API_KEY is the paid key and the free pool lane never uses it"));
@@ -1223,9 +1290,12 @@ pub fn post(
     effort: &Json,
     runtime: &mut impl Runtime,
 ) -> Outcome<Json> {
-    let source = load_api_key(&runtime.credentials(machine))?
+    let (source, key) = load_api_key(&runtime.credentials(machine))?
         .ok_or_else(|| Refused::new("KEY_UNAVAILABLE", EXIT_USAGE))?;
-    let mut headers = Json::object(vec![("Content-Type", s("application/json"))]);
+    let mut headers = Json::object(vec![
+        ("Authorization", Json::String(format!("Bearer {key}"))),
+        ("Content-Type", s("application/json")),
+    ]);
     for (key, name) in [
         ("openai_project", "OpenAI-Project"),
         ("openai_org", "OpenAI-Organization"),

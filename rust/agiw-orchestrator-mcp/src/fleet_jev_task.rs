@@ -295,8 +295,8 @@ pub fn sibling_verdict(path: &Path) -> Option<String> {
         if !info.is_file() || info.len() > 65536 {
             return None;
         }
-        let data = fs::read_to_string(file).ok()?;
-        let Parsed::Value(row) = json::loads(&data, json::LOADS) else {
+        let data = fs::read(file).ok()?;
+        let Parsed::Value(row) = json::loads(&String::from_utf8_lossy(&data), json::LOADS) else {
             return None;
         };
         let s = strip(row.get("statedVerdict").and_then(text)?);

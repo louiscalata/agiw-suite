@@ -56,6 +56,7 @@ def logic(c):
         ]
 
 def fake_send(request, timeout):
+    assert request.get_header("Authorization") == "Bearer fixture"
     trace.append([request.get_method(),request.full_url,request.data.decode(),timeout,request.get_header("Openai-project"),request.get_header("Openai-organization")])
     payload = io.BytesIO(c["answer"].encode())
     if c["status"] == -1:
@@ -132,7 +133,12 @@ def files(c):
             result(f._finish,cfg,machine,req,"a",reservation),result(f.usage_today,cfg,machine),
             result(lambda:f.utc_now().isoformat()),{p.name:p.read_bytes().decode() for p in root.iterdir()}]
 
+def usage(c):
+    return result(f.usage_today, c["cfg"], {"receipts_dir": c["dir"]})
+
 def private(c):
+    if "path" in c:
+        return [result(lambda:bool(f._read_private_key_file(c["path"])))]
     def open_file(*args):
         if c["mode"] == -1:
             raise FileNotFoundError()
@@ -158,4 +164,4 @@ def credentials(c):
 for line in sys.stdin:
     c = json.loads(line)
     trace = []
-    print(json.dumps({"logic":logic,"cli":cli,"call":cli,"private":private,"files":files,"credentials":credentials}[c["op"]](c),sort_keys=True))
+    print(json.dumps({"usage":usage,"logic":logic,"cli":cli,"call":cli,"private":private,"files":files,"credentials":credentials}[c["op"]](c),sort_keys=True))

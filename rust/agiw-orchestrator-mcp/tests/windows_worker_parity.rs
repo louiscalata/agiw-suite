@@ -7,10 +7,13 @@ use agiw_orchestrator_mcp::windows_worker::{
 };
 use agiw_orchestrator_mcp::{fleet, fleet_jev, urandom};
 use std::fs;
-use std::io::Cursor;
+use std::io::{self, Cursor, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, Weak};
+use std::thread;
+use std::time::Duration;
 
 const SCRIPT: &str = include_str!("windows_worker.pyfragment");
 const ENDPOINT: &str = "http://127.0.0.1:9/v1/chat/completions";
@@ -62,15 +65,23 @@ impl Fake {
 
 impl Services for Fake {
     // windows_worker.py: def _git_commit()
-    fn git(&self, args: &[&str], environment: (&str, &str), timeout: u64) -> Option<String> {
+    fn git(
+        &self,
+        args: &[&str],
+        environment: (&str, &str),
+        timeout: u64,
+    ) -> io::Result<Option<String>> {
         assert_eq!(&args[..2], ["git", "-C"]);
         assert_eq!(&args[3..], ["rev-parse", "HEAD"]);
         assert_eq!(environment, ("GIT_OPTIONAL_LOCKS", "0"));
         assert_eq!(timeout, 5);
-        match self.case.get("git").or(self.case.get("commit")) {
+        if flag(&self.case, "lookup_error") {
+            return Err(io::Error::other("fixture"));
+        }
+        Ok(match self.case.get("git").or(self.case.get("commit")) {
             Some(J::String(s)) => Some(s.clone()),
             _ => None,
-        }
+        })
     }
     // windows_worker.py: def ready(self)
     fn probe(&self, base_url: &str) -> Option<J> {
@@ -162,7 +173,7 @@ fn basic(case: &J) -> J {
         Some("Bearer é"),
         Some("Bearer z "),
     ];
-    let commit = worker::git_commit(&Fake::new(case));
+    let commit = worker::git_commit(&Fake::new(case)).expect("git fixture");
     J::Array(vec![
         worker::validate_bind(case.get("bind").unwrap(), flag(case, "lan"))
             .map(J::string)
@@ -171,7 +182,7 @@ fn basic(case: &J) -> J {
         J::Bool(worker::authorized(headers[integer(case, "header")], b"z")),
         J::String(worker::safe_name(text(case, "name"))),
         commit.clone().map_or(J::Null, J::String),
-        worker::resolve_commit(|| commit),
+        worker::resolve_commit(|| Ok(commit)),
     ])
 }
 
@@ -188,6 +199,9 @@ fn http(worker: Worker, case: &J, services: &Fake) -> J {
         )
         .unwrap(),
     );
+    if flag(case, "wire") {
+        return wire_request(&handler, case);
+    }
     if flag(case, "busy") {
         services.nested.set(Arc::downgrade(&handler)).unwrap();
     }
@@ -203,23 +217,73 @@ fn http(worker: Worker, case: &J, services: &Fake) -> J {
     };
     let mut bytes = vec![];
     response.send(&mut bytes).expect("response");
-    let raw = String::from_utf8(bytes).unwrap();
+    if flag(case, "busy") {
+        assert!(!flag(&handler.do_get("/v1/ready", header).payload, "busy"));
+    }
+    let mut report = response_fields(&bytes, Some(response.code));
+    report.push(J::integer(input.position().into()));
+    J::Array(report)
+}
+
+// windows_worker.py: def _send(self, code, payload)
+fn response_fields(bytes: &[u8], expected: Option<u16>) -> Vec<J> {
+    let raw = std::str::from_utf8(bytes).unwrap();
     let (headers, body) = raw.split_once("\r\n\r\n").unwrap();
-    let mut report = vec![J::integer(response.code.into())];
+    let code = headers
+        .split_ascii_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    if let Some(expected) = expected {
+        assert_eq!(code, expected);
+    }
+    let mut report = vec![J::integer(code.into())];
     for line in headers.lines().skip(1) {
         let (key, value) = line.split_once(": ").unwrap();
         if !matches!(key, "Server" | "Date") {
             report.push(J::Array(vec![J::string(key), J::string(value)]));
         }
     }
-    if flag(case, "busy") {
-        assert!(!flag(&handler.do_get("/v1/ready", header).payload, "busy"));
+    vec![J::Array(report), J::string(body)]
+}
+
+// windows_worker.py: def do_POST(self)
+fn wire_request(handler: &Handler, case: &J) -> J {
+    let auth = if flag(case, "authorized") {
+        "Authorization: Bearer z\r\n"
+    } else {
+        ""
+    };
+    let headers = format!("POST {} HTTP/1.1\r\n{auth}Connection: close\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n", text(case, "path"), text(case, "length"));
+    let interim = b"HTTP/1.1 100 Continue\r\n\r\n";
+    if flag(case, "buffered") {
+        let request = headers + text(case, "body");
+        let mut output = vec![];
+        handler.handle(request.as_bytes(), &mut output).unwrap();
+        return J::Array(response_fields(output.strip_prefix(interim).unwrap(), None));
     }
-    J::Array(vec![
-        J::Array(report),
-        J::string(body),
-        J::integer(input.position().into()),
-    ])
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback listener");
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).expect("loopback client");
+    let (stream, _) = listener.accept().unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    thread::scope(move |scope| {
+        let server = scope.spawn(move || worker::Server::serve_request(stream, handler));
+        client.write_all(headers.as_bytes()).unwrap();
+        let mut response = vec![0; interim.len()];
+        client.read_exact(&mut response).unwrap();
+        assert_eq!(response, interim);
+        if flag(case, "slow") {
+            thread::sleep(Duration::from_secs(3));
+        }
+        client.write_all(text(case, "body").as_bytes()).unwrap();
+        response.clear();
+        client.read_to_end(&mut response).unwrap();
+        server.join().expect("server thread").expect("request");
+        J::Array(response_fields(&response, None))
+    })
 }
 
 // windows_worker.py: def run_job(self, job)
@@ -238,6 +302,27 @@ fn job(case: &J) -> Result<J, FleetError> {
         return Ok(http(worker, case, &services));
     }
     let request = case.get("job").unwrap();
+    if flag(case, "publication_error") {
+        let panic = thread::scope(|scope| {
+            scope
+                .spawn(|| worker.run_job(request))
+                .join()
+                .expect_err("receipt publication must panic")
+        });
+        let (code, message) = panic
+            .downcast_ref::<String>()
+            .expect("panic message")
+            .split_once(": ")
+            .unwrap();
+        return Ok(J::Array(vec![
+            J::object(vec![
+                ("code", J::string(code)),
+                ("message", J::string(message)),
+            ]),
+            worker.ready(),
+            worker.run_job(request).unwrap_or_else(raised),
+        ]));
+    }
     let mut results = vec![
         worker.ready(),
         worker::validated_route(
@@ -578,6 +663,14 @@ fn execution() {
         c.set("options", opts);
         cases.push(c);
     }
+    let mut lookup = fixture(&dir);
+    lookup.set("lookup_error", J::Bool(true));
+    cases.push(lookup);
+    let blocked = temp.0.join("not-a-directory");
+    fs::write(&blocked, b"").unwrap();
+    let mut publication = fixture(&blocked);
+    publication.set("publication_error", J::Bool(true));
+    cases.push(publication);
     compare(&cases);
     assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
 }
@@ -629,6 +722,40 @@ fn requests() {
         cases.push(c);
     }
     compare(&cases);
+}
+
+// windows_worker.py: def do_POST(self)
+fn post_cases(dir: &Path, buffered: bool) -> [J; 2] {
+    let mut slow = fixture(dir);
+    let body = json::dumps(&sample_job(), json::DUMPS_COMPACT);
+    slow.set("op", J::string("http"));
+    slow.set("method", J::string("POST"));
+    slow.set("path", J::string("/v1/jobs"));
+    slow.set("authorized", J::Bool(true));
+    slow.set("wire", J::Bool(true));
+    slow.set("buffered", J::Bool(buffered));
+    slow.set("slow", J::Bool(!buffered));
+    slow.set("length", J::String(body.len().to_string()));
+    slow.set("body", J::String(body));
+    let mut reject = slow.clone();
+    reject.set("authorized", J::Bool(false));
+    reject.set("slow", J::Bool(false));
+    reject.set("body", J::string(""));
+    [slow, reject]
+}
+
+#[test]
+// windows_worker.py: def do_POST(self)
+fn buffered_post_and_reject() {
+    let temp = l18::Temp(urandom::mkdtemp("worker-request-"));
+    compare(&post_cases(&temp.0, true));
+}
+
+#[test]
+// windows_worker.py: def do_POST(self)
+fn slow_body_and_rejected_drain() {
+    let temp = l18::Temp(urandom::mkdtemp("worker-loopback-"));
+    compare(&post_cases(&temp.0, false));
 }
 
 #[test]

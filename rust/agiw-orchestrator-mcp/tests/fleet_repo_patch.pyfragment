@@ -134,9 +134,33 @@ def workflow(payload, mode, content, replies, diff, uid, tokens, thinking):
     result["reportPath"] = report.name
     return [result, report.read_bytes().decode(), report.stat().st_mode & 0o777, commands, requests, staged, analysis]
 
+def raw_files(payload, mode, content):
+    staged = []
+    def clone(spec, tmp):
+        repo = tmp / "repo"
+        repo.mkdir()
+        (repo / "a").write_bytes(bytes(content))
+        return repo
+    def patcher(files, **kwargs):
+        if mode == "exception":
+            raise RuntimeError("fixture")
+        if mode == "refused":
+            raise p.Refused("CUSTOM")
+        return {"a": files["a"] + "x"}
+    patcher.last = {"edits": 1}
+    def staged_diff(spec, workdir, tmp):
+        staged.append(list((workdir / "a").read_bytes()))
+        return ["a"], b"diff"
+    if mode == "edit":
+        patcher = p.chat_patcher("http://127.0.0.1:1/v1/chat/completions", "fixture", 1)
+    reply = "a\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE"
+    with patch.object(p, "_clone", clone), patch.object(p, "_staged_diff", staged_diff), \
+         patch.object(p, "_chat_reply", return_value=(reply, "stop")):
+        return [p.run(payload, patcher), staged]
+
 def local(directory):
     return [capture(p._normalize_repo, directory, True), capture(p._normalize_repo, directory, False)]
 
 for raw in sys.stdin:
     name, *args = json.loads(raw)
-    print(json.dumps({"local": local, "editing": editing, "planning": planning, "workflow": workflow}[name](*args)))
+    print(json.dumps({"raw": raw_files, "local": local, "editing": editing, "planning": planning, "workflow": workflow}[name](*args)))

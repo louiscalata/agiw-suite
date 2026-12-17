@@ -79,9 +79,18 @@ fn edit_blocks_and_replacements() {
     let (mut seed, count) = l18::fuzz();
     let mut cases = Vec::new();
     let mut actual = Vec::new();
-    for i in 0..count {
-        let mut choose =
-            |choices: &[&str]| choices[l18::next(&mut seed) as usize % choices.len()].to_owned();
+    for (i, fixed) in (0..count)
+        .map(|i| (i, false))
+        .chain((0..15).map(|i| (i, true)))
+    {
+        let mut choose = |choices: &[&str]| {
+            let at = if fixed {
+                0
+            } else {
+                l18::next(&mut seed) as usize % choices.len()
+            };
+            choices[at].to_owned()
+        };
         let source = choose(&[
             "old\n",
             "old\r\n",
@@ -202,7 +211,10 @@ fn specs_advice_and_excerpts() {
     let (mut seed, count) = l18::fuzz();
     let mut cases = Vec::new();
     let mut actual = Vec::new();
-    for i in 0..count {
+    for (i, fixed) in (0..count)
+        .map(|i| (i, false))
+        .chain((0..16).map(|i| (i, true)))
+    {
         let active = i % 4 != 3;
         let task = [
             "fix colours in path/doc.md",
@@ -211,7 +223,11 @@ fn specs_advice_and_excerpts() {
             "make this behaviour correct",
             "the",
             "",
-        ][l18::next(&mut seed) as usize % 6];
+        ][if fixed {
+            i % 6
+        } else {
+            l18::next(&mut seed) as usize % 6
+        }];
         let mut payload = spec(task);
         match i % 16 {
             0 => payload.set("repo", V::string("https://github.com/user/name?x")),
@@ -249,7 +265,11 @@ fn specs_advice_and_excerpts() {
             3 => "αβγ\n".repeat(1002),
             _ => format!(
                 "# heading\r\n   ## license\n\x60\x60\x60\n{}\n  colour\nFINAL\n",
-                " this behaviour supports licences\r\n".repeat(l18::next(&mut seed) as usize % 10)
+                " this behaviour supports licences\r\n".repeat(if fixed {
+                    i % 10
+                } else {
+                    l18::next(&mut seed) as usize % 10
+                })
             ),
         };
         let diff = if active {
@@ -380,7 +400,7 @@ fn specs_advice_and_excerpts() {
 // fleet_repo_patch.py: def _git_out(args, cwd, tmp, timeout)
 fn git_fixture(
     mode: &str,
-    content: &str,
+    content: &[u8],
     diff: &str,
     request: patch::GitRequest<'_>,
     commands: &mut Vec<V>,
@@ -436,6 +456,7 @@ fn git_fixture(
                 vec![b'A'; 40]
             })
         }
+        "add" if mode == "raw" => staged.push(byte_list(&fs::read(cwd.join("a")).unwrap())),
         "add" => {
             for path in ["a", "dir/b"] {
                 staged.push(fs::read_to_string(cwd.join(path)).map_or(V::Null, V::String));
@@ -507,8 +528,10 @@ fn stored_reports_and_callbacks() {
         "mixed",
     ];
     let good = "a\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE";
-    for i in 0..count {
-        let mode = modes[i % modes.len()];
+    for (mode, fixed) in (0..count)
+        .map(|i| (modes[i % modes.len()], false))
+        .chain(modes.map(|mode| (mode, true)))
+    {
         let mut payload = spec("fix colour and license");
         if mode == "lines" {
             payload.set("max_changed_lines", n(1));
@@ -528,7 +551,7 @@ fn stored_reports_and_callbacks() {
             ),
             "ambiguous" => "old\nold\n".to_owned(),
             _ => {
-                if l18::next(&mut seed).is_multiple_of(2) {
+                if fixed || l18::next(&mut seed).is_multiple_of(2) {
                     "old\r\n".into()
                 } else {
                     "old\n".into()
@@ -582,7 +605,14 @@ fn stored_reports_and_callbacks() {
             ]))
         };
         let mut git = |request: patch::GitRequest<'_>| {
-            git_fixture(mode, &content, diff, request, &mut commands, &mut staged)
+            git_fixture(
+                mode,
+                content.as_bytes(),
+                diff,
+                request,
+                &mut commands,
+                &mut staged,
+            )
         };
         let mut opener = |url: &str, body: &[u8], timeout: usize| {
             requests.push(V::Array(vec![
@@ -605,13 +635,13 @@ fn stored_reports_and_callbacks() {
                 .into_bytes()),
             }
         };
-        let tokens = match l18::next(&mut seed) % 4 {
+        let tokens = match if fixed { 3 } else { l18::next(&mut seed) % 4 } {
             0 => None,
             1 => Some(2),
             2 => Some(4097),
             _ => Some(256),
         };
-        let thinking = l18::next(&mut seed).is_multiple_of(2);
+        let thinking = !fixed && l18::next(&mut seed).is_multiple_of(2);
         let chat = patch::Chat {
             endpoint: "http://127.0.0.1:1/v1/chat/completions",
             model: "fixture",
@@ -694,4 +724,116 @@ fn local_source() {
         ]);
     }
     compare(&cases, observed);
+}
+
+// fleet_repo_patch.py: def _apply(workdir, allowlist, out)
+fn byte_list(bytes: &[u8]) -> V {
+    V::Array(bytes.iter().map(|&b| n(b.into())).collect())
+}
+
+#[test]
+// fleet_repo_patch.py: def run(spec, patcher, *, allow_local_source=False, tmp_root=None, jev_pre=None, jev_post=None)
+fn raw_files_and_patcher_failures() {
+    let (mut seed, count) = l18::fuzz();
+    let temp = l18::Temp(mkdtemp("patch-files-"));
+    let mut payload = spec("append x");
+    payload.set("jev_analysis", V::Bool(false));
+    let mut cases = vec![];
+    let mut actual = vec![];
+    let fixed = [
+        b"\0ff".to_vec(),
+        b"\xff".to_vec(),
+        b"\0FF\0\x80\x81\0ff".to_vec(),
+        b"\r\n\xc3\xa9\xe2\x82".to_vec(),
+        b"\xed\xb2\x80\0\0aa".to_vec(),
+        "\u{fdd0}\u{e0ff}\u{fdd0}\u{fdd0}🦀".as_bytes().to_vec(),
+        ('\u{e000}'..='\u{e0ff}').collect::<String>().into_bytes(),
+        (0..=255).collect(),
+        vec![],
+    ];
+    let random = (0..count).map(|_| {
+        let len = l18::next(&mut seed) as usize % 512;
+        (0..len)
+            .map(|_| l18::next(&mut seed) as u8)
+            .collect::<Vec<_>>()
+    });
+    for (mode, bytes) in fixed
+        .into_iter()
+        .chain(random)
+        .map(|b| ("append", b))
+        .chain([
+            ("edit", b"\0ff\xff\r\nold\r\n".to_vec()),
+            ("edit", b"\0ff\nold\n".to_vec()),
+            (
+                "edit",
+                "\u{e000}\u{e001}\u{e0ff}\nold\n".as_bytes().to_vec(),
+            ),
+            ("exception", vec![]),
+            ("refused", vec![]),
+        ])
+    {
+        payload.set("jev_analysis", V::Bool(mode == "edit"));
+        let mut staged = vec![];
+        let mut git = |req: patch::GitRequest<'_>| {
+            git_fixture("raw", &bytes, "diff", req, &mut vec![], &mut staged)
+        };
+        let mut execution = patch::Execution {
+            git: &mut git,
+            tmp_root: &temp.0,
+            allow_local_source: false,
+            jev_pre: None,
+            jev_post: None,
+        };
+        let mut patcher = |req: patch::PatchRequest<'_>, diagnostics: &mut patch::Diagnostics| {
+            diagnostics.last = Some(V::object(vec![("edits", n(1))]));
+            match mode {
+                "exception" => Err(patch::PatchError::Exception),
+                "refused" => Err(patch::PatchError::Refused("CUSTOM")),
+                _ => {
+                    let [(name, content)] = req.files else {
+                        panic!("fixture file")
+                    };
+                    assert_eq!(content, &bytes);
+                    let mut updated = content.clone();
+                    updated.push(b'x');
+                    Ok(vec![(name.clone(), Some(updated))])
+                }
+            }
+        };
+        let result = if mode == "edit" {
+            let mut opener = |_: &str, _: &[u8], _: usize| {
+                let reply = choice(
+                    "a\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE",
+                    "stop",
+                );
+                Ok(json::dumps(
+                    &V::object(vec![("choices", V::Array(vec![reply]))]),
+                    json::DUMPS_COMPACT,
+                )
+                .into_bytes())
+            };
+            let mut chat = patch::chat_patcher(patch::Chat {
+                endpoint: "http://127.0.0.1:1/v1/chat/completions",
+                model: "fixture",
+                timeout: 1,
+                max_tokens: None,
+                disable_thinking: false,
+                opener: &mut opener,
+            })
+            .unwrap();
+            patch::run(&payload, &mut chat, &mut execution)
+        } else {
+            patch::run(&payload, &mut patcher, &mut execution)
+        }
+        .unwrap();
+        assert_eq!(temp.0.read_dir().unwrap().count(), 0);
+        cases.push(V::Array(vec![
+            V::string("raw"),
+            payload.clone(),
+            V::string(mode),
+            byte_list(&bytes),
+        ]));
+        actual.push(vec![result, V::Array(staged)]);
+    }
+    compare(&cases, actual);
 }

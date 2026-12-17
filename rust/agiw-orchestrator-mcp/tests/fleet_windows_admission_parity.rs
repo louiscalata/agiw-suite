@@ -1,5 +1,5 @@
 pub mod l18;
-use agiw_orchestrator_mcp::fleet_windows_admission::{assess, evidence_problem};
+use agiw_orchestrator_mcp::fleet_windows_admission::{assess, bind_evidence, evidence_problem};
 use agiw_orchestrator_mcp::json::Value as V;
 
 #[test]
@@ -100,19 +100,47 @@ fn admission() {
         lane.set("pcSlots", slots);
         status.set("worker", worker);
         status.set("lanes", V::object(vec![("lane", lane)]));
-        let issue = evidence_problem(&proof, &now).err().map_or(V::Null, s);
-        let assessment = assess(&status, &proof, &model, &job, &name, &now);
-        expected.push(V::Array(vec![
-            issue,
-            V::object(vec![
-                ("reason", s(assessment.reason)),
-                (
-                    "candidate",
-                    assessment.candidate.map_or(V::Null, |c| c.as_dict()),
-                ),
-            ]),
-        ]));
-        cases.push(V::Array(vec![status, proof, model, job, name, now]));
+        let bindings: &[bool] = match (&proof, i) {
+            (V::Object(_), 29) => &[true, false],
+            (V::Object(_), _) => &[true],
+            _ => &[false],
+        };
+        for &bound in bindings {
+            let evidence = if bound { bind_evidence(&proof) } else { None };
+            let issue = evidence_problem(evidence.as_ref(), &now)
+                .err()
+                .map_or(V::Null, s);
+            let assessment = assess(&status, evidence.as_ref(), &model, &job, &name, &now);
+            if i == 29 {
+                assert_eq!(
+                    assessment.reason,
+                    if bound {
+                        "offline-candidate-only"
+                    } else {
+                        "evidence-unknown"
+                    }
+                );
+            }
+            expected.push(V::Array(vec![
+                issue,
+                V::object(vec![
+                    ("reason", s(assessment.reason)),
+                    (
+                        "candidate",
+                        assessment.candidate.map_or(V::Null, |c| c.as_dict()),
+                    ),
+                ]),
+            ]));
+            cases.push(V::Array(vec![
+                status.clone(),
+                proof.clone(),
+                model.clone(),
+                job.clone(),
+                name.clone(),
+                now.clone(),
+                V::Bool(bound),
+            ]));
+        }
     }
     for (i, (a, b)) in expected
         .iter()
