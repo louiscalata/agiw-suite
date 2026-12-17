@@ -1,0 +1,687 @@
+pub mod l18;
+
+use agiw_orchestrator_mcp::fleet_state::FleetError;
+use agiw_orchestrator_mcp::json::{self, Value as J};
+use agiw_orchestrator_mcp::windows_worker::{
+    self as worker, Analysis, Handler, JobFailure, JobResult, Services, Worker,
+};
+use agiw_orchestrator_mcp::{fleet, fleet_jev, urandom};
+use std::fs;
+use std::io::Cursor;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::{Arc, OnceLock, Weak};
+
+const SCRIPT: &str = include_str!("windows_worker.pyfragment");
+const ENDPOINT: &str = "http://127.0.0.1:9/v1/chat/completions";
+const ID: &str = fleet::WORKERS[1];
+
+struct Fake {
+    case: J,
+    nested: OnceLock<Weak<Handler>>,
+}
+
+// windows_worker.py: def _validate_job(self, job)
+fn text<'a>(c: &'a J, key: &str) -> &'a str {
+    let Some(J::String(s)) = c.get(key) else {
+        panic!("string field {key}")
+    };
+    s
+}
+
+// windows_worker.py: def validate_bind(bind, allow_lan=False)
+fn flag(c: &J, key: &str) -> bool {
+    c.get(key) == Some(&J::Bool(true))
+}
+
+// windows_worker.py: def load_token(path)
+fn integer(c: &J, key: &str) -> usize {
+    let Some(J::Integer(s)) = c.get(key) else {
+        panic!("integer")
+    };
+    s.parse().expect("number")
+}
+
+// windows_worker.py: def _validate_job(self, job)
+fn raised(e: FleetError) -> J {
+    J::object(vec![
+        ("code", J::string(e.code)),
+        ("message", J::String(e.message)),
+    ])
+}
+
+impl Fake {
+    // windows_worker.py: def __init__(self, worker_id, model, model_endpoint, receipt_dir, ...)
+    fn new(case: &J) -> Self {
+        Self {
+            case: case.clone(),
+            nested: OnceLock::new(),
+        }
+    }
+}
+
+impl Services for Fake {
+    // windows_worker.py: def _git_commit()
+    fn git(&self, args: &[&str], environment: (&str, &str), timeout: u64) -> Option<String> {
+        assert_eq!(&args[..2], ["git", "-C"]);
+        assert_eq!(&args[3..], ["rev-parse", "HEAD"]);
+        assert_eq!(environment, ("GIT_OPTIONAL_LOCKS", "0"));
+        assert_eq!(timeout, 5);
+        match self.case.get("git").or(self.case.get("commit")) {
+            Some(J::String(s)) => Some(s.clone()),
+            _ => None,
+        }
+    }
+    // windows_worker.py: def ready(self)
+    fn probe(&self, base_url: &str) -> Option<J> {
+        assert_eq!(base_url, "http://127.0.0.1:9");
+        self.case.get("models").cloned()
+    }
+    // windows_worker.py: def run_job(self, job)
+    fn execute(&self, program: &str, kwargs: &J) -> JobResult {
+        assert_eq!(text(kwargs, "model"), "m");
+        assert_eq!(text(kwargs, "model_endpoint"), ENDPOINT);
+        if program != "repo-patch" {
+            assert_eq!(text(kwargs, "source"), "agent");
+            assert_eq!(text(kwargs, "mode"), "live");
+        }
+        if let Some(inner) = self.nested.get() {
+            let handler = inner.upgrade().unwrap();
+            let ready = handler.do_get("/v1/ready", Some("Bearer z"));
+            assert!(flag(&ready.payload, "busy"));
+            let mut body = text(&self.case, "body").as_bytes();
+            let result = handler
+                .do_post(
+                    "/v1/jobs",
+                    Some("Bearer z"),
+                    Some(text(&self.case, "length")),
+                    &mut body,
+                )
+                .unwrap();
+            assert_eq!(result.code, 409);
+            assert_eq!(text(&result.payload, "error"), "BUSY");
+        }
+        let reply = self.case.get("reply").unwrap();
+        if reply == &J::string("raise") {
+            Err(JobFailure {
+                class: "RuntimeError",
+                message: "no files: /private/data.txt".into(),
+            })
+        } else {
+            Ok(reply.clone())
+        }
+    }
+    // windows_worker.py: def run_job(self, job)
+    fn repo_patch(&self, payload: &J, kwargs: &J, analysis: Option<&Analysis>) -> JobResult {
+        assert!(payload.contains_key("repo"));
+        assert!(kwargs.contains_key("max_tokens"));
+        assert_eq!(
+            analysis.is_some(),
+            self.case.get("options").unwrap().contains_key("jev_task")
+        );
+        self.execute("repo-patch", kwargs)
+    }
+    // windows_worker.py: def run_job(self, job)
+    fn jev(
+        &self,
+        request: agiw_orchestrator_mcp::fleet_jev_task::Invocation<'_>,
+    ) -> agiw_orchestrator_mcp::process::Outcome {
+        assert_eq!(request.argv[1], "post");
+        assert!(request.cwd.join("input.txt").is_file());
+        agiw_orchestrator_mcp::process::Outcome::Exited {
+            code: Some(0),
+            stdout: r#"{"status":"ok","verdict":"OK"}"#.into(),
+            stderr: String::new(),
+        }
+    }
+    // windows_worker.py: def write_receipt(directory, receipt)
+    fn time_ns(&self) -> u128 {
+        1_000_000_000_000
+    }
+    // windows_worker.py: def run_job(self, job)
+    fn time(&self) -> f64 {
+        1000.0
+    }
+}
+
+// windows_worker.py: def authorized(header, token)
+fn basic(case: &J) -> J {
+    let raw = format!(" {}\n", "z".repeat(integer(case, "size")));
+    let loaded = worker::load_token_bytes(
+        flag(case, "regular"),
+        Some(integer(case, "mode") as u32),
+        raw.as_bytes(),
+    )
+    .map(|b| J::integer(b.len() as i128))
+    .unwrap_or_else(raised);
+    let headers = [
+        None,
+        None,
+        Some("Bearer z"),
+        Some("bearer z"),
+        Some("Bearer é"),
+        Some("Bearer z "),
+    ];
+    let commit = worker::git_commit(&Fake::new(case));
+    J::Array(vec![
+        worker::validate_bind(case.get("bind").unwrap(), flag(case, "lan"))
+            .map(J::string)
+            .unwrap_or_else(raised),
+        loaded,
+        J::Bool(worker::authorized(headers[integer(case, "header")], b"z")),
+        J::String(worker::safe_name(text(case, "name"))),
+        commit.clone().map_or(J::Null, J::String),
+        worker::resolve_commit(|| commit),
+    ])
+}
+
+// windows_worker.py: def do_POST(self)
+fn http(worker: Worker, case: &J, services: &Fake) -> J {
+    let handler = Arc::new(
+        worker::create_server(
+            worker,
+            vec![b'z'],
+            &J::string("localhost"),
+            0,
+            false,
+            |_, _, h| Ok(h),
+        )
+        .unwrap(),
+    );
+    if flag(case, "busy") {
+        services.nested.set(Arc::downgrade(&handler)).unwrap();
+    }
+    let mut input = Cursor::new(text(case, "body").as_bytes());
+    let path = text(case, "path");
+    let header = flag(case, "authorized").then_some("Bearer z");
+    let response = if text(case, "method") == "POST" {
+        handler
+            .do_post(path, header, Some(text(case, "length")), &mut input)
+            .unwrap()
+    } else {
+        handler.do_get(path, header)
+    };
+    let mut bytes = vec![];
+    response.send(&mut bytes).expect("response");
+    let raw = String::from_utf8(bytes).unwrap();
+    let (headers, body) = raw.split_once("\r\n\r\n").unwrap();
+    let mut report = vec![J::integer(response.code.into())];
+    for line in headers.lines().skip(1) {
+        let (key, value) = line.split_once(": ").unwrap();
+        if !matches!(key, "Server" | "Date") {
+            report.push(J::Array(vec![J::string(key), J::string(value)]));
+        }
+    }
+    if flag(case, "busy") {
+        assert!(!flag(&handler.do_get("/v1/ready", header).payload, "busy"));
+    }
+    J::Array(vec![
+        J::Array(report),
+        J::string(body),
+        J::integer(input.position().into()),
+    ])
+}
+
+// windows_worker.py: def run_job(self, job)
+fn job(case: &J) -> Result<J, FleetError> {
+    let services = Arc::new(Fake::new(case));
+    let worker = Worker::new(
+        case.get("id").unwrap(),
+        "m",
+        text(case, "endpoint"),
+        Path::new(text(case, "dir")),
+        case.get("options").unwrap(),
+        &J::Null,
+        services.clone(),
+    )?;
+    if text(case, "op") == "http" {
+        return Ok(http(worker, case, &services));
+    }
+    let request = case.get("job").unwrap();
+    let mut results = vec![
+        worker.ready(),
+        worker::validated_route(
+            request.get("route").unwrap_or(&J::Null),
+            text(case, "id"),
+            request.get("program"),
+        )
+        .unwrap_or_else(raised),
+        worker
+            .validate_repo_patch_job(request)
+            .map(|_| J::Null)
+            .unwrap_or_else(raised),
+        worker
+            .validate_job(request)
+            .map(J::string)
+            .unwrap_or_else(raised),
+        worker
+            .validate_job_route(request)
+            .map(|(id, route)| J::Array(vec![J::string(id), route]))
+            .unwrap_or_else(raised),
+        worker.run_job(request).unwrap_or_else(raised),
+    ];
+    if let Some(J::String(path)) = results.last().unwrap().get("receiptPath") {
+        let bytes = fs::read_to_string(path).expect("published");
+        let mode = fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        fs::remove_file(path).unwrap();
+        results.push(J::Array(vec![J::String(bytes), J::integer(mode.into())]));
+    }
+    Ok(J::Array(results))
+}
+
+struct FakeServer;
+
+impl worker::Serve for FakeServer {
+    // windows_worker.py: def main(argv=None)
+    fn port(&self) -> u16 {
+        0
+    }
+    // windows_worker.py: def main(argv=None)
+    fn serve_forever(self) {}
+}
+
+// windows_worker.py: def main(argv=None)
+fn cli(case: &J) -> J {
+    let Some(J::Array(args)) = case.get("args") else {
+        panic!("args")
+    };
+    let args: Vec<_> = args
+        .iter()
+        .map(|a| match a {
+            J::String(s) => s.clone(),
+            _ => panic!("string"),
+        })
+        .collect();
+    let (mut out, mut err) = (vec![], vec![]);
+    let code = worker::main(
+        &args,
+        worker::Context {
+            prog: "worker",
+            columns: Some("80"),
+            env: &J::Null,
+            services: Arc::new(Fake::new(case)),
+            stdout: &mut out,
+            stderr: &mut err,
+        },
+        |_| Ok(vec![b'z']),
+        |_, _, _| Ok(FakeServer),
+    );
+    J::Array(vec![
+        J::integer(code.into()),
+        J::String(String::from_utf8(out).unwrap()),
+        J::String(String::from_utf8(err).unwrap()),
+    ])
+}
+
+// windows_worker.py: def run_job(self, job)
+fn compare(cases: &[J]) {
+    for (index, (case, expected)) in cases.iter().zip(l18::oracle(SCRIPT, cases)).enumerate() {
+        let actual = match text(case, "op") {
+            "basic" => basic(case),
+            "cli" => cli(case),
+            _ => job(case).unwrap_or_else(raised),
+        };
+        assert_eq!(actual, expected, "case {index}");
+    }
+}
+
+#[test]
+// windows_worker.py: def validate_bind(bind, allow_lan=False)
+fn startup() {
+    let (mut seed, count) = l18::fuzz();
+    let mut cases = vec![];
+    let binds = [
+        J::Null,
+        J::Bool(true),
+        J::string(""),
+        J::string("0.0.0.0"),
+        J::string("127."),
+        J::string("::1"),
+        J::string("localhost"),
+        J::string("127.0.0.1"),
+    ];
+    for i in 0..count + 16 {
+        let mut choose = |n: usize| {
+            if i < 16 {
+                i % n
+            } else {
+                l18::next(&mut seed) as usize % n
+            }
+        };
+        let name = match choose(4) {
+            0 => String::new(),
+            1 => "a/😀.b\t".into(),
+            2 => "abc_+3.-".repeat(30),
+            _ => format!("{}.", choose(123456)),
+        };
+        let size = if i < 16 {
+            [0, 31, 32, 33, 4094, 4095, 4096, 4097][i % 8]
+        } else {
+            choose(4100)
+        };
+        cases.push(J::object(vec![
+            ("op", J::string("basic")),
+            ("name", J::String(name)),
+            ("size", J::integer(size as i128)),
+            (
+                "mode",
+                J::integer(if i < 8 || choose(3) > 0 { 0o600 } else { 0o644 }),
+            ),
+            ("regular", J::Bool(i < 8 || choose(5) > 0)),
+            (
+                "git",
+                J::String(format!("{}\n", "a".repeat(39 + choose(3)))),
+            ),
+            ("header", J::integer(choose(6) as i128)),
+            ("bind", binds[choose(binds.len())].clone()),
+            ("lan", J::Bool(i >= 8 && choose(2) == 1)),
+        ]));
+    }
+    compare(&cases);
+}
+
+// windows_worker.py: def _validate_job(self, job)
+fn sample_job() -> J {
+    let route = J::object(vec![
+        ("preanalysis", J::string("local")),
+        ("worker", J::string(ID)),
+        ("reason", J::string("strict-local")),
+    ]);
+    J::object(vec![
+        ("job_id", J::string("unit /😀")),
+        ("program", J::string(worker::PROGRAMS[0])),
+        ("route", route),
+    ])
+}
+
+// windows_worker.py: def run_job(self, job)
+fn sample_reply() -> J {
+    J::object(vec![
+        (
+            "report",
+            J::object(vec![
+                ("runId", J::String("a".repeat(36))),
+                ("reportStored", J::Bool(true)),
+                ("outcome", J::string("COMPLETED")),
+                ("storedReportSha256", J::String("b".repeat(64))),
+                ("code", J::string(" ok\n")),
+            ]),
+        ),
+        ("reportPath", J::string("saved.json")),
+        ("authorEvidence", J::Array(vec![])),
+        ("childExitCode", J::integer(0)),
+    ])
+}
+
+// windows_worker.py: def __init__(self, worker_id, model, model_endpoint, receipt_dir, ...)
+fn fixture(dir: &Path) -> J {
+    J::object(vec![
+        ("op", J::string("job")),
+        ("id", J::string(ID)),
+        ("endpoint", J::string(ENDPOINT)),
+        ("dir", J::string(dir.to_str().unwrap())),
+        ("commit", J::String("a".repeat(40))),
+        ("models", J::Array(vec![J::string("m")])),
+        ("options", J::object(vec![])),
+        ("job", sample_job()),
+        ("reply", sample_reply()),
+    ])
+}
+
+// windows_worker.py: def _validate_repo_patch_job(self, job)
+fn repo_payload() -> J {
+    J::object(vec![
+        ("repo", J::string("github.com/example/sample")),
+        ("commit", J::String("a".repeat(40))),
+        ("allowlist", J::Array(vec![J::string("file.txt")])),
+        ("task", J::string("Update file")),
+        ("max_diff_bytes", J::integer(4096)),
+    ])
+}
+
+// windows_worker.py: def _validated_route(route, worker_id, program)
+fn jev_route() -> J {
+    let program = J::string(worker::PROGRAMS[0]);
+    let response = J::object(vec![
+        ("model", J::string(fleet_jev::JEV_MODEL)),
+        (
+            "answers",
+            J::object(vec![
+                ("plan", J::object(vec![("choice", J::string("direct"))])),
+                ("underspecified", J::object(vec![("noul", J::Float(0.1))])),
+            ]),
+        ),
+    ]);
+    let mut jev = fleet_jev::summary(&response).unwrap();
+    jev.set("response", response);
+    jev.set(
+        "request",
+        J::object(vec![
+            ("state", fleet_jev::task_state(&program).unwrap()),
+            ("questions", fleet_jev::plan_questions()),
+        ]),
+    );
+    J::object(vec![
+        ("worker", J::string(ID)),
+        ("preanalysis", J::string("jev")),
+        ("reason", J::string("jev-preanalyzed")),
+        ("jev", jev),
+    ])
+}
+
+#[test]
+// windows_worker.py: def run_job(self, job)
+fn execution() {
+    let temp = l18::Temp(urandom::mkdtemp("worker-job-"));
+    let dir = temp.0.join("receipts");
+    let analyzer = temp.0.join("fixture");
+    fs::write(&analyzer, b"").unwrap();
+    let (mut seed, count) = l18::fuzz();
+    let mut cases = vec![];
+    for i in 0..count + 32 {
+        let mut c = fixture(&dir);
+        let mut job = sample_job();
+        let mut reply = sample_reply();
+        let mut opts = J::object(vec![]);
+        let which = if i < 32 {
+            i
+        } else {
+            l18::next(&mut seed) as usize % 32
+        };
+        let mut pick = |n: u64| l18::next(&mut seed) % n;
+        if matches!(which, 0 | 2 | 3 | 4 | 6 | 8 | 19 | 29) {
+            opts.set("jev_task", J::string(analyzer.to_str().unwrap()));
+        }
+        match which {
+            0 => {}
+            1 => job.set("route", jev_route()),
+            2 => reply = J::string("raise"),
+            3 => reply.set("reportStored", J::Bool(false)),
+            4 => reply = J::Null,
+            5 => job.set("job_id", J::String("x".repeat(201))),
+            6..=8 => {
+                job.set("program", J::string("repo-patch"));
+                if which != 7 {
+                    job.set("payload", repo_payload());
+                }
+                reply.set("artifact", J::string("diff"));
+                reply.set("git_stderr", J::string("fixture"));
+                reply.set("patch", J::object(vec![("maxTokens", J::integer(333))]));
+            }
+            9 => job.set("program", J::string("unknown")),
+            10 => job.set("route", J::Null),
+            11 => job.set("model_timeout_s", J::Float(0.25)),
+            12 => job.set("max_tokens", J::integer(5000)),
+            13 => job.set("response_format", J::string("text")),
+            14 => job.set("request_mode", J::string("batch")),
+            15 => job.set("disable_thinking", J::integer(2)),
+            16 => job.set("disable_thinking", J::integer(1)),
+            17 => job.set("model_timeout_s", J::Float(20.3)),
+            18 => job.set("max_tokens", J::integer(16 + pick(4081) as i128)),
+            19 => job.set("request_mode", J::string("completion-grammar")),
+            20 => {
+                opts.set("model_timeout_s", J::integer(12));
+                job.set("model_timeout_s", J::Null);
+            }
+            21 => c.set("commit", J::Null),
+            22 => c.set("models", J::Null),
+            23 => c.set("models", J::string("m")),
+            24 => {
+                let mut r = job.get("route").unwrap().clone();
+                r.set("extra", J::Bool(false));
+                job.set("route", r);
+            }
+            25 => {
+                let mut r = reply.get("report").unwrap().clone();
+                r.set("outcome", J::string("FAILED"));
+                reply.set("report", r);
+            }
+            26 => {
+                let mut r = reply.get("report").unwrap().clone();
+                r.set("outcome", J::string("invalid"));
+                reply.set("report", r);
+            }
+            27 => job.set("job_id", J::String("é".repeat(80 + pick(120) as usize))),
+            28 => {
+                job.set("program", J::string("repo-patch"));
+                job.set("payload", J::object(vec![]));
+            }
+            29 => {
+                job.set("program", J::string(worker::PROGRAMS[pick(3) as usize]));
+                job.set("response_format", J::string("json-schema"));
+            }
+            30 => {
+                opts.set("disable_thinking", J::Bool(true));
+                opts.set("max_tokens", J::integer(512));
+            }
+            _ => reply = J::string("raise"),
+        }
+        if i >= 32 {
+            let key = [
+                "model_timeout_s",
+                "disable_thinking",
+                "max_tokens",
+                "request_mode",
+                "response_format",
+            ][pick(5) as usize];
+            let v = match pick(5) {
+                0 => J::Null,
+                1 => J::Bool(pick(2) == 0),
+                2 => J::Float(pick(900) as f64 + 0.5),
+                3 => J::string("chat"),
+                _ => J::integer(pick(5000) as i128),
+            };
+            job.set(key, v);
+        }
+        c.set("job", job);
+        c.set("reply", reply);
+        c.set("options", opts);
+        cases.push(c);
+    }
+    compare(&cases);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+}
+
+#[test]
+// windows_worker.py: def do_POST(self)
+fn requests() {
+    let temp = l18::Temp(urandom::mkdtemp("worker-http-"));
+    let mut cases = vec![];
+    let (mut seed, count) = l18::fuzz();
+    for i in 0..count + 16 {
+        let mut c = fixture(&temp.0);
+        let which = if i < 16 {
+            i
+        } else {
+            l18::next(&mut seed) as usize % 16
+        };
+        let get = which < 3;
+        let path = if matches!(which, 2 | 4) {
+            "/other"
+        } else if get {
+            "/v1/ready"
+        } else {
+            "/v1/jobs"
+        };
+        let body = match which {
+            8 => "{".into(),
+            9 => r#"{"a":1,"a":2}"#.into(),
+            10 => "NaN".into(),
+            11 => "[]".into(),
+            12 => "{}".into(),
+            13 => "x".repeat(worker::BODY_LIMIT + 3),
+            _ => json::dumps(&sample_job(), json::DUMPS_COMPACT),
+        };
+        let length = match which {
+            5 => "invalid".into(),
+            6 => "0".into(),
+            7 => "-1".into(),
+            _ if i >= 16 => (l18::next(&mut seed) % 200).to_string(),
+            _ => body.len().to_string(),
+        };
+        c.set("op", J::string("http"));
+        c.set("method", J::string(if get { "GET" } else { "POST" }));
+        c.set("authorized", J::Bool(!matches!(which, 1 | 3)));
+        c.set("path", J::string(path));
+        c.set("body", J::String(body));
+        c.set("length", J::String(length));
+        c.set("busy", J::Bool(i == 15));
+        cases.push(c);
+    }
+    compare(&cases);
+}
+
+#[test]
+// windows_worker.py: def main(argv=None)
+fn command() {
+    let temp = l18::Temp(urandom::mkdtemp("worker-cli-"));
+    let regular = vec![
+        "--worker-id",
+        ID,
+        "--model",
+        "m",
+        "--model-endpoint",
+        ENDPOINT,
+        "--token-file",
+        "fixture",
+        "--receipt-dir",
+        temp.0.to_str().unwrap(),
+    ];
+    let mut cases = vec![];
+    for args in [
+        vec![],
+        vec!["--help"],
+        vec!["--bad"],
+        vec!["--max-tokens", "bad"],
+        regular.clone(),
+        [regular.clone(), vec!["--bind", "0.0.0.0"]].concat(),
+        [regular.clone(), vec!["--worker-id", ""]].concat(),
+        [regular.clone(), vec!["--worker-id", "other"]].concat(),
+        [
+            regular.clone(),
+            vec!["--disable-thinking", "--max-tokens", "3"],
+        ]
+        .concat(),
+        [regular.clone(), vec!["--model-timeout-s", "0"]].concat(),
+        [regular.clone(), vec!["--response-format", "x"]].concat(),
+        [regular.clone(), vec!["--request-mode", "x"]].concat(),
+        [
+            regular,
+            vec![
+                "--jev-task",
+                "off",
+                "--response-format",
+                "json-object",
+                "--request-mode",
+                "chat",
+            ],
+        ]
+        .concat(),
+    ] {
+        cases.push(J::object(vec![
+            ("op", J::string("cli")),
+            ("args", J::Array(args.into_iter().map(J::string).collect())),
+        ]));
+    }
+    compare(&cases);
+}

@@ -1,0 +1,161 @@
+import contextlib
+import datetime
+import io
+import json
+import os
+import stat
+from types import SimpleNamespace
+import urllib.error
+from pathlib import Path
+from unittest.mock import patch
+from agiw import free_pool_call as f
+
+class Clock(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2024, 1, 1, 0, 0, 0, 123456, tz)
+
+f.datetime = SimpleNamespace(datetime=Clock, timezone=datetime.timezone)
+f.time.time_ns = lambda: 1704067200123456000
+f.os.getpid = lambda: 42
+os.environ["COLUMNS"] = "80"
+sys.argv[0] = "free_pool_call.py"
+
+def result(fn, *args):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            value = ["ok", fn(*args)]
+        except f.Refused as ex:
+            value = [type(ex).__name__.upper(), str(ex), ex.code, ex.exit_code, ex.detail]
+        except SystemExit as ex:
+            value = ["SYSTEMEXIT", str(ex), ex.code]
+        except Exception as ex:
+            value = [type(ex).__name__.upper(), str(ex)]
+    return [value, out.getvalue(), err.getvalue()]
+
+def logic(c):
+    cfg, req, state, row, body = [c[k] for k in ("cfg", "req", "state", "row", "body")]
+    model, key, group = c["model"], c["key"], c["group"]
+    t, path, meta = c["t"], c["path"], c["meta"]
+    with patch.object(f, "load_routing", return_value=cfg):
+        return [
+            result(f._contains_secret,t),result(f.check_name,path),result(f._is_log_line,t),
+            result(f.check_text,t),result(f.canon_project,t),result(f.gate,[path],t,meta),
+            result(f.content_gate,path,t,meta),result(f.model_base,model),
+            result(f.hard_block_reason,cfg,model),result(f.resolve_model,cfg,model),
+            result(f.classify_group,cfg,model),result(f.normalize_group,cfg,group),
+            result(f.request_caps,cfg,key),result(f.utc_day),result(f._row_day,row),
+            result(f._row_tokens,row),result(f._pools,cfg,group),result(f.estimate_input,t,cfg),
+            result(f.worst_cost,cfg,key,req["est_in"],req["max_out"]),
+            result(f.candidates,cfg,req["kind"],req["model"]),result(f.block_reason,cfg,key,req,state),
+            result(f.size_or_budget_reason,cfg,key,req,state),result(f.plan,cfg,req,state),
+            result(f._credit_error,c["status"],body),result(f.output_text,body),
+            result(f._served_ok,cfg["models"][key],model),result(f.check_model,model,state["disabled"]),
+            result(f._NoRedirect().redirect_request, None,None,None,None,None,None),
+        ]
+
+def fake_send(request, timeout):
+    trace.append([request.get_method(),request.full_url,request.data.decode(),timeout,request.get_header("Openai-project"),request.get_header("Openai-organization")])
+    payload = io.BytesIO(c["answer"].encode())
+    if c["status"] == -1:
+        raise TimeoutError()
+    if c["status"] == -2:
+        raise urllib.error.URLError("offline")
+    if c["status"] == -3:
+        raise urllib.error.URLError(TimeoutError())
+    if c["status"] != 200:
+        raise urllib.error.HTTPError("fixture", c["status"], "", {}, payload)
+    return payload
+
+def cli(c):
+    directory = Path(c["dir"])
+    directory.mkdir()
+    f.HERE = directory
+    f.ROUTING_FILE = directory / "routing.json"
+    f.MACHINE_FILE = directory / "machine.json"
+    f.ROUTING_FILE.write_text(c["routing"])
+    f.MACHINE_FILE.write_text(c["machine"])
+    for name, value in c["files"].items():
+        (directory / name).write_text(value)
+    f._urlopen = fake_send
+    f.load_api_key = lambda machine: "fixture" if c["availability"] else ""
+    args = c["argv"]
+    parsed = result(lambda: vars(f.parse_args(args)))
+    if c["op"] == "call":
+        cfg = f.load_routing()
+        machine = f.load_machine(cfg)
+        opts = f.parse_args(args)
+        req = f._request(cfg, opts, opts.prompt, {"project":"nisi"})
+        opts.record = ["a","12"]
+        reservation = result(f._reserve,cfg,machine,req)
+        route = [{"model":"a","chosen":True}]
+        response = result(f._record_response,cfg,machine,req,"a","sample",route,c["response"])
+        send = result(f.post,machine,"a",opts.prompt,500,120.0,"low")
+        called = result(f.call,cfg,machine,req)
+        external = result(f._record_external,cfg,machine,opts)
+        ran = result(f.run,["--budget-only"])
+        return [reservation,response,send,called,external,ran,trace,{p.name:p.read_bytes().decode() for p in directory.iterdir() if p.is_file()}]
+    executed = result(f.main, args)
+    return [parsed,executed,trace,{p.name:p.read_bytes().decode() for p in directory.iterdir() if p.is_file()}]
+
+def files(c):
+    root = Path(c["dir"])
+    root.mkdir()
+    f.HERE = root
+    f.ROUTING_FILE = root / "routing.json"
+    f.MACHINE_FILE = root / "machine.json"
+    f.ROUTING_FILE.write_text(c["routing"])
+    f.MACHINE_FILE.write_text(c["machine"])
+    for name, value in c["files"].items():
+        (root / name).write_text(value)
+    cfg = c["cfg"]
+    machine = f.load_machine(cfg)
+    args = f.parse_args(c["argv"])
+    names, prompt = f._read_prompt(args)
+    req = f._request(cfg,args,prompt,{})
+    reservation = "sample"
+    with f._Lock(root):
+        def conflict():
+            with f._Lock(root,0):
+                pass
+        busy = result(conflict)
+    return [result(f.load_routing),result(f.load_machine,cfg),result(f.load_task_json,c["dir"]+"/task.json"),
+            result(f._local_path,"./spec/../text"),result(lambda:list(f.load_routing_kinds())),
+            result(f._read_rows,root / "legacy"),result(f.ledger_paths,machine),result(f.usage_today,cfg,machine),
+            result(f.load_disabled,machine),result(f.credit_blocked,machine),result(f._budget_report,cfg,machine),
+            result(f._read_prompt,args),result(f._request,cfg,args,prompt,{}),result(f._check_real_call,args,req),
+            result(f._offline,cfg,machine,args,req),result(f._base_row,cfg,machine,req,"a"),busy,
+            result(f._write,req),result(f._append,root / "appended",req),
+            result(f.disable_for_day,machine,"b",{"cause":"fixture"}),result(f.mark_credit_exhausted,machine,402),
+            result(f.credit_blocked,machine),result(f.load_disabled,machine),
+            result(f._finish,cfg,machine,req,"a",reservation),result(f.usage_today,cfg,machine),
+            result(lambda:f.utc_now().isoformat()),{p.name:p.read_bytes().decode() for p in root.iterdir()}]
+
+def private(c):
+    def open_file(*args):
+        if c["mode"] == -1:
+            raise FileNotFoundError()
+        if c["mode"] == -2:
+            raise PermissionError()
+        return 0
+    info = SimpleNamespace(st_mode=(stat.S_IFREG if c["regular"] else stat.S_IFDIR) | c["mode"], st_uid=int(c["owner"]))
+    fake = SimpleNamespace(name="nt" if c["windows"] else "posix",open=open_file,O_RDONLY=0,fstat=lambda _:info,
+                           getuid=lambda:1,dup=lambda _:0,fdopen=lambda *a,**kw:io.StringIO("fixture"),close=lambda _:None)
+    with patch.object(f,"os",fake):
+        return [result(lambda:bool(f._read_private_key_file("fixture")))]
+
+def credentials(c):
+    with patch.dict(os.environ,{},clear=True),patch.object(f, "_read_private_key_file", return_value=c["assignment"]):
+        os.environ["CODEX_API_FREE_POOL_ENV"] = "fixture"
+        if c["free"]:
+            os.environ["OPENAI_FREE_POOL_API_KEY"]="fixture"
+        if c["paid"]:
+            os.environ["OPENAI_API_KEY"]="fixture"
+        return [result(lambda:bool(f._read_env_file("fixture"))),
+                result(lambda:bool(f._free_pool_key({}))),result(lambda:bool(f.load_api_key({})))]
+
+for line in sys.stdin:
+    c = json.loads(line)
+    trace = []
+    print(json.dumps({"logic":logic,"cli":cli,"call":cli,"private":private,"files":files,"credentials":credentials}[c["op"]](c),sort_keys=True))

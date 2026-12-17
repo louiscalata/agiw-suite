@@ -1,0 +1,88 @@
+import contextlib, io, json, os, subprocess
+from dataclasses import asdict
+from pathlib import Path
+from unittest.mock import patch
+from agiw import fleet_local_pilot as p
+
+def result(fn, *args):
+    try:
+        return fn(*args)
+    except Exception as exc:
+        return [type(exc).__name__.upper(),str(exc)]
+
+def logic(value, program, data, worker, setting, url, major, mode, child, route):
+    report = data["report"]
+    record = {"status":"ok","verdict":"OK"}
+    return [p.sanitize_text(value),p.author_evidence(data["authorReceipts"]),p._acceptance_criteria(program),
+            p._count(setting),p._stage_lines(report),p._candidate_file_lines(report),p.preview_run_failed(data),
+            p.apply_preview_post_verdict(record,data),p.preview_post_text(program,data),p._dirty_summary(value),
+            result(p.endpoint,url),result(p.check_worker_id,worker),p.known_workers(),p.lane_defaults(worker),
+            result(p.model_timeout_s,worker,setting),result(p.max_tokens,worker,setting),
+            result(p.request_mode,worker,setting),result(p.response_format,worker,setting),p.completion_settings(worker),
+            result(p.net_flags,major,mode),result(p._check_child_plan,child,route),child]
+
+class Response:
+    def open(self, url, timeout):
+        assert timeout == 2
+        return self
+    def __enter__(self):
+        return self
+    def __exit__(self,*_):
+        pass
+    def read(self,n):
+        assert n == 65537
+        return self.raw[:n]
+
+def probe(url, catalog, rows, status, payload):
+    trace = []
+    base = p.endpoint(url)
+    def getter(uri):
+        path = uri[len(base):]
+        trace.append(path)
+        if path not in catalog:
+            raise OSError("offline")
+        return catalog[path]
+    response = Response()
+    response.raw, response.status = payload.encode(), status
+    with patch.object(p.urllib.request,"build_opener",return_value=response), patch.object(p.time,"time",return_value=88.0):
+        return [result(p.get,url),result(p._model_ids,rows,True),[p._lmstudio_loaded(row,"demo") for row in rows],
+                result(p.detect_models,base,getter),result(lambda:asdict(p.readiness(url,"demo",getter))),trace,
+                result(p.NoRedirect().redirect_request)]
+
+def execute(root, scenario, url, cli, options, child):
+    root = Path(root)
+    trace = []
+    def command(argv,env,timeout,**kw):
+        trace.append([argv,env,timeout,kw.get("input"),str(kw["cwd"]) if "cwd" in kw else None])
+        if argv[1]=="--version":
+            return "v21.2.3" if scenario==2 else "v25.1.0"
+        if "rev-parse" in argv:
+            if scenario==3:
+                raise subprocess.CalledProcessError(3,argv,stderr="failed /path")
+            return "bad" if scenario==4 else p.PIN
+        if "status" in argv:
+            return " M file\n?? new" if scenario==5 else ""
+        return subprocess.CompletedProcess(argv, 1 if scenario==8 else 0, child, "bad /path")
+    def read(uri):
+        return {"data":[{"id":"demo","state":"loaded","loaded_context_length":10}]}
+    actual_readiness = p.readiness
+    with patch.object(p,"PILOT",root),patch.dict(os.environ,{"AGIW_NODE":"node","AGIW_GIT":"git","COLUMNS":"80"},clear=True), \
+         patch.object(p,"_NODE_MAJOR",{}),patch.object(p.subprocess,"check_output",command),patch.object(p.subprocess,"run",command), \
+         patch.object(p.time,"time",return_value=88.0),patch.object(p.time,"time_ns",return_value=111), \
+         patch.object(p,"readiness",lambda url,model: actual_readiness(url,model,read)):
+        if cli is not None:
+            stdout,stderr = io.StringIO(),io.StringIO()
+            with patch.object(sys,"argv",["pilot",*cli]),contextlib.redirect_stdout(stdout),contextlib.redirect_stderr(stderr):
+                try:
+                    code = p.main()
+                except SystemExit as ex:
+                    code = ex.code
+            saved = list((root/"evidence").glob("*.json"))
+            value = [code,stdout.getvalue(),stderr.getvalue(),saved[0].read_text() if saved else None]
+        else:
+            value = result(lambda:p.execute("live" if scenario==9 else "fixture",url,"demo",**options))
+        return [value,trace]
+
+for line in sys.stdin:
+    name,*args = json.loads(line)
+    print(json.dumps({"logic":logic,"probe":probe,"execute":execute}[name](*args)))

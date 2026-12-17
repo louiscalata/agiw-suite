@@ -1,0 +1,498 @@
+pub mod l18;
+use agiw_orchestrator_mcp::{
+    argparse::Parsed,
+    fleet::WORKERS,
+    fleet_local_pilot as p,
+    json::{self, Value as V},
+    urandom,
+};
+use l18::fuzz_support::{soup, XorShift64Star};
+use std::{collections::HashMap, fs};
+
+const URL: &str = "http://127.0.0.1:49160/v1/chat/completions";
+
+// fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
+fn result<T>(r: Result<T, p::PilotError>, value: impl FnOnce(T) -> V) -> V {
+    match r {
+        Ok(v) => value(v),
+        Err(e) => V::Array(vec![V::string(e.code), V::String(e.message)]),
+    }
+}
+
+// fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
+fn compare(cases: &[V], expected: Vec<V>) {
+    for (i, (a, b)) in expected
+        .iter()
+        .zip(l18::oracle(
+            include_str!("fleet_local_pilot.pyfragment"),
+            cases,
+        ))
+        .enumerate()
+    {
+        if let (V::Array(x), V::Array(y)) = (a, &b) {
+            for (j, (v, w)) in x.iter().zip(y).enumerate() {
+                assert_eq!(v, w, "case {i} item {j}")
+            }
+        }
+        assert_eq!(a, &b, "case {i}")
+    }
+}
+
+#[test]
+// fleet_local_pilot.py: def preview_post_text(program, result)
+fn evidence() {
+    let (seed, n) = l18::fuzz();
+    let mut rng = XorShift64Star::new(seed);
+    let mut cases = vec![];
+    let mut expected = vec![];
+    let s = V::string;
+    let examples = [
+        "",
+        "x\0\u{1f}y",
+        " /var/demo 'C:\\one'",
+        "Token abc",
+        "a/leaf (=/path)",
+        "ſecret: abc",
+        "api-KeY= sample",
+        "a\nb\rc\nd",
+        "bearer= ",
+        "\u{1c}\r\u{1d}",
+        "A23456789012345678901234",
+        "safe",
+    ];
+    for i in 0..24 + n {
+        let value = if i < 24 {
+            examples[i % examples.len()].into()
+        } else {
+            soup(&mut rng, 18)
+        };
+        let r = if i < 24 { i } else { rng.below(192) };
+        let setting = [
+            V::Null,
+            V::integer(30),
+            V::Bool(false),
+            V::Float(33.5),
+            s("chat"),
+            s("json-object"),
+            V::integer(4097),
+            V::Array(vec![]),
+        ][r % 8]
+            .clone();
+        let program = if r % 4 == 3 {
+            "unknown"
+        } else {
+            p::PROGRAMS[r % 3]
+        };
+        let worker = if r % 5 == 1 { "test" } else { WORKERS[r % 3] };
+        let author = V::Array(vec![
+            V::object(vec![
+                ("httpStatus", V::Bool(true)),
+                ("elapsedMs", setting.clone()),
+                ("outputSample", s(&value)),
+                ("errorCode", s("test")),
+                ("extra", s("bad")),
+            ]),
+            V::Null,
+        ]);
+        let stage = V::object(vec![
+            ("stage", s("validate")),
+            ("status", s(if r % 3 == 0 { "PASS" } else { "FAIL" })),
+            (
+                "evidence",
+                V::object(vec![
+                    ("summary", s(&value)),
+                    ("assertionsExecuted", setting.clone()),
+                    (
+                        "failures",
+                        V::Array(vec![V::object(vec![("reason", s(&value))])]),
+                    ),
+                ]),
+            ),
+        ]);
+        let candidate = V::object(vec![(
+            "files",
+            V::Array(vec![V::object(vec![
+                ("path", s(if r % 2 == 0 { "result.txt" } else { "../test" })),
+                ("content", s(&value)),
+            ])]),
+        )]);
+        let report = V::object(vec![
+            (
+                "outcome",
+                s(if r % 5 == 0 { "BLOCKED" } else { "COMPLETED" }),
+            ),
+            ("code", s(&value)),
+            ("stages", V::Array(vec![stage])),
+            ("candidate", candidate),
+        ]);
+        let data = V::object(vec![
+            ("report", report.clone()),
+            ("authorReceipts", author.clone()),
+            ("childExitCode", setting.clone()),
+        ]);
+        let record = V::object(vec![("status", s("ok")), ("verdict", s("OK"))]);
+        let url = [
+            URL,
+            "http://127.0.0.1:65536/v1/chat/completions",
+            "bad",
+            "http://127.0.0.1:x/v1/chat/completions",
+            "http://127.0.0.1:0/v1/chat/completions",
+            "http://@127.0.0.1:81/v1/chat/completions",
+        ][r % 6];
+        let mode = if r % 2 == 0 { "live" } else { "fixture" };
+        let major = 20 + (r % 9) as u64;
+        let jev = V::object(vec![
+            ("plan", s("direct")),
+            ("confidence", V::Null),
+            ("underspecified", V::Float(0.1)),
+            ("jevModel", s("test")),
+        ]);
+        let route = V::object(vec![
+            ("preanalysis", s(if r % 3 == 1 { "local" } else { "jev" })),
+            ("jev", jev.clone()),
+        ]);
+        let mut projection = jev;
+        projection.set(
+            "requestSha256",
+            s(&"a".repeat(if r % 2 == 0 { 64 } else { 10 })),
+        );
+        projection.set("extra", s("hidden"));
+        let mut child = V::object(vec![
+            ("childExitCode", V::integer(1)),
+            (
+                "code",
+                s(if r % 7 == 0 { "JEV_PLAN_REFUSED" } else { "ok" }),
+            ),
+            ("jevPlan", projection),
+        ]);
+        cases.push(V::Array(vec![
+            s("logic"),
+            s(&value),
+            s(program),
+            data.clone(),
+            s(worker),
+            setting.clone(),
+            s(url),
+            V::integer(major.into()),
+            s(mode),
+            child.clone(),
+            route.clone(),
+        ]));
+        expected.push(V::Array(vec![
+            p::sanitize_text(&value, 200).map_or(V::Null, V::String),
+            p::author_evidence(&author),
+            V::Array(
+                p::acceptance_criteria(program)
+                    .into_iter()
+                    .map(V::String)
+                    .collect(),
+            ),
+            p::count(&setting).map_or(V::Null, V::Integer),
+            V::Array(p::stage_lines(&report).into_iter().map(V::String).collect()),
+            V::Array(
+                p::candidate_file_lines(&report)
+                    .into_iter()
+                    .map(V::String)
+                    .collect(),
+            ),
+            V::Bool(p::preview_run_failed(&data)),
+            p::apply_preview_post_verdict(&record, &data),
+            V::String(p::preview_post_text(program, &data)),
+            V::String(p::dirty_summary(&value)),
+            result(p::endpoint(url), V::String),
+            result(p::check_worker_id(worker), s),
+            V::Array(
+                p::known_workers(None)
+                    .unwrap()
+                    .into_iter()
+                    .map(V::String)
+                    .collect(),
+            ),
+            p::lane_defaults(worker, None).unwrap(),
+            result(p::model_timeout_s(worker, Some(&setting)), |n| {
+                V::integer(n.into())
+            }),
+            result(p::max_tokens(worker, Some(&setting)), |v| v),
+            result(p::request_mode(worker, Some(&setting)), |v| v),
+            result(p::response_format(worker, Some(&setting)), |v| v),
+            p::completion_settings(worker).unwrap(),
+            result(p::net_flags(major, mode), |v| {
+                V::Array(v.into_iter().map(V::String).collect())
+            }),
+            result(p::check_child_plan(&mut child, &route), |v| {
+                v.map_or(V::Null, s)
+            }),
+            child,
+        ]));
+    }
+    compare(&cases, expected)
+}
+
+#[test]
+// fleet_local_pilot.py: def readiness(url, model, getter=get)
+fn probes() {
+    let (mut seed, n) = l18::fuzz();
+    let mut cases = vec![];
+    let mut expected = vec![];
+    let s = V::string;
+    for i in 0..16 + n {
+        let r = if i < 16 {
+            i
+        } else {
+            l18::next(&mut seed) as usize % 16
+        };
+        let model = V::object(vec![
+            ("id", s(if r == 1 { "other" } else { "demo" })),
+            ("state", s(if r == 2 { "idle" } else { "loaded" })),
+            (
+                "loaded_context_length",
+                if r == 3 {
+                    V::Bool(true)
+                } else {
+                    V::integer(20)
+                },
+            ),
+        ]);
+        let rows = vec![model; if r == 4 { 65 } else { 1 }];
+        let catalog = V::object(vec![("data", V::Array(rows.clone()))]);
+        let mut replies = V::Object(vec![]);
+        if r >= 5 {
+            replies.set("/health", V::object(vec![("status", s("ok"))]))
+        }
+        if r != 7 && r != 8 {
+            replies.set("/v1/models", if r == 9 { V::Null } else { catalog.clone() })
+        }
+        if r != 8 {
+            replies.set("/api/v0/models", catalog)
+        }
+        if r != 10 {
+            replies.set(
+                "/slots",
+                if r == 11 {
+                    V::Array(vec![])
+                } else {
+                    V::Array(vec![V::object(vec![(
+                        "is_processing",
+                        if r == 12 { V::Null } else { V::Bool(r == 13) },
+                    )])])
+                },
+            )
+        }
+        let mut trace = vec![];
+        let base = p::endpoint(URL).unwrap();
+        let mut getter = |url: &str| {
+            let path = url.strip_prefix(&base).unwrap();
+            trace.push(s(path));
+            replies.get(path).cloned().ok_or_else(|| p::PilotError {
+                code: "OSERROR",
+                message: "offline".into(),
+            })
+        };
+        let status = if r == 5 { 500 } else { 200 };
+        let payload = match r {
+            0 => "x".repeat(65537),
+            1 => "{".into(),
+            _ => "{}".into(),
+        };
+        let get = result(
+            p::get(URL, |url, t, cap| {
+                assert_eq!((url, t, cap), (URL, 2, 65537));
+                Ok((status, payload.as_bytes().to_vec()))
+            }),
+            |v| v,
+        );
+        let detect = result(p::detect_models(&base, &mut getter), |(v, src)| {
+            V::Array(vec![
+                V::Array(v.into_iter().map(V::String).collect()),
+                s(src),
+            ])
+        });
+        let ready = result(p::readiness(URL, "demo", getter, || 88.0), |v| v.as_dict());
+        expected.push(V::Array(vec![
+            get,
+            result(p::model_ids(&rows, true), |v| {
+                V::Array(v.into_iter().map(V::String).collect())
+            }),
+            V::Array(
+                rows.iter()
+                    .map(|row| V::Bool(p::lmstudio_loaded(row, "demo")))
+                    .collect(),
+            ),
+            detect,
+            ready,
+            V::Array(trace),
+            result::<V>(Err(p::redirect_request()), |v| v),
+        ]));
+        cases.push(V::Array(vec![
+            s("probe"),
+            s(URL),
+            replies,
+            V::Array(rows),
+            V::integer(status.into()),
+            s(&payload),
+        ]));
+    }
+    compare(&cases, expected)
+}
+
+#[test]
+// fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
+fn execution() {
+    let tmp = l18::Temp(urandom::mkdtemp("pilot-fixture-"));
+    let mut expected = vec![];
+    let mut cases = vec![];
+    let s = V::string;
+    for scenario in 0..25 {
+        let root = tmp.0.join(scenario.to_string());
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let store = p::report_store_dir(&root.join("report-store"));
+        let path = store.join("report.json");
+        let report = V::object(vec![
+            ("outcome", s("COMPLETED")),
+            ("runId", s("id")),
+            ("reportStored", V::Bool(scenario != 10)),
+        ]);
+        let raw = V::object(vec![
+            ("modelCalls", V::integer(0)),
+            ("report", report.clone()),
+            ("reportStorePath", s(path.to_str().unwrap())),
+        ]);
+        let child = match scenario {
+            6 => String::new(),
+            7 => "[]".into(),
+            11 => "{}".into(),
+            12 => "bad".into(),
+            _ => json::dumps(&raw, json::DUMPS_COMPACT),
+        };
+        if scenario != 13 {
+            fs::write(
+                &path,
+                match scenario {
+                    14 => "bad".into(),
+                    15 => "{}".into(),
+                    _ => json::dumps(&report, json::DUMPS_COMPACT),
+                },
+            )
+            .unwrap()
+        }
+        let mut trace = vec![];
+        let mut run = |cmd: p::Command<'_>| {
+            let args = cmd.argv;
+            trace.push(V::Array(vec![
+                V::Array(args.iter().map(|v| s(v)).collect()),
+                cmd.env,
+                V::integer(cmd.timeout_s.into()),
+                cmd.input.map_or(V::Null, V::String),
+                cmd.cwd.map_or(V::Null, |v| s(v.to_str().unwrap())),
+            ]));
+            let (code, stdout, stderr) = if args[1] == "--version" {
+                (0, if scenario == 2 { "v21.2.3" } else { "v25.1.0" }, "")
+            } else if args.iter().any(|a| a == "rev-parse") {
+                (
+                    if scenario == 3 { 3 } else { 0 },
+                    if scenario == 4 { "bad" } else { p::PIN },
+                    "failed /path",
+                )
+            } else if args.iter().any(|a| a == "status") {
+                (0, if scenario == 5 { " M file\n?? new" } else { "" }, "")
+            } else {
+                (i32::from(scenario == 8), child.as_str(), "bad /path")
+            };
+            Ok(p::Output {
+                code,
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            })
+        };
+        let env = V::object(vec![("AGIW_NODE", s("node")), ("AGIW_GIT", s("git"))]);
+        let mut getter = |_: &str| {
+            Ok(V::object(vec![(
+                "data",
+                V::Array(vec![V::object(vec![
+                    ("id", s("demo")),
+                    ("state", s("loaded")),
+                    ("loaded_context_length", V::integer(10)),
+                ])]),
+            )]))
+        };
+        let mut pilot = p::Pilot {
+            root: &root,
+            env: &env,
+            windows: false,
+            run: &mut run,
+            getter: &mut getter,
+            clock: &|| 88.0,
+            time_ns: &|| 111,
+            node_versions: HashMap::new(),
+        };
+        let options = match scenario {
+            1 => V::object(vec![("worker_id", s(WORKERS[2]))]),
+            16 => V::object(vec![("program", s("bad"))]),
+            17 => V::object(vec![("route", V::Object(vec![]))]),
+            18 => V::object(vec![("source", s("notion"))]),
+            _ => V::Object(vec![]),
+        };
+        let mut cli = V::Null;
+        let value = if scenario >= 19 {
+            let args: Vec<_> = match scenario {
+                19 => vec!["--help"],
+                20 => vec!["--mode", "bad"],
+                21 => vec!["--mode", "live"],
+                22 => vec!["--endpoint", "bad"],
+                23 => vec!["--unknown"],
+                _ => vec!["--endpoint", URL],
+            };
+            cli = V::Array(args.iter().map(|v| s(v)).collect());
+            let Parsed::Exit {
+                code,
+                stdout,
+                stderr,
+            } = p::main(
+                &mut pilot,
+                &args.into_iter().map(String::from).collect::<Vec<_>>(),
+                "pilot",
+                Some("80"),
+            )
+            else {
+                unreachable!()
+            };
+            let file = root.join("evidence/fixture-111.json");
+            let written = if file.exists() {
+                let body = fs::read_to_string(&file).unwrap();
+                fs::remove_file(file).unwrap();
+                V::String(body)
+            } else {
+                V::Null
+            };
+            V::Array(vec![
+                V::integer(code.into()),
+                V::String(stdout),
+                V::String(stderr),
+                written,
+            ])
+        } else {
+            result(
+                p::execute(
+                    &mut pilot,
+                    if scenario == 9 { "live" } else { "fixture" },
+                    URL,
+                    "demo",
+                    &options,
+                ),
+                |v| v,
+            )
+        };
+        expected.push(V::Array(vec![value, V::Array(trace)]));
+        cases.push(V::Array(vec![
+            s("execute"),
+            s(root.to_str().unwrap()),
+            V::integer(scenario),
+            s(URL),
+            cli,
+            options,
+            s(&child),
+        ]));
+    }
+    compare(&cases, expected)
+}

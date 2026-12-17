@@ -1,0 +1,13 @@
+import json
+from dataclasses import asdict
+from agiw import fleet_routing_plan as p
+
+for line in sys.stdin:
+    mode, workload, source, prior, evidence, hosted = json.loads(line)
+    workers = {name: p.WorkerEvidence(**value) for name, value in evidence.items()}
+    local = p.RoutePlan.for_local(next(iter(workers)), jev_preanalyzed=prior)
+    try:
+        route = asdict(p.plan(mode, workload, workers, p.HostedEvidence(**hosted), now=100.0, source=source, jev_preanalyzed=prior))
+    except Exception as e:
+        route = [type(e).__name__.upper(), str(e)]
+    print(json.dumps([[worker.eligible(100.0) for worker in workers.values()], asdict(local), route]))
