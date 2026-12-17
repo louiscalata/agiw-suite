@@ -1,4 +1,6 @@
 mod eci_job_support;
+#[path = "eci_jobs/engine.rs"]
+mod engine;
 mod fuzz_support;
 
 use agiw_orchestrator_mcp::civil_time::from_unix_seconds;
@@ -402,10 +404,7 @@ fn progress_mappings_and_pair_sequences() {
             ]),
         ));
     }
-    for (input, expected) in cases.iter().zip(oracle(SCRIPT, &cases)) {
-        let args = array(&array(input)[1]);
-        assert_eq!(view(&args[0], Some(&args[1])), expected, "{input:?}");
-    }
+    engine::compare_views(&cases);
 }
 
 macro_rules! invalid_progress {

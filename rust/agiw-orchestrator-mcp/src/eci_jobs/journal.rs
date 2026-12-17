@@ -299,15 +299,15 @@ fn progress_dict(progress: &Value) -> Value {
             entries.push((key, value));
         }
     }
-    let mut result = Value::Object(Vec::new());
+    let mut result = Vec::with_capacity(entries.len());
     for (key, value) in entries {
         let name = match key {
             Value::String(name) => name,
             _ => json::dumps(&key, json::DUMPS_COMPACT),
         };
-        result.set(&name, value);
+        result.push((name, value));
     }
-    result
+    Value::Object(result)
 }
 
 // eci_jobs.py: def _view(job, progress=None)
