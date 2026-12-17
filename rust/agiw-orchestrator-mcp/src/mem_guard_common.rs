@@ -183,6 +183,10 @@ pub fn py_str(value: Option<&Value>) -> String {
         Some(Value::Bool(true)) => "True".into(),
         Some(Value::Bool(false)) => "False".into(),
         Some(Value::Integer(s) | Value::String(s)) => s.clone(),
+        Some(Value::SurrogateEscape(bytes)) => {
+            use std::os::unix::ffi::OsStrExt;
+            crate::python_str::fsdecode(std::ffi::OsStr::from_bytes(bytes))
+        }
         Some(Value::Float(v)) if v.is_nan() => "nan".into(),
         Some(Value::Float(v)) if v.is_infinite() => v.to_string(),
         Some(Value::Float(v)) => json::float_repr(*v),

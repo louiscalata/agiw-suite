@@ -107,6 +107,7 @@ fn int_of(value: &Value) -> Result<PyInt, PoolRefused> {
         Value::Float(f) if f.is_nan() => Err(PoolRefused("VALUEERROR")),
         Value::Float(f) if f.is_infinite() => Err(PoolRefused("OVERFLOWERROR")),
         Value::Float(f) => Ok(PyInt::from_f64(*f)),
+        Value::SurrogateEscape(_) => Err(PoolRefused("VALUEERROR")),
         Value::String(text) => match int_digits(text) {
             Some((negative, digits)) => Ok(PyInt::from_digits(negative, &digits)),
             None => Err(PoolRefused("VALUEERROR")),

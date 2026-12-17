@@ -5,6 +5,7 @@ pub enum Value {
     Integer(String),
     Float(f64),
     String(String),
+    SurrogateEscape(Vec<u8>),
     Array(Vec<Value>),
     Object(Vec<(String, Value)>),
 }
@@ -94,6 +95,7 @@ impl Value {
             Value::Integer(lexeme) => lexeme != "0",
             Value::Float(f) => *f != 0.0,
             Value::String(s) => !s.is_empty(),
+            Value::SurrogateEscape(bytes) => !bytes.is_empty(),
             Value::Array(items) => !items.is_empty(),
             Value::Object(pairs) => !pairs.is_empty(),
         }
@@ -147,6 +149,7 @@ type ReplacementObserver<'a> = &'a mut dyn FnMut(&str, &[(usize, u32)]);
 
 struct Scanner<'a, 'observer> {
     chars: &'a [char],
+    surrogate_bytes: &'a [char],
     index: usize,
     grammar: Grammar,
     parse_constant: bool,
@@ -320,6 +323,13 @@ impl Scanner<'_, '_> {
                         't' => answer.push('\t'),
                         'u' => match self.unicode_escape() {
                             Some(code) => answer.push(char::from_u32(code).unwrap_or_else(|| {
+                                if (0xdc80..=0xdcff).contains(&code) {
+                                    if let Some(&ch) =
+                                        self.surrogate_bytes.get((code - 0xdc80) as usize)
+                                    {
+                                        return ch;
+                                    }
+                                }
                                 if self.replacements.is_some() {
                                     lone.push((answer.len(), code));
                                 }
@@ -484,12 +494,20 @@ pub(crate) fn decode_with_replacements(
     grammar: Grammar,
     replacements: Option<ReplacementObserver<'_>>,
 ) -> Result<Value, (&'static str, &'static str, usize)> {
-    scan(text, grammar, replacements, false)
+    scan(text, grammar, replacements, false, &[])
+}
+
+// CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
+pub(crate) fn decode_surrogateescape(
+    text: &str,
+    surrogate_bytes: &[char],
+) -> Result<Value, &'static str> {
+    scan(text, LOADS, None, false, surrogate_bytes).map_err(|(code, _, _)| code)
 }
 
 // durable_model_journal.py: def _read_locked(self)
 pub(crate) fn decode_journal(text: &str) -> Result<Value, &'static str> {
-    scan(text, LOADS_UNIQUE_FINITE, None, true).map_err(|(code, _, _)| code)
+    scan(text, LOADS_UNIQUE_FINITE, None, true, &[]).map_err(|(code, _, _)| code)
 }
 
 // CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
@@ -498,10 +516,12 @@ fn scan(
     grammar: Grammar,
     replacements: Option<ReplacementObserver<'_>>,
     parse_constant: bool,
+    surrogate_bytes: &[char],
 ) -> Result<Value, (&'static str, &'static str, usize)> {
     let chars: Vec<char> = text.chars().collect();
     let mut scanner = Scanner {
         chars: &chars,
+        surrogate_bytes,
         index: 0,
         grammar,
         parse_constant,
@@ -688,6 +708,12 @@ pub fn float_repr(number: f64) -> String {
 // CPython 3.13, Lib/json/encoder.py: def py_encode_basestring_ascii(s)
 pub fn encode_basestring_ascii(text: &str, out: &mut String) {
     out.push('"');
+    encode_chars(text, out);
+    out.push('"');
+}
+
+// CPython 3.13, Lib/json/encoder.py: def py_encode_basestring_ascii(s)
+fn encode_chars(text: &str, out: &mut String) {
     for c in text.chars() {
         match c {
             '"' => out.push_str("\\\""),
@@ -706,7 +732,6 @@ pub fn encode_basestring_ascii(text: &str, out: &mut String) {
             }
         }
     }
-    out.push('"');
 }
 
 // CPython 3.13, Lib/json/encoder.py: def _make_iterencode(...) _iterencode(o, _current_indent_level)
@@ -724,6 +749,17 @@ fn encode(value: &Value, options: Dumps, level: usize, out: &mut String) {
         Value::Integer(lexeme) => out.push_str(lexeme),
         Value::Float(number) => out.push_str(&float_repr(*number)),
         Value::String(text) => encode_basestring_ascii(text, out),
+        Value::SurrogateEscape(bytes) => {
+            use std::fmt::Write;
+            out.push('"');
+            for chunk in bytes.utf8_chunks() {
+                encode_chars(chunk.valid(), out);
+                for byte in chunk.invalid() {
+                    write!(out, "\\udc{byte:02x}").expect("write to string");
+                }
+            }
+            out.push('"');
+        }
         Value::Array(items) if items.is_empty() => out.push_str("[]"),
         Value::Object(pairs) if pairs.is_empty() => out.push_str("{}"),
         Value::Array(items) => {

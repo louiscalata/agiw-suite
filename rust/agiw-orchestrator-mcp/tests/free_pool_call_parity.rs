@@ -412,7 +412,7 @@ impl f::Runtime for Transport<'_> {
     fn credentials(&self, _: &Json) -> f::Credentials<'_> {
         f::Credentials {
             free_key: if at(self.c, "availability").truthy() {
-                "fixture"
+                self.c.get("sample").map_or("fixture", text)
             } else {
                 ""
             },
@@ -561,6 +561,81 @@ const REPLIES: [&str; 10] = [
 ];
 
 #[test]
+// free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+fn post_validates_headers_before_send() {
+    let mut cases = Vec::new();
+    let fixture = |project, org| {
+        Json::object(vec![
+            ("op", s("headers")),
+            ("availability", Bool(true)),
+            ("status", int(200)),
+            ("answer", s("{}")),
+            (
+                "machine",
+                Json::object(vec![("openai_project", project), ("openai_org", org)]),
+            ),
+        ])
+    };
+    let values = [
+        "",
+        "ok",
+        "öÿ",
+        "\n",
+        "\r",
+        "\r\n",
+        "a\rb",
+        "a\nb",
+        "a\r\nb",
+        "\r x",
+        "a\n b",
+        "a\r\n\tb",
+        "\n\rx",
+        "'\t\\\n",
+        "'\"\r\0é",
+        "ñ\nπ",
+        "a☃",
+        "é💡",
+        "åπ♫\r",
+        "αéβ",
+        "\u{80}\u{ad}\u{ff}\n",
+    ];
+    for value in values {
+        cases.push(fixture(s(value), Null));
+        cases.push(fixture(Null, s(value)));
+    }
+    cases.push(fixture(s("one\r"), s("twoπ")));
+    cases.push(fixture(s("oneπ"), s("two\r")));
+    cases.push(fixture(int(5), Bool(true)));
+    for sample in ["a\rb", "a\nb", "a\r\nb", "éπ", "a💡b"] {
+        let mut case = fixture(s("project\n"), s("orgπ"));
+        case.set("sample", s(sample));
+        cases.push(case);
+    }
+    let (mut seed, count) = l18::fuzz();
+    for _ in 0..count {
+        let mut random = || values[l18::next(&mut seed) as usize % values.len()];
+        let project = format!("{}{}", random(), random());
+        cases.push(fixture(s(&project), s(random())));
+    }
+    compare(cases, |c| {
+        let mut rt = Transport {
+            c,
+            trace: Vec::new(),
+        };
+        let posted = result(f::post(
+            at(c, "machine"),
+            "a",
+            "sample",
+            500,
+            120.0,
+            &Null,
+            &mut rt,
+        ));
+        Array(vec![posted, Array(rt.trace)])
+    });
+}
+
+#[test]
 // free_pool_call.py: def main(argv=None)
 fn command_and_receipts() {
     let tmp = Temp(urandom::mkdtemp("pool-cli-"));
@@ -698,6 +773,29 @@ fn command_and_receipts() {
         c.set("status", int(statuses[rand(statuses.len())]));
         c.set("answer", s(REPLIES[rand(REPLIES.len())]));
         c.set("availability", Bool(ix < statuses.len() || rand(10) != 0));
+        cases.push(c);
+    }
+    for value in ["project\r\nbad", "projectπ"] {
+        let mut c = fixture(
+            &tmp,
+            cases.len(),
+            "cli",
+            &[
+                "--model",
+                "a",
+                "--prompt",
+                "sample",
+                "--source",
+                "spec",
+                "--lane",
+                "test",
+                "--project",
+                "agiw-suite",
+            ],
+        );
+        let mut machine = parse(MACHINE);
+        machine.set("openai_project", s(value));
+        c.set("machine", s(&f::write(&machine)));
         cases.push(c);
     }
     compare(cases, cli)
@@ -840,6 +938,90 @@ fn ledgers_and_configuration() {
         cases.push(c);
     }
     compare(cases, state)
+}
+
+#[test]
+// free_pool_call.py: def usage_today(cfg, machine, day=None)
+fn nan_reservation_ids_cancel() {
+    let tmp = Temp(urandom::mkdtemp("pool-nan-"));
+    let cfg = parse(CONFIG);
+    let dir = s(tmp.0.to_str().unwrap());
+    let case = Json::object(vec![
+        ("op", s("usage")),
+        ("cfg", cfg.clone()),
+        ("dir", dir.clone()),
+    ]);
+    let machine = Json::object(vec![("receipts_dir", dir)]);
+    let reserved = r#"{"utc_day":"2024-01-01","kind":"reservation","response_id":"held","reservation_id":NaN,"est_tokens":200,"model":"a"}"#;
+    let settled = r#"{"utc_day":"2024-01-01","response_id":"paid","reservation_id":NaN,"tokens":10,"model":"a"}"#;
+    for (own, credit) in [
+        ([reserved, settled].join("\n"), ""),
+        ([settled, reserved].join("\n"), ""),
+        (reserved.to_owned(), settled),
+    ] {
+        fs::write(tmp.0.join(f::LEDGER_NAME), own).unwrap();
+        fs::write(tmp.0.join(f::CREDIT_LEDGER_NAME), credit).unwrap();
+        let actual = usage(&cfg, &machine);
+        assert_eq!(actual, ok(parse(r#"[{"official_1M":10},{}]"#)));
+        assert_eq!(oracle(SCRIPT, std::slice::from_ref(&case)), [actual]);
+    }
+}
+
+#[test]
+// free_pool_call.py: def usage_today(cfg, machine, day=None)
+fn ledger_errors_follow_row_order() {
+    let tmp = Temp(urandom::mkdtemp("pool-order-"));
+    let cfg = parse(CONFIG);
+    let list = r#"{"utc_day":"2024-01-01","reservation_id":[1],"response_id":{"x":1}}"#;
+    let dict = r#"{"utc_day":"2024-01-01","response_id":{"x":1}}"#;
+    let concat = r#"{"utc_day":"2024-01-01","kind":"reservation","response_id":1}"#;
+    let number = r#"{"utc_day":"2024-01-01","response_id":1}"#;
+    let duplicate = r#"{"utc_day":"2024-01-01","response_id":1,"tokens":Infinity}"#;
+    let mut rows = vec![
+        vec![list, concat],
+        vec![dict, concat],
+        vec![concat, list],
+        vec![number, dict],
+        vec![number, duplicate, concat],
+        vec![duplicate, number, list],
+        vec![duplicate, concat],
+    ];
+    let (mut seed, count) = l18::fuzz();
+    let choices = [list, dict, concat, number, duplicate];
+    for _ in 0..count {
+        let mut pick = || choices[l18::next(&mut seed) as usize % choices.len()];
+        rows.push(vec![pick(), pick(), pick(), concat]);
+    }
+    let cases: Vec<_> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, rows)| {
+            let dir = tmp.0.join(i.to_string());
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join(f::LEDGER_NAME), rows.join("\n")).unwrap();
+            if i % 2 == 0 {
+                fs::write(dir.join(f::CREDIT_LEDGER_NAME), [0xff]).unwrap();
+            }
+            Json::object(vec![
+                ("op", s("usage")),
+                ("cfg", cfg.clone()),
+                ("dir", s(dir.to_str().unwrap())),
+            ])
+        })
+        .collect();
+    compare(cases, |case| {
+        let machine = Json::object(vec![("receipts_dir", at(case, "dir").clone())]);
+        let failure =
+            std::thread::scope(|scope| scope.spawn(|| f::usage_today(&cfg, &machine, DAY)).join())
+                .expect_err("invalid ledger must panic");
+        let error = failure
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| failure.downcast_ref::<&str>().copied())
+            .unwrap();
+        let (code, message) = error.split_once(": ").unwrap();
+        Array(vec![Array(vec![s(code), s(message)]), s(""), s("")])
+    });
 }
 
 #[test]

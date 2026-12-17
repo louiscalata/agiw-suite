@@ -66,7 +66,7 @@ pub(crate) fn type_name(value: &Value) -> &'static str {
         Value::Bool(_) => "bool",
         Value::Integer(_) => "int",
         Float(_) => "float",
-        Value::String(_) => "str",
+        Value::String(_) | Value::SurrogateEscape(_) => "str",
         Array(_) => "list",
         Object(_) => "dict",
     }

@@ -1,5 +1,6 @@
 import contextlib
 import datetime
+import http.client
 import io
 import json
 import os
@@ -56,6 +57,10 @@ def logic(c):
         ]
 
 def fake_send(request, timeout):
+    conn = http.client.HTTPConnection("fixture.invalid")
+    conn.putrequest(request.get_method(), request.selector)
+    for name, value in request.header_items():
+        conn.putheader(name, value)
     assert request.get_header("Authorization") == "Bearer fixture"
     trace.append([request.get_method(),request.full_url,request.data.decode(),timeout,request.get_header("Openai-project"),request.get_header("Openai-organization")])
     payload = io.BytesIO(c["answer"].encode())
@@ -68,6 +73,10 @@ def fake_send(request, timeout):
     if c["status"] != 200:
         raise urllib.error.HTTPError("fixture", c["status"], "", {}, payload)
     return payload
+
+def headers(c):
+    with patch.object(f, "_urlopen", fake_send), patch.object(f, "load_api_key", return_value=c.get("sample", "fixture")):
+        return [result(f.post, c["machine"], "a", "sample", 500, 120.0), trace]
 
 def cli(c):
     directory = Path(c["dir"])
@@ -164,4 +173,4 @@ def credentials(c):
 for line in sys.stdin:
     c = json.loads(line)
     trace = []
-    print(json.dumps({"usage":usage,"logic":logic,"cli":cli,"call":cli,"private":private,"files":files,"credentials":credentials}[c["op"]](c),sort_keys=True))
+    print(json.dumps({"usage":usage,"headers":headers,"logic":logic,"cli":cli,"call":cli,"private":private,"files":files,"credentials":credentials}[c["op"]](c),sort_keys=True))

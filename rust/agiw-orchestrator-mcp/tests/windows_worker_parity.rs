@@ -8,8 +8,10 @@ use agiw_orchestrator_mcp::windows_worker::{
 use agiw_orchestrator_mcp::{fleet, fleet_jev, urandom};
 use std::fs;
 use std::io::{self, Cursor, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, Weak};
 use std::thread;
@@ -199,6 +201,9 @@ fn http(worker: Worker, case: &J, services: &Fake) -> J {
         )
         .unwrap(),
     );
+    if let Some(J::Array(requests)) = case.get("requests") {
+        return J::Array(requests.iter().map(|r| connection(&handler, r)).collect());
+    }
     if flag(case, "wire") {
         return wire_request(&handler, case);
     }
@@ -223,6 +228,38 @@ fn http(worker: Worker, case: &J, services: &Fake) -> J {
     let mut report = response_fields(&bytes, Some(response.code));
     report.push(J::integer(input.position().into()));
     J::Array(report)
+}
+
+// CPython 3.13, Lib/socketserver.py: def process_request_thread(self, request, client_address)
+fn connection(handler: &Handler, request: &J) -> J {
+    let J::String(raw) = request else {
+        panic!("HTTP request")
+    };
+    let (mut client, stream) = UnixStream::pair().unwrap();
+    client.write_all(raw.as_bytes()).unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
+    let socket = TcpStream::from(OwnedFd::from(stream.try_clone().unwrap()));
+    let result = worker::Server::serve_request(socket, handler);
+    let timeout = stream.read_timeout().unwrap();
+    assert_eq!(stream.write_timeout().unwrap(), timeout);
+    drop(stream);
+    let mut bytes = vec![];
+    client.read_to_end(&mut bytes).unwrap();
+    J::Array(vec![
+        J::Array(
+            result
+                .err()
+                .into_iter()
+                .map(|e| J::String(e.to_string()))
+                .collect(),
+        ),
+        timeout.map_or(J::Null, |d| J::Float(d.as_secs_f64())),
+        if bytes.is_empty() {
+            J::Null
+        } else {
+            J::Array(response_fields(&bytes, None))
+        },
+    ])
 }
 
 // windows_worker.py: def _send(self, code, payload)
@@ -303,22 +340,12 @@ fn job(case: &J) -> Result<J, FleetError> {
     }
     let request = case.get("job").unwrap();
     if flag(case, "publication_error") {
-        let panic = thread::scope(|scope| {
-            scope
-                .spawn(|| worker.run_job(request))
-                .join()
-                .expect_err("receipt publication must panic")
-        });
-        let (code, message) = panic
-            .downcast_ref::<String>()
-            .expect("panic message")
-            .split_once(": ")
-            .unwrap();
         return Ok(J::Array(vec![
-            J::object(vec![
-                ("code", J::string(code)),
-                ("message", J::string(message)),
-            ]),
+            raised(
+                worker
+                    .run_job(request)
+                    .expect_err("receipt publication must fail"),
+            ),
             worker.ready(),
             worker.run_job(request).unwrap_or_else(raised),
         ]));
@@ -749,6 +776,65 @@ fn post_cases(dir: &Path, buffered: bool) -> [J; 2] {
 fn buffered_post_and_reject() {
     let temp = l18::Temp(urandom::mkdtemp("worker-request-"));
     compare(&post_cases(&temp.0, true));
+}
+
+#[test]
+// windows_worker.py: def do_POST(self)
+fn receipt_failure_closes_only_the_request() {
+    let temp = l18::Temp(urandom::mkdtemp("worker-failure-"));
+    let blocked = temp.0.join("not-a-directory");
+    fs::write(&blocked, b"").unwrap();
+    let (mut seed, count) = l18::fuzz();
+    let mut cases = vec![];
+    for i in 0..=count {
+        let mut case = fixture(&blocked);
+        let mut job = sample_job();
+        if i != 0 {
+            let value = l18::next(&mut seed);
+            job.set("job_id", J::String(format!("job-{value}")));
+            job.set("program", J::string(worker::PROGRAMS[value as usize % 3]));
+            if value & 1 != 0 {
+                case.set("reply", J::string("raise"));
+            }
+            if value & 2 != 0 {
+                case.set("dir", J::string(blocked.join("nested").to_str().unwrap()));
+            }
+        }
+        let body = json::dumps(&job, json::DUMPS_COMPACT);
+        let post = J::String(format!(
+            "POST /v1/jobs HTTP/1.1\r\nAuthorization: Bearer z\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ));
+        let ready = J::string("GET /v1/ready HTTP/1.1\r\nAuthorization: Bearer z\r\n\r\n");
+        case.set("op", J::string("http"));
+        case.set("requests", J::Array(vec![post.clone(), ready, post]));
+        cases.push(case);
+    }
+    compare(&cases);
+}
+
+#[test]
+// windows_worker.py: def _reject(self, code, payload)
+fn rejection_times_out_reads_and_writes() {
+    let temp = l18::Temp(urandom::mkdtemp("worker-timeout-"));
+    let mut case = fixture(&temp.0);
+    case.set("op", J::string("http"));
+    let mut requests = vec![
+        J::string("POST /v1/jobs HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc"),
+        J::string("POST /other HTTP/1.1\r\nAuthorization: Bearer z\r\n\r\n"),
+        J::string("POST /v1/jobs HTTP/1.1\r\nAuthorization: Bearer z\r\nContent-Length: x\r\n\r\n"),
+        J::string("POST /v1/jobs HTTP/1.1\r\nAuthorization: Bearer z\r\nContent-Length: 0\r\n\r\n"),
+    ];
+    let (mut seed, count) = l18::fuzz();
+    for _ in 0..count {
+        let length = l18::next(&mut seed) as usize % (worker::BODY_LIMIT * 2);
+        let body = "x".repeat(length.min(64));
+        requests.push(J::String(format!(
+            "POST /v1/jobs HTTP/1.1\r\nContent-Length: {length}\r\n\r\n{body}"
+        )));
+    }
+    case.set("requests", J::Array(requests));
+    compare(&[case]);
 }
 
 #[test]

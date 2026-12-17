@@ -384,7 +384,7 @@ fn measured_value(value: &Value) -> std::result::Result<f64, python_sum::FloatEr
     let message = match value {
         Value::Float(_) | Value::Integer(_) => return fast::values::number(value),
         Value::Bool(v) => return Ok(f64::from(*v)),
-        Value::String(_) => "must be real number, not str",
+        Value::String(_) | Value::SurrogateEscape(_) => "must be real number, not str",
         Value::Array(_) => "must be real number, not list",
         Value::Object(_) => "must be real number, not dict",
         Value::Null => unreachable!(),

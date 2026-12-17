@@ -1,6 +1,82 @@
 pub mod l18;
 use agiw_orchestrator_mcp::fleet_windows_admission::{assess, bind_evidence, evidence_problem};
-use agiw_orchestrator_mcp::json::Value as V;
+use agiw_orchestrator_mcp::json::{self, Value as V};
+use agiw_orchestrator_mcp::{process, urandom};
+use std::time::Duration;
+
+#[test]
+// fleet_windows_admission.py: def BoundEvidence.__init__(self, transport_bound, share_present, observed_at, served_model, model_verified, reservation_valid, reservation_job, reservation_model, reservation_expires_at)
+fn unknown_evidence_keywords() {
+    const INPUT: &str = "AGIW_BOUND_PROOF";
+    if let Ok(input) = std::env::var(INPUT) {
+        let json::Parsed::Value(proof) = json::loads(&input, json::LOADS) else {
+            panic!("invalid proof")
+        };
+        bind_evidence(&proof);
+        return;
+    }
+    let (mut seed, n) = l18::fuzz();
+    let mut cases = vec![
+        V::object(vec![("unknown", V::Null)]),
+        V::object(vec![("self", V::Null), ("bad", V::Null)]),
+        V::object(vec![("z", V::Null), ("a", V::Null), ("self", V::Null)]),
+        V::object(vec![
+            ("share_present", V::Bool(true)),
+            ("share_presen", V::Null),
+        ]),
+        V::object(vec![("reservaTion", V::Null)]),
+        V::object(vec![("sélf", V::Null)]),
+        V::object(vec![("se🦆lf", V::Null)]),
+        V::object(vec![("'\n\0", V::Null)]),
+    ];
+    for _ in 0..n {
+        let names = [
+            "observed_at",
+            "reservation_job",
+            "reservation_model",
+            "model_verified",
+        ];
+        let mut name = names[l18::next(&mut seed) as usize % names.len()].to_owned();
+        let index = l18::next(&mut seed) as usize % (name.len() + 1);
+        let extras = ["X", "é", "_", "💛", "extra", "xyzxyzxyz"];
+        name.insert_str(index, extras[l18::next(&mut seed) as usize % extras.len()]);
+        cases.push(V::object(vec![(&name, V::Null)]));
+    }
+    let oracle = l18::oracle(
+        include_str!("fleet_windows_admission_bind.pyfragment"),
+        &cases,
+    );
+    let dir = l18::Temp(urandom::mkdtemp("agiw-binding-"));
+    let runner = std::env::current_exe().expect("test binary");
+    for (case, expected) in cases.iter().zip(oracle) {
+        let V::String(message) = expected else {
+            panic!("Python accepted {case:?}")
+        };
+        let result = process::run(
+            &[
+                runner.to_str().expect("test path").into(),
+                "--exact".into(),
+                "unknown_evidence_keywords".into(),
+                "--nocapture".into(),
+            ],
+            Some(&dir.0),
+            &[
+                ("HOME".into(), dir.0.to_str().expect("temp path").into()),
+                (INPUT.into(), json::dumps(case, json::DUMPS_COMPACT)),
+                ("RUST_BACKTRACE".into(), "0".into()),
+            ],
+            Duration::from_secs(5),
+        );
+        let process::Outcome::Exited { code, stderr, .. } = result else {
+            panic!("runner failed: {result:?}")
+        };
+        assert_eq!(code, Some(101), "{case:?}");
+        assert!(
+            stderr.contains(&format!("\n{message}\n")),
+            "{message:?} vs {stderr:?}"
+        );
+    }
+}
 
 #[test]
 // fleet_windows_admission.py: def assess(status, evidence, *, requested_model, job_id, lane, now)

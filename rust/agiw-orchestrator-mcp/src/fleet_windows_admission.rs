@@ -3,6 +3,19 @@ use crate::fleet_state::text;
 use crate::json::Value;
 use crate::mem_guard_common::{int_in, number as numeric};
 
+const EVIDENCE_PARAMETERS: [&str; 10] = [
+    "self",
+    "transport_bound",
+    "share_present",
+    "observed_at",
+    "served_model",
+    "model_verified",
+    "reservation_valid",
+    "reservation_job",
+    "reservation_model",
+    "reservation_expires_at",
+];
+
 pub struct BoundEvidence<'a> {
     share_present: bool,
     transport_bound: bool,
@@ -13,11 +26,54 @@ pub struct BoundEvidence<'a> {
     reservation_expires_at: Option<f64>,
 }
 
+// CPython 3.13, Lib/traceback.py: def _levenshtein_distance(a, b, max_cost)
+fn keyword_distance(name: &str, parameter: &str) -> Option<usize> {
+    let limit = (name.len() + parameter.len() + 3) / 3;
+    if name.len().abs_diff(parameter.len()) * 2 > limit {
+        return None;
+    }
+    let mut row: Vec<_> = (0..=parameter.len()).map(|n| n * 2).collect();
+    for a in name.bytes() {
+        let mut diagonal = row[0];
+        row[0] += 2;
+        for (i, b) in parameter.bytes().enumerate() {
+            let cost = if a == b {
+                0
+            } else if a.eq_ignore_ascii_case(&b) {
+                1
+            } else {
+                2
+            };
+            let distance = (diagonal + cost).min(row[i].min(row[i + 1]) + 2);
+            diagonal = row[i + 1];
+            row[i + 1] = distance;
+        }
+    }
+    let distance = row[parameter.len()];
+    (distance <= limit).then_some(distance)
+}
+
 // fleet_windows_admission.py: def BoundEvidence.__init__(self, transport_bound, share_present, observed_at, served_model, model_verified, reservation_valid, reservation_job, reservation_model, reservation_expires_at)
 pub fn bind_evidence(fields: &Value) -> Option<BoundEvidence<'_>> {
-    let Value::Object(_) = fields else {
+    let Value::Object(entries) = fields else {
         return None;
     };
+    for (name, _) in entries {
+        assert!(
+            name != "self",
+            "TypeError: BoundEvidence.__init__() got multiple values for argument 'self'"
+        );
+        if !EVIDENCE_PARAMETERS.contains(&name.as_str()) {
+            let hint = EVIDENCE_PARAMETERS
+                .iter()
+                .filter_map(|param| keyword_distance(name, param).map(|cost| (param, cost)))
+                .min_by_key(|(_, cost)| *cost)
+                .map_or_else(String::new, |(param, _)| {
+                    format!(". Did you mean '{param}'?")
+                });
+            panic!("TypeError: BoundEvidence.__init__() got an unexpected keyword argument '{name}'{hint}");
+        }
+    }
     let verified = |name| fields.get(name) == Some(&Value::Bool(true));
     Some(BoundEvidence {
         share_present: verified("share_present"),

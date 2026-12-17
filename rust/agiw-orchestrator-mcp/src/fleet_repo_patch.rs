@@ -7,7 +7,6 @@ use crate::{free_pool_lane, posix_path, process, python_casefold, urandom, url_s
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -223,15 +222,38 @@ pub fn bound_plan(plan: &str) -> String {
     }
 }
 
-pub type Analyzer<'a> = dyn FnMut(&str) -> Result<V, &'static str> + 'a;
+pub type Analyzer<'a, T = str> = dyn FnMut(&T) -> Result<V, &'static str> + 'a;
 
 // fleet_repo_patch.py: def _analyze(analyzer, text, phase, field)
-pub fn analyze(analyzer: Option<&mut Analyzer<'_>>, input: &str, phase: &str, key: &str) -> V {
-    let size = input.chars().count();
+pub fn analyze(mut analyzer: Option<&mut Analyzer<'_>>, input: &str, phase: &str, key: &str) -> V {
+    let enabled = analyzer.is_some();
+    let mut invoke = |points: &[u32]| {
+        let value: String = points
+            .iter()
+            .map(|&c| char::from_u32(c).expect("UTF-8"))
+            .collect();
+        analyzer.as_deref_mut().expect("analyzer")(&value)
+    };
+    analyze_bytes(enabled.then_some(&mut invoke), input.as_bytes(), phase, key)
+}
+
+// fleet_repo_patch.py: def _analyze(analyzer, text, phase, field)
+fn analyze_bytes(
+    analyzer: Option<&mut Analyzer<'_, [u32]>>,
+    input: &[u8],
+    phase: &str,
+    key: &str,
+) -> V {
+    let mut points = Vec::with_capacity(input.len());
+    for chunk in input.utf8_chunks() {
+        points.extend(chunk.valid().chars().map(u32::from));
+        points.extend(chunk.invalid().iter().map(|&b| 0xdc00 + u32::from(b)));
+    }
+    let size = points.len();
     let out = V::object(vec![
         ("truncated", V::Bool(size > 12000)),
         ("inputChars", number(size)),
-        ("inputSha256", V::String(hexdigest(input.as_bytes()))),
+        ("inputSha256", V::String(hexdigest(input))),
     ]);
     let unavailable = |code: &str, stage: &str| {
         let mut result = V::object(vec![
@@ -245,18 +267,10 @@ pub fn analyze(analyzer: Option<&mut Analyzer<'_>>, input: &str, phase: &str, ke
     let Some(analyzer) = analyzer else {
         return unavailable("JEV_UNAVAILABLE", "no_analyzer");
     };
-    let clipped;
-    let input = if size > 12000 {
-        clipped = input
-            .chars()
-            .take(6000)
-            .chain(input.chars().skip(size - 6000))
-            .collect::<String>();
-        &clipped
-    } else {
-        input
-    };
-    let result = match analyzer(input) {
+    if size > 12000 {
+        points.drain(6000..size - 6000);
+    }
+    let result = match analyzer(&points) {
         Ok(v) => v,
         Err("TIMEOUTERROR" | "TIMEOUTEXPIRED") => return unavailable("JEV_TIMEOUT", phase),
         Err(_) => return unavailable("JEV_ANALYZER_ERROR", phase),
@@ -378,8 +392,13 @@ pub fn clean_edit_text(input: &V) -> Result<String, EditRefused> {
 
 // fleet_repo_patch.py: def _legacy_json_files(text)
 pub fn legacy_json_files(input: &V) -> Result<Option<V>, EditRefused> {
+    legacy_files(input, &[])
+}
+
+// fleet_repo_patch.py: def _legacy_json_files(text)
+fn legacy_files(input: &V, surrogate_bytes: &[char]) -> Result<Option<V>, EditRefused> {
     let clean = clean_edit_text(input)?;
-    let json::Parsed::Value(data) = json::loads(&clean, json::LOADS) else {
+    let Ok(data) = json::decode_surrogateescape(&clean, surrogate_bytes) else {
         return Ok(None);
     };
     if let Some(files @ V::Object(_)) = data.get("files") {
@@ -1039,7 +1058,7 @@ pub struct PatchRequest<'a> {
 #[derive(Default)]
 pub struct Diagnostics {
     pub last: Option<V>,
-    pub last_output_excerpt: Option<String>,
+    pub last_output_excerpt: Option<V>,
 }
 
 #[derive(Debug)]
@@ -1048,7 +1067,7 @@ pub enum PatchError {
     Exception,
 }
 
-pub type FileChanges = Vec<(String, Option<Vec<u8>>)>;
+pub type FileChanges = Vec<(String, V)>;
 pub type Patcher<'a> =
     dyn FnMut(PatchRequest<'_>, &mut Diagnostics) -> Result<FileChanges, PatchError> + 'a;
 
@@ -1069,7 +1088,12 @@ pub struct Chat<'a> {
 }
 
 // fleet_repo_patch.py: def _chat_reply(opener, endpoint, prompt, timeout, last)
-fn chat_reply(chat: &mut Chat<'_>, prompt: &V, last: &mut V) -> Result<(String, V), &'static str> {
+fn chat_reply(
+    chat: &mut Chat<'_>,
+    prompt: &V,
+    last: &mut V,
+    request: &PatchRequest<'_>,
+) -> Result<(String, V, Surrogates), &'static str> {
     let body = json::dumps(
         prompt,
         json::Dumps {
@@ -1090,11 +1114,12 @@ fn chat_reply(chat: &mut Chat<'_>, prompt: &V, last: &mut V) -> Result<(String, 
             return Err("PATCH_OUTPUT_INVALID");
         }
     };
-    let decode = || {
+    let decode = |markers: &[char]| {
         if raw.len() > 1024 * 1024 {
             return None;
         }
-        let envelope = json::decode(std::str::from_utf8(&raw).ok()?, json::LOADS).ok()?;
+        let envelope =
+            json::decode_surrogateescape(std::str::from_utf8(&raw).ok()?, markers).ok()?;
         let V::Array(choices) = envelope.get("choices")? else {
             return None;
         };
@@ -1103,28 +1128,34 @@ fn chat_reply(chat: &mut Chat<'_>, prompt: &V, last: &mut V) -> Result<(String, 
         let finish = text(field(choice, "finish_reason")).map_or(V::Null, V::string);
         Some((content.to_owned(), finish))
     };
-    decode().ok_or_else(|| {
+    let (content, finish) = decode(&[]).ok_or_else(|| {
         last.set("error", V::string("BAD_ENVELOPE"));
         "PATCH_OUTPUT_INVALID"
-    })
+    })?;
+    let escapes = Surrogates::for_chat(request, &content);
+    let content = if content.contains(char::REPLACEMENT_CHARACTER) {
+        decode(&escapes.0).expect("valid envelope").0
+    } else {
+        content
+    };
+    Ok((content, finish, escapes))
 }
 
 // fleet_repo_patch.py: def attempt(messages)
 fn attempt(
-    files: &V,
-    allowlist: &[String],
+    request: &PatchRequest<'_>,
     content: &V,
+    escapes: &Surrogates,
     last: &mut V,
     noop: &mut Vec<String>,
 ) -> Result<V, EditRefused> {
-    if let Some(V::Object(items)) = legacy_json_files(content)? {
+    let allowlist = request.allowlist;
+    let files = &escapes.files(request.files);
+    let legacy = legacy_files(content, &escapes.0)?;
+    if let Some(V::Object(items)) = legacy {
         let mut out = V::Object(vec![]);
         for (path, value) in &items {
-            let mut new = match_line_endings(field(files, path), value);
-            if let V::String(body) = &mut new {
-                *body = decode_bytes(body.as_bytes());
-            }
-            out.set(path, new);
+            out.set(path, match_line_endings(field(files, path), value));
         }
         last.set("format", V::string("json-files"));
         last.set("edits", number(items.len()));
@@ -1139,17 +1170,7 @@ fn attempt(
             reason: Some(reason),
         });
     }
-    let escaped: Vec<_> = edits
-        .iter()
-        .map(|(path, search, replace)| {
-            (
-                path.clone(),
-                decode_bytes(search.as_bytes()),
-                decode_bytes(replace.as_bytes()),
-            )
-        })
-        .collect();
-    let out = apply_edits(files, &escaped, allowlist)?;
+    let out = apply_edits(files, &edits, allowlist)?;
     let count = noop_edit_count(files, &edits, &out);
     for (_, search, replace) in &edits {
         if normalize_edit_text(search) == normalize_edit_text(replace) {
@@ -1170,7 +1191,8 @@ fn ask(
     messages: &[V],
     tokens: usize,
     last: &mut V,
-) -> Result<(String, V), &'static str> {
+    request: &PatchRequest<'_>,
+) -> Result<(String, V, Surrogates), &'static str> {
     let mut prompt = V::object(vec![
         ("model", V::string(chat.model)),
         ("temperature", number(0)),
@@ -1185,7 +1207,7 @@ fn ask(
         prompt.set("reasoning_format", V::string("none"));
         prompt.set("reasoning_effort", V::string("none"));
     }
-    chat_reply(chat, &prompt, last)
+    chat_reply(chat, &prompt, last, request)
 }
 
 // fleet_repo_patch.py: def chat_patcher(model_endpoint, model, timeout, *, max_tokens=None, disable_thinking=False)
@@ -1209,21 +1231,9 @@ fn patch_chat(
     request: PatchRequest<'_>,
     diagnostics: &mut Diagnostics,
 ) -> Result<FileChanges, &'static str> {
-    let files = V::Object(
-        request
-            .files
-            .iter()
-            .map(|(path, data)| (path.clone(), V::String(decode_bytes(data))))
-            .collect(),
-    );
-    let visible = V::Object(
-        request
-            .files
-            .iter()
-            .map(|(path, data)| (path.clone(), V::String(display_bytes(data))))
-            .collect(),
-    );
-    let prompt = user_prompt(&visible, request.task, request.allowlist, request.analysis);
+    let escapes = Surrogates::for_chat(&request, "");
+    let files = escapes.files(request.files);
+    let prompt = user_prompt(&files, request.task, request.allowlist, request.analysis);
     let tokens = chat.max_tokens.map_or_else(
         || estimate_max_tokens(request.task, prompt.visible),
         |n| {
@@ -1253,19 +1263,15 @@ fn patch_chat(
     if prompt.excerpts.truthy() {
         last.set("excerpts", prompt.excerpts);
     }
-    let message = |role: &str, content: &str| {
-        V::object(vec![
-            ("role", V::string(role)),
-            ("content", V::string(content)),
-        ])
-    };
+    let message =
+        |role: &str, content: V| V::object(vec![("role", V::string(role)), ("content", content)]);
     let mut messages = vec![
-        message("system", SYSTEM_PROMPT),
-        message("user", &prompt.user),
+        message("system", V::string(SYSTEM_PROMPT)),
+        message("user", escapes.restore(prompt.user)),
     ];
     for retry in [false, true] {
-        let (content, finish) = ask(chat, &messages, tokens, last)?;
-        let excerpt = pilot::sanitize_text(&content, 2048);
+        let (content, finish, escapes) = ask(chat, &messages, tokens, last, &request)?;
+        let excerpt = pilot::sanitize_text(&content, 2048).map(|value| escapes.restore(value));
         diagnostics.last_output_excerpt = excerpt.clone();
         let chars = number(content.chars().count());
         last.set("finishReason", finish.clone());
@@ -1273,14 +1279,8 @@ fn patch_chat(
         last.set("outputExcerpt", V::Null);
         last.set("noopEdits", number(0));
         let mut noop = vec![];
-        let result = attempt(
-            &files,
-            request.allowlist,
-            &V::String(content),
-            last,
-            &mut noop,
-        );
-        let excerpt = excerpt.map_or(V::Null, V::String);
+        let result = attempt(&request, &V::String(content), &escapes, last, &mut noop);
+        let excerpt = excerpt.unwrap_or(V::Null);
         let waste = match &result {
             Err(error) => {
                 last.set("error", error.reason.map_or(V::Null, V::string));
@@ -1312,26 +1312,21 @@ fn patch_chat(
             if paths.is_empty() {
                 paths.extend(request.files.iter().map(|(p, _)| p.clone()));
             }
-            messages.push(message("user", &retry_note(waste, &paths, &noop)));
+            messages.push(message(
+                "user",
+                escapes.restore(retry_note(waste, &paths, &noop)),
+            ));
             continue;
         }
-        let V::Object(items) = result.map_err(|e| e.code)? else {
+        let V::Object(mut items) = result.map_err(|e| e.code)? else {
             return Err("PATCH_OUTPUT_INVALID");
         };
-        return items
-            .into_iter()
-            .map(|(path, value)| {
-                if !request.allowlist.contains(&path) {
-                    return Err("ALLOWLIST_VIOLATION");
-                }
-                let bytes = match value {
-                    V::Null => None,
-                    V::String(body) => Some(encode_bytes(&body)),
-                    _ => return Err("PATCH_OUTPUT_INVALID"),
-                };
-                Ok((path, bytes))
-            })
-            .collect();
+        for (_, value) in &mut items {
+            if let V::String(body) = value {
+                *value = escapes.restore(std::mem::take(body));
+            }
+        }
+        return Ok(items);
     }
     unreachable!()
 }
@@ -1422,8 +1417,8 @@ pub struct Execution<'a> {
     pub git: &'a mut Git<'a>,
     pub tmp_root: &'a Path,
     pub allow_local_source: bool,
-    pub jev_pre: Option<&'a mut Analyzer<'a>>,
-    pub jev_post: Option<&'a mut Analyzer<'a>>,
+    pub jev_pre: Option<&'a mut Analyzer<'a, [u32]>>,
+    pub jev_post: Option<&'a mut Analyzer<'a, [u32]>>,
 }
 
 #[derive(Debug)]
@@ -1431,7 +1426,7 @@ pub struct DiffRefused {
     pub code: &'static str,
     pub diff_bytes: usize,
     pub changed_lines: usize,
-    pub excerpt: Option<String>,
+    pub excerpt: Option<V>,
 }
 
 impl DiffRefused {
@@ -1649,71 +1644,98 @@ fn read_files(workdir: &Path, allowlist: &[String]) -> Result<Vec<(String, Vec<u
     Ok(files)
 }
 
-const BYTE_BASE: u32 = 0xe000;
-const LOW_LITERAL: char = '\u{e000}';
-const HIGH_LITERAL: char = '\u{e001}';
-
 // fleet_repo_patch.py: def _read_files(workdir, allowlist)
-fn byte_char(byte: u8) -> char {
-    char::from_u32(BYTE_BASE + u32::from(byte)).expect("private-use byte")
+pub fn surrogateescape(bytes: Vec<u8>) -> V {
+    String::from_utf8(bytes).map_or_else(|error| V::SurrogateEscape(error.into_bytes()), V::String)
 }
 
-// fleet_repo_patch.py: def _read_files(workdir, allowlist)
-fn display_bytes(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        text.push_str(chunk.valid());
-        text.extend(chunk.invalid().iter().copied().map(byte_char));
+struct Surrogates(Vec<char>);
+
+impl Surrogates {
+    // fleet_repo_patch.py: def _read_files(workdir, allowlist)
+    fn new<'a>(inputs: impl Iterator<Item = &'a [u8]>) -> Self {
+        let mut occupied = BTreeSet::new();
+        let mut invalid = false;
+        for chunk in inputs.flat_map(<[u8]>::utf8_chunks) {
+            invalid |=
+                !chunk.invalid().is_empty() || chunk.valid().contains(char::REPLACEMENT_CHARACTER);
+            occupied.extend(chunk.valid().chars().filter(|&c| c >= '\u{40000}'));
+        }
+        if !invalid {
+            return Self(Vec::new());
+        }
+        Self(
+            ('\u{40000}'..='\u{dffff}')
+                .filter(|c| !occupied.contains(c))
+                .take(128)
+                .collect(),
+        )
     }
-    text
-}
 
-// fleet_repo_patch.py: def _read_files(workdir, allowlist)
-fn decode_bytes(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        for ch in chunk.valid().chars() {
-            if ('\u{e000}'..='\u{e0ff}').contains(&ch) {
-                let byte = (ch as u32 - BYTE_BASE) as u8;
-                text.push(if byte < 128 {
-                    LOW_LITERAL
-                } else {
-                    HIGH_LITERAL
-                });
-                text.push(byte_char(byte | 0x80));
-            } else {
-                text.push(ch);
+    // fleet_repo_patch.py: def patcher(files, task, workdir, *, analysis=None, allowlist=None)
+    fn for_chat(request: &PatchRequest<'_>, content: &str) -> Self {
+        let legacy = if content.contains(r"\u") {
+            legacy_json_files(&V::string(content)).ok().flatten()
+        } else {
+            None
+        };
+        let mut inputs = vec![
+            content.as_bytes(),
+            request.task.as_bytes(),
+            request.analysis.unwrap_or("").as_bytes(),
+        ];
+        inputs.extend(request.allowlist.iter().map(String::as_bytes));
+        for (path, data) in request.files {
+            inputs.extend([path.as_bytes(), data.as_slice()]);
+        }
+        if let Some(V::Object(items)) = &legacy {
+            for (path, value) in items {
+                inputs.extend([path.as_bytes(), text(value).unwrap_or("").as_bytes()]);
             }
         }
-        text.extend(chunk.invalid().iter().copied().map(byte_char));
+        Self::new(inputs.into_iter())
     }
-    text
-}
 
-// fleet_repo_patch.py: def _apply(workdir, allowlist, out)
-fn encode_bytes(content: &str) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(content.len());
-    let mut chars = content.chars();
-    while let Some(ch) = chars.next() {
-        let literal = match ch {
-            LOW_LITERAL | HIGH_LITERAL => {
-                let code = chars.next().expect("escaped literal");
-                assert!(('\u{e080}'..='\u{e0ff}').contains(&code));
-                if ch == LOW_LITERAL {
-                    byte_char((code as u32 - BYTE_BASE) as u8 & 0x7f)
-                } else {
-                    code
-                }
-            }
-            '\u{e080}'..='\u{e0ff}' => {
-                bytes.push((ch as u32 - BYTE_BASE) as u8);
-                continue;
-            }
-            _ => ch,
-        };
-        bytes.extend_from_slice(literal.encode_utf8(&mut [0; 4]).as_bytes());
+    // fleet_repo_patch.py: def _read_files(workdir, allowlist)
+    fn project(&self, bytes: &[u8]) -> String {
+        let mut value = String::with_capacity(bytes.len());
+        for chunk in bytes.utf8_chunks() {
+            value.push_str(chunk.valid());
+            value.extend(
+                chunk
+                    .invalid()
+                    .iter()
+                    .map(|&byte| self.0[usize::from(byte - 128)]),
+            );
+        }
+        value
     }
-    bytes
+
+    // fleet_repo_patch.py: def _user_prompt(files, task, allowlist, analysis, excerpts=None, *, file_chars=None)
+    fn files(&self, files: &[(String, Vec<u8>)]) -> V {
+        V::Object(
+            files
+                .iter()
+                .map(|(path, bytes)| (path.clone(), V::String(self.project(bytes))))
+                .collect(),
+        )
+    }
+
+    // fleet_repo_patch.py: def _apply(workdir, allowlist, out)
+    fn restore(&self, value: String) -> V {
+        if self.0.is_empty() {
+            return V::String(value);
+        }
+        let mut bytes = Vec::with_capacity(value.len());
+        for c in value.chars() {
+            if let Ok(index) = self.0.binary_search(&c) {
+                bytes.push(128 + index as u8);
+            } else {
+                bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+        }
+        surrogateescape(bytes)
+    }
 }
 
 // fleet_repo_patch.py: def _apply(workdir, allowlist, out)
@@ -1722,8 +1744,14 @@ fn apply(workdir: &Path, allowlist: &[String], out: &FileChanges) -> Result<(), 
         if !allowlist.contains(rel) {
             return Err(Failure::Refused("ALLOWLIST_VIOLATION"));
         }
+        let body = match content {
+            V::Null => None,
+            V::String(text) => Some(text.as_bytes()),
+            V::SurrogateEscape(bytes) => Some(bytes.as_slice()),
+            _ => return Err(Failure::Refused("PATCH_OUTPUT_INVALID")),
+        };
         let target = safe_target(workdir, rel)?;
-        if let Some(body) = content {
+        if let Some(body) = body {
             fs::write(target, body)?;
         } else if target.exists() || target.is_symlink() {
             fs::remove_file(target)?;
@@ -1836,18 +1864,22 @@ pub fn changed_line_count(diff: &str) -> usize {
 }
 
 // fleet_repo_patch.py: def _diff_excerpt(diff_text)
-fn diff_excerpt(diff: &str) -> Option<String> {
-    pilot::sanitize_text(&diff.chars().take(4096).collect::<String>(), 2048)
+fn diff_excerpt(diff: &[u8]) -> Option<V> {
+    let head = &diff[..diff.len().min(4096 * 4)];
+    let escapes = Surrogates::new(std::iter::once(head));
+    let excerpt = escapes.project(head).chars().take(4096).collect::<String>();
+    pilot::sanitize_text(&excerpt, 2048).map(|s| escapes.restore(s))
 }
 
 // fleet_repo_patch.py: def _parse_diff_limits(diff_text, max_changed_lines, diff_bytes=None)
 pub fn parse_diff_limits(
-    diff: &str,
+    diff: impl AsRef<[u8]>,
     max_changed_lines: Option<usize>,
     diff_bytes: Option<usize>,
 ) -> Result<(), DiffRefused> {
     if let Some(max) = max_changed_lines {
-        let changed_lines = changed_line_count(diff);
+        let diff = diff.as_ref();
+        let changed_lines = changed_line_count(&String::from_utf8_lossy(diff));
         if changed_lines > max {
             return Err(DiffRefused {
                 code: "DIFF_TOO_MANY_LINES",
@@ -1897,17 +1929,16 @@ fn staged_diff(
         tmp,
         t,
     )?;
-    let decoded = crate::python_str::fsdecode(std::ffi::OsStr::from_bytes(&diff));
     if diff.len() > integer(field(spec, "max_diff_bytes")).expect("max_diff_bytes") {
         return Err(Failure::Diff(DiffRefused {
             code: "DIFF_TOO_LARGE",
             diff_bytes: diff.len(),
-            changed_lines: changed_line_count(&decoded),
-            excerpt: diff_excerpt(&decoded),
+            changed_lines: changed_line_count(&String::from_utf8_lossy(&diff)),
+            excerpt: diff_excerpt(&diff),
         }));
     }
     parse_diff_limits(
-        &decoded,
+        &diff,
         integer(field(spec, "max_changed_lines")),
         Some(diff.len()),
     )
@@ -1965,7 +1996,7 @@ fn blocked(spec: &V, failure: Failure, analysis: &V, diagnostics: Diagnostics) -
             details.set("diffBytes", number(diff.diff_bytes));
             details.set("maxDiffBytes", field(spec, "max_diff_bytes").clone());
             details.set("changedLines", number(diff.changed_lines));
-            details.set("diffExcerpt", diff.excerpt.map_or(V::Null, V::String));
+            details.set("diffExcerpt", diff.excerpt.unwrap_or(V::Null));
             diff.code
         }
         Failure::Refused(code) => code,
@@ -2000,10 +2031,7 @@ fn patch_field(diagnostics: &Diagnostics, no_change: bool) -> Option<V> {
     if no_change {
         patch.set(
             "outputExcerpt",
-            diagnostics
-                .last_output_excerpt
-                .clone()
-                .map_or(V::Null, V::String),
+            diagnostics.last_output_excerpt.clone().unwrap_or(V::Null),
         );
     }
     Some(patch)
@@ -2033,20 +2061,14 @@ fn run_checkout(
     if enabled {
         let mut input = task.as_bytes().to_vec();
         for (path, content) in &files {
-            write!(input, "\n\n--- {path} ---\n").expect("file heading");
+            write!(input, "\n\n--- {} ---\n", path.replace("\r\n", "\n")).expect("file heading");
             for (i, &byte) in content.iter().enumerate() {
                 if byte != b'\r' || content.get(i + 1) != Some(&b'\n') {
                     input.push(byte);
                 }
             }
         }
-        let mut pre = analyze(
-            execution.jev_pre.as_deref_mut(),
-            &display_bytes(&input),
-            "pre",
-            "plan",
-        );
-        pre.set("inputSha256", V::String(hexdigest(&input)));
+        let pre = analyze_bytes(execution.jev_pre.as_deref_mut(), &input, "pre", "plan");
         analysis.set("jevPre", pre);
     }
     let request = PatchRequest {
@@ -2062,14 +2084,8 @@ fn run_checkout(
     })?;
     apply(&workdir, &allowlist, &out)?;
     let (changed, diff) = staged_diff(spec, &allowlist, &workdir, tmp, execution.git)?;
-    let decoded = crate::python_str::fsdecode(std::ffi::OsStr::from_bytes(&diff));
     if enabled {
-        let post = analyze(
-            execution.jev_post.as_deref_mut(),
-            &decoded,
-            "post",
-            "verdict",
-        );
+        let post = analyze_bytes(execution.jev_post.as_deref_mut(), &diff, "post", "verdict");
         analysis.set("jevPost", post);
     }
     let (outcome, code) = if diff.is_empty() {
@@ -2077,18 +2093,20 @@ fn run_checkout(
     } else {
         ("COMPLETED", V::Null)
     };
+    let diff_sha = hexdigest(&diff);
+    let diff_len = diff.len();
     let mut result = V::object(vec![
         ("outcome", V::string(outcome)),
         ("code", code),
         ("repo", field(spec, "repo").clone()),
         ("commit", field(spec, "commit").clone()),
         ("changedFiles", changed),
-        ("diff", V::String(decoded)),
-        ("diffSha256", V::String(hexdigest(&diff))),
-        ("diffBytes", number(diff.len())),
+        ("diff", surrogateescape(diff)),
+        ("diffSha256", V::String(diff_sha)),
+        ("diffBytes", number(diff_len)),
     ]);
     extend(&mut result, analysis);
-    if let Some(patch) = patch_field(diagnostics, diff.is_empty()) {
+    if let Some(patch) = patch_field(diagnostics, diff_len == 0) {
         result.set("patch", patch);
     }
     Ok(result)

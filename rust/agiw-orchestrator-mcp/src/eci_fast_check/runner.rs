@@ -24,7 +24,7 @@ fn python_type(value: &Value) -> &'static str {
         Value::Bool(_) => "bool",
         Value::Integer(_) => "int",
         Value::Float(_) => "float",
-        Value::String(_) => "str",
+        Value::String(_) | Value::SurrogateEscape(_) => "str",
         Value::Array(_) => "list",
         Value::Object(_) => "dict",
     }

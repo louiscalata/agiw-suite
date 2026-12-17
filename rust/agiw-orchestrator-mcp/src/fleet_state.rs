@@ -59,7 +59,7 @@ fn fallback<'a>(value: &'a Value, default: &'a Value) -> &'a Value {
 fn records(value: &Value) -> Outcome<Vec<&Value>> {
     let kind = match value {
         Array(rows) => return Ok(rows.iter().filter(|v| matches!(v, Object(_))).collect()),
-        Object(_) | Value::String(_) => return Ok(Vec::new()),
+        Object(_) | Value::String(_) | Value::SurrogateEscape(_) => return Ok(Vec::new()),
         v if !v.truthy() => return Ok(Vec::new()),
         Bool(_) => "bool",
         Value::Integer(_) => "int",
