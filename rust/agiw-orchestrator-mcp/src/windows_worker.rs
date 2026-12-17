@@ -282,7 +282,9 @@ impl Worker {
             pilot::completion_settings(id)?;
         }
         let analysis = text(options.get("jev_task"))
-            .and_then(|v| fleet_jev_task::resolve_jev_task_bin(Some(v), env))
+            .map(|v| fleet_jev_task::resolve_jev_task_bin(Some(v), env))
+            .transpose()?
+            .flatten()
             .map(|bin| Analysis {
                 bin,
                 timeout: Value::Float(fleet_jev_task::timeout_seconds(

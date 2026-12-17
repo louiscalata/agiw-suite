@@ -12,14 +12,8 @@ fn expand(path: &Path, home: Option<&str>) -> Result<PathBuf> {
     if !path.starts_with('~') {
         return Ok(path.into());
     }
-    let (user, tail) = path[1..].split_once('/').unwrap_or((&path[1..], ""));
-    let directory = match (user, home) {
-        ("", Some(home)) => Some(home.into()),
-        ("", None) => agiw_posix_sys::passwd_home(None),
-        _ => agiw_posix_sys::passwd_home(Some(user)),
-    };
-    let expanded =
-        posix_path::expanduser("~", directory.as_deref().and_then(std::ffi::OsStr::to_str));
+    let (head, tail) = path.split_once('/').unwrap_or((&path, ""));
+    let expanded = posix_path::expanduser(head, home);
     if expanded.starts_with('~') {
         return Err(Error::new(
             "RuntimeError",

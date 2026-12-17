@@ -84,16 +84,11 @@ pub fn machine_links_path_with(
     let var = |key: &str| env(key).filter(|s| !s.is_empty());
     if let Some(path) = var("AGIW_MACHINE_LINKS") {
         let path = pure(&path);
-        let Some(rest) = path.strip_prefix('~') else {
+        if !path.starts_with('~') {
             return Ok(path.into());
-        };
-        let (user, tail) = rest.split_once('/').unwrap_or((rest, ""));
-        let user_home = if user.is_empty() {
-            Some(home.into())
-        } else {
-            agiw_posix_sys::passwd_home(Some(user))
-        };
-        let expanded = expanduser("~", user_home.as_deref().and_then(std::ffi::OsStr::to_str));
+        }
+        let (head, tail) = path.split_once('/').unwrap_or((&path, ""));
+        let expanded = expanduser(head, Some(home));
         if expanded.starts_with('~') {
             return Err(Error {
                 code: "RUNTIMEERROR",

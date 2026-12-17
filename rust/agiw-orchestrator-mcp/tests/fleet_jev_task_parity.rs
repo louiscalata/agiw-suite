@@ -2,10 +2,84 @@ pub mod l18;
 use agiw_orchestrator_mcp::{
     fleet_jev_task as j,
     json::{self, Value as V},
+    posix_path,
     process::Outcome,
     urandom,
 };
 use std::{fs, os::unix::fs::PermissionsExt};
+
+#[test]
+// fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
+fn expanduser_parity() {
+    let (mut seed, n) = l18::fuzz();
+    let tmp = l18::Temp(urandom::mkdtemp("resolver-"));
+    let home = tmp.0.to_str().unwrap();
+    let trailing = format!("{home}///");
+    let homes = [Some(home), Some(trailing.as_str()), Some(""), None];
+    let paths = [
+        "~",
+        "~/x",
+        "~//x/",
+        "~root",
+        "~root/x",
+        "~root//./x",
+        "~agiw_missing_user_81c52",
+        "~agiw_missing_user_81c52/x",
+        "x/~root",
+        "~root\0bad/x",
+    ];
+    let mut cases = Vec::new();
+    let mut expected = Vec::new();
+    let fixed = paths.len() * homes.len();
+    for i in 0..fixed + n {
+        let (path, home) = if i < fixed {
+            (paths[i / homes.len()].to_owned(), homes[i % homes.len()])
+        } else {
+            let user = ["", "root", "agiw_missing_user_81c52"][l18::next(&mut seed) as usize % 3];
+            let slash = "/".repeat(1 + l18::next(&mut seed) as usize % 4);
+            let tail = l18::next(&mut seed);
+            (
+                format!("~{user}{slash}x-{tail:x}/../é"),
+                homes[l18::next(&mut seed) as usize % homes.len()],
+            )
+        };
+        let configured = (i % 2 == 0).then_some(path.as_str());
+        let mut env = V::object(vec![("AGIW_JEV_TASK", V::string(&path))]);
+        if let Some(home) = home {
+            env.set("HOME", V::string(home));
+        }
+        let exists = i % 3 != 1;
+        let mut checked = V::Null;
+        let resolved = j::resolve_jev_task_bin_with(configured, &env, |p| {
+            checked = V::string(p);
+            exists
+        });
+        let expanded = match posix_path::try_expanduser(&path, home) {
+            Ok(value) => V::String(value),
+            Err(message) => V::Array(vec![V::string("VALUEERROR"), V::string(message)]),
+        };
+        let result = match resolved {
+            Ok(value) => value.map_or(V::Null, V::String),
+            Err(e) => V::Array(vec![V::string(e.code), V::String(e.message)]),
+        };
+        expected.push(V::Array(vec![
+            expanded,
+            result,
+            checked,
+            V::string(""),
+            V::string(""),
+        ]));
+        cases.push(V::Array(vec![
+            configured.map_or(V::Null, V::string),
+            env,
+            V::Bool(exists),
+        ]));
+    }
+    let replies = l18::oracle(include_str!("fleet_jev_task_expanduser.pyfragment"), &cases);
+    for (i, (want, got)) in expected.iter().zip(replies).enumerate() {
+        assert_eq!(want, &got, "case {i}");
+    }
+}
 
 #[test]
 // fleet_jev_task.py: def _interpret(phase, code, stdout, stderr, text_path)
@@ -145,7 +219,9 @@ fn analyzers() {
         );
         let results = V::Array(vec![pair.pre("projected"), pair.post("review")]);
         expected.push(V::Array(vec![
-            j::resolve_jev_task_bin(Some(binary), &env).map_or(V::Null, V::String),
+            j::resolve_jev_task_bin(Some(binary), &env)
+                .unwrap()
+                .map_or(V::Null, V::String),
             V::Float(j::timeout_seconds(&timeout, &env)),
             j::child_env(Some("work"), true, &env),
             j::child_env(None, false, &env),

@@ -1,0 +1,23 @@
+import contextlib
+import io
+import json
+import os
+from unittest.mock import patch
+from agiw import fleet_jev_task as j
+
+def result(fn, *args):
+    try:
+        return fn(*args)
+    except Exception as exc:
+        return [type(exc).__name__.upper(), str(exc)]
+
+for line in sys.stdin:
+    configured, env, exists = json.loads(line)
+    home = {"HOME": env["HOME"]} if "HOME" in env else {}
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with patch.dict(os.environ, home, clear=True), patch.object(os.path, "isfile", return_value=exists) as check:
+            expanded = result(os.path.expanduser, env["AGIW_JEV_TASK"])
+            resolved = result(j.resolve_jev_task_bin, configured, env)
+            checked = check.call_args.args[0] if check.called else None
+    print(json.dumps([expanded, resolved, checked, out.getvalue(), err.getvalue()]))

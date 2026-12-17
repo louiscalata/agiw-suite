@@ -7,7 +7,7 @@ use crate::python_str::{decimal_value, strip};
 use crate::python_sum::integer_float;
 use crate::telemetry_records;
 pub use crate::telemetry_records::integer;
-use agiw_posix_sys::{openat_read, O_DIRECTORY, O_NOFOLLOW};
+use agiw_posix_sys::{openat_read, peer_feed::stat_at, O_DIRECTORY, O_NOFOLLOW};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind};
@@ -162,9 +162,15 @@ pub fn age(seen: Option<f64>, now: f64) -> Value {
 }
 
 // pair_status.py: def _open_directory(path, *, dir_fd=None)
-pub fn open_directory(
+pub fn open_directory(path: &Path, parent: Option<&File>) -> Result<(Option<File>, &'static str)> {
+    open_directory_with(path, parent, || {})
+}
+
+// pair_status.py: def _open_directory(path, *, dir_fd=None)
+pub fn open_directory_with(
     path: &Path,
-    parent: Option<(&File, &Path)>,
+    parent: Option<&File>,
+    before_classify: impl FnOnce(),
 ) -> Result<(Option<File>, &'static str)> {
     if path.as_os_str().as_encoded_bytes().contains(&0) {
         return Err(Error {
@@ -173,7 +179,7 @@ pub fn open_directory(
         });
     }
     let opened = match parent {
-        Some((fd, _)) => openat_read(fd, path.as_os_str(), true),
+        Some(fd) => openat_read(fd, path.as_os_str(), true),
         None => OpenOptions::new()
             .read(true)
             .custom_flags(O_DIRECTORY | O_NOFOLLOW)
@@ -183,8 +189,9 @@ pub fn open_directory(
         Ok(file) => return Ok((Some(file), "ok")),
         Err(e) if e.kind() == ErrorKind::NotFound => "missing",
         Err(e) if e.kind() == ErrorKind::NotADirectory || e.raw_os_error() == Some(ELOOP) => {
+            before_classify();
             let link = match parent {
-                Some((_, root)) => root.join(path).is_symlink(),
+                Some(fd) => stat_at(fd, path.as_os_str()).is_ok_and(|info| info.symlink),
                 None => path.is_symlink(),
             };
             if link {
@@ -580,8 +587,8 @@ pub fn read_pair_files(root: Option<&Path>) -> Result<Readings> {
     let Some(directory) = directory else {
         return Ok(Readings { status, files });
     };
-    let cluster = open_directory(Path::new("cluster"), Some((&directory, &root)))?;
-    let logs = open_directory(Path::new("logs"), Some((&directory, &root)))?;
+    let cluster = open_directory(Path::new("cluster"), Some(&directory))?;
+    let logs = open_directory(Path::new("logs"), Some(&directory))?;
     for rel in ALLOWED {
         let reading = match rel {
             SETTINGS => read(&directory, rel, MAX_SMALL, false)?,

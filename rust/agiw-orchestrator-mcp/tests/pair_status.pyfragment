@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, sys.argv[1])
 import pair_status as p
@@ -16,7 +17,21 @@ def run(name, args):
     if name == "_text":
         return p._text(args[0], (p._TEXT, p._WORD, p._MODEL)[args[1]])
     if name == "_open_directory":
-        fd, status = p._open_directory(args[0])
+        if len(args) == 1:
+            fd, status = p._open_directory(args[0])
+        else:
+            root, child = args
+            stat = os.stat
+            def replace_parent(*a, **kw):
+                os.rename(root, root + ".old")
+                os.rename(root + ".new", root)
+                return stat(*a, **kw)
+            parent, _ = p._open_directory(root)
+            try:
+                with patch.object(p.os, "stat", replace_parent):
+                    fd, status = p._open_directory(child, dir_fd=parent)
+            finally:
+                os.close(parent)
         if fd is not None:
             os.close(fd)
         return [fd is not None, status]
