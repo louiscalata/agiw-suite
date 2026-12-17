@@ -1,19 +1,38 @@
-use crate::fleet_state::text;
+use crate::fleet_state::{text, FleetError};
 use crate::json::Value;
 use crate::python_str::strip;
 use std::path::Path;
 
 // fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
-pub fn resolve_jev_task_bin(configured: Option<&str>, env: &Value) -> Option<String> {
-    let value = strip(configured.or_else(|| env.get("AGIW_JEV_TASK").and_then(text))?);
-    match value.to_ascii_lowercase().as_str() {
+pub fn resolve_jev_task_bin(
+    configured: Option<&str>,
+    env: &Value,
+) -> Result<Option<String>, FleetError> {
+    resolve_jev_task_bin_with(configured, env, |path| Path::new(path).is_file())
+}
+
+// fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
+pub fn resolve_jev_task_bin_with(
+    configured: Option<&str>,
+    env: &Value,
+    is_file: impl FnOnce(&str) -> bool,
+) -> Result<Option<String>, FleetError> {
+    let Some(value) = configured.or_else(|| env.get("AGIW_JEV_TASK").and_then(text)) else {
+        return Ok(None);
+    };
+    let value = strip(value);
+    Ok(match value.to_ascii_lowercase().as_str() {
         "" | "off" | "0" | "false" => None,
         "auto" => crate::free_pool_lane::which("jev-task", env.get("PATH").and_then(text)),
         _ => {
-            let path = crate::posix_path::expanduser(value, env.get("HOME").and_then(text));
-            Path::new(&path).is_file().then_some(path)
+            let path = crate::posix_path::try_expanduser(value, env.get("HOME").and_then(text))
+                .map_err(|message| FleetError {
+                    code: "VALUEERROR",
+                    message: message.into(),
+                })?;
+            is_file(&path).then_some(path)
         }
-    }
+    })
 }
 
 use crate::json::{self, Parsed};

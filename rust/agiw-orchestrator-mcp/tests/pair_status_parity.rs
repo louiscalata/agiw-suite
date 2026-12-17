@@ -503,6 +503,47 @@ fn document(data: &pair::Readings) -> Value {
 }
 
 #[test]
+// pair_status.py: def _open_directory(path, *, dir_fd=None)
+fn replaced_parent_parity() {
+    let mut suite = Suite::new();
+    let (mut rng, n) = corpus();
+    for i in 0..2 + n {
+        let root = suite.home.join(format!("parent-{i}"));
+        let old = root.with_extension("old");
+        let new = root.with_extension("new");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&new).unwrap();
+        let link_first = i == 0 || (i >= 2 && rng.below(2) == 0);
+        let (link, plain) = if link_first {
+            (&root, &new)
+        } else {
+            (&new, &root)
+        };
+        let name = match i {
+            0 => "cluster".to_owned(),
+            1 => "logs".to_owned(),
+            _ => format!("entry-{:x}", rng.next_u64()),
+        };
+        symlink(".", link.join(&name)).unwrap();
+        fs::write(plain.join(&name), []).unwrap();
+        let parent = File::open(&root).unwrap();
+        let result = pair::open_directory_with(Path::new(&name), Some(&parent), || {
+            fs::rename(&root, &old).unwrap();
+            fs::rename(&new, &root).unwrap();
+        })
+        .map(|(file, status)| Array(vec![Bool(file.is_some()), s(status)]));
+        fs::rename(&root, &new).unwrap();
+        fs::rename(&old, &root).unwrap();
+        suite.case(
+            "_open_directory",
+            vec![s(root.to_str().unwrap()), s(&name)],
+            result,
+        );
+    }
+    suite.check();
+}
+
+#[test]
 // pair_status.py: def read_pair_status(root=None, now=None, *, readings=None)
 fn descriptor_and_freshness_parity() {
     let mut suite = Suite::new();

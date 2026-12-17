@@ -38,7 +38,7 @@ extern "C" {
     ) -> i32;
 }
 
-// CPython 3.13, Lib/posixpath.py: def expanduser(path)
+// POSIX.1-2017, pwd.h: int getpwnam_r(const char *, struct passwd *, char *, size_t, struct passwd **) as called by fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
 fn by_name(name: &CStr, entry: &mut Passwd, buf: &mut [u8], result: &mut *mut Passwd) -> i32 {
     unsafe {
         getpwnam_r(
@@ -58,17 +58,26 @@ fn by_uid(uid: u32, entry: &mut Passwd, buf: &mut [u8], result: &mut *mut Passwd
 
 // CPython 3.13, Lib/posixpath.py: def expanduser(path)
 pub fn passwd_home(name: Option<&str>) -> Option<OsString> {
-    const ERANGE: i32 = 34;
     let name = name.map(CString::new).transpose().ok()?;
+    lookup_home(|entry, buf, result| match &name {
+        Some(name) => by_name(name, entry, buf, result),
+        None => by_uid(super::getuid(), entry, buf, result),
+    })
+}
+
+const ERANGE: i32 = 34;
+const MAX_BUFFER: usize = 1024 * 1024;
+
+// CPython 3.13, Lib/posixpath.py: def expanduser(path)
+fn lookup_home(
+    mut lookup: impl FnMut(&mut Passwd, &mut [u8], &mut *mut Passwd) -> i32,
+) -> Option<OsString> {
     let mut buf = vec![0; 1024];
     loop {
         let mut entry = Passwd::default();
         let mut result = std::ptr::null_mut();
-        let code = match &name {
-            Some(name) => by_name(name, &mut entry, &mut buf, &mut result),
-            None => by_uid(super::getuid(), &mut entry, &mut buf, &mut result),
-        };
-        if code == ERANGE {
+        let code = lookup(&mut entry, &mut buf, &mut result);
+        if code == ERANGE && buf.len() < MAX_BUFFER {
             buf.resize(buf.len() * 2, 0);
             continue;
         }
@@ -79,4 +88,29 @@ pub fn passwd_home(name: Option<&str>) -> Option<OsString> {
         let dir = CStr::from_bytes_until_nul(buf.get(offset..)?).ok()?;
         return Some(OsString::from_vec(dir.to_bytes().to_vec()));
     }
+}
+
+#[test]
+// CPython 3.13, Lib/posixpath.py: def expanduser(path)
+fn passwd_retries_erange_up_to_limit() {
+    let mut size = 1024;
+    let home = lookup_home(|entry, buf, result| {
+        assert_eq!(buf.len(), size);
+        if size < MAX_BUFFER {
+            size *= 2;
+            return ERANGE;
+        }
+        buf[..2].copy_from_slice(b"/\0");
+        entry.dir = buf.as_mut_ptr().cast();
+        *result = entry;
+        0
+    });
+    assert_eq!(home, Some(OsString::from("/")));
+    assert_eq!(
+        lookup_home(|_, buf, _| {
+            assert!(buf.len() <= MAX_BUFFER);
+            ERANGE
+        }),
+        None
+    );
 }

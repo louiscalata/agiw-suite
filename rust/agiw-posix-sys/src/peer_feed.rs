@@ -99,6 +99,7 @@ pub struct EntryInfo {
     pub dev: u64,
     pub ino: u64,
     pub regular: bool,
+    pub symlink: bool,
     pub mtime: f64,
 }
 
@@ -120,6 +121,7 @@ pub fn stat_at(directory: &File, name: &OsStr) -> io::Result<EntryInfo> {
         dev: info.dev as u64,
         ino: info.ino,
         regular: info.mode & 0o170000 == 0o100000,
+        symlink: info.mode & 0o170000 == 0o120000,
         mtime: info.mtime[0] as f64 + info.mtime[1] as f64 * 1e-9,
     })
 }
@@ -138,6 +140,7 @@ pub fn stat_at(directory: &File, name: &OsStr) -> io::Result<EntryInfo> {
         dev: info.dev(),
         ino: info.ino(),
         regular: info.is_file(),
+        symlink: info.is_symlink(),
         mtime: info.mtime() as f64 + info.mtime_nsec() as f64 * 1e-9,
     })
 }

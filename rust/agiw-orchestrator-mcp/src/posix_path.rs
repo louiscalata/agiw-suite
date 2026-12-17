@@ -54,19 +54,34 @@ pub fn normpath(text: &str) -> String {
 
 // CPython 3.13, Lib/posixpath.py: def expanduser(path)
 pub fn expanduser(text: &str, home: Option<&str>) -> String {
-    let Some(home) = home else {
-        return text.to_string();
+    try_expanduser(text, home).unwrap_or_else(|_| text.to_owned())
+}
+
+// CPython 3.13, Lib/posixpath.py: def expanduser(path)
+pub fn try_expanduser(text: &str, home: Option<&str>) -> Result<String, &'static str> {
+    let Some(rest) = text.strip_prefix('~') else {
+        return Ok(text.to_owned());
     };
-    let rest = match text.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => rest,
-        _ => return text.to_string(),
-    };
-    let joined = home.trim_end_matches('/').to_string() + rest;
-    if joined.is_empty() {
-        "/".to_string()
-    } else {
-        joined
+    let (user, suffix) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    if user.contains('\0') {
+        return Err("embedded null byte");
     }
+    let mut expanded = match (user, home) {
+        ("", Some(home)) => home.to_owned(),
+        _ => {
+            let name = (!user.is_empty()).then_some(user);
+            let Some(directory) = agiw_posix_sys::passwd_home(name) else {
+                return Ok(text.to_owned());
+            };
+            directory.into_string().expect("UTF-8 home")
+        }
+    };
+    expanded.truncate(expanded.trim_end_matches('/').len());
+    expanded.push_str(suffix);
+    if expanded.is_empty() {
+        expanded.push('/');
+    }
+    Ok(expanded)
 }
 
 // CPython 3.13, Lib/posixpath.py: def join(a, *p) with one component
@@ -133,11 +148,13 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/posixpath.py: def expanduser(path)
     fn expanduser_matches_posixpath() {
         assert_eq!(expanduser("~/x", Some("/home/u/")), "/home/u/x");
         assert_eq!(expanduser("~", Some("/home/u/")), "/home/u");
         assert_eq!(expanduser("~", Some("/")), "/");
-        assert_eq!(expanduser("~other/x", Some("/home/u")), "~other/x");
+        assert_eq!(expanduser("~", Some("")), "/");
+        assert_eq!(expanduser("~//x", Some("")), "//x");
         assert_eq!(expanduser("x/~", Some("/home/u")), "x/~");
     }
 }
