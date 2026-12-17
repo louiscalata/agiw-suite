@@ -52,7 +52,7 @@ pub const METRICS: [&str; 6] = [
     "gpu_memory_bytes",
 ];
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-const INDENT: json::Dumps = json::Dumps {
+pub(crate) const INDENT: json::Dumps = json::Dumps {
     indent: Some(2),
     separators: json::INDENTED,
     sort_keys: false,
@@ -98,7 +98,7 @@ impl Error {
     }
 
     // eci_tuning.py: def load(path)
-    fn io(error: std::io::Error, path: &Path) -> Self {
+    pub(crate) fn io(error: std::io::Error, path: &Path) -> Self {
         if error.raw_os_error().is_none() && path.as_os_str().as_encoded_bytes().contains(&0) {
             return Self::new("ValueError", "embedded null byte");
         }
@@ -226,7 +226,7 @@ fn iter(value: &Value) -> Result<Cow<'_, [Value]>> {
 }
 
 // eci_tuning.py: def main(argv=None)
-fn ensure_finite(value: &Value) -> Result<()> {
+pub(crate) fn ensure_finite(value: &Value) -> Result<()> {
     match value {
         Value::Float(n) if !n.is_finite() => Err(Error::new(
             "ValueError",

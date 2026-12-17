@@ -1,0 +1,237 @@
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import eci_jobs as j
+from test_eci_jobs import NORMAL, record_for, request, targets, datasets
+
+def caught(function, *args):
+    try:
+        return function(*args)
+    except (Exception, KeyboardInterrupt) as error:
+        return [type(error).__name__.upper(), str(error), getattr(error, "code", None)]
+
+def now():
+    return datetime.fromtimestamp(0, timezone.utc)
+
+def policy():
+    return j.Policy(lambda: True, [request()["target"]], "600", "60")
+
+def values(case):
+    raw, item, limits, attempt = case
+    amount = j._budget(item)
+    def configured():
+        owner = j.Policy(allowed_targets=limits[0], max_wall_budget_s=limits[1], default_wall_budget_s=limits[2])
+        return [sorted(owner.allowed_targets), owner.gate_open()]
+    return [
+        j._closed(), None if amount is None else [amount.numerator, amount.denominator],
+        j._reason(item), j._result_ok(item, False), j._result_ok(item, True),
+        caught(configured), caught(j.normalize_request, raw, policy()),
+        j.job_id_for(raw), j.review_digest(j.job_id_for(raw), attempt, raw),
+        j._stamp(lambda: datetime.fromtimestamp(attempt, timezone.utc))
+    ]
+
+def adapter(case):
+    spec, stop = case
+    def run(url, model, files, output, **kwargs):
+        return [url, model, list(map(str, files)), str(output), kwargs]
+    with patch.object(j.adapter, "run", run):
+        return caught(j.adapter_runner, spec, lambda: stop, lambda *args: None)
+
+def journal(case):
+    raw = bytes(case)
+    state = j.replay(raw)
+    state["tail"] = list(state["tail"])
+    return [state, caught(j._parse_entry, raw.split(b"\n")[0])]
+
+def restore(case):
+    with TemporaryDirectory() as temp:
+        path = Path(temp) / "jobs.jsonl"
+        path.write_bytes(bytes(case))
+        before = j.read_status(temp)
+        engine = j.Engine(temp, now=now)
+        try:
+            return [before, engine.status(), j.read_status(temp), list(path.read_bytes())]
+        finally:
+            engine.close()
+
+def trace(mode, record):
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        state = root / "state"
+        data = root / "dataset.json"
+        events = []
+        ticks = 0
+        gate = True
+        lanes = targets()
+        def run(spec, should_stop, progress):
+            nonlocal ticks
+            events.append({k: v for k, v in spec.items() if k not in ("output_dir","sample_files")})
+            assert Path(spec["output_dir"]) == state / "runs" / job_id and Path(spec["output_dir"]).is_dir()
+            assert spec["sample_files"] == [str(root / "sample.json")]
+            events.extend([should_stop(), engine.status(), caught(engine.run_next)])
+            progress(1, 4)
+            progress(9, 4)
+            progress(True, 4)
+            events.append(engine.job(job_id))
+            if mode == "cancel":
+                events.extend([engine.cancel(job_id), engine.cancel(job_id), should_stop()])
+            if mode == "expired":
+                ticks = 60
+                events.append(should_stop())
+            if mode in ("stopped","expired"):
+                raise j.Stopped()
+            if mode == "interrupt":
+                raise KeyboardInterrupt
+            if mode == "unsafe":
+                raise j.fast.ValidationError("untrusted\ntext")
+            if mode == "error":
+                raise j.fast.ValidationError("unavailable")
+            if mode == "other":
+                raise OSError("untrusted")
+            return record
+        sink = j.DatasetSink(root, now)
+        def ingest(candidate):
+            events.append(engine.status())
+            if mode == "sink":
+                raise OSError("untrusted")
+            events.extend([sink(candidate),sink(candidate)])
+        p = policy()
+        p.gate = lambda: gate
+        options = dict(policy=p, targets=lambda: lanes, sample_sets={"screening":[root / "sample.json"]},
+                       runner=run, sink=ingest, now=now, clock=lambda: ticks, plan_size=lambda files,count: count)
+        engine = j.Engine(state, **options)
+        try:
+            req = request()
+            preview = engine.preview(req)
+            job_id = preview["job_id"]
+            review = dict(reviewed=True, review_sha256=preview["review_sha256"])
+            events.extend([engine.status(), engine.run_next(), preview, caught(engine.job,job_id),
+                           caught(engine.submit,req,None), caught(engine.submit,req,dict(reviewed=True,review_sha256="x")),
+                           engine.submit(req,review), engine.submit(req,review), caught(engine.preview_resume,job_id)])
+            other = j.Engine(state)
+            try:
+                events.extend([other.status(), caught(other.job,job_id)])
+            finally:
+                other.close()
+            if mode == "restart":
+                engine.close()
+                engine = j.Engine(state, **options)
+            if mode == "queue_cancel":
+                events.extend([engine.cancel(job_id),engine.cancel(job_id)])
+            if mode == "gate":
+                gate = False
+            if mode == "lanes":
+                lanes.clear()
+            if mode == "context":
+                lanes[0]["contextTokens"] = None
+            if mode == "cap":
+                p.max_wall_budget_s = "5"
+            events.append(caught(engine.run_next))
+            events.extend([engine.status(), engine.job(job_id), j.read_status(state), caught(engine.resume,job_id,review)])
+            if engine.job(job_id)["resumable"]:
+                preview = engine.preview_resume(job_id)
+                review = dict(reviewed=True,review_sha256=preview["review_sha256"])
+                events.extend([preview, caught(engine.resume,job_id,review)])
+                if engine.job(job_id)["state"] == "queued":
+                    events.extend([engine.resume(job_id,review),engine.cancel(job_id)])
+            events.append(caught(engine.cancel,job_id))
+            engine.close()
+            events.extend([engine.status(), caught(engine.job,job_id), caught(engine.preview,req),
+                           (state/"jobs.jsonl").read_text(),data.read_text() if data.exists() else None])
+            return events
+        finally:
+            engine.close()
+
+def sink(case):
+    initial, record = case
+    with TemporaryDirectory() as temp:
+        path = Path(temp) / "dataset.json"
+        if initial is not None:
+            path.write_text(initial)
+        result = caught(j.DatasetSink(temp, now), record)
+        assert not list(Path(temp).glob(".dataset-*"))
+        return [result, path.read_text() if path.exists() else None]
+
+def admission(case):
+    lane, allowed, opened, configured, planned = case
+    with TemporaryDirectory() as temp:
+        rule = j.Policy(lambda: opened, allowed, "600", "60")
+        runner = (lambda *args: None) if configured else None
+        engine = j.Engine(temp, policy=rule, targets=lambda: lane, sample_sets={"screening":[Path(temp)/"a"]},
+                          runner=runner,sink=runner,plan_size=lambda *args: planned,now=now)
+        try:
+            preview = engine.preview(request())
+            review = dict(reviewed=True,review_sha256=preview["review_sha256"])
+            return [preview, caught(engine.submit,request(),review)]
+        finally:
+            engine.close()
+
+def check(case):
+    name, args = case
+    if name == "record":
+        return record_for(NORMAL, **args)
+    if name == "trace":
+        return trace(*args)
+    if name == "plan":
+        return caught(j.default_plan_size,*args)
+    if name == "bound":
+        return j._bound(*args)
+    if name == "line":
+        raw, entry = j._entry_line(args)
+        return [list(raw),entry,j._in_sequence(entry,1,None)]
+    if name == "samples":
+        return datasets()
+    if name == "engine":
+        with TemporaryDirectory() as temp:
+            def open_engine():
+                engine = j.Engine(temp, sample_sets=args)
+                engine.close()
+            return caught(open_engine)
+    return globals()[name](args)
+
+def limits(mode):
+    with TemporaryDirectory() as temp:
+        path = Path(temp) / "jobs.jsonl"
+        if mode == "symlink":
+            path.symlink_to(Path(temp) / "missing")
+        elif mode == "hardlink":
+            path.touch()
+            os.link(path, Path(temp) / "linked")
+        elif mode == "large":
+            with path.open("wb") as stream:
+                stream.truncate(j.MAX_JOURNAL_BYTES + 1)
+        elif mode == "directory":
+            path.mkdir()
+        engine = j.Engine(temp, policy=policy(), targets=targets, sample_sets={"screening":[Path(temp) / "a"]},
+                          runner=lambda *args: None, sink=lambda *args: None, now=now,
+                          plan_size=lambda files,count: count)
+        try:
+            events = [j.read_status(temp), engine.status()]
+            for index in range(9 if mode == "full" else 1):
+                req = request(submission_id=f"fixture-{index}")
+                preview = engine.preview(req)
+                job_id = preview["job_id"]
+                review = dict(reviewed=True, review_sha256=preview["review_sha256"])
+                events.append(caught(engine.submit, req, review))
+            if mode == "attempts":
+                for n in range(j.MAX_ATTEMPTS):
+                    events.append(engine.cancel(job_id))
+                    preview = caught(engine.preview_resume,job_id)
+                    events.append(preview)
+                    if isinstance(preview,dict):
+                        review = dict(reviewed=True, review_sha256=preview["review_sha256"])
+                    events.append(caught(engine.resume,job_id,review))
+            events.append(engine.status())
+            return events
+        finally:
+            engine.close()
+
+def clock(instant):
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz == timezone.utc
+            return cls.fromisoformat(instant).astimezone(tz)
+    with patch.object(j, "datetime", Frozen):
+        return j._stamp(j._utc_now)

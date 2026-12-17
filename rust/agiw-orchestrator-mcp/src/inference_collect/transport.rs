@@ -326,14 +326,11 @@ fn response(stream: impl Read, limit: usize, strict: bool) -> Probe<(i32, String
     Err(ProbeError::new("unavailable"))
 }
 
-// inference_collect.py: def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False)
-fn request_text(port: u16, path: &str) -> Probe<String> {
-    if path.bytes().any(|b| b <= 32 || b == 127) {
-        return Err(ProbeError::new("unavailable"));
-    }
+// CPython 3.13, Lib/http/client.py: def _encode_request(self, request)
+pub(crate) fn check_request_ascii(path: &str, offset: usize) -> Probe<()> {
     if let Some((at, c)) = path.char_indices().find(|(_, c)| !c.is_ascii()) {
         let count = path[at..].chars().take_while(|c| !c.is_ascii()).count();
-        let index = at + 4;
+        let index = at + offset;
         let which = if count > 1 {
             format!("characters in position {index}-{}", index + count - 1)
         } else {
@@ -350,6 +347,15 @@ fn request_text(port: u16, path: &str) -> Probe<String> {
             message: format!("'ascii' codec can't encode {which}: ordinal not in range(128)"),
         });
     }
+    Ok(())
+}
+
+// inference_collect.py: def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False)
+fn request_text(port: u16, path: &str) -> Probe<String> {
+    if path.bytes().any(|b| b <= 32 || b == 127) {
+        return Err(ProbeError::new("unavailable"));
+    }
+    check_request_ascii(path, 4)?;
     let path = if path.is_empty() { "/" } else { path };
     let suffix = if port == 80 {
         String::new()
@@ -402,9 +408,9 @@ pub fn loopback_get_with<S: Read + Write>(
     result.map(|(status, text)| (status, text, (clock() - start) * 1000.0))
 }
 
-struct TimedStream {
-    stream: TcpStream,
-    deadline: Instant,
+pub(crate) struct TimedStream {
+    pub(crate) stream: TcpStream,
+    pub(crate) deadline: Instant,
 }
 
 impl TimedStream {

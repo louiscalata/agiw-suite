@@ -1,0 +1,7 @@
+import json, os, sys
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18), sys.version
+sys.path.insert(0, sys.argv[1])
+with open("cases.json", encoding="utf-8") as cases:
+    inputs = json.load(cases)
+exec(sys.argv[2])
+print(json.dumps([check(x) for x in inputs], ensure_ascii=True, separators=(",", ":")))

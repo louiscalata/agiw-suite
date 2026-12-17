@@ -1,0 +1,9 @@
+import eci_fast_check_adapter as adapter
+
+def check(call):
+    name, *args = call
+    try:
+        return ["ok", getattr(adapter, name)(*args)]
+    except Exception as error:
+        return [type(error).__name__, type(error).__name__.upper(), str(error)]
+
