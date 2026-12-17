@@ -1,0 +1,161 @@
+pub mod l18;
+use agiw_orchestrator_mcp::{
+    fleet_jev as j,
+    fleet_state::FleetError,
+    json::{self, Value as V},
+};
+
+// fleet_jev.py: def preanalyze(program, judge)
+fn result(v: Result<V, FleetError>) -> V {
+    v.unwrap_or_else(|e| V::Array(vec![V::string(e.code), V::String(e.message)]))
+}
+
+#[test]
+// fleet_jev.py: def preanalyze(program, judge)
+fn judgment() {
+    let (mut seed, n) = l18::fuzz();
+    let mut cases = vec![];
+    let mut expected = vec![];
+    let s = V::string;
+    let mut projected = 0;
+    for i in 0..24 + n {
+        let r = if i < 24 {
+            i
+        } else {
+            l18::next(&mut seed) as usize
+        };
+        let mode = r % 24;
+        let program = s([
+            "nisi-smoke.mjs",
+            "tiny-arithmetic.mjs",
+            "tiny-extraction.mjs",
+            "invalid",
+        ][if mode == 3 { 3 } else { r % 3 }]);
+        let number = match mode {
+            4 => V::Bool(false),
+            5 => V::Float(-0.001),
+            6 => V::Float(1.001),
+            7 => V::Float(0.5),
+            8 => V::integer(1),
+            _ => V::Float((r % 500) as f64 / 1000.0),
+        };
+        let model = match mode {
+            9 => "bad model",
+            10 => "other",
+            11 => "jev-latest",
+            _ => j::JEV_MODEL,
+        };
+        let mut plan = V::object(vec![(
+            "choice",
+            s(match mode {
+                12 => "wrong",
+                13 => "direct",
+                _ => "reason",
+            }),
+        )]);
+        if mode % 2 == 0 {
+            plan.set(
+                "confidence",
+                if mode == 14 { V::Null } else { number.clone() },
+            )
+        }
+        let answers = V::object(vec![
+            ("plan", plan),
+            ("underspecified", V::object(vec![("noul", number.clone())])),
+        ]);
+        let response = V::object(vec![
+            ("model", s(j::JEV_MODEL)),
+            ("answers", answers),
+            ("usage", s(if mode == 15 { "synthetic" } else { "ok" })),
+        ]);
+        let raw = match mode {
+            16 => "{".into(),
+            17 => r#"{"a":3,"a":0}"#.into(),
+            _ => json::dumps(&response, j::DUMPS),
+        };
+        let status = match mode {
+            18 => 0,
+            19 => 302,
+            20 => 500,
+            _ => 200u16,
+        };
+        let timeout = if mode == 21 { 0.0 } else { 60.0 };
+        let judge = j::JevJudge::new(if mode == 1 { "" } else { "synthetic" }, model, timeout);
+        let mut trace = vec![];
+        let mut open = |req: j::Request<'_>| {
+            trace.push(V::Array(vec![
+                s(req.endpoint),
+                s(req.method),
+                s(req.content_type),
+                s(&req.body),
+                V::Float(req.timeout_s),
+            ]));
+            if status == 200 {
+                trace.push(V::integer(req.limit as i128))
+            }
+            (status != 0).then(|| (status, raw.as_bytes().to_vec()))
+        };
+        let questions = j::plan_questions();
+        let state = result(j::task_state(&program));
+        let summary = result(j::summary(&response));
+        let projection = if matches!(summary, V::Object(_)) {
+            projected += 1;
+            j::evidence_response(&summary)
+        } else {
+            V::Null
+        };
+        let decoded = result(judge.decode(raw.as_bytes()));
+        let call = result(judge.call(&state, &questions, &mut open));
+        let mut run = |a: &V, b: &V| judge.call(a, b, &mut open);
+        let pre = result(j::preanalyze(
+            &program,
+            if mode == 2 { None } else { Some(&mut run) },
+        ));
+        let mut evidence = match pre.clone() {
+            V::Object(mut fields) => {
+                fields.retain(|(k, _)| k != "status");
+                V::Object(fields)
+            }
+            _ => V::Object(vec![]),
+        };
+        let valid = j::valid_evidence(&evidence, &program);
+        evidence.set("plan", s("bad"));
+        let unique = result(j::unique(vec![
+            ("a".into(), V::integer(0)),
+            (if mode == 0 { "b" } else { "a" }.into(), V::integer(1)),
+        ]));
+        expected.push(V::Array(vec![
+            questions,
+            state,
+            summary,
+            projection,
+            V::Bool(j::probability(&number)),
+            decoded,
+            call,
+            pre,
+            V::Bool(valid),
+            V::Bool(j::valid_evidence(&evidence, &program)),
+            V::Array(trace),
+            unique,
+            j::redirect_request().map_or(V::Null, |()| V::Bool(true)),
+        ]));
+        cases.push(V::Array(vec![
+            program,
+            response,
+            V::integer(status.into()),
+            V::integer(mode as i128),
+            number,
+            V::String(raw),
+            V::Float(timeout),
+            s(model),
+        ]));
+    }
+    assert!(projected > 0);
+    for (i, (a, b)) in expected
+        .iter()
+        .zip(l18::oracle(include_str!("fleet_jev.pyfragment"), &cases))
+        .enumerate()
+    {
+        assert_eq!(a, &b, "case {i}")
+    }
+}

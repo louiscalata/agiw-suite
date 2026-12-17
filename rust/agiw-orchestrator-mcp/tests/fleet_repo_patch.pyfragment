@@ -1,0 +1,142 @@
+import io
+import json
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from agiw import fleet_repo_patch as p
+
+def capture(fn, *args):
+    try:
+        return fn(*args)
+    except Exception as exc:
+        error = [type(exc).__name__.upper(), str(exc), getattr(exc, "reason", None)]
+        if isinstance(exc, p._DiffRefused):
+            error.extend([exc.diff_bytes, exc.changed_lines, exc.excerpt])
+        return error
+
+def editing(value, source, search, replacement, path, allow):
+    files = {"a": source}
+    edits = [(path, search, replacement)]
+    result = {path: replacement}
+    return [
+        capture(p._clean_edit_text, value),
+        capture(p._legacy_json_files, value),
+        p._edit_path(path),
+        capture(p.parse_edits, value, allow),
+        capture(p._replace_once, source, search, replacement),
+        capture(p.apply_edits, files, edits, allow),
+        p._normalize_edit_text(value),
+        p._noop_file_count(files, result),
+        p._noop_edit_count(files, edits, result),
+        p._match_line_endings(source, replacement),
+        p._misdirected(edits, allow),
+        p._retry_note("NOOP_EDITS", allow, [search, replacement]),
+    ]
+
+def planning(payload, body, reply, diff, active):
+    task = payload["task"]
+    lines = body.splitlines()
+    scores = p._keyword_scores(lines, task)
+    excerpts, sizes = {}, {}
+    prompt = p._user_prompt({"a": body}, task, ["a", "b"], body, excerpts, file_chars=sizes)
+    def advise(text):
+        if reply == "timeout":
+            raise TimeoutError()
+        if reply == "error":
+            raise ValueError()
+        return reply
+
+    return [
+        capture(p._normalize_repo, payload["repo"]),
+        capture(p._validate_allowlist, payload["allowlist"]),
+        capture(p.validate_spec, payload),
+        p._pending_analysis(active, "pre"),
+        p._bound_plan(body),
+        p._analyze(advise if active else None, body, "pre", "plan"),
+        p._analyze(advise if active else None, body, "post", "verdict"),
+        p._changed_line_count(diff),
+        capture(p._parse_diff_limits, diff, 1),
+        p._task_keywords(task),
+        p._line_index(lines),
+        [scores.get(i, 0.0) for i in range(len(lines) + 1)],
+        p._select_windows(body, task),
+        p._fence_for(body),
+        p._file_excerpt(body, task),
+        p._estimate_max_tokens(task, sum(sizes.values())),
+        prompt, excerpts, sizes,
+        p._env(Path("isolated"), "nt" if active else "posix", {"PATH": "", "COMSPEC": "command"}),
+    ]
+
+def workflow(payload, mode, content, replies, diff, uid, tokens, thinking):
+    commands, requests, staged, analysis = [], [], [], []
+    def git(argv, cwd, env, timeout, **kwargs):
+        args = argv[11:]
+        cwd = Path(cwd)
+        tmp = cwd if args[0] == "clone" else cwd.parent
+        assert env["HOME"] == str(tmp / "home")
+        commands.append([[arg.replace(str(tmp), "<tmp>") for arg in argv], timeout])
+        raw = b""
+        if args[0] == "clone":
+            if mode == "git":
+                raise subprocess.CalledProcessError(1, argv, stderr=b"denied https://example@invalid.invalid/repo")
+            if mode == "timeout":
+                raise subprocess.TimeoutExpired(argv, timeout, stderr=b"timeout")
+            if mode == "io":
+                raise OSError()
+            repo = tmp / "repo"
+            (repo / ".git").mkdir(parents=True)
+            if mode == "symlink":
+                (repo / "a").symlink_to(tmp / "home")
+            else:
+                (repo / "a").write_bytes(content.encode())
+        elif "checkout" in args and mode == "checkout":
+            raise subprocess.CalledProcessError(1, argv, stderr=b"bad commit")
+        elif args[0] == "rev-parse":
+            raw = b"bad" if mode == "commit" else payload["commit"].encode()
+        elif args[0] == "add":
+            staged.extend([(cwd / path).read_bytes().decode() if (cwd / path).exists() else None for path in ["a", "dir/b"]])
+        elif args[0] == "diff" and "--name-only" in args:
+            raw = b"other\0" if mode == "wrong" else b"a\0" if diff else b""
+        elif args[0] == "diff":
+            raw = diff.encode()
+        return subprocess.CompletedProcess(argv, 0, raw)
+
+    def ask(req, timeout):
+        requests.append([req.full_url, req.data.decode(), timeout])
+        if mode == "http":
+            raise HTTPError(req.full_url, 502, "", {}, None)
+        if mode == "late":
+            raise TimeoutError()
+        if mode == "envelope":
+            return io.BytesIO(b"{}")
+        if mode == "large":
+            return io.BytesIO(b" " * (1024 * 1024 + 1))
+        return io.BytesIO(json.dumps({"choices": [replies[len(requests) - 1]]}).encode())
+
+    def before(value):
+        analysis.append(value)
+        return {"status": "ok", "plan": "update a"}
+
+    def after(value):
+        analysis.append(value)
+        return {"status": "ok", "verdict": "PASS"}
+
+    directory = Path("checkouts")
+    with patch.object(p.subprocess, "run", git), patch.object(p.urllib.request, "build_opener") as build, patch.object(p.uuid, "uuid4", return_value=uid):
+        build.return_value.open.side_effect = ask
+        result = p.execute_job(payload, model_endpoint="http://127.0.0.1:1/v1/chat/completions",
+                               model="fixture", report_store=Path("reports"), tmp_root=directory,
+                               jev_pre=before, jev_post=after, max_tokens=tokens, disable_thinking=thinking)
+    assert not list(directory.iterdir())
+    report = Path(result["reportPath"])
+    result["reportPath"] = report.name
+    return [result, report.read_bytes().decode(), report.stat().st_mode & 0o777, commands, requests, staged, analysis]
+
+def local(directory):
+    return [capture(p._normalize_repo, directory, True), capture(p._normalize_repo, directory, False)]
+
+for raw in sys.stdin:
+    name, *args = json.loads(raw)
+    print(json.dumps({"local": local, "editing": editing, "planning": planning, "workflow": workflow}[name](*args)))

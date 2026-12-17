@@ -1,0 +1,45 @@
+import contextlib
+import io
+import json
+import os
+import sys
+from agiw import windows_worker_receipt_check as check
+
+sys.argv[0] = "worker-check"
+os.environ["COLUMNS"] = "80"
+check.time.time = lambda: 1000.0
+
+def result(case):
+    op, *args = case
+    if op == "claims":
+        receipt, heartbeat, now, actual, expected = args
+        return [check.valid_route(receipt.get("route"), "unit", receipt.get("program")),
+                check.valid_commit(receipt.get("workerCommit")),
+                check.number(now),
+                check.evaluate(heartbeat, expected_model="m", now=now,
+                               actual_digest=actual, expected_digest=expected),
+                check._job_identity_problem(receipt, "unit", "m", "j"),
+                check._job_provenance_problem(receipt, "unit"),
+                check._job_evidence_problem(receipt, now),
+                check.validate_job_receipt(receipt, expected_worker="unit", expected_model="m", job_id="j", now=now)]
+    if op == "parse":
+        return check.parse_receipt(args[0].encode())
+    if op == "read":
+        return check.read_regular(args[0], int(args[1])).hex()
+    if op == "identity":
+        return check.identity(os.lstat(args[0]), args[1])
+    assert op == "cli"
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = check.main(args)
+        except SystemExit as exc:
+            code = exc.code
+    return [code, out.getvalue(), err.getvalue()]
+
+for line in sys.stdin:
+    try:
+        answer = result(json.loads(line))
+    except Exception as exc:
+        answer = {"code": type(exc).__name__.upper(), "message": str(exc)}
+    print(json.dumps(answer))

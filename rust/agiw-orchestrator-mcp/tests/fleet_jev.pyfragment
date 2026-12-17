@@ -1,0 +1,42 @@
+import json
+from agiw import fleet_jev as j
+
+class Opener:
+    def open(self, req, timeout):
+        trace.append([req.full_url, req.get_method(), req.get_header("Content-type"), req.data.decode(), timeout])
+        if not status:
+            raise OSError()
+        self.status = status
+        return self
+    def __enter__(self):
+        return self
+    def __exit__(self, *_):
+        pass
+    def read(self, size):
+        trace.append(size)
+        return raw[:size]
+
+def result(fn, *args):
+    try:
+        return fn(*args)
+    except Exception as exc:
+        return [type(exc).__name__.upper(), str(exc)]
+
+for line in sys.stdin:
+    program, response, status, mode, number, raw, timeout, model = json.loads(line)
+    raw = raw.encode()
+    trace = []
+    fixture = "" if mode == 1 else "synthetic"
+    judge = j.JevJudge(fixture, model, timeout, Opener())
+    questions = j.plan_questions()
+    state = result(j.task_state, program)
+    summary = result(j._summary, response)
+    projection = result(j._evidence_response, summary) if isinstance(summary, dict) else None
+    decoded = result(judge._decode, raw)
+    call = result(judge, state, questions)
+    pre = result(j.preanalyze, program, None if mode == 2 else judge)
+    evidence = {k:v for k,v in pre.items() if k != "status"} if isinstance(pre, dict) else {}
+    changed = {**evidence, "plan":"bad"}
+    print(json.dumps([questions, state, summary, projection, j._probability(number), decoded, call, pre,
+                      j.valid_evidence(evidence, program), j.valid_evidence(changed, program), trace,
+                      result(j._unique, [("a",0),("a" if mode else "b",1)]), j._NoRedirect().redirect_request(None)]))

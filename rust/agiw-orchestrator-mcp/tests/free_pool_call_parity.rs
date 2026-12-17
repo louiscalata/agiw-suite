@@ -1,0 +1,1019 @@
+pub mod l18;
+
+use agiw_orchestrator_mcp::{
+    eci_fast_check::values::{array, at, get, pairs, s, text},
+    free_pool_call as f,
+    json::{
+        self, Value as Json,
+        Value::{Array, Bool, Float, Null},
+    },
+    urandom,
+};
+use l18::{oracle, Temp};
+use std::{fs, path::Path, time::Duration};
+
+const SCRIPT: &str = include_str!("free_pool_call.pyfragment");
+const DAY: &str = "2024-01-01";
+const NOW: Duration = Duration::new(1_704_067_200, 123_456_000);
+const CONFIG: &str = r#"{
+"version":"fixture",
+"groups":{
+  "official_1M":{"fleet_ceiling":8000,"legacy_names":["large"]},
+  "official_10M":{"fleet_ceiling":25000},
+  "extra":{"fleet_ceiling":5000,"counts_toward":"official_1M","block_if_billed_today":true}
+},
+"fleet":{"split":{"fixture":0.8}},
+"models":{
+ "a":{"group":"official_1M","enabled":true,"listed_id":"a","listed_snapshots":["a-2024-01-01"],"request_id":"alias","reasoning_effort":"low","code_trusted":true},
+ "b":{"group":"official_10M","enabled":true,"listed_id":"b-2024-01-01","max_total_tokens":10000,"max_output_tokens":2000,"price_usd_per_1m":[2.3,7.7]},
+ "c":{"group":"extra","enabled":true,"listed_id":"listed-2024-01-01","requires_hard":true},
+ "d":{"group":"official_1M","enabled":false},
+ "e":{"group":"official_10M","enabled":true,"verified_machines":[]},
+ "f":{"group":"extra","doc_status":"retired","enabled":true},
+ "g":{"group":"official_1M","listed_id":"unsupported-pro","enabled":true}
+},
+"doc_status_blocked":["retired"],
+"routes":{"docs":["a","b"],"code":["b","a"],"hard":["d","c","a"],"local":[],"blocked":["d","e","f","g"]},
+"code_kinds":["code"],
+"legacy_model_fallback":{"a":["b"]},
+"hard_blocks":{"substrings":["-pro"],"prefixes":["deprecated"]},
+"limits":{"default_max_output":500,"run_cost_cap_usd":0.25}
+}"#;
+const MACHINE: &str = r#"{"machine_id":"fixture","receipts_dir":".","extra_ledgers":["legacy","legacy"],"openai_project":"test","openai_org":"test-org"}"#;
+
+// free_pool_call.py: def load_routing(path=None)
+fn parse(t: &str) -> Json {
+    let json::Parsed::Value(v) = json::loads(t, json::LOADS) else {
+        panic!("fixture")
+    };
+    v
+}
+
+// free_pool_call.py: def _write(obj)
+fn strings(v: &[&str]) -> Json {
+    Array(v.iter().map(|x| s(x)).collect())
+}
+
+// free_pool_call.py: def _write(obj)
+fn int(v: i128) -> Json {
+    Json::integer(v)
+}
+
+// free_pool_call.py: def main(argv=None)
+fn result(value: f::Outcome<Json>) -> Json {
+    let inner = match value {
+        Ok(v) => Array(vec![s("ok"), v]),
+        Err(e) if e.class == "REFUSED" => Array(vec![
+            s(e.class),
+            s(&e.message),
+            s(e.code),
+            int(e.exit_code.into()),
+            e.detail,
+        ]),
+        Err(e) => Array(vec![s(e.class), s(&e.message)]),
+    };
+    Array(vec![inner, s(""), s("")])
+}
+
+// free_pool_call.py: def main(argv=None)
+fn ok(v: Json) -> Json {
+    result(Ok(v))
+}
+
+// free_pool_call.py: def main(argv=None)
+fn done(x: f::Outcome<()>) -> Json {
+    result(x.map(|_| Null))
+}
+
+// free_pool_call.py: def main(argv=None)
+fn stream(exit: f::Exit, returned: bool) -> Json {
+    let inner = if returned {
+        Array(vec![s("ok"), int(exit.code.into())])
+    } else {
+        Array(vec![
+            s("SYSTEMEXIT"),
+            s(&exit.code.to_string()),
+            int(exit.code.into()),
+        ])
+    };
+    Array(vec![inner, s(&exit.stdout), s(&exit.stderr)])
+}
+
+// free_pool_call.py: def _write(obj)
+fn written(t: String) -> Json {
+    Array(vec![Array(vec![s("ok"), Null]), Json::String(t), s("")])
+}
+
+// free_pool_call.py: def plan(cfg, req, state)
+fn route(v: f::Outcome<(String, Json)>) -> Json {
+    result(v.map(|(key, route)| Array(vec![s(&key), route])))
+}
+
+// free_pool_call.py: def plan(cfg, req, state)
+fn optional(v: Option<String>) -> Json {
+    ok(v.map_or(Null, Json::String))
+}
+
+// free_pool_call.py: def plan(cfg, req, state)
+fn logic(c: &Json) -> Json {
+    let cfg = at(c, "cfg");
+    let req = at(c, "req");
+    let state = at(c, "state");
+    let row = at(c, "row");
+    let body = at(c, "body");
+    let read = |name| text(at(c, name));
+    let model = read("model");
+    let key = read("key");
+    let group = read("group");
+    let t = read("t");
+    let path = read("path");
+    let meta = at(c, "meta");
+    let (pass, report) = f::content_gate(path, t, meta);
+    let (a, b) = f::request_caps(cfg, key);
+    let n = |v: &Json| {
+        if let Json::Integer(t) = v {
+            t.parse::<i128>().unwrap()
+        } else {
+            panic!("integer")
+        }
+    };
+    let kind = match get(req, "kind") {
+        Null => "",
+        v => text(v),
+    };
+    Array(vec![
+        ok(Bool(f::contains_secret(t))),
+        done(f::check_name(path)),
+        ok(Bool(f::is_log_line(t))),
+        done(f::check_text(t)),
+        ok(f::canon_project(t).map_or(Null, s)),
+        done(f::gate(&[path], Some(t), meta)),
+        ok(Array(vec![Bool(pass), report])),
+        ok(s(&f::model_base(model))),
+        optional(f::hard_block_reason(cfg, model)),
+        result(f::resolve_model(cfg, model).map(Json::String)),
+        ok(s(&f::classify_group(cfg, model))),
+        ok(s(&f::normalize_group(cfg, group))),
+        ok(Array(vec![int(a), int(b)])),
+        ok(s(&f::utc_day(NOW))),
+        ok(f::row_day(row)),
+        ok(int(f::row_tokens(row))),
+        ok(strings(&f::pools(cfg, group))),
+        ok(int(f::estimate_input(t, cfg))),
+        ok(Float(f::worst_cost(
+            cfg,
+            key,
+            n(at(req, "est_in")),
+            n(at(req, "max_out")),
+        ))),
+        result(
+            f::candidates(cfg, kind, model)
+                .map(|v| Array(v.into_iter().map(Json::String).collect())),
+        ),
+        optional(f::block_reason(cfg, key, req, state, DAY)),
+        optional(f::size_or_budget_reason(cfg, key, req, state)),
+        route(f::plan(cfg, req, state, DAY)),
+        ok(Bool(f::credit_error(n(at(c, "status")) as u16, body))),
+        ok(s(&f::output_text(body))),
+        ok(Bool(f::served_ok(at(at(cfg, "models"), key), model))),
+        f::check_model(cfg, model, at(state, "disabled"))
+            .map_or_else(|| ok(Null), |e| stream(e, false)),
+        ok(f::redirect_request().map_or(Null, |_| Bool(true))),
+    ])
+}
+
+// free_pool_call.py: def _write(obj)
+fn compare(cases: Vec<Json>, run: impl Fn(&Json) -> Json) {
+    let expected = oracle(SCRIPT, &cases);
+    for (index, (case, reply)) in cases.iter().zip(expected).enumerate() {
+        let actual = run(case);
+        for (pos, (rust, python)) in array(&actual).iter().zip(array(&reply)).enumerate() {
+            assert_eq!(f::write(rust), f::write(python), "case {index} field {pos}");
+        }
+        assert_eq!(array(&actual).len(), array(&reply).len());
+    }
+}
+
+#[test]
+// free_pool_call.py: def plan(cfg, req, state)
+fn gates_and_routing() {
+    let (mut seed, count) = l18::fuzz();
+    let texts = [
+        "",
+        "  ",
+        "AGIW_Suite",
+        "old -phone-os",
+        " old \t PHONE OS ",
+        "OPOS",
+        "Jaryo",
+        "NISI",
+        "https://www.linear.app/x",
+        "https://notion.site/",
+        "HTTP://GRANOLA.AI",
+        "http://notion.com_",
+        "DEBUG\nINFO\nWarn\nERROR\nWARN",
+        "Traceback (most recent call last):\n  File \"\n  File \"\n  File \"",
+        "{\"ts\":0}",
+        "ghp_x",
+        "ghu_short",
+        "ghp_XXXXXXXXXXXXXXXX",
+        "lin_api_",
+        "ntn_XXXXXXXXXXXXXXXXXXXX",
+        "eyJXXXXXXXXXXXXXXXXXXXX.XXXXXXXXXXXXXXXXXXXX",
+        "credential=XXXXXXXXXXXXXXXX",
+        "xapp-",
+        "https://foo.NOTİON.so?x",
+        "süss",
+        "😀",
+        "1234567890",
+        "2024-05-03 07:12",
+        "[ERROR]",
+        "<8>17 INFO",
+        " \u{1c}\u{2000}",
+        "oldphoneos",
+    ];
+    let paths = [
+        "name",
+        ".env.example",
+        "auth.JSON ",
+        ".ENV.local",
+        "sub/secrets.txt",
+        "x/y.log",
+        "\\x\\a.log.gz",
+        "id_rsa.pub",
+        ".netrc",
+        "abc.keychain-new",
+        "a.Pem...",
+        "lin_api_",
+        "x.token",
+        "x.log.txt",
+        "test.rawlog",
+        "",
+    ];
+    let models = [
+        "a",
+        "b",
+        "c",
+        "A-2024-01-01",
+        "A-2024-07-01",
+        "b-2024-01-01",
+        "listed-2024-01-01",
+        "A-٢٠٢٣-١٢-٣١",
+        "deprecated-x",
+        "abc-pro-x",
+        "D",
+        " F ",
+        "missing",
+        "a-٢٠٢٥-05-01",
+        "e",
+        "",
+    ];
+    let times = [
+        "2024-01-02T00:45:10+0200",
+        "2024-01-01T22:45:10-02:00",
+        "2024-01-01",
+        "bad",
+        "2024-02-29 00:00:00",
+        "2024-01-01T03:08:00.1Z",
+        "20240101T235900-0230",
+        "2024-01-02T00:45+02",
+        "2024-01-01T00:45:00",
+        "2023-02-29T00:00:00Z",
+    ];
+    let mut cases = Vec::new();
+    for ix in 0..texts.len() + count {
+        let mut rand = |n: usize| {
+            if ix < texts.len() {
+                ix % n
+            } else {
+                l18::next(&mut seed) as usize % n
+            }
+        };
+        let mut cfg = parse(CONFIG);
+        if rand(12) == 3 {
+            let mut groups = at(&cfg, "groups").clone();
+            groups.set(
+                "official_1M",
+                parse(r#"{"fleet_ceiling":3000,"disabled":true}"#),
+            );
+            cfg.set("groups", groups);
+        } else if rand(12) == 5 {
+            let mut groups = at(&cfg, "groups").clone();
+            groups.set(
+                "official_10M",
+                parse(r#"{"fleet_ceiling":3000,"blocked_utc_days":["2024-01-01"]}"#),
+            );
+            cfg.set("groups", groups);
+        }
+        let model = models[rand(models.len())];
+        let kind = ["", "docs", "hard", "local", "unknown", "code", "blocked"][rand(7)];
+        let key = ["a", "b", "c", "d", "e", "f", "g"][rand(7)];
+        let t = if ix < texts.len() {
+            texts[ix].into()
+        } else {
+            format!("{}{}", texts[rand(texts.len())], texts[rand(texts.len())])
+        };
+        let group = ["large", "official_1M", "official_10M", "extra", "unknown"][rand(5)];
+        let path = paths[rand(paths.len())];
+        let meta = Json::object(vec![
+            (
+                "source",
+                s(["code", " NoTIon ", "Granola", "spec", "Linear", ""][rand(6)]),
+            ),
+            ("kind", s(["security", "docs", ""][rand(3)])),
+            ("project", s(&t)),
+            ("security", Bool(rand(7) == 3)),
+        ]);
+        let req = Json::object(vec![
+            ("model", s(model)),
+            ("kind", if kind.is_empty() { Null } else { s(kind) }),
+            ("hard", Bool(rand(2) > 0)),
+            ("no_reroute", Bool(rand(4) == 2)),
+            ("est_in", int(rand(3500) as i128)),
+            ("max_out", int(1 + rand(1800) as i128)),
+        ]);
+        let state = Json::object(vec![
+            ("machine_id", s("fixture")),
+            (
+                "used",
+                Json::object(vec![("official_1M", int(rand(7500) as i128))]),
+            ),
+            (
+                "billed",
+                if rand(2) > 0 {
+                    parse(r#"{"extra":["b"]}"#)
+                } else {
+                    Json::object(vec![])
+                },
+            ),
+            (
+                "disabled",
+                if rand(4) == 0 {
+                    parse(r#"{"a":{}}"#)
+                } else {
+                    Json::object(vec![])
+                },
+            ),
+            ("share", Float(0.8)),
+            ("spent_usd", Float(rand(4) as f64 / 10.0)),
+        ]);
+        let row = Json::object(vec![
+            ("at", s(times[rand(times.len())])),
+            ("tokens", Float(10.9)),
+            (
+                "total_tokens",
+                [int(-3), Null, s("3"), int(9), Bool(true)][rand(5)].clone(),
+            ),
+        ]);
+        let body = parse(
+            [
+                r#"{"error":{"message":"Insufficient CREDIT"}}"#,
+                r#"{"error":{"type":"bad_billing"}}"#,
+                r#"{"output":[null,{"content":[{"type":"output_text","text":"a"},{"type":"text","text":2},{"type":"binary","text":"other"}]}]}"#,
+                "{}",
+            ][rand(4)],
+        );
+        cases.push(Json::object(vec![
+            ("op", s("logic")),
+            ("cfg", cfg),
+            ("req", req),
+            ("state", state),
+            ("row", row),
+            ("body", body),
+            ("model", s(model)),
+            ("key", s(key)),
+            ("group", s(group)),
+            ("path", s(path)),
+            ("t", s(&t)),
+            ("meta", meta),
+            ("status", int(if rand(3) == 0 { 402 } else { 400 })),
+        ]));
+    }
+    compare(cases, logic)
+}
+
+struct Transport<'a> {
+    c: &'a Json,
+    trace: Vec<Json>,
+}
+
+impl f::Runtime for Transport<'_> {
+    // free_pool_call.py: def utc_now()
+    fn now(&self) -> Duration {
+        NOW
+    }
+
+    // free_pool_call.py: def _reserve(cfg, machine, req)
+    fn pid(&self) -> u32 {
+        42
+    }
+
+    // free_pool_call.py: def _free_pool_key(machine)
+    fn credentials(&self, _: &Json) -> f::Credentials<'_> {
+        f::Credentials {
+            free_available: at(self.c, "availability").truthy(),
+            ..Default::default()
+        }
+    }
+
+    // free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+    fn send(&mut self, req: f::Post<'_>) -> f::Reply {
+        assert!(!req.follow_redirects);
+        assert_eq!(req.source, f::Source::Free);
+        self.trace.push(Array(vec![
+            s("POST"),
+            s(req.endpoint),
+            s(req.body),
+            Float(req.timeout),
+            get(&req.headers, "OpenAI-Project").clone(),
+            get(&req.headers, "OpenAI-Organization").clone(),
+        ]));
+        let body = text(at(self.c, "answer")).as_bytes().to_vec();
+        let Json::Integer(status) = at(self.c, "status") else {
+            panic!("status")
+        };
+        match status.as_str() {
+            "-1" | "-3" => f::Reply::Timeout,
+            "-2" => f::Reply::Network,
+            "200" => f::Reply::Success(body),
+            _ => f::Reply::Http(status.parse().unwrap(), body),
+        }
+    }
+}
+
+// free_pool_call.py: def run(argv=None)
+fn prepare(c: &Json) -> (&Path, Vec<String>) {
+    let dir = Path::new(text(at(c, "dir")));
+    fs::remove_dir_all(dir).unwrap();
+    fs::create_dir(dir).unwrap();
+    fs::write(dir.join("routing.json"), text(at(c, "routing"))).unwrap();
+    fs::write(dir.join("machine.json"), text(at(c, "machine"))).unwrap();
+    for (name, contents) in pairs(at(c, "files")) {
+        fs::write(dir.join(name), text(contents)).unwrap();
+    }
+    let args = array(at(c, "argv"))
+        .iter()
+        .map(|v| text(v).to_owned())
+        .collect();
+    (dir, args)
+}
+
+// free_pool_call.py: def _append(path, row)
+fn files_after(dir: &Path) -> Json {
+    Json::Object(
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|p| {
+                let p = p.unwrap();
+                (
+                    p.file_name().into_string().unwrap(),
+                    Json::String(fs::read_to_string(p.path()).unwrap()),
+                )
+            })
+            .collect(),
+    )
+}
+
+// free_pool_call.py: def main(argv=None)
+fn cli(c: &Json) -> Json {
+    let (dir, args) = prepare(c);
+    let routing = dir.join("routing.json");
+    let machine = dir.join("machine.json");
+    let here = dir.to_str().unwrap();
+    let settings = f::Settings {
+        prog: "free_pool_call.py",
+        columns: Some("80"),
+        here,
+        home: here,
+        routing: &routing,
+        machine: &machine,
+    };
+    let mut rt = Transport {
+        c,
+        trace: Vec::new(),
+    };
+    let parsed = match f::parse_args(
+        &args,
+        settings.prog,
+        settings.columns,
+        &f::load_routing_kinds(&routing),
+    ) {
+        Ok(v) => ok(v),
+        Err(exit) => stream(exit, false),
+    };
+    let exit = f::main(&args, &settings, &mut rt);
+    let returned = !exit.stdout.starts_with("usage:") && exit.stderr.is_empty();
+    Array(vec![
+        parsed,
+        stream(exit, returned),
+        Array(rt.trace),
+        files_after(dir),
+    ])
+}
+
+// free_pool_call.py: def run(argv=None)
+fn fixture(tmp: &Temp, index: usize, op: &str, args: &[&str]) -> Json {
+    let dir = tmp.0.join(index.to_string());
+    let root = dir.to_str().unwrap();
+    let argv = Array(
+        args.iter()
+            .map(|t| Json::String(t.replace("{dir}", root)))
+            .collect(),
+    );
+    Json::object(vec![
+        ("op", s(op)),
+        ("dir", s(root)),
+        ("routing", s(CONFIG)),
+        ("machine", s(MACHINE)),
+        ("argv", argv),
+        ("status", int(200)),
+        ("answer", s(REPLIES[0])),
+        ("availability", Bool(true)),
+        (
+            "files",
+            Json::object(vec![
+                ("prompt.txt", s("alpha\r\nbeta\n")),
+                ("extra.txt", s("more")),
+                ("task.json", s(r#"{"project":"jaryo"}"#)),
+            ]),
+        ),
+    ])
+}
+const REPLIES: [&str; 10] = [
+    r#"{"usage":{"total_tokens":42,"input_tokens":6,"output_tokens":36},"id":"resp","model":"a-2024-01-01","billing":{"payer":"openai"},"output":[{"content":[{"type":"output_text","text":"result"}]}]}"#,
+    r#"{"model":"a","billing":{"payer":"developer"}}"#,
+    r#"{"model":"a","billing":{"payer":"openai"}}"#,
+    r#"{"model":"wrong","billing":{"payer":"openai"}}"#,
+    r#"{"model":"a","billing":null,"usage":null}"#,
+    r#"{"error":{"code":"not_found"}}"#,
+    r#"{"error":{"code":"invalid-code"}}"#,
+    r#"{"error":{"code":"insufficient_quota"}}"#,
+    r#"{"error":{"message":"credit limit"}}"#,
+    "not-json",
+];
+
+#[test]
+// free_pool_call.py: def main(argv=None)
+fn command_and_receipts() {
+    let tmp = Temp(urandom::mkdtemp("pool-cli-"));
+    let args: &[&[&str]] = &[
+        &["--help"],
+        &["--budget-only"],
+        &["--bogus"],
+        &["--prompt"],
+        &["--p"],
+        &["--max-output", "no"],
+        &["--timeout", "bad"],
+        &["--record", "a"],
+        &["--record", "a", "10"],
+        &["--record", "b", "bad"],
+        &["--record", "bad", "123"],
+        &["--kind", "docs", "--dry-run"],
+        &["--model", "a", "--precheck-only"],
+        &["--model", "a", "--precheck-only", "--json"],
+        &["--k", "docs", "--dry", "--prompt=nice"],
+        &["--dry-run", "--hard"],
+        &[
+            "--private",
+            "--strict-free",
+            "--opt-in-astra",
+            "--budget-only",
+        ],
+        &["--dry-run", "--model", "a", "--max-output", "0"],
+        &["--dry-run", "--model", "a", "--max-output", "16001"],
+        &["--prompt", " "],
+        &["--prompt", "x"],
+        &["--prompt", "a", "--source", "spec", "--lane", "test"],
+        &["--prompt", "a", "--security"],
+        &["--kind", "security", "--prompt", "a"],
+        &[
+            "--prompt",
+            "a",
+            "--source",
+            "code",
+            "--lane",
+            "test",
+            "--repo",
+            "test/nisi",
+            "--timeout",
+            "0",
+        ],
+        &[
+            "--task-json",
+            "{dir}/task.json",
+            "--prompt-file",
+            "{dir}/prompt.txt",
+            "--file",
+            "{dir}/extra.txt",
+            "--model",
+            "a",
+            "--source",
+            "spec",
+            "--lane",
+            "test",
+        ],
+        &[
+            "{dir}/prompt.txt",
+            "--file",
+            "{dir}/extra.txt",
+            "--dry-run",
+            "--kind",
+            "docs",
+        ],
+        &["--kind", "docs", "--file", "{dir}/missing.txt", "--dry-run"],
+        &["--kind", "blocked", "--dry-run"],
+        &[
+            "--dry-run",
+            "--kind",
+            "docs",
+            "--est-tokens",
+            "4000",
+            "--no-reroute",
+        ],
+        &[
+            "--kind",
+            "docs",
+            "--dry-run",
+            "--task-json",
+            "{dir}/missing",
+        ],
+        &["--dry-run", "--kind", "local"],
+        &["--prompt", "https://notion.so/example", "--dry-run"],
+        &["--record", "a", "-2"],
+        &["--record=a", "2"],
+        &["--record", "a", "--budget-only"],
+        &[
+            "--kind",
+            "docs",
+            "--precheck-only",
+            "--prompt",
+            "a",
+            "--existing-public",
+            "repo",
+        ],
+        &["--precheck-only", "--model", "a", "--est-tokens", "4000"],
+    ];
+    let mut cases: Vec<Json> = args
+        .iter()
+        .enumerate()
+        .map(|(index, args)| fixture(&tmp, index, "cli", args))
+        .collect();
+    let (mut seed, count) = l18::fuzz();
+    let statuses = [
+        200, 200, 200, 200, 200, 400, 400, 429, 503, 200, 402, 307, 404, -1, -2, -3,
+    ];
+    for ix in 0..statuses.len() + count {
+        let mut rand = |n: usize| {
+            if ix < statuses.len() {
+                ix % n
+            } else {
+                l18::next(&mut seed) as usize % n
+            }
+        };
+        let mut c = fixture(
+            &tmp,
+            cases.len(),
+            "cli",
+            &[
+                "--model",
+                "a",
+                "--prompt",
+                "hello π",
+                "--lane",
+                "test",
+                "--source",
+                "spec",
+                "--project",
+                "agiw-suite",
+            ],
+        );
+        c.set("status", int(statuses[rand(statuses.len())]));
+        c.set("answer", s(REPLIES[rand(REPLIES.len())]));
+        c.set("availability", Bool(ix < statuses.len() || rand(10) != 0));
+        cases.push(c);
+    }
+    compare(cases, cli)
+}
+
+// free_pool_call.py: def usage_today(cfg, machine, day=None)
+fn usage(cfg: &Json, machine: &Json) -> Json {
+    result(f::usage_today(cfg, machine, DAY).map(|(used, billed)| Array(vec![used, billed])))
+}
+
+// free_pool_call.py: def load_machine(cfg, path=None)
+fn state(c: &Json) -> Json {
+    let (dir, argv) = prepare(c);
+    let root = dir.to_str().unwrap();
+    let path = dir.join("routing.json");
+    let cfg = at(c, "cfg");
+    let kinds = f::load_routing_kinds(&path);
+    let machine = f::load_machine(cfg, &dir.join("machine.json"), root, root).unwrap();
+    let args = f::parse_args(&argv, "free_pool_call.py", Some("80"), &kinds).unwrap();
+    let (names, prompt) = f::read_prompt(&args).unwrap();
+    let req = f::request(cfg, &args, &prompt, &Json::object(vec![])).unwrap();
+    let busy = {
+        let _hold = f::Lock::acquire(dir, Duration::ZERO, Duration::from_secs(120)).unwrap();
+        done(f::Lock::acquire(dir, Duration::ZERO, Duration::from_secs(120)).map(drop))
+    };
+    let reservation = f::Reservation {
+        key: "a".into(),
+        route: Null,
+        id: "sample".into(),
+    };
+    let mut out = vec![
+        result(f::load_routing(&path)),
+        ok(machine.clone()),
+        result(f::load_task_json(Some(&dir.join("task.json")))),
+        ok(s(&f::local_path("./spec/../text", root, root))),
+        ok(Array(kinds.into_iter().map(Json::String).collect())),
+        result(f::read_rows(&dir.join("legacy")).map(Array)),
+        ok(Array(
+            f::ledger_paths(&machine)
+                .iter()
+                .map(|p| s(p.to_str().unwrap()))
+                .collect(),
+        )),
+        usage(cfg, &machine),
+        ok(f::load_disabled(&machine, DAY)),
+        ok(Bool(f::credit_blocked(&machine))),
+        result(f::budget_report(cfg, &machine, DAY)),
+        ok(Array(vec![strings(&names), s(&prompt)])),
+        ok(req.clone()),
+        done(f::check_real_call(&args, &req)),
+        match f::offline(cfg, &machine, &args, &req, DAY) {
+            Ok(t) => stream(
+                f::Exit {
+                    code: 0,
+                    stdout: t,
+                    stderr: String::new(),
+                },
+                true,
+            ),
+            Err(e) => result(Err(e)),
+        },
+        ok(f::base_row(cfg, &machine, &req, "a", NOW)),
+        busy,
+        written(f::write(&req)),
+    ];
+    out.extend([
+        done(f::append(&dir.join("appended"), &req)),
+        done(f::disable_for_day(
+            &machine,
+            "b",
+            &parse(r#"{"cause":"fixture"}"#),
+            DAY,
+        )),
+        done(f::mark_credit_exhausted(&machine, &int(402), NOW)),
+        ok(Bool(f::credit_blocked(&machine))),
+        ok(f::load_disabled(&machine, DAY)),
+        result(f::finish(
+            cfg,
+            &machine,
+            &req,
+            &reservation,
+            &Json::object(vec![]),
+            NOW,
+        )),
+        usage(cfg, &machine),
+        ok(at(&f::base_row(cfg, &machine, &req, "a", NOW), "at").clone()),
+        files_after(dir),
+    ]);
+    Array(out)
+}
+
+#[test]
+// free_pool_call.py: def usage_today(cfg, machine, day=None)
+fn ledgers_and_configuration() {
+    let tmp = Temp(urandom::mkdtemp("pool-files-"));
+    let mut cases = Vec::new();
+    for (ix, routing) in [
+        CONFIG,
+        "{",
+        r#"{"models":{"x":{"group":"wrong"}},"groups":{},"routes":{}}"#,
+        r#"{"models":{},"groups":{},"routes":{"bad":["missing"]}}"#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut c = fixture(
+            &tmp,
+            ix,
+            "files",
+            &[
+                "--model",
+                "a",
+                "--file",
+                "{dir}/extra.txt",
+                "--prompt-file",
+                "{dir}/prompt.txt",
+                "--source",
+                "code",
+                "--lane",
+                "test",
+                "--repo",
+                "example/AGIW-Suite",
+            ],
+        );
+        let mut files = at(&c, "files").clone();
+        files.set("legacy",s(concat!(
+            "bad\n[]\n",
+            "{\"utc_day\":\"2024-01-01\",\"kind\":\"reservation\",\"reservation_id\":\"old\",\"est_tokens\":2000,\"model\":\"a\"}\n",
+            "{\"utc_day\":\"2024-01-01\",\"kind\":\"reservation\",\"reservation_id\":\"open\",\"est_tokens\":47,\"model\":\"b\"}\n",
+            "{\"utc_day\":\"2024-01-01\",\"kind\":\"usage\",\"reservation_id\":\"old\",\"total_tokens\":5,\"model\":\"a\"}\n",
+            "{\"utc_day\":\"2024-01-01\",\"response_id\":\"id\",\"tokens\":33,\"model\":\"a\"}\n",
+            "{\"utc_day\":\"2024-01-01\",\"response_id\":\"id\",\"tokens\":40,\"model\":\"c\",\"payer\":\"developer\"}\n",
+            "{\"at\":\"2024-01-01T23:50:00Z\",\"tokens\":98,\"bucket\":\"x\",\"group\":\"large\"}\n",
+            "{\"time\":\"2024-01-01T00:50:00+0200\",\"tokens\":900,\"model\":\"a\"}\n"
+        )));
+        files.set("free-pool-disabled.json",s(r#"{"expired":{"utc_day":"2023-12-31"},"d-2024-01-01":{"utc_day":"2024-01-01"},"other":true}"#));
+        c.set("files", files);
+        c.set("cfg", parse(CONFIG));
+        c.set("routing", s(routing));
+        cases.push(c);
+    }
+    compare(cases, state)
+}
+
+// free_pool_call.py: def load_api_key(machine=None)
+fn credentials(c: &Json) -> Json {
+    let environment = f::PrivateFile::Present {
+        regular: true,
+        owner: true,
+        mode: 0o600,
+        contents: text(at(c, "assignment")),
+    };
+    let input = f::Credentials {
+        environment,
+        free_available: at(c, "free").truthy(),
+        paid_present: at(c, "paid").truthy(),
+        ..Default::default()
+    };
+    Array(vec![
+        result(f::read_env_file(environment, false).map(Bool)),
+        result(f::free_pool_key(&input).map(|v| Bool(v.is_some()))),
+        result(f::load_api_key(&input).map(|v| Bool(v.is_some()))),
+    ])
+}
+
+#[test]
+// free_pool_call.py: def load_api_key(machine=None)
+fn injected_availability() {
+    let mut cases = Vec::new();
+    for assignment in [
+        "",
+        "ignored",
+        "export OPENAI_FREE_POOL_API_KEY='fixture'",
+        "OPENAI_API_KEY = \"\"",
+        "OPENAI_FREE_POOL_API_KEY= \nOPENAI_API_KEY=fixture",
+    ] {
+        for free in [true, false] {
+            for paid in [true, false] {
+                cases.push(Json::object(vec![
+                    ("op", s("credentials")),
+                    ("assignment", s(assignment)),
+                    ("free", Bool(free)),
+                    ("paid", Bool(paid)),
+                ]));
+            }
+        }
+    }
+    compare(cases, credentials)
+}
+
+// free_pool_call.py: def call(cfg, machine, req)
+fn direct(c: &Json) -> Json {
+    let (dir, argv) = prepare(c);
+    let root = dir.to_str().unwrap();
+    let path = dir.join("routing.json");
+    let machine_path = dir.join("machine.json");
+    let cfg = f::load_routing(&path).unwrap();
+    let machine = f::load_machine(&cfg, &machine_path, root, root).unwrap();
+    let settings = f::Settings {
+        prog: "free_pool_call.py",
+        columns: Some("80"),
+        here: root,
+        home: root,
+        routing: &path,
+        machine: &machine_path,
+    };
+    let kinds = f::load_routing_kinds(&path);
+    let mut args = f::parse_args(&argv, settings.prog, settings.columns, &kinds).unwrap();
+    let prompt = text(at(&args, "prompt")).to_owned();
+    let req = f::request(&cfg, &args, &prompt, &parse(r#"{"project":"nisi"}"#)).unwrap();
+    args.set("record", strings(&["a", "12"]));
+    let mut rt = Transport {
+        c,
+        trace: Vec::new(),
+    };
+    let reserved = result(
+        f::reserve(&cfg, &machine, &req, &rt).map(|r| Array(vec![s(&r.key), r.route, s(&r.id)])),
+    );
+    let reservation = f::Reservation {
+        key: "a".into(),
+        id: "sample".into(),
+        route: parse(r#"[{"model":"a","chosen":true}]"#),
+    };
+    let pair = |(code, data): (u8, Json)| Array(vec![int(code.into()), data]);
+    let response = result(
+        f::record_response(&cfg, &machine, &req, reservation, at(c, "response"), NOW).map(pair),
+    );
+    let send = result(f::post(
+        &machine,
+        "a",
+        &prompt,
+        500,
+        120.0,
+        &s("low"),
+        &mut rt,
+    ));
+    let called = result(f::call(&cfg, &machine, &req, &mut rt).map(pair));
+    let external = written(f::write(
+        &f::record_external(&cfg, &machine, &args, NOW).unwrap(),
+    ));
+    let budget = f::parse_args(
+        &["--budget-only".into()],
+        settings.prog,
+        settings.columns,
+        &kinds,
+    )
+    .unwrap();
+    let ran = stream(f::run(budget, &settings, &mut rt).unwrap(), true);
+    Array(vec![
+        reserved,
+        response,
+        send,
+        called,
+        external,
+        ran,
+        Array(rt.trace),
+        files_after(dir),
+    ])
+}
+
+#[test]
+// free_pool_call.py: def call(cfg, machine, req)
+fn injected_calls() {
+    let tmp = Temp(urandom::mkdtemp("pool-call-"));
+    let mut cases = Vec::new();
+    for (ix, status) in [
+        200, 200, 200, 200, 200, 400, 400, 429, 503, 200, 402, 307, 404, -1, -2, -3, 200,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut c = fixture(
+            &tmp,
+            ix,
+            "call",
+            &[
+                "--model", "a", "--prompt", "π", "--source", "code", "--lane", "test",
+            ],
+        );
+        c.set("status", int(status));
+        c.set("answer", s(REPLIES[ix % 10]));
+        c.set("response", parse(REPLIES[ix % 5]));
+        c.set("availability", Bool(ix != 16));
+        cases.push(c);
+    }
+    compare(cases, direct);
+}
+
+// free_pool_call.py: def _read_private_key_file(path)
+fn private(c: &Json) -> Json {
+    let enabled = |name| at(c, name).truthy();
+    let mode = match at(c, "mode") {
+        Json::Integer(v) => v.parse::<i32>().unwrap(),
+        _ => panic!("mode"),
+    };
+    let file = match mode {
+        -1 => f::PrivateFile::Missing,
+        -2 => f::PrivateFile::Unreadable,
+        _ => f::PrivateFile::Present {
+            regular: enabled("regular"),
+            owner: enabled("owner"),
+            mode: mode as u32,
+            contents: "fixture",
+        },
+    };
+    Array(vec![result(
+        f::read_private_key_file(file, enabled("windows")).map(|v| Bool(!v.is_empty())),
+    )])
+}
+
+#[test]
+// free_pool_call.py: def _read_private_key_file(path)
+fn injected_file_metadata() {
+    let mut cases = Vec::new();
+    for mode in [-1, -2, 0o600, 0o644] {
+        for mask in 0..8 {
+            cases.push(Json::object(vec![
+                ("op", s("private")),
+                ("mode", int(mode)),
+                ("regular", Bool(mask & 1 != 0)),
+                ("owner", Bool(mask & 2 != 0)),
+                ("windows", Bool(mask & 4 != 0)),
+            ]));
+        }
+    }
+    compare(cases, private)
+}
