@@ -6,11 +6,13 @@ use agiw_orchestrator_mcp::auto_unload;
 use agiw_orchestrator_mcp::eci_fast_check::values::{array, count, num, s, text};
 use agiw_orchestrator_mcp::json::Value::{self, Array, Bool, Null};
 use agiw_orchestrator_mcp::model_control::Outcome;
-use agiw_orchestrator_mcp::server::{handler::*, SnapshotStore};
+use agiw_orchestrator_mcp::server::{
+    handler::*, launch_options, mac_online_code_controls_enabled, SnapshotStore,
+};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SCRIPT: &str = include_str!("../server_handler.pyfragment");
 const RAW: &str = include_str!("../server_raw.pyfragment");
@@ -625,9 +627,9 @@ fn raw_request(port: u16, case: &Value) -> Vec<u8> {
 }
 
 // server.py: def process_request_thread(self, request, client_address)
-fn raw_input(enabled: bool, case: &Value) -> Value {
+fn raw_input(enabled: Value, case: &Value) -> Value {
     Array(vec![
-        Bool(enabled),
+        enabled,
         Array(
             raw_request(0, case)
                 .into_iter()
@@ -638,16 +640,14 @@ fn raw_input(enabled: bool, case: &Value) -> Value {
 }
 
 // server.py: def process_request_thread(self, request, client_address)
-fn send(port: u16, case: &Value) -> std::net::TcpStream {
+fn send(port: u16, case: &Value, read_timeout: Duration) -> std::net::TcpStream {
     use std::io::Write;
     let mut socket = std::net::TcpStream::connect_timeout(
         &([127, 0, 0, 1], port).into(),
         Duration::from_secs(2),
     )
     .unwrap();
-    socket
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    socket.set_read_timeout(Some(read_timeout)).unwrap();
     socket
         .set_write_timeout(Some(Duration::from_secs(2)))
         .unwrap();
@@ -658,7 +658,7 @@ fn send(port: u16, case: &Value) -> std::net::TcpStream {
 // server.py: def process_request_thread(self, request, client_address)
 fn exchange(port: u16, case: &Value, expected: &Value) -> std::io::BufReader<std::net::TcpStream> {
     use std::io::{BufRead, Read};
-    let mut reader = std::io::BufReader::new(send(port, case));
+    let mut reader = std::io::BufReader::new(send(port, case, Duration::from_secs(5)));
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     let [status, fields, payload] = array(expected) else {
@@ -687,24 +687,44 @@ fn exchange(port: u16, case: &Value, expected: &Value) -> std::io::BufReader<std
     reader
 }
 
-#[test]
 // server.py: def mac_online_code_controls_enabled()
-fn owner_eligibility_is_checked_per_request() {
+fn check_owner_requests(states: &[Value], statuses: &[u16]) {
     python_version::require_python();
     let temp = Temp::new();
-    let enabled = Arc::new(AtomicBool::new(true));
-    let flag = enabled.clone();
+    let native = states[0] == Null;
+    let initial = if native {
+        mac_online_code_controls_enabled()
+    } else {
+        states[0].truthy()
+    };
+    let enabled = Arc::new(AtomicBool::new(initial));
     let mut config = options(&temp.0, "on");
-    config.controls_enabled = Arc::new(move || flag.load(Ordering::SeqCst));
+    if native {
+        config.controls_enabled = Arc::new(|| panic!("launch used injected eligibility"));
+        config = launch_options(config, &temp.0, true, Some("fixture".into()), false, None);
+    } else {
+        let flag = enabled.clone();
+        config.controls_enabled = Arc::new(move || flag.load(Ordering::SeqCst));
+    }
     let handler = Handler::new(0, Arc::new(SnapshotStore::new()), config);
+    assert_eq!(handler.repair.is_some(), initial);
     let body = br#"{"reviewed":true,"scope":"local"}"#;
     let requests = [get("on", OWNER), post("on", REPAIRS[2], body)];
-    let cases: Vec<_> = [true, false, true]
-        .into_iter()
-        .flat_map(|allowed| requests.iter().map(move |case| raw_input(allowed, case)))
+    let cases: Vec<_> = states
+        .iter()
+        .flat_map(|state| {
+            requests
+                .iter()
+                .map(move |case| raw_input(state.clone(), case))
+        })
         .collect();
+    assert_eq!(cases.len(), statuses.len());
     for (i, answer) in oracle(RAW, &temp.0, &cases).into_iter().enumerate() {
-        let allowed = array(&cases[i])[0].truthy();
+        let allowed = if native {
+            initial
+        } else {
+            array(&cases[i])[0].truthy()
+        };
         enabled.store(allowed, Ordering::SeqCst);
         let args = array(&requests[i % 2]);
         let response = handler
@@ -713,13 +733,13 @@ fn owner_eligibility_is_checked_per_request() {
                 text(&args[2]),
                 &as_headers(&args[3]),
                 |length| {
-                    assert!(allowed);
+                    assert!(initial && allowed);
                     assert_eq!(length, body.len());
                     Some(body.to_vec())
                 },
             )
             .unwrap();
-        assert_eq!(response.status, [200, 202, 501, 501, 200, 202][i]);
+        assert_eq!(response.status, statuses[i]);
         assert_eq!(
             Array(vec![
                 num(response.status.into()),
@@ -728,6 +748,32 @@ fn owner_eligibility_is_checked_per_request() {
             answer
         );
     }
+}
+
+#[test]
+// server.py: def mac_online_code_controls_enabled()
+fn owner_eligibility_is_checked_per_request() {
+    check_owner_requests(
+        &[Bool(true), Bool(false), Bool(true)],
+        &[200, 202, 501, 501, 200, 202],
+    );
+}
+
+#[test]
+// server.py: def main()
+fn launch_pins_owner_eligibility() {
+    let statuses = if mac_online_code_controls_enabled() {
+        [200, 202]
+    } else {
+        [501, 501]
+    };
+    check_owner_requests(&[Null], &statuses);
+}
+
+#[test]
+// server.py: def __init__(self, address, store, **options)
+fn disabled_at_construction_stays_disabled() {
+    check_owner_requests(&[Bool(false), Bool(true)], &[501; 4]);
 }
 
 // server.py: def publish(self, data, *, partial=False)
@@ -790,7 +836,7 @@ fn raw_utf8_digit_lengths_are_read_as_latin1() {
         let latin1: String = length.bytes().map(char::from).collect();
         post_with_length(&latin1)
     });
-    let inputs = cases.each_ref().map(|case| raw_input(true, case));
+    let inputs = cases.each_ref().map(|case| raw_input(Bool(true), case));
     for (case, answer) in cases.iter().zip(oracle(RAW, &temp.0, &inputs)) {
         let response = raw_dispatch(&handler, case).unwrap();
         assert_eq!(response.status, 411);
@@ -812,7 +858,7 @@ fn no_reply_cases(home: &Path) -> Vec<Value> {
         (get("on", "/api/snapshot"), nonfinite.to_owned()),
         (get("on", "/api/inference"), nonfinite.to_owned()),
     ];
-    for length in ["¹", "²", "³", "¹2", "0³", "¹²³", &"1".repeat(4301)] {
+    for length in ["¹", "²", "³", "¹2", "0³", "2²", "¹²³", &"1".repeat(4301)] {
         let message = if length.len() == 4301 {
             "Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit".to_owned()
         } else {
@@ -822,7 +868,7 @@ fn no_reply_cases(home: &Path) -> Vec<Value> {
     }
     let inputs: Vec<_> = cases
         .iter()
-        .map(|(case, _)| raw_input(true, case))
+        .map(|(case, _)| raw_input(Bool(true), case))
         .collect();
     let answers = oracle(RAW, home, &inputs);
     cases
@@ -868,8 +914,13 @@ fn monitor_closes_without_reply_loopback() {
         let _shutdown = Shutdown(server.clone());
         scope.spawn(|| server.serve_forever());
         for case in cases {
+            let limit = Duration::from_secs(1);
+            let start = Instant::now();
             let mut bytes = Vec::new();
-            send(server.port(), &case).read_to_end(&mut bytes).unwrap();
+            send(server.port(), &case, limit)
+                .read_to_end(&mut bytes)
+                .unwrap();
+            assert!(start.elapsed() < limit, "slow close: {case:?}");
             assert!(bytes.is_empty(), "{case:?}");
         }
     });

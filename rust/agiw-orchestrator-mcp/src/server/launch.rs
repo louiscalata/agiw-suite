@@ -221,6 +221,25 @@ pub fn bind_error(port: u16, error: io::Error) -> Parsed {
 }
 
 // server.py: def main()
+pub fn launch_options(
+    mut options: handler::Options,
+    home: &Path,
+    l2_open: bool,
+    capability: Option<String>,
+    durable: bool,
+    jobs: Option<&JobHost>,
+) -> handler::Options {
+    options.home = Some(PathBuf::from(home));
+    options.l2_open = l2_open;
+    options.control_capability = capability;
+    options.controls_enabled = Arc::new(mac_online_code_controls_enabled);
+    options.journal_path =
+        durable.then(|| home.join(".local/state/inference-monitor/model-operation.json"));
+    options.check_jobs = jobs.map(|host| host.routes.clone());
+    options
+}
+
+// server.py: def main()
 pub fn main(
     args: &[String],
     columns: Option<&str>,
@@ -245,14 +264,14 @@ pub fn main(
     let jobs = handler::open_check_jobs(ns["check_jobs_config"].as_str().map(Path::new), |path| {
         services.open_host(path)
     });
-    let mut options = services.options(&store, l2_open);
-    options.home = Some(PathBuf::from(home));
-    options.l2_open = l2_open;
-    options.control_capability = capability;
-    options.journal_path = ns["durable_model_control"]
-        .as_bool()
-        .then(|| home.join(".local/state/inference-monitor/model-operation.json"));
-    options.check_jobs = jobs.as_ref().map(|host| host.routes.clone());
+    let options = launch_options(
+        services.options(&store, l2_open),
+        home,
+        l2_open,
+        capability,
+        ns["durable_model_control"].as_bool(),
+        jobs.as_ref(),
+    );
     let server = match MonitorServer::new(port, store.clone(), options) {
         Ok(server) => server,
         Err(e) => {

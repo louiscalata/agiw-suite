@@ -42,7 +42,7 @@ fn case(input: Value) -> (Value, Value) {
         telemetry::count(number),
         telemetry::first_valid(data, telemetry::count, &["draft_n", "n_draft", "n_drafted"]),
         counts.clone(),
-        telemetry::with_draft_rate(counts),
+        telemetry::with_draft_rate(counts).expect("validated counts"),
         telemetry::parse_llama_timings(timings),
         telemetry::parse_slot_speculative(slot),
         telemetry::normalize_fallback_reason(reason),
@@ -147,7 +147,7 @@ fn draft_counts_rejects_list() {
 // speculative_telemetry.py: def _with_draft_rate(fields)
 fn rate_case(drafted: Value, accepted: Value) -> (Value, Value) {
     let fields = Value::object(vec![("draftN", drafted), ("draftNAccepted", accepted)]);
-    let result = telemetry::with_draft_rate(fields.clone());
+    let result = telemetry::with_draft_rate(fields.clone()).expect("numeric operands");
     (fields, result)
 }
 
@@ -204,6 +204,93 @@ fn draft_helpers_match_python() {
     }
     observer_oracle::compare(
         include_str!("speculative_telemetry_helpers.pyfragment"),
+        &cases,
+    );
+}
+
+// speculative_telemetry.py: def _with_draft_rate(fields)
+fn rate_fields(drafted: Value, accepted: Value) -> Value {
+    Value::object(vec![
+        ("draftN", drafted),
+        ("draftAcceptanceRate", s("old")),
+        ("extra", Bool(true)),
+        ("draftNAccepted", accepted),
+    ])
+}
+
+#[test]
+// speculative_telemetry.py: def _with_draft_rate(fields)
+fn draft_rate_non_numbers_match_python() {
+    let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x5EED_F00D, |s| s.parse().unwrap());
+    let count = std::env::var("AGIW_FUZZ_CASES").map_or(500, |s| s.parse::<usize>().unwrap());
+    let mut rng = XorShift64Star::new(seed);
+    let one = Value::integer(1);
+    let huge = Value::Integer(format!("-{}", "9".repeat(400)));
+    let mut inputs = vec![
+        Null,
+        Bool(false),
+        one.clone(),
+        Float(0.5),
+        s(""),
+        Array(vec![]),
+        Value::object(vec![]),
+        Value::object(vec![("draftN", Null)]),
+        Value::object(vec![("draftNAccepted", Null)]),
+        rate_fields(one.clone(), huge.clone()),
+        rate_fields(Float(1.0), huge),
+    ];
+    let values = [
+        Null,
+        Bool(false),
+        Bool(true),
+        Value::integer(0),
+        one.clone(),
+        Float(0.5),
+        Float(f64::NAN),
+        Float(f64::INFINITY),
+        Float(f64::NEG_INFINITY),
+        s(""),
+        s("10"),
+        s("2"),
+        s("é"),
+        Array(vec![]),
+        Array(vec![Null]),
+        Array(vec![one.clone()]),
+        Array(vec![Value::integer(2)]),
+        Array(vec![Bool(true), s("a")]),
+        Array(vec![one, Float(0.5)]),
+        Array(vec![Array(vec![s("x")])]),
+        Array(vec![Float(f64::NAN)]),
+        Array(vec![Value::object(vec![("n", Float(f64::NAN))])]),
+        Value::object(vec![]),
+        Value::object(vec![("x", Bool(true))]),
+    ];
+    for drafted in &values {
+        for accepted in &values {
+            inputs.push(rate_fields(drafted.clone(), accepted.clone()));
+        }
+    }
+    let mut operand = || match rng.below(4) {
+        0 => Value::String(soup(&mut rng, 6)),
+        1 => Array(vec![rng.choice(&values).clone(), rate_number(&mut rng)]),
+        2 => rate_number(&mut rng),
+        _ => rng.choice(&values).clone(),
+    };
+    for _ in 0..count {
+        inputs.push(rate_fields(operand(), operand()));
+    }
+    let cases: Vec<_> = inputs
+        .into_iter()
+        .map(|fields| {
+            let result = match telemetry::with_draft_rate(fields.clone()) {
+                Ok(value) => value,
+                Err(error) => Array(vec![s(error.class), s(&error.code()), s(&error.message)]),
+            };
+            (fields, result)
+        })
+        .collect();
+    observer_oracle::compare(
+        include_str!("speculative_telemetry_rates.pyfragment"),
         &cases,
     );
 }

@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 // eci_tuning.py: def overlap(a, b)
-fn ordered(a: &Value, b: &Value, op: &str) -> Result<Option<Ordering>> {
+pub(crate) fn ordered(a: &Value, b: &Value, op: &str) -> Result<Option<Ordering>> {
     use Value::*;
     let fraction = |value: &Value| match value {
         Float(v) => Fraction::from_float(*v),
@@ -15,7 +15,7 @@ fn ordered(a: &Value, b: &Value, op: &str) -> Result<Option<Ordering>> {
         (String(a), String(b)) => Ok(Some(a.cmp(b))),
         (Array(a), Array(b)) => {
             for (x, y) in a.iter().zip(b) {
-                if !equal(x, y) {
+                if !crate::inference_stats::items_match(x, y) {
                     return ordered(x, y, op);
                 }
             }

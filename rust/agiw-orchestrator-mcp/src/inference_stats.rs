@@ -440,11 +440,15 @@ fn add(total: Value, value: &Value) -> Outcome<Value> {
 }
 
 // inference_stats.py: def _sum(nodes, machine, key)
-fn machine_equal(left: &Value, right: &Value) -> bool {
-    let items_match = |a: &Value, b: &Value| match (a, b) {
+pub(crate) fn items_match(a: &Value, b: &Value) -> bool {
+    match (a, b) {
         (Float(x), Float(y)) if x.is_nan() => y.is_nan(),
         _ => machine_equal(a, b),
-    };
+    }
+}
+
+// inference_stats.py: def _sum(nodes, machine, key)
+fn machine_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Array(a), Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| items_match(x, y))
