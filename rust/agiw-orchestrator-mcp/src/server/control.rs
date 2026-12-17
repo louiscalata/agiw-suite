@@ -1,0 +1,289 @@
+use super::*;
+use crate::auto_unload::router_problem;
+use crate::inference_collect::{self, Outcome};
+use crate::mem_guard::source;
+use crate::model_control::{ControlError, GuardExit};
+use crate::python_casefold::casefold;
+use crate::python_str::strip;
+use crate::telemetry_live::{observe_retry, private_dir, safe_file};
+use agiw_posix_sys::{getuid, O_NOFOLLOW, O_NONBLOCK};
+use std::fs::OpenOptions;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
+
+static SEEN: LazyLock<Mutex<HashSet<(String, String)>>> = LazyLock::new(Mutex::default);
+static HOLDS: AtomicUsize = AtomicUsize::new(0);
+
+// server.py: def note_suppressed(where, exc)
+pub fn note_suppressed(place: &str, class: &str) -> Option<Value> {
+    SEEN.lock()
+        .unwrap()
+        .insert((place.to_owned(), class.to_owned()))
+        .then(|| Value::object(vec![("suppressed", s(place)), ("reason", s(class))]))
+}
+
+// server.py: def memory_guard(**options)
+pub fn memory_guard<G>(
+    build: impl FnOnce() -> Result<G, &'static str>,
+    diagnostic: impl FnOnce(Value),
+) -> Option<G> {
+    match build() {
+        Ok(guard) => Some(guard),
+        Err(class) => {
+            if let Some(row) = note_suppressed("memory_guard", class) {
+                diagnostic(row);
+            }
+            None
+        }
+    }
+}
+
+// server.py: def memory_route_context(data)
+pub fn memory_route_context(data: &Value) -> (Option<Value>, bool) {
+    let nisi = list(data, "components")
+        .iter()
+        .find(|r| string(r, "id") == Some("nisi"))
+        .unwrap_or(&Null);
+    let live = string(nisi, "state") == Some("in-use")
+        || string(get(data, "pipeline"), "status") == Some("running");
+    let (Some(author), Some(reviewer)) =
+        (string(nisi, "authorModel"), string(nisi, "reviewerModel"))
+    else {
+        return (None, live);
+    };
+    if string(nisi, "state") != Some("ready")
+        || strip(author).is_empty()
+        || strip(reviewer).is_empty()
+        || casefold(author) == casefold(reviewer)
+    {
+        return (None, live);
+    }
+    let rows = list(data, "models");
+    if (get(data, "models").truthy() && rows.is_empty())
+        || rows.iter().any(|r| !matches!(r, Object(_)))
+    {
+        note_suppressed("memory_route_context.pair", "AttributeError");
+        return (None, live);
+    }
+    let mut pair = Value::object(vec![(author, s("author")), (reviewer, s("reviewer"))]);
+    for (key, role) in [(author, "author"), (reviewer, "reviewer")] {
+        let aliases: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                !get(r, "representedByInstances").truthy() && string(r, "modelKey") == Some(key)
+            })
+            .filter_map(|r| string(r, "id"))
+            .collect();
+        if !aliases.is_empty() {
+            let Object(fields) = &mut pair else {
+                unreachable!()
+            };
+            fields.retain(|(name, _)| name != key);
+            for alias in aliases {
+                pair.set(alias, s(role));
+            }
+        }
+    }
+    (Some(pair), live)
+}
+
+// server.py: def memory_sample(guard, data)
+pub fn memory_sample(
+    data: &Value,
+    now: f64,
+    sample: impl FnOnce(&Value, Option<&[Value]>, Option<&Value>, bool) -> Option<(Value, Value)>,
+) -> (Value, Value) {
+    let fallback = || {
+        (
+            unknown_block(now, "memory probes failed"),
+            source("unavailable", "Memory probes failed"),
+        )
+    };
+    let (pair, live) = memory_route_context(data);
+    let gpu = get(data, "macGpu");
+    if !matches!(data, Object(_))
+        || (gpu.truthy() && !matches!(gpu, Object(_)))
+        || ["sources", "models"]
+            .iter()
+            .any(|k| get(data, k).truthy() && !matches!(get(data, k), Array(_)))
+    {
+        return fallback();
+    }
+    let mut states = Object(vec![]);
+    for row in list(data, "sources") {
+        let Some(id) = string(row, "id") else {
+            return fallback();
+        };
+        states.set(id, get(row, "state").clone());
+    }
+    let models = list(data, "models");
+    if models.iter().any(|r| !matches!(r, Object(_)))
+        && ["lms-ps", "lmstudio-api"]
+            .iter()
+            .any(|k| string(&states, k) == Some("live"))
+    {
+        return fallback();
+    }
+    let known = inventory_is_known(models, &states).then(|| {
+        models
+            .iter()
+            .filter(|r| !get(r, "representedByInstances").truthy())
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    sample(
+        get(gpu, "allocatedBytes"),
+        known.as_deref(),
+        pair.as_ref(),
+        live,
+    )
+    .unwrap_or_else(fallback)
+}
+
+// server.py: def fresh_route()
+pub fn fresh_route(
+    now: f64,
+    observe: impl FnOnce(f64) -> Outcome<Value>,
+    pipeline: impl FnOnce(f64, &Value) -> Outcome<(Value, Value)>,
+    mode: impl FnOnce(f64, &Value, &Value) -> Outcome<Value>,
+) -> Outcome<Value> {
+    let observed = inference_collect::iso(&Float(now))?;
+    let router = observe(now)?;
+    let (pipeline, _) = pipeline(now, &router)?;
+    Ok(Value::object(vec![
+        ("pipeline", pipeline),
+        ("onlineCodeMode", mode(now, &observed, &router)?),
+    ]))
+}
+
+struct RouterHold;
+
+impl Drop for RouterHold {
+    // telemetry.py: def monitor_router_hold()
+    fn drop(&mut self) {
+        HOLDS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+// telemetry.py: def _monitor_holds_router_owner()
+pub fn monitor_holds_router_owner() -> bool {
+    HOLDS.load(Ordering::SeqCst) > 0
+}
+
+// server.py: def router_unload_guard(*, lock_path=None, route_read=None, install_read=None)
+pub fn router_unload_guard(
+    path: &Path,
+    route_read: impl FnOnce() -> Outcome<Value>,
+    install_read: impl FnOnce(&Path) -> Value,
+) -> Result<GuardExit, ControlError> {
+    let refuse = |message: &str| ControlError::new(409, format!("{message}; auto-unload stopped."));
+    let root = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let uid = getuid();
+    if private_dir(root, uid).as_deref() != Ok("ok") {
+        return Err(refuse(
+            "Router admission directory is unavailable or unsafe",
+        ));
+    }
+    HOLDS.fetch_add(1, Ordering::SeqCst);
+    let mark = RouterHold;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(path)
+        .map_err(|_| refuse("Router admission lock is unavailable"))?;
+    let held = lock.metadata().expect("owner lock metadata");
+    if !held.is_file() || held.uid() != uid || held.mode() & 0o077 != 0 || held.nlink() != 1 {
+        return Err(refuse("Router admission lock is unsafe"));
+    }
+    lock.try_lock()
+        .map_err(|_| refuse("Router admission is busy"))?;
+    let current = path
+        .symlink_metadata()
+        .map_err(|_| refuse("Router admission lock changed"))?;
+    if (current.dev(), current.ino(), current.nlink()) != (held.dev(), held.ino(), 1) {
+        return Err(refuse("Router admission lock changed"));
+    }
+    let install = install_read(root);
+    if get(&install, "inProgress") != &Bool(false) {
+        return Err(refuse("Router install state is unavailable"));
+    }
+    match string(&install, "state") {
+        Some("installed") => {
+            let (_, fence) = observe_retry(
+                &root.join("install-fence.json"),
+                1024,
+                &mut |path, limit| safe_file(path, limit, uid),
+                &mut std::thread::sleep,
+            );
+            let bound = get(fence.as_ref().unwrap_or(&Null), "ownerLock");
+            if get(&install, "ownerLockBound") != &Bool(true)
+                || !matches!(bound,Object(fields) if fields.len()==2)
+                || !crate::fleet_state::equal(get(bound, "dev"), &Value::integer(held.dev().into()))
+                || !crate::fleet_state::equal(get(bound, "ino"), &Value::integer(held.ino().into()))
+            {
+                return Err(refuse(
+                    "Router owner lock is not bound to the installed code",
+                ));
+            }
+        }
+        Some("absent" | "rolled-back") => {}
+        _ => return Err(refuse("Router install state is not ready")),
+    }
+    let problem = route_read()
+        .ok()
+        .and_then(|fresh| {
+            router_problem(get(&fresh, "pipeline"), get(&fresh, "onlineCodeMode")).ok()
+        })
+        .unwrap_or_else(|| Some("fresh router read failed".into()));
+    if let Some(reason) = problem {
+        return Err(refuse(&format!("Router is not quiet ({reason})")));
+    }
+    Ok(Box::new(move || {
+        drop(lock);
+        drop(mark);
+        Ok(())
+    }))
+}
+
+// server.py: def _verified_direct_lmstudio_port(snapshot)
+pub fn verified_direct_lmstudio_port(snapshot: &Value) -> Option<u16> {
+    let mut rows = list(snapshot, "sources")
+        .iter()
+        .filter(|row| string(row, "id") == Some("lmstudio-api"));
+    let source = rows.next()?;
+    if rows.next().is_some()
+        || string(source, "state") != Some("live")
+        || string(source, "route") != Some("direct")
+    {
+        return None;
+    }
+    let digits = string(source, "endpoint")?.strip_prefix("127.0.0.1:")?;
+    if digits.starts_with('0') || digits.len() > 5 || !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+// server.py: def _verified_direct_lmstudio_listener(snapshot)
+pub fn verified_direct_lmstudio_listener(snapshot: &Value) -> Option<(Value, String)> {
+    verified_direct_lmstudio_port(snapshot)?;
+    let source = list(snapshot, "sources")
+        .iter()
+        .find(|row| string(row, "id") == Some("lmstudio-api"))?;
+    let owner = get(source, "verifiedListener");
+    let pid = get(owner, "pid");
+    let executable = string(owner, "executable")?;
+    if string(owner, "kind") != Some("lmstudio")
+        || !matches!(pid,Value::Integer(n) if n!="0"&&!n.starts_with('-'))
+        || executable.is_empty()
+    {
+        return None;
+    }
+    Some((pid.clone(), executable.to_owned()))
+}

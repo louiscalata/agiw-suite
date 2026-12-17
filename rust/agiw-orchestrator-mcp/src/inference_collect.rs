@@ -1083,7 +1083,7 @@ fn placeholder(row: &Value) -> bool {
 }
 
 // remote_machines.py: def project_snapshot(snapshot)
-fn project_snapshot(snapshot: &mut Value, nodes: &[Value]) -> Outcome<()> {
+pub(crate) fn project_snapshot(snapshot: &mut Value, nodes: &[Value]) -> Outcome<()> {
     let roots: Vec<_> = nodes
         .iter()
         .filter(|n| {

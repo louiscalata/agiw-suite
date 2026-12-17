@@ -173,6 +173,11 @@ fn int_space(c: char) -> bool {
 
 // CPython 3.13, Objects/longobject.c: PyObject *PyLong_FromUnicodeObject(PyObject *u, int base) as sign and ASCII digits
 pub fn int_digits(text: &str) -> Option<(bool, String)> {
+    int_digits_unbounded(text).filter(|(_, digits)| digits.len() <= crate::json::INT_MAX_STR_DIGITS)
+}
+
+// CPython 3.13, Objects/longobject.c: PyLong_FromUnicodeObject as used by server.py: def parse_port(value)
+pub(crate) fn int_digits_unbounded(text: &str) -> Option<(bool, String)> {
     let body = text.trim_matches(int_space);
     let (negative, digits) = match body.chars().next() {
         Some('-') => (true, &body[1..]),
@@ -193,7 +198,7 @@ pub fn int_digits(text: &str) -> Option<(bool, String)> {
         previous_underscore = false;
         ascii.push(char::from(b'0' + digit as u8));
     }
-    if ascii.is_empty() || previous_underscore || ascii.len() > crate::json::INT_MAX_STR_DIGITS {
+    if ascii.is_empty() || previous_underscore {
         return None;
     }
     Some((negative, ascii))

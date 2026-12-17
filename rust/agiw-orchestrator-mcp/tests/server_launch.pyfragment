@@ -1,0 +1,102 @@
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import sys
+import types
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+sys.path.insert(0, sys.argv[1])
+root = Path(sys.argv[2])
+import server as m
+
+peer = types.ModuleType("peer_feed")
+link = types.ModuleType("peer_link")
+sys.modules["peer_feed"] = peer
+sys.modules["peer_link"] = link
+socket.gethostname = lambda: "Fixture.example"
+link.default_state_dir = lambda: root
+link.directed_broadcasts = lambda: []
+peer.host_id = lambda: "fixture"
+peer.app_version = lambda: None
+
+def options(publish, lan, config):
+    trace.append(["flags", publish, lan, config is None])
+    if failure == 1:
+        raise FileNotFoundError("missing")
+    if failure == 2:
+        raise ValueError("bad")
+    return dict(publishStatus=publish, peerLink=lan, presence=publish or lan, lanLink=lan, enabledBy="fixture", configSource=None)
+peer.link_options = options
+
+def publisher(host_id, *, enabled, version, dashboard_port, enabled_by, config_source):
+    trace.append(["publisher", enabled, dashboard_port, enabled_by, config_source])
+    if failure == 3:
+        raise OSError("unavailable")
+    return object()
+peer.PresencePublisher = publisher
+
+def presence(snapshot, name):
+    return [snapshot, name]
+peer.mac_presence = presence
+
+class Link:
+    def __init__(self, path, platform, name, provide, broadcast):
+        assert path == root and broadcast == []
+        trace.append(["start", platform, name, provide()])
+    def start(self):
+        if failure in (4, 5):
+            raise ValueError("fixture")
+        return self
+    def stop(self):
+        trace.append(["stop"])
+        if failure == 6:
+            raise RuntimeError("stop")
+link.PeerLink = Link
+
+def report(error):
+    trace.append(["report", type(error).__name__])
+    if failure == 5:
+        raise RuntimeError("report")
+
+def refused(addr, store, **options):
+    raise OSError(failure + 1, os.strerror(failure + 1))
+m.MonitorServer = refused
+m.time.time = lambda: when
+
+for line in sys.stdin:
+    index, failure, publish, lan, port, when, pid = json.loads(line)
+    trace = []
+    out, err = io.StringIO(), io.StringIO()
+    os.getpid = lambda: pid
+    path = root / "python" / str(index) / "endpoint.json"
+    if failure == 7:
+        path.parent.mkdir(parents=True)
+        path.with_name(f".endpoint-{pid}.tmp").symlink_to(path.with_name("untouched"))
+    m.write_endpoint(port, path)
+    assert not path.with_name("untouched").exists()
+    record = [path.read_text(), stat.S_IMODE(path.stat().st_mode)] if path.exists() else None
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            opts, pub = m.peer_options(publish, lan, None, port)
+            result = [opts, pub is not None]
+        except FileNotFoundError as exc:
+            result = [type(exc).__name__.upper(), str(exc)]
+        store = m.SnapshotStore()
+        if publish:
+            store.publish({"sampledAt": when})
+        active = m.start_peer_link(store, report=report)
+        if active is not None:
+            m.stop_peer_link(active)
+    peer_err = err.getvalue()
+    err = io.StringIO()
+    sys.argv = ["server.py", "--port", str(port)]
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            m.main()
+        except SystemExit as exc:
+            code = exc.code
+    print(json.dumps([record, result, active is not None, trace, peer_err, code, out.getvalue(), err.getvalue()]))

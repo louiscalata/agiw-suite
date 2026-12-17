@@ -1,0 +1,42 @@
+import contextlib, copy, io, json, sys, types
+sys.path.insert(0, sys.argv[1])
+import live_feed as feed
+
+def capture(fn, *args):
+    try:
+        return [fn(*args)]
+    except Exception as exc:
+        return [type(exc).__name__.upper(), str(exc)]
+
+def mark(*objects):
+    trace.append("mark")
+    for obj in objects:
+        obj["marked"] = True
+
+def dispatch():
+    global trace
+    base, now, groups, delta, fresh, cached, activity, path = json.loads(line)
+    trace = []
+    t = feed.telemetry
+    t._pair_snapshot = lambda now, refresh: trace.append(["pair", now, refresh]) or cached
+    t.pair_status = types.SimpleNamespace(source_row=lambda pair: trace.append("row") or {"id": "pair", "status": pair})
+    t._windows_jobs = lambda now: trace.append("jobs") or (now, {"id": "jobs"})
+    t._windows_headless = lambda now: trace.append("headless") or now
+    t.observe_router = lambda now: trace.append("observe") or {"observedAt": now}
+    t._pipeline = lambda now, router: trace.append(["pipeline", now, router]) or (router.copy(), {"id": "router"})
+    t._online_code_mode = lambda now, observed, router: trace.append(["mode", now, observed, router]) or {"stamp": observed}
+    t._mark_live_route = mark
+    feed.collect_activity = lambda: trace.append(["activity", None]) or activity
+    overlay = capture(watcher.overlay, base, groups, now)
+    shifted = capture(feed.shift_ages, copy.deepcopy(base), delta)
+    replaced = capture(feed._replace_sources, base.get("sources", []), fresh)
+    changes = watcher.changed()
+    baseline = watcher.set_baseline(changes[1])
+    return [{k: list(map(str,v)) for k,v in feed._paths().items()}, feed.fingerprint(path), watcher.fingerprints(), changes, baseline, shifted, replaced, overlay, trace, base]
+
+watcher = feed.LiveFeed()
+for line in sys.stdin:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        result = dispatch()
+    print(json.dumps([result, out.getvalue(), err.getvalue()], separators=(",", ":")), flush=True)
