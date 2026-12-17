@@ -489,20 +489,7 @@ pub fn lmstudio_status(
         strict_json(&raw).map(model_list)
     };
     let data = match read("/api/v0/models") {
-        Err(e)
-            if matches!(
-                e.code,
-                "OSERROR"
-                    | "HTTPERROR"
-                    | "URLERROR"
-                    | "TIMEOUTERROR"
-                    | "CONNECTIONERROR"
-                    | "CONNECTIONREFUSEDERROR"
-                    | "CONNECTIONRESETERROR"
-            ) =>
-        {
-            None
-        }
+        Err(e) if e.os_error => None,
         result => result?,
     };
     let lm = data.is_some();

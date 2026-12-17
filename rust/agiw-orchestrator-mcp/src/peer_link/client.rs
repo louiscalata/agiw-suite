@@ -47,7 +47,7 @@ pub(super) fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<
 }
 
 // peer_link.py: def fetch_status(link_key, me, address, port, peer_node, peer_host, now)
-fn verify(actual: &str, expected: &str) -> Result<bool, Error> {
+pub(super) fn verify(actual: &str, expected: &str) -> Result<bool, Error> {
     if !actual.is_ascii() {
         return Err(Error::new(
             "TYPEERROR",
@@ -301,7 +301,7 @@ fn exchange(
 }
 
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
-fn encode(text: &str, ascii: bool) -> Result<Vec<u8>, Error> {
+pub(super) fn encode(text: &str, ascii: bool) -> Result<Vec<u8>, Error> {
     let (codec, limit) = if ascii {
         ("ascii", 128)
     } else {

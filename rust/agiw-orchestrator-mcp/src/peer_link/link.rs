@@ -175,6 +175,16 @@ fn lookup(kind: &str, peer: &str) -> Error {
 }
 
 // peer_link.py: def on_start(self, body)
+fn invite_id(body: &Value) -> &str {
+    match field(body, "invite") {
+        Value::String(id) => id,
+        Value::Array(_) => panic!("TypeError: unhashable type: 'list'"),
+        Value::Object(_) => panic!("TypeError: unhashable type: 'dict'"),
+        _ => "",
+    }
+}
+
+// peer_link.py: def on_start(self, body)
 fn refused(status: u16, message: &str) -> (u16, Value) {
     (status, Value::object(vec![("error", s(message))]))
 }
@@ -727,7 +737,7 @@ impl PeerLink {
 
     // peer_link.py: def on_start(self, body)
     pub fn on_start(&self, body: &Value) -> (u16, Value) {
-        let id = text(body, "invite").unwrap_or("");
+        let id = invite_id(body);
         let (attempt, spake) = {
             let mut state = self.lock();
             let Some(i) = state.outbound.iter().position(|v| v.id == id) else {
@@ -833,7 +843,7 @@ impl PeerLink {
 
     // peer_link.py: def on_finish(self, body)
     pub fn on_finish(&self, body: &Value) -> (u16, Value) {
-        let id = text(body, "invite").unwrap_or("");
+        let id = invite_id(body);
         let (done, retry) = {
             let mut state = self.lock();
             if let Some(done) = state.completed.get(id) {

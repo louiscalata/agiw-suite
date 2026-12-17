@@ -36,6 +36,46 @@ pub const MAX_PEERS: usize = 32;
 pub struct Error {
     pub code: &'static str,
     pub message: String,
+    os_error: bool,
+}
+
+// peer_link.py: def lmstudio_status(base, host)
+fn is_os_error(code: &str) -> bool {
+    matches!(
+        code,
+        "OSERROR"
+            | "BLOCKINGIOERROR"
+            | "BROKENPIPEERROR"
+            | "CHILDPROCESSERROR"
+            | "CONNECTIONERROR"
+            | "CONNECTIONABORTEDERROR"
+            | "CONNECTIONREFUSEDERROR"
+            | "CONNECTIONRESETERROR"
+            | "FILEEXISTSERROR"
+            | "FILENOTFOUNDERROR"
+            | "INTERRUPTEDERROR"
+            | "ISADIRECTORYERROR"
+            | "NOTADIRECTORYERROR"
+            | "PERMISSIONERROR"
+            | "PROCESSLOOKUPERROR"
+            | "TIMEOUTERROR"
+            | "LOOSESECRET"
+            | "GAIERROR"
+            | "HERROR"
+            | "REMOTEDISCONNECTED"
+            | "URLERROR"
+            | "HTTPERROR"
+            | "CONTENTTOOSHORTERROR"
+            | "BADGZIPFILE"
+            | "UNSUPPORTEDOPERATION"
+            | "SSLERROR"
+            | "SSLCERTVERIFICATIONERROR"
+            | "SSLEOFERROR"
+            | "SSLSYSCALLERROR"
+            | "SSLWANTREADERROR"
+            | "SSLWANTWRITEERROR"
+            | "SSLZERORETURNERROR"
+    )
 }
 
 impl Error {
@@ -44,6 +84,16 @@ impl Error {
         Self {
             code,
             message: message.into(),
+            os_error: is_os_error(code),
+        }
+    }
+
+    // peer_link.py: def lmstudio_status(base, host)
+    pub fn os_error(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            os_error: true,
         }
     }
 
@@ -58,7 +108,7 @@ impl Error {
             return Self::value("embedded null byte");
         }
         let err = mem_guard_common::os_error(error, Some(mem_guard_common::filename(path)), None);
-        Self::new(err.code(), err.text())
+        Self::os_error(err.code(), err.text())
     }
 }
 

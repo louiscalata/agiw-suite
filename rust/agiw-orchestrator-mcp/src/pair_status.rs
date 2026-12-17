@@ -1,7 +1,7 @@
-use crate::eci_fast_check::values::{get, num, pairs, s};
+use crate::eci_fast_check::values::{get, int, num, pairs, s};
 use crate::inference_stats::type_name;
 use crate::json::{self, Parsed, Value};
-use crate::mem_guard_common::number;
+use crate::py_int::PyInt;
 use crate::python_datetime::fromisoformat;
 use crate::python_str::{decimal_value, strip};
 use crate::python_sum::integer_float;
@@ -864,6 +864,22 @@ pub fn read_pair_status(
 }
 
 // pair_status.py: def source_row(status)
+fn age_less(a: &Value, b: &Value) -> bool {
+    let whole = |v: &Value| match v {
+        Bool(value) => PyInt::from_i128(i128::from(*value)),
+        _ => int(v),
+    };
+    match (a, b) {
+        (Float(x), Float(y)) => x < y,
+        (Float(x), _) if !x.is_finite() => *x == f64::NEG_INFINITY,
+        (_, Float(y)) if !y.is_finite() => *y == f64::INFINITY,
+        (Float(x), _) => PyInt::from_f64(x.floor()) < whole(b),
+        (_, Float(y)) => whole(a) < PyInt::from_f64(y.ceil()),
+        _ => whole(a) < whole(b),
+    }
+}
+
+// pair_status.py: def source_row(status)
 pub fn source_row(status: &Value) -> Result<Value> {
     let invalid = |value: &Value, attribute: &str| Error {
         code: "ATTRIBUTEERROR",
@@ -882,15 +898,10 @@ pub fn source_row(status: &Value) -> Result<Value> {
             return Err(invalid(evidence, "values"));
         };
         for (_, v) in items {
-            let seconds = match v {
-                Bool(b) => f64::from(*b),
-                _ => match number(Some(v)) {
-                    Some(n) => n,
-                    None => continue,
-                },
-            };
-            if minimum.is_none_or(|(n, _)| seconds < n) {
-                minimum = Some((seconds, v));
+            if matches!(v, Bool(_) | Value::Integer(_) | Float(_))
+                && minimum.is_none_or(|old| age_less(v, old))
+            {
+                minimum = Some(v);
             }
         }
     }
@@ -898,7 +909,7 @@ pub fn source_row(status: &Value) -> Result<Value> {
         ("id", s("nvidia-pair")),
         ("label", s("NVIDIA PAIR (read from its files)")),
         ("state", s(if up { "live" } else { "unavailable" })),
-        ("ageSeconds", minimum.map_or(Null, |(_, v)| v.clone())),
+        ("ageSeconds", minimum.cloned().unwrap_or(Null)),
         (
             "detail",
             status

@@ -444,6 +444,41 @@ fn projection_parity() {
     suite.check();
 }
 
+#[test]
+// pair_status.py: def source_row(status)
+fn mixed_evidence_minimum() {
+    let (mut rng, n) = corpus();
+    let mut suite = Suite::new();
+    let mut compare = |a: Value, b: Value| {
+        for (first, second) in [(&a, &b), (&b, &a)] {
+            let status = Value::object(vec![(
+                "evidence",
+                Value::object(vec![("a", first.clone()), ("b", second.clone())]),
+            )]);
+            let result = pair::source_row(&status);
+            suite.case("source_row", vec![status], result);
+        }
+    };
+    let boundary = 1_i128 << 53;
+    for sign in [-1, 1] {
+        for offset in [0, 1, 3] {
+            let i = sign * (boundary + offset);
+            compare(Value::integer(i), Float(i as f64));
+        }
+    }
+    compare(Value::integer(boundary + 1), Value::integer(boundary));
+    compare(Value::Integer("9".repeat(400)), Float(f64::MAX));
+    compare(Value::integer(-1), Float(-1.25));
+    compare(Bool(true), Float(1.0));
+    for _ in 0..n {
+        let sign = if rng.below(2) == 0 { 1 } else { -1 };
+        let i = sign * (boundary + rng.below(257) as i128 - 128);
+        let f = (i + rng.below(3) as i128 - 1) as f64;
+        compare(Value::integer(i), Float(f));
+    }
+    suite.check();
+}
+
 // pair_status.py: def _read(directory_fd, rel, limit, *, tail=False)
 fn file_result(file: &pair::Reading) -> Value {
     Array(vec![
