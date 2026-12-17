@@ -1,0 +1,13 @@
+import fcntl
+import os
+from pathlib import Path
+import sys
+
+marker = Path(sys.argv[1])
+pending = marker.with_suffix(".pending")
+with (marker.parents[3] / "release").open("rb") as release, pending.open("xb") as lifetime:
+    fcntl.flock(lifetime, fcntl.LOCK_EX)
+    if not os.fork():
+        fcntl.flock(release, fcntl.LOCK_SH)
+        os._exit(0)
+    pending.rename(marker)

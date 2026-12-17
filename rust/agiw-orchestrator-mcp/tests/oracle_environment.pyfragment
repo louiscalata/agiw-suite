@@ -1,0 +1,12 @@
+import os
+import shutil
+import sys
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+for case in sys.stdin:
+    if case == "HOME\n":
+        print("HOME" in os.environ)
+    elif case == "PATH\n":
+        print(os.fsencode(shutil.which("python3")) == os.environb[b"AGIW_EXPECTED_INTERPRETER"])
+    else:
+        raise ValueError(case)

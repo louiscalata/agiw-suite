@@ -9,14 +9,14 @@ use agiw_orchestrator_mcp::telemetry_live::{
     LmsStatusCache, Opener, ProcessInfo, RouterRecordCache, TelemetryRoots,
 };
 use agiw_orchestrator_mcp::telemetry_records::TelemetryError;
-use std::cell::RefCell;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,7 @@ import json, os, pathlib, platform, sys, threading
 sys.path.insert(0, sys.argv[1])
 import telemetry
 import telemetry_records
+telemetry._bounded_command = retain_session_leader(telemetry._bounded_command)
 
 def fail(code):
     if code == "FILENOTFOUNDERROR":
@@ -315,27 +316,17 @@ for line in sys.stdin:
     print(json.dumps(result, sort_keys=True, separators=(",", ":")), flush=True)
 "#;
 
-static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
-
 struct Scratch {
     path: PathBuf,
-    pid_files: RefCell<Vec<PathBuf>>,
+    release: OnceCell<std::fs::File>,
 }
 
 impl Scratch {
     // telemetry_records.py: def _safe_file(path: Path, limit: int) -> dict[str, Any]
     fn new() -> Self {
-        let number = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "agiw-telemetry-live-parity-{}-{number}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&path).expect("create scratch");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
-            .expect("private scratch");
         Self {
-            path,
-            pid_files: RefCell::new(Vec::new()),
+            path: agiw_orchestrator_mcp::urandom::mkdtemp("agiw-telemetry-live-"),
+            release: OnceCell::new(),
         }
     }
 
@@ -374,47 +365,59 @@ impl Scratch {
         std::fs::write(&executable, format!("#!/bin/sh\n{body}\n")).expect("write lms");
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
             .expect("executable lms");
-        self.pid_files
-            .borrow_mut()
-            .push(executable.with_extension("child.pid"));
+        (home, executable)
+    }
+
+    // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+    fn descendant_script(&self, name: &str, redirect: &str, body: &str) -> (PathBuf, PathBuf) {
+        self.release.get_or_init(|| {
+            let file = std::fs::File::create_new(self.path.join("release")).expect("release file");
+            file.lock().expect("hold descendants");
+            file
+        });
+        let command = format!(
+            r#""$0.python" -I -B "$0.py" "$0.live" {redirect} || exit 99
+{body}"#
+        );
+        let (home, executable) = self.script(name, &command);
+        let python = executable.with_extension("python");
+        if !python.is_symlink() {
+            symlink(oracle_io::python(), python).expect("descendant interpreter");
+        }
+        std::fs::write(
+            executable.with_extension("py"),
+            include_str!("telemetry_descendant.pyfragment"),
+        )
+        .expect("write descendant fixture");
         (home, executable)
     }
 
     // telemetry.py: def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any
-    fn clear_script_pid(&self, executable: &Path) {
-        let pid_file = executable.with_extension("child.pid");
-        Self::stop_descendant(&pid_file);
-        match std::fs::remove_file(pid_file) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => panic!("remove script pid: {error}"),
-        }
-    }
-
-    // telemetry.py: def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any
-    fn stop_descendant(pid_file: &Path) {
-        if let Some(pid) = std::fs::read_to_string(pid_file)
-            .ok()
-            .and_then(|text| text.parse::<i32>().ok())
-            .filter(|pid| *pid > 1)
-        {
-            drop(agiw_posix_sys::kill(pid, agiw_posix_sys::SIGKILL));
-        }
+    fn release_lms(&self, executable: &Path) {
+        let release = self.release.get().expect("held LMS fixture");
+        let lifetime = std::fs::File::open(executable.with_extension("live"))
+            .expect("LMS spawned a descendant");
+        assert!(
+            matches!(lifetime.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+            "LMS descendant survives CLI cleanup"
+        );
+        release.unlock().expect("release LMS descendant");
+        assert_descendant_gone(executable);
+        release.lock().expect("hold next LMS fixture");
     }
 }
 
 impl Drop for Scratch {
     // telemetry_records.py: def _safe_file(path: Path, limit: int) -> dict[str, Any]
     fn drop(&mut self) {
-        for pid_file in self.pid_files.get_mut().iter() {
-            Self::stop_descendant(pid_file);
-        }
+        drop(self.release.take());
         drop(std::fs::remove_dir_all(&self.path));
     }
 }
 
 struct Oracle {
     pipe: oracle_io::Oracle,
+    home: Scratch,
 }
 
 impl Oracle {
@@ -424,11 +427,17 @@ impl Oracle {
             .join("../..")
             .canonicalize()
             .expect("repository root");
+        let home = Scratch::new();
         let mut pipe = oracle_io::Oracle::new(
             Command::new(oracle_io::python())
-                .args(["-I", "-B", "-c", ORACLE])
+                .args(["-I", "-B", "-c"])
+                .arg(format!(
+                    "{}{ORACLE}",
+                    include_str!("unreaped_session.pyfragment")
+                ))
                 .arg(root)
-                .env("PYTHONIOENCODING", "utf-8"),
+                .env("HOME", home.path())
+                .env("TMPDIR", home.path()),
         );
         let version = pipe.read();
         assert_eq!(
@@ -436,7 +445,25 @@ impl Oracle {
             r#"{"version":"3.13.18"}"#,
             "the parity suite requires CPython 3.13.18"
         );
-        Self { pipe }
+        Self { pipe, home }
+    }
+
+    // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+    fn runner(&self) -> impl FnMut(&CommandSpec) -> CommandOutcome + '_ {
+        |request| {
+            let mut spec = request.clone();
+            for name in ["HOME", "TMPDIR"] {
+                if !spec.env_remove.iter().any(|key| key == name)
+                    && !spec.env_set.iter().any(|(key, _)| key == name)
+                {
+                    spec.env_set.push((
+                        name.into(),
+                        self.home.path().to_str().expect("fixture directory").into(),
+                    ));
+                }
+            }
+            system_run(&spec)
+        }
     }
 
     // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
@@ -1232,12 +1259,10 @@ fn local_command_callers_match_python() {
     );
     let (_, session) = scratch.script(
         "command-session",
-        "exec python3 -I -c 'import os; p=os.getpid(); print(\"session\" if p==os.getpgid(0)==os.getsid(0) else \"shared\", end=\"\")'",
+        "exec \"$0.python\" -I -c 'import os; p=os.getpid(); print(\"session\" if p==os.getpgid(0)==os.getsid(0) else \"shared\", end=\"\")'",
     );
-    let (_, held) = scratch.script(
-        "command-held",
-        "sleep 5 & printf '%s' \"$!\" > \"$0.child.pid\"; printf ok; exit 0",
-    );
+    symlink(oracle_io::python(), session.with_extension("python")).expect("session interpreter");
+    let (_, held) = scratch.descendant_script("command-held", "", "printf ok; exit 0");
     let (_, zero) = scratch.script("command-zero", "printf ok");
     let (_, huge) = scratch.script("command-huge", "head -c 1048576 /dev/zero");
     for (executable, limit, timeout, merge_stderr, inherited_fd) in [
@@ -1272,7 +1297,6 @@ fn local_command_callers_match_python() {
         if executable == &held {
             assert_descendant_gone(executable);
         }
-        scratch.clear_script_pid(executable);
         let request = CommandSpec {
             arguments,
             limit: limit as usize,
@@ -1285,13 +1309,12 @@ fn local_command_callers_match_python() {
             env_remove: Vec::new(),
             env_set: Vec::new(),
         };
-        let mut runner = system_run;
+        let mut runner = oracle.runner();
         let rust = wire_result(bounded_command(&mut runner, &request).map(Value::String));
         assert_same(&case, &python, &rust);
         if executable == &held {
             assert_descendant_gone(executable);
         }
-        scratch.clear_script_pid(executable);
     }
 }
 
@@ -1306,43 +1329,44 @@ fn lms_cli_inventory_matches_python() {
     let (large_home, large_executable) = scratch.script("lms-large", "printf 'xxxxxxxx'");
     let (exit_home, exit_executable) = scratch.script("lms-exit", "exit 3");
     let (timeout_home, timeout_executable) = scratch.script("lms-timeout", "exec sleep 5");
-    let (timeout_child_home, timeout_child_executable) = scratch.script(
-        "lms-timeout-child",
-        "sleep 5 & printf '%s' \"$!\" > \"$0.child.pid\"; exec sleep 5",
-    );
-    let (held_home, held_executable) = scratch.script(
+    let (timeout_child_home, timeout_child_executable) =
+        scratch.descendant_script("lms-timeout-child", "", "exec sleep 5");
+    let (held_home, held_executable) = scratch.descendant_script(
         "lms-held",
-        "sleep 5 & printf '%s' \"$!\" > \"$0.child.pid\"; printf '{\"running\":true,\"port\":1235}'; exit 0",
+        "",
+        "printf '{\"running\":true,\"port\":1235}'; exit 0",
     );
     let (delayed_home, delayed_executable) = scratch.script(
         "lms-delayed",
         "(printf '{\"running\":true,\"port\":1235}') & wait",
     );
-    let (late_home, late_executable) = scratch.script(
-        "lms-late",
-        "sleep 5 & printf '%s' \"$!\" > \"$0.child.pid\"; exit 0",
-    );
+    let (late_home, late_executable) = scratch.descendant_script("lms-late", "", "exit 0");
     let (eof_home, eof_executable) = scratch.script("lms-eof", "exec 1>&-; exec sleep 5");
     let (zero_home, zero_executable) =
         scratch.script("lms-zero", "printf '{\"running\":true,\"port\":1235}'");
     let missing_home = scratch.mkdir("lms-missing", 0o700);
+    let descendants = [
+        &timeout_child_executable,
+        &held_executable,
+        &late_executable,
+    ];
     for (home, executable, limit, timeout) in [
-        (ok_home, Some(ok_executable), 4096, 1.0),
-        (invalid_home, Some(invalid_executable), 4096, 1.0),
-        (large_home, Some(large_executable), 4, 1.0),
-        (exit_home, Some(exit_executable), 4096, 1.0),
-        (timeout_home, Some(timeout_executable), 4096, 0.05),
+        (ok_home, Some(&ok_executable), 4096, 1.0),
+        (invalid_home, Some(&invalid_executable), 4096, 1.0),
+        (large_home, Some(&large_executable), 4, 1.0),
+        (exit_home, Some(&exit_executable), 4096, 1.0),
+        (timeout_home, Some(&timeout_executable), 4096, 0.05),
         (
             timeout_child_home,
-            Some(timeout_child_executable.clone()),
+            Some(&timeout_child_executable),
             4096,
             0.2,
         ),
-        (held_home, Some(held_executable), 4096, 1.0),
-        (delayed_home, Some(delayed_executable), 4096, 1.0),
-        (late_home, Some(late_executable), 4096, 1.0),
-        (eof_home, Some(eof_executable), 4096, 0.1),
-        (zero_home, Some(zero_executable), 4096, 0.0),
+        (held_home, Some(&held_executable), 4096, 1.0),
+        (delayed_home, Some(&delayed_executable), 4096, 1.0),
+        (late_home, Some(&late_executable), 4096, 1.0),
+        (eof_home, Some(&eof_executable), 4096, 0.1),
+        (zero_home, Some(&zero_executable), 4096, 0.0),
         (missing_home, None, 4096, 1.0),
     ] {
         let case = Value::object(vec![
@@ -1365,12 +1389,13 @@ fn lms_cli_inventory_matches_python() {
             ("limit", Value::integer(limit)),
             ("timeout", Value::Float(timeout)),
         ]);
+        let descendant = executable.filter(|path| descendants.contains(path));
         let python = oracle.ask(&case);
-        if let Some(executable) = executable.as_ref() {
-            scratch.clear_script_pid(executable);
+        if let Some(executable) = descendant {
+            scratch.release_lms(executable);
         }
         let root_set = roots(home, scratch.path().join("router"));
-        let mut runner = system_run;
+        let mut runner = oracle.runner();
         let rust = wire_result(bounded_lms_json(
             &mut runner,
             &root_set,
@@ -1384,18 +1409,8 @@ fn lms_cli_inventory_matches_python() {
             Duration::from_secs_f64(timeout),
         ));
         assert_same(&case, &python, &rust);
-        if let Some(executable) = executable.as_ref() {
-            if executable == &timeout_child_executable {
-                let child_pid: i32 = std::fs::read_to_string(PathBuf::from(format!(
-                    "{}.child.pid",
-                    executable.to_str().expect("UTF-8 lms")
-                )))
-                .expect("child pid")
-                .parse()
-                .expect("numeric child pid");
-                agiw_posix_sys::kill(child_pid, 0).expect("LMS descendant survives CLI cleanup");
-            }
-            scratch.clear_script_pid(executable);
+        if let Some(executable) = descendant {
+            scratch.release_lms(executable);
         }
     }
 
@@ -1650,36 +1665,19 @@ mod files;
 #[path = "telemetry_live_parity/parsing.rs"]
 mod parsing;
 
-// POSIX.1-2017, ps: -o stat= state code Z for a terminated process its parent has not reaped
-fn is_zombie(pid: i32) -> bool {
-    let output = Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
-        .expect("ps");
-    String::from_utf8_lossy(&output.stdout)
-        .trim_start()
-        .starts_with('Z')
-}
-
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 fn assert_descendant_gone(executable: &Path) {
-    let pid_file = executable.with_extension("child.pid");
-    let pid: i32 = std::fs::read_to_string(&pid_file)
-        .expect("command spawned a descendant")
-        .parse()
-        .expect("child PID");
+    let marker = executable.with_extension("live");
+    let lifetime = std::fs::File::open(&marker).expect("command spawned a descendant");
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
-        let gone = match agiw_posix_sys::kill(pid, 0) {
-            Err(error) => {
-                assert_eq!(error.raw_os_error(), Some(3));
-                true
+        match lifetime.try_lock() {
+            Ok(()) => {
+                std::fs::remove_file(marker).expect("discard descendant marker");
+                return;
             }
-            Ok(()) => is_zombie(pid),
-        };
-        if gone {
-            std::fs::remove_file(&pid_file).expect("discard reaped PID");
-            return;
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(error) => panic!("cannot verify fixture descendant exit: {error}"),
         }
         assert!(
             Instant::now() < deadline,
@@ -1687,6 +1685,49 @@ fn assert_descendant_gone(executable: &Path) {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+// telemetry.py: def _bounded_lms_json(arguments, limit, *, timeout)
+fn stale_pid_file_never_signals_another_group() {
+    use agiw_orchestrator_mcp::process::ChildGuard;
+    use std::io::{Read, Write};
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let scratch = Scratch::new();
+    let mut other = ChildGuard(
+        Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .env_clear()
+            .env("HOME", scratch.path())
+            .spawn()
+            .expect("start separate fixture"),
+    );
+    let (_, executable) = scratch.script("stale", "exit 0");
+    std::fs::write(
+        executable.with_extension("child.pid"),
+        other.0.id().to_string(),
+    )
+    .expect("stale pid file");
+    drop(scratch);
+    let input = other.0.stdin.as_mut().expect("other stdin");
+    input
+        .write_all(b"x")
+        .expect("other process still accepts input");
+    let output = other.0.stdout.as_mut().expect("other stdout");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !agiw_posix_sys::pipe_ready(output).expect("poll other process") {
+        assert!(Instant::now() < deadline, "cleanup stopped another group");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut reply = [0];
+    output
+        .read_exact(&mut reply)
+        .expect("other process still running");
+    assert_eq!(&reply, b"x");
+    assert_eq!(other.0.try_wait().expect("check unrelated group"), None);
 }
 
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
@@ -1730,8 +1771,47 @@ fn live_command(oracle: &mut Oracle, body: &str, ok_code: i32, cancel: &str, tim
                 flag.store(true, Ordering::Release);
             });
         }
-        wire_result(bounded_command(&mut system_run, &request).map(Value::String))
+        wire_result(bounded_command(&mut oracle.runner(), &request).map(Value::String))
     });
+    assert_same(&case, &python, &rust);
+}
+
+#[test]
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn command_inherits_the_same_fixture_home_and_tmpdir() {
+    let mut oracle = Oracle::new();
+    let arguments = vec![
+        "/bin/sh".to_string(),
+        "-c".to_string(),
+        r#"printf '%s|%s' "$HOME" "$TMPDIR""#.to_string(),
+    ];
+    let case = Value::object(vec![
+        ("kind", Value::string("bounded_command")),
+        (
+            "arguments",
+            Value::Array(arguments.iter().cloned().map(Value::String).collect()),
+        ),
+        ("limit", Value::integer(8192)),
+        ("timeout", Value::Float(1.0)),
+        ("okCodes", Value::Array(vec![Value::integer(0)])),
+        ("mergeStderr", Value::Bool(false)),
+    ]);
+    let request = CommandSpec {
+        arguments,
+        limit: 8192,
+        timeout: Duration::from_secs(1),
+        cancel: None,
+        ok_codes: vec![0],
+        merge_stderr: false,
+        return_on_exit: false,
+        kill_process_group: true,
+        env_remove: Vec::new(),
+        env_set: Vec::new(),
+    };
+    let python = oracle.ask(&case);
+    let rust = wire_result(bounded_command(&mut oracle.runner(), &request).map(Value::String));
+    let home = oracle.home.path().display();
+    assert_eq!(rust, wire_ok(Value::String(format!("{home}|{home}"))));
     assert_same(&case, &python, &rust);
 }
 
@@ -1796,7 +1876,7 @@ fn lms_integer_limits_match_python() {
         ]);
         let python = oracle.ask(&case);
         let rust = wire_result(bounded_lms_json(
-            &mut system_run,
+            &mut oracle.runner(),
             &roots(home, scratch.path().join("router")),
             Some(OsStr::new("")),
             &[],
@@ -1833,7 +1913,7 @@ fn live_lms_first_invalid_row_matches_python() {
         let mut sources = Value::Array(Vec::new());
         let mut models = Value::object(vec![]);
         let observations = collect_lms_activity(
-            &mut system_run,
+            &mut oracle.runner(),
             &roots(home, scratch.path().join("router")),
             Some(OsStr::new("")),
             1000.0,
@@ -1855,10 +1935,7 @@ fn failed_command_stops_silent_descendants() {
     let scratch = Scratch::new();
     let mut oracle = Oracle::new();
     for body in ["exit 7", "printf '\\377'"] {
-        let (_, executable) = scratch.script(
-            "silent",
-            &format!("sleep 5 >/dev/null & printf '%s' \"$!\" > \"$0.child.pid\"; {body}"),
-        );
+        let (_, executable) = scratch.descendant_script("silent", ">/dev/null", body);
         let path = executable.to_str().expect("UTF-8");
         let case = Value::object(vec![
             ("kind", Value::string("bounded_command")),
@@ -1882,7 +1959,7 @@ fn failed_command_stops_silent_descendants() {
             env_remove: Vec::new(),
             env_set: Vec::new(),
         };
-        let rust = wire_result(bounded_command(&mut system_run, &request).map(Value::String));
+        let rust = wire_result(bounded_command(&mut oracle.runner(), &request).map(Value::String));
         assert_same(&case, &python, &rust);
         assert_descendant_gone(&executable);
     }
@@ -1909,7 +1986,7 @@ fn lms_relative_launch_matches_python() {
         let mut root_set = roots(PathBuf::from("relative"), scratch.path().to_path_buf());
         root_set.current_dir = scratch.path().to_path_buf();
         let rust = wire_result(bounded_lms_json(
-            &mut system_run,
+            &mut oracle.runner(),
             &root_set,
             Some(OsStr::new(path)),
             &[],

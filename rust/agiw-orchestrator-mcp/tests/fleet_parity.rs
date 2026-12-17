@@ -1,8 +1,12 @@
+mod fixture_dir;
 mod fuzz_support;
 mod oracle_batch;
 mod python_version;
 
+use agiw_orchestrator_mcp::fleet::worker_url;
 use agiw_orchestrator_mcp::json::{self, Parsed, Value, LOADS};
+use agiw_orchestrator_mcp::machine_links::RESERVED_PORTS;
+use fixture_dir::FixtureDir;
 use fuzz_support::{soup, XorShift64Star};
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
@@ -20,7 +24,7 @@ const NAMES: [&str; 5] = [
     "",
 ];
 
-// agiw-suite, rust/agiw-orchestrator-mcp/tests/stdio_parity.rs: fn repository_root() -> PathBuf
+// agiw/orchestrator_mcp.py: def main(argv=None)
 fn repository_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -28,31 +32,17 @@ fn repository_root() -> PathBuf {
         .expect("repository root")
 }
 
-struct Scratch {
-    path: PathBuf,
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        drop(std::fs::remove_dir_all(&self.path));
-    }
-}
-
-// agiw-suite, rust/agiw-orchestrator-mcp/tests/stdio_parity.rs: fn scratch(name: &str) -> PathBuf
-fn scratch(name: &str) -> Scratch {
-    let path =
-        std::env::temp_dir().join(format!("agiw-fleet-parity-{}-{name}", std::process::id()));
-    drop(std::fs::remove_dir_all(&path));
-    std::fs::create_dir_all(&path).expect("scratch root");
-    Scratch { path }
+// CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
+fn scratch(name: &str) -> FixtureDir {
+    FixtureDir::new(&format!("agiw-fleet-{name}-"))
 }
 
 type Workers = Vec<(TcpListener, Vec<u8>)>;
 
 // CPython 3.13, Lib/socketserver.py: def serve_forever(self, poll_interval=0.5)
-fn serve(workers: Workers, stop: Receiver<()>) {
+fn serve(workers: &Workers, stop: Receiver<()>) {
     while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(Duration::from_millis(1)) {
-        for (listener, reply) in &workers {
+        for (listener, reply) in workers {
             let mut stream = match listener.accept() {
                 Ok((stream, _)) => stream,
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
@@ -78,7 +68,7 @@ fn serve(workers: Workers, stop: Receiver<()>) {
     }
 }
 
-// RFC 8259, Section 4: object = begin-object [ member *( value-separator member ) ] end-object
+// agiw/fleet_router_client.py: def probe(self)
 fn ready_body(rng: &mut XorShift64Star, name: &str) -> Vec<u8> {
     if rng.below(3) != 0 {
         let busy = rng.below(2) == 0;
@@ -126,7 +116,7 @@ fn ready_body(rng: &mut XorShift64Star, name: &str) -> Vec<u8> {
     }
 }
 
-// RFC 9112, Section 7.1: chunked-body = *chunk last-chunk trailer-section CRLF
+// CPython 3.13, Lib/http/client.py: def _read_chunked(self, amt=None)
 fn chunked(rng: &mut XorShift64Star, body: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut rest = body;
@@ -154,8 +144,8 @@ fn chunked(rng: &mut XorShift64Star, body: &[u8]) -> Vec<u8> {
     out
 }
 
-// RFC 9112, Section 2.1: HTTP-message = start-line CRLF *( field-line CRLF ) CRLF [ message-body ]
-fn reply(rng: &mut XorShift64Star, name: &str) -> Vec<u8> {
+// agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
+fn reply(rng: &mut XorShift64Star, name: &str, port: u16) -> Vec<u8> {
     let body = ready_body(rng, name);
     if rng.below(2) == 0 {
         return [
@@ -164,6 +154,7 @@ fn reply(rng: &mut XorShift64Star, name: &str) -> Vec<u8> {
         ]
         .concat();
     }
+    let redirect = format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/");
     let status = *rng.choice(&[
         "HTTP/1.1 200 OK",
         "HTTP/1.0 200 OK",
@@ -177,7 +168,7 @@ fn reply(rng: &mut XorShift64Star, name: &str) -> Vec<u8> {
         "HTTP/1.9 200 OK",
         "HTTPS/1.1 200 OK",
         "HTTP/1.1 204 No Content",
-        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/",
+        &redirect,
         "HTTP/1.1 401 Unauthorized",
         "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK",
         "HTTP/1.1 99 Low",
@@ -302,8 +293,8 @@ fn token_file(rng: &mut XorShift64Star, directory: &Path, index: usize) -> Strin
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def worker_url(value, allow_lan=False) inputs
-fn url(rng: &mut XorShift64Star, port: u16) -> String {
-    let choices = [
+fn urls(port: u16) -> [String; 32] {
+    [
         format!("\"http://127.0.0.1:{port}\""),
         format!("\"http://127.0.0.1:{port}/\""),
         format!("\"http://127.0.0.1:{port}//\""),
@@ -336,13 +327,53 @@ fn url(rng: &mut XorShift64Star, port: u16) -> String {
         "\"\"".to_string(),
         "null".to_string(),
         "7".to_string(),
-    ];
+    ]
+}
+
+// agiw/fleet_router_client.py: def worker_url(value, allow_lan=False)
+fn url(rng: &mut XorShift64Star, port: u16) -> String {
+    let choices = urls(port);
     let index = if rng.below(3) == 0 {
         rng.below(choices.len())
     } else {
         rng.below(2)
     };
     choices[index].clone()
+}
+
+// agiw/fleet_router_client.py: def worker_url(value, allow_lan=False)
+fn fixture_url(raw: &str, port: u16) -> bool {
+    let Parsed::Value(value) = json::loads(raw, LOADS) else {
+        panic!("invalid fixture URL field");
+    };
+    let expected = format!("http://127.0.0.1:{port}");
+    let allow_lan =
+        value == Value::string(&expected) || value == Value::string(&format!("{expected}/"));
+    if let Ok(destination) = worker_url(Some(&value), allow_lan) {
+        assert_eq!(destination, expected, "unowned fleet destination");
+    }
+    allow_lan
+}
+
+#[test]
+// agiw/fleet_router_client.py: def worker_url(value, allow_lan=False)
+fn live_urls_only_admit_the_bound_ipv4_endpoint() {
+    let port = 49152;
+    for raw in urls(port) {
+        let allow_lan = fixture_url(&raw, port);
+        let Parsed::Value(value) = json::loads(&raw, LOADS) else {
+            panic!("fixture URL");
+        };
+        for lan in [false, allow_lan] {
+            if let Ok(destination) = worker_url(Some(&value), lan) {
+                assert_eq!(destination, "http://127.0.0.1:49152");
+            }
+        }
+    }
+    for host in ["localhost", "[::1]", "[v1.x]", "[V1.x]", "example.invalid"] {
+        let raw = format!("\"http://{host}:{port}\"");
+        assert!(!fixture_url(&raw, port));
+    }
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def load_workers(path) inputs
@@ -356,12 +387,18 @@ fn row(
     if rng.below(40) == 0 {
         return "[]".to_string();
     }
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let listener = (0..64)
+        .map(|_| TcpListener::bind("127.0.0.1:0").expect("bind"))
+        .find(|listener| {
+            let port = listener.local_addr().expect("address").port();
+            !RESERVED_PORTS.contains(&port) && !matches!(port, 38400 | 38511)
+        })
+        .expect("unrestricted fleet fixture port");
     let port = listener.local_addr().expect("address").port();
     listener
         .set_nonblocking(true)
         .expect("nonblocking listener");
-    workers.push((listener, reply(rng, name)));
+    let response = reply(rng, name, port);
     let mut fields = Vec::new();
     match rng.below(40) {
         0 => {}
@@ -373,14 +410,15 @@ fn row(
             fields.push(format!("\"token_file\":{text}"));
         }
     }
-    let mut ipv_future = false;
+    let mut allow_lan = false;
     if rng.below(40) != 0 {
         let url = url(rng, port);
-        ipv_future = url.contains("[v1.") || url.contains("[V1.");
+        allow_lan = fixture_url(&url, port);
         fields.push(format!("\"url\":{url}"));
     }
+    workers.push((listener, response));
     match rng.below(4) {
-        0 if !ipv_future => fields.push("\"allow_lan\":true".to_string()),
+        0 if allow_lan => fields.push("\"allow_lan\":true".to_string()),
         1 => fields.push("\"allow_lan\":1".to_string()),
         _ => {}
     }
@@ -485,7 +523,7 @@ fn config_file(
     path.to_str().expect("UTF-8").to_string()
 }
 
-// agiw-suite, rust/agiw-orchestrator-mcp/tests/stdio_parity.rs: fn run(mut command: Command, root: &Path, input: &str) -> Vec<String>
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
 fn machines(mut command: Command, root: &Path, configs: &[String]) -> Value {
     command.args([
         "--stdio",
@@ -502,8 +540,9 @@ fn machines(mut command: Command, root: &Path, configs: &[String]) -> Value {
     }
     command
         .env_clear()
-        .env("PATH", std::env::var("PATH").expect("PATH"))
-        .env("HOME", root);
+        .env("PATH", std::env::var_os("PATH").expect("PATH"))
+        .env("HOME", root)
+        .env("TMPDIR", root);
     let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"status\",\"arguments\":{\"include_github\":false}}}\n";
     let line = oracle_batch::run(&mut command, request);
     let Parsed::Value(response) = json::loads(line.trim_end(), LOADS) else {
@@ -529,6 +568,30 @@ fn machines(mut command: Command, root: &Path, configs: &[String]) -> Value {
 }
 
 #[test]
+// agiw/fleet_router_client.py: def worker_url(value, allow_lan=False)
+fn lan_worker_urls_match_without_connecting() {
+    python_version::require_python();
+    let home = scratch("urls");
+    let mut python = Command::new(python_version::python());
+    python
+        .args(["-I", "-B", "-c", include_str!("fleet_url.pyfragment")])
+        .arg(repository_root())
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").expect("PATH"))
+        .env("HOME", &home.0)
+        .env("TMPDIR", &home.0);
+    let input = "http://localhost:49152\nhttp://[::1]:49152/\n";
+    let expected = oracle_batch::run(&mut python, input);
+    let mut actual = String::new();
+    for url in input.lines() {
+        let normalized = worker_url(Some(&Value::string(url)), true).expect("valid worker URL");
+        actual.push_str(&normalized);
+        actual.push('\n');
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
 // agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
 fn rust_machines_match_python_machines() {
     python_version::require_python();
@@ -541,19 +604,32 @@ fn rust_machines_match_python_machines() {
         let directory = scratch(&format!("configs-{round}"));
         let mut workers = Vec::new();
         let configs: Vec<String> = (0..40)
-            .map(|index| config_file(&mut rng, &directory.path, index, &mut workers))
+            .map(|index| config_file(&mut rng, &directory.0, index, &mut workers))
             .collect();
         let python_root = scratch(&format!("python-{round}"));
         let rust_root = scratch(&format!("rust-{round}"));
         let mut python = Command::new(oracle_batch::python());
-        python.args(["-I", "-B", "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); from agiw.orchestrator_mcp import main; raise SystemExit(main())", repository_root().to_str().expect("UTF-8")]);
+        let ports = workers
+            .iter()
+            .map(|(listener, _)| {
+                listener
+                    .local_addr()
+                    .expect("fixture endpoint")
+                    .port()
+                    .to_string()
+            })
+            .collect::<Vec<_>>();
+        python
+            .args(["-I", "-B", "-c", include_str!("fleet_probe.pyfragment")])
+            .arg(repository_root())
+            .arg(ports.join(","));
         let (expected, actual) = std::thread::scope(|scope| {
             let (stop, stopped) = mpsc::channel();
-            scope.spawn(move || serve(workers, stopped));
-            let expected = machines(python, &python_root.path, &configs);
+            scope.spawn(|| serve(&workers, stopped));
+            let expected = machines(python, &python_root.0, &configs);
             let actual = machines(
                 Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator")),
-                &rust_root.path,
+                &rust_root.0,
                 &configs,
             );
             drop(stop);

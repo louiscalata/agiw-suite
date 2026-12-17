@@ -1,0 +1,4 @@
+import shutil
+
+assert os.environ["PATH"] == ""
+sys.stdout.buffer.write(os.fsencode(shutil.which("python3", path=sys.argv[1])))

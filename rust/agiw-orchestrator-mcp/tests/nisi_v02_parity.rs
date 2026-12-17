@@ -11,7 +11,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use Value::{Array, Bool, Float, Null};
 
-const ORACLE: &str = include_str!("nisi_v02.pyfragment");
+const ORACLE: &str = concat!(
+    include_str!("unreaped_session.pyfragment"),
+    include_str!("nisi_v02.pyfragment")
+);
 const NOW: f64 = 1_790_337_600.0;
 const MODES: &[&str] = &[
     "ok",

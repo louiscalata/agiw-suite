@@ -6,6 +6,7 @@ import sys
 sys.path.insert(0, sys.argv[1])
 import nisi_v02 as mod
 import test_nisi_v02 as fixtures
+mod._bounded_process = retain_session_leader(mod._bounded_process)
 
 data = json.load(sys.stdin)
 root = Path(data["root"])

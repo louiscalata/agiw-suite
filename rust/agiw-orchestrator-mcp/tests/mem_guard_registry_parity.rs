@@ -1,30 +1,24 @@
 #![cfg(target_os = "linux")]
+pub mod oracle_io;
 mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value, DUMPS_COMPACT_SORTED};
 use agiw_orchestrator_mcp::mem_guard_common as common;
 use agiw_orchestrator_mcp::mem_guard_registry::Registry;
+use agiw_orchestrator_mcp::process::ChildGuard;
+use agiw_orchestrator_mcp::urandom::mkdtemp;
+use oracle_io::Oracle;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const ORACLE: &str = r#"
-import json, os, subprocess, sys, time
-sys.path.insert(0, sys.argv[1])
-import mem_guard as g
-root, guard, job, child = sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
-watched = [int(p) for p in sys.argv[6].split(",")]
 clock = [1765800000.12345]
-reg = g.Registry(root, runner=subprocess.run, uid=os.getuid(), pid=guard, clock=lambda: clock[0])
 out = []
-def state():
-    time.sleep(0.2)
-    found = []
-    for pid in watched:
-        with open(f"/proc/{pid}/stat") as stat:
-            found.append(stat.read().rsplit(") ", 1)[1][0])
-    return found
 def step(fn):
     try:
         result = fn()
@@ -63,6 +57,7 @@ print(json.dumps(out, sort_keys=True, separators=(",", ":")))
 
 static CLOCK: AtomicU64 = AtomicU64::new(0);
 
+// mem_guard.py: def main(argv=None, ctx=None)
 fn repository_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -75,48 +70,85 @@ fn clock() -> f64 {
     f64::from_bits(CLOCK.load(Ordering::SeqCst))
 }
 
-// Linux proc(5): /proc/pid/task/tid/children
-fn children(pid: u32, count: usize) -> Vec<u32> {
-    for _ in 0..500 {
-        let text =
-            std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
-        let found: Vec<u32> = text
-            .split_whitespace()
-            .map(|n| n.parse().expect("pid"))
-            .collect();
-        if found.len() == count {
-            return found;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("process {pid} did not start {count} children")
-}
-
-// Linux proc(5): /proc/pid/stat
-fn command(pid: u32) -> String {
-    std::fs::read_to_string(format!("/proc/{pid}/comm"))
-        .expect("comm")
+// mem_guard.py: def _identities_ps(self, wanted)
+fn ps(pid: u32, field: &str) -> String {
+    let output = Command::new("/bin/ps")
+        .env_clear()
+        .args(["-o", field, "-p", &pid.to_string()])
+        .output()
+        .expect("inspect fixture process");
+    assert!(output.status.success(), "fixture process {pid} missing");
+    String::from_utf8(output.stdout)
+        .expect("ps output")
         .trim()
-        .to_string()
+        .to_owned()
 }
 
-// Linux proc(5): /proc/pid/stat
+// mem_guard.py: def _stop_member(self, member, root_pid, tree)
 fn states(watched: &[u32]) -> Value {
     std::thread::sleep(std::time::Duration::from_millis(200));
     Value::Array(
         watched
             .iter()
-            .map(|pid| {
-                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("stat");
-                let (_, rest) = stat.rsplit_once(") ").expect("stat fields");
-                Value::String(rest[..1].to_string())
-            })
+            .map(|pid| Value::string(&ps(*pid, "stat=")[..1]))
             .collect(),
     )
 }
 
+struct Home(PathBuf);
+
+impl Drop for Home {
+    // CPython 3.13, Lib/tempfile.py: def cleanup(self)
+    fn drop(&mut self) {
+        drop(std::fs::remove_dir_all(&self.0));
+    }
+}
+
+// CPython 3.13, Lib/subprocess.py: def __init__(self, args, ...)
+fn sleep(home: &Path) -> ChildGuard {
+    ChildGuard(
+        Command::new("/bin/sleep")
+            .arg("1000")
+            .env_clear()
+            .env("HOME", home)
+            .env("TMPDIR", home)
+            .current_dir(home)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep"),
+    )
+}
+
+struct LeafGroup {
+    leader: ChildGuard,
+}
+
+impl LeafGroup {
+    // mem_guard.py: def _signal(self, pid, sig)
+    fn signal(&self, sig: i32) -> std::io::Result<()> {
+        let group = i32::try_from(self.leader.0.id()).expect("owned leader pid");
+        assert!(group > 1, "invalid leaf group");
+        agiw_posix_sys::kill(-group, sig)
+    }
+}
+
+impl Drop for LeafGroup {
+    // CPython 3.13, Lib/subprocess.py: def kill(self)
+    fn drop(&mut self) {
+        self.signal(agiw_posix_sys::SIGKILL)
+            .expect("stop owned leaf group before reaping leader");
+    }
+}
+
 struct Tree {
-    shell: Child,
+    launcher: Oracle,
+    leaves: [(u32, LeafGroup); 2],
+    _guard: ChildGuard,
+    home: Home,
+    source: Registry,
     roles: BTreeMap<u32, &'static str>,
     guard: u32,
     job: u32,
@@ -124,72 +156,171 @@ struct Tree {
     watched: Vec<u32>,
 }
 
-// POSIX.1-2017, Shell Command Language 2.9.3: Asynchronous Lists
-fn spawn_tree() -> Tree {
-    let shell = Command::new("/bin/sh")
-        .args([
-            "-c",
-            "sleep 1000 & /bin/sh -c 'sleep 1000 & sleep 1000 & wait' & wait",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn tree");
-    let mut tree = Tree {
-        roles: BTreeMap::from([(shell.id(), "S")]),
-        shell,
-        guard: 0,
-        job: 0,
-        child: 0,
-        watched: Vec::new(),
-    };
-    for _ in 0..500 {
-        let top = children(tree.shell.id(), 2);
-        let sleeping: Vec<u32> = top
-            .iter()
-            .copied()
-            .filter(|p| command(*p) == "sleep")
-            .collect();
-        if let [guard] = sleeping[..] {
-            tree.guard = guard;
-            tree.job = top.into_iter().find(|p| *p != guard).expect("job");
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert_ne!(tree.guard, 0, "guard never became sleep");
-    tree.roles.insert(tree.guard, "G");
-    tree.roles.insert(tree.job, "J");
-    let mut leaves = children(tree.job, 2);
-    leaves.sort_unstable();
-    tree.roles.insert(leaves[0], "c0");
-    tree.roles.insert(leaves[1], "c1");
-    for _ in 0..500 {
-        if leaves.iter().all(|p| command(*p) == "sleep") {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert!(
-        leaves.iter().all(|p| command(*p) == "sleep"),
-        "leaves never became sleep"
-    );
-    tree.child = leaves[0];
-    tree.watched = vec![tree.job, leaves[0], leaves[1]];
-    tree
+thread_local! {
+    static ACTIVE: RefCell<Weak<Tree>> = const { RefCell::new(Weak::new()) };
 }
 
-impl Drop for Tree {
-    // POSIX.1-2017, kill(2): int kill(pid_t pid, int sig)
-    fn drop(&mut self) {
-        for pid in self.roles.keys() {
-            let pid = i32::try_from(*pid).expect("pid");
-            drop(agiw_posix_sys::kill(pid, agiw_posix_sys::SIGCONT));
-            drop(agiw_posix_sys::kill(pid, agiw_posix_sys::SIGKILL));
+// mem_guard.py: def _signal(self, pid, sig)
+fn active() -> Rc<Tree> {
+    ACTIVE.with_borrow(|tree| {
+        tree.upgrade()
+            .expect("registry called without an owned tree")
+    })
+}
+
+impl Tree {
+    // mem_guard.py: def _signal(self, pid, sig)
+    fn signal(&self, pid: i32, sig: i32) -> std::io::Result<()> {
+        assert!(pid > 1, "invalid registry member {pid}");
+        assert!(
+            matches!(sig, agiw_posix_sys::SIGSTOP | agiw_posix_sys::SIGCONT),
+            "unexpected registry signal {sig}"
+        );
+        let target = u32::try_from(pid).expect("positive member pid");
+        if target == self.launcher.id() {
+            return agiw_posix_sys::kill(i32::try_from(self.launcher.id()).expect("job pid"), sig);
         }
-        drop(self.shell.wait());
+        let (_, group) = self
+            .leaves
+            .iter()
+            .find(|(leaf, _)| *leaf == target)
+            .unwrap_or_else(|| panic!("refusing to signal unowned registry member {pid}"));
+        group.signal(sig)
     }
+
+    // mem_guard.py: def __init__(self, root=None, *, runner=None, kill=None, uid=None, pid=None, clock=None, procs=None)
+    fn registry(&self, now: fn() -> f64) -> Registry {
+        Registry::new(
+            self.source.root.clone(),
+            agiw_posix_sys::getuid(),
+            i128::from(self.guard),
+            now,
+        )
+        .with_processes(
+            || active().source.tree(),
+            |wanted| active().source.identities(wanted.iter().copied()),
+            |pid, sig| active().signal(pid, sig),
+        )
+    }
+
+    // mem_guard.py: def _signal(self, pid, sig)
+    fn oracle(&self, script: &str, extra: &[&str]) -> Value {
+        let watched: Vec<String> = self.watched.iter().map(u32::to_string).collect();
+        let mut oracle = Oracle::new(
+            python(&self.home.0)
+                .arg(format!(
+                    "{}\n{script}",
+                    include_str!("mem_guard_registry.pyfragment")
+                ))
+                .arg(repository_root())
+                .arg(&self.source.root)
+                .arg(self.guard.to_string())
+                .arg(self.job.to_string())
+                .arg(self.child.to_string())
+                .arg(watched.join(","))
+                .args(extra),
+        );
+        let mut line = oracle.read();
+        while let Some(request) = line.strip_prefix("signal ") {
+            let (pid, sig) = request
+                .trim()
+                .split_once(' ')
+                .expect("registry signal request");
+            self.signal(
+                pid.parse().expect("member pid"),
+                sig.parse().expect("signal"),
+            )
+            .expect("deliver owned registry signal");
+            line = oracle.ask("ok");
+        }
+        oracle.finish();
+        parse(line.trim())
+    }
+}
+
+// CPython 3.13, Lib/subprocess.py: def __init__(self, args, ...)
+fn python(home: &Path) -> Command {
+    let mut command = Command::new(oracle_io::python());
+    command
+        .env_clear()
+        .env("HOME", home)
+        .env("TMPDIR", home)
+        .current_dir(home)
+        .args(["-IB", "-c"]);
+    command
+}
+
+// mem_guard.py: def tree(self)
+fn spawn_tree() -> Rc<Tree> {
+    python_version::require_python();
+    let home = Home(mkdtemp("agiw-registry-parity-"));
+    let guard_process = sleep(&home.0);
+    let guard = guard_process.0.id();
+    assert_ne!(guard, 0, "guard never became sleep");
+    assert_eq!(ps(guard, "comm="), "sleep");
+    let groups = [(); 2].map(|_| LeafGroup {
+        leader: sleep(&home.0),
+    });
+    let mut launcher = Oracle::new(
+        python(&home.0)
+            .arg(include_str!("mem_guard_registry_job.pyfragment"))
+            .args(
+                groups
+                    .each_ref()
+                    .map(|group| group.leader.0.id().to_string()),
+            ),
+    );
+    let job = launcher.id();
+    let line = launcher.read();
+    let mut pids = line
+        .split_whitespace()
+        .map(|pid| pid.parse::<u32>().expect("leaf pid"));
+    let mut leaves = groups.map(|group| (pids.next().expect("missing leaf"), group));
+    assert!(pids.next().is_none(), "extra leaf");
+    leaves.sort_by_key(|(pid, _)| *pid);
+    assert!(
+        leaves
+            .iter()
+            .all(|(pid, group)| ps(*pid, "comm=") == "sleep"
+                && ps(*pid, "ppid=") == job.to_string()
+                && ps(*pid, "pgid=") == group.leader.0.id().to_string()),
+        "leaves never became sleep"
+    );
+    let child = leaves[0].0;
+    let sibling = leaves[1].0;
+    let roles = BTreeMap::from([
+        (std::process::id(), "S"),
+        (guard, "G"),
+        (job, "J"),
+        (child, "c0"),
+        (sibling, "c1"),
+    ]);
+    let source = Registry::new(
+        home.0.join("state"),
+        agiw_posix_sys::getuid(),
+        i128::from(guard),
+        clock,
+    );
+    let tree = Rc::new(Tree {
+        launcher,
+        leaves,
+        _guard: guard_process,
+        home,
+        source,
+        roles,
+        guard,
+        job,
+        child,
+        watched: vec![job, child, sibling],
+    });
+    ACTIVE.with_borrow_mut(|active| {
+        assert!(
+            active.upgrade().is_none(),
+            "another live tree on this thread"
+        );
+        *active = Rc::downgrade(&tree);
+    });
+    tree
 }
 
 // CPython 3.13, Lib/copy.py: def deepcopy(x, memo=None, _nil=[])
@@ -213,57 +344,18 @@ fn normalize(value: &Value, roles: &BTreeMap<u32, &'static str>, field: &str) ->
     }
 }
 
-// CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
-fn fresh_root(name: &str) -> PathBuf {
-    let base = std::env::temp_dir().join(format!(
-        "agiw-registry-parity-{}-{name}",
-        std::process::id()
-    ));
-    drop(std::fs::remove_dir_all(&base));
-    std::fs::create_dir_all(&base).expect("temp base");
-    base.join("state")
-}
-
-// mem_guard.py: class Registry
-fn python_run(root: &Path, tree: &Tree) -> Vec<Value> {
-    let watched: Vec<String> = tree.watched.iter().map(u32::to_string).collect();
-    python_version::require_python();
-    let output = Command::new("python3")
-        .args([
-            "-I",
-            "-c",
-            ORACLE,
-            repository_root().to_str().expect("utf-8 path"),
-            root.to_str().expect("utf-8 path"),
-            &tree.guard.to_string(),
-            &tree.job.to_string(),
-            &tree.child.to_string(),
-            &watched.join(","),
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .expect("python oracle");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let text = String::from_utf8(output.stdout).expect("utf-8");
-    match json::loads(text.trim(), json::LOADS) {
-        Parsed::Value(Value::Array(steps)) => steps,
-        _ => panic!("oracle output: {text}"),
+// mem_guard.py: def pause_all(self, exclude=(), *, max_pause_seconds=None)
+fn python_run(tree: &Tree) -> Vec<Value> {
+    match tree.oracle(ORACLE, &[]) {
+        Value::Array(steps) => steps,
+        value => panic!("oracle output: {value:?}"),
     }
 }
 
-// mem_guard.py: class Registry
-fn rust_run(root: &Path, tree: &Tree) -> Vec<Value> {
+// mem_guard.py: def pause_all(self, exclude=(), *, max_pause_seconds=None)
+fn rust_run(tree: &Tree) -> Vec<Value> {
     CLOCK.store(1_765_800_000.123_45_f64.to_bits(), Ordering::SeqCst);
-    let reg = Registry::new(
-        root.to_path_buf(),
-        agiw_posix_sys::getuid(),
-        i128::from(tree.guard),
-        clock,
-    );
+    let reg = tree.registry(clock);
     let job = Value::integer(i128::from(tree.job));
     let child = i128::from(tree.child);
     let mut out = Vec::new();
@@ -322,16 +414,15 @@ fn rust_run(root: &Path, tree: &Tree) -> Vec<Value> {
 }
 
 #[test]
+// mem_guard.py: def pause_all(self, exclude=(), *, max_pause_seconds=None)
 fn registry_matches_python_on_live_process_trees() {
     let python_tree = spawn_tree();
-    let python_root = fresh_root("python");
-    let python = python_run(&python_root, &python_tree);
+    let python = python_run(&python_tree);
     let python_roles = python_tree.roles.clone();
     drop(python_tree);
 
     let rust_tree = spawn_tree();
-    let rust_root = fresh_root("rust");
-    let rust = rust_run(&rust_root, &rust_tree);
+    let rust = rust_run(&rust_tree);
     let rust_roles = rust_tree.roles.clone();
     drop(rust_tree);
 
@@ -344,31 +435,15 @@ fn registry_matches_python_on_live_process_trees() {
         let actual = json::dumps(&normalize(actual, &rust_roles, ""), DUMPS_COMPACT_SORTED);
         assert_eq!(expected, actual, "step {index}");
     }
-    for root in [python_root, rust_root] {
-        drop(std::fs::remove_dir_all(root.parent().expect("base")));
-    }
 }
 
 const WATCH_ORACLE: &str = r#"
-import json, os, subprocess, sys, time
-sys.path.insert(0, sys.argv[1])
-import mem_guard as g
-root, guard, job, child = sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
-watched = [int(p) for p in sys.argv[6].split(",")]
 plan = json.loads(sys.argv[7])
 clock = [1765800000.0]
 notes = []
-reg = g.Registry(root, runner=subprocess.run, uid=os.getuid(), pid=guard, clock=lambda: clock[0])
 reg.register(job, "job")
 reg.register(child, "child")
 dog = g.Watchdog(clock=lambda: clock[0], notifier=lambda title, body: notes.append([title, body]), registry=reg, cfg=plan["cfg"])
-def state():
-    time.sleep(0.2)
-    found = []
-    for pid in watched:
-        with open(f"/proc/{pid}/stat") as stat:
-            found.append(stat.read().rsplit(") ", 1)[1][0])
-    return found
 out = [[dog.startup_events, state()]]
 for at, sample in plan["ticks"]:
     clock[0] = 1765800000.0 + at
@@ -405,45 +480,17 @@ fn parse(text: &str) -> Value {
     }
 }
 
-// mem_guard.py: class Watchdog
-fn python_watch(root: &Path, tree: &Tree) -> Value {
-    python_version::require_python();
-    let watched: Vec<String> = tree.watched.iter().map(u32::to_string).collect();
-    let output = Command::new("python3")
-        .args([
-            "-I",
-            "-c",
-            WATCH_ORACLE,
-            repository_root().to_str().expect("utf-8 path"),
-            root.to_str().expect("utf-8 path"),
-            &tree.guard.to_string(),
-            &tree.job.to_string(),
-            &tree.child.to_string(),
-            &watched.join(","),
-            WATCH_PLAN,
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .expect("python oracle");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    parse(String::from_utf8(output.stdout).expect("utf-8").trim())
+// mem_guard.py: def tick(self, state=None)
+fn python_watch(tree: &Tree) -> Value {
+    tree.oracle(WATCH_ORACLE, &[WATCH_PLAN])
 }
 
-// mem_guard.py: class Watchdog
+// mem_guard.py: def tick(self, state=None)
 fn rust_watch(root: &Path, tree: &Tree) -> Value {
     use agiw_orchestrator_mcp::mem_guard_watchdog::LiveWatchdog;
     WATCH_CLOCK.store(1_765_800_000.0_f64.to_bits(), Ordering::SeqCst);
     let plan = parse(WATCH_PLAN);
-    let reg = Registry::new(
-        root.to_path_buf(),
-        agiw_posix_sys::getuid(),
-        i128::from(tree.guard),
-        watch_clock,
-    );
+    let reg = tree.registry(watch_clock);
     reg.register(&Value::integer(i128::from(tree.job)), &Value::string("job"))
         .expect("register job");
     reg.register(
@@ -487,16 +534,15 @@ fn rust_watch(root: &Path, tree: &Tree) -> Value {
 }
 
 #[test]
+// mem_guard.py: def tick(self, state=None)
 fn watchdog_matches_python_on_live_process_trees() {
     let python_tree = spawn_tree();
-    let python_root = fresh_root("watch-python");
-    let python = python_watch(&python_root, &python_tree);
+    let python = python_watch(&python_tree);
     let python_roles = python_tree.roles.clone();
     drop(python_tree);
 
     let rust_tree = spawn_tree();
-    let rust_root = fresh_root("watch-rust");
-    let rust = rust_watch(&rust_root, &rust_tree);
+    let rust = rust_watch(&rust_tree.source.root, &rust_tree);
     let rust_roles = rust_tree.roles.clone();
     drop(rust_tree);
 
@@ -508,18 +554,10 @@ fn watchdog_matches_python_on_live_process_trees() {
             && expected.contains("\"limit\"")
             && expected.contains("\"recovered\"")
     );
-    for root in [python_root, rust_root] {
-        drop(std::fs::remove_dir_all(root.parent().expect("base")));
-    }
 }
 
 const CLI_ORACLE: &str = r#"
-import argparse, io, json, os, subprocess, sys
-sys.path.insert(0, sys.argv[1])
-import mem_guard as g
-root, guard, job, child = sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
 clock = [1765800000.0]
-reg = g.Registry(root, runner=subprocess.run, uid=os.getuid(), pid=guard, clock=lambda: clock[0])
 out, err = io.StringIO(), io.StringIO()
 ctx = g.Context(state_root=root, registry=reg, clock=lambda: clock[0], stdout=out, stderr=err)
 steps = []
@@ -596,12 +634,7 @@ fn rust_cli(root: &Path, tree: &Tree) -> Value {
         cmd_register, cmd_resume_all, cmd_unregister, resume_overdue, Context,
     };
     CLI_CLOCK.store(1_765_800_000.0_f64.to_bits(), Ordering::SeqCst);
-    let registry = Registry::new(
-        root.to_path_buf(),
-        agiw_posix_sys::getuid(),
-        i128::from(tree.guard),
-        cli_clock,
-    );
+    let registry = tree.registry(cli_clock);
     let mut ctx = Context {
         state_root: root.to_path_buf(),
         clock: cli_clock,
@@ -655,28 +688,8 @@ fn rust_cli(root: &Path, tree: &Tree) -> Value {
 }
 
 // mem_guard.py: def main(argv=None, ctx=None)
-fn python_cli(root: &Path, tree: &Tree) -> Value {
-    python_version::require_python();
-    let output = Command::new("python3")
-        .args([
-            "-I",
-            "-c",
-            CLI_ORACLE,
-            repository_root().to_str().expect("utf-8 path"),
-            root.to_str().expect("utf-8 path"),
-            &tree.guard.to_string(),
-            &tree.job.to_string(),
-            &tree.child.to_string(),
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .expect("python oracle");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    parse(String::from_utf8(output.stdout).expect("utf-8").trim())
+fn python_cli(tree: &Tree) -> Value {
+    tree.oracle(CLI_ORACLE, &[])
 }
 
 // mem_guard.py: def main(argv=None, ctx=None)
@@ -713,16 +726,15 @@ fn shown_cli(result: &Value, roles: &BTreeMap<u32, &'static str>) -> Vec<String>
 }
 
 #[test]
+// mem_guard.py: def main(argv=None, ctx=None)
 fn cli_commands_match_python_on_live_process_trees() {
     let python_tree = spawn_tree();
-    let python_root = fresh_root("cli-python");
-    let python = python_cli(&python_root, &python_tree);
+    let python = python_cli(&python_tree);
     let python_roles = python_tree.roles.clone();
     drop(python_tree);
 
     let rust_tree = spawn_tree();
-    let rust_root = fresh_root("cli-rust");
-    let rust = rust_cli(&rust_root, &rust_tree);
+    let rust = rust_cli(&rust_tree.source.root, &rust_tree);
     let rust_roles = rust_tree.roles.clone();
     drop(rust_tree);
 
@@ -732,7 +744,4 @@ fn cli_commands_match_python_on_live_process_trees() {
     assert!(expected
         .iter()
         .any(|line| line.contains("resumed 2 paused jobs")));
-    for root in [python_root, rust_root] {
-        drop(std::fs::remove_dir_all(root.parent().expect("base")));
-    }
 }

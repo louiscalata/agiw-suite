@@ -2,6 +2,7 @@ use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 struct ChildGuard(Child);
@@ -14,9 +15,22 @@ impl Drop for ChildGuard {
     }
 }
 
+// CPython 3.13, Lib/shutil.py: def which(cmd, mode=os.F_OK | os.X_OK, path=None)
+fn python_interpreter() -> PathBuf {
+    let path = std::env::var_os("PATH")
+        .or_else(agiw_posix_sys::default_search_path)
+        .filter(|path| !path.is_empty())
+        .expect("nonempty interpreter search path");
+    let executable = std::env::split_paths(&path)
+        .map(|directory| directory.join("python3"))
+        .find(|file| file.is_file() && agiw_posix_sys::access_executable(file))
+        .expect("python3 on PATH");
+    std::path::absolute(executable).expect("absolute interpreter path")
+}
+
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 fn python(script: &str) -> Command {
-    let mut command = Command::new("python3");
+    let mut command = Command::new(python_interpreter());
     command.args(["-I", "-B", "-c"]).arg(format!(
         "import os, sys\nassert sys.implementation.name == 'cpython' and sys.version_info[:3] == (3, 13, 18)\n{script}"
     ));
@@ -36,6 +50,18 @@ fn output(command: &mut Command) -> Vec<u8> {
         .expect("read");
     assert!(child.0.wait().expect("wait").success());
     bytes
+}
+
+#[test]
+// CPython 3.13, Lib/shutil.py: def which(cmd, mode=os.F_OK | os.X_OK, path=None)
+fn python_is_absolute_before_child_path_changes() {
+    let mut command = python(include_str!("python_interpreter.pyfragment"));
+    let executable = Path::new(command.get_program()).to_path_buf();
+    assert!(executable.is_absolute());
+    command
+        .arg(executable.parent().expect("interpreter directory"))
+        .env("PATH", "");
+    assert_eq!(output(&mut command), executable.into_os_string().into_vec());
 }
 
 #[test]
@@ -137,8 +163,8 @@ fn pipe_reader_can_be_nonblocking() {
 // mem_guard_common.py: def _ensure_private_dir(path, uid=None)
 fn getuid_owns_new_files() {
     let path = std::env::temp_dir().join(format!("agiw-posix-sys-{}", std::process::id()));
-    std::fs::write(&path, "x").expect("write");
-    let owner = std::fs::metadata(&path).expect("stat").uid();
+    let file = std::fs::File::create_new(&path).expect("exclusive fixture");
+    let owner = file.metadata().expect("stat").uid();
     std::fs::remove_file(&path).expect("cleanup");
     assert_eq!(agiw_posix_sys::getuid(), owner);
 }
@@ -169,8 +195,11 @@ fn kill_reports_errno_and_delivers_signals() {
 fn open_flags_match_the_platform() {
     use std::os::unix::fs::OpenOptionsExt;
     let base = std::env::temp_dir().join(format!("agiw-posix-flags-{}", std::process::id()));
-    drop(std::fs::remove_dir_all(&base));
-    std::fs::create_dir_all(&base).expect("dir");
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&base)
+        .expect("private fixture");
     std::fs::write(base.join("file"), "x").expect("file");
     std::os::unix::fs::symlink(base.join("file"), base.join("link")).expect("link");
     let open = |name: &str, flags: i32| {
@@ -243,13 +272,8 @@ fn utc_offset_child() {
         return;
     }
     for epoch in [0_i64, 1_700_000_000, 1_719_800_000, 1_735_700_000] {
-        let output = Command::new("python3")
-            .args([
-                "-I",
-                "-c",
-                "import sys, time; print(time.localtime(int(sys.argv[1])).tm_gmtoff)",
-                &epoch.to_string(),
-            ])
+        let output = python("import sys, time; print(time.localtime(int(sys.argv[1])).tm_gmtoff)")
+            .arg(epoch.to_string())
             .output()
             .expect("python3");
         assert!(output.status.success(), "python3 localtime");
@@ -266,13 +290,10 @@ fn utc_offset_child() {
 // mem_guard_probes.py: def vm_free(self)
 fn statvfs_available_matches_python() {
     for path in ["/", "/tmp", "/nonexistent-agiw"] {
-        let output = std::process::Command::new("python3")
-            .args([
-                "-I",
-                "-c",
+        let output = python(
                 "import os,sys\ntry:\n i=os.statvfs(sys.argv[1]); print(int(i.f_bavail)*int(i.f_frsize))\nexcept OSError as e: print('E', e.errno)",
-                path,
-            ])
+            )
+            .arg(path)
             .output()
             .expect("python3");
         let expected = String::from_utf8(output.stdout).expect("utf-8");
@@ -310,14 +331,11 @@ fn sysctl_by_name_reads_memsize_on_macos_only() {
 #[test]
 // CPython 3.13, Modules/posixmodule.c: os.strerror(code)
 fn strerror_matches_python() {
-    let output = std::process::Command::new("python3")
-        .args([
-            "-I",
-            "-c",
-            "import os\nfor n in (1, 2, 13, 17, 20, 21, 28, 40, 62, 9999): print(os.strerror(n))",
-        ])
-        .output()
-        .expect("python3");
+    let output = python(
+        "import os\nfor n in (1, 2, 13, 17, 20, 21, 28, 40, 62, 9999): print(os.strerror(n))",
+    )
+    .output()
+    .expect("python3");
     let expected = String::from_utf8(output.stdout).expect("utf-8");
     let actual: Vec<String> = [1, 2, 13, 17, 20, 21, 28, 40, 62, 9999]
         .iter()

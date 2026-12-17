@@ -410,6 +410,8 @@ fn launcher_refusals() {
 fn bounded_commands() {
     let temp = Temp::new();
     let mut oracle = Oracle::new(SOURCE, &temp.0);
+    let fixture = temp.0.join("command");
+    let group = PrivateGroup::new(&fixture);
     let cat = &["/bin/cat"][..];
     let sleep = &["/bin/sleep", "2"][..];
     for (program, size, seconds, cancel) in [
@@ -433,6 +435,9 @@ fn bounded_commands() {
             "-i".into(),
             format!("HOME={}", temp.0.display()),
             format!("TMPDIR={}", temp.0.display()),
+            fixture.with_extension("python").display().to_string(),
+            "-IB".into(),
+            fixture.with_extension("py").display().to_string(),
         ];
         args.extend(program.iter().map(|arg| arg.to_string()));
         let input = arr(vec![
@@ -462,6 +467,17 @@ fn bounded_commands() {
             })
         });
         assert!(r::current_owner().is_none());
+        if program == sleep {
+            let code = if cancel.is_empty() {
+                "TIMEOUTEXPIRED"
+            } else {
+                "_CANCELLED"
+            };
+            assert_eq!(result.as_ref().expect_err("interrupted command").code, code);
+        }
+        if program != sleep || group.marker.try_exists().expect("group started") {
+            group.assert_stopped();
+        }
         oracle.check(
             input,
             result.map(|reply| {
@@ -471,6 +487,9 @@ fn bounded_commands() {
                 ])
             }),
         );
+        if program != sleep || group.marker.try_exists().expect("group started") {
+            group.assert_stopped();
+        }
     }
     oracle.finish();
 }
@@ -482,9 +501,10 @@ fn owner_fixtures() {
     let mut oracle = Oracle::new(SOURCE, &temp.0);
     let launcher = temp.0.join("bin/initiate-online-code-mode");
     fs::create_dir(temp.0.join("bin")).expect("bin");
+    let group = PrivateGroup::new(&launcher);
     fs::write(
         &launcher,
-        b"#!/bin/sh\nprintf '%s\\n' \"$*\"\nexec /bin/cat\n",
+        b"#!/bin/sh\n\"$0.python\" -IB \"$0.py\" || exit 99\nprintf '%s\\n' \"$*\"\nexec /bin/cat\n",
     )
     .expect("fixture launcher");
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).expect("executable");
@@ -509,6 +529,7 @@ fn owner_fixtures() {
             (!data.is_empty()).then_some(data.as_bytes()),
             5.0,
         );
+        group.assert_stopped();
         oracle.check(
             input,
             result.map(|reply| {
@@ -518,6 +539,7 @@ fn owner_fixtures() {
                 ])
             }),
         );
+        group.assert_stopped();
     }
     let bin = temp.0.join(".lmstudio/bin");
     fs::create_dir_all(&bin).expect("fixture bin");

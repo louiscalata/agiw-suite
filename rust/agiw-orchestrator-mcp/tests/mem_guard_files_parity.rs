@@ -47,6 +47,7 @@ for line in sys.stdin:
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
 "#;
 
+// mem_guard_common.py: def _read_small_json(path, limit, uid, *, dir_fd=None, inode=None)
 fn repository_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -215,8 +216,7 @@ fn read_clock() -> f64 {
 // mem_guard_common.py: def _read_small_json(path, limit, uid, *, dir_fd=None, inode=None)
 fn private_files_and_journal_match_python() {
     python_version::require_python();
-    let scratch = std::env::temp_dir().join(format!("agiw-mg-files-{}", std::process::id()));
-    drop(std::fs::remove_dir_all(&scratch));
+    let scratch = agiw_orchestrator_mcp::urandom::mkdtemp("agiw-mg-files-");
     let object = r#"{"b":1,"a":[true,null,"x"]}"#;
     let cases: Vec<(&str, &str, &str, String)> = vec![
         ("dir", "none", "a/b/t", "null".into()),

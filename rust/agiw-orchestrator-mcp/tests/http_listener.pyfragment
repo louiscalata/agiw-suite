@@ -1,0 +1,6 @@
+import sys
+
+sys.path.insert(0, sys.argv.pop(1))
+from agiw.orchestrator_mcp import main
+
+raise SystemExit(main())
