@@ -149,6 +149,7 @@ struct Scanner<'a, 'observer> {
     chars: &'a [char],
     index: usize,
     grammar: Grammar,
+    parse_constant: bool,
     replacements: Option<ReplacementObserver<'observer>>,
     refusal: &'static str,
     reason: &'static str,
@@ -185,6 +186,7 @@ impl Scanner<'_, '_> {
     // CPython 3.13, Modules/_json.c: static PyObject *scan_once_unicode(PyScannerObject *s, PyObject *memo, PyObject *pystr, Py_ssize_t idx, Py_ssize_t *next_idx_ptr)
     fn value(&mut self, depth: usize) -> Option<Value> {
         let current = *self.chars.get(self.index)?;
+        let constants = self.grammar.constants || self.parse_constant;
         match current {
             '"' => {
                 self.index += 1;
@@ -206,15 +208,21 @@ impl Scanner<'_, '_> {
             'n' if self.literal("null") => Some(Value::Null),
             't' if self.literal("true") => Some(Value::Bool(true)),
             'f' if self.literal("false") => Some(Value::Bool(false)),
-            'N' if self.grammar.constants && self.literal("NaN") => Some(Value::Float(f64::NAN)),
-            'I' if self.grammar.constants && self.literal("Infinity") => {
-                Some(Value::Float(f64::INFINITY))
-            }
-            '-' if self.grammar.constants && self.literal("-Infinity") => {
-                Some(Value::Float(f64::NEG_INFINITY))
-            }
+            'N' if constants && self.literal("NaN") => self.constant(f64::NAN),
+            'I' if constants && self.literal("Infinity") => self.constant(f64::INFINITY),
+            '-' if constants && self.literal("-Infinity") => self.constant(f64::NEG_INFINITY),
             '-' | '0'..='9' => self.number(),
             _ => None,
+        }
+    }
+
+    // durable_model_journal.py: def _invalid_constant(_value)
+    fn constant(&mut self, value: f64) -> Option<Value> {
+        if self.grammar.constants {
+            Some(Value::Float(value))
+        } else {
+            self.refusal = "PARSE_CONSTANT";
+            None
         }
     }
 
@@ -476,11 +484,27 @@ pub(crate) fn decode_with_replacements(
     grammar: Grammar,
     replacements: Option<ReplacementObserver<'_>>,
 ) -> Result<Value, (&'static str, &'static str, usize)> {
+    scan(text, grammar, replacements, false)
+}
+
+// durable_model_journal.py: def _read_locked(self)
+pub(crate) fn decode_journal(text: &str) -> Result<Value, &'static str> {
+    scan(text, LOADS_UNIQUE_FINITE, None, true).map_err(|(code, _, _)| code)
+}
+
+// CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
+fn scan(
+    text: &str,
+    grammar: Grammar,
+    replacements: Option<ReplacementObserver<'_>>,
+    parse_constant: bool,
+) -> Result<Value, (&'static str, &'static str, usize)> {
     let chars: Vec<char> = text.chars().collect();
     let mut scanner = Scanner {
         chars: &chars,
         index: 0,
         grammar,
+        parse_constant,
         replacements,
         refusal: "JSONDECODEERROR",
         reason: "Expecting value",

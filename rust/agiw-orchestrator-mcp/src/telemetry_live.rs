@@ -96,7 +96,7 @@ pub struct LmsStatusCache {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PipeProgress {
+pub(crate) enum PipeProgress {
     Data,
     Interrupted,
     Open,
@@ -536,7 +536,7 @@ pub fn router_record(
 }
 
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
-fn read_pipe(
+pub(crate) fn read_pipe(
     pipe: &mut PipeReader,
     output: &mut Vec<u8>,
     limit: usize,

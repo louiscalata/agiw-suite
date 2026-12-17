@@ -9,7 +9,7 @@ pub const API_PORT: i128 = 1234;
 pub const API_PORT_ENV: &str = "AGIW_LMSTUDIO_API_PORT";
 
 // telemetry_inventory.py: def _parse_api(payload: dict[str, Any], now: float) -> list[dict[str, Any]]
-fn valid_model_id(candidate: &str) -> bool {
+pub(crate) fn valid_model_id(candidate: &str) -> bool {
     let bytes = candidate.as_bytes();
     (1..=160).contains(&bytes.len())
         && bytes[0].is_ascii_alphanumeric()

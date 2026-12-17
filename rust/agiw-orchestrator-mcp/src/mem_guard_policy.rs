@@ -105,6 +105,15 @@ pub fn config_read_error(why: &str) -> Value {
 
 // mem_guard_policy.py: def load_config(path=None, *, uid=None)
 pub fn load_config_file(path: &std::path::Path, uid: u32) -> Value {
+    load_config_file_with(path, uid, |raw| load_config(Some(raw)))
+}
+
+// mem_guard_policy.py: def load_config(path=None, *, uid=None)
+pub(crate) fn load_config_file_with(
+    path: &std::path::Path,
+    uid: u32,
+    configure: impl FnOnce(&Value) -> Value,
+) -> Value {
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::path::Component;
@@ -150,7 +159,7 @@ pub fn load_config_file(path: &std::path::Path, uid: u32) -> Value {
     match crate::python_str::utf8_decode(&data)
         .and_then(|text| crate::json::loads_with_message(&text))
     {
-        Ok(raw) => load_config(Some(&raw)),
+        Ok(raw) => configure(&raw),
         Err(why) => config_read_error(&why),
     }
 }
@@ -480,22 +489,27 @@ pub fn admit(
         || matches!(need_bytes, Value::Integer(_))
             && number(Some(need_bytes)).is_some_and(f64::is_infinite)
     {
-        let allowed = kind == "light";
-        let outcome = if allowed { "admitted" } else { "refused" };
-        return Decision {
-            allowed,
-            level: "unknown",
-            reason: format!(
-                "memory state unknown; {kind} work ({}) {outcome}",
-                gb(Some(need as f64))
-            ),
-            available_bytes: None,
-            kind,
-            need_bytes: need,
-            suggestion: None,
-        };
+        return failed_admission(kind, need);
     }
     admit_with_config(need, kind, state, &cfg(overrides), evidence)
+}
+
+// mem_guard_policy.py: def admit(need_bytes, kind=None, state=None, cfg=None, *, swap_evidence=None)
+pub(crate) fn failed_admission(kind: &'static str, need: i128) -> Decision {
+    let allowed = kind == "light";
+    let outcome = if allowed { "admitted" } else { "refused" };
+    Decision {
+        allowed,
+        level: "unknown",
+        reason: format!(
+            "memory state unknown; {kind} work ({}) {outcome}",
+            gb(Some(need as f64))
+        ),
+        available_bytes: None,
+        kind,
+        need_bytes: need,
+        suggestion: None,
+    }
 }
 
 // mem_guard_policy.py: def _admit(need_bytes, kind, state, cfg, swap_evidence=None)
