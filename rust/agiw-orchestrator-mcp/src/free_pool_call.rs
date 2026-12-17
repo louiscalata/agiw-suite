@@ -1,14 +1,15 @@
 use crate::argparse::{self, ArgumentParser, Help, Kind, Type};
 use crate::eci_fast_check::values::{array, at, get, number, pairs, s, text};
+use crate::http_client::illegal_header_value;
 use crate::inference_stats::type_name;
 use crate::json::{
     self, Value as Json,
     Value::{Array, Bool, Float, Null},
 };
-use crate::machine_state::{key, Key};
+use crate::machine_state::{json_key, Key};
 use crate::mem_guard_common::{filename, os_error, py_str};
 use crate::python_str::{
-    decimal_value, float_from_str, int_from_str, is_word, isspace, splitlines, strip,
+    decimal_value, float_from_str, int_from_str, is_word, isspace, repr, splitlines, strip,
     universal_newlines, utf8_decode,
 };
 use crate::secret_scan::{self, TextRefusal};
@@ -78,6 +79,7 @@ impl Refused {
             "VALUEERROR" => "ValueError",
             "JSONDECODEERROR" => "JSONDecodeError",
             "UNICODEDECODEERROR" => "UnicodeDecodeError",
+            "UNICODEENCODEERROR" => "UnicodeEncodeError",
             "FILENOTFOUNDERROR" => "FileNotFoundError",
             "FILEEXISTSERROR" => "FileExistsError",
             "PERMISSIONERROR" => "PermissionError",
@@ -677,6 +679,9 @@ pub fn row_tokens(row: &Json) -> i128 {
     for k in ["total_tokens", "tokens", "est_tokens"] {
         let value = get(row, k);
         if matches!(value, Json::Integer(_) | Float(_) | Bool(_)) && float(value) >= 0.0 {
+            if matches!(value, Float(n) if n.is_infinite()) {
+                panic!("OVERFLOWERROR: cannot convert float infinity to integer");
+            }
             return integer(value);
         }
     }
@@ -702,55 +707,55 @@ pub fn ledger_paths(machine: &Json) -> Vec<PathBuf> {
 
 // free_pool_call.py: def usage_today(cfg, machine, day=None)
 fn ledger_key(value: &Json) -> Key<'_> {
-    key(value).unwrap_or_else(|code| panic!("{code}: unhashable type: '{}'", type_name(value)))
+    json_key(value).unwrap_or_else(|code| panic!("{code}: unhashable type: '{}'", type_name(value)))
 }
 
 // free_pool_call.py: def usage_today(cfg, machine, day=None)
 pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json)> {
-    let mut entries = Vec::new();
+    let mut finished = HashSet::new();
+    let mut locations = HashMap::new();
+    let mut best: Vec<(&Json, &Json)> = Vec::new();
     let mut seen = BTreeSet::new();
-    for path in ledger_paths(machine) {
-        if !seen.insert(path.clone()) {
+    let paths = ledger_paths(machine);
+    let mut ledgers = vec![Vec::new(); paths.len()];
+    for (path, entries) in paths.iter().zip(&mut ledgers) {
+        if !seen.insert(path.as_os_str()) {
             continue;
         }
-        for row in read_rows(&path)? {
-            if row_day(&row) != s(day) {
+        entries.extend(read_rows(path)?.into_iter().map(|row| (Null, row)));
+        for (rid, row) in entries {
+            if row_day(row) != s(day) {
                 continue;
             }
-            let mut rid = ["response_id", "reservation_id", "entry_id"]
+            let reserved = field(row, "kind") == "reservation";
+            let reservation = get(row, "reservation_id");
+            if !reserved && reservation.truthy() {
+                finished.insert(ledger_key(reservation));
+            }
+            *rid = ["response_id", "reservation_id", "entry_id"]
                 .iter()
                 .find_map(|k| row.get(k).filter(|v| v.truthy()))
                 .cloned()
                 .unwrap_or_else(|| {
                     Json::String(sha256::hexdigest(
-                        json::dumps(&row, json::DUMPS_DEFAULT_SORTED).as_bytes(),
+                        json::dumps(row, json::DUMPS_DEFAULT_SORTED).as_bytes(),
                     ))
                 });
-            if field(&row, "kind") == "reservation" {
-                let Json::String(id) = &mut rid else {
+            if reserved {
+                let Json::String(id) = rid else {
                     panic!(
                         "TYPEERROR: can only concatenate str (not \"{}\") to str",
-                        type_name(&rid)
+                        type_name(rid)
                     );
                 };
                 id.insert_str(0, "reservation:");
             }
-            entries.push((rid, row));
-        }
-    }
-    let mut finished = HashSet::new();
-    let mut locations = HashMap::new();
-    let mut best = Vec::new();
-    for (rid, row) in &entries {
-        let reservation = get(row, "reservation_id");
-        if field(row, "kind") != "reservation" && reservation.truthy() {
-            finished.insert(ledger_key(reservation));
-        }
-        let index = *locations.entry(ledger_key(rid)).or_insert(best.len());
-        if index == best.len() {
-            best.push((rid, row));
-        } else if row_tokens(row) > row_tokens(best[index].1) {
-            best[index].1 = row;
+            let index = *locations.entry(ledger_key(rid)).or_insert(best.len());
+            if index == best.len() {
+                best.push((rid, row));
+            } else if row_tokens(row) > row_tokens(best[index].1) {
+                best[index].1 = row;
+            }
         }
     }
     let mut totals = Json::object(vec![]);
@@ -1280,6 +1285,50 @@ pub trait Runtime {
     fn send(&mut self, request: Post<'_>) -> Reply;
 }
 
+// CPython 3.13, Lib/http/client.py: def putheader(self, header, *values)
+fn check_header(value: &Json) -> Outcome<()> {
+    let text = match value {
+        Json::String(text) => text,
+        Json::Integer(_) | Bool(_) => return Ok(()),
+        _ => panic!(
+            "TYPEERROR: expected string or bytes-like object, got '{}'",
+            type_name(value)
+        ),
+    };
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut chars = json::text::codepoints(text);
+    while let Some(c) = chars.next() {
+        let Ok(byte) = u8::try_from(c) else {
+            let start = bytes.len();
+            let end = start + chars.take_while(|ch| *ch > 0xff).count();
+            let at = if end > start {
+                format!("characters in position {start}-{end}")
+            } else if c <= 0xffff {
+                format!("character '\\u{c:04x}' in position {start}")
+            } else {
+                format!("character '\\U{c:08x}' in position {start}")
+            };
+            return Err(Refused::input(
+                "UNICODEENCODEERROR",
+                format!("'latin-1' codec can't encode {at}: ordinal not in range(256)"),
+            ));
+        };
+        bytes.push(byte);
+    }
+    if illegal_header_value(&bytes) {
+        let mut message = String::from("Invalid header value b");
+        for c in repr(text).chars() {
+            if c.is_ascii() {
+                message.push(c);
+            } else {
+                message.push_str(&format!("\\x{:02x}", c as u32));
+            }
+        }
+        return Err(Refused::input("VALUEERROR", message));
+    }
+    Ok(())
+}
+
 // free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
 pub fn post(
     machine: &Json,
@@ -1318,6 +1367,9 @@ pub fn post(
         Err(("RECURSIONERROR", message)) => panic!("RecursionError: {message}"),
         result => result,
     };
+    for (_, value) in pairs(&headers) {
+        check_header(value)?;
+    }
     match runtime.send(Post {
         endpoint: ENDPOINT,
         headers,

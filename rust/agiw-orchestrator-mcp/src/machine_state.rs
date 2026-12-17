@@ -523,7 +523,7 @@ pub(crate) fn key(value: &Value) -> Outcome<Key<'_>> {
 }
 
 // machine_state.py: def _local_model_counts(models, cli_live)
-fn json_key(value: &Value) -> Outcome<Key<'_>> {
+pub(crate) fn json_key(value: &Value) -> Outcome<Key<'_>> {
     static JSON_NAN: f64 = f64::NAN;
     Ok(match key(value)? {
         Key::NaN(_) => Key::NaN(&JSON_NAN),

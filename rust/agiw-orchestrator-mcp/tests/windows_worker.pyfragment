@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import socket
 import stat
 import sys
 import time
@@ -35,6 +36,10 @@ def basic(c):
             w._safe_name(c["name"]), commit, w._resolve_commit(lambda: commit)]
 
 def http(worker, c):
+    if "requests" in c:
+        handler_type = type("BoundWorkerHandler", (w.Handler,), {"worker": worker, "token": b"z"})
+        with w.ThreadingHTTPServer(("127.0.0.1", 0), handler_type, bind_and_activate=False) as server:
+            return [connection(server, request) for request in c["requests"]]
     handler = w.Handler.__new__(w.Handler)
     assert handler.log_message("fixture") is None
     handler.worker = worker
@@ -63,6 +68,27 @@ def http(worker, c):
     if c.get("wire"):
         return [result, handler.wfile.getvalue().decode()]
     return [result, handler.wfile.getvalue().decode(), handler.rfile.tell()]
+
+def connection(server, request):
+    errors = []
+    def handle_error(stream, address):
+        exc = sys.exception()
+        errors.append(f"{type(exc).__name__.upper()}: {exc}")
+    server.handle_error = handle_error
+    client, stream = socket.socketpair()
+    with client, stream:
+        client.sendall(request.encode())
+        client.shutdown(socket.SHUT_WR)
+        server.process_request_thread(stream, ("127.0.0.1", 0))
+        with client.makefile("rb") as f:
+            raw = f.read()
+        response = None
+        if raw:
+            headers, body = raw.decode().split("\r\n\r\n", 1)
+            status, *fields = headers.split("\r\n")
+            response = [[int(status.split()[1])] + [f.split(": ", 1) for f in fields
+                        if not f.startswith(("Server:", "Date:"))], body]
+        return [errors, stream.gettimeout(), response]
 
 def job(c):
     def probe():

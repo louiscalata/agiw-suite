@@ -1,9 +1,12 @@
 pub mod l18;
 use agiw_orchestrator_mcp::fleet_repo_patch as patch;
 use agiw_orchestrator_mcp::json::{self, Value as V};
+use agiw_orchestrator_mcp::python_str::fsdecode;
 use agiw_orchestrator_mcp::urandom::mkdtemp;
 use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 
@@ -851,7 +854,10 @@ fn raw_files_and_patcher_failures() {
                     assert_eq!(content, &bytes);
                     let mut updated = content.clone();
                     updated.push(b'x');
-                    Ok(vec![(name.clone(), Some(updated))])
+                    Ok(vec![(
+                        name.clone(),
+                        V::String(fsdecode(OsStr::from_bytes(&updated))),
+                    )])
                 }
             }
         };
@@ -896,4 +902,288 @@ fn raw_files_and_patcher_failures() {
         actual.push(vec![result, V::Array(staged)]);
     }
     compare(&cases, actual);
+}
+
+const BYTE_ORACLE: &str = include_str!("fleet_repo_patch_bytes.pyfragment");
+
+// fleet_repo_patch.py: def execute_job(payload, *, model_endpoint, model, **kwargs)
+fn byte_checkout(
+    temp: &Path,
+    payload: V,
+    content: &[u8],
+    reply: impl AsRef<[u8]>,
+    diff: &[u8],
+) -> (V, V) {
+    let root = temp.join("checkouts");
+    let mirror = temp.join("mirror");
+    let mut staged = vec![];
+    let mut git = |request: patch::GitRequest<'_>| {
+        if request.argv.iter().any(|arg| arg == "--binary") {
+            return Ok(diff.to_vec());
+        }
+        let path = request.cwd.join("repo/a");
+        let clone = request.argv[11] == "clone";
+        let output = git_fixture("raw", content, "diff", request, &mut vec![], &mut staged)?;
+        if clone {
+            if matches!(payload.get("allowlist"), Some(V::Array(paths)) if paths.contains(&V::string("aux\r\nb")))
+            {
+                fs::write(path.with_file_name("aux\r\nb"), b"\xffaux\r\n").unwrap();
+            }
+            fs::hard_link(path, &mirror).unwrap();
+        }
+        Ok(output)
+    };
+    let reply = V::object(vec![
+        (
+            "message",
+            V::object(vec![(
+                "content",
+                V::String(fsdecode(OsStr::from_bytes(reply.as_ref()))),
+            )]),
+        ),
+        ("finish_reason", V::string("stop")),
+    ]);
+    let mut bodies = vec![];
+    let mut opener = |_: &str, body: &[u8], _: usize| {
+        bodies.push(V::string(std::str::from_utf8(body).unwrap()));
+        Ok(json::dumps(
+            &V::object(vec![("choices", V::Array(vec![reply.clone()]))]),
+            json::DUMPS_COMPACT,
+        )
+        .into_bytes())
+    };
+    let analysis = RefCell::new(vec![]);
+    let record = |input: &str, name: &str, value: &str| {
+        analysis.borrow_mut().push(V::Array(
+            json::text::codepoints(input)
+                .map(|c| V::integer(c.into()))
+                .collect(),
+        ));
+        Ok(V::object(vec![
+            ("status", V::string("ok")),
+            (name, V::string(value)),
+        ]))
+    };
+    let mut before = |input: &str| record(input, "plan", "update a");
+    let mut after = |input: &str| record(input, "verdict", "PASS");
+    let mut execution = patch::Execution {
+        git: &mut git,
+        tmp_root: &root,
+        allow_local_source: false,
+        jev_pre: Some(&mut before),
+        jev_post: Some(&mut after),
+    };
+    let chat = patch::Chat {
+        endpoint: "http://127.0.0.1:1/v1/chat/completions",
+        model: "fixture",
+        timeout: 0,
+        max_tokens: None,
+        disable_thinking: false,
+        opener: &mut opener,
+    };
+    let mut result = patch::execute_job(
+        &payload,
+        patch::PatchSource::Chat(chat),
+        &mut execution,
+        &temp.join("reports"),
+    )
+    .unwrap();
+    assert_eq!(root.read_dir().unwrap().count(), 0);
+    let id = result.get("report").unwrap().get("runId").unwrap().clone();
+    let Some(V::String(path)) = result.get("reportPath") else {
+        panic!("report path")
+    };
+    let path = std::path::PathBuf::from(path);
+    result.set(
+        "reportPath",
+        V::string(path.file_name().unwrap().to_str().unwrap()),
+    );
+    let written = fs::read(&mirror).unwrap();
+    fs::remove_file(mirror).unwrap();
+    let observed = V::Array(vec![
+        result,
+        V::String(fs::read_to_string(path).unwrap()),
+        V::Array(bodies),
+        V::Array(analysis.into_inner()),
+        V::Array(staged),
+        byte_list(&written),
+    ]);
+    (
+        V::Array(vec![
+            V::string("checkout"),
+            payload,
+            byte_list(content),
+            reply,
+            byte_list(diff),
+            id,
+        ]),
+        V::String(json::dumps(&observed, json::DUMPS_COMPACT_SORTED)),
+    )
+}
+
+#[test]
+// fleet_repo_patch.py: def run(spec, patcher, *, allow_local_source=False, tmp_root=None, jev_pre=None, jev_post=None)
+fn surrogateescape_analysis_chat_and_receipt() {
+    let (mut seed, count) = l18::fuzz();
+    let temp = l18::Temp(mkdtemp("patch-text-"));
+    let mut payload = spec("update a");
+    payload.set("jev_analysis", V::Bool(true));
+    let fixed = [
+        b"\xffold\n".to_vec(),
+        b"\0ff\xff\r\nold\r\n".to_vec(),
+        b"\xed\xb2\x80\xe2\x82\nold\n".to_vec(),
+        [
+            "\u{e0ff}\u{40000}\u{4007f}\u{f0000}\u{f007f}\u{fffd}🦀\\udcff".as_bytes(),
+            b"\xff\nold\n",
+        ]
+        .concat(),
+        [b"\xff".as_slice(), &vec![b'x'; 16001], b"\x80\nold\n"].concat(),
+        [
+            b"\xc3".as_slice(),
+            &vec![b'x'; 5980],
+            b"\x80\x81",
+            &vec![b'x'; 6060],
+            b"\xff\nold\n",
+        ]
+        .concat(),
+    ];
+    let random = (0..count).map(|_| {
+        let mut raw = vec![0xff];
+        for _ in 0..l18::next(&mut seed) % 128 {
+            raw.push(l18::next(&mut seed) as u8);
+        }
+        raw.extend_from_slice(b"\nold\n");
+        raw
+    });
+    let (cases, observed): (Vec<_>, Vec<_>) = fixed
+        .into_iter()
+        .chain(random)
+        .enumerate()
+        .map(|(i, raw)| {
+            let reply = if i == 0 {
+                r#"{"files":{"a":"new\n"}}"#
+            } else {
+                "a\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE"
+            };
+            let diff = [b"@@\n-".as_slice(), &raw, b"+new\n"].concat();
+            byte_checkout(&temp.0, payload.clone(), &raw, reply, &diff)
+        })
+        .unzip();
+    assert_eq!(l18::oracle(BYTE_ORACLE, &cases), observed);
+}
+
+#[test]
+// fleet_repo_patch.py: def _chat_reply(opener, endpoint, prompt, timeout, last)
+fn echoed_surrogateescape_edits() {
+    let temp = l18::Temp(mkdtemp("patch-echo-"));
+    let mut payload = spec("edit lines");
+    payload.set(
+        "allowlist",
+        V::Array(vec![V::string("a"), V::string("aux\r\nb")]),
+    );
+    let mut cases = vec![];
+    let mut observed = vec![];
+    for reply in [
+        b"a\n<<<<<<< SEARCH\n\xffold\n=======\n\xffnew\n>>>>>>> REPLACE".as_slice(),
+        br#"{"files":{"a":"\udcffnew\n"}}"#,
+        br#"{"files":{"a":"\ud8c0\udc00\udcffnew\n"}}"#,
+        b"a\n<<<<<<< SEARCH\n\x80old\n=======\n\xffnew\n>>>>>>> REPLACE",
+        b"a\n<<<<<<< SEARCH\n\xffold\n=======\n\xffold\n>>>>>>> REPLACE",
+    ] {
+        for limit in [65536, 1] {
+            payload.set("max_diff_bytes", n(limit));
+            let (case, actual) = byte_checkout(
+                &temp.0,
+                payload.clone(),
+                b"\xffold\n",
+                reply,
+                b"@@\n-\xffold\n+\xffnew\n",
+            );
+            cases.push(case);
+            observed.push(actual);
+        }
+    }
+    assert_eq!(l18::oracle(BYTE_ORACLE, &cases), observed);
+}
+
+#[test]
+// fleet_repo_patch.py: def _apply(workdir, allowlist, out)
+fn chat_applies_in_item_order() {
+    let (mut seed, count) = l18::fuzz();
+    let temp = l18::Temp(mkdtemp("patch-order-"));
+    let mut payload = spec("edit files");
+    payload.set(
+        "allowlist",
+        V::Array(["a", "dir", "dir/b", "other"].map(V::string).into()),
+    );
+    let bodies = [
+        r#"{"files":{"a":"first","dir":"file","dir/b":"blocked","outside":1}}"#,
+        r#"{"files":{"a":"first","dir/b":"file","dir":"blocked","other":1}}"#,
+        r#"{"files":{"a":"first","outside":false,"other":1}}"#,
+        r#"{"files":{"a":"first","other":1,"outside":false}}"#,
+        r#"{"files":{"dir":"file","dir/b":1,"a":"last"}}"#,
+    ];
+    let extra = (0..count).map(|_| {
+        let mut fields = [
+            r#""a":"edited""#,
+            r#""dir":"file""#,
+            r#""dir/b":"child""#,
+            r#""other":[] "#,
+            r#""outside":false"#,
+        ];
+        for i in 1..fields.len() {
+            fields.swap(i, l18::next(&mut seed) as usize % (i + 1));
+        }
+        format!(r#"{{"files":{{{}}}}}"#, fields.join(","))
+    });
+    let (cases, observed): (Vec<_>, Vec<_>) = bodies
+        .into_iter()
+        .map(str::to_owned)
+        .chain(extra)
+        .map(|reply| byte_checkout(&temp.0, payload.clone(), b"old\n", &reply, b""))
+        .unzip();
+    assert_eq!(l18::oracle(BYTE_ORACLE, &cases), observed);
+}
+
+#[test]
+// fleet_repo_patch.py: def _parse_diff_limits(diff_text, max_changed_lines, diff_bytes=None)
+fn diff_limits_count_surrogateescape_bytes() {
+    let (mut seed, count) = l18::fuzz();
+    let fixed = [
+        b"@@\n-\xffold\n+new\n".to_vec(),
+        b"-\0ff\n+\xff\xfe\x80\n".to_vec(),
+        b"-\xf0\x9f\x98\n+\xe2\x82".to_vec(),
+        ["-\u{f0000}\u{e0ff}🦀\n+".as_bytes(), b"\xff"].concat(),
+        [b"-\x80\n+".as_slice(), &vec![0xff; 4100]].concat(),
+    ];
+    let random = (0..count).map(|_| {
+        let mut bytes = b"@@\n-\xff\n+".to_vec();
+        for _ in 0..l18::next(&mut seed) % 256 {
+            bytes.push(l18::next(&mut seed) as u8);
+        }
+        bytes
+    });
+    let mut cases = Vec::new();
+    let mut observed = Vec::new();
+    for bytes in fixed.into_iter().chain(random) {
+        for size in [None, Some(77)] {
+            cases.push(V::Array(vec![
+                V::string("limits"),
+                byte_list(&bytes),
+                n(1),
+                size.map_or(V::Null, n),
+            ]));
+            let diff = fsdecode(OsStr::from_bytes(&bytes));
+            let err = patch::parse_diff_limits(&diff, Some(1), size).unwrap_err();
+            let value = V::Array(vec![
+                V::string(patch::DiffRefused::WIRE_CODE),
+                V::string(err.code),
+                n(err.diff_bytes),
+                n(err.changed_lines),
+                err.excerpt.map_or(V::Null, V::String),
+            ]);
+            observed.push(V::String(json::dumps(&value, json::DUMPS_COMPACT_SORTED)));
+        }
+    }
+    assert_eq!(l18::oracle(BYTE_ORACLE, &cases), observed);
 }

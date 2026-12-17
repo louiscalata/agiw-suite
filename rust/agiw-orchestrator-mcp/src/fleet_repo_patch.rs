@@ -1069,7 +1069,7 @@ pub enum PatchError {
     Exception,
 }
 
-pub type FileChanges = Vec<(String, Option<Vec<u8>>)>;
+pub type FileChanges = Vec<(String, V)>;
 pub type Patcher<'a> =
     dyn FnMut(PatchRequest<'_>, &mut Diagnostics) -> Result<FileChanges, PatchError> + 'a;
 
@@ -1318,20 +1318,7 @@ fn patch_chat(
         let V::Object(items) = result.map_err(|e| e.code)? else {
             return Err("PATCH_OUTPUT_INVALID");
         };
-        return items
-            .into_iter()
-            .map(|(path, value)| {
-                if !request.allowlist.contains(&path) {
-                    return Err("ALLOWLIST_VIOLATION");
-                }
-                let bytes = match value {
-                    V::Null => None,
-                    V::String(body) => Some(encode_bytes(&body)),
-                    _ => return Err("PATCH_OUTPUT_INVALID"),
-                };
-                Ok((path, bytes))
-            })
-            .collect();
+        return Ok(items);
     }
     unreachable!()
 }
@@ -1662,9 +1649,14 @@ fn apply(workdir: &Path, allowlist: &[String], out: &FileChanges) -> Result<(), 
         if !allowlist.contains(rel) {
             return Err(Failure::Refused("ALLOWLIST_VIOLATION"));
         }
+        let body = match content {
+            V::Null => None,
+            V::String(text) => Some(text),
+            _ => return Err(Failure::Refused("PATCH_OUTPUT_INVALID")),
+        };
         let target = safe_target(workdir, rel)?;
-        if let Some(body) = content {
-            fs::write(target, body)?;
+        if let Some(body) = body {
+            fs::write(target, encode_bytes(body))?;
         } else if target.exists() || target.is_symlink() {
             fs::remove_file(target)?;
         }

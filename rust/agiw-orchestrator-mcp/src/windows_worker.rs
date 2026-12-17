@@ -532,8 +532,7 @@ impl Worker {
                 }
             }
         }
-        write_receipt(&self.receipt_dir, &mut receipt, self.services.time_ns())
-            .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        write_receipt(&self.receipt_dir, &mut receipt, self.services.time_ns())?;
         self.busy.store(false, Ordering::Release);
         Ok(receipt)
     }
@@ -581,7 +580,10 @@ fn reject(
     stream: Option<&TcpStream>,
 ) -> Response {
     let remaining = length.unwrap_or(0).clamp(0, BODY_LIMIT as i128) as u64;
-    if stream.is_none_or(|s| s.set_read_timeout(Some(Duration::from_secs(2))).is_ok()) {
+    let timeout = Some(Duration::from_secs(2));
+    if stream
+        .is_none_or(|s| s.set_read_timeout(timeout).is_ok() && s.set_write_timeout(timeout).is_ok())
+    {
         let _ = io::copy(&mut input.take(remaining), &mut io::sink());
     }
     Response {
@@ -684,7 +686,7 @@ impl Handler {
             },
             Err(e) if e.code == "BUSY" => error(409, "BUSY"),
             Err(e) if e.code == "REFUSEDERROR" => error(400, &e.message),
-            Err(e) => panic!("receipt failure: {}", e.code),
+            Err(e) => return Err(io::Error::other(format!("{}: {}", e.code, e.message))),
         })
     }
 
@@ -866,26 +868,11 @@ impl Serve for Server {
     }
     // CPython 3.13, Lib/socketserver.py: def serve_forever(self, poll_interval=0.5)
     fn serve_forever(self) {
-        for stream in self.listener.incoming() {
-            let stream = stream.expect("accept");
+        for stream in self.listener.incoming().flatten() {
             let handler = Arc::clone(&self.handler);
-            std::thread::Builder::new()
+            let _ = std::thread::Builder::new()
                 .stack_size(http::THREAD_STACK)
-                .spawn(move || {
-                    if let Err(error) = Self::serve_request(stream, &handler) {
-                        if !matches!(
-                            error.kind(),
-                            io::ErrorKind::BrokenPipe
-                                | io::ErrorKind::ConnectionReset
-                                | io::ErrorKind::WouldBlock
-                                | io::ErrorKind::TimedOut
-                                | io::ErrorKind::ConnectionAborted
-                        ) {
-                            panic!("worker connection failed: {error}");
-                        }
-                    }
-                })
-                .expect("spawn request handler");
+                .spawn(move || Self::serve_request(stream, &handler));
         }
     }
 }
