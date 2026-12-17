@@ -271,7 +271,7 @@ fn read_config(path: &Path) -> Result<Value> {
 }
 
 // fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
-pub fn lane_defaults(worker: &str, path: Option<&Path>) -> Result<Value> {
+pub fn lane_defaults(root: &Path, worker: &str, path: Option<&Path>) -> Result<Value> {
     if let Some(path) = path {
         let config = read_config(path)?;
         let empty = Object(Vec::new());
@@ -282,16 +282,22 @@ pub fn lane_defaults(worker: &str, path: Option<&Path>) -> Result<Value> {
         }
         return Ok(lane.clone());
     }
-    fleet::lane_defaults(worker).map_err(|code| PilotError {
+    fleet::lane_defaults(root, worker).map_err(|code| PilotError {
         code,
         message: "ROUTER_CONFIG_INVALID".into(),
     })
 }
 
 // fleet_local_pilot.py: def model_timeout_s(worker_id, value=None)
-fn chosen(worker: &str, value: Option<&Value>, key: &str, default: Value) -> Result<Value> {
+fn chosen(
+    root: &Path,
+    worker: &str,
+    value: Option<&Value>,
+    key: &str,
+    default: Value,
+) -> Result<Value> {
     match value {
-        None | Some(Null) => Ok(lane_defaults(worker, None)?
+        None | Some(Null) => Ok(lane_defaults(root, worker, None)?
             .get(key)
             .cloned()
             .unwrap_or(default)),
@@ -300,8 +306,9 @@ fn chosen(worker: &str, value: Option<&Value>, key: &str, default: Value) -> Res
 }
 
 // fleet_local_pilot.py: def model_timeout_s(worker_id, value=None)
-pub fn model_timeout_s(worker: &str, value: Option<&Value>) -> Result<i64> {
+pub fn model_timeout_s(root: &Path, worker: &str, value: Option<&Value>) -> Result<i64> {
     let v = chosen(
+        root,
         worker,
         value,
         "model_timeout_s",
@@ -313,8 +320,8 @@ pub fn model_timeout_s(worker: &str, value: Option<&Value>) -> Result<i64> {
 }
 
 // fleet_local_pilot.py: def max_tokens(worker_id, value=None)
-pub fn max_tokens(worker: &str, value: Option<&Value>) -> Result<Value> {
-    let v = chosen(worker, value, "max_tokens", Null)?;
+pub fn max_tokens(root: &Path, worker: &str, value: Option<&Value>) -> Result<Value> {
+    let v = chosen(root, worker, value, "max_tokens", Null)?;
     if v != Null && int_in(Some(&v), MIN_MAX_TOKENS as i128, MAX_MAX_TOKENS as i128).is_none() {
         return Err(refused("MAX_TOKENS_INVALID"));
     }
@@ -322,29 +329,29 @@ pub fn max_tokens(worker: &str, value: Option<&Value>) -> Result<Value> {
 }
 
 // fleet_local_pilot.py: def response_format(worker_id, value=None)
-pub fn response_format(worker: &str, value: Option<&Value>) -> Result<Value> {
-    let v = chosen(worker, value, "response_format", Null)?;
+pub fn response_format(root: &Path, worker: &str, value: Option<&Value>) -> Result<Value> {
+    let v = chosen(root, worker, value, "response_format", Null)?;
     if v != Null {
-        fleet::lane_choice(worker, Some(&v), "response_format", &RESPONSE_FORMATS)
+        fleet::lane_choice(root, worker, Some(&v), "response_format", &RESPONSE_FORMATS)
             .map_err(|_| refused("RESPONSE_FORMAT_INVALID"))?
     }
     Ok(v)
 }
 
 // fleet_local_pilot.py: def request_mode(worker_id, value=None)
-pub fn request_mode(worker: &str, value: Option<&Value>) -> Result<Value> {
-    let v = chosen(worker, value, "request_mode", Null)?;
+pub fn request_mode(root: &Path, worker: &str, value: Option<&Value>) -> Result<Value> {
+    let v = chosen(root, worker, value, "request_mode", Null)?;
     if v == Null {
         return Ok(Value::string("chat"));
     }
-    fleet::lane_choice(worker, Some(&v), "request_mode", &REQUEST_MODES)
+    fleet::lane_choice(root, worker, Some(&v), "request_mode", &REQUEST_MODES)
         .map_err(|_| refused("REQUEST_MODE_INVALID"))?;
     Ok(v)
 }
 
 // fleet_local_pilot.py: def completion_settings(worker_id)
-pub fn completion_settings(worker: &str) -> Result<Value> {
-    let lane = lane_defaults(worker, None)?;
+pub fn completion_settings(root: &Path, worker: &str) -> Result<Value> {
+    let lane = lane_defaults(root, worker, None)?;
     let mut out = Object(Vec::new());
     for (k, name, code) in [
         (
@@ -591,8 +598,8 @@ pub fn author_evidence(receipts: &Value) -> Value {
 }
 
 // fleet_local_pilot.py: def _acceptance_criteria(program)
-pub fn acceptance_criteria(program: &str) -> Vec<String> {
-    acceptance_criteria_at(program, Path::new(TASKS))
+pub fn acceptance_criteria(root: &Path, program: &str) -> Vec<String> {
+    acceptance_criteria_at(program, &root.join(TASKS))
 }
 
 // fleet_local_pilot.py: def _acceptance_criteria(program)
@@ -714,11 +721,11 @@ pub fn apply_preview_post_verdict(record: &Value, result: &Value) -> Value {
 }
 
 // fleet_local_pilot.py: def preview_post_text(program, result)
-pub fn preview_post_text(program: &str, result: &Value) -> String {
+pub fn preview_post_text(root: &Path, program: &str, result: &Value) -> String {
     let report = field(result, "report");
     let mut parts = vec![format!("program: {program}")];
     parts.extend(
-        acceptance_criteria(program)
+        acceptance_criteria(root, program)
             .iter()
             .map(|s| format!("acceptance: {s}")),
     );
@@ -799,8 +806,8 @@ pub fn check_child_plan(data: &mut Value, route: &Value) -> Result<Option<&'stat
 }
 
 // fleet_local_pilot.py: def known_workers(path=None)
-pub fn known_workers(path: Option<&Path>) -> Result<Vec<String>> {
-    let config = read_config(path.unwrap_or(Path::new(fleet::ROUTER_CONFIG)))?;
+pub fn known_workers(root: &Path, path: Option<&Path>) -> Result<Vec<String>> {
+    let config = read_config(path.unwrap_or(&root.join(fleet::ROUTER_CONFIG)))?;
     let workers = items(field(&config, "workers"));
     let mut names = Vec::new();
     let invalid = || refused("ROUTER_CONFIG_INVALID");
@@ -824,16 +831,22 @@ pub fn known_workers(path: Option<&Path>) -> Result<Vec<String>> {
 }
 
 // fleet_local_pilot.py: def check_worker_id(worker_id)
-pub fn check_worker_id(worker_id: &str) -> Result<&str> {
-    if !known_workers(None)?.iter().any(|s| s == worker_id) {
+pub fn check_worker_id<'a>(root: &Path, worker_id: &'a str) -> Result<&'a str> {
+    if !known_workers(root, None)?.iter().any(|s| s == worker_id) {
         return Err(refused("UNKNOWN_WORKER_ID"));
     }
     Ok(worker_id)
 }
 
 // fleet_local_pilot.py: def _local_route(evidence, source="agent", now=None, worker_id="m5-macbook-pro")
-pub fn route(evidence: WorkerEvidence, source: &str, now: f64, worker_id: &str) -> Result<Value> {
-    check_worker_id(worker_id)?;
+pub fn route(
+    root: &Path,
+    evidence: WorkerEvidence,
+    source: &str,
+    now: f64,
+    worker_id: &str,
+) -> Result<Value> {
+    check_worker_id(root, worker_id)?;
     let local = plan(
         "local",
         "routine",
@@ -996,6 +1009,7 @@ pub struct Output {
     pub stderr: String,
 }
 pub struct Pilot<'a> {
+    pub checkout: &'a Path,
     pub root: &'a Path,
     pub env: &'a Value,
     pub windows: bool,
@@ -1118,6 +1132,7 @@ pub fn execute(
     model: &str,
     options: &Value,
 ) -> Result<Value> {
+    let root = pilot.checkout;
     let option = |k| options.get(k).and_then(text);
     let program = option("program").unwrap_or(PROGRAMS[0]);
     if !PROGRAMS.contains(&program) {
@@ -1125,16 +1140,16 @@ pub fn execute(
     }
     let worker = option("worker_id").unwrap_or(WORKERS[0]);
     let provided = field(options, "route");
-    if provided != &Null && !valid_route(provided, worker, Some(&Value::string(program))) {
+    if provided != &Null && !valid_route(root, provided, worker, Some(&Value::string(program))) {
         return Err(refused("ROUTE_REFUSED"));
     }
-    check_worker_id(worker)?;
-    let timeout = model_timeout_s(worker, options.get("timeout_s"))?;
-    let tokens = max_tokens(worker, options.get("max_output_tokens"))?;
-    let format = response_format(worker, options.get("response_format_mode"))?;
-    let request = request_mode(worker, options.get("request_mode_value"))?;
+    check_worker_id(root, worker)?;
+    let timeout = model_timeout_s(root, worker, options.get("timeout_s"))?;
+    let tokens = max_tokens(root, worker, options.get("max_output_tokens"))?;
+    let format = response_format(root, worker, options.get("response_format_mode"))?;
+    let request = request_mode(root, worker, options.get("request_mode_value"))?;
     let completion = if text(&request) != Some("chat") {
-        completion_settings(worker)?
+        completion_settings(root, worker)?
     } else {
         Object(Vec::new())
     };
@@ -1170,6 +1185,7 @@ pub fn execute(
         readiness(url, model, &mut pilot.getter, pilot.clock)?
     };
     let local = route(
+        root,
         evidence,
         option("source").unwrap_or("agent"),
         (pilot.clock)(),

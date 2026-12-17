@@ -1,5 +1,6 @@
 use crate::bundle_nisi::{source, verify_payload};
 use crate::json::{self, Value};
+use crate::orchestrator::NISI_REPO;
 use crate::process::{self, Outcome};
 use crate::{python_str, urandom};
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const NODE_PATHS: [&str; 2] = ["/opt/homebrew/bin/node", "/usr/local/bin/node"];
+const VERSION: &str = "0.3.3";
 const ENTRY: &str = "package/bin/nisi.mjs";
 const PROBE: &str = "JSON.stringify({version:process.versions.node,arch:process.arch})";
 
@@ -16,7 +18,7 @@ pub fn payload_path(root: &Path) -> PathBuf {
     if bundled.exists() {
         bundled
     } else {
-        root.join("vendor/nisi")
+        source(root)
     }
 }
 
@@ -52,22 +54,6 @@ fn state(name: &str, message: &str) -> Value {
     ])
 }
 
-// bundled_components.py: def status(self)
-fn source_url() -> Value {
-    let bytes = include_bytes!("../../../vendor/nisi/manifest.json");
-    assert_eq!(
-        crate::sha256::hexdigest(bytes),
-        crate::bundle_nisi::MANIFEST_SHA256
-    );
-    let json::Parsed::Value(manifest) = crate::json_bytes::loads(bytes, json::LOADS) else {
-        panic!("pinned manifest")
-    };
-    manifest
-        .get("source_url")
-        .expect("pinned source URL")
-        .clone()
-}
-
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -95,23 +81,20 @@ fn checked_version(runtime: &Value) -> Option<&str> {
     Some(found)
 }
 
-impl Default for BundledComponents {
+impl BundledComponents {
     // bundled_components.py: def __init__(self)
-    fn default() -> Self {
-        let root = source().ancestors().nth(2).expect("root").to_path_buf();
+    pub fn with_defaults(root: &Path) -> Self {
         Self::new(
             root,
             NODE_PATHS.map(PathBuf::from).to_vec(),
             Arc::new(process::run),
         )
     }
-}
 
-impl BundledComponents {
     // bundled_components.py: def __init__(self)
-    pub fn new(root: PathBuf, nodes: Vec<PathBuf>, run: Arc<Runner>) -> Self {
+    pub fn new(root: &Path, nodes: Vec<PathBuf>, run: Arc<Runner>) -> Self {
         Self {
-            root,
+            root: root.to_path_buf(),
             nodes,
             run,
             check: Arc::new(Mutex::new(state(
@@ -135,7 +118,7 @@ impl BundledComponents {
             }
         }
         let nisi = Value::object(vec![
-            ("version", Value::string("0.3.3")),
+            ("version", Value::string(VERSION)),
             (
                 "integrity",
                 Value::string(if verified { "verified" } else { "unavailable" }),
@@ -151,7 +134,12 @@ impl BundledComponents {
                         .expect("entry path"),
                 ),
             ),
-            ("source", source_url()),
+            (
+                "source",
+                Value::String(format!(
+                    "https://github.com/{NISI_REPO}/releases/tag/v{VERSION}"
+                )),
+            ),
         ]);
         let node = Value::object(vec![
             ("found", Value::Bool(node.is_some())),

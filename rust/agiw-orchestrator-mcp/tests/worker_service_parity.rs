@@ -1,3 +1,4 @@
+mod checkout;
 pub mod cli_support;
 mod service_io;
 use agiw_orchestrator_mcp::fleet::WORKERS;
@@ -48,7 +49,7 @@ impl Case<'_> {
             ("PATH".into(), String::new()),
         ]
         .into();
-        let mut service = WorkerService::new(&home, "python", env);
+        let mut service = WorkerService::new(checkout::root(), &home, "python", env);
         service.uid = self.uid;
         service.repo_root = home.join("root");
         service.fallback_dirs.clear();
@@ -72,7 +73,7 @@ impl Case<'_> {
         let args = &self.args;
         let actual = (|| -> Result<V, ServiceError> {
             Ok(match self.op {
-                "worker_id" => V::string(worker::worker_id_of(args)?),
+                "worker_id" => V::string(worker::worker_id_of(checkout::root(), args)?),
                 "render" | "fallback_render" => {
                     let (worker, data) = service.render_plist(args)?;
                     V::Array(vec![V::String(worker), hex(&data)])

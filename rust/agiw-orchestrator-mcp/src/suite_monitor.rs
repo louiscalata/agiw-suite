@@ -538,7 +538,8 @@ pub fn collect_suite_with(
 }
 
 // suite_monitor.py: def collect_suite(now=None, config=None)
-pub fn collect_suite(now: Option<f64>, config: Option<&Value>) -> Outcome<Value> {
+pub fn collect_suite(root: &Path, now: Option<f64>, config: Option<&Value>) -> Outcome<Value> {
+    let root = root.to_path_buf();
     let loaded;
     let config = match config {
         Some(value) => value,
@@ -553,7 +554,7 @@ pub fn collect_suite(now: Option<f64>, config: Option<&Value>) -> Outcome<Value>
         &std::env::home_dir().expect("home"),
         collect_local_lanes,
         [
-            Arc::new(|now, cfg| Ok(frontier::collect_tool_lanes(now, cfg))),
+            Arc::new(move |now, cfg| Ok(frontier::collect_tool_lanes(&root, now, cfg))),
             Arc::new(|now, cfg| {
                 frontier::collect_frontier_lanes(now, cfg).map_err(|(class, message)| Exception {
                     class: match class {
@@ -569,32 +570,33 @@ pub fn collect_suite(now: Option<f64>, config: Option<&Value>) -> Outcome<Value>
 }
 
 #[derive(Default)]
-pub struct Cache(Mutex<Option<(Instant, Value)>>);
+pub struct Cache(Mutex<Option<(PathBuf, Instant, Value)>>);
 
 impl Cache {
     // suite_monitor.py: def cached_suite()
     pub fn cached_suite(
         &self,
+        root: &Path,
         clock: impl FnOnce() -> Instant,
         collect: impl FnOnce() -> Outcome<Value>,
     ) -> Outcome<Value> {
         let mut state = self.0.lock().expect("cache");
         let now = clock();
-        if let Some((at, value)) = &*state {
-            if now.duration_since(*at) < Duration::from_secs(2) {
+        if let Some((cached_root, at, value)) = &*state {
+            if cached_root == root && now.duration_since(*at) < Duration::from_secs(2) {
                 return Ok(value.clone());
             }
         }
         let value = collect()?;
-        *state = Some((now, value.clone()));
+        *state = Some((root.to_path_buf(), now, value.clone()));
         Ok(value)
     }
 }
 
 // suite_monitor.py: def cached_suite()
-pub fn cached_suite() -> Outcome<Value> {
+pub fn cached_suite(root: &Path) -> Outcome<Value> {
     static CACHE: Cache = Cache(Mutex::new(None));
-    CACHE.cached_suite(Instant::now, || collect_suite(None, None))
+    CACHE.cached_suite(root, Instant::now, || collect_suite(root, None, None))
 }
 
 // suite_monitor.py: def _human_duration(seconds)

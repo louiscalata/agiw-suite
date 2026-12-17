@@ -354,23 +354,24 @@ impl Options {
     }
 
     // online_code_repair.py: def __init__(self, runner, **options)
-    pub fn production() -> Self {
-        let root = home();
+    pub fn production(root: &Path) -> Self {
+        let root = root.to_path_buf();
+        let home = home();
         Self {
             guard_windows_reader: true,
             stuck_readers: Arc::new(windows_worker_stuck_readers),
             share: Some(Arc::new(ShareControl::default())),
-            inference_probe: Some(Arc::new(windows_inference_probe)),
-            pc_llm: Some(root.join("bin/pc-llm")),
-            router_lock_path: Some(root.join(".local/state/codemode-router/owner.lock")),
-            fix_journal_path: Some(root.join(".local/state/inference-monitor/fix-journal.jsonl")),
+            inference_probe: Some(Arc::new(move || windows_inference_probe(&root))),
+            pc_llm: Some(home.join("bin/pc-llm")),
+            router_lock_path: Some(home.join(".local/state/codemode-router/owner.lock")),
+            fix_journal_path: Some(home.join(".local/state/inference-monitor/fix-journal.jsonl")),
             lms_ps: Some(Arc::new(lms_ps_listing)),
             loopback_sockets: Some(Arc::new(loopback_api_sockets)),
             verified_listener: Arc::new(|| {
                 verified_direct_endpoint().map(|(host, port, listener)| (host, port, listener.0))
             }),
             local: Arc::new(NativeRuntime),
-            ..Self::scripted(&root, Arc::new(launcher_runner))
+            ..Self::scripted(&home, Arc::new(launcher_runner))
         }
     }
 

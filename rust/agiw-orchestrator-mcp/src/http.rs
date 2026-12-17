@@ -414,17 +414,21 @@ mod tests {
     use super::*;
     use crate::orchestrator::Config;
 
+    // agiw-suite, agiw/orchestrator_mcp.py: def make_http_server(config: Config, orchestrator: Orchestrator | None = None) -> ThreadingHTTPServer
     fn start() -> SocketAddr {
         let listener = bind("127.0.0.1", 0);
         let address = listener.local_addr().expect("addr");
         let settings = Settings {
-            orchestrator: Orchestrator::new(Config {
-                root: "/nonexistent/agiw-root".to_string(),
-                free_pool_call: None,
-                fleet_configs: Vec::new(),
-                gh: "gh".to_string(),
-                repos: Vec::new(),
-            }),
+            orchestrator: Orchestrator::new(
+                crate::checkout::fixture::root(),
+                Config {
+                    root: "/nonexistent/agiw-root".to_string(),
+                    free_pool_call: None,
+                    fleet_configs: Vec::new(),
+                    gh: "gh".to_string(),
+                    repos: Vec::new(),
+                },
+            ),
             token: "secret-token".to_string(),
             allow_origins: vec!["https://chatgpt.com".to_string()],
         };

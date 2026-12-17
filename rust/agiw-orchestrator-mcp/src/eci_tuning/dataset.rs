@@ -444,14 +444,7 @@ fn project_policy(
     Ok((at(&policy, "origin").clone(), routes))
 }
 
-// eci_tuning.py: def status(data=None)
-pub fn status_with(
-    data: Option<&Value>,
-    configured: Option<&str>,
-    policy: Option<&Path>,
-) -> Result<Value> {
-    status_from(data, configured, policy, Path::new(ROOT))
-}
+pub use status_from as status_with;
 
 // eci_tuning.py: def status(data=None)
 pub fn status_from(
@@ -469,7 +462,7 @@ pub fn status_from(
             }
             (result, ids)
         }
-        (None, None) => view_with_ids(&ingest(&[catalog_from(root)], None, false)?, "bundled")?,
+        (None, None) => view_with_ids(&ingest(&[catalog(root)], None, false)?, "bundled")?,
     };
     let (origin, reason, routes) = match project_policy(policy, &run_ids, root) {
         Ok((origin, routes)) => (origin, Value::Null, routes),
@@ -503,8 +496,8 @@ pub fn status_from(
 }
 
 // eci_tuning.py: def status(data=None)
-pub fn status(data: Option<&Value>) -> Result<Value> {
+pub fn status(data: Option<&Value>, root: &Path) -> Result<Value> {
     let configured = std::env::var_os("AGIW_ECI_TUNING_DATASET_DIR");
     let directory = configured.as_deref().map(|p| p.to_string_lossy());
-    status_with(data, directory.as_deref(), None)
+    status_with(data, directory.as_deref(), None, root)
 }

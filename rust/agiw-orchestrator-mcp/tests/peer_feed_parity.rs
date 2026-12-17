@@ -1,3 +1,4 @@
+mod checkout;
 #[path = "peer_feed/control.rs"]
 mod control;
 #[path = "peer_feed/files.rs"]

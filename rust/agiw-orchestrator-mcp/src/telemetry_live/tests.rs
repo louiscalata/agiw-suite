@@ -16,10 +16,11 @@ impl Drop for Oracle {
 
 // telemetry_records.py: def _safe_file(path: Path, limit: int) -> dict[str, Any]
 fn python(script: &str, args: &[&str]) -> String {
-    let code = format!("import sys, os, json, pathlib, shlex\nassert sys.implementation.name == 'cpython' and sys.version_info[:3] == (3,13,18)\nsys.path.insert(0, '../..')\n{script}");
+    let code = format!("import sys, os, json, pathlib, shlex\nassert sys.implementation.name == 'cpython' and sys.version_info[:3] == (3,13,18)\nsys.path.insert(0, sys.argv.pop(1))\n{script}");
     let mut guard = Oracle(
         Command::new("python3")
             .args(["-I", "-B", "-c", &code])
+            .arg(crate::checkout::fixture::root())
             .args(args)
             .stdout(Stdio::piped())
             .spawn()

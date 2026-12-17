@@ -1,3 +1,4 @@
+mod checkout;
 mod fuzz_support;
 #[path = "online_code_repair/nisi.rs"]
 mod nisi;
@@ -90,10 +91,6 @@ impl Oracle {
     // online_code_repair.py: def _work(self, operation_id, action)
     fn new(source: &str, root: &Path) -> Self {
         python_version::require_python();
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .canonicalize()
-            .expect("repo");
         let mut child = ChildGuard(
             Command::new("python3")
                 .env_clear()
@@ -107,7 +104,7 @@ impl Oracle {
                     "-c",
                     include_str!("online_code_repair_oracle.pyfragment"),
                 ])
-                .arg(repo)
+                .arg(checkout::root())
                 .arg(root)
                 .arg(source)
                 .stdin(Stdio::piped())

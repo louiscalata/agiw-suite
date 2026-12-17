@@ -709,8 +709,8 @@ mod tests {
     #[should_panic(expected = "OSError")]
     // eci_fast_check.py: def checkpoint_append(stream, binding, benchmark, observation)
     fn checkpoint_append_failure() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../test_support/eci_fast_check_run_check_golden/cases.json");
+        let path = crate::checkout::fixture::root()
+            .join("test_support/eci_fast_check_run_check_golden/cases.json");
         let data = std::fs::read_to_string(path).unwrap();
         let json::Parsed::Value(corpus) = json::loads(&data, json::LOADS_UNIQUE) else {
             panic!("invalid corpus")

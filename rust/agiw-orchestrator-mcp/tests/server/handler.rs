@@ -120,10 +120,9 @@ fn options(home: &Path, mode: &str) -> Options {
         jev: Some(component("jev")),
         suite: collector(mode, "suite"),
         tuning: collector(mode, "tuning"),
-        root: home.join(if mode == "missing" { "empty" } else { "assets" }),
         home: Some(home.to_owned()),
         clock: Arc::new(|| 1000.0),
-        ..Options::default()
+        ..Options::new(&home.join(if mode == "missing" { "empty" } else { "assets" }))
     }
 }
 

@@ -10,6 +10,7 @@ pub mod argparse;
 pub mod auto_unload;
 pub mod bundle_nisi;
 pub mod bundled_components;
+pub mod checkout;
 pub mod civil_time;
 pub mod cli;
 pub mod client_models;

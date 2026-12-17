@@ -7,6 +7,7 @@ use crate::python_str::{decimal_value, int_digits, repr};
 use crate::sha256::hexdigest;
 use crate::url_split::{self, SplitResult};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 const DESCRIPTION: &str = "Compare the vendored Nisi pin with the latest GitHub release.
 
@@ -486,6 +487,7 @@ pub fn fetch_latest_release_pin(
 pub fn main(
     argv: &[String],
     columns: Option<&str>,
+    root: &Path,
     get: impl FnMut(&Request) -> Response,
 ) -> Parsed {
     let parser = ArgumentParser::new("nisi_release_pin.py", Some(DESCRIPTION));
@@ -493,7 +495,7 @@ pub fn main(
         return exit;
     }
     let check = || -> Result<String, Error> {
-        let source = bundle_nisi::source();
+        let source = bundle_nisi::source(root);
         let bytes = bundle_nisi::read(&source.join("manifest.json"))?;
         let pin = vendored_pin(bundle_nisi::MANIFEST_SHA256, &bytes)?;
         let upstream = upstream_from_manifest(&bytes)?;

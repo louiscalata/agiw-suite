@@ -905,8 +905,8 @@ pub fn probe_result(reply: &CommandResult) -> Result<Value> {
 }
 
 // online_code_repair.py: def windows_inference_probe()
-pub fn windows_inference_probe() -> Result<Value> {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../windows_probe.py");
+pub fn windows_inference_probe(root: &Path) -> Result<Value> {
+    let script = root.join("windows_probe.py");
     let command = [
         "/usr/bin/python3".into(),
         "-I".into(),

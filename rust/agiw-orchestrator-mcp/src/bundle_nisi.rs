@@ -37,12 +37,8 @@ impl Error {
 }
 
 // bundle_nisi.py: def verify(source=SOURCE)
-pub fn source() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("repo root")
-        .join("vendor/nisi")
+pub fn source(root: &Path) -> PathBuf {
+    root.join("vendor/nisi")
 }
 
 // CPython 3.13, Lib/pathlib/_local.py: def _parse_path(cls, path)
@@ -187,8 +183,8 @@ pub fn verify(source: &Path) -> Result<Value, Error> {
 pub use verify as verify_payload;
 
 // bundle_nisi.py: def resource_inputs()
-pub fn resource_inputs() -> Result<Vec<PathBuf>, Error> {
-    let source = source();
+pub fn resource_inputs(root: &Path) -> Result<Vec<PathBuf>, Error> {
+    let source = source(root);
     let manifest = verify(&source)?;
     let mut entries: Vec<_> = files(&manifest).iter().map(|(name, _)| name).collect();
     entries.sort_unstable();
@@ -280,7 +276,7 @@ fn report(manifest: &Value) -> Value {
 }
 
 // bundle_nisi.py: def main()
-pub fn main(argv: &[String], columns: Option<&str>) -> Parsed {
+pub fn main(argv: &[String], columns: Option<&str>, root: &Path) -> Parsed {
     let mut parser = ArgumentParser::new(
         "bundle_nisi.py",
         Some("Verify and copy the exact public Nisi 0.3.3 release, entirely offline."),
@@ -292,16 +288,15 @@ pub fn main(argv: &[String], columns: Option<&str>) -> Parsed {
         Parsed::Namespace(args) => args,
         exit => return exit,
     };
-    let source = source();
     let result = if args["list_inputs"].as_bool() {
-        resource_inputs().map(|paths| {
-            let base = source.ancestors().nth(2).expect("repository");
+        resource_inputs(root).map(|paths| {
             paths
                 .into_iter()
-                .map(|path| format!("{}\n", path.strip_prefix(base).expect("resource").display()))
+                .map(|path| format!("{}\n", path.strip_prefix(root).expect("resource").display()))
                 .collect::<String>()
         })
     } else {
+        let source = source(root);
         let report = if let Some(destination) = args["destination"].as_str() {
             copy_bundle(Path::new(destination), &source)
         } else if args["verify"].as_bool() {

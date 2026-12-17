@@ -1,3 +1,4 @@
+mod checkout;
 mod fuzz_support;
 mod l15;
 mod recursion;
@@ -69,7 +70,7 @@ fn download(op: &str, args: &[String]) -> Result<(V, String, String), Error> {
             code,
             stdout,
             stderr,
-        } = pin::main(&args[4..], Some("80"), get)
+        } = pin::main(&args[4..], Some("80"), checkout::root(), get)
         else {
             panic!("expected exit")
         };
@@ -347,7 +348,8 @@ fn releases() {
 
 // nisi_release_pin.py: def main(argv=None)
 fn fs_read() -> String {
-    std::fs::read_to_string(bundle_nisi::source().join("manifest.json")).expect("manifest")
+    std::fs::read_to_string(bundle_nisi::source(checkout::root()).join("manifest.json"))
+        .expect("manifest")
 }
 
 #[test]

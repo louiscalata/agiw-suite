@@ -43,7 +43,12 @@ pub(crate) fn text(value: Option<&Value>) -> Option<&str> {
 }
 
 // windows_worker_receipt_check.py: def valid_route(route, expected_worker, program=None)
-pub fn valid_route(route: &Value, expected_worker: &str, program: Option<&Value>) -> bool {
+pub fn valid_route(
+    root: &Path,
+    route: &Value,
+    expected_worker: &str,
+    program: Option<&Value>,
+) -> bool {
     let Value::Object(fields) = route else {
         return false;
     };
@@ -57,9 +62,9 @@ pub fn valid_route(route: &Value, expected_worker: &str, program: Option<&Value>
     ) {
         (Some("local"), Some("strict-local"), 3) => true,
         (Some("local"), Some("jev-not-applicable"), 3) => text(program) == Some("repo-patch"),
-        (Some("jev"), Some("jev-preanalyzed"), 4) => route
-            .get("jev")
-            .is_some_and(|jev| fleet_jev::valid_evidence(jev, program.unwrap_or(&Value::Null))),
+        (Some("jev"), Some("jev-preanalyzed"), 4) => route.get("jev").is_some_and(|jev| {
+            fleet_jev::valid_evidence(root, jev, program.unwrap_or(&Value::Null))
+        }),
         _ => false,
     }
 }
@@ -286,11 +291,15 @@ pub fn job_identity_problem(
 }
 
 // windows_worker_receipt_check.py: def _job_provenance_problem(receipt, expected_worker)
-pub fn job_provenance_problem(receipt: &Value, expected_worker: &str) -> Option<&'static str> {
+pub fn job_provenance_problem(
+    root: &Path,
+    receipt: &Value,
+    expected_worker: &str,
+) -> Option<&'static str> {
     let Some(route) = receipt.get("route") else {
         return Some("ROUTE_MISSING");
     };
-    if !valid_route(route, expected_worker, receipt.get("program")) {
+    if !valid_route(root, route, expected_worker, receipt.get("program")) {
         return Some("ROUTE_INVALID");
     }
     match receipt.get("workerCommit") {
@@ -335,6 +344,7 @@ pub fn job_evidence_problem(receipt: &Value, now: Option<&Value>) -> Option<&'st
 
 // windows_worker_receipt_check.py: def validate_job_receipt(receipt, *, expected_worker, expected_model=None, job_id=None, now=None)
 pub fn validate_job_receipt(
+    root: &Path,
     receipt: &Value,
     expected_worker: &str,
     expected_model: Option<&str>,
@@ -343,7 +353,7 @@ pub fn validate_job_receipt(
 ) -> Value {
     let reason = if matches!(receipt, Value::Object(_)) {
         job_identity_problem(receipt, expected_worker, expected_model, job_id)
-            .or_else(|| job_provenance_problem(receipt, expected_worker))
+            .or_else(|| job_provenance_problem(root, receipt, expected_worker))
             .or_else(|| job_evidence_problem(receipt, now))
     } else {
         Some("not-object")
@@ -424,7 +434,7 @@ fn emit(value: &Value, sort_keys: bool, code: u8) -> Parsed {
 }
 
 // windows_worker_receipt_check.py: def main(argv=None)
-pub fn main(argv: &[String], prog: &str, columns: Option<&str>, now: f64) -> Parsed {
+pub fn main(root: &Path, argv: &[String], prog: &str, columns: Option<&str>, now: f64) -> Parsed {
     let parser = parser(prog);
     let parsed = parser.parse_args(argv, columns);
     let Parsed::Namespace(args) = parsed else {
@@ -457,8 +467,14 @@ pub fn main(argv: &[String], prog: &str, columns: Option<&str>, now: f64) -> Par
                 2,
             );
         };
-        let result =
-            validate_job_receipt(&receipt, worker, Some(model), args["job_id"].as_str(), None);
+        let result = validate_job_receipt(
+            root,
+            &receipt,
+            worker,
+            Some(model),
+            args["job_id"].as_str(),
+            None,
+        );
         return emit(
             &result,
             true,

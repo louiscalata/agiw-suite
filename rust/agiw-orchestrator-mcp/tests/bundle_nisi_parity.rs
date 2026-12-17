@@ -1,3 +1,4 @@
+mod checkout;
 mod fuzz_support;
 mod l15;
 use agiw_orchestrator_mcp::{
@@ -34,14 +35,14 @@ fn run(op: &str, args: &[V]) -> Result<(V, String, String), bundle::Error> {
                 code,
                 stdout,
                 stderr,
-            } = bundle::main(&args[1..], Some(&args[0]))
+            } = bundle::main(&args[1..], Some(&args[0]), checkout::root())
             else {
                 panic!("exit")
             };
             return Ok((V::integer(code.into()), stdout, stderr));
         }
         "resource_inputs" => V::Array(
-            bundle::resource_inputs()?
+            bundle::resource_inputs(checkout::root())?
                 .iter()
                 .map(|p| path_value(p))
                 .collect(),
@@ -55,12 +56,15 @@ fn run(op: &str, args: &[V]) -> Result<(V, String, String), bundle::Error> {
         "copy_bundle" => {
             let target = Path::new(&args[0]);
             let result = bundle::copy_bundle(target, Path::new(&args[1]))?;
-            let mut paths = bundle::resource_inputs()?;
+            let mut paths = bundle::resource_inputs(checkout::root())?;
             paths.sort();
             let modes = paths
                 .iter()
                 .map(|p| {
-                    let path = target.join(p.strip_prefix(bundle::source()).expect("payload"));
+                    let path = target.join(
+                        p.strip_prefix(bundle::source(checkout::root()))
+                            .expect("payload"),
+                    );
                     V::integer(
                         (path.metadata().expect("copied").permissions().mode() & 0o777).into(),
                     )
@@ -79,7 +83,7 @@ fn run(op: &str, args: &[V]) -> Result<(V, String, String), bundle::Error> {
 fn bundle_parity() {
     let temp = l15::Temp::new();
     let root = temp.0.canonicalize().expect("root");
-    let valid = bundle::source();
+    let valid = bundle::source(checkout::root());
     let link = root.join("link");
     symlink(&root, &link).expect("link");
     let mut cases = vec![];

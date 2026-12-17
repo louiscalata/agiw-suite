@@ -182,14 +182,8 @@ fn xml_version(data: &[u8]) -> Option<String> {
 }
 
 // peer_feed.py: def app_version(here=None)
-pub fn app_version(here: Option<&Path>) -> Option<String> {
-    let here = here.unwrap_or_else(|| {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .expect("repository root")
-    });
-    [here, here.parent().unwrap_or(here)]
+pub fn app_version(root: &Path) -> Option<String> {
+    [root, root.parent().unwrap_or(root)]
         .into_iter()
         .find_map(|root| {
             let mut data = Vec::new();

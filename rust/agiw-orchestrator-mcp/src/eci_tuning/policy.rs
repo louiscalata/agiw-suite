@@ -42,10 +42,7 @@ pub fn policy_path() -> Result<PathBuf> {
     )
 }
 
-// eci_tuning.py: def read_policy(path=None)
-pub fn read_policy(path: Option<&Path>) -> Result<Value> {
-    read_policy_from(path, Path::new(ROOT))
-}
+pub use read_policy_from as read_policy;
 
 // eci_tuning.py: def read_policy(path=None)
 pub fn read_policy_from(path: Option<&Path>, root: &Path) -> Result<Value> {
@@ -82,12 +79,17 @@ pub fn read_policy_from(path: Option<&Path>, root: &Path) -> Result<Value> {
 }
 
 // eci_tuning.py: def select_route(task_type, machine, policy=None)
-pub fn select_route(task_type: &str, machine: &Value, policy: Option<&Value>) -> Result<Value> {
+pub fn select_route(
+    task_type: &str,
+    machine: &Value,
+    policy: Option<&Value>,
+    root: &Path,
+) -> Result<Value> {
     let saved;
     let policy = match policy {
         Some(p) => p,
         None => {
-            saved = read_policy(None)?;
+            saved = read_policy(None, root)?;
             &saved
         }
     };

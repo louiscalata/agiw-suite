@@ -16,6 +16,7 @@ const DESCRIPTION: &str = "Render or install a macOS LaunchAgent for the fleet j
 type Outcome<T> = Result<T, ServiceError>;
 
 pub struct WorkerService {
+    checkout: PathBuf,
     pub home: PathBuf,
     pub python: String,
     pub env: BTreeMap<String, String>,
@@ -90,9 +91,9 @@ pub fn minimal_path(tools: &[&str]) -> String {
 }
 
 // agiw/fleet_local_pilot.py: def known_workers(path=None)
-fn known_workers() -> Outcome<Vec<String>> {
-    let config = std::fs::read_to_string(ROUTER_CONFIG)
-        .map_err(|e| ServiceError::from_io(&e, Path::new(ROUTER_CONFIG)))?;
+fn known_workers(root: &Path) -> Outcome<Vec<String>> {
+    let path = root.join(ROUTER_CONFIG);
+    let config = std::fs::read_to_string(&path).map_err(|e| ServiceError::from_io(&e, &path))?;
     let json::Parsed::Value(config) = json::loads(&config, json::LOADS) else {
         panic!("invalid router JSON")
     };
@@ -129,7 +130,7 @@ fn known_workers() -> Outcome<Vec<String>> {
 }
 
 // agiw/worker_service.py: def worker_id_of(worker_args)
-pub fn worker_id_of(args: &[String]) -> Outcome<&str> {
+pub fn worker_id_of<'a>(root: &Path, args: &'a [String]) -> Outcome<&'a str> {
     if args
         .iter()
         .any(|a| a == "--token" || a.starts_with("--token="))
@@ -153,7 +154,7 @@ pub fn worker_id_of(args: &[String]) -> Outcome<&str> {
             }
         })
         .ok_or_else(|| ServiceError::new("WORKER_ID_REQUIRED"))?;
-    if !known_workers()?.iter().any(|w| w == id) {
+    if !known_workers(root)?.iter().any(|w| w == id) {
         return Err(ServiceError::new("UNKNOWN_WORKER_ID"));
     }
     Ok(id)
@@ -182,15 +183,13 @@ pub fn plist_path(worker: &str, home: &Path) -> Outcome<PathBuf> {
 
 impl WorkerService {
     // agiw/worker_service.py: def render_plist(worker_args, *, home=None, python=None, env=None, which=shutil.which, repo_root=None)
-    pub fn new(home: &Path, python: &str, env: BTreeMap<String, String>) -> Self {
+    pub fn new(root: &Path, home: &Path, python: &str, env: BTreeMap<String, String>) -> Self {
         Self {
             home: PathBuf::from(pure(&fsdecode(home.as_os_str()))),
             python: python.into(),
             env,
-            repo_root: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .canonicalize()
-                .expect("repo root"),
+            checkout: root.to_owned(),
+            repo_root: root.to_owned(),
             uid: Some(agiw_posix_sys::getuid()),
             fallback_dirs: ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
                 .map(str::to_string)
@@ -200,7 +199,7 @@ impl WorkerService {
 
     // agiw/worker_service.py: def render_plist(worker_args, *, home=None, python=None, env=None, which=shutil.which, repo_root=None)
     pub fn render_plist(&self, worker_args: &[String]) -> Outcome<(String, Vec<u8>)> {
-        let worker = worker_id_of(worker_args)?;
+        let worker = worker_id_of(&self.checkout, worker_args)?;
         let (node, git) = resolve_tools(self, |name| {
             crate::free_pool_lane::which(name, self.env.get("PATH").map(String::as_str))
         })?;

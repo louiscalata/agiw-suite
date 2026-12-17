@@ -109,14 +109,18 @@ mod tests {
     use crate::json::{self, Parsed};
     use crate::orchestrator::Config;
 
+    // agiw-suite, agiw/orchestrator_mcp.py: def __init__(self, config: Config)
     fn orchestrator() -> Orchestrator {
-        Orchestrator::new(Config {
-            root: "/nonexistent/agiw-root".to_string(),
-            free_pool_call: None,
-            fleet_configs: Vec::new(),
-            gh: "gh".to_string(),
-            repos: Vec::new(),
-        })
+        Orchestrator::new(
+            crate::checkout::fixture::root(),
+            Config {
+                root: "/nonexistent/agiw-root".to_string(),
+                free_pool_call: None,
+                fleet_configs: Vec::new(),
+                gh: "gh".to_string(),
+                repos: Vec::new(),
+            },
+        )
     }
 
     fn reply(text: &str) -> String {

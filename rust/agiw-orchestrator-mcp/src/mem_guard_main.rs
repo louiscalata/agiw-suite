@@ -1,3 +1,4 @@
+use agiw_orchestrator_mcp::checkout::checkout_root;
 use agiw_orchestrator_mcp::json::Value;
 use agiw_orchestrator_mcp::mem_guard_cli::{self as cli, Context, Inputs};
 use agiw_orchestrator_mcp::mem_guard_common::bytes_or_none;
@@ -9,7 +10,7 @@ use agiw_orchestrator_mcp::{gpu_probe, process};
 use std::cell::OnceCell;
 use std::io::{self, Read};
 use std::os::fd::AsFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -124,6 +125,7 @@ impl Read for HookStdin {
 
 // mem_guard.py: def main(argv=None, ctx=None)
 fn main() -> ExitCode {
+    let root = checkout_root(std::env::current_exe());
     let argv: Vec<_> = std::env::args_os()
         .skip(1)
         .map(|arg| agiw_orchestrator_mcp::python_str::fsdecode(&arg))
@@ -138,7 +140,7 @@ fn main() -> ExitCode {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .stack_size(agiw_orchestrator_mcp::http::THREAD_STACK)
-        .spawn(move || sender.send(run(&argv)).expect("main thread waits"))
+        .spawn(move || sender.send(run(&root, &argv)).expect("main thread waits"))
         .expect("spawn mem-guard worker");
     receiver.recv().expect("worker finished")
 }
@@ -153,7 +155,7 @@ fn home_dir(value: Option<std::ffi::OsString>) -> PathBuf {
 }
 
 // mem_guard.py: def main(argv=None, ctx=None)
-fn run(argv: &[String]) -> ExitCode {
+fn run(_checkout: &Path, argv: &[String]) -> ExitCode {
     let home = home_dir(std::env::var_os("HOME"));
     let root = home.join(".local/state/agiw/mem-guard");
     let live = Live {
@@ -183,10 +185,24 @@ fn run(argv: &[String]) -> ExitCode {
 }
 
 #[cfg(test)]
+#[path = "../tests/checkout/mod.rs"]
+mod checkout;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use agiw_orchestrator_mcp::process::Outcome;
     use agiw_orchestrator_mcp::urandom::mkdtemp;
+
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+    fn test_binary() -> String {
+        PathBuf::from(std::env::args_os().next().expect("test binary"))
+            .canonicalize()
+            .expect("test binary")
+            .to_str()
+            .expect("path")
+            .into()
+    }
 
     struct Home(PathBuf);
 
@@ -226,18 +242,10 @@ sys.path.insert(0, sys.argv[1])
             "-IB".into(),
             "-c".into(),
             driver,
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../..").into(),
+            checkout::root().to_str().expect("checkout").into(),
         ]);
         std::fs::remove_file(root.0.join("result")).expect("reset result");
-        let rust = check(&[
-            std::env::current_exe()
-                .expect("test binary")
-                .to_str()
-                .expect("path")
-                .into(),
-            "--exact".into(),
-            format!("tests::{name}"),
-        ]);
+        let rust = check(&[test_binary(), "--exact".into(), format!("tests::{name}")]);
         assert_eq!(rust, result);
     }
 
@@ -357,13 +365,9 @@ for command in ([sys.executable, "-IB", "-c", oracle, *sys.argv[1:3]], sys.argv[
                 "-IB".into(),
                 "-c".into(),
                 driver.into(),
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../..").into(),
+                checkout::root().to_str().expect("checkout").into(),
                 shell.into(),
-                std::env::current_exe()
-                    .expect("test binary")
-                    .to_str()
-                    .expect("path")
-                    .into(),
+                test_binary(),
                 "--exact".into(),
                 format!("tests::{name}"),
             ],

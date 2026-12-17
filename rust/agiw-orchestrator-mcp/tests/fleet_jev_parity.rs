@@ -1,3 +1,4 @@
+mod checkout;
 pub mod l18;
 use agiw_orchestrator_mcp::{
     fleet_jev as j,
@@ -96,7 +97,7 @@ fn judgment() {
             (status != 0).then(|| (status, raw.as_bytes().to_vec()))
         };
         let questions = j::plan_questions();
-        let state = result(j::task_state(&program));
+        let state = result(j::task_state(checkout::root(), &program));
         let summary = result(j::summary(&response));
         let projection = if matches!(summary, V::Object(_)) {
             projected += 1;
@@ -108,6 +109,7 @@ fn judgment() {
         let call = result(judge.call(&state, &questions, &mut open));
         let mut run = |a: &V, b: &V| judge.call(a, b, &mut open);
         let pre = result(j::preanalyze(
+            checkout::root(),
             &program,
             if mode == 2 { None } else { Some(&mut run) },
         ));
@@ -118,7 +120,7 @@ fn judgment() {
             }
             _ => V::Object(vec![]),
         };
-        let valid = j::valid_evidence(&evidence, &program);
+        let valid = j::valid_evidence(checkout::root(), &evidence, &program);
         evidence.set("plan", s("bad"));
         let unique = result(j::unique(vec![
             ("a".into(), V::integer(0)),
@@ -134,7 +136,7 @@ fn judgment() {
             call,
             pre,
             V::Bool(valid),
-            V::Bool(j::valid_evidence(&evidence, &program)),
+            V::Bool(j::valid_evidence(checkout::root(), &evidence, &program)),
             V::Array(trace),
             unique,
             j::redirect_request().map_or(V::Null, |()| V::Bool(true)),

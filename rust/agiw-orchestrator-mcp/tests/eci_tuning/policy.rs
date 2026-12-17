@@ -73,7 +73,7 @@ fn policies_and_routes() {
             rng.choice(&[s("pc"), s("PC"), s("mac"), Value::Null])
                 .clone()
         };
-        let selected = e::select_route(task, &machine, Some(&policy));
+        let selected = e::select_route(task, &machine, Some(&policy), &oracle.home);
         oracle.check("select_route", vec![s(task), machine, policy], selected);
     }
     oracle.finish(&[

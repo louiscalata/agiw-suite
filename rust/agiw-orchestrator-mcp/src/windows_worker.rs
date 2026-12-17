@@ -70,10 +70,7 @@ pub fn safe_name(value: &str) -> String {
 }
 
 // windows_worker.py: def _git_commit()
-pub fn git_commit(services: &dyn Services) -> io::Result<Option<String>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()?;
+pub fn git_commit(root: &Path, services: &dyn Services) -> io::Result<Option<String>> {
     let Some(out) = services.git(
         &[
             "git",
@@ -106,9 +103,14 @@ pub fn resolve_commit(lookup: impl FnOnce() -> io::Result<Option<String>>) -> Va
 }
 
 // windows_worker.py: def _validated_route(route, worker_id, program)
-pub fn validated_route(route: &Value, worker_id: &str, program: Option<&Value>) -> Result<Value> {
+pub fn validated_route(
+    root: &Path,
+    route: &Value,
+    worker_id: &str,
+    program: Option<&Value>,
+) -> Result<Value> {
     let bad = || refused("ROUTE_REFUSED");
-    if !receipt::valid_route(route, worker_id, program) {
+    if !receipt::valid_route(root, route, worker_id, program) {
         return Err(bad());
     }
     let mut saved = Value::object(vec![]);
@@ -222,7 +224,13 @@ pub trait Services: Send + Sync {
     }
 }
 
+pub struct WorkerPaths<'a> {
+    pub root: &'a Path,
+    pub receipt_dir: &'a Path,
+}
+
 pub struct Worker {
+    root: PathBuf,
     worker_id: String,
     model: String,
     endpoint: String,
@@ -264,22 +272,23 @@ impl Worker {
         worker_id: &Value,
         model: &str,
         model_endpoint: &str,
-        receipt_dir: &Path,
+        paths: WorkerPaths<'_>,
         options: &Value,
         env: &Value,
         services: Arc<dyn Services>,
     ) -> Result<Self> {
+        let root = paths.root;
         let id = text(Some(worker_id))
             .filter(|s| !s.is_empty())
             .ok_or_else(|| refused("WORKER_ID_REQUIRED"))?;
-        pilot::check_worker_id(id)?;
+        pilot::check_worker_id(root, id)?;
         let base_url = pilot::endpoint(model_endpoint)?;
-        let timeout = pilot::model_timeout_s(id, non_null(options, "model_timeout_s"))?;
-        let tokens = pilot::max_tokens(id, non_null(options, "max_tokens"))?;
-        let format = pilot::response_format(id, non_null(options, "response_format"))?;
-        let mode = pilot::request_mode(id, non_null(options, "request_mode"))?;
+        let timeout = pilot::model_timeout_s(root, id, non_null(options, "model_timeout_s"))?;
+        let tokens = pilot::max_tokens(root, id, non_null(options, "max_tokens"))?;
+        let format = pilot::response_format(root, id, non_null(options, "response_format"))?;
+        let mode = pilot::request_mode(root, id, non_null(options, "request_mode"))?;
         if text(Some(&mode)) != Some("chat") {
-            pilot::completion_settings(id)?;
+            pilot::completion_settings(root, id)?;
         }
         let analysis = text(options.get("jev_task"))
             .map(|v| fleet_jev_task::resolve_jev_task_bin(Some(v), env))
@@ -293,13 +302,14 @@ impl Worker {
                 )),
                 env: fleet_jev_task::child_env(None, cfg!(windows), env),
             });
-        let commit = resolve_commit(|| git_commit(services.as_ref()));
+        let commit = resolve_commit(|| git_commit(root, services.as_ref()));
         Ok(Self {
             worker_id: id.into(),
             model: model.into(),
             endpoint: model_endpoint.into(),
             base_url,
-            receipt_dir: receipt_dir.to_owned(),
+            root: root.to_owned(),
+            receipt_dir: paths.receipt_dir.to_owned(),
             report_store: field(options, "report_store"),
             timeout: Value::integer(timeout.into()),
             disable_thinking: Value::Bool(
@@ -370,6 +380,7 @@ impl Worker {
             .ok_or_else(|| refused("JOB_ID_REQUIRED"))?;
         let program = job.get("program");
         let route = validated_route(
+            &self.root,
             job.get("route").unwrap_or(&Value::Null),
             &self.worker_id,
             program,
@@ -380,16 +391,16 @@ impl Worker {
         self.validate_repo_patch_job(job)?;
         let worker = &self.worker_id;
         if let Some(t) = non_null(job, "model_timeout_s") {
-            pilot::model_timeout_s(worker, Some(t))?;
+            pilot::model_timeout_s(&self.root, worker, Some(t))?;
         }
         if let Some(t) = non_null(job, "max_tokens") {
-            pilot::max_tokens(worker, Some(t))?;
+            pilot::max_tokens(&self.root, worker, Some(t))?;
         }
         if let Some(t) = non_null(job, "response_format") {
-            pilot::response_format(worker, Some(t))?;
+            pilot::response_format(&self.root, worker, Some(t))?;
         }
         if let Some(t) = non_null(job, "request_mode") {
-            pilot::request_mode(worker, Some(t))?;
+            pilot::request_mode(&self.root, worker, Some(t))?;
         }
         if non_null(job, "disable_thinking")
             .is_some_and(|v| !equal(v, &Value::Bool(true)) && !equal(v, &Value::Bool(false)))
@@ -410,6 +421,7 @@ impl Worker {
         }
         let started = self.services.time();
         let timeout = pilot::model_timeout_s(
+            &self.root,
             &self.worker_id,
             job.get("model_timeout_s")
                 .or(Some(&self.timeout))
@@ -454,7 +466,7 @@ impl Worker {
             .filter(|_| !repo)
             .map(|analysis| match &reply {
                 Ok(result) => {
-                    let input = pilot::preview_post_text(program, result);
+                    let input = pilot::preview_post_text(&self.root, program, result);
                     let mut run =
                         |request: fleet_jev_task::Invocation<'_>| self.services.jev(request);
                     let mut analyzers = analysis.analyzers(&mut run);
@@ -890,7 +902,7 @@ returns. Without it, analysis stays unavailable/no_analyzer and no binary is dis
 ";
 
 // windows_worker.py: def main(argv=None)
-pub fn parser(prog: &str) -> ArgumentParser {
+pub fn parser(root: &Path, prog: &str) -> ArgumentParser {
     let mut p = ArgumentParser::new(prog, Some(DESCRIPTION));
     p.add_argument(&["--worker-id"], Kind::Store).required = true;
     p.add_argument(&["--bind"], Kind::Store).default =
@@ -902,11 +914,7 @@ pub fn parser(prog: &str) -> ArgumentParser {
     for option in ["--token-file", "--model-endpoint", "--model"] {
         p.add_argument(&[option], Kind::Store).required = true;
     }
-    let pilot = Path::new(fleet::ROUTER_CONFIG)
-        .parent()
-        .expect("pilot")
-        .canonicalize()
-        .expect("pilot directory");
+    let pilot = root.join("preview-pilot");
     p.add_argument(&["--receipt-dir"], Kind::Store).default = Some(argparse::Value::Str(
         pilot
             .join("worker-receipts")
@@ -941,6 +949,7 @@ pub fn parser(prog: &str) -> ArgumentParser {
 }
 
 pub struct Context<'a> {
+    pub root: &'a Path,
     pub prog: &'a str,
     pub columns: Option<&'a str>,
     pub env: &'a Value,
@@ -956,7 +965,7 @@ pub fn main<T: Serve>(
     load: impl FnOnce(&str) -> Result<Vec<u8>>,
     listen: impl FnOnce(&str, u16, Handler) -> Result<T>,
 ) -> u8 {
-    let args = match parser(ctx.prog).parse_args(argv, ctx.columns) {
+    let args = match parser(ctx.root, ctx.prog).parse_args(argv, ctx.columns) {
         Parsed::Exit {
             code,
             stdout,
@@ -999,7 +1008,10 @@ pub fn main<T: Serve>(
             &id,
             required("model"),
             required("model_endpoint"),
-            Path::new(&posix_path::pure(required("receipt_dir"))),
+            WorkerPaths {
+                root: ctx.root,
+                receipt_dir: Path::new(&posix_path::pure(required("receipt_dir"))),
+            },
             &options,
             ctx.env,
             ctx.services,
