@@ -1,6 +1,7 @@
 use super::{AdapterError, AdapterResult};
 use crate::eci_fast_check::{self as fast, values::*};
 use crate::json::Value;
+use crate::mem_guard_common::py_str;
 use crate::py_int::PyInt;
 use crate::python_casefold::casefold;
 use crate::python_str::{isspace, lstrip, splitlines, strip};
@@ -723,7 +724,7 @@ pub fn prompt_for(row: &Value, benchmark: &str, demonstrations: &Value) -> Adapt
     let question = row
         .get("question")
         .ok_or_else(|| AdapterError::new("KeyError", "'question'"))?;
-    let question = crate::mem_guard_common::py_str(Some(question));
+    let question = py_str(Some(question));
     if !options.is_empty() {
         let choices = options
             .into_iter()
@@ -748,8 +749,8 @@ pub fn prompt_for(row: &Value, benchmark: &str, demonstrations: &Value) -> Adapt
             render(
                 DEMONSTRATION,
                 &[
-                    ("{question}", text(at(demo, "question"))),
-                    ("{answer}", text(at(demo, "answer"))),
+                    ("{question}", &py_str(Some(at(demo, "question")))),
+                    ("{answer}", &py_str(Some(at(demo, "answer")))),
                 ],
             )
         })

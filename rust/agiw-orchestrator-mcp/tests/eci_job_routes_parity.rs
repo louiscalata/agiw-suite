@@ -230,10 +230,10 @@ fn real_engine_reads_match_python() {
     let policy = Policy::new(&Array(vec![at(&lane, "id").clone()]), &s("120"), &s("60")).unwrap();
     let options = EngineOptions {
         policy: Policy {
-            gate: Arc::new(|| true),
+            gate: Arc::new(|| Ok(true)),
             ..policy
         },
-        targets: Some(Arc::new(move || Array(vec![lane.clone()]))),
+        targets: Some(Arc::new(move || Ok(Array(vec![lane.clone()])))),
         sample_sets: Value::object(vec![("screen", Array(vec![s(samples.to_str().unwrap())]))]),
         runner: Some(Arc::new(|_, _, _| unreachable!())),
         sink: Some(Arc::new(|_| unreachable!())),

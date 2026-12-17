@@ -39,7 +39,7 @@ fn request() -> Value {
 // test_eci_jobs.py: def setUp(self)
 fn policy() -> Policy {
     Policy {
-        gate: Arc::new(|| true),
+        gate: Arc::new(|| Ok(true)),
         ..Policy::new(&Array(vec![s(LANE)]), &s("600"), &s("60")).unwrap()
     }
 }
@@ -342,6 +342,123 @@ fn sequence_damage_and_crash_recovery() {
     });
 }
 
+// eci_jobs.py: def _view(job, progress=None)
+fn view_case(state: &str, progress: Value) -> Value {
+    let mut job = apply(None, &queued()).unwrap();
+    job.set("state", s(state));
+    case("view", Array(vec![job, progress]))
+}
+
+#[test]
+// eci_jobs.py: def _view(job, progress=None)
+fn progress_mappings_and_pair_sequences() {
+    let (mut rng, n) = corpus();
+    let pair = |key, value| Array(vec![key, value]);
+    let done = pair(s("done"), num(1));
+    let mut cases = vec![
+        view_case("running", Array(vec![done.clone()])),
+        view_case("running", Array(vec![done, pair(s("done"), num(2))])),
+        view_case("running", Value::object(vec![("done", num(1))])),
+        view_case(
+            "running",
+            Array(vec![
+                s("😀é"),
+                Value::object(vec![("x", Null), ("y", Null)]),
+            ]),
+        ),
+        view_case(
+            "running",
+            Array(vec![
+                pair(Bool(true), num(0)),
+                pair(num(1), num(1)),
+                pair(Value::Float(1.0), num(2)),
+            ]),
+        ),
+        view_case(
+            "running",
+            Array(vec![
+                pair(Null, num(1)),
+                pair(Value::Float(-0.0), num(2)),
+                pair(Bool(false), num(3)),
+            ]),
+        ),
+        view_case("running", Array(vec![])),
+        view_case("running", Value::Object(vec![])),
+        view_case("running", num(0)),
+        view_case("queued", Array(vec![Null])),
+    ];
+    for _ in 0..n {
+        let name = s(&soup(&mut rng, 5));
+        let key = rng
+            .choice(&[Bool(true), Null, num(1), Value::Float(0.5), name.clone()])
+            .clone();
+        let value = s(&soup(&mut rng, 5));
+        cases.push(view_case(
+            "running",
+            Array(vec![
+                pair(name.clone(), Null),
+                pair(key, value.clone()),
+                pair(name, Array(vec![value])),
+            ]),
+        ));
+    }
+    for (input, expected) in cases.iter().zip(oracle(SCRIPT, &cases)) {
+        let args = array(&array(input)[1]);
+        assert_eq!(view(&args[0], Some(&args[1])), expected, "{input:?}");
+    }
+}
+
+macro_rules! invalid_progress {
+    ($name:ident, $progress:expr, $exception:literal) => {
+        #[test]
+        #[should_panic(expected = $exception)]
+        // eci_jobs.py: def _view(job, progress=None)
+        fn $name() {
+            let input = view_case("running", $progress);
+            let expected = oracle(SCRIPT, std::slice::from_ref(&input));
+            assert!(expected == [s($exception)], "unexpected Python exception");
+            let args = array(&array(&input)[1]);
+            view(&args[0], Some(&args[1]));
+        }
+    };
+}
+
+invalid_progress!(
+    non_iterable_progress,
+    num(1),
+    "TypeError: 'int' object is not iterable"
+);
+invalid_progress!(
+    invalid_progress_element,
+    Array(vec![Null]),
+    "TypeError: cannot convert dictionary update sequence element #0 to a sequence"
+);
+invalid_progress!(
+    short_progress_pair,
+    Array(vec![s("ab"), Array(vec![s("done")])]),
+    "ValueError: dictionary update sequence element #1 has length 1; 2 is required"
+);
+invalid_progress!(
+    long_progress_pair,
+    Array(vec![s("abc")]),
+    "ValueError: dictionary update sequence element #0 has length 3; 2 is required"
+);
+invalid_progress!(
+    string_progress,
+    s("ab"),
+    "ValueError: dictionary update sequence element #0 has length 1; 2 is required"
+);
+invalid_progress!(
+    unhashable_progress_list,
+    Array(vec![Array(vec![Array(vec![]), Null])]),
+    "TypeError: unhashable type: 'list'"
+);
+invalid_progress!(
+    unhashable_progress_dict,
+    Array(vec![Array(vec![Value::Object(vec![]), Null])]),
+    "TypeError: unhashable type: 'dict'"
+);
+
 // test_eci_jobs.py: def reviewed(self, value=None, engine=None)
 fn reviewed(preview: &Value) -> Value {
     Value::object(vec![
@@ -360,6 +477,16 @@ fn lane() -> Value {
 fn registry_and_admission() {
     let (mut rng, n) = corpus();
     let mut cases = vec![];
+    for (lanes, gate) in [
+        (Array(vec![lane()]), Null),
+        (Null, Bool(true)),
+        (Null, Null),
+    ] {
+        cases.push(case(
+            "admission",
+            Array(vec![lanes, Array(vec![s(LANE)]), gate, Bool(true), num(4)]),
+        ));
+    }
     for i in 0..16 + n {
         let mut target = lane();
         let context = match i % 8 {
@@ -410,15 +537,16 @@ fn registry_and_admission() {
             unreachable!()
         };
         let dir = Temp::new();
-        let lanes = lanes.clone();
+        let unavailable = || JobError::new("RuntimeError", "fixture unavailable");
+        let lanes = (lanes != &Null).then(|| lanes.clone());
         let planned = planned.clone();
-        let opened = opened.truthy();
+        let opened = (opened != &Null).then(|| opened.truthy());
         let mut options = EngineOptions {
             policy: Policy {
-                gate: Arc::new(move || opened),
+                gate: Arc::new(move || opened.ok_or_else(unavailable)),
                 ..Policy::new(allowed, &s("600"), &s("60")).unwrap()
             },
-            targets: Some(Arc::new(move || lanes.clone())),
+            targets: Some(Arc::new(move || lanes.clone().ok_or_else(unavailable))),
             sample_sets: Value::object(vec![(
                 "screening",
                 Array(vec![s(dir.0.join("a").to_str().unwrap())]),
@@ -436,7 +564,55 @@ fn registry_and_admission() {
         let result = engine
             .submit(&request(), &reviewed(&preview))
             .unwrap_or_else(refused);
-        Array(vec![preview, result])
+        Array(vec![preview, result, engine.status()])
+    });
+}
+
+// test_eci_jobs.py: def open(self, state=None, **changes)
+fn configured_engine(root: &Path) -> Engine {
+    let options = EngineOptions {
+        policy: policy(),
+        targets: Some(Arc::new(|| Ok(Array(vec![lane()])))),
+        sample_sets: Value::object(vec![(
+            "screening",
+            Array(vec![s(root.join("a").to_str().unwrap())]),
+        )]),
+        runner: Some(Arc::new(|_, _, _| unreachable!())),
+        sink: Some(Arc::new(|_| unreachable!())),
+        now: now(),
+        plan_size: Arc::new(|_, n| Ok(n.clone())),
+        ..EngineOptions::default()
+    };
+    Engine::new(root, options).unwrap()
+}
+
+#[test]
+// eci_jobs.py: def status(self)
+fn status_snapshots_jobs_before_reentrant_gate() {
+    let cases = [
+        case("reentrant", s("close")),
+        case("reentrant", s("cancel")),
+    ];
+    compare(&cases, |_, action| {
+        let dir = Temp::new();
+        let mut engine = configured_engine(&dir.0);
+        let preview = engine.preview(&request()).unwrap();
+        engine.submit(&request(), &reviewed(&preview)).unwrap();
+        let cancel = action == &s("cancel");
+        let engine = Arc::new_cyclic(|weak: &Weak<Engine>| {
+            let weak = weak.clone();
+            engine.policy_mut().gate = Arc::new(move || {
+                let engine = weak.upgrade().unwrap();
+                if cancel {
+                    engine.cancel(text(at(&preview, "job_id"))).unwrap();
+                } else {
+                    engine.close();
+                }
+                Ok(true)
+            });
+            engine
+        });
+        Array(vec![engine.status(), engine.status()])
     });
 }
 
@@ -638,11 +814,11 @@ impl Fixture {
         let sink = self.clone();
         let options = EngineOptions {
             policy: Policy {
-                gate: Arc::new(move || policy_source.gate.load(Ordering::SeqCst)),
+                gate: Arc::new(move || Ok(policy_source.gate.load(Ordering::SeqCst))),
                 ..policy()
             },
             targets: Some(Arc::new(move || {
-                Array(target.lanes.lock().unwrap().clone())
+                Ok(Array(target.lanes.lock().unwrap().clone()))
             })),
             sample_sets: Value::object(vec![(
                 "screening",
@@ -880,23 +1056,7 @@ fn queue_and_attempt_limits_and_unsafe_journals() {
             "directory" => fs::create_dir(path).unwrap(),
             _ => {}
         }
-        let engine = Engine::new(
-            &root.0,
-            EngineOptions {
-                policy: policy(),
-                targets: Some(Arc::new(|| Array(vec![lane()]))),
-                sample_sets: Value::object(vec![(
-                    "screening",
-                    Array(vec![s(root.0.join("a").to_str().unwrap())]),
-                )]),
-                runner: Some(Arc::new(|_, _, _| unreachable!())),
-                sink: Some(Arc::new(|_| unreachable!())),
-                now: now(),
-                plan_size: Arc::new(|_, n| Ok(n.clone())),
-                ..EngineOptions::default()
-            },
-        )
-        .unwrap();
+        let engine = configured_engine(&root.0);
         let mut events = vec![read_status(&root.0), engine.status()];
         for i in 0..if mode == "full" { 9 } else { 1 } {
             let mut req = request();

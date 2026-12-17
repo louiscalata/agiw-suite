@@ -350,6 +350,8 @@ fn http_responses() {
         "[".repeat(1200),
         "]".repeat(1200)
     );
+    let interim = [99, 100, 101]
+        .map(|count| "HTTP/1.1 100 Continue\r\n\r\n".repeat(count) + "HTTP/1.1 200 OK\r\n\r\n{}");
     let fixed = [
         (deep.as_str(), false, true),
         ("HTTP/1.0 200 OK\r\n\r\n{}", false, false),
@@ -376,6 +378,9 @@ fn http_responses() {
             false,
             false,
         ),
+        (interim[0].as_str(), false, false),
+        (interim[1].as_str(), false, false),
+        (interim[2].as_str(), false, false),
         ("", false, false),
         ("garbage\r\n", false, false),
         ("HTTP/4 200 OK\r\n", false, false),
