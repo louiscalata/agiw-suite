@@ -827,7 +827,7 @@ impl ModelControl {
 }
 
 // speculative_launch.py: def lmstudio_dflash_load_fields(effective_config)
-fn draft_fields(config: &Value) -> Value {
+pub(crate) fn draft_fields(config: &Value) -> Value {
     let field = |name: &str, value| {
         Value::object(vec![
             ("key", s(&format!("llm.load.speculativeDecoding.{name}"))),

@@ -1,0 +1,446 @@
+#[path = "server/cli.rs"]
+mod cli;
+#[path = "server/control.rs"]
+mod control;
+mod fuzz_support;
+#[path = "server/handler.rs"]
+mod handler;
+#[path = "server/launch.rs"]
+mod launch;
+mod python_version;
+#[path = "observer_oracle/runner.rs"]
+mod runner;
+#[path = "server/sample.rs"]
+mod sample;
+
+use agiw_orchestrator_mcp::json::{self, Parsed, Value};
+use agiw_orchestrator_mcp::urandom::mkdtemp;
+use std::path::{Path, PathBuf};
+
+struct Temp(PathBuf);
+
+impl Temp {
+    // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
+    fn new() -> Self {
+        Self(mkdtemp("agiw-server-"))
+    }
+}
+
+impl Drop for Temp {
+    // CPython 3.13, Lib/tempfile.py: def cleanup(self)
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+// CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
+fn decode(line: &str) -> Value {
+    let Parsed::Value(value) = json::loads(line, json::LOADS) else {
+        panic!("oracle JSON")
+    };
+    value
+}
+
+// CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+fn oracle(script: &str, root: &Path, inputs: &[Value]) -> Vec<Value> {
+    let output = runner::run(script, root, inputs);
+    let rows: Vec<_> = output.lines().map(decode).collect();
+    assert_eq!(rows.len(), inputs.len());
+    rows
+}
+
+use agiw_orchestrator_mcp::eci_fast_check::values::{array, get, num, s};
+use agiw_orchestrator_mcp::server::*;
+use fuzz_support::{soup, XorShift64Star};
+use std::time::Duration;
+use Value::{Array, Bool, Float, Null, Object};
+
+const NOW: f64 = 1000.125;
+
+// server.py: def publish(self, data, *, partial=False)
+fn corpus() -> (XorShift64Star, usize) {
+    let seed = std::env::var("AGIW_FUZZ_SEED").map_or(1729, |n| n.parse().unwrap());
+    let cases = std::env::var("AGIW_FUZZ_CASES").map_or(128, |n| n.parse().unwrap());
+    (XorShift64Star::new(seed), cases)
+}
+
+// server.py: def enforce_snapshot_evidence(data)
+fn snapshot(rng: &mut XorShift64Star, i: usize) -> Value {
+    let pick = |r: &mut XorShift64Star| {
+        r.choice(&[
+            Null,
+            Bool(false),
+            Bool(true),
+            num(0),
+            num(3),
+            Float(3.01),
+            Float(-1.),
+            num(30),
+            num(60),
+            num(61),
+            s("2"),
+        ])
+        .clone()
+    };
+    let mut row = decode(
+        r#"{"id":"m","host":"mac","modelKey":"a","name":"Test","loaded":true,"source":"lms-ps","state":"busy","ageSeconds":0,"metadata":{"loadedInstances":[1]}}"#,
+    );
+    if !i.is_multiple_of(4) {
+        row.set("ageSeconds", pick(rng));
+        row.set(
+            "loaded",
+            rng.choice(&[Null, Bool(true), Bool(false), num(1)]).clone(),
+        );
+    }
+    let mut peer = row.clone();
+    peer.set("host", s("pc"));
+    peer.set("platform", s("windows"));
+    peer.set("ageSeconds", pick(rng));
+    peer.set("representedByInstances", Bool(i.is_multiple_of(3)));
+    let mut models = vec![row];
+    if !i.is_multiple_of(2) {
+        models.push(peer);
+    }
+    let mut sources = vec![];
+    let windows = *rng.choice(&[
+        "windows:pc-telemetry",
+        "windows:.-telemetry",
+        "windows:bad/pc-telemetry",
+        "windows-telemetry",
+        "windows:x.1_A-telemetry",
+    ]);
+    for id in [
+        "lms-ps",
+        "lmstudio-api",
+        "pipeline-router",
+        "windows-worker",
+        windows,
+        "mac-gpu",
+        "mem-guard",
+        "windows-jobs",
+        "local-callers",
+    ] {
+        let mut src = Value::object(vec![
+            ("id", s(id)),
+            ("state", s("live")),
+            ("ageSeconds", num(0)),
+        ]);
+        if !i.is_multiple_of(4) || id == "windows-worker" {
+            src.set(
+                "state",
+                s(rng.choice(&["live", "recorded", "live", "unavailable"])),
+            );
+            src.set("ageSeconds", pick(rng));
+            src.set(
+                rng.choice(&[
+                    "complete",
+                    "truncated",
+                    "observationAgeSeconds",
+                    "modelsComplete",
+                ]),
+                pick(rng),
+            );
+        }
+        if id == windows {
+            src.set("platform", s("windows"));
+        }
+        if id == "lmstudio-api" {
+            src.set(
+                "endpoint",
+                s(rng.choice(&[
+                    "127.0.0.1:0",
+                    "127.0.0.1:009",
+                    "127.0.0.1:65535",
+                    "127.0.0.1:65536",
+                    "127.0.0.1:42",
+                    "127.0.0.1:6\n",
+                    "127.0.0.1:+1",
+                    "other:2",
+                ])),
+            );
+            src.set(
+                "route",
+                s(if i.is_multiple_of(5) {
+                    "proxy"
+                } else {
+                    "direct"
+                }),
+            );
+            let pid = if i.is_multiple_of(2) {
+                num(5)
+            } else {
+                pick(rng)
+            };
+            src.set(
+                "verifiedListener",
+                Value::object(vec![
+                    ("kind", s("lmstudio")),
+                    ("pid", pid),
+                    ("executable", s("fixture")),
+                ]),
+            );
+        }
+        sources.push(src);
+    }
+    if i % 7 == 1 {
+        sources.push(sources[1].clone());
+    }
+    let mut machines = vec![];
+    if !i.is_multiple_of(3) {
+        machines.push(decode(r#"{"platform":"mac","host":"mac","modelsComplete":true,"state":"up","loadedCount":2,"busyCount":1,"ageSeconds":0.25}"#));
+    }
+    if !i.is_multiple_of(2) {
+        machines.push(decode(
+            r#"{"platform":"windows","id":"pc","host":"pc","state":"up","ageSeconds":0}"#,
+        ));
+    }
+    if i % 5 == 1 {
+        machines.push(decode(
+            r#"{"platform":"linux","id":"peer","host":"pc","state":"up","ageSeconds":0.25}"#,
+        ));
+    }
+    if i % 7 == 2 {
+        machines.push(decode(r#"{"platform":"remote","host":"test","state":"unknown","observationSource":"registry","replaces":"legacy-pc","freshForSeconds":3.0}"#));
+    }
+    let mut data = decode(
+        r#"{"windowsJobs":{},"windowsLive":{},"windowsWorker":{},"localCallers":[],"macGpu":{"allocatedBytes":2},"memory":{},"onlineCodeMode":{"setupState":"expired"},"inference":{"nodes":[]}}"#,
+    );
+    let mut pipeline = decode(
+        r#"{"status":"idle","pipelines":[{"live":true,"status":"running"},{"status":"waiting","live":true},{"live":false}],"pipelinesComplete":true,"runId":"r"}"#,
+    );
+    pipeline.set(
+        "status",
+        s(rng.choice(&["running", "idle", "queued", "unknown"])),
+    );
+    pipeline.set("ageSeconds", pick(rng));
+    pipeline.set("pipelinesComplete", Bool(i.is_multiple_of(2)));
+    let age = *rng.choice(&[-1.25, -1., 0., 3., 3.125, 5.]);
+    let sampled = Float(NOW - age);
+    let mut component =
+        decode(r#"{"id":"nisi","authorModel":"a","reviewerModel":"b","state":"ready"}"#);
+    if i % 3 == 1 {
+        component.set("state", s("in-use"));
+    }
+    if i % 5 == 2 {
+        component.set("reviewerModel", s("A"));
+    }
+    if i % 6 == 1 {
+        component.set("reviewerModel", s(&soup(rng, 4)));
+    }
+    let mut activity = decode(
+        r#"{"complete":true,"runs":[{"activity":"running"}],"current":[{"activity":"queued","livenessObservedAt":1000.125}]}"#,
+    );
+    activity.set("sampledAt", sampled.clone());
+    activity.set(
+        "currentEvidence",
+        if i.is_multiple_of(2) {
+            Value::object(vec![("observedAt", sampled.clone())])
+        } else {
+            decode(r#"{"complete":false,"reason":"fixture"}"#)
+        },
+    );
+    data.set("activity", activity);
+    data.set("pipeline", pipeline);
+    data.set("components", Array(vec![component]));
+    data.set("models", Array(models));
+    data.set("sources", Array(sources));
+    data.set("machines", Array(machines));
+    data.set("sampledAt", sampled);
+    if i % 4 == 2 {
+        data.set("fullSampledAt", pick(rng));
+    }
+    data
+}
+
+// server.py: def memory_sample(guard, data)
+fn evidence(data: &Value, fail: bool, stderr: &mut String) -> Value {
+    let mut sources = Object(vec![]);
+    let mut status = Object(vec![]);
+    for row in array(get(data, "sources")) {
+        let Value::String(id) = get(row, "id") else {
+            panic!("fixture id")
+        };
+        sources.set(id, row.clone());
+        status.set(id, get(row, "state").clone());
+    }
+    let models = array(get(data, "models"));
+    let live = host_liveness(array(get(data, "machines")));
+    let mut aged = data.clone();
+    expire_run_evidence(&mut aged, NOW);
+    let (pair, running) = memory_route_context(data);
+    let guard = memory_guard(
+        || if fail { Err("ValueError") } else { Ok(()) },
+        |row| {
+            *stderr = format!(
+                "{}\n",
+                json::dumps(
+                    &row,
+                    json::Dumps {
+                        separators: json::DEFAULT,
+                        ..json::DUMPS_COMPACT
+                    }
+                )
+            );
+        },
+    );
+    let (reading, source) = memory_sample(data, NOW, |gpu, rows, route, active| {
+        guard?;
+        let mut kwargs = Object(vec![]);
+        if let Some(pair) = route {
+            kwargs.set("route_pair", pair.clone());
+        }
+        if active {
+            kwargs.set("route_live", Bool(true));
+        }
+        Some((
+            Array(vec![gpu.clone(), rows.map_or(Null, |r| Array(r.to_vec()))]),
+            kwargs,
+        ))
+    });
+    let observation = Value::object(vec![("observedAt", Float(NOW - 1.))]);
+    Array(vec![
+        read_only_diagnosis(Some("check"), data, NOW),
+        cached_readiness(data, NOW),
+        Bool(mac_online_code_controls_enabled()),
+        Bool(inventory_is_known(models, &status)),
+        Bool(observation_is_current(get(&models[0], "ageSeconds"), 3.)),
+        live.clone(),
+        Bool(row_is_live(&models[0], &live)),
+        Bool(activity_is_known(models, &status, Some(&live))),
+        Bool(source_current(&array(get(data, "sources"))[0])),
+        Bool(windows_telemetry_current(&sources)),
+        enforce_snapshot_evidence(data, NOW),
+        router_run_inventory(data, &observation),
+        aged,
+        Array(vec![pair.unwrap_or(Null), Bool(running)]),
+        Bool(guard.is_some()),
+        Array(vec![reading, source]),
+        verified_direct_lmstudio_port(data).map_or(Null, |n| num(n.into())),
+        verified_direct_lmstudio_listener(data)
+            .map_or(Null, |(pid, exe)| Array(vec![pid, s(&exe)])),
+    ])
+}
+
+// server.py: def wait_for_change(self, last_sequence, timeout)
+fn wait(store: &SnapshotStore, last: u64) -> Value {
+    let (data, seq) = store.wait_for_change(last, Duration::ZERO);
+    Array(vec![data.unwrap_or(Null), Value::integer(seq.into())])
+}
+
+// server.py: def publish(self, data, *, partial=False)
+fn sequence(mut data: Value, count: usize, errors: usize) -> Value {
+    let store = SnapshotStore::with_clock(|| NOW);
+    let before = wait(&store, 0);
+    for i in 0..count {
+        for (key, states) in [
+            ("models", ["generating", "idle", "unloaded"]),
+            ("sources", ["live", "unavailable", "live"]),
+        ] {
+            let mut rows = array(get(&data, key)).to_vec();
+            rows[0].set("state", s(states[i % 3]));
+            data.set(key, Array(rows));
+        }
+        data.set("sampledAt", Float(NOW - count as f64 + i as f64));
+        store.publish(&data, i % 4 == 1);
+    }
+    for i in 0..errors {
+        store.publish_error(
+            &format!("stage{}", i % 9),
+            [
+                "TYPEERROR",
+                "VALUEERROR",
+                "TIMEOUTERROR",
+                "KEYERROR",
+                "OSERROR",
+            ][i % 5],
+        );
+    }
+    Array(vec![
+        before,
+        store.diagnostics(),
+        store.read().unwrap_or(Null),
+        wait(&store, 0),
+        wait(&store, (count + errors) as u64),
+    ])
+}
+
+// server.py: def _read_locked(self)
+fn compare_rows(actual: &Value, expected: &Value, path: &str) {
+    match (actual, expected) {
+        (Object(a), Object(b)) => {
+            assert_eq!(a.len(), b.len(), "{path}: actual {a:?}, expected {b:?}");
+            for (key, v) in a {
+                compare_rows(
+                    v,
+                    expected
+                        .get(key)
+                        .unwrap_or_else(|| panic!("missing at {path}.{key}")),
+                    &format!("{path}.{key}"),
+                );
+            }
+        }
+        (Array(a), Array(b)) => {
+            assert_eq!(a.len(), b.len(), "{path}");
+            for (i, (x, y)) in a.iter().zip(b).enumerate() {
+                compare_rows(x, y, &format!("{path}[{i}]"));
+            }
+        }
+        _ => assert_eq!(actual, expected, "{path}"),
+    }
+}
+
+#[test]
+// server.py: def enforce_snapshot_evidence(data)
+fn evidence_and_aging() {
+    python_version::require_python();
+    let root = Temp::new();
+    let (mut rng, n) = corpus();
+    let mut cases = vec![];
+    for i in 0..n + 24 {
+        cases.push(Array(vec![
+            s("evidence"),
+            snapshot(&mut rng, i),
+            Bool(i % 4 == 1),
+        ]));
+    }
+    let output = oracle(include_str!("server.pyfragment"), &root.0, &cases);
+    for (i, (case, expected)) in cases.iter().zip(output).enumerate() {
+        let row = array(case);
+        let mut stderr = String::new();
+        let actual = Array(vec![
+            evidence(&row[1], row[2].truthy(), &mut stderr),
+            s(""),
+            s(&stderr),
+        ]);
+        compare_rows(&actual, &expected, &format!("evidence {i}"));
+    }
+}
+
+#[test]
+// server.py: def wait_for_change(self, last_sequence, timeout)
+fn snapshots() {
+    let root = Temp::new();
+    let (mut rng, n) = corpus();
+    let mut cases = vec![];
+    let mut answers = vec![];
+    for i in 0..n + 12 {
+        let count = match i {
+            0 => 128,
+            1 => 0,
+            _ => 3,
+        };
+        let errors = if i < 4 { 10 } else { rng.below(4) };
+        let data = snapshot(&mut rng, i);
+        cases.push(Array(vec![
+            s("store"),
+            data.clone(),
+            num(count),
+            num(errors),
+        ]));
+        answers.push(Array(vec![sequence(data, count, errors), s(""), s("")]));
+    }
+    let output = oracle(include_str!("server.pyfragment"), &root.0, &cases);
+    for (i, (actual, expected)) in answers.iter().zip(output).enumerate() {
+        compare_rows(actual, &expected, &format!("store {i}"));
+    }
+}

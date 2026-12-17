@@ -1,0 +1,87 @@
+import contextlib, io, json, pathlib, sys
+sys.path.insert(0,sys.argv[1])
+import live_feed, server as m
+
+def check(stage, value):
+    if failure == stage:
+        raise ValueError("fixture")
+    return value
+
+def paths():
+    global sequence
+    sequence += 1
+    return check("fingerprints", {"jobs": [pathlib.Path("missing")] * sequence})
+
+def snapshot():
+    if failure == "malformed":
+        return None
+    data = {"sampledAt": sampled, "sources": [{"id": "lms-ps", "state": "live", "ageSeconds": 0.0}], "models": []}
+    if failure == "timestamp":
+        del data["sampledAt"]
+    return check("snapshot", data)
+
+def attach(data, host, *, rates, previous, **options):
+    assert previous is None and host == "mac"
+    data["options"] = check("inference", options)
+
+def activity(*, current_evidence):
+    trace.append(["activity", current_evidence])
+    return {"runs": [], "sources": [{"id": "activity"}]}
+
+class Runtime:
+    def __init__(self):
+        self.step = 0
+    def is_set(self):
+        return self.step >= iterations
+    def wait(self, seconds):
+        trace.append(["wait", seconds])
+        self.step += 1
+    def sample(self, gpu, models, *, route_pair=None, route_live=False):
+        trace.append(["memory", gpu, models, route_pair, route_live])
+        return check("guard", ({"level": "ok"}, {"id":"mem-guard","state":"live","ageSeconds":0.0}))
+    def state(self):
+        return check("unload", {"enabled": True})
+    def sources(self):
+        return check("presence", [{"id": "presence"}])
+    def read(self):
+        return check("controller", {"settlement": "unconfirmed", "workerActive": worker, "operationId": 7})
+    def reconcile(self, operation):
+        trace.append(["reconcile", operation])
+        if failure == "refused":
+            raise m.ControlError(409, "fixture")
+        return check("reconcile", None)
+    def offer(self, read):
+        trace.append("offer")
+    def tick(self, data):
+        trace.append(["tick",data["sampledAt"]])
+        return check("tick",None)
+
+for line in sys.stdin:
+    failure, iterations, tick, interval, sampled, replaces, worker, gpu = json.loads(line)
+    runtime = Runtime()
+    trace = []
+    sequence = 0
+    m.time.monotonic = lambda: float(runtime.step)
+    m.time.time = lambda: 1000.125
+    m.collect_snapshot = snapshot
+    m.collect_activity = activity
+    m.memory_guard = lambda watchdog: runtime if watchdog is False else None
+    m.model_control_capability = lambda: check("capability", {"supported":False})
+    m.mac_gpu = lambda: check("gpu", (gpu, {"id":"mac-gpu","state":"live","ageSeconds":0.0}))
+    m.remote_machines.load_config = lambda: check("remote", {"replaces":replaces})
+    m.remote_machines.replaces_legacy_pc = lambda config: config["replaces"]
+    m.load_config = lambda: None
+    m.tunnel_targets = lambda config, accepts: check("tunnels", ("closed", []))
+    m.attach = attach
+    m.telemetry.last_router_observation = lambda: {"observedAt": 1000.0}
+    m.telemetry._windows_jobs = lambda now: trace.append("jobs") or (now, {"id":"jobs"})
+    m.collect_clients = lambda: check("clients", ([], [{"id":"clients"}]))
+    store = m.SnapshotStore()
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            result = m.sample(store, runtime, feed=live_feed.LiveFeed(paths), tick=tick, full_interval=interval,
+                              auto_unloader=runtime, publisher=runtime, model_controller=runtime)
+        except Exception as exc:
+            result = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps([result, store.snapshot, store.diagnostics(), trace, out.getvalue(), err.getvalue()]))

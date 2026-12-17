@@ -124,6 +124,9 @@ fn handle_long_word(
     } else {
         usize::try_from(width).expect("width") - cur_len
     };
+    if space_left == 0 {
+        return;
+    }
     let chunk: Vec<char> = reversed_chunks.last().expect("chunk").chars().collect();
     let mut end = space_left;
     if chunk.len() > space_left {

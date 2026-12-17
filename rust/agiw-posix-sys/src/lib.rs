@@ -4,6 +4,7 @@ compile_error!("agiw-posix-sys targets Unix (macOS) hosts");
 #[cfg(target_os = "macos")]
 pub mod libproc;
 mod passwd;
+pub mod server;
 pub use passwd::passwd_home;
 
 pub const SIGINT: i32 = 2;

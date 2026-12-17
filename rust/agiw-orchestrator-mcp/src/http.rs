@@ -24,10 +24,10 @@ pub struct Settings {
     pub allow_origins: Vec<String>,
 }
 
-struct Request {
-    method: String,
-    path: String,
-    headers: Vec<(String, String)>,
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) headers: Vec<(String, String)>,
 }
 
 impl Request {
@@ -40,11 +40,11 @@ impl Request {
     }
 }
 
-struct Connection {
-    stream: TcpStream,
-    buffer: Vec<u8>,
-    deadline: Option<Instant>,
-    http09: bool,
+pub(crate) struct Connection {
+    pub(crate) stream: TcpStream,
+    pub(crate) buffer: Vec<u8>,
+    pub(crate) deadline: Option<Instant>,
+    pub(crate) http09: bool,
 }
 
 impl Connection {
@@ -105,7 +105,7 @@ impl Connection {
     }
 
     // CPython 3.13, Lib/socket.py: SocketIO.readinto(b) until n bytes or EOF
-    fn exact(&mut self, length: usize) -> Option<Vec<u8>> {
+    pub(crate) fn exact(&mut self, length: usize) -> Option<Vec<u8>> {
         while self.buffer.len() < length {
             if self.fill() != Fill::Data {
                 return None;
@@ -197,7 +197,7 @@ pub fn is_loopback(host: &str) -> bool {
 }
 
 // CPython 3.13, Lib/http/server.py: def parse_request(self)
-fn parse_request(connection: &mut Connection) -> Result<Request, Option<u16>> {
+pub(crate) fn parse_request(connection: &mut Connection) -> Result<Request, Option<u16>> {
     let request_line = match connection.line(MAX_LINE) {
         Line::Text(raw) => latin1(&raw).trim_end_matches(['\r', '\n']).to_string(),
         Line::TooLong => return Err(Some(414)),

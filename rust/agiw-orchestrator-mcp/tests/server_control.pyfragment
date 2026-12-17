@@ -1,0 +1,56 @@
+import contextlib, fcntl, io, json, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import server as m
+
+def probe(stage, result, *args):
+    events.append([stage, *args])
+    if failure == stage:
+        raise ValueError("fixture")
+    return result
+
+def route():
+    events.append(["route", m.telemetry._monitor_holds_router_owner()])
+    if failure == "route":
+        raise RuntimeError("fixture")
+    return supplied
+
+def install(root):
+    events.append(["install", root == path.parent, m.telemetry._monitor_holds_router_owner()])
+    return state
+
+def busy():
+    with path.open("r+b") as second:
+        try:
+            fcntl.flock(second, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+
+def capture(fn):
+    try:
+        return [fn()]
+    except Exception as exc:
+        return [type(exc).__name__.upper(), getattr(exc, "status", None), str(exc)]
+
+def guard():
+    with m.router_unload_guard(lock_path=path, route_read=route, install_read=install) as result:
+        events.append(["enter", m.telemetry._monitor_holds_router_owner(), busy()])
+    events.append(["exit", m.telemetry._monitor_holds_router_owner(), busy()])
+    return result
+
+for line in sys.stdin:
+    name, locked, state, supplied, now, failure = json.loads(line)
+    path = pathlib.Path(sys.argv[2]) / name / "owner.lock"
+    events = []
+    m.time.time = lambda: now
+    m.telemetry._router_observation = lambda stamp: probe("observe", {"at":stamp}, stamp)
+    m.telemetry._pipeline = lambda stamp, observed: probe("pipeline", (supplied, {}), stamp, observed)
+    m.telemetry._online_code_mode = lambda stamp, iso, observed: probe("mode", {"clock":iso}, stamp, iso, observed)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), contextlib.ExitStack() as stack:
+        first = capture(m.fresh_route)
+        if locked:
+            block = stack.enter_context(path.open("r+b"))
+            fcntl.flock(block, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        guarded = capture(guard)
+    print(json.dumps([first, guarded, events, m.telemetry._monitor_holds_router_owner(), out.getvalue(), err.getvalue()]))

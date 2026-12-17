@@ -28,6 +28,7 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Type {
     Str,
+    Port,
     Int,
     Float,
 }
@@ -587,7 +588,7 @@ impl ArgumentParser {
     }
 
     // CPython 3.13, Lib/argparse.py: def error(self, message)
-    fn error(&self, message: &str, columns: i128) -> Parsed {
+    pub(crate) fn error(&self, message: &str, columns: i128) -> Parsed {
         Parsed::Exit {
             code: 2,
             stdout: String::new(),
@@ -688,6 +689,21 @@ impl ArgumentParser {
         };
         let value = match action.type_func {
             Type::Str => Value::Str(arg_string.to_string()),
+            Type::Port => {
+                let port =
+                    crate::server::cli::parse_port(arg_string).map_err(|error| {
+                        match error.class {
+                            "ValueError" => invalid("parse_port"),
+                            "ArgumentTypeError" => Failure::Argument(format!(
+                                "argument {}: {}",
+                                action_name(action),
+                                error.message
+                            )),
+                            other => panic!("unexpected port error {other}"),
+                        }
+                    })?;
+                Value::Int(PyInt::from_i128(i128::from(port)))
+            }
             Type::Int => {
                 let (negative, digits) = int_digits(arg_string).ok_or_else(|| invalid("int"))?;
                 Value::Int(PyInt::from_digits(negative, &digits))
