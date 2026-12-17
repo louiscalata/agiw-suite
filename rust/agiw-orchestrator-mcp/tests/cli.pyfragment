@@ -1,0 +1,83 @@
+import contextlib, http.client, io, json, os, subprocess, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+from agiw import cli, contract
+from agiw.state_lock import StateLock
+home = Path(sys.argv[2])
+state = home / 'state'
+
+def control(directory, port, method, path, body):
+    calls.append([str(directory), port, method, path, body])
+    errors = {'denied': PermissionError('no access'), 'missing': FileNotFoundError('absent'),
+              'refused': ConnectionRefusedError('refused'), 'timeout': TimeoutError('timeout'),
+              'http': http.client.HTTPException('bad'), 'read': ValueError('bad'), 'interrupt': KeyboardInterrupt()}
+    if scenario in errors:
+        raise errors[scenario]
+    return {'bad': (200, []), 'error': (403, {'error': 'not allowed'}), 'other': (503, None)}.get(scenario, (200, doc))
+
+def serve(args):
+    calls.append(['serve', args])
+    return 7
+
+def restore(directory):
+    calls.append(['restore', str(directory)])
+    return 'fixture'
+
+def pin(prompt):
+    calls.append(['prompt', prompt])
+    return '  000001\u2002'
+
+def runner(argv):
+    op = argv[1]
+    calls.append(['run', op])
+    running = scenario == 'running'
+    return subprocess.CompletedProcess(argv, 0 if running or op == 'bootstrap' else 113, 'state = running\n' if running else '', '')
+
+def probe(port, proto):
+    calls.append(['probe', port, proto])
+    if scenario == 'probe_error':
+        raise PermissionError('denied')
+    return {'occupied': 'in use', 'unknown': 'unknown'}.get(scenario, 'free')
+
+cli.pl.control_request = control
+cli.pl.main = serve
+cli.pl.restore_identity = restore
+cli.pl.detect_host_kind = lambda: kind
+cli.socket.gethostname = lambda: 'local.example'
+cli.doctor_mod.probe_port = probe
+cli.pl._read_private = lambda path: ''
+cli.pl._unseal = lambda *args: 'a' * (63 if scenario == 'invalid' else 64)
+contract.time.time = lambda: 1700000000.5
+Path.is_junction = lambda path: scenario == 'junction' and path.name == 'trusted'
+
+def trial():
+    if mode == 'parse':
+        parsed = vars(cli.build_parser().parse_args(args))
+        return {k: str(v) if isinstance(v, Path) else v for k, v in parsed.items()}
+    if mode == 'control':
+        try:
+            return cli.control(state, 8768, args[0], '/control/status')
+        except cli.CliError as exc:
+            return [type(exc).__name__.upper(), str(exc), exc.code, getattr(exc, 'reason', None), getattr(exc, 'may_have_applied', False)]
+    if mode == 'rows':
+        return cli.machine_rows(doc, now=1700000000.5)
+    if mode == 'options':
+        parsed = cli.build_parser().parse_args(args)
+        return [cli.serve_args(parsed), cli.serve_options(parsed), cli.needs_status_file(parsed)]
+    with StateLock(state) if scenario == 'busy' else contextlib.nullcontext():
+        return cli.main(args, kind=kind, home=home, env={}, read_pin=pin, runner=runner, probe=probe)
+
+for line in sys.stdin:
+    mode, args, kind, scenario, doc, os.environ['COLUMNS'] = json.loads(line)
+    calls = []
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            result = trial()
+        except SystemExit as exc:
+            result = exc.code
+    left = sorted(str(p.relative_to(state)) for p in state.rglob('*')) if state.is_dir() and not state.is_symlink() else []
+    print(json.dumps([result, out.getvalue(), err.getvalue(), calls, left, state.exists(), (home/'state.agiw-lock').exists()]))
+    for definition in (home / 'Library' / 'LaunchAgents').glob('*.plist'):
+        definition.unlink()

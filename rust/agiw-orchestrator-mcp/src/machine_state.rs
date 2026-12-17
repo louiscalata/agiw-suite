@@ -96,7 +96,7 @@ pub fn utc_iso_milliseconds(ts: &Value) -> Outcome<String> {
 }
 
 // machine_state.py: def find_jaryo_root(source_file: str | Path) -> Path
-fn resolve(source_file: &Path) -> Outcome<PathBuf> {
+pub(crate) fn resolve(source_file: &Path) -> Outcome<PathBuf> {
     let path = source_file.to_str().expect("UTF-8 source path");
     if path.contains('\0') {
         return Err("VALUEERROR");
