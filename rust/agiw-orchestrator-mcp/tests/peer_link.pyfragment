@@ -1,0 +1,29 @@
+import json, sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import peer_link as p
+
+def run(op, args):
+    if op == "bytes":
+        return p.strict_json(bytes.fromhex(args[0]))
+    if op == "canonical":
+        return p.canonical(*args).decode("ascii")
+    if op == "make_hello":
+        return p.make_hello(*args).decode("ascii")
+    if op == "read_hello":
+        return p.read_hello(args[0].encode())
+    if op == "fresh":
+        cache = p.NonceCache(*args[:2])
+        return [cache.fresh(*pair) for pair in args[2]]
+    if op == "directed_broadcasts":
+        with patch.object(p.socket, "gethostname", return_value="fixture"), patch.object(p.socket, "getaddrinfo", return_value=[(0,0,0,0,(a,0)) for a in args]):
+            return p.directed_broadcasts()
+    return getattr(p, op)(*args)
+
+for line in sys.stdin:
+    op, *args = json.loads(line)
+    try:
+        answer = ["ok",run(op,args)]
+    except Exception as e:
+        answer = [type(e).__name__.upper(), str(e)]
+    print(json.dumps(answer, sort_keys=True, separators=(",",":")))

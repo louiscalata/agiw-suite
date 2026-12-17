@@ -1,0 +1,45 @@
+import io
+import json
+import os
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+import peer_link as p
+
+root = Path(sys.argv[2])
+
+def probe(op, args):
+    if op == "linux_status_file":
+        with patch.dict(os.environ, {"XDG_STATE_HOME": args[0]}):
+            return str(p.linux_status_file())
+    if op == "minimal_status":
+        kind, name, now = args
+        with patch.object(p.time, "time", return_value=now), patch.object(p.socket, "gethostname", return_value=name):
+            return p.minimal_status(kind)()
+    if op in ("file_status", "linux_status"):
+        name, now = args
+        with patch.object(p.time, "time", return_value=now), patch.object(p.socket, "gethostname", return_value="Fixture.invalid"):
+            return getattr(p, op)(root / name)()
+    if op == "lmstudio_status":
+        kind, name, now, first, second = args
+        def get(path, timeout):
+            assert timeout == 2
+            calls.append(path)
+            reply = {"/api/v0/models": first, "/v1/models": second}[path]
+            if reply is None:
+                raise OSError("offline")
+            return io.BytesIO(reply.encode())
+        with patch.object(p.time, "time", return_value=now), patch.object(p.socket, "gethostname", return_value=name), patch.object(p.urllib.request, "urlopen", side_effect=get):
+            return p.lmstudio_status("", kind)()
+    return getattr(p, op)(*args)
+
+for line in sys.stdin:
+    op, *args = json.loads(line)
+    calls = []
+    try:
+        result = ["ok", probe(op, args)]
+    except Exception as exc:
+        result = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps([result, calls]))

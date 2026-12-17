@@ -1,0 +1,111 @@
+import os
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from contextlib import nullcontext
+sys.path.insert(0, sys.argv[1])
+import peer_link as p
+
+home = Path(sys.argv[2])
+node = "11111111-2222-4333-8444-555555555555"
+p.os = SimpleNamespace(name="nt", path=os.path, scandir=os.scandir, unlink=os.unlink, replace=os.replace)
+p._win_current_sid = lambda: "self"
+p._win_system_dir = lambda: "system"
+p._win_protect = lambda data, entropy: entropy + b"/" + data
+
+def unprotect(data, entropy):
+    if not data.startswith(entropy + b"/"):
+        raise p.LooseSecret("this secret was not sealed by this Windows account")
+    return data[len(entropy)+1:]
+
+p._win_unprotect = unprotect
+
+def query(key, name):
+    if name not in values:
+        raise FileNotFoundError
+    return values[name]
+
+def enum(key, index):
+    if style == "blocked":
+        raise PermissionError("unreadable")
+    if not values:
+        exc = OSError()
+        exc.winerror = 259
+        raise exc
+    name = sorted(values)[index]
+    return (name, *values[name])
+
+def delete(key, name):
+    query(key, name)
+    del values[name]
+
+sys.modules["winreg"] = SimpleNamespace(
+    HKEY_CURRENT_USER=0, KEY_SET_VALUE=2, KEY_QUERY_VALUE=1, REG_SZ=1,
+    OpenKey=lambda *args: nullcontext(None), CreateKeyEx=lambda *args: nullcontext(None),
+    QueryValueEx=query, EnumValue=enum, DeleteValue=delete,
+    SetValueEx=lambda key, name, flags, kind, value: values.update({name:(value, kind)}))
+
+def access(path):
+    if str(path) != str(root):
+        return ("self", ["other" if style=="exposed" else "self"])
+    if style == "foreign":
+        return ("other", [])
+    if style == "bad-readback" or (style in ["open","blocked","replant"] and not changes):
+        return ("self", None)
+    return ("self", ["self"])
+
+def tighten(args, **kwargs):
+    global changes
+    changes += 1
+    if style == "replant":
+        (root/"control-token").touch()
+    return SimpleNamespace(returncode=int(style=="failed"))
+
+p._win_owner_and_allow_sids = access
+p.subprocess.run = tighten
+
+def probe(op, *args):
+    if op == "registry":
+        value, kind = args
+        values[node] = (value,kind)
+        first = p._gen_get(node)
+        p._gen_set(node, "a"*32)
+        after = p._gen_get(node)
+        p._gen_delete(node)
+        p._gen_delete(node)
+        empty = p._gen_get(node)
+        p._gen_set("a","b"*32)
+        p._gen_set("b","c"*32)
+        p._gen_revoke_all()
+        return [first, after, empty, len(values)]
+    if op == "folder":
+        folder=root/"elsewhere"
+        folder.mkdir(parents=True)
+        record=folder/(node+".JSON")
+        record.touch()
+        token=root/"control-token"
+        token.touch()
+        values[node]=("a"*32,1)
+        values["extra"]=("b"*32,1)
+        info=SimpleNamespace(st_file_attributes=1024 if style=="reparse" else 0)
+        p._win_restrict_dir(root,info)
+        p._win_restrict_dir(root,info)
+        return [record.exists(),token.exists(),len(values),changes]
+    if op=="seal":
+        return p._seal(*args)
+    if op=="unseal":
+        return p._unseal(*args)
+    raise AssertionError(op)
+
+for i,line in enumerate(sys.stdin):
+    op, *args=json.loads(line)
+    root=home/f"folder-{i}"
+    style=args[0] if op=="folder" else ""
+    changes=0
+    values={}
+    try:
+        answer=["ok",probe(op,*args)]
+    except Exception as exc:
+        answer=[type(exc).__name__.upper(),str(exc)]
+    print(json.dumps(answer))

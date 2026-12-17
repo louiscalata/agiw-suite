@@ -1,0 +1,677 @@
+use super::client::{header, Request, Response};
+use super::crypto::{
+    control_client_proof, control_server_proof, control_token_id, hmac_hex, reply_header, Subkeys,
+};
+use super::{
+    canonical, lan_source, lower_hex, make_hello, strict_json, try_canonical, PeerLink,
+    CLOCK_WINDOW, MAX_BODY, MAX_DATAGRAM, MAX_STATUS_BYTES, PREFIX,
+};
+use crate::{
+    civil_time,
+    http::{compare_digest, reason},
+    http_client,
+    json::Value,
+    mem_guard_common::py_str,
+    python_str::{float_from_str, int_from_str},
+};
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+pub const MAX_CONNECTIONS: usize = 8;
+pub const PER_SOURCE_CONNECTIONS: usize = 2;
+pub const REQUEST_DEADLINE: Duration = Duration::from_secs(6);
+pub const BEACON_INTERVAL: Duration = Duration::from_secs(5);
+pub const POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+// peer_link.py: def _send(self, code, body=b"", headers=None)
+fn empty(status: u16) -> Response {
+    Response {
+        status,
+        body: Vec::new(),
+        headers: Vec::new(),
+    }
+}
+
+// peer_link.py: def _json(self, code, obj)
+fn json((status, doc): (u16, Value)) -> Response {
+    Response {
+        status,
+        body: canonical(&doc),
+        headers: Vec::new(),
+    }
+}
+
+// peer_link.py: def _raw_body(self)
+fn length(headers: &[(String, String)]) -> Option<usize> {
+    let size = int_from_str(header(headers, "Content-Length")?)?;
+    (1..=MAX_BODY as i128)
+        .contains(&size)
+        .then_some(size as usize)
+}
+
+// peer_link.py: def _body(self)
+fn object(body: &[u8]) -> Option<Value> {
+    let doc = strict_json(body).ok()?;
+    matches!(doc, Value::Object(_)).then_some(doc)
+}
+
+// peer_link.py: def _loopback_plain(self)
+fn loopback_plain(req: &Request) -> bool {
+    req.address == "127.0.0.1" && header(&req.headers, "Origin").is_none()
+}
+
+// peer_link.py: def _send(self, code, body=b"", headers=None)
+fn keep_alive(req: &Request, response: &Response) -> bool {
+    req.path == "/control/hello"
+        && response.status == 200
+        && header(&req.headers, "Connection").is_some_and(|v| v.eq_ignore_ascii_case("keep-alive"))
+}
+
+impl PeerLink {
+    // peer_link.py: def _local_control(self, body)
+    fn local_control(&self, req: &Request, body: &[u8]) -> bool {
+        if !loopback_plain(req) {
+            return false;
+        }
+        let ns = header(&req.headers, "X-Agiw-Control-Nonce").unwrap_or("");
+        let proof = header(&req.headers, "X-Agiw-Control-Proof").unwrap_or("");
+        let Some((nc, issued)) = self.take_control_challenge(ns) else {
+            return false;
+        };
+        let Some(token) = self.current_control_token() else {
+            return false;
+        };
+        compare_digest(issued.as_bytes(), control_token_id(&token).as_bytes())
+            && compare_digest(
+                proof.as_bytes(),
+                control_client_proof(&token, ns, &nc, &req.method, &req.path, body).as_bytes(),
+            )
+    }
+
+    // peer_link.py: def _status(self)
+    fn status(&self, req: &Request) -> Response {
+        let get = |key: &str| header(&req.headers, key).unwrap_or("");
+        let (node, ts, nonce, sig) = (
+            get("X-Agiw-Node"),
+            get("X-Agiw-Ts"),
+            get("X-Agiw-Nonce"),
+            get("X-Agiw-Sig"),
+        );
+        let pins = self.trusted();
+        let (Some(pin), Some(stamp)) = (pins.get(node), float_from_str(ts)) else {
+            return empty(403);
+        };
+        if nonce.chars().count() != 32
+            || !stamp.is_finite()
+            || ((self.options.wall)() - stamp).abs() > CLOCK_WINDOW
+        {
+            return empty(403);
+        }
+        let keys = Subkeys::new(&pin.key);
+        let signed = format!("GET\n{PREFIX}/status\n{node}\n{}\n{ts}\n{nonce}", self.node);
+        if !compare_digest(
+            sig.as_bytes(),
+            hmac_hex(&keys.request, signed.as_bytes()).as_bytes(),
+        ) || !self.nonces_for(node).fresh(nonce, (self.options.clock)())
+        {
+            return empty(403);
+        }
+        let doc = self.bounded_self_status();
+        if doc.contains_key("error") {
+            return empty(503);
+        }
+        let Ok(body) = try_canonical(&doc) else {
+            return empty(503);
+        };
+        if body.len() > MAX_STATUS_BYTES {
+            return empty(503);
+        }
+        let mut message = reply_header(nonce, &self.node, node);
+        message.extend_from_slice(&body);
+        Response {
+            status: 200,
+            body,
+            headers: vec![
+                ("X-Agiw-Node".into(), self.node.clone()),
+                ("X-Agiw-Sig".into(), hmac_hex(&keys.reply, &message)),
+            ],
+        }
+    }
+
+    // peer_link.py: def do_GET(self)
+    fn get(&self, req: &Request) -> Response {
+        if req.path == format!("{PREFIX}/status")
+            && lan_source(&req.address, self.options.allow_loopback)
+        {
+            return self.status(req);
+        }
+        if req.path == "/control/hello" && loopback_plain(req) {
+            let nc = header(&req.headers, "X-Agiw-Client-Nonce").unwrap_or("");
+            if !lower_hex(nc, 32) {
+                return empty(400);
+            }
+            let Some(token) = self.current_control_token() else {
+                return empty(503);
+            };
+            let Some(ns) = self.new_control_challenge(nc, &token) else {
+                return empty(429);
+            };
+            let proof = control_server_proof(&token, nc, &ns);
+            return json((
+                200,
+                Value::object(vec![
+                    ("ns", Value::String(ns)),
+                    ("proof", Value::String(proof)),
+                ]),
+            ));
+        }
+        if matches!(req.path.as_str(), "/control/peers" | "/control/status")
+            && self.local_control(req, b"")
+        {
+            return json((200, self.snapshot(req.path == "/control/status")));
+        }
+        empty(404)
+    }
+
+    // peer_link.py: def do_POST(self)
+    fn do_post(&self, req: &Request) -> Response {
+        let body = length(&req.headers).map(|n| &req.body[..n.min(req.body.len())]);
+        if req.path.starts_with("/control/") {
+            let Some(raw) = body.filter(|b| self.local_control(req, b)) else {
+                return empty(404);
+            };
+            let error = |status, message: &str| {
+                json((
+                    status,
+                    Value::object(vec![(
+                        "error",
+                        Value::String(message.chars().take(200).collect()),
+                    )]),
+                ))
+            };
+            let Some(doc) = object(raw) else {
+                return error(400, "bad body");
+            };
+            let arg = |name| doc.get(name).map_or_else(String::new, |v| py_str(Some(v)));
+            let peer = arg("peer");
+            let result = match req.path.as_str() {
+                "/control/invite" => self.invite(&peer),
+                "/control/accept" => self.accept(&peer, &arg("pin")),
+                "/control/unpair" => self.unpair(&peer),
+                _ => return empty(404),
+            };
+            return match result {
+                Ok(doc) => json((200, doc)),
+                Err(e) => error(409, &e.message),
+            };
+        }
+        if !lan_source(&req.address, self.options.allow_loopback) {
+            return empty(404);
+        }
+        let Some(doc) = body.and_then(object) else {
+            return empty(400);
+        };
+        match req.path.strip_prefix(PREFIX) {
+            Some("/pair/notify") => json(self.on_notify(&doc, &req.address)),
+            Some("/pair/start") => json(self.on_start(&doc)),
+            Some("/pair/finish") => json(self.on_finish(&doc)),
+            _ => empty(404),
+        }
+    }
+
+    // peer_link.py: def do_PUT(self)
+    pub fn handle_request(&self, req: &Request) -> Response {
+        match req.method.as_str() {
+            "GET" => self.get(req),
+            "POST" => self.do_post(req),
+            "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS" => empty(405),
+            _ => empty(501),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct LinkServer {
+    local: usize,
+    lan: usize,
+    per_source: HashMap<String, usize>,
+}
+
+impl LinkServer {
+    // peer_link.py: def _pool(self, client_address)
+    fn local(address: &str, allow_loopback_lan: bool) -> bool {
+        address == "127.0.0.1" && !allow_loopback_lan
+    }
+
+    // peer_link.py: def _admit(self, client_address)
+    pub fn admit(&mut self, address: &str, allow_loopback_lan: bool) -> bool {
+        if Self::local(address, allow_loopback_lan) {
+            if self.local >= 4 {
+                return false;
+            }
+            self.local += 1;
+        } else {
+            if self.lan >= MAX_CONNECTIONS {
+                return false;
+            }
+            if address != "127.0.0.1" {
+                let count = self.per_source.entry(address.to_owned()).or_default();
+                if *count >= PER_SOURCE_CONNECTIONS {
+                    return false;
+                }
+                *count += 1;
+            }
+            self.lan += 1;
+        }
+        true
+    }
+
+    // peer_link.py: def _release(self, client_address)
+    pub fn release(&mut self, address: &str, allow_loopback_lan: bool) {
+        if Self::local(address, allow_loopback_lan) {
+            self.local -= 1
+        } else {
+            self.lan -= 1;
+            if let Some(count) = self.per_source.get_mut(address) {
+                *count -= 1;
+                if *count == 0 {
+                    self.per_source.remove(address);
+                }
+            }
+        }
+    }
+}
+
+struct Slot {
+    server: Arc<Mutex<LinkServer>>,
+    address: String,
+    lan: bool,
+}
+
+impl Drop for Slot {
+    // peer_link.py: def _release_source(self, client_address)
+    fn drop(&mut self) {
+        self.server
+            .lock()
+            .expect("server pool")
+            .release(&self.address, self.lan)
+    }
+}
+
+struct Connection<'a> {
+    stream: &'a TcpStream,
+    end: Instant,
+}
+impl Read for Connection<'_> {
+    // peer_link.py: def process_request_thread(self, request, client_address)
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let wait = self
+            .end
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(5));
+        if wait.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(wait))?;
+        self.stream.read(buf)
+    }
+}
+
+// peer_link.py: def process_request_thread(self, request, client_address)
+fn line(reader: &mut impl BufRead) -> io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    reader
+        .take(http_client::MAX_LINE as u64 + 1)
+        .read_until(b'\n', &mut buf)?;
+    Ok(buf)
+}
+
+impl Write for Connection<'_> {
+    // peer_link.py: def process_request_thread(self, request, client_address)
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let wait = self
+            .end
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(5));
+        if wait.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_write_timeout(Some(wait))?;
+        self.stream.write(data)
+    }
+
+    // peer_link.py: def _send(self, code, body=b"", headers=None)
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+// peer_link.py: def _send(self, code, body=b"", headers=None)
+fn send(stream: &mut impl Write, response: Response, persistent: bool, now: f64) -> io::Result<()> {
+    let phrase = match response.status {
+        409 => "Conflict",
+        410 => "Gone",
+        429 => "Too Many Requests",
+        503 => "Service Unavailable",
+        code => reason(code),
+    };
+    let version = if persistent { "1.1" } else { "1.0" };
+    let date = civil_time::from_unix_seconds(now.floor() as i64).imf_fixdate();
+    let mut raw = format!(
+        "HTTP/{version} {} {phrase}\r\nServer: agiw-peer \r\nDate: {date}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        response.status,
+        response.body.len()
+    );
+    for (key, value) in response.headers {
+        raw.push_str(&format!("{key}: {value}\r\n"))
+    }
+    raw.push_str("\r\n");
+    let mut bytes = raw.into_bytes();
+    bytes.extend(response.body);
+    stream.write_all(&bytes)
+}
+
+// peer_link.py: def process_request_thread(self, request, client_address)
+pub fn process_request_thread(
+    link: &PeerLink,
+    mut reader: impl BufRead,
+    stream: &mut impl Write,
+    address: &str,
+) -> io::Result<()> {
+    let mut persistent = false;
+    loop {
+        let first = line(&mut reader)?;
+        if first.is_empty() {
+            return Ok(());
+        }
+        let mut fail = |code| send(stream, empty(code), persistent, (link.options.wall)());
+        if first.len() > http_client::MAX_LINE {
+            return fail(414);
+        }
+        let first: String = first.into_iter().map(char::from).collect();
+        let words: Vec<_> = first
+            .split(crate::python_str::isspace)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if words.is_empty() {
+            return Ok(());
+        }
+        let http09 = matches!(words.as_slice(), ["GET", _]);
+        if !http09 {
+            let [_, _, version] = words.as_slice() else {
+                return fail(400);
+            };
+            let Some((major, minor)) = version
+                .strip_prefix("HTTP/")
+                .and_then(|v| v.split_once('.'))
+            else {
+                return fail(400);
+            };
+            if [major, minor]
+                .iter()
+                .any(|v| v.is_empty() || v.len() > 10 || !v.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return fail(400);
+            }
+            if major.parse::<u64>().expect("HTTP version") >= 2 {
+                return fail(505);
+            }
+        }
+        let (method, path) = (words[0], words[1]);
+        let mut raw = Vec::new();
+        for n in 0..=http_client::MAX_HEADERS {
+            let bytes = line(&mut reader)?;
+            if n == http_client::MAX_HEADERS || bytes.len() > http_client::MAX_LINE {
+                return fail(431);
+            }
+            if matches!(bytes.as_slice(), b"\r\n" | b"\n" | b"") {
+                break;
+            }
+            raw.extend(bytes);
+        }
+        let headers = http_client::parse_headers(&raw);
+        let mut body = vec![];
+        if method == "POST" {
+            if let Some(len) = length(&headers) {
+                reader.by_ref().take(len as u64).read_to_end(&mut body)?;
+            }
+        }
+        let req = Request {
+            address: address.to_owned(),
+            port: link.options.status_port,
+            method: method.into(),
+            path: if path.starts_with("//") {
+                format!("/{}", path.trim_start_matches('/'))
+            } else {
+                path.into()
+            },
+            headers,
+            body,
+            limit: 0,
+        };
+        let response = link.handle_request(&req);
+        if http09 || words.get(2) == Some(&"HTTP/0.9") {
+            return stream.write_all(&response.body);
+        }
+        let keep = keep_alive(&req, &response)
+            || (persistent
+                && header(&req.headers, "Connection")
+                    .is_none_or(|v| !v.eq_ignore_ascii_case("close")));
+        persistent |= keep;
+        send(stream, response, persistent, (link.options.wall)())?;
+        if !keep {
+            return Ok(());
+        }
+    }
+}
+
+// peer_link.py: def _hard_close(sock)
+fn hard_close(stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Both);
+}
+
+#[derive(Default)]
+struct Stop {
+    flag: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Stop {
+    // peer_link.py: def stop(self)
+    fn wait(&self, delay: Duration) -> bool {
+        let flag = self.flag.lock().expect("stop flag");
+        *self
+            .changed
+            .wait_timeout_while(flag, delay, |stopped| !*stopped)
+            .expect("stop wait")
+            .0
+    }
+}
+
+pub struct Running {
+    pub link: Arc<PeerLink>,
+    stop: Arc<Stop>,
+    finished: mpsc::Receiver<()>,
+}
+
+impl Running {
+    // peer_link.py: def stop(self)
+    pub fn stop(&self) {
+        *self.stop.flag.lock().expect("stop flag") = true;
+        self.stop.changed.notify_all();
+        let _ = self.finished.recv_timeout(Duration::from_secs(22));
+    }
+}
+
+impl Drop for Running {
+    // peer_link.py: def stop(self)
+    fn drop(&mut self) {
+        self.stop()
+    }
+}
+
+// peer_link.py: def process_request(self, request, client_address)
+fn serve(link: &Arc<PeerLink>, stop: &Stop, listener: TcpListener) {
+    let server = Arc::new(Mutex::new(LinkServer::default()));
+    while !*stop.flag.lock().expect("stop flag") {
+        let Ok((stream, addr)) = listener.accept() else {
+            if stop.wait(Duration::from_millis(10)) {
+                break;
+            }
+            continue;
+        };
+        let end = Instant::now() + REQUEST_DEADLINE;
+        if stream.set_nonblocking(false).is_err() {
+            continue;
+        }
+        let address = addr.ip().to_string();
+        let lan = link.options.allow_loopback_lan;
+        if !server.lock().expect("pool").admit(&address, lan) {
+            hard_close(&stream);
+            continue;
+        }
+        let slot = Slot {
+            server: server.clone(),
+            address,
+            lan,
+        };
+        let link = link.clone();
+        std::thread::Builder::new()
+            .stack_size(crate::http::THREAD_STACK)
+            .spawn(move || {
+                let (cancel, wait) = mpsc::channel::<()>();
+                let watchdog = stream.try_clone().expect("duplicate request socket");
+                std::thread::spawn(move || {
+                    let timeout = end.saturating_duration_since(Instant::now());
+                    if matches!(
+                        wait.recv_timeout(timeout),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        hard_close(&watchdog);
+                    }
+                });
+                let input = BufReader::new(Connection {
+                    stream: &stream,
+                    end,
+                });
+                let mut output = Connection {
+                    stream: &stream,
+                    end,
+                };
+                let _ = process_request_thread(&link, input, &mut output, &slot.address);
+                drop(cancel);
+                hard_close(&stream);
+            })
+            .expect("request thread");
+    }
+}
+
+// peer_link.py: def _announce(self)
+fn announce(link: &PeerLink, stop: &Stop, udp: &UdpSocket) {
+    let options = &link.options;
+    loop {
+        let data = make_hello(
+            &link.node,
+            &options.host,
+            &options.name,
+            options.status_port.into(),
+            (options.wall)(),
+        );
+        for address in link.announce_targets() {
+            let _ = udp.send_to(&data, (address.as_str(), options.beacon_port));
+        }
+        if stop.wait(BEACON_INTERVAL) {
+            break;
+        }
+    }
+}
+
+// peer_link.py: def _listen(self)
+fn listen(link: &PeerLink, stop: &Stop, udp: &UdpSocket) {
+    let mut data = [0u8; MAX_DATAGRAM + 1];
+    while !*stop.flag.lock().expect("stop flag") {
+        if let Ok((size, addr)) = udp.recv_from(&mut data) {
+            link.handle_datagram(&data[..size], &addr.ip().to_string())
+        }
+    }
+}
+
+// peer_link.py: def _poll(self)
+fn poll(link: &Arc<PeerLink>, stop: &Stop) {
+    loop {
+        if let Err(error) = link.poll_once() {
+            link.record_poll_error(error)
+        }
+        if stop.wait(POLL_INTERVAL) {
+            break;
+        }
+    }
+}
+
+// peer_link.py: def server_bind(self)
+fn bind_error(error: io::Error) -> super::Error {
+    if error.raw_os_error().is_some() {
+        let err = crate::mem_guard_common::os_error(&error, None, None);
+        super::Error::new(err.code(), err.text())
+    } else {
+        super::Error::new("OSERROR", error.to_string())
+    }
+}
+
+impl PeerLink {
+    // peer_link.py: def start(self)
+    pub fn start(mut self) -> Result<Running, super::Error> {
+        let options = &mut self.options;
+        let ip = options
+            .bind
+            .parse()
+            .map_err(|_| super::Error::value("expected IPv4 bind address"))?;
+        let listener =
+            TcpListener::bind(SocketAddrV4::new(ip, options.status_port)).map_err(bind_error)?;
+        listener.set_nonblocking(true).map_err(bind_error)?;
+        options.status_port = listener.local_addr().map_err(bind_error)?.port();
+        let udp = agiw_posix_sys::peer_socket::bind_udp(SocketAddrV4::new(ip, options.beacon_port))
+            .map_err(bind_error)?;
+        udp.set_read_timeout(Some(Duration::from_secs(1)))
+            .map_err(bind_error)?;
+        options.beacon_port = udp.local_addr().map_err(bind_error)?.port();
+        let outbound = udp.try_clone().map_err(bind_error)?;
+        let (tx, finished) = mpsc::channel();
+        let running = Running {
+            link: Arc::new(self),
+            stop: Arc::default(),
+            finished,
+        };
+        let launch = |name: &str, run: Worker| {
+            let stop = running.stop.clone();
+            let link = running.link.clone();
+            let done = tx.clone();
+            std::thread::Builder::new()
+                .name(format!("agiw-peer-{name}"))
+                .spawn(move || {
+                    run(&link, &stop);
+                    drop(done);
+                })
+                .expect("peer thread");
+        };
+        launch(
+            "serve_forever",
+            Box::new(move |link, stop| serve(link, stop, listener)),
+        );
+        launch(
+            "_listen",
+            Box::new(move |link, stop| listen(link, stop, &udp)),
+        );
+        launch(
+            "_announce",
+            Box::new(move |link, stop| announce(link, stop, &outbound)),
+        );
+        launch("_poll", Box::new(poll));
+        Ok(running)
+    }
+}
+
+type Worker = Box<dyn FnOnce(&Arc<PeerLink>, &Stop) + Send>;

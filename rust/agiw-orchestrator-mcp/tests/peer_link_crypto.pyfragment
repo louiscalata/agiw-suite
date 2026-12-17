@@ -1,0 +1,30 @@
+import hashlib
+import json
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import peer_link as peer
+
+for line in sys.stdin:
+    command, *args = json.loads(line)
+    if command == "exchange":
+        role, pin, inviter, joiner, invite, public = args
+        other = peer.Spake("inviter" if role == "joiner" else "joiner", pin, inviter, joiner, invite)
+        keys = other.finish(public)
+        answer = [peer._hex(other.public), hashlib.sha256(keys["link"]).hexdigest(),
+                  keys["inviterConfirm"], keys["joinerConfirm"], keys["finishAck"]]
+    elif command == "refuse":
+        try:
+            other.finish(args[0])
+        except ValueError as exc:
+            answer = [type(exc).__name__.upper(), str(exc)]
+        else:
+            raise AssertionError("accepted invalid element")
+    else:
+        label, nc, ns, method, path, body = args
+        pair = peer.Subkeys(label.encode())
+        answer = [hashlib.sha256(pair.request).hexdigest(), hashlib.sha256(pair.reply).hexdigest(),
+                  peer.control_token_id(label), peer.control_server_proof(label, nc, ns),
+                  peer.control_client_proof(label, ns, nc, method, path, body.encode()),
+                  peer._reply_header(nc, ns, label).decode()]
+    print(json.dumps(answer))

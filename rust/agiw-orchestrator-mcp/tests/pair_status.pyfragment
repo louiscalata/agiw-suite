@@ -1,0 +1,52 @@
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import pair_status as p
+
+def reading(result):
+    data, status, mtime, truncated = result
+    return [data.decode("latin-1") if data is not None else None, status, mtime, truncated]
+
+def run(name, args):
+    if name == "_text":
+        return p._text(args[0], (p._TEXT, p._WORD, p._MODEL)[args[1]])
+    if name == "_open_directory":
+        fd, status = p._open_directory(args[0])
+        if fd is not None:
+            os.close(fd)
+        return [fd is not None, status]
+    if name == "_read":
+        root, rel, limit, tail = args
+        fd, _ = p._open_directory(root)
+        try:
+            return reading(p._read(fd, rel, limit, tail=tail))
+        finally:
+            os.close(fd)
+    if name == "_json" or name == "_tail":
+        if args[0] is not None:
+            args[0] = args[0].encode("latin-1")
+    if name == "read_pair_files":
+        status, files = p.read_pair_files(args[0])
+        return [status, {rel: reading(item) for rel, item in files.items()}]
+    if name == "read_pair_status":
+        root, now, cached = args
+        if isinstance(cached, str):
+            return p.read_pair_status(now=now, readings=(cached, {}))
+        readings = p.read_pair_files(root) if cached else None
+        return p.read_pair_status(root, now, readings=readings)
+    return getattr(p, name)(*args)
+
+for line in Path("requests").read_text(encoding="utf-8").splitlines():
+    name, args = json.loads(line)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            result = {"value": run(name, args)}
+        except Exception as e:
+            result = {"code": type(e).__name__.upper(), "message": str(e)}
+    print(json.dumps([result, out.getvalue(), err.getvalue()], sort_keys=True, separators=(",", ":")))
