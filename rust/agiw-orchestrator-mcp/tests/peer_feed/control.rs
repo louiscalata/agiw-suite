@@ -352,6 +352,9 @@ fn framed_responses() {
         "\u{feff}{}",
         "\n[3,]",
         "{\"a\":1}",
+        r#"{"\ud800":"\udcff"}"#,
+        r#"{"\ud800":1,"\ufffd":2}"#,
+        r#"{"\ud800":1,"\ud800":2}"#,
     ] {
         tests.push((
             Array(vec![s("strict"), s(raw)]),

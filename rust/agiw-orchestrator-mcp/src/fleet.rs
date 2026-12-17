@@ -61,7 +61,7 @@ pub fn load_token(path: &str) -> Result<Vec<u8>, &'static str> {
     if path.contains('\0') {
         return Err(VALUE_ERROR);
     }
-    let path = posix_path::pure(path);
+    let path = crate::python_str::fsencode(&posix_path::pure(path))?;
     let info = std::fs::symlink_metadata(&path).map_err(|error| os_error_code(&error))?;
     if !info.file_type().is_file() || info.permissions().mode() & 0o7777 != 0o600 {
         return Err(REFUSED);
@@ -272,7 +272,8 @@ pub fn probe(worker: &Worker) -> Option<Evidence> {
     if illegal_header_value(&authorization) {
         return None;
     }
-    let parts = urlsplit(&worker.url).expect("validated worker URL");
+    let url = crate::json::text::utf8(&worker.url).ok()?;
+    let parts = urlsplit(&url).expect("validated worker URL");
     let port = parts
         .port()
         .expect("validated port")

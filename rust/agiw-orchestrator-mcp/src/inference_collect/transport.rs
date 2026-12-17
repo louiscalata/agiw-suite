@@ -328,13 +328,14 @@ fn response(stream: impl Read, limit: usize, strict: bool) -> Probe<(i32, String
 
 // CPython 3.13, Lib/http/client.py: def _encode_request(self, request)
 pub(crate) fn check_request_ascii(path: &str, offset: usize) -> Probe<()> {
-    if let Some((at, c)) = path.char_indices().find(|(_, c)| !c.is_ascii()) {
-        let count = path[at..].chars().take_while(|c| !c.is_ascii()).count();
+    if let Some(at) = path.find(|c: char| !c.is_ascii()) {
+        let mut points = crate::json::text::codepoints(&path[at..]);
+        let code = points.next().expect("non-ASCII character");
+        let count = 1 + points.take_while(|c| *c > 127).count();
         let index = at + offset;
         let which = if count > 1 {
             format!("characters in position {index}-{}", index + count - 1)
         } else {
-            let code = c as u32;
             let escape = match code {
                 0..=255 => format!("\\x{code:02x}"),
                 256..=65535 => format!("\\u{code:04x}"),

@@ -168,7 +168,7 @@ fn evidence() {
         "worker_version",
         "updated_unix",
     ];
-    for i in 0..count + 24 {
+    for i in 0..count + 25 {
         let mut r = receipt();
         let mut h = heartbeat();
         let mut now = J::integer(1000);
@@ -198,6 +198,17 @@ fn evidence() {
                 r.set("program", J::string("repo-patch"));
             }
             23 => {}
+            24 => {
+                let raw = format!(r#""{}\ud800""#, "x".repeat(199));
+                let model = check::parse_receipt(raw.as_bytes()).expect("model");
+                r.set("model", model.clone());
+                let path = format!(r#""{}\udfff""#, "x".repeat(4095));
+                r.set(
+                    "reportPath",
+                    check::parse_receipt(path.as_bytes()).expect("path"),
+                );
+                h.set("models", J::Array(vec![J::string("m"), model]));
+            }
             _ => {
                 let mut index = |n: usize| l18::next(&mut seed) as usize % n;
                 let mut pick = |n: usize| (index(n), mutations[index(mutations.len())].clone());
@@ -256,6 +267,15 @@ fn strict_decoder() {
         let value = corpus[l18::next(&mut seed) as usize % corpus.len()];
         let raw = format!(r#"{{"1":2,"{key}":{value}}}"#);
         cases.push(J::Array(vec![J::string("parse"), J::String(raw)]));
+    }
+    for raw in [
+        r#"{"\ud800":"\udfff"}"#,
+        r#"{"\ud800":1,"\ud800":2}"#,
+        r#"["\udfff",NaN]"#,
+        r#"["\udfff",]"#,
+    ] {
+        assert_eq!(check::parse_text(raw), check::parse_receipt(raw.as_bytes()));
+        cases.push(J::Array(vec![J::string("parse"), J::string(raw)]));
     }
     compare(&cases);
 }

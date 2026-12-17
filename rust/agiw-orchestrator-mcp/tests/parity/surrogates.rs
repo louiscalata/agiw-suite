@@ -1,0 +1,242 @@
+use super::{json, python_version, Parsed, Value, XorShift64Star};
+use agiw_orchestrator_mcp::{
+    auto_unload, eci_fast_check, json_bytes, process, python_str, urandom,
+};
+use std::fmt::Write;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::time::Duration;
+
+// CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
+fn corpus(seed: u64, count: usize) -> Vec<(bool, Vec<u8>)> {
+    let mut cases: Vec<_> = [
+        r#""\ud800""#,
+        r#""\uDBff""#,
+        r#""\uDC00""#,
+        r#""\udfff""#,
+        r#""\udc80\udcff\udcfe""#,
+        r#""\udc80\udfff\udc80""#,
+        r#""\udfff\ud800""#,
+        r#""\ud800\udc00""#,
+        r#""\udbff\udfff""#,
+        r#""\ud800\ud801\udc02\udfff""#,
+        r#"["\\ud800","\ud800","\ufffd","�","\u0000","\u007f","\n","\u00e9"]"#,
+        r#"{"\ud800":1,"\ud801":2,"\udfff":3,"�":4}"#,
+        r#"{"\ud800":1,"a":2,"\uD800":3}"#,
+        r#"{"\uD83D\uDE00":1,"😀":2}"#,
+        r#"{"\ud800":[{"\ud801":{"\uD800":"\uDfff"}}]}"#,
+        r#"{"\ud801":{"b":0,"\ud801":1,"\ud801":2}}"#,
+        r#"{"😀":0,"\ue000":1,"\udfff":2,"\ud801":3,"\ud7ff":4,"\ud800":5,"\ud800a":6}"#,
+        r#"{"\ue000\ue000":"\ue000\ue800","\ud800":"\ue000","\udfff":"\ue000\ue7ff"}"#,
+        r#"{"\ud800":"\uD800\u00zz"}"#,
+        r#"["\ud800",]"#,
+        r#""\ud800"#,
+        r#""\ud800\udfff"#,
+        r#""\udfff\u"#,
+        r#"{"\ud7ff\udbff\udfff":"\ud7ff\udbff\ud800","\udfff":true,"\ud7ff\udbfd\udfff":null}"#,
+        "\"\u{d7ff}\u{10ffff}\\ud7ff\u{10f800}\u{d7ff}\\udbff\\udfff\"",
+        r#"["\ud7ff\ud7ff\ud800","\ud7ff\ud7ff\udbff\udfff","\ud7ff\udbfe\udc00"]"#,
+    ]
+    .into_iter()
+    .map(|s| (true, s.as_bytes().to_vec()))
+    .collect();
+    let mut all = String::from(r#"""#);
+    for code in 0xd800..=0xdfff {
+        write!(all, "\\u{code:04x},").unwrap();
+    }
+    all.push('"');
+    cases.push((true, all.into_bytes()));
+    let mut rng = XorShift64Star::new(seed);
+    for _ in 0..count {
+        let high = 0xd800 + rng.below(1024);
+        let low = 0xdc00 + rng.below(1024);
+        let other = *rng.choice(&[high, high ^ 1, low, 0xfffd, 0xe000]);
+        let mut word = String::new();
+        for _ in 0..1 + rng.below(10) {
+            let code = rng
+                .choice(&[high, low, 0x22, 0x5c, 0xd7ff, 0xe000, 0xfffd, other])
+                .to_owned();
+            write!(word, "\\u{code:04x}").unwrap();
+        }
+        let doc = format!(
+            r#"{{"\u{high:04x}":"{word}","\u{other:04X}":[{{"{word}":"\u{low:04x}\u{high:04x}"}}],"\u{high:04x}\u{low:04x}":1}}"#
+        );
+        cases.push((true, doc.into_bytes()));
+    }
+    let points = [
+        0x7bu32, 34, 0xd800, 34, 58, 34, 0xdfff, 34, 44, 34, 0xd801, 34, 58, 34, 0xd800, 0xdc00,
+        0xe000, 0xe800, 34, 125,
+    ];
+    let utf8 = b"{\"\xed\xa0\x80\":\"\xed\xbf\xbf\",\"\xed\xa0\x81\":\"\xed\xa0\x80\xed\xb0\x80\"}";
+    cases.push((false, b"\"\\ud800\\uDC01\\ud800\xed\xb0\x80\"".to_vec()));
+    cases.push((false, b"\"\xed\xa0\x80\\udc00\"".to_vec()));
+    cases.push((false, b"{\"\\ud800\":1,\"\xed\xa0\x81\":2}".to_vec()));
+    cases.push((false, utf8.to_vec()));
+    cases.push((false, [b"\xef\xbb\xbf".as_slice(), utf8].concat()));
+    for big in [false, true] {
+        for wide in [false, true] {
+            for bom in [false, true] {
+                let mut bytes = Vec::new();
+                for code in bom.then_some(0xfeff).into_iter().chain(points) {
+                    let word = if big {
+                        code.to_be_bytes()
+                    } else {
+                        code.to_le_bytes()
+                    };
+                    bytes.extend_from_slice(if wide {
+                        &word[..]
+                    } else if big {
+                        &word[2..]
+                    } else {
+                        &word[..2]
+                    });
+                }
+                cases.push((false, bytes));
+            }
+        }
+    }
+    cases
+}
+
+// CPython 3.13, Lib/json/decoder.py: def __init__(self, msg, doc, pos)
+fn error(code: &str, message: &str) -> Value {
+    Value::Array(vec![Value::string(code), Value::string(message)])
+}
+
+// CPython 3.13, Lib/json/__init__.py: def dumps(obj, **kw)
+fn answer(string: bool, bytes: &[u8]) -> Value {
+    let load = |grammar| {
+        let parsed = json_bytes::loads(bytes, grammar);
+        if string {
+            assert_eq!(
+                parsed,
+                json::loads(std::str::from_utf8(bytes).unwrap(), grammar)
+            );
+        }
+        parsed
+    };
+    let Parsed::Value(value) = load(json::LOADS) else {
+        let message = json::loads_with_message(std::str::from_utf8(bytes).unwrap()).unwrap_err();
+        let refusal = auto_unload::strict_json(bytes).unwrap_err();
+        assert_eq!(refusal.message, message);
+        return error(refusal.code, &message);
+    };
+    let unique = load(json::LOADS_UNIQUE);
+    assert_eq!(unique, load(json::LOADS_UNIQUE_FINITE));
+    let mut result = vec![if unique == Parsed::Invalid {
+        let refusal = auto_unload::strict_json(bytes).unwrap_err();
+        error(refusal.code, &refusal.message)
+    } else {
+        assert_eq!(unique, Parsed::Value(value.clone()));
+        Value::Bool(true)
+    }];
+    result.push(Value::String(eci_fast_check::digest(&value)));
+    if let Value::String(s) = &value {
+        let mut quoted = String::new();
+        json::encode_basestring_ascii(s, &mut quoted);
+        assert_eq!(quoted, json::dumps(&value, json::DUMPS_COMPACT));
+        result.push(Value::String(python_str::repr(s)));
+        result.push(match python_str::fsencode_with_message(s) {
+            Ok(os) => {
+                let mut hex = String::new();
+                for byte in os.as_bytes() {
+                    write!(hex, "{byte:02x}").unwrap();
+                }
+                Value::Array(vec![
+                    Value::String(hex),
+                    Value::String(python_str::fsdecode(&os)),
+                ])
+            }
+            Err((code, message)) => error(code, &message),
+        });
+    }
+    for style in [
+        json::DUMPS_COMPACT,
+        json::DUMPS_DEFAULT_SORTED,
+        json::DUMPS_INDENT_1,
+        json::Dumps {
+            indent: Some(2),
+            ..json::DUMPS_INDENT_1
+        },
+    ] {
+        for sort_keys in [false, true] {
+            let options = json::Dumps { sort_keys, ..style };
+            for ascii in [true, false] {
+                let text = if ascii {
+                    json::dumps(&value, options)
+                } else {
+                    json::dumps_unicode(&value, options)
+                };
+                let Parsed::Value(again) = json::loads_unicode(&text, json::LOADS) else {
+                    panic!("invalid dump");
+                };
+                let encoded = match json::text::utf8_with_message(&text) {
+                    Ok(bytes) => {
+                        Value::String(agiw_orchestrator_mcp::sha256::hexdigest(bytes.as_bytes()))
+                    }
+                    Err((code, message)) => error(code, &message),
+                };
+                let len = json::text::codepoints(&text).count();
+                result.push(Value::Array(vec![
+                    Value::String(text),
+                    Value::String(json::dumps(&again, json::DUMPS_COMPACT)),
+                    Value::integer(len as i128),
+                    encoded,
+                ]));
+            }
+        }
+    }
+    Value::Array(result)
+}
+
+#[test]
+// CPython 3.13, Lib/json/__init__.py: def loads(s, **kw) and def dumps(obj, **kw)
+fn surrogate_round_trips_match_python() {
+    python_version::require_python();
+    let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x5EED_A61F, |s| s.parse().expect("seed"));
+    let count = std::env::var("AGIW_FUZZ_CASES").map_or(1500, |s| s.parse().expect("cases"));
+    let cases = corpus(seed, count);
+    let home = urandom::mkdtemp("json-parity-");
+    let mut input = String::new();
+    for (string, bytes) in &cases {
+        input.push(if *string { 's' } else { 'b' });
+        for byte in bytes {
+            write!(input, "{byte:02x}").unwrap();
+        }
+        input.push('\n');
+    }
+    fs::write(home.join("cases"), input).unwrap();
+    let outcome = process::run(
+        &[
+            "python3".into(),
+            "-I".into(),
+            "-B".into(),
+            "-c".into(),
+            include_str!("../json_surrogates.pyfragment").into(),
+        ],
+        Some(&home),
+        &[
+            ("HOME".into(), home.to_str().unwrap().into()),
+            ("PATH".into(), std::env::var("PATH").unwrap()),
+        ],
+        Duration::from_secs(60),
+    );
+    fs::remove_dir_all(home).unwrap();
+    let process::Outcome::Exited {
+        code,
+        stdout,
+        stderr,
+    } = outcome
+    else {
+        panic!("oracle: {outcome:?}")
+    };
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stderr, "");
+    assert_eq!(stdout.lines().count(), cases.len());
+    assert!(stdout.ends_with('\n'));
+    assert!(!stdout.contains('\r'));
+    for ((string, bytes), python) in cases.iter().zip(stdout.lines()) {
+        let rust = json::dumps(&answer(*string, bytes), json::DUMPS_COMPACT);
+        assert_eq!(rust, python, "seed {seed}, input {bytes:?}");
+    }
+}

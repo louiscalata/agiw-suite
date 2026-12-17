@@ -49,75 +49,159 @@ pub fn detect_encoding(b: &[u8]) -> Encoding {
     Encoding::Utf8
 }
 
-// CPython 3.13, Objects/unicodeobject.c: PyObject *PyUnicode_DecodeUTF16Stateful(const char *s, Py_ssize_t size, const char *errors, int *byteorder, Py_ssize_t *consumed) with errors="surrogatepass"
-fn utf16(bytes: &[u8], big_endian: bool) -> Option<String> {
-    if !bytes.len().is_multiple_of(2) {
-        return None;
-    }
-    let units: Vec<u16> = bytes
-        .chunks(2)
-        .map(|pair| {
-            if big_endian {
-                u16::from_be_bytes([pair[0], pair[1]])
-            } else {
-                u16::from_le_bytes([pair[0], pair[1]])
+// CPython 3.13, Objects/unicodeobject.c: PyUnicode_DecodeUTF8Stateful(s, size, errors, consumed) with errors="surrogatepass"
+fn utf8(source: &[u8]) -> Result<String, String> {
+    let mut bytes = source;
+    let mut text = String::new();
+    loop {
+        let error = match std::str::from_utf8(bytes) {
+            Ok(rest) => {
+                text.push_str(&json::text::from_utf8(rest));
+                return Ok(text);
             }
-        })
-        .collect();
-    Some(
-        char::decode_utf16(units)
-            .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect(),
-    )
+            Err(error) => error,
+        };
+        let (valid, invalid) = bytes.split_at(error.valid_up_to());
+        text.push_str(&json::text::from_utf8(
+            std::str::from_utf8(valid).expect("valid prefix"),
+        ));
+        let [0xed, high @ 0xa0..=0xbf, low @ 0x80..=0xbf, rest @ ..] = invalid else {
+            let start = source.len() - invalid.len();
+            let (length, reason) = match error.error_len() {
+                None => (invalid.len(), "unexpected end of data"),
+                Some(n) if matches!(invalid[0], 0x80..=0xc1 | 0xf5..=0xff) => {
+                    (n, "invalid start byte")
+                }
+                Some(n) => (n, "invalid continuation byte"),
+            };
+            return Err(decode_error("utf-8", source, start, length, reason));
+        };
+        json::text::push(
+            &mut text,
+            0xd000 | (u32::from(high & 63) << 6) | u32::from(low & 63),
+        );
+        bytes = rest;
+    }
+}
+
+// CPython 3.13, Objects/unicodeobject.c: PyObject *PyUnicode_DecodeUTF16Stateful(const char *s, Py_ssize_t size, const char *errors, int *byteorder, Py_ssize_t *consumed) with errors="surrogatepass"
+fn utf16(bytes: &[u8], big_endian: bool) -> Result<String, usize> {
+    if !bytes.len().is_multiple_of(2) {
+        return Err(bytes.len() - 1);
+    }
+    let units = bytes.chunks(2).map(|pair| {
+        if big_endian {
+            u16::from_be_bytes([pair[0], pair[1]])
+        } else {
+            u16::from_le_bytes([pair[0], pair[1]])
+        }
+    });
+    let mut text = String::new();
+    for unit in char::decode_utf16(units) {
+        let code = unit.map_or_else(|e| u32::from(e.unpaired_surrogate()), u32::from);
+        json::text::push(&mut text, code);
+    }
+    Ok(text)
 }
 
 // CPython 3.13, Objects/unicodeobject.c: PyObject *PyUnicode_DecodeUTF32Stateful(const char *s, Py_ssize_t size, const char *errors, int *byteorder, Py_ssize_t *consumed) with errors="surrogatepass"
-fn utf32(bytes: &[u8], big_endian: bool) -> Option<String> {
-    if !bytes.len().is_multiple_of(4) {
-        return None;
-    }
+fn utf32(bytes: &[u8], big_endian: bool) -> Result<String, usize> {
+    let (words, tail) = bytes.as_chunks::<4>();
     let mut text = String::new();
-    for quad in bytes.chunks(4) {
-        let array = [quad[0], quad[1], quad[2], quad[3]];
+    for (index, &word) in words.iter().enumerate() {
         let code = if big_endian {
-            u32::from_be_bytes(array)
+            u32::from_be_bytes(word)
         } else {
-            u32::from_le_bytes(array)
+            u32::from_le_bytes(word)
         };
-        match char::from_u32(code) {
-            Some(c) => text.push(c),
-            None if (0xD800..0xE000).contains(&code) => text.push(char::REPLACEMENT_CHARACTER),
-            None => return None,
+        if code > 0x10ffff {
+            return Err(index * 4);
         }
+        json::text::push(&mut text, code);
     }
-    Some(text)
+    if !tail.is_empty() {
+        return Err(bytes.len() - tail.len());
+    }
+    Ok(text)
 }
 
 // CPython 3.13, Lib/json/__init__.py: def loads(s, ...) with bytes input
-pub(crate) fn decode(bytes: &[u8]) -> Option<String> {
-    match detect_encoding(bytes) {
-        Encoding::Utf8 => String::from_utf8(bytes.to_vec()).ok(),
-        Encoding::Utf8Sig => String::from_utf8(bytes[3..].to_vec()).ok(),
-        Encoding::Utf16 => utf16(&bytes[2..], bytes[0] == 0xFE),
-        Encoding::Utf16Be => utf16(bytes, true),
-        Encoding::Utf16Le => utf16(bytes, false),
-        Encoding::Utf32 => utf32(&bytes[4..], bytes[0] == 0),
-        Encoding::Utf32Be => utf32(bytes, true),
-        Encoding::Utf32Le => utf32(bytes, false),
-    }
+pub(crate) fn decode_unicode(bytes: &[u8]) -> Result<String, String> {
+    let (width, big_endian, offset) = match detect_encoding(bytes) {
+        Encoding::Utf8 => return utf8(bytes),
+        Encoding::Utf8Sig => return utf8(&bytes[3..]),
+        Encoding::Utf16 => (2, bytes[0] == 0xfe, 2),
+        Encoding::Utf16Be => (2, true, 0),
+        Encoding::Utf16Le => (2, false, 0),
+        Encoding::Utf32 => (4, bytes[0] == 0, 4),
+        Encoding::Utf32Be => (4, true, 0),
+        Encoding::Utf32Le => (4, false, 0),
+    };
+    let data = &bytes[offset..];
+    let text = if width == 2 {
+        utf16(data, big_endian)
+    } else {
+        utf32(data, big_endian)
+    };
+    text.map_err(|position| {
+        let codec = format!("utf-{}-{}", width * 8, if big_endian { "be" } else { "le" });
+        let length = (data.len() - position).min(width);
+        let reason = if length == width {
+            "code point not in range(0x110000)"
+        } else {
+            "truncated data"
+        };
+        decode_error(&codec, bytes, offset + position, length, reason)
+    })
+}
+
+// CPython 3.13, Objects/exceptions.c: static PyObject * UnicodeDecodeError_str(PyObject *self)
+fn decode_error(codec: &str, bytes: &[u8], start: usize, length: usize, reason: &str) -> String {
+    let place = if length == 1 {
+        format!("byte 0x{:02x} in position {start}", bytes[start])
+    } else {
+        format!("bytes in position {start}-{}", start + length - 1)
+    };
+    format!("'{codec}' codec can't decode {place}: {reason}")
+}
+
+// CPython 3.13, Lib/json/__init__.py: def loads(s, ...) with bytes input
+pub(crate) fn decode_with_message(
+    bytes: &[u8],
+    grammar: Grammar,
+) -> Result<json::Value, (&'static str, String)> {
+    let text = decode_unicode(bytes).map_err(|message| ("UNICODEDECODEERROR", message))?;
+    json::decode_with_message(&text, grammar, true)
+}
+
+// CPython 3.13, Lib/json/__init__.py: def loads(s, ...) with bytes input
+pub(crate) fn decode(bytes: &[u8], grammar: Grammar) -> Result<json::Value, &'static str> {
+    let text = decode_unicode(bytes).map_err(|_| "UNICODEDECODEERROR")?;
+    json::decode_text(&text, grammar)
 }
 
 // CPython 3.13, Lib/json/__init__.py: def loads(s, ...) with bytes input
 pub fn loads(bytes: &[u8], grammar: Grammar) -> Parsed {
-    match decode(bytes) {
-        Some(text) => json::loads(&text, grammar),
-        None => Parsed::Invalid,
+    match decode(bytes, grammar) {
+        Err("UNICODEDECODEERROR") => Parsed::Invalid,
+        result => json::parsed(result),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    // CPython 3.13, Lib/json/__init__.py: def loads(s, *, object_pairs_hook=None, **kw)
+    fn surrogatepass_keys_match_escaped_keys() {
+        let bytes = b"{\"\\ud800\":1,\"\xed\xa0\x80\":2}";
+        assert_eq!(loads(bytes, json::LOADS_UNIQUE), Parsed::Invalid);
+        assert_eq!(
+            loads(bytes, json::LOADS),
+            json::loads(r#"{"\ud800":2}"#, json::LOADS)
+        );
+    }
 
     #[test]
     // CPython 3.13, Lib/json/__init__.py: def detect_encoding(b)

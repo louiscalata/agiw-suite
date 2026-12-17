@@ -14,7 +14,9 @@ pub fn fast_record_id(row: &Value) -> Value {
 
 // eci_tuning.py: def rejection_reason(error)
 fn short_reason(reason: &str) -> bool {
-    !reason.is_empty() && reason.chars().count() <= 200 && !reason.chars().any(|c| c < ' ')
+    !reason.is_empty()
+        && json::text::codepoints(reason).count() <= 200
+        && !reason.chars().any(|c| c < ' ')
 }
 
 // eci_tuning.py: def rejection_reason(error)

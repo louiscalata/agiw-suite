@@ -315,6 +315,7 @@ pub fn script_fields(data: &Value) -> Result<Value, PoolRefused> {
         Some(Value::String(text)) if !strip(text).is_empty() => text.clone(),
         _ => return Err(invalid),
     };
+    json::text::utf8(&text).map_err(|_| invalid)?;
     let served = token(either(data, "model", "model_served"), "_.:-", 255)?;
     let response_id = token(either(data, "response_id", "id"), "_.:-", 255)?;
     if [&served, &response_id, &text]

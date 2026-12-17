@@ -564,19 +564,11 @@ pub fn identity(body: &str) -> Outcome<String> {
     let Text(id) = get(item, "id") else {
         return Err(value_error("identity"));
     };
-    if strip(id).is_empty() || id.chars().count() > 1024 || !id.chars().all(isprintable) {
+    if strip(id).is_empty()
+        || json::text::codepoints(id).count() > 1024
+        || !json::text::codepoints(id).all(|code| char::from_u32(code).is_some_and(isprintable))
+    {
         return Err(value_error("identity"));
-    }
-    if id.contains(char::REPLACEMENT_CHARACTER) {
-        let mut invalid = false;
-        let mut observe = |decoded: &str, lone: &[(usize, u32)]| {
-            invalid |= decoded == id && !lone.is_empty();
-        };
-        json::decode_with_replacements(body, json::LOADS_UNIQUE_FINITE, Some(&mut observe))
-            .expect("validated JSON");
-        if invalid {
-            return Err(value_error("identity"));
-        }
     }
     Ok(id.clone())
 }

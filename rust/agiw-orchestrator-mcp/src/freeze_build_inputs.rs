@@ -1,7 +1,7 @@
 use crate::inference_stats::type_name;
 use crate::json::{self, Value};
 use crate::mem_guard_common::{filename, os_error};
-use crate::python_str::{fsdecode, utf8_decode};
+use crate::python_str::fsdecode;
 use agiw_posix_sys::{listdir::listdir, openat_read, O_DIRECTORY, O_NOFOLLOW};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -43,70 +43,13 @@ fn open(parent: &File, name: &OsStr, directory: bool) -> Outcome<File> {
 }
 
 // freeze_build_inputs.py: def freeze_inputs(source_fd, destination, inputs)
-fn decoding_failure(raw: &[u8]) -> Refusal {
-    use crate::json_bytes::Encoding::*;
-    let (unit, big) = match crate::json_bytes::detect_encoding(raw) {
-        Utf8 | Utf8Sig => {
-            let bytes = raw.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(raw);
-            return refusal("UNICODEDECODEERROR", utf8_decode(bytes).expect_err("UTF-8"));
-        }
-        Utf16 => (2, raw[0] == 0xfe),
-        Utf16Be => (2, true),
-        Utf16Le => (2, false),
-        Utf32 => (4, raw[0] == 0),
-        Utf32Be => (4, true),
-        Utf32Le => (4, false),
-    };
-    let encoding = format!("utf-{}-{}", unit * 8, if big { "be" } else { "le" });
-    let invalid = (unit == 4)
-        .then(|| {
-            raw.as_chunks::<4>().0.iter().position(|&word| {
-                let code = if big {
-                    u32::from_be_bytes(word)
-                } else {
-                    u32::from_le_bytes(word)
-                };
-                code > 0x10ffff
-            })
-        })
-        .flatten();
-    let (start, end, reason) = if let Some(i) = invalid {
-        (i * 4, i * 4 + 3, "code point not in range(0x110000)")
-    } else {
-        (
-            raw.len() - raw.len() % unit,
-            raw.len() - 1,
-            "truncated data",
-        )
-    };
-    let location = if start == end {
-        format!("byte 0x{:02x} in position {start}", raw[start])
-    } else {
-        format!("bytes in position {start}-{end}")
-    };
-    refusal(
-        "UNICODEDECODEERROR",
-        format!("'{encoding}' codec can't decode {location}: {reason}"),
-    )
-}
-
-// freeze_build_inputs.py: def freeze_inputs(source_fd, destination, inputs)
-fn manifest_files(mut file: &File) -> Outcome<HashSet<OsString>> {
+fn manifest_files(mut file: &File) -> Outcome<HashSet<String>> {
     let mut raw = Vec::new();
     file.read_to_end(&mut raw)
         .map_err(|e| file_error(e, None))?;
     file.rewind().map_err(|e| file_error(e, None))?;
-    let text = crate::json_bytes::decode(&raw).ok_or_else(|| decoding_failure(&raw))?;
-    let manifest = json::loads_with_message(&text).map_err(|message| {
-        let code = if message.starts_with("Exceeds the limit") {
-            "VALUEERROR"
-        } else if message.starts_with("maximum recursion") {
-            "RECURSIONERROR"
-        } else {
-            "JSONDECODEERROR"
-        };
-        refusal(code, message)
-    })?;
+    let manifest = crate::json_bytes::decode_with_message(&raw, json::LOADS)
+        .map_err(|(code, message)| refusal(code, message))?;
     let files = match &manifest {
         Value::Object(_) => manifest
             .get("files")
@@ -130,9 +73,9 @@ fn manifest_files(mut file: &File) -> Outcome<HashSet<OsString>> {
             ))
         }
     };
-    let mut expected = HashSet::from([OsString::from("vendor/nisi/manifest.json")]);
+    let mut expected = HashSet::from([String::from("vendor/nisi/manifest.json")]);
     let mut add = |name: &str| {
-        expected.insert(OsString::from(format!("vendor/nisi/package/{name}")));
+        expected.insert(format!("vendor/nisi/package/{name}"));
     };
     match files {
         Value::Object(pairs) => {
@@ -155,8 +98,8 @@ fn manifest_files(mut file: &File) -> Outcome<HashSet<OsString>> {
             }
         }
         Value::String(chars) => {
-            for c in chars.chars() {
-                add(&c.to_string());
+            for c in json::text::characters(chars) {
+                add(&c);
             }
         }
         _ => {
@@ -250,20 +193,21 @@ impl Retained {
         let parents: HashSet<_> = expected
             .iter()
             .flat_map(|name| Path::new(name).ancestors().skip(1))
-            .map(Path::as_os_str)
-            .filter(|p| p.as_bytes().starts_with(b"vendor/nisi"))
+            .map(|p| p.to_str().expect("manifest text"))
+            .filter(|p| p.starts_with("vendor/nisi"))
+            .map(str::to_owned)
             .collect();
         let files: HashSet<_> = self
             .indices
             .keys()
             .filter(|name| name.as_bytes().starts_with(b"vendor/nisi/"))
-            .cloned()
+            .map(|name| fsdecode(name))
             .collect();
         let dirs: HashSet<_> = self
             .directories
             .keys()
             .filter(|name| name.as_bytes().starts_with(b"vendor/nisi"))
-            .map(OsString::as_os_str)
+            .map(|name| fsdecode(name))
             .collect();
         if files != expected || dirs != parents {
             return Err(refusal("VALUEERROR", "Nisi payload file set mismatch"));

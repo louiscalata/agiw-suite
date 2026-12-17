@@ -145,6 +145,8 @@ fn manifest_and_descriptor_identity() {
     for manifest in [
         r#"{"files":["a"]}"#,
         r#"{"files":{"a":{}}}"#,
+        r#"{"files":["\ud800"]}"#,
+        r#"{"files":"\udcff"}"#,
         r#"{"files":[]}"#,
         r#"{"files":[1]}"#,
         r#"{"files":true}"#,
@@ -155,16 +157,28 @@ fn manifest_and_descriptor_identity() {
         fs::write(dir.join("manifest.json"), manifest).unwrap();
         check(&mut oracle, &["vendor/nisi"], false, false);
     }
-    for malformed in [
-        b"{\x00abc".as_slice(),
+    for raw in [
+        b"{\"files\":[\"a\"],\"extra\":\"\xed\xa0\x80\"}".as_slice(),
+        b"{\"files\":[\"\xed\xbf\xbf\",]}",
+        b"{\x00abc",
         b"\xff\xfe\x00",
         b"{\x00\x00\x00abc",
         b"\0\0\0{\x01\x02\x03\x04",
         b"\xef\xbb\xbf\xff",
     ] {
-        fs::write(dir.join("manifest.json"), malformed).unwrap();
+        fs::write(dir.join("manifest.json"), raw).unwrap();
         check(&mut oracle, &["vendor/nisi"], false, false);
     }
+    let literal = dir.join("package/π");
+    fs::write(&literal, b"literal").unwrap();
+    for manifest in [
+        r#"{"files":["a","\udccf\udc80"]}"#,
+        r#"{"files":["a","π"]}"#,
+    ] {
+        fs::write(dir.join("manifest.json"), manifest).unwrap();
+        check(&mut oracle, &["vendor/nisi"], false, false);
+    }
+    fs::remove_file(literal).unwrap();
     let retained = Retained::retain(&File::open(&root).unwrap(), &["vendor/nisi/package"]).unwrap();
     fs::rename(&dir, root.join("moved")).unwrap();
     let dest = oracle.home.join("copy");

@@ -137,78 +137,22 @@ pub fn canonical(obj: &Value) -> Vec<u8> {
 }
 
 // peer_link.py: def strict_json(raw)
-fn decoding_error(raw: &[u8]) -> Error {
-    use json_bytes::Encoding::*;
-    let (width, big) = match json_bytes::detect_encoding(raw) {
-        Utf8 | Utf8Sig => {
-            let data = raw.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(raw);
-            return Error::new(
-                "UNICODEDECODEERROR",
-                python_str::utf8_decode(data).expect_err("invalid UTF-8"),
-            );
-        }
-        Utf16 => (2, raw[0] == 0xfe),
-        Utf16Le => (2, false),
-        Utf16Be => (2, true),
-        Utf32 => (4, raw[0] == 0),
-        Utf32Le => (4, false),
-        Utf32Be => (4, true),
-    };
-    let codec = format!("utf-{}-{}", 8 * width, if big { "be" } else { "le" });
-    let mut at = raw.len() / width * width;
-    let mut end = raw.len();
-    let mut reason = "truncated data";
-    if width == 4 {
-        for (i, chunk) in raw.as_chunks::<4>().0.iter().enumerate() {
-            let cp = if big {
-                u32::from_be_bytes(*chunk)
-            } else {
-                u32::from_le_bytes(*chunk)
-            };
-            if cp > 0x10ffff {
-                at = i * 4;
-                end = at + 4;
-                reason = "code point not in range(0x110000)";
-                break;
-            }
-        }
+fn json_error((code, message): (&'static str, String)) -> Error {
+    match code {
+        "OBJECT_PAIRS_HOOK" => Error::value("duplicate key"),
+        "PARSE_CONSTANT" => Error::value(format!("non-finite number {message}")),
+        _ => Error::new(code, message),
     }
-    let where_ = if end == at + 1 {
-        format!("byte 0x{:02x} in position {at}", raw[at])
-    } else {
-        format!("bytes in position {at}-{}", end - 1)
-    };
-    Error::new(
-        "UNICODEDECODEERROR",
-        format!("'{codec}' codec can't decode {where_}: {reason}"),
-    )
 }
 
 // peer_link.py: def strict_json(raw)
 pub fn strict_json(raw: &[u8]) -> Result<Value, Error> {
-    let text = json_bytes::decode(raw).ok_or_else(|| decoding_error(raw))?;
-    strict_json_text(&text)
+    json_bytes::decode_with_message(raw, json::LOADS_UNIQUE_FINITE).map_err(json_error)
 }
 
 // peer_link.py: def strict_json(raw)
 pub fn strict_json_text(text: &str) -> Result<Value, Error> {
-    json::decode_journal(text).map_err(|code| match code {
-        "OBJECT_PAIRS_HOOK" => Error::value("duplicate key"),
-        "PARSE_CONSTANT" => {
-            let (_, _, at) =
-                json::decode_at(text, json::LOADS_UNIQUE_FINITE).expect_err("nonfinite constant");
-            let tail: String = text.chars().skip(at).take(9).collect();
-            let name = ["NaN", "Infinity", "-Infinity"]
-                .into_iter()
-                .find(|v| tail.starts_with(v))
-                .expect("JSON constant");
-            Error::value(format!("non-finite number {name}"))
-        }
-        _ => Error::new(
-            code,
-            json::loads_with_message(text).expect_err("JSON refusal"),
-        ),
-    })
+    json::decode_with_message(text, json::LOADS_UNIQUE_FINITE, false).map_err(json_error)
 }
 
 // peer_link.py: def lan_source(address, allow_loopback=False)

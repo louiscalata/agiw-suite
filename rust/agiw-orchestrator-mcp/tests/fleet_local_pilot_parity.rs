@@ -235,14 +235,19 @@ fn probes() {
     let mut cases = vec![];
     let mut expected = vec![];
     let s = V::string;
-    for i in 0..16 + n {
-        let r = if i < 16 {
+    for i in 0..17 + n {
+        let r = if i < 17 {
             i
         } else {
             l18::next(&mut seed) as usize % 16
         };
+        let id = match r {
+            1 => s("other"),
+            16 => json::loads_with_message(&format!(r#""{}\ud800""#, "x".repeat(199))).unwrap(),
+            _ => s("demo"),
+        };
         let model = V::object(vec![
-            ("id", s(if r == 1 { "other" } else { "demo" })),
+            ("id", id),
             ("state", s(if r == 2 { "idle" } else { "loaded" })),
             (
                 "loaded_context_length",
@@ -292,6 +297,7 @@ fn probes() {
         let payload = match r {
             0 => "x".repeat(65537),
             1 => "{".into(),
+            16 => r#"{"\ud800":"\udfff","id":"\udc80"}"#.into(),
             _ => "{}".into(),
         };
         let get = result(

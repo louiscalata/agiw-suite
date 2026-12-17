@@ -1324,10 +1324,8 @@ pub fn post(
     }) {
         Reply::Success(raw) => {
             let bytes = &raw[..raw.len().min(8 * 1024 * 1024)];
-            let t = json_bytes::decode(bytes).ok_or_else(|| {
-                Refused::input("UNICODEDECODEERROR", utf8_decode(bytes).unwrap_err())
-            })?;
-            parse(&t)
+            json_bytes::decode_with_message(bytes, json::LOADS)
+                .map_err(|(code, message)| Refused::input(code, message))
         }
         Reply::Http(status, raw) => {
             let parsed = match json_bytes::loads(&raw[..raw.len().min(65536)], json::LOADS) {

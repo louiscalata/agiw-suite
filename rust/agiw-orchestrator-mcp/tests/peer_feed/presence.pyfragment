@@ -16,6 +16,9 @@ def run(case):
             if record is None:
                 continue
             kind, body = record
+            if kind == "bytes":
+                (parent / "Info.plist").write_bytes(bytes(body))
+                continue
             raw = body.encode() if kind == "raw" else plistlib.dumps(
                 {"nested": {"CFBundleShortVersionString": "wrong"}, "CFBundleShortVersionString": body},
                 fmt=plistlib.FMT_BINARY if kind == "bin" else plistlib.FMT_XML,

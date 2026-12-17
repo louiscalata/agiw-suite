@@ -1,9 +1,9 @@
 use crate::argparse::{ArgumentParser, Parsed};
 use crate::bundle_nisi;
 use crate::json::{self, Value};
-use crate::json_bytes::{self, Encoding};
+use crate::json_bytes;
 use crate::py_int::PyInt;
-use crate::python_str::{decimal_value, int_digits, repr, utf8_decode};
+use crate::python_str::{decimal_value, int_digits, repr};
 use crate::sha256::hexdigest;
 use crate::url_split::{self, SplitResult};
 use std::collections::BTreeMap;
@@ -164,69 +164,20 @@ pub fn object_pairs(pairs: Vec<(String, Value)>) -> Result<Value, Error> {
 }
 
 // nisi_release_pin.py: def _manifest_document(data)
-fn unicode_error(data: &[u8]) -> Error {
-    let encoding = json_bytes::detect_encoding(data);
-    let (width, offset, big) = match encoding {
-        Encoding::Utf8 | Encoding::Utf8Sig => {
-            let start = if encoding == Encoding::Utf8Sig { 3 } else { 0 };
-            let message = utf8_decode(&data[start..]).expect_err("invalid UTF-8");
-            return Error {
-                code: "UNICODEDECODEERROR",
-                message,
-                relation: None,
-            };
-        }
-        Encoding::Utf16 => (2, 2, data[0] == 0xfe),
-        Encoding::Utf16Be => (2, 0, true),
-        Encoding::Utf16Le => (2, 0, false),
-        Encoding::Utf32 => (4, 4, data[0] == 0),
-        Encoding::Utf32Be => (4, 0, true),
-        Encoding::Utf32Le => (4, 0, false),
-    };
-    let name = format!("utf-{}-{}", width * 8, if big { "be" } else { "le" });
-    let bytes = &data[offset..];
-    let mut at = bytes.len() / width * width;
-    let mut reason = "truncated data";
-    if width == 4 {
-        for (index, &word) in bytes.as_chunks::<4>().0.iter().enumerate() {
-            let n = if big {
-                u32::from_be_bytes(word)
-            } else {
-                u32::from_le_bytes(word)
-            };
-            if n > 0x10ffff {
-                at = index * 4;
-                reason = "code point not in range(0x110000)";
-                break;
-            }
-        }
-    }
-    let at = at + offset;
-    let end = (at + width).min(data.len()) - 1;
-    let part = if at == end {
-        format!("byte 0x{:02x} in position {at}", data[at])
-    } else {
-        format!("bytes in position {at}-{end}")
-    };
-    Error {
-        code: "UNICODEDECODEERROR",
-        message: format!("'{name}' codec can't decode {part}: {reason}"),
-        relation: None,
-    }
-}
-
-// nisi_release_pin.py: def _manifest_document(data)
 pub fn manifest_document(data: &[u8]) -> Result<Value, Error> {
-    let text = json_bytes::decode(data).ok_or_else(|| unicode_error(data))?;
-    match json::decode(&text, json::LOADS_UNIQUE) {
+    match json_bytes::decode_with_message(data, json::LOADS_UNIQUE) {
         Ok(doc @ Value::Object(_)) => Ok(doc),
         Ok(_) => Err(Error::value("Nisi manifest is not a JSON object")),
-        Err("OBJECT_PAIRS_HOOK") => Err(Error::value("Duplicate JSON key in Nisi manifest")),
-        Err("JSONDECODEERROR") => Err(Error::value("Nisi manifest is not JSON")),
-        Err("VALUEERROR") => Err(Error::value(
-            json::loads_with_message(&text).expect_err("invalid number"),
-        )),
-        Err(code) => panic!("Unexpected manifest error {code}"),
+        Err(("OBJECT_PAIRS_HOOK", _)) => Err(Error::value("Duplicate JSON key in Nisi manifest")),
+        Err(("JSONDECODEERROR", _)) => Err(Error::value("Nisi manifest is not JSON")),
+        Err((code @ ("UNICODEDECODEERROR" | "VALUEERROR" | "RECURSIONERROR"), message)) => {
+            Err(Error {
+                code,
+                message,
+                relation: None,
+            })
+        }
+        Err((code, _)) => panic!("Unexpected manifest error {code}"),
     }
 }
 

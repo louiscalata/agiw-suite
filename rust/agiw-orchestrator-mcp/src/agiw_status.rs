@@ -113,8 +113,8 @@ fn finite_literals(valid_json: &str) -> bool {
 
 // agiw_status.py: def _json(raw)
 pub fn parse_json(raw: &[u8]) -> Outcome<Value> {
-    let decoded = json_bytes::decode(raw).ok_or(NON_JSON)?;
-    let json::Parsed::Value(data) = json::loads(
+    let decoded = json_bytes::decode_unicode(raw).map_err(|_| NON_JSON)?;
+    let json::Parsed::Value(data) = json::loads_unicode(
         &decoded,
         json::Grammar {
             constants: false,

@@ -2,7 +2,7 @@ pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::agiw_status::{self as status, Outcome};
 use agiw_orchestrator_mcp::eci_fast_check::values::{num, s};
-use agiw_orchestrator_mcp::json::Value;
+use agiw_orchestrator_mcp::json::{text, Value};
 use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -71,6 +71,10 @@ fn json() {
         "null",
         "1e400",
         r#"{"n":1e999,"n":0}"#,
+        r#"{"\ud800":"\udfff"}"#,
+        r#"{"\ud800":1e999,"\ud800":0}"#,
+        r#"{"\ud800":1,"\ud800":2}"#,
+        "\"\u{d7ff}\u{10f800}\"",
         r#"{"n":"1e999","n":0}"#,
         "NaN",
         "[-Infinity]",
@@ -95,7 +99,7 @@ fn json() {
     for raw in cases {
         compare(
             &mut oracle,
-            vec![s("json"), s(&raw)],
+            vec![s("json"), s(&text::from_utf8(&raw))],
             status::parse_json(raw.as_bytes()),
         );
     }

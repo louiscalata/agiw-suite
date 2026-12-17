@@ -178,6 +178,9 @@ fn identity() {
         r#"{"data":[{"id":"\ud800"}]}"#,
         r#"{"data":[{"id":"\ufffd"}]}"#,
         r#"{"data":[{"id":"\ud83d\ude00"}]}"#,
+        r#"{"data":[{"id":"\ufffd","other":"\ud800"}]}"#,
+        r#"{"data":[{"id":"\udcff","other":"\ufffd"}]}"#,
+        r#"{"data":[{"id":"ok","\ud800":1,"\ufffd":2}]}"#,
     ]
     .into_iter()
     .map(str::to_owned)

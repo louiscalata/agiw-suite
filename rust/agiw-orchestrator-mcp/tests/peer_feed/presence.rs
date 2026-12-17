@@ -129,6 +129,19 @@ fn bundle_versions() {
     let xml = |v| Array(vec![Value::string("xml"), v]);
     let bin = |v| Array(vec![Value::string("bin"), v]);
     let raw = |s| Array(vec![Value::string("raw"), Value::string(s)]);
+    let utf16 = |unit| {
+        let bytes = "\u{feff}<plist><dict><key>other</key><string>"
+            .encode_utf16()
+            .chain([unit])
+            .chain(
+                "</string><key>CFBundleShortVersionString</key><string>3</string></dict></plist>"
+                    .encode_utf16(),
+            )
+            .flat_map(u16::to_le_bytes)
+            .map(|b| Value::integer(i128::from(b)))
+            .collect();
+        Array(vec![Value::string("bytes"), Array(bytes)])
+    };
     let fixtures = [
         [Null, Null],
         [xml(Value::string("1.2.3")), Null],
@@ -142,6 +155,9 @@ fn bundle_versions() {
         [bin(Value::string("é")), xml(Value::string("1.2"))],
         [raw("<plist><dict><key>CFBundleShortVersionString</key><string>1"), Null],
         [raw("<plist><dict><key>CFBundleShortVersionString</key><string>1&#46;0</string></dict></plist>"), Null],
+        [utf16(0x00e9), Null],
+        [utf16(0xd800), xml(Value::string("2"))],
+        [raw("\u{feff}<plist><dict><key>CFBundleShortVersionString</key><string>3</string></dict></plist>"), Null],
         [raw("bplist00"), Null],
         [raw(&"A".repeat(MAX_FILE+1)), Null],
     ];

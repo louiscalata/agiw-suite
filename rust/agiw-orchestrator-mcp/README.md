@@ -48,6 +48,12 @@ cargo kani --lib
 
 `AGIW_FUZZ_SEED` and `AGIW_FUZZ_CASES` change the corpus. Kani harnesses (`#[cfg(kani)]`) cover `civil_from_days`, `decimal_value`, `compare_digest` and JSON loading of short inputs.
 
+## JSON strings
+
+`json::loads` accepts ordinary Rust text. Use `json_bytes::loads` for encoded JSON bytes. Keys and string values keep their `String` type. To preserve Python code point order, a lone surrogate uses U+D7FF followed by U+10F800 through U+10FFFF. A literal U+D7FF before U+10F7FF or higher is quoted with U+10F7FF. Use `json::text::from_utf8` when constructing keys or values from arbitrary Rust text or passing it directly to `json::encode_basestring_ascii`. Iterate with `json::text::codepoints`.
+
+`json::dumps` produces ASCII escapes. `json::dumps_unicode` returns the same internal string representation as a parsed value for `ensure_ascii=False`. Use `json::loads_unicode` to parse that representation, `json::text::utf8` to produce strict UTF-8 or return `UNICODEENCODEERROR`, and `python_str::fsencode` for Unix filename bytes with surrogateescape.
+
 ## Differences from the Python server
 
 - A worker with `allow_lan: true` and a non-loopback URL is probed at the `hostname` and `port` that `urlsplit` gives, with the netloc as the `Host` header. Python's `urllib.request` re-parses the raw URL; the two agree for plain `http://host:port` values, which is all the parity suite checks in LAN mode.
@@ -58,9 +64,8 @@ cargo kani --lib
 - Failures abort the process. Python's named wire codes are kept (every refusal code, `INBOX_FULL`, `RESULT_UNREADABLE`, `QUEUE_COLLISION`, `BUDGET_UNAVAILABLE`, `TIMEOUT`, and for `gh` `FILENOTFOUNDERROR`, `PERMISSIONERROR`, `TIMEOUTEXPIRED`, `RUNTIMEERROR`). Other failures that Python's catch-all turned into a code, such as an unexpected I/O error, abort instead. In HTTP mode one abort stops the whole server; Python's threaded server keeps serving.
 - No per-request log line on stderr.
 - Temp cleanup ports `shutil.rmtree` with path-based calls instead of `dir_fd`. The results match; only protection against a symlink swapped in during the walk differs.
-- `task_result` without an id aborts on a file name in `inbox/` or `results/` that is not UTF-8. Python lists it with surrogate escapes.
 - HTTP errors raised while parsing the request line or headers (400, 414, 431, 501, 505) have the standard reason phrase and no HTML body, and the `Server` header has no Python version. HTTP/0.9 requests (`GET /path` with no version) are answered like Python: the body only, with no status line.
-- A JSON `\uD800`-style lone surrogate becomes U+FFFD. The nesting limit is fixed at 9,998 levels.
+- The JSON nesting limit is fixed at 9,998 levels.
 - The command line is parsed by a port of `argparse` for this parser, including abbreviations such as `--std`. Help and usage wrap at `COLUMNS`, or at 80 columns when it is unset; Python also asks the terminal for its width. Arguments that are not UTF-8 abort. An out-of-range `--port` in HTTP mode aborts where Python exits 1 with a traceback.
 - `shutil.which` is approximated with execute mode bits, `gettempdir` takes `TMPDIR`, `TEMP` or `TMP` when it is a directory and otherwise `/tmp`, and `~` expands from `HOME` only.
 - `str.isspace`, `str.isalnum` and `\d` use tables generated from Unicode 15.1 (Python 3.13); lowercasing uses Rust's Unicode version.

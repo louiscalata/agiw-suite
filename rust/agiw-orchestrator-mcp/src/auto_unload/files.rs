@@ -56,59 +56,27 @@ impl Config {
     }
 }
 
-type StringOrigins = HashMap<String, Vec<(usize, u32)>>;
-
-struct Decoded {
-    value: Value,
-    origins: StringOrigins,
-    collision: bool,
-}
-
 // auto_unload.py: def _strict_json(raw)
 pub fn strict_json(raw: &[u8]) -> Result<Value, Error> {
-    let decoded = decode_strict(raw)?;
-    if decoded.collision {
-        return Err(Error::invalid("distinct JSON strings decode identically"));
-    }
-    Ok(decoded.value)
-}
-
-// auto_unload.py: def _strict_json(raw)
-fn decode_strict(raw: &[u8]) -> Result<Decoded, Error> {
     let text = python_str::utf8_decode(raw).map_err(|message| Error {
         code: "UNICODEDECODEERROR",
         message,
     })?;
-    let mut origins = HashMap::new();
-    let mut collision = false;
-    let mut observe = |decoded: &str, lone: &[(usize, u32)]| {
-        let previous = origins
-            .entry(decoded.to_owned())
-            .or_insert_with(|| lone.to_vec());
-        collision |= previous != lone;
-    };
-    let value =
-        json::decode_with_replacements(&text, json::LOADS_UNIQUE_FINITE, Some(&mut observe))
-            .map_err(|(code, reason, at)| {
-                if code == "OBJECT_PAIRS_HOOK" {
-                    return Error::invalid("duplicate key");
-                }
-                if code == "JSONDECODEERROR" && reason == "Expecting value" {
-                    let rest: String = text.chars().skip(at).take(9).collect();
-                    if ["NaN", "Infinity", "-Infinity"]
-                        .iter()
-                        .any(|name| rest.starts_with(name))
-                    {
-                        return Error::invalid("non-finite number");
-                    }
-                }
-                let message = json::loads_with_message(&text).expect_err("JSON decoding failed");
-                Error { code, message }
-            })?;
-    Ok(Decoded {
-        value,
-        origins,
-        collision,
+    json::decode_at(&text, json::LOADS_UNIQUE_FINITE).map_err(|(code, reason, at)| {
+        if code == "OBJECT_PAIRS_HOOK" {
+            return Error::invalid("duplicate key");
+        }
+        if code == "JSONDECODEERROR" && reason == "Expecting value" {
+            let rest: String = text.chars().skip(at).take(9).collect();
+            if ["NaN", "Infinity", "-Infinity"]
+                .iter()
+                .any(|name| rest.starts_with(name))
+            {
+                return Error::invalid("non-finite number");
+            }
+        }
+        let message = json::loads_with_message(&text).expect_err("JSON decoding failed");
+        Error { code, message }
     })
 }
 
@@ -125,7 +93,7 @@ pub fn validate_config(value: &Value) -> Result<Config, Error> {
     {
         return Err(Error::invalid(format!(
             "unknown key {}",
-            python_str::repr(&key.chars().take(40).collect::<String>())
+            python_str::repr(&json::text::take(key, 40))
         )));
     }
     let mut config = Config::default();
@@ -578,17 +546,15 @@ impl AutoUnloader {
         let mono = (self.options.clock)()?;
         let wall = (self.options.now)()?;
         let mut engine = self.engine.lock().expect("unloader");
-        let mut seen = StringOrigins::new();
         for line in data.split(|b| *b == b'\n').skip(skip) {
             if line.trim_ascii().is_empty() {
                 continue;
             }
-            let decoded = match decode_strict(line) {
-                Ok(decoded) => decoded,
+            let row = match strict_json(line) {
+                Ok(row) => row,
                 Err(e) if e.code == "RECURSIONERROR" => return Err(e),
                 Err(_) => continue,
             };
-            let row = decoded.value;
             if !valid_journal_row(&row)? {
                 continue;
             }
@@ -610,15 +576,7 @@ impl AutoUnloader {
                         .or_insert(at);
                 }
             }
-            if !decoded.collision
-                && decoded
-                    .origins
-                    .iter()
-                    .all(|(key, origin)| seen.get(key).is_none_or(|previous| previous == origin))
-            {
-                seen.extend(decoded.origins);
-                engine.remember(row);
-            }
+            engine.remember(row);
         }
         engine.attempts.make_contiguous().sort_by(f64::total_cmp);
         Ok(())

@@ -177,7 +177,7 @@ pub(crate) fn fromisoformat(s: &str) -> Option<(i64, Option<i64>)> {
     if tail.is_empty() {
         return Some((midnight, None));
     }
-    let time = &tail[tail.chars().next()?.len_utf8()..];
+    let (_, time) = crate::json::text::split_first(tail)?;
     let (clock, offset) = match time.find(['+', '-']) {
         Some(i) => {
             let sign = if time.as_bytes()[i] == b'-' { -1 } else { 1 };
@@ -281,7 +281,7 @@ pub fn normalize_claude_subagent_hook(
     let agent = id("agent_id")?;
     let kind = match payload.get("agent_type") {
         None => "",
-        Some(Value::String(s)) if s.chars().count() <= 80 => s,
+        Some(Value::String(s)) if json::text::codepoints(s).count() <= 80 => s,
         _ => return Err(INVALID),
     };
     let (wall, Some(zone)) = fromisoformat(observed_at).ok_or(INVALID)? else {
@@ -345,7 +345,7 @@ fn event_time(record: &Value) -> Option<f64> {
         || !matches!(text(record.get("event")?)?, "start" | "terminal")
         || !subagent_id(text(record.get("ownerSessionId")?)?)
         || !subagent_id(text(record.get("agentId")?)?)
-        || text(record.get("agentType")?)?.chars().count() > 80
+        || json::text::codepoints(text(record.get("agentType")?)?).count() > 80
     {
         return None;
     }
@@ -527,8 +527,7 @@ fn open_private(path: &Path, feed: bool) -> io::Result<File> {
 
 // client_models.py: def unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]
 fn unique_pairs(line: &[u8]) -> Result<Value, &'static str> {
-    let text = json_bytes::decode(line).ok_or("UNICODEDECODEERROR")?;
-    match json::decode(&text, json::LOADS_UNIQUE) {
+    match json_bytes::decode(line, json::LOADS_UNIQUE) {
         Err("OBJECT_PAIRS_HOOK") => Err("VALUEERROR"),
         decoded => decoded,
     }
@@ -802,8 +801,8 @@ pub fn file_observations(root: &Path, client: &str, deadline: Instant) -> Vec<Ob
 
 // client_models.py: def observed_message(raw: Any, created: Any) -> tuple[str, float, str, str] | None
 pub fn observed_message(raw: &Value, created: &Value) -> Option<Observation> {
-    let raw = text(raw).filter(|s| s.chars().count() <= MAX_LINE)?;
-    let Parsed::Value(data) = json::loads(raw, json::LOADS) else {
+    let raw = text(raw).filter(|s| json::text::codepoints(s).count() <= MAX_LINE)?;
+    let Parsed::Value(data) = json::loads_unicode(raw, json::LOADS) else {
         return None;
     };
     if text(data.get("role")?)? != "assistant" {
@@ -825,8 +824,8 @@ pub fn observed_message(raw: &Value, created: &Value) -> Option<Observation> {
 
 // client_models.py: def _opencode_observations(path: Path, deadline: float) -> list[tuple[str, float, str, str]]
 pub fn session_choice(configured: &Value, updated: &Value) -> Option<Observation> {
-    let raw = text(configured).filter(|s| s.chars().count() <= 4096)?;
-    let Parsed::Value(choice) = json::loads(raw, json::LOADS) else {
+    let raw = text(configured).filter(|s| json::text::codepoints(s).count() <= 4096)?;
+    let Parsed::Value(choice) = json::loads_unicode(raw, json::LOADS) else {
         return None;
     };
     Some(Observation {

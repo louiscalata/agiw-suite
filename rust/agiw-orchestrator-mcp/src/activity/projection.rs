@@ -1,8 +1,7 @@
 use super::{
-    age, attempt_id, binding_conflict, client, confidence, empty_usage, equal, evidence_matches,
-    field, hex64, host, intake_usage, label, label_chars, nonnegative_int, require_get,
-    review_consistency, run_evidence, string, unambiguous, valid_id, valid_run_id, valid_stage,
-    ActivityError,
+    age, attempt_id, binding_conflict, client, confidence, empty_usage, equal, field, hex64, host,
+    intake_usage, label, label_chars, nonnegative_int, require_get, review_consistency,
+    run_evidence, string, valid_id, valid_run_id, valid_stage, ActivityError,
 };
 use crate::client_models::{fromisoformat, model};
 use crate::json::Value;
@@ -45,9 +44,6 @@ pub fn role_identity_only(
 
 // activity.py: def _role_identity_only(backend, role, parent_run_id)
 fn retained_role(backend: &Value, role: &str, parent_run_id: &str) -> Option<Value> {
-    if !unambiguous(role) || !unambiguous(parent_run_id) {
-        return None;
-    }
     let row = backend.get("roleEvidence")?.get(role)?;
     let stage = role_stage(role);
     let expected_id = format!("opencode.advisory:{parent_run_id}.{stage}");
@@ -105,9 +101,6 @@ fn stage_call(
     parent_run_id: &str,
     common_candidate: &Value,
 ) -> Option<Value> {
-    if !unambiguous(role) || !unambiguous(parent_run_id) {
-        return None;
-    }
     let stages = backend.get("stages")?;
     let selection = backend.get("selection")?;
     let prepare = stages.get("prepare")?;
@@ -183,7 +176,7 @@ fn stage_call(
         }
     }
     let usage = receipt.get("usage")?;
-    if !evidence_matches(retained.get("usage")?, usage) {
+    if !equal(retained.get("usage")?, usage) {
         return None;
     }
     let usage = measured_usage(usage, "promptTokens", "completionTokens")?;
@@ -192,7 +185,7 @@ fn stage_call(
     let lifecycle = receipt.get("lifecycle")?;
     if !equal(retained.get("elapsedMs")?, elapsed)
         || !matches!(lifecycle, Value::Object(_))
-        || !evidence_matches(retained.get("lifecycle")?, lifecycle)
+        || !equal(retained.get("lifecycle")?, lifecycle)
     {
         return None;
     }
@@ -345,7 +338,6 @@ pub fn completion_owner_bound(
     }
     require_get(result)?;
     Ok(result.get("requestSha256") == Some(digest)
-        && unambiguous(run_id)
         && text(result, "runId") == Some(run_id)
         && result.get("schemaVersion") == Some(&Value::integer(1))
         && status == "RESPONSE_VALIDATED"
@@ -432,7 +424,7 @@ pub fn project_archive(record: &Value, now: f64) -> Result<Option<Value>, Activi
     let digest = field(record, "inputSha256");
     let contradictory = result
         .get("requestSha256")
-        .is_some_and(|v| !evidence_matches(v, digest))
+        .is_some_and(|v| !equal(v, digest))
         || result
             .get("attemptId")
             .is_some_and(|v| *v != attempt_id(run_id, digest));
@@ -640,7 +632,7 @@ fn receipt_isoformat(value: &str) -> Option<(i64, Option<i64>)> {
         _ => 8,
     };
     let (date, tail) = value.split_at_checked(end)?;
-    let time = &tail[tail.chars().next()?.len_utf8()..];
+    let (_, time) = crate::json::text::split_first(tail)?;
     let (clock, zone) = time.split_at(time.find(['+', '-'])?);
     let (sign, offset) = zone.split_at(1);
     let clock = receipt_clock(clock, false)?;

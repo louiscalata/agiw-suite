@@ -1,6 +1,6 @@
 use crate::json::{self, Parsed, Value};
 use crate::posix_path;
-use crate::python_str::{fs_text, fsdecode, universal_newlines, utf8_decode};
+use crate::python_str::{fsdecode, fsencode, universal_newlines, utf8_decode};
 use crate::telemetry_records::integer;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, TcpStream};
@@ -30,7 +30,7 @@ pub fn identity(value: &Value) -> Result<Option<&str>, &'static str> {
         Value::String(path)
             if path.starts_with('/')
                 && !path.contains(['\n', '\0'])
-                && path.chars().count() <= 400 =>
+                && json::text::codepoints(path).count() <= 400 =>
         {
             Ok(Some(path))
         }
@@ -131,21 +131,24 @@ pub fn config_file(
     use_home: bool,
     home_file: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
-    select_file(path, env, use_home, home_file).ok().flatten()
+    select_file(path, env, use_home, home_file, |s| Ok(s.to_string()))
+        .ok()
+        .flatten()
 }
 
 // pc_tunnel.py: def _config_file(path, env, use_home)
-fn select_file<P: From<String>>(
+fn select_file<P>(
     path: Option<&str>,
     env: &Value,
     use_home: bool,
     home_file: impl FnOnce() -> Option<P>,
+    convert: impl FnOnce(&str) -> Result<P, &'static str>,
 ) -> Result<Option<P>, &'static str> {
     if let Some(path) = path {
-        return Ok(Some(path.to_string().into()));
+        return convert(path).map(Some);
     }
     match env.get(CONFIG).filter(|v| v.truthy()) {
-        Some(Value::String(path)) => Ok(Some(path.clone().into())),
+        Some(Value::String(path)) => convert(path).map(Some),
         Some(_) => Err("TYPEERROR"),
         None if use_home => Ok(home_file()),
         None => Ok(None),
@@ -213,21 +216,21 @@ pub fn load_config(path: Option<&str>, environ: Option<&Value>) -> Value {
     let mut reject_identity = false;
     if environ.is_none() {
         for (var, key) in OVERRIDES {
-            match std::env::var(var) {
-                Ok(value) => system.set(var, Value::String(value)),
-                Err(std::env::VarError::NotPresent) => (),
-                Err(std::env::VarError::NotUnicode(bytes)) => {
-                    if key == "identityFile" && Path::new(&bytes).is_absolute() {
-                        reject_identity = true;
-                    }
-                    let text = fs_text(&fsdecode(&bytes), Some(char::REPLACEMENT_CHARACTER));
-                    system.set(var, Value::String(text));
+            if let Some(bytes) = std::env::var_os(var) {
+                if key == "identityFile"
+                    && bytes.to_str().is_none()
+                    && Path::new(&bytes).is_absolute()
+                {
+                    reject_identity = true;
                 }
+                system.set(var, Value::String(fsdecode(&bytes)));
             }
         }
     }
     let env = environ.unwrap_or(&system);
-    let Ok(file) = select_file(path, env, environ.is_none(), system_file) else {
+    let Ok(file) = select_file(path, env, environ.is_none(), system_file, |s| {
+        fsencode(s).map(PathBuf::from)
+    }) else {
         return invalid(blank());
     };
     let config = if let Some(path) = file.filter(|path| !path.as_os_str().is_empty()) {
@@ -541,12 +544,22 @@ pub fn supervise_with<P: ForwardProcess>(
 
 // pc_tunnel.py: def supervise(config, stop, spawn=subprocess.Popen, pause=2.0)
 pub fn supervise(config: &Value, stop: &Stop) -> Value {
+    if runnable(config) && fsencode(text(config, "identityFile")).is_err() {
+        return Value::object(vec![
+            ("state", Value::string("down")),
+            ("reason", Value::string("UNICODEENCODEERROR")),
+        ]);
+    }
     supervise_with(
         config,
         |duration| stop.wait(duration.unwrap_or_default()),
         |argv| {
             Command::new(&argv[0])
-                .args(&argv[1..])
+                .args(
+                    argv[1..]
+                        .iter()
+                        .map(|arg| fsencode(arg).expect("validated argument")),
+                )
                 .spawn()
                 .expect("spawn ssh")
         },

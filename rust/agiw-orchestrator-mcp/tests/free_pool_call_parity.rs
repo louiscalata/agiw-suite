@@ -1003,7 +1003,7 @@ fn injected_calls() {
     let tmp = Temp(urandom::mkdtemp("pool-call-"));
     let mut cases = Vec::new();
     for (ix, status) in [
-        200, 200, 200, 200, 200, 400, 400, 429, 503, 200, 402, 307, 404, -1, -2, -3, 200,
+        200, 200, 200, 200, 200, 400, 400, 429, 503, 200, 402, 307, 404, -1, -2, -3, 200, 200,
     ]
     .into_iter()
     .enumerate()
@@ -1017,7 +1017,12 @@ fn injected_calls() {
             ],
         );
         c.set("status", int(status));
-        c.set("answer", s(REPLIES[ix % 10]));
+        let answer = if ix == 17 {
+            r#"{"model":"a","billing":{"payer":"openai"},"id":"\ud800","output":[{"content":[{"type":"text","text":"\udc80"}]}]}"#
+        } else {
+            REPLIES[ix % REPLIES.len()]
+        };
+        c.set("answer", s(answer));
         c.set("response", parse(REPLIES[ix % 5]));
         c.set("availability", Bool(ix != 16));
         cases.push(c);

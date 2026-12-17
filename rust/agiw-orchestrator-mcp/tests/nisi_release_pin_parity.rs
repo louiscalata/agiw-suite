@@ -209,6 +209,9 @@ fn releases() {
         "fffe0000000000",
         "0000feff00110000",
         "efbbbf7b7d",
+        "7b2261223a22eda080227d",
+        "7b225c7564383030223a312c22eda080223a327d",
+        "feff007b0022dfff0022003a0031007d",
     ] {
         add("manifest", &[bytes]);
     }

@@ -140,16 +140,11 @@ pub fn get(
     if data.len() > 65536 {
         return Err(refused("METADATA_CAP"));
     }
-    let Some(decoded) = crate::json_bytes::decode(&data) else {
-        return Err(PilotError {
-            code: "UNICODEDECODEERROR",
-            message: crate::python_str::utf8_decode(&data).expect_err("invalid unicode"),
-        });
-    };
-    parse_json(&decoded)
+    crate::json_bytes::decode_with_message(&data, json::LOADS)
+        .map_err(|(code, message)| PilotError { code, message })
 }
 
-// fleet_local_pilot.py: def get(url)
+// fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
 fn parse_json(s: &str) -> Result<Value> {
     json::loads_with_message(s).map_err(|message| PilotError {
         code: json::decode(s, json::LOADS).expect_err("invalid input"),
@@ -167,7 +162,7 @@ pub fn model_ids(rows: &[Value], loaded_only: bool) -> Result<Vec<String>> {
                 || text(field(item, "state")) == Some("loaded")
         })
         .filter_map(|m| m.get("id").and_then(text))
-        .filter(|id| (1..=200).contains(&id.chars().count()))
+        .filter(|id| (1..=200).contains(&json::text::codepoints(id).count()))
         .map(String::from)
         .collect();
     if ids.len() > 64 {

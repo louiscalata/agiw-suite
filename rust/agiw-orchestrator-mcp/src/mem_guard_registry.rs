@@ -254,7 +254,7 @@ pub fn descendants(tree: &Tree, root: i128, limit: usize) -> Vec<i128> {
 
 // mem_guard.py: def _valid_entry(obj)
 fn valid_text(value: Option<&Value>, max: usize) -> Option<&Value> {
-    value.filter(|v| matches!(v, Value::String(s) if !s.is_empty() && s.chars().count() <= max))
+    value.filter(|v| matches!(v, Value::String(s) if !s.is_empty() && crate::json::text::codepoints(s).count() <= max))
 }
 
 // mem_guard.py: def _valid_entry(obj)
@@ -308,7 +308,7 @@ pub fn valid_member(obj: &Value) -> Option<Value> {
     let pid = valid_pid(obj.get("pid")?).ok()?;
     let start = valid_text(obj.get("startTime"), 64)?;
     let comm = match obj.get("comm") {
-        Some(Value::String(s)) => s.chars().take(255).collect(),
+        Some(Value::String(s)) => crate::json::text::take(s, 255),
         _ => String::new(),
     };
     Some(Value::object(vec![

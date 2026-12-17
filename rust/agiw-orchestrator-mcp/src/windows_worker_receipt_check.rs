@@ -2,7 +2,7 @@ use crate::argparse::{self, ArgumentParser, Help, Kind, Parsed};
 use crate::json::{self, Value};
 use crate::mem_guard_common::{filename, os_error};
 use crate::py_int::PyInt;
-use crate::{fleet_jev, json_bytes, mem_guard_common, posix_path, python_str, sha256};
+use crate::{fleet_jev, json_bytes, mem_guard_common, posix_path, sha256};
 use agiw_posix_sys::{O_NOFOLLOW, O_NONBLOCK};
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::Read;
@@ -137,26 +137,22 @@ pub fn read_regular(path: &str, limit: u64) -> Result<Vec<u8>, Error> {
 }
 
 // windows_worker_receipt_check.py: def parse_receipt(raw)
+fn parse_error((code, message): (&'static str, String)) -> Error {
+    match code {
+        "OBJECT_PAIRS_HOOK" => invalid("duplicate-field"),
+        "PARSE_CONSTANT" => invalid("nonfinite-json"),
+        _ => Error { code, message },
+    }
+}
+
+// windows_worker_receipt_check.py: def parse_receipt(raw)
 pub fn parse_receipt(raw: &[u8]) -> Result<Value, Error> {
-    let decoded = json_bytes::decode(raw).ok_or_else(|| Error {
-        code: "UNICODEDECODEERROR",
-        message: python_str::utf8_decode(raw)
-            .err()
-            .unwrap_or_else(|| "truncated data".into()),
-    })?;
-    parse_text(&decoded)
+    json_bytes::decode_with_message(raw, json::LOADS_UNIQUE_FINITE).map_err(parse_error)
 }
 
 // windows_worker_receipt_check.py: def parse_receipt(raw)
 pub fn parse_text(raw: &str) -> Result<Value, Error> {
-    json::decode_journal(raw).map_err(|code| match code {
-        "OBJECT_PAIRS_HOOK" => invalid("duplicate-field"),
-        "PARSE_CONSTANT" => invalid("nonfinite-json"),
-        _ => Error {
-            code,
-            message: json::loads_with_message(raw).expect_err("malformed receipt"),
-        },
-    })
+    json::decode_with_message(raw, json::LOADS_UNIQUE_FINITE, false).map_err(parse_error)
 }
 
 // windows_worker_receipt_check.py: def number(v)
@@ -197,7 +193,7 @@ fn earlier(finished: &Value, started: &Value) -> bool {
 
 // windows_worker_receipt_check.py: def _job_identity_problem(receipt, expected_worker, expected_model, job_id)
 fn bounded(value: Option<&Value>, limit: usize) -> bool {
-    text(value).is_some_and(|s| !s.is_empty() && s.chars().count() <= limit)
+    text(value).is_some_and(|s| !s.is_empty() && json::text::codepoints(s).count() <= limit)
 }
 
 // windows_worker_receipt_check.py: def evaluate(receipt, *, expected_model, now, actual_digest=None, expected_digest=None)

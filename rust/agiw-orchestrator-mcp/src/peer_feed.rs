@@ -171,13 +171,14 @@ fn reject_constant(name: &str) -> FeedError {
 
 // peer_link.py: def strict_json(raw)
 pub fn strict_json(raw: &[u8]) -> FeedResult<Value> {
-    let text = crate::json_bytes::decode(raw).ok_or_else(|| {
-        FeedError::new(
-            "UnicodeDecodeError",
-            crate::python_str::utf8_decode(raw)
-                .err()
-                .unwrap_or_else(|| "truncated data".into()),
-        )
-    })?;
-    strict_text(&text)
+    crate::peer_link::strict_json(raw).map_err(|error| {
+        let class = match error.code {
+            "UNICODEDECODEERROR" => "UnicodeDecodeError",
+            "VALUEERROR" => "ValueError",
+            "JSONDECODEERROR" => "JSONDecodeError",
+            "RECURSIONERROR" => "RecursionError",
+            code => panic!("unexpected JSON error {code}"),
+        };
+        FeedError::new(class, error.message)
+    })
 }

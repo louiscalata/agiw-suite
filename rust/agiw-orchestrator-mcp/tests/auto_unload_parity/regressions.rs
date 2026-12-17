@@ -113,19 +113,28 @@ fn strict_json_refuses_lossy_collisions() {
             .replace('�', r"\ufffd")
             .replace(r"\u0061", "a");
         assert_eq!(answer, format!(r#"["ok",{canonical}]"#), "{raw}");
-        let err = au::strict_json(raw.as_bytes()).expect_err(raw);
-        assert_eq!(err.code, "VALUEERROR", "{raw}");
+        let value = au::strict_json(raw.as_bytes()).unwrap();
+        assert_eq!(
+            json::dumps(&value, json::DUMPS_COMPACT_SORTED),
+            canonical,
+            "{raw}"
+        );
     }
     for (raw, expected) in [
-        (r#""\ud800""#, r#""�""#),
-        (r#"["\ud800","\uD800"]"#, r#"["�","�"]"#),
-        (r#"["\ud800","z\ud801"]"#, r#"["�","z�"]"#),
+        (r#""\ud800""#, r#""\ud800""#),
+        (r#"["\ud800","\uD800"]"#, r#"["\ud800","\ud800"]"#),
+        (r#"["\ud800","z\ud801"]"#, r#"["\ud800","z\ud801"]"#),
         (
             r#"["\ud83d\ude00","\\ud800","\ufffd"]"#,
             r#"["😀","\\ud800","�"]"#,
         ),
     ] {
-        assert_eq!(au::strict_json(raw.as_bytes()).unwrap(), json(expected));
+        let parsed = au::strict_json(raw.as_bytes()).unwrap();
+        assert_eq!(parsed, json(expected));
+        assert_eq!(
+            json::dumps(&parsed, json::DUMPS_COMPACT),
+            raw.to_ascii_lowercase()
+        );
     }
     compare_pure(
         &home.0,
@@ -193,7 +202,10 @@ fn ambiguous_journal_metadata_preserves_cooldown() {
         candidate.get("blocked"),
         Some(&Value::string("auto-unloaded less than 2 min ago"))
     );
-    assert!(array(state.get("recent").unwrap()).is_empty());
+    let recent = array(state.get("recent").unwrap());
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].get("message"), Some(&json(r#""\ud800""#)));
+    assert_eq!(recent[0].get("operationId"), Some(&json(r#""\ud801""#)));
 }
 
 #[test]
@@ -208,7 +220,12 @@ fn distinct_journal_ids_do_not_collapse_across_rows() {
     fs::write(&options.journal_path, format!("{first}\n{second}\n")).unwrap();
     let state = AutoUnloader::new(options).state();
     assert_eq!(state.get("unloadsLastHour"), Some(&Value::integer(2)));
-    assert_eq!(array(state.get("recent").unwrap()).len(), 1);
+    let recent = array(state.get("recent").unwrap());
+    let mut expected = [json(&second), json(first)];
+    for row in &mut expected {
+        row.set("ageSeconds", Value::Float(1.0));
+    }
+    assert_eq!(recent, expected);
 }
 
 // auto_unload.py: def _private_dir(directory)

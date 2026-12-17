@@ -136,6 +136,8 @@ fn wire_and_discovery() {
         "[",
         r#"{"name":"a","name":"b"}"#,
         r#"{"a":[{"x":1,"\u0078":2}]}"#,
+        r#"{"\ud800":"\udfff","\ufffd":2}"#,
+        r#"{"\ud801":true,"\uD801":false}"#,
         "NaN",
         "[Infinity]",
         "-Infinity",
@@ -167,6 +169,18 @@ fn wire_and_discovery() {
         b"\0\x31\0\x30\0",
         b"\x31\0\x30\0",
         b"\xef\xbb\xbf{}",
+        b"\"\xed\xa0\x80\"",
+        b"\xff\xfe\"\0\0\xd8\"\0",
+        b"\0\0\xfe\xff\0\0\0\"\0\0\xdc\xff\0\0\0\"",
+        b"{\"\\ud800\":1,\"\xed\xa0\x80\":2}",
+        b"{\"\\ufffd\":1,\"\xed\xa0\x80\":2}",
+        b"\"\xed\xa0\x80\",",
+        b"[\"\xed\xb0\x80\",-Infinity]",
+        b"\"\xed\xa0\x80\xff\"",
+        b"\xef\xbb\xbf\"\xed\xb0\x80\xf0\x90",
+        b"\xef\xbb\xbf\xef\xbb\xbf{}",
+        b"\0\0\xfe\xff\0\x11\0\0\x01",
+        b"[\"\xed\xa0\x80\",\n\"\xed\xbf\xbf\" 0]",
     ] {
         add(
             "bytes",
@@ -284,6 +298,16 @@ fn wire_and_discovery() {
             "fresh",
             vec![Float(5.0), Value::integer(3), Array(args)],
             Ok(Array(results)),
+        );
+    }
+    for _ in 0..count {
+        let code = 0xd800 + rng.below(0x800) as u16;
+        let [lo, hi] = code.to_le_bytes();
+        let raw = [0xff, 0xfe, b'"', 0, lo, hi, b'"', 0];
+        add(
+            "bytes",
+            vec![Value::String(peer::crypto::hex(&raw))],
+            peer::strict_json(&raw),
         );
     }
     let temp = Temp::new();

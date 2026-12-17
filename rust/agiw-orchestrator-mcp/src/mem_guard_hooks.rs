@@ -525,7 +525,7 @@ fn match_simple(mut tokens: &[&str], depth: usize) -> Result<Option<HookMatch>, 
 
 // mem_guard.py: def _match_command(command, depth=0)
 pub fn match_command(command: &str, depth: usize) -> Result<Option<HookMatch>, &'static str> {
-    if command.chars().count() > 64 << 10 {
+    if crate::json::text::codepoints(command).count() > 64 << 10 {
         return Err(VALUE_ERROR);
     }
     let mut strongest: Option<HookMatch> = None;
