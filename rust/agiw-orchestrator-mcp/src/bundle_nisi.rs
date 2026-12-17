@@ -1,9 +1,10 @@
 use crate::argparse::{self, ArgumentParser, Kind, Parsed};
 use crate::json::{self, Value};
 use crate::mem_guard_common::{filename, os_error};
-use crate::{json_bytes, posix_path, sha256, urandom};
+use crate::{json_bytes, sha256, urandom};
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
@@ -44,10 +45,28 @@ pub fn source() -> PathBuf {
         .join("vendor/nisi")
 }
 
+// CPython 3.13, Lib/pathlib/_local.py: def _parse_path(cls, path)
+pub(crate) fn pure_path(path: &Path) -> PathBuf {
+    let raw = path.as_os_str().as_bytes();
+    let mut result = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::RootDir if raw.starts_with(b"//") && !raw.starts_with(b"///") => {
+                result.push("//");
+            }
+            _ => result.push(part),
+        }
+    }
+    if result.as_os_str().is_empty() {
+        result.push(".");
+    }
+    result
+}
+
 // bundle_nisi.py: def verify(source=SOURCE)
 fn absolute(path: &Path) -> PathBuf {
-    let path = posix_path::pure(path.to_str().expect("UTF-8 path"));
-    std::path::absolute(path).expect("absolute path")
+    std::path::absolute(pure_path(path)).expect("absolute path")
 }
 
 // bundle_nisi.py: def _no_symlink_components(path)

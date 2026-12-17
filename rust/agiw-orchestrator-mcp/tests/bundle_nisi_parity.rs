@@ -7,7 +7,9 @@ use agiw_orchestrator_mcp::{
 };
 use fuzz_support::{soup, XorShift64Star};
 use std::{
+    ffi::OsString,
     fs,
+    os::unix::ffi::OsStringExt,
     os::unix::fs::{symlink, PermissionsExt},
     path::Path,
 };
@@ -49,6 +51,7 @@ fn run(op: &str, args: &[V]) -> Result<(V, String, String), bundle::Error> {
             V::Null
         }
         "verify" => bundle::verify(Path::new(&args[0]))?,
+        "verify_raw" => bundle::verify(&Path::new(&args[0]).join(OsString::from_vec(vec![0xff])))?,
         "copy_bundle" => {
             let target = Path::new(&args[0]);
             let result = bundle::copy_bundle(target, Path::new(&args[1]))?;
@@ -83,6 +86,8 @@ fn bundle_parity() {
     let mut add =
         |op: &str, args: Vec<V>| cases.push(V::Array(vec![V::string(op), V::Array(args)]));
     add("resource_inputs", vec![]);
+    fs::create_dir(root.join("\u{fffd}")).expect("distinct UTF-8 directory");
+    add("verify_raw", vec![path_value(&root)]);
     for path in [
         valid.clone(),
         link.clone(),

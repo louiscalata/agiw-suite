@@ -127,6 +127,9 @@ for i, (mode, limit, directory, suffix) in enumerate(data["disk"]):
     elif mode == "dir-link":
         (folder / "target").mkdir(mode=0o700)
         path.symlink_to(folder / "target")
+    elif mode == "raw-missing":
+        (folder / "\ufffd").touch(mode=0o600)
+        path = folder / os.fsdecode(b"\xff")
     elif mode != "missing":
         path.write_bytes({"bad": b"\xff", "duplicate": b'{"a":0,"a":1}', "empty": b""}.get(mode, b'{"x":2}'))
         path.chmod({"public": 0o666, "executable": 0o700}.get(mode, 0o600))

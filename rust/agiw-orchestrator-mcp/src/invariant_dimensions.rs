@@ -8,7 +8,7 @@ use crate::json::{
     Value::{self, Array, Bool, Float, Null, Object},
 };
 use crate::local_callers::{CommandOutput, LocalCallers};
-use crate::{machine_state, python_str, telemetry_records, url_split};
+use crate::{machine_state, python_str, telemetry_live, telemetry_records, url_split};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -108,14 +108,94 @@ pub fn case(
         ("now", Float(NOW)),
     ]);
     for (key, value) in extra {
+        assert!(
+            !row.contains_key(key),
+            "TYPEERROR: dict() got multiple values for keyword argument '{key}'"
+        );
         row.set(key, value);
     }
     row
 }
 
+// telemetry_router_projection.py: def _pending_marker_facts(marker, now)
+fn marker_owner(marker: &Value) -> Option<(&str, f64)> {
+    let Object(fields) = marker else { return None };
+    if get(marker, "kind") != &s("codemode.nisi.pending.v1") || !marker.contains_key("input_sha256")
+    {
+        return None;
+    }
+    let started =
+        telemetry_records::finite_number(get(marker, "started_unix"), f64::MIN, NOW + 5.)?;
+    match fields.len() {
+        3 => Some(("anonymous (legacy)", started)),
+        5 if marker.contains_key("operation") => {
+            let id = crate::fleet_state::text(get(marker, "runId"))?;
+            (id.len() <= 128
+                && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b)))
+            .then_some((id, started))
+        }
+        _ => None,
+    }
+}
+
+// telemetry_router_projection.py: def _marker_attribution(marker, live_ids, now)
+fn attribution<'a>(marker: &Value, owner: &'a str, total: usize) -> Option<&'a str> {
+    if !activity::hex64(get(marker, "input_sha256"))
+        || !matches!(
+            crate::fleet_state::text(get(marker, "operation")),
+            Some("draft" | "review" | "answer")
+        )
+    {
+        return None;
+    }
+    let (run, suffix) = owner.rsplit_once('.')?;
+    let index = run.strip_prefix("route-")?.parse::<usize>().ok()?;
+    (matches!(suffix, "draft" | "review" | "mac-return" | "answer")
+        && index < total
+        && run == format!("route-{index}"))
+    .then_some(run)
+}
+
+// telemetry_router_projection.py: def _pipeline_marker(pipeline, source, primary, marker, live_ids, now)
+fn pending_marker(pipe: &mut Value, root: &Path, total: usize) {
+    let read =
+        || telemetry_live::safe_file(&root.join("no-marker"), 4096, agiw_posix_sys::getuid());
+    let mut result = read();
+    if let Err(telemetry_records::TelemetryError("_RECORDCHANGED")) = result {
+        std::thread::sleep(Duration::from_millis(20));
+        result = read();
+    }
+    let marker = match result {
+        Ok(marker) => marker,
+        Err(telemetry_records::TelemetryError("FILENOTFOUNDERROR")) => return,
+        Err(_) => {
+            pipe.set("pendingMarkerUnreadable", Bool(true));
+            return;
+        }
+    };
+    pipe.set("pendingMarkerObserved", Bool(true));
+    if let Some((owner, started)) = marker_owner(&marker) {
+        let age = crate::py_int::PyInt::from_f64((NOW - started).max(0.));
+        pipe.set("pendingMarkerAgeSeconds", Value::Integer(age.lexeme()));
+        pipe.set("pendingMarkerOwner", s(owner));
+        if let Some(run) = attribution(&marker, owner, total) {
+            pipe.set("pendingMarkerAttributedTo", s(run));
+            return;
+        }
+    }
+    pipe.set("recoveryRequired", Bool(true));
+    pipe.set("pendingMarkerForeign", Bool(true));
+    if get(pipe, "status") != &s("queued") {
+        pipe.set("status", s("recovery-required"));
+    }
+}
+
 // invariant_dimensions.py: def projection(root, running, queued, age, *, verified=False)
 pub fn projection(
-    _root: &Path,
+    root: &Path,
     running: usize,
     queued: usize,
     age: f64,
@@ -142,6 +222,7 @@ pub fn projection(
             pipe.set("queueResource", s("mac-heavy"));
         }
     }
+    pending_marker(&mut pipe, root, total);
     let pipelines = (0..total.min(8))
         .map(|i| {
             Value::object(vec![
@@ -216,6 +297,21 @@ pub fn projection(
     (pipe, counts)
 }
 
+// CPython 3.13, Modules/posixmodule.c: static PyObject * path_error(path_t *path)
+pub(crate) fn path_error(path: &Path, err: &std::io::Error) -> ! {
+    let error =
+        crate::mem_guard_common::os_error(err, Some(crate::mem_guard_common::filename(path)), None);
+    panic!("{}: {}", error.code(), error.text())
+}
+
+// CPython 3.13, Lib/pathlib/_local.py: def mkdir(self, mode=0o777, parents=False, exist_ok=False)
+pub(crate) fn mkdir(path: &Path, mode: u32) {
+    fs::DirBuilder::new()
+        .mode(mode)
+        .create(path)
+        .unwrap_or_else(|err| path_error(path, &err));
+}
+
 // invariant_dimensions.py: def active_projection(root, count, state, history, *, age=1)
 pub(crate) fn directory(path: &Path) {
     fs::DirBuilder::new()
@@ -268,7 +364,17 @@ pub(crate) fn activity_sample(
         ("observedAt", Float(NOW)),
         ("rows", Array(live)),
     ]);
-    let evidence = Value::object(vec![
+    activity::collect_activity(
+        home,
+        Some(NOW),
+        &activity_evidence(running, queued),
+        &observed,
+    )
+}
+
+// invariant_dimensions.py: def active_projection(root, count, state, history, *, age=1)
+pub(crate) fn activity_evidence(running: usize, queued: usize) -> Value {
+    Value::object(vec![
         ("observedAt", Float(NOW)),
         ("complete", Bool(true)),
         (
@@ -279,14 +385,18 @@ pub(crate) fn activity_sample(
                 ("unresolved", num(0)),
             ]),
         ),
-    ]);
-    activity::collect_activity(home, Some(NOW), &evidence, &observed)
+    ])
 }
 
 // invariant_dimensions.py: def active_projection(root, count, state, history, *, age=1)
 pub fn active_projection(root: &Path, count: usize, state: &str, history: bool, age: f64) -> Value {
     assert!(!state.contains('/'));
-    let home = root.join(format!("active-{count}-{state}-{history}-{age}"));
+    let flag = if history { "True" } else { "False" };
+    let home = root.join(format!(
+        "active-{count}-{state}-{flag}-{}",
+        json::float_repr(age)
+    ));
+    mkdir(&home, 0o700);
     prepare_activity(&home);
     let live = (0..count)
         .map(|index| {
@@ -302,7 +412,7 @@ pub fn active_projection(root: &Path, count: usize, state: &str, history: bool, 
         })
         .collect();
     if history {
-        crate::invariant_two_sided::archive(&home, 2.0);
+        crate::invariant_two_sided::archive(&home.join(".local/state/codemode-router"), 2.0);
     }
     let running = if state == "running" { count } else { 0 };
     activity_sample(&home, live, running, count - running)
@@ -949,6 +1059,7 @@ pub(crate) fn draft_metric() -> Value {
 pub fn windows_snapshot(root: &Path, mode: &str, queue_mode: &str) -> Value {
     assert!(!mode.contains('/') && !queue_mode.contains('/'));
     let folder = root.join(format!("win-{mode}-{queue_mode}"));
+    mkdir(&folder, 0o777);
     let runs = folder.join("runs");
     if mode != "missing" {
         directory(&runs);

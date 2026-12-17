@@ -3,11 +3,11 @@ mod fuzz_support;
 mod invariants;
 mod l15;
 
-use agiw_orchestrator_mcp::eci_fast_check::values::s;
+use agiw_orchestrator_mcp::eci_fast_check::values::{array, at, num, s, without};
 use agiw_orchestrator_mcp::invariant_pipeline as p;
 use agiw_orchestrator_mcp::json::{
     self,
-    Value::{self, Array, Float, Null},
+    Value::{self, Array, Bool, Float, Null},
 };
 use fuzz_support::{soup, XorShift64Star};
 
@@ -20,6 +20,62 @@ fn published_snapshots() {
     let expected = l15::oracle(ORACLE, r#""generate""#);
     assert_eq!(expected.lines().count(), 2977);
     invariants::compare(p::generate(&root.0), &expected);
+}
+
+#[test]
+// server.py: def publish(self, data, *, partial=False)
+fn sample_clock_and_model_liveness() {
+    let base = p::collect(None, None, vec![p::peer("windows", None)]);
+    let mut cases = vec![];
+    for sampled in [
+        Float(p::NOW - 1.),
+        Float(p::NOW - 3.125),
+        num(1_800_000_001),
+    ] {
+        let mut snap = base.clone();
+        snap.set("sampledAt", sampled);
+        cases.push(snap);
+    }
+    for (host, age) in [
+        ("mac", 10),
+        ("windows", 10),
+        ("windows-fixture", 10),
+        ("windows-fixture", 30),
+        ("windows-fixture", 31),
+    ] {
+        let mut row = Value::object(vec![
+            ("host", s(host)),
+            ("id", s("fixture/extra")),
+            ("ageSeconds", num(age)),
+            ("loaded", Bool(true)),
+            ("state", s("generating")),
+            ("queued", num(0)),
+        ]);
+        if host == "windows-fixture" {
+            row.set("platform", s("windows"));
+        }
+        let mut snap = base.clone();
+        let mut models = array(at(&snap, "models")).to_vec();
+        models.push(row);
+        snap.set("models", Array(models));
+        if host == "windows-fixture" && age == 10 {
+            let mut offline = snap.clone();
+            offline.set("sources", Array(vec![]));
+            cases.push(offline);
+            let mut unobserved = snap.clone();
+            let mut machines = array(at(&snap, "machines")).to_vec();
+            machines[1] = without(&machines[1], "observedAt");
+            unobserved.set("machines", Array(machines));
+            cases.push(unobserved);
+        }
+        cases.push(snap);
+    }
+    let request = Value::object(vec![("publish", Array(cases.clone()))]);
+    let expected = l15::oracle(ORACLE, &json::dumps(&request, json::DUMPS_COMPACT));
+    invariants::compare(
+        cases.into_iter().map(|snap| p::publish(snap, p::NOW)),
+        &expected,
+    );
 }
 
 // invariant_pipeline.py: def model_input(source, mode=None)
