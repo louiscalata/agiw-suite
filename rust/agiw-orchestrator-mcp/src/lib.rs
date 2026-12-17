@@ -39,6 +39,7 @@ pub mod mem_guard_watchdog;
 pub mod model_control;
 pub mod orchestrator;
 pub mod pc_tunnel;
+pub mod peer_feed;
 pub mod posix_path;
 pub mod process;
 pub mod py_int;

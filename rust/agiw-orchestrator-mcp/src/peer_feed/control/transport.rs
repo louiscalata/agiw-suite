@@ -1,0 +1,211 @@
+use super::*;
+use crate::http_client::{int_from_hex_bytes, parse_headers, parse_status, MAX_HEADERS, MAX_LINE};
+use crate::python_str::int_from_str;
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
+struct Connection {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl Connection {
+    // peer_link.py: def expire()
+    fn remaining(&self) -> io::Result<Duration> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or(ErrorKind::TimedOut.into())
+    }
+}
+
+impl Read for Connection {
+    // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline=FETCH_DEADLINE, *, connection=None, keep_alive=False)
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        self.stream.read(buffer)
+    }
+}
+
+// peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline=FETCH_DEADLINE, *, connection=None, keep_alive=False)
+fn network_error(error: io::Error) -> FeedError {
+    match error.kind() {
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => {
+            FeedError::new("TimeoutError", "peer exceeded the deadline")
+        }
+        ErrorKind::UnexpectedEof => {
+            FeedError::new("IncompleteRead", "IncompleteRead(0 bytes read)")
+        }
+        _ => FeedError::io(error, None),
+    }
+}
+
+// CPython 3.13, Lib/http/client.py: def _read_headers(fp)
+fn line(input: &mut impl BufRead, kind: &str) -> FeedResult<Vec<u8>> {
+    let mut line = Vec::new();
+    input
+        .take(MAX_LINE as u64 + 1)
+        .read_until(b'\n', &mut line)
+        .map_err(network_error)?;
+    if line.len() > MAX_LINE {
+        return Err(FeedError::new(
+            "LineTooLong",
+            format!("got more than {MAX_LINE} bytes when reading {kind}"),
+        ));
+    }
+    Ok(line)
+}
+
+// CPython 3.13, Lib/http/client.py: def _read_headers(fp)
+fn headers(input: &mut impl BufRead) -> FeedResult<Vec<u8>> {
+    let mut raw = Vec::new();
+    for _ in 0..MAX_HEADERS {
+        let next = line(input, "header line")?;
+        if matches!(next.as_slice(), b"" | b"\r\n" | b"\n") {
+            return Ok(raw);
+        }
+        raw.extend_from_slice(&next);
+    }
+    Err(FeedError::new(
+        "HTTPException",
+        format!("got more than {MAX_HEADERS} headers"),
+    ))
+}
+
+// CPython 3.13, Lib/http/client.py: def _read_chunked(self, amt=None)
+fn chunked(input: &mut impl BufRead, limit: usize) -> FeedResult<Vec<u8>> {
+    let mut result = Vec::new();
+    loop {
+        let raw = line(input, "chunk size")?;
+        let size = int_from_hex_bytes(raw.split(|b| *b == b';').next().expect("first field"))
+            .filter(|n| *n >= 0)
+            .ok_or_else(|| {
+                FeedError::new(
+                    "IncompleteRead",
+                    format!("IncompleteRead({} bytes read)", result.len() % 8192),
+                )
+            })?;
+        if size == 0 {
+            while !matches!(
+                line(input, "trailer line")?.as_slice(),
+                b"" | b"\r\n" | b"\n"
+            ) {}
+            return Ok(result);
+        }
+        let amount = size.min((limit + 1 - result.len()) as i128) as u64;
+        let count = input
+            .take(amount)
+            .read_to_end(&mut result)
+            .map_err(network_error)?;
+        if count as u64 != amount {
+            return Err(FeedError::new(
+                "IncompleteRead",
+                format!(
+                    "IncompleteRead({} bytes read)",
+                    (result.len() - count) % 8192
+                ),
+            ));
+        }
+        if result.len() > limit {
+            return Err(FeedError::new("ValueError", "peer reply too large"));
+        }
+        input.read_exact(&mut [0; 2]).map_err(network_error)?;
+    }
+}
+
+// CPython 3.13, Lib/http/client.py: def begin(self)
+pub fn control_response(stream: impl Read, limit: usize) -> FeedResult<(u16, Vec<u8>)> {
+    let mut reader = BufReader::new(stream);
+    let status = loop {
+        let raw = line(&mut reader, "status line")?;
+        if raw.is_empty() {
+            return Err(FeedError::new(
+                "RemoteDisconnected",
+                "Remote end closed connection without response",
+            ));
+        }
+        let (version, status) = parse_status(&raw).ok_or_else(|| {
+            FeedError::new(
+                "BadStatusLine",
+                raw.iter().map(|b| char::from(*b)).collect::<String>(),
+            )
+        })?;
+        if status == 100 {
+            headers(&mut reader)?;
+            continue;
+        }
+        if version != "HTTP/0.9" && !version.starts_with("HTTP/1.") {
+            return Err(FeedError::new("UnknownProtocol", version));
+        }
+        break status as u16;
+    };
+    let fields = parse_headers(&headers(&mut reader)?);
+    let header = |name: &str| {
+        fields
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    };
+    if header("transfer-encoding").is_some_and(|s| s.eq_ignore_ascii_case("chunked")) {
+        return Ok((status, chunked(&mut reader, limit)?));
+    }
+    let length = header("content-length")
+        .and_then(int_from_str)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(usize::MAX);
+    let amount = if matches!(status, 100..=199 | 204 | 304) {
+        0
+    } else {
+        length.min(limit.saturating_add(1))
+    };
+    let mut body = Vec::new();
+    reader
+        .take(amount as u64)
+        .read_to_end(&mut body)
+        .map_err(network_error)?;
+    if body.len() > limit {
+        return Err(FeedError::new("ValueError", "peer reply too large"));
+    }
+    Ok((status, body))
+}
+
+// peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline=FETCH_DEADLINE, *, connection=None, keep_alive=False)
+pub(super) fn get(request: ControlRequest<'_>) -> FeedResult<(u16, Vec<u8>)> {
+    let path = request.path;
+    if !path.is_ascii() || path.bytes().any(|b| b <= 32 || b == 127) {
+        return Err(FeedError::new("InvalidURL", "invalid control path"));
+    }
+    let timeout = Duration::try_from_secs_f64(request.deadline)
+        .map_err(|_| FeedError::new("ValueError", "Timeout value out of range"))?;
+    if timeout.is_zero() {
+        return Err(network_error(ErrorKind::TimedOut.into()));
+    }
+    let deadline = Instant::now() + timeout;
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, request.port));
+    let mut conn = Connection {
+        stream: TcpStream::connect_timeout(&address, timeout).map_err(network_error)?,
+        deadline,
+    };
+    let host = if request.port == 80 {
+        "127.0.0.1".into()
+    } else {
+        address.to_string()
+    };
+    let mut text = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept-Encoding: identity\r\n");
+    for (key, value) in request.headers {
+        text.push_str(&format!("{key}: {value}\r\n"));
+    }
+    text.push_str("Connection: close\r\n\r\n");
+    conn.stream
+        .set_write_timeout(Some(conn.remaining().map_err(network_error)?))
+        .map_err(network_error)?;
+    conn.stream
+        .write_all(text.as_bytes())
+        .map_err(network_error)?;
+    let response = control_response(conn, request.limit);
+    if Instant::now() >= deadline {
+        return Err(network_error(ErrorKind::TimedOut.into()));
+    }
+    response
+}

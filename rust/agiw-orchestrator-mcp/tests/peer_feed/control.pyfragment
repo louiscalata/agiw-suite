@@ -1,0 +1,62 @@
+import http.client
+from unittest.mock import patch
+
+def run(case):
+    kind, *args = case
+    if kind == "observer":
+        feed._observer_token(home / args[0])
+        return None
+    if kind == "missing":
+        return getattr(feed, args[0])(0, home / "absent")
+    if kind == "windows":
+        status, listing, now = args
+        with patch.object(feed.os, "lstat"), patch.object(feed, "_control_get", return_value=(status, listing)):
+            return feed.from_peer_link(now, home)
+    if kind == "strict":
+        return feed.peer_link.strict_json(args[0].encode())
+    if kind == "response":
+        raw, size = args
+        class Memory:
+            def makefile(self, mode):
+                return io.BytesIO(raw.encode())
+        class Fixture:
+            sock = Memory()
+            def request(self, *a, **kw):
+                pass
+            def getresponse(self):
+                response = http.client.HTTPResponse(self.sock, method="GET")
+                response.begin()
+                return response
+            def close(self):
+                pass
+        status, _, data = feed.peer_link._http("127.0.0.1", 0, "GET", "/control/peers", {}, None, size, connection=Fixture())
+        return [status, data.decode()]
+    nc, ns = "1"*32, "2"*32
+    operation = "/control/peers"
+    expected = feed.peer_link.control_server_proof("0"*64, nc, ns)
+    client = feed.peer_link.control_client_proof("0"*64, ns, nc, "GET", operation, b"")
+    if kind == "proofs":
+        return [expected, client]
+    mode, status, payload, seconds = args
+    hello = {"ns": ns, "proof": expected}
+    if mode == "nonce":
+        hello["ns"] = "A"*32
+    if mode == "proof":
+        hello["proof"] = ""
+    if mode == "nonascii":
+        hello["proof"] = "é"
+    data = json.dumps(hello, separators=(",", ":")).encode()
+    if mode in ("", "null", "[]", "{", "NaN", '{"ns":1,"ns":2}'):
+        data = mode.encode()
+    def get(host, port, method, path, headers, body, limit, deadline):
+        assert (host, port, method, body) == ("127.0.0.1", 0, "GET", None)
+        if path == "/control/hello":
+            assert headers == {"X-Agiw-Client-Nonce": nc}
+            assert deadline == min(3.0, seconds) and limit == 1024
+            return (403 if mode == "refuse" else 200), {}, data
+        assert mode == "pass" and path == operation and limit == feed.CONTROL_LIMIT - len(data)
+        assert headers == {"X-Agiw-Control-Nonce": ns, "Content-Type":"application/json", "X-Agiw-Control-Proof":client}
+        assert deadline == seconds
+        return status, {}, payload.encode()
+    with patch.object(feed, "_observer_token", return_value="0"*64), patch.object(feed.secrets, "token_hex", return_value=nc), patch.object(feed.peer_link, "_http", side_effect=get):
+        return feed._control_get(home, 0, operation, seconds)
