@@ -1,0 +1,33 @@
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import bundled_components as b
+
+def run(argv, *, env, cwd, timeout, capture_output, text, check):
+    assert capture_output and text and check
+    assert env == {"PATH":"/usr/bin:/bin", "HOME": cwd, "TMPDIR": cwd, "LANG":"en_US.UTF-8"}
+    assert Path(cwd).is_dir()
+    calls.append([argv, timeout])
+    scratch.add(cwd)
+    response = replies[len(calls)-1]
+    if response == "timeout":
+        raise b.subprocess.TimeoutExpired(argv, timeout)
+    if response == "failed":
+        raise b.subprocess.CalledProcessError(1, argv)
+    return b.subprocess.CompletedProcess(argv, 0, response, "")
+
+for root, paths, replies in json.load(sys.stdin):
+    b.ROOT = Path(root)
+    b.NODE_PATHS = tuple(map(Path, paths))
+    calls, scratch = [], set()
+    owner = b.BundledComponents()
+    result = [str(b.payload_path()), str(b.node_path()) if b.node_path() else None, owner.status()]
+    with patch.object(b.threading.Thread, "start", side_effect=RuntimeError()):
+        result.append(owner.request_check())
+    with patch.object(b.threading.Thread, "start") as start:
+        result.extend([owner.request_check(), owner.request_check(), start.call_count])
+    with patch.object(b.subprocess, "run", side_effect=run):
+        owner._run_check()
+    assert len(scratch) <= 1 and all(not Path(path).exists() for path in scratch)
+    print(json.dumps([*result, owner.status(), calls]))

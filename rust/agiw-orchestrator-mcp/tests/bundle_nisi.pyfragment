@@ -1,0 +1,29 @@
+import contextlib, io, json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import bundle_nisi as b
+
+def run(op, args):
+    if op == "main":
+        os.environ["COLUMNS"] = args[0]
+        sys.argv = ["bundle_nisi.py", *args[1:]]
+        try:
+            return b.main()
+        except SystemExit as exc:
+            return exc.code
+    if op == "resource_inputs":
+        return [str(path) for path in b.resource_inputs()]
+    if op == "copy_bundle":
+        result = b.copy_bundle(*map(Path, args))
+        files = sorted(p for p in Path(args[0]).rglob("*") if p.is_file())
+        return [result, [p.stat().st_mode & 0o777 for p in files]]
+    return getattr(b, op)(Path(args[0]))
+
+for op, args in json.load(sys.stdin):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            result = [run(op, args), None, None]
+        except Exception as exc:
+            result = [None, type(exc).__name__.upper(), str(exc)]
+    print(json.dumps([*result, out.getvalue(), err.getvalue()]))

@@ -1,0 +1,26 @@
+import json
+import sys
+import tempfile
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import invariant_two_sided as t
+
+def output(row):
+    print(json.dumps(row, allow_nan=False, separators=(",", ":")))
+
+for row in t.generate():
+    output(row)
+for n, age, success, value, label, lane_age, cache_age in json.load(sys.stdin):
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root / "archive").mkdir(mode=0o700)
+        (root / "receipts").mkdir(mode=0o700)
+        t.archive(root, age)
+        output([json.loads((root / "archive" / "done.json").read_text()), (root / "archive" / "done.json").stat().st_mtime])
+        output(t.read_activity(root))
+        output(t.journal(n, age, success))
+        output(t.manifest(root, {"metrics": [{**t.METRIC, "stage": "draft" + label, "tok": value}]}, age))
+        output(t.healthy(root, "alias-queued", value))
+        output(t.windows_healthy(root, 1 + n % 2, success, lane_age, cache_age))
+        output(t.emit("test", label, {}, value, success=success))
+

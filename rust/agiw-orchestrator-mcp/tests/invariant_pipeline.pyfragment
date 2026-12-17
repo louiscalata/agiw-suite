@@ -1,0 +1,49 @@
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import invariant_pipeline as p
+
+def emit(value):
+    print(json.dumps(value, allow_nan=False, separators=(",", ":")))
+
+def result(call, *args):
+    try:
+        value = call(*args)
+    except Exception as exc:
+        value = exc
+    if isinstance(value, Exception):
+        return [type(value).__name__.upper(), str(value)]
+    return value
+
+data = json.load(sys.stdin)
+if data == "generate":
+    for row in p.generate():
+        emit(row)
+else:
+    clocks, cases = data
+    for at in clocks:
+        emit(result(p.iso, at))
+    for exc in (TimeoutError(), ConnectionRefusedError(), UnicodeError(), ValueError(), OSError(),
+                json.JSONDecodeError("fixture", "", 0)):
+        emit(p.collect(api=exc, cli=exc))
+        emit(p.collect(cli=exc))
+    for items in ([None], [{}, None], [{"key": "present"}, None]):
+        emit(p.collect(api={"models": items}))
+    for platform, mode, api_mode, cli_mode, status in cases:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            peer = p.peer(platform, mode)
+            emit(peer)
+            emit(result(p.model_input, "api", api_mode))
+            emit(result(p.model_input, "cli", cli_mode))
+            emit(p.collect(api=p.model_input("api", api_mode), cli=p.model_input("cli", cli_mode), peers=[peer]))
+            emit(p.callers(mode, None if status is None else [{"host":"mac", "state":status}]))
+            emit(p.router_fixture(root, mode))
+            emit(p.worker(mode, root))
+            emit(p.jobs(mode))
+            emit(p.activity_fixture(root, mode))
+    for row in p.matrix():
+        emit(row)
