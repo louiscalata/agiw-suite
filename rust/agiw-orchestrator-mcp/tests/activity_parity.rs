@@ -156,7 +156,7 @@ impl Oracle {
             Ok(v) => Array(vec![Value::string("ok"), v]),
             Err(error) => Array(vec![
                 Value::string(error.code),
-                Value::String(error.message),
+                Value::string(error.message),
             ]),
         };
         let actual = json::dumps(
@@ -242,8 +242,8 @@ fn noise(rng: &mut Rng) -> Value {
         6 => Float(-0.0),
         7 => Array(vec![Null, Bool(true)]),
         8 => Value::object(vec![("extra", Null)]),
-        9 => Value::String("a".repeat(rng.pick(4) + 62)),
-        _ => Value::String(soup(&mut rng.0, 12)),
+        9 => Value::string("a".repeat(rng.pick(4) + 62)),
+        _ => Value::string(soup(&mut rng.0, 12)),
     }
 }
 
@@ -301,17 +301,25 @@ fn projection(name: &str, args: &[Value]) -> Result<Value, ActivityError> {
     use agiw_orchestrator_mcp::eci_fast_check::values::{number, text};
     let value = &args[0];
     let result = match name {
-        "_role_identity_only" => {
-            activity::role_identity_only(value, text(&args[1]), text(&args[2]))
-        }
-        "_verified_stage_call" => {
-            activity::verified_stage_call(value, text(&args[1]), text(&args[2]), &args[3])
-        }
+        "_role_identity_only" => activity::role_identity_only(
+            value,
+            args[1].as_pystr().unwrap(),
+            args[2].as_pystr().unwrap(),
+        ),
+        "_verified_stage_call" => activity::verified_stage_call(
+            value,
+            args[1].as_pystr().unwrap(),
+            args[2].as_pystr().unwrap(),
+            &args[3],
+        ),
         "_completion_evidence" => Ok(activity::completion_evidence(value)),
-        "_completion_owner_bound" => {
-            activity::completion_owner_bound(value, &args[1], text(&args[2]), text(&args[3]))
-                .map(|bound| Some(Bool(bound)))
-        }
+        "_completion_owner_bound" => activity::completion_owner_bound(
+            value,
+            &args[1],
+            args[2].as_pystr().unwrap(),
+            text(&args[3]),
+        )
+        .map(|bound| Some(Bool(bound))),
         "_project_archive" => activity::project_archive(value, number(&args[1]).unwrap()),
         "_project_monitor_receipt" => {
             activity::project_monitor_receipt(value, number(&args[1]).unwrap())

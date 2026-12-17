@@ -87,7 +87,7 @@ def check(items):
         inputs,
     );
     let encoded = |value: Result<Value, FloatError>| match value {
-        Ok(Value::Float(n)) => Value::String(format!("{:016x}", n.to_bits())),
+        Ok(Value::Float(n)) => Value::string(format!("{:016x}", n.to_bits())),
         Ok(integer) => integer,
         Err(error) => Value::Array(vec![
             Value::string(error.code),

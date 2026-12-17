@@ -1,0 +1,10 @@
+def check(args):
+    operation, path = args
+    try:
+        if operation == "load":
+            return ["ok", e.load(path)]
+        stream, rows = e.checkpoint_open(path, {}, {"benchmarks": []})
+        with stream:
+            return ["ok", rows]
+    except OSError as exc:
+        return [type(exc).__name__.upper(), str(exc)]

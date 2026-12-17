@@ -112,12 +112,12 @@ fn surrogate_binding_conflicts() {
     let mut oracle = Oracle::new();
     let name = "_binding_conflict";
     collisions(name, |case, left, right| {
-        let digest = Value::String("d".repeat(64));
+        let digest = Value::string("d".repeat(64));
         let (key, value, run, hash) = match case {
             0 => ("parentRunId", Value::string(LEFT), RIGHT, digest),
             1 => (
                 "attemptId",
-                Value::String(format!("{LEFT}:{}", text(&digest))),
+                Value::string(format!("{LEFT}:{}", text(&digest))),
                 RIGHT,
                 digest,
             ),
@@ -137,7 +137,7 @@ fn surrogate_binding_conflicts() {
         let json::Parsed::Value(Array(args)) = json::loads(&raw, json::LOADS) else {
             unreachable!()
         };
-        let conflict = activity::binding_conflict(&args[0], text(&args[1]), &args[2]);
+        let conflict = activity::binding_conflict(&args[0], args[1].as_pystr().unwrap(), &args[2]);
         oracle.check_raw(name, &raw, Ok(Bool(conflict)));
     });
 }
@@ -153,11 +153,11 @@ fn surrogate_role_and_owner_identity() {
     ] {
         collisions(name, |case, left, right| {
             let run = format!("r{LEFT}{case}");
-            let parent = Value::String(format!("r{RIGHT}{case}"));
+            let parent = Value::string(format!("r{RIGHT}{case}"));
             let args = if name == "_completion_owner_bound" {
                 let mut record = archive("r", 0.0, &"a".repeat(64));
                 let result = child(&mut record, "result");
-                result.set("runId", Value::String(run));
+                result.set("runId", Value::string(run));
                 let result = result.clone();
                 vec![record, result, parent, Value::string("RESPONSE_VALIDATED")]
             } else {
@@ -171,7 +171,7 @@ fn surrogate_role_and_owner_identity() {
                     vec![data, Value::string(RIGHT), Value::string("r")]
                 };
                 if name == "_verified_stage_call" {
-                    args.push(Value::String("c".repeat(64)));
+                    args.push(Value::string("c".repeat(64)));
                 }
                 args
             };
@@ -268,7 +268,7 @@ fn malformed_call_usage() {
         let digest = if i % 4 == 2 {
             Null
         } else {
-            Value::String("d".repeat(64))
+            Value::string("d".repeat(64))
         };
         let mut call = Value::object(vec![]);
         if i % 4 != 3 {
@@ -355,7 +355,7 @@ fn surrogate_observation_identity() {
             unreachable!()
         };
         let live =
-            activity::live_rows(std::path::Path::new(text(&args[1])), &args[2], 0.0).map(|rows| {
+            activity::live_rows_text(args[1].as_pystr().unwrap(), &args[2], 0.0).map(|rows| {
                 Array(
                     rows.into_iter()
                         .map(|entry| Array(vec![entry.run_id, entry.layout, entry.row]))

@@ -5,9 +5,9 @@ use crate::fleet_routing_plan::{plan, WorkerEvidence};
 pub use crate::fleet_state::FleetError as PilotError;
 use crate::fleet_state::{equal, text};
 use crate::free_pool_lane::which;
-use crate::json::{self, Value};
+use crate::json::{self, PyStr, Value};
 use crate::mem_guard_common::{int_in, number_in, schema_one};
-use crate::python_str::{decimal_value, isspace, repr, splitlines, strip};
+use crate::python_str::{decimal_value, isspace, repr, strip};
 use crate::url_split::urlsplit;
 use crate::windows_worker_receipt_check::{path_error, valid_route};
 use std::collections::HashMap;
@@ -153,7 +153,7 @@ fn parse_json(s: &str) -> Result<Value> {
 }
 
 // fleet_local_pilot.py: def _model_ids(items, loaded_only)
-pub fn model_ids(rows: &[Value], loaded_only: bool) -> Result<Vec<String>> {
+pub fn model_ids(rows: &[Value], loaded_only: bool) -> Result<Vec<PyStr>> {
     let ids: Vec<_> = rows
         .iter()
         .filter(|item| {
@@ -161,9 +161,9 @@ pub fn model_ids(rows: &[Value], loaded_only: bool) -> Result<Vec<String>> {
                 || field(item, "state") == &Null
                 || text(field(item, "state")) == Some("loaded")
         })
-        .filter_map(|m| m.get("id").and_then(text))
-        .filter(|id| (1..=200).contains(&json::text::codepoints(id).count()))
-        .map(String::from)
+        .filter_map(|m| m.get("id").and_then(Value::as_pystr))
+        .filter(|id| (1..=200).contains(&id.len()))
+        .cloned()
         .collect();
     if ids.len() > 64 {
         return Err(refused("MODELS_CAP"));
@@ -175,7 +175,7 @@ pub fn model_ids(rows: &[Value], loaded_only: bool) -> Result<Vec<String>> {
 pub fn detect_models(
     base: &str,
     mut getter: impl FnMut(&str) -> Result<Value>,
-) -> Result<(Vec<String>, &'static str)> {
+) -> Result<(Vec<PyStr>, &'static str)> {
     let (data, fallback) = match getter(&format!("{base}/v1/models")) {
         Ok(data) => (data, false),
         Err(_) => (
@@ -497,10 +497,11 @@ fn redact_paths(chars: &[u32], windows: bool) -> Vec<u32> {
 }
 
 // fleet_local_pilot.py: def sanitize_text(value, limit=200)
-pub fn sanitize_text(value: &str, limit: usize) -> Option<String> {
+pub fn sanitize_text(value: impl Into<PyStr>, limit: usize) -> Option<PyStr> {
+    let value = value.into();
     let mut chars = Vec::with_capacity(value.len());
     let mut previous = false;
-    for c in json::text::codepoints(value) {
+    for c in value.codepoints() {
         if matches!(c, 0..=31 | 127) {
             if !previous {
                 chars.push(' ' as u32)
@@ -512,7 +513,7 @@ pub fn sanitize_text(value: &str, limit: usize) -> Option<String> {
         }
     }
     let paths = redact_paths(&redact_paths(&redact_labels(&chars), true), false);
-    let mut redacted = String::new();
+    let mut redacted = PyStr::new();
     let mut at = 0;
     while at < paths.len() {
         let start = at;
@@ -525,14 +526,16 @@ pub fn sanitize_text(value: &str, limit: usize) -> Option<String> {
         if at - start >= 24 {
             redacted.push_str("[redacted]")
         } else {
-            redacted.extend(paths[start..at].iter().copied().map(redaction_char));
+            for &point in &paths[start..at] {
+                redacted.push_codepoint(point);
+            }
         }
         if at < paths.len() {
-            json::text::push(&mut redacted, paths[at]);
+            redacted.push_codepoint(paths[at]);
             at += 1
         }
     }
-    let clean = json::text::take(strip(&redacted), limit);
+    let clean = json::text::take(&redacted.strip(), limit);
     (!clean.is_empty()).then_some(clean)
 }
 
@@ -600,12 +603,12 @@ pub fn author_evidence(receipts: &Value) -> Value {
 }
 
 // fleet_local_pilot.py: def _acceptance_criteria(program)
-pub fn acceptance_criteria(root: &Path, program: &str) -> Vec<String> {
+pub fn acceptance_criteria(root: &Path, program: &str) -> Vec<PyStr> {
     acceptance_criteria_at(program, &root.join(TASKS))
 }
 
 // fleet_local_pilot.py: def _acceptance_criteria(program)
-pub fn acceptance_criteria_at(program: &str, path: &Path) -> Vec<String> {
+pub fn acceptance_criteria_at(program: &str, path: &Path) -> Vec<PyStr> {
     if program.is_empty() {
         return Vec::new();
     }
@@ -625,7 +628,7 @@ pub fn acceptance_criteria_at(program: &str, path: &Path) -> Vec<String> {
     items(criteria)
         .iter()
         .take(8)
-        .filter_map(|v| sanitize_text(text(v)?, 200))
+        .filter_map(|v| sanitize_text(v.as_pystr()?, 200))
         .collect()
 }
 
@@ -639,14 +642,14 @@ pub fn count(value: &Value) -> Option<String> {
 }
 
 // fleet_local_pilot.py: def _stage_lines(report)
-pub fn stage_lines(report: &Value) -> Vec<String> {
+pub fn stage_lines(report: &Value) -> Vec<PyStr> {
     let mut out = Vec::new();
     for item in items(field(report, "stages")).iter().take(16) {
-        let clean = |k, n| sanitize_text(text(field(item, k))?, n);
+        let clean = |k, n| sanitize_text(field(item, k).as_pystr()?, n);
         let (Some(stage), Some(status)) = (clean("stage", 80), clean("status", 40)) else {
             continue;
         };
-        let mut bits = vec![format!("stage {stage}: {status}")];
+        let mut bits = vec![PyStr::from("stage ") + &stage + ": " + &status];
         let evidence = field(item, "evidence");
         for key in [
             "assertionsExecuted",
@@ -655,12 +658,14 @@ pub fn stage_lines(report: &Value) -> Vec<String> {
             "findings",
         ] {
             if let Some(n) = count(field(evidence, key)) {
-                bits.push(format!("{key}={n}"))
+                bits.push(format!("{key}={n}").into())
             }
         }
-        if let Some(summary) = text(field(evidence, "summary")).and_then(|s| sanitize_text(s, 160))
+        if let Some(summary) = field(evidence, "summary")
+            .as_pystr()
+            .and_then(|s| sanitize_text(s, 160))
         {
-            bits.push(format!("summary: {summary}"))
+            bits.push(PyStr::from("summary: ") + &summary)
         }
         if let Some(first) = items(field(evidence, "failures")).first() {
             let raw = if matches!(first, Object(_)) {
@@ -672,17 +677,17 @@ pub fn stage_lines(report: &Value) -> Vec<String> {
             } else {
                 first
             };
-            if let Some(failure) = text(raw).and_then(|s| sanitize_text(s, 160)) {
-                bits.push(format!("failure: {failure}"))
+            if let Some(failure) = raw.as_pystr().and_then(|s| sanitize_text(s, 160)) {
+                bits.push(PyStr::from("failure: ") + &failure)
             }
         }
-        out.push(bits.join(" "));
+        out.push(PyStr::join(&bits, " "));
     }
     out
 }
 
 // fleet_local_pilot.py: def _candidate_file_lines(report)
-pub fn candidate_file_lines(report: &Value) -> Vec<String> {
+pub fn candidate_file_lines(report: &Value) -> Vec<PyStr> {
     items(field(field(report, "candidate"), "files"))
         .iter()
         .take(8)
@@ -695,10 +700,10 @@ pub fn candidate_file_lines(report: &Value) -> Vec<String> {
             {
                 return None;
             }
-            Some(format!(
-                "file {name}: {}",
-                sanitize_text(text(field(row, "content"))?, 300)?
-            ))
+            Some(
+                PyStr::from(format!("file {name}: "))
+                    + &sanitize_text(field(row, "content").as_pystr()?, 300)?,
+            )
         })
         .collect()
 }
@@ -723,27 +728,25 @@ pub fn apply_preview_post_verdict(record: &Value, result: &Value) -> Value {
 }
 
 // fleet_local_pilot.py: def preview_post_text(program, result)
-pub fn preview_post_text(root: &Path, program: &str, result: &Value) -> String {
+pub fn preview_post_text(root: &Path, program: &str, result: &Value) -> PyStr {
     let report = field(result, "report");
-    let mut parts = vec![format!("program: {program}")];
+    let mut parts = vec![PyStr::from(format!("program: {program}"))];
     parts.extend(
         acceptance_criteria(root, program)
             .iter()
-            .map(|s| format!("acceptance: {s}")),
+            .map(|s| PyStr::from("acceptance: ") + s),
     );
     for key in ["outcome", "code"] {
-        let line = if let Some(v) = text(field(report, key)).filter(|s| !s.is_empty()) {
-            format!(
-                "{key}: {}",
-                sanitize_text(v, 200).as_deref().unwrap_or("None")
-            )
+        let line = if let Some(v) = field(report, key).as_pystr().filter(|s| !s.is_empty()) {
+            PyStr::from(format!("{key}: "))
+                + &sanitize_text(v, 200).unwrap_or_else(|| "None".into())
         } else {
-            format!("{key}:")
+            format!("{key}:").into()
         };
         parts.push(line);
     }
     if let Integer(code) = field(result, "childExitCode") {
-        parts.push(format!("childExitCode: {code}"))
+        parts.push(format!("childExitCode: {code}").into())
     }
     parts.extend(candidate_file_lines(report));
     parts.extend(stage_lines(report));
@@ -754,9 +757,9 @@ pub fn preview_post_text(root: &Path, program: &str, result: &Value) -> String {
     let evidence = author_evidence(raw);
     if evidence.truthy() {
         parts.push("authorEvidence:".into());
-        parts.push(json::dumps(&evidence, json::DUMPS_DEFAULT_SORTED));
+        parts.push(json::dumps(&evidence, json::DUMPS_DEFAULT_SORTED).into());
     }
-    emit(&parts.join("\n"))
+    PyStr::join(&parts, "\n") + "\n"
 }
 
 // fleet_local_pilot.py: def _check_child_plan(data, route)
@@ -798,7 +801,8 @@ pub fn check_child_plan(data: &mut Value, route: &Value) -> Result<Option<&'stat
         .ok_or_else(invalid)?;
     plan.set(
         "jevModel",
-        text(field(&evidence, "jevModel"))
+        field(&evidence, "jevModel")
+            .as_pystr()
             .and_then(|s| sanitize_text(s, 200))
             .map_or(Null, Value::String),
     );
@@ -930,7 +934,7 @@ pub fn git_binary(env: &Value) -> Result<String> {
 
 // fleet_local_pilot.py: def clean_env()
 pub fn clean_env(root: &Path, env: &Value, windows: bool) -> Value {
-    let home = Value::String(root.join("empty-home").display().to_string());
+    let home = Value::string(root.join("empty-home").display().to_string());
     let mut out = Value::object(vec![
         ("HOME", home.clone()),
         ("TMPDIR", home.clone()),
@@ -956,7 +960,7 @@ pub fn clean_env(root: &Path, env: &Value, windows: bool) -> Value {
                 dirs.push(path.rsplit_once(['\\', '/']).map_or("", |(d, _)| d).into());
             }
         }
-        out.set("PATH", Value::String(dirs.join(";")));
+        out.set("PATH", Value::string(dirs.join(";")));
         out.set("SYSTEMROOT", Value::string(system));
         for k in ["TEMP", "TMP", "USERPROFILE"] {
             out.set(k, home.clone())
@@ -968,30 +972,22 @@ pub fn clean_env(root: &Path, env: &Value, windows: bool) -> Value {
 }
 
 // fleet_local_pilot.py: def _dirty_summary(porcelain)
-pub fn dirty_summary(porcelain: &str) -> String {
-    let lines = splitlines(porcelain);
-    let mut summary = lines
+pub fn dirty_summary(porcelain: impl Into<PyStr>) -> PyStr {
+    let lines = porcelain.into().splitlines();
+    let parts = lines
         .iter()
         .take(3)
         .map(|line| {
-            let mut head = String::new();
-            let mut rest = *line;
-            for _ in 0..3 {
-                let Some((point, next)) = json::text::split_first(rest) else {
-                    return head;
-                };
-                json::text::push(&mut head, point);
-                rest = next;
-            }
+            let head = json::text::take(line, 3);
+            let rest: PyStr = line.codepoints().skip(3).collect();
             if let Some(tail) = sanitize_text(rest, 80) {
-                for point in json::text::codepoints(&tail) {
-                    json::text::push(&mut head, point);
-                }
+                head + &tail
+            } else {
+                head
             }
-            head
         })
-        .collect::<Vec<_>>()
-        .join("; ");
+        .collect::<Vec<_>>();
+    let mut summary = PyStr::join(&parts, "; ");
     if lines.len() > 3 {
         summary.push_str(&format!(" (+{} more)", lines.len() - 3))
     }
@@ -1050,9 +1046,12 @@ pub fn integrity(pilot: &mut Pilot<'_>) -> Result<&'static str> {
             input: None,
         })?;
         if output.code != 0 {
-            let reason =
-                sanitize_text(&output.stderr, 160).unwrap_or_else(|| output.code.to_string());
-            return Err(refused(&format!("NISI_GIT_FAILED: {reason}")));
+            let reason = sanitize_text(&output.stderr, 160)
+                .unwrap_or_else(|| output.code.to_string().into());
+            return Err(refused(&format!(
+                "NISI_GIT_FAILED: {}",
+                reason.as_str().expect("UTF-8 stderr")
+            )));
         }
         Ok(strip(&output.stdout).to_owned())
     };
@@ -1068,7 +1067,7 @@ pub fn integrity(pilot: &mut Pilot<'_>) -> Result<&'static str> {
     if !dirty.is_empty() {
         return Err(refused(&format!(
             "NISI_CHECKOUT_DIRTY: {}",
-            dirty_summary(&dirty)
+            dirty_summary(&dirty).as_str().expect("UTF-8 git status")
         )));
     }
     Ok(PIN)
@@ -1219,7 +1218,7 @@ pub fn execute(
         }
     }
     cfg.set("route", selected.clone());
-    cfg.set("reportStore", Value::String(store.display().to_string()));
+    cfg.set("reportStore", Value::string(store.display().to_string()));
     let mut argv = vec![binary, "--permission".into()];
     argv.extend(net.iter().cloned());
     argv.extend([
@@ -1235,11 +1234,11 @@ pub fn execute(
         timeout_s: timeout + 30,
         input: Some(json::dumps(&cfg, DUMPS)),
     })?;
-    let stderr = || sanitize_text(&output.stderr.chars().take(300).collect::<String>(), 200);
+    let stderr = || sanitize_text(output.stderr.chars().take(300).collect::<String>(), 200);
     if output.stdout.is_empty() {
         return Err(refused(&format!(
             "NISI_CHILD_FAILED: {}",
-            stderr().unwrap_or_default()
+            stderr().unwrap_or_default().as_str().expect("UTF-8 stderr")
         )));
     }
     let mut data = parse_json(&output.stdout)?;
@@ -1266,7 +1265,7 @@ pub fn execute(
     let permission = if net.is_empty() { "none" } else { "allow-net" };
     data.set(
         "netPermission",
-        Value::String(format!("{permission}+guard:{}", &base[7..])),
+        Value::string(format!("{permission}+guard:{}", &base[7..])),
     );
     if output.code != 0 && !output.stderr.is_empty() {
         data.set("childStderr", stderr().map_or(Null, Value::String))
@@ -1362,7 +1361,7 @@ pub fn main(pilot: &mut Pilot<'_>, argv: &[String], prog: &str, columns: Option<
             ("mode", Value::string(mode)),
             ("modelCalls", field(&data, "modelCalls").clone()),
             ("independentLLMReview", Bool(false)),
-            ("evidence", Value::String(path.display().to_string())),
+            ("evidence", Value::string(path.display().to_string())),
             ("reportStored", field(&data, "reportStored").clone()),
             ("reportPath", field(&data, "reportPath").clone()),
             ("runId", field(&data, "runId").clone()),
@@ -1374,7 +1373,7 @@ pub fn main(pilot: &mut Pilot<'_>, argv: &[String], prog: &str, columns: Option<
             2,
             Value::object(vec![
                 ("outcome", Value::string("BLOCKED")),
-                ("reason", Value::String(e.message)),
+                ("reason", Value::string(e.message)),
             ]),
         )
     });

@@ -136,7 +136,7 @@ fn strict_config_hooks() {
         let fields: Vec<_> = pairs
             .iter()
             .enumerate()
-            .map(|(i, key)| (key.to_string(), Value::integer(i as i128)))
+            .map(|(i, key)| (PyStr::from(*key), Value::integer(i as i128)))
             .collect();
         let raw = json::dumps(&Value::Object(fields.clone()), json::DUMPS_COMPACT);
         let args = Array(
@@ -259,7 +259,7 @@ fn atomic_writes_refusals_and_cleanup() {
         let host = *rng.choice(&["sample", "sample", "sample", "invalid!host", "a.b-c", "x\n"]);
         docs.push((
             layout,
-            sample(host, Value::String(fuzz_support::soup(&mut rng, 5))),
+            sample(host, Value::string(fuzz_support::soup(&mut rng, 5))),
         ));
     }
     let mut corpus = Vec::new();
@@ -416,7 +416,7 @@ fn share_path_and_descriptor_rules() {
         "nested",
         "nul\0name",
     ] {
-        let row = read_at(&folder, name).map(|raw| Value::String(String::from_utf8(raw).unwrap()));
+        let row = read_at(&folder, name).map(|raw| Value::string(String::from_utf8(raw).unwrap()));
         corpus.push((Array(vec![s("read"), s("dir"), s(name)]), row));
     }
     compare(home, corpus);
@@ -450,7 +450,7 @@ fn bounded_newest_regular_hosts() {
         }
         let directory = File::open(&path).unwrap();
         let names =
-            peer_names(&directory).map(|rows| Array(rows.into_iter().map(Value::String).collect()));
+            peer_names(&directory).map(|rows| Array(rows.into_iter().map(Value::string).collect()));
         corpus.push((Array(vec![s("names"), s(&name)]), names));
     }
     compare(home, corpus);

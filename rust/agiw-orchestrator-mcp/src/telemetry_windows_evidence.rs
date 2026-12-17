@@ -54,7 +54,7 @@ pub fn windows_lanes(value: &Value) -> Option<Value> {
         let Value::String(kind) = row.get("kind")? else {
             return None;
         };
-        if !matches!(kind.as_str(), "qwen" | "gpt-oss") {
+        if !matches!(kind.as_str(), Some("qwen") | Some("gpt-oss")) {
             return None;
         }
         let slots = get(row, "slots");
@@ -66,7 +66,7 @@ pub fn windows_lanes(value: &Value) -> Option<Value> {
             name,
             Value::object(vec![
                 ("up", Bool(*up)),
-                ("model", Value::String(model)),
+                ("model", Value::string(model)),
                 ("kind", s(kind)),
                 ("slotsBusy", get(slots, "busy").clone()),
                 ("slotsTotal", get(slots, "total").clone()),
@@ -101,7 +101,7 @@ pub fn windows_gpus(value: &Value) -> Option<Vec<Value>> {
         }
         let mut clean = Value::object(vec![
             ("index", Value::integer(index)),
-            ("name", Value::String(name)),
+            ("name", Value::string(name)),
         ]);
         for (key, low, high) in GPU_LIMITS {
             let field = row.get(key)?;
@@ -125,7 +125,7 @@ pub fn windows_hardware(record: &Value) -> Value {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
     });
     Value::object(vec![
-        ("workerVersion", version.map_or(Null, Value::String)),
+        ("workerVersion", version.map_or(Null, Value::string)),
         (
             "gpus",
             windows_gpus(get(record, "gpus")).map_or(Null, Array),
@@ -180,7 +180,7 @@ fn new_job(id: &str) -> Value {
 }
 
 // telemetry_windows_evidence.py: def _fold_windows_journal(lines, now)
-fn valid_client(name: &str) -> bool {
+fn valid_client(name: &json::PyStr) -> bool {
     let alnum = |c: char| c.is_ascii_alphanumeric() || matches!(c, 'İ' | 'ı' | 'ſ' | 'K');
     let mut chars = json::text::codepoints(name).map(char::from_u32);
     chars.next().flatten().is_some_and(alnum)
@@ -268,7 +268,10 @@ fn settle(job: &mut Value, record: &Value, status: &str, unix: f64) {
     if let Some(Value::String(reason)) = record.get("fallbackReason") {
         if matches!(
             reason.as_str(),
-            "disabled" | "missing_draft" | "vocab_mismatch" | "load_failure"
+            Some("disabled")
+                | Some("missing_draft")
+                | Some("vocab_mismatch")
+                | Some("load_failure")
         ) {
             job.set("fallbackReason", s(reason));
         }
@@ -283,12 +286,9 @@ fn settle(job: &mut Value, record: &Value, status: &str, unix: f64) {
 
 // telemetry_windows_evidence.py: def _fold_windows_journal(lines, now)
 fn terminal(status: &Value) -> Option<&str> {
-    match status {
-        Value::String(name) if matches!(name.as_str(), "success" | "error" | "cancelled") => {
-            Some(name)
-        }
-        _ => None,
-    }
+    status
+        .as_str()
+        .filter(|name| matches!(*name, "success" | "error" | "cancelled"))
 }
 
 // telemetry_windows_evidence.py: def _fold_windows_journal(lines, now)
@@ -343,7 +343,10 @@ fn event_identity(record: &Value, now: f64) -> Outcome<Option<(&str, &str, f64)>
         return Ok(None);
     }
     let event = match get(record, "event") {
-        Value::String(event) if EVENTS.contains(&event.as_str()) => event.as_str(),
+        Value::String(event) => match event.as_str().filter(|s| EVENTS.contains(s)) {
+            Some(s) => s,
+            None => return Ok(None),
+        },
         value @ (Array(_) | Object(_)) => {
             return Err(StatsError::TypeError(format!(
                 "unhashable type: '{}'",
@@ -355,7 +358,7 @@ fn event_identity(record: &Value, now: f64) -> Outcome<Option<(&str, &str, f64)>
     let Some(unix) = finite_number(get(record, "unix"), 0.0, now) else {
         return Ok(None);
     };
-    let Some(Value::String(id)) = record.get("id") else {
+    let Some(id) = record.get("id").and_then(Value::as_str) else {
         return Ok(None);
     };
     if !id.strip_prefix("mac-").is_some_and(|tail| {
@@ -372,7 +375,7 @@ pub fn fold_windows_journal(
     lines: &[impl AsRef<[u8]>],
     now: f64,
 ) -> Outcome<(Value, Option<f64>, bool)> {
-    let mut jobs: Vec<(String, Value)> = Vec::new();
+    let mut jobs: Vec<(json::PyStr, Value)> = Vec::new();
     let mut positions = HashMap::new();
     let mut latest = None;
     let mut read_complete = true;
@@ -478,8 +481,8 @@ pub fn windows_jobs_report(
     let mut clients = Object(vec![]);
     for (client, count) in counts {
         let name = match client {
-            Value::String(value) => value,
-            _ => &json::dumps(client, json::DUMPS_COMPACT),
+            Value::String(value) => value.clone(),
+            _ => json::dumps(client, json::DUMPS_COMPACT).into(),
         };
         clients.set(name, num(count));
     }
@@ -554,6 +557,6 @@ pub fn windows_jobs_report(
     source.set("observationAgeSeconds", Float(0.0));
     source.set("observedAgeSeconds", Float(0.0));
     source.set("complete", Bool(read_complete));
-    source.set("detail", Value::String(detail));
+    source.set("detail", Value::string(detail));
     Ok((summary, source))
 }

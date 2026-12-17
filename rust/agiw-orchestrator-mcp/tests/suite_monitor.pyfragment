@@ -48,6 +48,9 @@ def cached():
 
 def run(case):
     op, *args = case
+    if op == "surrogate_home":
+        with patch.object(Path, "home", return_value=Path(args[0])):
+            return [suite._collector_errors("nisi", ValueError("invalid")), capture(suite.main, args[1])]
     if op == "iso":
         return suite._iso(*args)
     if op == "retry":

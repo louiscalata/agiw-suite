@@ -26,7 +26,7 @@ const RUNNERS: [&str; 3] = ["", "fail", "ok"];
 fn result(value: Outcome<Value>) -> Value {
     match value {
         Ok(value) => Array(vec![s("ok"), value]),
-        Err(error) => Array(vec![s(&error.code()), Value::String(error.message)]),
+        Err(error) => Array(vec![s(error.code()), Value::string(error.message)]),
     }
 }
 
@@ -123,7 +123,7 @@ fn fuzz_config(rng: &mut XorShift64Star) -> Value {
         if rng.below(2) == 0 {
             continue;
         }
-        let text = Value::String(soup(rng, 5));
+        let text = Value::string(soup(rng, 5));
         let value = rng
             .choice(&[
                 text,

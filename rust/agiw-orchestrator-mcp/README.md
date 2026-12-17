@@ -410,8 +410,6 @@ The `tests` modules check examples. The `verification` modules use Kani, a tool 
 
 ## JSON strings
 
-Use `json::loads` for Rust text and `json_bytes::loads` for encoded bytes. Use `json::dumps` for output with ASCII escapes.
+`json::PyStr` stores ordinary Rust text as UTF-8. It switches to Python code points when a lone surrogate is present. `Value::String` and object keys use this type. Use `Value::string` for Rust text or a `PyStr`, and `Value::as_pystr` to read either without loss. `as_str` returns `None` for text containing a surrogate. Lengths and slices use Python code points.
 
-Python strings can contain a lone surrogate, a value from a UTF-16 pair that has lost its other half. Rust strings cannot store it directly. The port stores U+D7FF followed by a value from U+10F800 through U+10FFFF. It inserts U+10F7FF after a literal U+D7FF when the next character is U+10F7FF or higher.
-
-Use `json::text::from_utf8` to prepare a key or string value from arbitrary Rust text. Read its Python character values with `json::text::codepoints`. The functions `json::dumps_unicode` and `json::loads_unicode` share this internal format. Use `json::text::utf8` to produce strict UTF-8. It returns `UNICODEENCODEERROR` for a lone surrogate. Use `python_str::fsencode` for Unix file names.
+Use `json::loads` for Rust text, `json::loads_unicode` for Python text, and `json_bytes::loads` for encoded bytes. The parser combines adjacent escaped high and low surrogates. `json::dumps` writes ASCII escapes. `json::dumps_unicode` returns a `PyStr` with the original code points. Strict `json::text::utf8` returns `UNICODEENCODEERROR` for lone surrogates. Use `python_str::fsdecode` and `python_str::fsencode` for Unix file names with PEP 383 surrogateescape.

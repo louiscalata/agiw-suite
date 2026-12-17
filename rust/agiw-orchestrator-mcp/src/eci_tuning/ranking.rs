@@ -80,7 +80,7 @@ fn hash_key(value: &Value) -> Result<String> {
 
 // eci_tuning.py: def item_evidence(items)
 fn evidence<'a>(items: impl IntoIterator<Item = &'a Value>) -> Result<Value> {
-    let mut counts = Vec::<(String, usize)>::new();
+    let mut counts = Vec::<(json::PyStr, usize)>::new();
     let mut by_benchmark = BTreeMap::new();
     let mut keys = Vec::new();
     let (mut observed, mut truncated, mut unknown, mut missing) = (0, 0, 0, 0);
@@ -91,7 +91,7 @@ fn evidence<'a>(items: impl IntoIterator<Item = &'a Value>) -> Result<Value> {
         let index = by_benchmark.entry(hash_key(benchmark)?).or_insert_with(|| {
             let name = match benchmark {
                 Value::String(name) => name.clone(),
-                value => json::dumps(value, json::DUMPS_COMPACT),
+                value => json::dumps(value, json::DUMPS_COMPACT).into(),
             };
             counts.push((name, 0));
             counts.len() - 1
@@ -218,8 +218,9 @@ fn component_reasons(left: &Value, right: &Value, reasons: &mut BTreeSet<String>
         reasons.insert("component coverage differs or is unknown".into());
     }
     for name in left_names.intersection(&right_names) {
-        let a = mapping(at(left, name))?;
-        let b = mapping(at(right, name))?;
+        let a = mapping(get(left, name))?;
+        let b = mapping(get(right, name))?;
+        let name = python_str::fs_text(name, None);
         for key in [
             "score",
             "normalized_score",
@@ -264,7 +265,8 @@ fn evidence_reasons(row: &Value, components: &Value, reasons: &mut BTreeSet<Stri
         };
         if !equal(count, get(mapping(component)?, "n")) {
             reasons.insert(format!(
-                "{name} observed item count differs from denominator"
+                "{} observed item count differs from denominator",
+                python_str::fs_text(name, None)
             ));
         }
     }
@@ -372,7 +374,7 @@ pub fn compare_runs(left: &Value, right: &Value) -> Result<Value> {
         ("comparable", Value::Bool(reasons.is_empty())),
         (
             "reasons",
-            Value::Array(reasons.into_iter().map(Value::String).collect()),
+            Value::Array(reasons.into_iter().map(Value::string).collect()),
         ),
         ("interval_relation", s(relation)),
         ("uncertainty", s(uncertainty)),
@@ -515,7 +517,7 @@ fn component_ranks(rows: &[&Value]) -> Result<Value> {
     Ok(Value::Object(
         groups
             .into_iter()
-            .map(|(key, rows)| (key, Value::Array(rows)))
+            .map(|(key, rows)| (key.into(), Value::Array(rows)))
             .collect(),
     ))
 }
@@ -531,11 +533,12 @@ fn class_ranking(
     for (index, a) in computed.iter().enumerate() {
         for b in &computed[index + 1..] {
             if overlap(a, b)? {
-                notes.insert(format!(
-                    "{} / {}: 90% CIs overlap; no clean winner.",
-                    py_str(at(a, "run_id")),
-                    py_str(at(b, "run_id"))
-                ));
+                notes.insert(
+                    py_str(at(a, "run_id"))
+                        + " / "
+                        + &py_str(at(b, "run_id"))
+                        + ": 90% CIs overlap; no clean winner.",
+                );
             }
         }
     }
@@ -544,10 +547,10 @@ fn class_ranking(
     }
     for row in &computed {
         if required(required(row, "diagnostics")?, "status")? != &s("PASS") {
-            notes.insert(format!(
-                "{}: diagnostics not PASS; excluded from recommendations.",
+            notes.insert(
                 py_str(at(row, "run_id"))
-            ));
+                    + ": diagnostics not PASS; excluded from recommendations.",
+            );
         }
     }
     let groups = component_ranks(rows)?;
@@ -569,7 +572,7 @@ fn class_ranking(
         ("eci", Value::Array(computed)),
         (
             "notes",
-            Value::Array(notes.into_iter().map(Value::String).collect()),
+            Value::Array(notes.into_iter().map(Value::string).collect()),
         ),
         ("comparisons", Value::Array(relevant)),
         ("components", groups),

@@ -18,7 +18,7 @@ const BODY: &str =
 
 // nisi_release_pin.py: def pin_from_manifest_bytes(data)
 fn pair(pin: NisiPin) -> V {
-    V::Array(vec![V::String(pin.version), V::String(pin.manifest_sha256)])
+    V::Array(vec![V::string(pin.version), V::string(pin.manifest_sha256)])
 }
 
 // nisi_release_pin.py: def _fetch_latest_release_pin(upstream)
@@ -107,7 +107,7 @@ fn run(op: &str, args: &[String]) -> Result<(V, String, String), Error> {
             pin::manifest_document(&bytes)?
         }
         "pin" => pair(pin::pin_from_manifest_bytes(a[0].as_bytes())?),
-        "upstream" => V::String(pin::upstream_from_manifest(a[0].as_bytes())?),
+        "upstream" => V::string(pin::upstream_from_manifest(a[0].as_bytes())?),
         "vendored" => pair(pin::vendored_pin(&a[0], a[1].as_bytes())?),
         "compare" => {
             pin::compare_nisi_pin(
@@ -117,7 +117,7 @@ fn run(op: &str, args: &[String]) -> Result<(V, String, String), Error> {
             )?;
             V::Null
         }
-        "tag" => V::String(pin::release_tag(&a[1..], &a[0])?),
+        "tag" => V::string(pin::release_tag(&a[1..], &a[0])?),
         "redirect" => {
             let mut handler = ReleaseRedirects::new();
             let next = handler.redirect_request(
@@ -127,8 +127,8 @@ fn run(op: &str, args: &[String]) -> Result<(V, String, String), Error> {
                 &a[3],
             )?;
             V::Array(vec![
-                V::String(next),
-                V::Array(handler.urls.into_iter().map(V::String).collect()),
+                V::string(next),
+                V::Array(handler.urls.into_iter().map(V::string).collect()),
             ])
         }
         "fetch" | "main" => return download(op, args),
@@ -150,14 +150,14 @@ fn releases() {
                 V::Null,
                 V::Null,
                 V::Null,
-                V::String(out),
-                V::String(err),
+                V::string(out),
+                V::string(err),
             ],
             Err(e) => vec![
                 V::Null,
                 V::string(e.code),
-                V::String(e.message),
-                e.relation.map_or(V::Null, V::String),
+                V::string(e.message),
+                e.relation.map_or(V::Null, V::string),
                 V::string(""),
                 V::string(""),
             ],
@@ -165,7 +165,7 @@ fn releases() {
         expected.push((op.to_string(), V::Array(row)));
         cases.push(V::Array(vec![
             V::string(op),
-            V::Array(args.into_iter().map(V::String).collect()),
+            V::Array(args.into_iter().map(V::string).collect()),
         ]));
     };
     let a = "a".repeat(64);
@@ -366,7 +366,7 @@ fn deep_release_manifest() {
         ];
         let input = V::Array(vec![V::Array(vec![
             V::string("main"),
-            V::Array(args.iter().cloned().map(V::String).collect()),
+            V::Array(args.iter().cloned().map(V::string).collect()),
         ])]);
         let output = l15::oracle(
             include_str!("nisi_release_pin.pyfragment"),

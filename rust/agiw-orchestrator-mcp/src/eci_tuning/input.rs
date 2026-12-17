@@ -6,11 +6,11 @@ pub fn decode_cell(value: &Value) -> Value {
     let Value::String(raw) = value else {
         return value.clone();
     };
-    match raw.to_ascii_lowercase().as_str() {
-        "" | "null" | "none" => Value::Null,
-        "true" => Value::Bool(true),
-        "false" => Value::Bool(false),
-        _ => json::decode_text(raw, json::LOADS).unwrap_or_else(|_| value.clone()),
+    match raw.as_str().map(str::to_ascii_lowercase).as_deref() {
+        Some("" | "null" | "none") => Value::Null,
+        Some("true") => Value::Bool(true),
+        Some("false") => Value::Bool(false),
+        _ => json::decode(raw, json::LOADS).unwrap_or_else(|_| value.clone()),
     }
 }
 
@@ -91,7 +91,7 @@ fn csv_row(input: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<Vec<S
                 "field larger than field limit (131072)",
             ));
         }
-        json::text::push(&mut field, c.into());
+        field.push(c);
         size += 1;
         start = false;
     }
@@ -118,13 +118,13 @@ fn csv(data: &str) -> Result<Value> {
         for name in &names {
             let value = fields
                 .next()
-                .map_or(Value::Null, |field| decode_cell(&Value::String(field)));
-            entries.push((name.clone(), value));
+                .map_or(Value::Null, |field| decode_cell(&Value::string(field)));
+            entries.push((name.into(), value));
         }
         if fields.len() > 0 {
             entries.push((
                 "null".into(),
-                Value::Array(fields.map(Value::String).collect()),
+                Value::Array(fields.map(Value::string).collect()),
             ));
         }
         records.push(Value::Object(entries));
@@ -134,7 +134,7 @@ fn csv(data: &str) -> Result<Value> {
 
 // eci_tuning.py: def load(path)
 pub fn load(path: &Path) -> Result<Value> {
-    let path = PathBuf::from(posix_path::pure(path.to_str().unwrap()));
+    let path = crate::bundle_nisi::pure_path(path);
     let suffix = path.extension().and_then(|x| x.to_str());
     let data = read_text(&path, suffix != Some("csv"))?;
     match suffix {

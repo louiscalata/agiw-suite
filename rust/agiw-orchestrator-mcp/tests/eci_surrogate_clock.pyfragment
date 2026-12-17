@@ -1,0 +1,6 @@
+def check(args):
+    case, ticks = args
+    try:
+        return ["ok", e.run_check(**case, answer=lambda _: None, clock=iter(ticks).__next__)]
+    except ValueError as exc:
+        return [type(exc).__name__.upper(), str(exc)]

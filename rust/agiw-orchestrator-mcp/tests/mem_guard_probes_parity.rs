@@ -92,14 +92,14 @@ print(json.dumps(dict(exe=sys.executable, inherited=g._run(subprocess.run, cmd, 
             stdout,
             ..
         } = runner(
-            &[exe, "-I", "-B", "-c", check],
+            &[exe.as_str().unwrap(), "-I", "-B", "-c", check],
             std::time::Duration::from_secs(5),
             env,
         )
         else {
             panic!("child failed with {key} environment")
         };
-        assert_eq!(&Value::String(stdout), field(&expected, key), "{key}");
+        assert_eq!(&Value::string(stdout), field(&expected, key), "{key}");
     }
 }
 
@@ -298,7 +298,7 @@ impl Frame {
             )
         });
         self.calls.push(Value::Array(vec![
-            Value::Array(args.iter().map(|arg| Value::string(arg)).collect()),
+            Value::Array(args.iter().map(|arg| Value::string(*arg)).collect()),
             Value::Float(timeout.as_secs_f64()),
             environment,
         ]));
@@ -310,7 +310,7 @@ impl Frame {
                 0,
                 format!("page size of 16384 bytes\n{}", " ".repeat(8 << 20)),
             ),
-            Some(Value::String(s)) => (0, s.clone()),
+            Some(Value::String(s)) => (0, s.as_str().unwrap().to_owned()),
             _ => panic!("command fixture"),
         };
         Outcome::Exited {
@@ -343,6 +343,7 @@ fn injected_probes_match_python_values_and_calls() {
         panic!("scripted cases")
     };
     for (name, steps) in cases {
+        let name = name.into_string().unwrap();
         let frame = Arc::new(Mutex::new(Frame {
             inputs: Value::Null,
             calls: Vec::new(),
@@ -551,9 +552,7 @@ fn background_refresh_returns_previous_sample_and_coalesces_calls() {
     }
     let mut workers = gate.workers.lock().expect("workers");
     workers.sort();
-    out.push(Value::Array(
-        workers.iter().cloned().map(Value::String).collect(),
-    ));
+    out.push(Value::Array(workers.iter().map(Value::string).collect()));
     assert_eq!(
         json::dumps(&Value::Array(out), DUMPS_COMPACT_SORTED),
         json::dumps(&expected, DUMPS_COMPACT_SORTED)

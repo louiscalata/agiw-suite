@@ -227,7 +227,7 @@ fn value_json(value: &argparse::Value) -> Value {
         argparse::Value::None => Value::Null,
         argparse::Value::Bool(flag) => Value::Bool(*flag),
         argparse::Value::Str(text) => Value::string(text),
-        argparse::Value::Int(number) => Value::String(number.lexeme()),
+        argparse::Value::Int(number) => Value::string(number.lexeme()),
         argparse::Value::Float(number) => Value::Float(*number),
         argparse::Value::List(items) => Value::Array(items.iter().map(value_json).collect()),
     }
@@ -241,7 +241,7 @@ fn rust_result(parser: &ArgumentParser, argv: &[String], columns: Option<&str>) 
             Value::Object(
                 namespace
                     .iter()
-                    .map(|(key, value)| (key.clone(), value_json(value)))
+                    .map(|(key, value)| (key.into(), value_json(value)))
                     .collect(),
             ),
         )]),
@@ -251,8 +251,8 @@ fn rust_result(parser: &ArgumentParser, argv: &[String], columns: Option<&str>) 
             stderr,
         } => Value::object(vec![
             ("exit", Value::integer(i128::from(code))),
-            ("stdout", Value::String(stdout)),
-            ("stderr", Value::String(stderr)),
+            ("stdout", Value::string(stdout)),
+            ("stderr", Value::string(stderr)),
         ]),
     };
     json::dumps(&value, DUMPS_COMPACT_SORTED)
@@ -297,7 +297,7 @@ fn check_parity(
             let case = Value::object(vec![
                 (
                     "argv",
-                    Value::Array(argv.iter().map(|s| Value::string(s)).collect()),
+                    Value::Array(argv.iter().map(Value::string).collect()),
                 ),
                 ("columns", columns.map_or(Value::Null, Value::string)),
             ]);

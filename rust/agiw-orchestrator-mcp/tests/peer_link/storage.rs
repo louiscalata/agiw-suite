@@ -22,7 +22,7 @@ fn compare(home: &Path, cases: Vec<(Value, Value)>) {
 fn refusal(error: Error) -> Value {
     Array(vec![
         Value::string(error.code),
-        Value::String(error.message),
+        Value::string(error.message),
     ])
 }
 
@@ -46,7 +46,7 @@ fn identity_case(
     for (file, contents) in paths.iter().zip([main, copy]) {
         case.push(contents.map_or(Null, |bytes| {
             fs::write(file, bytes).expect("identity fixture");
-            Value::String(hex(bytes))
+            Value::string(hex(bytes))
         }));
     }
     let result = if restore {
@@ -65,8 +65,8 @@ fn identity_case(
             Bool(text == fs::read_to_string(&paths[1]).expect("backup")),
         ])
     } else {
-        let mut values = vec![result.map_or_else(refusal, Value::String)];
-        values.extend(paths.map(|p| fs::read(p).map_or(Null, |bytes| Value::String(hex(&bytes)))));
+        let mut values = vec![result.map_or_else(refusal, Value::string)];
+        values.extend(paths.map(|p| fs::read(p).map_or(Null, |bytes| Value::string(hex(&bytes)))));
         Array(values)
     };
     (Array(case), value)
@@ -180,7 +180,12 @@ fn control(root: &Path, style: &str) -> Value {
 }
 
 // peer_link.py: def pin(self, node, name, host, key)
-fn trust(root: &Path, style: &str, name: &str) -> Result<Value, Error> {
+fn trust(
+    root: &Path,
+    style: &str,
+    name: impl Into<agiw_orchestrator_mcp::json::PyStr>,
+) -> Result<Value, Error> {
+    let name = name.into();
     fs::create_dir(root).expect("trust directory");
     let store = TrustStore::new(root);
     let folder = &store.dir;
@@ -197,11 +202,11 @@ fn trust(root: &Path, style: &str, name: &str) -> Result<Value, Error> {
         }
         _ => {}
     }
-    store.pin(NODE, name, "windows", &[0; 32])?;
+    store.pin(NODE, &name, "windows", &[0; 32])?;
     let file = folder.join(format!("{NODE}.json"));
     match style {
-        "conflict" => store.pin(NODE, name, "windows", &[b'x'; 32])?,
-        "repeat" => store.pin(NODE, name, "mac", &[0; 32])?,
+        "conflict" => store.pin(NODE, &name, "windows", &[b'x'; 32])?,
+        "repeat" => store.pin(NODE, &name, "mac", &[0; 32])?,
         "wide" => fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("wide mode"),
         "case" => {
             fs::rename(&file, folder.join("step")).expect("temporary name");
@@ -218,9 +223,9 @@ fn trust(root: &Path, style: &str, name: &str) -> Result<Value, Error> {
     }
     let pin = store.load().remove(NODE).map_or(Null, |pin| {
         Array(vec![
-            Value::String(pin.node),
-            Value::String(pin.name),
-            Value::String(pin.host),
+            Value::string(pin.node),
+            Value::string(pin.name),
+            Value::string(pin.host),
             Bool(pin.key == [0; 32]),
             Bool(matches!(
                 pin.record.get("pinnedAt"),
@@ -230,7 +235,7 @@ fn trust(root: &Path, style: &str, name: &str) -> Result<Value, Error> {
     });
     Ok(Array(vec![
         pin,
-        Array(store.quarantined().into_iter().map(Value::String).collect()),
+        Array(store.quarantined().into_iter().map(Value::string).collect()),
         Bool(store.remove(NODE)?),
         Bool(store.remove(NODE)?),
     ]))
@@ -276,7 +281,7 @@ fn private_files_and_trust() {
             Array(vec![
                 Value::string("trust"),
                 Value::string(style),
-                Value::String(name),
+                Value::string(name),
             ]),
             result,
         ));
@@ -290,7 +295,7 @@ fn private_files_and_trust() {
         Array(vec![
             Value::string("trust"),
             Value::string("valid"),
-            Value::String(name),
+            Value::string(name),
         ]),
         result,
     ));
@@ -299,11 +304,11 @@ fn private_files_and_trust() {
         let path = root.join("peers.json");
         let doc = Value::object(vec![(
             "peers",
-            Array(vec![Value::String(soup(&mut random, 24)), Null]),
+            Array(vec![Value::string(soup(&mut random, 24)), Null]),
         )]);
         write_snapshot(&path, &doc).expect("snapshot");
         let result = Array(vec![
-            Value::String(read_private(&path, true).expect("reread snapshot")),
+            Value::string(read_private(&path, true).expect("reread snapshot")),
             mode(&path),
             mode(&root),
         ]);
@@ -351,10 +356,10 @@ fn access_and_path_checks() {
     }
     for ace in aces {
         let result = ace_allow_sid(&ace).map_or_else(refusal, |raw| {
-            raw.map_or(Null, |bytes| Value::String(hex(bytes)))
+            raw.map_or(Null, |bytes| Value::string(hex(bytes)))
         });
         cases.push((
-            Array(vec![Value::string("ace"), Value::String(hex(&ace))]),
+            Array(vec![Value::string("ace"), Value::string(hex(&ace))]),
             result,
         ));
     }

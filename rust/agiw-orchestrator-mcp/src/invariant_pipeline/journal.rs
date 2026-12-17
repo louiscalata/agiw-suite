@@ -59,7 +59,7 @@ pub fn jobs(mode: Option<&str>) -> (Value, Value) {
         ("event", s("enqueued")),
         (
             "id",
-            Value::String(format!("mac-20260925-080000-{}", "a".repeat(32))),
+            Value::string(format!("mac-20260925-080000-{}", "a".repeat(32))),
         ),
         ("unix", Float(NOW + offset)),
         ("model", s(MODEL)),
@@ -294,7 +294,7 @@ pub fn windows_jobs(rows: &[Value]) -> (Value, Value) {
             ("observationAgeSeconds", Float(0.)),
             ("observedAgeSeconds", Float(0.)),
             ("complete", Bool(complete)),
-            ("detail", Value::String(detail)),
+            ("detail", Value::string(detail)),
         ],
     );
     (summary, source)

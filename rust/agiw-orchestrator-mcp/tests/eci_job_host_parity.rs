@@ -55,7 +55,7 @@ fn compare(cases: &[Value]) {
                 for b in bytes {
                     write!(encoded, "{b:02x}").unwrap();
                 }
-                Value::String(encoded)
+                Value::string(encoded)
             }),
             "config" => host::read_config(Path::new(text(arg))),
             "registry" => {
@@ -65,7 +65,7 @@ fn compare(cases: &[Value]) {
             "host" => run_host(Path::new(text(&array(arg)[0])), array(&array(arg)[1])),
             _ => unreachable!(),
         }
-        .unwrap_or_else(|e: JobError| Array(vec![s(&e.code()), s(&e.message)]));
+        .unwrap_or_else(|e: JobError| Array(vec![s(e.code()), s(&e.message)]));
         assert_eq!(
             json::dumps(&actual, json::DUMPS_COMPACT_SORTED),
             json::dumps(&expected, json::DUMPS_COMPACT_SORTED),
@@ -125,8 +125,8 @@ fn hooks_paths_and_registry_match_python() {
         s("/a/./b"),
         s("//a//b/"),
         s("/a/.../b"),
-        s(&format!("/{}", "界".repeat(1023))),
-        s(&format!("/{}", "界".repeat(1024))),
+        s(format!("/{}", "界".repeat(1023))),
+        s(format!("/{}", "界".repeat(1024))),
         json::loads_with_message(&format!(r#""/{}""#, r"\ud800".repeat(1023))).unwrap(),
     ] {
         cases.push(example("directory", value));
@@ -140,11 +140,11 @@ fn hooks_paths_and_registry_match_python() {
     }
     let (mut rng, count) = corpus();
     for i in 0..count {
-        let key = s(&soup(&mut rng, 4));
+        let key = s(soup(&mut rng, 4));
         let value = if i % 2 == 0 {
             key.clone()
         } else {
-            s(&soup(&mut rng, 3))
+            s(soup(&mut rng, 3))
         };
         cases.push(example(
             "unique",
@@ -155,7 +155,7 @@ fn hooks_paths_and_registry_match_python() {
         ));
         cases.push(example(
             "directory",
-            s(&format!(
+            s(format!(
                 "{}{}",
                 rng.choice(&["/", "", "/x/../"]),
                 soup(&mut rng, 5)
@@ -279,7 +279,7 @@ fn samples(root: &Path, sets: usize, files: usize) -> Value {
     );
     Value::Object(
         (0..sets)
-            .map(|i| (format!("set-{i}"), paths.clone()))
+            .map(|i| (format!("set-{i}").into(), paths.clone()))
             .collect(),
     )
 }
@@ -308,14 +308,14 @@ fn exact_config_and_bad_shapes_match_python() {
     }
     let file = path_value(&root.join("sample"));
     let target = s("registry:fixture:fast");
-    let targets = |n| Array((0..n).map(|i| s(&format!("registry:m:l{i}"))).collect());
+    let targets = |n| Array((0..n).map(|i| s(format!("registry:m:l{i}"))).collect());
     let sets = |name: &str, paths: Value| Value::object(vec![(name, paths)]);
     let values = [
         ("state_dir", s("relative")),
         ("state_dir", path_value(&root.join("dataset/./"))),
         (
             "state_dir",
-            s(&format!("/{}", text(at(&value, "dataset_dir")))),
+            s(format!("/{}", text(at(&value, "dataset_dir")))),
         ),
         ("dataset_dir", Null),
         ("dataset_dir", path_value(&root.join("a/../state"))),
@@ -343,7 +343,7 @@ fn exact_config_and_bad_shapes_match_python() {
         ("max_wall_budget_s", num(120)),
         ("max_wall_budget_s", s("0")),
         ("max_wall_budget_s", s("59.999")),
-        ("max_wall_budget_s", s(&"1".repeat(33))),
+        ("max_wall_budget_s", s("1".repeat(33))),
         ("default_wall_budget_s", Null),
         ("default_wall_budget_s", s("90.5")),
         ("default_wall_budget_s", s("01")),
@@ -354,9 +354,9 @@ fn exact_config_and_bad_shapes_match_python() {
         let (field, item) = match i % 6 {
             0 => (
                 "max_wall_budget_s",
-                s(&format!("{}.{}", rng.below(100), rng.below(100))),
+                s(format!("{}.{}", rng.below(100), rng.below(100))),
             ),
-            1 => ("default_wall_budget_s", s(&soup(&mut rng, 5))),
+            1 => ("default_wall_budget_s", s(soup(&mut rng, 5))),
             2 => (
                 "sample_sets",
                 sets(&soup(&mut rng, 3), Array(vec![path_value(root)])),
@@ -366,7 +366,7 @@ fn exact_config_and_bad_shapes_match_python() {
                 "dataset_dir",
                 path_value(&root.join(format!("fixture-{}", soup(&mut rng, 3)))),
             ),
-            _ => ("state_dir", s(&soup(&mut rng, 4))),
+            _ => ("state_dir", s(soup(&mut rng, 4))),
         };
         docs.push(changed(&value, field, item));
     }
@@ -383,6 +383,11 @@ fn exact_config_and_bad_shapes_match_python() {
     ];
     texts.extend(docs.iter().map(|v| json::dumps(v, json::DUMPS_COMPACT)));
     assert_eq!(texts.len(), 48 + count);
+    let mut same = agiw_orchestrator_mcp::python_str::fsdecode(root.as_os_str()) + "/state";
+    same.push_codepoint(0xd800);
+    let mut alias = changed(&value, "state_dir", s(&same));
+    alias.set("dataset_dir", s(same + "//./"));
+    texts.push(json::dumps(&alias, json::DUMPS_COMPACT));
     let mut cases = Vec::new();
     for (i, raw) in texts.iter().enumerate() {
         let path = root.join(format!("config-{i}"));
@@ -529,6 +534,30 @@ fn live_previews_closed_gate_unknowns_and_lock_lifetime_match_python() {
             Array(vec![path_value(path), Array(vec![])]),
         ));
     }
+    let mut filename = agiw_orchestrator_mcp::python_str::fsdecode(root.as_os_str()) + "/missing";
+    filename.push_codepoint(0xdcff);
+    let mut data = changed(&value, "dataset_dir", s(filename.clone() + "/dataset"));
+    data.set(
+        "sample_sets",
+        Value::object(vec![(
+            "screen",
+            Array(vec![s(filename.clone() + "/samples.json")]),
+        )]),
+    );
+    let escaped = root.join("escaped.json");
+    write(&escaped, json::dumps(&data, json::DUMPS_COMPACT), 0o600);
+    cases.push(example(
+        "host",
+        Array(vec![path_value(&escaped), Array(vec![update(normal)])]),
+    ));
+    filename.push_codepoint(0xd800);
+    data.set("state_dir", s(filename));
+    let refused = root.join("bad-path.json");
+    write(&refused, json::dumps(&data, json::DUMPS_COMPACT), 0o600);
+    cases.push(example(
+        "host",
+        Array(vec![path_value(&refused), Array(vec![])]),
+    ));
     compare(&cases);
     assert_eq!(fs::read(root.join("state/jobs.jsonl")).unwrap(), b"");
     assert!(!root.join("dataset").exists());
@@ -631,7 +660,19 @@ fn registry_errors_match_python() {
             "localPort",
             "speculative",
         ]);
-        docs.push(registry(vec![changed(&item, key, s(&soup(&mut rng, 6)))]));
+        docs.push(registry(vec![changed(&item, key, s(soup(&mut rng, 6)))]));
+    }
+    for code in [0xd800, 0xdcff]
+        .into_iter()
+        .chain((0..count).map(|_| 0xd800 + rng.below(2048) as u32))
+    {
+        let mut key = json::PyStr::from("extra'");
+        key.push_codepoint(code);
+        let mut entry = item.clone();
+        entry.set(&key, Null);
+        docs.push(registry(vec![entry]));
+        let spec = Value::Object(vec![(key, Null)]);
+        docs.push(registry(vec![changed(&item, "speculative", spec)]));
     }
     compare(
         &docs

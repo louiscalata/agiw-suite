@@ -8,7 +8,7 @@ use agiw_orchestrator_mcp::{
 
 // fleet_jev.py: def preanalyze(program, judge)
 fn result(v: Result<V, FleetError>) -> V {
-    v.unwrap_or_else(|e| V::Array(vec![V::string(e.code), V::String(e.message)]))
+    v.unwrap_or_else(|e| V::Array(vec![V::string(e.code), V::string(e.message)]))
 }
 
 #[test]
@@ -17,7 +17,7 @@ fn judgment() {
     let (mut seed, n) = l18::fuzz();
     let mut cases = vec![];
     let mut expected = vec![];
-    let s = V::string;
+    let s = |value: &str| V::string(value);
     let mut projected = 0;
     for i in 0..24 + n {
         let r = if i < 24 {
@@ -147,7 +147,7 @@ fn judgment() {
             V::integer(status.into()),
             V::integer(mode as i128),
             number,
-            V::String(raw),
+            V::string(raw),
             V::Float(timeout),
             s(model),
         ]));

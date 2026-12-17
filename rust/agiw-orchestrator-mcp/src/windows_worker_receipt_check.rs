@@ -198,7 +198,9 @@ fn earlier(finished: &Value, started: &Value) -> bool {
 
 // windows_worker_receipt_check.py: def _job_identity_problem(receipt, expected_worker, expected_model, job_id)
 fn bounded(value: Option<&Value>, limit: usize) -> bool {
-    text(value).is_some_and(|s| !s.is_empty() && json::text::codepoints(s).count() <= limit)
+    value
+        .and_then(Value::as_pystr)
+        .is_some_and(|s| !s.is_empty() && s.len() <= limit)
 }
 
 // windows_worker_receipt_check.py: def evaluate(receipt, *, expected_model, now, actual_digest=None, expected_digest=None)
@@ -487,7 +489,7 @@ pub fn main(root: &Path, argv: &[String], prog: &str, columns: Option<&str>, now
         .and_then(|_| args["worker_source"].as_str())
         .filter(|s| !s.is_empty())
         .map(|path| {
-            read_regular(path, SOURCE_LIMIT).map(|raw| Value::String(sha256::hexdigest(&raw)))
+            read_regular(path, SOURCE_LIMIT).map(|raw| Value::string(sha256::hexdigest(&raw)))
         })
         .transpose();
     let (Ok(receipt), Ok(actual)) = (receipt, actual) else {

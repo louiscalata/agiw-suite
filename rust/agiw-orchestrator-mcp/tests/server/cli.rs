@@ -2,7 +2,7 @@ use super::fuzz_support::{soup, XorShift64Star};
 use super::{oracle, Temp};
 use agiw_orchestrator_mcp::argparse::{Parsed, Value as Arg};
 use agiw_orchestrator_mcp::eci_fast_check::values::{num, s};
-use agiw_orchestrator_mcp::json::Value;
+use agiw_orchestrator_mcp::json::{PyStr, Value};
 use agiw_orchestrator_mcp::server::cli::{parse_args, parse_port, read_native_capability};
 use std::io::Cursor;
 use Value::{Array, Bool, Null};
@@ -11,7 +11,7 @@ use Value::{Array, Bool, Null};
 fn port_case(input: &str) -> (Value, Value) {
     let result = match parse_port(input) {
         Ok(port) => Array(vec![s("ok"), num(usize::from(port))]),
-        Err(error) => Array(vec![s(&error.code()), s(&error.message)]),
+        Err(error) => Array(vec![s(error.code()), s(&error.message)]),
     };
     (Array(vec![s("port"), s(input)]), result)
 }
@@ -46,7 +46,13 @@ fn pipe_case(parent: i32, fill: &str, size: usize, suffix: &str) -> (Value, Valu
 
 // server.py: def main()
 fn args_case(columns: &str, args: &[String]) -> (Value, Value) {
-    let outcome = match parse_args(args, Some(columns)) {
+    let outcome = parse_args(args, Some(columns));
+    parsed_case(columns, Array(args.iter().map(s).collect()), outcome)
+}
+
+// server.py: def main()
+fn parsed_case(columns: &str, args: Value, parsed: Parsed) -> (Value, Value) {
+    let outcome = match parsed {
         Parsed::Exit {
             code,
             stdout,
@@ -63,20 +69,13 @@ fn args_case(columns: &str, args: &[String]) -> (Value, Value) {
                         Arg::Str(t) => Value::String(t),
                         _ => panic!("unexpected argument"),
                     };
-                    (key, value)
+                    (key.into(), value)
                 })
                 .collect();
             Array(vec![num(0), s(""), s(""), Value::Object(entries)])
         }
     };
-    (
-        Array(vec![
-            s("args"),
-            s(columns),
-            Array(args.iter().map(|arg| s(arg)).collect()),
-        ]),
-        outcome,
-    )
+    (Array(vec![s("args"), s(columns), args]), outcome)
 }
 
 #[test]
@@ -220,4 +219,35 @@ fn arguments_port_and_native_pipe_match_python() {
     for (index, (left, right)) in actual.iter().zip(&expected).enumerate() {
         assert_eq!(left, right, "case {index}: {:?}", input[index]);
     }
+}
+
+#[test]
+// server.py: def main()
+fn surrogate_config_paths() {
+    let root = Temp::new();
+    let (mut rng, count) = super::corpus();
+    let mut cases = Vec::new();
+    for i in 0..count + 2 {
+        let mut path =
+            agiw_orchestrator_mcp::python_str::fsdecode(root.0.as_os_str()) + "//./config-";
+        path.push_codepoint(match i {
+            0 => 0xd800,
+            1 => 0xdcff,
+            _ => 0xd800 + rng.below(2048) as u32,
+        });
+        for key in ["--config", "--check-jobs-config"] {
+            let args = [PyStr::from(key), path.clone()];
+            let parsed = agiw_orchestrator_mcp::server::cli::parse_py_args(&args, Some("80"));
+            cases.push(parsed_case(
+                "80",
+                Array(args.iter().map(s).collect()),
+                parsed,
+            ));
+        }
+    }
+    let (input, expected): (Vec<_>, Vec<_>) = cases.into_iter().unzip();
+    assert_eq!(
+        oracle(include_str!("../server_cli.pyfragment"), &root.0, &input),
+        expected
+    );
 }

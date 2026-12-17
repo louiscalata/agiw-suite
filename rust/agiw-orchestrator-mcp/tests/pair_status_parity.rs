@@ -53,7 +53,7 @@ impl Suite {
             Ok(value) => Value::object(vec![("value", value)]),
             Err(e) => Value::object(vec![
                 ("code", s(e.code)),
-                ("message", Value::String(e.message)),
+                ("message", Value::string(e.message)),
             ]),
         };
         self.expected.push((
@@ -151,12 +151,12 @@ fn scalar_parity() {
         s(" "),
         s("a._:-"),
         s("a/b@c+-"),
-        s(&"x".repeat(32)),
-        s(&"x".repeat(33)),
-        s(&"x".repeat(80)),
-        s(&"x".repeat(81)),
-        s(&"x".repeat(160)),
-        s(&"x".repeat(161)),
+        s("x".repeat(32)),
+        s("x".repeat(33)),
+        s("x".repeat(80)),
+        s("x".repeat(81)),
+        s("x".repeat(160)),
+        s("x".repeat(161)),
         s("2024-02-29T01:02:03.123456789Z"),
         s("2023-02-29T00:00:00Z"),
         s("2024-01-01T00:00:00Z"),
@@ -175,7 +175,7 @@ fn scalar_parity() {
         values.push(
             rng.choice(&[
                 s(&raw),
-                s(&format!("{y}-02-{day:02}T00:00:{sec:02}.{day}Z")),
+                s(format!("{y}-02-{day:02}T00:00:{sec:02}.{day}Z")),
                 num(1704067200999 - day),
                 num(3000 * day),
             ])
@@ -199,7 +199,7 @@ fn scalar_parity() {
             suite.case(
                 "_text",
                 vec![value.clone(), num(j)],
-                Ok(pair::text(Some(value), p).map_or(Null, Value::String)),
+                Ok(pair::text(Some(value), p).map_or(Null, Value::string)),
             );
         }
         suite.case(
@@ -328,7 +328,7 @@ fn projection_parity() {
     let (mut rng, n) = corpus();
     let mut suite = Suite::new();
     for i in 0..n + 16 {
-        let noise = s(&soup(&mut rng, 6));
+        let noise = s(soup(&mut rng, 6));
         let broken = rng
             .choice(&[
                 Null,

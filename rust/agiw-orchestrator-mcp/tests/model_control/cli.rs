@@ -85,8 +85,8 @@ fn answer(outcome: Outcome<Value>) -> Value {
     match outcome {
         Ok(value) => Value::object(vec![("ok", value)]),
         Err(e) => Value::object(vec![
-            ("raised", Value::String(e.code())),
-            ("message", Value::String(e.message)),
+            ("raised", Value::string(e.code())),
+            ("message", Value::string(e.message)),
             (
                 "status",
                 e.status.map_or(Value::Null, |n| Value::integer(n.into())),
@@ -188,7 +188,7 @@ fn find_lms_and_capability() {
         }
         let found = find_lms(&home).map(|path| Value::string(path.to_str().unwrap()));
         cases.push((
-            Value::Array(vec![Value::string("find"), Value::String(name)]),
+            Value::Array(vec![Value::string("find"), Value::string(name)]),
             Value::Array(vec![answer(found), capability(&home)]),
         ));
     }
@@ -207,7 +207,7 @@ fn clean_output_parity() {
                 Value::string("clean"),
                 Value::String(bytes.iter().copied().map(char::from).collect()),
             ]),
-            Value::String(clean_output(bytes)),
+            Value::string(clean_output(bytes)),
         ));
     };
     for bytes in [

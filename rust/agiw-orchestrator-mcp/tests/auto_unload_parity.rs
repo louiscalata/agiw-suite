@@ -44,7 +44,7 @@ fn text(value: &Value) -> &str {
     let Value::String(s) = value else {
         panic!("expected a string: {value:?}")
     };
-    s
+    s.as_str().unwrap()
 }
 
 // auto_unload.py: def tick(self, snapshot)
@@ -67,7 +67,7 @@ fn int(value: &Value) -> usize {
 fn response(result: Result<Value, Error>) -> Value {
     Value::Array(match result {
         Ok(value) => vec![Value::string("ok"), value],
-        Err(error) => vec![Value::string(error.code), Value::String(error.message)],
+        Err(error) => vec![Value::string(error.code), Value::string(error.message)],
     })
 }
 
@@ -126,17 +126,15 @@ fn pure(case: &Value) -> Result<Value, Error> {
     let wall = || mem_guard_common::number(rest.first()).unwrap();
     let optional = |value: Option<&str>| value.map_or(Value::Null, Value::string);
     Ok(match text(name) {
-        "_clip" => optional(
-            au::clip(
-                arg,
-                mem_guard_common::int_in(rest.first(), isize::MIN as i128, isize::MAX as i128)
-                    .unwrap() as isize,
-            )
-            .as_deref(),
-        ),
+        "_clip" => au::clip(
+            arg,
+            mem_guard_common::int_in(rest.first(), isize::MIN as i128, isize::MAX as i128).unwrap()
+                as isize,
+        )
+        .map_or(Value::Null, Value::String),
         "_strict_json" => {
             let raw = match arg {
-                Value::String(s) => s.as_bytes().to_vec(),
+                Value::String(s) => s.as_str().unwrap().as_bytes().to_vec(),
                 _ => array(arg)
                     .iter()
                     .map(|v| u8::try_from(int(v)).unwrap())
@@ -169,7 +167,7 @@ fn pure(case: &Value) -> Result<Value, Error> {
         "route_problem" => optional(au::route_problem(arg)?.as_deref()),
         "resident_route_pair" => au::resident_route_pair(arg)
             .map_or(Value::Null, |(author, reviewer)| {
-                Value::Array(vec![Value::String(author), Value::String(reviewer)])
+                Value::Array(vec![Value::string(author), Value::string(reviewer)])
             }),
         "_accepted" => au::accepted(arg),
         name => panic!("unknown function {name}"),
@@ -226,7 +224,7 @@ fn config_cases(cases: &mut Vec<Value>) {
             "validate_config",
             Value::object(vec![(
                 "protect",
-                Value::Array(vec![Value::String("x".repeat(size)); n]),
+                Value::Array(vec![Value::string("x".repeat(size)); n]),
             )]),
         ));
     }
@@ -258,7 +256,7 @@ fn raw_cases(cases: &mut Vec<Value>) {
     for bytes in ["[255,254]", "[195]", "[225,128,65]"] {
         cases.push(case("_strict_json", json(bytes)));
     }
-    cases.push(case("_strict_json", Value::String("1".repeat(4301))));
+    cases.push(case("_strict_json", Value::string("1".repeat(4301))));
 }
 
 #[test]
@@ -292,8 +290,8 @@ fn gates_config_and_outcomes_match_python() {
             "_accepted",
             Value::object(vec![
                 ("status", Value::string("failed")),
-                ("message", Value::String("😀".repeat(301))),
-                ("operationId", Value::String("😀".repeat(n))),
+                ("message", Value::string("😀".repeat(301))),
+                ("operationId", Value::string("😀".repeat(n))),
             ]),
         ));
     }
@@ -325,7 +323,7 @@ fn gates_config_and_outcomes_match_python() {
         } else {
             json::dumps(&config, json::DUMPS_COMPACT)
         };
-        cases.push(case("_strict_json", Value::String(raw)));
+        cases.push(case("_strict_json", Value::string(raw)));
         cases.push(case("validate_config", config));
         cases.push(case(
             "_accepted",
@@ -335,7 +333,7 @@ fn gates_config_and_outcomes_match_python() {
                     Value::string(rng.choice(&["failed", "succeeded", "running", &s])),
                 ),
                 ("message", item),
-                ("operationId", Value::String(s)),
+                ("operationId", Value::string(s)),
             ]),
         ));
     }

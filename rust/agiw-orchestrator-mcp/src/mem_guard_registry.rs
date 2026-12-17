@@ -63,7 +63,9 @@ pub fn same_start(recorded: &Value, current: &Value, utc_offset_seconds: i64) ->
     if recorded == current {
         return true;
     }
-    let Some(seconds) = start_epoch(current)
+    let Some(seconds) = current
+        .as_str()
+        .and_then(start_epoch)
         .and_then(|t| i64::try_from(t).ok())
         .and_then(|t| t.checked_add(utc_offset_seconds))
     else {
@@ -137,9 +139,9 @@ fn identity(ppid: i128, uid: i128, start: String, comm: String, path: String) ->
     Value::object(vec![
         ("ppid", Value::integer(ppid)),
         ("uid", Value::integer(uid)),
-        ("startTime", Value::String(start)),
-        ("comm", Value::String(comm)),
-        ("path", Value::String(path)),
+        ("startTime", Value::string(start)),
+        ("comm", Value::string(comm)),
+        ("path", Value::string(path)),
     ])
 }
 
@@ -254,7 +256,7 @@ pub fn descendants(tree: &Tree, root: i128, limit: usize) -> Vec<i128> {
 
 // mem_guard.py: def _valid_entry(obj)
 fn valid_text(value: Option<&Value>, max: usize) -> Option<&Value> {
-    value.filter(|v| matches!(v, Value::String(s) if !s.is_empty() && crate::json::text::codepoints(s).count() <= max))
+    value.filter(|v| matches!(v, Value::String(s) if !s.is_empty() && s.len() <= max))
 }
 
 // mem_guard.py: def _valid_entry(obj)
@@ -283,7 +285,7 @@ fn entry_fields(obj: &Value) -> Option<Value> {
         ("pid", Value::integer(pid)),
         ("startTime", start.clone()),
         ("comm", comm.clone()),
-        ("label", Value::String(label)),
+        ("label", Value::string(label)),
         ("registeredAt", registered),
     ]);
     if let Some(hold) = obj
@@ -309,7 +311,7 @@ pub fn valid_member(obj: &Value) -> Option<Value> {
     let start = valid_text(obj.get("startTime"), 64)?;
     let comm = match obj.get("comm") {
         Some(Value::String(s)) => crate::json::text::take(s, 255),
-        _ => String::new(),
+        _ => crate::json::PyStr::new(),
     };
     Some(Value::object(vec![
         ("pid", Value::integer(pid)),
@@ -478,7 +480,7 @@ pub fn registration_entry(
             identity.get("startTime").expect("process start").clone(),
         ),
         ("comm", identity.get("comm").expect("process name").clone()),
-        ("label", Value::String(entry_label(Some(label), pid))),
+        ("label", Value::string(entry_label(Some(label), pid))),
         ("registeredAt", Value::Float(at)),
     ]))
 }
@@ -654,7 +656,9 @@ pub struct Registry {
 // mem_guard.py: def same_start(recorded, current)
 fn same_start_here(recorded: &Value, current: &Value) -> bool {
     let offset = match current {
-        Value::String(text) => start_epoch(text)
+        Value::String(text) => text
+            .as_str()
+            .and_then(start_epoch)
             .and_then(|epoch| i64::try_from(epoch).ok())
             .and_then(agiw_posix_sys::utc_offset),
         _ => None,

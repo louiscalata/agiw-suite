@@ -360,13 +360,11 @@ pub fn json_object(raw: &[u8], limit: usize) -> Result<Value, TelemetryError> {
 
 // telemetry_records.py: def _text(value: Any, limit: int = 160) -> str | None
 pub fn text(value: Option<&Value>, limit: usize) -> Option<String> {
-    let Some(Value::String(candidate)) = value else {
-        return None;
-    };
+    let candidate = value?.as_str()?;
     (!candidate.is_empty()
         && candidate.len() <= limit
         && candidate.bytes().all(|byte| (32..=126).contains(&byte)))
-    .then(|| candidate.clone())
+    .then(|| candidate.to_owned())
 }
 
 // telemetry_records.py: def _integer(value: Any, minimum: int = 0, maximum: int = 2**53 - 1) -> int | None

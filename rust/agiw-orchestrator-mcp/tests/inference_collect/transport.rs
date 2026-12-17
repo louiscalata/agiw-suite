@@ -127,7 +127,7 @@ impl Cases {
             .map(|(status, body, elapsed)| {
                 Array(vec![
                     Value::integer(status.into()),
-                    Value::String(body),
+                    Value::string(body),
                     Float(elapsed),
                 ])
             })
@@ -135,7 +135,7 @@ impl Cases {
             strict_chunked_read(&mut std::io::Cursor::new(wire), limit).map(|body| latin1(&body))
         };
         let value = result.unwrap_or_else(|ProbeError { code, message }| {
-            Array(vec![Value::string(code), Value::String(message)])
+            Array(vec![Value::string(code), Value::string(message)])
         });
         self.answers.push(json::dumps(
             &Array(vec![value, latin1(&sent)]),
@@ -315,4 +315,50 @@ fn loopback_get_parity() {
         cases.add(Some(URL), &wire, rng.below(12), strict, "");
     }
     cases.check(count + 64);
+}
+
+#[test]
+// CPython 3.13, Lib/http/client.py: def _encode_request(self, request)
+fn request_ascii_matches_python() {
+    let (mut rng, count) = super::corpus();
+    let mut paths = vec![
+        json::PyStr::from("/ascii"),
+        json::PyStr::from("/\u{d7ff}\u{10f800}"),
+        [0xd800, 0x61].into_iter().collect(),
+        [0x61, 0xdc80, 0xdfff, 0x62].into_iter().collect(),
+        [0x61, 0x1f600].into_iter().collect(),
+    ];
+    for _ in 0..count {
+        let len = 1 + rng.below(20);
+        paths.push(
+            (0..len)
+                .map(|_| {
+                    *rng.choice(&[0x2fu32, 0x61, 0x62, 0xd7ff, 0x10ffff, 0xd800, 0xdfef, 0xff])
+                })
+                .collect(),
+        );
+    }
+    let mut input = String::new();
+    let mut expected = String::new();
+    for path in paths {
+        let line = json::dumps(&Value::String(path), DUMPS_COMPACT);
+        let json::Parsed::Value(Value::String(path)) = json::loads(&line, json::LOADS) else {
+            unreachable!()
+        };
+        let result = match super::ic::check_request_ascii(&path, 4) {
+            Ok(()) => Null,
+            Err(error) => Array(vec![
+                Value::string(error.code),
+                Value::string(error.message),
+            ]),
+        };
+        input.push_str(&line);
+        input.push('\n');
+        expected.push_str(&json::dumps(&result, DUMPS_COMPACT));
+        expected.push('\n');
+    }
+    assert_eq!(
+        expected,
+        super::oracle(include_str!("../request_ascii.pyfragment"), &input)
+    );
 }

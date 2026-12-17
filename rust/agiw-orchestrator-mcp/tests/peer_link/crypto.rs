@@ -14,9 +14,9 @@ fn corpus(default: usize) -> (XorShift64Star, usize) {
 // peer_link.py: def __init__(self, role, pin, inviter, joiner, invite)
 fn peer(rng: &mut XorShift64Star, host: &str) -> Value {
     Value::object(vec![
-        ("node", Value::String(format!("{:016x}", rng.next_u64()))),
+        ("node", Value::string(format!("{:016x}", rng.next_u64()))),
         ("host", Value::string(host)),
-        ("name", Value::String(soup(rng, 8))),
+        ("name", Value::string(soup(rng, 8))),
         ("ignored", Value::Bool(true)),
     ])
 }
@@ -42,10 +42,10 @@ fn both_roles_pair_with_python_and_refuse_invalid_elements() {
         cases.push(Value::Array(vec![
             Value::string("exchange"),
             Value::string(role),
-            Value::String(pin),
+            Value::string(pin),
             a,
             b,
-            Value::String(invite),
+            Value::string(invite),
             Value::string(&exchange.public),
         ]));
         exchanges.push(exchange);
@@ -54,19 +54,19 @@ fn both_roles_pair_with_python_and_refuse_invalid_elements() {
         Value::Null,
         Value::integer(4),
         Value::string(""),
-        Value::String("1".repeat(511)),
-        Value::String("1".repeat(513)),
-        Value::String("A".repeat(512)),
-        Value::String("é".repeat(256)),
-        Value::String("g".repeat(512)),
-        Value::String("f".repeat(512)),
+        Value::string("1".repeat(511)),
+        Value::string("1".repeat(513)),
+        Value::string("A".repeat(512)),
+        Value::string("é".repeat(256)),
+        Value::string("g".repeat(512)),
+        Value::string("f".repeat(512)),
     ];
-    invalid.extend([0, 1, 11, 13, 17].map(|n| Value::String(format!("{n:0512x}"))));
+    invalid.extend([0, 1, 11, 13, 17].map(|n| Value::string(format!("{n:0512x}"))));
     for _ in 0..count {
         let mut text = exchanges[rng.below(exchanges.len())].public.clone();
         let i = rng.below(512);
         text.replace_range(i..i + 1, rng.choice(&["G", " ", "\n", "X"]));
-        invalid.push(Value::String(text));
+        invalid.push(Value::string(text));
     }
     cases.extend(
         invalid
@@ -81,10 +81,10 @@ fn both_roles_pair_with_python_and_refuse_invalid_elements() {
         };
         let keys = exchange.finish(&fields[0]).expect("valid group element");
         let actual = [
-            Value::String(sha256::hexdigest(&keys.link)),
-            Value::String(keys.inviter_confirm),
-            Value::String(keys.joiner_confirm),
-            Value::String(keys.finish_ack),
+            Value::string(sha256::hexdigest(&keys.link)),
+            Value::string(keys.inviter_confirm),
+            Value::string(keys.joiner_confirm),
+            Value::string(keys.finish_ack),
         ];
         assert!(actual == fields[1..], "different pairing results");
     }
@@ -96,7 +96,7 @@ fn both_roles_pair_with_python_and_refuse_invalid_elements() {
         assert_eq!(
             Value::Array(vec![
                 Value::string(error.code),
-                Value::String(error.message)
+                Value::string(error.message)
             ]),
             *expected
         );
@@ -122,11 +122,11 @@ fn control_proofs_and_subkeys() {
         let body = soup(&mut rng, 40);
         let subkeys = Subkeys::new(label.as_bytes());
         actual.push(Value::Array(vec![
-            Value::String(sha256::hexdigest(&subkeys.request)),
-            Value::String(sha256::hexdigest(&subkeys.reply)),
-            Value::String(control_token_id(&label)),
-            Value::String(control_server_proof(&label, &nc, &ns)),
-            Value::String(control_client_proof(
+            Value::string(sha256::hexdigest(&subkeys.request)),
+            Value::string(sha256::hexdigest(&subkeys.reply)),
+            Value::string(control_token_id(&label)),
+            Value::string(control_server_proof(&label, &nc, &ns)),
+            Value::string(control_client_proof(
                 &label,
                 &ns,
                 &nc,
@@ -134,16 +134,16 @@ fn control_proofs_and_subkeys() {
                 &path,
                 body.as_bytes(),
             )),
-            Value::String(String::from_utf8(reply_header(&nc, &ns, &label)).expect("UTF-8")),
+            Value::string(String::from_utf8(reply_header(&nc, &ns, &label)).expect("UTF-8")),
         ]));
         cases.push(Value::Array(vec![
             Value::string("proof"),
-            Value::String(label),
-            Value::String(nc),
-            Value::String(ns),
+            Value::string(label),
+            Value::string(nc),
+            Value::string(ns),
             Value::string(method),
-            Value::String(path),
-            Value::String(body),
+            Value::string(path),
+            Value::string(body),
         ]));
     }
     assert!(

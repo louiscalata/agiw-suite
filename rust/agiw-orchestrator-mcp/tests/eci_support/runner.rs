@@ -333,9 +333,11 @@ fn capture_run(
                         }
                         if let Some(updates) = action.get("mutate_inputs") {
                             for (key, values) in pairs(updates) {
-                                if matches!(key.as_str(), "model" | "hardware" | "runtime_settings")
-                                {
-                                    let mut field = at(binding, key).clone();
+                                if matches!(
+                                    key.as_str(),
+                                    Some("model") | Some("hardware") | Some("runtime_settings")
+                                ) {
+                                    let mut field = at(binding, key.as_str().unwrap()).clone();
                                     for (k, v) in pairs(values) {
                                         field.set(k, decode(v));
                                     }
@@ -614,7 +616,7 @@ fn run_check_fuzz() {
                 at(&array(at(&corpus()[0], "runs"))[0], "default_answer"),
                 "return",
             );
-            input.set("journal", s(&format!("trial {i} {}", soup(&mut rng, 4))));
+            input.set("journal", s(format!("trial {i} {}", soup(&mut rng, 4))));
             let mut answers = Vec::new();
             for _ in 0..4 {
                 let mut value = evidence.clone();
@@ -623,7 +625,7 @@ fn run_check_fuzz() {
                 value.set("completion_tokens", num(rng.below(65536)));
                 match rng.below(12) {
                     0 => value.set("outcome", s("wrong")),
-                    1 => value.set("answer_value", s(&soup(&mut rng, 8))),
+                    1 => value.set("answer_value", s(soup(&mut rng, 8))),
                     2 => value.set("finish_reason", s(rng.choice(TOKEN_LIMIT_REASONS))),
                     3 => value.set("parsed", Value::Bool(false)),
                     4 => value.set("cut_off", Value::Bool(true)),
@@ -636,7 +638,7 @@ fn run_check_fuzz() {
                     7 => {
                         let error = Value::object(vec![
                             ("type", s("ValidationError")),
-                            ("message", s(&format!("trial {i} {}", soup(&mut rng, 7)))),
+                            ("message", s(format!("trial {i} {}", soup(&mut rng, 7)))),
                         ]);
                         answers.push(Value::object(vec![("raise", error)]));
                         continue;
@@ -658,7 +660,7 @@ fn run_check_fuzz() {
             );
             let config = Value::object(vec![("clock", ticks), ("answers", Value::Array(answers))]);
             Value::object(vec![
-                ("name", s(&format!("fuzz {i}"))),
+                ("name", s(format!("fuzz {i}"))),
                 ("input", input),
                 ("runs", Value::Array(vec![config])),
             ])
@@ -686,11 +688,11 @@ fn adapter_call_fuzz() {
         .map(|_| {
             let args = Value::Array(
                 (0..1 + rng.below(2))
-                    .map(|_| s(&soup(&mut rng, 5)))
+                    .map(|_| s(soup(&mut rng, 5)))
                     .collect(),
             );
             let spec = Value::object(vec![
-                ("benchmark", s(&soup(&mut rng, 4))),
+                ("benchmark", s(soup(&mut rng, 4))),
                 ("seed", num(rng.below(1000))),
             ]);
             Value::Array(vec![num(rng.below(signatures.len())), args, spec])
@@ -734,7 +736,7 @@ fn checkpoint_append_and_open_fuzz() {
         .map(|i| {
             let mut binding = subset(input, "model hardware runtime_settings");
             binding.set("plan_id", at(plan, "plan_id").clone());
-            binding.set("provenance", s(&soup(&mut rng, 10)));
+            binding.set("provenance", s(soup(&mut rng, 10)));
             let mut observation = at(
                 at(&array(at(&corpus()[0], "runs"))[0], "default_answer"),
                 "return",
@@ -809,8 +811,70 @@ def check(inputs):
         fs::write(&path, text(&want[1])).unwrap();
         let actual = match checkpoint_open(&path, &args[0], &args[1]) {
             Ok((_, entries)) => Value::Array(entries),
-            Err(error) => Value::String(error.0),
+            Err(error) => Value::string(error.0),
         };
         assert_eq!(canonical(&actual), canonical(&want[2]), "case {i}");
+    }
+}
+
+#[test]
+// eci_fast_check.py: def run_check(plan, datasets, answer, **kwargs)
+fn surrogate_budget_clock() {
+    let case = at(&corpus()[0], "input");
+    let lone = json::loads_with_message(r#""\ud800""#).unwrap();
+    let low = json::loads_with_message(r#""1.2\udcff""#).unwrap();
+    let cases = [[lone, num(0), num(0)], [num(0), num(0), low]]
+        .map(|ticks| Value::Array(vec![case.clone(), Value::Array(ticks.into())]));
+    let expected = oracle(include_str!("../eci_surrogate_clock.pyfragment"), &cases);
+    for (args, want) in cases.iter().zip(expected) {
+        let mut ticks = array(&array(args)[1]).iter();
+        let callbacks = RunCallbacks {
+            answer: Adapter {
+                signature: AdapterSignature::Legacy,
+                callback: &mut |_, _| panic!("unexpected answer"),
+            },
+            score: None,
+            clock: Some(&mut || ticks.next().unwrap().clone()),
+            checkpoint: None,
+        };
+        let err = run_check(at(case, "plan"), at(case, "datasets"), case, callbacks).unwrap_err();
+        assert_eq!(Value::Array(vec![s(err.code()), s(err.0)]), want);
+    }
+}
+
+#[test]
+// eci_fast_check.py: def checkpoint_open(path, binding, plan)
+fn surrogate_input_and_checkpoint_paths() {
+    use agiw_orchestrator_mcp::python_str::{fsdecode, fsencode};
+    let dir = Temporary::new();
+    let blocked = dir.0.join("blocked");
+    fs::write(&blocked, b"").unwrap();
+    let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x5a11ce, |s| s.parse().unwrap());
+    let count = std::env::var("AGIW_FUZZ_CASES").map_or(32, |s| s.parse().unwrap());
+    let mut rng = XorShift64Star::new(seed);
+    let mut cases = Vec::new();
+    for i in 0..count + 2 {
+        let mut path = fsdecode(blocked.as_os_str()) + "//./input-";
+        path.push_codepoint(match i {
+            0 => 0xdc80,
+            1 => 0xdcff,
+            _ => 0xdc80 + rng.below(128) as u32,
+        });
+        for op in ["load", "checkpoint_open"] {
+            cases.push(Value::Array(vec![s(op), s(&path)]));
+        }
+    }
+    let expected = oracle(include_str!("../eci_surrogate_files.pyfragment"), &cases);
+    for (case, want) in cases.iter().zip(expected) {
+        let args = array(case);
+        let path = PathBuf::from(fsencode(pytext(&args[1])).unwrap());
+        let error = if args[0] == s("load") {
+            load(&path).unwrap_err()
+        } else {
+            checkpoint_open(&path, &Value::Null, &Value::Null)
+                .err()
+                .expect("file blocks parent")
+        };
+        assert_eq!(Value::Array(vec![s(error.code()), s(error.0)]), want);
     }
 }

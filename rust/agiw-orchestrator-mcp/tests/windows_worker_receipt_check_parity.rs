@@ -15,7 +15,7 @@ fn receipt() -> J {
         ("kind", J::string(check::JOB_KIND)),
         ("schema_version", J::integer(2)),
         ("worker_id", J::string("unit")),
-        ("workerCommit", J::String("a".repeat(40))),
+        ("workerCommit", J::string("a".repeat(40))),
         ("job_id", J::string("j")),
         ("model", J::string("m")),
         ("outcome", J::string("COMPLETED")),
@@ -28,8 +28,8 @@ fn receipt() -> J {
             ]),
         ),
         ("reportStored", J::Bool(true)),
-        ("runId", J::String("-".repeat(36))),
-        ("reportSha256", J::String("a".repeat(64))),
+        ("runId", J::string("-".repeat(36))),
+        ("reportSha256", J::string("a".repeat(64))),
         ("reportPath", J::string("r.json")),
         ("started_unix", J::integer(800)),
         ("finished_unix", J::integer(999)),
@@ -77,14 +77,14 @@ fn compare(cases: &[J]) {
     for (case, expected) in cases.iter().zip(l18::oracle(SCRIPT, cases)) {
         let J::Array(arr) = case else { panic!("case") };
         let string = |idx: usize| match &arr[idx] {
-            J::String(s) => s.as_str(),
+            J::String(s) => s.as_str().unwrap(),
             _ => panic!("string"),
         };
         let result = match string(0) {
             "claims" => Ok(claims(&arr[1..])),
             "parse" => check::parse_receipt(string(1).as_bytes()),
             "read" => check::read_regular(string(1), string(2).parse().expect("size"))
-                .map(|raw| J::String(raw.iter().map(|b| format!("{b:02x}")).collect())),
+                .map(|raw| J::string(raw.iter().map(|b| format!("{b:02x}")).collect::<String>())),
             "identity" => Ok(J::Array(
                 check::identity(
                     &fs::symlink_metadata(string(1)).expect("fixture"),
@@ -106,8 +106,8 @@ fn compare(cases: &[J]) {
                 };
                 Ok(J::Array(vec![
                     J::integer(code.into()),
-                    J::String(stdout),
-                    J::String(stderr),
+                    J::string(stdout),
+                    J::string(stderr),
                 ]))
             }
             _ => panic!("unknown case"),
@@ -115,7 +115,7 @@ fn compare(cases: &[J]) {
         .unwrap_or_else(|e| {
             J::object(vec![
                 ("code", J::string(e.code)),
-                ("message", J::String(e.message)),
+                ("message", J::string(e.message)),
             ])
         });
         assert_eq!(result, expected, "{case:?}");
@@ -126,7 +126,7 @@ fn compare(cases: &[J]) {
 // windows_worker_receipt_check.py: def validate_job_receipt(receipt, *, expected_worker, expected_model=None, job_id=None, now=None)
 fn evidence() {
     let (mut seed, count) = l18::fuzz();
-    let digest = J::String("a".repeat(64));
+    let digest = J::string("a".repeat(64));
     let mutations = [
         J::Null,
         J::Bool(false),
@@ -137,7 +137,7 @@ fn evidence() {
         J::Float(2.0),
         J::string(""),
         J::string("m"),
-        J::String("λ".repeat(201)),
+        J::string("λ".repeat(201)),
         J::object(vec![]),
         J::Array(vec![J::string("m"), J::Null]),
         J::Array(vec![J::string("m"); 65]),
@@ -268,7 +268,7 @@ fn strict_decoder() {
         let key = l18::next(&mut seed) % 5;
         let value = corpus[l18::next(&mut seed) as usize % corpus.len()];
         let raw = format!(r#"{{"1":2,"{key}":{value}}}"#);
-        cases.push(J::Array(vec![J::string("parse"), J::String(raw)]));
+        cases.push(J::Array(vec![J::string("parse"), J::string(raw)]));
     }
     for raw in [
         r#"{"\ud800":"\udfff"}"#,
@@ -305,14 +305,14 @@ fn bounded_reads_and_cli() {
     ] {
         cases.push(J::Array(vec![
             J::string("read"),
-            J::String(path(s)),
-            J::String(n.to_string()),
+            J::string(path(s)),
+            J::string(n.to_string()),
         ]));
     }
     for windows in [true, false] {
         cases.push(J::Array(vec![
             J::string("identity"),
-            J::String(path("source")),
+            J::string(path("source")),
             J::Bool(windows),
         ]));
     }

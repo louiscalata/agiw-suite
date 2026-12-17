@@ -991,7 +991,7 @@ impl OnlineCodeRepair {
             .options
             .loopback_sockets
             .as_ref()
-            .map(|probe| probe().and_then(|listing| lsof_sockets(&Value::String(listing))));
+            .map(|probe| probe().and_then(|listing| lsof_sockets(&Value::string(listing))));
         self.check_cancelled()?;
         let sockets = match sockets {
             Some(Ok(sockets)) => sockets,

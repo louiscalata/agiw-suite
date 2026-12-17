@@ -43,7 +43,7 @@ pub struct Observation {
 // client_models.py: def _model(value: Any) -> str | None
 fn text(value: &Value) -> Option<&str> {
     match value {
-        Value::String(s) => Some(s),
+        Value::String(s) => s.as_str(),
         _ => None,
     }
 }
@@ -239,7 +239,7 @@ fn iso_timestamp(value: &str, require_zone: bool) -> Option<f64> {
 // client_models.py: def _timestamp(value: Any) -> float | None
 pub fn timestamp(value: &Value) -> Option<f64> {
     let result = match value {
-        Value::String(s) => iso_timestamp(s, false)?,
+        Value::String(s) => iso_timestamp(&s.isoformat_text()?, false)?,
         _ => {
             let number = number(Some(value))?;
             if number > 1e11 {
@@ -280,8 +280,8 @@ pub fn normalize_claude_subagent_hook(
     let owner = id("session_id")?;
     let agent = id("agent_id")?;
     let kind = match payload.get("agent_type") {
-        None => "",
-        Some(Value::String(s)) if json::text::codepoints(s).count() <= 80 => s,
+        None => Value::string(""),
+        Some(Value::String(s)) if s.len() <= 80 => Value::string(s),
         _ => return Err(INVALID),
     };
     let (wall, Some(zone)) = fromisoformat(observed_at).ok_or(INVALID)? else {
@@ -302,10 +302,10 @@ pub fn normalize_claude_subagent_hook(
         ("schemaVersion", Value::integer(1)),
         ("client", Value::string("claude-code")),
         ("event", Value::string(event)),
-        ("observedAt", Value::String(instant)),
+        ("observedAt", Value::string(instant)),
         ("ownerSessionId", Value::string(owner)),
         ("agentId", Value::string(agent)),
-        ("agentType", Value::string(kind)),
+        ("agentType", kind),
     ]))
 }
 
@@ -1091,8 +1091,8 @@ pub fn project(
         )
     };
     let source = Value::object(vec![
-        ("id", Value::String(format!("{client}-metadata"))),
-        ("label", Value::String(format!("{label} metadata"))),
+        ("id", Value::string(format!("{client}-metadata"))),
+        ("label", Value::string(format!("{label} metadata"))),
         (
             "state",
             Value::string(if models.is_empty() {

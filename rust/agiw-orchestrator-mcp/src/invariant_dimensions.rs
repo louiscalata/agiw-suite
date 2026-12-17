@@ -226,7 +226,7 @@ pub fn projection(
     let pipelines = (0..total.min(8))
         .map(|i| {
             Value::object(vec![
-                ("runId", s(&format!("route-{i}"))),
+                ("runId", s(format!("route-{i}"))),
                 ("status", s(if i < running { "running" } else { "waiting" })),
                 ("stage", s("started")),
                 ("host", s("mac")),
@@ -246,7 +246,7 @@ pub fn projection(
     let active = (0..running.min(8))
         .map(|i| {
             Value::object(vec![
-                ("runId", s(&format!("route-{i}"))),
+                ("runId", s(format!("route-{i}"))),
                 ("state", s("running")),
                 ("stage", s("started")),
                 ("host", s("mac")),
@@ -263,7 +263,7 @@ pub fn projection(
     let waiting = (running..running + queued.min(8))
         .map(|i| {
             Value::object(vec![
-                ("runId", s(&format!("route-{i}"))),
+                ("runId", s(format!("route-{i}"))),
                 ("phase", s("waiting")),
                 ("resource", s("mac-heavy")),
                 ("step", Null),
@@ -401,7 +401,7 @@ pub fn active_projection(root: &Path, count: usize, state: &str, history: bool, 
     let live = (0..count)
         .map(|index| {
             Value::object(vec![
-                ("runId", s(&format!("live-{index}"))),
+                ("runId", s(format!("live-{index}"))),
                 ("layout", s("note")),
                 ("live", Bool(true)),
                 ("state", s(state)),
@@ -534,7 +534,7 @@ fn metric_row(
         "unknown"
     };
     Some(Value::object(vec![
-        ("id", s(&format!("{name}:{run}:{stage}:{index}"))),
+        ("id", s(format!("{name}:{run}:{stage}:{index}"))),
         ("lane", lane),
         ("client", s("codemode")),
         ("stage", s(&stage)),
@@ -562,7 +562,7 @@ fn metric_row(
         ),
         (
             "runVerification",
-            cleaned(get(doc, "verification"), 24).map_or(Null, Value::String),
+            cleaned(get(doc, "verification"), 24).map_or(Null, Value::string),
         ),
         (
             "certified",
@@ -889,7 +889,7 @@ fn machine_rows(loaded: usize, busy: usize, missing_mac: &str) -> Value {
         ),
         (
             "observedAt",
-            s(&machine_state::utc_iso_milliseconds(&Float(NOW)).unwrap()),
+            s(machine_state::utc_iso_milliseconds(&Float(NOW)).unwrap()),
         ),
         ("freshForSeconds", Float(3.0)),
         ("modelsComplete", Bool(known)),
@@ -1039,7 +1039,7 @@ pub(crate) fn windows_collect(
             .count(),
         missing_mac,
     );
-    Value::object(vec![("schemaVersion",num(1)),("host",s("windows")),("edition",s("windows")),("observerVersion",s("1.1.0")),("laneActivityFreshSeconds",Float(5.0)),("laneFreshSeconds",Float(11.8)),("build",Value::object(vec![("version",s("1.1.0")),("commit",Null),("dirty",Null),("installedAt",Null),("provenance",s("unverified")),("state",s("absent")),("detail",s("No build.json (source checkout); commit unknown"))])),("observedAt",s(&machine_state::utc_iso(&Float(NOW)).unwrap())),("sampledAt",Float(NOW)),("models",Array(models)),("sources",Array(sources)),("pipeline",pipeline),("components",components),("windowsWorker",worker),("windowsJobs",jobs),("memory",Value::object(vec![("level",s("unknown"))])),("activity",activity),("macPeer",mac),("share",Value::object(vec![("state",s(state))])),("clients",Array(vec![])),("peers",Array(vec![])),("hostId",s("fixture-pc")),("localCallers",Null),("pcAdapters",Array(vec![])),("pcGpus",Array(vec![])),("lanes",Array(lanes)),("handsOff",hands),("modelControl",Value::object(vec![("supported",Bool(false)),("reason",s("This Windows dashboard monitors models only. Load and unload are unavailable."))])),("machines",machines)])
+    Value::object(vec![("schemaVersion",num(1)),("host",s("windows")),("edition",s("windows")),("observerVersion",s("1.1.0")),("laneActivityFreshSeconds",Float(5.0)),("laneFreshSeconds",Float(11.8)),("build",Value::object(vec![("version",s("1.1.0")),("commit",Null),("dirty",Null),("installedAt",Null),("provenance",s("unverified")),("state",s("absent")),("detail",s("No build.json (source checkout); commit unknown"))])),("observedAt",s(machine_state::utc_iso(&Float(NOW)).unwrap())),("sampledAt",Float(NOW)),("models",Array(models)),("sources",Array(sources)),("pipeline",pipeline),("components",components),("windowsWorker",worker),("windowsJobs",jobs),("memory",Value::object(vec![("level",s("unknown"))])),("activity",activity),("macPeer",mac),("share",Value::object(vec![("state",s(state))])),("clients",Array(vec![])),("peers",Array(vec![])),("hostId",s("fixture-pc")),("localCallers",Null),("pcAdapters",Array(vec![])),("pcGpus",Array(vec![])),("lanes",Array(lanes)),("handsOff",hands),("modelControl",Value::object(vec![("supported",Bool(false)),("reason",s("This Windows dashboard monitors models only. Load and unload are unavailable."))])),("machines",machines)])
 }
 
 // invariant_dimensions.py: def windows_snapshot(root, mode, queue_mode)
@@ -1091,7 +1091,7 @@ pub fn windows_snapshot(root: &Path, mode: &str, queue_mode: &str) -> Value {
             metrics = (0..if mode == "metricscap" { 9 } else { 8 })
                 .map(|j| {
                     let mut m = draft_metric();
-                    m.set("stage", s(&format!("stage{j}")));
+                    m.set("stage", s(format!("stage{j}")));
                     m
                 })
                 .collect();
@@ -1099,7 +1099,7 @@ pub fn windows_snapshot(root: &Path, mode: &str, queue_mode: &str) -> Value {
             metrics.push(Null);
         }
         let doc = Value::object(vec![
-            ("run_id", s(&format!("fixture-{i}"))),
+            ("run_id", s(format!("fixture-{i}"))),
             ("metrics", Array(metrics)),
         ]);
         let raw = if mode == "bad" || mode == "partial" && i == 0 {
@@ -1212,7 +1212,7 @@ fn lane_journal(template: &Value, generated: &mut Vec<Value>) {
                 .iter()
                 .map(|id| {
                     Value::object(vec![
-                        ("id", s(&format!("done-{id}"))),
+                        ("id", s(format!("done-{id}"))),
                         ("client", s("claude")),
                         ("lane", s(id)),
                         ("state", s("success")),
@@ -1246,8 +1246,8 @@ fn lane_journal(template: &Value, generated: &mut Vec<Value>) {
                         live.insert(lane);
                     }
                     Value::object(vec![
-                        ("id", s(&format!("job-{id}"))),
-                        ("model", s(&format!("fixture/model-{i}"))),
+                        ("id", s(format!("job-{id}"))),
+                        ("model", s(format!("fixture/model-{i}"))),
                         ("client", s("claude")),
                         ("lane", s(lane)),
                         ("ageSeconds", elapsed),
@@ -1259,7 +1259,7 @@ fn lane_journal(template: &Value, generated: &mut Vec<Value>) {
             let inputs = Value::object(vec![
                 ("complete", complete.clone()),
                 ("count", num(count)),
-                ("lanes", Array(lanes.iter().map(|id| s(id)).collect())),
+                ("lanes", Array(lanes.iter().map(s).collect())),
                 ("age", age.clone()),
                 ("slots", s(slots)),
                 ("identity", s(identity)),
@@ -1443,7 +1443,7 @@ pub fn generate(root: &Path) -> Vec<Value> {
             let record = Value::object(vec![
                 ("v", num(1)),
                 ("event", s("enqueued")),
-                ("id", s(&format!("mac-20260925-080000-{}", "a".repeat(32)))),
+                ("id", s(format!("mac-20260925-080000-{}", "a".repeat(32)))),
                 ("unix", Float(NOW - age as f64)),
                 ("model", s("fixture/model")),
                 ("client", s("claude")),

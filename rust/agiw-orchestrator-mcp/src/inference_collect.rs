@@ -5,11 +5,11 @@ use crate::eci_fast_check::values::{get as field, int};
 use crate::inference_stats::{
     self as stats, record, records, required, type_name, StatsError, MAP_SCHEMA,
 };
-use crate::json::{self, Value};
+use crate::json::{self, PyStr, Value};
 use crate::machine_state::{finite_number, observed_timestamp, utc_iso, utc_parts};
 use crate::mem_guard_common::{number, py_str};
 use crate::py_int::PyInt;
-use crate::python_str::{float_from_str, isspace, repr, splitlines, strip};
+use crate::python_str::{float_from_str, isspace, repr};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -43,11 +43,7 @@ impl From<StatsError> for ProbeError {
 
 // inference_collect.py: def _snapshot_lmstudio(snapshot)
 fn text(value: &Value) -> Option<&str> {
-    if let Text(s) = value {
-        Some(s)
-    } else {
-        None
-    }
+    value.as_str()
 }
 
 // inference_collect.py: def collector_diagnostic(stage, error, *, now=None, last_success=None)
@@ -197,7 +193,7 @@ pub fn ms(elapsed: &Value) -> Value {
 
 // inference_collect.py: def _iso(when: float) -> str
 pub fn iso(when: &Value) -> Outcome<Value> {
-    utc_iso(when).map(Text).map_err(|code| ProbeError {
+    utc_iso(when).map(Value::string).map_err(|code| ProbeError {
         code,
         message: match code {
             "TYPEERROR" => format!(
@@ -236,38 +232,36 @@ pub fn request(fetch: &Fetch<'_>, url: &str) -> Outcome<Result<Reply, String>> {
 }
 
 // inference_collect.py: def parse_metrics(text)
-pub fn parse_metrics(input: &str) -> Value {
+pub fn parse_metrics(input: impl Into<PyStr>) -> Value {
     let mut found = Object(vec![]);
-    for line in splitlines(input) {
-        let end = line
-            .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_'))
-            .count();
-        let (name, rest) = line.split_at(end);
+    let space = |point: &u32| char::from_u32(*point).is_some_and(isspace);
+    for line in input.into().splitlines() {
+        let mut codes = line.codepoints().peekable();
+        let mut name = String::new();
+        while let Some(c) = codes.next_if(|&c| {
+            char::from_u32(c).is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_'))
+        }) {
+            name.push(c as u8 as char);
+        }
         let name = name
             .strip_prefix("llamacpp:")
             .or_else(|| name.strip_prefix("llamacpp_"))
-            .unwrap_or(name);
+            .unwrap_or(&name);
         if !COUNTERS.contains(&name) && !GAUGES.contains(&name) {
             continue;
         }
-        let rest = if rest.starts_with('{') {
-            let Some((_, after)) = rest.split_once('}') else {
-                continue;
-            };
-            after
-        } else {
-            rest
-        };
-        if !rest.starts_with(isspace) {
+        if codes.next_if_eq(&u32::from('{')).is_some() {
+            codes.find(|&c| c == u32::from('}'));
+        }
+        if codes.next_if(space).is_none() {
             continue;
         }
-        let token = rest
-            .trim_start_matches(isspace)
-            .split(isspace)
-            .next()
-            .expect("first field");
-        if let Some(value) = float_from_str(token).filter(|f| f.is_finite() && *f >= 0.0) {
+        let token: PyStr = codes.skip_while(space).take_while(|c| !space(c)).collect();
+        if let Some(value) = token
+            .as_str()
+            .and_then(float_from_str)
+            .filter(|f| f.is_finite() && *f >= 0.0)
+        {
             found.set(name, Float(value));
         }
     }
@@ -275,7 +269,7 @@ pub fn parse_metrics(input: &str) -> Value {
 }
 
 // inference_collect.py: def parse_slots(text)
-fn decoded(input: &str) -> Outcome<Value> {
+fn decoded(input: &(impl json::text::Text + ?Sized)) -> Outcome<Value> {
     match json::decode(input, json::LOADS) {
         Ok(v) => Ok(v),
         Err("JSONDECODEERROR") => Ok(Null),
@@ -288,7 +282,7 @@ fn decoded(input: &str) -> Outcome<Value> {
 }
 
 // inference_collect.py: def parse_slots(text)
-pub fn parse_slots(input: &str) -> Outcome<Value> {
+pub fn parse_slots(input: &(impl json::text::Text + ?Sized)) -> Outcome<Value> {
     let Array(data) = decoded(input)? else {
         return Ok(Null);
     };
@@ -319,14 +313,14 @@ pub fn parse_slots(input: &str) -> Outcome<Value> {
 }
 
 // inference_collect.py: def parse_props(text)
-pub fn parse_props(input: &str) -> Outcome<Value> {
+pub fn parse_props(input: &(impl json::text::Text + ?Sized)) -> Outcome<Value> {
     let data = decoded(input)?;
     if !matches!(data, Object(_)) {
         return Ok(Null);
     }
     let model = ["model_alias", "model", "model_path"]
         .into_iter()
-        .filter_map(|key| text(field(&data, key)).map(strip))
+        .filter_map(|key| field(&data, key).as_pystr().map(PyStr::strip))
         .find(|s| !s.is_empty());
     let ctx = whole(field(field(&data, "default_generation_settings"), "n_ctx"));
     Ok(Value::object(vec![
@@ -340,7 +334,7 @@ pub fn loopback_upstream(item: &Value) -> Value {
     for source in [item, field(item, "meta")] {
         for key in ["upstream", "upstream_url", "url"] {
             let value = field(source, key);
-            if text(value).is_some_and(|s| {
+            if value.as_pystr().is_some_and(|s| {
                 s.starts_with("http://127.0.0.1:") && json::text::codepoints(s).count() <= 200
             }) {
                 return value.clone();
@@ -352,11 +346,13 @@ pub fn loopback_upstream(item: &Value) -> Value {
 
 // inference_collect.py: def parse_router_models(text)
 fn valid_id(value: &Value) -> bool {
-    text(value).is_some_and(|s| !s.is_empty() && json::text::codepoints(s).count() <= 1024)
+    value
+        .as_pystr()
+        .is_some_and(|s| !s.is_empty() && json::text::codepoints(s).count() <= 1024)
 }
 
 // inference_collect.py: def parse_router_models(text)
-pub fn parse_router_models(input: &str) -> Outcome<Value> {
+pub fn parse_router_models(input: &(impl json::text::Text + ?Sized)) -> Outcome<Value> {
     let data = decoded(input)?;
     let Array(rows) = field(&data, "data") else {
         return Ok(Null);
@@ -376,7 +372,7 @@ pub fn parse_router_models(input: &str) -> Outcome<Value> {
 }
 
 // inference_collect.py: def _lmstudio_loaded(text)
-pub fn lmstudio_loaded(input: &str) -> Outcome<Value> {
+pub fn lmstudio_loaded(input: &(impl json::text::Text + ?Sized)) -> Outcome<Value> {
     let data = decoded(input)?;
     let Array(rows) = field(&data, "data") else {
         return Ok(Null);
@@ -422,7 +418,7 @@ pub fn model_fields(model: &Value, expected: &Value) -> Outcome<(Value, &'static
     }
     if expected.truthy() {
         let found = match model {
-            Text(id) => id.contains(text(expected).ok_or_else(|| {
+            Text(id) => id.contains(expected.as_pystr().ok_or_else(|| {
                 StatsError::TypeError(format!(
                     "'in <string>' requires string as left operand, not {}",
                     type_name(expected)
@@ -436,7 +432,9 @@ pub fn model_fields(model: &Value, expected: &Value) -> Outcome<(Value, &'static
                 ))
                 .into())
             }
-            Object(_) => text(expected).is_some_and(|name| model.contains_key(name)),
+            Object(_) => expected
+                .as_pystr()
+                .is_some_and(|name| model.contains_key(name)),
             _ => unreachable!(),
         };
         if !found {
@@ -507,8 +505,8 @@ pub fn direct_targets(lanes: &[Value]) -> Outcome<Vec<Value>> {
             let base = format!("http://{service}");
             Ok(Value::object(vec![
                 ("id", id.clone()),
-                ("service", Text(service)),
-                ("base", Text(base)),
+                ("service", Value::string(service)),
+                ("base", Value::string(base)),
             ]))
         })
         .collect()
@@ -560,7 +558,7 @@ pub fn read_llama(
                     latency = ms(&elapsed);
                 }
                 match path {
-                    "/metrics" => metrics = parse_metrics(&body),
+                    "/metrics" => metrics = parse_metrics(body),
                     "/slots" => slots = parse_slots(&body)?,
                     _ => props = parse_props(&body)?,
                 }
@@ -645,7 +643,7 @@ pub fn read_router(
     let (health, reason) = if status != Value::integer(200) {
         ("down", Value::string("upstream_error"))
     } else {
-        let models = parse_router_models(text(&body).expect("string body"))?;
+        let models = parse_router_models(body.as_pystr().expect("string body"))?;
         if models == Null {
             ("degraded", Value::string("models_unreadable"))
         } else {
@@ -683,7 +681,7 @@ pub fn read_pc(
             (
                 "id",
                 if id.truthy() {
-                    Text(py_str(Some(id)))
+                    Value::string(py_str(Some(id)))
                 } else {
                     Value::string("pc:unknown")
                 },
@@ -734,7 +732,7 @@ pub fn read_pc(
         })?;
         let upstream = format!("http://{name}");
         if base != upstream {
-            node.set("upstream", Text(upstream));
+            node.set("upstream", Value::string(upstream));
         }
     }
     Ok(node)
@@ -743,7 +741,7 @@ pub fn read_pc(
 // inference_collect.py: def _mac_absent(observed)
 fn mac_spec(role: &str) -> Value {
     Value::object(vec![
-        ("id", Text(format!("mac:{role}"))),
+        ("id", Value::string(format!("mac:{role}"))),
         ("machine", Value::string("mac")),
         ("role", Value::string(role)),
         (
@@ -814,7 +812,7 @@ pub fn read_veritas(fetch: &Fetch<'_>, observed: &Value, url: &str) -> Outcome<V
     let Some((port, _)) = transport::loopback_port(url, false)? else {
         return absent("url_not_loopback");
     };
-    let endpoint = Text(format!("127.0.0.1:{port}"));
+    let endpoint = Value::string(format!("127.0.0.1:{port}"));
     let (status, body, elapsed) = match request(fetch, url)? {
         Err(reason) => return transport_failure(&spec, &endpoint, observed, &reason),
         Ok(result) => result,
@@ -830,7 +828,7 @@ pub fn read_veritas(fetch: &Fetch<'_>, observed: &Value, url: &str) -> Outcome<V
             extra,
         );
     }
-    let body = decoded(text(&body).expect("string body"))?;
+    let body = decoded(body.as_pystr().expect("string body"))?;
     if let Some(model) = ["model", "model_id", "modelId"]
         .iter()
         .map(|key| field(&body, key))
@@ -923,7 +921,7 @@ pub fn snapshot_lmstudio(snapshot: &Value, clock: fn() -> f64) -> Outcome<Value>
     if !valid {
         return Ok(node);
     }
-    node.set("endpoint", Text(format!("http://{endpoint}")));
+    node.set("endpoint", Value::string(format!("http://{endpoint}")));
     let models = rows(snapshot, "models")?
         .iter()
         .filter(|row| text(field(row, "host")) == Some("mac"));
@@ -1122,7 +1120,9 @@ pub(crate) fn project_snapshot(snapshot: &mut Value, nodes: &[Value]) -> Outcome
             .iter()
             .filter(|lane| {
                 text(field(lane, "health")) == Some("ok")
-                    && text(field(lane, "modelId")).is_some_and(|s| !s.is_empty())
+                    && field(lane, "modelId")
+                        .as_pystr()
+                        .is_some_and(|s| !s.is_empty())
             })
             .count();
         let answering = !lanes.is_empty() && answers == lanes.len();

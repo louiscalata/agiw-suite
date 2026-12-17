@@ -5,10 +5,7 @@ const LARGE_SAMPLES: [usize; 5] = [131, 200, 999, 1000, 1001];
 
 // eci_fast_check.py: def wilson_exact(correct, n)
 fn ratio(v: &Fraction) -> Value {
-    Value::Array(vec![
-        s(&v.numerator().lexeme()),
-        s(&v.denominator().lexeme()),
-    ])
+    Value::Array(vec![s(v.numerator().lexeme()), s(v.denominator().lexeme())])
 }
 
 #[test]
@@ -65,7 +62,7 @@ fn probability_and_exact_intervals() {
             7 => Value::Bool(false),
             8 => num(0),
             9 => s("01"),
-            _ => s(&format!("0.{:019}", rng.next_u64())),
+            _ => s(format!("0.{:019}", rng.next_u64())),
         };
         let p = match rng.below(12) {
             0 => Value::Null,
@@ -272,7 +269,7 @@ def check(n):
             .unwrap();
             assert_eq!(canonical(&record), canonical(&entry[2]));
             record.set("wall_time_s", entry[3].clone());
-            record.set("record_id", s(&digest(&without(&record, "record_id"))));
+            record.set("record_id", s(digest(&without(&record, "record_id"))));
             records.push(Value::Array(vec![record]));
         }
     }
@@ -526,7 +523,7 @@ fn manifests_and_hardware() {
     let mut settings_cases = Vec::new();
     let mut hardware_cases = Vec::new();
     for i in 0..CASES {
-        let hex = s(&format!("{:064x}", rng.next_u64()));
+        let hex = s(format!("{:064x}", rng.next_u64()));
         let mut model = Value::object(vec![
             ("name", s("model")),
             ("quantization", s("Q4")),
@@ -534,7 +531,7 @@ fn manifests_and_hardware() {
             ("file_size_bytes", num(1 + rng.below(500))),
         ]);
         let mut hardware = Value::object(vec![
-            ("machine_label", s(&format!("test-{}", rng.next_u64()))),
+            ("machine_label", s(format!("test-{}", rng.next_u64()))),
             ("cpu", s("cpu")),
             ("gpu", Value::object(vec![("name", s("GPU"))])),
             ("memory", s("shared")),
@@ -581,7 +578,7 @@ fn manifests_and_hardware() {
             7 => hardware = without(&hardware, "memory"),
             8 => {
                 settings.set("prompt_template", model.clone());
-                settings.set("prompt_template_sha256", s(&digest(&model)));
+                settings.set("prompt_template_sha256", s(digest(&model)));
             }
             9 => {
                 settings.set("prompt_template", model.clone());
@@ -639,7 +636,7 @@ fn observation(rng: &mut XorShift64Star, id: usize) -> Value {
         num(rng.below(1024))
     };
     let mut value = Value::object(vec![
-        ("item_id", s(&format!("i{id}"))),
+        ("item_id", s(format!("i{id}"))),
         ("outcome", s(kind)),
         ("parsed", Value::Bool(parsed)),
         ("correct", Value::Bool(kind == "correct")),
@@ -681,7 +678,7 @@ fn observations_and_summaries() {
                         .clone(),
                 );
             }
-            5 => value.set("answer_value", s(&"😀".repeat(129))),
+            5 => value.set("answer_value", s("😀".repeat(129))),
             6 => value.set("answer_value", s("ab\tcd")),
             7 => value.set("finish_reason", s("sample.limit")),
             8 => value.set("attempts", num(0)),
@@ -702,7 +699,7 @@ fn observations_and_summaries() {
             ("benchmark", s("bench")),
             (
                 "item_ids",
-                Value::Array((0..n).map(|j| s(&format!("i{j}"))).collect()),
+                Value::Array((0..n).map(|j| s(format!("i{j}"))).collect()),
             ),
             ("chance", chance),
         ]);
@@ -735,7 +732,7 @@ fn summary_inputs(seconds: Vec<Value>, tokens: Value, attempts: Value) -> Value 
     let mut ids = Vec::new();
     let mut rows = Vec::new();
     for (i, time) in seconds.into_iter().enumerate() {
-        let id = s(&i.to_string());
+        let id = s(i.to_string());
         ids.push(id.clone());
         rows.push(Value::object(vec![
             ("item_id", id),

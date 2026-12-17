@@ -5,7 +5,7 @@ use agiw_orchestrator_mcp::{json::Value, python_decimal::normalized};
 use eci_support::oracle;
 
 #[test]
-// eci_fast_check.py: def normalized(raw, chance) using Decimal subtraction and division
+// eci_fast_check.py: def normalized(raw.as_str().unwrap(), chance.as_str().unwrap()) using Decimal subtraction and division
 fn rounded_decimal_scores() {
     let mut chances = [
         "0",
@@ -79,7 +79,7 @@ def check(pair):
         let [Value::String(raw), Value::String(chance)] = pair.as_slice() else {
             unreachable!()
         };
-        let bits = normalized(raw, chance).to_bits();
+        let bits = normalized(raw.as_str().unwrap(), chance.as_str().unwrap()).to_bits();
         assert_eq!(Value::integer(i128::from(bits)), expected, "{case:?}");
     }
 }

@@ -4,7 +4,7 @@ use super::{
     run_evidence, string, valid_id, valid_run_id, valid_stage, ActivityError,
 };
 use crate::client_models::{fromisoformat, model};
-use crate::json::Value;
+use crate::json::{PyStr, Value};
 use crate::py_int::PyInt;
 use crate::telemetry_records::{finite, MAX_EXACT_INT};
 
@@ -24,7 +24,7 @@ fn safe_status(row: &Value) -> Option<&str> {
 }
 
 // activity.py: def _role_identity_only(backend, role, parent_run_id)
-fn role_stage(role: &str) -> &'static str {
+fn role_stage(role: impl PartialEq<&'static str>) -> &'static str {
     if role == "author" {
         "draft"
     } else {
@@ -35,19 +35,19 @@ fn role_stage(role: &str) -> &'static str {
 // activity.py: def _role_identity_only(backend, role, parent_run_id)
 pub fn role_identity_only(
     backend: &Value,
-    role: &str,
-    parent_run_id: &str,
+    role: &PyStr,
+    parent_run_id: &PyStr,
 ) -> Result<Option<Value>, ActivityError> {
     require_get(backend)?;
     Ok(retained_role(backend, role, parent_run_id))
 }
 
 // activity.py: def _role_identity_only(backend, role, parent_run_id)
-fn retained_role(backend: &Value, role: &str, parent_run_id: &str) -> Option<Value> {
+fn retained_role(backend: &Value, role: &PyStr, parent_run_id: &PyStr) -> Option<Value> {
     let row = backend.get("roleEvidence")?.get(role)?;
     let stage = role_stage(role);
-    let expected_id = format!("opencode.advisory:{parent_run_id}.{stage}");
-    if text(row, "runId")? != expected_id || text(row, "operation")? != stage {
+    let expected_id = PyStr::from("opencode.advisory:") + parent_run_id + "." + stage;
+    if row.get("runId")?.as_pystr()? != &expected_id || text(row, "operation")? != stage {
         return None;
     }
     let requested = model(field(row, "requestedModel")).map_or(Value::Null, Value::string);
@@ -86,8 +86,8 @@ fn measured_usage(usage: &Value, input_key: &str, output_key: &str) -> Option<Va
 // activity.py: def _verified_stage_call(backend, role, parent_run_id, common_candidate)
 pub fn verified_stage_call(
     backend: &Value,
-    role: &str,
-    parent_run_id: &str,
+    role: &PyStr,
+    parent_run_id: &PyStr,
     common_candidate: &Value,
 ) -> Result<Option<Value>, ActivityError> {
     require_get(backend)?;
@@ -97,16 +97,16 @@ pub fn verified_stage_call(
 // activity.py: def _verified_stage_call(backend, role, parent_run_id, common_candidate)
 fn stage_call(
     backend: &Value,
-    role: &str,
-    parent_run_id: &str,
+    role: &PyStr,
+    parent_run_id: &PyStr,
     common_candidate: &Value,
 ) -> Option<Value> {
     let stages = backend.get("stages")?;
     let selection = backend.get("selection")?;
     let prepare = stages.get("prepare")?;
     let stage = role_stage(role);
-    let call_run = format!("{parent_run_id}.{stage}");
-    let call_id = format!("opencode.advisory:{call_run}");
+    let call_run = parent_run_id.clone() + "." + stage;
+    let call_id = PyStr::from("opencode.advisory:") + &call_run;
     let (model_key, task_key) = if role == "author" {
         ("authorModel", "taskFingerprint")
     } else {
@@ -126,7 +126,7 @@ fn stage_call(
     }
     let result = envelope.get("result")?;
     if text(result, "status")? != "RESPONSE_VALIDATED"
-        || text(result, "runId")? != call_run
+        || result.get("runId")?.as_pystr()? != &call_run
         || text(result, "mode")? != stage
         || result.get("accepted")? != &Value::Bool(false)
         || result.get("advisoryOnly")? != &Value::Bool(true)
@@ -139,7 +139,7 @@ fn stage_call(
         return None;
     }
     let binding = result.get("binding")?;
-    if text(binding, "runId")? != call_id
+    if binding.get("runId")?.as_pystr()? != &call_id
         || binding.get("taskFingerprint")? != task
         || binding.get("candidateFingerprint")? != common_candidate
     {
@@ -159,11 +159,15 @@ fn stage_call(
         ("operation", stage),
         ("taskFingerprint", string(task)?),
         ("candidateFingerprint", string(common_candidate)?),
-        ("runId", &call_id),
     ] {
         if text(receipt, key)? != expected || text(retained, key)? != expected {
             return None;
         }
+    }
+    if receipt.get("runId")?.as_pystr()? != &call_id
+        || retained.get("runId")?.as_pystr()? != &call_id
+    {
+        return None;
     }
     for key in [
         "requestSha256",
@@ -313,7 +317,7 @@ pub fn completion_evidence(value: &Value) -> Option<Value> {
 pub fn completion_owner_bound(
     record: &Value,
     result: &Value,
-    run_id: &str,
+    run_id: impl Into<PyStr>,
     status: &str,
 ) -> Result<bool, ActivityError> {
     require_get(record)?;
@@ -338,7 +342,7 @@ pub fn completion_owner_bound(
     }
     require_get(result)?;
     Ok(result.get("requestSha256") == Some(digest)
-        && text(result, "runId") == Some(run_id)
+        && field(result, "runId").as_pystr() == Some(&run_id.into())
         && result.get("schemaVersion") == Some(&Value::integer(1))
         && status == "RESPONSE_VALIDATED"
         && result.get("advisoryOnly") == Some(&Value::Bool(true))
@@ -367,13 +371,15 @@ fn archive_role(backend: &Value, role: &str, run_id: &str, digest: &Value) -> Op
     {
         return None;
     }
+    let role = PyStr::from(role);
+    let run_id = PyStr::from(run_id);
     stage_call(
         backend,
-        role,
-        run_id,
+        &role,
+        &run_id,
         field(backend, "candidateFingerprint"),
     )
-    .or_else(|| retained_role(backend, role, run_id))
+    .or_else(|| retained_role(backend, &role, &run_id))
 }
 
 // activity.py: def _project_archive(record, now)
@@ -694,7 +700,10 @@ pub fn project_monitor_receipt(receipt: &Value, now: f64) -> Result<Option<Value
         }
         digest
     };
-    let finished = text(receipt, "finishedAt")
+    let finished = field(receipt, "finishedAt")
+        .as_pystr()
+        .and_then(PyStr::isoformat_text)
+        .as_deref()
         .and_then(receipt_timestamp)
         .map_or(Value::Null, Value::Float);
     let contradiction = match review.get("summaryContradictsEmptyFindings") {

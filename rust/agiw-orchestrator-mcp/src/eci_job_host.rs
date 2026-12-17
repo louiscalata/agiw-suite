@@ -2,11 +2,12 @@ mod registry;
 
 use crate::eci_fast_check::{
     fields, unique_object,
-    values::{at, s, text},
+    values::{at, s},
 };
 use crate::eci_job_routes::{ReadOnlyRoutes, STATUS_PATH};
 use crate::eci_jobs::{
-    adapter_runner, sample_set_id, valid_path, DatasetSink, Engine, EngineOptions, JobError, Policy,
+    adapter_runner, job_path, sample_set_id, valid_path, DatasetSink, Engine, EngineOptions,
+    JobError, Policy,
 };
 use crate::json::{self, Value};
 use crate::posix_path;
@@ -87,11 +88,12 @@ fn invalid() -> ConfigError {
 }
 
 // eci_job_host.py: def _directory(value)
-pub fn directory(value: &Value) -> Result<&str, ConfigError> {
+pub fn directory(value: &Value) -> Result<&json::PyStr, ConfigError> {
     match value {
         Value::String(path)
             if json::text::codepoints(path).count() <= MAX_PATH_CHARS
-                && valid_path(Path::new(path)) =>
+                && path.starts_with("/")
+                && !path.split('/').any(|part| part == "..") =>
         {
             Ok(path)
         }
@@ -133,7 +135,7 @@ fn validated(path: &Path) -> Result<(Value, Policy), ConfigError> {
     fields(&value, FIELDS).map_err(|_| invalid())?;
     let state = directory(at(&value, "state_dir"))?;
     let dataset = directory(at(&value, "dataset_dir"))?;
-    if posix_path::pure(state) == posix_path::pure(dataset) {
+    if posix_path::pure_text(state) == posix_path::pure_text(dataset) {
         return Err(invalid());
     }
     let Value::Object(sets) = at(&value, "sample_sets") else {
@@ -144,7 +146,7 @@ fn validated(path: &Path) -> Result<(Value, Policy), ConfigError> {
     }
     for (name, files) in sets {
         let files = distinct_strings(files, MAX_SAMPLE_FILES)?;
-        if !sample_set_id(name) || files.is_empty() {
+        if !name.as_str().is_some_and(sample_set_id) || files.is_empty() {
             return Err(invalid());
         }
         for file in files {
@@ -173,12 +175,12 @@ pub fn registry_targets(registry: Registry) -> impl Fn() -> Result<Value, JobErr
 }
 
 pub struct Unavailable {
-    pub reason: String,
+    pub reason: json::PyStr,
 }
 
 impl Unavailable {
     // eci_job_host.py: def __init__(self, reason)
-    pub fn new(reason: impl Into<String>) -> Self {
+    pub fn new(reason: impl Into<json::PyStr>) -> Self {
         Self {
             reason: reason.into(),
         }
@@ -243,7 +245,7 @@ fn configured_routes(
     policy: Policy,
     registry: Option<Registry>,
 ) -> Result<ReadOnlyRoutes, JobError> {
-    let sink = DatasetSink::new(Path::new(text(at(config, "dataset_dir"))))?;
+    let sink = job_path(at(config, "dataset_dir")).and_then(|path| DatasetSink::new(&path));
     let targets = registry_targets(registry.unwrap_or_else(|| Arc::new(registry::load_config)));
     let options = EngineOptions {
         policy,
@@ -251,14 +253,15 @@ fn configured_routes(
         sample_sets: at(config, "sample_sets").clone(),
         runner: Some(Arc::new(adapter_runner)),
         sink: Some(Arc::new(move |record| {
-            sink.ingest(record).map(|_| ()).map_err(|_| ())
+            sink.as_ref()
+                .map_err(|_| ())?
+                .ingest(record)
+                .map(|_| ())
+                .map_err(|_| ())
         })),
         ..EngineOptions::default()
     };
-    ReadOnlyRoutes::new(Engine::new(
-        Path::new(text(at(config, "state_dir"))),
-        options,
-    )?)
+    ReadOnlyRoutes::new(Engine::new(&job_path(at(config, "state_dir"))?, options)?)
 }
 
 // eci_job_host.py: def open_host(path, *, registry=None)

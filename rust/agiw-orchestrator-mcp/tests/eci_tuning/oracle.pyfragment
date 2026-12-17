@@ -69,6 +69,9 @@ def component_reply(name, args, result):
         component_keys(name, result[1])
 
 def invoke(name, args):
+    if name == "ingest_documents":
+        path = Path(args[0])
+        return e.ingest([path], _documents={path: args[1]})
     if name == "rank_normalized":
         return e.rank({"runs": [e.normalize_run(row) for row in args], "items": []})
     if name == "interpreter":

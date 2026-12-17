@@ -482,7 +482,7 @@ fn wire_result(result: Result<Value, TelemetryError>) -> Value {
     match result {
         Ok(value) => Value::object(vec![("ok", value)]),
         Err(TelemetryError(code)) => {
-            Value::object(vec![("error", Value::String(code.to_string()))])
+            Value::object(vec![("error", Value::string(code.to_string()))])
         }
     }
 }
@@ -495,9 +495,9 @@ fn wire_ok(value: Value) -> Value {
 // telemetry.py: def _router_listing(directory: Path, suffix: str) -> tuple[list[str], bool, str]
 fn listing_value(value: (Vec<String>, bool, String)) -> Value {
     Value::Array(vec![
-        Value::Array(value.0.into_iter().map(Value::String).collect()),
+        Value::Array(value.0.into_iter().map(Value::string).collect()),
         Value::Bool(value.1),
-        Value::String(value.2),
+        Value::string(value.2),
     ])
 }
 
@@ -509,8 +509,8 @@ fn openers_value(value: Option<Vec<Opener>>) -> Value {
                 .map(|row| {
                     Value::Array(vec![
                         Value::Integer(row.pid.lexeme()),
-                        Value::String(row.access),
-                        Value::String(row.name),
+                        Value::string(row.access),
+                        Value::string(row.name),
                     ])
                 })
                 .collect(),
@@ -521,7 +521,7 @@ fn openers_value(value: Option<Vec<Opener>>) -> Value {
 // telemetry.py: def _router_record(path: Path, info: os.stat_result) -> tuple[str, dict[str, Any] | None]
 fn router_record_value(value: (String, Option<Value>)) -> Value {
     Value::object(vec![
-        ("status", Value::String(value.0)),
+        ("status", Value::string(value.0)),
         ("value", value.1.unwrap_or(Value::Null)),
     ])
 }
@@ -553,7 +553,7 @@ fn command_call(spec: &CommandSpec, process: bool) -> Value {
             Value::Array(
                 spec.arguments
                     .iter()
-                    .map(|value| Value::String(value.clone()))
+                    .map(|value| Value::string(value.clone()))
                     .collect(),
             ),
         ),
@@ -575,7 +575,7 @@ fn command_call(spec: &CommandSpec, process: bool) -> Value {
         );
         call.set(
             "lcTime",
-            Value::String(
+            Value::string(
                 spec.env_set
                     .iter()
                     .find(|(name, _)| name == "LC_TIME")
@@ -586,7 +586,7 @@ fn command_call(spec: &CommandSpec, process: bool) -> Value {
         );
         call.set(
             "tz",
-            Value::String(
+            Value::string(
                 spec.env_set
                     .iter()
                     .find(|(name, _)| name == "TZ")
@@ -606,10 +606,10 @@ fn process_value(value: BTreeMap<PyInt, ProcessInfo>) -> Value {
             .into_iter()
             .map(|(pid, row)| {
                 (
-                    pid.lexeme(),
+                    pid.lexeme().into(),
                     Value::Array(vec![
                         Value::Float(row.started),
-                        Value::Array(row.arguments.into_iter().map(Value::String).collect()),
+                        Value::Array(row.arguments.into_iter().map(Value::string).collect()),
                     ]),
                 )
             })
@@ -662,7 +662,7 @@ fn record_files_match_python() {
             ("kind", Value::string("safe_file")),
             (
                 "path",
-                Value::String(path.to_str().expect("UTF-8 fixture").to_string()),
+                Value::string(path.to_str().expect("UTF-8 fixture").to_string()),
             ),
             ("limit", Value::integer(limit)),
         ]);
@@ -679,7 +679,7 @@ fn record_files_match_python() {
             ("kind", Value::string("router_record")),
             (
                 "path",
-                Value::String(
+                Value::string(
                     python_record
                         .to_str()
                         .expect("UTF-8 Python record")
@@ -735,7 +735,7 @@ fn record_files_match_python() {
             ("kind", Value::string("router_record")),
             (
                 "path",
-                Value::String(
+                Value::string(
                     python_path
                         .to_str()
                         .expect("UTF-8 Python record")
@@ -765,7 +765,7 @@ fn record_files_match_python() {
         ("kind", Value::string("router_record")),
         (
             "path",
-            Value::String(
+            Value::string(
                 python_missing
                     .to_str()
                     .expect("UTF-8 missing record")
@@ -774,7 +774,7 @@ fn record_files_match_python() {
         ),
         (
             "infoPath",
-            Value::String(python_info.to_str().expect("UTF-8 record info").to_string()),
+            Value::string(python_info.to_str().expect("UTF-8 record info").to_string()),
         ),
         ("clearCache", Value::Bool(false)),
         ("unlinkAfterStat", Value::Bool(false)),
@@ -813,7 +813,7 @@ fn record_files_match_python() {
             ("kind", Value::string("afm_status")),
             (
                 "path",
-                Value::String(path.to_str().expect("UTF-8 fixture").to_string()),
+                Value::string(path.to_str().expect("UTF-8 fixture").to_string()),
             ),
         ]);
         let python = oracle.ask(&case);
@@ -837,7 +837,7 @@ fn record_files_match_python() {
             ("kind", Value::string("router_namespace")),
             (
                 "root",
-                Value::String(root.to_str().expect("UTF-8 router").to_string()),
+                Value::string(root.to_str().expect("UTF-8 router").to_string()),
             ),
         ]);
         let python = oracle.ask(&case);
@@ -871,7 +871,7 @@ fn record_files_match_python() {
             ("kind", Value::string("router_listing")),
             (
                 "path",
-                Value::String(path.to_str().expect("UTF-8 fixture").to_string()),
+                Value::string(path.to_str().expect("UTF-8 fixture").to_string()),
             ),
             ("suffix", Value::string(".json")),
         ]);
@@ -885,11 +885,11 @@ fn record_files_match_python() {
             ("kind", Value::string("private_dir")),
             (
                 "path",
-                Value::String(path.to_str().expect("UTF-8 fixture").to_string()),
+                Value::string(path.to_str().expect("UTF-8 fixture").to_string()),
             ),
         ]);
         let python = oracle.ask(&case);
-        let rust = wire_result(private_dir(path, agiw_posix_sys::getuid()).map(Value::String));
+        let rust = wire_result(private_dir(path, agiw_posix_sys::getuid()).map(Value::string));
         assert_same(&case, &python, &rust);
     }
     std::fs::set_permissions(&active, std::fs::Permissions::from_mode(0o755))
@@ -898,11 +898,11 @@ fn record_files_match_python() {
         ("kind", Value::string("private_dir")),
         (
             "path",
-            Value::String(active.to_str().expect("UTF-8 active").to_string()),
+            Value::string(active.to_str().expect("UTF-8 active").to_string()),
         ),
     ]);
     let python = oracle.ask(&case);
-    let rust = wire_result(private_dir(&active, agiw_posix_sys::getuid()).map(Value::String));
+    let rust = wire_result(private_dir(&active, agiw_posix_sys::getuid()).map(Value::string));
     assert_same(&case, &python, &rust);
 
     for actions in [
@@ -920,7 +920,7 @@ fn record_files_match_python() {
                 Value::Array(
                     actions
                         .iter()
-                        .map(|item| Value::String((*item).to_string()))
+                        .map(|item| Value::string((*item).to_string()))
                         .collect(),
                 ),
             ),
@@ -944,7 +944,7 @@ fn record_files_match_python() {
             (
                 "result",
                 Value::Array(vec![
-                    Value::String(result.0),
+                    Value::string(result.0),
                     result.1.unwrap_or(Value::Null),
                 ]),
             ),
@@ -968,7 +968,7 @@ fn record_files_match_python() {
         ("kind", Value::string("router_note")),
         (
             "root",
-            Value::String(router.to_str().expect("UTF-8 router").to_string()),
+            Value::string(router.to_str().expect("UTF-8 router").to_string()),
         ),
         ("runId", Value::string("run-a")),
     ]);
@@ -1006,10 +1006,10 @@ fn local_command_callers_match_python() {
             ("kind", Value::string("router_openers")),
             (
                 "root",
-                Value::String(router.to_str().expect("UTF-8 router").to_string()),
+                Value::string(router.to_str().expect("UTF-8 router").to_string()),
             ),
-            ("outcome", Value::String(outcome.to_string())),
-            ("output", Value::String(listing.clone())),
+            ("outcome", Value::string(outcome.to_string())),
+            ("output", Value::string(listing.clone())),
         ]);
         let python = oracle.ask(&case);
         let mut seen = None;
@@ -1033,10 +1033,10 @@ fn local_command_callers_match_python() {
         ("kind", Value::string("router_openers")),
         (
             "root",
-            Value::String(nul_router.to_str().expect("UTF-8 NUL root").to_string()),
+            Value::string(nul_router.to_str().expect("UTF-8 NUL root").to_string()),
         ),
         ("outcome", Value::string("ok")),
-        ("output", Value::String(listing.clone())),
+        ("output", Value::string(listing.clone())),
     ]);
     let python = oracle.ask(&case);
     let mut runner = |_spec: &CommandSpec| panic!("NUL root must not run lsof");
@@ -1080,15 +1080,15 @@ fn local_command_callers_match_python() {
             ("kind", Value::string("inventory_listener")),
             (
                 "home",
-                Value::String(home.to_str().expect("UTF-8 home").to_string()),
+                Value::string(home.to_str().expect("UTF-8 home").to_string()),
             ),
             ("port", Value::integer(i128::from(port))),
             ("outcome", Value::string("ok")),
-            ("output", Value::String(output.to_string())),
+            ("output", Value::string(output.to_string())),
             (
                 "executable",
                 found.as_ref().map_or(Value::Null, |path| {
-                    Value::String(path.to_str().expect("UTF-8 executable").to_string())
+                    Value::string(path.to_str().expect("UTF-8 executable").to_string())
                 }),
             ),
         ]);
@@ -1105,8 +1105,8 @@ fn local_command_callers_match_python() {
             |(pid, kind, path)| {
                 Value::Array(vec![
                     Value::Integer(pid.lexeme()),
-                    Value::String(kind),
-                    Value::String(path),
+                    Value::string(kind),
+                    Value::string(path),
                 ])
             },
         );
@@ -1129,7 +1129,7 @@ fn local_command_callers_match_python() {
         let python = oracle.ask(&case);
         let rust = wire_ok(
             listener_executable(PyInt::from_i128(pid)).map_or(Value::Null, |path| {
-                Value::String(path.to_str().expect("UTF-8 executable path").to_string())
+                Value::string(path.to_str().expect("UTF-8 executable path").to_string())
             }),
         );
         assert_same(&case, &python, &rust);
@@ -1165,7 +1165,7 @@ fn local_command_callers_match_python() {
             ]),
         ),
         ("outcome", Value::string("ok")),
-        ("output", Value::String(ps.to_string())),
+        ("output", Value::string(ps.to_string())),
     ]);
     let python = oracle.ask(&case);
     let mut seen = None;
@@ -1205,12 +1205,12 @@ fn local_command_callers_match_python() {
             ("kind", Value::string("real_root")),
             (
                 "root",
-                Value::String(requested.to_str().expect("UTF-8 root").to_string()),
+                Value::string(requested.to_str().expect("UTF-8 root").to_string()),
             ),
         ]);
         let python = oracle.ask(&case);
         let rust = wire_result(real_root(&requested).map(|resolved| {
-            Value::String(resolved.to_str().expect("UTF-8 real root").to_string())
+            Value::string(resolved.to_str().expect("UTF-8 real root").to_string())
         }));
         assert_same(&case, &python, &rust);
     }
@@ -1257,7 +1257,7 @@ fn local_command_callers_match_python() {
             ("kind", Value::string("bounded_command")),
             (
                 "arguments",
-                Value::Array(arguments.iter().cloned().map(Value::String).collect()),
+                Value::Array(arguments.iter().cloned().map(Value::string).collect()),
             ),
             ("limit", Value::integer(limit)),
             ("timeout", Value::Float(timeout)),
@@ -1286,7 +1286,7 @@ fn local_command_callers_match_python() {
             env_set: Vec::new(),
         };
         let mut runner = system_run;
-        let rust = wire_result(bounded_command(&mut runner, &request).map(Value::String));
+        let rust = wire_result(bounded_command(&mut runner, &request).map(Value::string));
         assert_same(&case, &python, &rust);
         if executable == &held {
             assert_descendant_gone(executable);
@@ -1350,7 +1350,7 @@ fn lms_cli_inventory_matches_python() {
             (
                 "executable",
                 executable.as_ref().map_or(Value::Null, |path| {
-                    Value::String(path.to_str().expect("UTF-8 lms").to_string())
+                    Value::string(path.to_str().expect("UTF-8 lms").to_string())
                 }),
             ),
             (
@@ -1436,7 +1436,7 @@ fn lms_cli_inventory_matches_python() {
         let root_set = roots(home, scratch.path().join("router"));
         let rust = wire_ok(
             find_lms(&root_set, Some(path)).map_or(Value::Null, |found| {
-                Value::String(found.to_str().expect("UTF-8 lms").to_string())
+                Value::string(found.to_str().expect("UTF-8 lms").to_string())
             }),
         );
         assert_same(&case, &python, &rust);
@@ -1446,7 +1446,7 @@ fn lms_cli_inventory_matches_python() {
     let python = oracle.ask(&case);
     let rust = wire_ok(
         agiw_posix_sys::default_search_path().map_or(Value::Null, |path| {
-            Value::String(path.to_str().expect("UTF-8 CS_PATH").to_string())
+            Value::string(path.to_str().expect("UTF-8 CS_PATH").to_string())
         }),
     );
     assert_same(&case, &python, &rust);
@@ -1459,13 +1459,13 @@ fn lms_cli_inventory_matches_python() {
         ("kind", Value::string("find_lms")),
         (
             "home",
-            Value::String(cwd_home.to_str().expect("UTF-8 home").to_string()),
+            Value::string(cwd_home.to_str().expect("UTF-8 home").to_string()),
         ),
         ("unsetPath", Value::Bool(true)),
         ("confstrPath", Value::string(&search)),
         (
             "cwd",
-            Value::String(cwd.to_str().expect("UTF-8 cwd").to_string()),
+            Value::string(cwd.to_str().expect("UTF-8 cwd").to_string()),
         ),
     ]);
     let python = oracle.ask(&case);
@@ -1473,7 +1473,7 @@ fn lms_cli_inventory_matches_python() {
     root_set.current_dir = cwd.clone();
     root_set.default_search_path = search.into();
     let rust = wire_ok(find_lms(&root_set, None).map_or(Value::Null, |found| {
-        Value::String(found.to_str().expect("UTF-8 lms").to_string())
+        Value::string(found.to_str().expect("UTF-8 lms").to_string())
     }));
     assert_same(&case, &python, &rust);
     for path in ["", ":"] {
@@ -1481,12 +1481,12 @@ fn lms_cli_inventory_matches_python() {
             ("kind", Value::string("find_lms")),
             (
                 "home",
-                Value::String(cwd_home.to_str().expect("UTF-8 home").to_string()),
+                Value::string(cwd_home.to_str().expect("UTF-8 home").to_string()),
             ),
-            ("path", Value::String(path.to_string())),
+            ("path", Value::string(path.to_string())),
             (
                 "cwd",
-                Value::String(cwd.to_str().expect("UTF-8 cwd").to_string()),
+                Value::string(cwd.to_str().expect("UTF-8 cwd").to_string()),
             ),
         ]);
         let python = oracle.ask(&case);
@@ -1494,7 +1494,7 @@ fn lms_cli_inventory_matches_python() {
         root_set.current_dir = cwd.clone();
         let rust = wire_ok(
             find_lms(&root_set, Some(OsStr::new(path))).map_or(Value::Null, |found| {
-                Value::String(found.to_str().expect("UTF-8 lms").to_string())
+                Value::string(found.to_str().expect("UTF-8 lms").to_string())
             }),
         );
         assert_same(&case, &python, &rust);
@@ -1506,11 +1506,11 @@ fn lms_cli_inventory_matches_python() {
         ("kind", Value::string("find_lms")),
         (
             "home",
-            Value::String(cwd_home.to_str().expect("UTF-8 home").to_string()),
+            Value::string(cwd_home.to_str().expect("UTF-8 home").to_string()),
         ),
         (
             "path",
-            Value::String(
+            Value::string(
                 fifo_directory
                     .to_str()
                     .expect("UTF-8 FIFO directory")
@@ -1519,11 +1519,11 @@ fn lms_cli_inventory_matches_python() {
         ),
         (
             "fifo",
-            Value::String(fifo_path.to_str().expect("UTF-8 FIFO").to_string()),
+            Value::string(fifo_path.to_str().expect("UTF-8 FIFO").to_string()),
         ),
         (
             "cwd",
-            Value::String(cwd.to_str().expect("UTF-8 cwd").to_string()),
+            Value::string(cwd.to_str().expect("UTF-8 cwd").to_string()),
         ),
     ]);
     let python = oracle.ask(&case);
@@ -1531,7 +1531,7 @@ fn lms_cli_inventory_matches_python() {
     root_set.current_dir = cwd;
     let rust = wire_ok(
         find_lms(&root_set, Some(fifo_directory.as_os_str())).map_or(Value::Null, |found| {
-            Value::String(found.to_str().expect("UTF-8 lms").to_string())
+            Value::string(found.to_str().expect("UTF-8 lms").to_string())
         }),
     );
     assert_same(&case, &python, &rust);
@@ -1606,7 +1606,7 @@ fn lms_cli_inventory_matches_python() {
     for case in activity_cases {
         let python = oracle.ask(&case);
         let outcome = match case.get("outcome") {
-            Some(Value::String(value)) => value.as_str(),
+            Some(Value::String(value)) => value.as_str().expect("fixture value"),
             _ => panic!("activity outcome"),
         };
         let payload = case.get("payload").expect("activity payload");
@@ -1696,7 +1696,7 @@ fn live_command(oracle: &mut Oracle, body: &str, ok_code: i32, cancel: &str, tim
         ("kind", Value::string("bounded_command")),
         (
             "arguments",
-            Value::Array(arguments.iter().cloned().map(Value::String).collect()),
+            Value::Array(arguments.iter().cloned().map(Value::string).collect()),
         ),
         ("limit", Value::integer(64)),
         ("timeout", Value::Float(timeout)),
@@ -1730,7 +1730,7 @@ fn live_command(oracle: &mut Oracle, body: &str, ok_code: i32, cancel: &str, tim
                 flag.store(true, Ordering::Release);
             });
         }
-        wire_result(bounded_command(&mut system_run, &request).map(Value::String))
+        wire_result(bounded_command(&mut system_run, &request).map(Value::string))
     });
     assert_same(&case, &python, &rust);
 }
@@ -1882,7 +1882,7 @@ fn failed_command_stops_silent_descendants() {
             env_remove: Vec::new(),
             env_set: Vec::new(),
         };
-        let rust = wire_result(bounded_command(&mut system_run, &request).map(Value::String));
+        let rust = wire_result(bounded_command(&mut system_run, &request).map(Value::string));
         assert_same(&case, &python, &rust);
         assert_descendant_gone(&executable);
     }

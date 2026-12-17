@@ -1,6 +1,6 @@
 pub mod l18;
 use agiw_orchestrator_mcp::fleet_repo_patch as patch;
-use agiw_orchestrator_mcp::json::{self, Value as V};
+use agiw_orchestrator_mcp::json::{self, PyStr, Value as V};
 use agiw_orchestrator_mcp::python_str::fsdecode;
 use agiw_orchestrator_mcp::urandom::mkdtemp;
 use std::cell::RefCell;
@@ -13,7 +13,7 @@ use std::path::Path;
 const ORACLE: &str = include_str!("fleet_repo_patch.pyfragment");
 
 // CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
-fn surrogate() -> String {
+fn surrogate() -> PyStr {
     let V::String(s) = json::loads_with_message(r#""\udc80""#).unwrap() else {
         panic!("surrogate fixture")
     };
@@ -27,20 +27,20 @@ fn n(v: usize) -> V {
 
 // fleet_repo_patch.py: def validate_spec(payload, allow_local_source=False)
 fn strings(v: &[String]) -> V {
-    V::Array(v.iter().cloned().map(V::String).collect())
+    V::Array(v.iter().map(V::string).collect())
 }
 
 // fleet_repo_patch.py: def validate_spec(payload, allow_local_source=False)
-fn spec(task: &str) -> V {
+fn spec(task: impl Into<PyStr>) -> V {
     V::object(vec![
         ("repo", V::string("github.com/example/fixture.git (PUBLIC)")),
         (
             "allowlist",
             V::Array(vec![V::string("a"), V::string("dir/b")]),
         ),
-        ("task", V::unicode(task)),
+        ("task", V::string(task)),
         ("max_diff_bytes", n(65536)),
-        ("commit", V::String("A".repeat(40))),
+        ("commit", V::string("A".repeat(40))),
     ])
 }
 
@@ -53,7 +53,7 @@ fn refused(message: &str) -> V {
 fn wire(error: agiw_orchestrator_mcp::fleet_state::FleetError) -> V {
     V::Array(vec![
         V::string(error.code),
-        V::String(error.message),
+        V::string(error.message),
         V::Null,
     ])
 }
@@ -117,16 +117,26 @@ fn edit_blocks_and_replacements() {
             "old", "old", "\nold\n", "  old", "", "old\r\n", "β", "a", "  ",
         ]);
         let replacement = choose(&["new", "", "old", "other\ntext", "α β", "🥑"]);
+        let source = PyStr::from(source);
+        let replacement = PyStr::from(replacement);
         let (source, search, replacement) = match (fixed, i) {
-            (true, 15) => (source, "x".repeat(599) + &surrogate() + "end", replacement),
-            (true, 16) => (format!("a{}b", surrogate()), "\u{d7ff}".into(), replacement),
+            (true, 15) => (
+                source,
+                PyStr::from("x".repeat(599)) + &surrogate() + "end",
+                replacement,
+            ),
+            (true, 16) => (
+                PyStr::from("a") + &surrogate() + "b",
+                "\u{d7ff}".into(),
+                replacement,
+            ),
             (true, 17) => (
-                format!("a{}b", surrogate()),
+                PyStr::from("a") + &surrogate() + "b",
                 "\u{10fc80}".into(),
                 replacement,
             ),
             (true, 18) => ("a\u{d7ff}b".into(), "b".into(), "\u{10f800}".into()),
-            _ => (source, search, replacement),
+            _ => (source, search.into(), replacement),
         };
         let path = choose(&[
             "a",
@@ -144,41 +154,49 @@ fn edit_blocks_and_replacements() {
         } else {
             vec!["a".to_owned(), "dir/b".to_owned()]
         };
-        let block =
-            format!("{path}\n<<<<<<< SEARCH\n{search}\n=======\n{replacement}\n>>>>>>> REPLACE");
-        let value = match i % 15 {
-            _ if fixed && i >= 15 => block,
-            0 => "".to_owned(),
-            1 => "not an edit".to_owned(),
-            2 => format!("<think hidden>run</think>\n\x60\x60\x60txt\n{block}\n\x60\x60\x60"),
-            3 => block.replace('\n', "\r\n"),
-            4 => format!("{block}\n{block}"),
-            5 => block.replace("<<<<<<< SEARCH", "<<<<<search"),
-            6 => block.replace(">>>>>>> REPLACE", ""),
-            7 => "{\"files\":{\"a\":\"new\\n\"}}".to_owned(),
-            8 => "[]".to_owned(),
-            9 => format!("<think>{block}"),
-            10 => block.replace("=======", "<<<<<<< SEARCH"),
-            11 => block.split_once('\n').unwrap().1.to_owned(),
-            _ => block,
+        let block = PyStr::from(format!("{path}\n<<<<<<< SEARCH\n"))
+            + &search
+            + "\n=======\n"
+            + &replacement
+            + "\n>>>>>>> REPLACE";
+        let value = if fixed && i >= 15 {
+            block
+        } else {
+            let block = block.into_string().unwrap();
+            match i % 15 {
+                0 => "".to_owned(),
+                1 => "not an edit".to_owned(),
+                2 => format!("<think hidden>run</think>\n```txt\n{block}\n```"),
+                3 => block.replace('\n', "\r\n"),
+                4 => format!("{block}\n{block}"),
+                5 => block.replace("<<<<<<< SEARCH", "<<<<<search"),
+                6 => block.replace(">>>>>>> REPLACE", ""),
+                7 => "{\"files\":{\"a\":\"new\\n\"}}".to_owned(),
+                8 => "[]".to_owned(),
+                9 => format!("<think>{block}"),
+                10 => block.replace("=======", "<<<<<<< SEARCH"),
+                11 => block.split_once('\n').unwrap().1.to_owned(),
+                _ => block,
+            }
+            .into()
         };
-        let input = V::unicode(&value);
-        let files = V::object(vec![("a", V::unicode(&source))]);
-        let result = V::object(vec![(&path, V::unicode(&replacement))]);
-        let edits = [(path.clone(), search.clone(), replacement.clone())];
+        let input = V::string(&value);
+        let files = V::object(vec![("a", V::string(&source))]);
+        let result = V::object(vec![(&path, V::string(&replacement))]);
+        let edits = [(PyStr::from(&path), search.clone(), replacement.clone())];
         let parsed = patch::parse_edits(&input, &allow)
             .map(|edits| {
                 V::Array(
                     edits
                         .into_iter()
-                        .map(|(p, a, b)| strings(&[p, a, b]))
+                        .map(|(p, a, b)| V::Array([p, a, b].map(V::String).into()))
                         .collect(),
                 )
             })
             .unwrap_or_else(edit_error);
         actual.push(vec![
             patch::clean_edit_text(&input)
-                .map(V::String)
+                .map(V::string)
                 .unwrap_or_else(edit_error),
             patch::legacy_json_files(&input)
                 .map(|v| v.unwrap_or(V::Null))
@@ -186,15 +204,15 @@ fn edit_blocks_and_replacements() {
             patch::edit_path(&path).map_or(V::Null, V::string),
             parsed,
             patch::replace_once_unicode(&source, &search, &replacement)
-                .map(V::String)
+                .map(V::string)
                 .unwrap_or_else(edit_error),
             patch::apply_edits(&files, &edits, &allow).unwrap_or_else(edit_error),
-            V::String(patch::normalize_edit_text(&value)),
+            V::string(patch::normalize_edit_text(&value)),
             n(patch::noop_file_count(&files, &result)),
             n(patch::noop_edit_count(&files, &edits, &result)),
-            patch::match_line_endings(&V::unicode(&source), &V::unicode(&replacement)),
+            patch::match_line_endings(&V::string(&source), &V::string(&replacement)),
             patch::misdirected(&edits, &allow).map_or(V::Null, V::string),
-            V::String(patch::retry_note(
+            V::string(patch::retry_note(
                 "NOOP_EDITS",
                 &allow,
                 &[search.clone(), replacement.clone()],
@@ -203,10 +221,10 @@ fn edit_blocks_and_replacements() {
         cases.push(V::Array(vec![
             V::string("editing"),
             input,
-            V::String(source),
-            V::String(search),
-            V::String(replacement),
-            V::String(path),
+            V::string(source),
+            V::string(search),
+            V::string(replacement),
+            V::string(path),
             strings(&allow),
         ]));
     }
@@ -252,13 +270,12 @@ fn specs_advice_and_excerpts() {
             l18::next(&mut seed) as usize % 6
         }];
         let boundary = fixed && i >= 16;
-        let long_task = if boundary {
-            " ".repeat(if i == 16 { 7998 } else { 7999 }) + &surrogate()
+        let task = if boundary {
+            PyStr::from(" ".repeat(if i == 16 { 7998 } else { 7999 })) + &surrogate()
         } else {
-            String::new()
+            PyStr::from(task)
         };
-        let task = if boundary { long_task.as_str() } else { task };
-        let mut payload = spec(task);
+        let mut payload = spec(&task);
         match i % 16 {
             _ if boundary => {}
             0 => payload.set("repo", V::string("https://github.com/user/name?x")),
@@ -284,45 +301,56 @@ fn specs_advice_and_excerpts() {
             12 => payload.set("repo", V::string("http://github.com/example/abc")),
             _ => {}
         }
-        let body = match i % 10 {
-            _ if boundary => match i {
-                16 => "x".repeat(3987) + &surrogate() + &"z".repeat(13),
-                17 => "a".repeat(5999) + &surrogate() + "middle" + &surrogate() + &"z".repeat(5999),
+        let body = if boundary {
+            match i {
+                16 => PyStr::from("x".repeat(3987)) + &surrogate() + "z".repeat(13).as_str(),
+                17 => {
+                    PyStr::from("a".repeat(5999))
+                        + &surrogate()
+                        + "middle"
+                        + &surrogate()
+                        + "z".repeat(5999).as_str()
+                }
                 18 => surrogate().repeat(16000) + "\n",
-                _ => "x".repeat(15999) + &surrogate(),
-            },
-            0 => format!(
-                "{}# Licence\nA color example.\n## Behaviour\n{}\n# Section\n{}",
-                "a regular plain line\n".repeat(800),
-                "β".repeat(400),
-                "trailing content\n".repeat(60)
-            ),
-            1 => format!("{}{}", "head\n".repeat(15), "behaviour ".repeat(1800)),
-            2 => String::new(),
-            3 => "αβγ\n".repeat(1002),
-            _ => format!(
-                "# heading\r\n   ## license\n\x60\x60\x60\n{}\n  colour\nFINAL\n",
-                " this behaviour supports licences\r\n".repeat(if fixed {
-                    i % 10
-                } else {
-                    l18::next(&mut seed) as usize % 10
-                })
-            ),
-        };
-        let long_diff;
-        let diff = if boundary {
-            long_diff = format!("+{}{}\n-a\n", " ".repeat(4094), surrogate());
-            &long_diff
-        } else if active {
-            "--- a\n+++ b\n@@ -1 +1 @@\n+++ example\n-x\n+a\n"
+                _ => PyStr::from("x".repeat(15999)) + &surrogate(),
+            }
         } else {
-            "diff --git a b\n--- a\n+++ b\n"
+            match i % 10 {
+                0 => format!(
+                    "{}# Licence\nA color example.\n## Behaviour\n{}\n# Section\n{}",
+                    "a regular plain line\n".repeat(800),
+                    "β".repeat(400),
+                    "trailing content\n".repeat(60)
+                ),
+                1 => format!("{}{}", "head\n".repeat(15), "behaviour ".repeat(1800)),
+                2 => String::new(),
+                3 => "αβγ\n".repeat(1002),
+                _ => format!(
+                    "# heading\r\n   ## license\n```\n{}\n  colour\nFINAL\n",
+                    " this behaviour supports licences\r\n".repeat(if fixed {
+                        i % 10
+                    } else {
+                        l18::next(&mut seed) as usize % 10
+                    })
+                ),
+            }
+            .into()
+        };
+        let diff = if boundary {
+            PyStr::from(format!("+{}", " ".repeat(4094))) + &surrogate() + "\n-a\n"
+        } else if active {
+            "--- a\n+++ b\n@@ -1 +1 @@\n+++ example\n-x\n+a\n".into()
+        } else {
+            "diff --git a b\n--- a\n+++ b\n".into()
         };
         let reply = match i % 7 {
             _ if boundary => V::object(vec![
                 ("status", V::string("ok")),
-                ("plan", V::unicode(&body)),
-                ("verdict", V::String("p".repeat(63) + &surrogate())),
+                ("plan", V::string(&body)),
+                (
+                    "verdict",
+                    V::string(PyStr::from("p".repeat(63)) + &surrogate()),
+                ),
             ]),
             0 => V::string("timeout"),
             1 => V::string("error"),
@@ -334,7 +362,7 @@ fn specs_advice_and_excerpts() {
             3 => V::Null,
             4 => V::object(vec![
                 ("status", V::string("ok")),
-                ("plan", V::String("é".repeat(4020))),
+                ("plan", V::string("é".repeat(4020))),
                 ("verdict", V::string("!bad")),
             ]),
             _ => V::object(vec![
@@ -344,8 +372,8 @@ fn specs_advice_and_excerpts() {
             ]),
         };
         let mut seen = vec![];
-        let mut advise = |input: &str| {
-            seen.push(V::unicode(input));
+        let mut advise = |input: &PyStr| {
+            seen.push(V::string(input));
             match &reply {
                 V::String(s) if s == "timeout" => Err("TIMEOUTERROR"),
                 V::String(_) => Err("VALUEERROR"),
@@ -360,15 +388,15 @@ fn specs_advice_and_excerpts() {
                 key,
             )
         };
-        let lines = agiw_orchestrator_mcp::python_str::splitlines(&body);
+        let lines = body.splitlines();
         let (prefix, levels, above) = patch::line_index(&lines);
         let prompt = patch::user_prompt(
-            &V::object(vec![("a", V::unicode(&body))]),
-            task,
+            &V::object(vec![("a", V::string(&body))]),
+            &task,
             &["a".into(), "b".into()],
             Some(&body),
         );
-        let limits = patch::parse_diff_limits(diff, Some(1), None).map_or_else(
+        let limits = patch::parse_diff_limits(&diff, Some(1), None).map_or_else(
             |e| {
                 V::Array(vec![
                     V::string(patch::DiffRefused::WIRE_CODE),
@@ -376,7 +404,7 @@ fn specs_advice_and_excerpts() {
                     V::Null,
                     n(e.diff_bytes),
                     n(e.changed_lines),
-                    e.excerpt.map_or(V::Null, V::String),
+                    e.excerpt.map_or(V::Null, V::string),
                 ])
             },
             |()| V::Null,
@@ -391,57 +419,57 @@ fn specs_advice_and_excerpts() {
         );
         actual.push(vec![
             patch::normalize_repo(payload.get("repo").unwrap(), false)
-                .map(V::String)
+                .map(V::string)
                 .unwrap_or_else(refused),
             patch::validate_allowlist(payload.get("allowlist").unwrap())
                 .map(|p| strings(&p))
                 .unwrap_or_else(refused),
             patch::validate_spec_detailed(&payload, false).unwrap_or_else(wire),
             patch::pending_analysis(active, "pre"),
-            V::String(patch::bound_plan(&body)),
+            V::string(patch::bound_plan(&body)),
             analyze("pre", "plan"),
             analyze("post", "verdict"),
             V::Array(seen),
-            n(patch::changed_line_count(diff)),
+            n(patch::changed_line_count(&diff)),
             limits,
             V::Array(
-                patch::task_keywords(task)
+                patch::task_keywords(&task)
                     .into_iter()
-                    .map(V::String)
+                    .map(V::string)
                     .collect(),
             ),
             V::Array(vec![integers(prefix), integers(levels), integers(above)]),
             V::Array(
-                patch::keyword_scores(&lines, task)
+                patch::keyword_scores(&lines, &task)
                     .into_iter()
                     .map(V::Float)
                     .collect(),
             ),
-            windows(patch::select_windows(&body, task)),
-            V::String(patch::fence_for(&body)),
-            patch::file_excerpt(&body, task).map_or(V::Null, |(lines, ranges)| {
+            windows(patch::select_windows(&body, &task)),
+            V::string(patch::fence_for(&body)),
+            patch::file_excerpt(&body, &task).map_or(V::Null, |(lines, ranges)| {
                 V::Array(vec![
-                    V::Array(lines.into_iter().map(V::unicode).collect()),
+                    V::Array(lines.into_iter().map(V::String).collect()),
                     windows(ranges),
                 ])
             }),
-            n(patch::estimate_max_tokens(task, prompt.visible)),
-            V::String(prompt.user),
+            n(patch::estimate_max_tokens(&task, prompt.visible)),
+            V::string(prompt.user),
             prompt.excerpts,
             prompt.file_chars,
             V::Object(
                 environment
                     .into_iter()
-                    .map(|(k, v)| (k, V::String(v)))
+                    .map(|(k, v)| (k.into(), V::string(v)))
                     .collect(),
             ),
         ]);
         cases.push(V::Array(vec![
             V::string("planning"),
             payload,
-            V::String(body),
+            V::string(body),
             reply,
-            V::unicode(diff),
+            V::String(diff),
             V::Bool(active),
         ]));
     }
@@ -474,7 +502,7 @@ fn git_fixture(
             request
                 .argv
                 .iter()
-                .map(|s| V::String(s.replace(tmp.to_str().unwrap(), "<tmp>")))
+                .map(|s| V::string(s.replace(tmp.to_str().unwrap(), "<tmp>")))
                 .collect(),
         ),
         n(request.timeout),
@@ -510,7 +538,7 @@ fn git_fixture(
         "add" if mode == "raw" => staged.push(byte_list(&fs::read(cwd.join("a")).unwrap())),
         "add" => {
             for path in ["a", "dir/b"] {
-                staged.push(fs::read_to_string(cwd.join(path)).map_or(V::Null, V::String));
+                staged.push(fs::read_to_string(cwd.join(path)).map_or(V::Null, V::string));
             }
         }
         "diff" if args[2] == "--name-only" => {
@@ -529,9 +557,9 @@ fn git_fixture(
 }
 
 // fleet_repo_patch.py: def _chat_reply(opener, endpoint, prompt, timeout, last)
-fn choice(content: &str, finish: &str) -> V {
+fn choice(content: impl Into<PyStr>, finish: &str) -> V {
     V::object(vec![
-        ("message", V::object(vec![("content", V::unicode(content))])),
+        ("message", V::object(vec![("content", V::string(content))])),
         ("finish_reason", V::string(finish)),
     ])
 }
@@ -586,7 +614,7 @@ fn stored_reports_and_callbacks() {
     {
         let mut payload = spec("fix colour and license");
         if mode == "surrogate" {
-            payload.set("task", V::String(surrogate()));
+            payload.set("task", V::string(surrogate()));
         }
         if mode == "lines" {
             payload.set("max_changed_lines", n(1));
@@ -613,26 +641,25 @@ fn stored_reports_and_callbacks() {
                 }
             }
         };
-        let lone = surrogate();
-        let first=match mode{
-            "surrogate"=>lone.as_str(),
-            "json"=>r#"{"files":{"a":"changed\n"}}"#,
-            "delete"=>r#"{"files":{"a":null}}"#,
-            "malformed"=>"a\n<<<<<<< SEARCH\nbroken",
-            "missing"=>"a\n<<<<<<< SEARCH\nmissing\n=======\nnew\n>>>>>>> REPLACE",
-            "off"|"repeat"=>"x\n<<<<<<< SEARCH\nmissing\n=======\nnew\n>>>>>>> REPLACE",
-            "example"=>"notes.md\n<<<<<<< SEARCH\nmissing\n=======\nnew\n>>>>>>> REPLACE",
-            "noop"|"empty"=>"a\n<<<<<<< SEARCH\nold\n=======\nold\n>>>>>>> REPLACE",
-            "create"=>"dir/b\n<<<<<<< SEARCH\n=======\ncreated\n>>>>>>> REPLACE",
-            "retry"=>"partial reply",
-            "custom"=>r#"{"files":{"a":1}}"#,
-            "mixed"=>"a\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\nx\n<<<<<<< SEARCH\n=======\nignored\n>>>>>>> REPLACE",
-            _=>good
+        let first = match mode {
+            "surrogate" => surrogate(),
+            "json" => r#"{"files":{"a":"changed\n"}}"#.into(),
+            "delete" => r#"{"files":{"a":null}}"#.into(),
+            "malformed" => "a\n<<<<<<< SEARCH\nbroken".into(),
+            "missing" => "a\n<<<<<<< SEARCH\nmissing\n=======\nnew\n>>>>>>> REPLACE".into(),
+            "off" | "repeat" => "x\n<<<<<<< SEARCH\nmissing\n=======\nnew\n>>>>>>> REPLACE".into(),
+            "example" => "notes.md\n<<<<<<< SEARCH\nmissing\n=======\nnew\n>>>>>>> REPLACE".into(),
+            "noop" | "empty" => "a\n<<<<<<< SEARCH\nold\n=======\nold\n>>>>>>> REPLACE".into(),
+            "create" => "dir/b\n<<<<<<< SEARCH\n=======\ncreated\n>>>>>>> REPLACE".into(),
+            "retry" => "partial reply".into(),
+            "custom" => r#"{"files":{"a":1}}"#.into(),
+            "mixed" => "a\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\nx\n<<<<<<< SEARCH\n=======\nignored\n>>>>>>> REPLACE".into(),
+            _ => good.into(),
         };
         let second = if matches!(mode, "repeat" | "empty") {
-            first
+            first.clone()
         } else {
-            good
+            good.into()
         };
         let replies = [
             choice(first, if mode == "retry" { "length" } else { "stop" }),
@@ -647,15 +674,15 @@ fn stored_reports_and_callbacks() {
         let mut commands = vec![];
         let mut staged = vec![];
         let analysis = RefCell::new(vec![]);
-        let mut before = |value: &str| {
-            analysis.borrow_mut().push(V::unicode(value));
+        let mut before = |value: &PyStr| {
+            analysis.borrow_mut().push(V::string(value));
             Ok(V::object(vec![
                 ("status", V::string("ok")),
                 ("plan", V::string("update a")),
             ]))
         };
-        let mut after = |value: &str| {
-            analysis.borrow_mut().push(V::unicode(value));
+        let mut after = |value: &PyStr| {
+            analysis.borrow_mut().push(V::string(value));
             Ok(V::object(vec![
                 ("status", V::string("ok")),
                 ("verdict", V::string("PASS")),
@@ -726,7 +753,7 @@ fn stored_reports_and_callbacks() {
         let Some(V::String(path)) = result.get("reportPath") else {
             panic!("report path")
         };
-        let path = std::path::PathBuf::from(path);
+        let path = std::path::PathBuf::from(path.as_str().unwrap());
         result.set(
             "reportPath",
             V::string(path.file_name().unwrap().to_str().unwrap()),
@@ -735,7 +762,7 @@ fn stored_reports_and_callbacks() {
         let permissions = path.metadata().unwrap().permissions().mode() & 0o777;
         actual.push(vec![
             result,
-            V::String(data),
+            V::string(data),
             n(permissions as usize),
             V::Array(commands),
             V::Array(requests),
@@ -746,7 +773,7 @@ fn stored_reports_and_callbacks() {
             V::string("workflow"),
             payload,
             V::string(mode),
-            V::String(content),
+            V::string(content),
             V::Array(Vec::from(replies)),
             V::string(diff),
             id,
@@ -776,8 +803,8 @@ fn local_source() {
         let denied = patch::normalize_repo(&repo, false);
         cases.push(V::Array(vec![V::string("local"), repo]));
         observed.push(vec![
-            allowed.map_or_else(refused, V::String),
-            denied.map_or_else(refused, V::String),
+            allowed.map_or_else(refused, V::string),
+            denied.map_or_else(refused, V::string),
         ]);
     }
     compare(&cases, observed);
@@ -856,19 +883,19 @@ fn raw_files_and_patcher_failures() {
                     updated.push(b'x');
                     Ok(vec![(
                         name.clone(),
-                        V::String(fsdecode(OsStr::from_bytes(&updated))),
+                        V::string(fsdecode(OsStr::from_bytes(&updated))),
                     )])
                 }
             }
         };
         let result = if matches!(mode, "edit" | "escape") {
             let mut opener = |_: &str, _: &[u8], _: usize| {
-                let escaped = format!(r#"{{"files":{{"a":"{}new"}}}}"#, surrogate());
+                let escaped = PyStr::from(r#"{"files":{"a":""#) + &surrogate() + r#"new"}}"#;
                 let reply = choice(
                     if mode == "escape" {
-                        &escaped
+                        escaped
                     } else {
-                        "a\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE"
+                        "a\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE".into()
                     },
                     "stop",
                 );
@@ -938,7 +965,7 @@ fn byte_checkout(
             "message",
             V::object(vec![(
                 "content",
-                V::String(fsdecode(OsStr::from_bytes(reply.as_ref()))),
+                V::string(fsdecode(OsStr::from_bytes(reply.as_ref()))),
             )]),
         ),
         ("finish_reason", V::string("stop")),
@@ -953,7 +980,7 @@ fn byte_checkout(
         .into_bytes())
     };
     let analysis = RefCell::new(vec![]);
-    let record = |input: &str, name: &str, value: &str| {
+    let record = |input: &PyStr, name: &str, value: &str| {
         analysis.borrow_mut().push(V::Array(
             json::text::codepoints(input)
                 .map(|c| V::integer(c.into()))
@@ -964,8 +991,8 @@ fn byte_checkout(
             (name, V::string(value)),
         ]))
     };
-    let mut before = |input: &str| record(input, "plan", "update a");
-    let mut after = |input: &str| record(input, "verdict", "PASS");
+    let mut before = |input: &PyStr| record(input, "plan", "update a");
+    let mut after = |input: &PyStr| record(input, "verdict", "PASS");
     let mut execution = patch::Execution {
         git: &mut git,
         tmp_root: &root,
@@ -993,7 +1020,7 @@ fn byte_checkout(
     let Some(V::String(path)) = result.get("reportPath") else {
         panic!("report path")
     };
-    let path = std::path::PathBuf::from(path);
+    let path = std::path::PathBuf::from(path.as_str().unwrap());
     result.set(
         "reportPath",
         V::string(path.file_name().unwrap().to_str().unwrap()),
@@ -1002,7 +1029,7 @@ fn byte_checkout(
     fs::remove_file(mirror).unwrap();
     let observed = V::Array(vec![
         result,
-        V::String(fs::read_to_string(path).unwrap()),
+        V::string(fs::read_to_string(path).unwrap()),
         V::Array(bodies),
         V::Array(analysis.into_inner()),
         V::Array(staged),
@@ -1017,7 +1044,7 @@ fn byte_checkout(
             byte_list(diff),
             id,
         ]),
-        V::String(json::dumps(&observed, json::DUMPS_COMPACT_SORTED)),
+        V::string(json::dumps(&observed, json::DUMPS_COMPACT_SORTED)),
     )
 }
 
@@ -1180,9 +1207,9 @@ fn diff_limits_count_surrogateescape_bytes() {
                 V::string(err.code),
                 n(err.diff_bytes),
                 n(err.changed_lines),
-                err.excerpt.map_or(V::Null, V::String),
+                err.excerpt.map_or(V::Null, V::string),
             ]);
-            observed.push(V::String(json::dumps(&value, json::DUMPS_COMPACT_SORTED)));
+            observed.push(V::string(json::dumps(&value, json::DUMPS_COMPACT_SORTED)));
         }
     }
     assert_eq!(l18::oracle(BYTE_ORACLE, &cases), observed);
@@ -1209,29 +1236,37 @@ fn literal_and_surrogate_replacements() {
             "\u{d7ff}{}",
             char::from_u32(0x10f800 + code - 0xd800).unwrap()
         );
-        let literal = json::text::from_utf8(&raw);
+        let literal = PyStr::from(&raw);
+        assert_ne!(literal, lone);
+        assert_ne!(lone, raw);
         for (content, search, replacement) in [
             (lone.clone(), raw.as_str(), "x"),
-            (format!(" {lone} "), raw.as_str(), "x"),
-            (format!("a{lone}b"), raw.as_str(), "x"),
-            (format!("{lone}\n{literal}"), raw.as_str(), "x"),
-            (format!("{lone}x"), "x", raw.as_str()),
+            (PyStr::from(" ") + &lone + " ", raw.as_str(), "x"),
+            (PyStr::from("a") + &lone + "b", raw.as_str(), "x"),
+            (lone.clone() + "\n" + &literal, raw.as_str(), "x"),
+            (lone.clone() + "x", "x", raw.as_str()),
         ] {
             let observed = patch::replace_once(&content, search, replacement)
-                .map(V::String)
+                .map(V::string)
                 .unwrap_or_else(edit_error);
             actual.push(vec![observed]);
             cases.push(V::Array(vec![
                 V::string("replace"),
-                V::String(content),
-                V::String(json::text::from_utf8(search).into_owned()),
-                V::String(json::text::from_utf8(replacement).into_owned()),
+                V::string(content),
+                V::string(search),
+                V::string(replacement),
             ]));
         }
-        let content = V::String(format!("{literal}\n{lone}"));
-        let block = V::String(format!(
-            "a\n<<<<<<< SEARCH\n{literal}\n=======\nfirst\n>>>>>>> REPLACE\na\n<<<<<<< SEARCH\n{lone}\n=======\n{literal}\n>>>>>>> REPLACE"
-        ));
+        let content = V::String(literal.clone() + "\n" + &lone);
+        let block = V::String(
+            PyStr::from("a\n<<<<<<< SEARCH\n")
+                + &literal
+                + "\n=======\nfirst\n>>>>>>> REPLACE\na\n<<<<<<< SEARCH\n"
+                + &lone
+                + "\n=======\n"
+                + &literal
+                + "\n>>>>>>> REPLACE",
+        );
         let files = V::object(vec![("a", content.clone())]);
         let allow = ["a".to_owned()];
         let edits = patch::parse_edits(&block, &allow).unwrap();
@@ -1239,6 +1274,82 @@ fn literal_and_surrogate_replacements() {
             patch::apply_edits(&files, &edits, &allow).unwrap_or_else(edit_error)
         ]);
         cases.push(V::Array(vec![V::string("chained"), content, block]));
+    }
+    compare(&cases, actual);
+}
+
+#[test]
+// fleet_repo_patch.py: def _replace_once(content, search, replace)
+fn mixed_surrogate_replacements() {
+    let (mut seed, count) = l18::fuzz();
+    let mut cases = Vec::new();
+    let mut actual = Vec::new();
+    for i in 0..count + 3 {
+        let code = match i {
+            0 => 0xd800,
+            1 => 0xdcff,
+            2 => 0xdfff,
+            _ => 0xd800 + (l18::next(&mut seed) as u32 % 0x800),
+        };
+        let pair = r"\uD83D\uDE00";
+        let literal = "\u{d7ff}\u{10f800}\u{d7ff}\u{10f7ff}";
+        let mixed = match i % 3 {
+            0 => format!("\\u{code:04x}{literal}{pair}"),
+            1 => format!("{pair}\\u{code:04x}{literal}"),
+            _ => format!("{literal}{pair}\\u{code:04x}"),
+        };
+        let input = format!(r#"["{mixed}","{pair}","{literal}"]"#);
+        let row = json::loads_with_message(&input).unwrap();
+        let wire = json::dumps(&row, json::DUMPS_COMPACT);
+        assert_eq!(json::loads_with_message(&wire).unwrap(), row);
+        let V::Array(values) = row else { panic!("row") };
+        let [V::String(content), V::String(emoji), V::String(raw)] = values.as_slice() else {
+            panic!("replacement tuple")
+        };
+        assert_eq!(emoji, "😀");
+        assert_eq!(raw, literal);
+        assert_eq!(content.len(), literal.chars().count() + 2);
+        let lone = PyStr::from_iter([code]);
+        for (search, replacement) in [(&lone, raw), (raw, emoji), (emoji, &lone), (content, &lone)]
+        {
+            let observed = patch::replace_once(content, search, replacement)
+                .map(V::String)
+                .unwrap_or_else(edit_error);
+            actual.push(vec![observed]);
+            cases.push(V::Array(vec![
+                V::string("replace"),
+                V::string(content),
+                V::string(search),
+                V::string(replacement),
+            ]));
+        }
+    }
+    compare(&cases, actual);
+}
+
+#[test]
+// fleet_repo_patch.py: def _misdirected(edits, allowlist)
+fn surrogate_edit_paths() {
+    let (mut seed, count) = l18::fuzz();
+    let mut cases = Vec::new();
+    let mut actual = Vec::new();
+    for i in 0..count + 2 {
+        let code = 0xd800 + (l18::next(&mut seed) % 2048) as u32;
+        let mut path = PyStr::from(if i % 2 == 0 { "NOTES.MD" } else { "<path" });
+        path.push_codepoint(code);
+        path.push('>');
+        let edits = [(path.clone(), "old".into(), "new".into())];
+        cases.push(V::Array(vec![
+            V::string("misdirected"),
+            V::Array(vec![V::Array(vec![
+                V::string(path),
+                V::string("old"),
+                V::string("new"),
+            ])]),
+        ]));
+        actual.push(vec![
+            patch::misdirected(&edits, &["a".into()]).map_or(V::Null, V::string)
+        ]);
     }
     compare(&cases, actual);
 }

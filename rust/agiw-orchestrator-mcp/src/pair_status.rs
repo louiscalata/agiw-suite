@@ -1,9 +1,9 @@
 use crate::eci_fast_check::values::{get, int, num, pairs, s};
 use crate::inference_stats::type_name;
-use crate::json::{self, Parsed, Value};
+use crate::json::{self, Parsed, PyStr, Value};
 use crate::py_int::PyInt;
 use crate::python_datetime::fromisoformat;
-use crate::python_str::{decimal_value, strip};
+use crate::python_str::decimal_value;
 use crate::python_sum::integer_float;
 use crate::telemetry_records;
 pub use crate::telemetry_records::integer;
@@ -72,13 +72,11 @@ fn label(candidate: &str, limit: usize, punctuation: &str) -> bool {
 
 // pair_status.py: def _text(value, pattern=_TEXT)
 pub fn text(value: Option<&Value>, pattern: Pattern) -> Option<String> {
-    let Some(Value::String(v)) = value else {
-        return None;
-    };
+    let v = value?.as_str()?;
     match pattern {
         Pattern::Text => telemetry_records::text(value, 80),
-        Pattern::Word => label(v, 32, "._:-").then(|| v.clone()),
-        Pattern::Model => label(v, 160, "._:/@+-").then(|| v.clone()),
+        Pattern::Word => label(v, 32, "._:-").then(|| v.to_owned()),
+        Pattern::Model => label(v, 160, "._:/@+-").then(|| v.to_owned()),
     }
 }
 
@@ -107,9 +105,7 @@ pub fn epoch_seconds(value: Option<&Value>) -> Result<Option<f64>> {
 
 // pair_status.py: def _iso_seconds(value)
 pub fn iso_seconds(value: Option<&Value>) -> Option<f64> {
-    let Value::String(raw) = value? else {
-        return None;
-    };
+    let raw = value?.as_str()?;
     let mut stamp = String::with_capacity(30);
     for (i, c) in raw.strip_suffix('Z')?.chars().enumerate() {
         if i >= 29 {
@@ -303,11 +299,11 @@ pub fn members(value: &Value) -> (Value, Value, &'static str) {
     let mut output = Vec::new();
     let mut names = Object(vec![]);
     for row in rows {
-        let (Some(name), Some(state), Some(epoch), Some(Value::String(id))) = (
+        let (Some(name), Some(state), Some(epoch), Some(id)) = (
             text(row.get("name"), Pattern::Text),
             text(row.get("state"), Pattern::Word),
             integer(row.get("admissionEpoch"), 0, 1 << 31),
-            row.get("nodeUuid"),
+            row.get("nodeUuid").and_then(Value::as_str),
         ) else {
             return invalid();
         };
@@ -316,8 +312,8 @@ pub fn members(value: &Value) -> (Value, Value, &'static str) {
         }
         names.set(id, s(&name));
         output.push(Value::object(vec![
-            ("name", Value::String(name)),
-            ("state", Value::String(state)),
+            ("name", Value::string(name)),
+            ("state", Value::string(state)),
             ("admissionEpoch", Value::integer(epoch)),
         ]));
     }
@@ -333,7 +329,7 @@ pub fn engine_rows(value: &Value) -> Value {
             .filter_map(|row| {
                 let engine = text(row.get("engine"), Pattern::Word)?;
                 Some(Value::object(vec![
-                    ("engine", Value::String(engine)),
+                    ("engine", Value::string(engine)),
                     ("installed", boolean(row.get("installed"))),
                     ("running", boolean(row.get("running"))),
                     ("healthy", boolean(row.get("healthy"))),
@@ -378,11 +374,11 @@ pub fn node(row: &Value, now: f64) -> Result<Value> {
     let engines = if let Some(Object(entries)) = models {
         let mut names: Vec<_> = entries
             .iter()
-            .map(|(k, _)| k)
+            .filter_map(|(k, _)| k.as_str())
             .filter(|k| label(k, 32, "._:-"))
             .collect();
         names.sort_unstable();
-        Array(names.into_iter().take(MAX_ENGINES).map(|k| s(k)).collect())
+        Array(names.into_iter().take(MAX_ENGINES).map(s).collect())
     } else {
         Null
     };
@@ -400,7 +396,7 @@ pub fn node(row: &Value, now: f64) -> Result<Value> {
                 let names: Option<Vec<_>> = lists
                     .into_iter()
                     .flatten()
-                    .map(|n| text(Some(n), Pattern::Model).map(Value::String))
+                    .map(|n| text(Some(n), Pattern::Model).map(Value::string))
                     .collect();
                 loaded_names = names.map_or(Null, Array);
             }
@@ -409,7 +405,7 @@ pub fn node(row: &Value, now: f64) -> Result<Value> {
     Ok(Value::object(vec![
         (
             "name",
-            text(row.get("name"), Pattern::Text).map_or(Null, Value::String),
+            text(row.get("name"), Pattern::Text).map_or(Null, Value::string),
         ),
         ("lastSeenAgeSeconds", age(seen, now)),
         ("residencyReason", reason),
@@ -453,7 +449,7 @@ pub fn tail(data: Option<&[u8]>, truncated: bool, now: f64) -> Tail {
         };
         let Some(Value::String(message)) = entry
             .get("message")
-            .filter(|v| matches!(v,Value::String(t) if !strip(t).is_empty()))
+            .filter(|v| matches!(v,Value::String(t) if !t.strip().is_empty()))
         else {
             output.skipped += 1;
             continue;
@@ -467,7 +463,10 @@ pub fn tail(data: Option<&[u8]>, truncated: bool, now: f64) -> Tail {
                 output.discovery = payload.clone();
                 output.discovery_at = Some(at);
             }
-        } else if let Some(id) = message.strip_prefix("remote engine status polled for ") {
+        } else if let Some(id) = message
+            .as_str()
+            .and_then(|s| s.strip_prefix("remote engine status polled for "))
+        {
             if id.len() == 36
                 && id
                     .bytes()
@@ -485,15 +484,16 @@ pub fn tail(data: Option<&[u8]>, truncated: bool, now: f64) -> Tail {
 
 #[derive(Default)]
 struct Counts {
-    positions: HashMap<String, usize>,
-    entries: Vec<(String, usize)>,
+    positions: HashMap<PyStr, usize>,
+    entries: Vec<(PyStr, usize)>,
 }
 
 impl Counts {
     // pair_status.py: def _workloads(value, names, now)
-    fn add(&mut self, name: &str, amount: usize) {
-        let i = self.positions.entry(name.to_owned()).or_insert_with(|| {
-            self.entries.push((name.to_owned(), 0));
+    fn add(&mut self, name: impl Into<PyStr>, amount: usize) {
+        let name = name.into();
+        let i = self.positions.entry(name.clone()).or_insert_with(|| {
+            self.entries.push((name, 0));
             self.entries.len() - 1
         });
         self.entries[*i].1 += amount;
@@ -531,19 +531,16 @@ pub fn workloads(value: &Value, names: &Value, now: f64) -> Result<Value> {
         let Some(created) = epoch_seconds(row.get("createdAt"))? else {
             return Ok(Null);
         };
-        states.add(&state, 1);
-        engines.add(&engine, 1);
+        states.add(state, 1);
+        engines.add(engine, 1);
         let scheduled = match row.get("scheduledOn") {
             Some(Value::String(id)) => names.get(id),
             _ => None,
         };
-        nodes.add(
-            match scheduled {
-                Some(Value::String(name)) if !name.is_empty() => name,
-                _ => "unidentified node",
-            },
-            1,
-        );
+        match scheduled {
+            Some(Value::String(name)) if !name.is_empty() => nodes.add(name, 1),
+            _ => nodes.add("unidentified node", 1),
+        }
         for field in ["completedAt", "startedAt", "createdAt"] {
             let at = if field == "createdAt" {
                 Some(created)
@@ -682,10 +679,7 @@ fn unavailable(mut doc: Value, status: &str) -> Value {
 fn engine_reports(polls: &Value, names: &Value, now: f64) -> Value {
     let mut reports = Vec::new();
     for (id, poll) in pairs(polls) {
-        let name = match names.get(id) {
-            Some(Value::String(name)) => Some(name.as_str()),
-            _ => None,
-        };
+        let name = names.get(id).and_then(Value::as_str);
         let Array(items) = poll else { unreachable!() };
         let [Float(at), engines] = &items[..] else {
             unreachable!()
@@ -709,13 +703,13 @@ fn freshness(doc: &mut Value, log_age: Option<f64>, history_age: Option<f64>) {
         doc.set("state", s("up"));
         doc.set(
             "detail",
-            Value::String(format!("PAIR wrote its log {} s ago", n as i64)),
+            Value::string(format!("PAIR wrote its log {} s ago", n as i64)),
         );
     } else if let Some(n) = history_age.filter(|n| *n <= HISTORY_FRESH_SECONDS) {
         doc.set("state", s("up"));
         doc.set(
             "detail",
-            Value::String(format!(
+            Value::string(format!(
                 "PAIR rewrote its workload history {} s ago",
                 n as i64
             )),
@@ -724,7 +718,7 @@ fn freshness(doc: &mut Value, log_age: Option<f64>, history_age: Option<f64>) {
         doc.set("reason", s("stale"));
         doc.set(
             "detail",
-            Value::String(format!(
+            Value::string(format!(
                 "PAIR's newest write is {:.0} s old; state unknown, not down",
                 n.trunc()
             )),
@@ -797,7 +791,7 @@ pub fn read_pair_status(
             (
                 "name",
                 text(settings.get("cluster_friendly_name"), Pattern::Text)
-                    .map_or(Null, Value::String),
+                    .map_or(Null, Value::string),
             ),
             (
                 "epoch",
@@ -846,7 +840,7 @@ pub fn read_pair_status(
                 (row.get("hostUuid"), text(row.get("name"), Pattern::Text))
             {
                 if !names.contains_key(id) {
-                    names.set(id, Value::String(name))
+                    names.set(id, Value::string(name))
                 }
             }
         }

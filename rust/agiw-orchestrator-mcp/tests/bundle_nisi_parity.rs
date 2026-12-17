@@ -25,7 +25,7 @@ fn run(op: &str, args: &[V]) -> Result<(V, String, String), bundle::Error> {
     let args: Vec<_> = args
         .iter()
         .map(|v| match v {
-            V::String(s) => s.clone(),
+            V::String(s) => s.as_str().unwrap().to_owned(),
             _ => panic!("argument"),
         })
         .collect();
@@ -197,7 +197,7 @@ fn bundle_parity() {
             "--v",
             &unknown,
         ]);
-        add("main", vec![V::String(columns), V::string(flag)]);
+        add("main", vec![V::string(columns), V::string(flag)]);
     }
     let mut expected = vec![];
     for case in &cases {
@@ -207,14 +207,14 @@ fn bundle_parity() {
         let [V::String(op), V::Array(args)] = fields.as_slice() else {
             unreachable!()
         };
-        let row = match run(op, args) {
+        let row = match run(op.as_str().unwrap(), args) {
             Ok((result, out, err)) => {
-                vec![result, V::Null, V::Null, V::String(out), V::String(err)]
+                vec![result, V::Null, V::Null, V::string(out), V::string(err)]
             }
             Err(error) => vec![
                 V::Null,
                 V::string(error.code),
-                V::String(error.message),
+                V::string(error.message),
                 V::string(""),
                 V::string(""),
             ],

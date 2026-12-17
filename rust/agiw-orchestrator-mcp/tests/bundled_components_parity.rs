@@ -51,7 +51,7 @@ fn run(root: &Path, nodes: &[PathBuf], replies: &[&str]) -> V {
             assert_eq!(record.1.get_or_insert_with(|| cwd.to_path_buf()), cwd);
             let response = &responses[record.0.len()];
             record.0.push(V::Array(vec![
-                V::Array(argv.iter().cloned().map(V::String).collect()),
+                V::Array(argv.iter().cloned().map(V::string).collect()),
                 V::integer(timeout.as_secs().into()),
             ]));
             match response.as_str() {
@@ -116,7 +116,7 @@ fn check_parity() {
         cases.push(V::Array(vec![
             path_value(root),
             V::Array(paths.iter().map(|p| path_value(p)).collect()),
-            V::Array(replies.iter().map(|s| V::string(s)).collect()),
+            V::Array(replies.iter().map(V::string).collect()),
         ]));
         expected.push(run(root, paths, &replies));
     };

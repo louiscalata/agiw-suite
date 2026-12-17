@@ -1,4 +1,4 @@
-use crate::json::{self, Parsed, Value};
+use crate::json::{self, Parsed, PyStr, Value};
 use crate::python_str::{splitlines, strip};
 use crate::secret_scan::contains_secret;
 use std::fs::OpenOptions;
@@ -41,18 +41,31 @@ pub const CS_PATH: &str = "/bin:/usr/bin";
 
 // CPython 3.13, Lib/shutil.py: def which(cmd, mode=os.F_OK | os.X_OK, path=None)
 pub fn which(name: &str, path_variable: Option<&str>) -> Option<String> {
-    let search = path_variable.unwrap_or(CS_PATH);
+    which_text(name, &PyStr::from(path_variable.unwrap_or(CS_PATH)))?
+        .into_string()
+        .ok()
+}
+
+// CPython 3.13, Lib/shutil.py: def which(cmd, mode=os.F_OK | os.X_OK, path=None)
+pub(crate) fn which_text(name: &str, search: &PyStr) -> Option<PyStr> {
     if search.is_empty() {
         return None;
     }
-    let mut seen: Vec<&str> = Vec::new();
-    for directory in search.split(':') {
-        if seen.contains(&directory) {
+    if name.starts_with('/') {
+        return executable_file(Path::new(name)).then(|| PyStr::from(name));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for mut directory in search.split(':') {
+        if !seen.insert(directory.clone()) {
             continue;
         }
-        seen.push(directory);
-        let candidate = crate::posix_path::posix_join(directory, name);
-        if executable_file(Path::new(&candidate)) {
+        if !directory.is_empty() && !directory.ends_with("/") {
+            directory.push('/');
+        }
+        let candidate = directory + name;
+        if crate::python_str::fsencode(&candidate)
+            .is_ok_and(|path| executable_file(Path::new(&path)))
+        {
             return Some(candidate);
         }
     }
@@ -266,7 +279,7 @@ pub fn json_object(stdout: &str) -> Result<Option<Value>, PoolRefused> {
 
 // agiw-suite, agiw/free_pool_lane.py: def _token(value, pattern=r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}")
 pub fn token(value: Option<&Value>, punctuation: &str, tail: usize) -> Result<String, PoolRefused> {
-    let Some(Value::String(text)) = value else {
+    let Some(text) = value.and_then(Value::as_str) else {
         return Err(PoolRefused("RESPONSE_INVALID"));
     };
     let mut chars = text.chars();
@@ -278,7 +291,7 @@ pub fn token(value: Option<&Value>, punctuation: &str, tail: usize) -> Result<St
             .iter()
             .all(|c| c.is_ascii_alphanumeric() || punctuation.contains(*c))
     {
-        Ok(text.clone())
+        Ok(text.to_owned())
     } else {
         Err(PoolRefused("RESPONSE_INVALID"))
     }
@@ -293,7 +306,7 @@ pub fn usage_counts(usage: Option<&Value>, fields: &[&str]) -> Result<Value, Poo
     for field in fields {
         let value = usage.get(field).cloned().unwrap_or(Value::Null);
         match &value {
-            Value::Integer(lexeme) if !lexeme.starts_with('-') => counts.set(field, value),
+            Value::Integer(lexeme) if !lexeme.starts_with('-') => counts.set(*field, value),
             _ => return Err(PoolRefused("RESPONSE_INVALID")),
         }
     }
@@ -311,17 +324,14 @@ fn either<'a>(data: &'a Value, first: &str, second: &str) -> Option<&'a Value> {
 // agiw-suite, agiw/free_pool_lane.py: def _script_fields(data)
 pub fn script_fields(data: &Value) -> Result<Value, PoolRefused> {
     let invalid = PoolRefused("RESPONSE_INVALID");
-    let text = match data.get("output_text") {
-        Some(Value::String(text)) if !strip(text).is_empty() => text.clone(),
-        _ => return Err(invalid),
-    };
-    json::text::utf8(&text).map_err(|_| invalid)?;
+    let text = data
+        .get("output_text")
+        .and_then(Value::as_str)
+        .filter(|s| !strip(s).is_empty())
+        .ok_or(invalid)?;
     let served = token(either(data, "model", "model_served"), "_.:-", 255)?;
     let response_id = token(either(data, "response_id", "id"), "_.:-", 255)?;
-    if [&served, &response_id, &text]
-        .iter()
-        .any(|value| contains_secret(value))
-    {
+    if contains_secret(&served) || contains_secret(&response_id) || contains_secret(text) {
         return Err(PoolRefused("SECRET_VALUE_REFUSED"));
     }
     let usage = data.get("usage");
@@ -335,9 +345,9 @@ pub fn script_fields(data: &Value) -> Result<Value, PoolRefused> {
         }
     }
     let mut result = Value::object(vec![
-        ("model_served", Value::String(served)),
-        ("response_id", Value::String(response_id)),
-        ("output_text", Value::String(text)),
+        ("model_served", Value::string(served)),
+        ("response_id", Value::string(response_id)),
+        ("output_text", Value::string(text)),
         ("usage", counts),
     ]);
     let billing_payer = match data.get("billing") {
@@ -350,7 +360,7 @@ pub fn script_fields(data: &Value) -> Result<Value, PoolRefused> {
         billing_payer
     };
     if let Some(payer) = payer.filter(|p| *p != Value::Null) {
-        result.set("payer", Value::String(token(Some(&payer), "._-", 32)?));
+        result.set("payer", Value::string(token(Some(&payer), "._-", 32)?));
     }
     Ok(result)
 }

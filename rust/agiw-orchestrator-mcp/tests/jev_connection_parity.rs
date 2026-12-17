@@ -221,7 +221,7 @@ fn evidence(a: &Association) -> Value {
 
 // jev_connection.py: def _run_probe(self, revision: str) -> None
 fn receipts(cases: &mut Cases, code: Option<i32>, raw: &[u8]) {
-    let hex = raw.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex: String = raw.iter().map(|byte| format!("{byte:02x}")).collect();
     let output = code.map(|returncode| HelperOutput {
         returncode,
         stdout: raw.to_vec(),
@@ -238,7 +238,7 @@ fn receipts(cases: &mut Cases, code: Option<i32>, raw: &[u8]) {
         "receipts",
         vec![
             code.map_or(Value::Null, |v| Value::integer(v.into())),
-            Value::String(hex),
+            Value::string(hex),
         ],
         Value::Array(vec![status, observed, evidence(&a)]),
     );
@@ -330,8 +330,8 @@ fn helper_receipts_match_python() {
             .collect();
         let revision = match rng.below(4) {
             0 => Value::Null,
-            1 => Value::String(junk.clone()),
-            _ => Value::String(valid),
+            1 => Value::string(junk.clone()),
+            _ => Value::string(valid),
         };
         let mut payload = Value::object(vec![
             ("configured", Value::Bool(rng.below(4) != 0)),
@@ -567,7 +567,7 @@ elif os.fork() == 0:
     cases.add(
         "inherited_pipes",
         vec![Value::string(path.to_str().expect("fixture path"))],
-        Value::Array(vec![before, after, Value::String(report)]),
+        Value::Array(vec![before, after, Value::string(report)]),
     );
     cases.compare();
 }

@@ -252,7 +252,7 @@ fn records_match_python() {
         let hex: String = raw.iter().map(|byte| format!("{byte:02x}")).collect();
         cases.push(Value::object(vec![
             ("kind", Value::string("json_object")),
-            ("hex", Value::String(hex)),
+            ("hex", Value::string(hex)),
             ("limit", Value::integer(limit as i128)),
         ]));
     }
@@ -291,7 +291,7 @@ fn records_match_python() {
     for _ in 0..96 {
         cases.push(Value::object(vec![
             ("kind", Value::string("metadata_label")),
-            ("value", Value::String(soup(&mut rng, 5))),
+            ("value", Value::string(soup(&mut rng, 5))),
             ("limit", Value::integer((rng.below(12) + 1) as i128)),
         ]));
     }
@@ -312,10 +312,7 @@ fn records_match_python() {
         ]));
     }
     assert_parity!(cases, |case: &Value| {
-        let kind = match case.get("kind") {
-            Some(Value::String(kind)) => kind.as_str(),
-            _ => panic!("case kind"),
-        };
+        let kind = case.get("kind").and_then(Value::as_str).expect("case kind");
         let ok = |value| Value::object(vec![("ok", value)]);
         let error = |TelemetryError(code)| Value::object(vec![("error", Value::string(code))]);
         let number = |value: &Value| match value {
@@ -331,7 +328,7 @@ fn records_match_python() {
             )
             .map_or(Value::Null, Value::Float)),
             "json_object" => {
-                let Value::String(hex) = case.get("hex").expect("hex") else {
+                let Some(hex) = case.get("hex").expect("hex").as_str() else {
                     panic!("hex text")
                 };
                 let raw: Vec<u8> = (0..hex.len())
@@ -352,7 +349,7 @@ fn records_match_python() {
                     Some(Value::Integer(lexeme)) => lexeme.parse::<usize>().expect("limit"),
                     _ => panic!("limit integer"),
                 };
-                ok(text(case.get("value"), limit).map_or(Value::Null, Value::String))
+                ok(text(case.get("value"), limit).map_or(Value::Null, Value::string))
             }
             "integer" => {
                 let bound = |key| match case.get(key) {
@@ -369,7 +366,7 @@ fn records_match_python() {
                     Some(Value::Integer(lexeme)) => lexeme.parse::<usize>().expect("limit"),
                     _ => panic!("limit integer"),
                 };
-                ok(metadata_label(case.get("value"), limit).map_or(Value::Null, Value::String))
+                ok(metadata_label(case.get("value"), limit).map_or(Value::Null, Value::string))
             }
             "finite_number" => ok(finite_number(
                 case.get("value").expect("value"),
@@ -468,7 +465,7 @@ fn inventory_matches_python() {
         ),
     ];
     let entries = (0..257)
-        .map(|index| Value::object(vec![("key", Value::String(format!("model-{index}")))]))
+        .map(|index| Value::object(vec![("key", Value::string(format!("model-{index}")))]))
         .collect();
     cases.push(Value::object(vec![
         ("kind", Value::string("parse_api")),
@@ -479,10 +476,7 @@ fn inventory_matches_python() {
         ),
     ]));
     assert_parity!(cases, |case: &Value| {
-        let kind = match case.get("kind") {
-            Some(Value::String(kind)) => kind.as_str(),
-            _ => panic!("case kind"),
-        };
+        let kind = case.get("kind").and_then(Value::as_str).expect("case kind");
         let ok = |value| Value::object(vec![("ok", value)]);
         let error = |TelemetryError(code)| Value::object(vec![("error", Value::string(code))]);
         let number = |value: &Value| match value {
@@ -498,7 +492,7 @@ fn inventory_matches_python() {
             "endpoint" => {
                 let raw = match case.get("env") {
                     Some(Value::Null) => None,
-                    Some(Value::String(raw)) => Some(raw.as_str()),
+                    Some(Value::String(raw)) => Some(raw.as_str().expect("UTF-8 environment")),
                     _ => panic!("environment value"),
                 };
                 let status = match case.get("status") {
@@ -528,14 +522,14 @@ fn inventory_matches_python() {
                 };
                 let (route, detail) = lmstudio_route(port, status, listener);
                 ok(Value::Array(vec![
-                    Value::String(route),
-                    Value::String(detail),
+                    Value::string(route),
+                    Value::string(detail),
                 ]))
             }
             "metadata" => ok(api_model_metadata(case.get("item").expect("item"))),
             "model_row" => {
                 let string = |key| match case.get(key) {
-                    Some(Value::String(value)) => value.as_str(),
+                    Some(Value::String(value)) => value.as_str().expect("fixture value"),
                     _ => panic!("string field"),
                 };
                 let loaded = match case.get("loaded") {
@@ -605,7 +599,7 @@ fn inventory_matches_python() {
                 };
                 let mut models = Value::Object(
                     (0..count)
-                        .map(|index| (index.to_string(), Value::Object(Vec::new())))
+                        .map(|index| (index.to_string().into(), Value::Object(Vec::new())))
                         .collect(),
                 );
                 let mut sources = case.get("sources").expect("sources").clone();
@@ -623,7 +617,7 @@ fn inventory_matches_python() {
                             (0..count)
                                 .map(|index| {
                                     (
-                                        index.to_string(),
+                                        index.to_string().into(),
                                         Value::object(vec![("loaded", Value::Bool(true))]),
                                     )
                                 })
@@ -652,7 +646,7 @@ fn telemetry_logic_matches_python() {
     let started = Value::object(vec![
         ("schemaVersion", Value::integer(1)),
         ("runId", Value::string("run-1")),
-        ("inputSha256", Value::String(digest.clone())),
+        ("inputSha256", Value::string(digest.clone())),
         ("stage", Value::string("started")),
         ("checkpoint", Value::Null),
         ("startedUnix", Value::Float(100.0)),
@@ -660,14 +654,14 @@ fn telemetry_logic_matches_python() {
     let mut checkpointed = Value::object(vec![
         ("schemaVersion", Value::integer(1)),
         ("runId", Value::string("run-2")),
-        ("inputSha256", Value::String(digest.clone())),
+        ("inputSha256", Value::string(digest.clone())),
         ("stage", Value::string("backend")),
         (
             "checkpoint",
             Value::object(vec![
                 ("schemaVersion", Value::integer(1)),
                 ("runId", Value::string("run-2")),
-                ("inputSha256", Value::String(digest.clone())),
+                ("inputSha256", Value::string(digest.clone())),
                 ("sequence", Value::integer(1)),
                 ("stage", Value::string("backend")),
                 ("evidence", Value::Object(Vec::new())),
@@ -753,7 +747,7 @@ fn telemetry_logic_matches_python() {
         ("kind", Value::string("parse_lsof")),
         (
             "text",
-            Value::String(format!(
+            Value::string(format!(
                 "p{}\nn/over-limit",
                 "9".repeat(json::INT_MAX_STR_DIGITS + 1)
             )),
@@ -770,14 +764,11 @@ fn telemetry_logic_matches_python() {
         );
         cases.push(Value::object(vec![
             ("kind", Value::string("parse_lsof")),
-            ("text", Value::String(listing)),
+            ("text", Value::string(listing)),
         ]));
     }
     assert_parity!(cases, |case: &Value| {
-        let kind = match case.get("kind") {
-            Some(Value::String(kind)) => kind.as_str(),
-            _ => panic!("case kind"),
-        };
+        let kind = case.get("kind").and_then(Value::as_str).expect("case kind");
         let ok = |value| Value::object(vec![("ok", value)]);
         match kind {
             "valid_active" => {
@@ -787,7 +778,7 @@ fn telemetry_logic_matches_python() {
                         Value::Null,
                         |(run_id, started, recorded)| {
                             Value::Array(vec![
-                                Value::String(run_id),
+                                Value::string(run_id),
                                 Value::Float(started),
                                 Value::Float(recorded),
                             ])
@@ -796,7 +787,7 @@ fn telemetry_logic_matches_python() {
                 )
             }
             "parse_lsof" => {
-                let Some(Value::String(listing)) = case.get("text") else {
+                let Some(listing) = case.get("text").and_then(Value::as_str) else {
                     panic!("listing text")
                 };
                 match parse_lsof(listing) {
@@ -812,12 +803,9 @@ fn telemetry_logic_matches_python() {
                 };
                 let args: Vec<String> = values
                     .iter()
-                    .map(|value| match value {
-                        Value::String(text) => text.clone(),
-                        _ => panic!("argv text"),
-                    })
+                    .map(|value| value.as_str().expect("argv text").to_owned())
                     .collect();
-                let Some(Value::String(script)) = case.get("script") else {
+                let Some(script) = case.get("script").and_then(Value::as_str) else {
                     panic!("script")
                 };
                 ok(Value::Bool(router_work_argv(&args, script)))

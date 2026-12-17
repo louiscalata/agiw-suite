@@ -429,8 +429,8 @@ fn read_identity(path: &Path) -> Result<(String, String), Error> {
     if !matches!(parsed, Value::Object(_)) {
         return Err(damaged("AttributeError"));
     }
-    match parsed.get("nodeUuid") {
-        Some(Value::String(uuid)) if is_uuid(uuid) => Ok((uuid.clone(), text)),
+    match parsed.get("nodeUuid").and_then(Value::as_str) {
+        Some(uuid) if is_uuid(uuid) => Ok((uuid.to_owned(), text)),
         _ => Err(Error::new(
             "IDENTITYDAMAGED",
             format!(
@@ -571,7 +571,7 @@ pub fn load_control_token(state_dir: &Path) -> Result<String, Error> {
 #[derive(Clone)]
 pub struct Pin {
     pub node: String,
-    pub name: String,
+    pub name: json::PyStr,
     pub host: String,
     pub key: [u8; 32],
     pub record: Value,
@@ -615,7 +615,11 @@ fn read_pin(path: &Path) -> Option<Pin> {
     let host = super::text(&record, "host").filter(|label| HOST_KINDS.contains(label))?;
     Some(Pin {
         node: node.to_owned(),
-        name: super::text(&record, "name").unwrap_or_default().to_owned(),
+        name: record
+            .get("name")
+            .and_then(Value::as_pystr)
+            .cloned()
+            .unwrap_or_default(),
         host: host.to_owned(),
         key: link_bytes(super::text(&record, "linkKey")?)?,
         record,
@@ -692,7 +696,13 @@ impl TrustStore {
     }
 
     // peer_link.py: def pin(self, node, name, host, key)
-    pub fn pin(&self, node: &str, name: &str, host: &str, key: &[u8]) -> Result<(), Error> {
+    pub fn pin(
+        &self,
+        node: &str,
+        name: impl Into<json::PyStr>,
+        host: &str,
+        key: &[u8],
+    ) -> Result<(), Error> {
         let _guard = STORAGE_LOCK.lock().expect("storage lock");
         let path = self.record_path(node)?;
         if !trust_folder_genuine(&self.dir)? {
@@ -719,9 +729,9 @@ impl TrustStore {
         }
         let record = Value::object(vec![
             ("nodeUuid", Value::string(node)),
-            ("name", Value::String(json::text::take(name, 64))),
+            ("name", Value::String(json::text::take(&name.into(), 64))),
             ("host", Value::string(host)),
-            ("linkKey", Value::String(hex(key))),
+            ("linkKey", Value::string(hex(key))),
             ("pinnedAt", milliseconds()),
         ]);
         write_private(&path, &json::dumps(&record, DUMPS))

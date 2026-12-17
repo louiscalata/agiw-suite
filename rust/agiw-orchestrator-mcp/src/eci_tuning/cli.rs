@@ -28,7 +28,7 @@ fn parser(policy: &Path) -> ArgumentParser {
         }
         if command == "apply" {
             p.add_argument(&["--config"], Kind::Store).default = Some(crate::argparse::Value::Str(
-                policy.to_str().unwrap().to_owned(),
+                python_str::fsdecode(policy.as_os_str()),
             ));
             p.add_argument(&["--write"], Kind::StoreTrue).help =
                 Help::Text("Explicitly write the displayed diff".into());
@@ -72,7 +72,7 @@ fn attach_manifest(data: &mut Value, inputs: &[PathBuf], path: &Path) -> Result<
     }
     let identities = get(&manifest, "local_identity_map");
     if identities.truthy() {
-        let model = fast::values::text(at(run, "model"));
+        let model = fast::values::pytext(at(run, "model"));
         let found = match identities {
             Value::Object(_) => identities.contains_key(model),
             Value::Array(items) => items.contains(at(run, "model")),
@@ -118,8 +118,13 @@ fn execute(
 ) -> Result<String> {
     let path = |key| {
         args.get(key)
-            .and_then(crate::argparse::Value::as_str)
-            .map(|s| PathBuf::from(posix_path::pure(s)))
+            .and_then(crate::argparse::Value::as_pystr)
+            .map(|s| {
+                python_str::fsencode_with_message(&posix_path::pure_text(s))
+                    .map(PathBuf::from)
+                    .map_err(|(_, message)| Error::new("UnicodeEncodeError", message))
+            })
+            .transpose()
     };
     let inputs: Vec<_> = args["inputs"]
         .as_strings()
@@ -133,7 +138,7 @@ fn execute(
         inputs.as_slice()
     };
     let mut data = ingest_with_clock(paths, args["comparability"].as_str(), false, now)?;
-    if let Some(manifest) = path("manifest") {
+    if let Some(manifest) = path("manifest")? {
         attach_manifest(&mut data, &inputs, &manifest)?;
     }
     let count = |key| num(array(at(&data, key)).len());
@@ -153,7 +158,7 @@ fn execute(
         "recommend" => recommend(&data)?,
         "status" => status_from(Some(&data), None, Some(policy), root)?,
         "apply" => {
-            let target = path("config").unwrap();
+            let target = path("config")?.unwrap();
             let write = args["write"].as_bool();
             let diff = apply_policy(&data, &target, write)?;
             let change = if diff.is_empty() {
@@ -172,7 +177,7 @@ fn execute(
     };
     ensure_finite(&result)?;
     let output = json::dumps(&result, INDENT) + "\n";
-    if let Some(target) = path("output") {
+    if let Some(target) = path("output")? {
         std::fs::write(&target, output).map_err(|e| Error::io(e, &target))?;
         Ok(String::new())
     } else {

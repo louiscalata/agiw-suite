@@ -18,7 +18,7 @@ const NOW: f64 = 1000.5;
 fn compare(oracle: &mut Oracle, case: Vec<Value>, outcome: Outcome<Value>) {
     let result = match outcome {
         Ok(v) => Array(vec![s("ok"), v]),
-        Err(e) => Array(vec![s(e.code), Text(e.message)]),
+        Err(e) => Array(vec![s(e.code), Value::string(e.message)]),
     };
     let request = Array(case);
     let expected = oracle.ask(&request);
@@ -28,7 +28,7 @@ fn compare(oracle: &mut Oracle, case: Vec<Value>, outcome: Outcome<Value>) {
 // remote_machines.py: def validate_config(document)
 fn lane(index: usize) -> Value {
     Value::object(vec![
-        ("id", s(&format!("lane{index}"))),
+        ("id", s(format!("lane{index}"))),
         ("label", s("Example")),
         ("localPort", num(44000 + index)),
     ])
@@ -71,7 +71,7 @@ fn validation() {
     let mut machines = Vec::new();
     for i in 0..9 {
         let mut entry = machine((0..8).map(|j| lane(8 * i + j)).collect());
-        entry.set("id", s(&format!("m{i}")));
+        entry.set("id", s(format!("m{i}")));
         machines.push(entry);
     }
     inputs.push(registry(machines.clone()));
@@ -114,7 +114,7 @@ fn validation() {
             ])
             .clone();
         let value = if rng.below(4) == 0 {
-            Text(soup(&mut rng, 6))
+            Value::string(soup(&mut rng, 6))
         } else {
             value
         };
@@ -149,6 +149,19 @@ fn validation() {
             entry.set(field, value);
         }
         inputs.push(registry(vec![machine(vec![entry])]));
+    }
+    for code in [0xd800, 0xdcff]
+        .into_iter()
+        .chain((0..count).map(|_| 0xd800 + rng.below(2048) as u32))
+    {
+        let mut key = json::PyStr::from("extra'");
+        key.push_codepoint(code);
+        let mut entry = base.clone();
+        entry.set(&key, Null);
+        inputs.push(registry(vec![entry]));
+        let mut entry = base.clone();
+        entry.set("speculative", Object(vec![(key, Null)]));
+        inputs.push(registry(vec![entry]));
     }
     for input in inputs {
         compare(
@@ -191,14 +204,14 @@ fn identity() {
         } else {
             soup(&mut rng, 8)
         };
-        let id = json::dumps(&Text(value), json::DUMPS_COMPACT);
+        let id = json::dumps(&Value::string(value), json::DUMPS_COMPACT);
         cases.push(format!(r#"{{"data":[{{"id":{id}}}]}}"#));
     }
     for body in cases {
         compare(
             &mut oracle,
             vec![s("identity"), s(&body)],
-            remote::identity(&body).map(Text),
+            remote::identity(&body).map(Value::string),
         );
     }
 }
@@ -216,7 +229,7 @@ fn default_config_path() {
         let mut selected = Null;
         let (config, warning) =
             remote::load_config_with(None, Some(&HashMap::new()), home, |path| {
-                selected = Text(agiw_orchestrator_mcp::sha256::hexdigest(
+                selected = Value::string(agiw_orchestrator_mcp::sha256::hexdigest(
                     path.as_os_str().as_encoded_bytes(),
                 ));
                 Err(std::io::ErrorKind::NotFound.into())
@@ -272,7 +285,7 @@ fn files() {
             Ok(Array(vec![
                 config,
                 again,
-                Array(reason.into_iter().map(Text).collect()),
+                Array(reason.into_iter().map(Value::string).collect()),
             ])),
         );
     }
@@ -418,4 +431,36 @@ fn background() {
                 .collect(),
         )),
     );
+}
+
+#[test]
+// remote_machines.py: def _probe(target, fetch)
+fn surrogate_identity_fields() {
+    let mut oracle = Oracle::new(ORACLE);
+    let (mut rng, count) = corpus(32);
+    let config = registry(vec![machine(vec![lane(0)])]);
+    for i in 0..count + 2 {
+        let mut body = json::PyStr::from(if i % 2 == 0 {
+            r#"{"data":[{"id":"demo","unused":""#
+        } else {
+            r#"{"data":[{"id":"demo"#
+        });
+        body.push_codepoint(match i {
+            0 => 0xd800,
+            1 => 0xdcff,
+            _ => 0xd800 + rng.below(2048) as u32,
+        });
+        body.push_str(r#""}]}"#);
+        compare(
+            &mut oracle,
+            vec![s("identity"), s(&body)],
+            remote::identity(&body).map(Value::string),
+        );
+        let reply = Array(vec![num(200), s(body), Float(0.125)]);
+        compare(
+            &mut oracle,
+            vec![s("observe"), config.clone(), reply.clone()],
+            observe(&config, &reply),
+        );
+    }
 }

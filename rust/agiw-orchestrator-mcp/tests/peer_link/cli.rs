@@ -7,6 +7,7 @@ use agiw_orchestrator_mcp::peer_link::{
     Error,
 };
 use agiw_orchestrator_mcp::py_int::PyInt;
+use agiw_orchestrator_mcp::python_str::{fsdecode, fsencode};
 use std::path::Path;
 use Value::{Array, Bool, Null};
 
@@ -32,7 +33,7 @@ impl Runtime for Fixture {
         };
         self.trace.push(Array(vec![
             s("link"),
-            s(args.state_dir.to_str().unwrap()),
+            s(fsdecode(args.state_dir.as_os_str())),
             s(&args.host),
             s(&args.name),
             provider,
@@ -41,7 +42,7 @@ impl Runtime for Fixture {
         ]));
         self.trace.push(Array(vec![
             s("snapshot"),
-            s(args.state_dir.join("peers.json").to_str().unwrap()),
+            s(fsdecode(args.state_dir.join("peers.json").as_os_str())),
         ]));
         self.trace.push(Array(vec![s("start")]));
         started(&args.name, "fixture-node", 42000, 42001, 2);
@@ -61,7 +62,7 @@ impl Runtime for Fixture {
     ) -> Result<(u16, Value), Error> {
         self.trace.push(Array(vec![
             s("request"),
-            s(state_dir.to_str().unwrap()),
+            s(fsdecode(state_dir.as_os_str())),
             Value::Integer(port.lexeme()),
             s(method),
             s(path),
@@ -107,7 +108,7 @@ impl Cases {
             let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             let result = cli::main(&argv, Some(width), &defaults, &mut fixture)
                 .map(|(code, out, err)| Array(vec![num(usize::from(code)), s(&out), s(&err)]));
-            (Array(argv.into_iter().map(Value::String).collect()), result)
+            (Array(argv.into_iter().map(Value::string).collect()), result)
         } else {
             let result = cli::control(
                 &mut fixture,
@@ -322,6 +323,46 @@ fn control_commands() {
             200,
             Value::object(vec![(key, s(&name))]),
         );
+    }
+    suite.check();
+}
+
+#[test]
+// peer_link.py: def _build_parser()
+fn surrogateescape_default_state_directory() {
+    let (mut rng, count) = fuzz();
+    let mut suite = cases();
+    for i in 0..count + 2 {
+        let mut name = agiw_orchestrator_mcp::json::PyStr::from("state-");
+        name.push_codepoint(match i {
+            0 => 0xdc80,
+            1 => 0xdcff,
+            _ => 0xdc80 + rng.below(128) as u32,
+        });
+        let defaults = Defaults {
+            state_dir: suite.home.0.join(fsencode(&name).unwrap()),
+            host: "mac".into(),
+            hostname: "fixture.example".into(),
+        };
+        let mut fixture = Fixture {
+            status: 200,
+            response: Value::object(vec![("peers", Array(vec![]))]),
+            trace: Vec::new(),
+        };
+        let command = if i % 2 == 0 { "run" } else { "peers" };
+        let result = cli::main(&[command.into()], Some("80"), &defaults, &mut fixture)
+            .map(|(code, out, err)| Array(vec![num(usize::from(code)), s(out), s(err)]));
+        suite.input.push(Array(vec![
+            Array(vec![s(command)]),
+            s("80"),
+            s("mac"),
+            num(200),
+            fixture.response,
+            s(name),
+        ]));
+        suite
+            .expected
+            .push(Array(vec![outcome(result), Array(fixture.trace)]));
     }
     suite.check();
 }

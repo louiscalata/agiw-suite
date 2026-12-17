@@ -46,7 +46,7 @@ fn prints(v: &Fingerprints) -> Value {
         v.iter()
             .map(|(name, values)| {
                 (
-                    name.clone(),
+                    name.into(),
                     Array(values.iter().copied().map(print_value).collect()),
                 )
             })
@@ -69,7 +69,7 @@ fn path_values(home: &Path) -> Value {
             .into_iter()
             .map(|(group, paths)| {
                 (
-                    group,
+                    group.into(),
                     Array(paths.iter().map(|v| s(v.to_str().unwrap())).collect()),
                 )
             })
@@ -149,7 +149,7 @@ fn check(
         ),
     ]);
     base.set(
-        &format!("{}AgeSeconds", soup(rng, 4)),
+        format!("{}AgeSeconds", soup(rng, 4)),
         rng.choice(&ages).clone(),
     );
     match case {
@@ -181,7 +181,7 @@ fn check(
     if case.is_multiple_of(2) {
         groups.push("extra".into());
     }
-    let fields = Array(groups.iter().cloned().map(Value::String).collect());
+    let fields = Array(groups.iter().cloned().map(Value::string).collect());
     let cached = if case.is_multiple_of(3) {
         Null
     } else {
@@ -221,7 +221,7 @@ fn check(
     ));
     let (changed, baseline) = feed.changed().unwrap();
     let changes = Array(vec![
-        Array(changed.into_iter().map(Value::String).collect()),
+        Array(changed.into_iter().map(Value::string).collect()),
         prints(&baseline),
     ]);
     feed.set_baseline(baseline);

@@ -65,9 +65,7 @@ impl Drop for Scratch {
 
 // bundled_components.py: def _run_check(self)
 fn checked_version(runtime: &Value) -> Option<&str> {
-    let Value::String(found) = runtime.get("version")? else {
-        return None;
-    };
+    let found = runtime.get("version")?.as_str()?;
     let components: Vec<_> = found.split('.').collect();
     if components.len() != 3
         || !components
@@ -110,7 +108,7 @@ impl BundledComponents {
         let mut node = node_path(&self.nodes);
         let check = self.check.lock().expect("check lock").clone();
         if check.get("state") == Some(&Value::string("passed")) {
-            if let Some(Value::String(path)) = check.get("nodePath") {
+            if let Some(path) = check.get("nodePath").and_then(Value::as_str) {
                 let candidate = Path::new(path);
                 if self.nodes.iter().any(|p| p == candidate) && executable(candidate) {
                     node = Some(candidate);
@@ -136,7 +134,7 @@ impl BundledComponents {
             ),
             (
                 "source",
-                Value::String(format!(
+                Value::string(format!(
                     "https://github.com/{NISI_REPO}/releases/tag/v{VERSION}"
                 )),
             ),

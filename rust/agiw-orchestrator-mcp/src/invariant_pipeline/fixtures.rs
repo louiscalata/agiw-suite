@@ -199,7 +199,7 @@ fn router_records(path: &Path, mode: Option<&str>) -> (Vec<Value>, Vec<File>) {
     let mut record = Value::object(vec![
         ("schemaVersion", num(1)),
         ("runId", s("fixture-route")),
-        ("inputSha256", Value::String("a".repeat(64))),
+        ("inputSha256", Value::string("a".repeat(64))),
         ("startedUnix", Float(NOW + offset)),
         ("stage", s("started")),
         ("checkpoint", Null),
@@ -396,7 +396,7 @@ pub fn router_fixture(root: &Path, mode: Option<&str>) -> ((Value, Value), Value
         Some("capped") => s("Router inventory incomplete; current route counts unknown"),
         Some("stale") => s("Router route record is stale (last checkpoint 600s ago); no process holds the router owner lock; live work unverified"),
         Some("future") => s("Router route record is stale or has invalid timing; live work unverified"),
-        Some("projection-cap") => Value::String(format!("Router run {} is live; its run lock is held; the holding process could not be attributed; chat binding unavailable",
+        Some("projection-cap") => Value::string(format!("Router run {} is live; its run lock is held; the holding process could not be attributed; chat binding unavailable",
             text(run).expect("live id")
         )),
         _ => unreachable!()
@@ -467,7 +467,7 @@ pub fn router_fixture(root: &Path, mode: Option<&str>) -> ((Value, Value), Value
         ("setupState", s("absent")),
         ("setupAgeSeconds", Null),
         ("evidence", evidence),
-        ("observedAt", Value::String(iso(NOW))),
+        ("observedAt", Value::string(iso(NOW))),
         ("activeRuns", Array(runs)),
         ("queuedRuns", Array(vec![])),
         ("lanes", lanes),

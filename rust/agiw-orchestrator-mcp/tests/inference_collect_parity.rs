@@ -168,13 +168,13 @@ impl Cases {
             Ok(answer) => Value::object(vec![("ok", answer)]),
             Err(error) => Value::object(vec![
                 ("error", s(error.code)),
-                ("message", Text(error.message)),
+                ("message", Value::string(error.message)),
             ]),
         };
         calls.sort();
         self.answers.push(encoded(&Array(vec![
             result,
-            Array(calls.into_iter().map(Text).collect()),
+            Array(calls.into_iter().map(Value::string).collect()),
         ])));
     }
 
@@ -280,10 +280,10 @@ fn values_and_diagnostics() {
         };
         let stage = match i % 5 {
             0 => s("inference"),
-            1 => s(&"x".repeat(48)),
-            2 => s(&"x".repeat(49)),
+            1 => s("x".repeat(48)),
+            2 => s("x".repeat(49)),
             3 => v.clone(),
-            _ => Text(soup(&mut rng, 6)),
+            _ => Value::string(soup(&mut rng, 6)),
         };
         let diagnostic = ic::collector_diagnostic(&stage, &error, &v, &total, || 1000.0);
         cases.add(
@@ -324,13 +324,13 @@ fn parsing() {
         let model = match i % 10 {
             0 => s(""),
             1 => Null,
-            2 => s(&"é".repeat(1024)),
-            3 => s(&"é".repeat(1025)),
+            2 => s("é".repeat(1024)),
+            3 => s("é".repeat(1025)),
             4 => s("  tiny  "),
             5 => Bool(true),
             6 => Array(vec![s("tiny")]),
             7 => parse(r#"{"tiny":true}"#),
-            _ => Text(soup(&mut rng, 8)),
+            _ => Value::string(soup(&mut rng, 8)),
         };
         let expected = if i % 9 == 4 {
             Value::integer(1)
@@ -348,7 +348,7 @@ fn parsing() {
         let upstream = match i % 3 {
             0 => s("http://127.0.0.1:9999/test"),
             1 => s("https://127.0.0.1:9999/test"),
-            _ => s(&format!("http://127.0.0.1:{}", "a".repeat(200))),
+            _ => s(format!("http://127.0.0.1:{}", "a".repeat(200))),
         };
         let row = Value::object(vec![
             ("id", model.clone()),
@@ -509,7 +509,7 @@ impl Cases {
                     code: "PERMISSIONERROR",
                     message: "hidden".into(),
                 }),
-                Text(reason) => Err(ProbeError::new(reason)),
+                Text(reason) => Err(ProbeError::new(reason.as_str().unwrap())),
                 Array(reply) => Ok((reply[0].clone(), reply[1].clone(), reply[2].clone())),
                 _ => Err(ProbeError::new("refused")),
             }
@@ -525,7 +525,7 @@ impl Cases {
                 Ok((status, body, elapsed)) => {
                     Array(vec![Null, Array(vec![status, body, elapsed])])
                 }
-                Err(reason) => Array(vec![Text(reason), Null]),
+                Err(reason) => Array(vec![Value::string(reason), Null]),
             }),
             "_read_llama" => {
                 ic::read_llama(&a[0], text(&a[1]), &fetch, &rates, 1000.0, &a[3], &a[1])
@@ -729,7 +729,7 @@ fn readers() {
             2 => parse(r#"{"id":"pc:test"}"#),
             3 => parse("{}"),
             4 => parse(r#"{"id":[]}"#),
-            _ => Value::object(vec![("id", Text(soup(&mut rng, 8)))]),
+            _ => Value::object(vec![("id", Value::string(soup(&mut rng, 8)))]),
         };
         let url = [
             "http://127.0.0.1:19196/health",
@@ -749,8 +749,8 @@ fn readers() {
             vec![s(&message)],
             Ok(Array(vec![
                 s(error.code),
-                Text(error.message),
-                Text(message),
+                Value::string(error.message),
+                Value::string(message),
             ])),
         );
         let spec = &specs[i % 2];
@@ -880,4 +880,70 @@ fn collection_and_attachment() {
         cases.probe("attach", args, lanes, &table);
     }
     cases.check(3 * (count + 24));
+}
+
+#[test]
+// inference_collect.py: def _request(fetch, url)
+fn surrogate_probe_bodies() {
+    let (mut rng, count) = corpus();
+    let mut cases = Cases::default();
+    let mut lanes = fixtures();
+    let observed = s("2026-01-01T00:00:00Z");
+    let base = s("http://127.0.0.1:19194");
+    for i in 0..count + 2 {
+        let point = match i {
+            0 => 0xd800,
+            1 => 0xdcff,
+            _ => 0xd800 + rng.below(2048) as u32,
+        };
+        let mut name = json::PyStr::from("foo");
+        name.push_codepoint(point);
+        lanes[1].set("expectedModel", Value::string(&name));
+        let body = |prefix: &str, tail: &str| {
+            Array(vec![
+                Value::integer(200),
+                Value::string(json::PyStr::from(prefix) + &name + tail),
+                Float(2.5),
+            ])
+        };
+        let table = Value::object(vec![
+            (
+                "/api/v0/models",
+                body(r#"{"data":[{"state":"loaded","id":""#, r#""}]}"#),
+            ),
+            ("/v1/models", body(r#"{"data":[{"id":""#, r#""}]}"#)),
+            ("/health", body(r#"{"model":""#, r#""}"#)),
+            (
+                "/metrics",
+                body("requests_deferred{label=\"", "\"} 4\nn_busy_slots 2"),
+            ),
+            ("/slots", body(r#"[{"unused":""#, r#"","n_ctx":64}]"#)),
+            ("/props", body(r#"{"model_alias":" "#, r#" "}"#)),
+        ]);
+        cases.probe("_read_lmstudio", vec![observed.clone()], &lanes, &table);
+        cases.probe(
+            "_read_veritas",
+            vec![observed.clone(), s("http://127.0.0.1:19196/health")],
+            &lanes,
+            &table,
+        );
+        cases.probe(
+            "_read_router",
+            vec![lanes[0].clone(), base.clone(), observed.clone()],
+            &lanes,
+            &table,
+        );
+        cases.probe(
+            "_read_llama",
+            vec![
+                lanes[1].clone(),
+                base.clone(),
+                Float(1000.0),
+                observed.clone(),
+            ],
+            &lanes,
+            &table,
+        );
+    }
+    cases.check((count + 2) * 4);
 }

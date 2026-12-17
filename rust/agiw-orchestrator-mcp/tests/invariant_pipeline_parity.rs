@@ -102,8 +102,8 @@ fn fixture_functions() {
     let mut expected = clocks
         .iter()
         .map(|&at| match p::try_iso(at) {
-            Ok(stamp) => Value::String(stamp),
-            Err((code, detail)) => Array(vec![s(code), Value::String(detail)]),
+            Ok(stamp) => Value::string(stamp),
+            Err((code, detail)) => Array(vec![s(code), Value::string(detail)]),
         })
         .collect::<Vec<_>>();
     for code in [
@@ -149,7 +149,7 @@ fn fixture_functions() {
         let status = if index < modes.len() {
             Null
         } else {
-            Value::String(soup(&mut rng, 5))
+            Value::string(soup(&mut rng, 5))
         };
         let models = if status == Null {
             None

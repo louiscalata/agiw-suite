@@ -90,7 +90,7 @@ fn request(rng: &mut XorShift64Star, index: usize, home: &Path) -> Value {
         19 => s("running"),
         20 => s("stale"),
         21 => Array(vec![]),
-        22 => s(&soup(rng, 5)),
+        22 => s(soup(rng, 5)),
         _ => s("idle"),
     };
     let pipeline = Value::object(vec![
@@ -239,7 +239,7 @@ fn run(home: &Path, case: &Value) -> Value {
             vec![Null]
         }
         Err(err) => vec![
-            s(&err.code()),
+            s(err.code()),
             err.status.map_or(Null, |status| num(status.into())),
             s(&err.message),
         ],

@@ -77,7 +77,7 @@ pub fn validate_enum_field<'a>(
     let value = get(mapping(spec)?, field);
     match value {
         Null => Ok(value),
-        Value::String(name) if allowed.contains(&name.as_str()) => Ok(value),
+        Value::String(name) if name.as_str().is_some_and(|s| allowed.contains(&s)) => Ok(value),
         Array(_) | Object(_) => Err(ControlError::exception(
             "TypeError",
             format!("unhashable type: '{}'", type_name(value)),
@@ -220,12 +220,12 @@ pub fn validate_speculative<'a>(
     };
     if let Some((field, value)) = entries
         .iter()
-        .filter(|(name, _)| !FIELDS.contains(&name.as_str()))
+        .filter(|(name, _)| !name.as_str().is_some_and(|s| FIELDS.contains(&s)))
         .min_by_key(|(name, _)| repr(name))
     {
         return Err(invalid_spec(
             machine_id,
-            field,
+            &crate::python_str::fs_text(field, None),
             value,
             "field is not allowed",
             lane_id,
@@ -321,7 +321,7 @@ fn as_dict(spec: &Value) -> Outcome<Value> {
             .map(|(key, value)| {
                 let name = match key {
                     Value::String(text) => text,
-                    _ => json::dumps(&key, json::DUMPS_COMPACT),
+                    _ => json::dumps(&key, json::DUMPS_COMPACT).into(),
                 };
                 (name, value)
             })

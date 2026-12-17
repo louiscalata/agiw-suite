@@ -48,10 +48,10 @@ fn reasons_and_fixed_diagnostics() {
             FeedError::new("InventoryUnknown", cause),
         );
     }
-    let message = "x".repeat(119) + &surrogate(0xd800) + "y";
+    let message = PyStr::from("x".repeat(119)) + &surrogate(0xd800) + "y";
     add(
         "ValueError",
-        s(&message),
+        Value::string(&message),
         FeedError::new("ValueError", message),
     );
     let classes = [
@@ -149,7 +149,7 @@ fn lifecycle(root: &Path, enabled: bool, interval: f64) -> Value {
         trace.push(Bool(publisher.offer(fail)));
         *clock.lock().unwrap() += interval / 2.0;
         trace.push(Array(publisher.sources()));
-        trace.push(Value::String(
+        trace.push(Value::string(
             fs::read_to_string(root.join("llm-lab/status/agiw-peers/example.json")).unwrap(),
         ));
         *clock.lock().unwrap() = 5.0 * interval;

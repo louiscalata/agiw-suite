@@ -22,12 +22,24 @@ pub fn live_rows(
     observation: &Value,
     now: f64,
 ) -> Result<Vec<LiveRow>, ActivityError> {
+    live_rows_text(
+        &crate::python_str::fsdecode(root.as_os_str()),
+        observation,
+        now,
+    )
+}
+
+// activity.py: def _live_rows(now)
+pub fn live_rows_text(
+    root: &crate::json::PyStr,
+    observation: &Value,
+    now: f64,
+) -> Result<Vec<LiveRow>, ActivityError> {
     if observation.truthy() {
         require_get(observation)?;
     }
     let observed = field(observation, "observedAt");
-    let root = crate::python_str::fsdecode(root.as_os_str());
-    if string(field(observation, "root")) != Some(root.as_str())
+    if field(observation, "root").as_pystr() != Some(root)
         || !number(observed).is_some_and(|stamp| {
             (-CLOCK_SKEW_SECONDS..=RUN_EVIDENCE_MAX_AGE).contains(&(now - stamp))
         })

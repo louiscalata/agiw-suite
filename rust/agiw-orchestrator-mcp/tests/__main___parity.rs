@@ -56,8 +56,8 @@ fn module_exit() {
         assert_eq!(
             Value::Array(vec![
                 Value::integer(code.into()),
-                Value::String(String::from_utf8(out).unwrap()),
-                Value::String(String::from_utf8(err).unwrap())
+                Value::string(String::from_utf8(out).unwrap()),
+                Value::string(String::from_utf8(err).unwrap())
             ]),
             expected,
             "{args:?} {width}"

@@ -34,7 +34,7 @@ pub(super) fn compare_views(cases: &[Value]) {
                     let [key, value] = array(item) else {
                         unreachable!()
                     };
-                    (text(key).to_owned(), value.clone())
+                    (key.as_pystr().unwrap().clone(), value.clone())
                 })
                 .collect();
             decoded.set("progress", Value::Object(entries));
@@ -65,7 +65,7 @@ fn distinct_progress_keys_in_insertion_order() {
         Value::Float(1.5),
     ];
     for key in &keys {
-        let name = s(&json::dumps(key, json::DUMPS_COMPACT));
+        let name = s(json::dumps(key, json::DUMPS_COMPACT));
         add(vec![name.clone(), key.clone(), name.clone()]);
         add(vec![key.clone(), name, key.clone()]);
     }
@@ -78,13 +78,13 @@ fn distinct_progress_keys_in_insertion_order() {
     ]);
     for _ in 0..n {
         let key = rng.choice(&keys).clone();
-        let mut input = vec![key.clone(), s(&json::dumps(&key, json::DUMPS_COMPACT))];
+        let mut input = vec![key.clone(), s(json::dumps(&key, json::DUMPS_COMPACT))];
         for _ in 0..rng.below(12) {
             let key = rng.choice(&keys);
             input.push(if rng.below(2) == 0 {
                 key.clone()
             } else {
-                s(&json::dumps(key, json::DUMPS_COMPACT))
+                s(json::dumps(key, json::DUMPS_COMPACT))
             });
         }
         add(input);
@@ -164,10 +164,7 @@ fn invoke(root: &Path, args: &[Value]) -> Value {
     let review = |attempt| {
         Value::object(vec![
             ("reviewed", Bool(true)),
-            (
-                "review_sha256",
-                s(&review_digest(&id, attempt, &normalized)),
-            ),
+            ("review_sha256", s(review_digest(&id, attempt, &normalized))),
         ])
     };
     let op = text(operation);
@@ -253,7 +250,7 @@ fn callback_result(args: &Value) -> Value {
     Array(vec![
         result,
         Array(events.lines().map(s).collect()),
-        Value::String(fs::read_to_string(dir.0.join("jobs.jsonl")).unwrap()),
+        Value::string(fs::read_to_string(dir.0.join("jobs.jsonl")).unwrap()),
         Bool(dir.0.join("runs").join(id).is_dir()),
     ])
 }
@@ -313,5 +310,94 @@ fn callback_order_and_exceptions() {
     for (input, expected) in cases.iter().zip(oracle(&script, &cases)) {
         let args = &array(input)[1];
         assert_eq!(callback_result(args), expected, "{:?}", &array(args)[..4]);
+    }
+}
+
+#[test]
+// eci_jobs.py: def run_next(self)
+fn surrogate_state_and_sample_names() {
+    use agiw_orchestrator_mcp::python_str::{fsdecode, fsencode};
+    let script = format!("{SCRIPT}\n{}", include_str!("surrogates.pyfragment"));
+    let inputs = [
+        s("state"),
+        json::loads_with_message(r#""state\udcfe""#).unwrap(),
+    ]
+    .map(|path| case("path_run", path));
+    for (input, expected) in inputs.iter().zip(oracle(&script, &inputs)) {
+        let home = Temp::new();
+        let root = home.0.clone();
+        let state = root.join(fsencode(pytext(&array(input)[1])).unwrap());
+        let mut sample = fsdecode(root.as_os_str()) + "/samples";
+        sample.push_codepoint(0xdcff);
+        sample.push_str(".json");
+        let observed = Arc::new(Mutex::new(vec![]));
+        let events = observed.clone();
+        let options = EngineOptions {
+            policy: policy(),
+            targets: Some(Arc::new(|| Ok(Array(vec![lane()])))),
+            sample_sets: Value::object(vec![("screening", Array(vec![s(sample)]))]),
+            now: now(),
+            clock: Arc::new(|| 0.0),
+            plan_size: Arc::new(|_, n| Ok(n.clone())),
+            runner: Some(Arc::new(move |spec, _, _| {
+                let relative = |path: &Value| {
+                    let path = PathBuf::from(fsencode(pytext(path)).unwrap());
+                    s(fsdecode(path.strip_prefix(&root).unwrap().as_os_str()))
+                };
+                events.lock().unwrap().push(Array(vec![
+                    relative(at(spec, "output_dir")),
+                    Array(
+                        array(at(spec, "sample_files"))
+                            .iter()
+                            .map(relative)
+                            .collect(),
+                    ),
+                ]));
+                Err(JobError::new("Stopped", ""))
+            })),
+            sink: Some(Arc::new(|_| unreachable!())),
+        };
+        let engine = Engine::new(&state, options).unwrap();
+        let req = request();
+        let preview = engine.preview(&req).unwrap();
+        let submission = engine
+            .submit(&req, &reviewed(&preview))
+            .unwrap_or_else(refused);
+        let result = engine.run_next().unwrap_or_else(refused);
+        engine.close();
+        let actual = Array(vec![
+            preview,
+            submission,
+            result,
+            Array(observed.lock().unwrap().clone()),
+        ]);
+        assert_eq!(fast::canonical(&actual), fast::canonical(&expected));
+    }
+}
+
+#[test]
+// eci_jobs.py: def _apply(jobs, entry)
+fn surrogate_previous_state_is_corruption() {
+    let script = format!("{SCRIPT}\n{}", include_str!("surrogates.pyfragment"));
+    let first = queued();
+    let mut job = apply(None, &first).unwrap();
+    job.set(
+        "state",
+        json::loads_with_message(r#""queued\ud800""#).unwrap(),
+    );
+    let mut next = first.clone();
+    next.set("state", s("running"));
+    next.set(
+        "detail",
+        Value::object(vec![("cancel_requested", Bool(false))]),
+    );
+    let cases = [first, next].map(|entry| case("apply_state", Array(vec![job.clone(), entry])));
+    for (input, expected) in cases.iter().zip(oracle(&script, &cases)) {
+        let [before, entry] = array(&array(input)[1]) else {
+            unreachable!()
+        };
+        let actual = apply(Some(before), entry)
+            .map_or_else(|| Array(vec![s("_CORRUPT"), s(""), Null]), |_| Null);
+        assert_eq!(actual, expected);
     }
 }

@@ -88,7 +88,12 @@ pub fn validate(record: &Value) -> Outcome<()> {
         .ok_or(JournalError("Invalid journal generation."))?;
     let operation = at(record, "operation");
     let phase = match at(record, "phase") {
-        Value::String(phase) if matches!(phase.as_str(), "ready" | "pending" | "confirmed") => {
+        Value::String(phase)
+            if matches!(
+                phase.as_str(),
+                Some("ready") | Some("pending") | Some("confirmed")
+            ) =>
+        {
             phase
         }
         _ => return Err(JournalError("Invalid journal phase.")),
@@ -101,16 +106,17 @@ pub fn validate(record: &Value) -> Outcome<()> {
     }
     fields(operation, "operationId action modelId modelKey startedAt updatedAt finishedAt cleanupConfirmed observedAt")
         .map_err(|_| JournalError("Invalid journal operation."))?;
-    if !matches!(at(operation, "operationId"), Value::String(id) if id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+    if !matches!(at(operation, "operationId").as_str(), Some(id) if id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
     {
         return Err(JournalError("Invalid journal operation ID."));
     }
-    if !matches!(at(operation, "action"), Value::String(action) if matches!(action.as_str(), "load" | "unload"))
+    if !matches!(at(operation, "action"), Value::String(action) if matches!(action.as_str(), Some("load") | Some("unload")))
     {
         return Err(JournalError("Invalid journal action."));
     }
     for key in ["modelId", "modelKey"] {
-        if !matches!(at(operation, key), Value::String(id) if valid_model_id(id)) {
+        if !matches!(at(operation, key), Value::String(id) if id.as_str().is_some_and(valid_model_id))
+        {
             return Err(JournalError("Invalid journal model identity."));
         }
     }

@@ -184,7 +184,7 @@ fn outcome(result: Outcome<Value>) -> Value {
     result.unwrap_or_else(|error| {
         Value::Array(vec![
             s(error.class),
-            s(&error.code()),
+            s(error.code()),
             error
                 .status
                 .map_or(Value::Null, |n| Value::integer(n.into())),
@@ -520,7 +520,7 @@ fn scenario(case: &mut Value, home: &Path) -> Value {
         Value::integer(reads.load(Ordering::Relaxed) as i128),
     ]);
     if let Some(path) = journal_path.filter(|p| p.exists()) {
-        results.push(Value::String(fs::read_to_string(path).unwrap()));
+        results.push(Value::string(fs::read_to_string(path).unwrap()));
     }
     case.set("uuid", uuid);
     Value::Array(results)
@@ -589,7 +589,7 @@ fn controller() {
                 Value::object(vec![
                     ("backend", s("lmstudio-dflash")),
                     ("enabled", Value::Bool(rng.below(4) != 0)),
-                    ("modelPath", s(&soup(&mut rng, 9))),
+                    ("modelPath", s(soup(&mut rng, 9))),
                 ]),
             );
         }

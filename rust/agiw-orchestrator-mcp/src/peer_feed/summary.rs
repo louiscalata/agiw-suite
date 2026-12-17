@@ -1,6 +1,6 @@
 use super::*;
 use crate::machine_state::{observed_timestamp, platform_name, PEER_FUTURE_SKEW};
-use crate::python_str::{strip, text_isprintable};
+use crate::python_str::text_isprintable;
 use crate::python_sum::integer_float;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -35,7 +35,10 @@ pub fn rounded(value: f64) -> f64 {
 
 // peer_link.py: def _parse_iso(text)
 pub fn parse_iso(value: &Value) -> FeedResult<f64> {
-    string(value)
+    value
+        .as_pystr()
+        .and_then(PyStr::isoformat_text)
+        .as_deref()
         .and_then(observed_timestamp)
         .ok_or_else(|| FeedError::new("ValueError", "status observedAt is not a time"))
 }
@@ -66,8 +69,8 @@ fn validate_observation(doc: &Value, host: &str, now: f64) -> FeedResult<f64> {
 }
 
 // peer_link.py: def validate_status(doc, host, now=None)
-fn model_id(model: &Value) -> Option<&str> {
-    let id = string(field(model, "id"))?;
+fn model_id(model: &Value) -> Option<&PyStr> {
+    let id = field(model, "id").as_pystr()?;
     let state = string(field(model, "loadedState"))?;
     (!id.is_empty() && LOADED_STATES.contains(&state)).then_some(id)
 }
@@ -93,7 +96,7 @@ fn summarize_models(doc: &Value) -> FeedResult<(Value, bool)> {
     let mut seen = HashSet::new();
     let mut models = Vec::new();
     for model in raw.iter().take(MAX_MODELS) {
-        let Some(id) = model_id(model).filter(|id| !strip(id).is_empty()) else {
+        let Some(id) = model_id(model).filter(|id| !id.strip().is_empty()) else {
             continue;
         };
         let id = json::text::take(id, 256);
@@ -106,7 +109,7 @@ fn summarize_models(doc: &Value) -> FeedResult<(Value, bool)> {
         ]);
         for key in ["activity", "lane", "servedModel"] {
             if let Some(value) = text(field(model, key), 64) {
-                row.set(key, Value::String(value));
+                row.set(key, Value::string(value));
             }
         }
         for key in ["slotsBusy", "slotsTotal"] {
@@ -134,7 +137,7 @@ fn summarize_gpus(doc: &Value) -> FeedResult<Value> {
         for gpu in raw.iter().take(4).filter(|row| matches!(row, Object(_))) {
             let mut row = Object(Vec::new());
             if let Some(name) = text(field(gpu, "name"), 80) {
-                row.set("name", Value::String(name));
+                row.set("name", Value::string(name));
             }
             for (key, high) in [
                 ("utilizationPercent", 100),
@@ -180,7 +183,7 @@ pub fn summary(doc: &Value, via: &str, now: f64, platform: &str) -> FeedResult<V
         ("via", Value::string(via)),
         (
             "host",
-            Value::String(text(field(doc, "host"), 63).unwrap_or_default()),
+            Value::string(text(field(doc, "host"), 63).unwrap_or_default()),
         ),
         ("health", health(doc).map_or(Null, Value::string)),
         ("observedAt", field(doc, "observedAt").clone()),
@@ -200,7 +203,7 @@ pub fn normalize_platform(value: &Value) -> Option<&'static str> {
 // peer_feed.py: def _feed_failure(platform, host, reason, age=None)
 pub fn feed_failure(platform: &str, host: &str, reason: &str, age: Option<f64>) -> Value {
     let source = Value::object(vec![
-        ("id", Value::String(format!("{platform}:{host}-telemetry"))),
+        ("id", Value::string(format!("{platform}:{host}-telemetry"))),
         ("label", Value::string(host)),
         ("host", Value::string(host)),
         ("platform", Value::string(platform)),
@@ -208,7 +211,7 @@ pub fn feed_failure(platform: &str, host: &str, reason: &str, age: Option<f64>) 
         ("trust", Value::string("unverified")),
         ("reasonCode", Value::string(reason)),
         ("ageSeconds", age.map_or(Null, Float)),
-        ("detail", Value::String(reason.replace('_', " "))),
+        ("detail", Value::string(reason.replace('_', " "))),
     ]);
     Value::object(vec![("feed", Null), ("source", source)])
 }
@@ -240,6 +243,11 @@ pub fn summarize_bytes(
     } else {
         "non_json"
     };
+    bad_report(platform, host, reason)
+}
+
+// peer_feed.py: def summarize_document(doc, via, now, *, platform=None, host=None)
+fn bad_report(platform: Option<&str>, host: Option<&str>, reason: &str) -> Value {
     let expected = platform
         .and_then(|p| normalize_platform(&Value::string(p)))
         .unwrap_or("unknown");
@@ -260,7 +268,10 @@ pub fn summarize_document(
     host: Option<&str>,
 ) -> Value {
     if let Value::String(raw) = doc {
-        return summarize_bytes(raw.as_bytes(), via, now, platform, host);
+        return match raw.as_str() {
+            Some(text) => summarize_bytes(text.as_bytes(), via, now, platform, host),
+            None => bad_report(platform, host, "non_json"),
+        };
     }
     project_document(doc, via, now, platform, host)
 }
@@ -324,7 +335,7 @@ fn project_document(
         let label = if actual == "mac" { "Mac" } else { "Linux" };
         source.set(
             "detail",
-            Value::String(format!(
+            Value::string(format!(
                 "{label} share hint; authenticated transport required"
             )),
         );
@@ -346,7 +357,7 @@ fn project_document(
     let source = Value::object(vec![
         (
             "id",
-            Value::String(format!("{actual}:{reported}-telemetry")),
+            Value::string(format!("{actual}:{reported}-telemetry")),
         ),
         ("label", Value::string(reported)),
         ("host", Value::string(reported)),
@@ -454,18 +465,18 @@ pub fn paired_hosts(
         let source = mutable_field(&mut row, "source");
         source.set("node", Value::string(node));
         source.set("host", Value::string(node));
-        source.set("id", Value::String(format!("{platform}:{node}-telemetry")));
+        source.set("id", Value::string(format!("{platform}:{node}-telemetry")));
         if host == node {
             source.set("label", Value::string(node));
         } else {
-            source.set("label", Value::String(format!("{host} (reported)")));
+            source.set("label", Value::string(format!("{host} (reported)")));
             source.set("reportedHost", Value::string(&host));
         }
         let feed = mutable_field(&mut row, "feed");
         if feed.truthy() {
             feed.set("node", Value::string(node));
             feed.set("host", Value::string(node));
-            feed.set("reportedHost", Value::String(host));
+            feed.set("reportedHost", Value::string(host));
         }
         rows.push(row);
     }
@@ -503,7 +514,7 @@ pub fn attach_diagnostic(target: &mut Value, observation: &Value, candidate_node
                 nodes
                     .into_iter()
                     .take(MAX_PEERS)
-                    .map(Value::String)
+                    .map(Value::string)
                     .collect(),
             ),
         );
@@ -527,7 +538,10 @@ pub fn attach_diagnostic(target: &mut Value, observation: &Value, candidate_node
         Some(text @ Value::String(_)) => std::slice::from_ref(text),
         Some(value) => panic!(
             "{}",
-            presence::slice_error(value, MAX_FEED_DIAGNOSTICS).message
+            presence::slice_error(value, MAX_FEED_DIAGNOSTICS)
+                .message
+                .as_str()
+                .expect("slice error")
         ),
     };
     for item in std::iter::once(&diagnostic).chain(previous.iter().take(MAX_FEED_DIAGNOSTICS)) {
@@ -655,7 +669,7 @@ pub fn merge_feeds(
                 "Peer document could not be attributed: {}",
                 reason.replace('_', " ")
             );
-            mutable_field(&mut missing, "source").set("detail", Value::String(detail));
+            mutable_field(&mut missing, "source").set("detail", Value::string(detail));
         }
         merged.insert(("windows".to_owned(), "windows".to_owned()), missing);
     }

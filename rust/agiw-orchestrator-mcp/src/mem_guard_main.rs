@@ -129,8 +129,8 @@ fn main() -> ExitCode {
         .map(|arg| agiw_orchestrator_mcp::python_str::fsdecode(&arg))
         .collect();
     let command = match argv.as_slice() {
-        [separator, command, ..] if separator == "--" => Some(command.as_str()),
-        _ => argv.first().map(String::as_str),
+        [separator, command, ..] if separator == "--" => command.as_str(),
+        _ => argv.first().and_then(|s| s.as_str()),
     };
     if matches!(command, Some("watch" | "hook")) {
         agiw_posix_sys::record_sigint();
@@ -153,7 +153,7 @@ fn home_dir(value: Option<std::ffi::OsString>) -> PathBuf {
 }
 
 // mem_guard.py: def main(argv=None, ctx=None)
-fn run(argv: &[String]) -> ExitCode {
+fn run(argv: &[agiw_orchestrator_mcp::json::PyStr]) -> ExitCode {
     let home = home_dir(std::env::var_os("HOME"));
     let root = home.join(".local/state/agiw/mem-guard");
     let live = Live {
@@ -178,7 +178,7 @@ fn run(argv: &[String]) -> ExitCode {
         .ok()
         .filter(|s| agiw_orchestrator_mcp::python_str::int_from_str(s).is_some_and(|n| n > 0))
         .or_else(|| agiw_posix_sys::terminal_columns(&io::stdout()).map(|n| n.to_string()));
-    let code = cli::main(argv, ctx, &live, HookStdin(None), columns.as_deref());
+    let code = cli::main_unicode(argv, ctx, &live, HookStdin(None), columns.as_deref());
     ExitCode::from(u8::try_from(code).expect("mem-guard exit code"))
 }
 

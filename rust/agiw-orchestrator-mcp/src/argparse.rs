@@ -1,6 +1,7 @@
+use crate::json::PyStr;
 use crate::py_int::PyInt;
 use crate::python_str::{
-    decimal_value, float_from_str, fs_repr as repr, int_digits, int_from_str, strip,
+    decimal_value, float_from_str, fs_repr as repr, fs_text, int_digits, int_from_str, strip,
 };
 use crate::textwrap;
 use std::collections::BTreeMap;
@@ -9,7 +10,7 @@ use std::collections::BTreeMap;
 pub enum Value {
     None,
     Bool(bool),
-    Str(String),
+    Str(PyStr),
     Int(PyInt),
     Float(f64),
     List(Vec<Value>),
@@ -73,7 +74,7 @@ pub struct ArgumentParser {
 
 pub type Namespace = BTreeMap<String, Value>;
 
-type ActionTuples = Vec<(usize, Vec<String>)>;
+type ActionTuples = Vec<(usize, Vec<PyStr>)>;
 
 impl Value {
     // CPython 3.13, Lib/argparse.py: class Namespace(_AttributeHolder) attribute of bool
@@ -86,6 +87,11 @@ impl Value {
 
     // CPython 3.13, Lib/argparse.py: class Namespace(_AttributeHolder) attribute of str or None
     pub fn as_str(&self) -> Option<&str> {
+        self.as_pystr().and_then(PyStr::as_str)
+    }
+
+    // CPython 3.13, Lib/argparse.py: class Namespace(_AttributeHolder) attribute of str or None
+    pub fn as_pystr(&self) -> Option<&PyStr> {
         match self {
             Value::None => None,
             Value::Str(value) => Some(value),
@@ -136,7 +142,7 @@ pub enum Parsed {
 
 struct ParseState<'a> {
     namespace: &'a mut Namespace,
-    unrecognized: Vec<String>,
+    unrecognized: Vec<PyStr>,
     seen: Vec<usize>,
     positionals: Vec<usize>,
     columns: i128,
@@ -152,7 +158,7 @@ struct OptionTuple {
     action: Option<usize>,
     option_string: String,
     sep: Option<String>,
-    explicit_arg: Option<String>,
+    explicit_arg: Option<PyStr>,
 }
 
 // CPython 3.13, Lib/argparse.py: def _get_action_name(argument)
@@ -637,23 +643,30 @@ impl ArgumentParser {
     }
 
     // CPython 3.13, Lib/argparse.py: def _get_option_tuples(self, option_string)
-    fn option_tuples(&self, arg: &str) -> Vec<OptionTuple> {
-        let chars: Vec<char> = arg.chars().collect();
-        let (option_prefix, sep, explicit_arg) = match arg.split_once('=') {
-            Some((prefix, rest)) => (prefix, Some("=".to_string()), Some(rest.to_string())),
-            None => (arg, None, None),
+    fn option_tuples(&self, arg: &PyStr, equal: Option<usize>) -> Vec<OptionTuple> {
+        let (option_prefix, sep, explicit_arg) = match equal {
+            Some(at) => (
+                arg.slice(0, at),
+                Some("=".to_string()),
+                Some(arg.slice(at + 1, arg.len())),
+            ),
+            None => (arg.clone(), None, None),
         };
+        let short = arg.slice(0, 2);
         let mut result = Vec::new();
         for (index, action) in self.actions.iter().enumerate() {
             for option_string in &action.option_strings {
-                if chars[1] != '-' && option_string.chars().eq(chars[..2].iter().copied()) {
+                if short != "--" && short == *option_string {
                     result.push(OptionTuple {
                         action: Some(index),
                         option_string: option_string.clone(),
                         sep: Some(String::new()),
-                        explicit_arg: Some(chars[2..].iter().collect()),
+                        explicit_arg: Some(arg.slice(2, arg.len())),
                     });
-                } else if option_string.starts_with(option_prefix) {
+                } else if option_prefix
+                    .as_str()
+                    .is_some_and(|prefix| option_string.starts_with(prefix))
+                {
                     result.push(OptionTuple {
                         action: Some(index),
                         option_string: option_string.clone(),
@@ -667,48 +680,50 @@ impl ArgumentParser {
     }
 
     // CPython 3.13, Lib/argparse.py: def _parse_optional(self, arg_string)
-    fn parse_optional(&self, arg: &str) -> Option<Vec<OptionTuple>> {
-        if !arg.starts_with('-') {
+    fn parse_optional(&self, arg: &PyStr) -> Option<Vec<OptionTuple>> {
+        if !arg.starts_with("-") {
             return None;
         }
-        if let Some(action) = self.option_string_action(arg) {
+        if let Some(action) = arg.as_str().and_then(|s| self.option_string_action(s)) {
             return Some(vec![OptionTuple {
                 action: Some(action),
-                option_string: arg.to_string(),
+                option_string: arg.as_str().expect("known option").to_owned(),
                 sep: None,
                 explicit_arg: None,
             }]);
         }
-        if arg.chars().count() == 1 {
+        if arg.len() == 1 {
             return None;
         }
-        if let Some((option_string, explicit_arg)) = arg.split_once('=') {
-            if let Some(action) = self.option_string_action(option_string) {
+        let equal = arg.codepoints().position(|c| c == u32::from('='));
+        if let Some(at) = equal {
+            let option = arg.slice(0, at);
+            if let Some(action) = option.as_str().and_then(|s| self.option_string_action(s)) {
                 return Some(vec![OptionTuple {
                     action: Some(action),
-                    option_string: option_string.to_string(),
+                    option_string: option.into_string().expect("known option"),
                     sep: Some("=".to_string()),
-                    explicit_arg: Some(explicit_arg.to_string()),
+                    explicit_arg: Some(arg.slice(at + 1, arg.len())),
                 }]);
             }
         }
-        let tuples = self.option_tuples(arg);
+        let tuples = self.option_tuples(arg, equal);
         if !tuples.is_empty() {
             return Some(tuples);
         }
-        if looks_like_negative_number(arg) || arg.contains(' ') {
+        if arg.as_str().is_some_and(looks_like_negative_number) || arg.contains(" ") {
             return None;
         }
         Some(vec![OptionTuple {
             action: None,
-            option_string: arg.to_string(),
+            option_string: fs_text(arg, None),
             sep: None,
             explicit_arg: None,
         }])
     }
 
     // CPython 3.13, Lib/argparse.py: def _get_value(self, action, arg_string)
-    fn get_value(action: &Action, arg_string: &str) -> Result<Value, Failure> {
+    fn get_value(action: &Action, arg_string: &PyStr) -> Result<Value, Failure> {
         let invalid = |type_name: &str| {
             Failure::Argument(format!(
                 "argument {}: invalid {type_name} value: {}",
@@ -717,32 +732,37 @@ impl ArgumentParser {
             ))
         };
         let value = match action.type_func {
-            Type::Str => Value::Str(arg_string.to_string()),
+            Type::Str => Value::Str(arg_string.clone()),
             Type::Port => {
+                let text = arg_string.as_str().ok_or_else(|| invalid("parse_port"))?;
                 let port =
-                    crate::server::cli::parse_port(arg_string).map_err(|error| {
-                        match error.class {
-                            "ValueError" => invalid("parse_port"),
-                            "ArgumentTypeError" => Failure::Argument(format!(
-                                "argument {}: {}",
-                                action_name(action),
-                                error.message
-                            )),
-                            other => panic!("unexpected port error {other}"),
-                        }
+                    crate::server::cli::parse_port(text).map_err(|error| match error.class {
+                        "ValueError" => invalid("parse_port"),
+                        "ArgumentTypeError" => Failure::Argument(format!(
+                            "argument {}: {}",
+                            action_name(action),
+                            error.message
+                        )),
+                        other => panic!("unexpected port error {other}"),
                     })?;
                 Value::Int(PyInt::from_i128(i128::from(port)))
             }
             Type::Int => {
-                let (negative, digits) = int_digits(arg_string).ok_or_else(|| invalid("int"))?;
+                let (negative, digits) = arg_string
+                    .as_str()
+                    .and_then(int_digits)
+                    .ok_or_else(|| invalid("int"))?;
                 Value::Int(PyInt::from_digits(negative, &digits))
             }
-            Type::Float => {
-                Value::Float(float_from_str(arg_string).ok_or_else(|| invalid("float"))?)
-            }
+            Type::Float => Value::Float(
+                arg_string
+                    .as_str()
+                    .and_then(float_from_str)
+                    .ok_or_else(|| invalid("float"))?,
+            ),
         };
         if let (Some(choices), Value::Str(text)) = (&action.choices, &value) {
-            if !choices.contains(text) {
+            if !choices.iter().any(|choice| text == choice) {
                 return Err(Self::invalid_choice(action, text, choices));
             }
         }
@@ -750,8 +770,8 @@ impl ArgumentParser {
     }
 
     // CPython 3.13, Lib/argparse.py: def _check_value(self, action, value)
-    fn invalid_choice(action: &Action, value: &str, choices: &[String]) -> Failure {
-        let listed: Vec<String> = choices.iter().map(|choice| repr(choice)).collect();
+    fn invalid_choice(action: &Action, value: &PyStr, choices: &[String]) -> Failure {
+        let listed: Vec<String> = choices.iter().map(repr).collect();
         Failure::Argument(format!(
             "argument {}: invalid choice: {} (choose from {})",
             action_name(action),
@@ -764,7 +784,7 @@ impl ArgumentParser {
     fn take_action(
         &self,
         index: usize,
-        argument_strings: &[String],
+        argument_strings: &[PyStr],
         state: &mut ParseState,
     ) -> Result<(), Failure> {
         let action = &self.actions[index];
@@ -842,17 +862,17 @@ impl ArgumentParser {
     // CPython 3.13, Lib/argparse.py: def consume_optional(start_index)
     fn consume_optional(
         &self,
-        arg_strings: &[String],
+        arg_strings: &[PyStr],
         pattern: &[u8],
         start_index: usize,
         tuples: &[OptionTuple],
-        extras: &mut Vec<String>,
+        extras: &mut Vec<PyStr>,
     ) -> Result<(usize, ActionTuples), Failure> {
         if tuples.len() > 1 {
             let matches: Vec<&str> = tuples.iter().map(|t| t.option_string.as_str()).collect();
             return Err(Failure::Argument(format!(
                 "ambiguous option: {} could match {}",
-                arg_strings[start_index],
+                fs_text(&arg_strings[start_index], None),
                 matches.join(", ")
             )));
         }
@@ -866,7 +886,7 @@ impl ArgumentParser {
             extras.push(arg_strings[start_index].clone());
             return Ok((start_index + 1, Vec::new()));
         };
-        let ignored = |action: usize, explicit: &str| {
+        let ignored = |action: usize, explicit: &PyStr| {
             Failure::Argument(format!(
                 "argument {}: ignored explicit argument {}",
                 action_name(&self.actions[action]),
@@ -881,30 +901,34 @@ impl ArgumentParser {
                     let second = option_string.chars().nth(1).expect("option string");
                     if !takes_value && second != '-' && !explicit.is_empty() {
                         if sep.as_deref().is_some_and(|s| !s.is_empty())
-                            || explicit.starts_with('-')
+                            || explicit.starts_with("-")
                         {
                             return Err(ignored(action, &explicit));
                         }
                         action_tuples.push((action, Vec::new()));
-                        let first = explicit.chars().next().expect("explicit argument");
+                        let first = explicit.slice(0, 1);
+                        let Some(first) = first.as_str() else {
+                            extras.push(PyStr::from("-") + &explicit);
+                            return Ok((start_index + 1, action_tuples));
+                        };
                         option_string = format!("-{first}");
-                        let rest = &explicit[first.len_utf8()..];
+                        let rest = explicit.slice(1, explicit.len());
                         match self.option_string_action(&option_string) {
                             Some(next) => {
                                 action = next;
                                 if rest.is_empty() {
                                     sep = None;
                                     explicit_arg = None;
-                                } else if let Some(after) = rest.strip_prefix('=') {
+                                } else if rest.starts_with("=") {
                                     sep = Some("=".to_string());
-                                    explicit_arg = Some(after.to_string());
+                                    explicit_arg = Some(rest.slice(1, rest.len()));
                                 } else {
                                     sep = Some(String::new());
-                                    explicit_arg = Some(rest.to_string());
+                                    explicit_arg = Some(rest);
                                 }
                             }
                             None => {
-                                extras.push(format!("-{explicit}"));
+                                extras.push(PyStr::from("-") + &explicit);
                                 return Ok((start_index + 1, action_tuples));
                             }
                         }
@@ -948,7 +972,7 @@ impl ArgumentParser {
     // CPython 3.13, Lib/argparse.py: def consume_positionals(start_index)
     fn consume_positionals(
         &self,
-        arg_strings: &[String],
+        arg_strings: &[PyStr],
         pattern: &[u8],
         start_index: usize,
         state: &mut ParseState,
@@ -993,9 +1017,9 @@ impl ArgumentParser {
     // CPython 3.13, Lib/argparse.py: def _parse_known_args(self, arg_strings, namespace, intermixed)
     fn parse_known(
         &self,
-        arg_strings: &[String],
+        arg_strings: &[PyStr],
         state: &mut ParseState,
-    ) -> Result<Vec<String>, Failure> {
+    ) -> Result<Vec<PyStr>, Failure> {
         let mut option_string_indices: Vec<Option<Vec<OptionTuple>>> = Vec::new();
         let mut pattern: Vec<u8> = Vec::new();
         let mut separated = false;
@@ -1013,7 +1037,7 @@ impl ArgumentParser {
                 option_string_indices.push(tuples);
             }
         }
-        let mut extras: Vec<String> = Vec::new();
+        let mut extras: Vec<PyStr> = Vec::new();
         let mut start_index = 0;
         let max_option_string_index = option_string_indices.iter().rposition(Option::is_some);
         while max_option_string_index.is_some_and(|max| start_index <= max) {
@@ -1057,9 +1081,9 @@ impl ArgumentParser {
     // CPython 3.13, Lib/argparse.py: def parse_known_args(self, args=None, namespace=None)
     fn parse_known_args(
         &self,
-        arg_strings: &[String],
+        arg_strings: &[PyStr],
         columns: i128,
-    ) -> Result<(Namespace, Vec<String>), Parsed> {
+    ) -> Result<(Namespace, Vec<PyStr>), Parsed> {
         let mut namespace: Namespace = self
             .actions
             .iter()
@@ -1088,10 +1112,19 @@ impl ArgumentParser {
 
     // CPython 3.13, Lib/argparse.py: def parse_args(self, args=None, namespace=None)
     pub fn parse_args(&self, arg_strings: &[String], columns: Option<&str>) -> Parsed {
+        let args = arg_strings.iter().map(PyStr::from).collect::<Vec<_>>();
+        self.parse_py_args(&args, columns)
+    }
+
+    // CPython 3.13, Lib/argparse.py: def parse_args(self, args=None, namespace=None)
+    pub fn parse_py_args(&self, arg_strings: &[PyStr], columns: Option<&str>) -> Parsed {
         let columns = terminal_columns(columns);
         match self.parse_known_args(arg_strings, columns) {
             Ok((_, extras)) if !extras.is_empty() => self.error(
-                &format!("unrecognized arguments: {}", extras.join(" ")),
+                &format!(
+                    "unrecognized arguments: {}",
+                    fs_text(&PyStr::join(&extras, " "), None)
+                ),
                 columns,
             ),
             Ok((namespace, _)) => Parsed::Namespace(namespace),

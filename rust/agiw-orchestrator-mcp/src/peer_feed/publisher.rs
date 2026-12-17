@@ -267,7 +267,7 @@ fn errno_name(number: i32) -> &'static str {
 }
 
 // peer_feed.py: def _failure(exc)
-pub fn failure(exc: &FeedError) -> (&'static str, String) {
+pub fn failure(exc: &FeedError) -> (&'static str, PyStr) {
     if refused_folder(exc) {
         return (
             "error",
@@ -280,16 +280,17 @@ pub fn failure(exc: &FeedError) -> (&'static str, String) {
             "SharedChami or its llm-lab/status folder is missing (share not mounted)".into(),
         ),
         "InventoryUnknown" => {
-            let cause = if INVENTORY_CAUSES.contains(&exc.message.as_str()) {
-                &exc.message
-            } else {
-                "Mac model inventory unknown"
-            };
+            let cause = exc
+                .message
+                .as_str()
+                .filter(|s| INVENTORY_CAUSES.contains(s))
+                .unwrap_or("Mac model inventory unknown");
             (
                 "unavailable",
                 format!(
                     "{cause}, so no model count is published; the last file ages out after 30 s"
-                ),
+                )
+                .into(),
             )
         }
         "OSError"
@@ -311,7 +312,8 @@ pub fn failure(exc: &FeedError) -> (&'static str, String) {
             format!(
                 "share write failed ({})",
                 errno_name(exc.errno.unwrap_or(0))
-            ),
+            )
+            .into(),
         ),
         "ValueError"
         | "ShareRefused"
@@ -321,9 +323,9 @@ pub fn failure(exc: &FeedError) -> (&'static str, String) {
         | "UnicodeEncodeError"
         | "UnicodeTranslateError" => (
             "error",
-            format!("presence refused: {}", json::text::take(&exc.message, 120)),
+            PyStr::from("presence refused: ") + &json::text::take(&exc.message, 120),
         ),
-        name => ("error", format!("presence write failed ({name})")),
+        name => ("error", format!("presence write failed ({name})").into()),
     }
 }
 
@@ -339,7 +341,7 @@ pub fn link_failure_source(exc: &FeedError) -> Value {
         ("label", Value::string("AGIW peer link (LAN)")),
         ("state",Value::string("error")),
         ("ageSeconds",Value::Null),
-        ("detail",Value::String(format!("LAN peer link not started ({kind}); the observer and the share presence keep running. Check the peer-link state folder, then restart the monitor"))),
+        ("detail",Value::string(format!("LAN peer link not started ({kind}); the observer and the share presence keep running. Check the peer-link state folder, then restart the monitor"))),
     ])
 }
 
@@ -380,7 +382,7 @@ struct State {
     busy_since: Option<f64>,
     next_due: f64,
     last_ok: Option<f64>,
-    failure: Option<(&'static str, String)>,
+    failure: Option<(&'static str, PyStr)>,
     started: bool,
     closed: bool,
     link_source: Option<Value>,
@@ -585,12 +587,14 @@ impl PresencePublisher {
             .busy_since
             .filter(|busy| now - busy > options.deadline)
         {
-            ("unavailable",Value::Null,format!("Stuck: the write of {target} has not finished in {} s (PC asleep or share dropped); no new write is queued behind it",(now-busy).trunc() as i128))
+            ("unavailable",Value::Null,format!("Stuck: the write of {target} has not finished in {} s (PC asleep or share dropped); no new write is queued behind it",(now-busy).trunc() as i128).into())
         } else if let Some((status, why)) = &state.failure {
             (
                 *status,
                 Value::Null,
-                format!("Not written: {why}; any earlier {target} is left as it was"),
+                PyStr::from("Not written: ")
+                    + why
+                    + format!("; any earlier {target} is left as it was").as_str(),
             )
         } else if let Some(last_ok) = state.last_ok {
             let suffix = if options.enabled_by.is_empty() {
@@ -598,12 +602,12 @@ impl PresencePublisher {
             } else {
                 format!("; on by {}", options.enabled_by)
             };
-            ("live",Value::Float(rounded((now-last_ok).max(0.0))),format!("Writes {target} every {} s for AGIW peers (platform {SHARE_PLATFORM}, unsigned share file){suffix}",interval_label(options.interval)))
+            ("live",Value::Float(rounded((now-last_ok).max(0.0))),format!("Writes {target} every {} s for AGIW peers (platform {SHARE_PLATFORM}, unsigned share file){suffix}",interval_label(options.interval)).into())
         } else {
             (
                 "unavailable",
                 Value::Null,
-                format!("First write of {target} pending"),
+                format!("First write of {target} pending").into(),
             )
         };
         rows.push(Value::object(vec![

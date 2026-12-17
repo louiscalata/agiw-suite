@@ -50,7 +50,7 @@ fn passwd_home_matches_python() {
             Ok(text) => {
                 let encoded = fsencode(&text).unwrap();
                 vec![
-                    Value::String(text),
+                    Value::string(text),
                     bytes(encoded.as_encoded_bytes()),
                     Value::Null,
                     Value::Null,

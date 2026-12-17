@@ -94,7 +94,7 @@ fn process_home_redaction() {
             };
             let text = format!("{home}/{suffix} {home}/manager/{suffix}");
             cases.push(("status", "home_status", snapshot(&text, true, 30)));
-            cases.push(("peers", "home_error", V::String(text)));
+            cases.push(("peers", "home_error", V::string(text)));
         }
         cases
     });
@@ -183,7 +183,7 @@ fn run_main_fixture(case: V) {
     let argv: Vec<_> = args
         .iter()
         .map(|v| match v {
-            V::String(s) => s.clone(),
+            V::String(s) => s.as_str().unwrap().to_owned(),
             _ => panic!("expected argument"),
         })
         .collect();
@@ -191,11 +191,11 @@ fn run_main_fixture(case: V) {
     if scenario.starts_with("home_") {
         home.push("manager");
     }
-    let ctx = context(&home, kind, width);
+    let ctx = context(&home, kind.as_str().unwrap(), width.as_str().unwrap());
     let mut trace = MainTrace {
         io: Fixture {
             home: &home,
-            scenario,
+            scenario: scenario.as_str().unwrap(),
             doc: doc.clone(),
             calls: Default::default(),
         },

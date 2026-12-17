@@ -257,11 +257,7 @@ impl NonceCache {
 
 // peer_link.py: def read_hello(data)
 fn text<'a>(doc: &'a Value, key: &str) -> Option<&'a str> {
-    if let Value::String(s) = field(doc, key) {
-        Some(s)
-    } else {
-        None
-    }
+    field(doc, key).as_str()
 }
 
 // peer_link.py: def read_hello(data)
@@ -291,12 +287,18 @@ fn rounded(now: f64) -> Value {
 }
 
 // peer_link.py: def make_hello(node, host, name, port, now)
-pub fn make_hello(node: &str, host: &str, name: &str, port: i64, now: f64) -> Vec<u8> {
+pub fn make_hello(
+    node: &str,
+    host: &str,
+    name: impl Into<json::PyStr>,
+    port: i64,
+    now: f64,
+) -> Vec<u8> {
     canonical(&Value::object(vec![
         ("p", Value::string(PROTOCOL)),
         ("node", Value::string(node)),
         ("host", Value::string(host)),
-        ("name", Value::String(json::text::take(name, 64))),
+        ("name", Value::String(json::text::take(&name.into(), 64))),
         ("port", Value::integer(port.into())),
         ("ts", rounded(now)),
     ]))

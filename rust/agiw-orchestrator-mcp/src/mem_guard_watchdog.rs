@@ -1,6 +1,6 @@
-use crate::json::Value;
+use crate::json::{PyStr, Value};
 use crate::mem_guard::list;
-use crate::mem_guard_common::{number, py_str};
+use crate::mem_guard_common::{number, py_unicode};
 use crate::mem_guard_consumers::{describe_consumer, suggestions};
 use crate::mem_guard_policy::{cfg, classify_with_config, setting};
 use crate::mem_guard_registry::valid_pid;
@@ -15,12 +15,12 @@ pub enum Resume {
 pub struct Watchdog {
     cfg: Value,
     pub level: Option<&'static str>,
-    pub reasons: Vec<String>,
+    pub reasons: Vec<PyStr>,
     critical_since: Option<f64>,
     calm_since: Option<f64>,
     last_notice: HashMap<&'static str, f64>,
     critical_episode: bool,
-    pub exempt: BTreeSet<(i128, String)>,
+    pub exempt: BTreeSet<(i128, PyStr)>,
     last_pause_try: Option<f64>,
     last_resume_try: Option<f64>,
 }
@@ -42,37 +42,37 @@ pub fn job_summary(job: &Value) -> Value {
 }
 
 // mem_guard.py: def _body(self, level, reasons, state)
-pub fn body(level: &str, reasons: &[String], state: &Value) -> String {
+pub fn body(level: &str, reasons: &[PyStr], state: &Value) -> PyStr {
     body_with_consumers(level, reasons, state, list(state, "consumers"))
 }
 
 // mem_guard.py: def _body(self, level, reasons, state)
 fn body_with_consumers(
     level: &str,
-    reasons: &[String],
+    reasons: &[PyStr],
     state: &Value,
     consumers: &[Value],
-) -> String {
-    let mut text = format!("Memory is {level}");
+) -> PyStr {
+    let mut text = PyStr::from(format!("Memory is {level}"));
     if let Some(reason) = reasons.first() {
         text.push_str(": ");
-        text.push_str(reason);
+        text.append(reason);
     }
     text.push('.');
     if !consumers.is_empty() {
         text.push_str(" Top: ");
-        text.push_str(
+        text.append(&PyStr::join(
             &consumers
                 .iter()
                 .take(2)
                 .map(describe_consumer)
-                .collect::<Vec<_>>()
-                .join(", "),
-        );
+                .collect::<Vec<_>>(),
+            ", ",
+        ));
         text.push('.');
     }
     let tip = match list(state, "suggestions").first() {
-        Some(tip) => Some(py_str(Some(tip))),
+        Some(tip) => Some(py_unicode(Some(tip))),
         None => suggestions(
             consumers,
             Some(list(state, "models")),
@@ -81,22 +81,23 @@ fn body_with_consumers(
             false,
         )
         .into_iter()
-        .next(),
+        .next()
+        .map(PyStr::from),
     };
     if let Some(tip) = tip {
         text.push(' ');
-        text.push_str(&tip);
+        text.append(&tip);
         text.push('.');
     }
     text
 }
 
 // mem_guard.py: def _notifications(self, level, previous, reasons, state, now, events)
-fn notice(level: &str, body: String) -> Value {
+fn notice(level: &str, body: PyStr) -> Value {
     Value::object(vec![
         ("type", Value::string("notify")),
         ("level", Value::string(level)),
-        ("body", Value::String(body)),
+        ("body", Value::string(body)),
     ])
 }
 
@@ -131,7 +132,7 @@ impl Watchdog {
     }
 
     // mem_guard.py: def tick(self, state=None)
-    fn transition(&self, state: &Value, events: &mut Vec<Value>) -> (&'static str, Vec<String>) {
+    fn transition(&self, state: &Value, events: &mut Vec<Value>) -> (&'static str, Vec<PyStr>) {
         let (level, reasons) = classify_with_config(state, &self.cfg, None);
         let previous = self.level;
         if previous != Some(level) {
@@ -141,7 +142,7 @@ impl Watchdog {
                 ("to", Value::string(level)),
                 (
                     "reasons",
-                    Value::Array(reasons.iter().take(4).cloned().map(Value::String).collect()),
+                    Value::Array(reasons.iter().take(4).map(Value::string).collect()),
                 ),
             ]));
         }
@@ -153,7 +154,7 @@ impl Watchdog {
         &mut self,
         now: f64,
         state: &Value,
-        (level, reasons): (&'static str, Vec<String>),
+        (level, reasons): (&'static str, Vec<PyStr>),
         events: &mut Vec<Value>,
         fallback: impl FnOnce() -> Vec<Value>,
     ) {
@@ -300,13 +301,13 @@ impl Watchdog {
                 paused
                     .iter()
                     .filter(|job| overdue.contains(&job_pid(job)))
-                    .map(|job| (job_pid(job), py_str(job.get("startTime")))),
+                    .map(|job| (job_pid(job), py_unicode(job.get("startTime")))),
             );
             let count = resumed.len();
             let plural = if count == 1 { "" } else { "s" };
             let minutes = setting(&self.cfg, "max_pause_seconds") / 60.0;
             let level = self.level.expect("sampled level");
-            events.push(notice(level,format!("{count} paused job{plural} resumed after the {minutes:.0}-minute limit; memory is still {level}.")));
+            events.push(notice(level,format!("{count} paused job{plural} resumed after the {minutes:.0}-minute limit; memory is still {level}.").into()));
         }
         events
     }
@@ -362,7 +363,7 @@ impl LiveWatchdog {
         if let (Some(notifier), true, Some(Value::String(body))) =
             (self.notifier, self.notifications, event.get("body"))
         {
-            notifier("AGIW memory", body);
+            notifier("AGIW memory", &crate::python_str::fs_text(body, Some(' ')));
         }
     }
 
@@ -458,7 +459,7 @@ impl LiveWatchdog {
                 .core
                 .exempt
                 .iter()
-                .map(|(pid, start)| (Value::integer(*pid), Value::String(start.clone())))
+                .map(|(pid, start)| (Value::integer(*pid), Value::string(start.clone())))
                 .collect();
             let jobs = self
                 .registry

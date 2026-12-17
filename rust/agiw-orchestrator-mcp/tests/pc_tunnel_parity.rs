@@ -182,11 +182,11 @@ fn candidate(rng: &mut XorShift64Star) -> Value {
         4 => Value::Array(Vec::new()),
         5 => Value::integer(*rng.choice(&[-1, 0, 1, 65535, 65536])),
         6 => Value::integer(rng.below(70000) as i128),
-        7 => Value::String(format!("/{}", soup(rng, 7))),
+        7 => Value::string(format!("/{}", soup(rng, 7))),
         8 => Value::string(rng.choice(&[
             "", "ok", "_", ".", "-", "::", "u:s:e:r", "1", "bad\n", "a\0",
         ])),
-        _ => Value::String(soup(rng, 5)),
+        _ => Value::string(soup(rng, 5)),
     }
 }
 
@@ -250,8 +250,8 @@ fn validators_and_partial_updates_match_python() {
         Value::string("/\r"),
         Value::string("/a\nb"),
         Value::string("/a\0b"),
-        Value::String(format!("/{}", "🌕".repeat(399))),
-        Value::String(format!("/{}", "é".repeat(400))),
+        Value::string(format!("/{}", "🌕".repeat(399))),
+        Value::string(format!("/{}", "é".repeat(400))),
         Value::Array(vec![]),
         Value::Array(vec![Value::Null]),
         Value::Array(vec![Value::Object(vec![])]),
@@ -268,14 +268,14 @@ fn validators_and_partial_updates_match_python() {
     for len in [0, 1, 62, 63, 64, 65, 253, 254] {
         for key in ["user", "host", "identityFile", "extra"] {
             let mut config = fixture(vec![row.clone()]);
-            config.set(key, Value::String("a".repeat(len)));
+            config.set(key, Value::string("a".repeat(len)));
             validate(&mut cases, config);
         }
         for key in ["name", "id"] {
             let mut item = row.clone();
             item.set(
                 key,
-                Value::String(
+                Value::string(
                     if key == "id" {
                         ":".repeat(80)
                     } else {
@@ -331,7 +331,7 @@ fn paths_match_python() {
                 Value::Bool(home),
                 Value::Bool(exists),
             ],
-            file.map_or(Value::Null, Value::String),
+            file.map_or(Value::Null, Value::string),
         );
     }
     let empty = Value::Object(vec![]);
@@ -496,8 +496,8 @@ fn non_utf8_absolute_identity_is_refused() {
 }
 
 // pc_tunnel.py: def ssh_command(config)
-fn strings(args: &[String]) -> Value {
-    Value::Array(args.iter().cloned().map(Value::String).collect())
+fn strings(args: &[json::PyStr]) -> Value {
+    Value::Array(args.iter().cloned().map(Value::string).collect())
 }
 
 // pc_tunnel.py: def targets(config, accepts)
@@ -521,11 +521,11 @@ fn config_case(cases: &mut Cases, raw: Option<&[u8]>, env: Value, mask: usize) {
         targets,
         Value::Array(calls),
         Value::integer(i128::from(output.is_some())),
-        Value::String(output.map_or_else(String::new, |s| format!("{s}\n"))),
+        Value::string(output.map_or_else(String::new, |s| format!("{s}\n"))),
         Value::Array(probes),
     ]);
     let hex = raw.map_or(Value::Null, |bytes| {
-        Value::String(bytes.iter().map(|b| format!("{b:02x}")).collect())
+        Value::string(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
     });
     cases.add(
         "config",
@@ -561,6 +561,7 @@ fn config_commands_and_listeners_match_python() {
             r#"{"user":"ok","identityFile":"relative"}"#,
             r#"{"user":"ok","unknown":0}"#,
             r#"{"forwards":[{"name":"n","localPort":1,"remotePort":2}]}"#,
+            r#"{"user":"ok","host":"pc","identityFile":"/a\udcff","forwards":[{"name":"n","localPort":1,"remotePort":2}]}"#,
         ] {
             config_case(&mut cases, Some(raw.as_bytes()), env.clone(), 0);
         }
@@ -668,7 +669,7 @@ fn supervisor_matches_python() {
     stop.stop();
     assert!(stop.wait(Duration::from_secs(1)));
     assert_eq!(
-        tunnel::supervise(&valid, &stop).get("state"),
+        tunnel::supervise(&valid, &stop).unwrap().get("state"),
         Some(&Value::string("stopped"))
     );
     for index in 0..count + 10 {
@@ -734,4 +735,100 @@ fn supervisor_matches_python() {
         );
     }
     cases.compare();
+}
+
+#[test]
+// pc_tunnel.py: def ssh_command(config)
+fn surrogate_arguments() {
+    let (mut rng, count) = corpus();
+    let mut cases = Cases::default();
+    for _ in 0..count + 1 {
+        let mut name = json::PyStr::from("fixture");
+        name.push_codepoint(0xd800 + rng.below(2048) as u32);
+        let mut row = forward("test", 10001, 10002);
+        row.set("name", Value::string(&name));
+        row.set("id", Value::string(&name));
+        let mut config = fixture(vec![row]);
+        config.set("user", Value::string(&name));
+        config.set("host", Value::string(&name));
+        let argv = tunnel::ssh_command(&config).unwrap();
+        let (status, targets) = tunnel::targets(&config, |_| true);
+        cases.add(
+            "command",
+            vec![config],
+            Value::Array(vec![strings(&argv), status, targets]),
+        );
+    }
+    leaf_oracle::compare(
+        include_str!("pc_tunnel_arguments.pyfragment"),
+        &cases.input,
+        cases.answers,
+    );
+}
+
+#[test]
+// pc_tunnel.py: def supervise(config, stop, spawn=subprocess.Popen, pause=2.0)
+fn supervisor_argument_encoding_matches_python() {
+    python_version::require_python();
+    let (mut rng, count) = corpus();
+    let mut cases = Cases::default();
+    let keys = ["identityFile", "host", "user", "localPort", "remotePort"];
+    for index in 0..count + 10 {
+        let key = keys[index % keys.len()];
+        let mut value = json::PyStr::from("/fixture/🦀");
+        value.push_codepoint(match index {
+            0..5 => 0xd800,
+            5..10 => 0xdc80,
+            _ => 0xd800 + rng.below(2048) as u32,
+        });
+        let mut row = forward("fixture", 20001, 30001);
+        let is_port = key.ends_with("Port");
+        if is_port {
+            row.set(key, Value::string(&value));
+        }
+        let mut config = fixture(vec![row]);
+        if !is_port {
+            config.set(key, Value::string(&value));
+        }
+        for stopped in [true, false] {
+            let stop = tunnel::Stop::default();
+            if stopped {
+                stop.stop();
+            }
+            let log = RefCell::new(Vec::new());
+            let result = tunnel::supervise_os_with(&config, &stop, |argv| {
+                let encoded = argv.iter().map(|arg| {
+                    Value::string(
+                        arg.as_bytes()
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>(),
+                    )
+                });
+                log.borrow_mut().push(Value::Array(encoded.collect()));
+                stop.stop();
+                Proc {
+                    log: &log,
+                    remaining: 0,
+                    expires: false,
+                }
+            });
+            let outcome = match result {
+                Ok(status) => status,
+                Err((code, message)) => {
+                    Value::Array(vec![Value::string(code), Value::string(message)])
+                }
+            };
+            cases.add(
+                "supervise",
+                vec![config.clone(), Value::Bool(stopped)],
+                Value::Array(vec![outcome, Value::Array(log.into_inner())]),
+            );
+        }
+    }
+    leaf_oracle::compare(
+        include_str!("pc_tunnel_arguments.pyfragment"),
+        &cases.input,
+        cases.answers,
+    );
 }

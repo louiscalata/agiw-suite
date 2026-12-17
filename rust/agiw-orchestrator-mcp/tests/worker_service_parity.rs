@@ -76,14 +76,14 @@ impl Case<'_> {
                 "worker_id" => V::string(worker::worker_id_of(checkout::root(), args)?),
                 "render" | "fallback_render" => {
                     let (worker, data) = service.render_plist(args)?;
-                    V::Array(vec![V::String(worker), hex(&data)])
+                    V::Array(vec![V::string(worker), hex(&data)])
                 }
-                "mac_path" => V::String(worker::mac_path(self.node)?),
-                "minimal_path" => V::String(worker::minimal_path(
+                "mac_path" => V::string(worker::mac_path(self.node)?),
+                "minimal_path" => V::string(worker::minimal_path(
                     &args.iter().map(String::as_str).collect::<Vec<_>>(),
                 )),
                 "plist_path" => {
-                    V::String(worker::plist_path(&args[0], &home)?.display().to_string())
+                    V::string(worker::plist_path(&args[0], &home)?.display().to_string())
                 }
                 "resolve" | "fallback" | "fallback_resolve" => {
                     let (node, git) = worker::resolve_tools(&service, |_| None)?;
@@ -91,7 +91,7 @@ impl Case<'_> {
                 }
                 "install" => {
                     let (path, cmd) = service.install(args, self.load, &mut io)?;
-                    V::Array(vec![V::String(path.display().to_string()), strings(&cmd)])
+                    V::Array(vec![V::string(path.display().to_string()), strings(&cmd)])
                 }
                 "main" => {
                     let exit = worker::main(
@@ -106,7 +106,7 @@ impl Case<'_> {
                     if exit.system_exit {
                         V::Array(vec![
                             V::string("SYSTEMEXIT"),
-                            V::String(exit.code.to_string()),
+                            V::string(exit.code.to_string()),
                         ])
                     } else {
                         V::integer(exit.code.into())
@@ -125,8 +125,8 @@ impl Case<'_> {
             V::Array(io.calls),
             definition.as_deref().map_or(V::Null, written),
             V::Bool(home.join("Library/Logs/agiw").is_dir()),
-            V::String(stdout),
-            V::String(stderr),
+            V::string(stdout),
+            V::string(stderr),
         ]);
         assert_eq!(result, expected, "{input:?}");
         if home.exists() {

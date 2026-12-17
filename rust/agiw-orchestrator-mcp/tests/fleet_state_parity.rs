@@ -40,7 +40,7 @@ impl Cases {
         let answer = result.unwrap_or_else(|error| {
             Value::object(vec![
                 ("raised", Value::string(error.code)),
-                ("message", Value::String(error.message)),
+                ("message", Value::string(error.message)),
             ])
         });
         self.answers
@@ -93,8 +93,8 @@ const EPOCH: &str = "1970-01-01T00:00:00Z";
 fn timestamp(rng: &mut XorShift64Star) -> Value {
     match rng.below(12) {
         0 => Null,
-        1 => Value::String(soup(rng, 5)),
-        2 => Value::String(format!(
+        1 => Value::string(soup(rng, 5)),
+        2 => Value::string(format!(
             "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:09}{}",
             rng.below(10000),
             rng.below(14),
@@ -105,7 +105,7 @@ fn timestamp(rng: &mut XorShift64Star) -> Value {
             rng.below(1_000_000_000),
             rng.choice(&["Z", "+00:00", "-08", "+0130", "-00:00:00.125", ""])
         )),
-        3 => Value::String(format!(
+        3 => Value::string(format!(
             "19700101💡0000{:02},{:06}+00",
             rng.below(45),
             rng.below(1_000_000)
@@ -161,7 +161,7 @@ fn stamp_colon_after_seconds_matches_python() {
         ".5Z",
         ",5-01:00",
     ] {
-        let input = Value::String(format!("2026-01-01T00:00:00{suffix}"));
+        let input = Value::string(format!("2026-01-01T00:00:00{suffix}"));
         let result = fleet::stamp(&input).map_or(Null, Float);
         cases.add("_stamp", vec![input], Ok(result));
     }
@@ -397,7 +397,7 @@ fn lane(rng: &mut XorShift64Star) -> Value {
             "unknown",
         ])),
     );
-    node.set("label", Value::String(soup(rng, 5)));
+    node.set("label", Value::string(soup(rng, 5)));
     node.set(
         "health",
         Value::string(rng.choice(&["ok", "degraded", "down", "not_measured"])),
@@ -789,6 +789,70 @@ fn inventory_and_activity_totals_match_python() {
             snapshot,
             doc,
             Float(*rng.choice(&[0.0, 0.0, 1.0, 3.0, 3.000001])),
+        );
+    }
+    cases.compare();
+}
+
+#[test]
+// fleet_state.py: def build_fleet_state(snapshot, inference=None, now=None)
+fn surrogate_machine_and_lane_identities() {
+    let (mut rng, count) = corpus();
+    let mut cases = Cases::default();
+    for i in 0..count + 2 {
+        let mut id = json::PyStr::from("machine");
+        id.push_codepoint(match i {
+            0 => 0xd800,
+            1 => 0xdcff,
+            _ => 0xd800 + rng.below(2048) as u32,
+        });
+        let peer = Value::string(id.clone() + "-peer");
+        let local = Value::string(id.clone() + "-local");
+        let machine = Value::string(&id);
+        let mut report = Value::object(vec![("id", peer), ("platform", Value::string("windows"))]);
+        if i % 2 == 0 {
+            report.set("attributedMachineId", machine.clone());
+        }
+        let metadata = fleet::report_metadata(&report, &[]);
+        cases.add(
+            "_report_metadata",
+            vec![report.clone(), Array(vec![])],
+            Ok(Array(vec![
+                metadata.declared.map_or(Null, Value::string),
+                Bool(metadata.has_attribution),
+                Bool(metadata.marked),
+            ])),
+        );
+        let snapshot = Value::object(vec![(
+            "machines",
+            Array(vec![
+                Value::object(vec![("id", local), ("trust", Value::string("local"))]),
+                report,
+            ]),
+        )]);
+        let mut first = Value::object(vec![
+            ("id", Value::string(id.clone() + "-lane")),
+            ("machine", machine.clone()),
+            ("label", machine.clone()),
+        ]);
+        let second = first.clone();
+        first.set("id", Value::string(id.clone() + "-other"));
+        first.set("modelId", Value::string(&id));
+        first.set("health", Value::string("ok"));
+        first.set("observedAt", Value::string(EPOCH));
+        let root = Value::object(vec![
+            ("id", machine),
+            ("role", Value::string("machine")),
+            ("replaces", Value::string("legacy-pc")),
+        ]);
+        let mut nodes = vec![first, second.clone(), second];
+        if i % 3 != 0 {
+            nodes.insert(0, root);
+        }
+        cases.build(
+            snapshot,
+            Value::object(vec![("nodes", Array(nodes))]),
+            Float(1.0),
         );
     }
     cases.compare();

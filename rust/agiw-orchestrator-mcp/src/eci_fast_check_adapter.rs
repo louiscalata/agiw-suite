@@ -2,7 +2,7 @@ use crate::eci_fast_check::{self as fast, values::*};
 use crate::fleet_state::equal;
 use crate::json::{self, Value};
 use crate::py_int::PyInt;
-use crate::{eci_tuning, posix_path, python_str, urandom};
+use crate::{bundle_nisi::pure_path, eci_tuning, python_str, urandom};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -82,7 +82,7 @@ impl AdapterError {
 impl From<eci_tuning::Error> for AdapterError {
     // eci_fast_check_adapter.py: def run(base_url, model_id, sample_files, output_dir, **options)
     fn from(error: eci_tuning::Error) -> Self {
-        Self::new(error.class, error.message)
+        Self::new(error.class, error.to_string())
     }
 }
 
@@ -140,7 +140,7 @@ impl<'a> OpenAIAdapter<'a> {
         options: &Value,
         transport: &'a dyn Transport,
     ) -> AdapterResult<Self> {
-        let Text(url) = base_url else {
+        let Some(url) = base_url.as_str() else {
             return Err(AdapterError::validation("invalid base URL"));
         };
         let (host, port, prefix) = validate_base_url(url)?;
@@ -413,13 +413,19 @@ impl<'a> OpenAIAdapter<'a> {
             ("is_sleeping", get(served, "sleeping").clone()),
             (
                 "evidence_sources",
-                Array(fast::ALREADY_LOADED_SOURCES.iter().map(|k| s(k)).collect()),
+                Array(fast::ALREADY_LOADED_SOURCES.iter().map(s).collect()),
             ),
         ]))
     }
 
     // eci_fast_check_adapter.py: def answer(self, row, *, benchmark, spec)
-    pub fn answer(&self, row: &Value, benchmark: &str, _spec: &Value) -> AdapterResult<Value> {
+    pub fn answer(
+        &self,
+        row: &Value,
+        benchmark: impl Into<json::PyStr>,
+        _spec: &Value,
+    ) -> AdapterResult<Value> {
+        let benchmark = &benchmark.into();
         let expected = reference(row, benchmark)?;
         let prompt = prompt_for(
             row,
@@ -428,12 +434,15 @@ impl<'a> OpenAIAdapter<'a> {
         )?;
         let messages = Array(vec![
             Value::object(vec![("role", s("system")), ("content", s(SYSTEM_MESSAGE))]),
-            Value::object(vec![("role", s("user")), ("content", Text(prompt))]),
+            Value::object(vec![
+                ("role", s("user")),
+                ("content", Value::string(prompt)),
+            ]),
         ]);
         let mut max_tokens = self.max_tokens.clone();
         if self.ctx != Null {
             let headroom = int(&self.ctx).sub(&PyInt::from_i128(
-                prompt_size_estimate(&messages) as i128 + 1,
+                prompt_size_estimate(&messages)? as i128 + 1,
             ));
             if headroom < PyInt::from_i128(1) {
                 return Err(AdapterError::validation(
@@ -498,8 +507,8 @@ impl<'a> OpenAIAdapter<'a> {
         &self,
         reply: &Value,
         row: &Value,
-        benchmark: &str,
-        expected: &str,
+        benchmark: &json::PyStr,
+        expected: &json::PyStr,
         seconds: Value,
         attempts: usize,
     ) -> AdapterResult<Value> {
@@ -521,7 +530,8 @@ impl<'a> OpenAIAdapter<'a> {
                 (content @ (Null | Text(_)), reasoning @ (Null | Text(_))) => (content, reasoning),
                 _ => return Err(AdapterError::response("invalid completion content")),
             };
-        let content = if content == &Null { "" } else { text(content) };
+        let empty = json::PyStr::new();
+        let content = content.as_pystr().unwrap_or(&empty);
         let finish = get(choice, "finish_reason");
         fast::string(finish, true).map_err(|_| AdapterError::response("invalid finish reason"))?;
         let samples = [reply.get("sample"), choice.get("sample")];
@@ -531,13 +541,12 @@ impl<'a> OpenAIAdapter<'a> {
         {
             return Err(AdapterError::response("invalid sample limit evidence"));
         }
-        let cut_off = matches!(finish,Text(f) if fast::TOKEN_LIMIT_REASONS.contains(&f.as_str()))
+        let cut_off = matches!(finish,Text(f) if f.as_str().is_some_and(|s| fast::TOKEN_LIMIT_REASONS.contains(&s)))
             || samples
                 .into_iter()
                 .flatten()
                 .any(|v| get(v, "limit") != &Null)
-            || python_str::strip(content).is_empty()
-                && matches!(reasoning,Text(r) if !python_str::strip(r).is_empty());
+            || content.strip().is_empty() && matches!(reasoning,Text(r) if !r.strip().is_empty());
         let (value, rule) = parse_answer(content, row, benchmark)?;
         let outcome = match &value {
             Null if cut_off => "truncated_empty",
@@ -642,7 +651,7 @@ pub fn output_lock(output: &Path) -> AdapterResult<File> {
 
 // eci_fast_check_adapter.py: def run(base_url, model_id, sample_files, output_dir, **options)
 fn load(path: &Path) -> AdapterResult<Value> {
-    let path = PathBuf::from(posix_path::pure(path.to_str().unwrap()));
+    let path = pure_path(path);
     let data = eci_tuning::read_text(&path, true)?;
     let value = eci_tuning::parse_json(&data, true)?;
     fast::json_value(&value)?;
@@ -713,7 +722,7 @@ impl OpenAIAdapter<'_> {
             ("prompt_template_id", s(PROMPT_ID)),
             ("prompt_template_version", s(TEMPLATE_VERSION)),
             ("prompt_template", manifest),
-            ("prompt_template_sha256", Text(hash)),
+            ("prompt_template_sha256", Value::string(hash)),
             ("evaluation_scope", s("screening; not an ECI score")),
             ("backend", s("openai-compatible")),
             ("backend_version", version.clone()),
@@ -848,7 +857,7 @@ impl OpenAIAdapter<'_> {
                 s(if size_matches { "equal" } else { "unverified" }),
             ),
             ("server_facts", self.facts.clone()),
-            ("endpoint_sha256", Text(fast::digest(&endpoint))),
+            ("endpoint_sha256", Value::string(fast::digest(&endpoint))),
             ("explicit_model_facts", explicit_model),
             ("explicit_hardware_facts", explicit_hardware),
             (
@@ -943,7 +952,7 @@ pub fn run_with(
         }
     }
     let mut settings = adapter.run_options(options, already_loaded)?;
-    let output = PathBuf::from(posix_path::pure(output_dir.to_str().unwrap()));
+    let output = pure_path(output_dir);
     fs::create_dir_all(&output).map_err(|e| AdapterError::io(e, &output))?;
     let _lock = output_lock(&output)?;
     let plan_path = output.join("plan.json");
@@ -963,7 +972,7 @@ pub fn run_with(
         adapter
             .answer(
                 &args[0],
-                text(at(&context, "benchmark")),
+                pytext(at(&context, "benchmark")),
                 at(&context, "spec"),
             )
             .map_err(|error| {
@@ -1047,7 +1056,7 @@ fn parser() -> crate::argparse::ArgumentParser {
 }
 
 // eci_fast_check_adapter.py: def main(argv=None)
-pub fn main(argv: &[String], columns: Option<&str>) -> (u8, String, String) {
+pub fn main(argv: &[String], columns: Option<&str>) -> (u8, json::PyStr, String) {
     main_with(argv, columns, &Loopback)
 }
 
@@ -1056,14 +1065,14 @@ pub fn main_with(
     argv: &[String],
     columns: Option<&str>,
     transport: &dyn Transport,
-) -> (u8, String, String) {
+) -> (u8, json::PyStr, String) {
     use crate::argparse::{Parsed, Value as Argument};
     let args = match parser().parse_args(argv, columns) {
         Parsed::Exit {
             code,
             stdout,
             stderr,
-        } => return (code, stdout, stderr),
+        } => return (code, stdout.into(), stderr),
         Parsed::Namespace(args) => args,
     };
     let samples: Vec<_> = args["samples"]
@@ -1077,7 +1086,7 @@ pub fn main_with(
         let value = match v {
             Argument::None => Null,
             Argument::Bool(flag) => Bool(flag),
-            Argument::Str(text) => Text(text),
+            Argument::Str(text) => Value::string(text),
             Argument::Int(n) => Integer(n.lexeme()),
             Argument::Float(n) => Float(n),
             Argument::List(_) => continue,
@@ -1106,7 +1115,7 @@ pub fn main_with(
             Ok(record) => record,
             Err(e) if e.class == "KeyboardInterrupt" => return (
                 130,
-                String::new(),
+                json::PyStr::new(),
                 "Interrupted; durable checkpoint retained. Repeat the same command to resume.\n"
                     .into(),
             ),
@@ -1118,30 +1127,26 @@ pub fn main_with(
                 };
                 return (
                     2,
-                    String::new(),
+                    json::PyStr::new(),
                     format!("Fast-check adapter failed: {message}\n"),
                 );
             }
         };
-    let mut out = format!(
+    let mut out = json::PyStr::from(format!(
         "Fast-check result written; full ECI NOT_RUN. Post: {}\n",
         text(at(at(&record, "post"), "decision"))
-    );
+    ));
     let incomplete: Vec<_> = array(at(&record, "benchmarks"))
         .iter()
         .filter(|b| int(at(b, "attempted")) < int(at(b, "planned")))
-        .map(|b| {
-            format!(
-                "{}: {}",
-                text(at(b, "benchmark")),
-                text(at(b, "stop_reason"))
-            )
-        })
+        .map(|b| pytext(at(b, "benchmark")).clone() + ": " + pytext(at(b, "stop_reason")))
         .collect();
     if incomplete.is_empty() {
         return (0, out, String::new());
     }
-    out.push_str(&format!("Incomplete: {}\n", incomplete.join("; ")));
+    out.push_str("Incomplete: ");
+    out.append(&json::PyStr::join(&incomplete, "; "));
+    out.push('\n');
     out.push_str("Durable checkpoint retained. Repeat the same command to resume; trailing errors will be retried.\n");
     (3, out, String::new())
 }

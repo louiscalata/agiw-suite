@@ -65,7 +65,7 @@ pub fn catalog(root: &Path) -> PathBuf {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     pub class: &'static str,
-    pub message: String,
+    pub message: json::PyStr,
     fast_validation: bool,
 }
 
@@ -73,7 +73,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
     // eci_tuning.py: def main(argv=None)
-    pub fn new(class: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(class: &'static str, message: impl Into<json::PyStr>) -> Self {
         Self {
             class,
             message: message.into(),
@@ -82,7 +82,7 @@ impl Error {
     }
 
     // eci_tuning.py: def number(value, field, minimum=None, maximum=None)
-    pub fn validation(message: impl Into<String>) -> Self {
+    pub fn validation(message: impl Into<json::PyStr>) -> Self {
         Self::new("ValidationError", message)
     }
 
@@ -135,7 +135,7 @@ impl Error {
 impl std::fmt::Display for Error {
     // eci_tuning.py: def main(argv=None)
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(&python_str::fs_text(&self.message, None))
     }
 }
 
@@ -149,11 +149,13 @@ impl From<fast::ValidationError> for Error {
             "OVERFLOWERROR" => "OverflowError",
             "TYPEERROR" => "TypeError",
             "VALUEERROR" => "ValueError",
-            other => panic!("unexpected fast-check error {other}"),
+            "UNICODEDECODEERROR" => "UnicodeDecodeError",
+            other => crate::service::os_error_class(other)
+                .unwrap_or_else(|| panic!("unexpected fast-check error {other}")),
         };
         Self {
             class,
-            message: error.0,
+            message: error.0.into(),
             fast_validation: class == "ValidationError",
         }
     }
@@ -167,8 +169,8 @@ impl From<python_sum::FloatError> for Error {
 }
 
 // eci_tuning.py: def comparability(row, hint=None)
-fn py_str(value: &Value) -> String {
-    mem_guard_common::py_str(Some(value))
+fn py_str(value: &Value) -> json::PyStr {
+    mem_guard_common::py_unicode(Some(value))
 }
 
 // eci_tuning.py: def validate_manifest(manifest)
@@ -224,10 +226,8 @@ pub(crate) fn ensure_finite(value: &Value) -> Result<()> {
     match value {
         Value::Float(n) if !n.is_finite() => Err(Error::new(
             "ValueError",
-            format!(
-                "Out of range float values are not JSON compliant: {}",
-                py_str(value)
-            ),
+            json::PyStr::from("Out of range float values are not JSON compliant: ")
+                + &py_str(value),
         )),
         Value::Array(items) => items.iter().try_for_each(ensure_finite),
         Value::Object(entries) => entries.iter().try_for_each(|(_, v)| ensure_finite(v)),

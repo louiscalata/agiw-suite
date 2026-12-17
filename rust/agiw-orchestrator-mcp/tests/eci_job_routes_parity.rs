@@ -112,7 +112,7 @@ fn shaping_and_refusals_match_python() {
         s("disable_thinking=True"), s("disable_thinking=true"), s("count=０"), s("model_id=%gg%20=hi"),
         s("request_timeout_s=99&max_tokens=16384&count=7&wall_budget_s=0.05"),
         s(SEED_QUERY), s("submission_id=one%26two%3Dthree"), s("model_id=%00"),
-        s(&format!("target={}", "é".repeat(4089))), s(&format!("target={}", "é".repeat(4090))),
+        s(format!("target={}", "é".repeat(4089))), s(format!("target={}", "é".repeat(4090))),
         json::loads_with_message(&format!(r#""target={}""#, r"\ud800".repeat(4089))).unwrap(),
     ];
     cases.extend(
@@ -128,7 +128,7 @@ fn shaping_and_refusals_match_python() {
             _ => soup(&mut rng, 4),
         };
         cases.push(Array(vec![s("integer"), s(&digits)]));
-        cases.push(Array(vec![s("query"), s(&fuzz_query(&mut rng))]));
+        cases.push(Array(vec![s("query"), s(fuzz_query(&mut rng))]));
     }
     for (input, expected) in cases.iter().zip(oracle(SCRIPT, &cases)) {
         let case = array(input);
@@ -138,7 +138,7 @@ fn shaping_and_refusals_match_python() {
             "query" => routes::request_from_query(&case[1]).unwrap_or_else(refused),
             "invalid" => {
                 let error = ReadOnlyRoutes::new(None).err().unwrap();
-                Array(vec![s(&error.code()), s(&error.message), Null])
+                Array(vec![s(error.code()), s(&error.message), Null])
             }
             _ => unreachable!(),
         };
@@ -160,8 +160,8 @@ fn calls() -> Vec<Value> {
         s("/api/eci-jobs/submit"),
         s("/api/eci-jobs/jobs/"),
         s(&unknown[..unknown.len() - 1]),
-        s(&format!("{unknown}/")),
-        s(&format!("/api/eci-jobs/jobs/{}", "A".repeat(32))),
+        s(format!("{unknown}/")),
+        s(format!("/api/eci-jobs/jobs/{}", "A".repeat(32))),
         Null,
         num(1),
     ] {
@@ -172,28 +172,43 @@ fn calls() -> Vec<Value> {
         s(""),
         s("count=4"),
         s("count=0&count=0"),
-        s(&format!("{SEED_QUERY}&wall_budget_s=121")),
-        s(&format!("{SEED_QUERY}&max_tokens=32768")),
-        s(&format!(
+        s(format!("{SEED_QUERY}&wall_budget_s=121")),
+        s(format!("{SEED_QUERY}&max_tokens=32768")),
+        s(format!(
             "{SEED_QUERY}&disable_thinking=true&facts.cpu=Mock+CPU"
         )),
-        s(&SEED_QUERY.replace("fast", "absent")),
+        s(SEED_QUERY.replace("fast", "absent")),
     ] {
         requests.push(Array(vec![Bool(false), s(PREVIEW_PATH), value]));
     }
     assert_eq!(requests.len(), 24);
+    for path in [
+        r#""/api/eci-jobs/preview\ud800""#,
+        r#""/api/eci-jobs/jobs/0123456789abcdef0123456789abcde\udcff""#,
+    ] {
+        requests.push(Array(vec![
+            Bool(false),
+            json::loads_with_message(path).unwrap(),
+            s(SEED_QUERY),
+        ]));
+    }
     let (mut rng, count) = corpus();
     for i in 0..count {
         let query = fuzz_query(&mut rng);
         let (path, value) = match i % 3 {
             0 => (s(PREVIEW_PATH), s(&query)),
-            1 => (s(PREVIEW_PATH), s(&format!("{SEED_QUERY}&{query}"))),
+            1 => (s(PREVIEW_PATH), s(format!("{SEED_QUERY}&{query}"))),
             _ => (
-                s(&format!("/api/eci-jobs/jobs/{}", soup(&mut rng, 3))),
+                s(format!("/api/eci-jobs/jobs/{}", soup(&mut rng, 3))),
                 s(&query),
             ),
         };
         requests.push(Array(vec![Bool(rng.below(4) == 0), path, value]));
+    }
+    for _ in 0..count {
+        let point = 0xd800 + rng.below(2048);
+        let path = json::loads_with_message(&format!(r#""/api/eci-jobs/\u{point:04x}""#)).unwrap();
+        requests.push(Array(vec![Bool(false), path, s(SEED_QUERY)]));
     }
     requests
 }
@@ -250,7 +265,7 @@ fn real_engine_reads_match_python() {
         ("review_sha256", at(&preview, "review_sha256").clone()),
     ]);
     let job = engine.submit(&request, &review).unwrap();
-    let known = s(&format!("/api/eci-jobs/jobs/{}", text(at(&job, "job_id"))));
+    let known = s(format!("/api/eci-jobs/jobs/{}", text(at(&job, "job_id"))));
     let first = ReadOnlyRoutes::new(engine).unwrap();
     let second = ReadOnlyRoutes::new(other).unwrap();
     let journal = dir.0.join("jobs.jsonl");

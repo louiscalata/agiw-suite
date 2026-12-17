@@ -52,7 +52,7 @@ fn parse(t: &str) -> Json {
 
 // free_pool_call.py: def _write(obj)
 fn strings(v: &[&str]) -> Json {
-    Array(v.iter().map(|x| s(x)).collect())
+    Array(v.iter().map(s).collect())
 }
 
 // free_pool_call.py: def _write(obj)
@@ -93,7 +93,7 @@ fn stream(exit: f::Exit, returned: bool) -> Json {
     } else {
         Array(vec![
             s("SYSTEMEXIT"),
-            s(&exit.code.to_string()),
+            s(exit.code.to_string()),
             int(exit.code.into()),
         ])
     };
@@ -102,17 +102,17 @@ fn stream(exit: f::Exit, returned: bool) -> Json {
 
 // free_pool_call.py: def _write(obj)
 fn written(t: String) -> Json {
-    Array(vec![Array(vec![s("ok"), Null]), Json::String(t), s("")])
+    Array(vec![Array(vec![s("ok"), Null]), Json::string(t), s("")])
 }
 
 // free_pool_call.py: def plan(cfg, req, state)
-fn route(v: f::Outcome<(String, Json)>) -> Json {
+fn route(v: f::Outcome<(json::PyStr, Json)>) -> Json {
     result(v.map(|(key, route)| Array(vec![s(&key), route])))
 }
 
 // free_pool_call.py: def plan(cfg, req, state)
-fn optional(v: Option<String>) -> Json {
-    ok(v.map_or(Null, Json::String))
+fn optional(v: Option<json::PyStr>) -> Json {
+    ok(v.map_or(Null, Json::string))
 }
 
 // free_pool_call.py: def plan(cfg, req, state)
@@ -130,7 +130,7 @@ fn logic(c: &Json) -> Json {
     let path = read("path");
     let meta = at(c, "meta");
     let (pass, report) = f::content_gate(path, t, meta);
-    let (a, b) = f::request_caps(cfg, key);
+    let (a, b) = f::request_caps(cfg, key).unwrap();
     let n = |v: &Json| {
         if let Json::Integer(t) = v {
             t.parse::<i128>().unwrap()
@@ -150,32 +150,27 @@ fn logic(c: &Json) -> Json {
         ok(f::canon_project(t).map_or(Null, s)),
         done(f::gate(&[path], Some(t), meta)),
         ok(Array(vec![Bool(pass), report])),
-        ok(s(&f::model_base(model))),
+        ok(s(f::model_base(model))),
         optional(f::hard_block_reason(cfg, model)),
-        result(f::resolve_model(cfg, model).map(Json::String)),
-        ok(s(&f::classify_group(cfg, model))),
-        ok(s(&f::normalize_group(cfg, group))),
+        result(f::resolve_model(cfg, model).map(Json::string)),
+        ok(s(f::classify_group(cfg, model))),
+        ok(s(f::normalize_group(cfg, group))),
         ok(Array(vec![int(a), int(b)])),
-        ok(s(&f::utc_day(NOW))),
+        ok(s(f::utc_day(NOW))),
         ok(f::row_day(row)),
         ok(int(f::row_tokens(row))),
-        ok(strings(&f::pools(cfg, group))),
-        ok(int(f::estimate_input(t, cfg))),
-        ok(Float(f::worst_cost(
-            cfg,
-            key,
-            n(at(req, "est_in")),
-            n(at(req, "max_out")),
-        ))),
+        ok(Array(f::pools(cfg, group).into_iter().map(s).collect())),
+        result(f::estimate_input(t, cfg).map(int)),
+        result(f::worst_cost(cfg, key, n(at(req, "est_in")), n(at(req, "max_out"))).map(Float)),
         result(
             f::candidates(cfg, kind, model)
-                .map(|v| Array(v.into_iter().map(Json::String).collect())),
+                .map(|v| Array(v.into_iter().map(Json::string).collect())),
         ),
-        optional(f::block_reason(cfg, key, req, state, DAY)),
-        optional(f::size_or_budget_reason(cfg, key, req, state)),
+        optional(f::block_reason(cfg, key, req, state, DAY).unwrap()),
+        optional(f::size_or_budget_reason(cfg, key, req, state).unwrap()),
         route(f::plan(cfg, req, state, DAY)),
         ok(Bool(f::credit_error(n(at(c, "status")) as u16, body))),
-        ok(s(&f::output_text(body))),
+        ok(Json::String(f::output_text(body))),
         ok(Bool(f::served_ok(at(at(cfg, "models"), key), model))),
         f::check_model(cfg, model, at(state, "disabled"))
             .map_or_else(|| ok(Null), |e| stream(e, false)),
@@ -458,7 +453,11 @@ fn prepare(c: &Json) -> (&Path, Vec<String>) {
     fs::write(dir.join("routing.json"), text(at(c, "routing"))).unwrap();
     fs::write(dir.join("machine.json"), text(at(c, "machine"))).unwrap();
     for (name, contents) in pairs(at(c, "files")) {
-        fs::write(dir.join(name), text(contents)).unwrap();
+        fs::write(
+            dir.join(name.as_str().expect("fixture filename")),
+            text(contents),
+        )
+        .unwrap();
     }
     let args = array(at(c, "argv"))
         .iter()
@@ -475,8 +474,8 @@ fn files_after(dir: &Path) -> Json {
             .map(|p| {
                 let p = p.unwrap();
                 (
-                    p.file_name().into_string().unwrap(),
-                    Json::String(fs::read_to_string(p.path()).unwrap()),
+                    p.file_name().into_string().unwrap().into(),
+                    Json::string(fs::read_to_string(p.path()).unwrap()),
                 )
             })
             .collect(),
@@ -526,7 +525,7 @@ fn fixture(tmp: &Temp, index: usize, op: &str, args: &[&str]) -> Json {
     let root = dir.to_str().unwrap();
     let argv = Array(
         args.iter()
-            .map(|t| Json::String(t.replace("{dir}", root)))
+            .map(|t| Json::string(t.replace("{dir}", root)))
             .collect(),
     );
     Json::object(vec![
@@ -796,7 +795,7 @@ fn command_and_receipts() {
         );
         let mut machine = parse(MACHINE);
         machine.set("openai_project", s(value));
-        c.set("machine", s(&f::write(&machine)));
+        c.set("machine", s(f::write(&machine)));
         cases.push(c);
     }
     compare(cases, cli)
@@ -831,20 +830,20 @@ fn state(c: &Json) -> Json {
         result(f::load_routing(&path)),
         ok(machine.clone()),
         result(f::load_task_json(Some(&dir.join("task.json")))),
-        ok(s(&f::local_path("./spec/../text", root, root))),
-        ok(Array(kinds.into_iter().map(Json::String).collect())),
+        ok(s(f::local_path("./spec/../text", root, root))),
+        ok(Array(kinds.into_iter().map(Json::string).collect())),
         result(f::read_rows(&dir.join("legacy")).map(Array)),
         ok(Array(
-            f::ledger_paths(&machine)
-                .iter()
-                .map(|p| s(p.to_str().unwrap()))
-                .collect(),
+            f::ledger_paths(&machine).into_iter().map(s).collect(),
         )),
         usage(cfg, &machine),
         ok(f::load_disabled(&machine, DAY)),
         ok(Bool(f::credit_blocked(&machine))),
         result(f::budget_report(cfg, &machine, DAY)),
-        ok(Array(vec![strings(&names), s(&prompt)])),
+        ok(Array(vec![
+            Array(names.into_iter().map(s).collect()),
+            s(&prompt),
+        ])),
         ok(req.clone()),
         done(f::check_real_call(&args, &req)),
         match f::offline(cfg, &machine, &args, &req, DAY) {
@@ -1296,27 +1295,30 @@ fn surrogate_text_and_dates() {
     for i in 0..count + 5 {
         let code = 0xd800 + l18::next(&mut seed) % 2048;
         let lone = parse(&format!(r#""\u{code:04x}""#));
-        let sep = text(&lone);
+        let sep = lone.as_pystr().expect("lone surrogate");
         let value = match i {
-            0 => "x".repeat(399_999) + sep,
-            1 => "x".repeat(400_000) + sep,
-            2 => format!("https://linear.app{sep}"),
-            3 => format!("INFO{sep}\n").repeat(5),
-            4 => format!("{sep}token=aaaaaaaaaaaaaaaa"),
+            0 => json::PyStr::from("x".repeat(399_999)) + sep,
+            1 => json::PyStr::from("x".repeat(400_000)) + sep,
+            2 => json::PyStr::from("https://linear.app") + sep,
+            3 => (json::PyStr::from("INFO") + sep + "\n").repeat(5),
+            4 => sep.clone() + "token=aaaaaaaaaaaaaaaa",
             _ => sep.repeat((l18::next(&mut seed) % 128 + 1) as usize),
         };
         cases.push(Json::object(vec![
             ("op", s("text")),
-            ("t", s(&value)),
+            ("t", Json::string(value)),
             (
                 "row",
-                Json::object(vec![("at", s(&format!("2024-01-01{sep}23:59:59-01:00")))]),
+                Json::object(vec![(
+                    "at",
+                    Json::String(json::PyStr::from("2024-01-01") + sep + "23:59:59-01:00"),
+                )]),
             ),
         ]));
     }
     compare(cases, |c| {
         Array(vec![
-            done(f::check_text(text(at(c, "t")))),
+            done(f::check_text(at(c, "t").as_pystr().expect("string"))),
             ok(f::row_day(at(c, "row"))),
         ])
     })
@@ -1338,11 +1340,142 @@ fn deep_http_error_before_credit_check() {
                 ],
             );
             case.set("status", int(status));
-            case.set("answer", Json::String(body));
+            case.set("answer", Json::string(body));
             case.set("response", parse(REPLIES[0]));
             case.set("deep", Bool(true));
             cases.push(case);
         }
     }
     compare(cases, direct);
+}
+
+// free_pool_call.py: def _read_prompt(args)
+fn prompt_result(args: &Json) -> Json {
+    result(
+        f::read_prompt(args).map(|(names, prompt)| {
+            Array(vec![Array(names.into_iter().map(s).collect()), s(prompt)])
+        }),
+    )
+}
+
+// free_pool_call.py: def usage_today(cfg, machine, day=None)
+fn surrogate_fields(c: &Json) -> Json {
+    let cfg = at(c, "cfg");
+    let args = at(c, "args");
+    let req = at(c, "req");
+    let state = at(c, "state");
+    let machine = at(c, "machine");
+    let root = text(at(c, "dir"));
+    let path = Path::new(root).join("machine.json");
+    let key = at(req, "model").as_pystr().unwrap();
+    let entry = at(at(cfg, "models"), key);
+    let group = at(entry, "group").as_pystr().unwrap();
+    let alias = &array(at(at(at(cfg, "groups"), group), "legacy_names"))[0];
+    let mut unknown_kind = req.clone();
+    unknown_kind.set("kind", alias.clone());
+    let mut bad_price = cfg.clone();
+    let mut model = entry.clone();
+    model.set("price_usd_per_1m", Array(vec![s(key), int(3)]));
+    bad_price.set("models", Json::Object(vec![(key.clone(), model)]));
+    let mut bad_ceiling = cfg.clone();
+    bad_ceiling.set(
+        "groups",
+        Json::Object(vec![(
+            group.clone(),
+            Json::object(vec![("fleet_ceiling", s(key))]),
+        )]),
+    );
+    let mut bad_margin = cfg.clone();
+    bad_margin.set("limits", Json::object(vec![("near_cap_margin", s(key))]));
+    let mut bad_caps = cfg.clone();
+    bad_caps.set(
+        "limits",
+        Json::object(vec![(
+            "default_request_caps",
+            Json::object(vec![("max_output_tokens", s(key))]),
+        )]),
+    );
+    let bad_fleet = Json::object(vec![(
+        "fleet",
+        Json::object(vec![("default_share", s(key))]),
+    )]);
+    Array(vec![
+        result(f::load_routing(&Path::new(root).join("routing.json"))),
+        result(f::load_machine(cfg, &path, root, root)),
+        ok(s(f::normalize_group(cfg, alias.as_pystr().unwrap()))),
+        ok(Array(f::pools(cfg, group).into_iter().map(s).collect())),
+        ok(s(f::classify_group(cfg, key))),
+        usage(cfg, machine),
+        result(f::budget_report(cfg, machine, DAY)),
+        result(f::request(cfg, args, "example", &Null)),
+        result(f::request(cfg, args, key, &Null)),
+        done(f::gate(&[key], Some(key), args)),
+        done(f::check_name(key.clone() + ".log")),
+        done(f::check_name(key.clone() + ".txt")),
+        done(f::check_real_call(args, req)),
+        prompt_result(args),
+        prompt_result(at(c, "file_args")),
+        ok(Bool(f::served_ok(entry, key))),
+        result(f::resolve_model(cfg, key).map(s)),
+        route(f::plan(cfg, req, state, DAY)),
+        route(f::plan(cfg, &unknown_kind, state, DAY)),
+        result(f::request_caps(&bad_caps, key).map(|(a, b)| Array(vec![int(a), int(b)]))),
+        result(f::size_or_budget_reason(&bad_margin, key, req, state).map(|v| v.map_or(Null, s))),
+        result(f::load_machine(&bad_fleet, &path, root, root)),
+        result(f::worst_cost(&bad_price, key, 2, 3).map(Float)),
+        result(f::size_or_budget_reason(&bad_ceiling, key, req, state).map(|v| v.map_or(Null, s))),
+    ])
+}
+
+#[test]
+// free_pool_call.py: def normalize_group(cfg, name)
+fn surrogate_groups_tags_and_model_ids() {
+    let tmp = Temp(urandom::mkdtemp("pool-fields-"));
+    let (mut seed, count) = l18::fuzz();
+    let mut cases = Vec::new();
+    for i in 0..count + 2 {
+        let code = match i {
+            0 => 0xd800,
+            1 => 0xdc80,
+            _ => 0xd800 + l18::next(&mut seed) % 2048,
+        };
+        let replace = |value: &str| parse(&value.replace("LONE", &format!(r#"\u{code:04x}"#)));
+        let dir = tmp.0.join(i.to_string());
+        fs::create_dir(&dir).unwrap();
+        let root = dir.to_str().unwrap();
+        let cfg = replace(
+            r#"{"models":{"idLONE":{"listed_id":"idLONE","enabled":true,"group":"groupLONE"}},"routes":{},"groups":{"groupLONE":{"legacy_names":["aliasLONE"],"counts_toward":"sharedLONE","fleet_ceiling":3000},"sharedLONE":{"fleet_ceiling":3000}}}"#,
+        );
+        fs::write(dir.join("routing.json"), f::write(&cfg)).unwrap();
+        fs::write(dir.join("machine.json"),f::write(&replace(r#"{"machine_id":"testLONE","receipts_dir":"logsLONE","disabled_file":"fileLONE","extra_ledgers":["extraLONE"]}"#))).unwrap();
+        let row = replace(
+            r#"{"utc_day":"2024-01-01","resolved":"IDLONE-2024-01-01","model":"other","group":"aliasLONE","tokens":23,"payer":"developer"}"#,
+        );
+        fs::write(dir.join(f::LEDGER_NAME), f::write(&row)).unwrap();
+        let mut args = replace(
+            r#"{"source":"  labelLONE ","lane":"laneLONE","kind":"kindLONE","model":"idLONE","hard":false,"no_reroute":false,"max_output":null,"timeout":20,"repo":"ownerLONE/nisi","prompt_file":null,"prompt_path":null,"prompt":"directLONE","file":[]}"#,
+        );
+        let mut file_args = args.clone();
+        let mut file = json::PyStr::from(root) + "/missing";
+        file.push_codepoint(code as u32);
+        if i % 2 == 0 {
+            file_args.set("prompt_file", s(file));
+        } else {
+            file_args.set("file", Array(vec![s(file)]));
+        }
+        if i % 3 == 2 {
+            args.set("kind", Null);
+        }
+        cases.push(Json::object(vec![
+            ("op",s("surrogate_fields")),
+            ("dir",s(root)),
+            ("cfg",cfg),
+            ("args",args),
+            ("file_args",file_args),
+            ("req",replace(r#"{"model":"idLONE","kind":null,"max_out":10,"est_in":6,"source":"labelLONE","lane":"laneLONE","project":"nisi","prompt":"textLONE"}"#)),
+            ("state",parse(r#"{"share":1,"spent_usd":0,"used":{},"disabled":{},"billed":{}}"#)),
+            ("machine",Json::object(vec![("receipts_dir",s(root)),("machine_id",s("fixture")),("share",int(1))])),
+        ]));
+    }
+    compare(cases, surrogate_fields);
 }

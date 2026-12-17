@@ -1,5 +1,5 @@
 use crate::inference_stats::{record, records, type_name, StatsError};
-use crate::json::{self, Value};
+use crate::json::{self, PyStr, Value};
 use crate::machine_state::{finite_number, machine_summary, platform_name, utc_iso};
 use crate::mem_guard_common::{int_in, number};
 use crate::python_str::text_isprintable;
@@ -17,32 +17,26 @@ fn field<'a>(doc: &'a Value, name: &str) -> &'a Value {
 }
 
 // agiw/contract.py: def _text(value, fallback)
-pub fn text<'a>(value: &'a Value, fallback: &'a str) -> &'a str {
+pub fn text(value: &Value, fallback: impl Into<PyStr>) -> PyStr {
     match value {
-        Value::String(s) if !s.is_empty() => s,
-        _ => fallback,
+        Value::String(s) if !s.is_empty() => s.clone(),
+        _ => fallback.into(),
     }
 }
 
 // agiw/contract.py: def _host(value, fallback)
-pub fn host<'a>(value: &'a Value, fallback: &'a str) -> &'a str {
-    let s = text(value, "");
-    if s.len() <= 63
-        && s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && s.bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'.' | b'-' | b'_'))
-    {
-        s
-    } else {
-        fallback
+pub fn host(value: &Value, fallback: impl Into<PyStr>) -> PyStr {
+    match value.as_str() {
+        Some(s) if crate::peer_feed::valid_host(s) => s.into(),
+        _ => fallback.into(),
     }
 }
 
 // agiw/contract.py: def producer_table(producer)
 pub fn producer_table(producer: &Value) -> &'static str {
-    match text(producer, "") {
-        "agiw-linux-observer" => "linux_observer",
-        p if p.starts_with("agiw-win-observer ") => "windows_observer",
+    match producer.as_pystr() {
+        Some(p) if p == "agiw-linux-observer" => "linux_observer",
+        Some(p) if p.starts_with("agiw-win-observer ") => "windows_observer",
         _ => "cli_peer_link",
     }
 }
@@ -51,7 +45,7 @@ pub fn producer_table(producer: &Value) -> &'static str {
 pub fn platform(document: &Value) -> &Value {
     field(
         document,
-        if text(field(document, "kind"), "") == "agiw-peer" {
+        if field(document, "kind").as_str() == Some("agiw-peer") {
             "platform"
         } else {
             "host"
@@ -69,10 +63,12 @@ pub fn accepted(document: &Value) -> Option<&Value> {
         && matches!(field(document, "observedAt"), Value::String(_))
         && models.len() <= MAX_MODELS
         && models.iter().all(|model| {
-            !text(field(model, "id"), "").is_empty()
+            field(model, "id")
+                .as_pystr()
+                .is_some_and(|id| !id.is_empty())
                 && matches!(
-                    text(field(model, "loadedState"), ""),
-                    "loaded" | "inactive" | "unknown"
+                    field(model, "loadedState").as_str(),
+                    Some("loaded" | "inactive" | "unknown")
                 )
         }))
     .then_some(document)
@@ -85,7 +81,10 @@ pub fn report(document: &Value) -> (Value, Value) {
         && match models {
             Value::Array(list) => {
                 list.iter().all(|model| {
-                    matches!(text(field(model, "loadedState"), ""), "loaded" | "inactive")
+                    matches!(
+                        field(model, "loadedState").as_str(),
+                        Some("loaded" | "inactive")
+                    )
                 }) && document
                     .get("modelsTotal")
                     .is_none_or(|total| *total == Value::integer(list.len() as i128))
@@ -94,15 +93,15 @@ pub fn report(document: &Value) -> (Value, Value) {
         };
     let mut health = field(document, "health").clone();
     let producer = producer_table(field(document, "producer"));
-    let reason = match (producer, text(&health, "")) {
-        ("linux_observer", "up") => {
+    let reason = match (producer, health.as_str()) {
+        ("linux_observer", Some("up")) => {
             health = Value::string("ok");
             Value::Null
         }
-        (_, "unknown") => Value::string("unavailable"),
-        (_, "down") => Value::Null,
+        (_, Some("unknown")) => Value::string("unavailable"),
+        (_, Some("down")) => Value::Null,
         ("linux_observer", _) => Value::string("schema_invalid"),
-        (_, "ok" | "degraded") => Value::Null,
+        (_, Some("ok" | "degraded")) => Value::Null,
         _ => Value::string("schema_invalid"),
     };
     (
@@ -119,7 +118,7 @@ pub fn report(document: &Value) -> (Value, Value) {
 
 // agiw/contract.py: def _row(node, name, platform, document, *, now, trust, reason=None)
 pub fn row(
-    node: &str,
+    node: impl Into<PyStr>,
     name: &Value,
     platform: &Value,
     document: Option<&Value>,
@@ -127,9 +126,10 @@ pub fn row(
     trust: &str,
     reason: Option<&str>,
 ) -> Result<Value, &'static str> {
+    let node = node.into();
     let host = document
-        .filter(|d| text(field(d, "kind"), "") == "agiw-peer")
-        .map_or(node, |d| host(field(d, "host"), node));
+        .filter(|d| field(d, "kind").as_str() == Some("agiw-peer"))
+        .map_or_else(|| node.clone(), |d| host(field(d, "host"), &node));
     let (report, reason) = document.map_or_else(
         || (Value::Null, reason.map_or(Value::Null, Value::string)),
         report,
@@ -149,7 +149,7 @@ pub fn row(
         &fresh,
     )?;
     item.set("id", Value::string(node));
-    if !text(name, "").is_empty() {
+    if name.as_pystr().is_some_and(|s| !s.is_empty()) {
         item.set("label", name.clone())
     }
     Ok(item)
@@ -195,7 +195,10 @@ fn project_models(doc: &Value, out: &mut Value) {
             let mut row = Value::object(vec![
                 (
                     "id",
-                    Value::String(json::text::take(text(field(model, "id"), ""), 256)),
+                    Value::string(json::text::take(
+                        field(model, "id").as_pystr().expect("model id"),
+                        256,
+                    )),
                 ),
                 ("loadedState", field(model, "loadedState").clone()),
             ]);
@@ -285,7 +288,9 @@ fn project_components(doc: &Value, out: &mut Value) {
     let mut seen = HashSet::new();
     let mut rows = vec![];
     for item in items.iter().take(4) {
-        let id = text(field(item, "id"), "");
+        let Some(id) = field(item, "id").as_str() else {
+            continue;
+        };
         let label = match id {
             "nisi" => "Nisi route adapter",
             "jev" => "Jev",
@@ -298,16 +303,16 @@ fn project_components(doc: &Value, out: &mut Value) {
             ("id", Value::string(id)),
             ("label", Value::string(label)),
         ]);
-        let state = text(field(item, "state"), "");
-        if state.len() <= 24
-            && state.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-            && state
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-        {
+        if let Some(state) = field(item, "state").as_str().filter(|state| {
+            state.len() <= 24
+                && state.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                && state
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        }) {
             row.set("state", Value::string(state));
             if let Some(detail) =
-                component_detail(id, state).filter(|&s| s == text(field(item, "detail"), ""))
+                component_detail(id, state).filter(|&s| field(item, "detail").as_str() == Some(s))
             {
                 row.set("detail", Value::string(detail));
             }
@@ -432,21 +437,21 @@ pub fn status_document_checked(
     let node = text(field(me, "node"), kind.unwrap_or("local"));
     let name = field(me, "name");
     let identity = Value::object(vec![
-        ("node", Value::string(node)),
-        ("name", Value::string(text(name, node))),
+        ("node", Value::string(&node)),
+        ("name", Value::string(text(name, &node))),
         ("host", field(me, "host").clone()),
     ]);
     let status = field(snapshot, "selfStatus");
     let local_doc = accepted(status);
     let reason = link_error.filter(|s| !s.is_empty()).unwrap_or(
-        if status.contains_key("error") && text(field(status, "code"), "") == "timeout" {
+        if status.contains_key("error") && field(status, "code").as_str() == Some("timeout") {
             "timeout"
         } else {
             "unavailable"
         },
     );
     let mut machines = vec![row(
-        node,
+        &node,
         name,
         &kind.map_or(Value::Null, Value::string),
         local_doc,
@@ -457,7 +462,7 @@ pub fn status_document_checked(
     .expect("local row")];
     let mut documents = Value::object(vec![]);
     if let Some(doc) = local_doc {
-        documents.set(node, project_status(doc))
+        documents.set(&node, project_status(doc))
     }
     let mut seen = HashSet::from([node]);
     let peers = snapshot
@@ -472,7 +477,7 @@ pub fn status_document_checked(
         }
         let name = field(peer, "name");
         let node = text(field(peer, "node"), text(name, "peer"));
-        if !seen.insert(node) {
+        if !seen.insert(node.clone()) {
             continue;
         }
         let state = text(field(peer, "state"), "");
@@ -490,17 +495,17 @@ pub fn status_document_checked(
             "not_connected"
         };
         machines.push(
-            row(node, name, kind, doc, now, "authenticated", Some(reason))
+            row(&node, name, kind, doc, now, "authenticated", Some(reason))
                 .expect("authenticated row"),
         );
         if let Some(doc) = doc {
-            documents.set(node, project_status(doc))
+            documents.set(&node, project_status(doc))
         }
     }
     for expected in PLATFORMS {
         if !machines
             .iter()
-            .any(|r| text(field(r, "platform"), "") == expected)
+            .any(|r| field(r, "platform").as_str() == Some(expected))
         {
             let value = Value::string(expected);
             machines.push(
@@ -532,7 +537,7 @@ pub fn status_document_checked(
         ("schemaVersion", Value::integer(2)),
         ("contract", Value::string(CONTRACT)),
         ("sampledAt", now.clone()),
-        ("observedAt", Value::String(stamp)),
+        ("observedAt", Value::string(stamp)),
         (
             "protocol",
             snapshot

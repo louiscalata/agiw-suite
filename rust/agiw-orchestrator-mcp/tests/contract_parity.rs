@@ -35,10 +35,10 @@ fn document(i: usize, rng: &mut XorShift64Star) -> Value {
         Value::string("demo.test"),
         Value::string("1._-"),
         Value::string("mac"),
-        Value::string(&"a".repeat(64)),
-        Value::string(&"a".repeat(63)),
+        Value::string("a".repeat(64)),
+        Value::string("a".repeat(63)),
         Null,
-        Value::String(soup(rng, 5)),
+        Value::string(soup(rng, 5)),
     ];
     let stamp = *rng.choice(&[
         "2023-11-14T22:13:20Z",
@@ -60,8 +60,8 @@ fn document(i: usize, rng: &mut XorShift64Star) -> Value {
         ("slotsBusy", Value::integer(-1)),
         ("slotsTotal", Value::integer(3)),
         ("extra", Bool(true)),
-        ("lane", Value::String(soup(rng, 6))),
-        ("servedModel", Value::string(&"λ".repeat(66))),
+        ("lane", Value::string(soup(rng, 6))),
+        ("servedModel", Value::string("λ".repeat(66))),
     ]);
     let mut doc = Value::object(vec![
         ("schemaVersion", Value::integer(1)),
@@ -212,7 +212,9 @@ fn snapshot(i: usize, rng: &mut XorShift64Star, doc: &Value) -> (Value, Value) {
 fn envelope_and_rows() {
     let mut oracle = Oracle::new(include_str!("contract.pyfragment"));
     let (mut rng, count) = fuzz(1704, 192);
-    for i in (0..count + 38).map(Some).chain([None]) {
+    let original = (0..count + 38).map(Some).chain([None]).map(|i| (i, None));
+    let extra = (0..count + 2).map(|i| (Some(0), Some(i)));
+    for (i, surrogate_case) in original.chain(extra) {
         let mut doc = document(i.unwrap_or(0), &mut rng);
         if i.is_none() {
             let lone = json::loads_with_message(r#""\udfff""#).unwrap();
@@ -231,7 +233,35 @@ fn envelope_and_rows() {
             doc.set("memory", Value::object(vec![("level", lone)]));
         }
         let i = i.unwrap_or(0);
-        let (snapshot, now) = snapshot(i, &mut rng, &doc);
+        let (mut snapshot, now) = snapshot(i, &mut rng, &doc);
+        if let Some(index) = surrogate_case {
+            let mut suffix = json::PyStr::new();
+            suffix.push_codepoint(match index {
+                0 => 0xd800,
+                1 => 0xdfff,
+                _ => 0xd800 + rng.below(2048) as u32,
+            });
+            doc.set("host", Value::string(json::PyStr::from("bad") + &suffix));
+            doc.set(
+                "producer",
+                Value::string(json::PyStr::from("agiw-win-observer ") + &suffix),
+            );
+            snapshot.set("selfStatus", doc.clone());
+            snapshot.set(
+                "self",
+                Value::object(vec![
+                    ("node", Value::string(json::PyStr::from("n") + &suffix)),
+                    ("host", Value::string("mac")),
+                ]),
+            );
+            let mut peer = json::loads_with_message(
+                r#"{"node":"n\ud801","name":"\udfff","paired":true,"state":"connected"}"#,
+            )
+            .unwrap();
+            peer.set("name", Value::string(&suffix));
+            peer.set("status", doc.clone());
+            snapshot.set("peers", Array(vec![peer.clone(), peer]));
+        }
         let full = i < 38 || rng.below(2) == 0;
         let local = Value::object(vec![
             ("host", Value::string("mac")),
@@ -279,7 +309,7 @@ fn envelope_and_rows() {
             )
             .expect("row"),
             result.unwrap_or_else(|ContractError { code, message }| {
-                Array(vec![Value::string(code), Value::String(message)])
+                Array(vec![Value::string(code), Value::string(message)])
             }),
         ]);
         assert_eq!(actual, expected, "case {i}");

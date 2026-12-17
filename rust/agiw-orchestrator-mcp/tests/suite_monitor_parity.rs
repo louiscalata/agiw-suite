@@ -6,7 +6,7 @@ use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use suite_oracle::{corpus, soup, Oracle};
-use Value::{Array, Bool, Float, Null, String as Text};
+use Value::{Array, Bool, Float, Null};
 
 const SOURCE: &str = include_str!("suite_monitor.pyfragment");
 const NOW: f64 = 1735689600.125;
@@ -15,7 +15,7 @@ const NOW: f64 = 1735689600.125;
 fn capture(result: Outcome<Value>) -> Value {
     match result {
         Ok(v) => Array(vec![s("ok"), v]),
-        Err(e) => Array(vec![Text(e.code()), Text(e.message)]),
+        Err(e) => Array(vec![Value::string(e.code()), Value::string(e.message)]),
     }
 }
 
@@ -64,7 +64,11 @@ fn helpers() {
         let stamp = timestamps[i % timestamps.len()].clone();
         let sample = Value::object(vec![(
             "list",
-            Array(vec![Text(soup(&mut rng, 12)), s("1.2.3.4"), num(2)]),
+            Array(vec![
+                Value::string(soup(&mut rng, 12)),
+                s("1.2.3.4"),
+                num(2),
+            ]),
         )]);
         fs::write(&path, *rng.choice(&["invalid", "{}", "[]", "{\"a\":true}"])).unwrap();
         let seconds = rng.below(200000);
@@ -78,10 +82,10 @@ fn helpers() {
             ("resets_at", Float(NOW + seconds as f64)),
         ]);
         let result = Array(vec![
-            capture(suite::iso(&stamp).map(Text)),
+            capture(suite::iso(&stamp).map(Value::string)),
             suite::redact(&sample),
-            Text(suite::human_duration(seconds as i128)),
-            capture(suite::format_retry(&rate, NOW).map(Text)),
+            Value::string(suite::human_duration(seconds as i128)),
+            capture(suite::format_retry(&rate, NOW).map(Value::string)),
             suite::collector_errors(
                 "example",
                 &Exception {
@@ -140,16 +144,16 @@ fn timezone_offsets() {
     check(
         &mut oracle,
         vec![s("iso"), stamp.clone()],
-        suite::iso(&stamp).map(Text),
+        suite::iso(&stamp).map(Value::string),
         "",
         "",
     );
     for zone in directed.into_iter().map(String::from).chain(generated) {
-        let stamp = Text(format!("2025-01-01T00:00{zone}"));
+        let stamp = Value::string(format!("2025-01-01T00:00{zone}"));
         check(
             &mut oracle,
             vec![s("iso"), stamp.clone()],
-            suite::iso(&stamp).map(Text),
+            suite::iso(&stamp).map(Value::string),
             "",
             "",
         );
@@ -182,7 +186,7 @@ fn retry_durations() {
         check(
             &mut oracle,
             vec![s("retry"), rate.clone()],
-            suite::format_retry(&rate, NOW).map(Text),
+            suite::format_retry(&rate, NOW).map(Value::string),
             "",
             "",
         );
@@ -363,7 +367,7 @@ fn aggregation() {
             ("pipeline", pipeline),
         ]);
         let lanes = vec![
-            lane("mini-ollama", Text(soup(&mut rng, 6))),
+            lane("mini-ollama", Value::string(soup(&mut rng, 6))),
             lane("jev", Null),
         ];
         let first = vec![lane("nisi", s("ready"))];
@@ -419,7 +423,7 @@ fn command(oracle: &mut Oracle, args: Vec<String>, fail: bool) {
     let mut failed = !fail;
     let expected = oracle.ask(&Array(vec![
         s("main"),
-        Array(args.iter().cloned().map(Text).collect()),
+        Array(args.iter().cloned().map(Value::string).collect()),
         data.clone(),
         Bool(fail),
     ]));
@@ -457,7 +461,7 @@ fn command(oracle: &mut Oracle, args: Vec<String>, fail: bool) {
                 }
                 let text = fs::read_to_string(&path).unwrap();
                 fs::remove_file(path).unwrap();
-                Text(text)
+                Value::string(text)
             })
             .collect(),
     );
@@ -468,8 +472,8 @@ fn command(oracle: &mut Oracle, args: Vec<String>, fail: bool) {
     ]);
     let actual = Array(vec![
         capture(Ok(answer)),
-        Text(String::from_utf8(out).unwrap()),
-        Text(String::from_utf8(err).unwrap()),
+        Value::string(String::from_utf8(out).unwrap()),
+        Value::string(String::from_utf8(err).unwrap()),
     ]);
     assert_eq!(actual, expected, "{args:?}");
 }
@@ -603,4 +607,132 @@ fn timeout() {
     );
     barrier.wait();
     check(&mut oracle, vec![s("timeout")], result, "", "");
+}
+
+#[test]
+// suite_monitor.py: def main(argv=None)
+fn surrogate_home_on_route_failure() {
+    use agiw_orchestrator_mcp::python_str::{fsdecode, fsencode};
+    let mut oracle = Oracle::new(SOURCE);
+    let (mut rng, cases) = corpus(32);
+    let config = oracle.home.join("config");
+    let ledger = Value::object(vec![(
+        "routes_ledger",
+        Value::string(fsdecode(oracle.home.as_os_str())),
+    )]);
+    fs::write(&config, json::dumps(&ledger, json::DUMPS_COMPACT)).unwrap();
+    let args = ["route", "--lane", "nisi", "--task", "test"].map(String::from);
+    for i in 0..cases + 2 {
+        let mut home = fsdecode(oracle.home.as_os_str()) + "/home-";
+        home.push_codepoint(match i {
+            0 => 0xdc80,
+            1 => 0xdcff,
+            _ => 0xdc80 + rng.below(128) as u32,
+        });
+        let path = std::path::PathBuf::from(fsencode(&home).unwrap());
+        let error = suite::collector_errors(
+            "nisi",
+            &Exception {
+                class: "ValueError",
+                message: "invalid".into(),
+            },
+            &path,
+        );
+        let (mut out, mut err) = (vec![], vec![]);
+        let result = suite::main_with(
+            &args,
+            &mut Runtime {
+                home: &path,
+                config_path: &config,
+                columns: Some("80"),
+                prog: "suite_monitor.py",
+                clock: &|| NOW,
+                collect: &mut || unreachable!(),
+                sleep: &mut |_| unreachable!(),
+                stdout: &mut out,
+                stderr: &mut err,
+            },
+        );
+        check(
+            &mut oracle,
+            vec![
+                s("surrogate_home"),
+                Value::string(home),
+                Array(args.iter().map(Value::string).collect()),
+            ],
+            Ok(Array(vec![error, capture(result.map(|n| num(n.into())))])),
+            std::str::from_utf8(&out).unwrap(),
+            std::str::from_utf8(&err).unwrap(),
+        );
+    }
+}
+
+#[test]
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn surrogate_route_paths_and_labels() {
+    let mut oracle = Oracle::new(SOURCE);
+    let (mut rng, cases) = corpus(32);
+    let root = agiw_orchestrator_mcp::python_str::fsdecode(oracle.home.as_os_str());
+    let empty = Array(vec![]);
+    let batch = Array(vec![empty.clone(); 3]);
+    for i in 0..cases + 2 {
+        let mut name = json::PyStr::from("task-");
+        name.push_codepoint(match i {
+            0 => 0xd800,
+            1 => 0xdcff,
+            _ => 0xd800 + rng.below(2048) as u32,
+        });
+        let row = Value::object(vec![
+            ("lane", s("nisi")),
+            ("task", s(&name)),
+            ("outcome", s(&name)),
+            ("at", s(&name)),
+        ]);
+        fs::write(
+            oracle.home.join("routes"),
+            json::dumps(&row, json::DUMPS_COMPACT),
+        )
+        .unwrap();
+        for (home, ledger) in [
+            (root.clone(), name.clone()),
+            (root.clone() + "/" + &name, "routes".into()),
+            (root.clone(), "routes".into()),
+        ] {
+            let cfg = Value::object(vec![
+                ("home", s(home)),
+                ("routes_ledger", s(ledger)),
+                (
+                    "pipeline",
+                    Value::object(vec![(
+                        "order",
+                        Array(vec![Array(vec![s(&name), s("other")])]),
+                    )]),
+                ),
+            ]);
+            let lanes = vec![
+                Value::object(vec![("id", s("other"))]),
+                Value::object(vec![("id", s(&name))]),
+            ];
+            let case = vec![
+                s("collect"),
+                cfg.clone(),
+                Array(lanes.clone()),
+                batch.clone(),
+                batch.clone(),
+                Bool(false),
+            ];
+            let result = suite::collect_suite_with(
+                NOW,
+                &cfg,
+                &oracle.home,
+                |_, _| Ok(lanes),
+                [
+                    Arc::new(|_, _| Ok((vec![], vec![], vec![]))),
+                    Arc::new(|_, _| Ok((vec![], vec![], vec![]))),
+                ],
+                Duration::from_secs(2),
+            );
+            check(&mut oracle, case, result, "", "");
+        }
+    }
 }

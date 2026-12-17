@@ -57,7 +57,7 @@ const FIXED: [&str; 42] = [
 fn result(value: Outcome<Value>) -> Value {
     match value {
         Ok(value) => Array(vec![s("ok"), value]),
-        Err(error) => Array(vec![s(&error.code()), Value::String(error.message)]),
+        Err(error) => Array(vec![s(error.code()), Value::string(error.message)]),
     }
 }
 
@@ -152,7 +152,7 @@ fn fuzz_spec(rng: &mut XorShift64Star) -> Value {
             ])
             .clone();
         if rng.below(3) == 0 {
-            value.set(field, Value::String(soup(rng, 4)));
+            value.set(field, Value::string(soup(rng, 4)));
         } else {
             value.set(field, item);
         }
@@ -176,11 +176,11 @@ fn configuration_matches_python() {
         } else {
             fuzz_spec(&mut rng)
         };
-        let id = Value::String(soup(&mut rng, 4));
+        let id = Value::string(soup(&mut rng, 4));
         let lane_id = if rng.below(2) == 0 {
             Null
         } else {
-            Value::String(soup(&mut rng, 5))
+            Value::string(soup(&mut rng, 5))
         };
         let machine = Value::object(vec![("speculative", fuzz_spec(&mut rng))]);
         let lane = rng

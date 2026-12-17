@@ -7,7 +7,10 @@ use crate::http::compare_digest;
 use crate::http_client::{
     illegal_header_value, int_from_hex_bytes, parse_headers, parse_status, MAX_HEADERS, MAX_LINE,
 };
-use crate::json::Value;
+use crate::json::{
+    text::{codepoints, Text},
+    PyStr, Value,
+};
 use crate::mem_guard_common::os_error;
 use crate::python_str::{int_from_str, repr};
 use crate::urandom;
@@ -21,12 +24,12 @@ pub const FETCH_DEADLINE: Duration = Duration::from_secs(4);
 type Headers = Vec<(String, String)>;
 
 #[derive(Clone)]
-pub struct Request {
+pub struct Request<T = String> {
     pub address: String,
     pub port: u16,
     pub method: String,
-    pub path: String,
-    pub headers: Headers,
+    pub path: T,
+    pub headers: Vec<(T, T)>,
     pub body: Vec<u8>,
     pub limit: usize,
 }
@@ -301,14 +304,14 @@ fn exchange(
 }
 
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
-pub(super) fn encode(text: &str, ascii: bool) -> Result<Vec<u8>, Error> {
+pub(super) fn encode(text: &(impl Text + ?Sized), ascii: bool) -> Result<Vec<u8>, Error> {
     let (codec, limit) = if ascii {
         ("ascii", 128)
     } else {
         ("latin-1", 256)
     };
-    let mut bytes = Vec::with_capacity(text.len());
-    let mut chars = crate::json::text::codepoints(text);
+    let mut chars = codepoints(text);
+    let mut bytes = Vec::with_capacity(chars.size_hint().0);
     while let Some(code) = chars.next() {
         if code >= limit {
             let index = bytes.len();
@@ -334,7 +337,7 @@ pub(super) fn encode(text: &str, ascii: bool) -> Result<Vec<u8>, Error> {
 }
 
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
-fn request_bytes(req: &Request, keep_alive: bool) -> Result<Vec<u8>, Error> {
+fn request_bytes(req: &Request<impl Text>, keep_alive: bool) -> Result<Vec<u8>, Error> {
     if let Some(c) = req.method.chars().find(|c| *c < ' ') {
         return Err(Error::value(format!(
             "method can't contain control characters. {} (found at least {})",
@@ -342,8 +345,13 @@ fn request_bytes(req: &Request, keep_alive: bool) -> Result<Vec<u8>, Error> {
             repr(&c.to_string())
         )));
     }
-    for value in [&req.address, &req.path] {
-        if let Some(c) = value.chars().find(|c| *c <= ' ' || *c == '\x7f') {
+    let path: PyStr = codepoints(&req.path).collect();
+    for value in [&PyStr::from(&req.address), &path] {
+        if let Some(c) = value
+            .codepoints()
+            .filter_map(char::from_u32)
+            .find(|c| *c <= ' ' || *c == '\x7f')
+        {
             return Err(Error::new(
                 "INVALIDURL",
                 format!(
@@ -354,9 +362,19 @@ fn request_bytes(req: &Request, keep_alive: bool) -> Result<Vec<u8>, Error> {
             ));
         }
     }
-    let path = if req.path.is_empty() { "/" } else { &req.path };
-    let mut output = encode(&format!("{} {path} HTTP/1.1\r\n", req.method), true)?;
-    let has = |key| header(&req.headers, key).is_some();
+    let mut line = PyStr::from(&req.method) + " ";
+    if path.is_empty() {
+        line.push('/');
+    } else {
+        line.append(&path);
+    }
+    line.push_str(" HTTP/1.1\r\n");
+    let mut output = encode(&line, true)?;
+    let has = |key: &str| {
+        req.headers
+            .iter()
+            .any(|(k, _)| crate::json::text::utf8(k).is_ok_and(|s| s.eq_ignore_ascii_case(key)))
+    };
     if !has("host") {
         let mut host = if req.address.contains(':') {
             format!("[{}]", req.address)
@@ -378,14 +396,14 @@ fn request_bytes(req: &Request, keep_alive: bool) -> Result<Vec<u8>, Error> {
         output.extend_from_slice(format!("Content-Length: {}\r\n", req.body.len()).as_bytes());
     }
     for (name, value) in &req.headers {
-        if name == "Connection" {
+        if crate::json::text::utf8(name) == Ok("Connection") {
             continue;
         }
         let key = encode(name, true)?;
         if key
             .first()
             .is_none_or(|c| c.is_ascii_whitespace() || *c == 11)
-            || name.contains([':', '\n', '\r'])
+            || key.iter().any(|b| matches!(b, b':' | b'\n' | b'\r'))
         {
             return Err(Error::value(format!("Invalid header name b{}", repr(name))));
         }
@@ -543,7 +561,7 @@ fn chunked_body(reader: &mut impl BufRead, limit: usize) -> Result<Vec<u8>, Erro
 
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
 pub fn http_with(
-    req: &Request,
+    req: &Request<impl Text>,
     stream: &mut (impl Read + Write),
     keep_alive: bool,
 ) -> Result<(Response, bool), Error> {

@@ -136,7 +136,7 @@ fn liveness(machines: &Value) -> Value {
             ("ageSeconds", get(row, "ageSeconds").clone()),
             ("freshForSeconds", Float(limit)),
         ]);
-        table.set(&format!("{platform}:{host}"), entry.clone());
+        table.set(format!("{platform}:{host}"), entry.clone());
         if !seen.insert(host) {
             entry = Value::object(vec![
                 ("state", s("unknown")),
@@ -288,7 +288,7 @@ pub fn publish(mut snap: Value, read_now: f64) -> Value {
         if get(machine, "observedAt") == &Null {
             if let Some(age) = number(machine.get("ageSeconds")).filter(|v| v.is_finite()) {
                 let at = number(Some(&sampled_at)).expect("sample time") - age;
-                machine.set("observedAt", Value::String(try_iso(at).unwrap_or_default()));
+                machine.set("observedAt", Value::string(try_iso(at).unwrap_or_default()));
             }
         }
     }
@@ -436,7 +436,7 @@ pub(super) fn presence(snap: &Value) -> Result<Value, &'static str> {
         ("version", Null),
         (
             "observedAt",
-            Value::String(
+            Value::string(
                 machine_state::utc_iso_milliseconds(&Float(NOW)).expect("fixture timestamp"),
             ),
         ),

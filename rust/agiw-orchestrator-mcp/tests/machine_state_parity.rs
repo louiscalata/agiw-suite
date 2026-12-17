@@ -87,7 +87,7 @@ fn parse(text: &str) -> Value {
 // machine_state.py: def finite_number(value)
 fn sample(rng: &mut XorShift64Star) -> Value {
     match rng.below(16) {
-        0 => Value::String(soup(rng, 5)),
+        0 => Value::string(soup(rng, 5)),
         1 => Float(f64::from_bits(rng.next_u64())),
         2 => Value::Integer("9".repeat(*rng.choice(&[100, 308, 309, 400]))),
         3 => Bool(rng.below(2) == 0),
@@ -186,12 +186,12 @@ fn numbers_and_utc_match_python() {
         cases.add(
             "utc_iso",
             vec![value.clone()],
-            state::utc_iso(&value).map(Value::String),
+            state::utc_iso(&value).map(Value::string),
         );
         cases.add(
             "utc_iso_milliseconds",
             vec![value.clone()],
-            state::utc_iso_milliseconds(&value).map(Value::String),
+            state::utc_iso_milliseconds(&value).map(Value::string),
         );
     }
     cases.compare();
@@ -317,7 +317,7 @@ fn stamp(rng: &mut XorShift64Star) -> Value {
         "+24:00",
         "",
     ]);
-    Value::String(format!("{date}{sep}{clock}{zone}"))
+    Value::string(format!("{date}{sep}{clock}{zone}"))
 }
 
 #[test]
@@ -326,7 +326,7 @@ fn observation_colon_after_seconds_matches_python() {
     python_version::require_python();
     let mut cases = Cases::default();
     for suffix in [":", ":5", ":Z", ":5Z", ":123456Z", "+00:00:00:123456"] {
-        let stamp = Value::String(format!("2026-01-01T00:00:00{suffix}"));
+        let stamp = Value::string(format!("2026-01-01T00:00:00{suffix}"));
         let report = Value::object(vec![("observedAt", stamp), ("ageSeconds", Float(1.0))]);
         let now = Float(1_767_225_601.0);
         let result = state::observation_age(&report, &now).map(|age| age.unwrap_or(Null));
@@ -341,7 +341,7 @@ fn observation_basic_offsets_match_python() {
     python_version::require_python();
     let mut cases = Cases::default();
     for offset in ["+0000001", "-0102034", "+000000", "+00000012", "+000000.1"] {
-        let stamp = Value::String(format!("1970-01-01T00:00:00{offset}"));
+        let stamp = Value::string(format!("1970-01-01T00:00:00{offset}"));
         let report = Value::object(vec![("observedAt", stamp), ("ageSeconds", Float(1.0))]);
         let now = Float(0.0);
         let result = state::observation_age(&report, &now).map(|age| age.unwrap_or(Null));
@@ -406,7 +406,7 @@ fn ages_match_python() {
                 let mut changed = base.to_string();
                 changed.replace_range(index..=index, replacement);
                 add(
-                    Value::object(vec![("observedAt", Value::String(changed))]),
+                    Value::object(vec![("observedAt", Value::string(changed))]),
                     Float(0.0),
                 );
             }
@@ -626,7 +626,7 @@ fn reports_and_expiry_match_python() {
         summary(
             &mut cases,
             [
-                Value::String(soup(&mut rng, 4)),
+                Value::string(soup(&mut rng, 4)),
                 name,
                 report(&mut rng),
                 at,

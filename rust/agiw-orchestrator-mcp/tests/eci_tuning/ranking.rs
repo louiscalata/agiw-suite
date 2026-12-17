@@ -111,7 +111,7 @@ fn ranking_and_item_evidence() {
             _ => {
                 let class = *rng.choice(&e::CLASSES);
                 row.set("comparability_class", s(class));
-                let changed = Value::String(soup(&mut rng, 5));
+                let changed = Value::string(soup(&mut rng, 5));
                 match rng.below(7) {
                     0 => {
                         let key = *rng.choice(&[
@@ -220,9 +220,9 @@ fn complete_ranking_matches_one_seed() {
         for n in 0..2 + rng.below(4) {
             let mut row =
                 parse(r#"{"model":"m","status":"COMPUTED","components":{"beta":0,"alpha":1}}"#);
-            row.set("run_id", s(&format!("run-{n}")));
+            row.set("run_id", s(format!("run-{n}")));
             if i > 0 {
-                row.set("model", s(&format!("model-{}", rng.below(10))));
+                row.set("model", s(format!("model-{}", rng.below(10))));
                 row.set(
                     "components",
                     Value::object(vec![

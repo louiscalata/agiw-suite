@@ -46,7 +46,12 @@ struct Location(String);
 
 impl Location {
     // remote_machines.py: def _invalid(machine_id, field, value, rule, lane_id=None)
-    fn invalid(&self, field: &str, value: &Value, rule: &str) -> JobError {
+    fn invalid(
+        &self,
+        field: &(impl crate::json::text::Text + ?Sized),
+        value: &Value,
+        rule: &str,
+    ) -> JobError {
         JobError::new(
             "ValueError",
             format!(
@@ -69,12 +74,15 @@ impl Location {
         let Value::Object(items) = value else {
             return Err(self.invalid(field, value, "must be an object"));
         };
-        if let Some(missing) = required.iter().filter(|k| !value.contains_key(k)).min() {
+        if let Some(missing) = required.iter().filter(|k| !value.contains_key(*k)).min() {
             return Err(self.invalid(missing, &s("<missing>"), "required field"));
         }
         if let Some((key, value)) = items
             .iter()
-            .filter(|(k, _)| !required.contains(&k.as_str()) && !optional.contains(&k.as_str()))
+            .filter(|(k, _)| {
+                !k.as_str().is_some_and(|s| required.contains(&s))
+                    && !k.as_str().is_some_and(|s| optional.contains(&s))
+            })
             .min_by_key(|(k, _)| repr(k))
         {
             return Err(self.invalid(key, value, "field is not allowed"));
@@ -91,14 +99,14 @@ impl Location {
     ) -> Result<&'a str> {
         let id = get(item, "id");
         let label = get(item, "label");
-        if !matches!(id, Value::String(v) if sample_set_id(v) && v.len() <= 16) {
+        if !matches!(id.as_str(), Some(v) if sample_set_id(v) && v.len() <= 16) {
             return Err(self.invalid("id",id,"must start with a lowercase ASCII letter, followed by up to 15 lowercase ASCII letters, digits, underscores or hyphens"));
         }
         let name = crate::eci_fast_check::values::text(id);
         if !seen.insert(name) {
             return Err(self.invalid("id", id, duplicate));
         }
-        if !matches!(label, Value::String(v) if (1..=80).contains(&v.len()) && v.bytes().all(|c| c.is_ascii_alphanumeric() || b" ._-".contains(&c)))
+        if !matches!(label.as_str(), Some(v) if (1..=80).contains(&v.len()) && v.bytes().all(|c| c.is_ascii_alphanumeric() || b" ._-".contains(&c)))
         {
             return Err(self.invalid(
                 "label",
@@ -110,7 +118,12 @@ impl Location {
     }
 
     // speculative_config.py: def _invalid_spec(machine_id, field, value, rule, lane_id=None)
-    fn spec_error(&self, field: &str, value: &Value, rule: &str) -> JobError {
+    fn spec_error(
+        &self,
+        field: &(impl crate::json::text::Text + ?Sized),
+        value: &Value,
+        rule: &str,
+    ) -> JobError {
         JobError::new(
             "ValueError",
             format!(
@@ -131,13 +144,9 @@ impl Location {
                 format!("unhashable type: '{}'", type_name(value)),
             )),
             Value::Null => Ok(()),
-            Value::String(v) if options.contains(&v.as_str()) => Ok(()),
+            Value::String(v) if v.as_str().is_some_and(|s| options.contains(&s)) => Ok(()),
             _ => {
-                let allowed = options
-                    .iter()
-                    .map(|v| repr(v))
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let allowed = options.iter().map(repr).collect::<Vec<_>>().join(", ");
                 Err(self.spec_error(name, value, &format!("must be one of [{allowed}]")))
             }
         }
@@ -186,7 +195,7 @@ impl Location {
         ];
         if let Some((k, v)) = items
             .iter()
-            .filter(|(k, _)| !allowed.contains(&k.as_str()))
+            .filter(|(k, _)| !k.as_str().is_some_and(|s| allowed.contains(&s)))
             .min_by_key(|(k, _)| repr(k))
         {
             return Err(self.spec_error(k, v, "field is not allowed"));
@@ -272,11 +281,11 @@ impl Location {
             ));
         }
         let mut result = Value::object(vec![
-            ("id", s(&format!("{machine}:{id}"))),
+            ("id", s(format!("{machine}:{id}"))),
             ("machine", s(machine)),
             ("lane", s(id)),
             ("label", get(lane, "label").clone()),
-            ("base", s(&format!("http://127.0.0.1:{port}"))),
+            ("base", s(format!("http://127.0.0.1:{port}"))),
             ("timeoutSeconds", timeout.clone()),
         ]);
         if let Some(context) = lane.get("contextTokens") {
@@ -290,7 +299,7 @@ impl Location {
             result.set("contextTokens", context.clone());
         }
         if let Some(thinking) = lane.get("thinking") {
-            if !matches!(thinking, Value::String(v) if matches!(v.as_str(), "on" | "off" | "unknown"))
+            if !matches!(thinking, Value::String(v) if matches!(v.as_str(), Some("on") | Some("off") | Some("unknown")))
             {
                 return Err(self.invalid("thinking", thinking, "must be 'on', 'off' or 'unknown'"));
             }

@@ -1,9 +1,8 @@
-use crate::json::Value;
+use crate::json::{PyStr, Value};
 use crate::machine_state::{finite_number, observed_timestamp, utc_iso, utc_parts};
-use crate::mem_guard_common::{number, py_str};
+use crate::mem_guard_common::{number, py_str, py_unicode};
 use crate::py_int::PyInt;
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 use Value::{Array, Bool, Float, Null, Object};
 
@@ -40,10 +39,7 @@ fn field<'a>(row: &'a Value, key: &str) -> &'a Value {
 
 // fleet_state.py: def build_fleet_state(snapshot, inference=None, now=None)
 pub(crate) fn text(value: &Value) -> Option<&str> {
-    match value {
-        Value::String(s) => Some(s),
-        _ => None,
-    }
+    value.as_str()
 }
 
 // fleet_state.py: def _fact(identity, scope, label, source, row, now, default, parent=None)
@@ -110,7 +106,7 @@ pub fn stamp(value: &Value) -> Option<f64> {
 
 // fleet_state.py: def _clock(row, now, default)
 fn iso(seconds: &Value) -> Outcome<Value> {
-    utc_iso(seconds).map(Value::String).map_err(|code| {
+    utc_iso(seconds).map(Value::string).map_err(|code| {
         let message = match code {
             "VALUEERROR" if matches!(seconds, Float(n) if n.is_nan()) => {
                 "Invalid value NaN (not a number)".into()
@@ -181,7 +177,7 @@ pub fn clock(row: &Value, now: f64, default: f64) -> Outcome<(Value, &'static st
 
 // fleet_state.py: def _fact(identity, scope, label, source, row, now, default, parent=None)
 fn fact(
-    identity: &str,
+    identity: &PyStr,
     scope: &str,
     label: &Value,
     source: &str,
@@ -275,20 +271,20 @@ fn identity(row: &Value) -> &Value {
 }
 
 // fleet_state.py: def targets(items)
-fn targets<'a>(items: &[&'a Value]) -> HashSet<&'a str> {
+fn targets<'a>(items: &[&'a Value]) -> HashSet<&'a PyStr> {
     items
         .iter()
         .flat_map(|item| {
             ["attributedMachineId", "registryMachineId", "machineId"]
                 .into_iter()
-                .filter_map(|key| text(field(item, key)).filter(|id| !id.is_empty()))
+                .filter_map(|key| field(item, key).as_pystr().filter(|id| !id.is_empty()))
         })
         .collect()
 }
 
 #[derive(Debug)]
 pub struct Metadata<'a> {
-    pub declared: Option<&'a str>,
+    pub declared: Option<&'a PyStr>,
     pub has_attribution: bool,
     pub marked: bool,
 }
@@ -365,7 +361,7 @@ fn build_roots(nodes: &[&Value]) -> Value {
     let mut roots = Object(Vec::new());
     for &node in nodes {
         if text(field(node, "role")) == Some("machine") {
-            if let Some(id) = text(field(node, "id")) {
+            if let Some(id) = field(node, "id").as_pystr() {
                 roots.set(id, node.clone());
             }
         }
@@ -374,7 +370,10 @@ fn build_roots(nodes: &[&Value]) -> Value {
         if matches!(text(field(node, "role")), Some("machine" | "client")) {
             continue;
         }
-        if let Some(parent) = text(field(node, "machine")).filter(|p| !roots.contains_key(p)) {
+        if let Some(parent) = field(node, "machine")
+            .as_pystr()
+            .filter(|p| !roots.contains_key(*p))
+        {
             roots.set(
                 parent,
                 Value::object(vec![
@@ -389,7 +388,7 @@ fn build_roots(nodes: &[&Value]) -> Value {
 }
 
 // fleet_state.py: def _local_identity(snapshot, rows, roots)
-fn local_identity(snapshot: &Value, rows: &[&Value], roots: &mut Value) -> String {
+fn local_identity(snapshot: &Value, rows: &[&Value], roots: &mut Value) -> PyStr {
     let local = rows.iter().find(|row| {
         text(field(row, "trust")) == Some("local")
             || text(field(row, "role")) == Some("this-machine")
@@ -405,7 +404,7 @@ fn local_identity(snapshot: &Value, rows: &[&Value], roots: &mut Value) -> Strin
     let id = local
         .map(|row| identity(row))
         .filter(|id| id.truthy())
-        .map_or_else(|| default.to_string(), |v| py_str(Some(v)));
+        .map_or_else(|| PyStr::from(default), |v| py_unicode(Some(v)));
     if !roots.contains_key(&id) {
         let label = if id == "mac" {
             "This Mac"
@@ -428,7 +427,7 @@ fn prepare_reports<'a>(
     snapshot: &'a Value,
     rows: &[&'a Value],
     roots: &Value,
-) -> Outcome<(Vec<Metadata<'a>>, Option<&'a str>)> {
+) -> Outcome<(Vec<Metadata<'a>>, Option<&'a PyStr>)> {
     let sources = records(field(snapshot, "sources"))?;
     let mut metadata = Vec::with_capacity(rows.len());
     let mut eligible = HashSet::new();
@@ -438,7 +437,7 @@ fn prepare_reports<'a>(
         if text(field(row, "platform")) == Some("windows") {
             let id = identity(row);
             hashable(id)?;
-            let candidate = text(id);
+            let candidate = id.as_pystr();
             if !candidate.is_some_and(|k| roots.contains_key(k))
                 && text(field(row, "observationSource")) != Some("registry")
                 && !info.has_attribution
@@ -462,8 +461,8 @@ fn prepare_reports<'a>(
 
 #[derive(Default)]
 struct Reports<'a> {
-    by_id: HashMap<String, &'a Value>,
-    peer_reports: HashMap<String, Vec<(&'a str, &'a Value)>>,
+    by_id: HashMap<PyStr, &'a Value>,
+    peer_reports: HashMap<PyStr, Vec<(&'a PyStr, &'a Value)>>,
 }
 
 // fleet_state.py: def _merge_root_rows(snapshot, rows, roots, metadata, local_id, legacy_peer_id)
@@ -471,8 +470,8 @@ fn merge_root_rows<'a>(
     rows: &[&'a Value],
     roots: &mut Value,
     metadata: &[Metadata<'_>],
-    local_id: &str,
-    legacy_peer_id: Option<&str>,
+    local_id: &PyStr,
+    legacy_peer_id: Option<&PyStr>,
 ) -> Reports<'a> {
     let mut reports = Reports::default();
     let Object(items) = roots else {
@@ -486,16 +485,16 @@ fn merge_root_rows<'a>(
         .map(|(id, _)| id.clone())
         .filter(|id| !id.is_empty() && replacements.next().is_none());
     for (&row, info) in rows.iter().zip(metadata) {
-        let Some(report_id) = text(identity(row)).filter(|id| !id.is_empty()) else {
+        let Some(report_id) = identity(row).as_pystr().filter(|id| !id.is_empty()) else {
             continue;
         };
-        let id = if let Some(declared) = info.declared.filter(|id| roots.contains_key(id)) {
+        let id = if let Some(declared) = info.declared.filter(|id| roots.contains_key(*id)) {
             declared
         } else if !info.has_attribution
             && !roots.contains_key(report_id)
             && Some(report_id) == legacy_peer_id
         {
-            replacement.as_deref().unwrap_or(report_id)
+            replacement.as_ref().unwrap_or(report_id)
         } else {
             report_id
         };
@@ -515,7 +514,7 @@ fn merge_root_rows<'a>(
         if replacement.is_some()
             && text(field(row, "platform")) == Some("windows")
             && report_id != local_id
-            && matches!(report_id, "pc" | "windows")
+            && matches!(report_id.as_str(), Some("pc" | "windows"))
             && field(row, "observedAt") == &Null
             && row
                 .get("trust")
@@ -553,7 +552,7 @@ pub fn build_lane_facts(nodes: &[&Value], now: f64) -> Outcome<Vec<Value>> {
     let mut lanes = Vec::new();
     let mut seen = HashSet::new();
     for node in nodes {
-        let Some(id) = text(field(node, "id")) else {
+        let Some(id) = field(node, "id").as_pystr() else {
             continue;
         };
         let reason = field(node, "reason");
@@ -576,7 +575,9 @@ pub fn build_lane_facts(nodes: &[&Value], now: f64) -> Outcome<Vec<Value>> {
         let (mut lane, freshness) =
             fact(id, "lane", field(node, "label"), source, node, now, default)?;
         let answering = matches!(text(field(node, "health")), Some("ok" | "degraded"))
-            && text(field(node, "modelId")).is_some_and(|m| !m.is_empty());
+            && field(node, "modelId")
+                .as_pystr()
+                .is_some_and(|m| !m.is_empty());
         match (freshness, text(reason)) {
             ("invalid_expiry", _) => lane.set("reason", Value::string("invalid_expiry")),
             ("unknown", _) => {
@@ -623,7 +624,7 @@ pub fn build_lane_facts(nodes: &[&Value], now: f64) -> Outcome<Vec<Value>> {
 }
 
 // fleet_state.py: def _build_machine_facts(snapshot, roots, lanes, by_id, peer_reports, local_id, now)
-fn reconcile_local(snapshot: &Value, row: &mut Value, local_id: &str) -> Outcome<()> {
+fn reconcile_local(snapshot: &Value, row: &mut Value, local_id: &PyStr) -> Outcome<()> {
     let mut hosts = vec![
         Value::string(local_id),
         field(snapshot, "host").clone(),
@@ -669,7 +670,7 @@ fn build_machine_facts(
     roots: &Value,
     lanes: &[Value],
     reports: &Reports<'_>,
-    local_id: &str,
+    local_id: &PyStr,
     now: f64,
 ) -> Outcome<Vec<Value>> {
     let Object(roots) = roots else {
@@ -692,7 +693,7 @@ fn build_machine_facts(
         let children = coverage(
             lanes
                 .iter()
-                .filter(|lane| text(field(lane, "parentId")) == Some(id)),
+                .filter(|lane| field(lane, "parentId").as_pystr() == Some(id)),
         );
         let source = if !row.truthy() {
             "configured membership"
@@ -753,7 +754,7 @@ pub fn build_registry(status: &Value, document: &Value, now: f64) -> Outcome<Opt
     let mut row = status.clone();
     row.set("observedAt", field(document, "observedAt").clone());
     let (mut registry, freshness) = fact(
-        "remote-machines",
+        &PyStr::from("remote-machines"),
         "registry",
         &Value::string("Remote machine registry"),
         "registry configuration",
@@ -775,8 +776,8 @@ pub fn build_registry(status: &Value, document: &Value, now: f64) -> Outcome<Opt
 }
 
 // fleet_state.py: def _compose_summary(lanes, counts, registry_partial, registry)
-fn compose_summary(lanes: &[Value], counts: &Value, partial_registry: Option<&Value>) -> String {
-    let mut summary = if lanes.is_empty() {
+fn compose_summary(lanes: &[Value], counts: &Value, partial_registry: Option<&Value>) -> PyStr {
+    let summary = if lanes.is_empty() {
         "Endpoint coverage unknown; no lane evidence".into()
     } else if field(counts, "answering") == &Null {
         format!("Answering count unknown; {} lanes configured", lanes.len())
@@ -787,6 +788,7 @@ fn compose_summary(lanes: &[Value], counts: &Value, partial_registry: Option<&Va
             lanes.len()
         )
     };
+    let mut summary = PyStr::from(summary);
     for (state, key) in [
         ("endpoint unavailable", "unavailable"),
         ("stale", "stale"),
@@ -797,10 +799,10 @@ fn compose_summary(lanes: &[Value], counts: &Value, partial_registry: Option<&Va
             .iter()
             .filter(|v| text(field(v, "state")) == Some(state))
         {
-            let mut name = format!("{} ({})", py_str(lane.get("label")), py_str(lane.get("id")));
+            let mut name = py_unicode(lane.get("label")) + " (" + &py_unicode(lane.get("id")) + ")";
             if state == "stale" {
                 if let Some(Float(age)) = lane.get("ageSeconds") {
-                    write!(name, ", {:.0} s ago", (age + 0.5).floor()).expect("write age");
+                    name.push_str(&format!(", {:.0} s ago", (age + 0.5).floor()));
                 }
             }
             if state == "unknown"
@@ -811,15 +813,15 @@ fn compose_summary(lanes: &[Value], counts: &Value, partial_registry: Option<&Va
             names.push(name);
         }
         if !names.is_empty() {
-            write!(summary, "; {} {key}: {}", names.len(), names.join(", "))
-                .expect("write summary");
+            summary.push_str(&format!("; {} {key}: ", names.len()));
+            summary.append(&PyStr::join(&names, ", "));
         }
     }
     if let Some(registry) = partial_registry {
         let reason = text(field(registry, "reason"))
             .expect("registry reason")
             .replace('_', " ");
-        summary = format!("Partial coverage; {reason}; {summary}");
+        summary = PyStr::from(format!("Partial coverage; {reason}; ")) + &summary;
     }
     summary
 }
@@ -920,6 +922,6 @@ pub fn build_fleet_state(snapshot: &Value, inference: &Value, now: &Value) -> Ou
         Value::string(if complete { "complete" } else { "partial" }),
     );
     result.set("state", Value::string(state));
-    result.set("summary", Value::String(summary));
+    result.set("summary", Value::string(summary));
     Ok(result)
 }

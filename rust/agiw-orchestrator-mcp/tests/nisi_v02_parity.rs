@@ -88,7 +88,7 @@ fn inventory(index: usize, rng: &mut XorShift64Star) -> Value {
         ("endpoint", s("http://127.0.0.1/api/v1/models")),
         ("status", s("LISTED")),
         ("code", Null),
-        ("responseSha256", s(&"a".repeat(64))),
+        ("responseSha256", s("a".repeat(64))),
     ]);
     let unavailable = parse(
         r#"{"runtimeId":"b","provider":"ollama-tags","endpoint":"http://[::1]:99999/api/tags","status":"NOT_RUN","models":[]}"#,
@@ -103,10 +103,10 @@ fn inventory(index: usize, rng: &mut XorShift64Star) -> Value {
         7 => model.set("instanceIds", Array(vec![s("a"), s("a")])),
         8 => model.set("instanceIds", Array(vec![s("a"); 65])),
         9 => model.set("sizeBytes", Bool(true)),
-        10 => model.set("reportedDigest", s(&format!("sha256:{}", "b".repeat(64)))),
-        11 => model.set("reportedDigest", s(&"E".repeat(64))),
+        10 => model.set("reportedDigest", s(format!("sha256:{}", "b".repeat(64)))),
+        11 => model.set("reportedDigest", s("E".repeat(64))),
         12 => model.set("displayName", s("x\u{7f}")),
-        13 => model.set("displayName", s(&"é".repeat(256))),
+        13 => model.set("displayName", s("é".repeat(256))),
         14 => row.set("provider", s("ollama-tags")),
         15 => row.set("endpoint", s("http://[::1]:01/api/v1/models")),
         16 => row.set("runtimeId", s("A")),
@@ -128,7 +128,7 @@ fn inventory(index: usize, rng: &mut XorShift64Star) -> Value {
             );
         }
         32.. => {
-            let bogus = Value::String(soup(rng, 5));
+            let bogus = Value::string(soup(rng, 5));
             if rng.below(2) == 0 {
                 model.set(
                     rng.choice(&[
@@ -237,7 +237,7 @@ fn pure_cases(rng: &mut XorShift64Star, n: usize) -> Vec<Value> {
     ];
     (0..32+n).map(|i| {
         let stamp = if i<32 {s(stamps[i%stamps.len()])} else {
-            s(&format!("2026-09-{:02}T{:02}:{:02}:{:02}.{:06}Z",rng.below(32),rng.below(26),rng.below(62),rng.below(62),rng.below(1_000_000)))
+            s(format!("2026-09-{:02}T{:02}:{:02}:{:02}.{:06}Z",rng.below(32),rng.below(26),rng.below(62),rng.below(62),rng.below(1_000_000)))
         };
         let status = [s("RESPONSE_VALIDATED"),s("UNAVAILABLE"),s("NOT_RUN"),s("FAIL"),Array(vec![])];
         let mut validation = parse(r#"{"contract":"PASS","syntax":"FAIL","tests":"NOT_RUN","certification":"UNAVAILABLE","accepted":false}"#);
@@ -249,8 +249,8 @@ fn pure_cases(rng: &mut XorShift64Star, n: usize) -> Vec<Value> {
                 ("validation",validation)])),
             ("routedAt",stamp.clone()),
         ]);
-        let raw = if i<32 {s(raw[i%raw.len()])} else {Value::String(soup(rng,12))};
-        let name = if i<32 {s(names[i%names.len()])} else {s(&format!("file-{}",soup(rng,6)))};
+        let raw = if i<32 {s(raw[i%raw.len()])} else {Value::string(soup(rng,12))};
+        let name = if i<32 {s(names[i%names.len()])} else {s(format!("file-{}",soup(rng,6)))};
         Array(vec![raw,stamp,receipt,inventory(i,rng),name])
     }).chain(bad.into_iter().map(|value| Array(vec![
         s("{}"), value.clone(), value.clone(), value.clone(), value,
@@ -380,7 +380,7 @@ fn activation_cases(rng: &mut XorShift64Star, n: usize) -> Vec<Value> {
 fn outcome(result: Outcome<Value>) -> Value {
     match result {
         Ok(value) => Array(vec![s("ok"), value]),
-        Err(error) => Array(vec![s(error.code), Value::String(error.message)]),
+        Err(error) => Array(vec![s(error.code), Value::string(error.message)]),
     }
 }
 
@@ -433,7 +433,7 @@ fn compare(group: &str, root: &Path, i: usize, args: &[Value]) -> Value {
                 outcome(nisi::owned(&file, args[2].truthy()).map(metadata)),
                 outcome(nisi::bytes(&file, limit).map(octets)),
                 outcome(nisi::json(&file, limit)),
-                outcome(nisi::sha(&file, limit).map(Value::String)),
+                outcome(nisi::sha(&file, limit).map(Value::string)),
                 outcome(nisi::node_binary(Some(&file)).map(path)),
             ]
         }

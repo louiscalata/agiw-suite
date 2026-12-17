@@ -32,7 +32,7 @@ fn variant(rng: &mut XorShift64Star) -> Value {
             "failed",
             "processing",
         ])),
-        _ => Value::String(soup(rng, 12)),
+        _ => Value::string(soup(rng, 12)),
     }
 }
 
@@ -233,7 +233,7 @@ pub(super) fn cases(rng: &mut XorShift64Star, count: usize) -> Vec<Value> {
         out.push(name(if rng.below(3) == 0 {
             variant(rng)
         } else {
-            Value::String(format!("{text}{}", rng.choice(&["EmBed", "emb", ""])))
+            Value::string(format!("{text}{}", rng.choice(&["EmBed", "emb", ""])))
         }));
         let source = *rng.choice(&["mem-guard", "lmstudio-api", "lms-ps", "other"]);
         let key = *rng.choice(&["sampledAt", "memory.level", "memory", "sources", "models"]);

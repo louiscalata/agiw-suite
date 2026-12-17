@@ -63,7 +63,7 @@ pub fn plan_questions() -> Value {
 }
 
 // fleet_jev.py: def _unique(pairs)
-pub fn unique(pairs: Vec<(String, Value)>) -> Result<Value> {
+pub fn unique(pairs: Vec<(json::PyStr, Value)>) -> Result<Value> {
     let mut seen = std::collections::HashSet::new();
     if pairs.iter().any(|(key, _)| !seen.insert(key)) {
         return Err(FleetError {

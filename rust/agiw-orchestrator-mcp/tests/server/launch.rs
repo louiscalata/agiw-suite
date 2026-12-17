@@ -132,7 +132,7 @@ fn endpoint(path: &Path, port: u16, now: f64, linked: bool) -> Value {
     assert!(!path.with_file_name("untouched").exists());
     if path.exists() {
         Array(vec![
-            s(&fs::read_to_string(path).unwrap()),
+            s(fs::read_to_string(path).unwrap()),
             num((path.metadata().unwrap().permissions().mode() & 0o777) as usize),
         ])
     } else {
@@ -179,7 +179,7 @@ fn peers_endpoint_and_bind_refusal() {
         });
         let result = match peer_options(feed.as_ref(), publish, lan, None, Some(port)) {
             Ok((opts, publisher)) => Array(vec![opts, Bool(publisher.is_some())]),
-            Err(error) => Array(vec![s(&error.code()), s(&error.message)]),
+            Err(error) => Array(vec![s(error.code()), s(&error.message)]),
         };
         let store = Arc::new(SnapshotStore::with_clock(move || when));
         if publish {
@@ -208,7 +208,7 @@ fn peers_endpoint_and_bind_refusal() {
             result,
             Bool(active),
             Array(feed.trace.lock().unwrap().clone()),
-            s(&feed.diagnostics.lock().unwrap()),
+            s(feed.diagnostics.lock().unwrap().as_str()),
             num(code.into()),
             s(&stdout),
             s(&stderr),

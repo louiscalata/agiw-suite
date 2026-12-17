@@ -2,9 +2,9 @@ use crate::civil_time::from_unix_seconds;
 use crate::client_models::fromisoformat;
 use crate::eci_fast_check::values::{get, num, s};
 use crate::inference_stats::type_name;
-use crate::json::{self, Parsed, Value};
+use crate::json::{self, Parsed, PyStr, Value};
 use crate::mem_guard_common::{filename, number, os_error, py_str};
-use crate::python_str::{float_from_str, strip};
+use crate::python_str::{float_from_str, fsdecode, fsencode, fsencode_with_message};
 use crate::suite_lanes_local::{empty_metrics, empty_rate, redact};
 use crate::{free_pool_lane, json_bytes, posix_path};
 use std::cmp::Reverse;
@@ -21,13 +21,14 @@ type Collection = (Vec<Value>, Vec<Value>, Vec<Value>);
 type Failure = (&'static str, String);
 
 // suite_lanes_frontier.py: def _home(config)
-pub fn home(config: &Value) -> PathBuf {
-    if let Text(value) = get(config, "home") {
-        if !value.is_empty() {
-            return PathBuf::from(posix_path::pure(value));
-        }
-    }
-    std::env::home_dir().expect("home directory")
+pub fn home(config: &Value) -> PyStr {
+    get(config, "home")
+        .as_pystr()
+        .filter(|name| !name.is_empty())
+        .map_or_else(
+            || fsdecode(std::env::home_dir().expect("home directory").as_os_str()),
+            posix_path::pure_text,
+        )
 }
 
 // suite_lanes_frontier.py: def _home(config)
@@ -40,13 +41,14 @@ fn path_type(value: &Value) -> Failure {
 fn check_path(config: &Value, key: &str) -> Result<(), Failure> {
     let supplied = key.split('.').fold(config, get);
     if let Text(name) = supplied {
-        if name.contains('\0') && matches!(key, "codex_dir" | "claude_projects") {
+        if name.codepoints().any(|code| code == 0) && matches!(key, "codex_dir" | "claude_projects")
+        {
             return Err((
                 "ValueError",
                 "scandir: embedded null character in path".to_owned(),
             ));
         }
-        if Path::new(name).is_absolute() || name.starts_with('~') {
+        if name.starts_with("/") || name.starts_with("~") {
             return Ok(());
         }
     }
@@ -58,22 +60,38 @@ fn check_path(config: &Value, key: &str) -> Result<(), Failure> {
 }
 
 // suite_lanes_frontier.py: def _path(config, key, default)
-pub fn path(config: &Value, key: &str, default: &str) -> PathBuf {
-    let value = key.split('.').fold(config, get);
-    let value = if let Text(value) = value {
-        value
-    } else {
-        default
-    };
-    let expanded = posix_path::expanduser(
-        &posix_path::pure(value),
-        std::env::var("HOME").ok().as_deref(),
-    );
-    if Path::new(&expanded).is_absolute() {
-        PathBuf::from(expanded)
-    } else {
-        posix_path::join(home(config).to_str().expect("UTF-8 home"), &expanded)
+pub fn path(config: &Value, key: &str, default: &str) -> PyStr {
+    let supplied = key.split('.').fold(config, get);
+    let mut value = supplied
+        .as_pystr()
+        .map_or_else(|| posix_path::pure(default).into(), posix_path::pure_text);
+    if value.starts_with("~") {
+        let first = value.split('/').next().expect("path component");
+        if let Some(head) = first.as_str() {
+            let expanded = posix_path::try_expanduser_with(head, None, |user| match user {
+                None => std::env::home_dir().map(PathBuf::into_os_string),
+                Some(_) => agiw_posix_sys::passwd_home(user),
+            })
+            .unwrap_or_else(|_| first.clone());
+            value = posix_path::pure_text(&(expanded + &value.slice(first.len(), value.len())));
+        }
     }
+    if value.starts_with("/") {
+        return value;
+    }
+    let mut base = home(config);
+    if !base.ends_with("/") {
+        base.push('/');
+    }
+    posix_path::pure_text(&(base + &value))
+}
+
+// suite_lanes_frontier.py: def _path(config, key, default)
+fn existing(name: &PyStr) -> Option<PathBuf> {
+    fsencode(name)
+        .ok()
+        .map(PathBuf::from)
+        .filter(|path| path.exists())
 }
 
 // suite_lanes_frontier.py: def _safe(value, limit=160)
@@ -81,7 +99,7 @@ pub fn safe(value: &Value, limit: usize) -> Value {
     let Text(raw) = value else {
         return Null;
     };
-    let mut out = String::new();
+    let mut out = PyStr::new();
     let mut run = false;
     for code in json::text::codepoints(&redact(raw, true)) {
         if matches!(code, 9 | 10 | 13) {
@@ -90,11 +108,11 @@ pub fn safe(value: &Value, limit: usize) -> Value {
             }
             run = true;
         } else {
-            json::text::push(&mut out, code);
+            out.push_codepoint(code);
             run = false;
         }
     }
-    let text = json::text::take(strip(&out), limit);
+    let text = json::text::take(&out.strip(), limit);
     if text.is_empty() {
         Null
     } else {
@@ -114,7 +132,7 @@ fn label(value: &Value, fallback: &str) -> Value {
 pub fn iso(value: &Value) -> Option<i64> {
     let micros = match value {
         Text(text) => {
-            let (local, offset) = fromisoformat(&text.replace('Z', "+00:00"))?;
+            let (local, offset) = fromisoformat(&text.isoformat_text()?.replace('Z', "+00:00"))?;
             local - offset.unwrap_or(0)
         }
         _ => {
@@ -140,7 +158,7 @@ pub fn stamp(value: Option<i64>) -> Value {
     if fraction != 0 {
         output.insert_str(output.len() - 1, &format!(".{fraction:06}"));
     }
-    Text(output)
+    Value::string(output)
 }
 
 // suite_lanes_frontier.py: def _lane(lane_id, kind, tier, label, state="unknown", reason=None, observed=None, metrics=None, rate=None, usage=None, recent=None, machine="hosted")
@@ -150,7 +168,7 @@ pub fn lane(
     tier: usize,
     label: &str,
     state: &str,
-    reason: Option<&str>,
+    reason: Option<&PyStr>,
 ) -> Value {
     Value::object(vec![
         ("id", s(id)),
@@ -160,7 +178,10 @@ pub fn lane(
         ("machine", s("hosted")),
         ("model", Null),
         ("state", s(state)),
-        ("reason", reason.map_or(Null, |text| safe(&s(text), 160))),
+        (
+            "reason",
+            reason.map_or(Null, |text| safe(&Text(text.clone()), 160)),
+        ),
         ("observed_at", Null),
         ("age_s", Null),
         ("metrics", empty_metrics()),
@@ -320,11 +341,21 @@ fn numeric(value: &Value) -> Option<f64> {
 
 // suite_lanes_frontier.py: def _codex(config, now, errors)
 fn error(lane: &str, class: &str, message: &str) -> Value {
+    let class = if class == "UNICODEENCODEERROR" {
+        "UnicodeEncodeError"
+    } else {
+        class
+    };
     let home = std::env::home_dir().expect("home");
-    let message = message.replace(home.to_str().expect("UTF-8 home"), "~");
+    let message = home
+        .to_str()
+        .map_or_else(|| message.to_string(), |p| message.replace(p, "~"));
     Value::object(vec![
         ("lane", s(lane)),
-        ("error", label(&Text(format!("{class}: {message}")), class)),
+        (
+            "error",
+            label(&Value::string(format!("{class}: {message}")), class),
+        ),
     ])
 }
 
@@ -401,8 +432,12 @@ fn usage_rate(latest: Option<(i64, Value)>, usage: &mut Value, now: i64) -> Resu
 }
 
 // suite_lanes_frontier.py: def _codex(config, now, errors)
-pub fn codex(config: &Value, now: i64, errors: &mut Vec<Value>) -> (Value, Vec<Value>) {
-    let root = path(config, "codex_dir", ".codex");
+pub fn codex(
+    config: &Value,
+    now: i64,
+    errors: &mut Vec<Value>,
+) -> Result<(Value, Vec<Value>), Failure> {
+    let root = PathBuf::from(fsencode_with_message(&path(config, "codex_dir", ".codex"))?);
     let show = get(config, "codex_show_project_names") == &Bool(true);
     let mut sources = files(&root.join("sessions"), "**/*.jsonl");
     if sources.is_empty() {
@@ -487,15 +522,11 @@ pub fn codex(config: &Value, now: i64, errors: &mut Vec<Value>) -> (Value, Vec<V
         } else {
             usize::from(session_start.is_some_and(|t| t >= cutoff))
         };
-        let project = if let Text(dir) = cwd {
-            let pure = posix_path::pure(&dir);
-            pure.rsplit('/')
-                .next()
-                .filter(|name| *name != ".")
-                .map_or(Null, s)
-        } else {
-            Null
-        };
+        let project = cwd
+            .as_pystr()
+            .and_then(|dir| posix_path::pure_text(dir).split('/').next_back())
+            .filter(|name| name != ".")
+            .map_or(Null, s);
         let task = label(&project, "Codex run");
         let last = last.expect("start has a timestamp");
         let duration = if last <= start {
@@ -522,10 +553,10 @@ pub fn codex(config: &Value, now: i64, errors: &mut Vec<Value>) -> (Value, Vec<V
         Ok(rate) => rate,
         Err((class, msg)) => {
             errors.push(error("codex-cli", class, &msg));
-            return (
+            return Ok((
                 lane("codex-cli", "frontier", 2, "Codex CLI", "unknown", None),
                 Vec::new(),
-            );
+            ));
         }
     };
     let (state, reason) = if get(&rate, "limited") == &Bool(true) {
@@ -540,12 +571,19 @@ pub fn codex(config: &Value, now: i64, errors: &mut Vec<Value>) -> (Value, Vec<V
     } else {
         ("unknown", "no session ledger found")
     };
-    let mut result = lane("codex-cli", "frontier", 2, "Codex CLI", state, Some(reason));
+    let mut result = lane(
+        "codex-cli",
+        "frontier",
+        2,
+        "Codex CLI",
+        state,
+        Some(&PyStr::from(reason)),
+    );
     result.set("observed_at", observed);
     result.set("rate_limit", rate);
     result.set("usage", usage);
     result.set("recent", Array(activity));
-    (result, routes)
+    Ok((result, routes))
 }
 
 // suite_lanes_frontier.py: def _ledger_rows(path, errors=None)
@@ -562,7 +600,7 @@ pub fn rate_fields(row: &Value, _now: i64) -> (bool, Option<i64>, Option<i64>) {
         .filter(|v| v.truthy())
         .unwrap_or_else(|| get(row, "retry_after"));
     let seconds = match delay {
-        Text(text) => float_from_str(text),
+        Text(text) => text.as_str().and_then(float_from_str),
         other => numeric(other),
     }
     .filter(|n| n.is_finite())
@@ -577,7 +615,7 @@ pub fn rate_fields(row: &Value, _now: i64) -> (bool, Option<i64>, Option<i64>) {
 }
 
 // suite_lanes_frontier.py: def _lane_ledger(config, lane_id)
-pub fn lane_ledger(config: &Value, lane_id: &str) -> PathBuf {
+pub fn lane_ledger(config: &Value, lane_id: &str) -> PyStr {
     path(
         config,
         &format!("ledgers.{lane_id}"),
@@ -644,8 +682,8 @@ fn ledger_outcome(row: &Value, default: &str, pool: bool) -> Value {
     if !status.truthy() {
         return s(default);
     }
-    if pool {
-        safe(&Text(py_str(Some(status))), 160)
+    if pool && !matches!(status, Text(_)) {
+        safe(&Value::string(py_str(Some(status))), 160)
     } else {
         safe(status, 160)
     }
@@ -695,16 +733,17 @@ fn ledger_recent(rows: &[Value]) -> Result<Value, Failure> {
 pub fn collect_frontier_lanes(now: f64, config: &Value) -> Result<Collection, Failure> {
     let now = iso(&Float(now)).expect("valid UTC time");
     let mut errors = Vec::new();
-    let (cli, mut routes) = match check_path(config, "codex_dir") {
-        Ok(()) => codex(config, now, &mut errors),
-        Err((class, message)) => {
-            errors.push(error("codex-cli", class, &message));
-            (
-                lane("codex-cli", "frontier", 2, "Codex CLI", "unknown", None),
-                Vec::new(),
-            )
-        }
-    };
+    let (cli, mut routes) =
+        match check_path(config, "codex_dir").and_then(|()| codex(config, now, &mut errors)) {
+            Ok(result) => result,
+            Err((class, message)) => {
+                errors.push(error("codex-cli", class, &message));
+                (
+                    lane("codex-cli", "frontier", 2, "Codex CLI", "unknown", None),
+                    Vec::new(),
+                )
+            }
+        };
     let mut lanes = vec![cli];
     for (id, name, tier) in [
         ("codex-free-pool", "Codex Free Pool", 2),
@@ -715,13 +754,9 @@ pub fn collect_frontier_lanes(now: f64, config: &Value) -> Result<Collection, Fa
         let pool = id == "codex-free-pool";
         check_path(config, &format!("ledgers.{id}"))
             .map_err(|(_, message)| ("TYPEERROR", message))?;
-        let ledger = lane_ledger(config, id);
-        let exists = ledger.exists();
-        let rows = if exists {
-            ledger_rows(&ledger, Some(&mut errors))
-        } else {
-            Vec::new()
-        };
+        let ledger = existing(&lane_ledger(config, id));
+        let exists = ledger.is_some();
+        let rows = ledger.map_or_else(Vec::new, |file| ledger_rows(&file, Some(&mut errors)));
         let Some(state) = shared_ledger_state(&rows, now) else {
             let (state, reason) = if exists {
                 ("unknown", "no valid ledger rows")
@@ -732,7 +767,14 @@ pub fn collect_frontier_lanes(now: f64, config: &Value) -> Result<Collection, Fa
             } else {
                 ("unknown", "no ledger found")
             };
-            lanes.push(lane(id, "frontier", tier, name, state, Some(reason)));
+            lanes.push(lane(
+                id,
+                "frontier",
+                tier,
+                name,
+                state,
+                Some(&PyStr::from(reason)),
+            ));
             continue;
         };
         let mut calls = 0;
@@ -764,7 +806,14 @@ pub fn collect_frontier_lanes(now: f64, config: &Value) -> Result<Collection, Fa
         } else {
             "ledger metadata observed"
         };
-        let mut row = lane(id, "frontier", tier, name, state.state, Some(reason));
+        let mut row = lane(
+            id,
+            "frontier",
+            tier,
+            name,
+            state.state,
+            Some(&PyStr::from(reason)),
+        );
         row.set("observed_at", stamp(iso(get(state.latest, "at"))));
         row.set(
             "rate_limit",
@@ -795,8 +844,12 @@ pub fn collect_frontier_lanes(now: f64, config: &Value) -> Result<Collection, Fa
 }
 
 // suite_lanes_frontier.py: def _claude(config, now, errors)
-pub fn claude(config: &Value, now: i64, errors: &mut Vec<Value>) -> Value {
-    let base = path(config, "claude_projects", ".claude/projects");
+pub fn claude(config: &Value, now: i64, errors: &mut Vec<Value>) -> Result<Value, Failure> {
+    let base = PathBuf::from(fsencode_with_message(&path(
+        config,
+        "claude_projects",
+        ".claude/projects",
+    ))?);
     let sources = files(&base, "**/*.jsonl");
     let mut starts = Vec::new();
     let mut active = 0;
@@ -830,7 +883,7 @@ pub fn claude(config: &Value, now: i64, errors: &mut Vec<Value>) -> Value {
         2,
         "Claude Code",
         state,
-        Some(reason),
+        Some(&PyStr::from(reason)),
     );
     starts.sort_by_key(|&t| Reverse(t));
     result.set("observed_at", stamp(starts.first().copied()));
@@ -848,18 +901,14 @@ pub fn claude(config: &Value, now: i64, errors: &mut Vec<Value>) -> Value {
                 .collect(),
         ),
     );
-    result
+    Ok(result)
 }
 
 // suite_lanes_frontier.py: def _jev(config, now, errors)
 pub fn jev(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> (Value, Vec<Value>) {
     let source = path(config, "jev_ledger", ".local/state/agiw/lanes/jev.jsonl");
-    let rows = if source.exists() {
-        ledger_rows(&source, None)
-    } else {
-        Vec::new()
-    };
-    let exists = path(config, "jev_executable", "bin/agiw-jev").exists();
+    let rows = existing(&source).map_or_else(Vec::new, |file| ledger_rows(&file, None));
+    let exists = existing(&path(config, "jev_executable", "bin/agiw-jev")).is_some();
     let mut activity = Vec::new();
     let mut routes = Vec::new();
     let mut tasks = Vec::new();
@@ -878,7 +927,7 @@ pub fn jev(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> (Value, Vec<V
             Text(v)
                 if matches!(
                     v.as_str(),
-                    "ok" | "error" | "429" | "timeout" | "success" | "failed"
+                    Some("ok" | "error" | "429" | "timeout" | "success" | "failed")
                 ) =>
             {
                 result.clone()
@@ -888,7 +937,7 @@ pub fn jev(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> (Value, Vec<V
         };
         activity.push(recent(
             at.clone(),
-            Text(format!("Jev {kind}")),
+            Value::string(format!("Jev {kind}")),
             outcome.clone(),
             Null,
         ));
@@ -928,7 +977,7 @@ pub fn jev(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> (Value, Vec<V
     } else {
         ("up", "ledger observed")
     };
-    let mut result = lane("jev", "tool", 0, "Jev", state, Some(reason));
+    let mut result = lane("jev", "tool", 0, "Jev", state, Some(&PyStr::from(reason)));
     result.set(
         "observed_at",
         activity.first().map_or(Null, |row| get(row, "at").clone()),
@@ -947,15 +996,17 @@ pub fn jev(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> (Value, Vec<V
 // suite_lanes_frontier.py: def _nisi(config, now, errors)
 pub fn nisi(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> Value {
     let search = match get(config, "path") {
-        Text(p) => Some(p.clone()),
-        Null => std::env::var("PATH").ok(),
-        _ => Some(String::new()),
+        Text(p) => p.clone(),
+        Null => std::env::var_os("PATH")
+            .map_or_else(|| free_pool_lane::CS_PATH.into(), |p| fsdecode(&p)),
+        _ => PyStr::new(),
     };
-    let executable = free_pool_lane::which("nisi", search.as_deref()).is_some();
+    let executable = free_pool_lane::which_text("nisi", &search).is_some();
     let reports = path(config, "nisi_reports", ".local/state/nisi/reports");
     let mut activity = Vec::new();
-    for report in files(&reports, "**/*")
+    for report in existing(&reports)
         .into_iter()
+        .flat_map(|dir| files(&dir, "**/*"))
         .take(100)
         .filter(|p| p.is_file())
     {
@@ -977,7 +1028,14 @@ pub fn nisi(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> Value {
     } else {
         "nisi executable not found"
     };
-    let mut result = lane("nisi", "tool", 0, "Nisi", "unknown", Some(reason));
+    let mut result = lane(
+        "nisi",
+        "tool",
+        0,
+        "Nisi",
+        "unknown",
+        Some(&PyStr::from(reason)),
+    );
     result.set(
         "observed_at",
         activity.first().map_or(Null, |row| get(row, "at").clone()),
@@ -1250,7 +1308,7 @@ pub(crate) fn project_field(text: &str, field: &str) -> Result<Value, Failure> {
                 .count();
             let content = content.strip_prefix('\n').unwrap_or(content);
             let mut parsed = if delimiter == "'''" {
-                content.to_owned()
+                PyStr::from(content)
             } else {
                 let encoded = format!("\"{}\"", content.replace('\n', "\\n"));
                 match json::loads(&encoded, json::LOADS) {
@@ -1315,6 +1373,8 @@ pub(crate) fn project_field(text: &str, field: &str) -> Result<Value, Failure> {
 fn suite_version(root: &Path, config: &Value) -> Result<Value, Failure> {
     let source = match get(config, "repo_dir") {
         Text(value) if !value.is_empty() => {
+            let value = json::text::utf8_with_message(value)
+                .map_err(|(_, msg)| ("UnicodeEncodeError", msg))?;
             let repo = posix_path::expanduser(value, std::env::var("HOME").ok().as_deref());
             posix_path::join(&repo, "pyproject.toml")
         }
@@ -1363,8 +1423,10 @@ pub fn collect_tool_lanes(root: &Path, now: f64, config: &Value) -> Collection {
                 (lane("jev", "tool", 0, "Jev", "unknown", None), Vec::new())
             }
         };
-    let claude = match check_path(config, "claude_projects") {
-        Ok(()) => claude(config, now, &mut errors),
+    let claude = match check_path(config, "claude_projects")
+        .and_then(|()| claude(config, now, &mut errors))
+    {
+        Ok(result) => result,
         Err((class, message)) => {
             errors.push(error("claude-code", class, &message));
             lane("claude-code", "agent", 2, "Claude Code", "unknown", None)
@@ -1378,7 +1440,7 @@ pub fn collect_tool_lanes(root: &Path, now: f64, config: &Value) -> Collection {
                 0,
                 "AGIW Suite",
                 "up",
-                Some("observer source version"),
+                Some(&PyStr::from("observer source version")),
             );
             row.set("usage", Value::object(vec![("version", version)]));
             row

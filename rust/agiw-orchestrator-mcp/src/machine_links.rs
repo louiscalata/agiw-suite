@@ -118,7 +118,8 @@ fn fields(record: &Value, required: &[&str], optional: &[&str]) -> Outcome<()> {
     if let Value::Object(items) = record {
         if required.iter().all(|key| record.contains_key(key))
             && items.iter().all(|(key, _)| {
-                required.contains(&key.as_str()) || optional.contains(&key.as_str())
+                key.as_str().is_some_and(|s| required.contains(&s))
+                    || key.as_str().is_some_and(|s| optional.contains(&s))
             })
         {
             return Ok(());
@@ -138,7 +139,7 @@ fn list(value: &Value) -> Outcome<&[Value]> {
 // agiw/machine_links.py: def _labels(record)
 fn string(value: Option<&Value>) -> Option<&str> {
     match value {
-        Some(Value::String(s)) => Some(s),
+        Some(Value::String(s)) => s.as_str(),
         _ => None,
     }
 }

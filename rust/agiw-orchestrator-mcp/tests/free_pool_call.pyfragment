@@ -145,6 +145,31 @@ def files(c):
             result(f._finish,cfg,machine,req,"a",reservation),result(f.usage_today,cfg,machine),
             result(lambda:f.utc_now().isoformat()),{p.name:p.read_bytes().decode() for p in root.iterdir()}]
 
+def surrogate_fields(c):
+    cfg, args, req, machine, state = (c[k] for k in ("cfg", "args", "req", "machine", "state"))
+    key = req["model"]
+    group = cfg["models"][key]["group"]
+    alias = cfg["groups"][group]["legacy_names"][0]
+    entry = cfg["models"][key]
+    f.HERE = Path(c["dir"])
+    bad_price = dict(cfg, models={key:dict(entry, price_usd_per_1m=[key,3])})
+    bad_ceiling = dict(cfg, groups={group:{"fleet_ceiling":key}})
+    bad_margin = dict(cfg, limits={"near_cap_margin":key})
+    bad_caps = dict(cfg, limits={"default_request_caps":{"max_output_tokens":key}})
+    return [
+        result(f.load_routing, f.HERE/"routing.json"), result(f.load_machine, cfg, f.HERE/"machine.json"),
+        result(f.normalize_group, cfg, alias), result(f._pools, cfg, group), result(f.classify_group, cfg, key),
+        result(f.usage_today, cfg, machine), result(f._budget_report, cfg, machine),
+        result(f._request, cfg, SimpleNamespace(**args), "example", {}),
+        result(f._request, cfg, SimpleNamespace(**args), key, {}),
+        result(f.gate, [key], key, args), result(f.check_name,key+".log"), result(f.check_name,key+".txt"), result(f._check_real_call, SimpleNamespace(**args), req),
+        result(f._read_prompt, SimpleNamespace(**args)), result(f._read_prompt, SimpleNamespace(**c["file_args"])),
+        result(f._served_ok, entry, key), result(f.resolve_model, cfg, key),
+        result(f.plan, cfg, req, state), result(f.plan, cfg, dict(req,kind=alias), state),
+        result(f.request_caps, bad_caps, key), result(f.size_or_budget_reason, bad_margin, key, req, state),
+        result(f.load_machine, {"fleet":{"default_share":key}}, f.HERE/"machine.json"),
+        result(f.worst_cost, bad_price, key, 2, 3), result(f.size_or_budget_reason, bad_ceiling, key, req, state)]
+
 def usage(c):
     return result(f.usage_today, c["cfg"], {"receipts_dir": c["dir"]})
 
@@ -176,4 +201,4 @@ def credentials(c):
 for line in sys.stdin:
     c = json.loads(line)
     trace = []
-    print(json.dumps({"text":text_cases,"usage":usage,"headers":headers,"logic":logic,"cli":cli,"call":cli,"private":private,"files":files,"credentials":credentials}[c["op"]](c),sort_keys=True))
+    print(json.dumps({"surrogate_fields":surrogate_fields,"text":text_cases,"usage":usage,"headers":headers,"logic":logic,"cli":cli,"call":cli,"private":private,"files":files,"credentials":credentials}[c["op"]](c),sort_keys=True))

@@ -129,7 +129,7 @@ fn get() {
             s(rng.choice(&replies))
         };
         let bytes = if let Text(raw) = &wire {
-            raw.chars().map(|c| c as u8).collect()
+            raw.codepoints().map(|c| c as u8).collect()
         } else {
             let mut buf = b"HTTP/1.0 200 OK\r\n\r\n".to_vec();
             buf.extend(std::iter::repeat_n(b'x', 1024 * 1024 + 1));
@@ -145,7 +145,7 @@ fn get() {
         });
         let result = match reply {
             Ok((value, code)) => Array(vec![s("ok"), Array(vec![value, num(code as usize)])]),
-            Err(e) => Array(vec![s(e.code), Text(e.message)]),
+            Err(e) => Array(vec![s(e.code), Value::string(e.message)]),
         };
         let case = Array(vec![s("get"), s(url), Float(timeout), wire]);
         assert_eq!(
@@ -197,7 +197,7 @@ fn observations() {
         } else if i < samples.len() {
             s(samples[i])
         } else {
-            Text(format!(
+            Value::string(format!(
                 "{} {} {}",
                 soup(&mut rng, 20),
                 rng.choice(&samples),
@@ -264,7 +264,7 @@ fn observations() {
             ),
             (
                 "metrics",
-                rng.choice(&[missing.clone(), Null, response(Text(metric))])
+                rng.choice(&[missing.clone(), Null, response(Value::string(metric))])
                     .clone(),
             ),
             (
@@ -330,7 +330,7 @@ fn observations() {
         trace.sort();
         let actual = Array(vec![
             Array(vec![s("ok"), rows]),
-            Array(trace.into_iter().map(Text).collect()),
+            Array(trace.into_iter().map(Value::string).collect()),
             s(""),
             s(""),
         ]);
@@ -344,7 +344,7 @@ fn rejected_inputs() {
     let mut oracle = Oracle::new(SCRIPT);
     let failed = |e: ProbeError| {
         Array(vec![
-            Array(vec![s(e.code), Text(e.message)]),
+            Array(vec![s(e.code), Value::string(e.message)]),
             Array(vec![]),
             s(""),
             s(""),

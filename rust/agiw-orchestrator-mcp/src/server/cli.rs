@@ -1,5 +1,5 @@
 use crate::argparse::{terminal_columns, ArgumentParser, Help, Kind, Parsed, Type, Value};
-use crate::json::INT_MAX_STR_DIGITS;
+use crate::json::{PyStr, INT_MAX_STR_DIGITS};
 use crate::model_control::{ControlError, Outcome};
 use crate::posix_path;
 use crate::py_int::PyInt;
@@ -112,12 +112,21 @@ pub fn config_error(columns: Option<&str>) -> Parsed {
 
 // server.py: def main()
 pub fn parse_args(args: &[String], columns: Option<&str>) -> Parsed {
-    let mut parsed = parser().parse_args(args, columns);
+    let args = args.iter().map(PyStr::from).collect::<Vec<_>>();
+    parse_py_args(&args, columns)
+}
+
+// server.py: def main()
+pub fn parse_py_args(args: &[PyStr], columns: Option<&str>) -> Parsed {
+    let mut parsed = parser().parse_py_args(args, columns);
     if let Parsed::Namespace(namespace) = &mut parsed {
         for key in ["config", "check_jobs_config"] {
             if let Some(Value::Str(path)) = namespace.get_mut(key) {
-                *path = posix_path::pure(path);
-                if key == "config" && !Path::new(path).exists() {
+                *path = posix_path::pure_text(path);
+                if key == "config"
+                    && !crate::python_str::fsencode(path)
+                        .is_ok_and(|name| Path::new(&name).exists())
+                {
                     return config_error(columns);
                 }
             }

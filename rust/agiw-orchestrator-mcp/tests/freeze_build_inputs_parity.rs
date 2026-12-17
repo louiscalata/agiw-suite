@@ -39,7 +39,7 @@ fn tree(destination: &Path) -> Value {
                         use std::fmt::Write;
                         write!(&mut text, "{b:02x}").unwrap();
                     }
-                    Value::String(text)
+                    Value::string(text)
                 } else {
                     Value::Null
                 };
@@ -58,7 +58,7 @@ fn check(oracle: &mut Oracle, names: &[&str], existing: bool, change: bool) {
     let source = oracle.home.join("src");
     let dest = oracle.home.join("dest");
     let case = Value::Array(vec![
-        Value::Array(names.iter().map(|s| Value::string(s)).collect()),
+        Value::Array(names.iter().map(Value::string).collect()),
         Value::Bool(existing),
         Value::Bool(change),
     ]);
@@ -77,7 +77,7 @@ fn check(oracle: &mut Oracle, names: &[&str], existing: bool, change: bool) {
     };
     let result = match result {
         Ok(()) => Value::Null,
-        Err(e) => Value::Array(vec![Value::string(e.code), Value::String(e.message)]),
+        Err(e) => Value::Array(vec![Value::string(e.code), Value::string(e.message)]),
     };
     assert_eq!(
         Value::Array(vec![result, tree(&dest)]),

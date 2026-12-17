@@ -98,11 +98,11 @@ fn rejection_privacy() {
     for i in 0..n {
         let id = match i % 6 {
             0 => Value::Null,
-            1 => s(&"a".repeat(64)),
-            2 => s(&"A".repeat(64)),
-            3 => s(&"1".repeat(63)),
+            1 => s("a".repeat(64)),
+            2 => s("A".repeat(64)),
+            3 => s("1".repeat(63)),
             4 => num(13),
-            _ => s(&soup(&mut rng, 5)),
+            _ => s(soup(&mut rng, 5)),
         };
         let message = match i {
             0 => String::new(),
@@ -144,7 +144,7 @@ fn rejection_privacy() {
         oracle.check(
             "rejection_reason",
             vec![s(class), s(&message), Value::Bool(fast)],
-            Ok(s(&e::rejection_reason(&error))),
+            Ok(s(e::rejection_reason(&error))),
         );
         oracle.check(
             "rejected_entry",
@@ -282,7 +282,7 @@ fn aggregation_and_conflicts() {
                 let value = rng
                     .choice(&[
                         Value::Null,
-                        s(&soup(&mut XorShift64Star::new(i as u64), 4)),
+                        s(soup(&mut XorShift64Star::new(i as u64), 4)),
                         num(i),
                         Value::Bool(true),
                         s("strict_choice"),
@@ -336,11 +336,44 @@ fn lone_surrogate_replacement() {
     ] {
         assert_ne!(result, s("\u{fffd}"));
         assert_eq!(json::dumps(&result, json::DUMPS_COMPACT), cell);
-        let mut points = json::text::codepoints(text(&result));
+        let mut points = result.as_pystr().unwrap().codepoints();
         let point = points.next().unwrap();
         assert_eq!(point, 0xd800);
         assert_eq!(points.next(), None);
         oracle.check("codepoint", vec![s(name), arg], Ok(num(point as usize)));
     }
     oracle.finish(&[("codepoint", 2)]);
+}
+
+#[test]
+// eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
+fn surrogate_run_identifiers_and_input_paths() {
+    use agiw_orchestrator_mcp::python_str::{fsdecode, fsencode};
+    let mut oracle = Oracle::new();
+    let mut name = fsdecode(oracle.home.as_os_str()) + "/parent";
+    name.push_codepoint(0xdcfe);
+    name.push_str("/input");
+    name.push_codepoint(0xdcff);
+    name.push_str(".json");
+    let path = PathBuf::from(fsencode(&name).unwrap());
+    oracle.check("load", vec![s(&name)], e::load(&path));
+    for doc in [
+        parse(r#"{"ingested_at":"then","results":[{"model_id":"m\ud800","status":"OK"}]}"#),
+        parse(
+            r#"{"ingested_at":"then","model_id":"m\udfff","raw_score":0.5,"benchmark":"b\ud800","status":"OK"}"#,
+        ),
+        parse(
+            r#"{"ingested_at":"then","results":[{"run_id":"r\udcff","model_id":"a"},{"run_id":"r\udcff","model_id":"b"}]}"#,
+        ),
+        parse(
+            r#"{"ingested_at":"then","schema_version":1,"runs":[],"items":[{"run_id":"r\ud800","model":"m","benchmark":"b\ud800","item_id":"i\ud800","scorer_id":"strict_choice"}],"rejected_fast_checks":[{"record_id":null,"reason":"why\ud800"}]}"#,
+        ),
+    ] {
+        oracle.check(
+            "ingest_documents",
+            vec![s(&name), doc.clone()],
+            e::ingest_documents(&[(&path, &doc)], None, false),
+        );
+    }
+    oracle.finish(&[("load", 1), ("ingest_documents", 4)]);
 }

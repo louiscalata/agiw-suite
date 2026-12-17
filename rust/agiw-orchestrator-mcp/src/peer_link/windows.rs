@@ -26,7 +26,10 @@ pub trait Registry {
 // peer_link.py: def _gen_get(node)
 pub fn gen_get(registry: &mut impl Registry, node: &str) -> Result<Option<String>, Error> {
     match registry.query(node) {
-        Ok((Value::String(value), REG_SZ)) if lower_hex(&value, 32) => Ok(Some(value)),
+        Ok((value, REG_SZ)) => Ok(value
+            .as_str()
+            .filter(|s| lower_hex(s, 32))
+            .map(str::to_owned)),
         Ok(_) => Ok(None),
         Err(e) if e.code == "FILENOTFOUNDERROR" => Ok(None),
         Err(e) => Err(e),
@@ -60,36 +63,15 @@ pub fn gen_delete(registry: &mut impl Registry, node: &str) -> Result<(), Error>
 }
 
 // peer_link.py: def _seal(secret, purpose)
-fn ascii(text: &str) -> Result<&[u8], Error> {
-    let Some(start) = text.bytes().position(|b| !b.is_ascii()) else {
-        return Ok(text.as_bytes());
-    };
-    let mut run = crate::json::text::codepoints(&text[start..]).take_while(|&code| code >= 128);
-    let point = run.next().expect("non-ASCII");
-    let extra = run.count();
-    let location = if extra == 0 {
-        let escaped = match point {
-            0..=255 => format!("\\x{point:02x}"),
-            256..=65535 => format!("\\u{point:04x}"),
-            _ => format!("\\U{point:08x}"),
-        };
-        format!("character '{escaped}' in position {start}")
-    } else {
-        format!("characters in position {start}-{}", start + extra)
-    };
-    Err(Error::new(
-        "UNICODEENCODEERROR",
-        format!("'ascii' codec can't encode {location}: ordinal not in range(128)"),
-    ))
-}
-
-// peer_link.py: def _seal(secret, purpose)
 pub fn seal(
-    secret: &str,
-    purpose: &str,
+    secret: &(impl crate::json::text::Text + ?Sized),
+    purpose: &(impl crate::json::text::Text + ?Sized),
     protect: impl FnOnce(&[u8], &[u8]) -> Result<Vec<u8>, Error>,
 ) -> Result<String, Error> {
-    let raw = protect(ascii(secret)?, ascii(purpose)?)?;
+    let raw = protect(
+        &super::client::encode(secret, true)?,
+        &super::client::encode(purpose, true)?,
+    )?;
     let mut encoded = SEAL_PREFIX.to_owned();
     for chunk in raw.chunks(3) {
         let mut bytes = [0; 4];
@@ -130,22 +112,25 @@ fn decode(text: &str) -> Option<Vec<u8>> {
 // peer_link.py: def _unseal(stored, purpose)
 pub fn unseal(
     stored: &Value,
-    purpose: &str,
+    purpose: &(impl crate::json::text::Text + ?Sized),
     unprotect: impl FnOnce(&[u8], &[u8]) -> Result<Vec<u8>, Error>,
 ) -> Result<String, Error> {
-    let encoded = match stored {
-        Value::String(text) => text.strip_prefix(SEAL_PREFIX),
-        _ => None,
-    }
-    .ok_or_else(|| {
-        Error::new(
-            "LOOSESECRET",
-            "a Windows secret that is not sealed to this account is never used",
-        )
-    })?;
+    let sealed = stored
+        .as_pystr()
+        .filter(|text| text.starts_with(SEAL_PREFIX))
+        .ok_or_else(|| {
+            Error::new(
+                "LOOSESECRET",
+                "a Windows secret that is not sealed to this account is never used",
+            )
+        })?;
     let malformed = || Error::new("LOOSESECRET", "sealed secret is malformed");
-    let raw = decode(encoded).ok_or_else(malformed)?;
-    let bytes = unprotect(&raw, ascii(purpose)?)?;
+    let raw = sealed
+        .as_str()
+        .and_then(|s| s.strip_prefix(SEAL_PREFIX))
+        .and_then(decode)
+        .ok_or_else(malformed)?;
+    let bytes = unprotect(&raw, &super::client::encode(purpose, true)?)?;
     if !bytes.is_ascii() {
         return Err(malformed());
     }

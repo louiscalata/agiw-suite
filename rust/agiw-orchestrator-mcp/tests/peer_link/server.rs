@@ -121,7 +121,7 @@ fn challenge_limit_single_use_and_expiry() {
             Some(i) => {
                 let nonce = issued[i].as_deref().expect("accepted");
                 actual.push(link.take_control_challenge(nonce).map_or(Null, |(nc, id)| {
-                    Array(vec![Value::String(nc), Value::String(id)])
+                    Array(vec![Value::string(nc), Value::string(id)])
                 }));
             }
         }
@@ -136,7 +136,7 @@ fn response(answer: &Response) -> Value {
         answer
             .headers
             .iter()
-            .map(|(k, v)| (k.clone(), Value::string(v)))
+            .map(|(k, v)| (k.into(), Value::string(v)))
             .collect(),
     );
     Array(vec![

@@ -148,13 +148,22 @@ fn repr(value: &Value) -> String {
     crate::python_str::repr(s)
 }
 
+// CPython 3.13, Objects/object.c: PyObject_Str(v)
+pub(crate) fn py_unicode(value: Option<&Value>) -> json::PyStr {
+    value
+        .and_then(Value::as_pystr)
+        .cloned()
+        .unwrap_or_else(|| py_str(value).into())
+}
+
 // mem_guard_policy.py: def classify(state, cfg=None, *, swap_evidence=None)
 pub fn py_str(value: Option<&Value>) -> String {
     match value {
         None | Some(Value::Null) => "None".into(),
         Some(Value::Bool(true)) => "True".into(),
         Some(Value::Bool(false)) => "False".into(),
-        Some(Value::Integer(s) | Value::String(s)) => s.clone(),
+        Some(Value::Integer(s)) => s.clone(),
+        Some(Value::String(s)) => crate::python_str::fs_text(s, None),
         Some(Value::Float(v)) if v.is_nan() => "nan".into(),
         Some(Value::Float(v)) if v.is_infinite() => v.to_string(),
         Some(Value::Float(v)) => json::float_repr(*v),

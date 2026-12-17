@@ -1,8 +1,11 @@
-use crate::json::{self, Parsed, Value};
+use crate::json::{self, Parsed, PyStr, Value};
 use crate::posix_path;
-use crate::python_str::{fsdecode, fsencode, universal_newlines, utf8_decode};
+use crate::python_str::{
+    fsdecode, fsencode, fsencode_with_message, universal_newlines, utf8_decode,
+};
 use crate::telemetry_records::integer;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -16,6 +19,7 @@ const OVERRIDES: [(&str, &str); 3] = [
     ("AGIW_PC_SSH_IDENTITY", "identityFile"),
 ];
 const CONFIG: &str = "AGIW_PC_SSH_CONFIG";
+type Outcome<T> = Result<T, (&'static str, String)>;
 
 // pc_tunnel.py: def _port(value)
 pub fn port(value: &Value) -> bool {
@@ -23,13 +27,13 @@ pub fn port(value: &Value) -> bool {
 }
 
 // pc_tunnel.py: def _identity(value)
-pub fn identity(value: &Value) -> Result<Option<&str>, &'static str> {
+pub fn identity(value: &Value) -> Result<Option<&json::PyStr>, &'static str> {
     match value {
         Value::Null => Ok(None),
         Value::String(path) if path.is_empty() => Ok(None),
         Value::String(path)
-            if path.starts_with('/')
-                && !path.contains(['\n', '\0'])
+            if path.starts_with("/")
+                && !path.codepoints().any(|c| matches!(c, 10 | 0))
                 && json::text::codepoints(path).count() <= 400 =>
         {
             Ok(Some(path))
@@ -56,7 +60,7 @@ pub fn forwards(value: &Value) -> Result<Value, &'static str> {
     }
     let mut rows = Vec::with_capacity(items.len());
     for item in items {
-        let Some(Value::String(label)) = item.get("name") else {
+        let Some(label) = item.get("name").and_then(Value::as_str) else {
             return Err("VALUEERROR");
         };
         let local = item.get("localPort").ok_or("VALUEERROR")?;
@@ -66,14 +70,16 @@ pub fn forwards(value: &Value) -> Result<Value, &'static str> {
         }
         let lane = match item.get("id") {
             None | Some(Value::Null) => format!("pc:{label}"),
-            Some(Value::String(id)) if name(&id.replace(':', "")) => id.clone(),
+            Some(Value::String(id)) if id.as_str().is_some_and(|s| name(&s.replace(':', ""))) => {
+                id.as_str().expect("lane").to_owned()
+            }
             _ => return Err("VALUEERROR"),
         };
         rows.push(Value::object(vec![
             ("name", Value::string(label)),
             ("localPort", local.clone()),
             ("remotePort", remote.clone()),
-            ("id", Value::String(lane)),
+            ("id", Value::string(lane)),
         ]));
     }
     Ok(Value::Array(rows))
@@ -92,16 +98,17 @@ pub fn blank() -> Value {
 // pc_tunnel.py: def _apply(config, parsed)
 fn field(key: &'static str, value: &Value) -> Result<Value, &'static str> {
     match (key, value) {
-        ("user", Value::String(user)) if name(user) => Ok(value.clone()),
+        ("user", Value::String(user)) if user.as_str().is_some_and(name) => Ok(value.clone()),
         ("host", Value::String(host))
             if (1..=253).contains(&host.len())
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')) =>
+                && host.as_str().is_some_and(|host| {
+                    host.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+                }) =>
         {
             Ok(value.clone())
         }
-        ("identityFile", _) => identity(value).map(|path| path.map_or(Value::Null, Value::unicode)),
+        ("identityFile", _) => identity(value).map(|path| path.map_or(Value::Null, Value::string)),
         ("forwards", _) => forwards(value),
         _ => Err("VALUEERROR"),
     }
@@ -113,7 +120,10 @@ pub fn apply(config: &mut Value, parsed: &Value) -> Result<(), &'static str> {
     let Value::Object(pairs) = parsed else {
         return Err("VALUEERROR");
     };
-    if pairs.iter().any(|(key, _)| !FIELDS.contains(&key.as_str())) {
+    if pairs
+        .iter()
+        .any(|(key, _)| !key.as_str().is_some_and(|s| FIELDS.contains(&s)))
+    {
         return Err("VALUEERROR");
     }
     for key in FIELDS {
@@ -130,10 +140,16 @@ pub fn config_file(
     env: &Value,
     use_home: bool,
     home_file: impl FnOnce() -> Option<String>,
-) -> Option<String> {
-    select_file(path, env, use_home, home_file, |s| Ok(s.to_string()))
-        .ok()
-        .flatten()
+) -> Option<PyStr> {
+    select_file(
+        path,
+        env,
+        use_home,
+        || home_file().map(PyStr::from),
+        |s| Ok(s.clone()),
+    )
+    .ok()
+    .flatten()
 }
 
 // pc_tunnel.py: def _config_file(path, env, use_home)
@@ -142,10 +158,10 @@ fn select_file<P>(
     env: &Value,
     use_home: bool,
     home_file: impl FnOnce() -> Option<P>,
-    convert: impl FnOnce(&str) -> Result<P, &'static str>,
+    convert: impl FnOnce(&PyStr) -> Result<P, &'static str>,
 ) -> Result<Option<P>, &'static str> {
     if let Some(path) = path {
-        return convert(path).map(Some);
+        return convert(&PyStr::from(path)).map(Some);
     }
     match env.get(CONFIG).filter(|v| v.truthy()) {
         Some(Value::String(path)) => convert(path).map(Some),
@@ -283,19 +299,20 @@ fn rows(value: &Value) -> &[Value] {
 }
 
 // pc_tunnel.py: def ssh_command(config)
-fn text<'a>(item: &'a Value, key: &str) -> &'a str {
+fn text(item: &Value, key: &str) -> PyStr {
     match item.get(key) {
-        Some(Value::String(s) | Value::Integer(s)) => s,
+        Some(Value::Integer(s)) => s.into(),
+        Some(Value::String(s)) => s.clone(),
         _ => panic!("expected validated {key}"),
     }
 }
 
 // pc_tunnel.py: def ssh_command(config)
-pub fn ssh_command(config: &Value) -> Result<Vec<String>, &'static str> {
+pub fn ssh_command(config: &Value) -> Result<Vec<PyStr>, &'static str> {
     if !runnable(config) {
         return Err("VALUEERROR");
     }
-    let mut argv: Vec<String> = [
+    let mut argv: Vec<PyStr> = [
         "ssh",
         "-N",
         "-o",
@@ -311,20 +328,26 @@ pub fn ssh_command(config: &Value) -> Result<Vec<String>, &'static str> {
         "-o",
         "IdentitiesOnly=yes",
         "-i",
-        text(config, "identityFile"),
     ]
     .into_iter()
-    .map(str::to_owned)
+    .map(PyStr::from)
     .collect();
+    argv.push(
+        config
+            .get("identityFile")
+            .and_then(Value::as_pystr)
+            .expect("identity")
+            .clone(),
+    );
     for row in rows(config) {
         let local = text(row, "localPort");
         let remote = text(row, "remotePort");
         argv.extend([
-            "-L".to_string(),
-            format!("127.0.0.1:{local}:127.0.0.1:{remote}"),
+            "-L".into(),
+            PyStr::from("127.0.0.1:") + &local + ":127.0.0.1:" + &remote,
         ]);
     }
-    argv.push(format!("{}@{}", text(config, "user"), text(config, "host")));
+    argv.push(text(config, "user") + "@" + &text(config, "host"));
     Ok(argv)
 }
 
@@ -346,8 +369,8 @@ pub fn describe(config: &Value, mut accepts: impl FnMut(u16) -> bool) -> Value {
     let mut reports = Vec::new();
     let mut closed = Vec::new();
     for row in rows(config) {
-        let local = text(row, "localPort");
-        let opened = accepts(local.parse().expect("local port"));
+        let local = integer(row.get("localPort"), 1, 65535).expect("validated local port") as u16;
+        let opened = accepts(local);
         let mut report = Value::Object(Vec::new());
         for key in ["name", "id", "localPort", "remotePort"] {
             report.set(key, row.get(key).expect("forward field").clone());
@@ -355,7 +378,7 @@ pub fn describe(config: &Value, mut accepts: impl FnMut(u16) -> bool) -> Value {
         report.set("open", Value::Bool(opened));
         reports.push(report);
         if !opened {
-            closed.push(local);
+            closed.push(local.to_string());
         }
     }
     let scope = "This is listener state on this Mac, not SSH or PC reachability.";
@@ -383,7 +406,7 @@ pub fn describe(config: &Value, mut accepts: impl FnMut(u16) -> bool) -> Value {
     Value::object(vec![
         ("state", Value::string(state)),
         ("reason", Value::string(reason)),
-        ("detail", Value::String(detail)),
+        ("detail", Value::string(detail)),
         ("host", config.get("host").expect("host").clone()),
         ("user", config.get("user").expect("user").clone()),
         ("forwards", Value::Array(reports)),
@@ -412,8 +435,8 @@ pub fn targets(config: &Value, accepts: impl FnMut(u16) -> bool) -> (Value, Valu
     let targets = source
         .iter()
         .map(|row| {
-            let base = if opened.get(text(row, "name")) == Some(&true) {
-                Value::String(format!("http://127.0.0.1:{}", text(row, "localPort")))
+            let base = if opened.get(&text(row, "name")) == Some(&true) {
+                Value::string(PyStr::from("http://127.0.0.1:") + &text(row, "localPort"))
             } else {
                 Value::Null
             };
@@ -422,7 +445,7 @@ pub fn targets(config: &Value, accepts: impl FnMut(u16) -> bool) -> (Value, Valu
                 ("name", row.get("name").expect("forward name").clone()),
                 (
                     "service",
-                    Value::String(format!("127.0.0.1:{}", text(row, "remotePort"))),
+                    Value::string(PyStr::from("127.0.0.1:") + &text(row, "remotePort")),
                 ),
                 ("base", base),
             ])
@@ -506,10 +529,26 @@ impl ForwardProcess for Child {
 // pc_tunnel.py: def supervise(config, stop, spawn=subprocess.Popen, pause=2.0)
 pub fn supervise_with<P: ForwardProcess>(
     config: &Value,
-    mut wait: impl FnMut(Option<Duration>) -> bool,
-    mut spawn: impl FnMut(&[String]) -> P,
+    wait: impl FnMut(Option<Duration>) -> bool,
+    mut spawn: impl FnMut(&[PyStr]) -> P,
     pause: Duration,
 ) -> Value {
+    let Ok(value) = supervise_loop(
+        config,
+        wait,
+        |argv| Ok::<_, std::convert::Infallible>(spawn(argv)),
+        pause,
+    );
+    value
+}
+
+// pc_tunnel.py: def supervise(config, stop, spawn=subprocess.Popen, pause=2.0)
+fn supervise_loop<P: ForwardProcess, E>(
+    config: &Value,
+    mut wait: impl FnMut(Option<Duration>) -> bool,
+    mut spawn: impl FnMut(&[PyStr]) -> Result<P, E>,
+    pause: Duration,
+) -> Result<Value, E> {
     let result = |state, reason| {
         Value::object(vec![
             ("state", Value::string(state)),
@@ -517,14 +556,14 @@ pub fn supervise_with<P: ForwardProcess>(
         ])
     };
     if let Some((reason, _)) = refusal(config) {
-        return result("down", reason);
+        return Ok(result("down", reason));
     }
     if !config.get("identityFile").is_some_and(Value::truthy) {
-        return result("down", "identity_missing");
+        return Ok(result("down", "identity_missing"));
     }
     let argv = ssh_command(config).expect("runnable");
     while !wait(None) {
-        let mut proc = spawn(&argv);
+        let mut proc = spawn(&argv)?;
         while !wait(None) && proc.running() {
             wait(Some(Duration::from_millis(500)));
         }
@@ -539,32 +578,37 @@ pub fn supervise_with<P: ForwardProcess>(
         }
         wait(Some(pause));
     }
-    result("stopped", "supervisor_stopped")
+    Ok(result("stopped", "supervisor_stopped"))
 }
 
 // pc_tunnel.py: def supervise(config, stop, spawn=subprocess.Popen, pause=2.0)
-pub fn supervise(config: &Value, stop: &Stop) -> Value {
-    if runnable(config) && fsencode(text(config, "identityFile")).is_err() {
-        return Value::object(vec![
-            ("state", Value::string("down")),
-            ("reason", Value::string("UNICODEENCODEERROR")),
-        ]);
-    }
-    supervise_with(
+pub fn supervise_os_with<P: ForwardProcess>(
+    config: &Value,
+    stop: &Stop,
+    mut spawn: impl FnMut(&[OsString]) -> P,
+) -> Outcome<Value> {
+    supervise_loop(
         config,
         |duration| stop.wait(duration.unwrap_or_default()),
         |argv| {
-            Command::new(&argv[0])
-                .args(
-                    argv[1..]
-                        .iter()
-                        .map(|arg| fsencode(arg).expect("validated argument")),
-                )
-                .spawn()
-                .expect("spawn ssh")
+            let args = argv
+                .iter()
+                .map(fsencode_with_message)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(spawn(&args))
         },
         Duration::from_secs(2),
     )
+}
+
+// pc_tunnel.py: def supervise(config, stop, spawn=subprocess.Popen, pause=2.0)
+pub fn supervise(config: &Value, stop: &Stop) -> Outcome<Value> {
+    supervise_os_with(config, stop, |argv| {
+        Command::new(&argv[0])
+            .args(&argv[1..])
+            .spawn()
+            .expect("spawn ssh")
+    })
 }
 
 // pc_tunnel.py: def main(argv=None)
@@ -573,13 +617,13 @@ pub fn main_output(config: &Value, accepts: impl FnMut(u16) -> bool) -> Option<S
 }
 
 // pc_tunnel.py: def main(argv=None)
-pub fn main(stop: &Stop) -> (i32, Option<String>) {
+pub fn main(stop: &Stop) -> Outcome<(i32, Option<String>)> {
     let config = load_config(None, None);
     if let Some(status) = main_output(&config, |port| {
         port_accepts(port, Duration::from_millis(200))
     }) {
-        return (1, Some(status));
+        return Ok((1, Some(status)));
     }
-    supervise(&config, stop);
-    (0, None)
+    supervise(&config, stop)?;
+    Ok((0, None))
 }

@@ -105,13 +105,13 @@ fn note(rng: &mut XorShift64Star) -> Value {
         ),
         ("operation", s("draft")),
         ("host", s(rng.choice(&["mac", "windows", "auto", "else"]))),
-        ("inputSha256", s(&"a".repeat(64))),
+        ("inputSha256", s("a".repeat(64))),
     ]);
     match rng.below(24) {
         0 => Null,
         1 => Object(vec![]),
         2 => {
-            result.set("resource", s(&soup(rng, 4)));
+            result.set("resource", s(soup(rng, 4)));
             result
         }
         3 => {
@@ -132,7 +132,7 @@ fn row(rng: &mut XorShift64Star) -> Value {
     Value::object(vec![
         ("note", note(rng)),
         ("live", Bool(rng.below(4) != 0)),
-        ("runId", s(&format!("run-{}", rng.below(5)))),
+        ("runId", s(format!("run-{}", rng.below(5)))),
         (
             "state",
             s(rng.choice(&["admitting", "waiting", "running", "queued"])),
@@ -196,7 +196,7 @@ fn marker(id: &str) -> Value {
     Value::object(vec![
         ("kind", s("codemode.nisi.pending.v1")),
         ("started_unix", Float(NOW - 2.25)),
-        ("input_sha256", s(&"b".repeat(64))),
+        ("input_sha256", s("b".repeat(64))),
         ("runId", s(id)),
         ("operation", s("draft")),
     ])
@@ -208,9 +208,9 @@ fn fuzzy_marker(rng: &mut XorShift64Star) -> Value {
     let suffix = rng.choice(&[".draft", ".answer", ".review", ".mac-return", ".pending"]);
     let mut value = marker(&format!("{prefix}{suffix}"));
     match rng.below(12) {
-        0 => value.set("runId", s(&soup(rng, 5))),
+        0 => value.set("runId", s(soup(rng, 5))),
         1 => value.set("extra", Null),
-        2 => value.set("input_sha256", s(&"A".repeat(64))),
+        2 => value.set("input_sha256", s("A".repeat(64))),
         3 => value.set("operation", s("invalid")),
         4 => value.set("kind", s("unknown")),
         5 => value.set("started_unix", Bool(true)),
@@ -361,7 +361,7 @@ fn router_projection_parity() {
                 (0..14)
                     .map(|i| {
                         let mut item = held.clone();
-                        item.set("runId", s(&format!("held-{i}")));
+                        item.set("runId", s(format!("held-{i}")));
                         item
                     })
                     .collect(),

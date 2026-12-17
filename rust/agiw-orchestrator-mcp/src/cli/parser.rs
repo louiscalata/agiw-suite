@@ -53,7 +53,7 @@ pub fn build_parser() -> ArgumentParser {
     let accept = p.add_parser("accept", Some("type the PIN another machine is showing"));
     let name = accept.add_argument(&["name"], Kind::Store);
     name.required = false;
-    name.default = Some(Value::Str(String::new()));
+    name.default = Some(Value::Str(Default::default()));
     name.help = Help::Text("needed only when several invites wait".into());
     p.add_parser("unpair", Some("forget a paired machine"))
         .add_argument(&["name"], Kind::Store);

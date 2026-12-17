@@ -35,7 +35,7 @@ fn executable_access() {
         fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
         let path = dir.to_str().unwrap();
         cases.push(Value::Array(vec![Value::string(name), Value::string(path)]));
-        actual.push(which(name, Some(path)).map_or(Value::Null, Value::String));
+        actual.push(which(name, Some(path)).map_or(Value::Null, Value::string));
     }
     let expected = l18::oracle(include_str!("shutil.pyfragment"), &cases);
     for (i, (got, want)) in actual.into_iter().zip(expected).enumerate() {

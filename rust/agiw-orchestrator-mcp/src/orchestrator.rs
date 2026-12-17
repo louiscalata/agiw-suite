@@ -2,11 +2,11 @@ use crate::argparse::{self, ArgumentParser, Kind, Type};
 use crate::civil_time;
 use crate::fleet;
 use crate::free_pool_lane::{self as lane, PoolRefused};
-use crate::json::{self, Parsed, Value};
+use crate::json::{self, Parsed, PyStr, Value};
 use crate::posix_path;
 use crate::process::{self, Outcome};
 use crate::py_int::PyInt;
-use crate::python_str::{int_digits, strip, universal_newlines};
+use crate::python_str::{fs_text, int_digits, universal_newlines};
 use crate::secret_scan::{check_text, contains_secret};
 use crate::sha256;
 use crate::urandom;
@@ -109,7 +109,7 @@ fn int_of(value: &Value) -> Result<PyInt, PoolRefused> {
         Value::Float(f) if f.is_nan() => Err(PoolRefused("VALUEERROR")),
         Value::Float(f) if f.is_infinite() => Err(PoolRefused("OVERFLOWERROR")),
         Value::Float(f) => Ok(PyInt::from_f64(*f)),
-        Value::String(text) => match int_digits(text) {
+        Value::String(text) => match text.as_str().and_then(int_digits) {
             Some((negative, digits)) => Ok(PyInt::from_digits(negative, &digits)),
             None => Err(PoolRefused("VALUEERROR")),
         },
@@ -151,7 +151,9 @@ fn ci_word(value: Option<&Value>) -> String {
     match value {
         None => String::new(),
         Some(v) if !v.truthy() => String::new(),
-        Some(Value::String(text)) => text.to_uppercase(),
+        Some(Value::String(text)) => {
+            fs_text(text, Some(char::REPLACEMENT_CHARACTER)).to_uppercase()
+        }
         Some(Value::Bool(true)) => "TRUE".to_string(),
         Some(Value::Integer(lexeme)) => lexeme.clone(),
         Some(Value::Float(f)) if f.is_nan() => "NAN".to_string(),
@@ -206,7 +208,8 @@ pub fn ci_status(rollup: Option<&Value>) -> Result<&'static str, PoolRefused> {
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _slug(title: str) -> str
-pub fn slug(title: &str) -> String {
+pub fn slug(title: impl Into<PyStr>) -> String {
+    let title = title.into();
     let mut answer = String::new();
     for code in json::text::codepoints(&title.to_lowercase()) {
         let c = char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER);
@@ -222,7 +225,10 @@ pub fn slug(title: &str) -> String {
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[a-z0-9-]{1,40}-[0-9a-f]{6}$")
-pub fn is_task_id(text: &str) -> bool {
+pub fn is_task_id(text: &(impl json::text::Text + ?Sized)) -> bool {
+    let Ok(text) = json::text::utf8(text) else {
+        return false;
+    };
     let bytes = text.as_bytes();
     if !text.is_ascii() || bytes.len() < 25 {
         return false;
@@ -245,9 +251,10 @@ pub fn is_task_id(text: &str) -> bool {
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _parse_plan_brief(output: str) -> dict[str, Any]
-pub fn parse_plan_brief(output: &str) -> Result<Value, PoolRefused> {
+pub fn parse_plan_brief(output: &(impl json::text::Text + ?Sized)) -> Result<Value, PoolRefused> {
     let invalid = PoolRefused("OUTPUT_INVALID");
-    let Parsed::Value(brief @ Value::Object(_)) = json::loads(output, json::LOADS_UNIQUE) else {
+    let Parsed::Value(brief @ Value::Object(_)) = json::loads_unicode(output, json::LOADS_UNIQUE)
+    else {
         return Err(invalid);
     };
     let Value::Object(pairs) = &brief else {
@@ -257,7 +264,7 @@ pub fn parse_plan_brief(output: &str) -> Result<Value, PoolRefused> {
     if pairs.len() != wanted.len() || !wanted.iter().all(|key| brief.contains_key(key)) {
         return Err(invalid);
     }
-    let nonblank = |value: &Value| matches!(value, Value::String(text) if !strip(text).is_empty());
+    let nonblank = |value: &Value| matches!(value, Value::String(text) if !text.strip().is_empty());
     for key in ["title", "goal"] {
         if !brief.get(key).is_some_and(nonblank) {
             return Err(invalid);
@@ -269,10 +276,9 @@ pub fn parse_plan_brief(output: &str) -> Result<Value, PoolRefused> {
             _ => return Err(invalid),
         }
     }
-    match brief.get("lane_hint") {
-        Some(Value::String(lane))
-            if ["codex", "opencode", "pc-worker", "monterey-worker", "human"]
-                .contains(&lane.as_str()) =>
+    match brief.get("lane_hint").and_then(Value::as_str) {
+        Some(lane)
+            if ["codex", "opencode", "pc-worker", "monterey-worker", "human"].contains(&lane) =>
         {
             Ok(brief)
         }
@@ -304,7 +310,7 @@ pub fn tool_result(result: Value, is_error: bool) -> Value {
             "content",
             Value::Array(vec![Value::object(vec![
                 ("type", Value::string("text")),
-                ("text", Value::String(text)),
+                ("text", Value::string(text)),
             ])]),
         ),
         ("structuredContent", result),
@@ -402,7 +408,7 @@ impl Orchestrator {
         for filename in &self.config.fleet_configs {
             match fleet::load_workers(self.checkout.as_ref(), filename) {
                 Err(code) => answer.push(Value::object(vec![
-                    ("config", Value::String(path_name(filename))),
+                    ("config", Value::string(path_name(filename))),
                     ("error", Value::string(code)),
                 ])),
                 Ok(workers) => {
@@ -413,7 +419,7 @@ impl Orchestrator {
                     evidence.sort_by(|left, right| left.0.cmp(&right.0));
                     for (name, item) in evidence {
                         answer.push(Value::object(vec![
-                            ("worker", Value::String(name)),
+                            ("worker", Value::string(name)),
                             ("reachable", Value::Bool(item.is_some())),
                             (
                                 "model_ready",
@@ -566,7 +572,7 @@ impl Orchestrator {
             let mut answer = Value::Object(Vec::new());
             for field in fields {
                 if let Some(value) = source.get(field) {
-                    answer.set(field, value.clone());
+                    answer.set(*field, value.clone());
                 }
             }
             answer
@@ -638,7 +644,7 @@ impl Orchestrator {
         let models = Value::Object(
             MODELS
                 .iter()
-                .map(|(k, v)| (k.to_string(), Value::string(v)))
+                .map(|(k, v)| ((*k).into(), Value::string(*v)))
                 .collect(),
         );
         let lane_state = Value::object(vec![
@@ -693,16 +699,14 @@ impl Orchestrator {
             }
             _ => return Err(PoolRefused("REQUEST_INVALID")),
         };
-        let project = match arguments.get("project") {
-            Some(Value::String(project)) if POOL_PROJECTS.contains(&project.as_str()) => {
-                project.clone()
-            }
+        let project = match arguments.get("project").and_then(Value::as_str) {
+            Some(project) if POOL_PROJECTS.contains(&project) => project.to_owned(),
             _ => return Err(PoolRefused("PROJECT_INVALID")),
         };
         let model = match arguments.get("model") {
             None => MODELS[0].1,
             Some(value) if !hashable(value) => return Err(PoolRefused("TYPEERROR")),
-            Some(Value::String(name)) => match MODELS.iter().find(|(key, _)| key == name) {
+            Some(Value::String(name)) => match MODELS.iter().find(|(key, _)| name == *key) {
                 Some((_, model)) => model,
                 None => return Err(PoolRefused("MODEL_REFUSED")),
             },
@@ -725,9 +729,7 @@ impl Orchestrator {
         else {
             return Err(PoolRefused("FREE_POOL_UNAVAILABLE"));
         };
-        let request = json::text::utf8(&request)
-            .map_err(PoolRefused)?
-            .into_owned();
+        let request = request.into_string().map_err(PoolRefused)?;
         Ok((request, project, model, script))
     }
 
@@ -760,11 +762,11 @@ impl Orchestrator {
             self.pause_planning();
             return Err(PoolRefused("PAYER_REFUSED"));
         }
-        let output = match found.get("output_text") {
-            Some(Value::String(text)) => text.clone(),
-            _ => String::new(),
-        };
-        let parsed = parse_plan_brief(&json::text::utf8(&output).map_err(PoolRefused)?)?;
+        let output = found
+            .get("output_text")
+            .and_then(Value::as_pystr)
+            .expect("validated response text");
+        let parsed = parse_plan_brief(output)?;
         let field = |key: &str| found.get(key).cloned().unwrap_or(Value::Null);
         Ok(Value::object(vec![
             ("brief", parsed),
@@ -823,7 +825,7 @@ Do not execute anything. Request:\n"
             Err(PoolRefused(code)) => code,
         };
         let receipt = Value::object(vec![
-            ("at", Value::String(civil_time::now().iso())),
+            ("at", Value::string(civil_time::now().iso())),
             ("lane", Value::string(LANE)),
             ("tool", Value::string("plan")),
             ("model_requested", Value::string(model)),
@@ -848,7 +850,7 @@ Do not execute anything. Request:\n"
             ("code", Value::string(code)),
             (
                 "prompt_sha256",
-                Value::String(sha256::hexdigest(prompt.as_bytes())),
+                Value::string(sha256::hexdigest(prompt.as_bytes())),
             ),
         ]);
         self.append_receipt(&receipt);
@@ -877,7 +879,7 @@ Do not execute anything. Request:\n"
         if !hashable(&project) {
             return Err(PoolRefused("TYPEERROR"));
         }
-        if !matches!(&project, Value::String(p) if POOL_PROJECTS.contains(&p.as_str()) || p == "none")
+        if !matches!(&project, Value::String(p) if p.as_str().is_some_and(|s| POOL_PROJECTS.contains(&s)) || p == "none")
         {
             return Err(PoolRefused("PROJECT_INVALID"));
         }
@@ -887,7 +889,7 @@ Do not execute anything. Request:\n"
         }
         let brief_text = match &brief {
             Value::String(text) => text.clone(),
-            other => json::dumps(other, json::DUMPS_DEFAULT_SORTED),
+            other => json::dumps(other, json::DUMPS_DEFAULT_SORTED).into(),
         };
         if contains_secret(&brief_text) {
             return Err(PoolRefused("SECRET_VALUE_REFUSED"));
@@ -911,8 +913,8 @@ Do not execute anything. Request:\n"
             urandom::token_hex(3)
         );
         let record = Value::object(vec![
-            ("id", Value::String(identifier.clone())),
-            ("created_at", Value::String(civil_time::now().iso())),
+            ("id", Value::string(identifier.clone())),
+            ("created_at", Value::string(civil_time::now().iso())),
             ("lane", Value::string(LANE)),
             ("title", Value::String(title)),
             ("project", project),
@@ -941,16 +943,13 @@ Do not execute anything. Request:\n"
             .write_all(json::dumps(&record, json::DUMPS_COMPACT).as_bytes())
             .expect("write queued task");
         Ok(Value::object(vec![
-            ("id", Value::String(identifier)),
-            (
-                "path",
-                Value::String(path.to_str().expect("UTF-8 path").to_string()),
-            ),
+            ("id", Value::string(identifier)),
+            ("path", Value::string(path.to_str().expect("UTF-8 path"))),
         ]))
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def _safe_result_path(self, identifier: str, suffix: str) -> Path | None
-    fn safe_result_path(&self, identifier: &str, suffix: &str) -> Option<PathBuf> {
+    fn safe_result_path(&self, identifier: &PyStr, suffix: &str) -> Option<PathBuf> {
         let results = self.results();
         let mut filename = crate::python_str::fsencode(identifier).ok()?;
         filename.push(suffix);
@@ -965,7 +964,7 @@ Do not execute anything. Request:\n"
 
     // agiw-suite, agiw/orchestrator_mcp.py: def task_result(self, arguments: dict[str, Any]) -> dict[str, Any] listing branch
     fn task_listing(&self) -> Value {
-        let mut entries: Vec<(f64, String)> = Vec::new();
+        let mut entries: Vec<(f64, PyStr)> = Vec::new();
         for directory in [self.inbox(), self.results()] {
             let Ok(listing) = std::fs::read_dir(&directory) else {
                 continue;
@@ -989,7 +988,7 @@ Do not execute anything. Request:\n"
         }
         entries.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
         let mut answer: Vec<Value> = Vec::new();
-        let mut seen: Vec<String> = Vec::new();
+        let mut seen: Vec<PyStr> = Vec::new();
         for (_, item_id) in entries {
             if seen.contains(&item_id) {
                 continue;
@@ -1026,31 +1025,35 @@ Do not execute anything. Request:\n"
                     String::from_utf8(bytes).map_err(|_| PoolRefused("UNICODEDECODEERROR"))?;
                 let content: String = universal_newlines(&text).chars().take(20000).collect();
                 return Ok(Value::object(vec![
-                    ("id", Value::String(identifier)),
+                    ("id", Value::string(identifier)),
                     ("status", Value::string("done")),
-                    (
-                        "result",
-                        Value::String(json::text::from_utf8(&content).into_owned()),
-                    ),
+                    ("result", Value::string(content)),
                 ]));
             }
         }
-        let inbox_path = self.inbox().join(format!("{identifier}.json"));
+        let inbox_path = self.inbox().join(format!(
+            "{}.json",
+            identifier.as_str().expect("validated task ID")
+        ));
         let status = if inbox_path.is_file() && !inbox_path.is_symlink() {
             "queued"
         } else {
             "unknown"
         };
         Ok(Value::object(vec![
-            ("id", Value::String(identifier)),
+            ("id", Value::string(identifier)),
             ("status", Value::string(status)),
         ]))
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def call_tool(self, name: str, arguments: Any) -> dict[str, Any]
-    pub fn call_tool(&self, name: &str, arguments: &Value) -> Value {
+    pub fn call_tool(&self, name: impl Into<PyStr>, arguments: &Value) -> Value {
         let Value::Object(pairs) = arguments else {
             return tool_error("ARGUMENTS_INVALID");
+        };
+        let name = name.into();
+        let Some(name) = name.as_str() else {
+            return tool_error("TOOL_NOT_FOUND");
         };
         let allowed: &[&str] = match name {
             "status" => &["include_github"],
@@ -1061,7 +1064,7 @@ Do not execute anything. Request:\n"
         };
         if pairs
             .iter()
-            .any(|(key, _)| !allowed.contains(&key.as_str()))
+            .any(|(key, _)| !key.as_str().is_some_and(|key| allowed.contains(&key)))
         {
             return tool_error("ARGUMENTS_INVALID");
         }
@@ -1084,24 +1087,23 @@ pub fn parser(home: &str) -> ArgumentParser {
     let mut parser = ArgumentParser::new("agiw-orchestrator", None);
     parser.add_argument(&["--stdio"], Kind::StoreTrue);
     parser.add_argument(&["--host"], Kind::Store).default =
-        Some(argparse::Value::Str("127.0.0.1".to_string()));
+        Some(argparse::Value::Str("127.0.0.1".into()));
     let port = parser.add_argument(&["--port"], Kind::Store);
     port.type_func = Type::Int;
     port.default = Some(argparse::Value::Int(PyInt::from_i128(18795)));
     parser.add_argument(&["--token-file"], Kind::Store).default = Some(argparse::Value::Str(
-        format!("{home}/.config/agiw/orchestrator-mcp.token"),
+        format!("{home}/.config/agiw/orchestrator-mcp.token").into(),
     ));
     parser.add_argument(&["--no-auth"], Kind::StoreTrue);
     parser.add_argument(&["--allow-origin"], Kind::Append).dest = "allow_origins".to_string();
-    parser.add_argument(&["--root"], Kind::Store).default = Some(argparse::Value::Str(format!(
-        "{home}/pending-review/dot-orchestrator"
-    )));
+    parser.add_argument(&["--root"], Kind::Store).default = Some(argparse::Value::Str(
+        format!("{home}/pending-review/dot-orchestrator").into(),
+    ));
     parser.add_argument(&["--free-pool-call"], Kind::Store);
     parser
         .add_argument(&["--fleet-config"], Kind::Append)
         .default = Some(argparse::Value::List(Vec::new()));
-    parser.add_argument(&["--gh"], Kind::Store).default =
-        Some(argparse::Value::Str("gh".to_string()));
+    parser.add_argument(&["--gh"], Kind::Store).default = Some(argparse::Value::Str("gh".into()));
     parser.add_argument(&["--repo"], Kind::Append).dest = "repos".to_string();
     parser
 }
@@ -1134,7 +1136,7 @@ mod tests {
     fn slug_matches_python() {
         assert_eq!(slug("Hello, World!"), "hello-world");
         assert_eq!(slug("!!!"), "task");
-        assert_eq!(slug(&"a".repeat(50)), "a".repeat(40));
+        assert_eq!(slug("a".repeat(50)), "a".repeat(40));
         assert_eq!(slug("\u{212a}elvin"), "kelvin");
     }
 
@@ -1210,7 +1212,13 @@ mod tests {
             .expect("state");
         assert_eq!(state.get("status"), Some(&Value::string("queued")));
         std::fs::create_dir_all(orchestrator.results()).expect("results");
-        std::fs::write(orchestrator.results().join(format!("{id}.md")), "done\r\n").expect("write");
+        std::fs::write(
+            orchestrator
+                .results()
+                .join(format!("{}.md", id.as_str().expect("generated task ID"))),
+            "done\r\n",
+        )
+        .expect("write");
         let done = orchestrator
             .task_result(&Value::object(vec![("id", Value::String(id))]))
             .expect("done");

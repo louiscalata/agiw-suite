@@ -102,9 +102,9 @@ fn registry_case(input: Value, kind: u32) -> Result<Value, Error> {
     gen_set(&mut reg, "b", &"c".repeat(32))?;
     gen_revoke_all(&mut reg)?;
     Ok(Array(vec![
-        first.map_or(Null, Value::String),
-        after.map_or(Null, Value::String),
-        empty.map_or(Null, Value::String),
+        first.map_or(Null, Value::string),
+        after.map_or(Null, Value::string),
+        empty.map_or(Null, Value::string),
         Value::integer(reg.values.len() as i128),
     ]))
 }
@@ -124,10 +124,10 @@ fn folder_case(root: &Path, style: &'static str) -> Result<Value, Error> {
     fs::write(&control, []).expect("control");
     backend
         .values
-        .insert(NODE.into(), (Value::String("a".repeat(32)), 1));
+        .insert(NODE.into(), (Value::string("a".repeat(32)), 1));
     backend
         .values
-        .insert("extra".into(), (Value::String("b".repeat(32)), 1));
+        .insert("extra".into(), (Value::string("b".repeat(32)), 1));
     let attributes = if style == "reparse" { 1024 } else { 0 };
     let mut dirs = Directories::default();
     for _ in 0..2 {
@@ -184,13 +184,13 @@ fn generations_and_exposure() {
     }
     let (mut rng, count) = fuzz();
     let mut data = vec![
-        (Value::String("f".repeat(32)), 1),
+        (Value::string("f".repeat(32)), 1),
         (Null, 1),
-        (Value::String("f".repeat(32)), 2),
-        (Value::String("F".repeat(32)), 1),
+        (Value::string("f".repeat(32)), 2),
+        (Value::string("F".repeat(32)), 1),
     ];
     for _ in 0..count {
-        data.push((Value::String(soup(&mut rng, 8)), rng.below(3) as u32))
+        data.push((Value::string(soup(&mut rng, 8)), rng.below(3) as u32))
     }
     for (input, kind) in data {
         cases.push(Array(vec![
@@ -228,6 +228,7 @@ fn sealed_values() {
         Null,
         Value::string(""),
         Value::string("dpapi1:%%%"),
+        super::parse(r#""dpapi1:\ud800""#),
         Value::string("dpapi1:QQ==="),
         Value::string("dpapi1:YS//"),
         Value::string("dpapi1:YWJj"),
@@ -240,31 +241,31 @@ fn sealed_values() {
             protect,
         )
         .expect("synthetic fixture");
-        stored.push(Value::String(raw));
+        stored.push(Value::string(raw));
         cases.push(Array(vec![
             Value::string("seal"),
-            Value::String(input),
+            Value::string(input),
             Value::string("a"),
         ]));
-        expected.push(outcome(result.map(Value::String)));
+        expected.push(outcome(result.map(Value::string)));
     }
     let Value::String(lone) = super::parse(r#""\ud800""#) else {
         panic!("surrogate fixture")
     };
     let sample = Value::string("dpapi1:YWJj");
-    expected.push(outcome(seal(&lone, "a", protect).map(Value::String)));
+    expected.push(outcome(seal(&lone, "a", protect).map(Value::string)));
     cases.push(Array(vec![
         Value::string("seal"),
-        Value::unicode(&lone),
+        Value::string(&lone),
         Value::string("a"),
     ]));
     expected.push(outcome(
-        unseal(&sample, &lone, unprotect).map(Value::String),
+        unseal(&sample, &lone, unprotect).map(Value::string),
     ));
     cases.push(Array(vec![
         Value::string("unseal"),
         sample,
-        Value::String(lone),
+        Value::string(lone),
     ]));
     for item in stored {
         let result = unseal(&item, "a", unprotect);
@@ -273,7 +274,7 @@ fn sealed_values() {
             item,
             Value::string("a"),
         ]));
-        expected.push(outcome(result.map(Value::String)));
+        expected.push(outcome(result.map(Value::string)));
     }
     let actual = oracle(SCRIPT, &cases, &home.0);
     for (i, (a, b)) in expected.into_iter().zip(actual).enumerate() {

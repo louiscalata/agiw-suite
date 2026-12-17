@@ -78,7 +78,7 @@ impl Cases {
                 };
                 Value::object(vec![
                     ("error", Value::string(name)),
-                    ("args", Array(vec![Value::String(detail)])),
+                    ("args", Array(vec![Value::string(detail)])),
                 ])
             }
         };
@@ -148,7 +148,7 @@ fn reading(rng: &mut XorShift64Star) -> Value {
         0 => Value::integer(rng.next_u64() as i128),
         1 => Float(f64::from_bits(rng.next_u64())),
         2 => Value::Integer("9".repeat(400)),
-        3 => Value::String(soup(rng, 5)),
+        3 => Value::string(soup(rng, 5)),
         _ => parse(rng.choice(&[
             "null",
             "-0.0",
@@ -200,8 +200,8 @@ fn validation_matches_python() {
             Value::string(""),
             Value::string(" \t "),
             Value::string("bad\0text"),
-            Value::String("😀".repeat(limit)),
-            Value::String("é".repeat(limit + 1)),
+            Value::string("😀".repeat(limit)),
+            Value::string("é".repeat(limit + 1)),
         ] {
             cases.add(
                 "_text",
@@ -267,11 +267,11 @@ fn validation_matches_python() {
         let mut node = base.clone();
         node.set(rng.choice(&fields), value.clone());
         if rng.below(3) == 0 {
-            node.set("detail", Value::String(soup(&mut rng, 8)));
+            node.set("detail", Value::string(soup(&mut rng, 8)));
         }
         check_node(&mut cases, node);
         let limit = rng.below(40);
-        let text = Value::String(soup(&mut rng, 8));
+        let text = Value::string(soup(&mut rng, 8));
         cases.add(
             "_text",
             vec![text.clone(), Value::integer(limit as i128)],
@@ -350,8 +350,8 @@ fn public_map_matches_python() {
             Value::string("legacy-pc"),
             Value::string("configured-lanes"),
             Value::string("unknown"),
-            Value::String("a".repeat(81)),
-            Value::String("é".repeat(1025)),
+            Value::string("a".repeat(81)),
+            Value::string("é".repeat(1025)),
         ] {
             let mut node = base.clone();
             node.set(field, v);
@@ -376,7 +376,7 @@ fn public_map_matches_python() {
                     "configured-lanes",
                     "legacy-pc",
                 ])),
-                1 => Value::String(soup(&mut rng, 7)),
+                1 => Value::string(soup(&mut rng, 7)),
                 2 => Float(rng.below(100) as f64 / 10.0),
                 _ => reading(&mut rng),
             };
@@ -463,7 +463,7 @@ fn ports_and_graphs_match_python() {
         "2?x",
         &"0".repeat(4301),
     ] {
-        let url = Value::String(format!("http://[::1]:{port}/path"));
+        let url = Value::string(format!("http://[::1]:{port}/path"));
         cases.add(
             "_url_port",
             vec![url.clone()],
@@ -507,7 +507,7 @@ fn ports_and_graphs_match_python() {
         } else if rng.below(10) == 0 {
             reading(&mut rng)
         } else {
-            Value::String(format!("{host}:{raw}/v1"))
+            Value::string(format!("{host}:{raw}/v1"))
         };
         cases.add(
             "_url_port",
@@ -521,7 +521,7 @@ fn ports_and_graphs_match_python() {
                 Value::object(vec![("id", Value::string("a")), ("upstream", url)]),
                 Value::object(vec![
                     ("id", Value::string("alias")),
-                    ("upstream", Value::String(format!("x://h:{port}"))),
+                    ("upstream", Value::string(format!("x://h:{port}"))),
                 ]),
             ]),
         );
@@ -532,7 +532,7 @@ fn ports_and_graphs_match_python() {
         let width = if i == 0 { 3 } else { rng.below(6) };
         for j in 0..width {
             let mut node = lane(&format!("lane:{j}"), "pc", "llama");
-            node.set("endpoint", Value::String(format!("h:{port}")));
+            node.set("endpoint", Value::string(format!("h:{port}")));
             if j > 0 {
                 node.set(
                     "upstream",
@@ -569,7 +569,7 @@ fn rollup(
 ) {
     let machine = Value::string(machine);
     let label = Value::string("Host");
-    let stamp = Value::String(utc_iso(&Float(1000.25)).expect("valid time"));
+    let stamp = Value::string(utc_iso(&Float(1000.25)).expect("valid time"));
     for name in ["generationTokensPerSecond", "promptTokensPerSecond"] {
         cases.add(
             "_sum",
@@ -871,7 +871,7 @@ fn expiry_colon_after_seconds_matches_python() {
     python_version::require_python();
     let mut cases = Cases::default();
     for suffix in [":", ":5", ":Z", ":5Z", ":123456Z", "+00:00:00:123456"] {
-        let stamp = Value::String(format!("2026-01-01T00:00:00{suffix}"));
+        let stamp = Value::string(format!("2026-01-01T00:00:00{suffix}"));
         let mut doc = snapshot("mac", stamp.clone(), true, Float(1.5));
         doc.set("observedAt", stamp);
         expire(&mut cases, doc, Float(1_767_225_601.0));
@@ -963,9 +963,9 @@ fn expiry_and_rollups_match_python() {
     for _ in 0..n {
         let stamp = match rng.below(8) {
             0 => Null,
-            1 => Value::String(soup(&mut rng, 6)),
+            1 => Value::string(soup(&mut rng, 6)),
             2 => reading(&mut rng),
-            _ => Value::String(
+            _ => Value::string(
                 utc_iso(&Float(1003.0 - rng.below(35000) as f64 / 1000.0)).expect("time"),
             ),
         };

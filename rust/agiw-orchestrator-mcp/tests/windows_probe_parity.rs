@@ -19,7 +19,7 @@ impl Fixture<'_> {
         self.calls.push(Array(call));
         if array(get(self.case, "fail")).contains(&s(stage)) {
             let attr = |key| match get(self.case, key) {
-                Value::String(name) => Some(name.clone()),
+                Value::String(name) => Some(name.as_str().unwrap().to_owned()),
                 _ => None,
             };
             return Err(Failure {
@@ -129,7 +129,7 @@ fn fuzz(rng: &mut XorShift64Star) -> Value {
     let mut value = case(match rng.below(6) {
         0 => Null,
         1 => Bool(false),
-        _ => s(&format!(
+        _ => s(format!(
             "{}{}{}",
             soup(rng, 5),
             rng.choice(&["NOT READY", "not\u{1c}ready", "Ready", "NOT\nready_"]),
@@ -152,7 +152,7 @@ fn fuzz(rng: &mut XorShift64Star) -> Value {
         "code",
         match rng.below(4) {
             0 => Null,
-            1 => s(&soup(rng, 3)),
+            1 => s(soup(rng, 3)),
             2 => s("ROUTER_INSTALL_LOCK"),
             _ => s(rng.choice(&probe::CODES)),
         },
@@ -307,7 +307,7 @@ fn windows_probe_parity() {
     ] {
         let mut value = case(Null);
         value.set("fail", Array(vec![s("load")]));
-        value.set("code", s(&format!("ROUTER_INSTALL_{suffix}")));
+        value.set("code", s(format!("ROUTER_INSTALL_{suffix}")));
         compare(&mut oracle, value);
     }
     for (field, entry) in [

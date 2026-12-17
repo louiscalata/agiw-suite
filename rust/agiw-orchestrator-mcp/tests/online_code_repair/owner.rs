@@ -74,7 +74,7 @@ fn shares_and_dispatch() {
         arr(vec![s("disabled")]),
         Ok(arr(vec![
             Value::Bool(disabled.force_unmount().expect("disabled")),
-            disabled.reachable_host().map_or(Value::Null, Value::String),
+            disabled.reachable_host().map_or(Value::Null, Value::string),
             disabled.settle(0.0).map(|()| Value::Null).expect("settled"),
         ])),
     );
@@ -115,7 +115,7 @@ fn shares_and_dispatch() {
         ]);
         oracle.check(
             arr(vec![s("dispatch"), payload.clone()]),
-            Ok(Value::String(r::dispatch_reason(&payload))),
+            Ok(Value::string(r::dispatch_reason(&payload))),
         );
     }
     oracle.finish();
@@ -201,7 +201,7 @@ fn entry_and_locks() {
         oracle.check(
             arr(vec![s("entry")]),
             r::entry_source(&entry)
-                .map(|bytes| Value::String(String::from_utf8(bytes).expect("fixture"))),
+                .map(|bytes| Value::string(String::from_utf8(bytes).expect("fixture"))),
         );
     }
     let opened = temp.0.join("opened");
@@ -467,7 +467,7 @@ fn bounded_commands() {
             result.map(|reply| {
                 arr(vec![
                     i(i128::from(reply.returncode)),
-                    Value::String(String::from_utf8(reply.stdout).expect("ASCII fixture")),
+                    Value::string(String::from_utf8(reply.stdout).expect("ASCII fixture")),
                 ])
             }),
         );
@@ -514,7 +514,7 @@ fn owner_fixtures() {
             result.map(|reply| {
                 arr(vec![
                     i(i128::from(reply.returncode)),
-                    Value::String(String::from_utf8(reply.stdout).expect("ASCII fixture")),
+                    Value::string(String::from_utf8(reply.stdout).expect("ASCII fixture")),
                 ])
             }),
         );

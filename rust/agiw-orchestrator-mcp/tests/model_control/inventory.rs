@@ -48,8 +48,8 @@ fn outcome(result: Outcome<Value>) -> Value {
     match result {
         Ok(value) => Value::object(vec![("ok", value)]),
         Err(error) => Value::object(vec![
-            ("raised", Value::String(error.code())),
-            ("message", Value::String(error.message)),
+            ("raised", Value::string(error.code())),
+            ("message", Value::string(error.message)),
             (
                 "status",
                 error

@@ -108,7 +108,7 @@ fn outcome<T>(result: Result<T, CallerError>, convert: impl FnOnce(T) -> Value) 
         Ok(value) => convert(value),
         Err(CallerError(kind, detail)) => Value::object(vec![
             ("error", Value::string(kind)),
-            ("detail", Value::String(detail)),
+            ("detail", Value::string(detail)),
         ]),
     }
 }
@@ -176,7 +176,7 @@ fn endpoints_and_listeners_match_python() {
     }
     for text in values {
         let answer = endpoint(&text).map_or(Value::Null, |(host, port)| {
-            Value::Array(vec![Value::String(host), Value::integer(port.into())])
+            Value::Array(vec![Value::string(host), Value::integer(port.into())])
         });
         cases.add("endpoint", vec![Value::string(&text)], answer);
         let pid = rng.choice(&[
@@ -357,7 +357,7 @@ fn metadata_spawn_case(command: &str, expected_code: &str) {
     cases.add(
         "bounded_command",
         vec![Value::string(command)],
-        outcome(result, Value::String),
+        outcome(result, Value::string),
     );
     cases.compare();
     assert_eq!(code, expected_code, "{command}");
@@ -400,7 +400,7 @@ fn pids_case(cases: &mut Cases, state: &str, text: &str, code: i32, err: &str, d
         Some(Box::new(|| 0.0)),
         None,
     );
-    let answer = outcome(feed.pids(state, 4321, deadline), Value::String);
+    let answer = outcome(feed.pids(state, 4321, deadline), Value::string);
     cases.add(
         "pids",
         vec![
@@ -584,7 +584,7 @@ fn sample_case(cases: &mut Cases, ticks: &[Tick]) {
         Some(Box::new(|args, timeout| {
             let tick = &ticks[index.get()];
             calls.borrow_mut().push(Value::Array(vec![
-                Value::Array(args.iter().cloned().map(Value::String).collect()),
+                Value::Array(args.iter().cloned().map(Value::string).collect()),
                 Value::Float(timeout),
             ]));
             now.set(now.get() + tick.cost);

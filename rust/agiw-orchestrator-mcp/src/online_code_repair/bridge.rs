@@ -169,7 +169,7 @@ fn runtime_receipt(home: &Path, root: &File) -> Option<Value> {
         return None;
     }
     for (name, pin) in pins {
-        if !hex64(pin) || digest(&runtime, name, 2 * 1024 * 1024)? != text(pin)? {
+        if !hex64(pin) || digest(&runtime, name.as_str()?, 2 * 1024 * 1024)? != text(pin)? {
             return None;
         }
     }
@@ -232,9 +232,11 @@ pub(super) fn probe_nisi_v02_bridge(now: f64, home: &Path) -> Result<Value> {
             };
             drift = names;
         }
-        let stamp = text(field(&receipt, "verifiedAt"))
-            .filter(|s| json::text::codepoints(s).count() <= 40)
-            .and_then(observed_timestamp);
+        let stamp = field(&receipt, "verifiedAt")
+            .as_pystr()
+            .filter(|s| s.len() <= 40)
+            .and_then(json::PyStr::isoformat_text)
+            .and_then(|s| observed_timestamp(&s));
         if text(field(&receipt, "status")) == Some("VERIFIED")
             && stamp.is_some_and(|s| s <= now + 60.0)
             && !drift.contains(&"nisi_bridge.mjs")
@@ -246,7 +248,7 @@ pub(super) fn probe_nisi_v02_bridge(now: f64, home: &Path) -> Result<Value> {
     Ok(Value::object(vec![
         ("schemaVersion", Value::integer(1)),
         ("kind", Value::string("agiw.nisi-v02.bridge-check.v1")),
-        ("observedAt", Value::String(observed)),
+        ("observedAt", Value::string(observed)),
         ("status", Value::string(status)),
         ("inventoryStatus", Value::string("UNKNOWN")),
         ("runtimeCount", Value::Null),

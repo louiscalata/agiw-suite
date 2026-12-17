@@ -1,4 +1,4 @@
-use crate::json::{self, Grammar, Parsed};
+use crate::json::{self, Grammar, Parsed, PyStr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
@@ -50,21 +50,19 @@ pub fn detect_encoding(b: &[u8]) -> Encoding {
 }
 
 // CPython 3.13, Objects/unicodeobject.c: PyUnicode_DecodeUTF8Stateful(s, size, errors, consumed) with errors="surrogatepass"
-fn utf8(source: &[u8]) -> Result<String, String> {
+fn utf8(source: &[u8]) -> Result<PyStr, String> {
     let mut bytes = source;
-    let mut text = String::new();
+    let mut text = PyStr::new();
     loop {
         let error = match std::str::from_utf8(bytes) {
             Ok(rest) => {
-                text.push_str(&json::text::from_utf8(rest));
+                text.push_str(rest);
                 return Ok(text);
             }
             Err(error) => error,
         };
         let (valid, invalid) = bytes.split_at(error.valid_up_to());
-        text.push_str(&json::text::from_utf8(
-            std::str::from_utf8(valid).expect("valid prefix"),
-        ));
+        text.push_str(std::str::from_utf8(valid).expect("valid prefix"));
         let [0xed, high @ 0xa0..=0xbf, low @ 0x80..=0xbf, rest @ ..] = invalid else {
             let start = source.len() - invalid.len();
             let (length, reason) = match error.error_len() {
@@ -76,16 +74,13 @@ fn utf8(source: &[u8]) -> Result<String, String> {
             };
             return Err(decode_error("utf-8", source, start, length, reason));
         };
-        json::text::push(
-            &mut text,
-            0xd000 | (u32::from(high & 63) << 6) | u32::from(low & 63),
-        );
+        text.push_codepoint(0xd000 | (u32::from(high & 63) << 6) | u32::from(low & 63));
         bytes = rest;
     }
 }
 
 // CPython 3.13, Objects/unicodeobject.c: PyObject *PyUnicode_DecodeUTF16Stateful(const char *s, Py_ssize_t size, const char *errors, int *byteorder, Py_ssize_t *consumed) with errors="surrogatepass"
-fn utf16(bytes: &[u8], big_endian: bool) -> Result<String, usize> {
+fn utf16(bytes: &[u8], big_endian: bool) -> Result<PyStr, usize> {
     if !bytes.len().is_multiple_of(2) {
         return Err(bytes.len() - 1);
     }
@@ -96,18 +91,18 @@ fn utf16(bytes: &[u8], big_endian: bool) -> Result<String, usize> {
             u16::from_le_bytes([pair[0], pair[1]])
         }
     });
-    let mut text = String::new();
+    let mut text = PyStr::new();
     for unit in char::decode_utf16(units) {
         let code = unit.map_or_else(|e| u32::from(e.unpaired_surrogate()), u32::from);
-        json::text::push(&mut text, code);
+        text.push_codepoint(code);
     }
     Ok(text)
 }
 
 // CPython 3.13, Objects/unicodeobject.c: PyObject *PyUnicode_DecodeUTF32Stateful(const char *s, Py_ssize_t size, const char *errors, int *byteorder, Py_ssize_t *consumed) with errors="surrogatepass"
-fn utf32(bytes: &[u8], big_endian: bool) -> Result<String, usize> {
+fn utf32(bytes: &[u8], big_endian: bool) -> Result<PyStr, usize> {
     let (words, tail) = bytes.as_chunks::<4>();
-    let mut text = String::new();
+    let mut text = PyStr::new();
     for (index, &word) in words.iter().enumerate() {
         let code = if big_endian {
             u32::from_be_bytes(word)
@@ -117,7 +112,7 @@ fn utf32(bytes: &[u8], big_endian: bool) -> Result<String, usize> {
         if code > 0x10ffff {
             return Err(index * 4);
         }
-        json::text::push(&mut text, code);
+        text.push_codepoint(code);
     }
     if !tail.is_empty() {
         return Err(bytes.len() - tail.len());
@@ -126,7 +121,7 @@ fn utf32(bytes: &[u8], big_endian: bool) -> Result<String, usize> {
 }
 
 // CPython 3.13, Lib/json/__init__.py: def loads(s, ...) with bytes input
-pub(crate) fn decode_unicode(bytes: &[u8]) -> Result<String, String> {
+pub(crate) fn decode_unicode(bytes: &[u8]) -> Result<PyStr, String> {
     let (width, big_endian, offset) = match detect_encoding(bytes) {
         Encoding::Utf8 => return utf8(bytes),
         Encoding::Utf8Sig => return utf8(&bytes[3..]),
@@ -177,7 +172,7 @@ pub fn decode_with_message(
 // CPython 3.13, Lib/json/__init__.py: def loads(s, ...) with bytes input
 pub(crate) fn decode(bytes: &[u8], grammar: Grammar) -> Result<json::Value, &'static str> {
     let text = decode_unicode(bytes).map_err(|_| "UNICODEDECODEERROR")?;
-    json::decode_text(&text, grammar)
+    json::decode(&text, grammar)
 }
 
 // CPython 3.13, Lib/json/__init__.py: def loads(s, ...) with bytes input

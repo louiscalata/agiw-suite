@@ -167,9 +167,9 @@ fn normalization_and_provenance() {
             .cloned()
             .unwrap_or_else(|| match rng.below(4) {
                 0 => rng.choice(&values).clone(),
-                1 => Value::String(soup(&mut rng, 5)),
+                1 => Value::string(soup(&mut rng, 5)),
                 2 => Value::Float(rng.below(301) as f64 / 100.0 - 1.0),
-                _ => s(&format!(
+                _ => s(format!(
                     "{}.{}e-{}",
                     rng.below(10),
                     rng.next_u64(),
@@ -376,4 +376,55 @@ fn coincident_hash_orders_sort_by_name() {
     assert_eq!(rust, python);
     oracle.check("normalize_run", vec![row], Ok(run));
     oracle.finish(&[("normalize_run", 1)]);
+}
+
+#[test]
+// eci_tuning.py: def comparability(row, hint=None)
+fn surrogate_labels_and_protocols() {
+    let mut oracle = Oracle::new();
+    let mut rng = rng(13);
+    let n = cases() + 2;
+    for index in 0..n {
+        let mut name = json::PyStr::from("baseline_protocol");
+        name.push_codepoint(match index {
+            0 => 0xd800,
+            1 => 0xdcff,
+            _ => 0xd800 + rng.below(2048) as u32,
+        });
+        let mut row = Value::object(vec![
+            ("comparability_class", s(&name)),
+            ("protocol", s(&name)),
+        ]);
+        if index % 2 == 1 {
+            row.set("scoring", s(name.clone() + "lenient"));
+        }
+        oracle.check(
+            "comparability",
+            vec![row.clone()],
+            e::comparability(&row, None),
+        );
+        if index % 3 == 1 {
+            row.set("protocol_id", s("other"));
+        }
+        oracle.check("eci_protocol", vec![row.clone()], e::eci_protocol(&row));
+        let mut parent = Value::object(vec![("record", row)]);
+        parent.set(
+            "protocol",
+            if index % 3 == 2 {
+                s("conflict")
+            } else {
+                s(&name)
+            },
+        );
+        oracle.check(
+            "validate_eci_provenance",
+            vec![parent.clone()],
+            e::validate_eci_provenance(&parent, None, false).map(|()| Value::Null),
+        );
+    }
+    oracle.finish(&[
+        ("comparability", n),
+        ("eci_protocol", n),
+        ("validate_eci_provenance", n),
+    ]);
 }

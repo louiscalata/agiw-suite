@@ -319,7 +319,7 @@ fn journal() -> Value {
         drive(&sample, 13),
     ]);
     case.set("cap", Value::integer(512));
-    case.set("seed", Value::String(seed));
+    case.set("seed", Value::string(seed));
     case
 }
 
@@ -359,11 +359,11 @@ fn generated(rng: &mut fuzz_support::XorShift64Star) -> Value {
             r#"{"throw":"ValueError","status":409}"#,
         ]));
         response.set("operationId", Value::string(operation));
-        response.set("message", Value::String(fuzz_support::soup(rng, 100)));
+        response.set("message", Value::string(fuzz_support::soup(rng, 100)));
         step.set("unload", response.clone());
         step.set("status", response);
         match rng.below(12) {
-            0 => step.set("busy", Value::String(fuzz_support::soup(rng, 60))),
+            0 => step.set("busy", Value::string(fuzz_support::soup(rng, 60))),
             1 => step.set("route", json(r#"{"throw":"RuntimeError"}"#)),
             2 => step.set("age", Value::Float(*rng.choice(&[-0.5, 3.0, 3.01]))),
             3 => step.set(

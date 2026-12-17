@@ -32,7 +32,7 @@ fn text<'a>(c: &'a J, key: &str) -> &'a str {
     let Some(J::String(s)) = c.get(key) else {
         panic!("string field {key}")
     };
-    s
+    s.as_str().expect("UTF-8 fixture")
 }
 
 // windows_worker.py: def validate_bind(bind, allow_lan=False)
@@ -52,7 +52,7 @@ fn integer(c: &J, key: &str) -> usize {
 fn raised(e: FleetError) -> J {
     J::object(vec![
         ("code", J::string(e.code)),
-        ("message", J::String(e.message)),
+        ("message", J::string(e.message)),
     ])
 }
 
@@ -83,7 +83,7 @@ impl Services for Fake {
             return Err(io::Error::other("fixture"));
         }
         Ok(match self.case.get("git").or(self.case.get("commit")) {
-            Some(J::String(s)) => Some(s.clone()),
+            Some(J::String(s)) => Some(s.as_str().unwrap().to_owned()),
             _ => None,
         })
     }
@@ -184,8 +184,10 @@ fn basic(case: &J) -> J {
             .unwrap_or_else(raised),
         loaded,
         J::Bool(worker::authorized(headers[integer(case, "header")], b"z")),
-        J::String(worker::safe_name(text(case, "name"))),
-        commit.clone().map_or(J::Null, J::String),
+        J::string(worker::safe_name(
+            case.get("name").unwrap().as_pystr().unwrap(),
+        )),
+        commit.clone().map_or(J::Null, J::string),
         worker::resolve_commit(|| Ok(commit)),
     ])
 }
@@ -238,7 +240,7 @@ fn connection(handler: &Handler, request: &J) -> J {
         panic!("HTTP request")
     };
     let (mut client, stream) = UnixStream::pair().unwrap();
-    client.write_all(raw.as_bytes()).unwrap();
+    client.write_all(raw.as_str().unwrap().as_bytes()).unwrap();
     client.shutdown(Shutdown::Write).unwrap();
     let socket = TcpStream::from(OwnedFd::from(stream.try_clone().unwrap()));
     let result = worker::Server::serve_request(socket, handler);
@@ -252,7 +254,7 @@ fn connection(handler: &Handler, request: &J) -> J {
             result
                 .err()
                 .into_iter()
-                .map(|e| J::String(e.to_string()))
+                .map(|e| J::string(e.to_string()))
                 .collect(),
         ),
         timeout.map_or(J::Null, |d| J::Float(d.as_secs_f64())),
@@ -370,19 +372,20 @@ fn job(case: &J) -> Result<J, FleetError> {
             .unwrap_or_else(raised),
         worker
             .validate_job(request)
-            .map(J::unicode)
+            .map(J::string)
             .unwrap_or_else(raised),
         worker
             .validate_job_route(request)
-            .map(|(id, route)| J::Array(vec![J::unicode(id), route]))
+            .map(|(id, route)| J::Array(vec![J::string(id), route]))
             .unwrap_or_else(raised),
         worker.run_job(request).unwrap_or_else(raised),
     ];
     if let Some(J::String(path)) = results.last().unwrap().get("receiptPath") {
+        let path = path.as_str().expect("UTF-8 fixture path");
         let bytes = fs::read_to_string(path).expect("published");
         let mode = fs::metadata(path).unwrap().permissions().mode() & 0o7777;
         fs::remove_file(path).unwrap();
-        results.push(J::Array(vec![J::String(bytes), J::integer(mode.into())]));
+        results.push(J::Array(vec![J::string(bytes), J::integer(mode.into())]));
     }
     Ok(J::Array(results))
 }
@@ -405,7 +408,7 @@ fn cli_args(case: &J) -> Vec<String> {
     };
     args.iter()
         .map(|a| match a {
-            J::String(s) => s.clone(),
+            J::String(s) => s.as_str().unwrap().to_owned(),
             _ => panic!("string"),
         })
         .collect()
@@ -430,8 +433,8 @@ fn cli(case: &J) -> J {
     );
     J::Array(vec![
         J::integer(code.into()),
-        J::String(String::from_utf8(out).unwrap()),
-        J::String(String::from_utf8(err).unwrap()),
+        J::string(String::from_utf8(out).unwrap()),
+        J::string(String::from_utf8(err).unwrap()),
     ])
 }
 
@@ -483,7 +486,7 @@ fn startup() {
         };
         cases.push(J::object(vec![
             ("op", J::string("basic")),
-            ("name", J::String(name)),
+            ("name", J::string(name)),
             ("size", J::integer(size as i128)),
             (
                 "mode",
@@ -492,7 +495,7 @@ fn startup() {
             ("regular", J::Bool(i < 8 || choose(5) > 0)),
             (
                 "git",
-                J::String(format!("{}\n", "a".repeat(39 + choose(3)))),
+                J::string(format!("{}\n", "a".repeat(39 + choose(3)))),
             ),
             ("header", J::integer(choose(6) as i128)),
             ("bind", binds[choose(binds.len())].clone()),
@@ -528,10 +531,10 @@ fn sample_reply() -> J {
         (
             "report",
             J::object(vec![
-                ("runId", J::String("a".repeat(36))),
+                ("runId", J::string("a".repeat(36))),
                 ("reportStored", J::Bool(true)),
                 ("outcome", J::string("COMPLETED")),
-                ("storedReportSha256", J::String("b".repeat(64))),
+                ("storedReportSha256", J::string("b".repeat(64))),
                 ("code", J::string(" ok\n")),
             ]),
         ),
@@ -548,7 +551,7 @@ fn fixture(dir: &Path) -> J {
         ("id", J::string(ID)),
         ("endpoint", J::string(ENDPOINT)),
         ("dir", J::string(dir.to_str().unwrap())),
-        ("commit", J::String("a".repeat(40))),
+        ("commit", J::string("a".repeat(40))),
         ("models", J::Array(vec![J::string("m")])),
         ("options", J::object(vec![])),
         ("job", sample_job()),
@@ -560,7 +563,7 @@ fn fixture(dir: &Path) -> J {
 fn repo_payload() -> J {
     J::object(vec![
         ("repo", J::string("github.com/example/sample")),
-        ("commit", J::String("a".repeat(40))),
+        ("commit", J::string("a".repeat(40))),
         ("allowlist", J::Array(vec![J::string("file.txt")])),
         ("task", J::string("Update file")),
         ("max_diff_bytes", J::integer(4096)),
@@ -629,7 +632,7 @@ fn execution() {
             2 => reply = J::string("raise"),
             3 => reply.set("reportStored", J::Bool(false)),
             4 => reply = J::Null,
-            5 => job.set("job_id", J::String("x".repeat(201))),
+            5 => job.set("job_id", J::string("x".repeat(201))),
             6..=8 => {
                 job.set("program", J::string("repo-patch"));
                 if which != 7 {
@@ -672,7 +675,7 @@ fn execution() {
                 r.set("outcome", J::string("invalid"));
                 reply.set("report", r);
             }
-            27 => job.set("job_id", J::String("é".repeat(80 + pick(120) as usize))),
+            27 => job.set("job_id", J::string("é".repeat(80 + pick(120) as usize))),
             28 => {
                 job.set("program", J::string("repo-patch"));
                 job.set("payload", J::object(vec![]));
@@ -770,8 +773,8 @@ fn requests() {
         c.set("method", J::string(if get { "GET" } else { "POST" }));
         c.set("authorized", J::Bool(!matches!(which, 1 | 3)));
         c.set("path", J::string(path));
-        c.set("body", J::String(body));
-        c.set("length", J::String(length));
+        c.set("body", J::string(body));
+        c.set("length", J::string(length));
         c.set("busy", J::Bool(i == 15));
         cases.push(c);
     }
@@ -789,8 +792,8 @@ fn post_cases(dir: &Path, buffered: bool) -> [J; 2] {
     slow.set("wire", J::Bool(true));
     slow.set("buffered", J::Bool(buffered));
     slow.set("slow", J::Bool(!buffered));
-    slow.set("length", J::String(body.len().to_string()));
-    slow.set("body", J::String(body));
+    slow.set("length", J::string(body.len().to_string()));
+    slow.set("body", J::string(body));
     let mut reject = slow.clone();
     reject.set("authorized", J::Bool(false));
     reject.set("slow", J::Bool(false));
@@ -818,7 +821,7 @@ fn receipt_failure_closes_only_the_request() {
         let mut job = sample_job();
         if i != 0 {
             let value = l18::next(&mut seed);
-            job.set("job_id", J::String(format!("job-{value}")));
+            job.set("job_id", J::string(format!("job-{value}")));
             job.set("program", J::string(worker::PROGRAMS[value as usize % 3]));
             if value & 1 != 0 {
                 case.set("reply", J::string("raise"));
@@ -828,7 +831,7 @@ fn receipt_failure_closes_only_the_request() {
             }
         }
         let body = json::dumps(&job, json::DUMPS_COMPACT);
-        let post = J::String(format!(
+        let post = J::string(format!(
             "POST /v1/jobs HTTP/1.1\r\nAuthorization: Bearer z\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         ));
@@ -856,7 +859,7 @@ fn rejection_times_out_reads_and_writes() {
     for _ in 0..count {
         let length = l18::next(&mut seed) as usize % (worker::BODY_LIMIT * 2);
         let body = "x".repeat(length.min(64));
-        requests.push(J::String(format!(
+        requests.push(J::string(format!(
             "POST /v1/jobs HTTP/1.1\r\nContent-Length: {length}\r\n\r\n{body}"
         )));
     }
@@ -906,19 +909,16 @@ fn receipt_default_preserves_checkout_bytes() {
         cases.push(J::object(vec![
             ("op", J::string("receipt_default")),
             ("root", J::String(python_str::fsdecode(root.as_os_str()))),
-            (
-                "args",
-                J::Array(args.iter().map(|s| J::string(s)).collect()),
-            ),
+            ("args", J::Array(args.iter().map(J::string).collect())),
         ]));
     }
     for (case, expected) in cases.iter().zip(l18::oracle(SCRIPT, &cases)) {
-        let root = python_str::fsencode(text(case, "root")).unwrap();
+        let root = python_str::fsencode(case.get("root").unwrap().as_pystr().unwrap()).unwrap();
         let parsed =
             worker::parser(Path::new(&root), "worker").parse_args(&cli_args(case), Some("80"));
         let (path, code, out, err) = match parsed {
             Parsed::Namespace(args) => (
-                J::String(args["receipt_dir"].as_str().unwrap().to_owned()),
+                J::string(args["receipt_dir"].as_pystr().unwrap()),
                 0,
                 String::new(),
                 String::new(),
@@ -933,8 +933,8 @@ fn receipt_default_preserves_checkout_bytes() {
             J::Array(vec![
                 path,
                 J::integer(code.into()),
-                J::String(out),
-                J::String(err)
+                J::string(out),
+                J::string(err)
             ]),
             expected
         );

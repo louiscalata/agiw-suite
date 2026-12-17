@@ -7,7 +7,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub struct Checkpoint {
     file: File,
     previous: String,
-    supersedes: Vec<((String, String), Value)>,
+    supersedes: Vec<((json::PyStr, json::PyStr), Value)>,
 }
 
 impl Drop for Checkpoint {
@@ -36,12 +36,13 @@ pub fn checkpoint_open(
     binding: &Value,
     plan: &Value,
 ) -> EciResult<(Checkpoint, Vec<Value>)> {
+    let path = crate::bundle_nisi::pure_path(path);
     let file = OpenOptions::new()
         .append(true)
         .create(true)
         .read(true)
-        .open(crate::posix_path::pure(path.to_str().unwrap()))
-        .expect("OSError");
+        .open(&path)
+        .map_err(|e| ValidationError::io(e, &path))?;
     file.try_lock()
         .map_err(|_| ValidationError::new("checkpoint already locked by another writer"))?;
     let mut stream = Checkpoint {
@@ -92,7 +93,7 @@ pub fn checkpoint_open(
             ));
         }
         if at(&entry, "previous_sha256") != &s(&stream.previous)
-            || at(&entry, "entry_sha256") != &s(&digest(&without(&entry, "entry_sha256")))
+            || at(&entry, "entry_sha256") != &s(digest(&without(&entry, "entry_sha256")))
         {
             return Err(ValidationError::new(
                 "checkpoint checksum chain integrity mismatch",
@@ -134,8 +135,8 @@ pub fn checkpoint_open(
     while entries.last().is_some_and(failed) {
         let old = entries.pop().unwrap();
         let key = (
-            text(at(&old, "benchmark")).to_owned(),
-            text(at(at(&old, "observation"), "item_id")).to_owned(),
+            pytext(at(&old, "benchmark")).to_owned(),
+            pytext(at(at(&old, "observation"), "item_id")).to_owned(),
         );
         stream
             .supersedes
@@ -158,8 +159,8 @@ pub fn checkpoint_append(
         ("previous_sha256", s(&stream.previous)),
     ]);
     let key = (
-        text(benchmark).to_owned(),
-        text(at(observation, "item_id")).to_owned(),
+        pytext(benchmark).to_owned(),
+        pytext(at(observation, "item_id")).to_owned(),
     );
     if let Some(index) = stream.supersedes.iter().position(|(old, _)| old == &key) {
         let (_, hash) = stream.supersedes.remove(index);
@@ -237,7 +238,7 @@ pub fn adapter_call(adapter: &mut Adapter<'_>, args: &mut [Value], spec: &Value)
 pub enum RunEvent<'a> {
     Provenance(&'a Value),
     CheckpointOpen(&'a Value, &'a Value),
-    CheckpointPrior(&'a [Value], &'a [((String, String), Value)]),
+    CheckpointPrior(&'a [Value], &'a [((json::PyStr, json::PyStr), Value)]),
     CheckpointAppend(&'a Value, &'a Value, &'a Value),
     Answered(&'a mut Value, &'a mut Value),
 }
@@ -259,7 +260,7 @@ pub(crate) fn utc_now() -> Value {
         stamp.push_str(&format!(".{micros:06}"));
     }
     stamp.push_str("+00:00");
-    Value::String(stamp)
+    Value::string(stamp)
 }
 
 // eci_fast_check.py: def run_check(plan, datasets, answer, *, model, hardware, runtime_settings, pre, ...)
@@ -407,7 +408,7 @@ fn observe(
                     observation.set("parsed", value.clone());
                 }
                 if let Some(Value::String(reason)) = partial.get("finish_reason") {
-                    if !python_str::strip(reason).is_empty() {
+                    if !reason.strip().is_empty() {
                         observation.set("finish_reason", s(reason));
                     }
                 }
@@ -419,7 +420,7 @@ fn observe(
             }
             observation.set("outcome", s("error"));
             observation.set("correct", Value::Bool(false));
-            observation.set("error", Value::String(name));
+            observation.set("error", Value::string(name));
             let attempts = attributes
                 .get("attempts")
                 .cloned()
@@ -495,7 +496,8 @@ pub fn run_check_with(
     for (key, _) in pairs(&post) {
         assert!(
             key == "advisory" || STANDARD_POST.iter().any(|(name, _)| name == key),
-            "TypeError: post_check() got an unexpected keyword argument '{key}'"
+            "TypeError: post_check() got an unexpected keyword argument '{}'",
+            crate::python_str::fs_text(key, None)
         );
     }
     let admit = |evidence: &Value| post_check(evidence, &post, &alpha, get(&post, "advisory"));
@@ -521,9 +523,8 @@ pub fn run_check_with(
     let advisory = at(pre, "advisory");
     let required = ["file_size_bytes", "quantization", "available_memory_bytes"];
     assert!(
-        pairs(inputs)
-            .iter()
-            .all(|(key, _)| key == "safety_margin" || required.contains(&key.as_str()))
+        pairs(inputs).iter().all(|(key, _)| key == "safety_margin"
+            || key.as_str().is_some_and(|k| required.contains(&k)))
             && required.iter().all(|key| inputs.contains_key(key)),
         "TypeError"
     );
@@ -602,7 +603,10 @@ pub fn run_check_with(
     }
     let (mut stream, prior) = if let Some(path) = callbacks.checkpoint {
         event(RunEvent::CheckpointOpen(&binding, plan))?;
-        let (stream, prior) = checkpoint_open(path, &binding, plan)?;
+        let (stream, prior) = match checkpoint_open(path, &binding, plan) {
+            Err(e) if e.code() == "FILENOTFOUNDERROR" => panic!("OSError: {e}"),
+            other => other?,
+        };
         event(RunEvent::CheckpointPrior(&prior, &stream.supersedes))?;
         if (!prior.is_empty() || !stream.supersedes.is_empty()) && !authorized {
             return Err(ValidationError::new(
@@ -622,9 +626,9 @@ pub fn run_check_with(
     for spec in array(at(plan, "benchmarks")) {
         let begin = clock();
         let benchmark = at(spec, "benchmark");
-        let rows: BTreeMap<_, _> = array(at(at(datasets, text(benchmark)), "items"))
+        let rows: BTreeMap<_, _> = array(at(at(datasets, pytext(benchmark)), "items"))
             .iter()
-            .map(|row| (text(at(row, "id")), row))
+            .map(|row| (pytext(at(row, "id")), row))
             .collect();
         let mut observations: Vec<_> = prior
             .iter()
@@ -643,8 +647,8 @@ pub fn run_check_with(
                 break;
             }
             if budget != &Value::Null
-                && frac(&clock())
-                    .sub(&frac(&start))
+                && try_frac(&clock())?
+                    .sub(&try_frac(&start)?)
                     .compare(&frac(budget))
                     .is_ge()
             {
@@ -653,7 +657,7 @@ pub fn run_check_with(
             }
             let observation = observe(
                 &mut live_spec,
-                rows[text(id)],
+                rows[pytext(id)],
                 &mut callbacks.answer,
                 &mut callbacks.score,
                 clock,
@@ -687,7 +691,7 @@ pub fn run_check_with(
     drop(stream);
     record.set("comparison", comparisons(&record, &baseline, &alpha, &[])?);
     record.set("post", admit(&post_inputs(&record))?);
-    record.set("record_id", s(&digest(&record)));
+    record.set("record_id", s(digest(&record)));
     validate_record(&record)?;
     Ok(record)
 }

@@ -72,7 +72,7 @@ fn unknown_evidence_keywords() {
         };
         assert_eq!(code, Some(101), "{case:?}");
         assert!(
-            stderr.contains(&format!("\n{message}\n")),
+            stderr.contains(&format!("\n{}\n", message.as_str().unwrap())),
             "{message:?} vs {stderr:?}"
         );
     }

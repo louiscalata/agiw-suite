@@ -30,7 +30,7 @@ pub fn llama_cpp_draft_args(effective_config: &Value) -> Outcome<Value> {
         if value != &Null {
             args.push(s(flag));
             args.push(if stringify {
-                Value::String(py_str(Some(value)))
+                Value::string(py_str(Some(value)))
             } else {
                 value.clone()
             });

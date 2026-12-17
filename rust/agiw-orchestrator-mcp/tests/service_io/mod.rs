@@ -12,7 +12,7 @@ pub struct Fixture {
 
 // agiw/service.py: def command(self)
 pub fn strings(values: &[String]) -> Value {
-    Value::Array(values.iter().cloned().map(Value::String).collect())
+    Value::Array(values.iter().cloned().map(Value::string).collect())
 }
 
 // agiw/service.py: def render(self)
@@ -21,7 +21,7 @@ pub fn hex(data: &[u8]) -> Value {
     for b in data {
         write!(bytes, "{b:02x}").expect("byte");
     }
-    Value::String(bytes)
+    Value::string(bytes)
 }
 
 // agiw/service.py: def _write_definition(self)
@@ -41,7 +41,7 @@ pub fn written(path: &Path) -> Value {
 pub fn exception(error: ServiceError) -> Value {
     Value::Array(vec![
         Value::string(error.code),
-        Value::String(error.message),
+        Value::string(error.message),
     ])
 }
 

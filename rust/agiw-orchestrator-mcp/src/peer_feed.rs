@@ -1,6 +1,6 @@
 use crate::eci_fast_check::values::get as field;
 use crate::fleet_state::text as string;
-use crate::json::{self, Value};
+use crate::json::{self, PyStr, Value};
 use crate::mem_guard_common::{filename, os_error};
 use std::path::Path;
 
@@ -49,7 +49,7 @@ pub const REASON_CODES: [&str; 16] = [
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FeedError {
     pub class: &'static str,
-    pub message: String,
+    pub message: PyStr,
     pub errno: Option<i32>,
 }
 
@@ -57,9 +57,11 @@ pub type FeedResult<T> = Result<T, FeedError>;
 
 impl FeedError {
     // peer_feed.py: def __init__(self, reason_code)
-    pub fn new(class: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(class: &'static str, message: impl Into<PyStr>) -> Self {
         let mut message = message.into();
-        if class == "FeedUnavailable" && !REASON_CODES.contains(&message.as_str()) {
+        if class == "FeedUnavailable"
+            && !message.as_str().is_some_and(|s| REASON_CODES.contains(&s))
+        {
             message = "unavailable".into();
         }
         Self {
@@ -103,7 +105,7 @@ impl FeedError {
         };
         Self {
             class,
-            message: exception.text(),
+            message: exception.text().into(),
             errno: error.raw_os_error(),
         }
     }
@@ -112,7 +114,7 @@ impl FeedError {
 // peer_feed.py: def failure_reason(exc)
 pub fn failure_reason(exc: &FeedError) -> &str {
     match exc.class {
-        "FeedUnavailable" => &exc.message,
+        "FeedUnavailable" => exc.message.as_str().unwrap_or("unavailable"),
         "TimeoutError" => "timeout",
         "ConnectionRefusedError" | "ShareRefused" | "PermissionError" => "refused",
         "FileNotFoundError" => "share_unmounted",

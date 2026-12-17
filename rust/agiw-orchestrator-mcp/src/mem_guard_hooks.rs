@@ -564,14 +564,21 @@ pub fn may_be_guarded(command: &str) -> bool {
 
 // mem_guard.py: def hook_match(payload)
 pub fn hook_match(payload: &Value) -> Result<Option<HookMatch>, &'static str> {
-    let Some(Value::String(tool)) = payload.get("tool_name") else {
+    let Some(tool) = payload.get("tool_name").and_then(Value::as_str) else {
         return Ok(None);
     };
     let input = payload.get("tool_input").unwrap_or(&Value::Null);
-    match tool.as_str() {
+    match tool {
         "Bash" => {
             let Some(Value::String(command)) = input.get("command") else {
                 return Ok(None);
+            };
+            let projected;
+            let command = if let Some(text) = command.as_str() {
+                text
+            } else {
+                projected = crate::python_str::fs_text(command, Some(char::REPLACEMENT_CHARACTER));
+                &projected
             };
             match match_command(command, 0) {
                 Err(VALUE_ERROR) if !may_be_guarded(command) => Ok(None),

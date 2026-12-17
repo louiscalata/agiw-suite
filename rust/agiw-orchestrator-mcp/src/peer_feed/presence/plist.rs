@@ -112,8 +112,7 @@ fn xml_version(data: &[u8]) -> Option<String> {
         return None;
     }
     let decoded = json_bytes::decode_unicode(data).ok()?;
-    let source = crate::json::text::utf8(&decoded).ok()?;
-    let mut xml = source.as_ref();
+    let mut xml = crate::json::text::utf8(&decoded).ok()?;
     if !xml.starts_with("<?xml") && !xml.starts_with("<plist") {
         return None;
     }

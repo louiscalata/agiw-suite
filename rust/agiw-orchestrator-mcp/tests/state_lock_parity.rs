@@ -47,7 +47,7 @@ fn observe(path: &Path, op: &str) -> Result<Value, Error> {
 // agiw/state_lock.py: def acquire(self)
 fn result(path: &Path, op: &str) -> Value {
     observe(path, op)
-        .unwrap_or_else(|e| Value::Array(vec![Value::string(e.code), Value::String(e.message)]))
+        .unwrap_or_else(|e| Value::Array(vec![Value::string(e.code), Value::string(e.message)]))
 }
 
 // agiw/state_lock.py: def __enter__(self)
@@ -213,7 +213,7 @@ fn windows_lock_callbacks() {
                 held.release().unwrap();
                 Value::Bool(exists)
             }
-            Err(e) => Value::Array(vec![Value::string(e.code), Value::String(e.message)]),
+            Err(e) => Value::Array(vec![Value::string(e.code), Value::string(e.message)]),
         };
         assert_eq!(
             Value::Array(vec![result, Value::Array(api.calls.take())]),

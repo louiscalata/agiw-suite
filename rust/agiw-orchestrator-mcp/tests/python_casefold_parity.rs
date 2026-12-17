@@ -23,7 +23,7 @@ def check(limit):
         if folded != input {
             changed.push(Value::Array(vec![
                 Value::integer(i128::from(c as u32)),
-                Value::String(folded),
+                Value::string(folded),
             ]));
         }
     }
@@ -48,7 +48,7 @@ fn mixed_strings() {
                 "\u{1c89}\u{a7cb}",
             ]);
             let suffix = soup(&mut rng, 8);
-            Value::String(format!("{prefix}{sample}{suffix}"))
+            Value::string(format!("{prefix}{sample}{suffix}"))
         })
         .collect::<Vec<_>>();
     let expected = oracle("def check(text): return text.casefold()", &cases);
@@ -56,6 +56,10 @@ fn mixed_strings() {
         let Value::String(input) = case else {
             unreachable!()
         };
-        assert_eq!(Value::String(casefold(input)), result, "{case:?}");
+        assert_eq!(
+            Value::string(casefold(input.as_str().unwrap())),
+            result,
+            "{case:?}"
+        );
     }
 }

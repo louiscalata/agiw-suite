@@ -157,7 +157,13 @@ pub fn parse_slot_speculative(raw_slot: &Value) -> Value {
 // speculative_telemetry.py: def normalize_fallback_reason(value)
 pub fn normalize_fallback_reason(value: &Value) -> Value {
     match value {
-        Value::String(reason) if FALLBACK_REASONS.contains(&reason.as_str()) => s(reason),
+        Value::String(reason)
+            if reason
+                .as_str()
+                .is_some_and(|s| FALLBACK_REASONS.contains(&s)) =>
+        {
+            s(reason)
+        }
         _ => Null,
     }
 }

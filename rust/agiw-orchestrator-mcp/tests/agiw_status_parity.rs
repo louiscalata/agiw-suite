@@ -2,14 +2,14 @@ pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::agiw_status::{self as status, Outcome};
 use agiw_orchestrator_mcp::eci_fast_check::values::{num, s};
-use agiw_orchestrator_mcp::json::{text, Value};
+use agiw_orchestrator_mcp::json::Value;
 use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::time::Duration;
 use suite_oracle::{corpus, soup, Oracle};
-use Value::{Array, Bool, Float, Null, Object, String as Text};
+use Value::{Array, Bool, Float, Null, Object};
 
 const ORACLE: &str = include_str!("agiw_status.pyfragment");
 const NOW: f64 = 1000.5;
@@ -99,7 +99,7 @@ fn json() {
     for raw in cases {
         compare(
             &mut oracle,
-            vec![s("json"), s(&text::from_utf8(&raw))],
+            vec![s("json"), s(&raw)],
             status::parse_json(raw.as_bytes()),
         );
     }
@@ -248,7 +248,7 @@ fn default_endpoint_path() {
         let data = document(vec![row("mac"), row("windows")]);
         let mut selected = Null;
         let result = status::summary_from(None, Some(NOW), home, |path| {
-            selected = Text(agiw_orchestrator_mcp::sha256::hexdigest(
+            selected = Value::string(agiw_orchestrator_mcp::sha256::hexdigest(
                 path.as_os_str().as_encoded_bytes(),
             ));
             Ok(data.clone())
@@ -402,7 +402,7 @@ fn transport() {
                 answer(result),
                 s(""),
                 s(""),
-                Text(String::from_utf8(sent).unwrap())
+                Value::string(String::from_utf8(sent).unwrap())
             ]),
             expected,
             "{raw:?}"
@@ -465,15 +465,15 @@ fn command() {
         let result = if let Some(name) = path.into_inner() {
             answer(Ok(Array(vec![num(usize::from(code)), name])))
         } else {
-            Array(vec![s("SYSTEMEXIT"), s(&code.to_string())])
+            Array(vec![s("SYSTEMEXIT"), s(code.to_string())])
         };
         let expected = oracle.ask(&Array(vec![
             s("main"),
-            Array(args.iter().map(|a| s(a)).collect()),
+            Array(args.iter().map(s).collect()),
             data,
         ]));
         assert_eq!(
-            Array(vec![result, Text(out), Text(err), s("")]),
+            Array(vec![result, Value::string(out), Value::string(err), s("")]),
             expected,
             "{argv:?}"
         );

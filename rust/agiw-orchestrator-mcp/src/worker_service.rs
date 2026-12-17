@@ -1,9 +1,9 @@
 use crate::argparse::{self, ArgumentParser, Help, Kind, Parsed};
 use crate::fleet::{ROUTER_CONFIG, WORKERS};
 use crate::json::{self, Value};
-use crate::posix_path::{expanduser, normpath, posix_join, pure};
-use crate::python_str::{fsdecode, repr};
-use crate::service::{launchd_plist, ServiceError, ServiceIo, LAUNCHD_LABEL};
+use crate::posix_path::{expanduser, normpath};
+use crate::python_str::repr;
+use crate::service::{launchd_plist, plist_path_text, ServiceError, ServiceIo, LAUNCHD_LABEL};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -38,20 +38,29 @@ pub fn resolve_tools(
             .cloned()
             .or_else(|| which(name).filter(|s| !s.is_empty()))
     };
-    let node = tool("node").or_else(|| {
-        let home = std::env::var_os("HOME")
-            .or_else(|| agiw_posix_sys::passwd_home(None))
-            .as_deref()
-            .map(fsdecode);
+    let node = if let Some(path) = tool("node") {
+        Some(path)
+    } else {
+        let home = std::env::var_os("HOME").or_else(|| agiw_posix_sys::passwd_home(None));
         service
             .fallback_dirs
             .iter()
-            .map(|dir| posix_join(&expanduser(dir, home.as_deref()), "node"))
-            .find(|p| {
-                let path = Path::new(p);
-                path.is_file() && agiw_posix_sys::access_executable(path)
+            .map(|dir| {
+                let path = match (dir.strip_prefix("~/"), &home) {
+                    (Some(suffix), Some(home)) if !home.is_empty() => {
+                        PathBuf::from(home).join(suffix)
+                    }
+                    _ => PathBuf::from(expanduser(
+                        dir,
+                        home.as_deref().and_then(std::ffi::OsStr::to_str),
+                    )),
+                };
+                path.join("node")
             })
-    });
+            .find(|path| path.is_file() && agiw_posix_sys::access_executable(path))
+            .map(|path| plist_path_text(&path).map(str::to_owned))
+            .transpose()?
+    };
     let git = tool("git");
     let node = node.ok_or_else(|| ServiceError::new("NODE_NOT_FOUND"))?;
     let git = git.ok_or_else(|| ServiceError::new("GIT_NOT_FOUND"))?;
@@ -120,13 +129,20 @@ fn known_workers(root: &Path) -> Outcome<Vec<String>> {
     if ids.is_empty() || ids.iter().collect::<BTreeSet<_>>().len() != workers.len() {
         return Err(invalid());
     }
-    if ids.len() != WORKERS.len() || !ids.iter().all(|id| WORKERS.contains(&id.as_str())) {
+    if ids.len() != WORKERS.len()
+        || !ids
+            .iter()
+            .all(|id| id.as_str().is_some_and(|s| WORKERS.contains(&s)))
+    {
         return Err(ServiceError {
             code: "REFUSEDERROR",
             message: "ROUTER_CONFIG_MISMATCH".into(),
         });
     }
-    Ok(ids)
+    Ok(ids
+        .into_iter()
+        .map(|id| id.into_string().expect("worker id"))
+        .collect())
 }
 
 // agiw/worker_service.py: def worker_id_of(worker_args)
@@ -177,7 +193,7 @@ pub fn plist_path(worker: &str, home: &Path) -> Outcome<PathBuf> {
     {
         return Err(ServiceError::new("UNKNOWN_WORKER_ID"));
     }
-    Ok(PathBuf::from(pure(&fsdecode(home.as_os_str())))
+    Ok(crate::bundle_nisi::pure_path(home)
         .join(format!("Library/LaunchAgents/{}.plist", label(worker))))
 }
 
@@ -185,7 +201,7 @@ impl WorkerService {
     // agiw/worker_service.py: def render_plist(worker_args, *, home=None, python=None, env=None, which=shutil.which, repo_root=None)
     pub fn new(root: &Path, home: &Path, python: &str, env: BTreeMap<String, String>) -> Self {
         Self {
-            home: PathBuf::from(pure(&fsdecode(home.as_os_str()))),
+            home: crate::bundle_nisi::pure_path(home),
             python: python.into(),
             env,
             checkout: root.to_owned(),
@@ -217,14 +233,16 @@ impl WorkerService {
         let data = launchd_plist(
             &label(worker),
             &args,
-            &fsdecode(log.as_os_str()),
+            plist_path_text(&log)?,
             &[
                 ("AGIW_GIT", &git),
                 ("AGIW_NODE", &node),
                 ("PATH", &path),
                 ("PYTHONDONTWRITEBYTECODE", "1"),
             ],
-            Some(&pure(&fsdecode(self.repo_root.as_os_str()))),
+            Some(plist_path_text(&crate::bundle_nisi::pure_path(
+                &self.repo_root,
+            ))?),
         )?;
         Ok((worker.to_owned(), data))
     }
@@ -248,7 +266,7 @@ impl WorkerService {
             "launchctl".into(),
             "bootstrap".into(),
             format!("gui/{uid}"),
-            fsdecode(target.as_os_str()),
+            plist_path_text(&target)?.to_owned(),
         ];
         if load {
             let p = io.run(&cmd)?;
@@ -274,7 +292,7 @@ fn called_process_error(cmd: &[String], code: i32) -> ServiceError {
         "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG",
         "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS",
     ];
-    let args = cmd.iter().map(|v| repr(v)).collect::<Vec<_>>().join(", ");
+    let args = cmd.iter().map(repr).collect::<Vec<_>>().join(", ");
     let reason = if code < 0 {
         let number = code.unsigned_abs();
         let name = match number {

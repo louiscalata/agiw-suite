@@ -392,7 +392,7 @@ fn hash_to_group(label: &[u8]) -> Number {
 
 // peer_link.py: def _element(text)
 fn element(text: &Value) -> Result<Number, Error> {
-    let Value::String(text) = text else {
+    let Some(text) = text.as_str() else {
         return Err(Error::value("bad group element"));
     };
     if !lower_hex(text, ELEMENT_HEX) {

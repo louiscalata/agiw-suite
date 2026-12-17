@@ -1,5 +1,6 @@
 use super::{fuzz, oracle, outcome, Temp};
 use crate::fuzz_support::soup;
+use agiw_orchestrator_mcp::json::PyStr;
 use agiw_orchestrator_mcp::json::Value;
 use agiw_orchestrator_mcp::peer_link::canonical;
 use agiw_orchestrator_mcp::peer_link::client::{
@@ -45,7 +46,7 @@ fn fields(headers: &[(String, String)]) -> Value {
     Value::Object(
         headers
             .iter()
-            .map(|(k, v)| (k.clone(), Value::string(v)))
+            .map(|(k, v)| (k.into(), Value::string(v)))
             .collect(),
     )
 }
@@ -69,7 +70,7 @@ fn http_framing_and_wire_bytes() {
     let (mut rng, count) = fuzz();
     let mut cases = Vec::new();
     let mut actual = Vec::new();
-    let mut add = |req: Request, raw: &str, keep: bool| {
+    let mut add = |req: Request<PyStr>, raw: &str, keep: bool| {
         let mut wire = Wire {
             response: raw.as_bytes(),
             sent: Vec::new(),
@@ -78,22 +79,22 @@ fn http_framing_and_wire_bytes() {
             Array(vec![
                 Value::integer(r.status.into()),
                 fields(&r.headers),
-                Value::String(hex(&r.body)),
+                Value::string(hex(&r.body)),
                 Bool(reuse),
             ])
         });
         actual.push(Array(vec![
             outcome(reply),
-            Array(vec![Value::String(hex(&wire.sent))]),
+            Array(vec![Value::string(hex(&wire.sent))]),
         ]));
         let (name, value) = &req.headers[0];
         cases.push(Array(vec![
             Value::string("transport"),
-            Value::String(req.method),
-            Value::String(req.path),
-            Value::unicode(name),
-            Value::unicode(value),
-            Value::String(String::from_utf8(req.body).expect("body")),
+            Value::string(req.method),
+            Value::string(req.path),
+            Value::string(name),
+            Value::string(value),
+            Value::string(String::from_utf8(req.body).expect("body")),
             Value::integer(req.limit as i128),
             Bool(keep),
             Value::string(raw),
@@ -147,11 +148,20 @@ fn http_framing_and_wire_bytes() {
     let Value::String(lone) = super::parse(r#""\ud800""#) else {
         panic!("surrogate fixture")
     };
+    for (path, name, value) in [
+        (lone.clone(), "X".into(), "fixture".into()),
+        ("/".into(), lone.clone(), "fixture".into()),
+        ("/".into(), "X".into(), lone.clone()),
+        ("/".into(), "X".into(), PyStr::from("a") + &lone + "☃"),
+    ] {
+        let trial = Request {
+            path,
+            headers: vec![(name, value)],
+            ..req.clone()
+        };
+        add(trial, "HTTP/1.1 204 No Content\r\n\r\n", false);
+    }
     for (method, path, name, value) in [
-        ("GET", lone.as_str(), "X", "fixture"),
-        ("GET", "/", lone.as_str(), "fixture"),
-        ("GET", "/", "X", lone.as_str()),
-        ("GET", "/", "X", &format!("a{lone}☃")),
         ("POST", "/test", "X", "fixture"),
         ("GET", "/bad path", "X", "fixture"),
         ("GET", "/é", "X", "fixture"),
@@ -206,11 +216,11 @@ fn record(req: &Request, keep: bool) -> Value {
         Value::string(&req.method),
         Value::string(&req.path),
         fields(&req.headers),
-        Value::String(hex(&req.body)),
+        Value::string(hex(&req.body)),
         Value::integer(req.limit as i128),
         Bool(keep),
     ]);
-    Value::String(sha256::hexdigest(&canonical(&record)))
+    Value::string(sha256::hexdigest(&canonical(&record)))
 }
 
 #[test]
@@ -285,7 +295,7 @@ fn signed_status_request_and_reply() {
         cases.push(Array(vec![
             Value::string("fetch"),
             Value::string(mode),
-            Value::String(nc.into_inner()),
+            Value::string(nc.into_inner()),
             Float(now),
             Value::string(body),
         ]));
@@ -321,7 +331,7 @@ fn authenticate_before_control() {
         };
         let payload = (i % 2 == 0).then(|| {
             Value::object(vec![
-                ("z", Value::String(soup(&mut rng, 6))),
+                ("z", Value::string(soup(&mut rng, 6))),
                 ("a", Bool(true)),
             ])
         });
@@ -364,8 +374,8 @@ fn authenticate_before_control() {
                     b"{".to_vec()
                 } else {
                     canonical(&Value::object(vec![
-                        ("ns", Value::String(ns)),
-                        ("proof", Value::String(proof)),
+                        ("ns", Value::string(ns)),
+                        ("proof", Value::string(proof)),
                     ]))
                 };
                 Ok((
@@ -382,7 +392,7 @@ fn authenticate_before_control() {
         cases.push(Array(vec![
             Value::string("control"),
             Value::string(mode),
-            Value::String(nc),
+            Value::string(nc),
             payload.unwrap_or(Null),
             Value::string(body),
         ]));
