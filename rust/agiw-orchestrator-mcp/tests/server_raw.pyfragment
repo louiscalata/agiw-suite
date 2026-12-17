@@ -1,0 +1,33 @@
+import io, json, sys
+from pathlib import Path
+from types import SimpleNamespace as Box
+
+sys.path.insert(0, sys.argv[1])
+import server as m
+
+assert Path.home().resolve() == Path(sys.argv[2]).resolve() == Path.cwd()
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+m.time.time = lambda: 1000.0
+m.ThreadingHTTPServer.__init__ = lambda self, address, handler: setattr(self, "server_address", address)
+m.BundledComponents = m.JevConnection = Box
+m.OnlineCodeRepair = lambda **kw: Box(read=lambda: {"status": "idle"}, request_fix=lambda scope: {"fix": scope})
+enabled = True
+m.mac_online_code_controls_enabled = lambda: enabled
+store = m.SnapshotStore()
+store.publish({"sampledAt": 999.5, "inference": {"value": float("nan")}})
+server = m.MonitorServer(("127.0.0.1", 0), store, l2_open=True, control_capability="fixture")
+
+for line in sys.stdin:
+    enabled, raw = json.loads(line)
+    h = m.Handler.__new__(m.Handler)
+    h.server = server
+    h.rfile = io.BytesIO(bytes(raw))
+    h.wfile = io.BytesIO()
+    try:
+        h.handle_one_request()
+    except ValueError as error:
+        result = [type(error).__name__.upper(), str(error), h.wfile.getvalue().decode("latin-1")]
+    else:
+        headers, payload = h.wfile.getvalue().split(b"\r\n\r\n", 1)
+        result = [int(headers.split()[1]), payload.decode()]
+    print(json.dumps(result))

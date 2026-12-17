@@ -1,6 +1,10 @@
 mod eci_support;
+mod observer_oracle;
 
-use agiw_orchestrator_mcp::{json::Value, python_str::int_from_str};
+use agiw_orchestrator_mcp::{
+    json::Value,
+    python_str::{self, int_from_str},
+};
 
 #[test]
 // CPython 3.13, Objects/longobject.c: PyLong_FromUnicodeObject(u, base) saturated to i128
@@ -28,4 +32,17 @@ fn signed_integer_limits() {
             "{text}"
         );
     }
+}
+
+#[test]
+// CPython 3.13, Objects/unicodectype.c: int _PyUnicode_IsDigit(Py_UCS4 ch)
+fn isdigit_matches_python_for_every_code_point() {
+    let digits = (0..=0x10ffff)
+        .filter(|&code| char::from_u32(code).is_some_and(python_str::isdigit))
+        .map(|code| Value::integer(code.into()))
+        .collect();
+    observer_oracle::compare(
+        include_str!("python_str_isdigit.pyfragment"),
+        &[(Value::integer(0x10ffff), Value::Array(digits))],
+    );
 }

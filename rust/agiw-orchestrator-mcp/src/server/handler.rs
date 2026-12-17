@@ -79,6 +79,7 @@ pub struct Options {
     pub l2_open: bool,
     pub journal_path: Option<PathBuf>,
     pub check_jobs: Option<CheckJobs>,
+    pub controls_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
     pub repair: Option<Arc<dyn Repair>>,
     pub components: Option<Component>,
     pub jev: Option<Component>,
@@ -97,6 +98,7 @@ impl Default for Options {
             l2_open: false,
             journal_path: None,
             check_jobs: None,
+            controls_enabled: Arc::new(mac_online_code_controls_enabled),
             repair: None,
             components: None,
             jev: None,
@@ -325,6 +327,9 @@ pub struct Handler {
 impl Handler {
     // server.py: def __init__(self, address, store, *, durable_model_control=False, l2_open=False, control_capability=None, check_jobs=None)
     pub fn new(port: u16, store: Arc<SnapshotStore>, mut options: Options) -> Self {
+        if !(options.controls_enabled)() {
+            options.repair = None;
+        }
         let snapshots = store.clone();
         let home = options
             .home
@@ -381,14 +386,25 @@ impl Handler {
     }
 
     // server.py: def do_GET(self)
-    fn do_get(&self, target: &str, headers: &[(String, String)]) -> Response {
-        if !same_origin(self.port, headers, false) {
-            return Response::reply(403, b"Invalid host or origin", "text/plain");
+    fn owner_repair(&self) -> Option<&dyn Repair> {
+        if (self.options.controls_enabled)() {
+            self.repair.as_deref()
+        } else {
+            None
         }
-        let Ok(split) = url_split::urlsplit(target) else {
-            return Response::reply(400, b"", "text/plain");
-        };
-        match split.path.as_str() {
+    }
+
+    // server.py: def do_GET(self)
+    fn do_get(&self, target: &str, headers: &[(String, String)]) -> Option<Response> {
+        if !same_origin(self.port, headers, false) {
+            return Some(Response::reply(
+                403,
+                b"Invalid host or origin",
+                "text/plain",
+            ));
+        }
+        let split = url_split::urlsplit(target).ok()?;
+        Some(match split.path.as_str() {
             "/api/eci-tuning" => (self.options.tuning)().filter(json_finite).map_or_else(
                 || Response::reply(503, UNKNOWN, JSON), |data| Response::json(200, &data)),
             path if check_jobs_path(path) => self.check_jobs(path, &split.query),
@@ -407,7 +423,7 @@ impl Handler {
                 };
                 match data {
                     Some(data) if json_finite(&data) => Response::json(200, &data),
-                    Some(_) => Response::reply(503, UNKNOWN, JSON),
+                    Some(_) => return None,
                     None => Response::json(503, &Value::object(vec![("status",s("starting")),("collectorDiagnostics", self.store.diagnostics())])),
                 }
             }
@@ -418,7 +434,9 @@ impl Handler {
             CONTROL => Response::json(200, &self.model_control.read()),
             AUTO_UNLOAD => self.auto_unloader.get().map_or_else(|| Response::control_error(501, APP_ONLY), |auto| Response::json(200, &auto.state())),
             path if owner_route(path).is_some() || path == "/api/online-code-mode/entry" => {
-                let Some(repair) = &self.repair else {return Response::control_error(501,OWNER_ONLY)};
+                let Some(repair) = self.owner_repair() else {
+                    return Some(Response::control_error(501, OWNER_ONLY));
+                };
                 let action = self.action.lock().expect("owner action").clone();
                 let diagnosis = match action {
                     Some(action) => self.diagnosis(&action),
@@ -427,7 +445,7 @@ impl Handler {
                 Response::json(200,&diagnosis)
             }
             path => asset(&self.options.root, path),
-        }
+        })
     }
 
     // server.py: def check_jobs(self, path)
@@ -484,49 +502,66 @@ impl Handler {
         path: &str,
         headers: &[(String, String)],
         read: impl FnOnce(usize) -> Option<Vec<u8>>,
-    ) -> Response {
+    ) -> Option<Response> {
+        let error = |status, message: &str| Some(Response::control_error(status, message));
         let owner = owner_route(path);
         if owner.is_none() && !matches!(path, CONTROL | AUTO_UNLOAD | NISICHECK | JEVCHECK) {
-            return Response::reply(404, br#"{"status":"error","message":"Not found."}"#, JSON);
+            return Some(Response::reply(
+                404,
+                br#"{"status":"error","message":"Not found."}"#,
+                JSON,
+            ));
         }
         if !same_origin(self.port, headers, true) {
-            return Response::control_error(403, "Exact same-origin Origin and Host are required.");
+            return error(403, "Exact same-origin Origin and Host are required.");
         }
         let controls = all(headers, "X-AGIW-Control");
         if !matches!((self.options.control_capability.as_deref(), controls.as_slice()),(Some(expected), [given]) if !expected.is_empty() && given.is_ascii() && http::compare_digest(given.as_bytes(), expected.as_bytes()))
         {
-            return Response::control_error(403, "Native control capability required.");
+            return error(403, "Native control capability required.");
         }
-        if owner.is_some() && self.repair.is_none() {
-            return Response::control_error(501, OWNER_ONLY);
-        }
+        let owner = if let Some((field, choices)) = owner {
+            let Some(repair) = self.owner_repair() else {
+                return error(501, OWNER_ONLY);
+            };
+            Some((field, choices, repair))
+        } else {
+            None
+        };
         if path == AUTO_UNLOAD && self.auto_unloader.get().is_none() {
-            return Response::control_error(501, APP_ONLY);
+            return error(501, APP_ONLY);
         }
         if !all(headers, "Transfer-Encoding").is_empty() {
-            return Response::control_error(400, "Transfer encoding is not accepted.");
+            return error(400, "Transfer encoding is not accepted.");
         }
         if all(headers, "Content-Type") != [JSON] {
-            return Response::control_error(415, "Content-Type must be application/json.");
+            return error(415, "Content-Type must be application/json.");
         }
         let lengths = all(headers, "Content-Length");
         let length = match lengths.as_slice() {
-            [raw]
-                if !raw.is_empty()
-                    && raw.chars().all(|c| python_str::decimal_value(c).is_some()) =>
-            {
-                python_str::int_from_str(raw).unwrap_or(i128::MAX)
+            [raw] if !raw.is_empty() && raw.chars().all(python_str::isdigit) => {
+                python_str::int_from_str(raw)?
             }
-            _ => return Response::control_error(411, "A valid Content-Length is required."),
+            _ => return error(411, "A valid Content-Length is required."),
         };
         if !(2..=1024).contains(&length) {
-            return Response::control_error(413, "Request body must be between 2 and 1024 bytes.");
+            return error(413, "Request body must be between 2 and 1024 bytes.");
         }
         let Some(raw) = read(length as usize).filter(|v| v.len() == length as usize) else {
-            return Response::control_error(400, "Incomplete request body.");
+            return error(400, "Incomplete request body.");
         };
+        Some(self.post_body(path, owner, &raw))
+    }
+
+    // server.py: def do_POST(self)
+    fn post_body(
+        &self,
+        path: &str,
+        owner: Option<(&str, &[&str], &dyn Repair)>,
+        raw: &[u8],
+    ) -> Response {
         let parsed =
-            std::str::from_utf8(&raw).map(|text| json::loads(text, json::LOADS_UNIQUE_FINITE));
+            std::str::from_utf8(raw).map(|text| json::loads(text, json::LOADS_UNIQUE_FINITE));
         let Ok(Parsed::Value(data)) = parsed else {
             return Response::control_error(400, INVALID_JSON);
         };
@@ -549,7 +584,7 @@ impl Handler {
             Value::Object(fields) => fields.len(),
             _ => 0,
         };
-        let accepted = if let Some((field, choices)) = owner {
+        let accepted = if let Some((field, choices, repair)) = owner {
             let choice = choices.iter().find(|value| {
                 get(&data, field) == &s(value)
                     && fields == 2
@@ -564,7 +599,6 @@ impl Handler {
                     ),
                 );
             };
-            let repair = self.repair.as_ref().expect("owner enabled");
             if field == "scope" {
                 self.owner_action(format!("fix-{choice}"), || repair.request_fix(choice))
             } else {
@@ -631,11 +665,11 @@ impl Handler {
         path: &str,
         headers: &[(String, String)],
         read: impl FnOnce(usize) -> Option<Vec<u8>>,
-    ) -> Response {
+    ) -> Option<Response> {
         match method {
             "GET" => self.do_get(path, headers),
             "POST" => self.do_post(path, headers, read),
-            _ => Response::reply(501, b"", "text/plain"),
+            _ => Some(Response::reply(501, b"", "text/plain")),
         }
     }
 
@@ -735,14 +769,7 @@ pub fn validate_options(
 
 impl MonitorServer {
     // server.py: def __init__(self, address, store, *, durable_model_control=False, l2_open=False, control_capability=None, check_jobs=None)
-    pub fn new(
-        port: u16,
-        store: Arc<SnapshotStore>,
-        mut options: Options,
-    ) -> io::Result<Arc<Self>> {
-        if !mac_online_code_controls_enabled() {
-            options.repair = None;
-        }
+    pub fn new(port: u16, store: Arc<SnapshotStore>, options: Options) -> io::Result<Arc<Self>> {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))?;
         agiw_posix_sys::server::set_backlog(&listener)?;
         listener.set_nonblocking(true)?;
@@ -827,8 +854,10 @@ impl MonitorServer {
                     connection.exact(length)
                 })
             }
-            Err(Some(status)) => Response::reply(status, b"", "text/plain"),
-            Err(None) => return Ok(()),
+            Err(status) => status.map(|status| Response::reply(status, b"", "text/plain")),
+        };
+        let Some(response) = response else {
+            return Ok(());
         };
         if response.stream.is_some() {
             deadline.release_deadline();

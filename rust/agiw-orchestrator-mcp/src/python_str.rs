@@ -1,4 +1,6 @@
-use crate::unicode_15_1::{ALNUM_RANGES, DECIMAL_ZEROS, PRINTABLE_RANGES, SPACE_RANGES};
+use crate::unicode_15_1::{
+    ALNUM_RANGES, DECIMAL_ZEROS, DIGIT_RANGES, PRINTABLE_RANGES, SPACE_RANGES,
+};
 
 // CPython 3.13, Objects/unicodeobject.c: static int bisect_ranges(...) as used by _PyUnicode_IsAlpha
 fn in_ranges(ranges: &[(u32, u32)], c: char) -> bool {
@@ -16,6 +18,11 @@ pub fn decimal_value(c: char) -> Option<u32> {
     }
     let zero = DECIMAL_ZEROS[at - 1];
     (code - zero < 10).then_some(code - zero)
+}
+
+// CPython 3.13, Objects/unicodectype.c: int _PyUnicode_IsDigit(Py_UCS4 ch)
+pub fn isdigit(c: char) -> bool {
+    in_ranges(&DIGIT_RANGES, c)
 }
 
 // CPython 3.13, Objects/unicodeobject.c: static PyObject *unicode_isspace_impl(PyObject *self)

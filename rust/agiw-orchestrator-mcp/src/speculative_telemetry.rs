@@ -1,6 +1,8 @@
-use crate::eci_fast_check::values::{at, get, s};
+use crate::eci_fast_check::values::{at, get, int, number, s};
+use crate::inference_stats::type_name;
 use crate::json::Value;
 use crate::mem_guard_common::{int_in, number_in};
+use crate::py_int::PyInt;
 use Value::{Float, Null};
 
 pub const FALLBACK_REASONS: [&str; 4] = [
@@ -27,6 +29,11 @@ pub fn count(value: &Value) -> Value {
 
 // speculative_telemetry.py: def _first_valid(data, parse, *keys)
 pub fn first_valid(data: &Value, parse: impl Fn(&Value) -> Value, keys: &[&str]) -> Value {
+    assert!(
+        keys.is_empty() || matches!(data, Value::Object(_)),
+        "AttributeError: '{}' object has no attribute 'get'",
+        type_name(data)
+    );
     keys.iter()
         .map(|key| parse(get(data, key)))
         .find(|v| v != &Null)
@@ -52,22 +59,64 @@ pub fn draft_counts(data: &Value) -> Value {
 }
 
 // speculative_telemetry.py: def _with_draft_rate(fields)
+fn draft_rate(accepted: &Value, drafted: &Value) -> Value {
+    if !drafted.truthy() || accepted == &Null {
+        return Null;
+    }
+    let integer = |value: &Value| match value {
+        Value::Bool(b) => PyInt::from_i128(i128::from(*b)),
+        _ => int(value),
+    };
+    let within = match (accepted, drafted) {
+        (Float(m), Float(n)) => m <= n,
+        (Float(m), _) => {
+            *m == f64::NEG_INFINITY
+                || (m.is_finite() && PyInt::from_f64(m.ceil()) <= integer(drafted))
+        }
+        (_, Float(n)) => {
+            *n == f64::INFINITY
+                || (n.is_finite() && integer(accepted) <= PyInt::from_f64(n.floor()))
+        }
+        _ => {
+            let (m, n) = (integer(accepted), integer(drafted));
+            return if m <= n {
+                Float(m.true_divide(&n).expect("OverflowError"))
+            } else {
+                Null
+            };
+        }
+    };
+    let float = |value: &Value| match value {
+        Value::Bool(b) => f64::from(*b),
+        _ => number(value).expect("OverflowError"),
+    };
+    if within {
+        Float(float(accepted) / float(drafted))
+    } else {
+        Null
+    }
+}
+
+// speculative_telemetry.py: def _with_draft_rate(fields)
 pub fn with_draft_rate(mut fields: Value) -> Value {
     let drafted = at(&fields, "draftN");
     let accepted = at(&fields, "draftNAccepted");
-    let rate = match (
-        int_in(Some(drafted), 1, i128::from(i32::MAX)),
-        int_in(Some(accepted), 0, i128::from(i32::MAX)),
-    ) {
-        (Some(n), Some(m)) if m <= n => Float(m as f64 / n as f64),
-        _ => Null,
-    };
-    fields.set("draftAcceptanceRate", rate);
+    fields.set("draftAcceptanceRate", draft_rate(accepted, drafted));
     fields
 }
 
 // speculative_telemetry.py: def parse_llama_timings(timings)
+fn dict_or_empty(value: &Value) -> &Value {
+    static EMPTY: Value = Value::Object(Vec::new());
+    match value {
+        Value::Object(_) => value,
+        _ => &EMPTY,
+    }
+}
+
+// speculative_telemetry.py: def parse_llama_timings(timings)
 pub fn parse_llama_timings(timings: &Value) -> Value {
+    let timings = dict_or_empty(timings);
     let mut fields = Value::object(vec![
         (
             "predictedPerSecond",
@@ -91,8 +140,9 @@ pub fn parse_llama_timings(timings: &Value) -> Value {
 
 // speculative_telemetry.py: def parse_slot_speculative(raw_slot)
 pub fn parse_slot_speculative(raw_slot: &Value) -> Value {
-    let mut fields = draft_counts(get(raw_slot, "speculative"));
-    let counts = draft_counts(raw_slot);
+    let slot = dict_or_empty(raw_slot);
+    let mut fields = draft_counts(dict_or_empty(get(slot, "speculative")));
+    let counts = draft_counts(slot);
     for key in ["draftN", "draftNAccepted"] {
         if at(&fields, key) == &Null {
             fields.set(key, at(&counts, key).clone());

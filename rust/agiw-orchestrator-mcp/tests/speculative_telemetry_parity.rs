@@ -7,9 +7,10 @@ use agiw_orchestrator_mcp::speculative_telemetry as telemetry;
 use fuzz_support::{soup, XorShift64Star};
 use Value::{Array, Bool, Float, Null};
 
-const FIXED: [&str; 12] = [
+const FIXED: [&str; 13] = [
     "[null,null,null,null,null]",
     r#"[false,[],1,"a",false]"#,
+    r#"[true,[],{"speculative":[],"draft_n":2,"n_accepted":1},{"timings":[]},null]"#,
     r#"[0,{"draft_n":0,"n_draft":4},{"speculative":{"draft_n":0},"draft_n":2},{"draftAcceptanceRate":0.9},"disabled"]"#,
     r#"[1,{"draft_n":15,"draft_n_accepted":7},{"speculative":{"n_drafted":10},"n_accepted":2},{"fallbackReason":"missing_draft"},null]"#,
     r#"[0.5,{"n_accepted":2},{"draft_n":1,"n_accepted":2},{"timings":{"draft_n":4,"n_accepted":1},"draftN":5},"load_failure"]"#,
@@ -30,16 +31,16 @@ fn case(input: Value) -> (Value, Value) {
     let [number, timings, slot, record, reason] = values.as_slice() else {
         unreachable!()
     };
-    let counts = telemetry::draft_counts(timings);
+    let data = match timings {
+        Value::Object(_) => timings,
+        _ => &Value::Object(Vec::new()),
+    };
+    let counts = telemetry::draft_counts(data);
     let output = Array(vec![
         telemetry::bounded_number(number, 1.0),
         telemetry::speed(number),
         telemetry::count(number),
-        telemetry::first_valid(
-            timings,
-            telemetry::count,
-            &["draft_n", "n_draft", "n_drafted"],
-        ),
+        telemetry::first_valid(data, telemetry::count, &["draft_n", "n_draft", "n_drafted"]),
         counts.clone(),
         telemetry::with_draft_rate(counts),
         telemetry::parse_llama_timings(timings),
@@ -127,4 +128,82 @@ fn timings_slots_and_receipts_match_python() {
         ])));
     }
     observer_oracle::compare(include_str!("speculative_telemetry.pyfragment"), &cases);
+}
+
+#[test]
+#[should_panic(expected = "AttributeError: 'list' object has no attribute 'get'")]
+// speculative_telemetry.py: def _first_valid(data, parse, *keys)
+fn first_valid_rejects_list() {
+    telemetry::first_valid(&Array(vec![]), telemetry::count, &["draft_n"]);
+}
+
+#[test]
+#[should_panic(expected = "AttributeError: 'list' object has no attribute 'get'")]
+// speculative_telemetry.py: def _draft_counts(data)
+fn draft_counts_rejects_list() {
+    telemetry::draft_counts(&Array(vec![]));
+}
+
+// speculative_telemetry.py: def _with_draft_rate(fields)
+fn rate_case(drafted: Value, accepted: Value) -> (Value, Value) {
+    let fields = Value::object(vec![("draftN", drafted), ("draftNAccepted", accepted)]);
+    let result = telemetry::with_draft_rate(fields.clone());
+    (fields, result)
+}
+
+// speculative_telemetry.py: def _with_draft_rate(fields)
+fn rate_number(rng: &mut XorShift64Star) -> Value {
+    let n = rng.below(32) as i128 - 8;
+    match rng.below(4) {
+        0 => Bool(n % 2 == 0),
+        1 => Value::integer(n),
+        2 => Float(n as f64),
+        _ => Float(n as f64 / 2.0),
+    }
+}
+
+#[test]
+// speculative_telemetry.py: def _with_draft_rate(fields)
+fn draft_helpers_match_python() {
+    let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x5EED_F00D, |s| s.parse().unwrap());
+    let count = std::env::var("AGIW_FUZZ_CASES").map_or(500, |s| s.parse::<usize>().unwrap());
+    let mut rng = XorShift64Star::new(seed);
+    let list = Array(vec![]);
+    let empty = telemetry::first_valid(&list, telemetry::count, &[]);
+    let error = Array(vec![
+        s("AttributeError"),
+        s("'list' object has no attribute 'get'"),
+    ]);
+    let mut cases = vec![(list, Array(vec![empty, error.clone(), error]))];
+    let numbers = [
+        Null,
+        Bool(false),
+        Bool(true),
+        Value::integer(0),
+        Value::integer(1),
+        Value::integer(2),
+        Value::integer(-2),
+        Float(-0.0),
+        Float(0.5),
+        Float(1.0),
+        Float(2.0),
+        Float(f64::NAN),
+        Float(f64::INFINITY),
+        Float(f64::NEG_INFINITY),
+        Float((1_u64 << 53) as f64),
+        Value::integer(1 << 53),
+        Value::integer((1 << 53) + 1),
+    ];
+    for drafted in &numbers {
+        for accepted in &numbers {
+            cases.push(rate_case(drafted.clone(), accepted.clone()));
+        }
+    }
+    for _ in 0..count {
+        cases.push(rate_case(rate_number(&mut rng), rate_number(&mut rng)));
+    }
+    observer_oracle::compare(
+        include_str!("speculative_telemetry_helpers.pyfragment"),
+        &cases,
+    );
 }

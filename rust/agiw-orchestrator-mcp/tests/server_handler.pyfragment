@@ -96,7 +96,11 @@ def dispatch(method, path, pairs, body, frame):
     m.eci_tuning.status = lambda: collector("tuning")
     m.ROOT = root / ("empty" if mode == "missing" else "assets") / "web"
     m.__file__ = str(m.ROOT.parent / "server.py")
-    getattr(h, "do_" + method)()
+    try:
+        getattr(h, "do_" + method)()
+    except ValueError:
+        assert reply == [None, []] and h.wfile.getvalue() == b""
+        raise
     if mode == "closed" and srv.action_diagnosis is not None:
         prior = reply + [h.wfile.getvalue().decode()]
         reply = [None, []]
