@@ -1,0 +1,391 @@
+pub mod suite_oracle;
+
+use agiw_orchestrator_mcp::eci_fast_check::values::{array, get, num, s, text};
+use agiw_orchestrator_mcp::inference_collect::{Outcome, ProbeError, Reply};
+use agiw_orchestrator_mcp::json::{self, Value};
+use agiw_orchestrator_mcp::remote_machines::{self as remote, BackgroundProbes, Observation};
+use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::time::{Duration, Instant};
+use suite_oracle::{corpus, soup, Oracle};
+use Value::{Array, Bool, Float, Null, Object, String as Text};
+
+const ORACLE: &str = include_str!("remote_machines.pyfragment");
+const NOW: f64 = 1000.5;
+
+// remote_machines.py: def validate_config(document)
+fn compare(oracle: &mut Oracle, case: Vec<Value>, outcome: Outcome<Value>) {
+    let result = match outcome {
+        Ok(v) => Array(vec![s("ok"), v]),
+        Err(e) => Array(vec![s(e.code), Text(e.message)]),
+    };
+    let request = Array(case);
+    let expected = oracle.ask(&request);
+    assert_eq!(Array(vec![result, s(""), s("")]), expected, "{request:?}");
+}
+
+// remote_machines.py: def validate_config(document)
+fn lane(index: usize) -> Value {
+    Value::object(vec![
+        ("id", s(&format!("lane{index}"))),
+        ("label", s("Example")),
+        ("localPort", num(44000 + index)),
+    ])
+}
+
+// remote_machines.py: def validate_config(document)
+fn machine(lanes: Vec<Value>) -> Value {
+    Value::object(vec![
+        ("id", s("compute")),
+        ("label", s("Compute")),
+        ("lanes", Array(lanes)),
+    ])
+}
+
+// remote_machines.py: def validate_config(document)
+fn registry(machines: Vec<Value>) -> Value {
+    Value::object(vec![
+        ("schemaVersion", num(1)),
+        ("machines", Array(machines)),
+    ])
+}
+
+#[test]
+// remote_machines.py: def validate_config(document)
+fn validation() {
+    let mut oracle = Oracle::new(ORACLE);
+    let (mut rng, count) = corpus(128);
+    let base = machine(vec![lane(0)]);
+    let mut inputs = vec![
+        Null,
+        Object(vec![]),
+        registry(vec![]),
+        registry(vec![Null]),
+        registry(vec![base.clone(), base.clone()]),
+        registry(vec![machine(vec![lane(0), lane(0)])]),
+        registry(vec![machine(vec![Null])]),
+        registry(vec![machine(vec![])]),
+        registry(vec![base.clone(); 33]),
+    ];
+    let mut machines = Vec::new();
+    for i in 0..9 {
+        let mut entry = machine((0..8).map(|j| lane(8 * i + j)).collect());
+        entry.set("id", s(&format!("m{i}")));
+        machines.push(entry);
+    }
+    inputs.push(registry(machines.clone()));
+    machines.pop();
+    inputs.push(registry(machines));
+    for port in remote::PROTECTED_PORTS {
+        let mut entry = lane(0);
+        entry.set("localPort", Value::integer(port));
+        inputs.push(registry(vec![machine(vec![entry])]));
+    }
+    for spec in [
+        Value::object(vec![("enabled", Bool(true))]),
+        Value::object(vec![
+            ("enabled", Bool(true)),
+            ("backend", s("llama.cpp")),
+            ("modelPath", s("demo")),
+        ]),
+        Value::object(vec![("nMin", num(6)), ("nMax", num(4))]),
+        Value::object(vec![("backend", Array(vec![]))]),
+        Value::object(vec![("fallback", s("other"))]),
+    ] {
+        let mut entry = base.clone();
+        entry.set("speculative", spec);
+        inputs.push(registry(vec![entry]));
+    }
+    assert_eq!(inputs.len(), 24);
+    for _ in 0..count {
+        let mut entry = lane(0);
+        let value = rng
+            .choice(&[
+                Null,
+                Bool(true),
+                num(12),
+                Float(1.5),
+                num(0),
+                s("unknown"),
+                s("on"),
+                s("alias"),
+                Array(vec![]),
+            ])
+            .clone();
+        let value = if rng.below(4) == 0 {
+            Text(soup(&mut rng, 6))
+        } else {
+            value
+        };
+        let field = *rng.choice(&[
+            "label",
+            "id",
+            "localPort",
+            "contextTokens",
+            "timeoutSeconds",
+            "thinking",
+            "extra",
+            "speculative",
+        ]);
+        if field == "speculative" {
+            entry.set(
+                field,
+                Value::object(vec![(
+                    *rng.choice(&[
+                        "backend",
+                        "enabled",
+                        "modelPath",
+                        "type",
+                        "nMin",
+                        "gpuLayersDraft",
+                        "deviceDraft",
+                        "threadsDraft",
+                    ]),
+                    value,
+                )]),
+            );
+        } else {
+            entry.set(field, value);
+        }
+        inputs.push(registry(vec![machine(vec![entry])]));
+    }
+    for input in inputs {
+        compare(
+            &mut oracle,
+            vec![s("validate"), input.clone()],
+            remote::validate_config(&input).cloned(),
+        );
+    }
+}
+
+#[test]
+// remote_machines.py: def _identity(body)
+fn identity() {
+    let mut oracle = Oracle::new(ORACLE);
+    let (mut rng, count) = corpus(128);
+    let mut cases: Vec<_> = [
+        "{}",
+        "NaN",
+        "[Infinity]",
+        "{",
+        "null",
+        "{\"data\":[{}]}",
+        "{\"data\":[{\"id\":\" \"}]}",
+        "{\"data\":[{\"id\":\"x\",\"id\":\"y\"}]}",
+        "{\"data\":[{\"id\":\"demo\"}]}",
+        "{\"data\":[{},{}]}",
+        r#"{"data":[{"id":"\ud800"}]}"#,
+        r#"{"data":[{"id":"\ufffd"}]}"#,
+        r#"{"data":[{"id":"\ud83d\ude00"}]}"#,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    for _ in 0..count {
+        let value = if rng.below(6) == 0 {
+            "x".repeat(1023 + rng.below(4))
+        } else {
+            soup(&mut rng, 8)
+        };
+        let id = json::dumps(&Text(value), json::DUMPS_COMPACT);
+        cases.push(format!(r#"{{"data":[{{"id":{id}}}]}}"#));
+    }
+    for body in cases {
+        compare(
+            &mut oracle,
+            vec![s("identity"), s(&body)],
+            remote::identity(&body).map(Text),
+        );
+    }
+}
+
+#[test]
+// remote_machines.py: def load_config(path=None, environ=None)
+fn files() {
+    let mut oracle = Oracle::new(ORACLE);
+    let path = oracle.home.join("registry");
+    let valid =
+        json::dumps(&registry(vec![machine(vec![lane(0)])]), json::DUMPS_COMPACT).into_bytes();
+    for index in 0..10 {
+        let item = match index {
+            0 => oracle.home.join("missing"),
+            1 => oracle.home.clone(),
+            2 => {
+                let link = oracle.home.join("link");
+                symlink(&path, &link).unwrap();
+                link
+            }
+            _ => {
+                let raw = match index {
+                    3 => vec![255],
+                    4 => vec![b' '; 65537],
+                    5 => b"{}".to_vec(),
+                    6 => b"{\"a\":1,\"a\":2}".to_vec(),
+                    7 => b"NaN".to_vec(),
+                    _ => valid.clone(),
+                };
+                fs::write(&path, raw).unwrap();
+                fs::set_permissions(
+                    &path,
+                    fs::Permissions::from_mode(if index == 8 { 0o620 } else { 0o600 }),
+                )
+                .unwrap();
+                path.clone()
+            }
+        };
+        let (config, reason) = remote::load_config_observed(Some(&item), None);
+        let again = remote::load_config(Some(&item), None);
+        compare(
+            &mut oracle,
+            vec![s("load"), s(item.to_str().unwrap())],
+            Ok(Array(vec![
+                config,
+                again,
+                Array(reason.into_iter().map(Text).collect()),
+            ])),
+        );
+    }
+}
+
+// remote_machines.py: def _probe(target, fetch)
+fn fetch(reply: &Value) -> Outcome<Reply> {
+    match reply {
+        Text(t) if t == "timeout" => Err(ProbeError::new("timeout")),
+        Text(_) => Err(ProbeError {
+            code: "OSERROR",
+            message: "private failure".into(),
+        }),
+        _ => {
+            let items = array(reply);
+            Ok((items[0].clone(), items[1].clone(), items[2].clone()))
+        }
+    }
+}
+
+// remote_machines.py: def collect(config, *, fetch=None, now=None)
+fn observe(config: &Value, reply: &Value) -> Outcome<Value> {
+    let targets = remote::lane_targets(config)?;
+    let request = |url: &str| {
+        assert!(url.ends_with("/v1/models"));
+        fetch(reply)
+    };
+    let reading = remote::probe(&targets[0], &|url, _| request(url));
+    let observation = Observation {
+        reading: Some(reading.clone()),
+        completed: Some(NOW - 2.0),
+        success: Some((s("previous"), NOW - 3.0)),
+        started: Some(NOW - 1.0),
+        running: true,
+    };
+    let evidence: HashMap<_, _> = targets
+        .iter()
+        .map(|t| (text(get(t, "id")).into(), observation.clone()))
+        .collect();
+    let lane = remote::lane_node(&targets[0], &observation, NOW, 3.0)?;
+    let nodes = remote::nodes(config, &targets, &evidence, NOW + 6.0, 3.0)?;
+    let current = remote::collect(config, Some(&request), Some(NOW))?;
+    let missing = remote::unavailable_nodes(config, Some(NOW))?;
+    let mut document = Value::object(vec![("nodes", Array(vec![])), ("tunnel", Object(vec![]))]);
+    remote::extend_map(&mut document, config, current)?;
+    let mut snapshot = Value::object(vec![
+        (
+            "machines",
+            Array(vec![Value::object(vec![
+                ("platform", s("windows")),
+                ("host", s("pc")),
+            ])]),
+        ),
+        ("inference", document),
+    ]);
+    remote::project_snapshot(&mut snapshot)?;
+    Ok(Array(vec![
+        Bool(remote::replaces_legacy_pc(config)?),
+        Array(targets),
+        Array(vec![reading.model, reading.latency, reading.reason]),
+        lane,
+        Array(nodes),
+        Array(missing),
+        snapshot,
+    ]))
+}
+
+#[test]
+// remote_machines.py: def collect(config, *, fetch=None, now=None)
+fn projections() {
+    let mut oracle = Oracle::new(ORACLE);
+    let (mut rng, count) = corpus(32);
+    for index in 0..count + 8 {
+        let mut lanes: Vec<_> = (0..rng.below(3) + 1).map(lane).collect();
+        lanes[0].set("thinking", s("on"));
+        lanes[0].set("contextTokens", num(rng.below(65536)));
+        let mut entry = machine(lanes);
+        if index % 2 == 0 {
+            entry.set("replaces", s("legacy-pc"))
+        }
+        let config = registry(vec![entry]);
+        let body = s(r#"{"data":[{"id":"demo"}]}"#);
+        let reply = match index % 8 {
+            0 => s("failed"),
+            1 => s("timeout"),
+            2 => Array(vec![num(500), body, Null]),
+            3 => Array(vec![num(200), s("bad"), Float(0.125)]),
+            4 => Array(vec![num(200), body, Float(-1.0)]),
+            5 => Array(vec![num(200), body, Bool(true)]),
+            _ => Array(vec![num(200), body, Float(rng.below(800) as f64 / 8.0)]),
+        };
+        compare(
+            &mut oracle,
+            vec![s("observe"), config.clone(), reply.clone()],
+            observe(&config, &reply),
+        );
+    }
+}
+
+#[test]
+// remote_machines.py: def snapshot(self, config, *, now=None)
+fn background() {
+    let mut oracle = Oracle::new(ORACLE);
+    for n in [-1.0, 0.0, 2.0] {
+        compare(
+            &mut oracle,
+            vec![s("interval"), Float(n)],
+            BackgroundProbes::new(n).map(|_| Null),
+        );
+    }
+    let config = registry(vec![machine(vec![lane(0)])]);
+    let probes = BackgroundProbes::with_fetch(
+        60.0,
+        |url, timeout| {
+            assert!(url.ends_with("/v1/models"));
+            assert_eq!(timeout, 1.5);
+            Ok((num(200), s(r#"{"data":[{"id":"demo"}]}"#), Float(0.125)))
+        },
+        || NOW,
+    )
+    .unwrap();
+    let pending = probes.snapshot(&config, None).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let complete = loop {
+        let result = probes.snapshot(&config, None).unwrap();
+        if get(&result[1], "probeState") == &s("completed") {
+            break result;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let removed = probes.snapshot(&Null, None).unwrap();
+    let reset = probes.snapshot(&config, None).unwrap();
+    probes.close();
+    let absent = remote::background_snapshot(&Null, Some(NOW)).unwrap();
+    compare(
+        &mut oracle,
+        vec![s("background"), config],
+        Ok(Array(
+            [pending, complete, removed, reset, absent]
+                .into_iter()
+                .map(Array)
+                .collect(),
+        )),
+    );
+}

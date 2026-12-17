@@ -1,0 +1,34 @@
+import contextlib, datetime as dt, io, json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import suite_lanes_frontier as lanes
+
+def run(case):
+    config, sample, timestamp, row, limit = case
+    now = dt.datetime.fromtimestamp(1735689600, dt.timezone.utc)
+    source = lanes._lane_ledger(config, "gemini-neon")
+    errors = []
+    rows = lanes._ledger_rows(source, errors)
+    direct = [str(lanes._home(config)), str(lanes._path(config, "ledgers.gemini-neon", "fallback")),
+              str(source), lanes._safe(sample, limit), lanes._stamp(lanes._iso(timestamp)),
+              lanes._lane("sample", "tool", 2, "Example", reason=sample),
+              [str(path) for path in lanes._files(source.parent, "**/*.jsonl")],
+              len(lanes._read_tail(source)), list(lanes._records(source)), lanes._event_type(row),
+              rows, errors, lanes._rate_fields(row, now), lanes._shared_ledger_state(rows, now)]
+    errors = []
+    direct.extend([lanes._codex(config, now, errors), lanes._claude(config, now, errors),
+                   lanes._jev(config, now, errors), lanes._nisi(config, now, errors), errors])
+    try:
+        frontier = ["ok", lanes.collect_frontier_lanes(now, config)]
+    except Exception as exc:
+        frontier = [type(exc).__name__.upper(), str(exc)]
+    return direct, frontier, lanes.collect_tool_lanes(now, config)
+
+for line in sys.stdin:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            answer = ["ok", run(json.loads(line))]
+        except Exception as exc:
+            answer = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps([answer, out.getvalue(), err.getvalue()]), flush=True)

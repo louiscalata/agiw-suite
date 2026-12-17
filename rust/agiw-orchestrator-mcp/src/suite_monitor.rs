@@ -1,0 +1,636 @@
+mod cli;
+pub use cli::{main, main_with, Runtime};
+
+use crate::eci_fast_check::values::{array, get, num, s};
+use crate::fleet_state::text;
+use crate::json::{self, Value};
+use crate::mem_guard_common::{number, py_str};
+use crate::python_str::{isspace, repr, strip};
+use crate::remote_machines::wall_time;
+use crate::suite_lanes_frontier as frontier;
+use crate::suite_lanes_local::{clean, collect_local_lanes};
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+use Value::{Array, Bool, Float, Integer, Null, Object, String as Text};
+
+pub const DEFAULT_ORDER: [&[&str]; 4] = [
+    &["agiw-suite", "nisi", "jev"],
+    &[
+        "linux-5080",
+        "mini-ollama",
+        "mbp-muse",
+        "winpc-gptoss",
+        "macpro-router",
+    ],
+    &["codex-cli", "codex-free-pool", "gemini-neon"],
+    &["mythos", "astra"],
+];
+pub const DEFAULT_TIERS: [&str; 4] = [
+    "AGIW suite + Nisi + Jev",
+    "Machine LLMs",
+    "Codex / free pool / Gemini Neon",
+    "Mythos / Astra (only if needed)",
+];
+const TIMEOUT: Duration = Duration::from_millis(2500);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exception {
+    pub class: &'static str,
+    pub message: String,
+}
+
+impl Exception {
+    // suite_monitor.py: def _collector_errors(lane_id, exc)
+    pub fn code(&self) -> String {
+        self.class.to_ascii_uppercase()
+    }
+}
+
+pub type Outcome<T> = Result<T, Exception>;
+pub type Collection = (Vec<Value>, Vec<Value>, Vec<Value>);
+pub type Collector = Arc<dyn Fn(f64, &Value) -> Outcome<Collection> + Send + Sync>;
+
+// suite_monitor.py: def _missing(now, config)
+pub fn missing(_now: f64, _config: &Value) -> Outcome<Collection> {
+    Ok((
+        vec![],
+        vec![],
+        vec![error_row("frontier", "collector missing")],
+    ))
+}
+
+// suite_monitor.py: def load_config()
+fn config_path(home: &Path) -> PathBuf {
+    std::env::var_os("AGIW_SUITE_CONFIG").map_or_else(
+        || home.join(".config/agiw/suite-monitor.json"),
+        PathBuf::from,
+    )
+}
+
+// suite_monitor.py: def load_config()
+pub fn load_config_at(path: &Path) -> Value {
+    if let Ok(raw) = fs::read_to_string(path) {
+        if let json::Parsed::Value(data @ Object(_)) = json::loads(&raw, json::LOADS) {
+            return data;
+        }
+    }
+    Object(Vec::new())
+}
+
+// suite_monitor.py: def load_config()
+pub fn load_config() -> Value {
+    load_config_at(&config_path(&std::env::home_dir().expect("home")))
+}
+
+// suite_monitor.py: def _iso(now)
+fn invalid_stamp(input: &str) -> Exception {
+    let reason = || -> Option<&str> {
+        let extended = input.as_bytes().get(4) == Some(&b'-');
+        let end = if extended { 10 } else { 8 };
+        let date = input.get(..end)?;
+        let stamp = date.replace('-', "");
+        if stamp.len() != 8 || !stamp.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let time = &input[end..];
+        if !time.is_empty() {
+            let clock = &time[time.chars().next()?.len_utf8()..];
+            let fields = clock.split(['+', '-', '.', ',']).next()?.replace(':', "");
+            if !matches!(fields.len(), 2 | 4 | 6) || !fields.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            for (pair, (limit, message)) in fields.as_bytes().as_chunks::<2>().0.iter().zip([
+                (24, "hour must be in 0..23"),
+                (60, "minute must be in 0..59"),
+                (60, "second must be in 0..59"),
+            ]) {
+                if (pair[0] - b'0') * 10 + (pair[1] - b'0') >= limit {
+                    return Some(message);
+                }
+            }
+        }
+        if &stamp[..4] == "0000" {
+            return Some("year 0 is out of range");
+        }
+        if !("01"..="12").contains(&&stamp[4..6]) {
+            return Some("month must be in 1..12");
+        }
+        crate::client_models::fromisoformat(date)
+            .is_none()
+            .then_some("day is out of range for month")
+    };
+    Exception {
+        class: "ValueError",
+        message: reason().map_or_else(
+            || format!("Invalid isoformat string: {}", repr(input)),
+            String::from,
+        ),
+    }
+}
+
+// suite_monitor.py: def _iso(now)
+pub fn iso(now: &Value) -> Outcome<String> {
+    let utc = match now {
+        Text(value) => {
+            let input = value.replace('Z', "+00:00");
+            let (local, offset) =
+                crate::client_models::fromisoformat(&input).ok_or_else(|| invalid_stamp(&input))?;
+            let stamp = crate::civil_time::from_unix_seconds(
+                (local - offset.unwrap_or(0)).div_euclid(1_000_000),
+            );
+            if !(1..=9999).contains(&stamp.year) {
+                return Err(Exception {
+                    class: "OverflowError",
+                    message: "date value out of range".into(),
+                });
+            }
+            stamp
+        }
+        _ => {
+            let n = match now {
+                Bool(b) => f64::from(*b),
+                Integer(digits) => {
+                    crate::python_sum::integer_float(digits).map_err(|e| Exception {
+                        class: "OverflowError",
+                        message: e.message.into(),
+                    })?
+                }
+                Float(n) => *n,
+                _ => {
+                    return Err(Exception {
+                        class: "TypeError",
+                        message: format!(
+                            "float() argument must be a string or a real number, not '{}'",
+                            crate::inference_stats::type_name(now)
+                        ),
+                    })
+                }
+            };
+            let (stamp, _) =
+                crate::machine_state::utc_parts(&Float(n)).map_err(|code| match code {
+                    "VALUEERROR" => Exception {
+                        class: "ValueError",
+                        message: "Invalid value NaN (not a number)".into(),
+                    },
+                    "OSERROR" => Exception {
+                        class: "OSError",
+                        message: {
+                            let code = if cfg!(target_os = "macos") { 84 } else { 75 };
+                            format!("[Errno {code}] {}", agiw_posix_sys::strerror(code))
+                        },
+                    },
+                    _ => Exception {
+                        class: "OverflowError",
+                        message: "timestamp out of range for platform time_t".into(),
+                    },
+                })?;
+            if !(1..=9999).contains(&stamp.year) {
+                return Err(Exception {
+                    class: "ValueError",
+                    message: format!("year {} is out of range", stamp.year),
+                });
+            }
+            stamp
+        }
+    };
+    Ok(utc.iso())
+}
+
+// suite_monitor.py: def _redact(value)
+pub fn redact(value: &Value) -> Value {
+    match value {
+        Text(value) => Text(clean(value)),
+        Array(items) => Array(items.iter().map(redact).collect()),
+        Object(pairs) => Object(pairs.iter().map(|(k, v)| (k.clone(), redact(v))).collect()),
+        other => other.clone(),
+    }
+}
+
+// suite_monitor.py: def _collector_errors(lane_id, exc)
+fn error_row(id: &str, message: &str) -> Value {
+    Value::object(vec![("lane", s(id)), ("error", s(message))])
+}
+
+// suite_monitor.py: def _collector_errors(lane_id, exc)
+pub fn collector_errors(id: &str, exception: &Exception, home: &Path) -> Value {
+    let message = exception
+        .message
+        .replace(home.to_str().expect("UTF-8 home"), "~");
+    error_row(id, &format!("{}: {}", exception.class, clean(&message)))
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn tier(id: &str) -> Option<usize> {
+    if id == "claude-code" {
+        Some(2)
+    } else {
+        DEFAULT_ORDER.iter().position(|group| group.contains(&id))
+    }
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn pipeline_order(pipeline: &Value) -> Vec<Value> {
+    if let Array(order) = get(pipeline, "order") {
+        if order
+            .iter()
+            .all(|group| matches!(group,Array(rows) if rows.iter().all(|id|matches!(id,Text(_)))))
+        {
+            return order.clone();
+        }
+    }
+    DEFAULT_ORDER
+        .iter()
+        .map(|group| Array(group.iter().map(|id| s(id)).collect()))
+        .collect()
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn tier_labels(pipeline: &Value) -> Value {
+    let mut labels = match get(pipeline, "tier_labels") {
+        Array(items) => items.clone(),
+        _ => DEFAULT_TIERS.iter().map(|label| s(label)).collect(),
+    };
+    if let Some(Text(label)) = labels.get_mut(3) {
+        let mut rest = label.as_str();
+        let mut output = String::new();
+        let phrase = "(only if needed)";
+        while let Some(pos) = rest.char_indices().find_map(|(pos, c)| {
+            (c == '('
+                && rest[pos..]
+                    .chars()
+                    .take(phrase.len())
+                    .map(|ch| match ch {
+                        'ı' | 'İ' => 'i',
+                        _ => ch.to_ascii_lowercase(),
+                    })
+                    .eq(phrase.chars()))
+            .then_some(pos)
+        }) {
+            output.push_str(rest[..pos].trim_end_matches(isspace));
+            let n = rest[pos..].find(')').expect("closing parenthesis");
+            rest = rest[pos + n + 1..].trim_start_matches(isspace);
+        }
+        output.push_str(rest);
+        *label = strip(&output).into();
+    }
+    Array(labels)
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn path_value(value: &Value) -> Outcome<&str> {
+    text(value).ok_or_else(||Exception{class:"TypeError",message:format!("argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",crate::inference_stats::type_name(value))})
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn expanded(value: &str, home: &Path) -> Outcome<PathBuf> {
+    crate::eci_tuning::policy_path_with(Some(value), home.to_str()).map_err(|e| Exception {
+        class: e.class,
+        message: e.message,
+    })
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn route_path(config: &Value, home: &Path) -> Outcome<PathBuf> {
+    let value = config
+        .get("routes_ledger")
+        .map(path_value)
+        .transpose()?
+        .unwrap_or("~/.local/state/agiw/lanes/routes.jsonl");
+    let path = expanded(value, home)?;
+    if path.is_absolute() {
+        return Ok(path);
+    }
+    let base = config
+        .get("home")
+        .filter(|v| v.truthy())
+        .map(path_value)
+        .transpose()?
+        .map_or(home, Path::new);
+    Ok(crate::posix_path::join(
+        base.to_str().expect("home"),
+        path.to_str().expect("ledger"),
+    ))
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn route(raw: &[u8]) -> Option<Value> {
+    let json::Parsed::Value(row) = json::loads(std::str::from_utf8(raw).ok()?, json::LOADS) else {
+        return None;
+    };
+    let lane = text(get(&row, "lane"))?;
+    let from = get(&row, "escalated_from");
+    if !matches!(from, Null | Text(_)) {
+        return None;
+    }
+    Some(Value::object(vec![
+        ("at", s(text(get(&row, "at"))?)),
+        ("task", s(text(get(&row, "task"))?)),
+        ("lane", s(lane)),
+        ("tier", num(tier(lane)?)),
+        ("outcome", s(text(get(&row, "outcome"))?)),
+        ("escalated_from", from.clone()),
+    ]))
+}
+
+// suite_monitor.py: def run_collector(index, collector)
+fn run_collector(
+    index: usize,
+    collector: Collector,
+    now: f64,
+    config: Arc<Value>,
+) -> mpsc::Receiver<Outcome<Collection>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name(format!("suite-lane-{index}"))
+        .spawn(move || {
+            let _ = tx.send(collector(now, &config));
+        })
+        .expect("spawn collector");
+    rx
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+pub fn collect_suite_with(
+    now: f64,
+    config: &Value,
+    home: &Path,
+    local: impl FnOnce(&str, &Value) -> Result<Vec<Value>, crate::inference_collect::ProbeError>,
+    collectors: [Collector; 2],
+    timeout: Duration,
+) -> Outcome<Value> {
+    let generated = iso(&Float(now))?;
+    let empty = Object(vec![]);
+    let local_config = if matches!(config, Object(_)) {
+        config
+    } else {
+        &empty
+    };
+    let mut lanes = local(&generated, local_config).map_err(|e| Exception {
+        class: match e.code {
+            "TYPEERROR" => "TypeError",
+            "INVALIDURL" => "InvalidURL",
+            "BADSTATUSLINE" => "BadStatusLine",
+            "UNKNOWNPROTOCOL" => "UnknownProtocol",
+            "INCOMPLETEREAD" => "IncompleteRead",
+            "LINETOOLONG" => "LineTooLong",
+            "OVERFLOWERROR" => "OverflowError",
+            other => other,
+        },
+        message: e.message,
+    })?;
+    let shared = Arc::new(local_config.clone());
+    let receivers: Vec<_> = collectors
+        .into_iter()
+        .enumerate()
+        .map(|(i, collector)| run_collector(i, collector, now, shared.clone()))
+        .collect();
+    let deadline = Instant::now() + timeout;
+    let mut errors = Vec::new();
+    let mut routes = Vec::new();
+    for (id, rx) in ["claude-code", "frontier"].into_iter().zip(receivers) {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Ok((extra, paths, failures))) => {
+                lanes.extend(extra);
+                routes.extend(paths);
+                errors.extend(failures);
+            }
+            Ok(Err(e)) => errors.push(collector_errors(id, &e, home)),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                errors.push(error_row(id, "collector timed out"))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("collector failed"),
+        }
+    }
+    if !matches!(config, Object(_)) {
+        return Err(Exception {
+            class: "AttributeError",
+            message: format!(
+                "'{}' object has no attribute 'get'",
+                crate::inference_stats::type_name(config)
+            ),
+        });
+    }
+    let config_pipeline = get(config, "pipeline");
+    let order = pipeline_order(config_pipeline);
+    let positions: HashMap<_, _> = order
+        .iter()
+        .flat_map(array)
+        .filter_map(text)
+        .enumerate()
+        .map(|(i, id)| (id, i))
+        .collect();
+    for lane in &mut lanes {
+        let value = text(get(lane, "id"))
+            .and_then(tier)
+            .map(num)
+            .or_else(|| lane.get("tier").cloned())
+            .unwrap_or_else(|| num(99));
+        lane.set("tier", value);
+    }
+    lanes.sort_by(|a, b| {
+        let rank = |lane: &Value| number(lane.get("tier")).unwrap_or(99.0);
+        let pos = |lane: &Value| {
+            text(get(lane, "id"))
+                .and_then(|id| positions.get(id))
+                .copied()
+                .unwrap_or(999)
+        };
+        rank(a)
+            .partial_cmp(&rank(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| pos(a).cmp(&pos(b)))
+    });
+    if let Ok(file) = File::open(route_path(config, home)?) {
+        for raw in BufReader::new(file).split(b'\n').map_while(Result::ok) {
+            if let Some(row) = route(&raw) {
+                routes.push(row);
+            } else {
+                errors.push(error_row("routes", "ValueError: invalid route row"));
+            }
+        }
+    }
+    routes.sort_by(|a, b| {
+        text(get(b, "at"))
+            .unwrap_or("")
+            .cmp(text(get(a, "at")).unwrap_or(""))
+    });
+    routes.truncate(50);
+    let pipeline = Value::object(vec![
+        ("order", Array(order)),
+        ("tier_labels", tier_labels(config_pipeline)),
+        ("routes", Array(routes)),
+    ]);
+    Ok(redact(&Value::object(vec![
+        ("schema", s("agiw-suite-monitor/1")),
+        ("generated_at", Text(generated)),
+        ("lanes", Array(lanes)),
+        ("pipeline", pipeline),
+        ("errors", Array(errors)),
+    ])))
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+pub fn collect_suite(now: Option<f64>, config: Option<&Value>) -> Outcome<Value> {
+    let loaded;
+    let config = match config {
+        Some(value) => value,
+        None => {
+            loaded = load_config();
+            &loaded
+        }
+    };
+    collect_suite_with(
+        now.unwrap_or_else(wall_time),
+        config,
+        &std::env::home_dir().expect("home"),
+        collect_local_lanes,
+        [
+            Arc::new(|now, cfg| Ok(frontier::collect_tool_lanes(now, cfg))),
+            Arc::new(|now, cfg| {
+                frontier::collect_frontier_lanes(now, cfg).map_err(|(class, message)| Exception {
+                    class: match class {
+                        "TYPEERROR" => "TypeError",
+                        other => other,
+                    },
+                    message,
+                })
+            }),
+        ],
+        TIMEOUT,
+    )
+}
+
+#[derive(Default)]
+pub struct Cache(Mutex<Option<(Instant, Value)>>);
+
+impl Cache {
+    // suite_monitor.py: def cached_suite()
+    pub fn cached_suite(
+        &self,
+        clock: impl FnOnce() -> Instant,
+        collect: impl FnOnce() -> Outcome<Value>,
+    ) -> Outcome<Value> {
+        let mut state = self.0.lock().expect("cache");
+        let now = clock();
+        if let Some((at, value)) = &*state {
+            if now.duration_since(*at) < Duration::from_secs(2) {
+                return Ok(value.clone());
+            }
+        }
+        let value = collect()?;
+        *state = Some((now, value.clone()));
+        Ok(value)
+    }
+}
+
+// suite_monitor.py: def cached_suite()
+pub fn cached_suite() -> Outcome<Value> {
+    static CACHE: Cache = Cache(Mutex::new(None));
+    CACHE.cached_suite(Instant::now, || collect_suite(None, None))
+}
+
+// suite_monitor.py: def _human_duration(seconds)
+pub fn human_duration(seconds: i128) -> String {
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3600 {
+        format!("{}m", seconds / 60)
+    } else if seconds < 86400 {
+        format!("{}h {}m", seconds / 3600, seconds % 3600 / 60)
+    } else {
+        format!("{}d {}h", seconds / 86400, seconds % 86400 / 3600)
+    }
+}
+
+// suite_monitor.py: def _format_retry(rate)
+pub fn format_retry(rate: &Value, now: f64) -> Outcome<String> {
+    let numeric = |key| match get(rate, key) {
+        Bool(b) => Some(f64::from(*b)),
+        v => number(Some(v)),
+    };
+    if get(rate, "limited") == &Bool(true) {
+        if let Some(n) = numeric("retry_after_s") {
+            if !n.is_finite() {
+                return Err(if n.is_nan() {
+                    Exception {
+                        class: "ValueError",
+                        message: "cannot convert float NaN to integer".into(),
+                    }
+                } else {
+                    Exception {
+                        class: "OverflowError",
+                        message: "cannot convert float infinity to integer".into(),
+                    }
+                });
+            }
+            return Ok(format!("429 retry {}", human_duration(n.max(0.0) as i128)));
+        }
+    }
+    let Some(used) = numeric("used_percent") else {
+        return Ok("?".into());
+    };
+    let mut label = format!("ok {}%", crate::agiw_status::general(used));
+    let reset = get(rate, "resets_at");
+    if reset.truthy() {
+        let reset =
+            crate::python_datetime::fromisoformat(&iso(reset)?).expect("UTC stamp") / 1_000_000;
+        let hours = ((reset as f64 - now).max(0.0) as u64) / 3600;
+        if hours >= 24 {
+            label += &format!(" (resets {}d {}h)", hours / 24, hours % 24);
+        } else {
+            label += &format!(" (resets {hours}h)");
+        }
+    }
+    Ok(label)
+}
+
+// suite_monitor.py: def _table(data)
+pub fn table(data: &Value, now: f64) -> Outcome<String> {
+    use std::fmt::Write;
+    let mut out=String::from("TIER  LANE             STATE         MODEL                  TOK/S  SLOTS  RATE LIMIT  REASON\n");
+    for lane in array(get(data, "lanes")) {
+        let metrics = get(lane, "metrics");
+        let slots = match (get(metrics, "slots_busy"), get(metrics, "slots_total")) {
+            (Null, _) | (_, Null) => "?".into(),
+            (busy, total) => format!("{}/{}", py_str(Some(busy)), py_str(Some(total))),
+        };
+        let mut rate = lane
+            .get("rate_limit")
+            .filter(|v| v.truthy())
+            .cloned()
+            .unwrap_or_else(|| Object(vec![]));
+        rate.set(
+            "used_percent",
+            get(get(lane, "usage"), "used_percent").clone(),
+        );
+        let tok_s = match get(metrics, "tok_s") {
+            Null => "?".into(),
+            n => py_str(Some(n)),
+        };
+        let field = |name, default: &str| {
+            lane.get(name)
+                .map_or_else(|| default.to_string(), |v| py_str(Some(v)))
+        };
+        let label = |name| {
+            lane.get(name)
+                .filter(|v| v.truthy())
+                .map_or_else(|| "?".into(), |v| py_str(Some(v)))
+        };
+        writeln!(
+            out,
+            "{:<5} {:<16} {:<13} {:<22} {tok_s:<6} {slots:<6} {:<11} {}",
+            field("tier", "?"),
+            field("id", "?"),
+            field("state", "unknown"),
+            label("model"),
+            format_retry(&rate, now)?,
+            label("reason")
+        )
+        .expect("format table");
+    }
+    Ok(out)
+}

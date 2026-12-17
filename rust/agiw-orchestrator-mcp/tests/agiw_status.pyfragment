@@ -1,0 +1,62 @@
+import contextlib, io, json, sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import agiw_status as status
+def no_network(*args, **kwargs):
+    raise AssertionError("unexpected network request")
+
+status.http.client.socket.create_connection = no_network
+sys.argv[0] = "agiw_status.py"
+now = 1000.5
+
+def run(case):
+    kind, data, *args = case
+    if kind == "json":
+        return status._json(data.encode())
+    if kind == "unknown":
+        return status._unknown(data, now)
+    if kind == "summary":
+        return status._summary(data, now)
+    if kind == "endpoint":
+        return status._endpoint_port(data)
+    if kind == "read":
+        with patch.object(status, "_snapshot", return_value=args[0]):
+            return status.summary(data, now=now)
+    if kind == "main":
+        with patch.object(status, "summary", return_value=args[0]) as read:
+            result = status.main(data)
+            path = read.call_args.args[0]
+            return [result, str(path) if path is not None else None]
+    if kind == "http":
+        class Socket:
+            def setsockopt(self, *args):
+                pass
+            def settimeout(self, value):
+                assert value > 0
+            def makefile(self, mode, buffering):
+                assert mode == "rb" and buffering == 0
+                return io.BytesIO(data.encode())
+            def sendall(self, request):
+                sent.append(request.decode())
+            def close(self):
+                pass
+        def connect(address, *args, **kwargs):
+            assert address == ("127.0.0.1", 44000)
+            if data == "timeout":
+                raise TimeoutError()
+            if data == "refused":
+                raise ConnectionRefusedError()
+            return Socket()
+        with patch.object(status.http.client.socket, "create_connection", connect):
+            return status._snapshot(44000, 2.0)
+    raise AssertionError(kind)
+
+for line in sys.stdin:
+    sent = []
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            result = ["ok", run(json.loads(line))]
+        except (Exception, SystemExit) as exc:
+            result = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps([result, out.getvalue(), err.getvalue(), "".join(sent)]), flush=True)
