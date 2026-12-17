@@ -45,6 +45,12 @@ impl ServiceIo for Fixture<'_> {
     fn run(&mut self, argv: &[String]) -> std::result::Result<CompletedProcess, ServiceError> {
         let op = argv[1].as_str();
         self.call(vec![Value::string("run"), Value::string(op)]);
+        if self.scenario == "runner_value" {
+            return Err(ServiceError {
+                code: "VALUEERROR",
+                message: "invalid runner input".into(),
+            });
+        }
         let running = self.scenario == "running";
         Ok(CompletedProcess {
             returncode: if running || op == "bootstrap" { 0 } else { 113 },

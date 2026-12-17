@@ -11,6 +11,8 @@ def trial(kind,op,args,opts,user,domain,existing,replies):
         rc,out,err=replies.pop(0)
         if rc==-999: raise OSError(err)
         if rc==-998: raise subprocess.SubprocessError(err)
+        if rc==-997: raise ValueError(err)
+        if rc==-996: raise TypeError(err)
         return subprocess.CompletedProcess(argv,rc,out,err)
     env=dict(USERNAME=user,USERDOMAIN=domain, LOCALAPPDATA=str(home/'Data') if existing else 'relative')
     path=None

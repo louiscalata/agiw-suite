@@ -489,13 +489,37 @@ impl ServiceManager {
             "csv".into(),
             "/nh".into(),
         ]);
-        let sid = result
-            .ok()
-            .filter(|r| r.returncode == 0)
-            .and_then(|r| parse_sid(&r.stdout))
-            .ok_or_else(|| {
-                ServiceError::new("cannot read this account's Windows SID; no task was changed")
-            })?;
+        let sid = match result {
+            Ok(r) if r.returncode == 0 => parse_sid(&r.stdout),
+            Ok(_) => None,
+            Err(e) => match e.code {
+                "VALUEERROR" | "UNICODEDECODEERROR" | "SERVICEERROR" => return Err(e),
+                "OSERROR"
+                | "FILENOTFOUNDERROR"
+                | "PERMISSIONERROR"
+                | "ISADIRECTORYERROR"
+                | "NOTADIRECTORYERROR"
+                | "FILEEXISTSERROR"
+                | "INTERRUPTEDERROR"
+                | "BLOCKINGIOERROR"
+                | "TIMEOUTERROR"
+                | "BROKENPIPEERROR"
+                | "CHILDPROCESSERROR"
+                | "PROCESSLOOKUPERROR"
+                | "CONNECTIONERROR"
+                | "CONNECTIONREFUSEDERROR"
+                | "CONNECTIONABORTEDERROR"
+                | "CONNECTIONRESETERROR"
+                | "SUBPROCESSERROR"
+                | "CALLEDPROCESSERROR"
+                | "TIMEOUTEXPIRED"
+                | "ERROR" => None,
+                code => panic!("unexpected runner exception {code}: {}", e.message),
+            },
+        }
+        .ok_or_else(|| {
+            ServiceError::new("cannot read this account's Windows SID; no task was changed")
+        })?;
         let task = format!("{WINDOWS_TASK}-{sid}");
         self.task = Some(task.clone());
         Ok(task)
@@ -877,10 +901,14 @@ impl ServiceManager {
                 format!("gui/{}/{LAUNCHD_LABEL}", self.uid_value()),
             ])?
         } else {
-            let state = self
+            let state = match self
                 .windows_state_command(io)
                 .and_then(|cmd| Self::windows_state(io, &cmd))
-                .unwrap_or_default();
+            {
+                Ok(state) => state,
+                Err(e) if e.code == "SERVICEERROR" => String::new(),
+                Err(e) => return Err(e),
+            };
             CompletedProcess {
                 stdout: state,
                 ..Default::default()

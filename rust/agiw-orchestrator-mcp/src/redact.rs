@@ -1,5 +1,6 @@
 use crate::posix_path::abspath;
-use crate::python_str::{decimal_value, is_word, isspace};
+use crate::python_str::{decimal_value, fsdecode, is_word, isspace};
+use std::borrow::Cow;
 use std::path::Path;
 
 pub const HIDDEN_PATH: &str = "(a folder outside your home; not shown)";
@@ -97,18 +98,21 @@ fn mounted(_: Option<char>, text: &str) -> usize {
     0
 }
 
+// CPython 3.13, Lib/pathlib/_abc.py: def home(cls)
+fn home_or_default(home: Option<&str>) -> Cow<'_, str> {
+    if let Some(home) = home {
+        return Cow::Borrowed(home);
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| agiw_posix_sys::passwd_home(None))
+        .expect("Could not determine home directory.");
+    Cow::Owned(fsdecode(&home))
+}
+
 // agiw/redact.py: def redact(text, home=None)
 pub fn redact(text: &str, home: Option<&str>) -> String {
-    let default_home;
-    let home = match home {
-        Some(home) => home,
-        None => {
-            default_home = std::env::var("HOME").expect("Path.home");
-            &default_home
-        }
-    };
     let mut out = text.to_owned();
-    for variant in home_variants(home) {
+    for variant in home_variants(&home_or_default(home)) {
         let ignore = variant.contains('\\')
             || (variant.as_bytes()[0].is_ascii_alphabetic()
                 && variant.as_bytes().get(1) == Some(&b':'));
@@ -176,15 +180,7 @@ pub fn redact(text: &str, home: Option<&str>) -> String {
 
 // agiw/redact.py: def show_path(path, home=None)
 pub fn show_path(path: &Path, home: Option<&str>) -> String {
-    let default_home;
-    let home = match home {
-        Some(home) => home,
-        None => {
-            default_home = std::env::var("HOME").expect("Path.home");
-            &default_home
-        }
-    };
-    let home = abspath(home);
+    let home = abspath(&home_or_default(home));
     let path = abspath(path.to_str().expect("UTF-8 path"));
     if home.starts_with("//") == path.starts_with("//") {
         if let Ok(relative) = Path::new(&path).strip_prefix(home) {

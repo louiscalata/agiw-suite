@@ -522,6 +522,22 @@ fn probe<T>(
 }
 
 // agiw/machine_links.py: def check_health(pair, *, timeout=2.0)
+fn link_pool<T>(jobs: impl ExactSizeIterator<Item = T> + Send, run: impl Fn(T) + Sync) {
+    let workers = jobs.len().min(LINK_KINDS.len());
+    let jobs = Mutex::new(jobs);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let Some(job) = jobs.lock().expect("link queue").next() else {
+                    break;
+                };
+                run(job);
+            });
+        }
+    });
+}
+
+// agiw/machine_links.py: def check_health(pair, *, timeout=2.0)
 pub fn check_health<T>(
     pair: &Pair,
     timeout: &Value,
@@ -534,10 +550,8 @@ pub fn check_health<T>(
         .collect();
     health.extend(pair.blocked.iter().cloned().map(|kind| (kind, "blocked")));
     let mut states = vec![Ok("down"); pair.links.len()];
-    thread::scope(|scope| {
-        for (link, state) in pair.links.iter().zip(&mut states) {
-            scope.spawn(move || *state = probe(link, timeout, connect));
-        }
+    link_pool(pair.links.iter().zip(&mut states), |(link, state)| {
+        *state = probe(link, timeout, connect);
     });
     for (link, state) in pair.links.iter().zip(states) {
         health.insert(link.kind.clone(), state?);
@@ -844,10 +858,8 @@ pub fn transfer<T>(
                 }
             }
         }
-        thread::scope(|scope| {
-            for batch in &mut batches {
-                scope.spawn(|| send_ranges(batch, &sender, &data, timeout));
-            }
+        link_pool(batches.iter_mut(), |batch| {
+            send_ranges(batch, &sender, &data, timeout);
         });
         let capacity_hit = collect_transfer_results(batches, &mut pending, &mut health)?;
         pending.sort_by_key(|item| item.offset);

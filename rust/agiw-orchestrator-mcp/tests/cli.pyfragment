@@ -1,4 +1,4 @@
-import contextlib, http.client, io, json, os, subprocess, sys
+import contextlib, errno, http.client, io, json, os, subprocess, sys
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
@@ -6,6 +6,25 @@ from agiw import cli, contract
 from agiw.state_lock import StateLock
 home = Path(sys.argv[2])
 state = home / 'state'
+
+class Writer(io.StringIO):
+    def __init__(self):
+        super().__init__()
+        self.events = []
+
+    def record(self, text):
+        self.events.append(text)
+        if len(self.events) == doc:
+            if doc == 1:
+                raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE))
+            raise BrokenPipeError('closed')
+
+    def write(self, text):
+        self.record(text)
+        return super().write(text)
+
+    def flush(self):
+        self.record(None)
 
 def control(directory, port, method, path, body):
     calls.append([str(directory), port, method, path, body])
@@ -31,6 +50,8 @@ def pin(prompt):
 def runner(argv):
     op = argv[1]
     calls.append(['run', op])
+    if scenario == 'runner_value':
+        raise ValueError('invalid runner input')
     running = scenario == 'running'
     return subprocess.CompletedProcess(argv, 0 if running or op == 'bootstrap' else 113, 'state = running\n' if running else '', '')
 
@@ -71,12 +92,18 @@ def trial():
 for line in sys.stdin:
     mode, args, kind, scenario, doc, os.environ['COLUMNS'] = json.loads(line)
     calls = []
-    out, err = io.StringIO(), io.StringIO()
+    out, err = Writer() if mode == 'writer' else io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             result = trial()
         except SystemExit as exc:
             result = exc.code
+        except (TypeError, ValueError, KeyError) as exc:
+            if mode != 'raises':
+                raise
+            result = [type(exc).__name__, str(exc)]
+    if mode == 'writer':
+        result = [result, out.events]
     left = sorted(str(p.relative_to(state)) for p in state.rglob('*')) if state.is_dir() and not state.is_symlink() else []
     print(json.dumps([result, out.getvalue(), err.getvalue(), calls, left, state.exists(), (home/'state.agiw-lock').exists()]))
     for definition in (home / 'Library' / 'LaunchAgents').glob('*.plist'):

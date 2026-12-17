@@ -1,8 +1,43 @@
 pub mod cli_support;
 use agiw_orchestrator_mcp::json::Value;
+use agiw_orchestrator_mcp::process::ChildGuard;
 use agiw_orchestrator_mcp::redact::{home_variants, redact, show_path};
 use cli_support::{fuzz, fuzz_support::soup, Oracle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+#[test]
+// agiw/redact.py: def redact(text, home=None)
+fn unset_home_matches_python() {
+    if std::env::var_os("HOME").is_some() {
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    std::thread::current().name().expect("test name"),
+                    "--nocapture",
+                ])
+                .env_remove("HOME")
+                .stdout(Stdio::null())
+                .spawn()
+                .expect("run without HOME"),
+        );
+        assert!(child.0.wait().expect("fixture status").success());
+        return;
+    }
+    let mut oracle = Oracle::new(include_str!("redact.pyfragment"));
+    let home = PathBuf::from(agiw_posix_sys::passwd_home(None).expect("password database home"));
+    for suffix in ["", "/fixture", "/../neighbor"] {
+        let path = format!("{}{suffix}", home.display());
+        let expected = oracle.ask(&Value::string(suffix));
+        let actual = Value::Array(vec![
+            Value::String(redact(&path, None)),
+            Value::String(show_path(Path::new(&path), None)),
+        ]);
+        assert!(actual == expected, "default home mismatch for {suffix:?}");
+    }
+    oracle.finish();
+}
 
 #[test]
 // agiw/redact.py: def redact(text, home=None)
