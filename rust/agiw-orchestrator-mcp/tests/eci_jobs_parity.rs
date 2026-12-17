@@ -10,15 +10,22 @@ use agiw_orchestrator_mcp::json::{
     self, Value,
     Value::{Array, Bool, Null},
 };
-use eci_job_support::{oracle, Temp};
+use eci_job_support::Temp;
 use fuzz_support::{soup, XorShift64Star};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 const SCRIPT: &str = include_str!("eci_jobs.pyfragment");
 const LANE: &str = "registry:bench:lane-a";
+static CHILD_PROCESSES: RwLock<()> = RwLock::new(());
+
+// CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+fn oracle(script: &str, inputs: &[Value]) -> Vec<Value> {
+    let _child = CHILD_PROCESSES.read().unwrap();
+    eci_job_support::oracle(script, inputs)
+}
 
 // eci_jobs.py: def normalize_request(request, policy=CLOSED)
 fn corpus() -> (XorShift64Star, usize) {
@@ -941,6 +948,7 @@ fn trace(mode: &str, record: &Value) -> Value {
     other.close();
     match mode {
         "restart" => {
+            let _no_inherited_flock = CHILD_PROCESSES.write().unwrap();
             engine.close();
             engine = fixture.open();
         }

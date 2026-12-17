@@ -197,6 +197,7 @@ fn callback_result(args: &Value) -> Value {
         json::dumps(args, json::DUMPS_COMPACT),
     )
     .unwrap();
+    let _child = CHILD_PROCESSES.read().unwrap();
     let process::Outcome::Exited {
         code,
         stdout,
