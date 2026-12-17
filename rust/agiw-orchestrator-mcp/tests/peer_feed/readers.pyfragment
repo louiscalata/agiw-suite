@@ -1,0 +1,65 @@
+import threading
+from unittest.mock import patch
+
+def check_reader(multiple, action):
+    reader = feed._HostShareReader() if multiple else feed._ShareReader()
+    name = "from_share_hosts" if multiple else "from_share"
+    entered, release = threading.Event(), threading.Event()
+    trace = []
+
+    def callback(now):
+        trace.append(now)
+        entered.set()
+        if action == "timeout":
+            assert release.wait(5)
+        if action == "refused":
+            raise feed.ShareRefused("fixture refusal")
+        if action == "error":
+            raise OSError("fixture error")
+        if action == "empty":
+            return [] if multiple else None
+        row = {"ageSeconds": now}
+        return [row] if multiple else row
+
+    with patch.object(feed, name, callback):
+        if action != "timeout":
+            return reader.read(2.5)
+        def observe(now):
+            try:
+                return [reader.read(now), None, None]
+            except Exception as exc:
+                return [None, type(exc).__name__.upper(), str(exc)]
+        with patch.object(feed, "SHARE_READ_DEADLINE", 0):
+            try:
+                first = observe(1.0)
+                assert entered.wait(5)
+                second = observe(2.0)
+            finally:
+                release.set()
+                reader.thread.join(5)
+                assert not reader.thread.is_alive()
+        return [first, second, trace]
+
+def run(case):
+    name, *params = case
+    if name in ("from_share", "from_share_hosts"):
+        root, anchor, now = params
+        return getattr(feed, name)(now, home / root, home / anchor)
+    if name == "reader":
+        return check_reader(*params)
+    if name == "windows_feed":
+        action, value, share = params
+        trace = []
+        def lan_reader(now):
+            trace.append(["lan", now])
+            if action == "unverified":
+                raise feed.LinkUnavailable("fixture refusal")
+            if action == "error":
+                raise TimeoutError("fixture error")
+            return value
+        def share_reader(now):
+            trace.append(["share", now])
+            return share
+        with patch.object(feed, "from_peer_link", lan_reader), patch.object(feed._share_reader, "read", share_reader):
+            return [feed.windows_feed(14.5), trace]
+    raise AssertionError(name)

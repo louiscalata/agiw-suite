@@ -1,0 +1,12 @@
+import builtins
+
+def run(case):
+    kind, name, arg = case
+    if kind == "exception":
+        if name == "errno":
+            exc = OSError(arg, "fixture")
+        else:
+            cls = getattr(feed, name, None) or getattr(builtins, name)
+            exc = cls(arg)
+        return [feed.failure_reason(exc), feed._failure(exc), feed.link_failure_source(exc)]
+    return feed.FeedUnavailable(arg).reason_code
