@@ -8,10 +8,13 @@ use agiw_orchestrator_mcp::json::Value::{self, Array, Bool, Null};
 use agiw_orchestrator_mcp::model_control::Outcome;
 use agiw_orchestrator_mcp::server::{handler::*, SnapshotStore};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 const SCRIPT: &str = include_str!("../server_handler.pyfragment");
+const RAW: &str = include_str!("../server_raw.pyfragment");
+const DIGIT_LENGTHS: [&str; 3] = ["⁴", "①", "₂"];
 const CONTROL: &str = "/api/models/control";
 const AUTO: &str = "/api/models/auto-unload";
 const NISI: &str = "/api/components/nisi/check";
@@ -96,8 +99,10 @@ fn component(name: &'static str) -> Component {
 
 // server.py: def __init__(self, address, store, *, durable_model_control=False, l2_open=False, control_capability=None, check_jobs=None)
 fn options(home: &Path, mode: &str) -> Options {
+    let enabled = mode != "off";
     Options {
         control_capability: (mode != "none").then(|| "fixture".to_owned()),
+        controls_enabled: Arc::new(move || enabled),
         l2_open: mode != "closed",
         check_jobs: if mode == "off" {
             None
@@ -160,19 +165,27 @@ fn request(home: &Path, args: &[Value]) -> Value {
     }
     let headers = as_headers(headers);
     let held: Vec<_> = (0..if mode == "busy" { 3 } else { 0 })
-        .map(|_| handler.dispatch("GET", "/api/stream", &headers, |_| unreachable!()))
+        .map(|_| {
+            handler
+                .dispatch("GET", "/api/stream", &headers, |_| unreachable!())
+                .unwrap()
+        })
         .collect();
-    let response = handler.dispatch(text(method), text(path), &headers, |length| {
-        Some(
-            array(body)
-                .iter()
-                .take(length)
-                .map(|v| count(v) as u8)
-                .collect(),
-        )
-    });
+    let response = handler
+        .dispatch(text(method), text(path), &headers, |length| {
+            Some(
+                array(body)
+                    .iter()
+                    .take(length)
+                    .map(|v| count(v) as u8)
+                    .collect(),
+            )
+        })
+        .unwrap();
     if mode == "closed" && response.status == 423 {
-        let follow = handler.dispatch("GET", OWNER, &headers, |_| unreachable!());
+        let follow = handler
+            .dispatch("GET", OWNER, &headers, |_| unreachable!())
+            .unwrap();
         assert_eq!(follow.payload, response.payload);
     }
     let fields = pairs(response.headers());
@@ -427,6 +440,7 @@ fn post_cases() -> Vec<Value> {
         (3, "Application/JSON"),
         (4, "1"),
         (4, "2 "),
+        (4, "²x"),
         (4, ""),
         (4, "1024"),
         (4, "٠٠٢"),
@@ -570,7 +584,7 @@ fn handler_matches_python() {
     ];
     let gets = get_cases();
     let posts = post_cases();
-    assert_eq!((gets.len(), posts.len()), (96, 76));
+    assert_eq!((gets.len(), posts.len()), (96, 77));
     cases.extend(gets);
     cases.extend(posts);
     for _ in 0..count {
@@ -592,8 +606,40 @@ impl Drop for Shutdown {
 }
 
 // server.py: def process_request_thread(self, request, client_address)
-fn exchange(port: u16, case: &Value, expected: &Value) -> std::io::BufReader<std::net::TcpStream> {
-    use std::io::{BufRead, Read, Write};
+fn raw_request(port: u16, case: &Value) -> Vec<u8> {
+    use std::fmt::Write;
+    let [method, _, path, headers, body, _] = array(case) else {
+        panic!("request")
+    };
+    let mut head = format!("{} {} HTTP/1.0\r\n", text(method), text(path));
+    for (name, mut value) in as_headers(headers) {
+        if matches!(name.as_str(), "Host" | "Origin") {
+            value = value.replace(":0", &format!(":{port}"));
+        }
+        write!(head, "{name}: {value}\r\n").unwrap();
+    }
+    head.push_str("\r\n");
+    let mut bytes: Vec<_> = head.chars().map(|c| u8::try_from(c).unwrap()).collect();
+    bytes.extend(array(body).iter().map(|v| count(v) as u8));
+    bytes
+}
+
+// server.py: def process_request_thread(self, request, client_address)
+fn raw_input(enabled: bool, case: &Value) -> Value {
+    Array(vec![
+        Bool(enabled),
+        Array(
+            raw_request(0, case)
+                .into_iter()
+                .map(|b| num(b.into()))
+                .collect(),
+        ),
+    ])
+}
+
+// server.py: def process_request_thread(self, request, client_address)
+fn send(port: u16, case: &Value) -> std::net::TcpStream {
+    use std::io::Write;
     let mut socket = std::net::TcpStream::connect_timeout(
         &([127, 0, 0, 1], port).into(),
         Duration::from_secs(2),
@@ -605,22 +651,14 @@ fn exchange(port: u16, case: &Value, expected: &Value) -> std::io::BufReader<std
     socket
         .set_write_timeout(Some(Duration::from_secs(2)))
         .unwrap();
-    let [method, _, path, headers, body, _] = array(case) else {
-        panic!("request")
-    };
-    write!(socket, "{} {} HTTP/1.0\r\n", text(method), text(path)).unwrap();
-    for (name, value) in as_headers(headers) {
-        let value = if matches!(name.as_str(), "Host" | "Origin") {
-            value.replace(":0", &format!(":{port}"))
-        } else {
-            value
-        };
-        write!(socket, "{name}: {value}\r\n").unwrap();
-    }
-    socket.write_all(b"\r\n").unwrap();
-    let body: Vec<_> = array(body).iter().map(|v| count(v) as u8).collect();
-    socket.write_all(&body).unwrap();
-    let mut reader = std::io::BufReader::new(socket);
+    socket.write_all(&raw_request(port, case)).unwrap();
+    socket
+}
+
+// server.py: def process_request_thread(self, request, client_address)
+fn exchange(port: u16, case: &Value, expected: &Value) -> std::io::BufReader<std::net::TcpStream> {
+    use std::io::{BufRead, Read};
+    let mut reader = std::io::BufReader::new(send(port, case));
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     let [status, fields, payload] = array(expected) else {
@@ -647,6 +685,194 @@ fn exchange(port: u16, case: &Value, expected: &Value) -> std::io::BufReader<std
     reader.read_exact(&mut bytes).unwrap();
     assert_eq!(bytes, text(payload).as_bytes());
     reader
+}
+
+#[test]
+// server.py: def mac_online_code_controls_enabled()
+fn owner_eligibility_is_checked_per_request() {
+    python_version::require_python();
+    let temp = Temp::new();
+    let enabled = Arc::new(AtomicBool::new(true));
+    let flag = enabled.clone();
+    let mut config = options(&temp.0, "on");
+    config.controls_enabled = Arc::new(move || flag.load(Ordering::SeqCst));
+    let handler = Handler::new(0, Arc::new(SnapshotStore::new()), config);
+    let body = br#"{"reviewed":true,"scope":"local"}"#;
+    let requests = [get("on", OWNER), post("on", REPAIRS[2], body)];
+    let cases: Vec<_> = [true, false, true]
+        .into_iter()
+        .flat_map(|allowed| requests.iter().map(move |case| raw_input(allowed, case)))
+        .collect();
+    for (i, answer) in oracle(RAW, &temp.0, &cases).into_iter().enumerate() {
+        let allowed = array(&cases[i])[0].truthy();
+        enabled.store(allowed, Ordering::SeqCst);
+        let args = array(&requests[i % 2]);
+        let response = handler
+            .dispatch(
+                text(&args[0]),
+                text(&args[2]),
+                &as_headers(&args[3]),
+                |length| {
+                    assert!(allowed);
+                    assert_eq!(length, body.len());
+                    Some(body.to_vec())
+                },
+            )
+            .unwrap();
+        assert_eq!(response.status, [200, 202, 501, 501, 200, 202][i]);
+        assert_eq!(
+            Array(vec![
+                num(response.status.into()),
+                s(std::str::from_utf8(&response.payload).unwrap())
+            ]),
+            answer
+        );
+    }
+}
+
+// server.py: def publish(self, data, *, partial=False)
+fn nonfinite_snapshot() -> Arc<SnapshotStore> {
+    let store = Arc::new(SnapshotStore::with_clock(|| 1000.0));
+    store.publish(
+        &super::decode(r#"{"sampledAt":999.5,"inference":{"value":NaN}}"#),
+        false,
+    );
+    store
+}
+
+// server.py: def do_POST(self)
+fn post_with_length(length: &str) -> Value {
+    let Array(mut case) = post("on", CONTROL, b"") else {
+        unreachable!()
+    };
+    let mut headers = standard_headers(0);
+    headers[4].1 = length.to_owned();
+    case[3] = pairs(headers);
+    Array(case)
+}
+
+#[test]
+// server.py: def do_POST(self)
+fn unicode_digit_lengths_write_nothing() {
+    python_version::require_python();
+    let temp = Temp::new();
+    let handler = Handler::new(0, Arc::new(SnapshotStore::new()), options(&temp.0, "on"));
+    let (mut rng, count) = super::corpus();
+    let mut lengths = DIGIT_LENGTHS.map(String::from).to_vec();
+    for _ in 0..count {
+        let mut length = rng.choice(&DIGIT_LENGTHS).to_string();
+        for _ in 0..rng.below(12) {
+            length.push_str(rng.choice(&["0", "９", "₈", "፩", "⑼", "𐩀"]));
+        }
+        lengths.push(length);
+    }
+    let cases: Vec<_> = lengths.iter().map(|s| post_with_length(s)).collect();
+    for ((case, length), answer) in cases
+        .iter()
+        .zip(lengths)
+        .zip(oracle(SCRIPT, &temp.0, &cases))
+    {
+        let message = format!("invalid literal for int() with base 10: '{length}'");
+        assert_eq!(answer, Array(vec![s("VALUEERROR"), s(&message)]));
+        let headers = as_headers(&array(case)[3]);
+        let response = handler.dispatch("POST", CONTROL, &headers, |_| unreachable!());
+        assert!(response.is_none(), "{length}");
+    }
+}
+
+#[test]
+// server.py: def do_POST(self)
+fn raw_utf8_digit_lengths_are_read_as_latin1() {
+    python_version::require_python();
+    let temp = Temp::new();
+    let handler = Handler::new(0, Arc::new(SnapshotStore::new()), options(&temp.0, "on"));
+    let cases = DIGIT_LENGTHS.map(|length| {
+        let latin1: String = length.bytes().map(char::from).collect();
+        post_with_length(&latin1)
+    });
+    let inputs = cases.each_ref().map(|case| raw_input(true, case));
+    for (case, answer) in cases.iter().zip(oracle(RAW, &temp.0, &inputs)) {
+        let response = raw_dispatch(&handler, case).unwrap();
+        assert_eq!(response.status, 411);
+        assert_eq!(
+            answer,
+            Array(vec![
+                num(411),
+                s(std::str::from_utf8(&response.payload).unwrap())
+            ])
+        );
+    }
+}
+
+// server.py: def handle_error(self, *_)
+fn no_reply_cases(home: &Path) -> Vec<Value> {
+    let nonfinite = "Out of range float values are not JSON compliant: nan";
+    let mut cases = vec![
+        (get("on", "http://[bad"), "Invalid IPv6 URL".to_owned()),
+        (get("on", "/api/snapshot"), nonfinite.to_owned()),
+        (get("on", "/api/inference"), nonfinite.to_owned()),
+    ];
+    for length in ["¹", "²", "³", "¹2", "0³", "¹²³", &"1".repeat(4301)] {
+        let message = if length.len() == 4301 {
+            "Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit".to_owned()
+        } else {
+            format!("invalid literal for int() with base 10: '{length}'")
+        };
+        cases.push((post_with_length(length), message));
+    }
+    let inputs: Vec<_> = cases
+        .iter()
+        .map(|(case, _)| raw_input(true, case))
+        .collect();
+    let answers = oracle(RAW, home, &inputs);
+    cases
+        .into_iter()
+        .zip(answers)
+        .map(|((case, message), answer)| {
+            assert_eq!(answer, Array(vec![s("VALUEERROR"), s(&message), s("")]));
+            case
+        })
+        .collect()
+}
+
+// server.py: def process_request_thread(self, request, client_address)
+fn raw_dispatch(handler: &Handler, case: &Value) -> Option<Response> {
+    let args = array(case);
+    let raw = raw_request(0, case);
+    let start = raw.iter().position(|&byte| byte == b'\n').unwrap() + 1;
+    let headers = agiw_orchestrator_mcp::http_client::parse_headers(&raw[start..]);
+    handler.dispatch(text(&args[0]), text(&args[2]), &headers, |_| unreachable!())
+}
+
+#[test]
+// server.py: def handle_error(self, *_)
+fn uncaught_handler_errors_write_nothing() {
+    python_version::require_python();
+    let temp = Temp::new();
+    let handler = Handler::new(0, nonfinite_snapshot(), options(&temp.0, "on"));
+    for case in no_reply_cases(&temp.0) {
+        assert!(raw_dispatch(&handler, &case).is_none(), "{case:?}");
+    }
+}
+
+#[test]
+// server.py: def process_request_thread(self, request, client_address)
+fn monitor_closes_without_reply_loopback() {
+    use std::io::Read;
+    python_version::require_python();
+    let temp = Temp::new();
+    let cases = no_reply_cases(&temp.0);
+    let server = MonitorServer::new(0, nonfinite_snapshot(), options(&temp.0, "on"))
+        .expect("bind monitor to an ephemeral IPv4 loopback port");
+    std::thread::scope(|scope| {
+        let _shutdown = Shutdown(server.clone());
+        scope.spawn(|| server.serve_forever());
+        for case in cases {
+            let mut bytes = Vec::new();
+            send(server.port(), &case).read_to_end(&mut bytes).unwrap();
+            assert!(bytes.is_empty(), "{case:?}");
+        }
+    });
 }
 
 #[test]
