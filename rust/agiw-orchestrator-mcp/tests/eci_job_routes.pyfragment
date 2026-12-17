@@ -1,0 +1,62 @@
+from datetime import datetime, timezone
+from pathlib import Path
+import eci_job_routes as routes
+import eci_jobs as jobs
+
+
+def forbidden(*args):
+    raise AssertionError("read called a writer")
+
+
+def project(batch):
+    root = Path.cwd()
+    state = root / "state"
+    samples = root / "samples.json"
+    samples.write_text(json.dumps(batch["samples"]), encoding="utf-8")
+    policy = jobs.Policy(lambda: True, [batch["lane"]["id"]], "120", "60")
+    engine = jobs.Engine(
+        state,
+        policy=policy,
+        sample_sets={"screen": [samples]},
+        targets=lambda: [batch["lane"]],
+        runner=forbidden,
+        sink=forbidden,
+        now=lambda: datetime.fromtimestamp(0, timezone.utc),
+    )
+    other = jobs.Engine(state)
+    try:
+        request = routes.request_from_query(batch["seed"])
+        preview = engine.preview(request)
+        job = engine.submit(request, {"reviewed": True, "review_sha256": preview["review_sha256"]})
+        journal = state / "jobs.jsonl"
+        before = journal.read_bytes()
+        first, second = routes.ReadOnlyRoutes(engine), routes.ReadOnlyRoutes(other)
+        results = [
+            (second if blocked else first)(
+                "/api/eci-jobs/jobs/" + job["job_id"] if path == "known" else path, query
+            )
+            for blocked, path, query in batch["calls"]
+        ]
+        assert journal.read_bytes() == before
+        return results
+    finally:
+        other.close()
+        engine.close()
+
+
+def check(x):
+    kind, value = x
+    try:
+        if kind == "bad":
+            raise routes._bad_query()
+        if kind == "integer":
+            return routes._integer(value)
+        if kind == "query":
+            return routes.request_from_query(value)
+        if kind == "invalid":
+            return routes.ReadOnlyRoutes(value)
+        if kind == "batch":
+            return project(value)
+        raise AssertionError(kind)
+    except (jobs.Refused, ValueError) as exc:
+        return [type(exc).__name__.upper(), str(exc), getattr(exc, "code", None)]

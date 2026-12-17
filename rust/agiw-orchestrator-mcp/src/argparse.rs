@@ -22,6 +22,7 @@ pub enum Kind {
     StoreTrue,
     Store,
     ZeroOrMore,
+    OneOrMore,
     Append,
     Parsers,
 }
@@ -250,7 +251,7 @@ impl Action {
 
     // CPython 3.13, Lib/argparse.py: Action.nargs as 0 for _HelpAction and _StoreTrueAction
     fn takes_value(&self) -> bool {
-        matches!(self.kind, Kind::Store | Kind::Append)
+        matches!(self.kind, Kind::Store | Kind::Append | Kind::OneOrMore)
     }
 }
 
@@ -345,6 +346,9 @@ impl ArgumentParser {
             format!("{} ...", self.metavar(action))
         } else if action.kind == Kind::ZeroOrMore {
             format!("[{} ...]", self.metavar(action))
+        } else if action.kind == Kind::OneOrMore {
+            let name = self.metavar(action);
+            format!("{name} [{name} ...]")
         } else if action.option_strings.is_empty() && !action.required {
             format!("[{}]", self.metavar(action))
         } else {
@@ -799,7 +803,7 @@ impl ArgumentParser {
                 namespace.insert(action.dest.clone(), value);
                 Ok(())
             }
-            Kind::ZeroOrMore => {
+            Kind::ZeroOrMore | Kind::OneOrMore => {
                 let values = argument_strings
                     .iter()
                     .map(|arg| Self::get_value(action, arg))
@@ -916,6 +920,17 @@ impl ArgumentParser {
                     if !takes_value {
                         action_tuples.push((action, Vec::new()));
                         return Ok((start, action_tuples));
+                    }
+                    if self.actions[action].kind == Kind::OneOrMore {
+                        let count = pattern[start..].iter().take_while(|&&c| c == b'A').count();
+                        if count == 0 {
+                            return Err(Failure::Argument(format!(
+                                "argument {}: expected at least one argument",
+                                action_name(&self.actions[action])
+                            )));
+                        }
+                        action_tuples.push((action, arg_strings[start..start + count].to_vec()));
+                        return Ok((start + count, action_tuples));
                     }
                     if pattern.get(start) != Some(&b'A') {
                         return Err(Failure::Argument(format!(

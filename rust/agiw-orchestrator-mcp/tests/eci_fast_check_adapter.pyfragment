@@ -1,0 +1,126 @@
+import contextlib
+import io
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import eci_fast_check_adapter as a
+
+sys.argv[0] = "eci_fast_check_adapter.py"
+run_check = a.fast.run_check
+url = "http://127.0.0.1:1/v1"
+model = "fixture"
+stamp = "2026-01-03T04:05:06+00:00"
+
+def frozen(*args, **kwargs):
+    return run_check(*args, **kwargs, clock=lambda: 0.0, created_at=stamp)
+
+class Timer:
+    def __init__(self, duration, expire):
+        self.expire = expire
+
+    def start(self):
+        pass
+
+    def cancel(self):
+        pass
+
+    def join(self):
+        pass
+
+def invoke(x, root):
+    op = x["op"]
+    opts = x.get("options", {})
+    path = root / "sample.json"
+    output = root / "output"
+    if "input" in x:
+        path.write_text(x["input"], encoding="utf-8")
+    if op == "cli":
+        args = [str(path) if arg == "@sample" else str(output) if arg == "@output" else arg for arg in x["args"]]
+        try:
+            return a.main(args)
+        except SystemExit as error:
+            return error.code
+    if op == "run":
+        files = [path] * x.get("files", 1)
+        output.mkdir()
+        if "old_plan" in x:
+            a.atomic_json(output / "plan.json", x["old_plan"])
+        with contextlib.ExitStack() as stack:
+            if x.get("locked"):
+                stack.enter_context(a.output_lock(output))
+            for _ in range(x.get("repeat", 1)):
+                record = a.run(url, model, files, output, **opts)
+        return [record, a.fast.load(output / "plan.json"), a.fast.load(output / "result.json"),
+                (output / "checkpoint.jsonl").read_text(encoding="utf-8")]
+    if op == "atomic_json":
+        a.atomic_json(path, x["value"])
+        return [path.read_text(encoding="utf-8"), path.stat().st_mode & 0o777, sorted(p.name for p in root.iterdir())]
+    if op == "output_lock":
+        with a.output_lock(root):
+            if x["nested"]:
+                with a.output_lock(root):
+                    pass
+        with a.output_lock(root):
+            return None
+    obj = a.OpenAIAdapter(x.get("base_url", url), x.get("model", model), **opts)
+    if op == "new":
+        return [obj.host, obj.port, obj.prefix, obj.model_id, obj.model_label, obj.max_tokens, obj.timeout, obj.disable_thinking]
+    if op == "request":
+        return obj.request(x.get("method", "GET"), x.get("path", "/props"), optional=x["optional"], array=x["array"])
+    if op == "answer":
+        obj.ctx = x.get("ctx")
+        return obj.answer(x["row"], benchmark=x["benchmark"], spec={})
+    model_facts, hw = obj.discover()
+    if op == "loaded_evidence":
+        return obj.loaded_evidence()
+    return [model_facts, hw, obj.facts, obj.ctx, obj.max_tokens, obj.backend_version,
+            obj.available_memory_bytes, obj.unrecognized_available_memory]
+
+def check(x):
+    replies = iter(x.get("responses", []))
+    calls = []
+    class Socket:
+        def __init__(self):
+            self.sent = bytearray()
+
+        def settimeout(self, timeout):
+            pass
+
+        def sendall(self, data):
+            self.sent.extend(data)
+
+        def makefile(self, *args):
+            calls.append(self.sent.decode("ascii"))
+            reply = next(replies)
+            if reply in ("timeout", "interrupt"):
+                class Interrupted(io.BytesIO):
+                    def readline(self, *args):
+                        if reply == "timeout":
+                            raise TimeoutError("fixture")
+                        raise KeyboardInterrupt()
+                return Interrupted()
+            if reply == "oversize":
+                reply = "HTTP/1.1 200 OK\r\n\r\n" + " " * (a.MAX_RESPONSE_BYTES + 1)
+            return io.BytesIO(reply.encode())
+
+        def shutdown(self, how):
+            pass
+
+        def close(self):
+            pass
+
+    def connect(connection):
+        connection.sock = Socket()
+
+    os.environ["COLUMNS"] = x.get("columns", "80")
+    out, err = io.StringIO(), io.StringIO()
+    with tempfile.TemporaryDirectory() as root, patch.object(a.http.client.HTTPConnection, "connect", connect), \
+         patch.object(a, "threading", SimpleNamespace(Event=a.threading.Event, Lock=a.threading.Lock, Timer=Timer)), \
+         patch.object(a, "time", SimpleNamespace(monotonic=lambda: 0.0)), patch.object(a.fast, "run_check", frozen), \
+         contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            result = ["ok", invoke(x, Path(root))]
+        except Exception as error:
+            result = [type(error).__name__, type(error).__name__.upper(), str(error), getattr(error, "attempts", 0)]
+    return [result, calls, out.getvalue(), err.getvalue()]

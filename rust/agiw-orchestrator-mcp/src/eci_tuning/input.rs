@@ -15,7 +15,7 @@ pub fn decode_cell(value: &Value) -> Value {
 }
 
 // eci_tuning.py: def load(path)
-pub(super) fn parse_json(data: &str, unique: bool) -> Result<Value> {
+pub(crate) fn parse_json(data: &str, unique: bool) -> Result<Value> {
     let grammar = if unique {
         json::LOADS_UNIQUE
     } else {
@@ -40,7 +40,7 @@ pub(super) fn parse_json(data: &str, unique: bool) -> Result<Value> {
 }
 
 // eci_tuning.py: def load(path)
-pub(super) fn read_text(path: &Path, newline: bool) -> Result<String> {
+pub(crate) fn read_text(path: &Path, newline: bool) -> Result<String> {
     let bytes = std::fs::read(path).map_err(|e| Error::io(e, path))?;
     let text = python_str::utf8_decode(&bytes).map_err(|e| Error::new("UnicodeDecodeError", e))?;
     Ok(if newline && text.contains('\r') {
