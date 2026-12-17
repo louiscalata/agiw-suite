@@ -1,6 +1,9 @@
 use super::*;
+use agiw_orchestrator_mcp::python_str::{fsdecode, fsencode};
 use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -193,13 +196,8 @@ impl<'a> Trace<'a> {
             } else {
                 assert!(released, "checkpoint still locked after failed open");
             }
-            Value::Array(
-                fs::read_to_string(self.path)
-                    .unwrap()
-                    .lines()
-                    .map(s)
-                    .collect(),
-            )
+            let data = checkpoint_data(self.path);
+            Value::Array(pytext(&data).splitlines().into_iter().map(s).collect())
         } else {
             Value::Null
         };
@@ -351,10 +349,16 @@ fn capture_run(
 // test_eci_fast_check_run_check_golden.py: def capture_run(case, config, module, path)
 fn checkpoint_data(path: &Path) -> Value {
     if path.try_exists().unwrap() {
-        Value::String(fs::read_to_string(path).unwrap())
+        let bytes = fs::read(path).unwrap();
+        s(fsdecode(OsStr::from_bytes(&bytes)))
     } else {
         Value::Null
     }
+}
+
+// test_eci_fast_check_run_check_golden.py: def capture_run(case, config, module, path)
+fn write_checkpoint(path: &Path, data: &json::PyStr) {
+    fs::write(path, fsencode(data).unwrap().as_bytes()).unwrap();
 }
 
 // test_eci_fast_check_run_check_golden.py: def capture_run(case, config, module, path)
@@ -382,8 +386,8 @@ fn child_run() {
     let args = read_packet(&std::io::read_to_string(std::io::stdin().lock()).unwrap());
     let folder = Temporary::new();
     let path = folder.0.join("checkpoint.jsonl");
-    if let Value::String(data) = at(&args, "checkpoint") {
-        fs::write(&path, data).unwrap();
+    if let Some(data) = at(&args, "checkpoint").as_pystr() {
+        write_checkpoint(&path, data);
     }
     let trace = PanicTrace(Trace::new(&path));
     let _ = capture_run(
@@ -459,8 +463,8 @@ fn panic_receipt(
     let [receipt, checkpoint] = array(&reply) else {
         panic!("invalid panic trace")
     };
-    if let Value::String(data) = checkpoint {
-        fs::write(path, data).unwrap();
+    if let Some(data) = checkpoint.as_pystr() {
+        write_checkpoint(path, data);
     } else {
         assert!(!path.try_exists().unwrap());
     }
@@ -473,7 +477,7 @@ fn compare_run(case: &Value, expected: &Value, folder: &Path) {
     fs::create_dir(folder).unwrap();
     let path = folder.join("checkpoint.jsonl");
     if let Some(start) = case.get("initial_checkpoint") {
-        fs::write(&path, text(start)).unwrap();
+        write_checkpoint(&path, pytext(start));
     }
     let runs = array(at(case, "runs"));
     assert_eq!(array(expected).len(), runs.len());
@@ -884,7 +888,6 @@ fn surrogate_budget_clock() {
 #[test]
 // eci_fast_check.py: def checkpoint_open(path, binding, plan)
 fn surrogate_input_and_checkpoint_paths() {
-    use agiw_orchestrator_mcp::python_str::{fsdecode, fsencode};
     let dir = Temporary::new();
     let blocked = dir.0.join("blocked");
     fs::write(&blocked, b"").unwrap();

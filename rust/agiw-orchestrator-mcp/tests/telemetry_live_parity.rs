@@ -1789,7 +1789,7 @@ fn command_inherits_the_same_fixture_home_and_tmpdir() {
         ("kind", Value::string("bounded_command")),
         (
             "arguments",
-            Value::Array(arguments.iter().cloned().map(Value::String).collect()),
+            Value::Array(arguments.iter().cloned().map(Value::string).collect()),
         ),
         ("limit", Value::integer(8192)),
         ("timeout", Value::Float(1.0)),
@@ -1809,9 +1809,9 @@ fn command_inherits_the_same_fixture_home_and_tmpdir() {
         env_set: Vec::new(),
     };
     let python = oracle.ask(&case);
-    let rust = wire_result(bounded_command(&mut oracle.runner(), &request).map(Value::String));
-    let home = oracle.home.path().display();
-    assert_eq!(rust, wire_ok(Value::String(format!("{home}|{home}"))));
+    let rust = wire_result(bounded_command(&mut oracle.runner(), &request).map(Value::string));
+    let home = agiw_orchestrator_mcp::python_str::fsdecode(oracle.home.path().as_os_str());
+    assert_eq!(rust, wire_ok(Value::string(home.clone() + "|" + &home)));
     assert_same(&case, &python, &rust);
 }
 
