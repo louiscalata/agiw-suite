@@ -1,4 +1,4 @@
-import contextlib, io, json, logging, sys, time, types
+import contextlib, hashlib, io, json, logging, os, sys, time, types
 from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
 import remote_machines as remote
@@ -63,6 +63,14 @@ def run(case):
         return remote.validate_config(data)
     if operation == "identity":
         return remote._identity(data)
+    if operation == "default_config":
+        with patch.dict(os.environ), patch.object(remote.os, "open", side_effect=FileNotFoundError) as opened:
+            if data is None:
+                os.environ.pop("HOME")
+            else:
+                os.environ["HOME"] = data
+            result = remote.load_config(path=None, environ={})
+            return [result, hashlib.sha256(os.fsencode(opened.call_args.args[0])).hexdigest()]
     if operation == "load":
         with patch.object(remote._LOG, "warning") as warning:
             config = remote.load_config(path=data, environ={})

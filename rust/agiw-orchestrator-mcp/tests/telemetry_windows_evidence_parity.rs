@@ -355,6 +355,39 @@ fn case(rng: &mut XorShift64Star, lines: Vec<Value>) -> Value {
 }
 
 #[test]
+// telemetry_windows_evidence.py: def _windows_jobs_report(summary, source, read_complete, latest, now, classified)
+fn numeric_recent_clients() {
+    let mut oracle = Oracle::new(include_str!("telemetry_windows_evidence.pyfragment"));
+    for clients in [
+        vec![num(5)],
+        vec![
+            Float(5.0),
+            num(5),
+            Bool(true),
+            num(1),
+            Float(1.0),
+            num(0),
+            Bool(false),
+            Null,
+        ],
+        vec![num(5), num(5), s("5")],
+        vec![Float(1e20), Value::integer(10_i128.pow(20)), Float(-2.25)],
+    ] {
+        let rows = clients
+            .into_iter()
+            .enumerate()
+            .map(|(age, client)| Value::object(vec![("ageSeconds", num(age)), ("client", client)]))
+            .collect();
+        let mut sample = case(&mut XorShift64Star::new(1), vec![]);
+        sample.set(
+            "classified",
+            Array(vec![Array(vec![]), Array(rows), Null, num(0)]),
+        );
+        compare(&mut oracle, &sample);
+    }
+}
+
+#[test]
 // telemetry_windows_evidence.py: def _fold_windows_journal(lines, now)
 fn windows_evidence_parity() {
     let mut oracle = Oracle::new(include_str!("telemetry_windows_evidence.pyfragment"));

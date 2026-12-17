@@ -18,6 +18,8 @@ def run(op, arg):
         return j._validate(arg)
     if op == "relative":
         return j.DurableModelJournal("relative")
+    if op == "root":
+        return str(j.DurableModelJournal(arg).lock_path)
     journal = j.DurableModelJournal(path)
     if op == "provision":
         return journal.provision_new()

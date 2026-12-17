@@ -36,6 +36,50 @@ impl Write for Fixture<'_> {
 }
 
 #[test]
+// suite_lanes_local.py: def _number(value)
+fn number_extremes() {
+    let mut oracle = Oracle::new(SCRIPT);
+    for value in [
+        Value::Integer(format!("1{}", "0".repeat(308))),
+        Value::Integer(format!("-1{}", "0".repeat(308))),
+        Float(f64::INFINITY),
+        Float(f64::NAN),
+    ] {
+        assert_eq!(
+            Array(vec![
+                Array(vec![s("ok"), local::number(&value)]),
+                Array(vec![]),
+                s(""),
+                s("")
+            ]),
+            oracle.ask(&Array(vec![s("number"), value]))
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "OVERFLOWERROR: int too large to convert to float")]
+// suite_lanes_local.py: def _number(value)
+fn overflowing_number() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let huge = Value::Integer(format!("1{}", "0".repeat(400)));
+    assert_eq!(
+        oracle.ask(&Array(vec![s("number"), huge.clone()])),
+        Array(vec![
+            Array(vec![
+                s("OVERFLOWERROR"),
+                s("int too large to convert to float")
+            ]),
+            Array(vec![]),
+            s(""),
+            s("")
+        ])
+    );
+    drop(oracle);
+    local::number(&huge);
+}
+
+#[test]
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
 fn get() {
     let mut oracle = Oracle::new(SCRIPT);

@@ -294,6 +294,39 @@ fn case(rng: &mut XorShift64Star, pending: Value) -> Value {
 }
 
 #[test]
+#[should_panic(expected = "KeyError: slice(None, 8, None)")]
+// telemetry_router_projection.py: def _pipeline_rows(observation, now)
+fn dictionary_rows_raise_on_slice() {
+    let mut sample = case(&mut XorShift64Star::new(1), marker("root"));
+    sample.set("rows", Object(vec![]));
+    let expected = Oracle::new(include_str!("telemetry_router_projection.pyfragment")).ask(&sample);
+    assert_eq!(
+        array(&expected)[6],
+        Array(vec![s("KEYERROR"), s("slice(None, 8, None)")])
+    );
+    let _ = projection::pipeline_rows(&sample, NOW);
+}
+
+#[test]
+#[should_panic(expected = "AttributeError: 'list' object has no attribute 'get'")]
+// telemetry_router_projection.py: def _mark_live_route(pipeline, source, mode)
+fn list_mode_has_no_get() {
+    let mut sample = case(&mut XorShift64Star::new(1), marker("root"));
+    sample.set("mode", Array(vec![]));
+    let expected = Oracle::new(include_str!("telemetry_router_projection.pyfragment")).ask(&sample);
+    assert_eq!(
+        array(&expected)[13],
+        Array(vec![
+            s("ATTRIBUTEERROR"),
+            s("'list' object has no attribute 'get'")
+        ])
+    );
+    let mut pipeline = array(&expected)[11].clone();
+    let mut source = array(&expected)[12].clone();
+    let _ = projection::mark_live_route(&mut pipeline, &mut source, get(&sample, "mode"));
+}
+
+#[test]
 // telemetry_router_projection.py: def _pipeline_marker(pipeline, source, primary, marker, live_ids, now)
 fn router_projection_parity() {
     let mut oracle = Oracle::new(include_str!("telemetry_router_projection.pyfragment"));

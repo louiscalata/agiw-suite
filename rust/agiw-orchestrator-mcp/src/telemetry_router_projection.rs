@@ -228,10 +228,11 @@ fn seconds_left(until: &Value, now: f64) -> Outcome<Value> {
 // telemetry_router_projection.py: def _pipeline_rows(observation, now)
 pub fn pipeline_rows(observation: &Value, now: f64) -> Outcome<Vec<Value>> {
     let mut result = Vec::new();
-    for row in records(required(observation, "rows")?)?
-        .iter()
-        .take(ROUTER_PROJECTED)
-    {
+    let rows = required(observation, "rows")?;
+    if matches!(rows, Object(_)) {
+        panic!("KeyError: slice(None, {ROUTER_PROJECTED}, None)");
+    }
+    for row in records(rows)?.iter().take(ROUTER_PROJECTED) {
         let note = required(row, "note")?;
         let mut recorded = required(row, "recordedUnix")?;
         if *recorded == Null {
@@ -428,6 +429,9 @@ pub fn pending_marker_facts(marker: &Value, now: f64) -> Value {
 
 // telemetry_router_projection.py: def _mark_live_route(pipeline, source, mode)
 pub fn mark_live_route(pipeline: &mut Value, source: &mut Value, mode: &Value) -> Outcome<()> {
+    if let Err(StatsError::AttributeError(message)) = record(mode) {
+        panic!("AttributeError: {message}");
+    }
     if get(mode, "state") != &s("processing")
         || !get(pipeline, "runId").truthy()
         || get(mode, "routeId") != get(pipeline, "runId")

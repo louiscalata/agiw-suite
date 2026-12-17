@@ -75,6 +75,36 @@ fn check(oracle: &mut Oracle, op: &str, arg: Value) {
 }
 
 #[test]
+#[should_panic(expected = "VALUEERROR: PosixPath('/') has an empty name")]
+// durable_model_journal.py: def __init__(self, path)
+fn root_has_no_lock_name() {
+    let mut oracle = Oracle::new(include_str!("durable_model_journal.pyfragment"));
+    assert_eq!(
+        oracle.ask(&Array(vec![s("root"), s("/")])),
+        Array(vec![s("VALUEERROR"), s("PosixPath('/') has an empty name")])
+    );
+    drop(oracle);
+    let _ = DurableModelJournal::new("/");
+}
+
+#[test]
+#[should_panic(expected = "OVERFLOWERROR: int too large to convert to float")]
+// durable_model_journal.py: def _finite_time(value)
+fn overflowing_time() {
+    let mut oracle = Oracle::new(include_str!("durable_model_journal.pyfragment"));
+    let huge = Value::Integer(format!("1{}", "0".repeat(309)));
+    assert_eq!(
+        oracle.ask(&Array(vec![s("finite"), huge.clone()])),
+        Array(vec![
+            s("OVERFLOWERROR"),
+            s("int too large to convert to float")
+        ])
+    );
+    drop(oracle);
+    journal::finite_time(&huge);
+}
+
+#[test]
 // durable_model_journal.py: def begin(self, *, operation_id, action, model_id, model_key, started_at)
 fn lifecycle() {
     let mut oracle = Oracle::new(include_str!("durable_model_journal.pyfragment"));
@@ -165,6 +195,14 @@ fn validation() {
     ]);
     for c in ["NaN", "Infinity", "-Infinity"] {
         check(&mut oracle, "constant", s(c));
+    }
+    for value in [
+        Value::Integer(format!("1{}", "0".repeat(308))),
+        Value::Integer(format!("-1{}", "0".repeat(308))),
+        Float(f64::INFINITY),
+        Float(f64::NAN),
+    ] {
+        check(&mut oracle, "finite", value);
     }
     for i in 0..cases {
         let name = s(&soup(&mut rng, 6));

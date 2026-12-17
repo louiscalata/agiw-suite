@@ -1,5 +1,7 @@
+use crate::inference_stats::{record, StatsError};
 use crate::json::{self, Value};
 use crate::python_str::{int_from_str, is_word, isspace, lstrip, strip};
+use std::io::{self, Write};
 
 pub const PROMPT: &str = "Reply with exactly the word READY and nothing else.";
 pub const PREFERRED: [&str; 1] = ["gpt-oss-20b"];
@@ -54,16 +56,19 @@ enum Response {
 
 // windows_probe.py: def _emit(value: dict) -> int
 pub fn emit(value: &Value) -> Output {
+    let out = json::dumps(value, json::DUMPS_COMPACT) + "\n";
+    if let Err(StatsError::AttributeError(message)) = record(value) {
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(out.as_bytes()).expect("write result");
+        stdout.flush().expect("flush result");
+        panic!("AttributeError: {message}");
+    }
     let code = if value.get("status") == Some(&Value::string("success")) {
         0
     } else {
         3
     };
-    (
-        code,
-        json::dumps(value, json::DUMPS_COMPACT) + "\n",
-        String::new(),
-    )
+    (code, out, String::new())
 }
 
 // windows_probe.py: def probe_answered(output: object) -> bool

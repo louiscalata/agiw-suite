@@ -321,6 +321,72 @@ fn evaluate(config: &Value, sample: &Value, timestamp: &Value, row: &Value, limi
 }
 
 #[test]
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn project_version_endings() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let config = Value::object(vec![
+        ("home", filename(&oracle.home)),
+        ("repo_dir", filename(&oracle.home)),
+        ("path", filename(&oracle.home)),
+    ]);
+    let mut check = |project: &str| {
+        fs::write(oracle.home.join("pyproject.toml"), project).unwrap();
+        let tools = collection(lanes::collect_tool_lanes(NOW, &config));
+        let actual = Array(vec![Array(vec![s("ok"), tools]), s(""), s("")]);
+        assert_eq!(actual, oracle.ask(&config), "{project:?}");
+    };
+    for project in [
+        "[project]\nversion = \"1\" garbage",
+        "[project]\nversion='1'garbage\n",
+        "[project]\nversion = \"1\" \"2\" # comment",
+        "[project]\nversion = '1',",
+        "[project]\nversion = \"1\" \tother = true",
+        "[project]\nversion = \"1\"\u{a0}",
+        "[project]\n  version = \"β\\\"#\" \t? # comment\r\n",
+        "[project]\nversion = \"1\" # invalid\u{7f}",
+        "[project]\nversion = '''1'''suffix",
+        "[project]\nversion = \"\"\"\nβ\nend\"\"\" !",
+        "project.version = '1' # a comment\n",
+        "project.version = \"1\"#comment",
+        "[project]\r\nversion = \"β#1\" \t\r\n",
+        "[project]\nversion='1' \t",
+        "[project]\nversion = \"\"\"1\"\"\"\" # comment",
+        "project = { version = '1' garbage }",
+        "project = { version = \"1\" } garbage",
+        "project = { version = \"1\" } # comment",
+        "project = { name = 'demo, test', version = '1,2', other = 2 }",
+        "[project]\nversion = 1 garbage",
+        "[project]\nversion = 1.2xyz",
+        "[project]\nversion = true garbage",
+        "[project]\nversion = -1_123.4_5e+08 # number",
+        "[project]\nversion = 0xa_B",
+        "[project]\nversion = 0b10_01",
+        "[project]\nversion = 0o7_1",
+        "[project]\nversion = inf",
+        "[project]\nversion = 2025-01-01",
+        "[project]\nversion = 2025-01-01 03:02:01.1+01:00",
+        "[project]\nversion = 03:02:01.23",
+    ] {
+        check(project);
+    }
+    let (mut rng, count) = corpus(64);
+    for _ in 0..count {
+        let value = rng.choice(&[
+            "'1'",
+            "\"β\"",
+            "'''1'''",
+            "\"\"\"a\nb\"\"\"",
+            "1.2",
+            "false",
+            "0o7",
+        ]);
+        let separator = rng.choice(&["", " \t", "#", "\t #"]);
+        let tail = soup(&mut rng, 10).replace(['\r', '\n'], " ");
+        check(&format!("[project]\nversion = {value}{separator}{tail}"));
+    }
+}
+
+#[test]
 // suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
 fn metadata() {
     let mut oracle = Oracle::new(SCRIPT);

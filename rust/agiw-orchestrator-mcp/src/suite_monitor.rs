@@ -1,14 +1,17 @@
 mod cli;
 pub use cli::{main, main_with, Runtime};
 
-use crate::eci_fast_check::values::{array, get, num, s};
-use crate::fleet_state::text;
+use crate::eci_fast_check::values::{array, get, int, num, s};
+use crate::fleet_state::{equal, text};
+use crate::inference_stats::{record, type_name, StatsError};
 use crate::json::{self, Value};
 use crate::mem_guard_common::{number, py_str};
+use crate::py_int::PyInt;
 use crate::python_str::{isspace, repr, strip};
 use crate::remote_machines::wall_time;
 use crate::suite_lanes_frontier as frontier;
 use crate::suite_lanes_local::{clean, collect_local_lanes};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -87,6 +90,34 @@ pub fn load_config() -> Value {
 }
 
 // suite_monitor.py: def _iso(now)
+fn invalid_offset(input: &str) -> Option<String> {
+    const SECOND: i64 = 1_000_000;
+    const DAY: i64 = 86400 * SECOND;
+    let sign = input.rfind(['+', '-'])?;
+    let hours = input.get(sign..sign + 3)?.parse::<i64>().ok()?;
+    if hours.abs() < 23 {
+        return None;
+    }
+    let mut without_hours = input.to_owned();
+    without_hours.replace_range(sign + 1..sign + 3, "00");
+    let (_, remainder) = crate::client_models::fromisoformat(&without_hours)?;
+    let micros = hours * 3600 * SECOND + remainder?;
+    if micros.abs() < DAY {
+        return None;
+    }
+    let mut fields = format!("days={}", micros.div_euclid(DAY));
+    let seconds = micros.rem_euclid(DAY) / SECOND;
+    if seconds != 0 {
+        fields += &format!(", seconds={seconds}");
+    }
+    let fraction = micros.rem_euclid(SECOND);
+    if fraction != 0 {
+        fields += &format!(", microseconds={fraction}");
+    }
+    Some(format!("offset must be a timedelta strictly between -timedelta(hours=24) and timedelta(hours=24), not datetime.timedelta({fields})."))
+}
+
+// suite_monitor.py: def _iso(now)
 fn invalid_stamp(input: &str) -> Exception {
     let reason = || -> Option<&str> {
         let extended = input.as_bytes().get(4) == Some(&b'-');
@@ -125,10 +156,9 @@ fn invalid_stamp(input: &str) -> Exception {
     };
     Exception {
         class: "ValueError",
-        message: reason().map_or_else(
-            || format!("Invalid isoformat string: {}", repr(input)),
-            String::from,
-        ),
+        message: invalid_offset(input)
+            .or_else(|| reason().map(String::from))
+            .unwrap_or_else(|| format!("Invalid isoformat string: {}", repr(input))),
     }
 }
 
@@ -229,6 +259,41 @@ fn tier(id: &str) -> Option<usize> {
         Some(2)
     } else {
         DEFAULT_ORDER.iter().position(|group| group.contains(&id))
+    }
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn tier_order(a: &Value, b: &Value) -> Ordering {
+    if equal(a, b) {
+        return Ordering::Equal;
+    }
+    match (a, b) {
+        (Text(x), Text(y)) => x.cmp(y),
+        (Array(x), Array(y)) => x
+            .iter()
+            .zip(y)
+            .find(|(left, right)| !equal(left, right))
+            .map_or_else(
+                || x.len().cmp(&y.len()),
+                |(left, right)| tier_order(left, right),
+            ),
+        (Integer(_), Integer(_)) => int(a).cmp(&int(b)),
+        (Integer(_), Float(y)) if y.fract() == 0.0 => int(a).cmp(&PyInt::from_f64(*y)),
+        (Float(x), Integer(_)) if x.fract() == 0.0 => PyInt::from_f64(*x).cmp(&int(b)),
+        (Bool(_) | Integer(_) | Float(_), Bool(_) | Integer(_) | Float(_)) => {
+            let numeric = |value: &Value| match value {
+                Bool(flag) => f64::from(*flag),
+                _ => number(Some(value)).expect("numeric tier"),
+            };
+            numeric(a)
+                .partial_cmp(&numeric(b))
+                .unwrap_or(Ordering::Equal)
+        }
+        _ => panic!(
+            "TypeError: '<' not supported between instances of '{}' and '{}'",
+            type_name(a),
+            type_name(b)
+        ),
     }
 }
 
@@ -432,17 +497,13 @@ pub fn collect_suite_with(
         lane.set("tier", value);
     }
     lanes.sort_by(|a, b| {
-        let rank = |lane: &Value| number(lane.get("tier")).unwrap_or(99.0);
         let pos = |lane: &Value| {
             text(get(lane, "id"))
                 .and_then(|id| positions.get(id))
                 .copied()
                 .unwrap_or(999)
         };
-        rank(a)
-            .partial_cmp(&rank(b))
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| pos(a).cmp(&pos(b)))
+        tier_order(get(a, "tier"), get(b, "tier")).then_with(|| pos(a).cmp(&pos(b)))
     });
     if let Ok(file) = File::open(route_path(config, home)?) {
         for raw in BufReader::new(file).split(b'\n').map_while(Result::ok) {
@@ -535,26 +596,37 @@ pub fn cached_suite() -> Outcome<Value> {
 
 // suite_monitor.py: def _human_duration(seconds)
 pub fn human_duration(seconds: i128) -> String {
-    if seconds < 60 {
-        format!("{seconds}s")
-    } else if seconds < 3600 {
-        format!("{}m", seconds / 60)
-    } else if seconds < 86400 {
-        format!("{}h {}m", seconds / 3600, seconds % 3600 / 60)
+    exact_duration(PyInt::from_i128(seconds))
+}
+
+// suite_monitor.py: def _human_duration(seconds)
+fn exact_duration(seconds: PyInt) -> String {
+    if seconds < PyInt::from_i128(60) {
+        return format!("{}s", seconds.lexeme());
+    }
+    let (days, remainder) = seconds.divmod(&PyInt::from_i128(86400));
+    let rem = remainder.lexeme().parse::<u32>().expect("seconds in a day");
+    if !days.is_zero() {
+        format!("{}d {}h", days.lexeme(), rem / 3600)
+    } else if rem < 3600 {
+        format!("{}m", rem / 60)
     } else {
-        format!("{}d {}h", seconds / 86400, seconds % 86400 / 3600)
+        format!("{}h {}m", rem / 3600, rem % 3600 / 60)
     }
 }
 
 // suite_monitor.py: def _format_retry(rate)
 pub fn format_retry(rate: &Value, now: f64) -> Outcome<String> {
-    let numeric = |key| match get(rate, key) {
-        Bool(b) => Some(f64::from(*b)),
-        v => number(Some(v)),
-    };
+    if let Err(StatsError::AttributeError(message)) = record(rate) {
+        panic!("AttributeError: {message}");
+    }
     if get(rate, "limited") == &Bool(true) {
-        if let Some(n) = numeric("retry_after_s") {
-            if !n.is_finite() {
+        let retry = get(rate, "retry_after_s");
+        let seconds = match retry {
+            Integer(_) => Some(int(retry)),
+            Bool(b) => Some(PyInt::from_i128(i128::from(*b))),
+            Float(n) if n.is_finite() => Some(PyInt::from_f64(*n)),
+            Float(n) => {
                 return Err(if n.is_nan() {
                     Exception {
                         class: "ValueError",
@@ -567,11 +639,18 @@ pub fn format_retry(rate: &Value, now: f64) -> Outcome<String> {
                     }
                 });
             }
-            return Ok(format!("429 retry {}", human_duration(n.max(0.0) as i128)));
+            _ => None,
+        };
+        if let Some(seconds) = seconds {
+            let duration = exact_duration(seconds.max(PyInt::from_i128(0)));
+            return Ok(format!("429 retry {duration}"));
         }
     }
-    let Some(used) = numeric("used_percent") else {
-        return Ok("?".into());
+    let percent = get(rate, "used_percent");
+    let used = match percent {
+        Bool(b) => f64::from(*b),
+        Float(_) | Integer(_) => number(Some(percent)).expect("numeric percentage"),
+        _ => return Ok("?".into()),
     };
     let mut label = format!("ok {}%", crate::agiw_status::general(used));
     let reset = get(rate, "resets_at");

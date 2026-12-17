@@ -4,8 +4,10 @@ sys.path.insert(0, sys.argv[1])
 import suite_lanes_frontier as lanes
 
 def run(case):
-    config, sample, timestamp, row, limit = case
     now = dt.datetime.fromtimestamp(1735689600, dt.timezone.utc)
+    if isinstance(case, dict):
+        return lanes.collect_tool_lanes(now, case)
+    config, sample, timestamp, row, limit = case
     source = lanes._lane_ledger(config, "gemini-neon")
     errors = []
     rows = lanes._ledger_rows(source, errors)
