@@ -127,7 +127,7 @@ pub fn mcnemar(
     let mut nan_count = 0;
     if expected_ids != &Value::Null {
         let planned: BTreeSet<_> = match expected_ids {
-            Value::String(keys) => keys.chars().map(|c| c.to_string()).collect(),
+            Value::String(keys) => json::text::characters(keys).collect(),
             Value::Object(items) => items.iter().map(|(k, _)| k.clone()).collect(),
             Value::Array(keys) => keys
                 .iter()
@@ -800,7 +800,10 @@ pub fn validate_observation(o: &Value) -> EciResult<()> {
     if parsed {
         string(value, false)?;
         let v = text(value);
-        if v.chars().count() > 128 || python_str::strip(v) != v || v.chars().any(|c| c < ' ') {
+        if json::text::codepoints(v).count() > 128
+            || python_str::strip(v) != v
+            || v.chars().any(|c| c < ' ')
+        {
             return Err(ValidationError::new(
                 "answer_value must be a short normalized string",
             ));

@@ -340,9 +340,9 @@ pub fn loopback_upstream(item: &Value) -> Value {
     for source in [item, field(item, "meta")] {
         for key in ["upstream", "upstream_url", "url"] {
             let value = field(source, key);
-            if text(value)
-                .is_some_and(|s| s.starts_with("http://127.0.0.1:") && s.chars().count() <= 200)
-            {
+            if text(value).is_some_and(|s| {
+                s.starts_with("http://127.0.0.1:") && json::text::codepoints(s).count() <= 200
+            }) {
                 return value.clone();
             }
         }
@@ -352,7 +352,7 @@ pub fn loopback_upstream(item: &Value) -> Value {
 
 // inference_collect.py: def parse_router_models(text)
 fn valid_id(value: &Value) -> bool {
-    text(value).is_some_and(|s| !s.is_empty() && s.chars().count() <= 1024)
+    text(value).is_some_and(|s| !s.is_empty() && json::text::codepoints(s).count() <= 1024)
 }
 
 // inference_collect.py: def parse_router_models(text)
@@ -403,7 +403,7 @@ pub fn lmstudio_loaded(input: &str) -> Outcome<Value> {
 pub fn model_fields(model: &Value, expected: &Value) -> Outcome<(Value, &'static str, Value)> {
     let length = match model {
         Null => 0,
-        Text(id) => id.chars().count(),
+        Text(id) => json::text::codepoints(id).count(),
         Array(rows) => rows.len(),
         Object(fields) => fields.len(),
         _ => {

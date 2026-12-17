@@ -216,7 +216,7 @@ fn iter(value: &Value) -> Result<Cow<'_, [Value]>> {
         Value::Array(rows) => Ok(Cow::Borrowed(rows)),
         Value::Object(fields) => Ok(Cow::Owned(fields.iter().map(|(k, _)| s(k)).collect())),
         Value::String(chars) => Ok(Cow::Owned(
-            chars.chars().map(|c| s(&c.to_string())).collect(),
+            json::text::characters(chars).map(Value::String).collect(),
         )),
         _ => Err(Error::new(
             "TypeError",

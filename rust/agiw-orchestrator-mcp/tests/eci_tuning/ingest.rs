@@ -47,6 +47,10 @@ fn cells_and_documents() {
     }
     let documents: &[(&str, &[u8])] = &[
         ("a.csv", b""),
+        (
+            "a.csv",
+            "\u{d7ff}\u{10ffff},y\n\u{d7ff}\u{10ffff},\"\"\"\\udfff\"\"\"\n".as_bytes(),
+        ),
         ("a.csv", b"a,a\r\n1,2"),
         ("a.csv", b"\nrow,2\n"),
         ("a.csv", b"a,b\r1,\"x\nlong\"\r2,3,4,5\n"),
@@ -330,8 +334,13 @@ fn lone_surrogate_replacement() {
         ("decode_cell", s(cell), e::decode_cell(&s(cell))),
         ("load", path_value(&path), e::load(&path).unwrap()),
     ] {
-        assert_eq!(result, s("\u{fffd}"));
-        oracle.check("codepoint", vec![s(name), arg], Ok(num(0xd800)));
+        assert_ne!(result, s("\u{fffd}"));
+        assert_eq!(json::dumps(&result, json::DUMPS_COMPACT), cell);
+        let mut points = json::text::codepoints(text(&result));
+        let point = points.next().unwrap();
+        assert_eq!(point, 0xd800);
+        assert_eq!(points.next(), None);
+        oracle.check("codepoint", vec![s(name), arg], Ok(num(point as usize)));
     }
     oracle.finish(&[("codepoint", 2)]);
 }

@@ -136,7 +136,11 @@ fn count(value: &Value) -> Option<&str> {
 pub fn text(value: &Value, limit: usize) -> Outcome<Value> {
     match value {
         Null => Ok(Null),
-        Value::String(s) if !s.is_empty() && !s.contains('\0') && s.chars().count() <= limit => {
+        Value::String(s)
+            if !s.is_empty()
+                && !s.contains('\0')
+                && crate::json::text::codepoints(s).count() <= limit =>
+        {
             Ok(value.clone())
         }
         _ => Err(ValueError("text".into())),

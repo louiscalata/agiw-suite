@@ -24,6 +24,7 @@ fn scratch(name: &str) -> PathBuf {
     path
 }
 
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
 fn run(mut command: Command, root: &Path, input: &str) -> Vec<String> {
     command
         .args([
@@ -39,6 +40,7 @@ fn run(mut command: Command, root: &Path, input: &str) -> Vec<String> {
         .env_clear()
         .env("PATH", std::env::var("PATH").expect("PATH"))
         .env("HOME", root)
+        .env("TMPDIR", root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     let mut child = command.spawn().expect("spawn server");
@@ -221,12 +223,17 @@ fn request(rng: &mut XorShift64Star) -> String {
 }
 
 #[test]
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
 fn rust_stdio_matches_python_stdio() {
     python_version::require_python();
     let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0xA61F_0001, |s| s.parse().expect("seed"));
     let count = std::env::var("AGIW_FUZZ_CASES").map_or(1500, |s| s.parse().expect("cases"));
     let mut rng = XorShift64Star::new(seed);
-    let lines: Vec<String> = (0..count).map(|_| request(&mut rng)).collect();
+    let mut lines: Vec<String> = (0..count).map(|_| request(&mut rng)).collect();
+    lines.push(
+        r#"{"jsonrpc":"2.0","id":{"\ud800":"\udfff","\ud801":"\ud83d\ude00"},"method":"ping"}"#
+            .into(),
+    );
     let input = lines.join("\n") + "\n";
     if let Ok(path) = std::env::var("AGIW_FUZZ_INPUT_COPY") {
         std::fs::write(path, &input).expect("copy fuzz input");
@@ -305,13 +312,14 @@ print(json.dumps(answer))
 "#;
 
 #[test]
+// agiw/orchestrator_mcp.py: def plan(self, arguments)
 fn rust_plan_and_status_match_python_with_fake_free_pool() {
     python_version::require_python();
     let modes = [
         "ok", "noisy", "badbrief", "dupbrief", "secret", "garbage", "exit3", "ok", "stderr",
         "stdout", "ok", "exit7", "ok", "stderr", "stdout", "ok",
     ];
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines = vec![r#"{"jsonrpc":"2.0","id":"\udfff","method":"tools/call","params":{"name":"plan","arguments":{"request":"\ud800","project":"nisi"}}}"#.to_string()];
     for (index, mode) in modes.iter().enumerate() {
         lines.push(format!(
             "{{\"jsonrpc\":\"2.0\",\"id\":{index},\"method\":\"tools/call\",\"params\":{{\"name\":\"plan\",\"arguments\":{{\"request\":\"Fix it MODE:{mode}\",\"project\":\"nisi\",\"model\":\"luna\"}}}}}}"
@@ -328,6 +336,7 @@ fn rust_plan_and_status_match_python_with_fake_free_pool() {
         let mut command = server;
         command.args(["--free-pool-call", script.to_str().expect("UTF-8")]);
         let mut output = run(command, &root, &input);
+        assert!(output[0].contains("UNICODEENCODEERROR"));
         let status = output.pop().expect("status reply");
         let receipts = std::fs::read_to_string(root.join("receipts/orchestrator-lane.jsonl"))
             .expect("receipts");

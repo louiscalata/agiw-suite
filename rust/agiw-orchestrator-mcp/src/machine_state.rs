@@ -304,7 +304,7 @@ pub(crate) fn observed_timestamp(stamp: &str) -> Option<f64> {
     let replaced = stamp.replace('Z', "+00:00");
     let mut input = replaced.as_str();
     let days = iso_date(&mut input)?;
-    let rest = &input[input.chars().next()?.len_utf8()..];
+    let (_, rest) = crate::json::text::split_first(input)?;
     let (clock, offset) = rest.split_at(rest.find(['+', '-'])?);
     let sign = if offset.starts_with('-') { -1 } else { 1 };
     let micros =

@@ -1,5 +1,4 @@
 use crate::json::{self, Parsed, Value};
-use std::fmt::Write;
 use std::path::Path;
 
 pub const GIB: i128 = 1 << 30;
@@ -27,7 +26,8 @@ pub fn clean_text(value: Option<&Value>, limit: usize) -> String {
     let mut result = String::new();
     let mut space = false;
     let mut remaining = limit;
-    for c in text.chars().take(limit.saturating_mul(4)) {
+    for code in json::text::codepoints(text).take(limit.saturating_mul(4)) {
+        let c = char::from_u32(code).unwrap_or(' ');
         if c == ' ' || !printable(c) {
             space = !result.is_empty();
             continue;
@@ -145,35 +145,7 @@ fn repr(value: &Value) -> String {
     let Value::String(s) = value else {
         return py_str(Some(value));
     };
-    let quote = if s.contains('\'') && !s.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut result = String::from(quote);
-    for c in s.chars() {
-        match c {
-            '\t' => result.push_str("\\t"),
-            '\n' => result.push_str("\\n"),
-            '\r' => result.push_str("\\r"),
-            _ if c == quote || c == '\\' => {
-                result.push('\\');
-                result.push(c);
-            }
-            _ if printable(c) => result.push(c),
-            _ => {
-                let n = c as u32;
-                match n {
-                    0..=255 => write!(result, "\\x{n:02x}"),
-                    256..=65535 => write!(result, "\\u{n:04x}"),
-                    _ => write!(result, "\\U{n:08x}"),
-                }
-                .expect("format code point");
-            }
-        }
-    }
-    result.push(quote);
-    result
+    crate::python_str::repr(s)
 }
 
 // mem_guard_policy.py: def classify(state, cfg=None, *, swap_evidence=None)

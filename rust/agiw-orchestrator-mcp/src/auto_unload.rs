@@ -173,11 +173,13 @@ pub fn clip(value: &Value, limit: isize) -> Option<String> {
         .collect::<Vec<_>>()
         .join(" ");
     let end = if limit < 0 {
-        text.chars().count().saturating_sub(limit.unsigned_abs())
+        json::text::codepoints(&text)
+            .count()
+            .saturating_sub(limit.unsigned_abs())
     } else {
         limit as usize
     };
-    (!text.is_empty()).then(|| text.chars().take(end).collect())
+    (!text.is_empty()).then(|| json::text::take(&text, end))
 }
 
 // auto_unload.py: def state(self)
@@ -805,14 +807,12 @@ impl Engine {
             string(field(status, "status")),
             Some("succeeded" | "failed")
         );
-        let ambiguous = string(op).is_some_and(|id| id.contains(char::REPLACEMENT_CHARACTER));
-        let (result, message) = if current == op && terminal && !ambiguous {
+        let (result, message) = if current == op && terminal {
             (
                 field(status, "status").clone(),
                 clip(field(status, "message"), MESSAGE_MAX).map_or(Value::Null, Value::String),
             )
-        } else if matches!(current, Value::String(_)) && (current != op || (terminal && ambiguous))
-        {
+        } else if matches!(current, Value::String(_)) && current != op {
             (
                 Value::string("unconfirmed"),
                 Value::string("another model operation replaced it before its result was read"),
@@ -840,8 +840,8 @@ impl Engine {
 
 // auto_unload.py: def _accepted(outcome)
 pub fn accepted(outcome: &Value) -> Value {
-    let op =
-        string(field(outcome, "operationId")).filter(|id| (1..=64).contains(&id.chars().count()));
+    let op = string(field(outcome, "operationId"))
+        .filter(|id| (1..=64).contains(&json::text::codepoints(id).count()));
     let result = string(field(outcome, "status"))
         .filter(|s| matches!(*s, "succeeded" | "failed"))
         .unwrap_or("requested");

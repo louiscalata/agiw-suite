@@ -1,5 +1,7 @@
 mod fuzz_support;
 mod python_version;
+#[path = "parity/surrogates.rs"]
+mod surrogates;
 
 use agiw_orchestrator_mcp::free_pool_lane::{json_object, script_fields, PoolRefused};
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
@@ -404,9 +406,14 @@ fn task_id_candidate(rng: &mut XorShift64Star) -> String {
     format!("{stamp}-{middle}-{hex}")
 }
 
+// CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
 fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, String)> {
     let mut rng = XorShift64Star::new(seed);
-    let mut cases = Vec::new();
+    let mut cases = vec![
+        ("script_fields", r#"{"output_text":"\ud800","model":"demo","response_id":"r","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}"#.to_owned()),
+        ("plan_brief", r#"{"title":"\ud800","goal":"g","steps":["s"],"acceptance":["a"],"risks":[],"lane_hint":"human"}"#.to_owned()),
+        ("json_object", r#"{"\ud800":1,"\ud801":2}"#.to_owned()),
+    ];
     for _ in 0..per_kind {
         cases.push(("loads", random_json(&mut rng, 0)));
         cases.push(("loads", soup(&mut rng, 8)));

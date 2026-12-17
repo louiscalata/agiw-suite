@@ -1,4 +1,8 @@
+use crate::json::text;
 use crate::unicode_15_1::{ALNUM_RANGES, DECIMAL_ZEROS, PRINTABLE_RANGES, SPACE_RANGES};
+pub(crate) use repr as fs_repr;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 // CPython 3.13, Objects/unicodeobject.c: static int bisect_ranges(...) as used by _PyUnicode_IsAlpha
 fn in_ranges(ranges: &[(u32, u32)], c: char) -> bool {
@@ -33,66 +37,66 @@ pub fn isprintable(c: char) -> bool {
     in_ranges(&PRINTABLE_RANGES, c)
 }
 
-// CPython 3.13, Lib/os.py: def fsdecode(filename)
-pub fn fsdecode(value: &std::ffi::OsStr) -> String {
-    use std::fmt::Write;
-    use std::os::unix::ffi::OsStrExt;
-    let mut text = String::with_capacity(value.len());
-    for chunk in value.as_bytes().utf8_chunks() {
-        text.push_str(chunk.valid());
-        for byte in chunk.invalid() {
-            write!(text, "\0{byte:02x}").expect("write to string");
+// CPython 3.13, Lib/os.py: def fsencode(filename)
+pub fn fsencode(text: &str) -> Result<OsString, &'static str> {
+    fsencode_with_message(text).map_err(|(code, _)| code)
+}
+
+// CPython 3.13, Lib/os.py: def fsencode(filename)
+pub fn fsencode_with_message(text: &str) -> Result<OsString, (&'static str, String)> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut points = text::codepoints(text).enumerate();
+    while let Some((start, code)) = points.next() {
+        if (0xdc80..=0xdcff).contains(&code) {
+            bytes.push(code as u8);
+        } else if let Some(c) = char::from_u32(code) {
+            bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        } else {
+            return Err(text::encode_error(start, code, points.map(|(_, c)| c)));
         }
     }
-    text
+    Ok(OsString::from_vec(bytes))
 }
 
 // CPython 3.13, Lib/os.py: def fsdecode(filename)
-fn surrogate_byte(text: &str) -> bool {
-    matches!(text.as_bytes(), [b'8'..=b'9' | b'a'..=b'f', low, ..] if low.is_ascii_hexdigit())
+pub fn fsdecode(name: &OsStr) -> String {
+    let mut s = String::new();
+    for chunk in name.as_bytes().utf8_chunks() {
+        s.push_str(&text::from_utf8(chunk.valid()));
+        for &b in chunk.invalid() {
+            text::push(&mut s, 0xdc00 + u32::from(b));
+        }
+    }
+    s
 }
 
 // CPython 3.13, Lib/os.py: def fsdecode(filename)
 pub(crate) fn fs_text(text: &str, replacement: Option<char>) -> String {
-    let mut parts = text.split('\0');
-    let mut result = parts.next().expect("prefix").to_string();
-    for part in parts {
-        if !surrogate_byte(part) {
-            result.push('\0');
-            result.push_str(part);
-        } else if let Some(c) = replacement {
+    let mut result = String::new();
+    for code in text::codepoints(text) {
+        if let Some(c) = char::from_u32(code).or(replacement) {
             result.push(c);
-            result.push_str(&part[2..]);
         } else {
-            result.push_str("\\udc");
-            result.push_str(part);
+            result.push_str(&format!("\\u{code:04x}"));
         }
     }
     result
 }
 
 // CPython 3.13, Objects/unicodeobject.c: static PyObject *unicode_repr(PyObject *unicode)
-pub(crate) fn fs_repr(text: &str) -> String {
-    quoted(text, true)
-}
-
-// CPython 3.13, Objects/unicodeobject.c: static PyObject *unicode_repr(PyObject *unicode)
 pub fn repr(text: &str) -> String {
-    quoted(text, false)
-}
-
-// CPython 3.13, Objects/unicodeobject.c: static PyObject *unicode_repr(PyObject *unicode)
-fn quoted(text: &str, surrogateescape: bool) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {
         '\''
     };
     let mut out = String::from(quote);
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
+    for code in text::codepoints(text) {
+        let Some(c) = char::from_u32(code) else {
+            out.push_str(&format!("\\u{code:04x}"));
+            continue;
+        };
         match c {
-            '\0' if surrogateescape && surrogate_byte(chars.as_str()) => out.push_str("\\udc"),
             '\\' => out.push_str("\\\\"),
             '\t' => out.push_str("\\t"),
             '\n' => out.push_str("\\n"),

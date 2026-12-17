@@ -1,7 +1,7 @@
 use super::{
     age, client, empty_usage, field, finite, host, missing_get, number, read_actives, require_get,
-    run_evidence, string, unambiguous, valid_run_id, valid_stage, ActivityError,
-    CLOCK_SKEW_SECONDS, MAX_AGE, RUN_EVIDENCE_MAX_AGE,
+    run_evidence, string, valid_run_id, valid_stage, ActivityError, CLOCK_SKEW_SECONDS, MAX_AGE,
+    RUN_EVIDENCE_MAX_AGE,
 };
 use crate::inference_stats::type_name;
 use crate::json::Value::{self, Array, Bool, Null, Object};
@@ -26,9 +26,8 @@ pub fn live_rows(
         require_get(observation)?;
     }
     let observed = field(observation, "observedAt");
-    let root = root.to_str().expect("UTF-8 router root");
-    if !unambiguous(root)
-        || string(field(observation, "root")) != Some(root)
+    let root = crate::python_str::fsdecode(root.as_os_str());
+    if string(field(observation, "root")) != Some(root.as_str())
         || !number(observed).is_some_and(|stamp| {
             (-CLOCK_SKEW_SECONDS..=RUN_EVIDENCE_MAX_AGE).contains(&(now - stamp))
         })
@@ -49,14 +48,14 @@ pub fn live_rows(
     };
     let mut indices: HashMap<_, usize> = HashMap::new();
     let mut live: Vec<LiveRow> = Vec::new();
-    for (index, row) in rows.iter().enumerate() {
+    for row in rows {
         require_get(row)?;
         let run_id = field(row, "runId");
         if !run_id.truthy() {
             continue;
         }
         let layout = field(row, "layout");
-        let pair = (identity_key(run_id, index)?, identity_key(layout, index)?);
+        let pair = (identity_key(run_id)?, identity_key(layout)?);
         let mut value = row.clone();
         value.set("_observedAt", observed.clone());
         match indices.entry(pair) {
@@ -75,16 +74,11 @@ pub fn live_rows(
 }
 
 // activity.py: def _live_rows(now)
-pub(super) fn identity_key(
-    value: &Value,
-    index: usize,
-) -> Result<(crate::machine_state::Key<'_>, Option<usize>), ActivityError> {
-    let key = key(value).map_err(|code| ActivityError {
+pub(super) fn identity_key(value: &Value) -> Result<crate::machine_state::Key<'_>, ActivityError> {
+    key(value).map_err(|code| ActivityError {
         code,
         message: format!("unhashable type: '{}'", type_name(value)),
-    })?;
-    let distinct = string(value).is_some_and(|text| !unambiguous(text));
-    Ok((key, distinct.then_some(index)))
+    })
 }
 
 // activity.py: def _observed_live(observed)
@@ -238,4 +232,21 @@ pub fn active_rows(
     };
     rows.sort_by(|a, b| priority(b).partial_cmp(&priority(a)).expect("finite time"));
     Ok((rows, problem, listing))
+}
+
+#[test]
+// activity.py: def _live_rows(now)
+fn observation_matches_surrogateescaped_root() {
+    use crate::json::{loads, Parsed, LOADS};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let raw = r#"{"root":"router-\udcff","observedAt":1,"rows":[{"runId":"r"}]}"#;
+    let Parsed::Value(observation) = loads(raw, LOADS) else {
+        unreachable!();
+    };
+    for (name, count) in [(b"router-\xff", 1), (b"router-\xfe", 0)] {
+        let path = Path::new(OsStr::from_bytes(name));
+        assert_eq!(live_rows(path, &observation, 1.0).unwrap().len(), count);
+    }
 }

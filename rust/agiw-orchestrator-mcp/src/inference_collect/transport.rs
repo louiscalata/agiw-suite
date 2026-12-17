@@ -331,13 +331,14 @@ fn request_text(port: u16, path: &str) -> Probe<String> {
     if path.bytes().any(|b| b <= 32 || b == 127) {
         return Err(ProbeError::new("unavailable"));
     }
-    if let Some((at, c)) = path.char_indices().find(|(_, c)| !c.is_ascii()) {
-        let count = path[at..].chars().take_while(|c| !c.is_ascii()).count();
+    if let Some(at) = path.find(|c: char| !c.is_ascii()) {
+        let mut points = crate::json::text::codepoints(&path[at..]);
+        let code = points.next().expect("non-ASCII character");
+        let count = 1 + points.take_while(|c| *c > 127).count();
         let index = at + 4;
         let which = if count > 1 {
             format!("characters in position {index}-{}", index + count - 1)
         } else {
-            let code = c as u32;
             let escape = match code {
                 0..=255 => format!("\\x{code:02x}"),
                 256..=65535 => format!("\\u{code:04x}"),

@@ -117,10 +117,9 @@ pub fn review_consistency(stages: &Value) -> Value {
             .unwrap_or_default()
             .split(|c: char| isspace(c) || c.is_ascii_control())
             .filter(|word| !word.is_empty())
-            .enumerate()
-            .flat_map(|(index, word)| (index != 0).then_some(' ').into_iter().chain(word.chars()))
-            .take(160)
-            .collect();
+            .collect::<Vec<_>>()
+            .join(" ");
+        let evidence = crate::json::text::take(&evidence, 160);
         return Value::object(vec![
             ("status", status.clone()),
             ("rule", label(field(record, "rule"))),
@@ -203,28 +202,6 @@ pub fn attempt_id(run_id: &str, digest: &Value) -> Value {
     }
 }
 
-// activity.py: def _role_identity_only(backend, role, parent_run_id)
-fn unambiguous(text: &str) -> bool {
-    !text.contains(char::REPLACEMENT_CHARACTER)
-}
-
-// activity.py: def _verified_stage_call(backend, role, parent_run_id, common_candidate)
-fn unambiguous_evidence(value: &Value) -> bool {
-    match value {
-        Value::String(s) => unambiguous(s),
-        Array(items) => items.iter().all(unambiguous_evidence),
-        Value::Object(fields) => fields
-            .iter()
-            .all(|(key, value)| unambiguous(key) && unambiguous_evidence(value)),
-        _ => true,
-    }
-}
-
-// activity.py: def _binding_conflict(value, run_id, digest)
-fn evidence_matches(value: &Value, expected: &Value) -> bool {
-    equal(value, expected) && (std::ptr::eq(value, expected) || unambiguous_evidence(value))
-}
-
 // activity.py: def _binding_conflict(value, run_id, digest)
 pub fn binding_conflict(value: &Value, run_id: &str, digest: &Value) -> bool {
     let attempt = attempt_id(run_id, digest);
@@ -233,13 +210,13 @@ pub fn binding_conflict(value: &Value, run_id: &str, digest: &Value) -> bool {
         .any(|binding| {
             binding
                 .get("parentRunId")
-                .is_some_and(|id| !unambiguous(run_id) || string(id) != Some(run_id))
+                .is_some_and(|id| string(id) != Some(run_id))
                 || binding
                     .get("routerRequestSha256")
-                    .is_some_and(|v| !evidence_matches(v, digest))
+                    .is_some_and(|v| !equal(v, digest))
                 || binding
                     .get("attemptId")
-                    .is_some_and(|v| !evidence_matches(v, &attempt))
+                    .is_some_and(|v| !equal(v, &attempt))
         })
 }
 

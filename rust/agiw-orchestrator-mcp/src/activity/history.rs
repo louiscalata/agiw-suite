@@ -101,7 +101,7 @@ pub fn bounded_history(
     let mut flags = Vec::new();
     for (index, row) in runs.iter().enumerate() {
         require_get(row)?;
-        if sources.insert(identity_key(field(row, "source"), index)?) {
+        if sources.insert(identity_key(field(row, "source"))?) {
             pinned.push(index);
         } else if flags.len() < MAX_FLAGGED_KEPT && flagged(row)? {
             flags.push(index);

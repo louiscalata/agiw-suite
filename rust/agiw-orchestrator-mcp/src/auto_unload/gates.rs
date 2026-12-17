@@ -66,9 +66,6 @@ pub fn source_live(snapshot: &Value, source_id: &str) -> Result<bool, Error> {
     if !matches!(snapshot, Value::Object(_)) {
         return Err(Error::attribute(snapshot));
     }
-    if source_id.contains(char::REPLACEMENT_CHARACTER) {
-        return Ok(false);
-    }
     Ok(array(field(snapshot, "sources")).is_some_and(|sources| {
         sources.iter().any(|source| {
             string(field(source, "id")) == Some(source_id)

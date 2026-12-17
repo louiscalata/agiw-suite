@@ -10,7 +10,7 @@ pub fn decode_cell(value: &Value) -> Value {
         "" | "null" | "none" => Value::Null,
         "true" => Value::Bool(true),
         "false" => Value::Bool(false),
-        _ => json::decode(raw, json::LOADS).unwrap_or_else(|_| value.clone()),
+        _ => json::decode_text(raw, json::LOADS).unwrap_or_else(|_| value.clone()),
     }
 }
 
@@ -91,7 +91,7 @@ fn csv_row(input: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<Vec<S
                 "field larger than field limit (131072)",
             ));
         }
-        field.push(c);
+        json::text::push(&mut field, c.into());
         size += 1;
         start = false;
     }

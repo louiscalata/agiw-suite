@@ -674,7 +674,9 @@ impl Orchestrator {
         arguments: &Value,
     ) -> Result<(String, String, &'static str, String), PoolRefused> {
         let request = match arguments.get("request") {
-            Some(Value::String(text)) if !text.is_empty() && text.chars().count() <= 4000 => {
+            Some(Value::String(text))
+                if !text.is_empty() && json::text::codepoints(text).count() <= 4000 =>
+            {
                 text.clone()
             }
             _ => return Err(PoolRefused("REQUEST_INVALID")),
@@ -711,6 +713,9 @@ impl Orchestrator {
         else {
             return Err(PoolRefused("FREE_POOL_UNAVAILABLE"));
         };
+        let request = json::text::utf8(&request)
+            .map_err(PoolRefused)?
+            .into_owned();
         Ok((request, project, model, script))
     }
 
@@ -747,7 +752,7 @@ impl Orchestrator {
             Some(Value::String(text)) => text.clone(),
             _ => String::new(),
         };
-        let parsed = parse_plan_brief(&output)?;
+        let parsed = parse_plan_brief(&json::text::utf8(&output).map_err(PoolRefused)?)?;
         let field = |key: &str| found.get(key).cloned().unwrap_or(Value::Null);
         Ok(Value::object(vec![
             ("brief", parsed),
@@ -842,13 +847,17 @@ Do not execute anything. Request:\n"
     // agiw-suite, agiw/orchestrator_mcp.py: def queue_task(self, arguments: dict[str, Any]) -> dict[str, Any]
     pub fn queue_task(&self, arguments: &Value) -> Result<Value, PoolRefused> {
         let title = match arguments.get("title") {
-            Some(Value::String(title)) if !title.is_empty() && title.chars().count() <= 120 => {
+            Some(Value::String(title))
+                if !title.is_empty() && json::text::codepoints(title).count() <= 120 =>
+            {
                 title.clone()
             }
             _ => return Err(PoolRefused("TITLE_INVALID")),
         };
         let brief = match arguments.get("brief") {
-            Some(brief @ Value::String(text)) if text.chars().count() <= 20000 => brief.clone(),
+            Some(brief @ Value::String(text)) if json::text::codepoints(text).count() <= 20000 => {
+                brief.clone()
+            }
             Some(brief @ Value::Object(_)) => brief.clone(),
             _ => return Err(PoolRefused("BRIEF_INVALID")),
         };
@@ -931,7 +940,9 @@ Do not execute anything. Request:\n"
     // agiw-suite, agiw/orchestrator_mcp.py: def _safe_result_path(self, identifier: str, suffix: str) -> Path | None
     fn safe_result_path(&self, identifier: &str, suffix: &str) -> Option<PathBuf> {
         let results = self.results();
-        let path = results.join(format!("{identifier}{suffix}"));
+        let mut filename = crate::python_str::fsencode(identifier).ok()?;
+        filename.push(suffix);
+        let path = results.join(filename);
         if path.is_symlink() || !path.is_file() {
             return None;
         }
@@ -960,11 +971,7 @@ Do not execute anything. Request:\n"
                     break;
                 };
                 let mtime = meta.mtime() as f64 + meta.mtime_nsec() as f64 * 1e-9;
-                let stem = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .expect("UTF-8 file stem")
-                    .to_string();
+                let stem = crate::python_str::fsdecode(path.file_stem().expect("file with suffix"));
                 entries.push((mtime, stem));
             }
         }
@@ -1009,7 +1016,10 @@ Do not execute anything. Request:\n"
                 return Ok(Value::object(vec![
                     ("id", Value::String(identifier)),
                     ("status", Value::string("done")),
-                    ("result", Value::String(content)),
+                    (
+                        "result",
+                        Value::String(json::text::from_utf8(&content).into_owned()),
+                    ),
                 ]));
             }
         }
