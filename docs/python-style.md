@@ -107,7 +107,7 @@ A `# noqa: CODE` always carries a reason: `# noqa: BLE001 - thread boundary, log
 | complexity | 15 |
 | Python scope | `*.py` only; Python blocks in Markdown are excluded |
 | excluded trees | `vendor/` (pinned Nisi bundle), `android/`, `jaryo/`, `web/`; build, generated and evidence copies are excluded as recorded in `pyproject.toml`. Windows Python is included. |
-| per-file baseline | Existing findings are listed by exact file and rule in `pyproject.toml`; a shared legend explains the deferrals. New files are checked. Removing an existing finding removes that rule from the file's baseline. |
+| per-file baseline | Existing findings are listed by exact file and rule in `pyproject.toml`. New files are checked. Removing an existing finding removes that rule from the file's baseline. |
 | change discipline | Review lint fixes and refactors for behavior and Python 3.9 compatibility; formatting alone does not establish either. |
 | checks | `ruff check .` and `ruff format --check --diff .`; CI installs `ruff==0.17.4`. Existing root, Windows and CLI unittest suites remain the behaviour checks. |
 

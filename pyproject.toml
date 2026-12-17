@@ -96,25 +96,9 @@ max-complexity = 15
 # Exact-file baseline for existing findings after Ruff formatting; never a blanket test ignore.
 # Review each cleanup for behavior and Python 3.9 compatibility.
 # Remove a rule from its file when that finding is repaired. New files receive all selected rules.
-# B007: Renaming an unused loop variable changes code; defer it to a reviewed cleanup.
-# B017: Narrowing an existing assertRaises(Exception) changes test behaviour; review the expected failure separately.
-# B023: Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# BLE001: Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901: Splitting an existing complex function changes code structure and needs its own behaviour review.
-# E402: Review module execution order before moving imports.
-# E731: Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
-# I001: Import sorting changes AST and may change module execution order; defer it to a reviewed import cleanup.
-# N801: Review API compatibility before renaming classes.
-# N802: Review callable APIs and references before renaming functions or methods.
-# N803: Renaming an existing argument can change keyword-call compatibility; review callers separately.
-# N805: Review the method contract and introspected signature before renaming its arguments.
-# N811: Renaming an existing imported alias changes references and may affect the module API; review it separately.
-# N815: Renaming an existing mixed-case attribute changes references or mirrored external names; review the interface separately.
-# N818: Renaming an existing exception class changes its name and references; review exception API compatibility separately.
-# T201: Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
-# UP031: Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
-# UP032: Changing format() calls to f-strings rewrites expressions and evaluation; review the codemod separately.
-# UP045: Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
+# Review boundary catches, test exception expectations, CLI output, import order and closure captures before changing them.
+# Preserve public names, keyword-call compatibility and mirrored external attributes when fixing naming findings.
+# Annotation changes must retain Python 3.9 support.
 [tool.ruff.lint.per-file-ignores]
 
 "activity.py" = ["BLE001", "C901", "E731", "N818"]
