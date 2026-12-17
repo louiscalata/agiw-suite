@@ -514,6 +514,43 @@ fn screening_answers() {
 }
 
 #[test]
+// eci_fast_check_adapter.py: def prompt_for(row, benchmark, demonstrations=())
+fn demonstration_values() {
+    let mut cases = Cases::default();
+    let (mut rng, count) = fuzz();
+    let row = Value::object(vec![("question", s("Test"))]);
+    let fixed = [
+        (num(42), s("A")),
+        (s("{answer}?"), num(42)),
+        (Null, Bool(true)),
+        (
+            Array(vec![s("a'b"), Bool(false)]),
+            Value::object(vec![("n", Float(-0.0))]),
+        ),
+    ];
+    let random = (0..count).map(|_| {
+        let text = Text(soup(&mut rng, 6));
+        let number = num(rng.below(1000));
+        (
+            Array(vec![text, number.clone()]),
+            Value::object(vec![("answer", number)]),
+        )
+    });
+    for (question, answer) in fixed.into_iter().chain(random) {
+        let demos = Array(vec![Value::object(vec![
+            ("question", question),
+            ("answer", answer),
+        ])]);
+        cases.add(
+            "prompt_for",
+            &[&row, &s("gsm8k"), &demos],
+            prompt_for(&row, "gsm8k", &demos).map(Text),
+        );
+    }
+    cases.verify();
+}
+
+#[test]
 // eci_fast_check_adapter.py: def demonstrations_for(datasets)
 fn demonstration_prompts() {
     let mut cases = Cases::default();

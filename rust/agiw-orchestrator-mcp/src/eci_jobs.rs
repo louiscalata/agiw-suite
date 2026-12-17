@@ -145,7 +145,7 @@ pub fn valid_path(path: &Path) -> bool {
 
 #[derive(Clone)]
 pub struct Policy {
-    pub gate: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub gate: Arc<dyn Fn() -> Result<bool, JobError> + Send + Sync>,
     pub allowed_targets: BTreeSet<String>,
     pub max_wall_budget_s: Value,
     pub default_wall_budget_s: Value,
@@ -155,7 +155,7 @@ impl Default for Policy {
     // eci_jobs.py: def __init__(self, gate=_closed, allowed_targets=(), max_wall_budget_s=None, default_wall_budget_s=None)
     fn default() -> Self {
         Self {
-            gate: Arc::new(closed),
+            gate: Arc::new(|| Ok(closed())),
             allowed_targets: BTreeSet::new(),
             max_wall_budget_s: Null,
             default_wall_budget_s: Null,
@@ -229,7 +229,7 @@ impl Policy {
 
     // eci_jobs.py: def gate_open(self)
     pub fn gate_open(&self) -> bool {
-        (self.gate)()
+        (self.gate)().unwrap_or(false)
     }
 }
 

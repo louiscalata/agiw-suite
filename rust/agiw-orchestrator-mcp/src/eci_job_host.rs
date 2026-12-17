@@ -246,9 +246,7 @@ fn configured_routes(
     let targets = registry_targets(registry.unwrap_or_else(|| Arc::new(registry::load_config)));
     let options = EngineOptions {
         policy,
-        targets: Some(Arc::new(move || {
-            targets().unwrap_or_else(|_| Value::Array(Vec::new()))
-        })),
+        targets: Some(Arc::new(targets)),
         sample_sets: at(config, "sample_sets").clone(),
         runner: Some(Arc::new(adapter_runner)),
         sink: Some(Arc::new(move |record| {

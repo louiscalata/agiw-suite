@@ -8,7 +8,7 @@ pub type Sink = dyn Fn(&Value) -> Result<(), ()> + Send + Sync;
 
 pub struct EngineOptions {
     pub policy: Policy,
-    pub targets: Option<Arc<dyn Fn() -> Value + Send + Sync>>,
+    pub targets: Option<Arc<dyn Fn() -> Result<Value, JobError> + Send + Sync>>,
     pub sample_sets: Value,
     pub runner: Option<Arc<Runner>>,
     pub sink: Option<Arc<Sink>>,
@@ -345,17 +345,17 @@ impl Engine {
     // eci_jobs.py: def status(self)
     pub fn status(&self) -> Value {
         let state = self.lock();
-        let (state, open) = if state.snapshot.problem.is_none() {
-            self.callback(state, || self.options.policy.gate_open())
-        } else {
-            (state, false)
-        };
-        listing(
+        let mut status = listing(
             &state.snapshot,
             state.progress.as_ref(),
             Some(state.owner.is_some()),
-            open,
-        )
+        );
+        if state.snapshot.problem.is_none()
+            && self.callback(state, || self.options.policy.gate_open()).1
+        {
+            status.set("gate", s("open"));
+        }
+        status
     }
 
     // eci_jobs.py: def job(self, job_id)
@@ -532,7 +532,7 @@ impl Engine {
 
     // eci_jobs.py: def _lane(self, request)
     fn lane(&self, request: &Value) -> Option<Value> {
-        let Array(lanes) = (self.options.targets.as_ref()?)() else {
+        let Array(lanes) = (self.options.targets.as_ref()?)().ok()? else {
             return None;
         };
         let mut matches = lanes

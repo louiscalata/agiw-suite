@@ -104,7 +104,8 @@ fn line(reader: &mut impl BufRead, kind: &str) -> AdapterResult<Vec<u8>> {
 
 // eci_fast_check_adapter.py: def request(self, method, path, payload=None, *, optional=False, array=False)
 fn headers(reader: &mut impl BufRead) -> AdapterResult<(i128, Vec<(String, String)>)> {
-    loop {
+    const MAX_INTERIM_RESPONSES: usize = 100;
+    for _ in 0..MAX_INTERIM_RESPONSES {
         let raw = line(reader, "status line")?;
         if raw.is_empty() {
             return Err(AdapterError::new(
@@ -139,6 +140,10 @@ fn headers(reader: &mut impl BufRead) -> AdapterResult<(i128, Vec<(String, Strin
             return Ok((status, parse_headers(&lines)));
         }
     }
+    Err(AdapterError::new(
+        "HTTPException",
+        format!("got more than {MAX_INTERIM_RESPONSES} interim responses"),
+    ))
 }
 
 // eci_fast_check_adapter.py: def request(self, method, path, payload=None, *, optional=False, array=False)

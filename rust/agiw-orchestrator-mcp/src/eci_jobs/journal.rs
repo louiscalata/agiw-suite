@@ -243,6 +243,73 @@ pub fn read_journal(path: &Path) -> Result<Vec<u8>, &'static str> {
     Ok(raw)
 }
 
+// eci_jobs.py: def _view(job, progress=None) using dict(progress)
+fn wrong_pair_length(index: usize, length: usize) -> ! {
+    panic!("ValueError: dictionary update sequence element #{index} has length {length}; 2 is required")
+}
+
+// eci_jobs.py: def _view(job, progress=None) using dict(progress)
+fn progress_pair(index: usize, item: &Value) -> (Value, Value) {
+    match item {
+        Array(items) => match items.as_slice() {
+            [key, value] => (key.clone(), value.clone()),
+            _ => wrong_pair_length(index, items.len()),
+        },
+        Value::Object(entries) => match entries.as_slice() {
+            [(key, _), (value, _)] => (s(key), s(value)),
+            _ => wrong_pair_length(index, entries.len()),
+        },
+        Value::String(text) => {
+            let mut chars = text.chars();
+            match (chars.next(), chars.next(), chars.next()) {
+                (Some(key), Some(value), None) => (s(&key.to_string()), s(&value.to_string())),
+                _ => wrong_pair_length(index, text.chars().count()),
+            }
+        }
+        _ => panic!(
+            "TypeError: cannot convert dictionary update sequence element #{index} to a sequence"
+        ),
+    }
+}
+
+// eci_jobs.py: def _view(job, progress=None) using dict(progress)
+fn progress_dict(progress: &Value) -> Value {
+    use crate::inference_stats::type_name;
+    let items = match progress {
+        Value::Object(_) => return progress.clone(),
+        Array(items) => items,
+        Value::String(_) => wrong_pair_length(0, 1),
+        _ => panic!(
+            "TypeError: '{}' object is not iterable",
+            type_name(progress)
+        ),
+    };
+    let mut entries: Vec<(Value, Value)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let (key, value) = progress_pair(index, item);
+        if matches!(key, Array(_) | Value::Object(_)) {
+            panic!("TypeError: unhashable type: '{}'", type_name(&key));
+        }
+        if let Some((_, previous)) = entries
+            .iter_mut()
+            .find(|(k, _)| crate::fleet_state::equal(k, &key))
+        {
+            *previous = value;
+        } else {
+            entries.push((key, value));
+        }
+    }
+    let mut result = Value::Object(Vec::new());
+    for (key, value) in entries {
+        let name = match key {
+            Value::String(name) => name,
+            _ => json::dumps(&key, json::DUMPS_COMPACT),
+        };
+        result.set(&name, value);
+    }
+    result
+}
+
 // eci_jobs.py: def _view(job, progress=None)
 pub fn view(job: &Value, progress: Option<&Value>) -> Value {
     let mut out=subset(job,"job_id state attempt request submitted_at updated_at started_at ended_at cancel_requested reason result");
@@ -251,8 +318,7 @@ pub fn view(job: &Value, progress: Option<&Value>) -> Value {
         "progress",
         progress
             .filter(|p| p.truthy() && state == "running")
-            .cloned()
-            .unwrap_or(Null),
+            .map_or(Null, progress_dict),
     );
     out.set(
         "resumable",
@@ -262,12 +328,7 @@ pub fn view(job: &Value, progress: Option<&Value>) -> Value {
 }
 
 // eci_jobs.py: def read_status(state_dir)
-pub(super) fn listing(
-    snapshot: &Replay,
-    progress: Option<&Value>,
-    owner: Option<bool>,
-    open: bool,
-) -> Value {
+pub(super) fn listing(snapshot: &Replay, progress: Option<&Value>, owner: Option<bool>) -> Value {
     let mut result = Value::object(vec![
         (
             "status",
@@ -281,7 +342,7 @@ pub(super) fn listing(
     ]);
     if let Some(owner) = owner {
         result.set("owner", Bool(owner));
-        result.set("gate", s(if open { "open" } else { "closed" }));
+        result.set("gate", s("closed"));
     }
     let jobs: Vec<_> = pairs(&snapshot.jobs)
         .iter()
@@ -306,5 +367,5 @@ pub fn read_status(state_dir: &Path) -> Value {
             ..Replay::default()
         },
     };
-    listing(&snapshot, None, None, false)
+    listing(&snapshot, None, None)
 }

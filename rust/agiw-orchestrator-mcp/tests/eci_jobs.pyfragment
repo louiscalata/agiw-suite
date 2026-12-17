@@ -155,20 +155,48 @@ def sink(case):
 
 def admission(case):
     lane, allowed, opened, configured, planned = case
+    def callback(value):
+        if value is None:
+            raise RuntimeError("fixture unavailable")
+        return value
     with TemporaryDirectory() as temp:
-        rule = j.Policy(lambda: opened, allowed, "600", "60")
+        rule = j.Policy(lambda: callback(opened), allowed, "600", "60")
         runner = (lambda *args: None) if configured else None
-        engine = j.Engine(temp, policy=rule, targets=lambda: lane, sample_sets={"screening":[Path(temp)/"a"]},
+        engine = j.Engine(temp, policy=rule, targets=lambda: callback(lane), sample_sets={"screening":[Path(temp)/"a"]},
                           runner=runner,sink=runner,plan_size=lambda *args: planned,now=now)
         try:
             preview = engine.preview(request())
             review = dict(reviewed=True,review_sha256=preview["review_sha256"])
-            return [preview, caught(engine.submit,request(),review)]
+            return [preview, caught(engine.submit,request(),review), engine.status()]
+        finally:
+            engine.close()
+
+def reentrant(action):
+    with TemporaryDirectory() as temp:
+        rule = policy()
+        engine = j.Engine(temp, policy=rule, targets=targets, sample_sets={"screening":[Path(temp)/"a"]},
+                          runner=lambda *args: None, sink=lambda *args: None, now=now, plan_size=lambda *args: 4)
+        try:
+            preview = engine.preview(request())
+            engine.submit(request(), dict(reviewed=True, review_sha256=preview["review_sha256"]))
+            def gate():
+                if action == "cancel":
+                    engine.cancel(preview["job_id"])
+                else:
+                    engine.close()
+                return True
+            rule.gate = gate
+            return [engine.status(), engine.status()]
         finally:
             engine.close()
 
 def check(case):
     name, args = case
+    if name == "view":
+        try:
+            return j._view(*args)
+        except (TypeError, ValueError) as error:
+            return f"{type(error).__name__}: {error}"
     if name == "record":
         return record_for(NORMAL, **args)
     if name == "trace":
