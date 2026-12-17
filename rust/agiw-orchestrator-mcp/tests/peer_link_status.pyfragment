@@ -1,3 +1,5 @@
+import builtins
+import gzip
 import io
 import json
 import os
@@ -9,6 +11,15 @@ sys.path.insert(0, sys.argv[1])
 import peer_link as p
 
 root = Path(sys.argv[2])
+
+class InventoryOffline(OSError):
+    pass
+
+errors = {name.upper(): cls for name, cls in vars(builtins).items()
+          if isinstance(cls, type) and issubclass(cls, Exception)}
+for cls in (p.LooseSecret, p.socket.gaierror, p.socket.herror, p.http.client.RemoteDisconnected,
+            io.UnsupportedOperation, gzip.BadGzipFile, InventoryOffline):
+    errors[cls.__name__.upper()] = cls
 
 def probe(op, args):
     if op == "linux_status_file":
@@ -23,13 +34,13 @@ def probe(op, args):
         with patch.object(p.time, "time", return_value=now), patch.object(p.socket, "gethostname", return_value="Fixture.invalid"):
             return getattr(p, op)(root / name)()
     if op == "lmstudio_status":
-        kind, name, now, first, second = args
+        kind, name, now, first, second, code = args
         def get(path, timeout):
             assert timeout == 2
             calls.append(path)
             reply = {"/api/v0/models": first, "/v1/models": second}[path]
             if reply is None:
-                raise OSError("offline")
+                raise errors[code]("offline")
             return io.BytesIO(reply.encode())
         with patch.object(p.time, "time", return_value=now), patch.object(p.socket, "gethostname", return_value=name), patch.object(p.urllib.request, "urlopen", side_effect=get):
             return p.lmstudio_status("", kind)()

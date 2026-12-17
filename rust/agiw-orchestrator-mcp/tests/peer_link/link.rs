@@ -7,6 +7,7 @@ use agiw_orchestrator_mcp::{
         Error, Options, PeerLink,
     },
 };
+use std::io::{self, BufReader, Read};
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -221,9 +222,66 @@ fn pairing_retries_revocation_and_discovery() {
     }
 }
 
+// peer_link.py: def on_start(self, body)
+fn unhashable_invite(method: &str, invite: Value, message: &str) {
+    let temp = Temp::new();
+    let link = PeerLink::new(options(&temp.0, 1, &Arc::new(AtomicU64::new(0)))).expect("fixture");
+    let body = Value::object(vec![("invite", invite)]);
+    let case = Array(vec![Value::string(method), body.clone()]);
+    assert_eq!(
+        oracle(
+            include_str!("../peer_link_link.pyfragment"),
+            &[case],
+            &temp.0
+        ),
+        vec![Array(vec![
+            Value::string("TYPEERROR"),
+            Value::string(message)
+        ])]
+    );
+    match method {
+        "on_start" => link.on_start(&body),
+        "on_finish" => link.on_finish(&body),
+        _ => unreachable!(),
+    };
+}
+
+#[test]
+#[should_panic(expected = "TypeError: unhashable type: 'list'")]
+// peer_link.py: def on_start(self, body)
+fn start_with_list_invite() {
+    unhashable_invite("on_start", Array(vec![]), "unhashable type: 'list'");
+}
+
+#[test]
+#[should_panic(expected = "TypeError: unhashable type: 'dict'")]
+// peer_link.py: def on_start(self, body)
+fn start_with_dict_invite() {
+    unhashable_invite("on_start", Value::object(vec![]), "unhashable type: 'dict'");
+}
+
+#[test]
+#[should_panic(expected = "TypeError: unhashable type: 'list'")]
+// peer_link.py: def on_finish(self, body)
+fn finish_with_list_invite() {
+    unhashable_invite("on_finish", Array(vec![]), "unhashable type: 'list'");
+}
+
+#[test]
+#[should_panic(expected = "TypeError: unhashable type: 'dict'")]
+// peer_link.py: def on_finish(self, body)
+fn finish_with_dict_invite() {
+    unhashable_invite(
+        "on_finish",
+        Value::object(vec![]),
+        "unhashable type: 'dict'",
+    );
+}
+
 // peer_link.py: def start(self)
-fn lifecycle(root: &Path) -> Result<Value, Error> {
+fn lifecycle(root: &Path, bind: &str) -> Result<Value, Error> {
     let mut opts = options(root, 1, &Arc::new(AtomicU64::new(0)));
+    opts.bind = bind.into();
     opts.status_port = 0;
     opts.beacon_port = 0;
     let running = PeerLink::new(opts)?.start()?;
@@ -248,30 +306,46 @@ fn lifecycle(root: &Path) -> Result<Value, Error> {
 #[test]
 // peer_link.py: def stop(self)
 fn lifecycle_and_loopback_control() {
-    let temp = Temp::new();
-    let result = outcome(lifecycle(&temp.0));
-    let reference = oracle(
-        include_str!("../peer_link_lifecycle.pyfragment"),
-        &[Null],
-        &temp.0,
-    );
-    assert_eq!(
-        json::dumps(&result, json::DUMPS_COMPACT_SORTED),
-        json::dumps(&reference[0], json::DUMPS_COMPACT_SORTED)
-    );
-    if let Array(values) = result {
-        assert!(
-            values[0] == Value::string("ok") || values[0] == Value::string("PERMISSIONERROR"),
-            "unexpected startup failure {values:?}"
+    let invalid = format!("{}invalid", ("a".repeat(63) + ".").repeat(4));
+    for bind in [ADDRESS, "localhost", &invalid] {
+        let temp = Temp::new();
+        let result = outcome(lifecycle(&temp.0, bind));
+        let reference = oracle(
+            include_str!("../peer_link_lifecycle.pyfragment"),
+            &[Value::string(bind)],
+            &temp.0,
         );
+        assert_eq!(
+            json::dumps(&result, json::DUMPS_COMPACT_SORTED),
+            json::dumps(&reference[0], json::DUMPS_COMPACT_SORTED),
+            "{bind}"
+        );
+        let Array(values) = result else {
+            unreachable!()
+        };
+        if bind == invalid {
+            assert_eq!(values[0], Value::string("GAIERROR"));
+        } else {
+            assert!(
+                values[0] == Value::string("ok") || values[0] == Value::string("PERMISSIONERROR"),
+                "unexpected startup failure {values:?}"
+            );
+        }
+    }
+}
+
+struct OpenClient;
+
+impl Read for OpenClient {
+    // peer_link.py: def process_request_thread(self, request, client_address)
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::TimedOut.into())
     }
 }
 
 #[test]
 // peer_link.py: def process_request_thread(self, request, client_address)
 fn raw_request_response_bytes() {
-    let temp = Temp::new();
-    let link = PeerLink::new(options(&temp.0, 1, &Arc::new(AtomicU64::new(0)))).expect("fixture");
     let mut cases = Vec::new();
     for method in ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"] {
         for path in [
@@ -290,9 +364,51 @@ fn raw_request_response_bytes() {
     }
     cases.push(Value::string("GET / HTTP/0.9\r\n\r\n"));
     cases.push(Value::string("GET /\r\n\r\n"));
+    cases.push(Value::string("GET /\r\n"));
+    check_requests(&cases);
+}
+
+#[test]
+// CPython 3.13, Lib/http/server.py: def send_error(self, code, message=None, explain=None)
+fn raw_method_errors() {
+    let mut cases = Vec::new();
+    for method in ["TRACE", "PATCH", "UNKNOWN", "A<&>'", "ÉCHO"] {
+        cases.push(Value::String(format!("{method} / HTTP/1.1\r\n\r\n")));
+    }
+    check_requests(&cases);
+}
+
+const TRUSTED: &str = "00000000-0000-4000-8000-000000000002";
+
+#[test]
+// peer_link.py: def _status(self)
+fn raw_status_signatures() {
+    let mut cases = Vec::new();
+    let nonce = "1".repeat(32);
+    for (peer, ts, challenge, sig) in [
+        (TRUSTED, "1700000000.125", nonce.as_str(), "é"),
+        (TRUSTED, "1700000000.125", nonce.as_str(), "wrong"),
+        ("unknown", "1700000000.125", nonce.as_str(), "é"),
+        (TRUSTED, "1", nonce.as_str(), "é"),
+        (TRUSTED, "1700000000.125", "short", "é"),
+    ] {
+        cases.push(Value::String(format!(
+            "GET /agiw-peer/v2/status HTTP/1.1\r\nX-Agiw-Node: {peer}\r\nX-Agiw-Ts: {ts}\r\nX-Agiw-Nonce: {challenge}\r\nX-Agiw-Sig: {sig}\r\n\r\n"
+        )));
+    }
+    check_requests(&cases);
+}
+
+// peer_link.py: def process_request_thread(self, request, client_address)
+fn check_requests(cases: &[Value]) {
+    let temp = Temp::new();
+    let link = PeerLink::new(options(&temp.0, 1, &Arc::new(AtomicU64::new(0)))).expect("fixture");
+    link.store
+        .pin(TRUSTED, "two", "windows", &[0; 32])
+        .expect("fixture");
     let expected = oracle(
         include_str!("../peer_link_stream.pyfragment"),
-        &cases,
+        cases,
         &temp.0,
     );
     for (request, response) in cases.iter().zip(expected) {
@@ -300,10 +416,14 @@ fn raw_request_response_bytes() {
             unreachable!()
         };
         let mut raw = Vec::new();
-        p::process_request_thread(&link, data.as_bytes(), &mut raw, ADDRESS)
-            .expect("in-memory request");
+        let bytes: Vec<_> = data
+            .chars()
+            .map(|c| u8::try_from(c).expect("Latin-1"))
+            .collect();
+        let reader = BufReader::new(bytes.as_slice().chain(OpenClient));
+        p::process_request_thread(&link, reader, &mut raw, ADDRESS).expect("in-memory request");
         assert_eq!(
-            Value::String(String::from_utf8(raw).expect("ASCII")),
+            Value::String(raw.into_iter().map(char::from).collect()),
             response,
             "{data}"
         );

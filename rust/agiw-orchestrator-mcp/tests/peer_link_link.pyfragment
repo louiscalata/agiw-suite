@@ -22,6 +22,8 @@ def setup(root, number, host, name):
 
 def play(root, mode, events):
     a,b = setup(root,1,"mac","one"),setup(root,2,"windows","two")
+    if mode in ("on_start", "on_finish"):
+        return call(getattr(a, mode), events)
     result = []
     finishes = []
     address = "127.0.0.1"

@@ -47,6 +47,17 @@ impl Cases {
 
     // peer_link.py: def lmstudio_status(base, host)
     fn inventory(&mut self, first: Option<&str>, second: Option<&str>, now: f64) {
+        self.inventory_with_error(first, second, now, Error::new("OSERROR", "offline"));
+    }
+
+    // peer_link.py: def lmstudio_status(base, host)
+    fn inventory_with_error(
+        &mut self,
+        first: Option<&str>,
+        second: Option<&str>,
+        now: f64,
+        error: Error,
+    ) {
         let mut calls = Vec::new();
         let result = lmstudio_status(
             "mac",
@@ -60,7 +71,7 @@ impl Cases {
                     _ => panic!("unexpected inventory path"),
                 };
                 raw.map(|body| body.as_bytes().to_vec())
-                    .ok_or_else(|| Error::new("OSERROR", "offline"))
+                    .ok_or_else(|| error.clone())
             },
         );
         self.inputs.push(Array(vec![
@@ -70,6 +81,7 @@ impl Cases {
             Float(now),
             first.map_or(Null, Value::string),
             second.map_or(Null, Value::string),
+            Value::string(error.code),
         ]));
         self.expected
             .push(Array(vec![outcome(result), Array(calls)]));
@@ -362,6 +374,39 @@ fn injected_inventory() {
         (None, Some(large.as_str())),
     ] {
         cases.inventory(primary, next, 0.);
+    }
+    for code in [
+        "BLOCKINGIOERROR",
+        "BROKENPIPEERROR",
+        "CHILDPROCESSERROR",
+        "CONNECTIONERROR",
+        "CONNECTIONABORTEDERROR",
+        "CONNECTIONREFUSEDERROR",
+        "CONNECTIONRESETERROR",
+        "FILEEXISTSERROR",
+        "FILENOTFOUNDERROR",
+        "INTERRUPTEDERROR",
+        "ISADIRECTORYERROR",
+        "NOTADIRECTORYERROR",
+        "PERMISSIONERROR",
+        "PROCESSLOOKUPERROR",
+        "TIMEOUTERROR",
+        "LOOSESECRET",
+        "GAIERROR",
+        "HERROR",
+        "REMOTEDISCONNECTED",
+        "UNSUPPORTEDOPERATION",
+        "BADGZIPFILE",
+    ] {
+        let error = Error::new(code, "offline");
+        cases.inventory_with_error(None, Some(second), 0., error.clone());
+        cases.inventory_with_error(None, None, 0., error);
+    }
+    let custom = Error::os_error("INVENTORYOFFLINE", "offline");
+    cases.inventory_with_error(None, Some(second), 0., custom.clone());
+    cases.inventory_with_error(None, None, 0., custom);
+    for code in ["RUNTIMEERROR", "VALUEERROR"] {
+        cases.inventory_with_error(None, Some(second), 0., Error::new(code, "offline"));
     }
     for _ in 0..count {
         let id = if rng.below(3) == 0 {
