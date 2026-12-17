@@ -137,13 +137,16 @@ macro_rules! run_oracle {
             input.push_str(&json::dumps(case, json::DUMPS_COMPACT));
             input.push('\n');
         }
-        child
-            .stdin
-            .take()
-            .expect("oracle stdin")
-            .write_all(input.as_bytes())
-            .expect("feed oracle");
-        let output = child.wait_with_output().expect("oracle output");
+        let mut stdin = child.stdin.take().expect("oracle stdin");
+        let output = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || stdin.write_all(input.as_bytes()));
+            let output = child.wait_with_output();
+            writer
+                .join()
+                .expect("oracle writer panicked")
+                .expect("feed oracle");
+            output.expect("oracle output")
+        });
         assert!(
             output.status.success(),
             "oracle failed: {}",

@@ -2,7 +2,7 @@
 name = "agiw-orchestrator-mcp"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 publish = false
 license = "Apache-2.0"
 
@@ -14,7 +14,12 @@ path = "src/lib.rs"
 name = "agiw-orchestrator"
 path = "src/main.rs"
 
+[[bin]]
+name = "mem-guard"
+path = "src/mem_guard_main.rs"
+
 [dependencies]
+agiw-posix-sys = { path = "../agiw-posix-sys" }
 
 [lints.rust]
 warnings = "deny"

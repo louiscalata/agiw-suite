@@ -33,16 +33,66 @@ pub fn isprintable(c: char) -> bool {
     in_ranges(&PRINTABLE_RANGES, c)
 }
 
+// CPython 3.13, Lib/os.py: def fsdecode(filename)
+pub fn fsdecode(value: &std::ffi::OsStr) -> String {
+    use std::fmt::Write;
+    use std::os::unix::ffi::OsStrExt;
+    let mut text = String::with_capacity(value.len());
+    for chunk in value.as_bytes().utf8_chunks() {
+        text.push_str(chunk.valid());
+        for byte in chunk.invalid() {
+            write!(text, "\0{byte:02x}").expect("write to string");
+        }
+    }
+    text
+}
+
+// CPython 3.13, Lib/os.py: def fsdecode(filename)
+fn surrogate_byte(text: &str) -> bool {
+    matches!(text.as_bytes(), [b'8'..=b'9' | b'a'..=b'f', low, ..] if low.is_ascii_hexdigit())
+}
+
+// CPython 3.13, Lib/os.py: def fsdecode(filename)
+pub(crate) fn fs_text(text: &str, replacement: Option<char>) -> String {
+    let mut parts = text.split('\0');
+    let mut result = parts.next().expect("prefix").to_string();
+    for part in parts {
+        if !surrogate_byte(part) {
+            result.push('\0');
+            result.push_str(part);
+        } else if let Some(c) = replacement {
+            result.push(c);
+            result.push_str(&part[2..]);
+        } else {
+            result.push_str("\\udc");
+            result.push_str(part);
+        }
+    }
+    result
+}
+
+// CPython 3.13, Objects/unicodeobject.c: static PyObject *unicode_repr(PyObject *unicode)
+pub(crate) fn fs_repr(text: &str) -> String {
+    quoted(text, true)
+}
+
 // CPython 3.13, Objects/unicodeobject.c: static PyObject *unicode_repr(PyObject *unicode)
 pub fn repr(text: &str) -> String {
+    quoted(text, false)
+}
+
+// CPython 3.13, Objects/unicodeobject.c: static PyObject *unicode_repr(PyObject *unicode)
+fn quoted(text: &str, surrogateescape: bool) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {
         '\''
     };
     let mut out = String::from(quote);
-    for c in text.chars() {
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
         match c {
+            '\0' if surrogateescape && surrogate_byte(chars.as_str()) => out.push_str("\\udc"),
             '\\' => out.push_str("\\\\"),
             '\t' => out.push_str("\\t"),
             '\n' => out.push_str("\\n"),
@@ -152,12 +202,61 @@ pub fn int_digits(text: &str) -> Option<(bool, String)> {
 // CPython 3.13, Objects/longobject.c: PyObject *PyLong_FromUnicodeObject(PyObject *u, int base) saturated to i128
 pub fn int_from_str(text: &str) -> Option<i128> {
     let (negative, digits) = int_digits(text)?;
-    let value = digits.bytes().fold(0i128, |value, digit| {
+    let sign = if negative { -1 } else { 1 };
+    Some(digits.bytes().fold(0i128, |value, digit| {
         value
             .saturating_mul(10)
-            .saturating_add(i128::from(digit - b'0'))
-    });
-    Some(if negative { -value } else { value })
+            .saturating_add(sign * i128::from(digit - b'0'))
+    }))
+}
+
+// CPython 3.13, Objects/unicodeobject.c: PyObject *_PyUnicode_TransformDecimalAndSpaceToASCII(PyObject *unicode)
+fn transform_decimal_and_space_to_ascii(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            _ if c.is_ascii() => c,
+            _ if isspace(c) => ' ',
+            _ => decimal_value(c).map_or('?', |digit| char::from(b'0' + digit as u8)),
+        })
+        .collect()
+}
+
+// CPython 3.13, Python/pystrtod.c: const char *_Py_string_to_number_with_underscores(const char *s, Py_ssize_t orig_len, const char *what, PyObject *obj, void *arg, PyObject *(*innerfunc)(const char *, Py_ssize_t, void *))
+fn remove_underscores(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut prev = '\0';
+    for c in text.chars() {
+        if c == '_' {
+            if !prev.is_ascii_digit() {
+                return None;
+            }
+        } else {
+            out.push(c);
+            if prev == '_' && !c.is_ascii_digit() {
+                return None;
+            }
+        }
+        prev = c;
+    }
+    (prev != '_').then_some(out)
+}
+
+// CPython 3.13, Objects/floatobject.c: PyObject *PyFloat_FromString(PyObject *v)
+pub fn float_from_str(text: &str) -> Option<f64> {
+    if text.contains('\0') {
+        return None;
+    }
+    let ascii = transform_decimal_and_space_to_ascii(text);
+    let digits = if ascii.contains('_') {
+        remove_underscores(&ascii)?
+    } else {
+        ascii
+    };
+    let body = digits.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r'));
+    if body.is_empty() {
+        return None;
+    }
+    body.parse::<f64>().ok()
 }
 
 // CPython 3.13, Objects/exceptions.c: static PyObject * UnicodeDecodeError_str(PyObject *self)
@@ -191,6 +290,7 @@ mod tests {
     use super::*;
 
     #[test]
+    // CPython 3.13, Objects/unicodeobject.c: unicode_splitlines_impl(self, keepends)
     fn splitlines_matches_cpython() {
         assert_eq!(
             splitlines("a\r\nb\rc\nd\u{2028}e\u{c}"),
@@ -202,6 +302,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Objects/longobject.c: PyLong_FromUnicodeObject(u, base)
     fn int_from_str_matches_cpython() {
         assert_eq!(int_from_str(" 12 "), Some(12));
         assert_eq!(int_from_str("+1_000"), Some(1000));
@@ -214,6 +315,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Objects/unicodeobject.c: unicode_isspace_impl(self) and unicode_isalnum_impl(self)
     fn character_classes() {
         assert!(isspace('\u{1c}'));
         assert!(!isspace('\u{200b}'));
@@ -228,6 +330,7 @@ mod verification {
     use super::*;
 
     #[kani::proof]
+    // CPython 3.13, Objects/unicodectype.c: _PyUnicode_ToDecimalDigit(ch)
     fn decimal_value_is_below_ten() {
         let code: u32 = kani::any();
         if let Some(c) = char::from_u32(code) {

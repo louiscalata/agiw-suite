@@ -1,3 +1,4 @@
+use crate::argparse::{self, ArgumentParser, Kind, Type};
 use crate::civil_time;
 use crate::fleet;
 use crate::free_pool_lane::{self as lane, PoolRefused};
@@ -443,6 +444,7 @@ impl Orchestrator {
             Outcome::Exited {
                 code: Some(0),
                 stdout,
+                ..
             } => stdout,
             Outcome::Undecodable => return error("UNICODEDECODEERROR"),
             Outcome::Exited { .. } => return error("RUNTIMEERROR"),
@@ -540,6 +542,7 @@ impl Orchestrator {
             Outcome::Exited {
                 code: Some(0),
                 stdout,
+                ..
             } => lane::json_object(&stdout)?,
             Outcome::Undecodable => return Err(PoolRefused("UNICODEDECODEERROR")),
             _ => None,
@@ -728,7 +731,7 @@ impl Orchestrator {
             Outcome::TimedOut => return Err(PoolRefused("TIMEOUT")),
             Outcome::Undecodable => return Err(PoolRefused("UNICODEDECODEERROR")),
             Outcome::NotStarted(kind) => return Err(PoolRefused(spawn_error_code(kind))),
-            Outcome::Exited { code, stdout } => {
+            Outcome::Exited { code, stdout, .. } => {
                 self.require_guard_success(code)?;
                 stdout
             }
@@ -1052,6 +1055,33 @@ Do not execute anything. Request:\n"
             Err(PoolRefused(code)) => tool_error(code),
         }
     }
+}
+
+// agiw-suite, agiw/orchestrator_mcp.py: def _parser() -> argparse.ArgumentParser
+pub fn parser(home: &str) -> ArgumentParser {
+    let mut parser = ArgumentParser::new("agiw-orchestrator", None);
+    parser.add_argument(&["--stdio"], Kind::StoreTrue);
+    parser.add_argument(&["--host"], Kind::Store).default =
+        Some(argparse::Value::Str("127.0.0.1".to_string()));
+    let port = parser.add_argument(&["--port"], Kind::Store);
+    port.type_func = Type::Int;
+    port.default = Some(argparse::Value::Int(PyInt::from_i128(18795)));
+    parser.add_argument(&["--token-file"], Kind::Store).default = Some(argparse::Value::Str(
+        format!("{home}/.config/agiw/orchestrator-mcp.token"),
+    ));
+    parser.add_argument(&["--no-auth"], Kind::StoreTrue);
+    parser.add_argument(&["--allow-origin"], Kind::Append).dest = "allow_origins".to_string();
+    parser.add_argument(&["--root"], Kind::Store).default = Some(argparse::Value::Str(format!(
+        "{home}/pending-review/dot-orchestrator"
+    )));
+    parser.add_argument(&["--free-pool-call"], Kind::Store);
+    parser
+        .add_argument(&["--fleet-config"], Kind::Append)
+        .default = Some(argparse::Value::List(Vec::new()));
+    parser.add_argument(&["--gh"], Kind::Store).default =
+        Some(argparse::Value::Str("gh".to_string()));
+    parser.add_argument(&["--repo"], Kind::Append).dest = "repos".to_string();
+    parser
 }
 
 #[cfg(test)]

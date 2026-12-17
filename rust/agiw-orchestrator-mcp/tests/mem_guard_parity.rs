@@ -1,4 +1,5 @@
 mod fuzz_support;
+mod mem_guard_oracle;
 mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
@@ -12,6 +13,7 @@ use agiw_orchestrator_mcp::mem_guard_probes as probes;
 use agiw_orchestrator_mcp::mem_guard_registry as registry;
 use agiw_orchestrator_mcp::mem_guard_watchdog::{Resume, Watchdog};
 use fuzz_support::{soup, XorShift64Star};
+use mem_guard_oracle::Oracle;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -244,7 +246,7 @@ for line in sys.stdin:
     kind,args = json.loads(line)
     try:
         answer = run(kind,args)
-    except (g.RegistryError,ValueError,AttributeError,RecursionError) as exc:
+    except (g.RegistryError,ValueError,AttributeError,RecursionError,OverflowError) as exc:
         answer = {"raised":type(exc).__name__.upper()}
     print(json.dumps(answer, sort_keys=True, separators=(",",":")))
 "#;
@@ -268,27 +270,27 @@ impl Cases {
 
     // mem_guard_common.py: def _dumps(obj)
     fn compare(self) {
-        let mut child = Command::new("python3")
-            .args([
-                "-I",
-                "-B",
-                "-c",
-                ORACLE,
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
-            ])
-            .env("TZ", "UTC0")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("python3 oracle");
-        let mut stdin = child.stdin.take().expect("oracle stdin");
-        let output = std::thread::scope(|scope| {
+        let mut child = Oracle(
+            Command::new("python3")
+                .args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    ORACLE,
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+                ])
+                .env("TZ", "UTC0")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("python3 oracle"),
+        );
+        let mut stdin = child.0.stdin.take().expect("oracle stdin");
+        let stdout = std::thread::scope(|scope| {
             let input = &self.input;
             scope.spawn(move || stdin.write_all(input.as_bytes()).expect("feed oracle"));
-            child.wait_with_output().expect("oracle output")
+            child.output()
         });
-        assert!(output.status.success(), "oracle failed");
-        let stdout = String::from_utf8(output.stdout).expect("UTF-8");
         assert_eq!(stdout.lines().count(), self.answers.len());
         for ((input, expected), actual) in self.input.lines().zip(stdout.lines()).zip(self.answers)
         {
@@ -654,6 +656,8 @@ fn probe_parsers_match_python() {
         "total = 17408.00M used = 15695.25M free = 1712.75M (encrypted)".into(),
         "total = 12.5 used=13.5".into(),"total=1M used=2M".into(),"total=1M used=2097153".into(),
         "total = ٢G used=٣٠٠K".into(),"total=0.. used=0".into(),
+        format!("total = {}T used = 0M", "9".repeat(297)),
+        format!("total = 1G used = {}", "9".repeat(309)),
         "1 2  \t\n3 4 \n５ ２ /LM Studio".into(),
         "System-wide memory free percentage: 100%".into(), "System-wide memory free percentage: 101%".into(),
         "-4096".into()," 8192 \n".into(),"１２３".into(),
@@ -714,12 +718,14 @@ fn probe_parsers_match_python() {
         cases.add(
             "probe",
             vec![bytes(&raw), Value::string(&text)],
-            Value::Array(vec![
-                integer(n),
-                probes::swap(&raw, &text).map_or(Value::Null, swap_pair),
-                integer(probes::memory_pressure_percent(&text)),
-                integer(probes::page_size(n)),
-            ]),
+            outcome(probes::swap(&raw, &text), |swap| {
+                Value::Array(vec![
+                    integer(n),
+                    swap.map_or(Value::Null, swap_pair),
+                    integer(probes::memory_pressure_percent(&text)),
+                    integer(probes::page_size(n)),
+                ])
+            }),
         );
     }
     for (total, used, len) in [
@@ -1116,7 +1122,10 @@ fn process_snapshots_match_python() {
         cases.add(
             "pid",
             vec![v.clone()],
-            outcome(registry::valid_pid(&v), Value::integer),
+            outcome(
+                registry::valid_pid(&v).map_err(|e| e.code()),
+                Value::integer,
+            ),
         );
     }
     for stamp in [
@@ -1350,7 +1359,7 @@ fn registration_refusals_match_python() {
             cases.add(
                 "register",
                 vec![v, label.clone(), snapshot.clone(), identity],
-                outcome(entry, |v| v),
+                outcome(entry.map_err(|e| e.code()), |v| v),
             );
         }
     }

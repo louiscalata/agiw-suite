@@ -143,14 +143,25 @@ impl Value {
     }
 }
 
-struct Scanner<'a> {
+type ReplacementObserver<'a> = &'a mut dyn FnMut(&str, &[(usize, u32)]);
+
+struct Scanner<'a, 'observer> {
     chars: &'a [char],
     index: usize,
     grammar: Grammar,
-    too_deep: bool,
+    replacements: Option<ReplacementObserver<'observer>>,
+    refusal: &'static str,
+    reason: &'static str,
 }
 
-impl Scanner<'_> {
+impl Scanner<'_, '_> {
+    // CPython 3.13, Lib/json/decoder.py: def __init__(self, msg, doc, pos)
+    fn invalid<T>(&mut self, reason: &'static str, position: usize) -> Option<T> {
+        self.reason = reason;
+        self.index = position;
+        None
+    }
+
     // CPython 3.13, Lib/json/decoder.py: WHITESPACE = re.compile(r'[ \t\n\r]*', FLAGS)
     fn skip_whitespace(&mut self) {
         while self.index < self.chars.len()
@@ -181,7 +192,8 @@ impl Scanner<'_> {
             }
             '{' | '[' => {
                 if depth >= DEPTH_LIMIT {
-                    self.too_deep = true;
+                    self.refusal = "RECURSIONERROR";
+                    self.reason = if current == '[' { "array" } else { "object" };
                     return None;
                 }
                 self.index += 1;
@@ -215,6 +227,7 @@ impl Scanner<'_> {
             self.index += 1;
         }
         if !digit(self, self.index) {
+            self.index = start;
             return None;
         }
         if self.chars[self.index] == '0' {
@@ -255,6 +268,7 @@ impl Scanner<'_> {
         }
         let digits = lexeme.trim_start_matches('-');
         if digits.len() > INT_MAX_STR_DIGITS {
+            self.refusal = "VALUEERROR";
             return None;
         }
         if digits == "0" {
@@ -265,14 +279,27 @@ impl Scanner<'_> {
 
     // CPython 3.13, Modules/_json.c: static PyObject *scanstring_unicode(PyObject *pystr, Py_ssize_t end, int strict, Py_ssize_t *next_end_ptr)
     fn string(&mut self) -> Option<String> {
+        let start = self.index - 1;
         let mut answer = String::new();
+        let mut lone = Vec::new();
         loop {
-            let current = *self.chars.get(self.index)?;
+            let Some(&current) = self.chars.get(self.index) else {
+                return self.invalid("Unterminated string starting at", start);
+            };
             self.index += 1;
             match current {
-                '"' => return Some(answer),
+                '"' => {
+                    if let Some(observe) = &mut self.replacements {
+                        if answer.contains(char::REPLACEMENT_CHARACTER) {
+                            observe(&answer, &lone);
+                        }
+                    }
+                    return Some(answer);
+                }
                 '\\' => {
-                    let escape = *self.chars.get(self.index)?;
+                    let Some(&escape) = self.chars.get(self.index) else {
+                        return self.invalid("Unterminated string starting at", start);
+                    };
                     self.index += 1;
                     match escape {
                         '"' => answer.push('"'),
@@ -283,11 +310,21 @@ impl Scanner<'_> {
                         'n' => answer.push('\n'),
                         'r' => answer.push('\r'),
                         't' => answer.push('\t'),
-                        'u' => answer.push(self.unicode_escape()?),
-                        _ => return None,
+                        'u' => match self.unicode_escape() {
+                            Some(code) => answer.push(char::from_u32(code).unwrap_or_else(|| {
+                                if self.replacements.is_some() {
+                                    lone.push((answer.len(), code));
+                                }
+                                char::REPLACEMENT_CHARACTER
+                            })),
+                            None => return self.invalid(r"Invalid \uXXXX escape", self.index - 1),
+                        },
+                        _ => return self.invalid(r"Invalid \escape", self.index - 2),
                     }
                 }
-                c if (c as u32) < 0x20 => return None,
+                c if (c as u32) < 0x20 => {
+                    return self.invalid("Invalid control character at", self.index - 1)
+                }
                 c => answer.push(c),
             }
         }
@@ -308,7 +345,7 @@ impl Scanner<'_> {
     }
 
     // CPython 3.13, Modules/_json.c: static PyObject *scanstring_unicode(...) surrogate pair branch
-    fn unicode_escape(&mut self) -> Option<char> {
+    fn unicode_escape(&mut self) -> Option<u32> {
         let first = self.hex4()?;
         if (0xD800..0xDC00).contains(&first)
             && self.chars.get(self.index) == Some(&'\\')
@@ -319,11 +356,11 @@ impl Scanner<'_> {
             let second = self.hex4()?;
             if (0xDC00..0xE000).contains(&second) {
                 let combined = 0x10000 + (((first - 0xD800) << 10) | (second - 0xDC00));
-                return char::from_u32(combined);
+                return Some(combined);
             }
             self.index = saved;
         }
-        Some(char::from_u32(first).unwrap_or(char::REPLACEMENT_CHARACTER))
+        Some(first)
     }
 
     // CPython 3.13, Modules/_json.c: static PyObject *_parse_object_unicode(PyScannerObject *s, PyObject *memo, PyObject *pystr, Py_ssize_t idx, Py_ssize_t *next_idx_ptr)
@@ -337,13 +374,16 @@ impl Scanner<'_> {
         }
         loop {
             if self.chars.get(self.index) != Some(&'"') {
-                return None;
+                return self.invalid(
+                    "Expecting property name enclosed in double quotes",
+                    self.index,
+                );
             }
             self.index += 1;
             let key = self.string()?;
             self.skip_whitespace();
             if self.chars.get(self.index) != Some(&':') {
-                return None;
+                return self.invalid("Expecting ':' delimiter", self.index);
             }
             self.index += 1;
             self.skip_whitespace();
@@ -360,13 +400,18 @@ impl Scanner<'_> {
                     break;
                 }
                 Some(',') => {
+                    let comma = self.index;
                     self.index += 1;
                     self.skip_whitespace();
+                    if self.chars.get(self.index) == Some(&'}') {
+                        return self.invalid("Illegal trailing comma before end of object", comma);
+                    }
                 }
-                _ => return None,
+                _ => return self.invalid("Expecting ',' delimiter", self.index),
             }
         }
         if self.grammar.unique_keys && pairs.len() != count {
+            self.refusal = "OBJECT_PAIRS_HOOK";
             return None;
         }
         Some(Value::Object(pairs))
@@ -389,10 +434,14 @@ impl Scanner<'_> {
                     return Some(Value::Array(items));
                 }
                 Some(',') => {
+                    let comma = self.index;
                     self.index += 1;
                     self.skip_whitespace();
+                    if self.chars.get(self.index) == Some(&']') {
+                        return self.invalid("Illegal trailing comma before end of array", comma);
+                    }
                 }
-                _ => return None,
+                _ => return self.invalid("Expecting ',' delimiter", self.index),
             }
         }
     }
@@ -400,26 +449,72 @@ impl Scanner<'_> {
 
 // CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
 pub fn loads(text: &str, grammar: Grammar) -> Parsed {
+    match decode(text, grammar) {
+        Ok(value) => Parsed::Value(value),
+        Err("RECURSIONERROR") => Parsed::TooDeep,
+        Err("JSONDECODEERROR" | "VALUEERROR" | "OBJECT_PAIRS_HOOK") => Parsed::Invalid,
+        Err(code) => panic!("unexpected JSON refusal {code}"),
+    }
+}
+
+// CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
+pub(crate) fn decode(text: &str, grammar: Grammar) -> Result<Value, &'static str> {
+    decode_at(text, grammar).map_err(|(code, _, _)| code)
+}
+
+// CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
+pub(crate) fn decode_at(
+    text: &str,
+    grammar: Grammar,
+) -> Result<Value, (&'static str, &'static str, usize)> {
+    decode_with_replacements(text, grammar, None)
+}
+
+// CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
+pub(crate) fn decode_with_replacements(
+    text: &str,
+    grammar: Grammar,
+    replacements: Option<ReplacementObserver<'_>>,
+) -> Result<Value, (&'static str, &'static str, usize)> {
     let chars: Vec<char> = text.chars().collect();
     let mut scanner = Scanner {
         chars: &chars,
         index: 0,
         grammar,
-        too_deep: false,
+        replacements,
+        refusal: "JSONDECODEERROR",
+        reason: "Expecting value",
     };
     scanner.skip_whitespace();
-    let value = scanner.value(0);
-    if scanner.too_deep {
-        return Parsed::TooDeep;
-    }
-    let Some(value) = value else {
-        return Parsed::Invalid;
-    };
+    let value = scanner
+        .value(0)
+        .ok_or((scanner.refusal, scanner.reason, scanner.index))?;
     scanner.skip_whitespace();
     if scanner.index != chars.len() {
-        return Parsed::Invalid;
+        return Err(("JSONDECODEERROR", "Extra data", scanner.index));
     }
-    Parsed::Value(value)
+    Ok(value)
+}
+
+// CPython 3.13, Lib/json/decoder.py: def __init__(self, msg, doc, pos)
+pub(crate) fn loads_with_message(text: &str) -> Result<Value, String> {
+    decode_at(text, LOADS).map_err(|(code, reason, at)| {
+        let prefix: String = text.chars().take(at).collect();
+        match code {
+            "VALUEERROR" => {
+                let count = prefix.chars().rev().take_while(char::is_ascii_digit).count();
+                format!("Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion: value has {count} digits; use sys.set_int_max_str_digits() to increase the limit")
+            }
+            "RECURSIONERROR" => format!("maximum recursion depth exceeded while decoding a JSON {reason} from a unicode string"),
+            "JSONDECODEERROR" => {
+                let reason = if text.starts_with('\u{feff}') { "Unexpected UTF-8 BOM (decode using utf-8-sig)" } else { reason };
+                let line = prefix.matches('\n').count()+1;
+                let col = prefix.chars().rev().take_while(|c| *c != '\n').count()+1;
+                format!("{reason}: line {line} column {col} (char {at})")
+            }
+            _ => panic!("unexpected JSON refusal {code}"),
+        }
+    })
 }
 
 // David M. Gay, Correctly Rounded Binary-Decimal and Decimal-Binary Conversions (1990): exact decimal expansion of a finite double
@@ -651,6 +746,7 @@ pub fn dumps(value: &Value, options: Dumps) -> String {
 mod tests {
     use super::*;
 
+    // CPython 3.13, Lib/json/__init__.py: def loads(s, ...)
     fn value(text: &str) -> Value {
         match loads(text, LOADS) {
             Parsed::Value(v) => v,
@@ -659,6 +755,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/json/__init__.py: def loads(s, ...)
     fn loads_scalars() {
         assert_eq!(value(" null "), Value::Null);
         assert_eq!(value("true"), Value::Bool(true));
@@ -674,6 +771,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/json/__init__.py: def loads(s, ...)
     fn loads_rejects() {
         for text in [
             "",
@@ -699,6 +797,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/json/__init__.py: def loads(s, ...)
     fn loads_depth() {
         let ok = "[".repeat(DEPTH_LIMIT) + &"]".repeat(DEPTH_LIMIT);
         assert!(matches!(loads(&ok, LOADS), Parsed::Value(_)));
@@ -707,6 +806,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/json/decoder.py: def JSONObject(s_and_end, strict, scan_once, object_hook, object_pairs_hook, ...)
     fn duplicate_keys_keep_first_position_last_value() {
         assert_eq!(
             dumps(&value("{\"a\":1,\"b\":2,\"a\":3}"), DUMPS_COMPACT),
@@ -715,6 +815,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/json/encoder.py: def floatstr(o, ...)
     fn float_repr_matches_cpython() {
         let cases = [
             (0.0, "0.0"),
@@ -737,6 +838,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/json/encoder.py: def floatstr(o, ...)
     fn exact_digits_of_small_values() {
         assert_eq!(
             (
@@ -756,6 +858,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/json/__init__.py: def dumps(obj, ...)
     fn dumps_indent_and_ascii() {
         let v = value("{\"a\":[1,{}],\"b\":[],\"c\":\"\u{e9}\u{1F600}\u{7f}\"}");
         assert_eq!(
@@ -769,6 +872,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Objects/object.c: int PyObject_IsTrue(PyObject *v)
     fn truthiness() {
         for (text, truth) in [
             ("0", false),
@@ -790,6 +894,7 @@ mod verification {
 
     #[kani::proof]
     #[kani::unwind(4)]
+    // CPython 3.13, Lib/json/__init__.py: def loads(s, ...)
     fn loads_never_panics_on_short_ascii() {
         let bytes: [u8; 2] = kani::any();
         kani::assume(bytes.iter().all(|b| b.is_ascii()));

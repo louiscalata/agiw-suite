@@ -3,11 +3,12 @@ mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value, LOADS};
 use fuzz_support::{soup, XorShift64Star};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 const NAMES: [&str; 5] = [
@@ -26,41 +27,54 @@ fn repository_root() -> PathBuf {
         .expect("repository root")
 }
 
+struct Scratch {
+    path: PathBuf,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        drop(std::fs::remove_dir_all(&self.path));
+    }
+}
+
 // agiw-suite, rust/agiw-orchestrator-mcp/tests/stdio_parity.rs: fn scratch(name: &str) -> PathBuf
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
     let path =
         std::env::temp_dir().join(format!("agiw-fleet-parity-{}-{name}", std::process::id()));
     drop(std::fs::remove_dir_all(&path));
     std::fs::create_dir_all(&path).expect("scratch root");
-    path
+    Scratch { path }
 }
 
-// CPython 3.13, Lib/socketserver.py: def serve_forever(self, poll_interval=0.5) answering the Python probe and the Rust probe with one canned reply
-fn serve(reply: Vec<u8>) -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("address").port();
-    std::thread::Builder::new()
-        .stack_size(64 * 1024)
-        .spawn(move || {
-            for stream in listener.incoming().take(2) {
-                let mut stream = stream.expect("accept");
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .expect("timeout");
-                let mut request = Vec::new();
-                let mut chunk = [0u8; 4096];
-                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                    match stream.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(count) => request.extend_from_slice(&chunk[..count]),
-                    }
+type Workers = Vec<(TcpListener, Vec<u8>)>;
+
+// CPython 3.13, Lib/socketserver.py: def serve_forever(self, poll_interval=0.5)
+fn serve(workers: Workers, stop: Receiver<()>) {
+    while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(Duration::from_millis(1)) {
+        for (listener, reply) in &workers {
+            let mut stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                    continue
                 }
-                drop(stream.write_all(&reply));
-                drop(stream.shutdown(std::net::Shutdown::Both));
+                Err(e) => panic!("accept: {e}"),
+            };
+            stream.set_nonblocking(false).expect("blocking stream");
+            let timeout = Some(Duration::from_secs(5));
+            stream.set_read_timeout(timeout).expect("read timeout");
+            stream.set_write_timeout(timeout).expect("write timeout");
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => request.extend_from_slice(&chunk[..count]),
+                }
             }
-        })
-        .expect("spawn fake worker");
-    port
+            drop(stream.write_all(reply));
+            drop(stream.shutdown(std::net::Shutdown::Both));
+        }
+    }
 }
 
 // RFC 8259, Section 4: object = begin-object [ member *( value-separator member ) ] end-object
@@ -331,11 +345,22 @@ fn url(rng: &mut XorShift64Star, port: u16) -> String {
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def load_workers(path) inputs
-fn row(rng: &mut XorShift64Star, directory: &Path, index: usize, name: &str) -> String {
+fn row(
+    rng: &mut XorShift64Star,
+    directory: &Path,
+    index: usize,
+    name: &str,
+    workers: &mut Workers,
+) -> String {
     if rng.below(40) == 0 {
         return "[]".to_string();
     }
-    let port = serve(reply(rng, name));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    workers.push((listener, reply(rng, name)));
     let mut fields = Vec::new();
     match rng.below(40) {
         0 => {}
@@ -347,11 +372,14 @@ fn row(rng: &mut XorShift64Star, directory: &Path, index: usize, name: &str) -> 
             fields.push(format!("\"token_file\":{text}"));
         }
     }
+    let mut ipv_future = false;
     if rng.below(40) != 0 {
-        fields.push(format!("\"url\":{}", url(rng, port)));
+        let url = url(rng, port);
+        ipv_future = url.contains("[v1.") || url.contains("[V1.");
+        fields.push(format!("\"url\":{url}"));
     }
     match rng.below(4) {
-        0 => fields.push("\"allow_lan\":true".to_string()),
+        0 if !ipv_future => fields.push("\"allow_lan\":true".to_string()),
         1 => fields.push("\"allow_lan\":1".to_string()),
         _ => {}
     }
@@ -400,7 +428,12 @@ fn row(rng: &mut XorShift64Star, directory: &Path, index: usize, name: &str) -> 
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def load_workers(path) config files
-fn config_file(rng: &mut XorShift64Star, directory: &Path, index: usize) -> String {
+fn config_file(
+    rng: &mut XorShift64Star,
+    directory: &Path,
+    index: usize,
+    workers: &mut Workers,
+) -> String {
     let path = directory.join(format!("fleet-{index}.json"));
     let text = match rng.below(60) {
         0 => "[]".to_string(),
@@ -420,7 +453,7 @@ fn config_file(rng: &mut XorShift64Star, directory: &Path, index: usize) -> Stri
                 };
                 rows.push(format!(
                     "\"{name}\":{}",
-                    row(rng, directory, index * 10 + slot, name)
+                    row(rng, directory, index * 10 + slot, name, workers)
                 ));
             }
             let jev = match rng.below(30) {
@@ -474,13 +507,16 @@ fn machines(mut command: Command, root: &Path, configs: &[String]) -> Value {
         .stdout(Stdio::piped());
     let mut child = command.spawn().expect("spawn server");
     let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"status\",\"arguments\":{\"include_github\":false}}}\n";
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(request.as_bytes())
-        .expect("request");
-    let output = child.wait_with_output().expect("server output");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let output = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || stdin.write_all(request.as_bytes()));
+        let output = child.wait_with_output();
+        writer
+            .join()
+            .expect("server writer panicked")
+            .expect("request");
+        output.expect("server output")
+    });
     assert!(
         output.status.success(),
         "server exited with {:?}",
@@ -519,19 +555,26 @@ fn rust_machines_match_python_machines() {
     let mut errors = 0usize;
     for round in 0..rounds {
         let directory = scratch(&format!("configs-{round}"));
+        let mut workers = Vec::new();
         let configs: Vec<String> = (0..40)
-            .map(|index| config_file(&mut rng, &directory, index))
+            .map(|index| config_file(&mut rng, &directory.path, index, &mut workers))
             .collect();
         let python_root = scratch(&format!("python-{round}"));
         let rust_root = scratch(&format!("rust-{round}"));
         let mut python = Command::new("python3");
         python.args(["-I", "-B", "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); from agiw.orchestrator_mcp import main; raise SystemExit(main())", repository_root().to_str().expect("UTF-8")]);
-        let expected = machines(python, &python_root, &configs);
-        let actual = machines(
-            Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator")),
-            &rust_root,
-            &configs,
-        );
+        let (expected, actual) = std::thread::scope(|scope| {
+            let (stop, stopped) = mpsc::channel();
+            scope.spawn(move || serve(workers, stopped));
+            let expected = machines(python, &python_root.path, &configs);
+            let actual = machines(
+                Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator")),
+                &rust_root.path,
+                &configs,
+            );
+            drop(stop);
+            (expected, actual)
+        });
         let Value::Array(expected_items) = &expected else {
             panic!("machines array");
         };
@@ -565,9 +608,6 @@ fn rust_machines_match_python_machines() {
             differences.len(),
             differences.join("\n")
         );
-        drop(std::fs::remove_dir_all(directory));
-        drop(std::fs::remove_dir_all(python_root));
-        drop(std::fs::remove_dir_all(rust_root));
     }
     assert!(
         reachable > 0 && errors > 0,

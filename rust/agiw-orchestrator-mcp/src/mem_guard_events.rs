@@ -46,3 +46,45 @@ pub fn osascript_args(title: &Value, body: &Value) -> Vec<String> {
     args.extend([arg(title, 80), arg(body, 400)]);
     args
 }
+
+// mem_guard_events.py: def write(self, event)
+pub fn journal_write(
+    path: &std::path::Path,
+    event: &Value,
+    now: f64,
+    max_bytes: usize,
+) -> Result<bool, crate::mem_guard_common::Error> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let parent = path.parent().expect("journal path has a parent");
+    match crate::mem_guard_common::ensure_private_dir(parent, agiw_posix_sys::getuid()) {
+        Err(error @ crate::mem_guard_common::Error::RegistryError(_)) => return Err(error),
+        Err(_) => return Ok(false),
+        Ok(()) => {}
+    }
+    let Ok(line) = journal_line(event, now) else {
+        return Ok(false);
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(info) if should_rotate(Some(info.len() as usize), max_bytes) => {
+            let mut rotated = path.as_os_str().to_owned();
+            rotated.push(".1");
+            if std::fs::rename(path, rotated).is_err() {
+                return Ok(false);
+            }
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Ok(false),
+    }
+    let Ok(mut file) = std::fs::File::options()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(agiw_posix_sys::O_NOFOLLOW)
+        .open(path)
+    else {
+        return Ok(false);
+    };
+    Ok(file.write_all(line.as_bytes()).is_ok())
+}

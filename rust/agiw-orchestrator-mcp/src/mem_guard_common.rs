@@ -1,5 +1,6 @@
 use crate::json::{self, Parsed, Value};
 use std::fmt::Write;
+use std::path::Path;
 
 pub const GIB: i128 = 1 << 30;
 pub const PID_MAX: i128 = (1 << 31) - 1;
@@ -111,7 +112,7 @@ pub fn read_small_json(
 }
 
 // mem_guard_common.py: def _dumps(obj)
-fn finite(obj: &Value) -> bool {
+pub(crate) fn finite(obj: &Value) -> bool {
     match obj {
         Value::Float(v) => v.is_finite(),
         Value::Array(items) => items.iter().all(finite),
@@ -330,3 +331,213 @@ const PRINTABLE_15_1: &[u32] = &[
     0x2b73a, 0x2b740, 0x2b81e, 0x2b820, 0x2cea2, 0x2ceb0, 0x2ebe1, 0x2ebf0, 0x2ee5e, 0x2f800,
     0x2fa1e, 0x30000, 0x3134b, 0x31350, 0x323b0, 0xe0100, 0xe01f0,
 ];
+
+// CPython 3.13, Lib/posixpath.py: def split(p)
+fn split(path: &Path) -> (&Path, &std::ffi::OsStr) {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    let at = bytes.iter().rposition(|b| *b == b'/').map_or(0, |i| i + 1);
+    let (head, tail) = bytes.split_at(at);
+    let end = head.iter().rposition(|b| *b != b'/').map_or(at, |i| i + 1);
+    (
+        Path::new(std::ffi::OsStr::from_bytes(&head[..end])),
+        std::ffi::OsStr::from_bytes(tail),
+    )
+}
+
+// CPython 3.13, Lib/os.py: def makedirs(name, mode=0o777, exist_ok=False)
+fn makedirs(name: &Path, mode: u32) -> Result<(), Error> {
+    use std::os::unix::fs::DirBuilderExt;
+    let (mut head, mut tail) = split(name);
+    if tail.is_empty() {
+        (head, tail) = split(head);
+    }
+    if !head.as_os_str().is_empty() && !tail.is_empty() && !head.exists() {
+        match makedirs(head, 0o777) {
+            Err(error) if error.code() != "FILEEXISTSERROR" => return Err(error),
+            _ => {}
+        }
+        if tail == "." {
+            return Ok(());
+        }
+    }
+    match std::fs::DirBuilder::new().mode(mode).create(name) {
+        Err(error) if !name.is_dir() => Err(os_error(&error, Some(filename(name)), None)),
+        _ => Ok(()),
+    }
+}
+
+// mem_guard_common.py: def _ensure_private_dir(path, uid=None)
+pub fn ensure_private_dir(path: &std::path::Path, uid: u32) -> Result<(), Error> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let shown = || Some(filename(path));
+    makedirs(path, 0o700)?;
+    let info = std::fs::symlink_metadata(path).map_err(|error| os_error(&error, shown(), None))?;
+    match private_dir_mode(info.is_dir(), info.uid(), uid, info.mode()) {
+        Err(_) => Err(Error::RegistryError(format!(
+            "{} is not a private directory owned by you",
+            crate::python_str::fs_text(&crate::python_str::fsdecode(path.as_os_str()), None)
+        ))),
+        Ok(Some(mode)) => std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .map_err(|error| os_error(&error, shown(), None)),
+        Ok(None) => Ok(()),
+    }
+}
+
+// mem_guard_common.py: def _read_small_json(path, limit, uid, *, dir_fd=None, inode=None)
+pub fn read_small_json_file(
+    path: &std::path::Path,
+    limit: usize,
+    uid: u32,
+) -> (Option<Value>, Option<u64>) {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let Ok(file) = std::fs::File::options()
+        .read(true)
+        .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
+        .open(path)
+    else {
+        return (None, None);
+    };
+    let Ok(info) = file.metadata() else {
+        return (None, None);
+    };
+    if !info.is_file() || info.uid() != uid || info.size() > limit as u64 {
+        return (None, None);
+    }
+    let mut data = Vec::new();
+    if file.take(limit as u64 + 1).read_to_end(&mut data).is_err() {
+        return (None, Some(info.ino()));
+    }
+    (
+        read_small_json(&data, limit, true, uid, uid),
+        Some(info.ino()),
+    )
+}
+
+// mem_guard_common.py: def _write_file(directory, name, obj, *, exclusive)
+pub fn write_file(
+    directory: &std::path::Path,
+    name: &str,
+    obj: &Value,
+    exclusive: bool,
+) -> Result<(), Error> {
+    use std::io::{Read, Seek, Write as _};
+    use std::os::unix::fs::OpenOptionsExt;
+    let data = dumps(obj).map_err(Error::ValueError)?;
+    let tmp = directory.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        crate::urandom::token_hex(4)
+    ));
+    let target = directory.join(name);
+    let bare = |error: std::io::Error| os_error(&error, None, None);
+    let mut file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(agiw_posix_sys::O_NOFOLLOW)
+        .open(&tmp)
+        .map_err(|error| os_error(&error, Some(filename(&tmp)), None))?;
+    let mut install = || {
+        file.write_all(&data).map_err(bare)?;
+        file.sync_all().map_err(bare)?;
+        file.rewind().map_err(bare)?;
+        let mut back = Vec::new();
+        (&mut file)
+            .take(data.len() as u64 + 1)
+            .read_to_end(&mut back)
+            .map_err(bare)?;
+        if back != data {
+            return Err(Error::OSError {
+                errno: 5,
+                strerror: format!("{name} did not read back as written"),
+                filename: None,
+                filename2: None,
+            });
+        }
+        let linked = if exclusive {
+            std::fs::hard_link(&tmp, &target)
+        } else {
+            std::fs::rename(&tmp, &target)
+        };
+        linked.map_err(|error| os_error(&error, Some(filename(&tmp)), Some(filename(&target))))
+    };
+    let installed = install();
+    drop(file);
+    match std::fs::remove_file(&tmp) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(os_error(&error, Some(filename(&tmp)), None))
+        }
+        _ => installed,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    RegistryError(String),
+    OSError {
+        errno: i32,
+        strerror: String,
+        filename: Option<String>,
+        filename2: Option<String>,
+    },
+    ValueError(&'static str),
+}
+
+impl Error {
+    // CPython 3.13, Objects/exceptions.c: static PyObject * OSError_str(PyOSErrorObject *self)
+    pub fn text(&self) -> String {
+        match self {
+            Error::RegistryError(message) => message.clone(),
+            Error::OSError {
+                errno,
+                strerror,
+                filename: Some(first),
+                filename2: Some(second),
+            } => format!("[Errno {errno}] {strerror}: {first} -> {second}"),
+            Error::OSError {
+                errno,
+                strerror,
+                filename: Some(first),
+                ..
+            } => format!("[Errno {errno}] {strerror}: {first}"),
+            Error::OSError {
+                errno, strerror, ..
+            } => format!("[Errno {errno}] {strerror}"),
+            Error::ValueError(code) => panic!("{code} has no message"),
+        }
+    }
+
+    // CPython 3.13, Objects/exceptions.c: static PyObject * OSError_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::RegistryError(_) => "REGISTRYERROR",
+            Error::OSError { errno, .. } => {
+                crate::fleet::os_error_code(&std::io::Error::from_raw_os_error(*errno))
+            }
+            Error::ValueError(code) => code,
+        }
+    }
+}
+
+// CPython 3.13, Python/errors.c: PyObject * PyErr_SetFromErrnoWithFilenameObjects(PyObject *exc, PyObject *filenameObject, PyObject *filenameObject2)
+pub fn os_error(
+    error: &std::io::Error,
+    filename: Option<String>,
+    filename2: Option<String>,
+) -> Error {
+    let errno = error.raw_os_error().expect("file errors carry an errno");
+    Error::OSError {
+        errno,
+        strerror: agiw_posix_sys::strerror(errno),
+        filename,
+        filename2,
+    }
+}
+
+// CPython 3.13, Modules/posixmodule.c: static PyObject * path_error(path_t *path)
+pub fn filename(path: &std::path::Path) -> String {
+    crate::python_str::fs_repr(&crate::python_str::fsdecode(path.as_os_str()))
+}

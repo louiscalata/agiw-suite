@@ -2,7 +2,13 @@ use crate::json::{self, Parsed, Value};
 use crate::mem_guard_common::{
     bytes_or_none, clean_text, int_in, number, number_in, read_small_json, schema_one, GIB,
 };
+use crate::mem_guard_consumers::{decorate_consumers, group_rows};
+use crate::process::Outcome;
 use crate::python_str::{decimal_value, isspace, lstrip, splitlines, strip};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const STATE_KEYS: [&str; 9] = [
     "pressure",
@@ -58,14 +64,21 @@ fn vm_line(text: &str) -> Option<(&str, i128)> {
 
 // mem_guard_probes.py: def parse_vm_stat(text, page_size=None)
 pub fn parse_vm_stat(text: &str, page_size: Option<i128>) -> Result<Value, &'static str> {
-    let header = text
+    vm_stat_with_fallback(text, || page_size)
+}
+
+// mem_guard_probes.py: def parse_vm_stat(text, page_size=None)
+fn vm_stat_with_fallback(
+    text: &str,
+    fallback: impl FnOnce() -> Option<i128>,
+) -> Result<Value, &'static str> {
+    let page = text
         .match_indices("page size of ")
         .find_map(|(at, marker)| {
             let (page, rest) = digits(&text[at + marker.len()..], 7)?;
             rest.starts_with(" bytes").then_some(page)
-        });
-    let page = header
-        .or(page_size)
+        })
+        .or_else(fallback)
         .filter(|&p| (4096..=65536).contains(&p) && p & (p - 1) == 0)
         .ok_or("VALUEERROR")?;
     let mut vm = Value::object(vec![
@@ -131,7 +144,9 @@ fn swap_bytes(digits: &str, unit: u64) -> Result<i128, &'static str> {
         })
         .collect();
     let scaled = ascii.parse::<f64>().map_err(|_| "VALUEERROR")? * unit as f64;
-    assert!(scaled.is_finite(), "float overflow in vm.swapusage");
+    if !scaled.is_finite() {
+        return Err("OVERFLOWERROR");
+    }
     Ok(scaled.round_ties_even() as i128)
 }
 
@@ -327,7 +342,7 @@ fn cli_output(text: &str) -> Option<&str> {
 }
 
 // mem_guard_probes.py: def _int(self, name)
-pub fn sysctl_int(raw: &[u8], text: &str) -> Option<i128> {
+fn raw_int(raw: &[u8]) -> Option<i128> {
     match raw.len() {
         4 => Some(i128::from(i32::from_ne_bytes(
             raw.try_into().expect("four bytes"),
@@ -335,13 +350,20 @@ pub fn sysctl_int(raw: &[u8], text: &str) -> Option<i128> {
         8 => Some(i128::from(u64::from_ne_bytes(
             raw.try_into().expect("eight bytes"),
         ))),
-        _ => {
-            let text = cli_output(text)?;
-            let (value, rest) = digits(text.strip_prefix('-').unwrap_or(text), 20)?;
-            rest.is_empty()
-                .then_some(if text.starts_with('-') { -value } else { value })
-        }
+        _ => None,
     }
+}
+
+// mem_guard_probes.py: def _int(self, name)
+fn text_int(text: &str) -> Option<i128> {
+    let (value, rest) = digits(text.strip_prefix('-').unwrap_or(text), 20)?;
+    rest.is_empty()
+        .then_some(if text.starts_with('-') { -value } else { value })
+}
+
+// mem_guard_probes.py: def _int(self, name)
+pub fn sysctl_int(raw: &[u8], text: &str) -> Option<i128> {
+    raw_int(raw).or_else(|| text_int(cli_output(text)?))
 }
 
 // mem_guard_probes.py: def page_size(self)
@@ -350,20 +372,40 @@ pub fn page_size(value: Option<i128>) -> Option<i128> {
 }
 
 // mem_guard_probes.py: def swap(self)
-pub fn swap(raw: &[u8], text: &str) -> Option<(i128, i128)> {
-    parse_xsw_usage(raw)
-        .ok()
-        .or_else(|| parse_swapusage_text(cli_output(text)?).ok())
+pub fn swap(raw: &[u8], text: &str) -> Result<Option<(i128, i128)>, &'static str> {
+    swap_with_fallback(raw, || cli_output(text))
+}
+
+// mem_guard_probes.py: def swap(self)
+fn swap_with_fallback<T: AsRef<str>>(
+    raw: &[u8],
+    cli: impl FnOnce() -> Option<T>,
+) -> Result<Option<(i128, i128)>, &'static str> {
+    if let Ok(pair) = parse_xsw_usage(raw) {
+        return Ok(Some(pair));
+    }
+    let Some(text) = cli() else {
+        return Ok(None);
+    };
+    match parse_swapusage_text(text.as_ref()) {
+        Ok(pair) => Ok(Some(pair)),
+        Err("VALUEERROR") => Ok(None),
+        Err(code) => Err(code),
+    }
 }
 
 // mem_guard_probes.py: def _memory_pressure_percent(self)
-pub fn memory_pressure_percent(text: &str) -> Option<i128> {
+fn memory_pressure_match(text: &str) -> Option<i128> {
     text.match_indices("System-wide memory free percentage:")
         .find_map(|(at, marker)| {
             let (value, rest) = digits(lstrip(&text[at + marker.len()..]), 3)?;
             rest.starts_with('%').then_some(value)
         })
-        .filter(|&percent| percent <= 100)
+}
+
+// mem_guard_probes.py: def _memory_pressure_percent(self)
+pub fn memory_pressure_percent(text: &str) -> Option<i128> {
+    memory_pressure_match(text).filter(|&percent| percent <= 100)
 }
 
 // mem_guard_probes.py: def _fallback(self, state)
@@ -431,4 +473,488 @@ pub fn read(probes: &Value, level: Option<&Value>, memory_pressure: Option<i128>
         bytes_or_none(probes.get("gpuAllocBytes")).map_or(Value::Null, Value::integer),
     );
     state
+}
+
+pub struct LevelFile {
+    pub path: std::path::PathBuf,
+    max_age: f64,
+    clock: fn() -> f64,
+    uid: u32,
+}
+
+impl LevelFile {
+    // mem_guard_probes.py: def __init__(self, path=None, *, max_age=DEFAULTS["level_file_max_age_seconds"], clock=None, uid=None)
+    pub fn new(path: std::path::PathBuf, max_age: f64, clock: fn() -> f64, uid: u32) -> LevelFile {
+        LevelFile {
+            path,
+            max_age,
+            clock,
+            uid,
+        }
+    }
+
+    // mem_guard_probes.py: def write(self, state)
+    pub fn write(&self, state: &Value) -> Result<bool, crate::mem_guard_common::Error> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let pid = i128::from(std::process::id());
+        let Some(record) = level_record(state, (self.clock)(), pid) else {
+            return Ok(false);
+        };
+        let directory = self.path.parent().expect("level file has a parent");
+        match crate::mem_guard_common::ensure_private_dir(directory, self.uid) {
+            Err(error @ crate::mem_guard_common::Error::RegistryError(_)) => return Err(error),
+            Err(_) => return Ok(false),
+            Ok(()) => {}
+        }
+        let name = self
+            .path
+            .file_name()
+            .expect("level file name")
+            .to_string_lossy();
+        let tmp = directory.join(format!(
+            ".{name}.{pid}.{}.tmp",
+            crate::urandom::token_hex(4)
+        ));
+        let Ok(mut file) = std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(agiw_posix_sys::O_NOFOLLOW)
+            .open(&tmp)
+        else {
+            return Ok(false);
+        };
+        let written = crate::mem_guard_common::dumps(&record)
+            .is_ok_and(|bytes| file.write_all(&bytes).is_ok());
+        drop(file);
+        let replaced = written && std::fs::rename(&tmp, &self.path).is_ok();
+        let cleaned = match std::fs::remove_file(&tmp) {
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            Ok(()) => true,
+        };
+        Ok(replaced && cleaned)
+    }
+
+    // mem_guard_probes.py: def read(self)
+    pub fn read(&self) -> Option<Value> {
+        use std::io::Read;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let file = std::fs::File::options()
+            .read(true)
+            .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
+            .open(&self.path)
+            .ok()?;
+        let info = file.metadata().ok()?;
+        let mut data = Vec::new();
+        if info.is_file() && info.size() <= LEVEL_FILE_MAX as u64 {
+            file.take(LEVEL_FILE_MAX as u64 + 1)
+                .read_to_end(&mut data)
+                .ok()?;
+        }
+        parse_level_file(
+            &data,
+            info.is_file(),
+            info.uid(),
+            self.uid,
+            info.mode(),
+            (self.clock)(),
+            self.max_age,
+        )
+    }
+}
+
+pub const VM_PATH: &str = "/System/Volumes/VM";
+const PS_ENV: [(&str, &str); 3] = [
+    ("LC_ALL", "C"),
+    ("TZ", "UTC0"),
+    ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+];
+const OUTPUT_MAX: usize = 8 << 20;
+const VM_STAT_EVERY: f64 = 5.0;
+const VM_FREE_EVERY: f64 = 10.0;
+const CONSUMERS_EVERY: f64 = 10.0;
+const SIMULATORS_EVERY: f64 = 30.0;
+const CLI_RETRY: f64 = 30.0;
+
+type Runner = dyn Fn(&[&str], Duration, Option<&[(&str, &str)]>) -> Outcome + Send + Sync;
+type Sysctl = dyn Fn(&str, usize) -> Option<Vec<u8>> + Send + Sync;
+type Statvfs = dyn Fn(&Path) -> std::io::Result<u128> + Send + Sync;
+type Clock = dyn Fn() -> f64 + Send + Sync;
+
+pub struct ProbeOptions {
+    pub runner: Box<Runner>,
+    pub sysctl: Box<Sysctl>,
+    pub statvfs: Box<Statvfs>,
+    pub clock: Box<Clock>,
+    pub wall: Box<Clock>,
+    pub vm_path: PathBuf,
+    pub background: bool,
+    pub level_file: Option<LevelFile>,
+    pub memory_pressure: bool,
+}
+
+impl Default for ProbeOptions {
+    // mem_guard_probes.py: def __init__(self, *, sysctl=None, runner=None, statvfs=None, clock=None, wall=None, vm_path=VM_PATH, background=False, level_file=None, memory_pressure=False)
+    fn default() -> Self {
+        static START: OnceLock<Instant> = OnceLock::new();
+        Self {
+            runner: Box::new(|args, timeout, env| {
+                crate::process::run_interruptible(args, timeout, env)
+            }),
+            sysctl: Box::new(agiw_posix_sys::sysctl_by_name),
+            statvfs: Box::new(agiw_posix_sys::statvfs_available),
+            clock: Box::new(|| START.get_or_init(Instant::now).elapsed().as_secs_f64()),
+            wall: Box::new(|| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .expect("wall clock")
+                    .as_secs_f64()
+            }),
+            vm_path: PathBuf::from(VM_PATH),
+            background: false,
+            level_file: None,
+            memory_pressure: false,
+        }
+    }
+}
+
+type Sample<T> = (f64, Option<T>);
+type Slot<T> = fn(&mut Cache) -> &mut Option<Sample<T>>;
+
+#[derive(Default)]
+struct Cache {
+    ram: Option<i128>,
+    page: Option<i128>,
+    cli_failed: HashMap<&'static str, f64>,
+    pending: HashSet<&'static str>,
+    vm_stat: Option<Sample<Value>>,
+    vm_free: Option<Sample<u128>>,
+    ps: Option<Sample<Arc<[Value]>>>,
+    simulators: Option<Sample<Vec<String>>>,
+}
+
+#[derive(Clone, Default)]
+pub struct Probes {
+    options: Arc<ProbeOptions>,
+    cache: Arc<Mutex<Cache>>,
+}
+
+impl Probes {
+    // mem_guard_probes.py: def __init__(self, *, sysctl=None, runner=None, statvfs=None, clock=None, wall=None, vm_path=VM_PATH, background=False, level_file=None, memory_pressure=False)
+    pub fn new(options: ProbeOptions) -> Self {
+        Self {
+            options: Arc::new(options),
+            cache: Arc::default(),
+        }
+    }
+
+    // mem_guard.py: def _run(runner, args, timeout, env=None)
+    fn run(&self, args: &[&str], seconds: u64, env: Option<&[(&str, &str)]>) -> Option<String> {
+        match (self.options.runner)(args, Duration::from_secs(seconds), env) {
+            Outcome::Exited {
+                code: Some(0),
+                stdout,
+                ..
+            } if stdout.chars().take(OUTPUT_MAX + 1).count() <= OUTPUT_MAX => Some(stdout),
+            _ => None,
+        }
+    }
+
+    // mem_guard_probes.py: def _raw(self, name, size)
+    fn raw(&self, name: &str, size: usize) -> Option<Vec<u8>> {
+        (self.options.sysctl)(name, size).filter(|bytes| !bytes.is_empty())
+    }
+
+    // mem_guard_probes.py: def _cli(self, name)
+    fn retry<T>(&self, name: &'static str, attempt: impl FnOnce() -> Option<T>) -> Option<T> {
+        let now = (self.options.clock)();
+        let failed = self
+            .cache
+            .lock()
+            .expect("probe cache")
+            .cli_failed
+            .get(name)
+            .copied();
+        if failed.is_some_and(|at| now - at < CLI_RETRY) {
+            return None;
+        }
+        let value = attempt();
+        let mut cache = self.cache.lock().expect("probe cache");
+        if value.is_some() {
+            cache.cli_failed.remove(name);
+        } else {
+            cache.cli_failed.insert(name, now);
+        }
+        value
+    }
+
+    // mem_guard_probes.py: def _cli(self, name)
+    fn cli(&self, name: &'static str) -> Option<String> {
+        self.retry(name, || {
+            let out = self.run(&["/usr/sbin/sysctl", "-n", name], 2, None)?;
+            cli_output(&out).map(str::to_owned)
+        })
+    }
+
+    // mem_guard_probes.py: def _int(self, name)
+    fn int(&self, name: &'static str) -> Option<i128> {
+        self.raw(name, 8)
+            .and_then(|raw| raw_int(&raw))
+            .or_else(|| text_int(&self.cli(name)?))
+    }
+
+    // mem_guard_probes.py: def pressure(self)
+    pub fn pressure(&self) -> Option<i128> {
+        self.int("kern.memorystatus_vm_pressure_level")
+            .filter(|value| matches!(value, 1 | 2 | 4))
+    }
+
+    // mem_guard_probes.py: def available_percent(self)
+    pub fn available_percent(&self) -> Option<i128> {
+        self.int("kern.memorystatus_level")
+            .filter(|value| (0..=100).contains(value))
+    }
+
+    // mem_guard_probes.py: def ram_bytes(self)
+    pub fn ram_bytes(&self) -> Option<i128> {
+        if let Some(ram) = self.cache.lock().expect("probe cache").ram {
+            return Some(ram);
+        }
+        let ram = self
+            .int("hw.memsize")
+            .filter(|n| (GIB / 4..=1 << 50).contains(n))?;
+        self.cache.lock().expect("probe cache").ram = Some(ram);
+        Some(ram)
+    }
+
+    // mem_guard_probes.py: def page_size(self)
+    pub fn page_size(&self) -> Option<i128> {
+        if let Some(page) = self.cache.lock().expect("probe cache").page {
+            return Some(page);
+        }
+        let page = page_size(self.int("hw.pagesize"))?;
+        self.cache.lock().expect("probe cache").page = Some(page);
+        Some(page)
+    }
+
+    // mem_guard_probes.py: def swap(self)
+    pub fn swap(&self) -> Result<Option<(i128, i128)>, &'static str> {
+        let raw = self.raw("vm.swapusage", 32);
+        swap_with_fallback(raw.as_deref().unwrap_or_default(), || {
+            self.cli("vm.swapusage")
+        })
+    }
+
+    // mem_guard_probes.py: def _memory_pressure_percent(self)
+    fn memory_pressure_percent(&self) -> Option<i128> {
+        self.retry("memory_pressure", || {
+            memory_pressure_match(&self.run(&["/usr/bin/memory_pressure", "-Q"], 2, None)?)
+        })
+        .filter(|&value| value <= 100)
+    }
+
+    // mem_guard_probes.py: def _cached(self, key, every, fn)
+    fn cached<T: Clone + 'static>(
+        &self,
+        key: &'static str,
+        every: f64,
+        slot: Slot<T>,
+        probe: fn(&Self) -> Option<T>,
+    ) -> Sample<T> {
+        let now = (self.options.clock)();
+        let mut cache = self.cache.lock().expect("probe cache");
+        let hit = slot(&mut cache);
+        if let Some((at, value)) = hit {
+            if (0.0..every).contains(&(now - *at)) {
+                return (*at, value.clone());
+            }
+        }
+        if self.options.background {
+            let latest = hit.clone().unwrap_or((now, None));
+            if cache.pending.insert(key) {
+                drop(cache);
+                self.refresh(key, slot, probe);
+            }
+            return latest;
+        }
+        drop(cache);
+        let sample = (now, probe(self));
+        *slot(&mut self.cache.lock().expect("probe cache")) = Some(sample.clone());
+        sample
+    }
+
+    // mem_guard_probes.py: def _refresh(self, key, fn)
+    fn refresh<T: 'static>(&self, key: &'static str, slot: Slot<T>, probe: fn(&Self) -> Option<T>) {
+        let probes = self.clone();
+        let worker = std::thread::Builder::new()
+            .name(format!("mem-guard-{key}"))
+            .spawn(move || {
+                let value = probe(&probes);
+                let at = (probes.options.clock)();
+                let mut cache = probes.cache.lock().expect("probe cache");
+                *slot(&mut cache) = Some((at, value));
+                cache.pending.remove(key);
+            });
+        if worker.is_err() {
+            self.cache.lock().expect("probe cache").pending.remove(key);
+        }
+    }
+
+    // mem_guard_probes.py: def settle(self, timeout=5.0)
+    pub fn settle(&self, timeout: f64) -> bool {
+        let start = Instant::now();
+        while start.elapsed().as_secs_f64() < timeout {
+            if self.cache.lock().expect("probe cache").pending.is_empty() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    // mem_guard_probes.py: def vm_stat(self)
+    fn vm_sample(&self) -> Sample<Value> {
+        self.cached(
+            "vm_stat",
+            VM_STAT_EVERY,
+            |cache| &mut cache.vm_stat,
+            |probes| {
+                let out = probes.run(&["/usr/bin/vm_stat"], 2, None)?;
+                vm_stat_with_fallback(&out, || probes.page_size()).ok()
+            },
+        )
+    }
+
+    // mem_guard_probes.py: def vm_stat(self)
+    pub fn vm_stat(&self) -> Option<Value> {
+        self.vm_sample().1
+    }
+
+    // mem_guard_probes.py: def vm_free(self)
+    pub fn vm_free(&self) -> Option<u128> {
+        self.cached(
+            "vm_free",
+            VM_FREE_EVERY,
+            |cache| &mut cache.vm_free,
+            |probes| {
+                [probes.options.vm_path.as_path(), Path::new("/")]
+                    .into_iter()
+                    .find_map(|path| (probes.options.statvfs)(path).ok())
+            },
+        )
+        .1
+    }
+
+    // mem_guard_probes.py: def _ps_rows(self)
+    fn ps_rows(&self) -> Option<Vec<(i128, i128, String)>> {
+        let out = self.run(&["/bin/ps", "-axo", "pid=,rss=,comm="], 2, Some(&PS_ENV))?;
+        Some(parse_ps(&out))
+    }
+
+    // mem_guard_probes.py: def simulators(self)
+    pub fn simulators(&self) -> Option<Vec<String>> {
+        self.cached(
+            "simulators",
+            SIMULATORS_EVERY,
+            |cache| &mut cache.simulators,
+            |probes| {
+                let out = probes.run(
+                    &[
+                        "/usr/bin/xcrun",
+                        "simctl",
+                        "list",
+                        "devices",
+                        "booted",
+                        "-j",
+                    ],
+                    5,
+                    None,
+                )?;
+                parse_simctl_booted(&out).ok()
+            },
+        )
+        .1
+    }
+
+    // mem_guard_probes.py: def consumers(self, models=None, gpu_alloc_bytes=None)
+    pub fn consumers(
+        &self,
+        models: Option<&[Value]>,
+        gpu_alloc_bytes: Option<&Value>,
+    ) -> Option<Vec<Value>> {
+        let base = self
+            .cached(
+                "ps",
+                CONSUMERS_EVERY,
+                |cache| &mut cache.ps,
+                |probes| Some(group_rows(&probes.ps_rows()?, 3).into()),
+            )
+            .1?;
+        let sims = if base
+            .iter()
+            .any(|row| matches!(row.get("group"), Some(Value::String(s)) if s == "ios-simulator"))
+        {
+            self.simulators()
+        } else {
+            None
+        };
+        Some(decorate_consumers(
+            &base,
+            models,
+            sims.as_deref(),
+            gpu_alloc_bytes,
+        ))
+    }
+
+    // mem_guard_probes.py: def read(self, gpu_alloc_bytes=None)
+    pub fn read(&self, gpu_alloc_bytes: Option<&Value>) -> Value {
+        let sampled_at = (self.options.wall)();
+        let pressure = self.pressure();
+        let available = self.available_percent();
+        let ram = self.ram_bytes();
+        let swap = match self.swap() {
+            Ok(value) => value,
+            Err("OVERFLOWERROR") => None,
+            Err(code) => panic!("unexpected swap error: {code}"),
+        };
+        let mut level = None;
+        let mut percent = None;
+        if pressure.is_none() && available.is_none() {
+            level = self.options.level_file.as_ref().and_then(LevelFile::read);
+            if level.is_none() && self.options.memory_pressure {
+                percent = self.memory_pressure_percent();
+            }
+        }
+        let (at, vm) = self.vm_sample();
+        let free = self.vm_free();
+        let fields = Value::object(vec![
+            ("sampledAt", Value::Float(sampled_at)),
+            ("pressure", pressure.map_or(Value::Null, Value::integer)),
+            (
+                "availablePercent",
+                available.map_or(Value::Null, Value::integer),
+            ),
+            ("ramBytes", ram.map_or(Value::Null, Value::integer)),
+            (
+                "swapTotalBytes",
+                swap.map_or(Value::Null, |(total, _)| Value::integer(total)),
+            ),
+            (
+                "swapUsedBytes",
+                swap.map_or(Value::Null, |(_, used)| Value::integer(used)),
+            ),
+            ("vmStat", vm.unwrap_or(Value::Null)),
+            ("vmStatSampledAt", Value::Float(at)),
+            (
+                "vmFreeBytes",
+                free.map_or(Value::Null, |n| Value::Integer(n.to_string())),
+            ),
+            (
+                "gpuAllocBytes",
+                gpu_alloc_bytes.cloned().unwrap_or(Value::Null),
+            ),
+        ]);
+        read(&fields, level.as_ref(), percent)
+    }
 }

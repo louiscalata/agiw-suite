@@ -52,15 +52,15 @@ cargo kani --lib
 
 - A worker with `allow_lan: true` and a non-loopback URL is probed at the `hostname` and `port` that `urlsplit` gives, with the netloc as the `Host` header. Python's `urllib.request` re-parses the raw URL; the two agree for plain `http://host:port` values, which is all the parity suite checks in LAN mode.
 - Lane defaults are read from `preview-pilot/fleet-workers.json` in the checkout the binary was built from.
+- System calls that std lacks (`getuid`, `kill`, the SIGINT exit in HTTP mode) come from `../agiw-posix-sys`, the one crate where `unsafe` is allowed. Ctrl-C in HTTP mode exits 0 like Python.
 - Unix only. Windows builds stop with a `compile_error!`.
 - `free_pool_call.py` and a `.py` `--gh` run with `python3` from `PATH`, not the Python that runs the server.
 - Failures abort the process. Python's named wire codes are kept (every refusal code, `INBOX_FULL`, `RESULT_UNREADABLE`, `QUEUE_COLLISION`, `BUDGET_UNAVAILABLE`, `TIMEOUT`, and for `gh` `FILENOTFOUNDERROR`, `PERMISSIONERROR`, `TIMEOUTEXPIRED`, `RUNTIMEERROR`). Other failures that Python's catch-all turned into a code, such as an unexpected I/O error, abort instead. In HTTP mode one abort stops the whole server; Python's threaded server keeps serving.
 - No per-request log line on stderr.
-- Ctrl-C in HTTP mode ends the process with the default SIGINT status. Python catches `KeyboardInterrupt` and exits 0. Catching the signal needs `unsafe` FFI, which this crate forbids.
 - Temp cleanup ports `shutil.rmtree` with path-based calls instead of `dir_fd`. The results match; only protection against a symlink swapped in during the walk differs.
 - `task_result` without an id aborts on a file name in `inbox/` or `results/` that is not UTF-8. Python lists it with surrogate escapes.
 - HTTP errors raised while parsing the request line or headers (400, 414, 431, 501, 505) have the standard reason phrase and no HTML body, and the `Server` header has no Python version. HTTP/0.9 requests (`GET /path` with no version) are answered like Python: the body only, with no status line.
 - A JSON `\uD800`-style lone surrogate becomes U+FFFD. The nesting limit is fixed at 9,998 levels.
-- The command line is parsed by a port of `argparse` for this parser, including abbreviations such as `--std`. Help and usage wrap at `COLUMNS`, or at 80 columns when it is unset; Python also asks the terminal for its width, which needs `unsafe` here. Arguments that are not UTF-8 abort. An out-of-range `--port` in HTTP mode aborts where Python exits 1 with a traceback.
+- The command line is parsed by a port of `argparse` for this parser, including abbreviations such as `--std`. Help and usage wrap at `COLUMNS`, or at 80 columns when it is unset; Python also asks the terminal for its width. Arguments that are not UTF-8 abort. An out-of-range `--port` in HTTP mode aborts where Python exits 1 with a traceback.
 - `shutil.which` is approximated with execute mode bits, `gettempdir` takes `TMPDIR`, `TEMP` or `TMP` when it is a directory and otherwise `/tmp`, and `~` expands from `HOME` only.
 - `str.isspace`, `str.isalnum` and `\d` use tables generated from Unicode 15.1 (Python 3.13); lowercasing uses Rust's Unicode version.
