@@ -45,10 +45,35 @@ impl ServiceIo for Fixture<'_> {
     fn run(&mut self, argv: &[String]) -> std::result::Result<CompletedProcess, ServiceError> {
         let op = argv[1].as_str();
         self.call(vec![Value::string("run"), Value::string(op)]);
-        if self.scenario == "runner_value" {
+        let failure = match self.scenario {
+            "runner_value" => Some(("VALUEERROR", "invalid runner input")),
+            "runner_decode" => Some((
+                "UNICODEDECODEERROR",
+                "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte",
+            )),
+            "runner_subprocess" => Some(("SUBPROCESSERROR", "runner failed")),
+            "runner_called" => Some((
+                "CALLEDPROCESSERROR",
+                "Command 'fixture' returned non-zero exit status 3.",
+            )),
+            "runner_timeout" => Some((
+                "TIMEOUTEXPIRED",
+                "Command 'fixture' timed out after 1 seconds",
+            )),
+            "runner_os" => Some(("CHILDPROCESSERROR", "no child")),
+            "runner_unsupported" => Some(("UNSUPPORTEDOPERATION", "closed")),
+            "runner_csv" => Some(("ERROR", "bad row")),
+            "windows_cli" => Some(("CLIERROR", "runner refused")),
+            "windows_unreachable" => Some((
+                "CONTROLUNREACHABLE",
+                "the peer link is running but did not answer: read error",
+            )),
+            _ => None,
+        };
+        if let Some((code, message)) = failure {
             return Err(ServiceError {
-                code: "VALUEERROR",
-                message: "invalid runner input".into(),
+                code,
+                message: message.into(),
             });
         }
         let running = self.scenario == "running";
@@ -102,6 +127,13 @@ impl Inputs for Fixture<'_> {
             body.unwrap_or(Value::Null),
         ]);
         match self.scenario {
+            "home_error" => {
+                let Value::String(message) = &self.doc else {
+                    panic!("expected path text")
+                };
+                Err(CliError::raised("PERMISSIONERROR", message))
+            }
+            "control_subprocess" => Err(CliError::raised("SUBPROCESSERROR", "control failed")),
             "denied" => Err(CliError::raised("PERMISSIONERROR", "no access")),
             "missing" => Err(CliError::raised("FILENOTFOUNDERROR", "absent")),
             "refused" => Err(CliError::raised("CONNECTIONREFUSEDERROR", "refused")),

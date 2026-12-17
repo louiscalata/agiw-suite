@@ -13,7 +13,7 @@ use crate::posix_path::{expanduser, pure};
 use crate::py_int::PyInt;
 use crate::python_str::{isspace, strip};
 use crate::redact::{redact, show_path};
-use crate::service::{ServiceError, ServiceIo, ServiceManager};
+use crate::service::{os_error_class, ServiceError, ServiceIo, ServiceManager};
 use crate::state_lock::{self, StateLock};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -43,25 +43,12 @@ pub type Result<T> = std::result::Result<T, CliError>;
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
 fn class(code: &str) -> &'static str {
     match code {
-        "FILENOTFOUNDERROR" => "FileNotFoundError",
-        "PERMISSIONERROR" => "PermissionError",
-        "ISADIRECTORYERROR" => "IsADirectoryError",
-        "NOTADIRECTORYERROR" => "NotADirectoryError",
-        "FILEEXISTSERROR" => "FileExistsError",
-        "INTERRUPTEDERROR" => "InterruptedError",
-        "BLOCKINGIOERROR" => "BlockingIOError",
-        "TIMEOUTERROR" => "TimeoutError",
-        "BROKENPIPEERROR" => "BrokenPipeError",
-        "CONNECTIONREFUSEDERROR" => "ConnectionRefusedError",
-        "CONNECTIONABORTEDERROR" => "ConnectionAbortedError",
-        "CONNECTIONRESETERROR" => "ConnectionResetError",
-        "OSERROR" => "OSError",
         "VALUEERROR" => "ValueError",
         "UNICODEDECODEERROR" => "UnicodeDecodeError",
         "SUBPROCESSERROR" => "SubprocessError",
         "CALLEDPROCESSERROR" => "CalledProcessError",
         "TIMEOUTEXPIRED" => "TimeoutExpired",
-        _ => panic!("unexpected exception {code}"),
+        _ => os_error_class(code).unwrap_or_else(|| panic!("unexpected exception {code}")),
     }
 }
 
@@ -315,12 +302,9 @@ pub fn control(
                 CliError::new(NOT_RUNNING, EXIT_NOT_RUNNING)
             }
             "TIMEOUTERROR" => unreachable("timeout"),
-            "KEYBOARDINTERRUPT" => e,
             "HTTPEXCEPTION"
             | "BADSTATUSLINE"
             | "INCOMPLETEREAD"
-            | "REMOTEDISCONNECTED"
-            | "JSONDECODEERROR"
             | "LINETOOLONG"
             | "INVALIDURL"
             | "NOTCONNECTED"
@@ -331,15 +315,14 @@ pub fn control(
             | "RESPONSENOTREADY"
             | "IMPROPERCONNECTIONSTATE"
             | "UNIMPLEMENTEDFILEMODE"
-            | "CONNECTIONERROR"
-            | "GAIERROR"
-            | "HERROR"
+            | "VALUEERROR"
+            | "JSONDECODEERROR"
             | "UNICODEERROR"
+            | "UNICODEDECODEERROR"
+            | "UNICODETRANSLATEERROR"
             | "UNICODEENCODEERROR" => unreachable("read_error"),
-            code => {
-                class(code);
-                unreachable("read_error")
-            }
+            code if os_error_class(code).is_some() => unreachable("read_error"),
+            _ => e,
         })?;
     if status != 200 {
         return Err(CliError::new(
@@ -481,6 +464,12 @@ fn invite_minutes(seconds: &Value) -> String {
 }
 
 // agiw/cli.py: def cmd_pair(args, out)
+fn field<'a>(doc: &'a Value, name: &str) -> &'a Value {
+    doc.get(name)
+        .unwrap_or_else(|| panic!("KeyError: '{name}'"))
+}
+
+// agiw/cli.py: def cmd_pair(args, out)
 pub fn cmd_pair(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> Result<i32> {
     let doc = args.request(
         io,
@@ -490,13 +479,9 @@ pub fn cmd_pair(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> Re
             Value::string(args.text("name")),
         )])),
     )?;
-    let field = |name: &str| {
-        doc.get(name)
-            .unwrap_or_else(|| panic!("KeyError: '{name}'"))
-    };
-    out.line(&format!("PIN {}", py_str(Some(field("pin")))))?;
-    let peer = py_str(Some(field("peer")));
-    let minutes = invite_minutes(field("expiresInSeconds"));
+    out.line(&format!("PIN {}", py_str(Some(field(&doc, "pin")))))?;
+    let peer = py_str(Some(field(&doc, "peer")));
+    let minutes = invite_minutes(field(&doc, "expiresInSeconds"));
     out.line(&format!(
         "On {peer}, run `agiw accept` and type this PIN within {minutes} minutes."
     ))?;
@@ -514,7 +499,10 @@ pub fn cmd_accept(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> 
             ("pin", Value::string(strip(&pin))),
         ])),
     )?;
-    out.line(&format!("paired with {}", py_str(doc.get("peer"))))?;
+    out.line(&format!(
+        "paired with {}",
+        py_str(Some(field(&doc, "peer")))
+    ))?;
     Ok(0)
 }
 
@@ -567,7 +555,14 @@ pub fn cmd_peers(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> R
         out.json(&doc)?;
         return Ok(0);
     }
-    let me = doc.get("self").unwrap_or(&Value::Null);
+    let empty = Value::Object(Vec::new());
+    let me = doc.get("self").unwrap_or(&empty);
+    if !matches!(me, Value::Object(_)) {
+        panic!(
+            "AttributeError: '{}' object has no attribute 'get'",
+            crate::inference_stats::type_name(me)
+        );
+    }
     out.line(&format!(
         "this machine: {} ({})",
         py_str(me.get("name")),
@@ -672,7 +667,7 @@ pub fn cmd_status(
         ]);
     }
     for line in table(&rows) {
-        out.line(&redact(&line, ctx.home.to_str()))?;
+        out.line(&redact(&line, None))?;
     }
     if !items(&snapshot.expect("readable snapshot"), "peers")
         .iter()
@@ -908,6 +903,32 @@ pub fn main(argv: &[String], ctx: &Context<'_>, io: &mut impl Inputs) -> Output 
     }
 }
 
+// CPython 3.13, Lib/argparse.py: def _print_message(self, message, file=None)
+fn print_message(writer: &mut impl Write, message: &str) {
+    if !message.is_empty() {
+        let _ = writer.write(message.as_bytes());
+    }
+}
+
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+fn uncaught(error: CliError) -> ! {
+    let name = match error.code {
+        "ERROR" => "Error",
+        "TYPEERROR" => "TypeError",
+        "RUNTIMEERROR" => "RuntimeError",
+        "KEYERROR" => "KeyError",
+        "ATTRIBUTEERROR" => "AttributeError",
+        "JSONDECODEERROR" => "JSONDecodeError",
+        "UNICODEERROR" => "UnicodeError",
+        "UNICODEENCODEERROR" => "UnicodeEncodeError",
+        "UNICODETRANSLATEERROR" => "UnicodeTranslateError",
+        "VALUEERROR" | "UNICODEDECODEERROR" | "SUBPROCESSERROR" | "CALLEDPROCESSERROR"
+        | "TIMEOUTEXPIRED" => class(error.code),
+        code => code,
+    };
+    panic!("{name}: {}", error.message)
+}
+
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
 pub(crate) fn main_with_writers(
     argv: &[String],
@@ -922,9 +943,16 @@ pub(crate) fn main_with_writers(
             stdout,
             stderr,
         } => {
-            out.write_all(stdout.as_bytes()).expect("stdout");
-            out.flush().expect("flush stdout");
-            err.write_all(stderr.as_bytes()).expect("stderr");
+            print_message(&mut out, &stdout);
+            let boundary = stderr
+                .split_once(": error: ")
+                .and_then(|(prefix, _)| prefix.rfind('\n'));
+            if let Some(end) = boundary {
+                print_message(&mut err, &stderr[..=end]);
+                print_message(&mut err, &stderr[end + 1..]);
+            } else {
+                print_message(&mut err, &stderr);
+            }
             return code.into();
         }
         Parsed::Namespace(values) => Args::new(values, ctx),
@@ -932,14 +960,17 @@ pub(crate) fn main_with_writers(
     match dispatch(&args, ctx, &mut out, io) {
         Ok(code) => code,
         Err(e) if e.code == "KEYBOARDINTERRUPT" => 130,
-        Err(e) if e.code == "VALUEERROR" => panic!("ValueError: {}", e.message),
         Err(e) => {
-            let message = match e.code {
-                "CLIERROR" | "CONTROLUNREACHABLE" | "SERVICEERROR" => e.message,
-                code => format!("{}: {}", class(code), e.message),
+            let (message, exit) = match e.code {
+                "CLIERROR" | "CONTROLUNREACHABLE" => (e.message, e.exit),
+                "SERVICEERROR" => (e.message, EXIT_FAILED),
+                code => match os_error_class(code) {
+                    Some(name) => (format!("{name}: {}", e.message), EXIT_FAILED),
+                    None => uncaught(e),
+                },
             };
-            writeln!(err, "agiw: {}", redact(&message, ctx.home.to_str())).expect("stderr");
-            e.exit
+            writeln!(err, "agiw: {}", redact(&message, None)).expect("stderr");
+            exit
         }
     }
 }

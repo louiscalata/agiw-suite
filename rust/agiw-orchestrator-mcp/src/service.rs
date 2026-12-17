@@ -23,7 +23,48 @@ pub struct ServiceError {
     pub message: String,
 }
 
+// agiw/service.py: def _stop_and_query(self, stop, query, guidance)
+pub(crate) fn os_error_class(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "OSERROR" => "OSError",
+        "UNSUPPORTEDOPERATION" => "UnsupportedOperation",
+        "FILENOTFOUNDERROR" => "FileNotFoundError",
+        "PERMISSIONERROR" => "PermissionError",
+        "ISADIRECTORYERROR" => "IsADirectoryError",
+        "NOTADIRECTORYERROR" => "NotADirectoryError",
+        "FILEEXISTSERROR" => "FileExistsError",
+        "INTERRUPTEDERROR" => "InterruptedError",
+        "BLOCKINGIOERROR" => "BlockingIOError",
+        "TIMEOUTERROR" => "TimeoutError",
+        "BROKENPIPEERROR" => "BrokenPipeError",
+        "CHILDPROCESSERROR" => "ChildProcessError",
+        "PROCESSLOOKUPERROR" => "ProcessLookupError",
+        "CONNECTIONERROR" => "ConnectionError",
+        "CONNECTIONREFUSEDERROR" => "ConnectionRefusedError",
+        "CONNECTIONABORTEDERROR" => "ConnectionAbortedError",
+        "CONNECTIONRESETERROR" => "ConnectionResetError",
+        "GAIERROR" => "gaierror",
+        "HERROR" => "herror",
+        "REMOTEDISCONNECTED" => "RemoteDisconnected",
+        _ => return None,
+    })
+}
+
 impl ServiceError {
+    // agiw/service.py: def _stop_and_query(self, stop, query, guidance)
+    fn is_runner_error(&self) -> bool {
+        os_error_class(self.code).is_some()
+            || matches!(
+                self.code,
+                "SUBPROCESSERROR" | "CALLEDPROCESSERROR" | "TIMEOUTEXPIRED"
+            )
+    }
+
+    // agiw/service.py: def install(self)
+    fn is_service_failure(&self) -> bool {
+        self.code == "SERVICEERROR" || self.is_runner_error()
+    }
+
     // agiw/service.py: def _run(self, argv, check=True)
     pub fn new(message: impl Into<String>) -> Self {
         Self {
@@ -492,28 +533,10 @@ impl ServiceManager {
         let sid = match result {
             Ok(r) if r.returncode == 0 => parse_sid(&r.stdout),
             Ok(_) => None,
+            Err(e) if e.is_runner_error() || e.code == "ERROR" => None,
             Err(e) => match e.code {
-                "VALUEERROR" | "UNICODEDECODEERROR" | "SERVICEERROR" => return Err(e),
-                "OSERROR"
-                | "FILENOTFOUNDERROR"
-                | "PERMISSIONERROR"
-                | "ISADIRECTORYERROR"
-                | "NOTADIRECTORYERROR"
-                | "FILEEXISTSERROR"
-                | "INTERRUPTEDERROR"
-                | "BLOCKINGIOERROR"
-                | "TIMEOUTERROR"
-                | "BROKENPIPEERROR"
-                | "CHILDPROCESSERROR"
-                | "PROCESSLOOKUPERROR"
-                | "CONNECTIONERROR"
-                | "CONNECTIONREFUSEDERROR"
-                | "CONNECTIONABORTEDERROR"
-                | "CONNECTIONRESETERROR"
-                | "SUBPROCESSERROR"
-                | "CALLEDPROCESSERROR"
-                | "TIMEOUTEXPIRED"
-                | "ERROR" => None,
+                "VALUEERROR" | "UNICODEDECODEERROR" | "SERVICEERROR" | "KEYBOARDINTERRUPT"
+                | "CLIERROR" | "CONTROLUNREACHABLE" => return Err(e),
                 code => panic!("unexpected runner exception {code}: {}", e.message),
             },
         }
@@ -554,14 +577,26 @@ impl ServiceManager {
     }
 
     // agiw/service.py: def _stop_and_query(self, stop, query, guidance)
+    fn stop(io: &mut impl ServiceIo, command: &[String]) -> Outcome<Option<CompletedProcess>> {
+        match io.run(command) {
+            Ok(result) => Ok(Some(result)),
+            Err(e) if e.is_runner_error() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    // agiw/service.py: def _stop_and_query(self, stop, query, guidance)
     fn stop_and_query(
         io: &mut impl ServiceIo,
         stop: &[String],
         query: &[String],
         guidance: &str,
     ) -> Outcome<(Option<CompletedProcess>, CompletedProcess)> {
-        let stopped = io.run(stop).ok();
+        let stopped = Self::stop(io, stop)?;
         let queried = io.run(query).map_err(|e| {
+            if !e.is_runner_error() {
+                return e;
+            }
             ServiceError::new(format!(
                 "service definition was kept; {guidance}; state query failed: {}",
                 e.message
@@ -601,6 +636,9 @@ impl ServiceManager {
     // agiw/service.py: def _windows_state(self, command)
     fn windows_state(io: &mut impl ServiceIo, command: &[String]) -> Outcome<String> {
         let result = io.run(command).map_err(|e| {
+            if !e.is_runner_error() {
+                return e;
+            }
             ServiceError::new(format!("scheduled task state query failed: {}", e.message))
         })?;
         let state = strip(&result.stdout);
@@ -633,19 +671,21 @@ impl ServiceManager {
         io: &mut impl ServiceIo,
         command: &[String],
         expected: &[&str],
-    ) -> Result<(), String> {
+        failure: impl FnOnce(String) -> ServiceError,
+    ) -> Outcome<()> {
         let deadline = Instant::now() + Duration::from_secs(5);
         for attempt in 0..6 {
             let reason = match Self::windows_state(io, command) {
                 Ok(state) if expected.contains(&state.as_str()) => return Ok(()),
                 Ok(state) => format!("task State is {state}"),
-                Err(e) => e.message,
+                Err(e) if e.code == "SERVICEERROR" => e.message,
+                Err(e) => return Err(e),
             };
             let remaining = deadline
                 .saturating_duration_since(Instant::now())
                 .as_secs_f64();
             if attempt == 5 || remaining <= 0.0 {
-                return Err(reason);
+                return Err(failure(reason));
             }
             io.sleep(remaining.min(1.0));
         }
@@ -655,7 +695,7 @@ impl ServiceManager {
     // agiw/service.py: def _confirm_windows_running(self, task)
     fn confirm_windows_running(&mut self, io: &mut impl ServiceIo, task: &str) -> Outcome<()> {
         let command = self.windows_state_command(io)?;
-        Self::wait_for_state(io, &command, &["Running"]).map_err(|reason| {
+        Self::wait_for_state(io, &command, &["Running"], |reason| {
             ServiceError::new(format!(
                 "task {task} is installed but not confirmed running: {reason}"
             ))
@@ -674,6 +714,9 @@ impl ServiceManager {
             "task {task} is installed but agiw cannot tell whether a previous instance is running"
         );
         let state = Self::windows_state(io, &command).map_err(|e| {
+            if e.code != "SERVICEERROR" {
+                return e;
+            }
             ServiceError::new(format!(
                 "{prefix}, so it was not started; {guidance}: {}",
                 e.message
@@ -687,15 +730,16 @@ impl ServiceManager {
         if !matches!(state.as_str(), "Running" | "Queued") {
             return Ok(false);
         }
-        let _ = io.run(&[self.schtasks(), "/End".into(), "/TN".into(), task.into()]);
-        Self::wait_for_state(io, &command, &["Ready", "Disabled", "missing"]).map_err(
-            |reason| {
-                ServiceError::new(format!(
-                    "task {task} is installed with the new definition but the previous instance \
-                 did not stop, so it is still running the old code; {guidance}: {reason}"
-                ))
-            },
+        Self::stop(
+            io,
+            &[self.schtasks(), "/End".into(), "/TN".into(), task.into()],
         )?;
+        Self::wait_for_state(io, &command, &["Ready", "Disabled", "missing"], |reason| {
+            ServiceError::new(format!(
+                "task {task} is installed with the new definition but the previous instance \
+                 did not stop, so it is still running the old code; {guidance}: {reason}"
+            ))
+        })?;
         Ok(true)
     }
 
@@ -746,6 +790,9 @@ impl ServiceManager {
                 Self::bootstrap_with_retry(io, &bootstrap, &stopped)
             };
             if let Err(error) = start(io) {
+                if !error.is_service_failure() {
+                    return Err(error);
+                }
                 let Some(previous) = previous else {
                     return Err(ServiceError::new(format!(
                         "LaunchAgent installed but did not start: {}",
@@ -765,6 +812,9 @@ impl ServiceManager {
                 })();
                 let prefix = format!("LaunchAgent replacement failed: {}", error.message);
                 if let Err(e) = rollback {
+                    if !e.is_service_failure() {
+                        return Err(e);
+                    }
                     let state = if restored {
                         "previous definition restored; loading is unconfirmed"
                     } else {
@@ -808,6 +858,9 @@ impl ServiceManager {
                 &[self.schtasks(), "/Run".into(), "/TN".into(), task.clone()],
             )
             .map_err(|e| {
+                if !e.is_service_failure() {
+                    return e;
+                }
                 ServiceError::new(format!(
                     "task {task} is installed but did not start: {}",
                     e.message
@@ -849,7 +902,10 @@ impl ServiceManager {
             let guidance = format!("stop task {task} with `schtasks /End /TN {task}` and retry");
             (|| {
                 if Self::windows_state(io, &query)? != "missing" {
-                    let _ = io.run(&[self.schtasks(), "/End".into(), "/TN".into(), task.clone()]);
+                    Self::stop(
+                        io,
+                        &[self.schtasks(), "/End".into(), "/TN".into(), task.clone()],
+                    )?;
                     let state = Self::windows_state(io, &query)?;
                     if !matches!(state.as_str(), "missing" | "Ready" | "Disabled") {
                         return Err(ServiceError::new(format!("task State is {state}")));
@@ -871,6 +927,9 @@ impl ServiceManager {
                 Ok(())
             })()
             .map_err(|e| {
+                if !e.is_service_failure() {
+                    return e;
+                }
                 ServiceError::new(format!(
                     "service definition was kept; {guidance}; {}",
                     e.message

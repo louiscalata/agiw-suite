@@ -1,4 +1,4 @@
-use crate::posix_path::abspath;
+use crate::posix_path::{abspath, expanduser, pure};
 use crate::python_str::{decimal_value, fsdecode, is_word, isspace};
 use std::borrow::Cow;
 use std::path::Path;
@@ -98,15 +98,19 @@ fn mounted(_: Option<char>, text: &str) -> usize {
     0
 }
 
-// CPython 3.13, Lib/pathlib/_abc.py: def home(cls)
+// CPython 3.13, Lib/pathlib/_local.py: def expanduser(self)
 fn home_or_default(home: Option<&str>) -> Cow<'_, str> {
     if let Some(home) = home {
         return Cow::Borrowed(home);
     }
     let home = std::env::var_os("HOME")
         .or_else(|| agiw_posix_sys::passwd_home(None))
-        .expect("Could not determine home directory.");
-    Cow::Owned(fsdecode(&home))
+        .map(|path| fsdecode(&path));
+    let expanded = expanduser("~", home.as_deref());
+    if expanded.starts_with('~') {
+        panic!("RuntimeError: Could not determine home directory.");
+    }
+    Cow::Owned(pure(&expanded))
 }
 
 // agiw/redact.py: def redact(text, home=None)

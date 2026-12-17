@@ -10,5 +10,16 @@ for line in sys.stdin:
         text = str(Path.home()) + case
         print(json.dumps([redact.redact(text), redact.show_path(Path(text))]))
         continue
+    if isinstance(case, dict):
+        os.environ["HOME"] = case["home"]
+        try:
+            if case["op"] == "redact":
+                result = redact.redact(case["input"])
+            else:
+                result = redact.show_path(Path(case["input"]))
+        except RuntimeError as exc:
+            result = [type(exc).__name__, str(exc)]
+        print(json.dumps(result))
+        continue
     text, home, path = case
     print(json.dumps([redact._home_variants(home.replace("\\", "/")), redact.redact(text, home), redact.show_path(Path(path), home)]))

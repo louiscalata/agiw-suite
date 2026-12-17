@@ -1,5 +1,9 @@
 pub mod cli_fixture;
 pub mod cli_support;
+#[path = "cli_support/isolated.rs"]
+mod isolated;
+#[path = "cli_fixture/main_cases.rs"]
+mod main_cases;
 
 use agiw_orchestrator_mcp::__main__;
 use agiw_orchestrator_mcp::argparse::{Parsed, Value as Arg};
@@ -188,7 +192,7 @@ fn invoke(
             ])
         }),
         "rows" => V::Array(cli::machine_rows(&io.doc, &ctx.now).unwrap()),
-        "writer" => {
+        "writer" | "writer_err" => {
             let V::Integer(index) = &io.doc else {
                 panic!("expected write index")
             };
@@ -197,10 +201,18 @@ fn invoke(
                 events: Vec::new(),
                 text: String::new(),
             };
-            let mut err = Vec::new();
-            let code = __main__::main(argv, ctx, io, &mut writer, &mut err);
-            out.stdout = writer.text;
-            out.stderr = String::from_utf8(err).unwrap();
+            let mut other = Vec::new();
+            let code = if mode == "writer" {
+                let code = __main__::main(argv, ctx, io, &mut writer, &mut other);
+                out.stdout = writer.text;
+                out.stderr = String::from_utf8(other).unwrap();
+                code
+            } else {
+                let code = __main__::main(argv, ctx, io, &mut other, &mut writer);
+                out.stdout = String::from_utf8(other).unwrap();
+                out.stderr = writer.text;
+                code
+            };
             V::Array(vec![V::integer(code.into()), V::Array(writer.events)])
         }
         _ => {

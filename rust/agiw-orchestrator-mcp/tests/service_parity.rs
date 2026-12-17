@@ -200,12 +200,78 @@ fn windows_task_unexpected_runner_exception() {
     case.actual(home);
 }
 
+type Scenario<'a> = (&'a str, &'a str, &'a [(i32, &'a str)]);
+
+#[test]
+// agiw/service.py: def _run(self, argv, check=True)
+fn runner_exceptions() {
+    let mut oracle = Oracle::new(include_str!("service.pyfragment"));
+    let (mut rng, count) = fuzz(0x517518, 48);
+    let schedules: &[Scenario<'_>] = &[
+        ("mac", "status", &[(0, "")]),
+        ("mac", "uninstall", &[(0, ""), (113, "")]),
+        (
+            "mac",
+            "install",
+            &[(0, ""), (1, ""), (1, ""), (0, ""), (0, ""), (0, "")],
+        ),
+        ("windows", "status", &[(0, "Running")]),
+        (
+            "windows",
+            "uninstall",
+            &[(0, "Running"), (0, ""), (0, "Ready"), (0, "")],
+        ),
+        (
+            "windows",
+            "install",
+            &[
+                (0, ""),
+                (0, "Running"),
+                (0, ""),
+                (0, "Ready"),
+                (0, ""),
+                (0, "Running"),
+            ],
+        ),
+    ];
+    for &(kind, op, schedule) in schedules {
+        for i in 0..schedule.len() * 2 + count {
+            let (step, code) = if i < schedule.len() * 2 {
+                (i / 2, [-997, -996][i % 2])
+            } else {
+                (rng.below(schedule.len()), *rng.choice(&[-997, -996]))
+            };
+            let mut replies = Vec::new();
+            if kind == "windows" {
+                replies.push(completed(0, SID));
+            }
+            let index = replies.len() + step;
+            replies.extend(schedule.iter().map(|&(rc, text)| completed(rc, text)));
+            let mut failure = completed(code, "");
+            failure.stderr = cli_support::fuzz_support::soup(&mut rng, 16);
+            replies[index] = failure;
+            let rollback = kind == "mac" && op == "install" && step >= 3;
+            Case {
+                kind,
+                op,
+                replies,
+                existing: rollback || i % 2 == 0,
+                args: vec![],
+                opts: vec![],
+                user: "account",
+                domain: "test",
+            }
+            .run(&mut oracle);
+        }
+    }
+    oracle.finish();
+}
+
 #[test]
 // agiw/service.py: def install(self)
 fn service_parity() {
     let mut oracle = Oracle::new(include_str!("service.pyfragment"));
     let (mut rng, count) = fuzz(0x517517, 192);
-    type Scenario<'a> = (&'a str, &'a str, &'a [(i32, &'a str)]);
     let fixed: &[Scenario<'_>] = &[
         ("linux", "status", &[]),
         ("mac", "runner", &[]),
