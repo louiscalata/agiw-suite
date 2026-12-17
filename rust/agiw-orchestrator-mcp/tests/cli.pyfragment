@@ -1,4 +1,4 @@
-import contextlib, errno, http.client, io, json, os, subprocess, sys
+import contextlib, csv, errno, http.client, io, json, os, subprocess, sys
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
@@ -28,6 +28,10 @@ class Writer(io.StringIO):
 
 def control(directory, port, method, path, body):
     calls.append([str(directory), port, method, path, body])
+    if scenario == 'home_error':
+        raise PermissionError(doc)
+    if scenario == 'control_subprocess':
+        raise subprocess.SubprocessError('control failed')
     errors = {'denied': PermissionError('no access'), 'missing': FileNotFoundError('absent'),
               'refused': ConnectionRefusedError('refused'), 'timeout': TimeoutError('timeout'),
               'http': http.client.HTTPException('bad'), 'read': ValueError('bad'), 'interrupt': KeyboardInterrupt()}
@@ -52,6 +56,24 @@ def runner(argv):
     calls.append(['run', op])
     if scenario == 'runner_value':
         raise ValueError('invalid runner input')
+    if scenario == 'runner_decode':
+        b'\xff'.decode()
+    if scenario == 'runner_subprocess':
+        raise subprocess.SubprocessError('runner failed')
+    if scenario == 'runner_called':
+        raise subprocess.CalledProcessError(3, 'fixture')
+    if scenario == 'runner_timeout':
+        raise subprocess.TimeoutExpired('fixture', 1)
+    if scenario == 'runner_os':
+        raise ChildProcessError('no child')
+    if scenario == 'runner_unsupported':
+        raise io.UnsupportedOperation('closed')
+    if scenario == 'runner_csv':
+        raise csv.Error('bad row')
+    if scenario == 'windows_cli':
+        raise cli.CliError('runner refused')
+    if scenario == 'windows_unreachable':
+        raise cli.ControlUnreachable('read_error')
     running = scenario == 'running'
     return subprocess.CompletedProcess(argv, 0 if running or op == 'bootstrap' else 113, 'state = running\n' if running else '', '')
 
@@ -87,24 +109,28 @@ def trial():
         parsed = cli.build_parser().parse_args(args)
         return [cli.serve_args(parsed), cli.serve_options(parsed), cli.needs_status_file(parsed)]
     with StateLock(state) if scenario == 'busy' else contextlib.nullcontext():
-        return cli.main(args, kind=kind, home=home, env={}, read_pin=pin, runner=runner, probe=probe)
+        manager_home = home / 'manager' if scenario.startswith('home_') else home
+        return cli.main(args, kind=kind, home=manager_home, env={}, read_pin=pin, runner=runner, probe=probe)
 
 for line in sys.stdin:
     mode, args, kind, scenario, doc, os.environ['COLUMNS'] = json.loads(line)
     calls = []
-    out, err = Writer() if mode == 'writer' else io.StringIO(), io.StringIO()
+    out = Writer() if mode == 'writer' else io.StringIO()
+    err = Writer() if mode == 'writer_err' else io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             result = trial()
         except SystemExit as exc:
             result = exc.code
-        except (TypeError, ValueError, KeyError) as exc:
+        except (TypeError, ValueError, KeyError, AttributeError, subprocess.SubprocessError, csv.Error) as exc:
             if mode != 'raises':
                 raise
             result = [type(exc).__name__, str(exc)]
     if mode == 'writer':
         result = [result, out.events]
+    if mode == 'writer_err':
+        result = [result, err.events]
     left = sorted(str(p.relative_to(state)) for p in state.rglob('*')) if state.is_dir() and not state.is_symlink() else []
-    print(json.dumps([result, out.getvalue(), err.getvalue(), calls, left, state.exists(), (home/'state.agiw-lock').exists()]))
     for definition in (home / 'Library' / 'LaunchAgents').glob('*.plist'):
         definition.unlink()
+    print(json.dumps([result, out.getvalue(), err.getvalue(), calls, left, state.exists(), (home/'state.agiw-lock').exists()]))

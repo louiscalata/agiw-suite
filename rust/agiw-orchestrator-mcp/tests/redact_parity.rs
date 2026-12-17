@@ -1,4 +1,6 @@
 pub mod cli_support;
+#[path = "cli_support/isolated.rs"]
+mod isolated;
 use agiw_orchestrator_mcp::json::Value;
 use agiw_orchestrator_mcp::process::ChildGuard;
 use agiw_orchestrator_mcp::redact::{home_variants, redact, show_path};
@@ -35,6 +37,61 @@ fn unset_home_matches_python() {
             Value::String(show_path(Path::new(&path), None)),
         ]);
         assert!(actual == expected, "default home mismatch for {suffix:?}");
+    }
+    oracle.finish();
+}
+
+#[test]
+// CPython 3.13, Lib/pathlib/_local.py: def expanduser(self)
+fn process_home_matches_python() {
+    if let Some(Value::Array(case)) = isolated::input() {
+        let [Value::String(op), Value::String(input), expected] = case.as_slice() else {
+            panic!("expected home case")
+        };
+        let actual = match op.as_str() {
+            "redact" => redact(input, None),
+            "show_path" => show_path(Path::new(input), None),
+            _ => panic!("unexpected operation"),
+        };
+        assert_eq!(&Value::String(actual), expected);
+        return;
+    }
+    let mut oracle = Oracle::new(include_str!("redact.pyfragment"));
+    let (mut rng, count) = fuzz(1704, 12);
+    let base = oracle.home.display().to_string();
+    let mut homes = vec![
+        format!("{base}/"),
+        format!("{base}///"),
+        format!("{base}/./folder//"),
+        format!("{base}/folder/../"),
+        String::new(),
+        "~".into(),
+        "~fixture/path".into(),
+    ];
+    for _ in 0..count {
+        let mut home = base.clone();
+        for _ in 0..1 + rng.below(5) {
+            home.push_str(rng.choice(&["/", "///", "/.", "/folder", "/Ω/"]));
+        }
+        homes.push(home);
+    }
+    for home in homes {
+        let text = format!("{base}/ {base}/folder/ {home} {home}/file");
+        let path = format!("{base}/folder/file");
+        for (op, input) in [("redact", &text), ("show_path", &path)] {
+            let expected = oracle.ask(&Value::object(vec![
+                ("home", Value::string(&home)),
+                ("op", Value::string(op)),
+                ("input", Value::string(input)),
+            ]));
+            let exception = matches!(expected, Value::Array(_)).then_some(&expected);
+            let case = Value::Array(vec![
+                Value::string(op),
+                Value::string(input),
+                expected.clone(),
+            ]);
+            isolated::run(&oracle.home, &home, &case, exception);
+        }
     }
     oracle.finish();
 }
