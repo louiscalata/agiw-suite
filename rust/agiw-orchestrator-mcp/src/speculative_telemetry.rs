@@ -1,8 +1,10 @@
 use crate::eci_fast_check::values::{at, get, int, number, s};
+use crate::eci_tuning::{ordered, required, Error, Result};
 use crate::inference_stats::type_name;
 use crate::json::Value;
 use crate::mem_guard_common::{int_in, number_in};
 use crate::py_int::PyInt;
+use std::cmp::Ordering;
 use Value::{Float, Null};
 
 pub const FALLBACK_REASONS: [&str; 4] = [
@@ -59,50 +61,51 @@ pub fn draft_counts(data: &Value) -> Value {
 }
 
 // speculative_telemetry.py: def _with_draft_rate(fields)
-fn draft_rate(accepted: &Value, drafted: &Value) -> Value {
-    if !drafted.truthy() || accepted == &Null {
-        return Null;
+fn draft_rate(accepted: &Value, drafted: &Value) -> Result<Value> {
+    if !drafted.truthy()
+        || accepted == &Null
+        || !ordered(accepted, drafted, "<=")?.is_some_and(Ordering::is_le)
+    {
+        return Ok(Null);
+    }
+    if matches!(accepted, Value::String(_) | Value::Array(_)) {
+        return Err(Error::new(
+            "TypeError",
+            format!(
+                "unsupported operand type(s) for /: '{}' and '{}'",
+                type_name(accepted),
+                type_name(drafted)
+            ),
+        ));
+    }
+    if matches!(accepted, Float(_)) || matches!(drafted, Float(_)) {
+        let float = |value: &Value| match value {
+            Value::Bool(b) => Ok(f64::from(*b)),
+            _ => number(value),
+        };
+        return Ok(Float(float(accepted)? / float(drafted)?));
     }
     let integer = |value: &Value| match value {
         Value::Bool(b) => PyInt::from_i128(i128::from(*b)),
         _ => int(value),
     };
-    let within = match (accepted, drafted) {
-        (Float(m), Float(n)) => m <= n,
-        (Float(m), _) => {
-            *m == f64::NEG_INFINITY
-                || (m.is_finite() && PyInt::from_f64(m.ceil()) <= integer(drafted))
-        }
-        (_, Float(n)) => {
-            *n == f64::INFINITY
-                || (n.is_finite() && integer(accepted) <= PyInt::from_f64(n.floor()))
-        }
-        _ => {
-            let (m, n) = (integer(accepted), integer(drafted));
-            return if m <= n {
-                Float(m.true_divide(&n).expect("OverflowError"))
-            } else {
-                Null
-            };
-        }
-    };
-    let float = |value: &Value| match value {
-        Value::Bool(b) => f64::from(*b),
-        _ => number(value).expect("OverflowError"),
-    };
-    if within {
-        Float(float(accepted) / float(drafted))
-    } else {
-        Null
-    }
+    integer(accepted)
+        .true_divide(&integer(drafted))
+        .map(Float)
+        .ok_or_else(|| {
+            Error::new(
+                "OverflowError",
+                "integer division result too large for a float",
+            )
+        })
 }
 
 // speculative_telemetry.py: def _with_draft_rate(fields)
-pub fn with_draft_rate(mut fields: Value) -> Value {
-    let drafted = at(&fields, "draftN");
-    let accepted = at(&fields, "draftNAccepted");
-    fields.set("draftAcceptanceRate", draft_rate(accepted, drafted));
-    fields
+pub fn with_draft_rate(mut fields: Value) -> Result<Value> {
+    let drafted = required(&fields, "draftN")?;
+    let accepted = required(&fields, "draftNAccepted")?;
+    fields.set("draftAcceptanceRate", draft_rate(accepted, drafted)?);
+    Ok(fields)
 }
 
 // speculative_telemetry.py: def parse_llama_timings(timings)
@@ -135,7 +138,7 @@ pub fn parse_llama_timings(timings: &Value) -> Value {
     for key in ["draftN", "draftNAccepted"] {
         fields.set(key, at(&counts, key).clone());
     }
-    with_draft_rate(fields)
+    with_draft_rate(fields).expect("validated counts")
 }
 
 // speculative_telemetry.py: def parse_slot_speculative(raw_slot)
@@ -148,7 +151,7 @@ pub fn parse_slot_speculative(raw_slot: &Value) -> Value {
             fields.set(key, at(&counts, key).clone());
         }
     }
-    with_draft_rate(fields)
+    with_draft_rate(fields).expect("validated counts")
 }
 
 // speculative_telemetry.py: def normalize_fallback_reason(value)
@@ -181,7 +184,7 @@ pub fn receipt_speculative_fields(
             .unwrap_or_else(|| validate(get(record, key)));
         fields.set(key, value);
     }
-    let mut fields = with_draft_rate(fields);
+    let mut fields = with_draft_rate(fields).expect("validated counts");
     let drafted = at(&fields, "draftN");
     if drafted != &Value::integer(0) && (drafted == &Null || at(&fields, "draftNAccepted") == &Null)
     {

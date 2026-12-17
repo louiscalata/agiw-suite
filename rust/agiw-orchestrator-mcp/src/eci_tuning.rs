@@ -190,7 +190,7 @@ fn mapping(value: &Value) -> Result<&Value> {
 }
 
 // eci_tuning.py: def rank(data)
-fn required<'a>(value: &'a Value, key: &str) -> Result<&'a Value> {
+pub(crate) fn required<'a>(value: &'a Value, key: &str) -> Result<&'a Value> {
     match value {
         Value::Object(_) => value
             .get(key)
