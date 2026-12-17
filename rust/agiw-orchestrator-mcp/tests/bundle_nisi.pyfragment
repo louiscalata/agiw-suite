@@ -13,6 +13,8 @@ def run(op, args):
             return exc.code
     if op == "resource_inputs":
         return [str(path) for path in b.resource_inputs()]
+    if op == "verify_raw":
+        return b.verify(Path(args[0]) / os.fsdecode(b"\xff"))
     if op == "copy_bundle":
         result = b.copy_bundle(*map(Path, args))
         files = sorted(p for p in Path(args[0]).rglob("*") if p.is_file())

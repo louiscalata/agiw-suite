@@ -26,12 +26,21 @@ def ordered(path):
 def output(row):
     print(json.dumps(row, allow_nan=False, separators=(",", ":")))
 
+def error(call, *args, **kwargs):
+    try:
+        call(*args, **kwargs)
+    except Exception as exc:
+        output([type(exc).__name__.upper(), str(exc)])
+    else:
+        raise AssertionError(call.__name__)
+
+cases, markers = json.load(sys.stdin)
 with tempfile.TemporaryDirectory() as folder, patch.object(Path, "write_text", stamped), patch.object(os, "scandir", ordered):
     root = Path(folder)
     output(d.base())
     for row in d.generate():
         output(row)
-    for i, (running, queued, age, verified, state, history, label, mode, queue) in enumerate(json.load(sys.stdin)):
+    for i, (running, queued, age, verified, state, history, label, mode, queue) in enumerate(cases):
         folder = root / str(i)
         folder.mkdir()
         output(d.projection(folder, running, queued, age, verified=verified))
@@ -39,3 +48,11 @@ with tempfile.TemporaryDirectory() as folder, patch.object(Path, "write_text", s
 
         output(d.windows_snapshot(folder, mode, queue))
         output(d.case("test", label, None, verified, count=running))
+    for running, queued, body, mode in markers:
+        marker = root / "no-marker"
+        marker.write_text(body)
+        marker.chmod(mode)
+        output(d.projection(root, running, queued, 1.0))
+    error(d.case, "test", None, None, None, now=1)
+    error(d.active_projection, Path("missing"), 1, "running", True, age=1.0)
+    error(d.windows_snapshot, Path("missing"), "missing", "missing")

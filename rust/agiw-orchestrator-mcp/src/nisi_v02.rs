@@ -1,3 +1,4 @@
+use crate::bundle_nisi::pure_path;
 use crate::eci_fast_check::{
     fields,
     values::{get, num, s},
@@ -14,6 +15,7 @@ use crate::telemetry_live::{read_pipe, PipeProgress};
 use std::collections::HashSet;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -65,14 +67,13 @@ fn invalid(message: &str) -> Error {
 
 // nisi_v02.py: def _owned(path, *, directory=False)
 fn pathlib(path: &Path) -> Outcome<PathBuf> {
-    let text = path.to_str().expect("UTF-8 evidence path");
-    if text.contains('\0') {
+    if path.as_os_str().as_bytes().contains(&0) {
         return Err(Error {
             code: "VALUEERROR",
             message: "stat: embedded null character in path".into(),
         });
     }
-    Ok(PathBuf::from(posix_path::pure(text)))
+    Ok(pure_path(path))
 }
 
 // nisi_v02.py: def _owned(path, *, directory=False)

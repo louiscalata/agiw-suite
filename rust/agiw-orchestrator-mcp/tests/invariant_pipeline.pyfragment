@@ -22,6 +22,12 @@ data = json.load(sys.stdin)
 if data == "generate":
     for row in p.generate():
         emit(row)
+elif isinstance(data, dict):
+    for snapshot in data["publish"]:
+        store = p.server.SnapshotStore()
+        with p.mock.patch.object(p.server.time, "time", return_value=p.NOW):
+            store.publish(snapshot)
+            emit(store.read())
 else:
     clocks, cases = data
     for at in clocks:

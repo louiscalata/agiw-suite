@@ -5,6 +5,8 @@ use agiw_orchestrator_mcp::eci_fast_check::values::{array, count, get, num, numb
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
 use agiw_orchestrator_mcp::nisi_v02::{self as nisi, Outcome};
 use fuzz_support::{soup, XorShift64Star};
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use Value::{Array, Bool, Float, Null};
@@ -277,6 +279,7 @@ fn disk_cases(rng: &mut XorShift64Star, n: usize) -> Vec<Value> {
                 }),
         )
         .chain([Array(vec![s("regular"), num(128), Bool(false), s("\0")])])
+        .chain([Array(vec![s("raw-missing"), num(128), Bool(false), s("")])])
         .collect()
 }
 
@@ -409,7 +412,12 @@ fn compare(group: &str, root: &Path, i: usize, args: &[Value]) -> Value {
             outcome(nisi::relative_file(root, &args[4]).map(path)),
         ],
         "disk" => {
-            let file = root.join(format!("disk-{i}/sample{}", text(&args[3])));
+            let folder = root.join(format!("disk-{i}"));
+            let file = if text(&args[0]) == "raw-missing" {
+                folder.join(OsString::from_vec(vec![0xff]))
+            } else {
+                folder.join(format!("sample{}", text(&args[3])))
+            };
             let limit = count(&args[1]);
             vec![
                 outcome(nisi::owned(&file, args[2].truthy()).map(metadata)),

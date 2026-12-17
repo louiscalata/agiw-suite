@@ -1,7 +1,7 @@
 use crate::eci_fast_check::values::{array, at, get, num, number, s, subset, text, without};
 use crate::invariant_dimensions::{
-    active_projection, activity_sample, base, baseline, case, codemode_jobs, directory,
-    draft_metric, grid, prepare_activity, projection, route_queue, tenth, windows_collect,
+    active_projection, activity_evidence, base, baseline, case, codemode_jobs, directory,
+    draft_metric, grid, mkdir, path_error, projection, route_queue, tenth, windows_collect,
     write_file,
 };
 use crate::invariant_pipeline::{
@@ -11,9 +11,14 @@ use crate::json::{
     self,
     Value::{self, Array, Bool, Float, Null},
 };
-use crate::{fleet_state, machine_state, process, telemetry_inventory};
+use crate::{
+    activity, fleet_state, machine_state, process, telemetry_inventory, telemetry_records,
+};
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 // invariant_two_sided.py: def emit(dimension, inputs, snapshot, expected, **extra)
 pub fn emit(
@@ -48,13 +53,145 @@ pub fn archive(root: &Path, age: f64) {
             ]),
         ),
     ]);
-    let file = root.join(".local/state/codemode-router/archive/done.json");
-    write_file(&file, &json::dumps(&record, json::DUMPS_COMPACT), 1.0);
+    write_json(&root.join("archive/done.json"), &record, 1., Some(0o600));
+}
+
+// invariant_two_sided.py: def archive(root, age=1)
+fn write_json(path: &Path, record: &Value, age: f64, mode: Option<u32>) {
+    let body = json::dumps(
+        record,
+        json::Dumps {
+            separators: json::DEFAULT,
+            ..json::DUMPS_COMPACT
+        },
+    );
+    let mut file = fs::File::create(path).unwrap_or_else(|err| path_error(path, &err));
+    file.write_all(body.as_bytes()).expect("write fixture");
+    if let Some(mode) = mode {
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .expect("fixture mode");
+    }
+    let observed = UNIX_EPOCH + Duration::from_secs_f64(NOW - age);
+    file.set_times(
+        fs::FileTimes::new()
+            .set_accessed(observed)
+            .set_modified(observed),
+    )
+    .expect("fixture observation time");
+}
+
+// invariant_two_sided.py: def read_activity(root)
+fn append_archives(paths: &mut activity::Listing, runs: &mut Vec<Value>) -> Value {
+    let receipts = runs.len();
+    for path in &paths.paths {
+        let Some(item) = activity::read_archive(path)
+            .ok()
+            .and_then(|record| activity::project_archive(&record, NOW).ok().flatten())
+        else {
+            paths.read_failed = true;
+            continue;
+        };
+        let receipt = runs[..receipts].iter_mut().rev().find(|row| {
+            get(row, "attemptId") != &Null && row.get("attemptId") == item.get("attemptId")
+        });
+        if let Some(row) = receipt.filter(|row| {
+            get(row, "_routerRequestSha256") != &Null
+                && row.get("_routerRequestSha256") == item.get("_routerRequestSha256")
+                && row.get("status") == item.get("status")
+        }) {
+            for key in [
+                "completionEvidence",
+                "completionEvidenceSource",
+                "testsStatus",
+            ] {
+                row.set(key, get(&item, key).clone());
+            }
+        } else {
+            runs.push(item);
+        }
+    }
+    activity::history_source(
+        "router-archive",
+        "Recent completed routes",
+        Some(paths),
+        &runs[receipts..],
+    )
 }
 
 // invariant_two_sided.py: def read_activity(root)
 pub fn read_activity(root: &Path) -> Value {
-    activity_sample(root, vec![], 0, 0)
+    let receipts = root.join("receipts");
+    let mut receipt_paths = activity::receipt_files(&receipts);
+    let mut archive_paths = activity::archive_files(root);
+    let mut runs = activity::receipt_runs(&receipts, NOW, Some(&mut receipt_paths));
+    let receipt_source = activity::history_source(
+        "monitor-receipts",
+        "Sanitized call receipts",
+        Some(&receipt_paths),
+        &runs,
+    );
+    let archive_source = append_archives(&mut archive_paths, &mut runs);
+    let recorded = |row: &Value| {
+        crate::mem_guard_common::number(row.get("recordedAt")).unwrap_or(f64::NEG_INFINITY)
+    };
+    runs.sort_by(|a, b| {
+        recorded(b)
+            .partial_cmp(&recorded(a))
+            .expect("finite timestamp")
+    });
+    let (mut runs, dropped) = activity::bounded_history(runs, 12).expect("projected history");
+    let mut keys = vec![];
+    for row in &mut runs {
+        let digest =
+            crate::fleet_state::text(get(row, "_routerRequestSha256")).unwrap_or("unknown");
+        let key = Value::String(format!(
+            "{}:{}:{digest}",
+            text(at(row, "source")),
+            text(at(row, "runId"))
+        ));
+        let Value::Object(fields) = row else {
+            unreachable!()
+        };
+        fields.retain(|(name, _)| name != "_routerRequestSha256");
+        row.set("traceKey", key.clone());
+        keys.push(key);
+    }
+    let bound = activity::history_bound(&[&receipt_paths, &archive_paths], &dropped, NOW, false);
+    let complete = get(&receipt_source, "complete") == &Bool(true)
+        && get(&archive_source, "complete") == &Bool(true)
+        && get(&bound, "truncated") == &Bool(false)
+        && runs
+            .iter()
+            .all(|r| telemetry_records::finite(get(r, "ageSeconds")));
+    let active = Value::object(vec![
+        ("id", s("router-active")),
+        ("label", s("Current router checkpoint")),
+        ("state", s("live")),
+        ("ageSeconds", Null),
+        (
+            "detail",
+            s("No unresolved router pointer; history is reported separately"),
+        ),
+        ("observationAgeSeconds", Float(0.)),
+    ]);
+    Value::object(vec![
+        ("schemaVersion", num(1)),
+        ("runs", Array(runs)),
+        ("currentKeys", Array(vec![])),
+        ("historyKeys", Array(keys)),
+        (
+            "currentEvidence",
+            activity::current_run_evidence(&activity_evidence(0, 0), NOW),
+        ),
+        ("maxAgeSeconds", Float(activity::RUN_EVIDENCE_MAX_AGE)),
+        ("historyBound", bound),
+        ("sampledAt", Float(NOW)),
+        ("complete", Bool(complete)),
+        (
+            "sources",
+            Array(vec![active, receipt_source, archive_source]),
+        ),
+    ])
 }
 
 // invariant_two_sided.py: def manifest(root, metrics, age=1)
@@ -67,8 +204,9 @@ fn metric() -> Value {
 
 // invariant_two_sided.py: def manifest(root, metrics, age=1)
 pub fn manifest(root: &Path, metrics: &Value, age: f64) -> (Value, Value) {
-    let file = root.join("20261018-120000/manifest.json");
-    write_file(&file, &json::dumps(metrics, json::DUMPS_COMPACT), age);
+    let run = root.join("20261018-120000");
+    mkdir(&run, 0o777);
+    write_json(&run.join("manifest.json"), metrics, age, None);
     codemode_jobs(root, "", true, NOW)
 }
 
@@ -114,7 +252,7 @@ fn peers() -> Vec<Value> {
 
 // invariant_two_sided.py: def healthy(root, variation="baseline", value=0)
 pub fn healthy(root: &Path, variation: &str, value: &Value) -> (Value, Value, f64) {
-    let age = number(value).expect("fixture age");
+    let age = || number(value).expect("fixture age");
     let mut api = api();
     let mut cli = cli();
     let model = &mut rows_mut(&mut cli, "models")[0];
@@ -157,7 +295,7 @@ pub fn healthy(root: &Path, variation: &str, value: &Value) -> (Value, Value, f6
     baseline(&mut snap, "pipeline-router", "windows-worker");
     let success = matches!(variation, "recent-success" | "success-boundary");
     let job_age = if success || variation == "job-boundary" {
-        age
+        age()
     } else {
         1.0
     };
@@ -198,8 +336,7 @@ pub fn healthy(root: &Path, variation: &str, value: &Value) -> (Value, Value, f6
     let mut now = NOW;
     match variation {
         "archive-event-age" => {
-            prepare_activity(root);
-            archive(root, age);
+            archive(root, age());
             let activity = read_activity(root);
             rows_mut(&mut snap, "sources").extend_from_slice(array(at(&activity, "sources")));
             snap.set("activity", activity);
@@ -219,6 +356,7 @@ pub fn healthy(root: &Path, variation: &str, value: &Value) -> (Value, Value, f6
             rows_mut(&mut snap, "machines")[0] = summary;
         }
         "peer-boundary" => {
+            let age = age();
             let set = |row: &mut Value| {
                 update(
                     row,
@@ -236,7 +374,7 @@ pub fn healthy(root: &Path, variation: &str, value: &Value) -> (Value, Value, f6
         "heartbeat-boundary" => {
             field_mut(&mut snap, "windowsWorker").set("ageSeconds", value.clone())
         }
-        "feed-boundary" => now += age,
+        "feed-boundary" => now += age(),
         _ => {}
     }
     let models = if extra {
@@ -377,6 +515,7 @@ pub fn windows_healthy(
     cache_age: f64,
 ) -> Value {
     let runs = root.join("runs");
+    mkdir(&runs, 0o777);
     let (fresh, source) = manifest(
         &runs,
         &Value::object(vec![("metrics", Array(vec![metric()]))]),
@@ -734,16 +873,9 @@ pub fn generate(root: &Path) -> Vec<Value> {
         (neighbor, [false, true]),
         {
             let path = fresh();
-            prepare_activity(&path);
-            let folder = if target == "archive" {
-                "codemode-router/archive"
-            } else {
-                "inference-monitor/receipts"
-            };
-            bad_entry(
-                &path.join(".local/state").join(folder).join("bad.json"),
-                kind,
-            );
+            mkdir(&path.join("archive"), 0o700);
+            mkdir(&path.join("receipts"), 0o700);
+            bad_entry(&path.join(target).join("bad.json"), kind);
             if neighbor {
                 archive(&path, 1.0);
             }
@@ -951,7 +1083,8 @@ pub fn generate(root: &Path) -> Vec<Value> {
     );
     for (variation, value) in variations() {
         let path = fresh();
-        prepare_activity(&path);
+        mkdir(&path.join("archive"), 0o700);
+        mkdir(&path.join("receipts"), 0o700);
         let (snap, expected, now) = healthy(&path, variation, &value);
         with_frozen(
             &mut out,
