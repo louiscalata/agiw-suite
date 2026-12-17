@@ -1,0 +1,99 @@
+import io
+import json
+import sys
+from http.client import HTTPMessage
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+import peer_link as p
+
+now = 1_700_000_000.0
+p.time = SimpleNamespace(time=lambda: now, monotonic=lambda: now, strftime=p.time.strftime, gmtime=p.time.gmtime)
+p.load_identity = lambda root: "00000000-0000-4000-8000-000000000001"
+p.load_control_token = lambda root: "c" * 64
+status = {"schemaVersion":1,"host":"mac","observedAt":"2023-11-14T22:13:20Z","models":[]}
+link = p.PeerLink(Path(sys.argv[2])/"oracle", "mac", "fixture", lambda: status, clock=lambda: now)
+
+def admission(allow, steps):
+    with patch.object(p.ThreadingHTTPServer, "__init__", return_value=None):
+        server = p.LinkServer(("127.0.0.1", 0), SimpleNamespace(allow_loopback_lan=allow))
+    answers = []
+    for address, take in steps:
+        op = server._admit if take else server._release
+        answers.append(op((address, 0)))
+    return answers
+
+def challenges(steps):
+    global now
+    issued = []
+    results = []
+    for stamp, index in steps:
+        now = stamp / 1000
+        if index is None:
+            nonce = link.new_control_challenge(str(len(issued)), "fixture")
+            issued.append(nonce)
+            results.append(nonce is not None)
+        else:
+            results.append(link.take_control_challenge(issued[index]))
+    return results
+
+def handle(address, method, path, headers, raw):
+    handler = p.LinkHandler.__new__(p.LinkHandler)
+    handler.server = SimpleNamespace(link=link)
+    handler.client_address = (address, 0)
+    handler.path = path
+    handler.command = method
+    handler.headers = HTTPMessage()
+    for name, value in headers.items():
+        handler.headers[name] = value
+    handler.rfile = io.BytesIO(raw.encode())
+    handler.wfile = io.BytesIO()
+    codes, sent = [], {}
+    handler.send_response = codes.append
+    handler.send_header = sent.__setitem__
+    handler.end_headers = lambda: None
+    getattr(handler, "do_" + method)()
+    body = handler.wfile.getvalue()
+    assert sent.pop("Content-Type") == "application/json"
+    assert int(sent.pop("Content-Length")) == len(body)
+    return codes[0], sent, body.decode()
+
+class Connection:
+    def __init__(self, *a, **kw):
+        self.sock = self
+
+    def settimeout(self, value):
+        pass
+
+    def close(self):
+        pass
+
+def control(method, path, payload, mode):
+    replies = []
+    def dispatch(address, port, verb, target, headers, body, limit, **kw):
+        if kw.get("keep_alive"):
+            headers["Connection"] = "keep-alive"
+            code, fields, text = handle(address, verb, target, headers, "")
+            assert code == 200
+            return code, fields, text.encode()
+        raw = (body or b"").decode()
+        if mode == "wrong":
+            headers["X-Agiw-Control-Proof"] += "0"
+        if mode == "origin":
+            headers["Origin"] = "null"
+        if raw:
+            headers["Content-Length"] = str(len(body))
+        result = handle(address, verb, target, headers, raw)
+        replies.append(result)
+        replies.append(handle(address, verb, target, headers, raw))
+        return result[0], result[1], result[2].encode()
+    with patch.object(p, "_http", dispatch), patch.object(p.http.client, "HTTPConnection", Connection):
+        result = p.control_request(Path(sys.argv[2]), 0, method, path, payload)
+    return [result, replies]
+
+for line in sys.stdin:
+    cmd, *args = json.loads(line)
+    answer = {"admit": admission, "handle":handle, "control":control, "challenges":challenges}[cmd](*args)
+    print(json.dumps(answer))

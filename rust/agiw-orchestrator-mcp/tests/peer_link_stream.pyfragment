@@ -1,0 +1,23 @@
+import io, json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+sys.path.insert(0,sys.argv[1])
+import peer_link as p
+root=Path(sys.argv[2])/"server"
+link=p.PeerLink(root,"mac","fixture",lambda: {},allow_loopback=True)
+
+class Socket:
+    def makefile(self,*args):
+        return io.BytesIO(data.encode("ascii"))
+    def sendall(self,raw):
+        output.write(raw)
+    def settimeout(self,delay):
+        pass
+
+for line in sys.stdin:
+    data=json.loads(line)
+    output=io.BytesIO()
+    with patch.object(p.time,"time",return_value=1700000000.125):
+        p.LinkHandler(Socket(),("127.0.0.1",0),SimpleNamespace(link=link))
+    print(json.dumps(output.getvalue().decode("ascii")))

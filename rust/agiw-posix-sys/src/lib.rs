@@ -6,6 +6,7 @@ pub mod libproc;
 pub mod online_code_repair;
 mod passwd;
 pub mod peer_feed;
+pub mod peer_socket;
 pub mod server;
 pub use passwd::passwd_home;
 

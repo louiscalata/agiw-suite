@@ -1,0 +1,101 @@
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0,sys.argv[1])
+import peer_link as p
+
+def call(fn,*args):
+    try:
+        return ["ok",fn(*args)]
+    except Exception as e:
+        return [type(e).__name__.upper(),str(e)]
+
+def setup(root, number, host, name):
+    path = root / name
+    path.mkdir(parents=True)
+    node = "00000000-0000-4000-8000-%012d" % number
+    (path/p.IDENTITY_FILE).write_text(json.dumps({"nodeUuid":node}))
+    def status():
+        with patch.object(p.socket,"gethostname",return_value=name):
+            return p.minimal_status(host)()
+    return p.PeerLink(path,host,name,status,status_port=46000+number,allow_loopback=True,clock=lambda:clock[0])
+
+def play(root, mode, events):
+    a,b = setup(root,1,"mac","one"),setup(root,2,"windows","two")
+    result = []
+    finishes = []
+    address = "127.0.0.1"
+    def send(remote,port,method,path,headers,body,limit):
+        link = {46001:a,46002:b}[port]
+        if method == "GET":
+            handler = p.LinkHandler.__new__(p.LinkHandler)
+            handler.server = type("Fixture",(),{"link":link})
+            handler.headers = headers
+            handler.client_address = (address,0)
+            replies = []
+            handler._send = lambda status,body=b"",headers=None: replies.append((status,{k.lower():v for k,v in (headers or {}).items()},body))
+            handler._status()
+            return replies[0]
+        data = p.strict_json(body)
+        if path.endswith("/notify"):
+            code,doc=link.on_notify(data,address)
+        elif path.endswith("/start"):
+            code,doc=link.on_start(data)
+        else:
+            code,doc=link.on_finish(data)
+            finishes.append(code)
+            if mode=="lost" and len(finishes)==1:
+                raise TimeoutError("lost")
+            if mode=="tamper":
+                doc["ack"]="bad"
+            if mode=="revoke":
+                b.unpair("one")
+        return code,{},p.canonical(doc)
+    if mode=="discovery":
+        for i,(raw,addr) in enumerate(events):
+            clock[0]=float(i)
+            a.handle_datagram(raw.encode(),addr)
+        result.append(a.snapshot())
+        clock[0]+=61
+        a.poll_once()
+        result.append(a.snapshot())
+        return result
+    for x,y in [(a,b),(b,a)]:
+        x.handle_datagram(p.make_hello(y.node,y.host,y.name,y.status_port,0.0),address)
+    with patch.object(p,"_http",send):
+        result.extend([a.snapshot(include_self_status=True),call(a.invite,"missing"),call(b.accept,"","1"),call(b.accept,"","000000")])
+        shown=a.invite("two")
+        pin=shown["pin"]
+        result.append([shown["peer"],shown["expiresInSeconds"],len(pin)==6 and pin.isdigit(),shown["say"]==f"Type {pin} on two within 5 minutes."])
+        result.extend([a.snapshot(),b.snapshot()])
+        if mode=="cancel":
+            result.extend([call(a.unpair,"two"),call(b.unpair,"one"),call(b.accept,"",pin)])
+        elif mode=="expire":
+            clock[0]+=301
+            a.poll_once()
+            b.poll_once()
+            result.extend([call(a.unpair,"two"),call(b.accept,"",pin)])
+        else:
+            if mode=="wrong":
+                bad="000000" if pin!="000000" else "111111"
+                result.extend(call(b.accept,"one",bad) for _ in range(4))
+            else:
+                result.append(call(b.accept,"",pin))
+            result.append(finishes)
+            if mode in ("ok","lost"):
+                result.extend([call(a.invite,"two"),a.snapshot()])
+                a.poll_once()
+                result.append(a.snapshot())
+                clock[0]+=16
+                result.append(a.snapshot())
+                clock[0]+=45
+                result.append(a.snapshot())
+                result.extend([call(a.unpair,"two"),call(b.unpair,"one")])
+        result.extend([a.snapshot(),b.snapshot()])
+    return result
+
+for i,line in enumerate(sys.stdin):
+    mode,events=json.loads(line)
+    clock=[100.0]
+    with patch.object(p.time,"time",return_value=1700000000.125):
+        print(json.dumps(play(Path(sys.argv[2])/("oracle-"+str(i)),mode,events),sort_keys=True))
