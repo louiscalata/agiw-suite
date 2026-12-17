@@ -1,0 +1,1266 @@
+use crate::civil_time::from_unix_seconds;
+use crate::client_models::fromisoformat;
+use crate::eci_fast_check::values::{get, num, s};
+use crate::inference_stats::type_name;
+use crate::json::{self, Parsed, Value};
+use crate::mem_guard_common::{filename, number, os_error, py_str};
+use crate::python_str::{float_from_str, strip};
+use crate::suite_lanes_local::{empty_metrics, empty_rate, redact};
+use crate::{free_pool_lane, json_bytes, posix_path};
+use std::cmp::Reverse;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use Value::{Array, Bool, Float, Null, Object, String as Text};
+
+const TAIL: u64 = 256 * 1024;
+const SECOND: i64 = 1_000_000;
+const DAY: i64 = 86400 * SECOND;
+type Collection = (Vec<Value>, Vec<Value>, Vec<Value>);
+type Failure = (&'static str, String);
+
+// suite_lanes_frontier.py: def _home(config)
+pub fn home(config: &Value) -> PathBuf {
+    if let Text(value) = get(config, "home") {
+        if !value.is_empty() {
+            return PathBuf::from(posix_path::pure(value));
+        }
+    }
+    std::env::home_dir().expect("home directory")
+}
+
+// suite_lanes_frontier.py: def _home(config)
+fn path_type(value: &Value) -> Failure {
+    let kind = type_name(value);
+    ("TypeError",format!("argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{kind}'"))
+}
+
+// suite_lanes_frontier.py: def _path(config, key, default)
+fn check_path(config: &Value, key: &str) -> Result<(), Failure> {
+    let supplied = key.split('.').fold(config, get);
+    if let Text(name) = supplied {
+        if name.contains('\0') && matches!(key, "codex_dir" | "claude_projects") {
+            return Err((
+                "ValueError",
+                "scandir: embedded null character in path".to_owned(),
+            ));
+        }
+        if Path::new(name).is_absolute() || name.starts_with('~') {
+            return Ok(());
+        }
+    }
+    let base = get(config, "home");
+    if base.truthy() && !matches!(base, Text(_)) {
+        return Err(path_type(base));
+    }
+    Ok(())
+}
+
+// suite_lanes_frontier.py: def _path(config, key, default)
+pub fn path(config: &Value, key: &str, default: &str) -> PathBuf {
+    let value = key.split('.').fold(config, get);
+    let value = if let Text(value) = value {
+        value
+    } else {
+        default
+    };
+    let expanded = posix_path::expanduser(
+        &posix_path::pure(value),
+        std::env::var("HOME").ok().as_deref(),
+    );
+    if Path::new(&expanded).is_absolute() {
+        PathBuf::from(expanded)
+    } else {
+        posix_path::join(home(config).to_str().expect("UTF-8 home"), &expanded)
+    }
+}
+
+// suite_lanes_frontier.py: def _safe(value, limit=160)
+pub fn safe(value: &Value, limit: usize) -> Value {
+    let Text(raw) = value else {
+        return Null;
+    };
+    let mut out = String::new();
+    let mut run = false;
+    for c in redact(raw, true).chars() {
+        if matches!(c, '\n' | '\r' | '\t') {
+            if !run {
+                out.push(' ');
+            }
+            run = true;
+        } else {
+            out.push(c);
+            run = false;
+        }
+    }
+    let text: String = strip(&out).chars().take(limit).collect();
+    if text.is_empty() {
+        Null
+    } else {
+        Text(text)
+    }
+}
+
+// suite_lanes_frontier.py: def _safe(value, limit=160)
+fn label(value: &Value, fallback: &str) -> Value {
+    match safe(value, 160) {
+        Null => s(fallback),
+        text => text,
+    }
+}
+
+// suite_lanes_frontier.py: def _iso(value)
+pub fn iso(value: &Value) -> Option<i64> {
+    let micros = match value {
+        Text(text) => {
+            let (local, offset) = fromisoformat(&text.replace('Z', "+00:00"))?;
+            local - offset.unwrap_or(0)
+        }
+        _ => {
+            let seconds = number(Some(value))?;
+            if !(-62135596801.0..253402300800.0).contains(&seconds) {
+                return None;
+            }
+            seconds as i64 * SECOND + (seconds.fract() * SECOND as f64).round_ties_even() as i64
+        }
+    };
+    (-62135596800000000..253402300800000000)
+        .contains(&micros)
+        .then_some(micros)
+}
+
+// suite_lanes_frontier.py: def _stamp(value)
+pub fn stamp(value: Option<i64>) -> Value {
+    let Some(value) = value else {
+        return Null;
+    };
+    let mut output = from_unix_seconds(value.div_euclid(SECOND)).iso();
+    let fraction = value.rem_euclid(SECOND);
+    if fraction != 0 {
+        output.insert_str(output.len() - 1, &format!(".{fraction:06}"));
+    }
+    Text(output)
+}
+
+// suite_lanes_frontier.py: def _lane(lane_id, kind, tier, label, state="unknown", reason=None, observed=None, metrics=None, rate=None, usage=None, recent=None, machine="hosted")
+pub fn lane(
+    id: &str,
+    kind: &str,
+    tier: usize,
+    label: &str,
+    state: &str,
+    reason: Option<&str>,
+) -> Value {
+    Value::object(vec![
+        ("id", s(id)),
+        ("kind", s(kind)),
+        ("tier", num(tier)),
+        ("label", s(label)),
+        ("machine", s("hosted")),
+        ("model", Null),
+        ("state", s(state)),
+        ("reason", reason.map_or(Null, |text| safe(&s(text), 160))),
+        ("observed_at", Null),
+        ("age_s", Null),
+        ("metrics", empty_metrics()),
+        ("rate_limit", empty_rate()),
+        ("usage", Null),
+        ("recent", Array(vec![])),
+    ])
+}
+
+// suite_lanes_frontier.py: def _files(path, pattern="*")
+fn modified(metadata: &fs::Metadata) -> f64 {
+    metadata.mtime() as f64 + metadata.mtime_nsec() as f64 * 1e-9
+}
+
+// suite_lanes_frontier.py: def _files(path, pattern="*")
+pub fn files(path: &Path, pattern: &str) -> Vec<PathBuf> {
+    let mut pending = vec![path.to_owned()];
+    let mut entries = Vec::new();
+    let recursive = pattern.starts_with("**/");
+    let suffix = pattern
+        .strip_prefix("**/")
+        .unwrap_or(pattern)
+        .trim_start_matches('*');
+    while let Some(directory) = pending.pop() {
+        let Ok(children) = fs::read_dir(directory) else {
+            continue;
+        };
+        let mut directories = Vec::new();
+        for child in children.flatten() {
+            if recursive && child.file_type().is_ok_and(|kind| kind.is_dir()) {
+                directories.push(child.path());
+            }
+            if child
+                .file_name()
+                .as_encoded_bytes()
+                .ends_with(suffix.as_bytes())
+            {
+                let Ok(metadata) = child.path().metadata() else {
+                    return vec![];
+                };
+                entries.push((modified(&metadata), child.path()));
+            }
+        }
+        pending.extend(directories.into_iter().rev());
+    }
+    entries.sort_by(|a, b| b.0.total_cmp(&a.0));
+    entries.into_iter().map(|(_, p)| p).collect()
+}
+
+// suite_lanes_frontier.py: def _read_tail(path)
+pub fn read_tail(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    let size = file.seek(SeekFrom::End(0))?;
+    file.seek(SeekFrom::Start(size.saturating_sub(TAIL)))?;
+    let mut result = Vec::new();
+    file.take(TAIL).read_to_end(&mut result)?;
+    Ok(result)
+}
+
+// suite_lanes_frontier.py: def _records(path)
+fn rows(path: &Path, mut errors: Option<&mut Vec<Value>>, ledger: bool) -> Vec<Value> {
+    let Ok(bytes) = read_tail(path) else {
+        return vec![];
+    };
+    let mut rest = bytes.as_slice();
+    let mut result = Vec::new();
+    while !rest.is_empty() {
+        let end = rest
+            .iter()
+            .position(|&b| matches!(b, b'\r' | b'\n'))
+            .unwrap_or(rest.len());
+        let (line, tail) = rest.split_at(end);
+        rest = tail
+            .strip_prefix(b"\r\n")
+            .or_else(|| tail.get(1..))
+            .unwrap_or_default();
+        if let Parsed::Value(row @ Object(_)) = json_bytes::loads(line, json::LOADS) {
+            if !ledger || iso(get(&row, "at")).is_some() {
+                result.push(row);
+                continue;
+            }
+        }
+        if let Some(list) = errors.as_deref_mut() {
+            list.push(Value::object(vec![
+                ("lane", s("ledger")),
+                ("error", s("ValueError: invalid ledger row")),
+            ]));
+        }
+    }
+    result
+}
+
+// suite_lanes_frontier.py: def _records(path)
+pub fn records(path: &Path) -> Vec<Value> {
+    rows(path, None, false)
+}
+
+// suite_lanes_frontier.py: def _event_type(obj)
+fn first<'a>(obj: &'a Value, fields: &[&str]) -> &'a Value {
+    fields
+        .iter()
+        .map(|name| get(obj, name))
+        .find(|v| v.truthy())
+        .unwrap_or(&Null)
+}
+
+// suite_lanes_frontier.py: def _event_type(obj)
+pub fn event_type(obj: &Value) -> String {
+    let name = first(obj, &["type", "event", "kind"]);
+    if name == &Null {
+        String::new()
+    } else {
+        py_str(Some(name)).to_lowercase()
+    }
+}
+
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn recent(at: Value, task: Value, outcome: Value, duration: Value) -> Value {
+    Value::object(vec![
+        ("at", at),
+        ("task", task),
+        ("outcome", outcome),
+        ("duration_s", duration),
+    ])
+}
+
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn route(at: Value, task: Value, lane: Value, tier: usize, outcome: Value) -> Value {
+    Value::object(vec![
+        ("at", at),
+        ("task", task),
+        ("lane", lane),
+        ("tier", num(tier)),
+        ("outcome", outcome),
+        ("escalated_from", Null),
+    ])
+}
+
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn sort_recent(rows: &mut Vec<Value>, size: usize) {
+    rows.sort_by_cached_key(|row| Reverse(py_str(row.get("at"))));
+    rows.truncate(size);
+}
+
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn is_429(value: &Value) -> bool {
+    number(Some(value)) == Some(429.)
+}
+
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn numeric(value: &Value) -> Option<f64> {
+    match value {
+        Bool(flag) => Some(u8::from(*flag) as f64),
+        _ => number(Some(value)),
+    }
+}
+
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn error(lane: &str, class: &str, message: &str) -> Value {
+    let home = std::env::home_dir().expect("home");
+    let message = message.replace(home.to_str().expect("UTF-8 home"), "~");
+    Value::object(vec![
+        ("lane", s(lane)),
+        ("error", label(&Text(format!("{class}: {message}")), class)),
+    ])
+}
+
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn usage_rate(latest: Option<(i64, Value)>, usage: &mut Value, now: i64) -> Result<Value, Failure> {
+    let mut used = Null;
+    let mut limited = Null;
+    let mut retry = Null;
+    let mut reset = None;
+    let mut source = Null;
+    if let Some((at, rl)) = latest {
+        source = s("Codex session metadata");
+        let primary = if matches!(get(&rl, "primary"), Object(_)) {
+            get(&rl, "primary")
+        } else {
+            &rl
+        };
+        let secondary = get(&rl, "secondary");
+        let mut seconds: Option<f64> = None;
+        for (key, item) in [
+            ("primary_used_percent", primary),
+            ("secondary_used_percent", secondary),
+        ] {
+            let percent = get(item, "used_percent");
+            if let Some(n) = numeric(percent) {
+                usage.set(key, percent.clone());
+                if numeric(&used).is_none_or(|last| n > last) {
+                    used = percent.clone();
+                }
+            }
+            if let Some(t) = iso(get(item, "resets_at")) {
+                reset = Some(reset.map_or(t, |old: i64| old.min(t)));
+            }
+            if let Some(n) = numeric(get(item, "resets_in_seconds")) {
+                if seconds.is_none_or(|old| n < old) {
+                    seconds = Some(n);
+                }
+            }
+        }
+        if let Some(t) = reset {
+            retry = Value::integer(((t - now) / SECOND).max(0) as i128);
+        } else if let Some(n) = seconds {
+            if n.is_nan() {
+                return Err(("ValueError", "cannot convert float NaN to integer".into()));
+            }
+            if n.is_infinite() {
+                return Err((
+                    "OverflowError",
+                    "cannot convert float infinity to integer".into(),
+                ));
+            }
+            let delay = n.max(0.) as i64;
+            retry = Value::integer(delay as i128);
+            reset = Some(
+                delay
+                    .checked_mul(SECOND)
+                    .and_then(|d| at.checked_add(d))
+                    .filter(|&t| t < 253402300800000000)
+                    .ok_or_else(|| ("OverflowError", "date value out of range".to_owned()))?,
+            );
+        }
+        if let Some(n) = numeric(&used) {
+            limited = Bool(n >= 100. && reset.is_some_and(|t| t > now));
+            usage.set("used_percent", used.clone());
+        }
+    }
+    Ok(Value::object(vec![
+        ("limited", limited),
+        ("retry_after_s", retry),
+        ("resets_at", stamp(reset)),
+        ("used_percent", used),
+        ("source", source),
+    ]))
+}
+
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+pub fn codex(config: &Value, now: i64, errors: &mut Vec<Value>) -> (Value, Vec<Value>) {
+    let root = path(config, "codex_dir", ".codex");
+    let show = get(config, "codex_show_project_names") == &Bool(true);
+    let mut sources = files(&root.join("sessions"), "**/*.jsonl");
+    if sources.is_empty() {
+        sources = files(&root.join("logs"), "**/*");
+    }
+    let mut runs = 0;
+    let mut latest: Option<(i64, Value)> = None;
+    let mut routes = Vec::new();
+    let mut activity = Vec::new();
+    let cutoff = now - DAY;
+    for source in sources.iter().take(500) {
+        let mut start = None;
+        let mut session_start = None;
+        let mut task_starts = 0;
+        let mut last = None;
+        let mut outcome = "unknown";
+        let mut outcome_at = None;
+        let mut cwd = Null;
+        for obj in records(source) {
+            let timestamp = iso(first(&obj, &["timestamp", "time", "created_at"]));
+            let kind = event_type(&obj);
+            let payload = get(&obj, "payload");
+            if show && !cwd.truthy() {
+                cwd = [
+                    get(&obj, "cwd"),
+                    get(payload, "cwd"),
+                    get(&obj, "working_directory"),
+                ]
+                .into_iter()
+                .find(|v| v.truthy())
+                .unwrap_or(&Null)
+                .clone();
+            }
+            let Some(t) = timestamp else {
+                continue;
+            };
+            start.get_or_insert(t);
+            last = Some(t);
+            if kind == "session_meta" {
+                session_start.get_or_insert(t);
+            }
+            let event = py_str(payload.get("type")).to_lowercase();
+            if kind == "event_msg" && event == "task_started" && t >= cutoff {
+                task_starts += 1;
+            }
+            let mut rl = obj
+                .get("rate_limits")
+                .filter(|v| v.truthy())
+                .unwrap_or_else(|| get(payload, "rate_limits"));
+            if let Some(info) = get(payload, "info").get("rate_limits") {
+                if matches!(rl, Object(_)) || matches!(info, Object(_)) {
+                    rl = info;
+                }
+            }
+            if matches!(rl, Object(_)) && latest.as_ref().is_none_or(|(old, _)| t > *old) {
+                latest = Some((t, rl.clone()));
+            }
+            let status = is_429(get(&obj, "status")) || is_429(get(payload, "status"));
+            let result = if status {
+                "429"
+            } else if kind.contains("error")
+                || is_429(get(payload, "status_code"))
+                || event.contains("fail")
+                || event.contains("error")
+            {
+                "error"
+            } else if kind.contains("completed") || kind.ends_with("success") {
+                "ok"
+            } else {
+                continue;
+            };
+            if outcome_at.is_none_or(|at| t >= at) {
+                outcome = result;
+                outcome_at = Some(t);
+            }
+        }
+        let Some(start) = start else {
+            continue;
+        };
+        runs += if task_starts > 0 {
+            task_starts
+        } else {
+            usize::from(session_start.is_some_and(|t| t >= cutoff))
+        };
+        let project = if let Text(dir) = cwd {
+            let pure = posix_path::pure(&dir);
+            pure.rsplit('/')
+                .next()
+                .filter(|name| *name != ".")
+                .map_or(Null, s)
+        } else {
+            Null
+        };
+        let task = label(&project, "Codex run");
+        let last = last.expect("start has a timestamp");
+        let duration = if last <= start {
+            num(0)
+        } else {
+            let seconds = (last - start) as f64 / SECOND as f64;
+            Float(format!("{seconds:.1}").parse().unwrap())
+        };
+        activity.push(recent(
+            stamp(Some(start)),
+            task.clone(),
+            s(outcome),
+            duration,
+        ));
+        let at = outcome_at.unwrap_or(last);
+        if at >= cutoff {
+            routes.push(route(stamp(Some(at)), task, s("codex-cli"), 2, s(outcome)));
+        }
+    }
+    sort_recent(&mut activity, 10);
+    let observed = stamp(latest.as_ref().map(|(t, _)| *t));
+    let mut usage = Value::object(vec![("runs_started_24h", num(runs))]);
+    let rate = match usage_rate(latest, &mut usage, now) {
+        Ok(rate) => rate,
+        Err((class, msg)) => {
+            errors.push(error("codex-cli", class, &msg));
+            return (
+                lane("codex-cli", "frontier", 2, "Codex CLI", "unknown", None),
+                Vec::new(),
+            );
+        }
+    };
+    let (state, reason) = if get(&rate, "limited") == &Bool(true) {
+        ("rate_limited", "Rate limit observed")
+    } else if activity
+        .iter()
+        .any(|r| iso(get(r, "at")).is_some_and(|t| t >= cutoff))
+    {
+        ("up", "Session activity observed")
+    } else if !sources.is_empty() {
+        ("idle", "No recent session activity")
+    } else {
+        ("unknown", "no session ledger found")
+    };
+    let mut result = lane("codex-cli", "frontier", 2, "Codex CLI", state, Some(reason));
+    result.set("observed_at", observed);
+    result.set("rate_limit", rate);
+    result.set("usage", usage);
+    result.set("recent", Array(activity));
+    (result, routes)
+}
+
+// suite_lanes_frontier.py: def _ledger_rows(path, errors=None)
+pub fn ledger_rows(path: &Path, errors: Option<&mut Vec<Value>>) -> Vec<Value> {
+    rows(path, errors, true)
+}
+
+// suite_lanes_frontier.py: def _rate_fields(row, now)
+pub fn rate_fields(row: &Value, _now: i64) -> (bool, Option<i64>, Option<i64>) {
+    let limited = is_429(first(row, &["status", "http_status", "status_code"]))
+        || get(row, "outcome") == &s("429");
+    let delay = row
+        .get("retry_after_s")
+        .filter(|v| v.truthy())
+        .unwrap_or_else(|| get(row, "retry_after"));
+    let seconds = match delay {
+        Text(text) => float_from_str(text),
+        other => numeric(other),
+    }
+    .filter(|n| n.is_finite())
+    .map(|n| n.max(0.) as i64)
+    .filter(|&n| n <= 31_536_000);
+    let at = iso(row
+        .get("at")
+        .filter(|v| v.truthy())
+        .unwrap_or_else(|| get(row, "timestamp")));
+    let reset = at.zip(seconds).map(|(t, n)| t + n * SECOND);
+    (limited, seconds, reset)
+}
+
+// suite_lanes_frontier.py: def _lane_ledger(config, lane_id)
+pub fn lane_ledger(config: &Value, lane_id: &str) -> PathBuf {
+    path(
+        config,
+        &format!("ledgers.{lane_id}"),
+        &format!(".local/state/agiw/lanes/{lane_id}.jsonl"),
+    )
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LedgerState<'a> {
+    pub state: &'static str,
+    pub latest: &'a Value,
+    pub retry: Option<i64>,
+    pub reset: Option<i64>,
+}
+
+// suite_lanes_frontier.py: def _shared_ledger_state(rows, now)
+pub fn shared_ledger_state(rows: &[Value], now: i64) -> Option<LedgerState<'_>> {
+    let mut ordered: Vec<_> = rows
+        .iter()
+        .filter_map(|row| iso(get(row, "at")).map(|t| (t, row)))
+        .collect();
+    ordered.sort_by_key(|entry| entry.0);
+    let (_, mut latest) = *ordered.last()?;
+    if let Some(&(at, row)) = ordered
+        .iter()
+        .rev()
+        .find(|(_, row)| get(row, "outcome") == &s("429") || is_429(get(row, "http_status")))
+    {
+        let (_, retry, reset) = rate_fields(row, now);
+        let success = ordered.iter().rev().find(|(time, record)| {
+            get(record, "outcome") == &s("ok") && *time >= reset.unwrap_or(at)
+        });
+        if let Some((_, recovered)) = success.filter(|_| reset.is_none_or(|t| t <= now)) {
+            latest = recovered;
+        } else {
+            return Some(LedgerState {
+                state: "rate_limited",
+                latest,
+                retry,
+                reset,
+            });
+        }
+    }
+    let state = if get(latest, "outcome") == &s("ok") {
+        "up"
+    } else {
+        "idle"
+    };
+    Some(LedgerState {
+        state,
+        latest,
+        retry: None,
+        reset: None,
+    })
+}
+
+// suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
+fn ledger_outcome(row: &Value, default: &str, pool: bool) -> Value {
+    let outcome = get(row, "outcome");
+    if outcome.truthy() {
+        return safe(outcome, 160);
+    }
+    let status = get(row, "status");
+    if !status.truthy() {
+        return s(default);
+    }
+    if pool {
+        safe(&Text(py_str(Some(status))), 160)
+    } else {
+        safe(status, 160)
+    }
+}
+
+// suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
+fn ledger_recent(rows: &[Value]) -> Result<Value, Failure> {
+    for pair in rows.windows(2).rev() {
+        let first = get(&pair[1], "at");
+        let second = get(&pair[0], "at");
+        if matches!(first, Text(_)) != matches!(second, Text(_)) {
+            return Err((
+                "TYPEERROR",
+                format!(
+                    "'<' not supported between instances of '{}' and '{}'",
+                    type_name(second),
+                    type_name(first)
+                ),
+            ));
+        }
+    }
+    let mut ordered: Vec<_> = rows.iter().collect();
+    ordered.sort_by(|left, right| match (get(right, "at"), get(left, "at")) {
+        (Text(a), Text(b)) => a.cmp(b),
+        (a, b) => numeric(a)
+            .unwrap()
+            .partial_cmp(&numeric(b).unwrap())
+            .unwrap(),
+    });
+    Ok(Array(
+        ordered
+            .into_iter()
+            .take(10)
+            .map(|row| {
+                recent(
+                    stamp(iso(get(row, "at"))),
+                    label(get(row, "task"), "run"),
+                    ledger_outcome(row, "unknown", false),
+                    Null,
+                )
+            })
+            .collect(),
+    ))
+}
+
+// suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
+pub fn collect_frontier_lanes(now: f64, config: &Value) -> Result<Collection, Failure> {
+    let now = iso(&Float(now)).expect("valid UTC time");
+    let mut errors = Vec::new();
+    let (cli, mut routes) = match check_path(config, "codex_dir") {
+        Ok(()) => codex(config, now, &mut errors),
+        Err((class, message)) => {
+            errors.push(error("codex-cli", class, &message));
+            (
+                lane("codex-cli", "frontier", 2, "Codex CLI", "unknown", None),
+                Vec::new(),
+            )
+        }
+    };
+    let mut lanes = vec![cli];
+    for (id, name, tier) in [
+        ("codex-free-pool", "Codex Free Pool", 2),
+        ("gemini-neon", "Gemini Neon", 2),
+        ("mythos", "Mythos", 3),
+        ("astra", "Astra", 3),
+    ] {
+        let pool = id == "codex-free-pool";
+        check_path(config, &format!("ledgers.{id}"))
+            .map_err(|(_, message)| ("TYPEERROR", message))?;
+        let ledger = lane_ledger(config, id);
+        let exists = ledger.exists();
+        let rows = if exists {
+            ledger_rows(&ledger, Some(&mut errors))
+        } else {
+            Vec::new()
+        };
+        let Some(state) = shared_ledger_state(&rows, now) else {
+            let (state, reason) = if exists {
+                ("unknown", "no valid ledger rows")
+            } else if pool && !get(config, "free_pool_caller").truthy() {
+                ("unavailable", "no caller on this machine")
+            } else if tier == 3 {
+                ("unknown","no wrapper or ledger on this machine; reached via Claude Code/Codex model selection")
+            } else {
+                ("unknown", "no ledger found")
+            };
+            lanes.push(lane(id, "frontier", tier, name, state, Some(reason)));
+            continue;
+        };
+        let mut calls = 0;
+        for row in &rows {
+            let at = iso(first(row, &["at", "timestamp"]));
+            let active = if pool {
+                at.is_some_and(|t| t >= now - DAY) && first(row, &["status", "outcome"]).truthy()
+            } else {
+                iso(get(row, "at")).is_some_and(|t| t >= now - DAY)
+            };
+            if active {
+                calls += 1;
+            }
+            let task = label(
+                get(row, "task"),
+                if pool { "Free pool route" } else { name },
+            );
+            routes.push(route(
+                stamp(at),
+                task,
+                s(id),
+                tier,
+                ledger_outcome(row, "observed", pool),
+            ));
+        }
+        let limited = state.state == "rate_limited";
+        let reason = if pool && limited {
+            "429 observed"
+        } else {
+            "ledger metadata observed"
+        };
+        let mut row = lane(id, "frontier", tier, name, state.state, Some(reason));
+        row.set("observed_at", stamp(iso(get(state.latest, "at"))));
+        row.set(
+            "rate_limit",
+            Value::object(vec![
+                ("limited", Bool(limited)),
+                (
+                    "retry_after_s",
+                    state.retry.map_or(Null, |n| Value::integer(n as i128)),
+                ),
+                ("resets_at", stamp(state.reset)),
+                (
+                    "source",
+                    s(if pool {
+                        "free-pool ledger"
+                    } else {
+                        "configured ledger"
+                    }),
+                ),
+            ]),
+        );
+        row.set("usage", Value::object(vec![("calls_24h", num(calls))]));
+        if !pool {
+            row.set("recent", ledger_recent(&rows)?);
+        }
+        lanes.push(row);
+    }
+    Ok((lanes, routes, errors))
+}
+
+// suite_lanes_frontier.py: def _claude(config, now, errors)
+pub fn claude(config: &Value, now: i64, errors: &mut Vec<Value>) -> Value {
+    let base = path(config, "claude_projects", ".claude/projects");
+    let sources = files(&base, "**/*.jsonl");
+    let mut starts = Vec::new();
+    let mut active = 0;
+    for path in sources.iter().take(1000) {
+        let meta = match path.metadata() {
+            Ok(meta) => meta,
+            Err(e) => {
+                let (class, message) = file_error(path, e);
+                errors.push(error("claude-code", class, &message));
+                continue;
+            }
+        };
+        if iso(&Float(modified(&meta))).is_some_and(|t| t >= now - 600 * SECOND) {
+            active += 1;
+        }
+        if let Some(t) = records(path)
+            .first()
+            .and_then(|row| iso(first(row, &["timestamp", "created_at"])))
+        {
+            starts.push(t);
+        }
+    }
+    let (state, reason) = if sources.is_empty() {
+        ("unknown", "no session ledger found")
+    } else {
+        ("up", "active session files observed")
+    };
+    let mut result = lane(
+        "claude-code",
+        "agent",
+        2,
+        "Claude Code",
+        state,
+        Some(reason),
+    );
+    starts.sort_by_key(|&t| Reverse(t));
+    result.set("observed_at", stamp(starts.first().copied()));
+    result.set(
+        "usage",
+        Value::object(vec![("active_sessions", num(active))]),
+    );
+    result.set(
+        "recent",
+        Array(
+            starts
+                .into_iter()
+                .take(8)
+                .map(|t| recent(stamp(Some(t)), s("Claude session"), s("unknown"), Null))
+                .collect(),
+        ),
+    );
+    result
+}
+
+// suite_lanes_frontier.py: def _jev(config, now, errors)
+pub fn jev(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> (Value, Vec<Value>) {
+    let source = path(config, "jev_ledger", ".local/state/agiw/lanes/jev.jsonl");
+    let rows = if source.exists() {
+        ledger_rows(&source, None)
+    } else {
+        Vec::new()
+    };
+    let exists = path(config, "jev_executable", "bin/agiw-jev").exists();
+    let mut activity = Vec::new();
+    let mut routes = Vec::new();
+    let mut tasks = Vec::new();
+    for row in &rows {
+        let Some(t) = iso(first(row, &["at", "timestamp", "created_at"])) else {
+            continue;
+        };
+        let at = stamp(Some(t));
+        let raw = py_str(Some(first(row, &["kind", "event", "phase", "verb"]))).to_lowercase();
+        let kind = ["triage", "pre", "post"]
+            .into_iter()
+            .find(|name| raw.contains(name))
+            .unwrap_or("record");
+        let result = first(row, &["outcome", "result"]);
+        let outcome = match result {
+            Text(v)
+                if matches!(
+                    v.as_str(),
+                    "ok" | "error" | "429" | "timeout" | "success" | "failed"
+                ) =>
+            {
+                result.clone()
+            }
+            _ if get(row, "error").truthy() => s("error"),
+            _ => s("unknown"),
+        };
+        activity.push(recent(
+            at.clone(),
+            Text(format!("Jev {kind}")),
+            outcome.clone(),
+            Null,
+        ));
+        let target = safe(first(row, &["lane", "route"]), 160);
+        if target.truthy() && kind == "triage" {
+            routes.push(route(at.clone(), s("Jev routing"), target, 0, outcome));
+        }
+        if raw.contains("pre") || raw.contains("post") {
+            let outcome = if let (Some(flagged), Some(ok)) =
+                (number(row.get("flagged")), number(row.get("ok")))
+            {
+                s(if flagged > 0. {
+                    "error"
+                } else if ok > 0. {
+                    "ok"
+                } else {
+                    "observed"
+                })
+            } else if result.truthy() {
+                safe(result, 160)
+            } else {
+                s("observed")
+            };
+            tasks.push(route(
+                at,
+                label(get(row, "id"), "Jev task"),
+                s("jev"),
+                0,
+                outcome,
+            ));
+        }
+    }
+    routes.extend(tasks);
+    sort_recent(&mut activity, 8);
+    let (state, reason) = if rows.is_empty() {
+        ("unknown", "no ledger found")
+    } else {
+        ("up", "ledger observed")
+    };
+    let mut result = lane("jev", "tool", 0, "Jev", state, Some(reason));
+    result.set(
+        "observed_at",
+        activity.first().map_or(Null, |row| get(row, "at").clone()),
+    );
+    result.set(
+        "usage",
+        Value::object(vec![
+            ("records", num(rows.len())),
+            ("executable_present", Bool(exists)),
+        ]),
+    );
+    result.set("recent", Array(activity));
+    (result, routes)
+}
+
+// suite_lanes_frontier.py: def _nisi(config, now, errors)
+pub fn nisi(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> Value {
+    let search = match get(config, "path") {
+        Text(p) => Some(p.clone()),
+        Null => std::env::var("PATH").ok(),
+        _ => Some(String::new()),
+    };
+    let executable = free_pool_lane::which("nisi", search.as_deref()).is_some();
+    let reports = path(config, "nisi_reports", ".local/state/nisi/reports");
+    let mut activity = Vec::new();
+    for report in files(&reports, "**/*")
+        .into_iter()
+        .take(100)
+        .filter(|p| p.is_file())
+    {
+        if let Some(row) = records(&report).first() {
+            if let Some(at) = iso(first(row, &["at", "timestamp", "created_at"])) {
+                activity.push(recent(
+                    stamp(Some(at)),
+                    s("Nisi run"),
+                    ledger_outcome(row, "unknown", false),
+                    Null,
+                ));
+            }
+        }
+    }
+    let reason = if !activity.is_empty() {
+        "report metadata observed"
+    } else if executable {
+        "executable found; no recent reports"
+    } else {
+        "nisi executable not found"
+    };
+    let mut result = lane("nisi", "tool", 0, "Nisi", "unknown", Some(reason));
+    result.set(
+        "observed_at",
+        activity.first().map_or(Null, |row| get(row, "at").clone()),
+    );
+    result.set(
+        "usage",
+        Value::object(vec![
+            ("recent_runs", num(activity.len())),
+            ("version", if executable { s("0.3.3") } else { Null }),
+        ]),
+    );
+    activity.truncate(8);
+    result.set("recent", Array(activity));
+    result
+}
+
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn file_error(path: &Path, err: io::Error) -> Failure {
+    let class = match err.kind() {
+        io::ErrorKind::NotFound => "FileNotFoundError",
+        io::ErrorKind::PermissionDenied => "PermissionError",
+        io::ErrorKind::IsADirectory => "IsADirectoryError",
+        io::ErrorKind::NotADirectory => "NotADirectoryError",
+        _ => "OSError",
+    };
+    (class, os_error(&err, Some(filename(path)), None).text())
+}
+
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn project_version(text: &str) -> Result<Value, Failure> {
+    let mut section = String::new();
+    let mut version = None;
+    let mut open_array = false;
+    let mut multiline = None;
+    let mut offset = 0;
+    for (index, raw) in text.split_inclusive('\n').enumerate() {
+        let line = raw.trim_end_matches('\n');
+        offset += raw.len();
+        let malformed = |message: &str, column: usize| {
+            let location = if offset == text.len() && column == raw.len() {
+                "end of document".to_string()
+            } else {
+                format!(
+                    "line {}, column {}",
+                    index + 1,
+                    line[..column].chars().count() + 1
+                )
+            };
+            ("TOMLDecodeError", format!("{message} (at {location})"))
+        };
+        let trimmed = line.trim_start();
+        if let Some(end) = multiline {
+            if trimmed.contains(end) {
+                multiline = None;
+            }
+            continue;
+        }
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if open_array {
+            open_array = !trimmed.split('#').next().unwrap().trim_end().ends_with(']');
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            let Some((header, _)) = trimmed.split_once(']') else {
+                return Err(malformed(
+                    "Expected ']' at the end of a table declaration",
+                    line.len(),
+                ));
+            };
+            section = header[1..].trim().trim_matches(['\'', '"']).to_string();
+            if section.is_empty() {
+                return Err(malformed(
+                    "Invalid initial character for a key part",
+                    line.len() - trimmed.len() + 1,
+                ));
+            }
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else {
+            let key = trimmed
+                .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+            if key.len() == trimmed.len() {
+                return Err(malformed("Invalid statement", line.len() - key.len()));
+            }
+            return Err(malformed(
+                "Expected '=' after a key in a key/value pair",
+                line.len() - key.trim_start().len(),
+            ));
+        };
+        let key = key.trim().trim_matches(['\'', '"']);
+        let value = value.trim_start();
+        let column = line.len() - value.len();
+        if value.starts_with('[') {
+            open_array = !value.split('#').next().unwrap().trim_end().ends_with(']');
+        }
+        for delimiter in ["\"\"\"", "'''"] {
+            if value
+                .strip_prefix(delimiter)
+                .is_some_and(|v| !v.contains(delimiter))
+            {
+                multiline = Some(delimiter);
+            }
+        }
+        let project = section.is_empty() && key == "project";
+        let value = if project && value.starts_with('{') {
+            let Some(v) = value[1..]
+                .trim_end_matches('}')
+                .split(',')
+                .find_map(|entry| {
+                    entry
+                        .trim()
+                        .split_once('=')
+                        .filter(|(k, _)| k.trim() == "version")
+                        .map(|(_, v)| v.trim())
+                })
+            else {
+                continue;
+            };
+            v
+        } else if section == "project" && key == "version"
+            || section.is_empty() && key == "project.version"
+        {
+            value
+        } else if project {
+            let ty = match value.chars().next() {
+                Some('[') => "list",
+                Some('\'' | '"') => "str",
+                Some('t' | 'f') => "bool",
+                _ => "int",
+            };
+            return Err((
+                "AttributeError",
+                format!("'{ty}' object has no attribute 'get'"),
+            ));
+        } else {
+            continue;
+        };
+        if version.is_some() {
+            return Err(malformed("Cannot overwrite a value", line.len()));
+        }
+        let parsed = if value.starts_with("\"\"\"") || value.starts_with("'''") {
+            let delimiter = &value[..3];
+            let all = &text[offset - raw.len() + column + 3..];
+            let Some((content, _)) = all.split_once(delimiter) else {
+                return Err((
+                    "TOMLDecodeError",
+                    "Unterminated string (at end of document)".to_owned(),
+                ));
+            };
+            let content = content.strip_prefix('\n').unwrap_or(content);
+            if delimiter == "'''" {
+                s(content)
+            } else {
+                let encoded = format!("\"{}\"", content.replace('\n', "\\n"));
+                match json::loads(&encoded, json::LOADS) {
+                    Parsed::Value(text) => text,
+                    _ => return Err(malformed("Invalid value", column)),
+                }
+            }
+        } else if let Some(raw) = value.strip_prefix('\'') {
+            let Some((content, _)) = raw.split_once('\'') else {
+                return Err((
+                    "TOMLDecodeError",
+                    "Expected \"'\" (at end of document)".into(),
+                ));
+            };
+            s(content)
+        } else if let Some(raw) = value.strip_prefix('"') {
+            let mut escaped = false;
+            let end = raw.char_indices().find_map(|(i, c)| {
+                let stop = c == '"' && !escaped;
+                escaped = !escaped && c == '\\';
+                stop.then_some(i)
+            });
+            let Some(end) = end else {
+                return Err(malformed(
+                    if offset == text.len() && !text.ends_with('\n') {
+                        "Unterminated string"
+                    } else {
+                        "Illegal character '\\n'"
+                    },
+                    line.len(),
+                ));
+            };
+            match json::loads(&value[..end + 2], json::LOADS) {
+                Parsed::Value(text) => text,
+                _ => return Err(malformed("Invalid value", column)),
+            }
+        } else if value.starts_with(['[', '{', '+', '-'])
+            || value.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            || value.starts_with("true")
+            || value.starts_with("false")
+        {
+            s("1.1.0")
+        } else {
+            return Err(malformed("Invalid value", column));
+        };
+        version = Some(parsed);
+    }
+    if open_array {
+        return Err((
+            "TOMLDecodeError",
+            "Unclosed array (at end of document)".into(),
+        ));
+    }
+    Ok(version.unwrap_or_else(|| s("1.1.0")))
+}
+
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn suite_version(config: &Value) -> Result<Value, Failure> {
+    let repo = match get(config, "repo_dir") {
+        Text(value) if !value.is_empty() => {
+            posix_path::expanduser(value, std::env::var("HOME").ok().as_deref())
+        }
+        value if value.truthy() => return Err(path_type(value)),
+        _ => concat!(env!("CARGO_MANIFEST_DIR"), "/../..").into(),
+    };
+    let source = posix_path::join(&repo, "pyproject.toml");
+    if repo.contains('\0') {
+        return Err(("ValueError", "embedded null byte".into()));
+    }
+    let bytes = fs::read(&source).map_err(|e| file_error(&source, e))?;
+    let text = crate::python_str::utf8_decode(&bytes).map_err(|msg| ("UnicodeDecodeError", msg))?;
+    project_version(&crate::python_str::universal_newlines(&text))
+}
+
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+pub fn collect_tool_lanes(now: f64, config: &Value) -> Collection {
+    let now = iso(&Float(now)).expect("valid UTC time");
+    let mut errors = Vec::new();
+    let search = get(config, "path");
+    let nisi_result = if !matches!(search, Text(_)) && search.truthy() {
+        Err((
+            "TypeError",
+            format!(
+                "expected str, bytes or os.PathLike object, not {}",
+                type_name(search)
+            ),
+        ))
+    } else {
+        check_path(config, "nisi_reports")
+    };
+    let nisi = match nisi_result {
+        Ok(()) => nisi(config, now, &mut errors),
+        Err((class, message)) => {
+            errors.push(error("nisi", class, &message));
+            lane("nisi", "tool", 0, "Nisi", "unknown", None)
+        }
+    };
+    let (jev, routes) =
+        match check_path(config, "jev_ledger").and_then(|_| check_path(config, "jev_executable")) {
+            Ok(()) => jev(config, now, &mut errors),
+            Err((class, message)) => {
+                errors.push(error("jev", class, &message));
+                (lane("jev", "tool", 0, "Jev", "unknown", None), Vec::new())
+            }
+        };
+    let claude = match check_path(config, "claude_projects") {
+        Ok(()) => claude(config, now, &mut errors),
+        Err((class, message)) => {
+            errors.push(error("claude-code", class, &message));
+            lane("claude-code", "agent", 2, "Claude Code", "unknown", None)
+        }
+    };
+    let suite = match suite_version(config) {
+        Ok(version) => {
+            let mut row = lane(
+                "agiw-suite",
+                "tool",
+                0,
+                "AGIW Suite",
+                "up",
+                Some("observer source version"),
+            );
+            row.set("usage", Value::object(vec![("version", version)]));
+            row
+        }
+        Err((class, message)) => {
+            errors.push(error("agiw-suite", class, &message));
+            lane("agiw-suite", "tool", 0, "AGIW Suite", "unknown", None)
+        }
+    };
+    (vec![nisi, jev, claude, suite], routes, errors)
+}

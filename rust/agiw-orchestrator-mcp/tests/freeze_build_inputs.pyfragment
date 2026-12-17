@@ -1,0 +1,40 @@
+import json, os, shutil, stat, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import freeze_build_inputs as freeze
+
+home = Path(sys.argv[2])
+source = home / "src"
+dest = home / "dest"
+original_read = os.read
+
+def mutate(fd, n):
+    global changed
+    if not changed:
+        (source / "mutable").write_bytes(b"replacement content")
+        changed = True
+    return original_read(fd, n)
+
+for line in sys.stdin:
+    names, existing, change = json.loads(line)
+    if existing:
+        dest.mkdir(mode=0o700)
+    changed = False
+    root = os.open(source, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with patch.object(os, "read", mutate if change else original_read):
+            result = freeze.freeze_inputs(root, dest, names)
+    except Exception as exc:
+        result = [type(exc).__name__.upper(), str(exc)]
+    finally:
+        os.close(root)
+    tree = []
+    if dest.exists():
+        for path in [dest, *sorted(dest.rglob("*"), key=str)]:
+            tree.append([str(path.relative_to(dest)), stat.S_IMODE(path.stat().st_mode),
+                         path.read_bytes().hex() if path.is_file() else None])
+        shutil.rmtree(dest)
+    if changed:
+        (source / "mutable").write_bytes(b"old")
+    print(json.dumps([result, tree]), flush=True)

@@ -3,6 +3,7 @@ compile_error!("agiw-posix-sys targets Unix (macOS) hosts");
 
 #[cfg(target_os = "macos")]
 pub mod libproc;
+pub mod listdir;
 pub mod online_code_repair;
 mod passwd;
 pub mod peer_feed;

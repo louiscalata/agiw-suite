@@ -88,7 +88,7 @@ fn url_error(url: &str) -> ProbeError {
 }
 
 // inference_collect.py: def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False)
-pub(super) fn loopback_port(url: &str, check_password: bool) -> Probe<Option<(u16, String)>> {
+pub(crate) fn loopback_port(url: &str, check_password: bool) -> Probe<Option<(u16, String)>> {
     let parts = urlsplit(url).map_err(|_| url_error(url))?;
     if parts.scheme != "http" || parts.hostname().as_deref() != Some("127.0.0.1") {
         return Ok(None);
@@ -223,7 +223,7 @@ pub fn strict_chunked_read(reader: &mut impl BufRead, limit: usize) -> Probe<Vec
 }
 
 // inference_collect.py: def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False)
-fn read_headers(reader: &mut impl BufRead) -> Probe<Vec<u8>> {
+pub(crate) fn read_headers(reader: &mut impl BufRead) -> Probe<Vec<u8>> {
     let mut headers = Vec::new();
     for _ in 0..MAX_HEADERS {
         let raw = line(reader, false)?;
@@ -236,7 +236,7 @@ fn read_headers(reader: &mut impl BufRead) -> Probe<Vec<u8>> {
 }
 
 // inference_collect.py: def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False)
-fn read_body(
+pub(crate) fn read_body(
     reader: &mut impl BufRead,
     status: i32,
     headers: &[(String, String)],
@@ -351,7 +351,7 @@ pub(crate) fn check_request_ascii(path: &str, offset: usize) -> Probe<()> {
 }
 
 // inference_collect.py: def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False)
-fn request_text(port: u16, path: &str) -> Probe<String> {
+pub(crate) fn request_text(port: u16, path: &str) -> Probe<String> {
     if path.bytes().any(|b| b <= 32 || b == 127) {
         return Err(ProbeError::new("unavailable"));
     }

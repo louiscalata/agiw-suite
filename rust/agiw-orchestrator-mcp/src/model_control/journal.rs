@@ -53,7 +53,7 @@ pub struct DurableModelJournal {
 }
 
 // durable_model_journal.py: def _finite_time(value)
-fn finite_time(value: &Value) -> bool {
+pub fn finite_time(value: &Value) -> bool {
     number(Some(value)).is_some_and(|n| n.is_finite() && n > 0.0)
 }
 
@@ -73,7 +73,7 @@ fn time_order(left: &Value, right: &Value) -> Ordering {
 }
 
 // durable_model_journal.py: def _validate(record)
-fn validate(record: &Value) -> Outcome<()> {
+pub fn validate(record: &Value) -> Outcome<()> {
     fields(record, "schema generation phase operation")
         .map_err(|_| JournalError("Invalid journal envelope."))?;
     if at(record, "schema") != &Value::integer(1) {
@@ -308,6 +308,11 @@ impl DurableModelJournal {
 
     // durable_model_journal.py: def begin(self, *, operation_id, action, model_id, model_key, started_at)
     pub fn begin(&self, id: Identity<'_>, started_at: f64) -> Outcome<Value> {
+        self.begin_value(id, Value::Float(started_at))
+    }
+
+    // durable_model_journal.py: def begin(self, *, operation_id, action, model_id, model_key, started_at)
+    pub fn begin_value(&self, id: Identity<'_>, started_at: Value) -> Outcome<Value> {
         let _lock = self.locked(false)?;
         let before = self.read_locked()?;
         if at(&before, "phase") == &Value::string("pending") {
@@ -320,8 +325,8 @@ impl DurableModelJournal {
             ("action", Value::string(id.action)),
             ("modelId", Value::string(id.model_id)),
             ("modelKey", Value::string(id.model_key)),
-            ("startedAt", Value::Float(started_at)),
-            ("updatedAt", Value::Float(started_at)),
+            ("startedAt", started_at.clone()),
+            ("updatedAt", started_at),
             ("finishedAt", Value::Null),
             ("cleanupConfirmed", Value::Bool(false)),
             ("observedAt", Value::Null),
@@ -340,7 +345,10 @@ impl DurableModelJournal {
     pub fn match_operation(record: &Value, id: Identity<'_>, generation: u64) -> Outcome<()> {
         let op = at(record, "operation");
         if at(record, "phase") != &Value::string("pending")
-            || at(record, "generation") != &Value::integer(generation.into())
+            || !crate::fleet_state::equal(
+                at(record, "generation"),
+                &Value::integer(generation.into()),
+            )
             || at(op, "operationId") != &Value::string(id.operation_id)
             || at(op, "action") != &Value::string(id.action)
             || at(op, "modelId") != &Value::string(id.model_id)
@@ -360,14 +368,35 @@ impl DurableModelJournal {
         cleanup_confirmed: bool,
         observed_at: Option<&Value>,
     ) -> Outcome<Value> {
+        self.finish_value(
+            id,
+            generation,
+            Value::Float(finished_at),
+            Value::Bool(cleanup_confirmed),
+            observed_at,
+        )
+    }
+
+    // durable_model_journal.py: def finish(self, *, operation_id, action, model_id, model_key, generation, finished_at, cleanup_confirmed, observed_at=None)
+    pub fn finish_value(
+        &self,
+        id: Identity<'_>,
+        generation: u64,
+        finished: Value,
+        cleanup: Value,
+        observed_at: Option<&Value>,
+    ) -> Outcome<Value> {
         let _lock = self.locked(false)?;
         let mut record = self.read_locked()?;
         Self::match_operation(&record, id, generation)?;
         let mut op = at(&record, "operation").clone();
-        let finished = Value::Float(finished_at);
         if !finite_time(&finished) || time_order(&finished, at(&op, "startedAt")).is_lt() {
             return Err(JournalError("Invalid finish time."));
         }
+        let Value::Bool(cleanup_confirmed) = cleanup else {
+            return Err(JournalError("Invalid cleanup evidence."));
+        };
+        let observed_at = observed_at.filter(|v| **v != Value::Null);
         if observed_at.is_some() && !cleanup_confirmed {
             return Err(JournalError(
                 "Observation cannot confirm without owner cleanup.",
@@ -395,6 +424,22 @@ impl DurableModelJournal {
         observed_at: &Value,
         recovery_started_at: f64,
     ) -> Outcome<Value> {
+        self.confirm_recovered_value(
+            id,
+            generation,
+            observed_at,
+            &Value::Float(recovery_started_at),
+        )
+    }
+
+    // durable_model_journal.py: def confirm_recovered(self, *, operation_id, action, model_id, model_key, generation, observed_at, recovery_started_at)
+    pub fn confirm_recovered_value(
+        &self,
+        id: Identity<'_>,
+        generation: u64,
+        observed_at: &Value,
+        recovery_started_at: &Value,
+    ) -> Outcome<Value> {
         let _lock = self.locked(false)?;
         let mut record = self.read_locked()?;
         Self::match_operation(&record, id, generation)?;
@@ -408,9 +453,9 @@ impl DurableModelJournal {
         }
         let observed = observed_at.clone();
         if !finite_time(&observed)
-            || !finite_time(&Value::Float(recovery_started_at))
+            || !finite_time(recovery_started_at)
             || !time_order(&observed, at(&op, "updatedAt")).is_gt()
-            || !time_order(&observed, &Value::Float(recovery_started_at)).is_gt()
+            || !time_order(&observed, recovery_started_at).is_gt()
         {
             return Err(JournalError(
                 "A fresh post-restart observation is required.",

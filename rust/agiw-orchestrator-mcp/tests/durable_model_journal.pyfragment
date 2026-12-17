@@ -1,0 +1,44 @@
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import durable_model_journal as j
+
+home = Path(sys.argv[2])
+path = home / "python"
+identity = dict(operation_id="a"*32, model_id="model-1", model_key="model/base", action="load")
+
+def run(op, arg):
+    if op == "finite":
+        return j._finite_time(arg)
+    if op == "pairs":
+        return j._unique_pairs(arg)
+    if op == "constant":
+        return j._invalid_constant(arg)
+    if op == "validate":
+        return j._validate(arg)
+    if op == "relative":
+        return j.DurableModelJournal("relative")
+    journal = j.DurableModelJournal(path)
+    if op == "provision":
+        return journal.provision_new()
+    if op == "begin":
+        return journal.begin(**identity, started_at=arg)
+    if op == "finish":
+        g, f, cleanup, observed = arg
+        return journal.finish(**identity, generation=g, finished_at=f, cleanup_confirmed=cleanup, observed_at=observed)
+    if op == "recover":
+        g, observed, start = arg
+        return journal.confirm_recovered(**identity, generation=g, observed_at=observed, recovery_started_at=start)
+    if op == "match":
+        return journal._match(arg[0], **identity, generation=arg[1])
+    if op == "read":
+        return journal.read()
+    raise AssertionError(op)
+
+for line in sys.stdin:
+    op, arg = json.loads(line)
+    try:
+        result = ["ok", run(op, arg)]
+    except Exception as exc:
+        result = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps(result), flush=True)

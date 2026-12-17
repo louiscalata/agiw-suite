@@ -1,0 +1,381 @@
+pub mod suite_oracle;
+
+use agiw_orchestrator_mcp::eci_fast_check::values::{num, s};
+use agiw_orchestrator_mcp::json::{self, Value};
+use agiw_orchestrator_mcp::suite_lanes_frontier as lanes;
+use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
+use suite_oracle::{corpus, soup, Oracle, XorShift64Star};
+use Value::{Array, Bool, Float, Null, String as Text};
+
+const SCRIPT: &str = include_str!("suite_lanes_frontier.pyfragment");
+const NOW: f64 = 1735689600.;
+const MICROS: i64 = 1735689600000000;
+
+// suite_lanes_frontier.py: def _files(path, pattern="*")
+fn filename(p: &Path) -> Value {
+    s(p.to_str().unwrap())
+}
+
+// suite_lanes_frontier.py: def _records(path)
+fn ledger(path: &Path, rows: &[Value], prefix: &[u8], delay: u64) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut wire = prefix.to_vec();
+    for row in rows {
+        wire.extend(json::dumps(row, json::DUMPS_COMPACT).as_bytes());
+        wire.extend(b"\r\n");
+    }
+    fs::write(path, wire).unwrap();
+    File::open(path)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(NOW as u64 - delay))
+        .unwrap();
+}
+
+// suite_lanes_frontier.py: def _shared_ledger_state(rows, now)
+fn retry(delay: Option<i64>) -> Value {
+    delay.map_or(Null, |n| Value::integer(n as i128))
+}
+
+// suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
+fn collection((lanes, routes, errors): (Vec<Value>, Vec<Value>, Vec<Value>)) -> Value {
+    Array(vec![Array(lanes), Array(routes), Array(errors)])
+}
+
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn session(base: &Path, i: usize, rng: &mut XorShift64Star) {
+    let start = if i.is_multiple_of(3) {
+        "2020-01-01"
+    } else {
+        "2024-12-31T23:50:00Z"
+    };
+    let rate = Value::object(vec![
+        (
+            "primary",
+            Value::object(vec![
+                ("used_percent", num(rng.below(128))),
+                ("resets_in_seconds", num(rng.below(1800))),
+            ]),
+        ),
+        (
+            "secondary",
+            Value::object(vec![
+                ("used_percent", num(rng.below(125))),
+                (
+                    "resets_at",
+                    if i % 2 == 1 {
+                        s("2025-01-01T01:00:00Z")
+                    } else {
+                        Null
+                    },
+                ),
+            ]),
+        ),
+    ]);
+    let mut rows = vec![
+        Value::object(vec![
+            ("type", s("session_meta")),
+            ("timestamp", s(start)),
+            ("payload", Value::object(vec![("cwd", s("path/example"))])),
+        ]),
+        Value::object(vec![
+            ("type", s("event_msg")),
+            ("timestamp", s("2024-12-31T23:59:59.999Z")),
+            ("payload", Value::object(vec![("type", s("task_started"))])),
+        ]),
+        Value::object(vec![
+            ("event", s("event_msg")),
+            ("created_at", Float(NOW - 2.)),
+            (
+                "payload",
+                Value::object(vec![("info", Value::object(vec![("rate_limits", rate)]))]),
+            ),
+        ]),
+        Value::object(vec![
+            (
+                "kind",
+                s(rng.choice(&["run.completed", "response.error", "done", "success"])),
+            ),
+            ("time", s("2025-01-01T00:00:04.250Z")),
+            ("status", num(if i.is_multiple_of(5) { 429 } else { 200 })),
+        ]),
+    ];
+    if i.is_multiple_of(7) {
+        rows.truncate(1);
+    }
+    if !i.is_multiple_of(8) {
+        let relative = if i % 4 == 1 {
+            ".codex/logs/demo.txt"
+        } else {
+            ".codex/sessions/2025/demo.jsonl"
+        };
+        ledger(&base.join(relative), &rows, b"not-json\n", 15);
+    }
+    if !i.is_multiple_of(6) {
+        ledger(
+            &base.join(".claude/projects/x/session.jsonl"),
+            &rows,
+            b"null\n",
+            rng.below(1200) as u64,
+        );
+        ledger(
+            &base.join(".local/state/nisi/reports/example"),
+            &rows,
+            b"",
+            50,
+        );
+    }
+}
+
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn prepare(base: &Path, i: usize, rng: &mut XorShift64Star, sample: &Value) -> (Value, Value) {
+    fs::create_dir_all(base.join("bin")).unwrap();
+    let versions = [
+        "[project]\nversion = \"2.4.1\" # test\n",
+        "[project]\nversion = '3.9.2'\n",
+        "[project]\nname = \"sample\"\n",
+        "[project]\nversion = 3\n",
+        "[project]\nversion = invalid\n",
+        "project.version = \"1.2.3\"\n",
+        "project = { version = '4' }\n",
+        "[project",
+        "invalid",
+        "project = false",
+        "[project]\nversion = '1'\nversion = '2'\n",
+        "[project]\nversion = \"abc\n",
+        "[project]\nversion = \"\"\"foo\"\"\"\n",
+        "[project]\nversion = '''\nfoo\nbar'''\n",
+    ];
+    fs::write(base.join("pyproject.toml"), versions[i % versions.len()]).unwrap();
+    if i % 3 == 1 {
+        let exe = base.join("bin/nisi");
+        fs::write(&exe, []).unwrap();
+        fs::set_permissions(exe, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    if i % 3 == 2 {
+        fs::write(base.join("bin/agiw-jev"), []).unwrap();
+    }
+    session(base, i, rng);
+    let config = Value::object(vec![
+        ("home", filename(base)),
+        ("repo_dir", filename(base)),
+        ("path", filename(&base.join("bin"))),
+        ("codex_show_project_names", Bool(i.is_multiple_of(2))),
+        ("free_pool_caller", Bool(i.is_multiple_of(4))),
+        (
+            "ledgers",
+            Value::object(vec![("gemini-neon", s("custom/gemini.jsonl"))]),
+        ),
+    ]);
+    let outcome = *rng.choice(&[
+        "ok", "429", "error", "timeout", "success", "failed", "unknown",
+    ]);
+    let row = Value::object(vec![
+        ("at", s("2024-12-31T23:59:00Z")),
+        ("outcome", s(outcome)),
+        ("task", sample.clone()),
+        (
+            "kind",
+            s(rng.choice(&[
+                "task-pre",
+                "task-post",
+                "triage",
+                "route",
+                "error",
+                "triage-post",
+            ])),
+        ),
+        ("id", sample.clone()),
+        ("flagged", num(rng.below(2))),
+        ("ok", num(rng.below(4))),
+        ("lane", s("route")),
+        (
+            "http_status",
+            num(if i.is_multiple_of(3) { 429 } else { 200 }),
+        ),
+        (
+            "retry_after_s",
+            rng.choice(&[
+                num(300),
+                num(0),
+                s("60.9"),
+                s("1e400"),
+                s("99999999"),
+                s("NaN"),
+                Float(-3.45),
+                Bool(true),
+                Null,
+            ])
+            .clone(),
+        ),
+    ]);
+    let later = Value::object(vec![
+        (
+            "at",
+            if i.is_multiple_of(9) {
+                Float(NOW)
+            } else {
+                s("2025-01-01T00:00:00Z")
+            },
+        ),
+        ("status", num(200)),
+        ("outcome", s("ok")),
+        ("event", s("pre")),
+    ]);
+    let rows = [row.clone(), later];
+    let source = lanes::lane_ledger(&config, "gemini-neon");
+    let prefix = if i == 0 {
+        vec![b'x'; 256 * 1024 + 34]
+    } else {
+        b"invalid\r\n\xff\r{}\nnull\n".to_vec()
+    };
+    ledger(&source, if i % 5 == 2 { &[] } else { &rows }, &prefix, 10);
+    for (idx, id) in ["codex-free-pool", "mythos", "astra", "jev"]
+        .into_iter()
+        .enumerate()
+    {
+        if (i + idx).is_multiple_of(4) {
+            continue;
+        }
+        ledger(
+            &lanes::lane_ledger(&config, id),
+            &rows[..(i + idx) % 3],
+            b"",
+            idx as u64,
+        );
+    }
+    (config, row)
+}
+
+// suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
+fn evaluate(config: &Value, sample: &Value, timestamp: &Value, row: &Value, limit: usize) -> Value {
+    let source = lanes::lane_ledger(config, "gemini-neon");
+    let mut errors = Vec::new();
+    let rows = lanes::ledger_rows(&source, Some(&mut errors));
+    let (limited, delay, reset) = lanes::rate_fields(row, MICROS);
+    let shared = lanes::shared_ledger_state(&rows, MICROS).map_or_else(
+        || Array(vec![Null; 4]),
+        |state| {
+            Array(vec![
+                s(state.state),
+                state.latest.clone(),
+                retry(state.retry),
+                lanes::stamp(state.reset),
+            ])
+        },
+    );
+    let mut direct = vec![
+        filename(&lanes::home(config)),
+        filename(&lanes::path(config, "ledgers.gemini-neon", "fallback")),
+        filename(&source),
+        lanes::safe(sample, limit),
+        lanes::stamp(lanes::iso(timestamp)),
+        lanes::lane(
+            "sample",
+            "tool",
+            2,
+            "Example",
+            "unknown",
+            match sample {
+                Text(t) => Some(t),
+                _ => None,
+            },
+        ),
+        Array(
+            lanes::files(source.parent().unwrap(), "**/*.jsonl")
+                .iter()
+                .map(|path| filename(path))
+                .collect(),
+        ),
+        num(lanes::read_tail(&source).unwrap().len()),
+        Array(lanes::records(&source)),
+        Text(lanes::event_type(row)),
+        Array(rows),
+        Array(errors),
+        Array(vec![Bool(limited), retry(delay), lanes::stamp(reset)]),
+        shared,
+    ];
+    let mut errors = Vec::new();
+    let (cli, routes) = lanes::codex(config, MICROS, &mut errors);
+    let claude = lanes::claude(config, MICROS, &mut errors);
+    let (jev, tasks) = lanes::jev(config, MICROS, &mut errors);
+    direct.extend([
+        Array(vec![cli, Array(routes)]),
+        claude,
+        Array(vec![jev, Array(tasks)]),
+        lanes::nisi(config, MICROS, &mut errors),
+        Array(errors),
+    ]);
+    let frontier = match lanes::collect_frontier_lanes(NOW, config) {
+        Ok(result) => Array(vec![s("ok"), collection(result)]),
+        Err((class, msg)) => Array(vec![s(class), Text(msg)]),
+    };
+    let result = Array(vec![
+        Array(direct),
+        frontier,
+        collection(lanes::collect_tool_lanes(NOW, config)),
+    ]);
+    Array(vec![Array(vec![s("ok"), result]), s(""), s("")])
+}
+
+#[test]
+// suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
+fn metadata() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let (mut rng, count) = corpus(64);
+    let timestamps = [
+        s("2024-12-31T23:00:00-01:00"),
+        s("2025-01-01"),
+        s("20250101"),
+        s("2025-01-01 00:00:00.012Z"),
+        s("2025-W01-3"),
+        s("2024-02-30"),
+        s("bad"),
+        s("2025-01-01T01:00:00.000001+01:00"),
+        Float(-0.2),
+        num(0),
+        Bool(true),
+        Null,
+    ];
+    let samples = [
+        "",
+        "sk-abcdefgh",
+        "Bearer x\tfoo",
+        "a+b@example.invalid",
+        "192.0.2.2",
+        "a.192.0.2.2",
+        " \r\n\t hi\t\r\nthere ",
+        "123.123.123.123",
+        "⚙",
+    ];
+    for i in 0..count + timestamps.len() {
+        let base = oracle.home.join(i.to_string());
+        let sample = if i < samples.len() {
+            s(samples[i])
+        } else {
+            Text(format!(
+                "{} {} {}",
+                soup(&mut rng, 15),
+                rng.choice(&samples),
+                soup(&mut rng, 10)
+            ))
+        };
+        let timestamp = timestamps
+            .get(i)
+            .unwrap_or_else(|| rng.choice(&timestamps))
+            .clone();
+        let (config, row) = prepare(&base, i, &mut rng, &sample);
+        let limit = if i < samples.len() {
+            160
+        } else {
+            rng.below(128)
+        };
+        let actual = evaluate(&config, &sample, &timestamp, &row, limit);
+        let case = Array(vec![config, sample, timestamp, row, num(limit)]);
+        let expected = oracle.ask(&case);
+        assert_eq!(actual, expected, "case {i} {case:?}");
+        fs::remove_dir_all(&base).unwrap();
+    }
+}

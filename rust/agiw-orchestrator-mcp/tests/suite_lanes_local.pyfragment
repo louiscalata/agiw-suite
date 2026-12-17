@@ -1,0 +1,62 @@
+import contextlib, io, json, sys
+sys.path.insert(0, sys.argv[1])
+import suite_lanes_local as local
+
+class Socket:
+    def sendall(self, data):
+        trace.append(data.decode("ascii"))
+    def makefile(self, mode):
+        return io.BytesIO(reply)
+    def close(self):
+        pass
+
+def connect(self):
+    assert self.host == "127.0.0.1"
+    trace.extend([self.port, self.timeout])
+    self.sock = Socket()
+
+def fake_get(url):
+    trace.append(url)
+    row = fixtures.get(url.rsplit("/", 1)[-1])
+    if row is None:
+        raise OSError("fixture unavailable")
+    return row
+
+local.http.client.HTTPConnection.connect = connect
+get = local._get
+local._get = fake_get
+for line in sys.stdin:
+    operation, *args = json.loads(line)
+    trace = []
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            if operation == "invalid":
+                config = args[0]
+                local._get = lambda url: (None, 501)
+                result = local.collect_local_lanes("now", config)
+            elif operation == "malformed":
+                def bad_request(url):
+                    if url.endswith("/metrics"):
+                        raise local.http.client.BadStatusLine("malformed")
+                    return None, 501
+                local._get = bad_request
+                result = local._llama("mbp-muse", "fixture", "now", None)
+            elif operation == "get":
+                url, timeout, wire = args
+                reply = (wire.encode("latin1") if isinstance(wire, str)
+                         else b"HTTP/1.0 200 OK\r\n\r\n" + b"x" * (1024 * 1024 + 1))
+                result = get(url, timeout)
+            else:
+                local._get = fake_get
+                text, value, fixtures, config = args
+                result = [local._clean(text), local._number(value),
+                          local._lane("linux-5080", "now", reason=text),
+                          local._llama("mbp-muse", "fixture", "now", "fallback"),
+                          local._ollama("fixture", "now"),
+                          local.collect_local_lanes("now", config)]
+                trace.sort()
+            result = ["ok", result]
+        except Exception as exc:
+            result = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps([result, trace, out.getvalue(), err.getvalue()]), flush=True)

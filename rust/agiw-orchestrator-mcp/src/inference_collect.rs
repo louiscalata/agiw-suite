@@ -1031,7 +1031,7 @@ pub trait RemoteMachines {
 }
 
 // remote_machines.py: def extend_map(document, config, nodes)
-fn extend_map(
+pub(crate) fn extend_map(
     document: &mut Value,
     config: &Value,
     remote: Vec<Value>,
