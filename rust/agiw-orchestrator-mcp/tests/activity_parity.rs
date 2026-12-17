@@ -5,6 +5,7 @@ mod evidence;
 #[path = "activity/fixtures.rs"]
 mod fixtures;
 mod fuzz_support;
+pub mod oracle_io;
 #[path = "activity/readers.rs"]
 mod readers;
 #[path = "activity/review.rs"]
@@ -15,14 +16,12 @@ use agiw_orchestrator_mcp::json::{
     self,
     Value::{self, Array, Bool, Float, Null},
 };
-use agiw_orchestrator_mcp::process::ChildGuard;
 use agiw_orchestrator_mcp::urandom::mkdtemp;
 use fuzz_support::{soup, XorShift64Star};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::Command;
 
 const SCRIPT: &str = r#"
 import contextlib, io, json, sys
@@ -93,8 +92,7 @@ impl Drop for Home {
 }
 
 struct Oracle {
-    process: ChildGuard,
-    output: BufReader<ChildStdout>,
+    pipe: oracle_io::Oracle,
     home: Home,
     counts: BTreeMap<String, usize>,
 }
@@ -103,9 +101,8 @@ impl Oracle {
     // activity.py: def collect_activity(now=None, *, current_evidence=None)
     fn new() -> Self {
         let home = Home(mkdtemp("agiw-activity-"));
-        let stderr = fs::File::create(home.0.join("stderr")).expect("oracle stderr");
-        let mut process = ChildGuard(
-            Command::new("python3")
+        let pipe = oracle_io::Oracle::new(
+            Command::new(oracle_io::python())
                 .args([
                     "-I",
                     "-B",
@@ -117,17 +114,10 @@ impl Oracle {
                 .env("PATH", std::env::var_os("PATH").expect("PATH"))
                 .env("HOME", &home.0)
                 .env("TMPDIR", &home.0)
-                .current_dir(&home.0)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(stderr)
-                .spawn()
-                .expect("start CPython 3.13.18"),
+                .current_dir(&home.0),
         );
-        let output = BufReader::new(process.0.stdout.take().expect("stdout"));
         Self {
-            process,
-            output,
+            pipe,
             home,
             counts: BTreeMap::new(),
         }
@@ -161,8 +151,7 @@ impl Oracle {
         normalize_output: bool,
     ) {
         let case = format!(r#"["{name}",{args}]"#);
-        let input = self.process.0.stdin.as_mut().expect("stdin");
-        writeln!(input, "{case}").expect("oracle request");
+        let mut expected = self.pipe.ask(&case);
         let result = match result {
             Ok(v) => Array(vec![Value::string("ok"), v]),
             Err(error) => Array(vec![
@@ -173,15 +162,6 @@ impl Oracle {
         let actual = json::dumps(
             &Array(vec![result, Value::string(""), Value::string("")]),
             json::DUMPS_COMPACT,
-        );
-        let mut expected = String::new();
-        self.output
-            .read_line(&mut expected)
-            .expect("oracle response");
-        assert!(
-            !expected.is_empty(),
-            "oracle exited: {}",
-            fs::read_to_string(self.home().join("stderr")).unwrap()
         );
         if normalize_output {
             let json::Parsed::Value(value) = json::loads(&expected, json::LOADS) else {
@@ -201,15 +181,7 @@ impl Drop for Oracle {
         if std::thread::panicking() {
             return;
         }
-        drop(self.process.0.stdin.take());
-        assert!(
-            self.output.fill_buf().expect("stdout").is_empty(),
-            "extra stdout"
-        );
-        let status = self.process.0.wait().expect("oracle exit");
-        let errors = fs::read(self.home().join("stderr")).expect("stderr");
-        assert_eq!(status.code(), Some(0));
-        assert_eq!(errors, b"");
+        self.pipe.finish();
         for (name, n) in &self.counts {
             assert_eq!(
                 *n,

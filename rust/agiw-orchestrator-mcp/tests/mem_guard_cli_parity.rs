@@ -1,4 +1,7 @@
 mod fuzz_support;
+pub mod oracle_io;
+#[path = "oracle_io/stderr.rs"]
+mod oracle_stderr;
 mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
@@ -12,9 +15,8 @@ use agiw_orchestrator_mcp::urandom::token_hex;
 use fuzz_support::{soup, XorShift64Star};
 use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 const SCRIPT: &str = r#"
@@ -124,7 +126,11 @@ fn repository() -> PathBuf {
 
 // mem_guard.py: def main(argv=None, ctx=None)
 fn isolated(exe: &str, home: &Path) -> Command {
-    let mut cmd = Command::new(exe);
+    let mut cmd = if exe == "python3" {
+        Command::new(oracle_io::python())
+    } else {
+        Command::new(exe)
+    };
     cmd.env_clear()
         .env("PATH", std::env::var_os("PATH").expect("PATH"))
         .env("HOME", home)
@@ -356,8 +362,7 @@ fn files(root: &Path, pid: u32) -> Vec<Option<String>> {
 }
 
 struct Suite {
-    child: ChildGuard,
-    replies: BufReader<ChildStdout>,
+    pipe: oracle_io::Oracle,
     home: Temp,
 }
 
@@ -366,31 +371,18 @@ impl Suite {
     fn new() -> Self {
         python_version::require_python();
         let home = Temp::new();
-        let mut child = ChildGuard(
+        let pipe = oracle_io::Oracle::new(
             isolated("python3", &home.0)
                 .args(["-I", "-B", "-c", SCRIPT])
                 .arg(repository())
-                .arg(home.0.join("state"))
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("Python oracle"),
+                .arg(home.0.join("state")),
         );
-        let replies = BufReader::new(child.0.stdout.take().expect("replies"));
-        Self {
-            child,
-            replies,
-            home,
-        }
+        Self { pipe, home }
     }
 
     // mem_guard.py: def main(argv=None, ctx=None)
     fn oracle(&mut self, request: &str) -> Value {
-        let pipe = self.child.0.stdin.as_mut().expect("oracle stdin");
-        writeln!(pipe, "{request}").expect("request");
-        let mut reply = String::new();
-        self.replies.read_line(&mut reply).expect("reply");
-        parse(&reply)
+        parse(&self.pipe.ask(request))
     }
 
     // mem_guard_policy.py: def load_config(path=None, *, uid=None)
@@ -439,7 +431,7 @@ impl Suite {
         prepare(&root, case.registry);
         fs::write(self.home.0.join("input"), &case.input).expect("stdin");
         let expected = self.oracle(&request);
-        let expected_files = files(&root, self.child.0.id());
+        let expected_files = files(&root, self.pipe.id());
         prepare(&root, case.registry);
         NOW.set(1000.125);
         NOTIFIED.set(false);
@@ -483,8 +475,7 @@ impl Suite {
 
     // CPython 3.13, Lib/subprocess.py: def communicate(self, input=None, timeout=None)
     fn finish(mut self) {
-        drop(self.child.0.stdin.take());
-        assert!(self.child.0.wait().expect("wait for oracle").success());
+        self.pipe.finish();
     }
 }
 
@@ -1178,7 +1169,18 @@ os.execvp(sys.argv[1], sys.argv[1:])
         if let Some(status) = child.0.try_wait().expect("poll CLI") {
             break status;
         }
-        if interrupt && !sent && fs::read(&stdout).expect("watch output").contains(&b'\n') {
+        if interrupt
+            && !sent
+            && fs::read(&stdout)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "watch output: {e}, status: {:?}, stderr: {:?}",
+                        child.0.try_wait(),
+                        fs::read_to_string(&stderr)
+                    )
+                })
+                .contains(&b'\n')
+        {
             let seed = home.0.join("seed");
             prepare(&seed, "paused");
             fs::create_dir_all(&root).expect("registry");
@@ -1196,10 +1198,12 @@ os.execvp(sys.argv[1], sys.argv[1:])
             "watch shutdown recovery"
         );
     }
+    let err = oracle_stderr::read(&stderr, status);
     Output {
-        code: status.code().expect("exit code"),
-        stdout: fs::read_to_string(stdout).expect("stdout"),
-        stderr: fs::read_to_string(stderr).expect("stderr"),
+        code: status.code().unwrap_or_else(|| panic!("{status}: {err}")),
+        stdout: fs::read_to_string(stdout)
+            .unwrap_or_else(|e| panic!("{status}: read stdout: {e}\n{err}")),
+        stderr: err,
     }
 }
 

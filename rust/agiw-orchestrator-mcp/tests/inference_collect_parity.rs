@@ -1,15 +1,14 @@
 mod fuzz_support;
+mod oracle_batch;
 #[path = "inference_collect/transport.rs"]
 mod transport;
 
 use agiw_orchestrator_mcp::eci_fast_check::values::{array, get, s, text};
 use agiw_orchestrator_mcp::inference_collect::{self as ic, Outcome, ProbeError};
 use agiw_orchestrator_mcp::json::{self, Value};
-use agiw_orchestrator_mcp::process::ChildGuard;
 use agiw_orchestrator_mcp::urandom::mkdtemp;
 use fuzz_support::{soup, XorShift64Star};
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Mutex;
 use Value::{Array, Bool, Float, Null, String as Text};
 
@@ -26,8 +25,8 @@ impl Drop for Home {
 fn oracle(program: &str, input: &str) -> String {
     let home = Home(mkdtemp("inference-collect-"));
     let script = format!("import sys\nassert sys.implementation.name == 'cpython' and sys.version_info[:3] == (3, 13, 18)\n{program}");
-    let mut child = ChildGuard(
-        Command::new("python3")
+    oracle_batch::run(
+        Command::new(oracle_batch::python())
             .args([
                 "-I",
                 "-B",
@@ -39,33 +38,9 @@ fn oracle(program: &str, input: &str) -> String {
             .env("PATH", std::env::var_os("PATH").expect("PATH"))
             .env("HOME", &home.0)
             .env("TMPDIR", &home.0)
-            .current_dir(&home.0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("start CPython"),
-    );
-    let mut stdin = child.0.stdin.take().expect("stdin");
-    let mut stdout = child.0.stdout.take().expect("stdout");
-    let mut stderr = child.0.stderr.take().expect("stderr");
-    let (mut output, mut errors) = (String::new(), String::new());
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let _ = stdin.write_all(input.as_bytes());
-        });
-        scope.spawn(|| {
-            stderr.read_to_string(&mut errors).expect("oracle stderr");
-        });
-        stdout.read_to_string(&mut output).expect("oracle stdout");
-    });
-    assert_eq!(
-        child.0.wait().expect("oracle exit").code(),
-        Some(0),
-        "{errors}"
-    );
-    assert_eq!(errors, "");
-    output
+            .current_dir(&home.0),
+        input,
+    )
 }
 
 // inference_collect.py: def collect_map(host, *, fetch=None, rates=None, now=None, **kwargs)

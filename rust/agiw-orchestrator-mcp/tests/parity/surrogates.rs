@@ -208,7 +208,10 @@ fn surrogate_round_trips_match_python() {
     fs::write(home.join("cases"), input).unwrap();
     let outcome = process::run(
         &[
-            "python3".into(),
+            python_version::python()
+                .to_str()
+                .expect("python3 path")
+                .into(),
             "-I".into(),
             "-B".into(),
             "-c".into(),

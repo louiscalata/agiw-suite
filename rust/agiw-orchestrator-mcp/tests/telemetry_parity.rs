@@ -1,4 +1,5 @@
 mod fuzz_support;
+mod oracle_batch;
 mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
@@ -13,9 +14,8 @@ use agiw_orchestrator_mcp::telemetry_records::{
     age, finite, finite_number, integer, json_object, metadata_label, text, TelemetryError,
 };
 use fuzz_support::{soup, XorShift64Star};
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 const ORACLE: &str = r#"
 import json, os, pathlib, sys
@@ -123,43 +123,24 @@ macro_rules! run_oracle {
             .join("../..")
             .canonicalize()
             .expect("repository root");
-        let mut child = Command::new("python3")
-            .args(["-I", "-B", "-c", ORACLE])
-            .arg(root.to_str().expect("UTF-8 repository root"))
-            .env("PYTHONIOENCODING", "utf-8")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("python3 is installed");
         let mut input = String::new();
         for case in $cases {
             input.push_str(&json::dumps(case, json::DUMPS_COMPACT));
             input.push('\n');
         }
-        let mut stdin = child.stdin.take().expect("oracle stdin");
-        let output = std::thread::scope(|scope| {
-            let writer = scope.spawn(move || stdin.write_all(input.as_bytes()));
-            let output = child.wait_with_output();
-            writer
-                .join()
-                .expect("oracle writer panicked")
-                .expect("feed oracle");
-            output.expect("oracle output")
-        });
-        assert!(
-            output.status.success(),
-            "oracle failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
-            .expect("UTF-8 oracle output")
-            .lines()
-            .map(|line| match json::loads(line, json::LOADS) {
-                Parsed::Value(value) => value,
-                other => panic!("oracle line parsed as {other:?}: {line}"),
-            })
-            .collect::<Vec<Value>>()
+        oracle_batch::run(
+            Command::new(oracle_batch::python())
+                .args(["-I", "-B", "-c", ORACLE])
+                .arg(root.to_str().expect("UTF-8 repository root"))
+                .env("PYTHONIOENCODING", "utf-8"),
+            &input,
+        )
+        .lines()
+        .map(|line| match json::loads(line, json::LOADS) {
+            Parsed::Value(value) => value,
+            other => panic!("oracle line parsed as {other:?}: {line}"),
+        })
+        .collect::<Vec<Value>>()
     }};
 }
 

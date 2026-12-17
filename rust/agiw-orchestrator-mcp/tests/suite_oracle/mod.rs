@@ -1,16 +1,16 @@
 #[path = "../fuzz_support/mod.rs"]
 pub mod fuzz_support;
+#[path = "../oracle_io/mod.rs"]
+pub mod oracle_io;
 #[path = "../python_version/mod.rs"]
 mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
-use agiw_orchestrator_mcp::process::ChildGuard;
 use agiw_orchestrator_mcp::urandom::mkdtemp;
 pub use fuzz_support::{soup, XorShift64Star};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::Command;
 
 // CPython 3.13, Lib/random.py: def seed(self, a=None, version=2)
 pub fn corpus(default_cases: usize) -> (XorShift64Star, usize) {
@@ -22,8 +22,7 @@ pub fn corpus(default_cases: usize) -> (XorShift64Star, usize) {
 
 pub struct Oracle {
     pub home: PathBuf,
-    child: ChildGuard,
-    output: BufReader<ChildStdout>,
+    pipe: oracle_io::Oracle,
     _cleanup: Cleanup,
 }
 
@@ -42,8 +41,8 @@ impl Oracle {
         python_version::require_python();
         let cleanup = Cleanup(mkdtemp("agiw-suite-"));
         let home = cleanup.0.clone();
-        let mut child = ChildGuard(
-            Command::new("python3")
+        let pipe = oracle_io::Oracle::new(
+            Command::new(oracle_io::python())
                 .args([
                     "-I",
                     "-B",
@@ -57,36 +56,18 @@ impl Oracle {
                 .env("HOME", &home)
                 .env("TMPDIR", &home)
                 .env("COLUMNS", "80")
-                .current_dir(&home)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(fs::File::create_new(home.join("oracle.stderr")).expect("temporary stderr"))
-                .spawn()
-                .expect("start oracle"),
+                .current_dir(&home),
         );
-        let output = BufReader::new(child.0.stdout.take().expect("stdout"));
         Self {
             home,
-            child,
-            output,
+            pipe,
             _cleanup: cleanup,
         }
     }
 
     // CPython 3.13, Lib/subprocess.py: def communicate(self, input=None, timeout=None)
     pub fn ask(&mut self, case: &Value) -> Value {
-        writeln!(
-            self.child.0.stdin.as_mut().expect("stdin"),
-            "{}",
-            json::dumps(case, json::DUMPS_COMPACT)
-        )
-        .expect("request");
-        let mut line = String::new();
-        self.output.read_line(&mut line).expect("read oracle");
-        if line.is_empty() {
-            let error = fs::read_to_string(self.home.join("oracle.stderr")).expect("read stderr");
-            panic!("oracle stopped: {error}");
-        }
+        let line = self.pipe.ask(&json::dumps(case, json::DUMPS_COMPACT));
         let Parsed::Value(answer) = json::loads(&line, json::LOADS) else {
             panic!("invalid oracle answer: {line:?}");
         };
@@ -100,18 +81,6 @@ impl Drop for Oracle {
         if std::thread::panicking() {
             return;
         }
-        drop(self.child.0.stdin.take());
-        let mut extra = String::new();
-        self.output
-            .read_to_string(&mut extra)
-            .expect("end of stdout");
-        let error = fs::read_to_string(self.home.join("oracle.stderr")).expect("read stderr");
-        assert_eq!(
-            self.child.0.wait().expect("exit status").code(),
-            Some(0),
-            "{error}"
-        );
-        assert_eq!(error, "");
-        assert_eq!(extra, "");
+        self.pipe.finish();
     }
 }

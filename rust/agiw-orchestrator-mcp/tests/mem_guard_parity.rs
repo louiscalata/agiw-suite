@@ -1,5 +1,5 @@
 mod fuzz_support;
-mod mem_guard_oracle;
+mod oracle_batch;
 mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
@@ -13,9 +13,7 @@ use agiw_orchestrator_mcp::mem_guard_probes as probes;
 use agiw_orchestrator_mcp::mem_guard_registry as registry;
 use agiw_orchestrator_mcp::mem_guard_watchdog::{Resume, Watchdog};
 use fuzz_support::{soup, XorShift64Star};
-use mem_guard_oracle::Oracle;
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 const ORACLE: &str = r#"
 import sys, json, stat, os, io, contextlib
@@ -270,8 +268,8 @@ impl Cases {
 
     // mem_guard_common.py: def _dumps(obj)
     fn compare(self) {
-        let mut child = Oracle(
-            Command::new("python3")
+        let stdout = oracle_batch::run(
+            Command::new(oracle_batch::python())
                 .args([
                     "-I",
                     "-B",
@@ -279,18 +277,9 @@ impl Cases {
                     ORACLE,
                     concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
                 ])
-                .env("TZ", "UTC0")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("python3 oracle"),
+                .env("TZ", "UTC0"),
+            &self.input,
         );
-        let mut stdin = child.0.stdin.take().expect("oracle stdin");
-        let stdout = std::thread::scope(|scope| {
-            let input = &self.input;
-            scope.spawn(move || stdin.write_all(input.as_bytes()).expect("feed oracle"));
-            child.output()
-        });
         assert_eq!(stdout.lines().count(), self.answers.len());
         for ((input, expected), actual) in self.input.lines().zip(stdout.lines()).zip(self.answers)
         {

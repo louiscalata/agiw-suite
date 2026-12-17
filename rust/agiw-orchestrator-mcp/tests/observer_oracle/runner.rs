@@ -1,8 +1,10 @@
+#[path = "../oracle_io/stderr.rs"]
+mod oracle_stderr;
+include!("../oracle_io/python.rs");
 use agiw_orchestrator_mcp::json::{self, Value};
 use agiw_orchestrator_mcp::process::ChildGuard;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -17,7 +19,7 @@ pub fn run<'a>(oracle: &str, home: &Path, cases: impl IntoIterator<Item = &'a Va
     }
     writer.flush().unwrap();
     let mut child = ChildGuard(
-        Command::new("python3")
+        Command::new(python())
             .args([
                 "-I",
                 "-B",
@@ -48,8 +50,8 @@ pub fn run<'a>(oracle: &str, home: &Path, cases: impl IntoIterator<Item = &'a Va
         );
         std::thread::sleep(Duration::from_millis(5));
     };
-    let stderr = fs::read_to_string(errors).unwrap();
-    assert_eq!(status.code(), Some(0), "{stderr}");
-    assert_eq!(stderr, "");
-    fs::read_to_string(output).unwrap()
+    let stderr = oracle_stderr::read(&errors, status);
+    assert_eq!(status.code(), Some(0), "{status}: {stderr}");
+    assert_eq!(stderr, "", "{status}: {stderr}");
+    fs::read_to_string(output).unwrap_or_else(|e| panic!("{status}: read stdout: {e}\n{stderr}"))
 }

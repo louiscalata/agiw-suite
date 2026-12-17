@@ -1,3 +1,5 @@
+#[path = "../oracle_io/python.rs"]
+mod interpreter;
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
 use agiw_orchestrator_mcp::{process, urandom};
 use std::fs;
@@ -26,8 +28,9 @@ pub fn oracle(script: &str, inputs: &[Value]) -> Vec<Value> {
     let root = home.0.to_str().unwrap();
     let input = json::dumps(&Value::Array(inputs.to_vec()), json::DUMPS_COMPACT);
     fs::write(home.0.join("cases.json"), input).unwrap();
+    let python = interpreter::python();
     let argv = [
-        "python3",
+        python.to_str().expect("python3 path"),
         "-I",
         "-B",
         "-c",

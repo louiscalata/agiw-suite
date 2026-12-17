@@ -1,5 +1,9 @@
 #[path = "../fuzz_support/mod.rs"]
 pub mod fuzz_support;
+#[path = "../oracle_io/python.rs"]
+mod interpreter;
+#[path = "../oracle_io/stderr.rs"]
+mod oracle_stderr;
 use agiw_orchestrator_mcp::{
     json::{self, Value},
     process::ChildGuard,
@@ -53,7 +57,7 @@ pub fn oracle(source: &str, cases: &[Value]) -> Vec<Value> {
         file.flush().expect("flush cases");
     }
     let mut child = ChildGuard(
-        Command::new("python3")
+        Command::new(interpreter::python())
             .args([
                 "-I",
                 "-B",
@@ -80,10 +84,11 @@ pub fn oracle(source: &str, cases: &[Value]) -> Vec<Value> {
         assert!(Instant::now() < deadline, "oracle timeout");
         std::thread::sleep(Duration::from_millis(5));
     };
-    assert_eq!(fs::read_to_string(errors).expect("stderr"), "");
-    assert_eq!(status.code(), Some(0));
+    let stderr = oracle_stderr::read(&errors, status);
+    assert_eq!(stderr, "", "{status}: {stderr}");
+    assert_eq!(status.code(), Some(0), "{status}: {stderr}");
     let replies: Vec<_> = fs::read_to_string(output)
-        .expect("stdout")
+        .unwrap_or_else(|e| panic!("{status}: read stdout: {e}\n{stderr}"))
         .lines()
         .map(|line| {
             let json::Parsed::Value(value) = json::loads(line, json::LOADS) else {

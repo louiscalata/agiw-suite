@@ -4,6 +4,8 @@ mod control;
 #[path = "peer_feed/files.rs"]
 mod files;
 mod fuzz_support;
+#[path = "oracle_io/python.rs"]
+mod interpreter;
 #[path = "peer_feed/presence.rs"]
 mod presence;
 #[path = "peer_feed/publisher.rs"]
@@ -92,7 +94,7 @@ fn oracle(fragment: &str, home: &Path, cases: &[Value]) -> Vec<Value> {
     let home_str = home.to_str().expect("UTF-8").to_owned();
     let result = run(
         &[
-            "python3".into(),
+            interpreter::python().to_str().expect("python3 path").into(),
             "-I".into(),
             "-B".into(),
             "-c".into(),

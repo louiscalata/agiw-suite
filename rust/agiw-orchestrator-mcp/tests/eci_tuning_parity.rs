@@ -7,6 +7,7 @@ mod fuzz_support;
 mod ingest;
 #[path = "eci_tuning/normalize.rs"]
 mod normalize;
+pub mod oracle_io;
 #[path = "eci_tuning/policy.rs"]
 mod policy;
 #[path = "eci_tuning/ranking.rs"]
@@ -20,9 +21,8 @@ use agiw_orchestrator_mcp::urandom::mkdtemp;
 use fuzz_support::{soup, XorShift64Star};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{Command, Stdio};
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
@@ -42,11 +42,9 @@ const SEEDS: [&str; 3] = ["0", "1", "12345"];
 
 // eci_tuning.py: def main(argv=None)
 fn python(home: &Path, seed: &str) -> Command {
-    let mut interpreter =
-        std::env::var_os("AGIW_PYTHON").map_or_else(|| PathBuf::from("python3"), PathBuf::from);
-    if interpreter.is_relative() && interpreter.components().count() > 1 {
-        interpreter = std::env::current_dir().unwrap().join(interpreter);
-    }
+    let interpreter = std::env::var_os("AGIW_PYTHON").map_or_else(oracle_io::python, |name| {
+        oracle_io::resolve(Path::new(&name))
+    });
     let mut command = Command::new(interpreter);
     command
         .args(["-B", "-s", "-P"])
@@ -58,62 +56,30 @@ fn python(home: &Path, seed: &str) -> Command {
         .env("TMPDIR", home)
         .env("AGIW_ECI_TUNING_CONFIG", home.join("policy.json"))
         .current_dir(home)
-        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     command
 }
 
 struct Interpreter {
-    child: ChildGuard,
-    output: BufReader<ChildStdout>,
+    pipe: oracle_io::Oracle,
 }
 
 impl Interpreter {
     // eci_tuning.py: def main(argv=None)
     fn new(home: &Path, seed: &str) -> Self {
-        let mut child = ChildGuard(
-            python(home, seed)
-                .args([
-                    "-c",
-                    concat!(
-                        include_str!("eci_tuning/dataset.pyfragment"),
-                        "\n",
-                        include_str!("eci_tuning/oracle.pyfragment")
-                    ),
-                    ROOT,
-                ])
-                .spawn()
-                .expect("set AGIW_PYTHON to CPython 3.13.18 or put python3 on PATH"),
-        );
-        let output = BufReader::new(child.0.stdout.take().unwrap());
-        let mut interpreter = Self { child, output };
-        assert_eq!(interpreter.read(), seed);
+        let pipe = oracle_io::Oracle::new(python(home, seed).args([
+            "-c",
+            concat!(
+                include_str!("eci_tuning/dataset.pyfragment"),
+                "\n",
+                include_str!("eci_tuning/oracle.pyfragment")
+            ),
+            ROOT,
+        ]));
+        let mut interpreter = Self { pipe };
+        assert_eq!(interpreter.pipe.read(), format!("{seed}\n"));
         interpreter
-    }
-
-    // eci_tuning.py: def main(argv=None)
-    fn read(&mut self) -> String {
-        let mut response = String::new();
-        if self.output.read_line(&mut response).unwrap() == 0 {
-            panic!(
-                "ECI oracle requires CPython 3.13.18 (AGIW_PYTHON or python3 on PATH): {}",
-                std::io::read_to_string(self.child.0.stderr.take().unwrap()).unwrap()
-            );
-        }
-        assert_eq!(response.pop(), Some('\n'));
-        response
-    }
-
-    // eci_tuning.py: def main(argv=None)
-    fn finish(&mut self) {
-        drop(self.child.0.stdin.take());
-        assert_eq!(self.child.0.wait().unwrap().code(), Some(0));
-        assert_eq!(
-            std::io::read_to_string(self.child.0.stderr.take().unwrap()).unwrap(),
-            ""
-        );
-        assert_eq!(std::io::read_to_string(&mut self.output).unwrap(), "");
     }
 }
 
@@ -176,8 +142,9 @@ impl Oracle {
                 }
             }
             let interpreter = &mut self.interpreters[i];
-            writeln!(interpreter.child.0.stdin.as_mut().unwrap(), "{line}").unwrap();
-            interpreter.read()
+            let mut response = interpreter.pipe.ask(&line);
+            assert_eq!(response.pop(), Some('\n'));
+            response
         })
     }
 
@@ -247,7 +214,7 @@ impl Oracle {
     // eci_tuning.py: def main(argv=None)
     fn finish(mut self, expected: &[(&str, usize)]) {
         for interpreter in &mut self.interpreters {
-            interpreter.finish();
+            interpreter.pipe.finish();
         }
         assert_eq!(self.counts, expected.iter().copied().collect());
     }

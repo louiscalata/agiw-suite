@@ -1,11 +1,12 @@
+#[path = "../oracle_batch/mod.rs"]
+mod oracle_batch;
 #[path = "../python_version/mod.rs"]
 mod python_version;
 
-use agiw_orchestrator_mcp::{process::ChildGuard, urandom::mkdtemp};
+use agiw_orchestrator_mcp::urandom::mkdtemp;
 use std::fs;
-use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 pub struct Temp(pub PathBuf);
 
@@ -34,8 +35,8 @@ pub fn fuzz() -> (u64, usize) {
 pub fn oracle(source: &str, input: &str) -> String {
     python_version::require_python();
     let home = Temp::new();
-    let mut child = ChildGuard(
-        Command::new("python3")
+    oracle_batch::run(
+        Command::new(oracle_batch::python())
             .args([
                 "-I",
                 "-B",
@@ -47,25 +48,7 @@ pub fn oracle(source: &str, input: &str) -> String {
             .env("PATH", std::env::var_os("PATH").expect("PATH"))
             .env("HOME", &home.0)
             .env("TMPDIR", &home.0)
-            .current_dir(&home.0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("python3"),
-    );
-    let mut stdin = child.0.stdin.take().expect("stdin");
-    let mut stderr = child.0.stderr.take().expect("stderr");
-    let mut stdout = child.0.stdout.take().expect("stdout");
-    let mut output = String::new();
-    let mut errors = String::new();
-    std::thread::scope(|scope| {
-        scope.spawn(move || stdin.write_all(input.as_bytes()).expect("oracle input"));
-        scope.spawn(|| stderr.read_to_string(&mut errors).expect("oracle errors"));
-        stdout.read_to_string(&mut output).expect("oracle output");
-    });
-    let status = child.0.wait().expect("wait for python3");
-    assert_eq!(status.code(), Some(0), "{errors}");
-    assert!(errors.is_empty(), "{errors}");
-    output
+            .current_dir(&home.0),
+        input,
+    )
 }

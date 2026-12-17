@@ -76,7 +76,10 @@ impl Suite {
         let home = self.home.to_str().unwrap();
         let outcome = process::run(
             &[
-                "python3".into(),
+                python_version::python()
+                    .to_str()
+                    .expect("python3 path")
+                    .into(),
                 "-I".into(),
                 "-B".into(),
                 "-c".into(),
@@ -99,8 +102,8 @@ impl Suite {
         else {
             panic!("oracle did not exit")
         };
-        assert_eq!(stderr, "");
-        assert_eq!(code, Some(0));
+        assert_eq!(code, Some(0), "{stderr}");
+        assert_eq!(stderr, "", "exit {code:?}: {stderr}");
         assert_eq!(stdout.lines().count(), self.expected.len());
         for (i, ((name, want), got)) in self.expected.iter().zip(stdout.lines()).enumerate() {
             assert_eq!(want, got, "{name} case {i}");

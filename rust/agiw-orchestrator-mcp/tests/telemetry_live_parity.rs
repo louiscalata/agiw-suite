@@ -1,3 +1,4 @@
+pub mod oracle_io;
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
 use agiw_orchestrator_mcp::py_int::PyInt;
 use agiw_orchestrator_mcp::telemetry_live::{
@@ -11,11 +12,10 @@ use agiw_orchestrator_mcp::telemetry_records::TelemetryError;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
-use std::io::{BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -414,9 +414,7 @@ impl Drop for Scratch {
 }
 
 struct Oracle {
-    child: Option<Child>,
-    input: Option<ChildStdin>,
-    output: Option<BufReader<ChildStdout>>,
+    pipe: oracle_io::Oracle,
 }
 
 impl Oracle {
@@ -426,66 +424,24 @@ impl Oracle {
             .join("../..")
             .canonicalize()
             .expect("repository root");
-        let child = Command::new("python3")
-            .args(["-I", "-B", "-c", ORACLE])
-            .arg(root)
-            .env("PYTHONIOENCODING", "utf-8")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("python3 is installed");
-        let mut oracle = Self {
-            child: Some(child),
-            input: None,
-            output: None,
-        };
-        oracle.input = Some(
-            oracle
-                .child
-                .as_mut()
-                .expect("guarded oracle")
-                .stdin
-                .take()
-                .expect("oracle stdin"),
+        let mut pipe = oracle_io::Oracle::new(
+            Command::new(oracle_io::python())
+                .args(["-I", "-B", "-c", ORACLE])
+                .arg(root)
+                .env("PYTHONIOENCODING", "utf-8"),
         );
-        oracle.output = Some(BufReader::new(
-            oracle
-                .child
-                .as_mut()
-                .expect("guarded oracle")
-                .stdout
-                .take()
-                .expect("oracle stdout"),
-        ));
-        let mut version = String::new();
-        oracle
-            .output
-            .as_mut()
-            .expect("oracle output")
-            .read_line(&mut version)
-            .expect("oracle version");
+        let version = pipe.read();
         assert_eq!(
             version.trim(),
             r#"{"version":"3.13.18"}"#,
             "the parity suite requires CPython 3.13.18"
         );
-        oracle
+        Self { pipe }
     }
 
     // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
     fn ask(&mut self, case: &Value) -> Value {
-        let input = self.input.as_mut().expect("oracle input");
-        writeln!(input, "{}", json::dumps(case, json::DUMPS_COMPACT)).expect("write oracle case");
-        input.flush().expect("flush oracle case");
-        let mut line = String::new();
-        let count = self
-            .output
-            .as_mut()
-            .expect("oracle output")
-            .read_line(&mut line)
-            .expect("read oracle answer");
-        assert_ne!(count, 0, "oracle exited before answering");
+        let line = self.pipe.ask(&json::dumps(case, json::DUMPS_COMPACT));
         match json::loads(line.trim_end(), json::LOADS) {
             Parsed::Value(value) => value,
             other => panic!("oracle answer parsed as {other:?}: {line}"),
@@ -496,9 +452,8 @@ impl Oracle {
 impl Drop for Oracle {
     // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            drop(child.kill());
-            drop(child.wait());
+        if !std::thread::panicking() {
+            self.pipe.finish();
         }
     }
 }

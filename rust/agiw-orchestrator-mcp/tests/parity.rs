@@ -1,4 +1,5 @@
 mod fuzz_support;
+mod oracle_batch;
 mod python_version;
 #[path = "parity/surrogates.rs"]
 mod surrogates;
@@ -10,9 +11,8 @@ use agiw_orchestrator_mcp::python_str::{int_from_str, splitlines, strip};
 use agiw_orchestrator_mcp::secret_scan::{check_text, contains_secret, is_log_line, TextRefusal};
 use agiw_orchestrator_mcp::sha256::hexdigest;
 use fuzz_support::{soup, XorShift64Star};
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 const ORACLE: &str = r#"
 import hashlib, json, struct, sys
@@ -86,20 +86,8 @@ fn repository_root() -> PathBuf {
         .expect("repository root")
 }
 
+// CPython 3.13, Lib/subprocess.py: def communicate(self, input=None, timeout=None)
 fn oracle(cases: &[(&'static str, String)]) -> Vec<String> {
-    let mut child = Command::new("python3")
-        .args([
-            "-I",
-            "-B",
-            "-c",
-            ORACLE,
-            repository_root().to_str().expect("UTF-8"),
-        ])
-        .env("PYTHONIOENCODING", "utf-8")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("python3 is installed");
     let mut input = String::new();
     for (kind, text) in cases {
         let case = Value::object(vec![
@@ -109,17 +97,21 @@ fn oracle(cases: &[(&'static str, String)]) -> Vec<String> {
         input.push_str(&json::dumps(&case, json::DUMPS_COMPACT));
         input.push('\n');
     }
-    let mut stdin = child.stdin.take().expect("stdin");
-    let writer =
-        std::thread::spawn(move || stdin.write_all(input.as_bytes()).expect("feed oracle"));
-    let output = child.wait_with_output().expect("oracle output");
-    drop(writer);
-    assert!(output.status.success(), "oracle failed");
-    String::from_utf8(output.stdout)
-        .expect("UTF-8")
-        .lines()
-        .map(str::to_string)
-        .collect()
+    oracle_batch::run(
+        Command::new(oracle_batch::python())
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                ORACLE,
+                repository_root().to_str().expect("UTF-8"),
+            ])
+            .env("PYTHONIOENCODING", "utf-8"),
+        &input,
+    )
+    .lines()
+    .map(str::to_string)
+    .collect()
 }
 
 fn sorted(value: &Value) -> String {
@@ -586,6 +578,7 @@ fn nfkc_netloc_separators_match_python() {
 }
 
 #[test]
+// CPython 3.13, Lib/ipaddress.py: def ip_address(address)
 fn ip_address_matches_python_ipaddress() {
     python_version::require_python();
     const PARTS: [&str; 22] = [
@@ -622,23 +615,16 @@ fn ip_address_matches_python_ipaddress() {
         candidates.push((0..count).map(|_| *rng.choice(&PARTS)).collect());
     }
     let script = "import ipaddress, sys\nfor line in sys.stdin.read().split('\\n'):\n    try:\n        a = ipaddress.ip_address(line)\n        print(a.version, int(a.is_loopback))\n    except ValueError:\n        print('-')\n";
-    let mut child = Command::new("python3")
-        .args(["-I", "-c", script])
-        .env("PYTHONIOENCODING", "utf-8")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("python3");
     let input = candidates.join("\n");
-    let mut stdin = child.stdin.take().expect("stdin");
-    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()).expect("feed"));
-    let output = child.wait_with_output().expect("python output");
-    drop(writer);
-    let expected: Vec<String> = String::from_utf8(output.stdout)
-        .expect("UTF-8")
-        .lines()
-        .map(str::to_string)
-        .collect();
+    let expected: Vec<String> = oracle_batch::run(
+        Command::new(oracle_batch::python())
+            .args(["-I", "-c", script])
+            .env("PYTHONIOENCODING", "utf-8"),
+        &input,
+    )
+    .lines()
+    .map(str::to_string)
+    .collect();
     assert_eq!(expected.len(), candidates.len());
     use agiw_orchestrator_mcp::ip_address::{ip_address, IpAddress};
     for (candidate, python) in candidates.iter().zip(&expected) {
@@ -652,6 +638,7 @@ fn ip_address_matches_python_ipaddress() {
 }
 
 #[test]
+// CPython 3.13, Lib/encodings/utf_8.py: def decode(input, errors="strict")
 fn utf8_decode_matches_python_unicode_decode_error() {
     python_version::require_python();
     const PIECES: [&[u8]; 16] = [
@@ -669,12 +656,6 @@ fn utf8_decode_matches_python_unicode_decode_error() {
         );
     }
     let script = "import sys\nfor line in sys.stdin.read().split('\\n'):\n    try:\n        print('OK', bytes.fromhex(line).decode('utf-8').encode('utf-8').hex())\n    except UnicodeDecodeError as exc:\n        print(exc)\n";
-    let mut child = Command::new("python3")
-        .args(["-I", "-c", script])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("python3");
     let input = candidates
         .iter()
         .map(|bytes| {
@@ -685,15 +666,13 @@ fn utf8_decode_matches_python_unicode_decode_error() {
         })
         .collect::<Vec<String>>()
         .join("\n");
-    let mut stdin = child.stdin.take().expect("stdin");
-    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()).expect("feed"));
-    let output = child.wait_with_output().expect("python output");
-    drop(writer);
-    let expected: Vec<String> = String::from_utf8(output.stdout)
-        .expect("UTF-8")
-        .lines()
-        .map(str::to_string)
-        .collect();
+    let expected: Vec<String> = oracle_batch::run(
+        Command::new(oracle_batch::python()).args(["-I", "-c", script]),
+        &input,
+    )
+    .lines()
+    .map(str::to_string)
+    .collect();
     assert_eq!(expected.len(), candidates.len());
     let mut failures = 0;
     for (candidate, python) in candidates.iter().zip(&expected) {

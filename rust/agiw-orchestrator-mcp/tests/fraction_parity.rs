@@ -1,11 +1,11 @@
 mod fuzz_support;
+mod oracle_batch;
 mod python_version;
 
 use agiw_orchestrator_mcp::fraction::{Fraction, FractionError};
 use agiw_orchestrator_mcp::json::{self, float_repr, Value, DUMPS_COMPACT_SORTED};
 use fuzz_support::{soup, XorShift64Star};
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 const ORACLE: &str = r#"
 import json, sys
@@ -159,6 +159,7 @@ fn rust_line(left: &str, right: &str, power: i64, real: f64) -> String {
 }
 
 #[test]
+// CPython 3.13, Lib/fractions.py: def __new__(cls, numerator=0, denominator=None)
 fn fraction_matches_python() {
     python_version::require_python();
     let cases: usize =
@@ -193,18 +194,10 @@ fn fraction_matches_python() {
             json::dumps(&case, DUMPS_COMPACT_SORTED) + "\n"
         })
         .collect();
-    let mut child = Command::new("python3")
-        .args(["-I", "-B", "-c", ORACLE])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("python3");
-    let mut stdin = child.stdin.take().expect("stdin");
-    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()).expect("feed"));
-    let output = child.wait_with_output().expect("python output");
-    drop(writer);
-    assert!(output.status.success(), "oracle failed");
-    let expected = String::from_utf8(output.stdout).expect("UTF-8");
+    let expected = oracle_batch::run(
+        Command::new(oracle_batch::python()).args(["-I", "-B", "-c", ORACLE]),
+        &input,
+    );
     let mut parsed = 0;
     for ((left, right, power, real), python) in corpus.iter().zip(expected.lines()) {
         let rust = rust_line(left, right, *power, *real);

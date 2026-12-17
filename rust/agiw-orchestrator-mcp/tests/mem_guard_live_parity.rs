@@ -1,3 +1,5 @@
+#[path = "oracle_io/python.rs"]
+mod interpreter;
 mod python_version;
 
 use agiw_orchestrator_mcp::process::ChildGuard;
@@ -7,7 +9,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 struct Home(PathBuf);
@@ -27,14 +29,17 @@ impl Home {
 
     // mem_guard.py: def main(argv=None, ctx=None)
     fn command(&self, exe: &str) -> Command {
-        let mut cmd = Command::new(exe);
+        let mut cmd = if exe == "python3" {
+            Command::new(interpreter::python())
+        } else {
+            Command::new(exe)
+        };
         cmd.env_clear()
             .env("PATH", std::env::var_os("PATH").expect("PATH"))
             .env("HOME", &self.0)
             .env("TMPDIR", &self.0)
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .current_dir(&self.0)
-            .stdin(Stdio::piped())
             .stdout(File::create(self.0.join("out")).expect("stdout"))
             .stderr(File::create(self.0.join("err")).expect("stderr"));
         cmd
@@ -62,25 +67,39 @@ impl Home {
         cmd.stdin(reader.try_clone().expect("copy stdin"));
         let mut child = ChildGuard(cmd.spawn().expect("start CLI"));
         let deadline = Instant::now() + Duration::from_secs(12);
-        agiw_posix_sys::set_nonblocking(&pipe).expect("nonblocking stdin");
+        let failure = |child: &mut ChildGuard, reason: &str| -> ! {
+            let status = match child.0.try_wait() {
+                Ok(Some(status)) => status.to_string(),
+                Ok(None) => "still running".to_owned(),
+                Err(error) => format!("wait failed: {error}"),
+            };
+            let errors = fs::read(self.0.join("err"))
+                .unwrap_or_else(|e| panic!("{reason}: {status}: read stderr: {e}"));
+            panic!("{reason}: {status}\n{}", String::from_utf8_lossy(&errors));
+        };
+        agiw_posix_sys::set_nonblocking(&pipe)
+            .unwrap_or_else(|e| failure(&mut child, &format!("nonblocking stdin: {e}")));
         while !input.is_empty() {
-            assert!(Instant::now() < deadline, "stdin timeout");
+            if Instant::now() >= deadline {
+                failure(&mut child, "stdin timeout");
+            }
             match pipe.write(input) {
-                Ok(0) => panic!("stdin closed"),
+                Ok(0) => failure(&mut child, "stdin closed"),
                 Ok(count) => input = &input[count..],
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => panic!("write stdin: {e}"),
+                Err(e) => failure(&mut child, &format!("write stdin: {e}")),
             }
         }
         if mode != Input::Eof {
-            while agiw_posix_sys::pipe_ready(&reader).expect("pending bytes") {
-                assert!(
-                    Instant::now() < deadline,
-                    "hook did not drain stdin: {cmd:?}"
-                );
+            while agiw_posix_sys::pipe_ready(&reader)
+                .unwrap_or_else(|e| failure(&mut child, &format!("pending bytes: {e}")))
+            {
+                if Instant::now() >= deadline {
+                    failure(&mut child, "hook did not drain stdin");
+                }
                 std::thread::sleep(Duration::from_millis(1));
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -94,11 +113,15 @@ impl Home {
             if let Some(status) = child.0.try_wait().expect("poll child") {
                 return (
                     status.code(),
-                    fs::read(self.0.join("out")).expect("stdout"),
-                    fs::read_to_string(self.0.join("err")).expect("stderr"),
+                    fs::read(self.0.join("out"))
+                        .unwrap_or_else(|e| failure(&mut child, &format!("read stdout: {e}"))),
+                    fs::read_to_string(self.0.join("err"))
+                        .unwrap_or_else(|e| failure(&mut child, &format!("read stderr: {e}"))),
                 );
             }
-            assert!(Instant::now() < deadline, "child timeout: {cmd:?}");
+            if Instant::now() >= deadline {
+                failure(&mut child, "child timeout");
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
     }

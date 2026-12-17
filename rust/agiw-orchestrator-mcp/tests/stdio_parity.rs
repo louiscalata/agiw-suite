@@ -1,12 +1,12 @@
 mod fuzz_support;
+mod oracle_batch;
 mod python_version;
 
 use agiw_orchestrator_mcp::json;
 use fuzz_support::{soup, XorShift64Star};
 use std::fs::FileTimes;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
 fn repository_root() -> PathBuf {
@@ -40,29 +40,16 @@ fn run(mut command: Command, root: &Path, input: &str) -> Vec<String> {
         .env_clear()
         .env("PATH", std::env::var("PATH").expect("PATH"))
         .env("HOME", root)
-        .env("TMPDIR", root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    let mut child = command.spawn().expect("spawn server");
-    let mut stdin = child.stdin.take().expect("stdin");
-    let feed = input.to_string();
-    let writer = std::thread::spawn(move || stdin.write_all(feed.as_bytes()).expect("feed server"));
-    let output = child.wait_with_output().expect("server output");
-    drop(writer);
-    assert!(
-        output.status.success(),
-        "server exited with {:?}",
-        output.status
-    );
-    String::from_utf8(output.stdout)
-        .expect("UTF-8")
+        .env("TMPDIR", root);
+    oracle_batch::run(&mut command, input)
         .lines()
         .map(str::to_string)
         .collect()
 }
 
+// agiw/orchestrator_mcp.py: def main(argv=None)
 fn python_server() -> Command {
-    let mut command = Command::new("python3");
+    let mut command = Command::new(oracle_batch::python());
     let bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); from agiw.orchestrator_mcp import main; raise SystemExit(main())";
     command.args([
         "-I",

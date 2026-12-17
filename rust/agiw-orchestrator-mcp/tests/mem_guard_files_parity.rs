@@ -1,13 +1,13 @@
+mod oracle_batch;
 mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Value, DUMPS_COMPACT_SORTED};
 use agiw_orchestrator_mcp::mem_guard_common as common;
 use agiw_orchestrator_mcp::mem_guard_events as events;
 use agiw_orchestrator_mcp::mem_guard_probes::LevelFile;
-use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 const ORACLE: &str = r#"
 import json, math, os, sys
@@ -212,6 +212,7 @@ fn read_clock() -> f64 {
 }
 
 #[test]
+// mem_guard_common.py: def _read_small_json(path, limit, uid, *, dir_fd=None, inode=None)
 fn private_files_and_journal_match_python() {
     python_version::require_python();
     let scratch = std::env::temp_dir().join(format!("agiw-mg-files-{}", std::process::id()));
@@ -308,28 +309,19 @@ fn private_files_and_journal_match_python() {
             )
         ));
     }
-    let mut child = Command::new("python3")
-        .args([
+    let expected: Vec<String> = oracle_batch::run(
+        Command::new(oracle_batch::python()).args([
             "-I",
             "-B",
             "-c",
             ORACLE,
             repository_root().to_str().expect("UTF-8"),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("python3");
-    let mut stdin = child.stdin.take().expect("stdin");
-    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()).expect("feed"));
-    let output = child.wait_with_output().expect("python output");
-    drop(writer);
-    assert!(output.status.success(), "oracle failed");
-    let expected: Vec<String> = String::from_utf8(output.stdout)
-        .expect("UTF-8")
-        .lines()
-        .map(str::to_string)
-        .collect();
+        ]),
+        &input,
+    )
+    .lines()
+    .map(str::to_string)
+    .collect();
     assert_eq!(expected.len(), cases.len());
     let uid = agiw_posix_sys::getuid();
     for (index, (op, kind, name, arg)) in cases.iter().enumerate() {

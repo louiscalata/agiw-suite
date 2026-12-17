@@ -2,6 +2,7 @@ mod checkout;
 mod fuzz_support;
 #[path = "online_code_repair/nisi.rs"]
 mod nisi;
+pub mod oracle_io;
 #[path = "online_code_repair/owner.rs"]
 mod owner;
 mod python_version;
@@ -14,10 +15,9 @@ use agiw_orchestrator_mcp::process::ChildGuard;
 use agiw_orchestrator_mcp::urandom::token_hex;
 use fuzz_support::{soup, XorShift64Star};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -84,15 +84,14 @@ fn text(value: &Value) -> &str {
 }
 
 struct Oracle {
-    child: ChildGuard,
-    reader: BufReader<ChildStdout>,
+    pipe: oracle_io::Oracle,
 }
 impl Oracle {
     // online_code_repair.py: def _work(self, operation_id, action)
     fn new(source: &str, root: &Path) -> Self {
         python_version::require_python();
-        let mut child = ChildGuard(
-            Command::new("python3")
+        let pipe = oracle_io::Oracle::new(
+            Command::new(oracle_io::python())
                 .env_clear()
                 .env("PATH", std::env::var_os("PATH").expect("PATH"))
                 .env("HOME", root)
@@ -106,33 +105,15 @@ impl Oracle {
                 ])
                 .arg(checkout::root())
                 .arg(root)
-                .arg(source)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("oracle"),
+                .arg(source),
         );
-        let reader = BufReader::new(child.0.stdout.take().expect("stdout"));
-        Self { child, reader }
+        Self { pipe }
     }
 
     // online_code_repair.py: def _work(self, operation_id, action)
     fn check(&mut self, request: Value, result: r::Result<Value>) {
         let input = json::dumps(&request, json::DUMPS_COMPACT);
-        writeln!(self.child.0.stdin.as_mut().expect("stdin"), "{input}").expect("request");
-        let mut line = String::new();
-        if self.reader.read_line(&mut line).expect("reply") == 0 {
-            let mut error = String::new();
-            self.child
-                .0
-                .stderr
-                .as_mut()
-                .expect("stderr")
-                .read_to_string(&mut error)
-                .expect("read error");
-            panic!("oracle exited: {error}")
-        }
+        let line = self.pipe.ask(&input);
         let result = match result {
             Ok(value) => Value::object(vec![("ok", value)]),
             Err(e) => Value::object(vec![
@@ -146,22 +127,7 @@ impl Oracle {
 
     // online_code_repair.py: def join(self, timeout)
     fn finish(mut self) {
-        drop(self.child.0.stdin.take());
-        let mut tail = String::new();
-        self.reader
-            .read_to_string(&mut tail)
-            .expect("remaining stdout");
-        assert_eq!(tail, "");
-        let mut stderr = String::new();
-        self.child
-            .0
-            .stderr
-            .take()
-            .expect("stderr")
-            .read_to_string(&mut stderr)
-            .expect("remaining stderr");
-        assert_eq!(stderr, "");
-        assert_eq!(self.child.0.wait().expect("oracle status").code(), Some(0));
+        self.pipe.finish();
     }
 }
 

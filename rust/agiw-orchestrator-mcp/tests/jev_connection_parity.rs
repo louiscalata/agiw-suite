@@ -514,7 +514,11 @@ fn timeout_closes_inherited_pipes_like_python() {
     let dir = Scratch(agiw_orchestrator_mcp::urandom::mkdtemp("jev-pipes-"));
     let path = dir.0.join("helper");
     let python = leaf_oracle::run(
-        Command::new("python3").args(["-IBS", "-c", "import sys; print(sys.executable)"]),
+        Command::new(python_version::python()).args([
+            "-IBS",
+            "-c",
+            "import sys; print(sys.executable)",
+        ]),
         "",
     );
     let script = r#"

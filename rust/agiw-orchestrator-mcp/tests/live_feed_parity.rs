@@ -1,4 +1,5 @@
 mod fuzz_support;
+pub mod oracle_io;
 mod python_version;
 #[path = "live_feed/sources.rs"]
 mod sources;
@@ -12,14 +13,12 @@ use agiw_orchestrator_mcp::json::{
 use agiw_orchestrator_mcp::live_feed::{
     fingerprint, paths, replace_sources, shift_ages, Fingerprint, Fingerprints, LiveFeed,
 };
-use agiw_orchestrator_mcp::process::ChildGuard;
 use agiw_orchestrator_mcp::urandom::mkdtemp;
 use fuzz_support::{soup, XorShift64Star};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 struct Temp(PathBuf);
 
@@ -254,8 +253,8 @@ fn live_feed_parity() {
     fs::create_dir_all(router.join("active")).unwrap();
     symlink("missing", router.join("policy.json")).unwrap();
     let mut feed = LiveFeed::from_home(home);
-    let mut child = ChildGuard(
-        Command::new("python3")
+    let mut pipe = oracle_io::Oracle::new(
+        Command::new(oracle_io::python())
             .args(["-I", "-B", "-c", include_str!("live_feed.pyfragment")])
             .arg(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -267,47 +266,16 @@ fn live_feed_parity() {
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", home)
             .env("TMPDIR", home)
-            .current_dir(home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
+            .current_dir(home),
     );
-    let mut stdin = child.0.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
     for case in 0..16 + count {
         let (request, expected) = check(&mut feed, home, &mut rng, case);
-        writeln!(stdin, "{}", json::dumps(&request, json::DUMPS_COMPACT)).unwrap();
-        let mut line = String::new();
-        if stdout.read_line(&mut line).unwrap() == 0 {
-            let mut errors = String::new();
-            child
-                .0
-                .stderr
-                .take()
-                .unwrap()
-                .read_to_string(&mut errors)
-                .unwrap();
-            panic!("oracle stopped early: {errors}");
-        }
+        let line = pipe.ask(&json::dumps(&request, json::DUMPS_COMPACT));
         assert_eq!(
             line,
             json::dumps(&expected, json::DUMPS_COMPACT) + "\n",
             "case {case}, seed {seed}"
         );
     }
-    drop(stdin);
-    let mut extra = String::new();
-    stdout.read_to_string(&mut extra).unwrap();
-    let mut errors = String::new();
-    child
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut errors)
-        .unwrap();
-    assert_eq!(child.0.wait().unwrap().code(), Some(0), "{errors}");
-    assert_eq!((extra, errors), (String::new(), String::new()));
+    pipe.finish();
 }

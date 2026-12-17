@@ -1,4 +1,5 @@
 mod fuzz_support;
+mod oracle_batch;
 mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value, LOADS};
@@ -7,7 +8,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
@@ -502,27 +503,9 @@ fn machines(mut command: Command, root: &Path, configs: &[String]) -> Value {
     command
         .env_clear()
         .env("PATH", std::env::var("PATH").expect("PATH"))
-        .env("HOME", root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    let mut child = command.spawn().expect("spawn server");
+        .env("HOME", root);
     let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"status\",\"arguments\":{\"include_github\":false}}}\n";
-    let mut stdin = child.stdin.take().expect("stdin");
-    let output = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || stdin.write_all(request.as_bytes()));
-        let output = child.wait_with_output();
-        writer
-            .join()
-            .expect("server writer panicked")
-            .expect("request");
-        output.expect("server output")
-    });
-    assert!(
-        output.status.success(),
-        "server exited with {:?}",
-        output.status
-    );
-    let line = String::from_utf8(output.stdout).expect("UTF-8");
+    let line = oracle_batch::run(&mut command, request);
     let Parsed::Value(response) = json::loads(line.trim_end(), LOADS) else {
         panic!("response is JSON: {line}");
     };
@@ -546,6 +529,7 @@ fn machines(mut command: Command, root: &Path, configs: &[String]) -> Value {
 }
 
 #[test]
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
 fn rust_machines_match_python_machines() {
     python_version::require_python();
     let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0xF1EE_0001, |s| s.parse().expect("seed"));
@@ -561,7 +545,7 @@ fn rust_machines_match_python_machines() {
             .collect();
         let python_root = scratch(&format!("python-{round}"));
         let rust_root = scratch(&format!("rust-{round}"));
-        let mut python = Command::new("python3");
+        let mut python = Command::new(oracle_batch::python());
         python.args(["-I", "-B", "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); from agiw.orchestrator_mcp import main; raise SystemExit(main())", repository_root().to_str().expect("UTF-8")]);
         let (expected, actual) = std::thread::scope(|scope| {
             let (stop, stopped) = mpsc::channel();

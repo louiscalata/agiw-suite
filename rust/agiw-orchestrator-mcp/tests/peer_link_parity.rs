@@ -5,8 +5,12 @@ mod client;
 #[path = "peer_link/crypto.rs"]
 mod crypto;
 mod fuzz_support;
+#[path = "oracle_io/python.rs"]
+mod interpreter;
 #[path = "peer_link/link.rs"]
 mod link;
+#[path = "oracle_io/child.rs"]
+mod oracle_child;
 mod python_version;
 #[path = "peer_link/server.rs"]
 mod server;
@@ -19,13 +23,12 @@ mod windows;
 
 use agiw_orchestrator_mcp::{
     json::{self, Parsed, Value},
-    process::ChildGuard,
     urandom,
 };
 use std::{
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::mpsc,
     time::Duration,
 };
@@ -59,8 +62,8 @@ fn oracle(script: &str, cases: &[Value], home: &Path) -> Vec<Value> {
         .join("../..")
         .canonicalize()
         .expect("root");
-    let mut child = ChildGuard(
-        Command::new("python3")
+    let mut oracle = oracle_child::Process::spawn(
+        Command::new(interpreter::python())
             .env_clear()
             .env("PATH", std::env::var_os("PATH").expect("PATH"))
             .env("HOME", home)
@@ -69,33 +72,26 @@ fn oracle(script: &str, cases: &[Value], home: &Path) -> Vec<Value> {
             .current_dir(home)
             .args(["-I", "-B", "-c", script])
             .arg(root)
-            .arg(home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("oracle"),
+            .arg(home),
     );
-    let mut input = child.0.stdin.take().expect("stdin");
-    let mut stdout = child.0.stdout.take().expect("stdout");
-    let mut stderr = child.0.stderr.take().expect("stderr");
+    let mut input = oracle.child.0.stdin.take().expect("stdin");
+    let stdout = oracle.child.0.stdout.take().expect("stdout");
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut lines = String::new();
-        stdout.read_to_string(&mut lines).expect("stdout");
-        drop(tx.send(lines));
+        drop(tx.send(std::io::read_to_string(stdout)));
     });
     for case in cases {
-        writeln!(input, "{}", json::dumps(case, json::DUMPS_COMPACT)).expect("case");
+        if let Err(error) = writeln!(input, "{}", json::dumps(case, json::DUMPS_COMPACT)) {
+            drop(input);
+            oracle.fail(format_args!("write request: {error:?}"));
+        }
     }
     drop(input);
     let lines = rx
         .recv_timeout(Duration::from_secs(120))
-        .expect("bounded oracle");
-    let mut errors = String::new();
-    stderr.read_to_string(&mut errors).expect("stderr");
-    assert_eq!(errors, "");
-    assert_eq!(child.0.wait().expect("oracle").code(), Some(0));
+        .unwrap_or_else(|error| oracle.fail(format_args!("bounded oracle: {error}")))
+        .unwrap_or_else(|error| oracle.fail(format_args!("read reply: {error:?}")));
+    oracle.check();
     let results: Vec<_> = lines.lines().map(parse).collect();
     assert_eq!(results.len(), cases.len());
     results

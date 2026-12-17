@@ -3,6 +3,8 @@ mod drive;
 mod fuzz_support;
 #[path = "auto_unload_parity/gate_cases.rs"]
 mod gate_cases;
+#[path = "oracle_io/python.rs"]
+mod interpreter;
 #[path = "auto_unload_parity/regressions.rs"]
 mod regressions;
 #[path = "auto_unload_parity/safety.rs"]
@@ -83,7 +85,7 @@ fn oracle(root: &Path, cases: &[Value]) -> Vec<String> {
     let path = root.to_str().unwrap().to_owned();
     let result = process::run(
         &[
-            "python3".into(),
+            interpreter::python().to_str().expect("python3 path").into(),
             "-I".into(),
             "-B".into(),
             concat!(
@@ -109,7 +111,8 @@ fn oracle(root: &Path, cases: &[Value]) -> Vec<String> {
             stderr: String::new()
         }
     );
-    let answers = fs::read_to_string(root.join("answers")).expect("answers");
+    let answers = fs::read_to_string(root.join("answers"))
+        .unwrap_or_else(|e| panic!("read answers: {e}; oracle: {result:?}"));
     let rows: Vec<_> = answers.lines().map(str::to_owned).collect();
     assert_eq!(rows.len(), cases.len());
     rows

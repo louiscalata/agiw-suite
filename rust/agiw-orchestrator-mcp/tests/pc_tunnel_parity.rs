@@ -392,16 +392,18 @@ fn check_process_configs(vars: &[(&str, &OsStr)], check: impl FnOnce(Value, Valu
     const CHILD: &str = "AGIW_PC_TUNNEL_PARITY_CHILD";
     if std::env::var_os(CHILD).is_some() {
         let output = leaf_oracle::run(
-            Command::new("python3").args([
-                "-I",
-                "-B",
-                "-c",
-                "import json, sys
+            Command::new(python_version::python())
+                .env("HOME", std::env::var_os("HOME").expect("fixture HOME"))
+                .args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    "import json, sys
 sys.path.insert(0, sys.argv[1])
 import pc_tunnel
 print(json.dumps(pc_tunnel.load_config()))",
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
-            ]),
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+                ]),
             "",
         );
         let json::Parsed::Value(expected) = json::loads(&output, json::LOADS) else {

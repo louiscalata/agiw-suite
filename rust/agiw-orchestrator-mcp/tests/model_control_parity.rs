@@ -5,12 +5,11 @@ mod fuzz_support;
 mod inventory;
 #[path = "model_control/journal.rs"]
 mod journal;
+mod oracle_batch;
 
-use agiw_orchestrator_mcp::process::ChildGuard;
 use agiw_orchestrator_mcp::urandom::mkdtemp;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 struct Temp(PathBuf);
 
@@ -31,8 +30,8 @@ impl Drop for Temp {
 // model_control.py: def request(self, action, model_id, *, action_guard=None, speculative=None)
 fn compare(script: &str, home: &Path, input: &str, expected: &str) {
     let script = format!("import sys\nassert sys.version_info[:3] == (3, 13, 18)\n{script}");
-    let mut child = ChildGuard(
-        Command::new("python3")
+    let output = oracle_batch::run(
+        Command::new(oracle_batch::python())
             .args([
                 "-I",
                 "-B",
@@ -45,27 +44,9 @@ fn compare(script: &str, home: &Path, input: &str, expected: &str) {
             .env("PATH", std::env::var_os("PATH").expect("PATH"))
             .current_dir(home)
             .env("HOME", home)
-            .env("TMPDIR", home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("start oracle"),
+            .env("TMPDIR", home),
+        input,
     );
-    let mut stdin = child.0.stdin.take().expect("oracle input");
-    let mut stderr = child.0.stderr.take().expect("oracle errors");
-    let mut stdout = child.0.stdout.take().expect("oracle output");
-    let mut output = String::new();
-    let mut errors = String::new();
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let _ = stdin.write_all(input.as_bytes());
-        });
-        scope.spawn(|| stderr.read_to_string(&mut errors).expect("read errors"));
-        stdout.read_to_string(&mut output).expect("read oracle");
-    });
-    assert_eq!(child.0.wait().expect("wait").code(), Some(0), "{errors}");
-    assert_eq!(errors, "");
     for (index, (actual, python)) in expected.lines().zip(output.lines()).enumerate() {
         assert_eq!(
             actual,

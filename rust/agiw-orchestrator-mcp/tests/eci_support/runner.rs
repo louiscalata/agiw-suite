@@ -395,7 +395,7 @@ fn panic_receipt(
         ("calls", Value::Array(calls.to_vec())),
     ]);
     fs::write(folder.join("input.json"), canonical(&args)).unwrap();
-    let mut child = eci_support::Oracle(
+    let mut child = agiw_orchestrator_mcp::process::ChildGuard(
         Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "runner::run_check_golden", "--nocapture"])
             .env("ECI_PANIC_CASE", folder)
