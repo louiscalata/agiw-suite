@@ -647,6 +647,15 @@ fn recovery_runner(
             Value::Float(timeout),
         ]));
         if args == r::ROUTE_STATUS {
+            match case {
+                "route-key" => return Err(r::Error::new("KEYERROR", "'fixture'")),
+                "route-value" => return Err(r::Error::new("VALUEERROR", "fixture")),
+                "route-permission" => return Err(r::Error::new("PERMISSIONERROR", "fixture")),
+                "route-unicode" => return Err(r::Error::new("UNICODEDECODEERROR", "fixture")),
+                "route-timeout" => return Err(r::Error::new("TIMEOUTEXPIRED", "fixture")),
+                "route-type" => return Err(r::Error::new("TYPEERROR", "fixture")),
+                _ => (),
+            }
             let active = if case == "active" {
                 parse("{}")
             } else {
@@ -738,6 +747,16 @@ fn recovery_conditions_and_journal() {
         "retained",
         "recovered",
         "legacy",
+        "server-runtime",
+        "server-type",
+        "server-control",
+        "pair-runtime",
+        "route-key",
+        "route-value",
+        "route-permission",
+        "route-unicode",
+        "route-timeout",
+        "route-type",
     ] {
         let dir = root.0.join(case);
         fs::DirBuilder::new()
@@ -763,7 +782,7 @@ fn recovery_conditions_and_journal() {
             marker.set("runId", s("fixture"));
             marker.set("operation", s("review"));
         }
-        if !matches!(case, "clear" | "missing" | "pair" | "jev") {
+        if !matches!(case, "clear" | "missing" | "pair" | "pair-runtime" | "jev") {
             private_file(
                 &pending,
                 json::dumps(&marker, json::DUMPS_COMPACT).as_bytes(),
@@ -796,6 +815,14 @@ fn recovery_conditions_and_journal() {
         options.lms_ps = Some(Arc::new(move || {
             let mut log = log.lock().expect("trace");
             log.push(s("lms"));
+            match case {
+                "server-runtime" | "pair-runtime" => {
+                    return Err(r::Error::new("RUNTIMEERROR", "fixture"))
+                }
+                "server-type" => return Err(r::Error::new("TYPEERROR", "fixture")),
+                "server-control" => return Err(r::Error::new("CONTROLERROR", "fixture")),
+                _ => (),
+            }
             if case == "pair" {
                 let Value::Array(rows) = &idle_list else {
                     panic!("models")

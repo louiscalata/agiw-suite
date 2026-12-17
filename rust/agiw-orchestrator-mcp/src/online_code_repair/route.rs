@@ -14,7 +14,7 @@ const STAGES: &[&str] = &[
     "macReturn",
     "finalValidation",
 ];
-const NISI_V02_HOST_FILES: &[&str] = &[
+pub(super) const NISI_V02_HOST_FILES: &[&str] = &[
     "nisi_auto_preflight.mjs",
     "nisi_bridge.mjs",
     "nisi_local.ts",

@@ -964,7 +964,7 @@ pub fn count_stuck_readers(listing: &str, root: &Path, uid: u32) -> Option<usize
             continue;
         };
         let command = lstrip(command);
-        if !uid.bytes().all(|b| b.is_ascii_digit()) || command.is_empty() {
+        if command.is_empty() || matches!(crate::telemetry::lsof_pid(uid), Ok(None)) {
             continue;
         }
         parsed = true;

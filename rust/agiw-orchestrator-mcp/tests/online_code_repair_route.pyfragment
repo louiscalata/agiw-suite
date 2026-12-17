@@ -1,8 +1,19 @@
 import time
 from contextlib import nullcontext
+from unittest.mock import patch
 
 def run(request):
     path = root / "readiness.json"
+    if request["op"] == "activation":
+        from test_nisi_v02 import fixture, generation_fixture
+        create = generation_fixture if request["generation"] else fixture
+        create(root)
+        return
+    if request["op"] == "default-bridge":
+        import nisi_v02
+        repair = m.OnlineCodeRepair() if request.get("production") else m.OnlineCodeRepair(runner=lambda *_: sys.exit(87))
+        with patch.object(nisi_v02, "_node_binary", side_effect=nisi_v02._InvalidEvidence("NODE_UNAVAILABLE")):
+            return repair._bridge_probe(float(request["now"]))
     if request["op"] == "helpers":
         return [
             m._route_status_refusal(request["exit"], request["refusal"]),
@@ -61,7 +72,7 @@ def run(request):
         nisi_pending_path=root / "pending.json",
         readiness_path=path,
         sleep=lambda secs: calls.append(["sleep", secs]),
-        bridge_probe=bridge,
+        bridge_probe=bridge if request["bridge"] is not None else None,
         inference_probe=probe,
         share=Share(),
         l2_open=True,
