@@ -1,0 +1,625 @@
+use super::*;
+use crate::telemetry_inventory as inventory;
+use crate::telemetry_live::{self as live, system_run, TelemetryRoots};
+use std::io::Write;
+use std::net::{Ipv4Addr, TcpStream};
+use std::os::unix::fs::MetadataExt;
+
+pub trait LocalRuntime: Send + Sync {
+    // online_code_repair.py: def _runtime_sources()
+    fn sources(&self) -> Result<(bool, bool)> {
+        Ok((false, false))
+    }
+    // online_code_repair.py: def _local_server_stopped()
+    fn status(&self) -> Result<Value> {
+        Err(Error::new("CONTROLERROR", ""))
+    }
+    // online_code_repair.py: def _loopback_port_free()
+    fn port_free(&self) -> Result<bool> {
+        Ok(false)
+    }
+    // online_code_repair.py: def _start_local_api()
+    fn start(&self) -> Result<bool> {
+        Ok(false)
+    }
+}
+
+pub(super) struct UnavailableRuntime;
+impl LocalRuntime for UnavailableRuntime {}
+pub(super) struct NativeRuntime;
+
+pub type Listener = (u64, String, String);
+pub type VerifiedEndpoint = (String, u16, Listener);
+
+// online_code_repair.py: def _verified_direct_endpoint()
+fn roots() -> TelemetryRoots {
+    let root = home();
+    TelemetryRoots {
+        current_dir: std::env::current_dir().expect("current directory"),
+        default_search_path: agiw_posix_sys::default_search_path()
+            .unwrap_or_else(|| "/bin:/usr/bin".into()),
+        router_root: root.join(".local/state/codemode-router"),
+        router_script: root.join("bin/initiate-online-code-mode"),
+        system_applications: "/Applications".into(),
+        home: root,
+        uid: agiw_posix_sys::getuid(),
+    }
+}
+
+// online_code_repair.py: def _verified_direct_endpoint()
+pub(super) fn inventory_listener(port: u16) -> Option<Listener> {
+    let (pid, owner, executable) = live::inventory_listener(
+        &mut system_run,
+        &mut live::listener_executable,
+        &roots(),
+        port,
+    )?;
+    Some((pid.lexeme().parse().ok()?, owner, executable))
+}
+
+// online_code_repair.py: def _verified_direct_endpoint()
+pub(super) fn verified_direct_endpoint() -> Option<VerifiedEndpoint> {
+    static CACHE: Mutex<live::LmsStatusCache> = Mutex::new(live::LmsStatusCache {
+        next_check: 0.0,
+        value: None,
+    });
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let status = live::lms_server_status(
+        &mut system_run,
+        &mut || START.get_or_init(Instant::now).elapsed().as_secs_f64(),
+        &roots(),
+        std::env::var_os("PATH").as_deref(),
+        &mut CACHE.lock().expect("LMS cache"),
+    )?;
+    let port_env = std::env::var_os(inventory::API_PORT_ENV);
+    verify_endpoint(
+        &status,
+        port_env.as_ref().map(|s| s.to_str().unwrap_or("")),
+        inventory_listener,
+    )
+}
+
+// online_code_repair.py: def _verified_direct_endpoint()
+pub fn verify_endpoint(
+    status: &Value,
+    port_env: Option<&str>,
+    listener: impl FnOnce(u16) -> Option<Listener>,
+) -> Option<VerifiedEndpoint> {
+    if !matches!(status, Value::Object(_)) {
+        return None;
+    }
+    let endpoint = inventory::native_api_endpoint(port_env, Some(status)).ok()?;
+    let port = telemetry_records::integer(endpoint.get("port"), 1, 65535)? as u16;
+    let listener = listener(port)?;
+    let identity = Value::Array(vec![
+        Value::integer(listener.0.into()),
+        Value::string(&listener.1),
+        Value::string(&listener.2),
+    ]);
+    (inventory::lmstudio_route(port.into(), Some(status), Some(&identity)).0 == "direct")
+        .then(|| (inventory::API_HOST.into(), port, listener))
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+pub(super) fn bounded_command(
+    arguments: Vec<String>,
+    limit: usize,
+    timeout: f64,
+    ok_codes: &[i32],
+) -> Result<String> {
+    let request = live::CommandSpec {
+        arguments,
+        limit,
+        timeout: Duration::from_secs_f64(timeout),
+        cancel: current_owner().map(|owner| owner.cancelled.clone()),
+        ok_codes: ok_codes.to_vec(),
+        merge_stderr: false,
+        return_on_exit: false,
+        kill_process_group: true,
+        env_remove: vec![],
+        env_set: vec![],
+    };
+    live::bounded_command(&mut system_run, &request).map_err(|error| Error::new(error.0, ""))
+}
+
+// telemetry.py: def _bounded_http(endpoint=None)
+fn bounded_http(port: u16) -> Option<Value> {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let timeout = Duration::from_secs(1);
+    let deadline = Instant::now() + timeout;
+    let mut stream =
+        TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), timeout).ok()?;
+    stream
+        .set_write_timeout(Some(deadline.checked_duration_since(Instant::now())?))
+        .ok()?;
+    let authority = if port == 80 {
+        inventory::API_HOST.to_owned()
+    } else {
+        format!("{}:{port}", inventory::API_HOST)
+    };
+    write!(stream, "GET /api/v1/models HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nAccept: application/json\r\n\r\n").ok()?;
+    let response = crate::http_client::read_response(stream, LIMIT + 1, Some(deadline))?;
+    if response.status != 200 {
+        return None;
+    }
+    let value = telemetry_records::json_object(&response.body, LIMIT).ok()?;
+    (Instant::now() < deadline).then_some(value)
+}
+
+// online_code_repair.py: def _runtime_sources()
+pub fn runtime_sources(
+    verify: impl FnOnce() -> Option<VerifiedEndpoint>,
+    inventory_read: impl FnOnce(u16) -> Option<Value>,
+    listener: impl FnOnce(u16) -> Option<Listener>,
+    activity: impl FnOnce() -> Option<Value>,
+) -> Result<(bool, bool)> {
+    let owner = current_owner();
+    raise_if_cancelled(owner.as_deref())?;
+    let api_live = verify().is_some_and(|(host, port, original)| {
+        host == inventory::API_HOST
+            && inventory_read(port).is_some_and(|value| {
+                matches!(value, Value::Object(_))
+                    && inventory::parse_api(&value, wall_time()).is_ok()
+                    && listener(port) == Some(original)
+            })
+    });
+    raise_if_cancelled(owner.as_deref())?;
+    let activity_live = activity().is_some_and(|value| {
+        matches!(value, Value::Object(_)) && inventory::parse_lms(&value, wall_time()).is_ok()
+    });
+    raise_if_cancelled(owner.as_deref())?;
+    Ok((api_live, activity_live))
+}
+
+// online_code_repair.py: def _loopback_port_free()
+pub fn loopback_port_free(bind: impl FnOnce(u16) -> io::Result<bool>) -> Result<bool> {
+    Ok(bind(inventory::API_PORT as u16)?)
+}
+
+impl LocalRuntime for NativeRuntime {
+    // online_code_repair.py: def _runtime_sources()
+    fn sources(&self) -> Result<(bool, bool)> {
+        runtime_sources(
+            verified_direct_endpoint,
+            bounded_http,
+            inventory_listener,
+            || {
+                live::bounded_lms(
+                    &mut system_run,
+                    &roots(),
+                    std::env::var_os("PATH").as_deref(),
+                )
+                .ok()
+            },
+        )
+    }
+
+    // online_code_repair.py: def _local_server_stopped()
+    fn status(&self) -> Result<Value> {
+        raise_if_cancelled(current_owner().as_deref())?;
+        let lms = crate::model_control::find_lms(&home())
+            .map_err(|e| Error::new("CONTROLERROR", e.message))?;
+        let output = bounded_command(
+            vec![
+                lms.into_os_string().into_string().expect("UTF-8 LMS path"),
+                "server".into(),
+                "status".into(),
+                "--json".into(),
+            ],
+            4096,
+            3.0,
+            &[0],
+        )?;
+        decode(output.as_bytes())
+    }
+
+    // online_code_repair.py: def _loopback_port_free()
+    fn port_free(&self) -> Result<bool> {
+        loopback_port_free(agiw_posix_sys::online_code_repair::loopback_port_free)
+    }
+
+    // online_code_repair.py: def _start_local_api()
+    fn start(&self) -> Result<bool> {
+        start_local_api()
+    }
+}
+
+// online_code_repair.py: def _local_server_stopped()
+pub fn local_server_stopped(value: &Value) -> Result<bool> {
+    let ambiguous = || {
+        Error::stop(
+            "needs-action",
+            "LM Studio owner status is ambiguous; no server was started.",
+        )
+    };
+    let Value::Object(fields) = value else {
+        return Err(ambiguous());
+    };
+    if fields
+        .iter()
+        .any(|(key, _)| !matches!(key.as_str(), "running" | "port"))
+        || (field(value, "port") != &Value::Null
+            && telemetry_records::integer(value.get("port"), 1, 65535).is_none())
+    {
+        return Err(ambiguous());
+    }
+    let Value::Bool(running) = field(value, "running") else {
+        return Err(ambiguous());
+    };
+    Ok(!running)
+}
+
+// online_code_repair.py: def _redact_path(match)
+fn path_end(chars: &[char], at: usize) -> Option<usize> {
+    let first = chars[at];
+    let slash = |c: &char| matches!(c, '/' | '\\');
+    let quote = |c: &char| matches!(c, '\'' | '"');
+    if quote(&first) {
+        let rest = &chars[at + 1..];
+        let end = rest.iter().position(quote)?;
+        return (rest[end] == first && rest[..end].iter().any(slash)).then_some(at + end + 2);
+    }
+    let word = |c: char| python_str::is_word(c) || c == '.';
+    if at == 0 || !word(chars[at - 1]) {
+        let prefix = if first == '~' {
+            1
+        } else if first.is_ascii_alphabetic() && chars.get(at + 1) == Some(&':') {
+            2
+        } else {
+            0
+        };
+        let start = at + prefix;
+        if chars.get(start).is_some_and(slash) {
+            let count = chars[start + 1..]
+                .iter()
+                .take_while(|c| **c != ' ' && !quote(c))
+                .count();
+            if count > 0 {
+                return Some(start + 1 + count);
+            }
+        }
+    }
+    let part = |c: char| word(c) || c == '-';
+    let parent = |c: char| part(c) || c == '~';
+    if !parent(first) || (at > 0 && parent(chars[at - 1])) {
+        return None;
+    }
+    let mut cursor = at + chars[at..].iter().take_while(|c| parent(**c)).count();
+    let mut matched = None;
+    while chars.get(cursor).is_some_and(slash) && chars.get(cursor + 1).is_some_and(|c| part(*c)) {
+        cursor += 1;
+        cursor += chars[cursor..].iter().take_while(|c| part(**c)).count();
+        matched = Some(cursor);
+    }
+    matched
+}
+
+// online_code_repair.py: def _redact_path(match)
+fn redact_path(path: &str) -> &str {
+    let word = path.trim_matches(['\'', '"', '.']);
+    if word.eq_ignore_ascii_case("i/o") || word.eq_ignore_ascii_case("on/off") {
+        path
+    } else {
+        "[path]"
+    }
+}
+
+// online_code_repair.py: def _pc_llm_message(value)
+pub fn pc_llm_message(value: &Value) -> String {
+    let chars: Vec<_> = text(value)
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if python_str::isprintable(c) { c } else { ' ' })
+        .collect();
+    let mut result = String::new();
+    let mut at = 0;
+    while at < chars.len() {
+        if let Some(end) = path_end(&chars, at) {
+            let path: String = chars[at..end].iter().collect();
+            result.push_str(redact_path(&path));
+            at = end;
+        } else {
+            result.push(chars[at]);
+            at += 1;
+        }
+    }
+    let normalized = result.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = normalized.chars().take(200).collect();
+    if short.is_empty() {
+        "pc-llm reported an error; the switch was not changed.".into()
+    } else {
+        short.trim().into()
+    }
+}
+
+impl OnlineCodeRepair {
+    // online_code_repair.py: def _local_server_stopped()
+    fn stopped(&self) -> Result<bool> {
+        let value = self.options.local.status().map_err(|e| {
+            if e.code == "_CANCELLED" {
+                e
+            } else {
+                Error::stop(
+                    "needs-action",
+                    "LM Studio owner status is unavailable or invalid; no server was started.",
+                )
+            }
+        })?;
+        local_server_stopped(&value)
+    }
+
+    // online_code_repair.py: def _fix_local_runtime(self)
+    pub(super) fn fix_local_runtime(&self) -> Outcome {
+        self.require_l2()?;
+        let local = &self.options.local;
+        let live = |yes| if yes { "live" } else { "unavailable" };
+        let (api, activity) = local.sources()?;
+        self.step("local-api-before", live(api), &[]);
+        self.step("local-activity-before", live(activity), &[]);
+        if api {
+            return if activity {
+                Ok((
+                    "ready",
+                    "LM Studio inventory and activity feeds are responsive. No model inference was run.".into(),
+                ))
+            } else {
+                Err(Error::stop(
+                    "needs-action",
+                    "LM Studio inventory responds, but its activity feed is unavailable. No \
+                    server was restarted or model run.",
+                ))
+            };
+        }
+        if !self.stopped()? {
+            self.step("local-owner-status", "running", &[]);
+            return Err(Error::stop(
+                "needs-action",
+                "LM Studio reports a running server, but this monitor cannot reach its \
+                    fixed loopback API. No second server was started.",
+            ));
+        }
+        self.step("local-owner-status", "stopped", &[]);
+        if !local.port_free()? {
+            self.step("local-port", "occupied-or-unavailable", &[]);
+            return Err(Error::stop(
+                "needs-action",
+                "The local API is unavailable and loopback port 1234 is occupied or cannot \
+                    be checked. No server was started.",
+            ));
+        }
+        self.step("local-port", "free", &[]);
+        let (api, activity) = local.sources()?;
+        self.step("local-api-before-start", live(api), &[]);
+        if api {
+            return if activity {
+                Ok((
+                    "ready",
+                    "LM Studio inventory and activity feeds resumed before repair. No model \
+                    inference was run."
+                        .into(),
+                ))
+            } else {
+                Err(Error::stop(
+                    "needs-action",
+                    "LM Studio inventory resumed, but its activity feed is unavailable. No \
+                    server was started.",
+                ))
+            };
+        }
+        if !self.stopped()? || !local.port_free()? {
+            self.step("local-owner-recheck", "changed", &[]);
+            return Err(Error::stop(
+                "needs-action",
+                "LM Studio owner status or port changed before the start. No server was started.",
+            ));
+        }
+        self.step("local-owner-recheck", "stopped-and-free", &[]);
+        if !local.start()? {
+            self.step("local-server-start", "failed", &[]);
+            return Err(Error::stop(
+                "needs-action",
+                "LM Studio did not confirm a local server start. No model inference was run.",
+            ));
+        }
+        self.step("local-server-start", "accepted", &[]);
+        let deadline = (self.options.monotonic)() + 8.0;
+        loop {
+            let (api, activity) = local.sources()?;
+            let remaining = if api && activity {
+                0.0
+            } else {
+                deadline - (self.options.monotonic)()
+            };
+            if remaining <= 0.0 {
+                self.step("local-api-after", live(api), &[]);
+                self.step("local-activity-after", live(activity), &[]);
+                return if api && activity {
+                    Ok((
+                        "ready",
+                        "LM Studio loopback API started; fresh inventory and activity feeds \
+                    responded. No model inference was run."
+                            .into(),
+                    ))
+                } else {
+                    Err(Error::stop(
+                    "needs-action",
+                    "LM Studio start returned, but both fresh monitor feeds were not verified. \
+                    No model inference was run."))
+                };
+            }
+            self.pause(remaining.min(0.5))?;
+        }
+    }
+
+    // online_code_repair.py: def _fix_both(self, started_at)
+    fn component(&self, result: Outcome, unexpected: &str) -> Outcome {
+        match result {
+            Err(e) if e.code == "_CANCELLED" => Err(e),
+            Err(Error {
+                status: Some(status),
+                message,
+                ..
+            }) => Ok((status, message)),
+            Err(_) => Ok(("error", unexpected.into())),
+            ok => ok,
+        }
+    }
+
+    // online_code_repair.py: def _fix_all(self, started_at)
+    pub(super) fn fix_combined(&self, started_at: f64, all: bool) -> Outcome {
+        let mut status = "ready";
+        let mut messages = vec![];
+        for name in ["Local runtime", "Nisi Inference", "Route"] {
+            if all {
+                self.check_cancelled()?
+            } else if name == "Nisi Inference" {
+                continue;
+            }
+            let (component, message) = match name {
+                "Local runtime" => self.component(
+                    self.fix_local_runtime(),
+                    "The local runtime check failed unexpectedly; inspect LM Studio owner state."),
+                "Nisi Inference" => self.component(
+                    self.fix_nisi(),
+                    "The Nisi check failed unexpectedly; inspect the recorded steps and Nisi owner state."),
+                _ => self.component(
+                    self.check_and_repair(started_at, true),
+                    "The route check failed unexpectedly; inspect the recorded steps and host owner state."),
+            }?;
+            if component == "error" || (status == "ready" && component != "ready") {
+                status = component
+            }
+            if all {
+                self.step("fix-component", component, &[("component", name)])
+            }
+            messages.push(format!("{name}: {message}"));
+        }
+        Ok((status, messages.join(" ")))
+    }
+
+    // online_code_repair.py: def _headless(self, action)
+    pub(super) fn headless(&self, action: &str) -> Outcome {
+        self.require_l2()?;
+        let command = self.options.pc_llm.as_ref().filter(|path| {
+            path.symlink_metadata().is_ok_and(|info| {
+                info.is_file()
+                    && info.uid() == agiw_posix_sys::getuid()
+                    && info.mode() & 0o022 == 0
+                    && agiw_posix_sys::access_executable(path)
+            })
+        });
+        let Some(command) = command else {
+            self.step("pc-headless", "error", &[]);
+            return Err(Error::stop(
+                "needs-action",
+                "pc-llm is not installed as an owner executable; the switch was not changed.",
+            ));
+        };
+        let mut args = vec![
+            command.to_str().expect("UTF-8 command").to_owned(),
+            action.to_owned(),
+        ];
+        let timeout = if action == "on" {
+            args.extend(["--granted-by", "inference-monitor", "--hours", "4"].map(str::to_owned));
+            150.0
+        } else {
+            15.0
+        };
+        let guard = action == "on" && self.options.guard_windows_reader;
+        let hold = if guard {
+            self.hold_windows_worker_probe(false)
+        } else {
+            None
+        };
+        let gate = if guard {
+            let lock = WINDOWS_WORKER_IO_LOCK.try_lock().ok();
+            if lock.is_none() || self.windows_worker_reader_blocked() {
+                self.step("windows-preflight", "paused", &[]);
+                return Err(Error::stop(
+                    "needs-action",
+                    "SharedChami is busy or a reader is stuck; the PC was not probed and the \
+                    switch was not changed.",
+                ));
+            }
+            lock
+        } else {
+            None
+        };
+        let reply = run_bounded(&args, None, timeout);
+        drop(hold);
+        drop(gate);
+        let result = match reply {
+            Err(e) if e.code == "_CANCELLED" => return Err(e),
+            Err(e) if e.code == "TIMEOUTEXPIRED" => {
+                self.step("pc-headless", "error", &[]);
+                return Err(Error::stop(
+                    "needs-action",
+                    format!("pc-llm did not answer within {timeout} s; check the headless switch before retrying.")));
+            }
+            Ok(reply) => {
+                let raw = reply
+                    .stdout
+                    .strip_suffix(b"\r\n")
+                    .or_else(|| reply.stdout.strip_suffix(b"\n"))
+                    .or_else(|| reply.stdout.strip_suffix(b"\r"))
+                    .unwrap_or(&reply.stdout);
+                if raw.iter().any(|c| matches!(c, b'\r' | b'\n')) {
+                    None
+                } else {
+                    decode(raw).ok().map(|v| (reply.returncode, v))
+                }
+            }
+            _ => None,
+        };
+        let Some((code, value)) = result else {
+            self.step("pc-headless", "error", &[]);
+            return Err(Error::stop(
+                "needs-action",
+                "pc-llm returned no readable result; check the headless switch before retrying.",
+            ));
+        };
+        if code == 0 && text(field(&value, "state")) == Some(action) {
+            self.step("pc-headless", action, &[]);
+            if action == "off" {
+                return Ok(("ready", "PC headless off.".into()));
+            }
+            let mut message = String::from("PC headless on");
+            let now = wall_time();
+            if let Some(expires) = number(field(&value, "expiresAtUnix"))
+                .filter(|&t| t > now && t <= now + 13.0 * 3600.0)
+            {
+                let seconds = expires as i64;
+                let local = crate::civil_time::from_unix_seconds(
+                    seconds + agiw_posix_sys::utc_offset(seconds).expect("local time"),
+                );
+                message.push_str(&format!(" until {:02}:{:02}", local.hour, local.minute));
+            }
+            if let Some(elapsed) = number(field(field(&value, "probe"), "elapsedSeconds"))
+                .filter(|t| (0.0..=3600.0).contains(t))
+            {
+                message.push_str(&format!(" (probe answered in {elapsed:.1} s)"));
+            }
+            return Ok(("ready", format!("{message}.")));
+        }
+        if code != 0 && text(field(&value, "status")) == Some("error") {
+            self.step(
+                "pc-headless",
+                if text(field(&value, "code")) == Some("PC_PROBE_FAILED") {
+                    "probe-failed"
+                } else {
+                    "error"
+                },
+                &[],
+            );
+            return Err(Error::stop(
+                "needs-action",
+                pc_llm_message(field(&value, "message")),
+            ));
+        }
+        self.step("pc-headless", "error", &[]);
+        Err(Error::stop(
+            "needs-action",
+            "pc-llm returned an unexpected result; check the headless switch before retrying.",
+        ))
+    }
+}

@@ -1,0 +1,77 @@
+import time
+from contextlib import nullcontext
+
+def run(request):
+    path = root / "readiness.json"
+    if request["op"] == "helpers":
+        return [
+            m._route_status_refusal(request["exit"], request["refusal"]),
+            m._preflight_identity(request["active"]),
+            m._new_readiness_receipt(path, 100.0),
+        ]
+
+    calls = []
+    replies = iter(request["replies"])
+    share = request["share"]
+    path.unlink(missing_ok=True)
+
+    def runner(args, data, timeout):
+        calls.append([list(args), data.decode() if data is not None else None, float(timeout)])
+        code, value = next(replies)
+        if args in (m.READINESS, m.ENTRY_READINESS) and request["write"]:
+            receipt = dict(request["receipt"], observedAtUnix=time.time())
+            path.write_text(json.dumps(receipt), encoding="utf-8")
+            path.chmod(0o600)
+        return m.CommandResult(code, json.dumps(value).encode())
+
+    class Share:
+        def mounted(self):
+            calls.append("mounted")
+            return {"unknown": None, "unmounted": False}.get(share, True)
+
+        def stuck_readers(self):
+            calls.append("stuck")
+            return 0
+
+        def dispatch_status(self):
+            calls.append("dispatch")
+            return "timeout" if share == "timeout" else "ok"
+
+        def settle(self, seconds):
+            calls.append(["settle", seconds])
+
+        def open_jobs(self):
+            calls.append("jobs")
+            return int(share == "pending")
+
+        def hold_router(self):
+            calls.append("router")
+            return nullcontext(share != "busy")
+
+    def probe():
+        calls.append("probe")
+        return request["probe"]
+
+    def bridge(_):
+        calls.append("bridge")
+        return request["bridge"]
+
+    repair = m.OnlineCodeRepair(
+        runner,
+        nisi_pending_path=root / "pending.json",
+        readiness_path=path,
+        sleep=lambda secs: calls.append(["sleep", secs]),
+        bridge_probe=bridge,
+        inference_probe=probe,
+        share=Share(),
+        l2_open=True,
+    )
+    if request["op"] == "entry":
+        initial = repair.request_entry()
+    elif request["op"] == "fix":
+        initial = repair.request_fix("route")
+    else:
+        initial = repair.request()
+    assert repair.join(5.0)
+    return [initial, repair.read(), calls]
+
