@@ -1,3 +1,4 @@
+mod bridge;
 mod local;
 mod nisi;
 mod owner;
@@ -71,6 +72,38 @@ impl Error {
             message: message.into(),
             status: Some(status),
         }
+    }
+
+    // online_code_repair.py: def _fix_nisi_route_idle(self)
+    fn is_status_failure(&self) -> bool {
+        matches!(
+            self.code,
+            "OSERROR"
+                | "BLOCKINGIOERROR"
+                | "CHILDPROCESSERROR"
+                | "CONNECTIONERROR"
+                | "BROKENPIPEERROR"
+                | "CONNECTIONABORTEDERROR"
+                | "CONNECTIONREFUSEDERROR"
+                | "CONNECTIONRESETERROR"
+                | "FILEEXISTSERROR"
+                | "FILENOTFOUNDERROR"
+                | "INTERRUPTEDERROR"
+                | "ISADIRECTORYERROR"
+                | "NOTADIRECTORYERROR"
+                | "PERMISSIONERROR"
+                | "PROCESSLOOKUPERROR"
+                | "TIMEOUTERROR"
+                | "VALUEERROR"
+                | "JSONDECODEERROR"
+                | "UNICODEERROR"
+                | "UNICODEDECODEERROR"
+                | "UNICODEENCODEERROR"
+                | "UNICODETRANSLATEERROR"
+                | "SUBPROCESSERROR"
+                | "CALLEDPROCESSERROR"
+                | "TIMEOUTEXPIRED"
+        )
     }
 }
 
@@ -295,6 +328,7 @@ impl Options {
     // online_code_repair.py: def __init__(self, runner, **options)
     pub fn scripted(root: &Path, runner: Arc<Runner>) -> Self {
         let start = Instant::now();
+        let bridge_home = root.to_owned();
         Self {
             l2_open: false,
             runner,
@@ -303,7 +337,7 @@ impl Options {
             stuck_readers: Arc::new(|| None),
             share: None,
             inference_probe: None,
-            bridge_probe: Arc::new(|_| Err(Error::new("VALUEERROR", "bridge probe unavailable"))),
+            bridge_probe: Arc::new(move |now| bridge::probe_nisi_v02_bridge(now, &bridge_home)),
             pc_llm: None,
             sleep: None,
             clock: Arc::new(wall_time),
@@ -320,7 +354,7 @@ impl Options {
     }
 
     // online_code_repair.py: def __init__(self, runner, **options)
-    pub fn production(bridge_probe: Bridge) -> Self {
+    pub fn production() -> Self {
         let root = home();
         Self {
             guard_windows_reader: true,
@@ -328,7 +362,6 @@ impl Options {
             share: Some(Arc::new(ShareControl::default())),
             inference_probe: Some(Arc::new(windows_inference_probe)),
             pc_llm: Some(root.join("bin/pc-llm")),
-            bridge_probe,
             router_lock_path: Some(root.join(".local/state/codemode-router/owner.lock")),
             fix_journal_path: Some(root.join(".local/state/inference-monitor/fix-journal.jsonl")),
             lms_ps: Some(Arc::new(lms_ps_listing)),
@@ -737,7 +770,7 @@ impl OnlineCodeRepair {
                 }) => (status, message),
                 Err(error) => {
                     let message = match action {
-                    _ if matches!(error.code, "KEYERROR" | "OVERFLOWERROR" | "RUNTIMEERROR") =>
+                    _ if !error.is_status_failure() && error.code != "TYPEERROR" =>
                         "The repair check failed; inspect owner state before retrying.",
                     "fix-local" | "fix-both" =>
                         "A bounded inference check failed; no further action was attempted.",

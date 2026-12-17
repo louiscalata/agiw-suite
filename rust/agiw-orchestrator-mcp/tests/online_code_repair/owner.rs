@@ -338,10 +338,39 @@ fn open_jobs_and_stuck_readers() {
     let stuck = format!("{uid} U+ python {} _io-child", dispatch.display());
     let probe = format!("{uid}\tU   {} --probe-read-only", ensure.display());
     let listing = format!("uid state cmd\n{stuck}\n{probe}\n{uid} R other");
-    for sample in ["", "invalid", "0 S command", &stuck, &probe, &listing] {
-        let actual = r::count_stuck_readers(sample, &temp.0, uid);
+    let wide_uid: String = uid
+        .to_string()
+        .bytes()
+        .map(|b| char::from_u32('０' as u32 + u32::from(b - b'0')).expect("fullwidth digit"))
+        .collect();
+    let wide_probe = format!("{wide_uid} U {} --probe", ensure.display());
+    let samples = [
+        "",
+        "invalid",
+        "0 S command",
+        &stuck,
+        &probe,
+        &listing,
+        "１２３ U x",
+        "١٢٣ U x",
+        "1۲３ U x",
+        "² U x",
+        "Ⅳ U x",
+        "½ U x",
+        &wide_probe,
+        &format!("0{probe}"),
+        &format!("{wide_probe}\n{stuck}"),
+    ];
+    let random = (0..cases).map(|_| {
+        let digits: String = (0..rng.below(12))
+            .map(|_| *rng.choice(&['1', '２', '٣', '𝟜', '²', '①', '⑩', 'Ⅳ', 'a']))
+            .collect();
+        format!("{digits} U {} --probe", ensure.display())
+    });
+    for sample in samples.into_iter().map(str::to_owned).chain(random) {
+        let actual = r::count_stuck_readers(&sample, &temp.0, uid);
         oracle.check(
-            arr(vec![s("readers"), s(sample)]),
+            arr(vec![s("readers"), s(&sample)]),
             Ok(actual.map_or(Value::Null, |count| i(count as i128))),
         );
     }

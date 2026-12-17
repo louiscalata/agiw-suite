@@ -96,7 +96,7 @@ def nisi(case, marker, inventory, recovered, idle, busy):
     owner = folder / "owner.lock"
     journal = folder / "journal"
     destination = folder / ("recovered-" + "a"*32 + ".json")
-    if case not in ("clear", "missing", "pair", "jev"):
+    if case not in ("clear", "missing", "pair", "pair-runtime", "jev"):
         pending.write_text(json.dumps(marker, separators=(",",":")), encoding="utf-8")
         pending.chmod(0o640 if case=="unsafe" else 0o600)
     if case!="absent":
@@ -108,6 +108,18 @@ def nisi(case, marker, inventory, recovered, idle, busy):
         trace.append([list(args), float(timeout)])
         code = 0
         if args == m.ROUTE_STATUS:
+            if case == "route-key":
+                raise KeyError("fixture")
+            if case == "route-value":
+                raise ValueError("fixture")
+            if case == "route-permission":
+                raise PermissionError("fixture")
+            if case == "route-unicode":
+                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+            if case == "route-timeout":
+                raise m.subprocess.TimeoutExpired(args, timeout)
+            if case == "route-type":
+                raise TypeError("fixture")
             data = {"schemaVersion":1, "active":{} if case=="active" else None}
         elif args == m.NISI_STATUS:
             data = inventory
@@ -138,6 +150,12 @@ def nisi(case, marker, inventory, recovered, idle, busy):
 
     def listing():
         trace.append("lms")
+        if case in ("server-runtime", "pair-runtime"):
+            raise RuntimeError("fixture")
+        if case == "server-type":
+            raise TypeError("fixture")
+        if case == "server-control":
+            raise m.ControlError(503, "fixture")
         if case=="pair":
             return idle[:1]
         if case=="llm" and trace.count("lms")==2:

@@ -31,7 +31,7 @@ fn unsafe_state(reason: impl Into<String>) -> Error {
 }
 
 // online_code_repair.py: def _private_dir_fd(path)
-fn open_directory(path: &Path) -> io::Result<File> {
+pub(super) fn open_directory(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .custom_flags(O_DIRECTORY | O_NOFOLLOW)
@@ -712,11 +712,7 @@ impl OnlineCodeRepair {
     // online_code_repair.py: def _fix_nisi_route_idle(self)
     fn nisi_status_call(&self, args: &[&str], timeout: f64) -> Result<(i32, Value)> {
         match self.call(args, None, timeout) {
-            Err(err)
-                if err.code != "_CANCELLED" && err.status.is_none() && err.code != "TYPEERROR" =>
-            {
-                Ok((-1, Value::Null))
-            }
+            Err(err) if err.is_status_failure() => Ok((-1, Value::Null)),
             reply => reply,
         }
     }
@@ -967,11 +963,13 @@ impl OnlineCodeRepair {
     fn lms_listing(&self) -> Result<Value> {
         match self.options.lms_ps.as_ref().map(|probe| probe()) {
             Some(Ok(value)) => Ok(value),
-            Some(Err(err)) if err.code == "_CANCELLED" || err.status.is_some() => Err(err),
-            Some(Err(_)) => {
+            Some(Err(err))
+                if err.is_status_failure() || matches!(err.code, "CONTROLERROR" | "TYPEERROR") =>
+            {
                 self.check_cancelled()?;
                 Ok(Value::Null)
             }
+            Some(Err(err)) => Err(err),
             None => Ok(Value::Null),
         }
     }

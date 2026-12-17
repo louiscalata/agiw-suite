@@ -322,11 +322,13 @@ fn execute(root: &Path, oracle: &mut Oracle, request: &Value, replies: Replies) 
         Ok(probe.clone())
     }));
     let bridge = field(&request, "bridge").clone();
-    let bridges = calls.clone();
-    options.bridge_probe = Arc::new(move |_| {
-        bridges.add(s("bridge"));
-        Ok(bridge.clone())
-    });
+    if bridge != Value::Null {
+        let bridges = calls.clone();
+        options.bridge_probe = Arc::new(move |_| {
+            bridges.add(s("bridge"));
+            Ok(bridge.clone())
+        });
+    }
     options.share = Some(Arc::new(Share {
         mode: text(field(&request, "share")).to_owned(),
         calls: calls.clone(),
@@ -374,6 +376,136 @@ fn healthy() -> Replies {
         (0, win),
         (0, idle),
     ]
+}
+
+#[test]
+// online_code_repair.py: def _nisi_v02_bridge(self)
+fn unverified_bridge_steps() {
+    let temp = Temp::new();
+    let mut oracle = Oracle::new(ORACLE, &temp.0);
+    for op in ["check", "fix"] {
+        let mut input = scenario(op);
+        input.set("bridge", Value::Null);
+        execute(&temp.0, &mut oracle, &input, healthy());
+    }
+    oracle.finish();
+}
+
+#[test]
+// nisi_v02.py: def probe_nisi_v02_bridge(now, *, home=None, node_binary=None, timeout=2.0)
+fn default_bridge_envelope() {
+    let temp = Temp::new();
+    let mut oracle = Oracle::new(ORACLE, &temp.0);
+    let options = scripted(&temp.0);
+    let (mut rng, n) = fuzz();
+    let fixed = [0.0, 1000.125, -0.125, 1.9999999, f64::NAN, f64::INFINITY];
+    for now in fixed
+        .into_iter()
+        .chain((0..n).map(|_| rng.below(4_000_000_000) as f64 / 3.0))
+    {
+        oracle.check(bridge_request(now), (options.bridge_probe)(now));
+    }
+    oracle.finish();
+}
+
+// nisi_v02.py: def probe_nisi_v02_bridge(now, *, home=None, node_binary=None, timeout=2.0)
+fn bridge_request(now: f64) -> Value {
+    Value::object(vec![
+        ("op", s("default-bridge")),
+        ("now", s(&now.to_string())),
+    ])
+}
+
+#[test]
+#[should_panic(expected = "bridge observation timestamp: \"OVERFLOWERROR\"")]
+// nisi_v02.py: def probe_nisi_v02_bridge(now, *, home=None, node_binary=None, timeout=2.0)
+fn bridge_timestamp_overflow() {
+    let temp = Temp::new();
+    let mut oracle = Oracle::new(ORACLE, &temp.0);
+    oracle.check(
+        bridge_request(1e30),
+        Err(r::Error::new(
+            "OVERFLOWERROR",
+            "timestamp out of range for platform time_t",
+        )),
+    );
+    oracle.finish();
+    let _ = (scripted(&temp.0).bridge_probe)(1e30);
+}
+
+#[test]
+// online_code_repair.py: def __init__(self, runner, **options)
+fn production_bridge_default() {
+    if std::env::var_os("AGIW_REPAIR_PRODUCTION_CHILD").is_none() {
+        let temp = Temp::new();
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", std::thread::current().name().expect("test name")])
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").expect("PATH"))
+                .env("HOME", &temp.0)
+                .env("TMPDIR", &temp.0)
+                .env("AGIW_REPAIR_PRODUCTION_CHILD", "1")
+                .stdout(Stdio::null())
+                .spawn()
+                .expect("isolated production defaults"),
+        );
+        assert_eq!(child.0.wait().expect("production test").code(), Some(0));
+        return;
+    }
+    let root = std::env::temp_dir();
+    assert_eq!(std::env::home_dir().as_deref(), Some(root.as_path()));
+    let mut oracle = Oracle::new(ORACLE, &root);
+    let mut request = bridge_request(1000.125);
+    request.set("production", Value::Bool(true));
+    oracle.check(request, (r::Options::production().bridge_probe)(1000.125));
+    oracle.finish();
+}
+
+#[test]
+// nisi_v02.py: def collect_nisi_v02(now, *, home=None)
+fn activation_pins_and_drift() {
+    for generation in [false, true] {
+        let temp = Temp::new();
+        let mut oracle = Oracle::new(ORACLE, &temp.0);
+        let options = scripted(&temp.0);
+        oracle.check(
+            Value::object(vec![
+                ("op", s("activation")),
+                ("generation", Value::Bool(generation)),
+            ]),
+            Ok(Value::Null),
+        );
+        let now = 1_800_000_000.0;
+        for stamp in [1000.125, now] {
+            oracle.check(bridge_request(stamp), (options.bridge_probe)(stamp));
+        }
+        let scripts = temp.0.join(".codex/skills/local-llm-orchestrator/scripts");
+        for name in ["nisi_validate.mjs", "nisi_bridge.mjs"] {
+            fs::write(scripts.join(name), b"drift").expect("changed host file");
+            oracle.check(bridge_request(now), (options.bridge_probe)(now));
+        }
+        let base = temp.0.join(".local/share/nisi-runtime");
+        let extra = base.join("rollback-00000000-new");
+        fs::create_dir(&extra).expect("additional rollback");
+        let invalid = extra.join("receipt.json");
+        fs::write(&invalid, b"{}").expect("invalid receipt");
+        fs::File::open(&invalid)
+            .expect("receipt")
+            .set_modified(UNIX_EPOCH + Duration::from_secs(2_000_000_000))
+            .expect("latest receipt");
+        oracle.check(bridge_request(now), (options.bridge_probe)(now));
+        fs::remove_file(&invalid).expect("no receipt");
+        oracle.check(bridge_request(now), (options.bridge_probe)(now));
+        let runtime = fs::read_dir(&base)
+            .expect("runtime entries")
+            .map(|e| e.expect("entry").path())
+            .find(|path| path.join("INSTALL-MANIFEST.json").is_file())
+            .expect("runtime fixture");
+        fs::write(runtime.join("workflow/contracts.mjs"), b"drift").expect("changed runtime");
+        oracle.check(bridge_request(now), (options.bridge_probe)(now));
+        oracle.finish();
+    }
 }
 
 #[test]
