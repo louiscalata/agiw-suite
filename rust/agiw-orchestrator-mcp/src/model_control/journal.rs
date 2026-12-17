@@ -54,7 +54,12 @@ pub struct DurableModelJournal {
 
 // durable_model_journal.py: def _finite_time(value)
 pub fn finite_time(value: &Value) -> bool {
-    number(Some(value)).is_some_and(|n| n.is_finite() && n > 0.0)
+    if !matches!(value, Value::Integer(_) | Value::Float(_)) {
+        return false;
+    }
+    let n = crate::eci_fast_check::values::number(value)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    n.is_finite() && n > 0.0
 }
 
 // durable_model_journal.py: def _validate(record)
@@ -145,6 +150,10 @@ impl DurableModelJournal {
         let path = path.into();
         if !path.is_absolute() {
             return Err(JournalError("Journal path must be absolute."));
+        }
+        if path.parent().is_none() {
+            let root = crate::posix_path::pure(path.to_str().expect("root path"));
+            panic!("VALUEERROR: PosixPath('{root}') has an empty name");
         }
         let path: PathBuf = path.components().collect();
         let mut lock_path = path.as_os_str().to_owned();

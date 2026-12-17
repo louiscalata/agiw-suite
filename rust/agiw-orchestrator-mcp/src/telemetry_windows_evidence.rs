@@ -1,5 +1,7 @@
 use crate::eci_fast_check::values::{get, num, s};
+use crate::fleet_state::equal;
 use crate::inference_stats::{required, type_name, StatsError};
+use crate::json;
 use crate::json::Value::{self, Array, Bool, Float, Null, Object};
 use crate::mem_guard_common::{number, schema_one};
 use crate::telemetry_records::{age, finite_number, integer, json_object, metadata_label, text};
@@ -456,21 +458,30 @@ pub fn windows_jobs_report(
     } = classified;
     by_age(in_flight)?;
     by_age(recent)?;
-    let mut clients = Object(vec![]);
+    let unknown = s("unknown");
+    let mut counts: Vec<(&Value, usize)> = Vec::new();
     for row in recent.iter().take(10) {
         let client = required(row, "client")?;
+        let client = if client.truthy() { client } else { &unknown };
+        if matches!(client, Array(_) | Object(_)) {
+            return Err(StatsError::TypeError(format!(
+                "unhashable type: '{}'",
+                type_name(client)
+            )));
+        }
+        if let Some((_, count)) = counts.iter_mut().find(|(key, _)| equal(key, client)) {
+            *count += 1;
+        } else {
+            counts.push((client, 1));
+        }
+    }
+    let mut clients = Object(vec![]);
+    for (client, count) in counts {
         let name = match client {
-            _ if !client.truthy() => "unknown",
             Value::String(value) => value,
-            _ => {
-                return Err(StatsError::TypeError(format!(
-                    "unhashable type: '{}'",
-                    type_name(client)
-                )))
-            }
+            _ => &json::dumps(client, json::DUMPS_COMPACT),
         };
-        let count = integer(clients.get(name), 0, 10).unwrap_or(0);
-        clients.set(name, Value::integer(count + 1));
+        clients.set(name, num(count));
     }
     let truncated = in_flight.len() > 8 || recent.len() > 10;
     let available = if read_complete {

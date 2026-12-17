@@ -2,6 +2,7 @@ pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::eci_fast_check::values::{array, get, num, s, text};
 use agiw_orchestrator_mcp::json::Value::{self, Array, Bool, Float, Null};
+use agiw_orchestrator_mcp::process::{self, Outcome};
 use agiw_orchestrator_mcp::windows_probe::{self as probe, Failure, Owner};
 use suite_oracle::{corpus, soup, Oracle, XorShift64Star};
 
@@ -200,6 +201,70 @@ fn fuzz(rng: &mut XorShift64Star) -> Value {
     );
     value.set("request", result);
     value
+}
+
+#[test]
+// windows_probe.py: def _emit(value)
+fn emit_list_prints_before_panicking() {
+    const CHILD: &str = "AGIW_EMIT_LIST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        struct EndOutput;
+        impl Drop for EndOutput {
+            // windows_probe.py: def _emit(value)
+            fn drop(&mut self) {
+                println!("</stdout>");
+            }
+        }
+        let _end = EndOutput;
+        println!("<stdout>");
+        probe::emit(&Array(vec![]));
+        return;
+    }
+    let mut oracle = Oracle::new(include_str!("windows_probe.pyfragment"));
+    let mut sample = case(Null);
+    sample.set("emit", Array(vec![]));
+    let expected = oracle.ask(&sample);
+    let [error, out, err] = array(&array(&expected)[0]) else {
+        panic!("invalid _emit receipt");
+    };
+    assert_eq!(array(error)[0], s("ATTRIBUTEERROR"));
+    assert_eq!(*err, s(""));
+    let Outcome::Exited {
+        code,
+        stdout,
+        stderr,
+    } = process::run(
+        &[
+            std::env::current_exe()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned(),
+            "--exact".into(),
+            "emit_list_prints_before_panicking".into(),
+            "--nocapture".into(),
+        ],
+        Some(&oracle.home),
+        &[
+            ("HOME".into(), oracle.home.to_str().unwrap().into()),
+            (CHILD.into(), "1".into()),
+        ],
+        std::time::Duration::from_secs(10),
+    )
+    else {
+        panic!("_emit child failed");
+    };
+    assert_eq!(code, Some(101));
+    let message = format!("AttributeError: {}", text(&array(error)[1]));
+    assert!(stderr.lines().any(|line| line == message), "{stderr}");
+    let emitted = stdout
+        .split_once("<stdout>\n")
+        .unwrap()
+        .1
+        .split_once("</stdout>")
+        .unwrap()
+        .0;
+    assert_eq!(emitted, text(out));
 }
 
 #[test]

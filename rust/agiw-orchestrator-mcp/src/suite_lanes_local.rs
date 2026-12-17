@@ -1,6 +1,6 @@
 use crate::inference_collect::{self as transport, ProbeError};
 use crate::json::{self, Parsed, Value};
-use crate::mem_guard_common::{number as numeric, number_in, py_str};
+use crate::mem_guard_common::{number as numeric, py_str};
 use crate::python_str::{decimal_value, is_word, isspace, splitlines};
 use crate::{http_client, python_sum, url_split};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -262,8 +262,19 @@ pub fn clean_value(value: &Value) -> Value {
 }
 
 // suite_lanes_local.py: def _number(value)
+fn nonnegative(value: Option<&Value>) -> Option<f64> {
+    let value = value?;
+    if !matches!(value, Value::Integer(_) | Value::Float(_)) {
+        return None;
+    }
+    let n = crate::eci_fast_check::values::number(value)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    (n.is_finite() && n >= 0.).then_some(n)
+}
+
+// suite_lanes_local.py: def _number(value)
 pub fn number(value: &Value) -> Value {
-    if number_in(Some(value), 0., f64::MAX).is_some() {
+    if nonnegative(Some(value)).is_some() {
         value.clone()
     } else {
         Value::Null
@@ -549,8 +560,8 @@ fn slot_rate(slots: &Value) -> Result<Value, ProbeError> {
             if direct != Value::Null {
                 return Some(direct);
             }
-            let count = number_in(row.get("n_decoded"), 0., f64::MAX)?;
-            let seconds = number_in(row.get("t_token_generation"), 0., f64::MAX)?;
+            let (count, seconds) = nonnegative(row.get("n_decoded"))
+                .zip(nonnegative(row.get("t_token_generation")))?;
             (seconds > 0.).then(|| Value::Float(count / seconds))
         })
         .collect();

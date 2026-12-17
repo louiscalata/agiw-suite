@@ -1007,27 +1007,148 @@ fn file_error(path: &Path, err: io::Error) -> Failure {
 }
 
 // suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn toml_error(text: &str, offset: usize, message: &str) -> Failure {
+    let location = if offset == text.len() {
+        "end of document".to_string()
+    } else {
+        let prefix = &text[..offset];
+        let line = prefix.matches('\n').count() + 1;
+        let column = prefix.rsplit('\n').next().unwrap().chars().count() + 1;
+        format!("line {line}, column {column}")
+    };
+    ("TOMLDecodeError", format!("{message} (at {location})"))
+}
+
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn version_end(text: &str, end: usize, inline: bool) -> Result<(), Failure> {
+    let mut tail = text[end..].trim_start_matches([' ', '\t']);
+    if inline {
+        if tail.starts_with(',') {
+            return Ok(());
+        }
+        let Some(rest) = tail.strip_prefix('}') else {
+            return Err(toml_error(
+                text,
+                text.len() - tail.len(),
+                "Unclosed inline table",
+            ));
+        };
+        tail = rest.trim_start_matches([' ', '\t']);
+    }
+    let offset = text.len() - tail.len();
+    if tail.starts_with('#') {
+        for (i, c) in tail.char_indices().take_while(|(_, c)| *c != '\n') {
+            if c.is_ascii_control() && c != '\t' {
+                let invalid = crate::python_str::repr(&c.to_string());
+                return Err(toml_error(
+                    text,
+                    offset + i,
+                    &format!("Found invalid character {invalid}"),
+                ));
+            }
+        }
+    } else if !tail.is_empty() && !tail.starts_with('\n') {
+        return Err(toml_error(
+            text,
+            offset,
+            "Expected newline or end of document after a statement",
+        ));
+    }
+    Ok(())
+}
+
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn inline_version(entries: &str) -> Option<&str> {
+    let mut start = 0;
+    for entry in entries.split_inclusive(',') {
+        if let Some((key, _)) = entry.split_once('=') {
+            if key.trim() == "version" {
+                return Some(entries[start + key.len() + 1..].trim_start());
+            }
+        }
+        start += entry.len();
+    }
+    None
+}
+
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn scalar_digits(value: &str, radix: u32) -> usize {
+    let mut end = 0;
+    for (index, c) in value.char_indices() {
+        if c.is_digit(radix) {
+            end = index + 1;
+        } else if c != '_' || index == 0 || index != end {
+            break;
+        }
+    }
+    end
+}
+
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn scalar_len(value: &str) -> Option<usize> {
+    for literal in [
+        "true", "false", "inf", "nan", "+inf", "-inf", "+nan", "-nan",
+    ] {
+        if value.starts_with(literal) {
+            return Some(literal.len());
+        }
+    }
+    for (prefix, base) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        if let Some(rest) = value.strip_prefix(prefix) {
+            let digits = scalar_digits(rest, base);
+            return Some(if digits == 0 { 1 } else { 2 + digits });
+        }
+    }
+    let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
+    let whole = scalar_digits(unsigned, 10);
+    if whole == 0 {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    if (whole == 4 && bytes.get(4) == Some(&b'-') && bytes.get(7) == Some(&b'-'))
+        || (whole == 2 && bytes.get(2) == Some(&b':') && bytes.get(5) == Some(&b':'))
+    {
+        return Some(
+            value
+                .bytes()
+                .enumerate()
+                .take_while(|&(i, b)| {
+                    b.is_ascii_digit()
+                        || matches!(b, b'-' | b':' | b'.' | b'+' | b'T' | b't' | b'Z' | b'z')
+                        || (i == 10 && b == b' ' && bytes.get(13) == Some(&b':'))
+                })
+                .count(),
+        );
+    }
+    let mut end = value.len() - unsigned.len() + if unsigned.starts_with('0') { 1 } else { whole };
+    if let Some(fraction) = value[end..].strip_prefix('.') {
+        let digits = scalar_digits(fraction, 10);
+        if digits > 0 {
+            end += 1 + digits;
+        }
+    }
+    if let Some(exponent) = value[end..].strip_prefix(['e', 'E']) {
+        let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        let digits = scalar_digits(exponent, 10);
+        if digits > 0 {
+            end = value.len() - exponent.len() + digits;
+        }
+    }
+    Some(end)
+}
+
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
 fn project_version(text: &str) -> Result<Value, Failure> {
     let mut section = String::new();
     let mut version = None;
     let mut open_array = false;
     let mut multiline = None;
     let mut offset = 0;
-    for (index, raw) in text.split_inclusive('\n').enumerate() {
+    for raw in text.split_inclusive('\n') {
         let line = raw.trim_end_matches('\n');
+        let start = offset;
         offset += raw.len();
-        let malformed = |message: &str, column: usize| {
-            let location = if offset == text.len() && column == raw.len() {
-                "end of document".to_string()
-            } else {
-                format!(
-                    "line {}, column {}",
-                    index + 1,
-                    line[..column].chars().count() + 1
-                )
-            };
-            ("TOMLDecodeError", format!("{message} (at {location})"))
-        };
+        let malformed = |message: &str, column: usize| toml_error(text, start + column, message);
         let trimmed = line.trim_start();
         if let Some(end) = multiline {
             if trimmed.contains(end) {
@@ -1071,7 +1192,6 @@ fn project_version(text: &str) -> Result<Value, Failure> {
         };
         let key = key.trim().trim_matches(['\'', '"']);
         let value = value.trim_start();
-        let column = line.len() - value.len();
         if value.starts_with('[') {
             open_array = !value.split('#').next().unwrap().trim_end().ends_with(']');
         }
@@ -1085,17 +1205,7 @@ fn project_version(text: &str) -> Result<Value, Failure> {
         }
         let project = section.is_empty() && key == "project";
         let value = if project && value.starts_with('{') {
-            let Some(v) = value[1..]
-                .trim_end_matches('}')
-                .split(',')
-                .find_map(|entry| {
-                    entry
-                        .trim()
-                        .split_once('=')
-                        .filter(|(k, _)| k.trim() == "version")
-                        .map(|(_, v)| v.trim())
-                })
-            else {
+            let Some(v) = inline_version(&value[1..]) else {
                 continue;
             };
             v
@@ -1120,25 +1230,35 @@ fn project_version(text: &str) -> Result<Value, Failure> {
         if version.is_some() {
             return Err(malformed("Cannot overwrite a value", line.len()));
         }
+        let column = line.len() - value.len();
+        let value_start = start + column;
         let parsed = if value.starts_with("\"\"\"") || value.starts_with("'''") {
             let delimiter = &value[..3];
-            let all = &text[offset - raw.len() + column + 3..];
-            let Some((content, _)) = all.split_once(delimiter) else {
+            let all = &text[value_start + 3..];
+            let Some((content, rest)) = all.split_once(delimiter) else {
                 return Err((
                     "TOMLDecodeError",
                     "Unterminated string (at end of document)".to_owned(),
                 ));
             };
+            let extra = rest
+                .bytes()
+                .take(2)
+                .take_while(|b| *b == delimiter.as_bytes()[0])
+                .count();
             let content = content.strip_prefix('\n').unwrap_or(content);
-            if delimiter == "'''" {
-                s(content)
+            let mut parsed = if delimiter == "'''" {
+                content.to_owned()
             } else {
                 let encoded = format!("\"{}\"", content.replace('\n', "\\n"));
                 match json::loads(&encoded, json::LOADS) {
-                    Parsed::Value(text) => text,
+                    Parsed::Value(Text(text)) => text,
                     _ => return Err(malformed("Invalid value", column)),
                 }
-            }
+            };
+            parsed.push_str(&rest[..extra]);
+            version_end(text, text.len() - rest.len() + extra, project)?;
+            Text(parsed)
         } else if let Some(raw) = value.strip_prefix('\'') {
             let Some((content, _)) = raw.split_once('\'') else {
                 return Err((
@@ -1146,6 +1266,7 @@ fn project_version(text: &str) -> Result<Value, Failure> {
                     "Expected \"'\" (at end of document)".into(),
                 ));
             };
+            version_end(text, value_start + content.len() + 2, project)?;
             s(content)
         } else if let Some(raw) = value.strip_prefix('"') {
             let mut escaped = false;
@@ -1164,15 +1285,15 @@ fn project_version(text: &str) -> Result<Value, Failure> {
                     line.len(),
                 ));
             };
-            match json::loads(&value[..end + 2], json::LOADS) {
-                Parsed::Value(text) => text,
-                _ => return Err(malformed("Invalid value", column)),
-            }
-        } else if value.starts_with(['[', '{', '+', '-'])
-            || value.as_bytes().first().is_some_and(u8::is_ascii_digit)
-            || value.starts_with("true")
-            || value.starts_with("false")
-        {
+            let Parsed::Value(parsed) = json::loads(&value[..end + 2], json::LOADS) else {
+                return Err(malformed("Invalid value", column));
+            };
+            version_end(text, value_start + end + 2, project)?;
+            parsed
+        } else if value.starts_with(['[', '{']) {
+            s("1.1.0")
+        } else if let Some(len) = scalar_len(value) {
+            version_end(text, value_start + len, project)?;
             s("1.1.0")
         } else {
             return Err(malformed("Invalid value", column));

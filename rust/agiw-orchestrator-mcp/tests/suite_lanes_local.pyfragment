@@ -31,7 +31,9 @@ for line in sys.stdin:
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
-            if operation == "invalid":
+            if operation == "number":
+                result = local._number(args[0])
+            elif operation == "invalid":
                 config = args[0]
                 local._get = lambda url: (None, 501)
                 result = local.collect_local_lanes("now", config)

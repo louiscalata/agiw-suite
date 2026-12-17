@@ -48,6 +48,10 @@ def cached():
 
 def run(case):
     op, *args = case
+    if op == "iso":
+        return suite._iso(*args)
+    if op == "retry":
+        return suite._format_retry(*args)
     if op == "helpers":
         timestamp, sample, seconds, rate = args
         return [capture(suite._iso, timestamp), suite._redact(sample), suite._human_duration(seconds),

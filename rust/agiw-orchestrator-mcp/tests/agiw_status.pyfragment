@@ -1,4 +1,4 @@
-import contextlib, io, json, sys
+import contextlib, hashlib, io, json, os, sys
 from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
 import agiw_status as status
@@ -17,6 +17,18 @@ def run(case):
         return status._unknown(data, now)
     if kind == "summary":
         return status._summary(data, now)
+    if kind == "default_endpoint":
+        with patch.dict(os.environ), patch.dict(sys.modules):
+            if data is None:
+                os.environ.pop("HOME")
+            else:
+                os.environ["HOME"] = data
+            del sys.modules["agiw_status"]
+            import agiw_status as fresh
+            with patch.object(fresh, "_endpoint_port", return_value=44000) as port, \
+                 patch.object(fresh, "_snapshot", return_value=args[0]):
+                result = fresh.summary(endpoint_path=None, now=now)
+                return [result, hashlib.sha256(os.fsencode(port.call_args.args[0])).hexdigest()]
     if kind == "endpoint":
         return status._endpoint_port(data)
     if kind == "read":

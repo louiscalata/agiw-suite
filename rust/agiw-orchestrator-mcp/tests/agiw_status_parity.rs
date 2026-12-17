@@ -206,6 +206,58 @@ fn summaries() {
 }
 
 #[test]
+// agiw_status.py: def _summary(data, now)
+fn integer_ages() {
+    let mut oracle = Oracle::new(ORACLE);
+    let mut mac = row("mac");
+    mac.set("ageSeconds", num(1));
+    let mut pc = row("windows");
+    pc.set("ageSeconds", num(0));
+    for sampled_at in [NOW, NOW - 0.5, NOW - 1.0, NOW + 0.5] {
+        let mut data = document(vec![mac.clone(), pc.clone()]);
+        data.set("sampledAt", Float(sampled_at));
+        compare(
+            &mut oracle,
+            vec![s("summary"), data.clone()],
+            status::summarize(&data, NOW),
+        );
+    }
+    mac.set("observedAt", s("1970-01-01T00:16:39.500000Z"));
+    let data = document(vec![mac, pc]);
+    compare(
+        &mut oracle,
+        vec![s("summary"), data.clone()],
+        status::summarize(&data, NOW),
+    );
+}
+
+#[test]
+// agiw_status.py: def summary(endpoint_path=None, timeout=TIMEOUT, now=None)
+fn default_endpoint_path() {
+    let mut oracle = Oracle::new(ORACLE);
+    for home in [
+        None,
+        Some(oracle.home.as_os_str().to_owned()),
+        Some("".into()),
+    ] {
+        let input = home.as_ref().map_or(Null, |h| s(h.to_str().unwrap()));
+        let data = document(vec![row("mac"), row("windows")]);
+        let mut selected = Null;
+        let result = status::summary_from(None, Some(NOW), home, |path| {
+            selected = Text(agiw_orchestrator_mcp::sha256::hexdigest(
+                path.as_os_str().as_encoded_bytes(),
+            ));
+            Ok(data.clone())
+        });
+        compare(
+            &mut oracle,
+            vec![s("default_endpoint"), input, data],
+            Ok(Array(vec![result, selected])),
+        );
+    }
+}
+
+#[test]
 // agiw_status.py: def _endpoint_port(path)
 fn endpoints() {
     let mut oracle = Oracle::new(ORACLE);

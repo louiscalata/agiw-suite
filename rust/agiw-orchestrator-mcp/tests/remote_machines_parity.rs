@@ -202,6 +202,33 @@ fn identity() {
 
 #[test]
 // remote_machines.py: def load_config(path=None, environ=None)
+fn default_config_path() {
+    let mut oracle = Oracle::new(ORACLE);
+    for home in [
+        None,
+        Some(oracle.home.as_os_str().to_owned()),
+        Some("".into()),
+    ] {
+        let input = home.as_ref().map_or(Null, |h| s(h.to_str().unwrap()));
+        let mut selected = Null;
+        let (config, warning) =
+            remote::load_config_with(None, Some(&HashMap::new()), home, |path| {
+                selected = Text(agiw_orchestrator_mcp::sha256::hexdigest(
+                    path.as_os_str().as_encoded_bytes(),
+                ));
+                Err(std::io::ErrorKind::NotFound.into())
+            });
+        assert_eq!(warning, None);
+        compare(
+            &mut oracle,
+            vec![s("default_config"), input],
+            Ok(Array(vec![config, selected])),
+        );
+    }
+}
+
+#[test]
+// remote_machines.py: def load_config(path=None, environ=None)
 fn files() {
     let mut oracle = Oracle::new(ORACLE);
     let path = oracle.home.join("registry");

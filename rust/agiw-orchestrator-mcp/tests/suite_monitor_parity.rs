@@ -103,6 +103,105 @@ fn helpers() {
 }
 
 #[test]
+// suite_monitor.py: def _iso(now)
+fn timezone_offsets() {
+    let mut oracle = Oracle::new(SOURCE);
+    let (mut rng, count) = corpus(64);
+    let directed = [
+        "+00:60",
+        "-00:60",
+        "+0060",
+        "+00:00:60",
+        "+00:60:60.5",
+        "+23:59:59.999999",
+        "-23:59:59",
+        "+23:60",
+        "-23:60",
+        "+23:59:60",
+        "+24",
+        "-24:00",
+        "+2399",
+        "-25:00:00.000003",
+        "+24::00",
+        "+24:",
+        "+999",
+    ];
+    let generated = (0..count).map(|_| {
+        format!(
+            "{}{:02}:{:02}:{:02}.{:06}",
+            rng.choice(&["+", "-"]),
+            rng.below(100),
+            rng.below(100),
+            rng.below(100),
+            rng.below(1_000_000)
+        )
+    });
+    for zone in directed.into_iter().map(String::from).chain(generated) {
+        let stamp = Text(format!("2025-01-01T00:00{zone}"));
+        check(
+            &mut oracle,
+            vec![s("iso"), stamp.clone()],
+            suite::iso(&stamp).map(Text),
+            "",
+            "",
+        );
+    }
+}
+
+#[test]
+// suite_monitor.py: def _format_retry(rate)
+fn retry_durations() {
+    let mut oracle = Oracle::new(SOURCE);
+    let (mut rng, count) = corpus(64);
+    let directed = [
+        Float(1e40),
+        Float(-1e40),
+        Float(f64::MAX),
+        Float(59.999),
+        Float(86399.999),
+        Float(86400.9),
+        Bool(true),
+        Value::integer(9_007_199_254_745_999),
+        Value::Integer(format!("1{}", "0".repeat(400))),
+        Value::Integer(format!("-1{}", "0".repeat(400))),
+    ];
+    let generated = std::iter::repeat_with(|| f64::from_bits(rng.next_u64()))
+        .filter(|n| n.is_finite())
+        .take(count)
+        .map(Float);
+    for seconds in directed.into_iter().chain(generated) {
+        let rate = Value::object(vec![("limited", Bool(true)), ("retry_after_s", seconds)]);
+        check(
+            &mut oracle,
+            vec![s("retry"), rate.clone()],
+            suite::format_retry(&rate, NOW).map(Text),
+            "",
+            "",
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "AttributeError: 'list' object has no attribute 'get'")]
+// suite_monitor.py: def _format_retry(rate)
+fn retry_requires_mapping() {
+    let mut oracle = Oracle::new(SOURCE);
+    let rate = Array(vec![]);
+    check(
+        &mut oracle,
+        vec![s("retry"), rate.clone()],
+        Err(Exception {
+            class: "AttributeError",
+            message: "'list' object has no attribute 'get'".into(),
+        }),
+        "",
+        "",
+    );
+    drop(oracle);
+    let _ = suite::format_retry(&rate, NOW);
+}
+
+#[test]
 // suite_monitor.py: def cached_suite()
 fn cache_and_fallback() {
     let mut oracle = Oracle::new(SOURCE);
@@ -150,6 +249,70 @@ fn lane(id: &str, reason: Value) -> Value {
             ]),
         ),
     ])
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn collect_tiers(tiers: Vec<Value>, error: Option<Exception>) {
+    let mut oracle = Oracle::new(SOURCE);
+    let mut lanes = vec![];
+    for (i, tier) in tiers.into_iter().enumerate() {
+        let mut item = lane(&format!("custom-{i}"), Null);
+        item.set("tier", tier);
+        lanes.push(item);
+    }
+    let cfg = Value::object(vec![("routes_ledger", s("unused"))]);
+    let case = vec![
+        s("collect"),
+        cfg.clone(),
+        Array(lanes.clone()),
+        Null,
+        Null,
+        Bool(false),
+    ];
+    let expected = oracle.ask(&Array(case));
+    let home = oracle.home.clone();
+    if let Some(e) = error {
+        assert_eq!(expected, Array(vec![capture(Err(e)), s(""), s("")]));
+        drop(oracle);
+    }
+    let empty: suite::Collector = Arc::new(|_, _| Ok((vec![], vec![], vec![])));
+    let result = suite::collect_suite_with(
+        NOW,
+        &cfg,
+        &home,
+        |_, _| Ok(lanes),
+        [empty.clone(), empty],
+        Duration::from_secs(2),
+    );
+    assert_eq!(Array(vec![capture(result), s(""), s("")]), expected);
+}
+
+#[test]
+#[should_panic(expected = "TypeError: '<' not supported between instances of 'int' and 'str'")]
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn incomparable_tiers() {
+    collect_tiers(
+        vec![s("bad"), num(1)],
+        Some(Exception {
+            class: "TypeError",
+            message: "'<' not supported between instances of 'int' and 'str'".into(),
+        }),
+    );
+}
+
+#[test]
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn comparable_tiers() {
+    collect_tiers(vec![s("z"), s("a"), s("a")], None);
+    collect_tiers(vec![num(2), Bool(true), Float(0.5), num(1)], None);
+    collect_tiers(vec![Array(vec![num(2)]), Array(vec![num(1)])], None);
+    collect_tiers(
+        vec![
+            Value::integer(9_007_199_254_740_993),
+            Float(9_007_199_254_740_992.0),
+        ],
+        None,
+    );
 }
 
 #[test]

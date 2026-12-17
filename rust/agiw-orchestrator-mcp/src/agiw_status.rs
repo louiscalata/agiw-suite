@@ -11,7 +11,7 @@ use crate::machine_state::{
 };
 use crate::mem_guard_common::{int_in, number, py_str};
 use crate::python_str::int_from_str;
-use crate::remote_machines::{valid_id, wall_time};
+use crate::remote_machines::{home_dir, valid_id, wall_time};
 use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -526,15 +526,27 @@ pub fn summary_with(
     now: Option<f64>,
     fetch: impl FnOnce(u16, f64) -> Outcome<Value>,
 ) -> Value {
+    summary_from(path, now, std::env::var_os("HOME"), |endpoint| {
+        endpoint_port(endpoint).and_then(|port| fetch(port, timeout))
+    })
+}
+
+// agiw_status.py: def summary(endpoint_path=None, timeout=TIMEOUT, now=None)
+pub fn summary_from(
+    path: Option<&Path>,
+    now: Option<f64>,
+    home: Option<std::ffi::OsString>,
+    read: impl FnOnce(&Path) -> Outcome<Value>,
+) -> Value {
     let default;
     let endpoint = match path {
         Some(path) => path,
         None => {
-            default = PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(ENDPOINT_PATH);
+            default = home_dir(home).join(ENDPOINT_PATH);
             &default
         }
     };
-    let data = endpoint_port(endpoint).and_then(|port| fetch(port, timeout));
+    let data = read(endpoint);
     let now = now.unwrap_or_else(wall_time);
     data.and_then(|data| summarize(&data, now))
         .unwrap_or_else(|e| unknown(e.message, now))
