@@ -1,0 +1,235 @@
+mod fuzz_support;
+mod l15;
+use agiw_orchestrator_mcp::{
+    argparse::Parsed,
+    bundle_nisi as bundle,
+    json::{self, Value as V},
+};
+use fuzz_support::{soup, XorShift64Star};
+use std::{
+    fs,
+    os::unix::fs::{symlink, PermissionsExt},
+    path::Path,
+};
+
+// bundle_nisi.py: def copy_bundle(destination, source=SOURCE)
+fn path_value(path: &Path) -> V {
+    V::string(path.to_str().expect("path"))
+}
+
+// bundle_nisi.py: def main()
+fn run(op: &str, args: &[V]) -> Result<(V, String, String), bundle::Error> {
+    let args: Vec<_> = args
+        .iter()
+        .map(|v| match v {
+            V::String(s) => s.clone(),
+            _ => panic!("argument"),
+        })
+        .collect();
+    let value = match op {
+        "main" => {
+            let Parsed::Exit {
+                code,
+                stdout,
+                stderr,
+            } = bundle::main(&args[1..], Some(&args[0]))
+            else {
+                panic!("exit")
+            };
+            return Ok((V::integer(code.into()), stdout, stderr));
+        }
+        "resource_inputs" => V::Array(
+            bundle::resource_inputs()?
+                .iter()
+                .map(|p| path_value(p))
+                .collect(),
+        ),
+        "_no_symlink_components" => {
+            bundle::no_symlink_components(Path::new(&args[0]))?;
+            V::Null
+        }
+        "verify" => bundle::verify(Path::new(&args[0]))?,
+        "copy_bundle" => {
+            let target = Path::new(&args[0]);
+            let result = bundle::copy_bundle(target, Path::new(&args[1]))?;
+            let mut paths = bundle::resource_inputs()?;
+            paths.sort();
+            let modes = paths
+                .iter()
+                .map(|p| {
+                    let path = target.join(p.strip_prefix(bundle::source()).expect("payload"));
+                    V::integer(
+                        (path.metadata().expect("copied").permissions().mode() & 0o777).into(),
+                    )
+                })
+                .collect();
+            fs::remove_dir_all(target).expect("cleanup");
+            V::Array(vec![result, V::Array(modes)])
+        }
+        _ => panic!("unknown function"),
+    };
+    Ok((value, String::new(), String::new()))
+}
+
+#[test]
+// bundle_nisi.py: def main()
+fn bundle_parity() {
+    let temp = l15::Temp::new();
+    let root = temp.0.canonicalize().expect("root");
+    let valid = bundle::source();
+    let link = root.join("link");
+    symlink(&root, &link).expect("link");
+    let mut cases = vec![];
+    let mut add =
+        |op: &str, args: Vec<V>| cases.push(V::Array(vec![V::string(op), V::Array(args)]));
+    add("resource_inputs", vec![]);
+    for path in [
+        valid.clone(),
+        link.clone(),
+        link.join(""),
+        link.join("."),
+        link.join("child"),
+        root.join("../other"),
+        root.join("absent"),
+    ] {
+        add("_no_symlink_components", vec![path_value(&path)]);
+        add("verify", vec![path_value(&path)]);
+    }
+    for path in [
+        root.join("out"),
+        root.clone(),
+        root.join("absent/out"),
+        link.join("out"),
+        root.join("../out"),
+    ] {
+        add("copy_bundle", vec![path_value(&path), path_value(&valid)]);
+    }
+    for mode in [
+        "tamper",
+        "extra",
+        "extra-dir",
+        "file-link",
+        "dir-link",
+        "missing",
+        "manifest",
+        "manifest-link",
+        "no-manifest",
+    ] {
+        let target = root.join(mode);
+        bundle::copy_bundle(&target, &valid).expect("fixture copy");
+        let file = target.join("package/index.mjs");
+        let manifest = target.join("manifest.json");
+        match mode {
+            "tamper" => fs::write(&file, "changed"),
+            "extra" => fs::write(target.join("unexpected"), ""),
+            "extra-dir" => fs::create_dir(target.join("unexpected")),
+            "file-link" => {
+                fs::remove_file(&file).expect("remove");
+                symlink(valid.join("package/index.mjs"), &file)
+            }
+            "dir-link" => symlink(valid.join("package"), target.join("unexpected")),
+            "missing" => fs::remove_file(&file),
+            "manifest" => fs::write(&manifest, "{}"),
+            "manifest-link" => {
+                fs::remove_file(&manifest).expect("remove");
+                symlink(valid.join("manifest.json"), manifest)
+            }
+            "no-manifest" => fs::remove_file(manifest),
+            _ => unreachable!(),
+        }
+        .expect("mutation");
+        add("verify", vec![path_value(&target)]);
+        add(
+            "copy_bundle",
+            vec![path_value(&root.join("refused")), path_value(&target)],
+        );
+    }
+    for flag in [
+        "--verify",
+        "--help",
+        "--list-inputs",
+        "--destination",
+        "--v",
+        "--unknown",
+    ] {
+        add("main", vec![V::string("80"), V::string(flag)]);
+    }
+    add("main", vec![V::string("80")]);
+    add(
+        "main",
+        vec![
+            V::string("80"),
+            V::string("--destination"),
+            path_value(&root),
+        ],
+    );
+    let copy = root.join("cli-copy");
+    add(
+        "main",
+        vec![
+            V::string("80"),
+            V::string("--destination"),
+            path_value(&copy),
+        ],
+    );
+    let (seed, count) = l15::fuzz();
+    let mut rng = XorShift64Star::new(seed);
+    for _ in 0..count {
+        let columns = (rng.below(120) + 24).to_string();
+        let unknown = format!("--x{}", soup(&mut rng, 3));
+        let flag = *rng.choice(&[
+            "--h",
+            "-h",
+            "--bad",
+            "--verify=false",
+            "--list",
+            "--d",
+            "--",
+            "--v",
+            &unknown,
+        ]);
+        add("main", vec![V::String(columns), V::string(flag)]);
+    }
+    let mut expected = vec![];
+    for case in &cases {
+        let V::Array(fields) = case else {
+            unreachable!()
+        };
+        let [V::String(op), V::Array(args)] = fields.as_slice() else {
+            unreachable!()
+        };
+        let row = match run(op, args) {
+            Ok((result, out, err)) => {
+                vec![result, V::Null, V::Null, V::String(out), V::String(err)]
+            }
+            Err(error) => vec![
+                V::Null,
+                V::string(error.code),
+                V::String(error.message),
+                V::string(""),
+                V::string(""),
+            ],
+        };
+        expected.push(V::Array(row));
+    }
+    bundle::verify(&copy).expect("copied from CLI");
+    fs::remove_dir_all(&copy).expect("cleanup");
+    assert!(!root.join("refused").exists());
+    assert!(!root.read_dir().expect("root").any(|e| e
+        .expect("entry")
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".nisi-stage-")));
+    let output = l15::oracle(
+        include_str!("bundle_nisi.pyfragment"),
+        &json::dumps(&V::Array(cases.clone()), json::DUMPS_COMPACT),
+    );
+    assert_eq!(output.lines().count(), cases.len());
+    for ((case, result), line) in cases.iter().zip(expected).zip(output.lines()) {
+        assert_eq!(
+            json::loads(line, json::LOADS),
+            json::Parsed::Value(result),
+            "{case:?}"
+        );
+    }
+}
