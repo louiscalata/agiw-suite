@@ -4,8 +4,8 @@ mod leaf_oracle;
 mod python_version;
 
 use agiw_orchestrator_mcp::jev_connection::{
-    bundled_helper, check_state, key_status, Association, Credential, CredentialState,
-    HelperOutput, JevConnection, ProbeState,
+    bundled_helper, check_state, default_helper, key_status, Association, Credential,
+    CredentialState, HelperOutput, JevConnection, ProbeState,
 };
 use agiw_orchestrator_mcp::json::{self, Value};
 use fuzz_support::{soup, XorShift64Star};
@@ -499,18 +499,21 @@ fn helper_timeouts_match_python() {
     cases.compare();
 }
 
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    // CPython 3.13, Lib/tempfile.py: def cleanup(self)
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).expect("remove helper fixtures");
+    }
+}
+
 #[test]
 // jev_connection.py: def _helper_command(self, command: str, *, timeout: float = 1.5) -> subprocess.CompletedProcess[bytes] | None
 fn timeout_closes_inherited_pipes_like_python() {
     use std::os::unix::fs::PermissionsExt;
 
     python_version::require_python();
-    struct Scratch(std::path::PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).expect("remove helper fixtures");
-        }
-    }
     let dir = Scratch(agiw_orchestrator_mcp::urandom::mkdtemp("jev-pipes-"));
     let path = dir.0.join("helper");
     let python = leaf_oracle::run(
@@ -651,6 +654,67 @@ fn association_sequences_match_python() {
 // jev_connection.py: def _default_helper() -> Path | None
 fn path_bytes(raw: &[u8]) -> Value {
     Value::Array(raw.iter().map(|&b| Value::integer(b.into())).collect())
+}
+
+#[test]
+// jev_connection.py: def _default_helper() -> Path | None
+fn default_helper_resolves_module_directory() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = Scratch(agiw_orchestrator_mcp::urandom::mkdtemp("jev-bundle-"));
+    let contents = tmp.0.join("Example.app/Contents");
+    let resources = contents.join("Resources");
+    let module = resources.join("jev_connection.py");
+    fs::create_dir_all(&resources).unwrap();
+    fs::write(&module, []).unwrap();
+    fs::create_dir(contents.join("MacOS")).unwrap();
+    fs::write(contents.join("MacOS/JevKeychain"), []).unwrap();
+    let alias = tmp.0.join("alias");
+    symlink("Example.app/Contents/Resources", &alias).unwrap();
+    let checkout = tmp.0.join("checkout");
+    fs::create_dir(&checkout).unwrap();
+    symlink(&module, checkout.join("jev_connection.py")).unwrap();
+    let mut roots = vec![
+        alias,
+        checkout,
+        resources.clone(),
+        resources.join(OsStr::from_bytes(b"missing-\xff/..")),
+        tmp.0.join("Other.app/Contents/Resources"),
+        tmp.0.clone(),
+    ];
+    let (mut rng, count) = corpus();
+    let fixed = roots.len();
+    for _ in 0..count {
+        let base = rng.choice(&roots[..fixed]);
+        roots.push(base.join(format!("missing-{}/..", rng.next_u64())));
+    }
+    let cases: Vec<_> = roots
+        .iter()
+        .map(|p| path_bytes(p.as_os_str().as_bytes()))
+        .collect();
+    let replies = leaf_oracle::run(
+        Command::new(python_version::python())
+            .args([
+                "-IB",
+                "-c",
+                include_str!("jev_connection_default_helper.pyfragment"),
+            ])
+            .arg(checkout::root())
+            .env_clear()
+            .current_dir(&tmp.0),
+        &json::dumps(&Value::Array(cases), json::DUMPS_COMPACT),
+    );
+    assert_eq!(roots.len(), replies.lines().count());
+    for (root, reply) in roots.iter().zip(replies.lines()) {
+        let helper = default_helper(root);
+        assert_eq!(
+            json::Parsed::Value(
+                helper.map_or(Value::Null, |p| path_bytes(p.as_os_str().as_bytes()))
+            ),
+            json::loads(reply, json::LOADS),
+            "{root:?}"
+        );
+    }
 }
 
 #[test]

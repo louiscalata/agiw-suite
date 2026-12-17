@@ -32,14 +32,7 @@ pub fn hostname() -> io::Result<String> {
 
 // peer_link.py: def start(self)
 fn datagram() -> io::Result<UdpSocket> {
-    #[cfg(target_os = "linux")]
-    let kind = SOCK_DGRAM | super::O_CLOEXEC;
-    #[cfg(target_os = "macos")]
-    let kind = SOCK_DGRAM;
-    let udp = UdpSocket::from(crate::at::socket_fd(AF_INET, kind)?);
-    #[cfg(target_os = "macos")]
-    super::replace_descriptor_flags(udp.as_raw_fd(), super::FD_CLOEXEC)?;
-    Ok(udp)
+    crate::at::socket_fd(AF_INET, SOCK_DGRAM).map(UdpSocket::from)
 }
 
 // peer_link.py: def start(self)

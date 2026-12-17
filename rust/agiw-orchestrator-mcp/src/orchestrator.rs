@@ -56,7 +56,7 @@ pub struct Config {
 }
 
 pub struct Orchestrator {
-    checkout: PathBuf,
+    checkout: Box<dyn AsRef<Path> + Send + Sync>,
     pub config: Config,
     github_cache: Mutex<Option<(Instant, Value)>>,
 }
@@ -320,8 +320,16 @@ pub fn tool_error(code: &str) -> Value {
 impl Orchestrator {
     // agiw-suite, agiw/orchestrator_mcp.py: def __init__(self, config: Config)
     pub fn new(root: &Path, config: Config) -> Orchestrator {
+        Self::with_checkout(root.to_path_buf(), config)
+    }
+
+    // agiw-suite, agiw/orchestrator_mcp.py: def __init__(self, config: Config)
+    pub fn with_checkout(
+        root: impl AsRef<Path> + Send + Sync + 'static,
+        config: Config,
+    ) -> Orchestrator {
         Orchestrator {
-            checkout: root.to_path_buf(),
+            checkout: Box::new(root),
             config,
             github_cache: Mutex::new(None),
         }
@@ -392,7 +400,7 @@ impl Orchestrator {
     fn machines(&self) -> Value {
         let mut answer = Vec::new();
         for filename in &self.config.fleet_configs {
-            match fleet::load_workers(&self.checkout, filename) {
+            match fleet::load_workers(self.checkout.as_ref(), filename) {
                 Err(code) => answer.push(Value::object(vec![
                     ("config", Value::String(path_name(filename))),
                     ("error", Value::string(code)),

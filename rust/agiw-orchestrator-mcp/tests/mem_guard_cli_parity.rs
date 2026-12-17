@@ -2,6 +2,7 @@ mod fuzz_support;
 pub mod oracle_io;
 #[path = "oracle_io/stderr.rs"]
 mod oracle_stderr;
+mod outside_checkout;
 mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
@@ -1329,4 +1330,24 @@ fn live_samples_obey_the_cli_contract() {
         assert_eq!(first.get("type"), Some(&Value::string("level")));
         assert_eq!(first.get("from"), Some(&Value::Null));
     }
+}
+
+#[test]
+// mem_guard.py: def main(argv=None, ctx=None)
+fn outside_checkout_matches_python() {
+    outside_checkout::compare(
+        env!("CARGO_BIN_EXE_mem-guard"),
+        || {
+            let mut python = Command::new(oracle_io::python());
+            python.arg("-B").arg(repository().join("mem_guard.py"));
+            python
+        },
+        &[
+            &["--help"],
+            &["status", "--help"],
+            &["no-such-command"],
+            &["resume-overdue"],
+        ],
+        b"",
+    );
 }

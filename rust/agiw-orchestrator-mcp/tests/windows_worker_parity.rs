@@ -6,7 +6,7 @@ use agiw_orchestrator_mcp::json::{self, Value as J};
 use agiw_orchestrator_mcp::windows_worker::{
     self as worker, Analysis, Handler, JobFailure, JobResult, Services, Worker,
 };
-use agiw_orchestrator_mcp::{fleet, fleet_jev, urandom};
+use agiw_orchestrator_mcp::{argparse::Parsed, fleet, fleet_jev, python_str, urandom};
 use std::fs;
 use std::io::{self, Cursor, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -399,20 +399,23 @@ impl worker::Serve for FakeServer {
 }
 
 // windows_worker.py: def main(argv=None)
-fn cli(case: &J) -> J {
+fn cli_args(case: &J) -> Vec<String> {
     let Some(J::Array(args)) = case.get("args") else {
         panic!("args")
     };
-    let args: Vec<_> = args
-        .iter()
+    args.iter()
         .map(|a| match a {
             J::String(s) => s.clone(),
             _ => panic!("string"),
         })
-        .collect();
+        .collect()
+}
+
+// windows_worker.py: def main(argv=None)
+fn cli(case: &J) -> J {
     let (mut out, mut err) = (vec![], vec![]);
     let code = worker::main(
-        &args,
+        &cli_args(case),
         worker::Context {
             root: checkout::root(),
             prog: "worker",
@@ -868,22 +871,82 @@ fn slow_body_and_rejected_drain() {
     compare(&post_cases(&temp.0, false));
 }
 
+const REQUIRED: [&str; 8] = [
+    "--worker-id",
+    ID,
+    "--model",
+    "m",
+    "--model-endpoint",
+    ENDPOINT,
+    "--token-file",
+    "fixture",
+];
+
+#[test]
+// windows_worker.py: def main(argv=None)
+fn receipt_default_preserves_checkout_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp = l18::Temp(urandom::mkdtemp("worker-default-"));
+    let (mut seed, count) = l18::fuzz();
+    let mut cases = Vec::new();
+    for i in 0..count + 3 {
+        let byte = if i < 3 {
+            0xff
+        } else {
+            0x80 | l18::next(&mut seed) as u8
+        };
+        let root = temp.0.join(OsStr::from_bytes(&[b'x', byte]));
+        let args: &[&str] = match i {
+            1 => &["--help"],
+            2 => &[],
+            _ => &REQUIRED,
+        };
+        cases.push(J::object(vec![
+            ("op", J::string("receipt_default")),
+            ("root", J::String(python_str::fsdecode(root.as_os_str()))),
+            (
+                "args",
+                J::Array(args.iter().map(|s| J::string(s)).collect()),
+            ),
+        ]));
+    }
+    for (case, expected) in cases.iter().zip(l18::oracle(SCRIPT, &cases)) {
+        let root = python_str::fsencode(text(case, "root")).unwrap();
+        let parsed =
+            worker::parser(Path::new(&root), "worker").parse_args(&cli_args(case), Some("80"));
+        let (path, code, out, err) = match parsed {
+            Parsed::Namespace(args) => (
+                J::String(args["receipt_dir"].as_str().unwrap().to_owned()),
+                0,
+                String::new(),
+                String::new(),
+            ),
+            Parsed::Exit {
+                code,
+                stdout,
+                stderr,
+            } => (J::Null, code, stdout, stderr),
+        };
+        assert_eq!(
+            J::Array(vec![
+                path,
+                J::integer(code.into()),
+                J::String(out),
+                J::String(err)
+            ]),
+            expected
+        );
+    }
+}
+
 #[test]
 // windows_worker.py: def main(argv=None)
 fn command() {
     let temp = l18::Temp(urandom::mkdtemp("worker-cli-"));
-    let regular = vec![
-        "--worker-id",
-        ID,
-        "--model",
-        "m",
-        "--model-endpoint",
-        ENDPOINT,
-        "--token-file",
-        "fixture",
-        "--receipt-dir",
-        temp.0.to_str().unwrap(),
-    ];
+    let mut regular = REQUIRED.to_vec();
+    regular.extend(["--receipt-dir", temp.0.to_str().unwrap()]);
     let mut cases = vec![];
     for args in [
         vec![],

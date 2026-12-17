@@ -1,4 +1,7 @@
 use super::*;
+use agiw_orchestrator_mcp::python_str::fsdecode;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
 const EMPTY: &str = r#"{"schema_version":1,"runs":[],"items":[]}"#;
@@ -29,10 +32,19 @@ fn identity((dev, ino, len, mtime, ctime): e::Fingerprint) -> Value {
 }
 
 // eci_tuning.py: def _dataset_source(configured)
-fn check_source(oracle: &mut Oracle, name: &str) {
-    let result = e::_dataset_source(name)
-        .map(|(source, id)| Value::Array(vec![s(source.to_str().unwrap()), identity(id)]));
-    oracle.check("_dataset_source", vec![s(name)], result);
+fn check_source(oracle: &mut Oracle, name: impl AsRef<Path>) {
+    let name = name.as_ref();
+    let result = e::_dataset_source(name).map(|(source, id)| {
+        Value::Array(vec![
+            Value::String(fsdecode(source.as_os_str())),
+            identity(id),
+        ])
+    });
+    oracle.check(
+        "_dataset_source",
+        vec![Value::String(fsdecode(name.as_os_str()))],
+        result,
+    );
 }
 
 // eci_tuning.py: def _read_dataset(source, expected)
@@ -153,6 +165,53 @@ fn check_status(oracle: &mut Oracle, data: Option<&Value>, directory: Option<&st
         return;
     }
     panic!("status did not settle");
+}
+
+#[test]
+// eci_tuning.py: def status(data=None)
+fn status_preserves_dataset_directory_bytes() {
+    if std::env::var("AGIW_ECI_TEST_CHILD").as_deref() == Ok("dataset-bytes") {
+        let root = std::env::current_dir().unwrap();
+        save(&root.join("status.json"), &e::status(None, &root).unwrap());
+        return;
+    }
+    let mut oracle = Oracle::new();
+    let home = oracle.home.canonicalize().unwrap();
+    let replacement = home.join("data\u{fffd}");
+    fs::create_dir(&replacement).unwrap();
+    fs::write(replacement.join("dataset.json"), EMPTY).unwrap();
+    let mut rng = rng(12);
+    for i in 0..=cases() {
+        let byte = if i == 0 {
+            0xff
+        } else {
+            0x80 | rng.next_u64() as u8
+        };
+        let raw = home.join(OsStr::from_bytes(&[b'd', b'a', b't', b'a', byte]));
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env_clear()
+                .env("HOME", &oracle.home)
+                .env("TMPDIR", &oracle.home)
+                .env("AGIW_ECI_TUNING_CONFIG", oracle.home.join("policy.json"))
+                .env("AGIW_ECI_TUNING_DATASET_DIR", &raw)
+                .env("AGIW_ECI_TEST_CHILD", "dataset-bytes")
+                .current_dir(&oracle.home)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        assert_eq!(child.0.wait().unwrap().code(), Some(0));
+        let status = parse(&fs::read_to_string(oracle.home.join("status.json")).unwrap());
+        oracle.check(
+            "status",
+            vec![Value::Null, Value::String(fsdecode(raw.as_os_str()))],
+            Ok(status),
+        );
+        check_source(&mut oracle, &raw);
+    }
+    oracle.finish(&[("status", cases() + 1), ("_dataset_source", cases() + 1)]);
 }
 
 #[test]

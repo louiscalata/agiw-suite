@@ -7,7 +7,7 @@ use crate::python_str::{decimal_value, strip};
 use crate::python_sum::integer_float;
 use crate::telemetry_records;
 pub use crate::telemetry_records::integer;
-use agiw_posix_sys::{openat_read, peer_feed::stat_at, O_DIRECTORY, O_NOFOLLOW};
+use agiw_posix_sys::{openat_read, pair_status as sys, O_DIRECTORY, O_NOFOLLOW};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind};
@@ -172,14 +172,12 @@ pub fn open_directory_with(
     parent: Option<&File>,
     before_classify: impl FnOnce(),
 ) -> Result<(Option<File>, &'static str)> {
-    if path.as_os_str().as_encoded_bytes().contains(&0) {
-        return Err(Error {
-            code: "VALUEERROR",
-            message: "open: embedded null character in path".into(),
-        });
-    }
+    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| Error {
+        code: "VALUEERROR",
+        message: "open: embedded null character in path".into(),
+    })?;
     let opened = match parent {
-        Some(fd) => openat_read(fd, path.as_os_str(), true),
+        Some(fd) => sys::open_directory_at(fd, &name),
         None => OpenOptions::new()
             .read(true)
             .custom_flags(O_DIRECTORY | O_NOFOLLOW)
@@ -191,7 +189,7 @@ pub fn open_directory_with(
         Err(e) if e.kind() == ErrorKind::NotADirectory || e.raw_os_error() == Some(ELOOP) => {
             before_classify();
             let link = match parent {
-                Some(fd) => stat_at(fd, path.as_os_str()).is_ok_and(|info| info.symlink),
+                Some(fd) => sys::is_symlink_at(fd, &name),
                 None => path.is_symlink(),
             };
             if link {

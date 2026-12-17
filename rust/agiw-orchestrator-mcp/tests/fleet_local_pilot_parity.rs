@@ -3,13 +3,13 @@ pub mod l18;
 mod recursion;
 use agiw_orchestrator_mcp::{
     argparse::Parsed,
-    fleet::WORKERS,
+    fleet::{ROUTER_CONFIG, WORKERS},
     fleet_local_pilot as p,
     json::{self, Value as V},
     urandom,
 };
 use l18::fuzz_support::{soup, XorShift64Star};
-use std::{collections::HashMap, fs};
+use std::{collections::HashMap, fs, path::Path};
 
 const URL: &str = "http://127.0.0.1:49160/v1/chat/completions";
 
@@ -38,6 +38,67 @@ fn compare(cases: &[V], expected: Vec<V>) {
         }
         assert_eq!(a, &b, "case {i}")
     }
+}
+
+// fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
+fn router_paths(name: &str, read: impl Fn(&Path, Option<&Path>) -> V) {
+    let tmp = l18::Temp(urandom::mkdtemp("pilot-router-"));
+    let default = tmp.0.join(ROUTER_CONFIG);
+    fs::create_dir_all(default.parent().unwrap()).unwrap();
+    let workers = V::Array(WORKERS.iter().rev().map(|w| V::string(w)).collect());
+    let config = V::object(vec![
+        ("schemaVersion", V::integer(1)),
+        ("workers", workers),
+        (
+            "lanes",
+            V::object(vec![("fixture", V::object(vec![("x", V::integer(11))]))]),
+        ),
+    ]);
+    fs::write(&default, json::dumps(&config, json::DUMPS_COMPACT)).unwrap();
+    let override_file = tmp.0.join("override.json");
+    fs::write(&override_file, r#"{"lanes":false}"#).unwrap();
+    let options = [Some(Path::new("")), None, Some(override_file.as_path())];
+    let (seed, n) = l18::fuzz();
+    let mut rng = XorShift64Star::new(seed);
+    let mut cases = Vec::new();
+    let mut expected = Vec::new();
+    for i in 0..6 + n {
+        let index = if i < 6 { i } else { rng.below(6) };
+        let absent = tmp.0.join(format!("absent-{}", rng.next_u64()));
+        let missing = absent.join(ROUTER_CONFIG);
+        let (root, fallback) = if index < 3 {
+            (&tmp.0, &default)
+        } else {
+            (&absent, &missing)
+        };
+        let path = options[index % 3];
+        cases.push(V::Array(vec![
+            V::string("router"),
+            V::string(name),
+            V::string(fallback.to_str().unwrap()),
+            path.map_or(V::Null, |p| V::string(p.to_str().unwrap())),
+        ]));
+        expected.push(read(root, path));
+    }
+    compare(&cases, expected);
+}
+
+#[test]
+// fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
+fn lane_defaults_empty_path_uses_router_config() {
+    router_paths("lane_defaults", |root, path| {
+        result(p::lane_defaults(root, "fixture", path), |v| v)
+    });
+}
+
+#[test]
+// fleet_local_pilot.py: def known_workers(path=None)
+fn known_workers_empty_path_uses_router_config() {
+    router_paths("known_workers", |root, path| {
+        result(p::known_workers(root, path), |workers| {
+            V::Array(workers.into_iter().map(V::String).collect())
+        })
+    });
 }
 
 #[test]

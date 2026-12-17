@@ -70,7 +70,7 @@ pub fn mkdir_at(directory: &File, name: &OsStr) -> io::Result<()> {
 }
 
 // peer_feed.py: def write_presence(doc, share_root, require_mount=None)
-fn opened_file(fd: i32) -> io::Result<File> {
+pub(super) fn opened_file(fd: i32) -> io::Result<File> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -103,11 +103,15 @@ pub struct EntryInfo {
     pub mtime: f64,
 }
 
-#[cfg(target_os = "macos")]
 // peer_feed.py: def _peer_names(directory)
 pub fn stat_at(directory: &File, name: &OsStr) -> io::Result<EntryInfo> {
+    stat_path_at(directory, &component(name)?)
+}
+
+#[cfg(target_os = "macos")]
+// pair_status.py: def _open_directory(path, *, dir_fd=None)
+pub(super) fn stat_path_at(directory: &File, name: &CStr) -> io::Result<EntryInfo> {
     const AT_SYMLINK_NOFOLLOW: i32 = 0x20;
-    let name = component(name)?;
     let mut info = Stat::default();
     status(unsafe {
         fstatat(
@@ -127,12 +131,11 @@ pub fn stat_at(directory: &File, name: &OsStr) -> io::Result<EntryInfo> {
 }
 
 #[cfg(target_os = "linux")]
-// peer_feed.py: def _peer_names(directory)
-pub fn stat_at(directory: &File, name: &OsStr) -> io::Result<EntryInfo> {
+// pair_status.py: def _open_directory(path, *, dir_fd=None)
+pub(super) fn stat_path_at(directory: &File, name: &CStr) -> io::Result<EntryInfo> {
     use std::os::unix::fs::MetadataExt;
     const O_PATH: i32 = 0o10000000;
     let flags = O_PATH | super::O_CLOEXEC | super::O_NOFOLLOW;
-    let name = component(name)?;
     let file =
         opened_file(unsafe { super::ffi::openat(directory.as_raw_fd(), name.as_ptr(), flags) })?;
     let info = file.metadata()?;

@@ -6,7 +6,19 @@ use agiw_orchestrator_mcp::posix_path;
 use agiw_orchestrator_mcp::python_str::{strip, universal_newlines, utf8_decode};
 use agiw_orchestrator_mcp::stdio::run_stdio;
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::LazyLock;
+
+struct Checkout;
+
+impl AsRef<Path> for Checkout {
+    // agiw/orchestrator_mcp.py: def _machines(self)
+    fn as_ref(&self) -> &Path {
+        static ROOT: LazyLock<PathBuf> = LazyLock::new(|| checkout_root(std::env::current_exe()));
+        &ROOT
+    }
+}
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _read_token(path: Path) -> str
 fn read_token(path: &str) -> Result<String, String> {
@@ -26,7 +38,6 @@ fn read_token(path: &str) -> Result<String, String> {
 
 // agiw-suite, agiw/orchestrator_mcp.py: def main(argv: list[str] | None = None) -> int
 fn main() -> ExitCode {
-    let root = checkout_root(std::env::current_exe());
     let home = std::env::var("HOME").expect("HOME is set");
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let columns = std::env::var("COLUMNS").ok();
@@ -83,7 +94,7 @@ fn main() -> ExitCode {
             _ => DEFAULT_REPOS.iter().map(|r| r.to_string()).collect(),
         },
     };
-    let orchestrator = Orchestrator::new(&root, config);
+    let orchestrator = Orchestrator::with_checkout(Checkout, config);
     let allow_origins = match arguments["allow_origins"].as_strings() {
         Some(origins) if !origins.is_empty() => origins,
         _ => vec!["https://chatgpt.com".to_string()],

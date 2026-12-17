@@ -6,6 +6,7 @@ mod at;
 pub mod libproc;
 pub mod listdir;
 pub mod online_code_repair;
+pub mod pair_status;
 mod passwd;
 pub mod peer_feed;
 pub mod peer_socket;

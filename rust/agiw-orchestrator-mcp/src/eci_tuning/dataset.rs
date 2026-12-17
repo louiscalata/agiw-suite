@@ -59,15 +59,16 @@ pub fn _fingerprint(info: &Metadata) -> Fingerprint {
 }
 
 // eci_tuning.py: def _dataset_source(configured)
-pub fn _dataset_source(configured: &str) -> Result<(PathBuf, Fingerprint)> {
-    let directory = expanduser(Path::new(configured))?;
-    if strip(configured).is_empty()
+pub fn _dataset_source(configured: impl AsRef<Path>) -> Result<(PathBuf, Fingerprint)> {
+    let configured = configured.as_ref();
+    let directory = expanduser(configured)?;
+    if configured.to_str().is_some_and(|s| strip(s).is_empty())
         || !directory.is_absolute()
         || directory.components().any(|c| c == Component::ParentDir)
     {
         return Err(Error::validation(INVALID_PATH));
     }
-    if configured.contains('\0') {
+    if configured.as_os_str().as_encoded_bytes().contains(&0) {
         return Err(Error::new(
             "ValueError",
             "lstat: embedded null character in path",
@@ -351,7 +352,7 @@ fn validate(job: Arc<DatasetJob>) {
 }
 
 // eci_tuning.py: def _configured_view(configured)
-pub fn _configured_view(configured: &str) -> View {
+pub fn _configured_view(configured: impl AsRef<Path>) -> View {
     let key = match _dataset_source(configured) {
         Ok(key) => key,
         Err(error) => return (_dataset_failure(&error), BTreeSet::new()),
@@ -453,6 +454,16 @@ pub fn status_from(
     policy: Option<&Path>,
     root: &Path,
 ) -> Result<Value> {
+    status_paths(data, configured.map(Path::new), policy, root)
+}
+
+// eci_tuning.py: def status(data=None)
+fn status_paths(
+    data: Option<&Value>,
+    configured: Option<&Path>,
+    policy: Option<&Path>,
+    root: &Path,
+) -> Result<Value> {
     let (mut result, run_ids) = match (data, configured) {
         (Some(data), _) => view_with_ids(data, "supplied")?,
         (None, Some(directory)) => {
@@ -498,6 +509,5 @@ pub fn status_from(
 // eci_tuning.py: def status(data=None)
 pub fn status(data: Option<&Value>, root: &Path) -> Result<Value> {
     let configured = std::env::var_os("AGIW_ECI_TUNING_DATASET_DIR");
-    let directory = configured.as_deref().map(|p| p.to_string_lossy());
-    status_with(data, directory.as_deref(), None, root)
+    status_paths(data, configured.as_deref().map(Path::new), None, root)
 }

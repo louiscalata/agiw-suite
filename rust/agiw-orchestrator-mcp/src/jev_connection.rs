@@ -106,8 +106,11 @@ pub fn bundled_helper(darwin: bool, module: &Path) -> Option<PathBuf> {
 
 // jev_connection.py: def _default_helper() -> Path | None
 pub fn default_helper(root: &Path) -> Option<PathBuf> {
-    bundled_helper(cfg!(target_os = "macos"), &root.join("jev_connection.py"))
-        .filter(|path| path.is_file())
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let module = crate::machine_state::resolve(&root.join("jev_connection.py")).ok()?;
+    bundled_helper(true, &module).filter(|path| path.is_file())
 }
 
 pub struct HelperOutput {

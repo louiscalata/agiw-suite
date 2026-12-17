@@ -59,6 +59,15 @@ pub fn expanduser(text: &str, home: Option<&str>) -> String {
 
 // CPython 3.13, Lib/posixpath.py: def expanduser(path)
 pub fn try_expanduser(text: &str, home: Option<&str>) -> Result<String, &'static str> {
+    try_expanduser_with(text, home, agiw_posix_sys::passwd_home)
+}
+
+// CPython 3.13, Lib/posixpath.py: def expanduser(path)
+pub fn try_expanduser_with(
+    text: &str,
+    home: Option<&str>,
+    passwd_home: impl FnOnce(Option<&str>) -> Option<std::ffi::OsString>,
+) -> Result<String, &'static str> {
     let Some(rest) = text.strip_prefix('~') else {
         return Ok(text.to_owned());
     };
@@ -70,10 +79,10 @@ pub fn try_expanduser(text: &str, home: Option<&str>) -> Result<String, &'static
         ("", Some(home)) => home.to_owned(),
         _ => {
             let name = (!user.is_empty()).then_some(user);
-            let Some(directory) = agiw_posix_sys::passwd_home(name) else {
+            let Some(directory) = passwd_home(name) else {
                 return Ok(text.to_owned());
             };
-            directory.into_string().expect("UTF-8 home")
+            crate::python_str::fsdecode(&directory)
         }
     };
     expanded.truncate(expanded.trim_end_matches('/').len());

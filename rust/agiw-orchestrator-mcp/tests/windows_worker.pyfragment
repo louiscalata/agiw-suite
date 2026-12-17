@@ -134,7 +134,19 @@ def cli(c):
             code = e.code
     return [code, out.getvalue(), err.getvalue()]
 
+def receipt_default(c):
+    parse = w.argparse.ArgumentParser.parse_args
+    receipt = None
+    def capture(parser, argv):
+        nonlocal receipt
+        receipt = parse(parser, argv).receipt_dir
+        raise SystemExit(0)
+    with patch.object(w.pilot, "PILOT", Path(c["root"]) / "preview-pilot"), \
+         patch.object(w.argparse.ArgumentParser, "parse_args", capture):
+        result = cli(c)
+    return [receipt, *result]
+
 for line in sys.stdin:
     case = json.loads(line)
-    fn = {"basic": basic, "job": job, "http": job, "cli": cli}[case["op"]]
+    fn = {"basic": basic, "job": job, "http": job, "cli": cli, "receipt_default": receipt_default}[case["op"]]
     print(json.dumps(raised(lambda: fn(case))))

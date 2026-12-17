@@ -1,0 +1,15 @@
+import random
+import socket
+import sys
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+rng = random.Random(int(sys.argv[1]))
+cases = [(family, kind) for family in (socket.AF_INET, socket.AF_UNIX)
+         for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM, 0)]
+for family, kind in cases + rng.choices(cases, k=int(sys.argv[2])):
+    try:
+        with socket.socket(family, kind) as sock:
+            result = str(int(sock.get_inheritable()))
+    except OSError as error:
+        result = f"{type(error).__name__.upper()} {error}"
+    print(int(family), int(kind), result)

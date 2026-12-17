@@ -1,5 +1,6 @@
 mod fuzz_support;
 mod oracle_batch;
+mod outside_checkout;
 mod python_version;
 
 use agiw_orchestrator_mcp::json;
@@ -50,7 +51,7 @@ fn run(mut command: Command, root: &Path, input: &str) -> Vec<String> {
 // agiw/orchestrator_mcp.py: def main(argv=None)
 fn python_server() -> Command {
     let mut command = Command::new(oracle_batch::python());
-    let bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); from agiw.orchestrator_mcp import main; raise SystemExit(main())";
+    let bootstrap = include_str!("orchestrator_main.pyfragment");
     command.args([
         "-I",
         "-B",
@@ -497,4 +498,23 @@ fn rust_task_listing_orders_by_signed_mtime_like_python() {
     }
     assert_eq!(answers[0], answers[1]);
     assert!(answers[0][0].contains("before-epoch"), "{:?}", answers[0]);
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def main(argv=None)
+fn outside_checkout_matches_python() {
+    outside_checkout::compare(
+        env!("CARGO_BIN_EXE_agiw-orchestrator"),
+        python_server,
+        &[
+            &["--help"],
+            &["--port", "invalid"],
+            &["--no-auth"],
+            &["--stdio", "--no-auth", "--free-pool-call", "absent.py"],
+            &["--stdio", "--fleet-config", "unused.json", "--free-pool-call", "absent.py"],
+        ],
+        br#"{"jsonrpc":"2.0","id":1,"method":"ping"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{"include_github":false}}}
+"#,
+    );
 }

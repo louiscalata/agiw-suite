@@ -10,6 +10,12 @@ def result(fn, *args):
     except Exception as exc:
         return [type(exc).__name__.upper(),str(exc)]
 
+def router(name, default, path):
+    with patch.object(p, "ROUTER_CONFIG", Path(default)):
+        if name == "lane_defaults":
+            return result(p.lane_defaults, "fixture", path)
+        return result(p.known_workers, path)
+
 def logic(value, program, data, worker, setting, url, major, mode, child, route):
     report = data["report"]
     record = {"status":"ok","verdict":"OK"}
@@ -96,4 +102,4 @@ def slots(url, replies):
 
 for line in sys.stdin:
     name,*args = json.loads(line)
-    print(json.dumps({"criteria":criteria,"stored":stored,"slots":slots,"logic":logic,"probe":probe,"execute":execute}[name](*args)))
+    print(json.dumps({"router":router,"criteria":criteria,"stored":stored,"slots":slots,"logic":logic,"probe":probe,"execute":execute}[name](*args)))

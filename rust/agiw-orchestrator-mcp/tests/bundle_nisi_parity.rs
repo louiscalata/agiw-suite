@@ -242,3 +242,67 @@ fn bundle_parity() {
         );
     }
 }
+
+#[test]
+// bundle_nisi.py: def main() -> int
+fn checkout_matches_module_directory() {
+    let temp = l15::Temp::new();
+    let root = temp.0.canonicalize().unwrap();
+    let module = root.join("bundle_nisi.py");
+    fs::copy(checkout::root().join("bundle_nisi.py"), &module).unwrap();
+    fs::copy(
+        checkout::root().join("pyproject.toml"),
+        root.join("pyproject.toml"),
+    )
+    .unwrap();
+    let expected = l15::oracle(
+        include_str!("bundle_nisi_checkout.pyfragment"),
+        module.to_str().unwrap(),
+    );
+    let nested = root.join("nested");
+    let binary = nested.join("target/release/program");
+    fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    fs::write(&binary, []).unwrap();
+    let link = root.join("program-link");
+    symlink(&binary, &link).unwrap();
+    let check = |project: &str, marker: bool| {
+        fs::write(nested.join("pyproject.toml"), project).unwrap();
+        let other = nested.join("bundle_nisi.py");
+        if marker {
+            fs::write(&other, []).unwrap();
+        } else if other.exists() {
+            fs::remove_file(other).unwrap();
+        }
+        let checkout = agiw_orchestrator_mcp::checkout::checkout_root(Ok(link.clone()));
+        assert_eq!(
+            bundle::source(&checkout),
+            Path::new(&expected),
+            "{project:?} marker={marker}"
+        );
+    };
+    check("[project]\nname = 'other'\n", true);
+    check("[project]\nname = 'agiw'\n", false);
+    check("[tool.other]\nname = 'agiw'\n", true);
+    check(
+        "[project]\nname = 'agiw-other'\n[project.urls]\nname = 'agiw'\n",
+        true,
+    );
+    check("# [project]\n# name = 'agiw'\n", true);
+    check("[project]\nname = 'agiw' junk\n", true);
+    check("[project]\nname = 'agiw'\nname = 'other'\n", true);
+    check("notes = '''\n[project]\nname = 'agiw'\n'''\n", true);
+    check("[project] invalid\nname = 'agiw'\n", true);
+    check("\"project.name\" = 'agiw'\n", true);
+    let (seed, count) = l15::fuzz();
+    let mut rng = XorShift64Star::new(seed);
+    for _ in 0..count {
+        let section = rng.choice(&["project", "project.urls", "tool.agiw"]);
+        let name = rng.choice(&["agiw", "AGIW", "agiw-tool", "elsewhere"]);
+        let quote = rng.choice(&["'", "\""]);
+        let project = format!("[ {section} ]\nname={quote}{name}{quote} # agiw\n");
+        check(
+            &project,
+            (*section != "project" || *name != "agiw") && rng.below(2) == 0,
+        );
+    }
+}

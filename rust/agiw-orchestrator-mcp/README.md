@@ -33,11 +33,11 @@ The orchestrator can also serve web requests over HTTP. It listens on a loopback
 
 ## Checkout root
 
-The checkout root is the directory containing [`pyproject.toml`](../../pyproject.toml). Keep the built programs under that directory.
+The checkout root contains [`bundle_nisi.py`](../../bundle_nisi.py) and a [`pyproject.toml`](../../pyproject.toml) whose `[project]` name is `agiw`.
 
-1. Each compiled program (binary) calls `checkout::checkout_root(std::env::current_exe())` once at startup.
-2. [`checkout_root`](src/checkout.rs) resolves symbolic links in the executable path. It walks up from the executable’s directory to the nearest `pyproject.toml` file. It panics if it finds none.
-3. Library functions that need the checkout take `root: &Path`. They never call `current_exe` or read `CARGO_MANIFEST_DIR`. Only code under `tests/` uses `CARGO_MANIFEST_DIR` to find test inputs.
+1. Both programs can show help outside a checkout. `mem-guard` needs no checkout. After parsing arguments, `agiw-orchestrator` resolves the checkout once, on the first request for a worker default.
+2. [`checkout_root`](src/checkout.rs) resolves symbolic links in the executable path. It walks up from the executable’s directory to the nearest directory matching both markers. It panics if it finds none.
+3. Library functions receive the root from the caller, either as a path or through `AsRef<Path>` for deferred lookup. They never call `current_exe` or read `CARGO_MANIFEST_DIR`. Only code under `tests/` uses `CARGO_MANIFEST_DIR` to find test inputs.
 
 For example, the orchestrator reads worker defaults from `preview-pilot/fleet-workers.json` under the checkout root. The `--root` option selects a separate directory for queued tasks, results and receipts. A receipt records what happened to a task.
 
@@ -106,7 +106,7 @@ A **worker** is a program that runs a job on a machine. A **route** selects wher
 | File under `src/` | What it does | Python source |
 | --- | --- | --- |
 | [`lib.rs`](src/lib.rs) | Exposes the Rust modules and forbids unsafe code. | Rust only |
-| [`checkout.rs`](src/checkout.rs) | Finds the checkout that contains the running program. | Rust helper for [`suite_lanes_frontier.py`](../../suite_lanes_frontier.py) |
+| [`checkout.rs`](src/checkout.rs) | Finds the checkout that contains the running program. | Rust equivalent of the module directory in [`bundle_nisi.py`](../../bundle_nisi.py) |
 | [`main.rs`](src/main.rs) | Starts the orchestrator over standard input and output or HTTP. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py) |
 | [`orchestrator.rs`](src/orchestrator.rs) | Plans and queues tasks, reports status and retrieves results. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py) |
 | [`json_rpc.rs`](src/json_rpc.rs) | Routes JSON requests to tools and builds replies. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py) |
@@ -367,7 +367,7 @@ The `tests` modules check examples. The `verification` modules use Kani, a tool 
 | [`auto_unload::files::file_races`](tests/auto_unload_parity/file_races.rs) | Checks file replacements during automatic unload operations. | [`auto_unload.py`](../../auto_unload.py) |
 | [`checkout::fixture`](tests/checkout/mod.rs) | Finds the checkout for library tests. | Rust test helper |
 | [`mem_guard_main::checkout`](tests/checkout/mod.rs) | Finds the same checkout for memory guard tests. | Rust test helper |
-| [`checkout::tests`](src/checkout.rs) | Checks that the nearest checkout wins. | [`suite_lanes_frontier.py`](../../suite_lanes_frontier.py) |
+| [`checkout::tests`](src/checkout.rs) | Checks that the nearest AGIW checkout wins and a missing checkout panics. | [`bundle_nisi.py`](../../bundle_nisi.py) |
 | [`civil_time::tests`](src/civil_time.rs) | Checks known dates and transitions between days. | `Lib/datetime.py` |
 | [`civil_time::verification`](src/civil_time.rs) | Checks that converted dates stay in range. | `Lib/datetime.py` |
 | [`eci_fast_check::runner::tests`](src/eci_fast_check/runner.rs) | Checks what happens when saving progress fails. | [`eci_fast_check.py`](../../eci_fast_check.py), [`test_eci_fast_check_run_check_golden.py`](../../test_eci_fast_check_run_check_golden.py) |
