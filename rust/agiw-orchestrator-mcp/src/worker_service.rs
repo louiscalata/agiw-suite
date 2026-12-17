@@ -37,12 +37,15 @@ pub fn resolve_tools(
             .cloned()
             .or_else(|| which(name).filter(|s| !s.is_empty()))
     };
-    let home = fsdecode(service.home.as_os_str());
     let node = tool("node").or_else(|| {
+        let home = std::env::var_os("HOME")
+            .or_else(|| agiw_posix_sys::passwd_home(None))
+            .as_deref()
+            .map(fsdecode);
         service
             .fallback_dirs
             .iter()
-            .map(|dir| posix_join(&expanduser(dir, Some(&home)), "node"))
+            .map(|dir| posix_join(&expanduser(dir, home.as_deref()), "node"))
             .find(|p| {
                 let path = Path::new(p);
                 path.is_file() && agiw_posix_sys::access_executable(path)

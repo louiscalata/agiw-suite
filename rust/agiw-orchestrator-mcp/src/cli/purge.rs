@@ -1,5 +1,5 @@
 use super::{
-    class, hold_state_lock, show_paths_in, Args, CliError, Inputs, Output, Result, BEACON_PORT,
+    class, hold_state_lock, show_paths_in, Args, CliError, Inputs, Printer, Result, BEACON_PORT,
     EXIT_FAILED, STATUS_PORT,
 };
 use crate::doctor::uuid_matches;
@@ -177,7 +177,7 @@ pub fn peer_link_answers(state_dir: &Path, port: i64, io: &impl Inputs) -> Resul
 // agiw/cli.py: def cmd_uninstall(args, out, manager, probe=None)
 pub fn cmd_uninstall(
     args: &Args,
-    out: &mut Output,
+    out: &mut impl Printer,
     manager: &mut ServiceManager,
     windows_registry: bool,
     io: &mut impl Inputs,
@@ -188,7 +188,7 @@ pub fn cmd_uninstall(
         out.line(&format!(
             "login service: {}",
             redact(&show_paths_in(step, home), home)
-        ));
+        ))?;
     }
     if !args.flag("purge_keys") || !args.flag("yes") {
         return uninstall(args, out, home, windows_registry, io);
@@ -221,7 +221,7 @@ pub fn cmd_uninstall(
             show_path(lock.path(), home),
             class(e.code),
             redact(&e.message, home)
-        ));
+        ))?;
         return Ok(EXIT_FAILED);
     }
     Ok(code)
@@ -230,13 +230,13 @@ pub fn cmd_uninstall(
 // agiw/cli.py: def _cmd_uninstall(args, out, manager, probe=None)
 fn uninstall(
     args: &Args,
-    out: &mut Output,
+    out: &mut impl Printer,
     home: Option<&str>,
     windows_registry: bool,
     io: &mut impl Inputs,
 ) -> Result<i32> {
     if !args.flag("purge_keys") {
-        out.line("pairing keys kept; `agiw uninstall --purge-keys` lists what would be deleted");
+        out.line("pairing keys kept; `agiw uninstall --purge-keys` lists what would be deleted")?;
         return Ok(0);
     }
     let yes = args.flag("yes");
@@ -246,19 +246,19 @@ fn uninstall(
     let plan = purge_plan_with(&args.state_dir, |path, info| io.is_reparse(path, info))?;
     let verb = if yes { "deleting" } else { "would delete" };
     for path in &plan.delete {
-        out.line(&format!("{verb}: {}", show_path(path, home)));
+        out.line(&format!("{verb}: {}", show_path(path, home)))?;
     }
     if windows_registry {
-        out.line(&format!(r"{verb}: this account's pairing generations under HKCU\Software\AGIW\PeerLink\TrustGenerations"));
+        out.line(&format!(r"{verb}: this account's pairing generations under HKCU\Software\AGIW\PeerLink\TrustGenerations"))?;
     }
     for path in &plan.keep {
         out.line(&format!(
             "left in place (not created by agiw): {}",
             show_path(path, home)
-        ));
+        ))?;
     }
     if !yes {
-        out.line("keys: dry run, no key files were deleted. Add --yes to delete these files. Your other machines keep their side; run `agiw unpair <this machine>` there.");
+        out.line("keys: dry run, no key files were deleted. Add --yes to delete these files. Your other machines keep their side; run `agiw unpair <this machine>` there.")?;
         return Ok(0);
     }
     let mut deleted = 0;
@@ -275,7 +275,7 @@ fn uninstall(
                     show_path(path, home),
                     class(err.code),
                     redact(&err.message, home)
-                ));
+                ))?;
             }
         }
     }
@@ -291,7 +291,7 @@ fn uninstall(
         drop(fs::remove_dir(folder));
     }
     if plan.delete.is_empty() && !windows_registry {
-        out.line("no agiw keys found to delete");
+        out.line("no agiw keys found to delete")?;
         return Ok(0);
     }
     let failures = if failed > 0 {
@@ -299,13 +299,13 @@ fn uninstall(
     } else {
         String::new()
     };
-    out.line(&format!("deleted {deleted} file(s){failures}. Run `agiw unpair <this machine>` on your other machines."));
+    out.line(&format!("deleted {deleted} file(s){failures}. Run `agiw unpair <this machine>` on your other machines."))?;
     if let Some(e) = revoke_error {
         out.line(&format!(
             "revoking the Windows pairing generations failed ({}: {})",
             class(e.code),
             redact(&e.message, home)
-        ));
+        ))?;
         return Ok(EXIT_FAILED);
     }
     Ok(i32::from(failed > 0))

@@ -1,6 +1,7 @@
 pub mod cli_fixture;
 pub mod cli_support;
 
+use agiw_orchestrator_mcp::__main__;
 use agiw_orchestrator_mcp::argparse::{Parsed, Value as Arg};
 use agiw_orchestrator_mcp::cli::{self, Args, Context, Output};
 use agiw_orchestrator_mcp::json::{self, Value as V};
@@ -8,6 +9,7 @@ use agiw_orchestrator_mcp::state_lock::StateLock;
 use cli_fixture::{context, strings, Fixture};
 use cli_support::{fuzz, Oracle};
 use std::fs;
+use std::io::{self, Write};
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
@@ -95,6 +97,42 @@ fn namespace_value(arg: Arg) -> V {
     }
 }
 
+struct Writer {
+    fail_at: usize,
+    events: Vec<V>,
+    text: String,
+}
+
+impl Writer {
+    // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+    fn record(&mut self, event: V) -> io::Result<()> {
+        self.events.push(event);
+        if self.events.len() == self.fail_at {
+            return Err(if self.fail_at == 1 {
+                io::Error::from_raw_os_error(32)
+            } else {
+                io::Error::new(io::ErrorKind::BrokenPipe, "closed")
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Write for Writer {
+    // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let text = std::str::from_utf8(bytes).unwrap();
+        self.record(V::string(text))?;
+        self.text.push_str(text);
+        Ok(bytes.len())
+    }
+
+    // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+    fn flush(&mut self) -> io::Result<()> {
+        self.record(V::Null)
+    }
+}
+
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
 fn invoke(
     mode: &str,
@@ -150,6 +188,21 @@ fn invoke(
             ])
         }),
         "rows" => V::Array(cli::machine_rows(&io.doc, &ctx.now).unwrap()),
+        "writer" => {
+            let V::Integer(index) = &io.doc else {
+                panic!("expected write index")
+            };
+            let mut writer = Writer {
+                fail_at: index.parse().unwrap(),
+                events: Vec::new(),
+                text: String::new(),
+            };
+            let mut err = Vec::new();
+            let code = __main__::main(argv, ctx, io, &mut writer, &mut err);
+            out.stdout = writer.text;
+            out.stderr = String::from_utf8(err).unwrap();
+            V::Array(vec![V::integer(code.into()), V::Array(writer.events)])
+        }
         _ => {
             let _guard =
                 (io.scenario == "busy").then(|| StateLock::enter(&ctx.home.join("state")).unwrap());
@@ -427,6 +480,161 @@ fn control_and_output() {
         );
     }
     oracle.finish();
+}
+
+#[test]
+// agiw/cli.py: def cmd_uninstall(args, out, manager, probe=None)
+fn purge_stdout_order() {
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    let mut args = vec![
+        "--state-dir".into(),
+        oracle.home.join("state").display().to_string(),
+    ];
+    args.extend(words("uninstall --purge-keys --yes"));
+    for fail_at in (1..=36).chain([0]) {
+        compare(
+            &mut oracle,
+            "writer",
+            &args,
+            "mac",
+            "tree",
+            V::integer(fail_at),
+            80,
+        );
+    }
+    oracle.finish();
+}
+
+#[test]
+// agiw/cli.py: def cmd_pair(args, out)
+fn pair_minutes() {
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    let (mut rng, count) = fuzz(0xab104, 128);
+    let cases = [
+        V::Float(90.0),
+        V::integer(90),
+        V::Float(120.0),
+        V::Float(59.999),
+        V::Float(-0.0),
+        V::Float(-0.01),
+        V::Float(-60.0),
+        V::Float(-60.1),
+        V::Float(-f64::from_bits(1)),
+        V::Float(1e22),
+        V::Float(f64::MAX),
+        V::Float(f64::INFINITY),
+        V::Float(f64::NEG_INFINITY),
+        V::Float(f64::NAN),
+        V::integer(-61),
+        V::integer(i128::MIN),
+        V::Integer("9".repeat(80)),
+        V::Bool(true),
+        V::Bool(false),
+    ];
+    for i in 0..cases.len() + count {
+        let seconds = cases.get(i).cloned().unwrap_or_else(|| {
+            if rng.below(2) == 0 {
+                V::integer(rng.next_u64() as i64 as i128)
+            } else {
+                V::Float(f64::from_bits(rng.next_u64()))
+            }
+        });
+        let mut doc = snapshot("peer", false, 0);
+        doc.set("expiresInSeconds", seconds);
+        compare(&mut oracle, "main", &words("pair peer"), "mac", "", doc, 80);
+    }
+    oracle.finish();
+}
+
+#[test]
+#[should_panic(expected = "TypeError: unsupported operand type(s) for //: 'str' and 'int'")]
+// agiw/cli.py: def cmd_pair(args, out)
+fn pair_string_lifetime() {
+    let mut doc = snapshot("peer", false, 0);
+    doc.set("expiresInSeconds", V::string("90"));
+    main_raises(
+        "pair peer",
+        "mac",
+        "",
+        doc,
+        "TypeError",
+        "unsupported operand type(s) for //: 'str' and 'int'",
+        "PIN 000001\n",
+    );
+}
+
+#[test]
+#[should_panic(expected = "KeyError: 'expiresInSeconds'")]
+// agiw/cli.py: def cmd_pair(args, out)
+fn pair_missing_lifetime() {
+    let doc = V::object(vec![
+        ("pin", V::string("000001")),
+        ("peer", V::string("peer")),
+    ]);
+    main_raises(
+        "pair peer",
+        "mac",
+        "",
+        doc,
+        "KeyError",
+        "'expiresInSeconds'",
+        "PIN 000001\n",
+    );
+}
+
+#[test]
+#[should_panic(expected = "ValueError: invalid runner input")]
+// agiw/cli.py: def cmd_service(args, out, manager)
+fn windows_runner_value_error() {
+    main_raises(
+        "service status",
+        "windows",
+        "runner_value",
+        V::Null,
+        "ValueError",
+        "invalid runner input",
+        "",
+    );
+}
+
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+fn main_raises(
+    command: &str,
+    kind: &str,
+    scenario: &str,
+    doc: V,
+    class: &str,
+    message: &str,
+    stdout: &str,
+) {
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    let argv = words(command);
+    let V::Array(reply) = oracle.ask(&V::Array(vec![
+        V::string("raises"),
+        strings(&argv),
+        V::string(kind),
+        V::string(scenario),
+        doc.clone(),
+        V::string("80"),
+    ])) else {
+        panic!("expected CLI reply")
+    };
+    assert_eq!(
+        reply[0],
+        V::Array(vec![V::string(class), V::string(message)])
+    );
+    assert_eq!(reply[1], V::string(stdout));
+    assert_eq!(reply[2], V::string(""));
+    let home = oracle.home.clone();
+    oracle.finish();
+    let ctx = context(&home, kind, "80");
+    let mut fixture = Fixture {
+        home: &home,
+        scenario,
+        doc,
+        calls: Default::default(),
+    };
+    cli::main(&argv, &ctx, &mut fixture);
 }
 
 #[test]

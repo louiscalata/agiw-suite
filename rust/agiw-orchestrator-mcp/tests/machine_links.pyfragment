@@ -25,6 +25,40 @@ def late(args):
     late_errors.append((args.exc_type.__name__.upper(),str(args.exc_value),args.thread.name))
     notified.set()
 
+class Activity:
+    def __init__(self):
+        self.gate = threading.Condition()
+        self.active = self.peak = 0
+        self.calls = []
+
+    def visit(self, item):
+        with self.gate:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+            self.calls.append(item)
+            if len(self.calls) == 4:
+                self.gate.notify_all()
+            self.gate.wait_for(lambda: len(self.calls) >= 4, timeout=5 if len(self.calls) < 3 else 0.1)
+            self.active -= 1
+
+    def summary(self):
+        return self.peak, sorted(self.calls)
+
+def pools(pair):
+    probes, sends = Activity(), Activity()
+    def probe(target, timeout, *, source_address):
+        probes.visit(target[1])
+        return contextlib.nullcontext()
+    def send_range(link, offset, data):
+        sends.visit(link.port)
+    with patch.object(links.socket, "create_connection", probe):
+        health = links.check_health(pair)
+        initial = probes.summary()
+        probes = Activity()
+        report = links.transfer(pair, bytes(range(len(pair.links))), send_range, bulk=False)
+    return [initial, sorted(health.items()), probes.summary(), sends.summary(), sorted(report.health.items()),
+            report.bytes_sent, [dataclasses.astuple(r) for r in report.pending], report.complete]
+
 def evaluate(command, *args):
     global down, fail, mode
     if command == "path":
@@ -42,6 +76,8 @@ def evaluate(command, *args):
     if command == "load":
         return [[dataclasses.astuple(p.source), dataclasses.astuple(p.target), [dataclasses.astuple(l) for l in p.links], sorted(p.blocked)] for _, p in sorted(table.items())]
     pair = table["a","b"]
+    if command == "pools":
+        return pools(dataclasses.replace(pair, links=tuple(links.Link(*item) for item in args[1])))
     if command == "capacity":
         completed = queue.Queue()
         def stall(link, offset, data):

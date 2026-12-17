@@ -59,6 +59,14 @@ impl ServiceIo for Fixture {
                 code: "SUBPROCESSERROR",
                 message: result.stderr,
             }),
+            -997 => Err(ServiceError {
+                code: "VALUEERROR",
+                message: result.stderr,
+            }),
+            -996 => Err(ServiceError {
+                code: "TYPEERROR",
+                message: result.stderr,
+            }),
             _ => Ok(result),
         }
     }

@@ -42,8 +42,8 @@ struct Case<'a> {
 
 impl Case<'_> {
     // agiw/service.py: def __init__(self, kind, serve_args=(), serve_options=(), *, home=None, python=None, runner=None, env=None, uid=None, system_dir=None)
-    fn run(self, oracle: &mut Oracle) {
-        let request = V::Array(vec![
+    fn request(&self) -> V {
+        V::Array(vec![
             V::string(self.kind),
             V::string(self.op),
             strings(&self.args),
@@ -52,9 +52,11 @@ impl Case<'_> {
             V::string(self.domain),
             V::Bool(self.existing),
             V::Array(self.replies.iter().map(response).collect()),
-        ]);
-        let expected = oracle.ask(&request);
-        let home = oracle.home.join("service");
+        ])
+    }
+
+    // agiw/service.py: def __init__(self, kind, serve_args=(), serve_options=(), *, home=None, python=None, runner=None, env=None, uid=None, system_dir=None)
+    fn actual(self, home: std::path::PathBuf) -> V {
         let mut io = Fixture {
             home: home.clone(),
             calls: Vec::new(),
@@ -156,11 +158,46 @@ impl Case<'_> {
             V::string(""),
             V::string(""),
         ]);
-        assert_eq!(actual, expected, "{request:?}");
         if home.exists() {
             std::fs::remove_dir_all(home).expect("cleanup");
         }
+        actual
     }
+
+    // agiw/service.py: def __init__(self, kind, serve_args=(), serve_options=(), *, home=None, python=None, runner=None, env=None, uid=None, system_dir=None)
+    fn run(self, oracle: &mut Oracle) {
+        let request = self.request();
+        let expected = oracle.ask(&request);
+        let actual = self.actual(oracle.home.join("service"));
+        assert_eq!(actual, expected, "{request:?}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "unexpected runner exception TYPEERROR:  failed ")]
+// agiw/service.py: def windows_task(self)
+fn windows_task_unexpected_runner_exception() {
+    let case = Case {
+        kind: "windows",
+        op: "windows_task",
+        replies: vec![completed(-996, "")],
+        existing: false,
+        args: vec![],
+        opts: vec![],
+        user: "account",
+        domain: "test",
+    };
+    let mut oracle = Oracle::new(include_str!("service.pyfragment"));
+    let V::Array(reply) = oracle.ask(&case.request()) else {
+        panic!("expected service result");
+    };
+    assert_eq!(
+        reply[0],
+        V::Array(vec![V::string("TYPEERROR"), V::string(" failed ")])
+    );
+    let home = oracle.home.join("service");
+    oracle.finish();
+    case.actual(home);
 }
 
 #[test]
@@ -259,6 +296,12 @@ fn service_parity() {
             &[(0, SID), (0, "Unknown"), (0, ""), (0, "Queued")],
         ),
         ("windows", "status", &[(0, SID), (0, "Running")]),
+        ("windows", "windows_task", &[(-999, "")]),
+        ("windows", "windows_task", &[(-998, "")]),
+        ("windows", "windows_task", &[(-997, "")]),
+        ("windows", "install", &[(-997, "")]),
+        ("windows", "uninstall", &[(-997, "")]),
+        ("windows", "status", &[(-997, "")]),
         ("windows", "windows_task", &[(0, "S-1-2-3\rtrailing")]),
         ("windows", "windows_task", &[(0, "S-1-2-3\ntrailing")]),
         ("windows", "windows_task", &[(0, "\"x\"oops,S-1-5-21")]),

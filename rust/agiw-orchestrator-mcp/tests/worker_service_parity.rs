@@ -2,12 +2,15 @@ pub mod cli_support;
 mod service_io;
 use agiw_orchestrator_mcp::fleet::WORKERS;
 use agiw_orchestrator_mcp::json::Value as V;
+use agiw_orchestrator_mcp::process::ChildGuard;
 use agiw_orchestrator_mcp::service::{CompletedProcess, ServiceError};
+use agiw_orchestrator_mcp::urandom::mkdtemp;
 use agiw_orchestrator_mcp::worker_service::{self as worker, WorkerService};
 use cli_support::{fuzz, Oracle};
 use service_io::{exception, hex, strings, written, Fixture};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::process::{Command, Stdio};
 
 struct Case<'a> {
     op: &'a str,
@@ -23,6 +26,8 @@ struct Case<'a> {
 impl Case<'_> {
     // agiw/worker_service.py: def main(argv=None)
     fn run(self, oracle: &mut Oracle) {
+        let fallback = self.op.starts_with("fallback");
+        let process_home = std::env::var("HOME").expect("fixture home");
         let input = V::Array(vec![
             V::string(self.op),
             strings(&self.args),
@@ -32,10 +37,12 @@ impl Case<'_> {
             V::integer(self.rc.into()),
             V::Bool(self.load),
             V::integer(self.width as i128),
+            V::string(&process_home),
         ]);
         let expected = oracle.ask(&input);
         let home = oracle.home.join("worker");
         let env = [
+            ("HOME".into(), home.display().to_string()),
             ("AGIW_NODE".into(), self.node.into()),
             ("AGIW_GIT".into(), self.git.into()),
             ("PATH".into(), String::new()),
@@ -45,12 +52,11 @@ impl Case<'_> {
         service.uid = self.uid;
         service.repo_root = home.join("root");
         service.fallback_dirs.clear();
-        if self.op == "fallback" {
+        if fallback {
             service.fallback_dirs.push("~/.local/bin".into());
-            let path = home.join(".local/bin/node");
-            fs::create_dir_all(path.parent().expect("tool dir")).expect("mkdir");
-            fs::write(&path, []).expect("empty tool");
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
+            if self.op == "fallback" {
+                service.home = process_home.into();
+            }
         }
         let mut io = Fixture {
             home: home.clone(),
@@ -67,7 +73,7 @@ impl Case<'_> {
         let actual = (|| -> Result<V, ServiceError> {
             Ok(match self.op {
                 "worker_id" => V::string(worker::worker_id_of(args)?),
-                "render" => {
+                "render" | "fallback_render" => {
                     let (worker, data) = service.render_plist(args)?;
                     V::Array(vec![V::String(worker), hex(&data)])
                 }
@@ -78,7 +84,7 @@ impl Case<'_> {
                 "plist_path" => {
                     V::String(worker::plist_path(&args[0], &home)?.display().to_string())
                 }
-                "resolve" | "fallback" => {
+                "resolve" | "fallback" | "fallback_resolve" => {
                     let (node, git) = worker::resolve_tools(&service, |_| None)?;
                     strings(&[node, git])
                 }
@@ -131,6 +137,30 @@ impl Case<'_> {
 #[test]
 // agiw/worker_service.py: def main(argv=None)
 fn worker_service_parity() {
+    if std::env::var_os("AGIW_WORKER_PARITY_CHILD").is_none() {
+        let home = mkdtemp("agiw-worker-");
+        let path = home.join(".local/bin/node");
+        fs::create_dir_all(path.parent().expect("tool dir")).expect("mkdir");
+        fs::write(&path, []).expect("empty tool");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    std::thread::current().name().expect("test name"),
+                    "--nocapture",
+                ])
+                .env("HOME", &home)
+                .env("AGIW_WORKER_PARITY_CHILD", "1")
+                .stdout(Stdio::null())
+                .spawn()
+                .expect("run with temporary HOME"),
+        );
+        let status = child.0.wait().expect("fixture status");
+        fs::remove_dir_all(home).expect("remove fixture");
+        assert!(status.success());
+        return;
+    }
     let mut oracle = Oracle::new(include_str!("worker_service.pyfragment"));
     let (mut rng, count) = fuzz(0x51748, 192);
     let valid = [
@@ -154,6 +184,8 @@ fn worker_service_parity() {
             vec!["--worker-id=bad".into(), "--token-file".into()],
         ),
         ("fallback", vec![]),
+        ("fallback_resolve", vec![]),
+        ("fallback_render", valid.clone()),
         ("main", vec![]),
         ("main", vec!["--help".into()]),
         ("main", vec!["bad".into()]),
@@ -176,7 +208,11 @@ fn worker_service_parity() {
             Case {
                 op,
                 args: args.clone(),
-                node: if op == "fallback" { "" } else { "/bin/node" },
+                node: if op.starts_with("fallback") {
+                    ""
+                } else {
+                    "/bin/node"
+                },
                 git: "/usr/bin/git",
                 uid,
                 rc,

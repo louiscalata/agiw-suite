@@ -670,6 +670,126 @@ fn splits_retries_and_deadlines() {
     oracle.finish();
 }
 
+#[derive(Default)]
+struct Visits {
+    active: usize,
+    peak: usize,
+    ports: Vec<u16>,
+}
+
+#[derive(Default)]
+struct Activity {
+    visits: Mutex<Visits>,
+    gate: std::sync::Condvar,
+}
+
+impl Activity {
+    // agiw/machine_links.py: def probe(link)
+    fn visit(&self, port: u16) {
+        let mut visits = self.visits.lock().expect("visits");
+        visits.active += 1;
+        visits.peak = visits.peak.max(visits.active);
+        visits.ports.push(port);
+        if visits.ports.len() == 4 {
+            self.gate.notify_all();
+        }
+        let timeout = if visits.ports.len() < 3 {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(100)
+        };
+        let (mut visits, _) = self
+            .gate
+            .wait_timeout_while(visits, timeout, |v| v.ports.len() < 4)
+            .expect("wait for fourth link");
+        visits.active -= 1;
+    }
+
+    // agiw/machine_links.py: def check_health(pair, *, timeout=2.0)
+    fn summary(&self) -> Value {
+        let mut visits = self.visits.lock().expect("visits");
+        visits.ports.sort_unstable();
+        Array(vec![
+            int(visits.peak as i128),
+            Array(visits.ports.iter().map(|&port| int(port.into())).collect()),
+        ])
+    }
+}
+
+impl Sender for Activity {
+    // agiw/machine_links.py: def invoke()
+    fn send_range(&self, link: &Link, _offset: usize, _data: &[u8]) -> Result<(), SendFailure> {
+        self.visit(link.port);
+        Ok(())
+    }
+
+    // agiw/machine_links.py: def finish(outcome)
+    fn late_control_error(&self, _error: Error) {
+        panic!("unexpected control exception");
+    }
+}
+
+// agiw/machine_links.py: def transfer(pair, payload, send_range, *, bulk=True, probe_timeout=2.0, send_timeout=30.0)
+fn pool_limit(oracle: &mut Oracle, path: &Path, mut pair: Pair) {
+    pair.links = pair
+        .links
+        .iter()
+        .cycle()
+        .take(7)
+        .enumerate()
+        .map(|(i, link)| Link {
+            port: 49200 + i as u16,
+            ..link.clone()
+        })
+        .collect();
+    let initial = Activity::default();
+    let health = check_health(&pair, &Float(2.0), &|target, _, _| {
+        initial.visit(target.port());
+        Ok(())
+    })
+    .expect("health");
+    let probes = Activity::default();
+    let sends = Arc::new(Activity::default());
+    let report = transfer(
+        &pair,
+        Some(Arc::from((0..7).collect::<Vec<u8>>())),
+        sends.clone(),
+        &Options {
+            bulk: false,
+            ..Options::default()
+        },
+        &|target, _, _| {
+            probes.visit(target.port());
+            Ok(())
+        },
+    )
+    .expect("transfer");
+    compare(
+        oracle,
+        vec![
+            s("pools"),
+            s(path.to_str().expect("path")),
+            Array(pair.links.iter().map(link).collect()),
+        ],
+        Ok(Array(vec![
+            initial.summary(),
+            states(&health),
+            probes.summary(),
+            sends.summary(),
+            states(&report.health),
+            int(report.bytes_sent as i128),
+            Array(
+                report
+                    .pending
+                    .iter()
+                    .map(|r| Array(vec![int(r.offset as i128), int(r.size as i128)]))
+                    .collect(),
+            ),
+            Bool(report.complete()),
+        ])),
+    );
+}
+
 struct Stalled {
     released: Mutex<bool>,
     signal: std::sync::Condvar,
@@ -704,6 +824,7 @@ fn worker_limit(oracle: &mut Oracle, table: Value) {
         .into_values()
         .next()
         .expect("pair");
+    pool_limit(oracle, &path, pair.clone());
     let (completed, rx) = mpsc::channel();
     let sender = Arc::new(Stalled {
         released: Mutex::new(false),

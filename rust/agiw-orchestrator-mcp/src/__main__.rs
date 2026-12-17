@@ -6,12 +6,8 @@ pub fn main(
     argv: &[String],
     ctx: &Context<'_>,
     io: &mut impl Inputs,
-    mut stdout: impl Write,
-    mut stderr: impl Write,
+    stdout: impl Write,
+    stderr: impl Write,
 ) -> i32 {
-    let result = cli::main(argv, ctx, io);
-    stdout.write_all(result.stdout.as_bytes()).expect("stdout");
-    stdout.flush().expect("flush stdout");
-    stderr.write_all(result.stderr.as_bytes()).expect("stderr");
-    result.code
+    cli::main_with_writers(argv, ctx, io, stdout, stderr)
 }

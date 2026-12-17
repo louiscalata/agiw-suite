@@ -10,11 +10,13 @@ use crate::doctor;
 use crate::json::{self, Value};
 use crate::mem_guard_common::{number, py_str};
 use crate::posix_path::{expanduser, pure};
+use crate::py_int::PyInt;
 use crate::python_str::{isspace, strip};
 use crate::redact::{redact, show_path};
 use crate::service::{ServiceError, ServiceIo, ServiceManager};
 use crate::state_lock::{self, StateLock};
 use std::collections::BTreeMap;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub const EXIT_FAILED: i32 = 1;
@@ -200,22 +202,47 @@ pub struct Output {
     pub stderr: String,
 }
 
-impl Output {
+pub trait Printer {
     // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
-    fn line(&mut self, line: &str) {
-        self.stdout.push_str(line);
-        self.stdout.push('\n');
-    }
+    fn line(&mut self, line: &str) -> Result<()>;
 
     // agiw/cli.py: def cmd_status(args, out)
-    fn json(&mut self, doc: &Value) {
+    fn json(&mut self, doc: &Value) -> Result<()> {
         self.line(&json::dumps(
             doc,
             json::Dumps {
                 sort_keys: true,
                 ..json::DUMPS_INDENT_1
             },
-        ));
+        ))
+    }
+}
+
+impl Printer for Output {
+    // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+    fn line(&mut self, line: &str) -> Result<()> {
+        self.stdout.push_str(line);
+        self.stdout.push('\n');
+        Ok(())
+    }
+}
+
+impl<W: Write> Printer for W {
+    // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+    fn line(&mut self, line: &str) -> Result<()> {
+        self.write_all(line.as_bytes())
+            .and_then(|_| self.write_all(b"\n"))
+            .and_then(|_| self.flush())
+            .map_err(|e| {
+                if e.raw_os_error().is_some() {
+                    return state_lock::Error::io(e, None).into();
+                }
+                let code = match e.kind() {
+                    io::ErrorKind::Other | io::ErrorKind::WriteZero => "OSERROR",
+                    _ => crate::fleet::os_error_code(&e),
+                };
+                CliError::raised(code, e.to_string())
+            })
     }
 }
 
@@ -420,7 +447,38 @@ pub fn cmd_serve(args: &Args, detected: &str, io: &mut impl Inputs) -> Result<i3
 }
 
 // agiw/cli.py: def cmd_pair(args, out)
-pub fn cmd_pair(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result<i32> {
+fn invite_minutes(seconds: &Value) -> String {
+    match seconds {
+        Value::Integer(s) => PyInt::from_digits(s.starts_with('-'), s.trim_start_matches('-'))
+            .divmod(&PyInt::from_i128(60))
+            .0
+            .lexeme(),
+        Value::Bool(_) => "0".into(),
+        Value::Float(s) => {
+            let remainder = s % 60.0;
+            let mut quotient = (s - remainder) / 60.0;
+            if remainder < 0.0 {
+                quotient -= 1.0;
+            }
+            let floor = quotient.floor();
+            let minutes = if quotient == 0.0 {
+                0.0_f64.copysign(*s)
+            } else if quotient - floor > 0.5 {
+                floor + 1.0
+            } else {
+                floor
+            };
+            py_str(Some(&Value::Float(minutes)))
+        }
+        _ => panic!(
+            "TypeError: unsupported operand type(s) for //: '{}' and 'int'",
+            crate::inference_stats::type_name(seconds)
+        ),
+    }
+}
+
+// agiw/cli.py: def cmd_pair(args, out)
+pub fn cmd_pair(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> Result<i32> {
     let doc = args.request(
         io,
         "/control/invite",
@@ -429,20 +487,21 @@ pub fn cmd_pair(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result<i
             Value::string(args.text("name")),
         )])),
     )?;
-    out.line(&format!("PIN {}", py_str(doc.get("pin"))));
-    let minutes = py_str(doc.get("expiresInSeconds"))
-        .parse::<i64>()
-        .expect("invite lifetime")
-        .div_euclid(60);
+    let field = |name: &str| {
+        doc.get(name)
+            .unwrap_or_else(|| panic!("KeyError: '{name}'"))
+    };
+    out.line(&format!("PIN {}", py_str(Some(field("pin")))))?;
+    let peer = py_str(Some(field("peer")));
+    let minutes = invite_minutes(field("expiresInSeconds"));
     out.line(&format!(
-        "On {}, run `agiw accept` and type this PIN within {minutes} minutes.",
-        py_str(doc.get("peer"))
-    ));
+        "On {peer}, run `agiw accept` and type this PIN within {minutes} minutes."
+    ))?;
     Ok(0)
 }
 
 // agiw/cli.py: def cmd_accept(args, out, read_pin)
-pub fn cmd_accept(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result<i32> {
+pub fn cmd_accept(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> Result<i32> {
     let pin = io.read_pin("PIN shown on the other machine: ")?;
     let doc = args.request(
         io,
@@ -452,29 +511,33 @@ pub fn cmd_accept(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result
             ("pin", Value::string(strip(&pin))),
         ])),
     )?;
-    out.line(&format!("paired with {}", py_str(doc.get("peer"))));
+    out.line(&format!("paired with {}", py_str(doc.get("peer"))))?;
     Ok(0)
 }
 
 // agiw/cli.py: def cmd_unpair(args, out)
-pub fn cmd_unpair(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result<i32> {
+pub fn cmd_unpair(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> Result<i32> {
     let name = args.text("name");
     args.request(
         io,
         "/control/unpair",
         Some(Value::object(vec![("peer", Value::string(name))])),
     )?;
-    out.line(&format!("unpaired {name}; on that machine, run `agiw unpair <this machine's name>` for this one too"));
+    out.line(&format!("unpaired {name}; on that machine, run `agiw unpair <this machine's name>` for this one too"))?;
     Ok(0)
 }
 
 // agiw/cli.py: def cmd_restore_identity(args, out)
-pub fn cmd_restore_identity(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result<i32> {
+pub fn cmd_restore_identity(
+    args: &Args,
+    out: &mut impl Printer,
+    io: &mut impl Inputs,
+) -> Result<i32> {
     let _lock = hold_state_lock(io, &args.state_dir, EXIT_TEMPFAIL)?;
     out.line(&format!(
         "this machine keeps node {}; its pairings stay valid",
         io.restore_identity(&args.state_dir)?
-    ));
+    ))?;
     Ok(0)
 }
 
@@ -495,10 +558,10 @@ fn cell(row: &Value, key: &str) -> String {
 }
 
 // agiw/cli.py: def cmd_peers(args, out)
-pub fn cmd_peers(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result<i32> {
+pub fn cmd_peers(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> Result<i32> {
     let doc = args.request(io, "/control/peers", None)?;
     if args.flag("json") {
-        out.json(&doc);
+        out.json(&doc)?;
         return Ok(0);
     }
     let me = doc.get("self").unwrap_or(&Value::Null);
@@ -506,7 +569,7 @@ pub fn cmd_peers(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result<
         "this machine: {} ({})",
         py_str(me.get("name")),
         py_str(me.get("host"))
-    ));
+    ))?;
     let mut rows = vec![["STATE", "NAME", "KIND", "PAIRED", "NOTE"]
         .map(String::from)
         .to_vec()];
@@ -530,20 +593,20 @@ pub fn cmd_peers(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result<
         ]);
     }
     if rows.len() == 1 {
-        out.line("no AGIW machines seen yet (both machines need `agiw serve` on the same LAN, udp/8769 allowed)");
+        out.line("no AGIW machines seen yet (both machines need `agiw serve` on the same LAN, udp/8769 allowed)")?;
     } else {
         for line in table(&rows) {
-            out.line(&line);
+            out.line(&line)?;
         }
     }
     for invite in items(&doc, "invitesShowingPin") {
-        out.line(&format!("showing a PIN for {}", py_str(invite.get("name"))));
+        out.line(&format!("showing a PIN for {}", py_str(invite.get("name"))))?;
     }
     let count = items(&doc, "quarantined").len();
     if count > 0 {
         out.line(&format!(
             "{count} pairing(s) set aside because their keys could have been read; pair again"
-        ));
+        ))?;
     }
     Ok(0)
 }
@@ -551,7 +614,7 @@ pub fn cmd_peers(args: &Args, out: &mut Output, io: &mut impl Inputs) -> Result<
 // agiw/cli.py: def cmd_status(args, out)
 pub fn cmd_status(
     args: &Args,
-    out: &mut Output,
+    out: &mut impl Printer,
     ctx: &Context<'_>,
     io: &mut impl Inputs,
 ) -> Result<i32> {
@@ -580,7 +643,7 @@ pub fn cmd_status(
     )
     .expect("status document");
     if args.flag("json") {
-        out.json(&doc);
+        out.json(&doc)?;
         return Ok(0);
     }
     let mut rows = vec![["MACHINE", "PLATFORM", "STATE", "REASON", "AGE", "MODELS"]
@@ -606,13 +669,13 @@ pub fn cmd_status(
         ]);
     }
     for line in table(&rows) {
-        out.line(&redact(&line, ctx.home.to_str()));
+        out.line(&redact(&line, ctx.home.to_str()))?;
     }
     if !items(&snapshot.expect("readable snapshot"), "peers")
         .iter()
         .any(|p| p.get("paired").is_some_and(Value::truthy))
     {
-        out.line("no paired machines yet: `agiw peers`, then `agiw pair <name>`");
+        out.line("no paired machines yet: `agiw peers`, then `agiw pair <name>`")?;
     }
     Ok(0)
 }
@@ -620,7 +683,7 @@ pub fn cmd_status(
 // agiw/cli.py: def cmd_doctor(args, out, manager)
 pub fn cmd_doctor(
     args: &Args,
-    out: &mut Output,
+    out: &mut impl Printer,
     manager: &ServiceManager,
     ctx: &Context<'_>,
     io: &impl Inputs,
@@ -653,7 +716,7 @@ pub fn cmd_doctor(
         return Err(e);
     }
     for line in lines {
-        out.line(&line);
+        out.line(&line)?;
     }
     Ok(code)
 }
@@ -728,7 +791,7 @@ pub fn make_manager(args: &Args, ctx: &Context<'_>) -> Result<ServiceManager> {
 // agiw/cli.py: def cmd_service(args, out, manager)
 pub fn cmd_service(
     args: &Args,
-    out: &mut Output,
+    out: &mut impl Printer,
     manager: &mut ServiceManager,
     io: &mut impl Inputs,
 ) -> Result<i32> {
@@ -751,7 +814,7 @@ pub fn cmd_service(
             );
             if args.flag("json") {
                 state.set("definition", Value::String(path));
-                out.json(&state);
+                out.json(&state)?;
                 return Ok(0);
             }
             let installed = if state.get("installed").is_some_and(Value::truthy) {
@@ -777,7 +840,7 @@ pub fn cmd_service(
     };
     let home = manager.home.to_str();
     for step in steps {
-        out.line(&redact(&show_paths_in(&step, home), home));
+        out.line(&redact(&show_paths_in(&step, home), home))?;
     }
     Ok(0)
 }
@@ -793,7 +856,12 @@ pub fn show_paths_in(step: &str, home: Option<&str>) -> String {
 }
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
-fn dispatch(args: &Args, ctx: &Context<'_>, out: &mut Output, io: &mut impl Inputs) -> Result<i32> {
+fn dispatch(
+    args: &Args,
+    ctx: &Context<'_>,
+    out: &mut impl Printer,
+    io: &mut impl Inputs,
+) -> Result<i32> {
     if !SUPPORTED_KINDS.contains(&ctx.host_kind()) {
         return Err(CliError::new(
             "agiw supports macOS and Windows only; Linux is not supported. Nothing was changed.",
@@ -828,32 +896,47 @@ fn dispatch(args: &Args, ctx: &Context<'_>, out: &mut Output, io: &mut impl Inpu
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
 pub fn main(argv: &[String], ctx: &Context<'_>, io: &mut impl Inputs) -> Output {
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let code = main_with_writers(argv, ctx, io, &mut stdout, &mut stderr);
+    Output {
+        code,
+        stdout: String::from_utf8(stdout).expect("UTF-8 stdout"),
+        stderr: String::from_utf8(stderr).expect("UTF-8 stderr"),
+    }
+}
+
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+pub(crate) fn main_with_writers(
+    argv: &[String],
+    ctx: &Context<'_>,
+    io: &mut impl Inputs,
+    mut out: impl Write,
+    mut err: impl Write,
+) -> i32 {
     let args = match build_parser().parse_args(argv, ctx.columns) {
         Parsed::Exit {
             code,
             stdout,
             stderr,
         } => {
-            return Output {
-                code: code.into(),
-                stdout,
-                stderr,
-            }
+            out.write_all(stdout.as_bytes()).expect("stdout");
+            out.flush().expect("flush stdout");
+            err.write_all(stderr.as_bytes()).expect("stderr");
+            return code.into();
         }
         Parsed::Namespace(values) => Args::new(values, ctx),
     };
-    let mut out = Output::default();
-    out.code = match dispatch(&args, ctx, &mut out, io) {
+    match dispatch(&args, ctx, &mut out, io) {
         Ok(code) => code,
         Err(e) if e.code == "KEYBOARDINTERRUPT" => 130,
+        Err(e) if e.code == "VALUEERROR" => panic!("ValueError: {}", e.message),
         Err(e) => {
             let message = match e.code {
                 "CLIERROR" | "CONTROLUNREACHABLE" | "SERVICEERROR" => e.message,
                 code => format!("{}: {}", class(code), e.message),
             };
-            out.stderr = format!("agiw: {}\n", redact(&message, ctx.home.to_str()));
+            writeln!(err, "agiw: {}", redact(&message, ctx.home.to_str())).expect("stderr");
             e.exit
         }
-    };
-    out
+    }
 }
