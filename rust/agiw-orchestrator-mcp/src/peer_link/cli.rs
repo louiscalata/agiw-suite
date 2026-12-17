@@ -123,11 +123,14 @@ fn build_parser(defaults: &Defaults) -> ArgumentParser {
             .expect("hostname")
             .into(),
     ));
-    run.add_argument(&["--status-file"], Kind::Store).help =
-        Help::Text("schema-1 status JSON kept fresh by the local monitor".into());
-    run.add_argument(&["--lmstudio"], Kind::Store).help = Help::Text(format!(
+    let file = run.add_argument(&["--status-file"], Kind::Store);
+    file.help = Help::Text("schema-1 status JSON kept fresh by the local monitor".into());
+    file.exclusive_group = Some("source");
+    let studio = run.add_argument(&["--lmstudio"], Kind::Store);
+    studio.help = Help::Text(format!(
         "local LM Studio base URL, e.g. {BASE} (Mac default)"
     ));
+    studio.exclusive_group = Some("source");
     port_option(run, "--beacon-port", BEACON_PORT);
     parser.add_parser("peers", Some("list discovered and paired machines"));
     let invite = parser.add_parser(
@@ -148,101 +151,20 @@ fn build_parser(defaults: &Defaults) -> ArgumentParser {
 }
 
 // peer_link.py: def _build_parser()
-fn usage(parser: &ArgumentParser, columns: i128) -> String {
-    let mut grouped = parser.clone();
-    match parser.prog.as_str() {
-        "peer_link run" => {
-            for action in &mut grouped.actions {
-                match action.dest.as_str() {
-                    "status_file" => {
-                        action.required = true;
-                        action.option_strings[0] = "[--status-file".into();
-                        action.dest = "STATUS_FILE |".into();
-                    }
-                    "lmstudio" => {
-                        action.required = true;
-                        action.dest = "LMSTUDIO]".into();
-                    }
-                    _ => {}
-                }
-            }
-        }
-        "peer_link accept" => {
-            grouped.actions.last_mut().expect("positional").dest = "[peer]".into()
-        }
-        _ => {}
-    }
-    grouped.format_usage(columns)
-}
-
-// peer_link.py: def _build_parser()
 fn error(parser: &ArgumentParser, columns: i128, message: &str) -> Parsed {
     Parsed::Exit {
         code: 2,
         stdout: String::new(),
         stderr: format!(
             "{}{}: error: {message}\n",
-            usage(parser, columns),
+            parser.format_usage(columns),
             parser.prog
         ),
     }
 }
 
 // peer_link.py: def _build_parser()
-fn source_conflict(
-    parser: &ArgumentParser,
-    argv: &[String],
-    columns: Option<&str>,
-) -> Option<Parsed> {
-    let run_at = argv.iter().position(|arg| arg == "run")?;
-    let mut first = None;
-    for (i, arg) in argv.iter().enumerate().skip(run_at + 1) {
-        let (name, attached) = arg
-            .split_once('=')
-            .map_or((arg.as_str(), false), |(head, _)| (head, true));
-        if name.len() < 3 {
-            continue;
-        }
-        let Some(flag) = ["--status-file", "--lmstudio"]
-            .into_iter()
-            .find(|f| f.starts_with(name))
-        else {
-            continue;
-        };
-        let old = *first.get_or_insert(flag);
-        if old == flag {
-            continue;
-        }
-        let end = i + 1 + usize::from(!attached);
-        let prefix = argv.get(..end)?;
-        if let Parsed::Namespace(args) = parser.parse_args(prefix, columns) {
-            first = Some(flag);
-            if args["command"].as_str() == Some("run")
-                && args["lmstudio"].as_str().is_some()
-                && args["status_file"].as_str().is_some()
-            {
-                let run = &parser
-                    .commands
-                    .iter()
-                    .find(|cmd| cmd.name == "run")
-                    .expect("run")
-                    .parser;
-                return Some(error(
-                    run,
-                    terminal_columns(columns),
-                    &format!("argument {flag}: not allowed with argument {old}"),
-                ));
-            }
-        }
-    }
-    None
-}
-
-// peer_link.py: def _build_parser()
 fn parse(parser: &ArgumentParser, argv: &[String], columns: Option<&str>) -> Parsed {
-    if let Some(conflict) = source_conflict(parser, argv, columns) {
-        return conflict;
-    }
     if let [before @ .., command, dash] = argv {
         if command == "accept" && dash == "--" {
             if let parsed @ Parsed::Namespace(_) =
@@ -252,21 +174,7 @@ fn parse(parser: &ArgumentParser, argv: &[String], columns: Option<&str>) -> Par
             }
         }
     }
-    let mut parsed = parser.parse_args(argv, columns);
-    if let Parsed::Exit { stdout, stderr, .. } = &mut parsed {
-        let width = terminal_columns(columns);
-        for cmd in &parser.commands {
-            if matches!(cmd.name.as_str(), "run" | "accept") {
-                let prefix = cmd.parser.format_usage(width);
-                for text in [&mut *stdout, &mut *stderr] {
-                    if text.starts_with(&prefix) {
-                        text.replace_range(..prefix.len(), &usage(&cmd.parser, width));
-                    }
-                }
-            }
-        }
-    }
-    parsed
+    parser.parse_args(argv, columns)
 }
 
 // peer_link.py: def _cmd_run(args, parser)

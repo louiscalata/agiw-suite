@@ -1768,14 +1768,9 @@ pub fn parse_args(
                 }
             }
             let width = argparse::terminal_columns(columns);
-            let mut stdout = p.format_help(width);
-            let limit = p.format_usage(width).len();
-            if let Some(index) = stdout[..limit].find("prompt_path") {
-                stdout.replace_range(index..index + 11, "[prompt_path]");
-            }
             Err(Exit {
                 code,
-                stdout,
+                stdout: p.format_help(width),
                 stderr,
             })
         }
