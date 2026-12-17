@@ -21,7 +21,7 @@ pub fn number(
     let value = match value {
         Value::Null => return Ok(Value::Null),
         Value::String(v) if v.is_empty() => return Ok(Value::Null),
-        Value::String(v) => python_str::float_from_str(v),
+        Value::String(v) => v.as_str().and_then(python_str::float_from_str),
         Value::Integer(_) | Value::Float(_) => fast::values::number(value).ok(),
         _ => None,
     }
@@ -51,7 +51,7 @@ pub fn text(value: &Value, field: &str, required: bool) -> Result<Value> {
 
 // eci_tuning.py: def validate_manifest(manifest)
 pub fn validate_manifest(manifest: &Value) -> Result<()> {
-    if !matches!(get(manifest, "status"), Value::String(status) if STATUSES.contains(&status.as_str()))
+    if !matches!(get(manifest, "status"), Value::String(status) if status.as_str().is_some_and(|s| STATUSES.contains(&s)))
     {
         return Err(Error::validation("invalid manifest status"));
     }
@@ -94,17 +94,16 @@ pub fn comparability(row: &Value, hint: Option<&str>) -> Result<Value> {
         .get("comparability_class")
         .or_else(|| row.get("comparability"));
     let label = match label {
-        Some(v) if !v.truthy() => "unclassified",
-        Some(Value::String(v)) => v.as_str(),
+        Some(v) if !v.truthy() => Some("unclassified"),
         Some(v) => {
             hashable(v)?;
-            ""
+            v.as_str()
         }
-        None => fallback.filter(|v| !v.is_empty()).unwrap_or("unclassified"),
+        None => Some(fallback.filter(|v| !v.is_empty()).unwrap_or("unclassified")),
     };
     let mut label = match label {
-        "epoch_comparable" | "epoch-comparable" => "baseline_protocol",
-        "pipeline-configured" => "pipeline_configured",
+        Some("epoch_comparable" | "epoch-comparable") => Some("baseline_protocol"),
+        Some("pipeline-configured") => Some("pipeline_configured"),
         other => other,
     };
     let mut markers = ["model_id", "model", "scoring", "protocol", "scorer_id"]
@@ -117,21 +116,21 @@ pub fn comparability(row: &Value, hint: Option<&str>) -> Result<Value> {
             .iter()
             .any(|word| marker.contains(word))
     }) {
-        if label == "baseline_protocol" {
+        if label == Some("baseline_protocol") {
             return Err(Error::validation(
                 "lenient scoring cannot be baseline_protocol",
             ));
         }
-        label = "pipeline_configured";
+        label = Some("pipeline_configured");
     }
-    if !CLASSES.contains(&label) {
-        return Err(Error::validation("unknown comparability_class"));
-    }
-    Ok(s(label))
+    label
+        .filter(|name| CLASSES.contains(name))
+        .map(s)
+        .ok_or_else(|| Error::validation("unknown comparability_class"))
 }
 
 // eci_tuning.py: def reject_fast_marker(value)
-fn reject_marker_text(value: &str) -> Result<()> {
+fn reject_marker_text(value: &json::PyStr) -> Result<()> {
     let value = value.to_lowercase();
     if value.contains(fast::PROTOCOL) || value.contains("agiw_fast_check") {
         return Err(Error::validation(
@@ -150,7 +149,7 @@ pub fn reject_fast_marker(value: &Value) -> Result<()> {
 }
 
 // eci_tuning.py: def eci_protocol(row)
-fn protocol_alias(row: &Value) -> Result<Option<&str>> {
+fn protocol_alias(row: &Value) -> Result<Option<&json::PyStr>> {
     if !matches!(row, Value::Object(_)) {
         return Err(Error::validation("ECI row must be an object"));
     }
@@ -164,7 +163,7 @@ fn protocol_alias(row: &Value) -> Result<Option<&str>> {
                 reject_marker_text(value)?;
                 if key != "kind" && !value.is_empty() {
                     conflict = protocol.is_some_and(|previous| previous != value);
-                    protocol = Some(value.as_str());
+                    protocol = Some(value);
                 }
             }
             _ => return Err(Error::validation(format!("{key} must be text"))),
@@ -187,7 +186,8 @@ pub fn validate_eci_provenance(
     inherited_protocol: Option<&str>,
     dedicated_fast_checks: bool,
 ) -> Result<()> {
-    let mut stack = vec![(None, value, inherited_protocol, dedicated_fast_checks)];
+    let inherited = inherited_protocol.map(json::PyStr::from);
+    let mut stack = vec![(None, value, inherited.as_ref(), dedicated_fast_checks)];
     while let Some((key, value, inherited, dedicated)) = stack.pop() {
         if let Some(key) = key {
             reject_marker_text(key)?;
@@ -212,12 +212,7 @@ pub fn validate_eci_provenance(
                     && value.contains_key("runs")
                     && value.contains_key("items");
                 for (name, child) in entries.iter().rev() {
-                    stack.push((
-                        Some(name.as_str()),
-                        child,
-                        protocol.or(inherited),
-                        collection,
-                    ));
+                    stack.push((Some(name), child, protocol.or(inherited), collection));
                 }
             }
             Value::Array(values) => {
@@ -250,7 +245,7 @@ fn settings(row: &Value) -> Result<Value> {
     );
     let scorer = get(&settings, "scorer_id");
     if scorer != &Value::Null
-        && !matches!(scorer, Value::String(v) if SCORERS.contains(&v.as_str()))
+        && !matches!(scorer, Value::String(v) if v.as_str().is_some_and(|s| SCORERS.contains(&s)))
     {
         return Err(Error::validation("unknown scorer_id"));
     }
@@ -322,7 +317,7 @@ fn interval(row: &Value, run: &mut Value) -> Result<()> {
         }
     }
     if get(run, "partial").truthy()
-        || matches!(get(run,"source_status"), Value::String(v) if matches!(v.as_str(), "FAILED" | "PARTIAL" | "NOT_RUN" | "NOT_COMPUTED"))
+        || matches!(get(run,"source_status"), Value::String(v) if matches!(v.as_str(), Some("FAILED") | Some("PARTIAL") | Some("NOT_RUN") | Some("NOT_COMPUTED")))
     {
         return Err(Error::validation(
             "failed, partial or pending source cannot admit computed ECI",
@@ -360,16 +355,15 @@ fn components(row: &Value, run: &Value) -> Result<Value> {
     let settings = at(run, "settings");
     let status = get(row, "status");
     let partial = at(run, "partial").truthy();
-    let failed =
-        matches!(status, Value::String(v) if matches!(v.as_str(), "FAILED"|"NOT_RUN"|"PARTIAL"));
+    let failed = matches!(status, Value::String(v) if matches!(v.as_str(), Some("FAILED")|Some("NOT_RUN")|Some("PARTIAL")));
     let benchmark = match at(run, "benchmark") {
-        Value::String(name) if at(run, "aggregate_score") != &Value::Null => Some(name.as_str()),
+        Value::String(name) if at(run, "aggregate_score") != &Value::Null => Some(name),
         _ => None,
     };
     let names: BTreeSet<_> = maps
         .into_iter()
         .flat_map(pairs)
-        .map(|(name, _)| name.as_str())
+        .map(|(name, _)| name)
         .chain(benchmark)
         .collect();
     let mut entries = Vec::with_capacity(names.len());
@@ -381,7 +375,7 @@ fn components(row: &Value, run: &Value) -> Result<Value> {
         }
         let scorer = get(component, "scorer_id");
         if scorer != &Value::Null
-            && !matches!(scorer, Value::String(v) if SCORERS.contains(&v.as_str()))
+            && !matches!(scorer, Value::String(v) if v.as_str().is_some_and(|s| SCORERS.contains(&s)))
         {
             return Err(Error::validation("unknown component scorer_id"));
         }
@@ -460,6 +454,15 @@ fn components(row: &Value, run: &Value) -> Result<Value> {
 
 // eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
 pub fn normalize_run(row: &Value, hint: Option<&str>, run_id: Option<&str>) -> Result<Value> {
+    normalize_run_with_id(row, hint, run_id.map(json::PyStr::from))
+}
+
+// eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
+pub(super) fn normalize_run_with_id(
+    row: &Value,
+    hint: Option<&str>,
+    run_id: Option<json::PyStr>,
+) -> Result<Value> {
     if !matches!(row, Value::Object(_)) {
         return Err(Error::validation("run must be an object"));
     }
@@ -480,7 +483,12 @@ pub fn normalize_run(row: &Value, hint: Option<&str>, run_id: Option<&str>) -> R
     let source = get(row, "status");
     hashable(source)?;
     let status = match source {
-        Value::String(v) if matches!(v.as_str(), "OK" | "PARTIAL" | "ECI_NOT_COMPUTED") => {
+        Value::String(v)
+            if matches!(
+                v.as_str(),
+                Some("OK") | Some("PARTIAL") | Some("ECI_NOT_COMPUTED")
+            ) =>
+        {
             s("NOT_COMPUTED")
         }
         v if !v.truthy() => s("NOT_COMPUTED"),
@@ -516,7 +524,8 @@ pub fn normalize_run(row: &Value, hint: Option<&str>, run_id: Option<&str>) -> R
             Some(1.0),
         )?,
     );
-    if !matches!(at(&run,"status"), Value::String(v) if STATUSES.contains(&v.as_str())) {
+    if !matches!(at(&run,"status"), Value::String(v) if v.as_str().is_some_and(|s| STATUSES.contains(&s)))
+    {
         return Err(Error::validation("unknown run status"));
     }
     for key in IDENTITY.into_iter().chain(COMPARISON_IDS) {
@@ -634,7 +643,10 @@ pub fn normalize_item(row: &Value) -> Result<Value> {
     for key in ["benchmark", "item_id", "scorer_id"] {
         item.set(key, text(get(row, key), key, true)?);
     }
-    if !SCORERS.contains(&fast::values::text(at(&item, "scorer_id"))) {
+    if !at(&item, "scorer_id")
+        .as_str()
+        .is_some_and(|id| SCORERS.contains(&id))
+    {
         return Err(Error::validation("unknown scorer_id"));
     }
     for key in ["gold", "parsed_answer", "finish_reason"] {

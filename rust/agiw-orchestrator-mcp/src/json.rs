@@ -1,4 +1,6 @@
 pub mod text;
+pub use text::PyStr;
+use text::Text;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -6,9 +8,9 @@ pub enum Value {
     Bool(bool),
     Integer(String),
     Float(f64),
-    String(String),
+    String(PyStr),
     Array(Vec<Value>),
-    Object(Vec<(String, Value)>),
+    Object(Vec<(PyStr, Value)>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +104,10 @@ impl Value {
     }
 
     // CPython 3.13, Objects/dictobject.c: PyObject *dict_get(PyDictObject *self, PyObject *key, PyObject *default_value)
-    pub fn get(&self, key: &str) -> Option<&Value> {
+    pub fn get<K: ?Sized>(&self, key: &K) -> Option<&Value>
+    where
+        PyStr: PartialEq<K>,
+    {
         match self {
             Value::Object(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
@@ -110,29 +115,41 @@ impl Value {
     }
 
     // CPython 3.13, Objects/dictobject.c: int PyDict_Contains(PyObject *op, PyObject *key)
-    pub fn contains_key(&self, key: &str) -> bool {
+    pub fn contains_key<K: ?Sized>(&self, key: &K) -> bool
+    where
+        PyStr: PartialEq<K>,
+    {
         self.get(key).is_some()
     }
 
     // CPython 3.13, Objects/dictobject.c: int PyDict_SetItem(PyObject *op, PyObject *key, PyObject *value)
-    pub fn set(&mut self, key: &str, value: Value) {
+    pub fn set(&mut self, key: impl Into<PyStr>, value: Value) {
+        let key = key.into();
         match self {
-            Value::Object(pairs) => match pairs.iter_mut().find(|(k, _)| k == key) {
+            Value::Object(pairs) => match pairs.iter_mut().find(|(k, _)| *k == key) {
                 Some(slot) => slot.1 = value,
-                None => pairs.push((key.to_string(), value)),
+                None => pairs.push((key, value)),
             },
             _ => panic!("PyDict_SetItem on a non-object"),
         }
     }
 
     // CPython 3.13, Objects/unicodeobject.c: PyObject *PyUnicode_FromString(const char *u)
-    pub fn string(text: &str) -> Value {
-        Value::String(text::from_utf8(text).into_owned())
+    pub fn string(text: impl Into<PyStr>) -> Value {
+        Value::String(text.into())
     }
 
     // CPython 3.13, Objects/unicodeobject.c: PyUnicode_FromObject(obj)
-    pub fn unicode(text: &str) -> Value {
-        Value::String(text.to_owned())
+    pub fn as_pystr(&self) -> Option<&PyStr> {
+        match self {
+            Value::String(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    // CPython 3.13, Objects/unicodeobject.c: PyUnicode_AsUTF8AndSize(unicode, size)
+    pub fn as_str(&self) -> Option<&str> {
+        self.as_pystr()?.as_str()
     }
 
     // CPython 3.13, Objects/longobject.c: PyObject *PyLong_FromLongLong(long long ival)
@@ -144,23 +161,27 @@ impl Value {
     pub fn object(pairs: Vec<(&str, Value)>) -> Value {
         let mut answer = Value::Object(Vec::new());
         for (key, value) in pairs {
-            answer.set(&text::from_utf8(key), value);
+            answer.set(key, value);
         }
         answer
     }
 }
 
 struct Scanner<'a> {
-    chars: &'a [char],
+    chars: &'a [u32],
     index: usize,
     grammar: Grammar,
     parse_constant: bool,
-    encoded: bool,
     refusal: &'static str,
     reason: &'static str,
 }
 
 impl Scanner<'_> {
+    // CPython 3.13, Lib/json/decoder.py: def py_scanstring(s, end, strict=True, ...)
+    fn at(&self, index: usize) -> Option<char> {
+        char::from_u32(*self.chars.get(index)?)
+    }
+
     // CPython 3.13, Lib/json/decoder.py: def __init__(self, msg, doc, pos)
     fn invalid<T>(&mut self, reason: &'static str, position: usize) -> Option<T> {
         self.reason = reason;
@@ -171,7 +192,7 @@ impl Scanner<'_> {
     // CPython 3.13, Lib/json/decoder.py: WHITESPACE = re.compile(r'[ \t\n\r]*', FLAGS)
     fn skip_whitespace(&mut self) {
         while self.index < self.chars.len()
-            && matches!(self.chars[self.index], ' ' | '\t' | '\n' | '\r')
+            && matches!(self.at(self.index), Some(' ' | '\t' | '\n' | '\r'))
         {
             self.index += 1;
         }
@@ -179,9 +200,13 @@ impl Scanner<'_> {
 
     // CPython 3.13, Modules/_json.c: static int _match_literal(...) as used by scan_once_unicode
     fn literal(&mut self, word: &str) -> bool {
-        let wanted: Vec<char> = word.chars().collect();
-        let end = self.index + wanted.len();
-        if end <= self.chars.len() && self.chars[self.index..end] == wanted[..] {
+        let end = self.index + word.len();
+        if end <= self.chars.len()
+            && self.chars[self.index..end]
+                .iter()
+                .copied()
+                .eq(word.chars().map(u32::from))
+        {
             self.index = end;
             return true;
         }
@@ -190,7 +215,7 @@ impl Scanner<'_> {
 
     // CPython 3.13, Modules/_json.c: static PyObject *scan_once_unicode(PyScannerObject *s, PyObject *memo, PyObject *pystr, Py_ssize_t idx, Py_ssize_t *next_idx_ptr)
     fn value(&mut self, depth: usize) -> Option<Value> {
-        let current = *self.chars.get(self.index)?;
+        let current = self.at(self.index)?;
         let constants = self.grammar.constants || self.parse_constant;
         match current {
             '"' => {
@@ -234,16 +259,15 @@ impl Scanner<'_> {
     // CPython 3.13, Modules/_json.c: static PyObject *_match_number_unicode(PyScannerObject *s, PyObject *pystr, Py_ssize_t start, Py_ssize_t *next_idx_ptr)
     fn number(&mut self) -> Option<Value> {
         let start = self.index;
-        let digit =
-            |scanner: &Self, at: usize| scanner.chars.get(at).is_some_and(char::is_ascii_digit);
-        if self.chars[self.index] == '-' {
+        let digit = |scanner: &Self, at: usize| scanner.at(at).is_some_and(|c| c.is_ascii_digit());
+        if self.at(self.index) == Some('-') {
             self.index += 1;
         }
         if !digit(self, self.index) {
             self.index = start;
             return None;
         }
-        if self.chars[self.index] == '0' {
+        if self.at(self.index) == Some('0') {
             self.index += 1;
         } else {
             while digit(self, self.index) {
@@ -251,16 +275,16 @@ impl Scanner<'_> {
             }
         }
         let mut float = false;
-        if self.chars.get(self.index) == Some(&'.') && digit(self, self.index + 1) {
+        if self.at(self.index) == Some('.') && digit(self, self.index + 1) {
             float = true;
             self.index += 1;
             while digit(self, self.index) {
                 self.index += 1;
             }
         }
-        if matches!(self.chars.get(self.index), Some('e' | 'E')) {
+        if matches!(self.at(self.index), Some('e' | 'E')) {
             let mut cursor = self.index + 1;
-            if matches!(self.chars.get(cursor), Some('+' | '-')) {
+            if matches!(self.at(cursor), Some('+' | '-')) {
                 cursor += 1;
             }
             if digit(self, cursor) {
@@ -271,7 +295,10 @@ impl Scanner<'_> {
                 }
             }
         }
-        let lexeme: String = self.chars[start..self.index].iter().collect();
+        let lexeme: String = self.chars[start..self.index]
+            .iter()
+            .map(|&c| char::from_u32(c).expect("numeric character"))
+            .collect();
         if float {
             return Some(Value::Float(
                 lexeme
@@ -290,19 +317,26 @@ impl Scanner<'_> {
         Some(Value::Integer(lexeme))
     }
 
-    // CPython 3.13, Modules/_json.c: static PyObject *scanstring_unicode(PyObject *pystr, Py_ssize_t end, int strict, Py_ssize_t *next_end_ptr)
-    fn string(&mut self) -> Option<String> {
+    // CPython 3.13, Lib/json/decoder.py: def py_scanstring(s, end, strict=True, ...)
+    fn string(&mut self) -> Option<PyStr> {
         let start = self.index - 1;
-        let mut answer = String::new();
+        let mut answer = PyStr::new();
         loop {
-            let Some(&current) = self.chars.get(self.index) else {
+            let Some(&code) = self.chars.get(self.index) else {
                 return self.invalid("Unterminated string starting at", start);
             };
             self.index += 1;
+            let Some(current) = char::from_u32(code) else {
+                answer.push_codepoint(code);
+                continue;
+            };
             match current {
                 '"' => return Some(answer),
                 '\\' => {
-                    let Some(&escape) = self.chars.get(self.index) else {
+                    let Some(escape) = self.at(self.index) else {
+                        if self.index < self.chars.len() {
+                            return self.invalid(r"Invalid \escape", self.index - 1);
+                        }
                         return self.invalid("Unterminated string starting at", start);
                     };
                     self.index += 1;
@@ -316,7 +350,7 @@ impl Scanner<'_> {
                         'r' => answer.push('\r'),
                         't' => answer.push('\t'),
                         'u' => match self.unicode_escape() {
-                            Some(code) => text::push(&mut answer, code),
+                            Some(code) => answer.push_codepoint(code),
                             None => return self.invalid(r"Invalid \uXXXX escape", self.index - 1),
                         },
                         _ => return self.invalid(r"Invalid \escape", self.index - 2),
@@ -325,15 +359,7 @@ impl Scanner<'_> {
                 c if (c as u32) < 0x20 => {
                     return self.invalid("Invalid control character at", self.index - 1)
                 }
-                c => {
-                    let code = if self.encoded {
-                        text::unquote(c, self.chars.get(self.index).copied())
-                    } else {
-                        None
-                    };
-                    self.index += usize::from(code.is_some());
-                    text::push(&mut answer, code.unwrap_or_else(|| c.into()));
-                }
+                c => answer.push(c),
             }
         }
     }
@@ -346,18 +372,18 @@ impl Scanner<'_> {
         }
         let mut code = 0u32;
         for c in &self.chars[self.index..end] {
-            code = code * 16 + c.to_digit(16)?;
+            code = code * 16 + char::from_u32(*c)?.to_digit(16)?;
         }
         self.index = end;
         Some(code)
     }
 
-    // CPython 3.13, Modules/_json.c: static PyObject *scanstring_unicode(...) surrogate pair branch
+    // CPython 3.13, Lib/json/decoder.py: def py_scanstring(s, end, strict=True, ...)
     fn unicode_escape(&mut self) -> Option<u32> {
         let first = self.hex4()?;
         if (0xD800..0xDC00).contains(&first)
-            && self.chars.get(self.index) == Some(&'\\')
-            && self.chars.get(self.index + 1) == Some(&'u')
+            && self.at(self.index) == Some('\\')
+            && self.at(self.index + 1) == Some('u')
         {
             let saved = self.index;
             self.index += 2;
@@ -373,15 +399,15 @@ impl Scanner<'_> {
 
     // CPython 3.13, Modules/_json.c: static PyObject *_parse_object_unicode(PyScannerObject *s, PyObject *memo, PyObject *pystr, Py_ssize_t idx, Py_ssize_t *next_idx_ptr)
     fn object(&mut self, depth: usize) -> Option<Value> {
-        let mut pairs: Vec<(String, Value)> = Vec::new();
+        let mut pairs: Vec<(PyStr, Value)> = Vec::new();
         let mut count = 0usize;
         self.skip_whitespace();
-        if self.chars.get(self.index) == Some(&'}') {
+        if self.at(self.index) == Some('}') {
             self.index += 1;
             return Some(Value::Object(pairs));
         }
         loop {
-            if self.chars.get(self.index) != Some(&'"') {
+            if self.at(self.index) != Some('"') {
                 return self.invalid(
                     "Expecting property name enclosed in double quotes",
                     self.index,
@@ -390,7 +416,7 @@ impl Scanner<'_> {
             self.index += 1;
             let key = self.string()?;
             self.skip_whitespace();
-            if self.chars.get(self.index) != Some(&':') {
+            if self.at(self.index) != Some(':') {
                 return self.invalid("Expecting ':' delimiter", self.index);
             }
             self.index += 1;
@@ -402,7 +428,7 @@ impl Scanner<'_> {
                 None => pairs.push((key, item)),
             }
             self.skip_whitespace();
-            match self.chars.get(self.index) {
+            match self.at(self.index) {
                 Some('}') => {
                     self.index += 1;
                     break;
@@ -411,7 +437,7 @@ impl Scanner<'_> {
                     let comma = self.index;
                     self.index += 1;
                     self.skip_whitespace();
-                    if self.chars.get(self.index) == Some(&'}') {
+                    if self.at(self.index) == Some('}') {
                         return self.invalid("Illegal trailing comma before end of object", comma);
                     }
                 }
@@ -429,14 +455,14 @@ impl Scanner<'_> {
     fn array(&mut self, depth: usize) -> Option<Value> {
         let mut items = Vec::new();
         self.skip_whitespace();
-        if self.chars.get(self.index) == Some(&']') {
+        if self.at(self.index) == Some(']') {
             self.index += 1;
             return Some(Value::Array(items));
         }
         loop {
             items.push(self.value(depth)?);
             self.skip_whitespace();
-            match self.chars.get(self.index) {
+            match self.at(self.index) {
                 Some(']') => {
                     self.index += 1;
                     return Some(Value::Array(items));
@@ -445,7 +471,7 @@ impl Scanner<'_> {
                     let comma = self.index;
                     self.index += 1;
                     self.skip_whitespace();
-                    if self.chars.get(self.index) == Some(&']') {
+                    if self.at(self.index) == Some(']') {
                         return self.invalid("Illegal trailing comma before end of array", comma);
                     }
                 }
@@ -456,7 +482,7 @@ impl Scanner<'_> {
 }
 
 // CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
-pub fn loads(text: &str, grammar: Grammar) -> Parsed {
+pub fn loads(text: &(impl Text + ?Sized), grammar: Grammar) -> Parsed {
     parsed(decode(text, grammar))
 }
 
@@ -471,13 +497,8 @@ pub(crate) fn parsed(result: Result<Value, &'static str>) -> Parsed {
 }
 
 // CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
-pub(crate) fn decode(text: &str, grammar: Grammar) -> Result<Value, &'static str> {
-    decode_at(text, grammar).map_err(|(code, _, _)| code)
-}
-
-// CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
-pub(crate) fn decode_text(text: &str, grammar: Grammar) -> Result<Value, &'static str> {
-    scan(text, grammar, false, true).map_err(|(code, _, _)| code)
+pub(crate) fn decode(text: &(impl Text + ?Sized), grammar: Grammar) -> Result<Value, &'static str> {
+    scan(text, grammar, false).map_err(|(code, _, _)| code)
 }
 
 // CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
@@ -485,28 +506,33 @@ pub(crate) fn decode_at(
     text: &str,
     grammar: Grammar,
 ) -> Result<Value, (&'static str, &'static str, usize)> {
-    scan(text, grammar, false, false)
+    scan(text, grammar, false)
 }
 
 // durable_model_journal.py: def _read_locked(self)
-pub(crate) fn decode_journal(text: &str) -> Result<Value, &'static str> {
-    scan(text, LOADS_UNIQUE_FINITE, true, false).map_err(|(code, _, _)| code)
+pub(crate) fn decode_journal(text: &(impl Text + ?Sized)) -> Result<Value, &'static str> {
+    scan(text, LOADS_UNIQUE_FINITE, true).map_err(|(code, _, _)| code)
 }
 
 // CPython 3.13, Lib/json/decoder.py: def decode(self, s, _w=WHITESPACE.match)
 fn scan(
-    text: &str,
+    text: &(impl Text + ?Sized),
     grammar: Grammar,
     parse_constant: bool,
-    encoded: bool,
 ) -> Result<Value, (&'static str, &'static str, usize)> {
-    let chars: Vec<char> = text.chars().collect();
+    let (utf8, points) = text.parts();
+    let decoded: Vec<u32>;
+    let chars = if points.is_empty() {
+        decoded = utf8.chars().map(u32::from).collect();
+        decoded.as_slice()
+    } else {
+        points
+    };
     let mut scanner = Scanner {
-        chars: &chars,
+        chars,
         index: 0,
         grammar,
         parse_constant,
-        encoded,
         refusal: "JSONDECODEERROR",
         reason: "Expecting value",
     };
@@ -522,36 +548,34 @@ fn scan(
 }
 
 // CPython 3.13, Lib/json/decoder.py: def __init__(self, msg, doc, pos)
-pub fn loads_with_message(text: &str) -> Result<Value, String> {
+pub fn loads_with_message(text: &(impl Text + ?Sized)) -> Result<Value, String> {
     decode_with_message(text, LOADS, false).map_err(|(_, message)| message)
 }
 
 // CPython 3.13, Lib/json/decoder.py: def __init__(self, msg, doc, pos)
 pub(crate) fn decode_with_message(
-    text: &str,
+    text: &(impl Text + ?Sized),
     grammar: Grammar,
-    encoded: bool,
+    bytes: bool,
 ) -> Result<Value, (&'static str, String)> {
-    scan(text, grammar, true, encoded).map_err(|(code, reason, at)| {
-        let prefix: String = text.chars().take(at).collect();
+    scan(text, grammar, true).map_err(|(code, reason, at)| {
+        let prefix: Vec<_> = text::codepoints(text).take(at).collect();
         let message = match code {
             "OBJECT_PAIRS_HOOK" => String::new(),
             "PARSE_CONSTANT" => ["NaN", "-Infinity", "Infinity"]
                 .into_iter()
-                .find(|name| prefix.ends_with(name))
+                .find(|name| prefix.iter().rev().take(name.len()).copied().eq(name.chars().rev().map(u32::from)))
                 .expect("JSON constant")
                 .to_owned(),
             "VALUEERROR" => {
-                let count = prefix.chars().rev().take_while(char::is_ascii_digit).count();
+                let count = prefix.iter().rev().take_while(|&&c| (48..=57).contains(&c)).count();
                 format!("Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion: value has {count} digits; use sys.set_int_max_str_digits() to increase the limit")
             }
             "RECURSIONERROR" => format!("maximum recursion depth exceeded while decoding a JSON {reason} from a unicode string"),
             "JSONDECODEERROR" => {
-                let reason = if !encoded && text.starts_with('\u{feff}') { "Unexpected UTF-8 BOM (decode using utf-8-sig)" } else { reason };
-                let line = prefix.matches('\n').count()+1;
-                let width = |s: &str| if encoded { text::codepoints(s).count() } else { s.chars().count() };
-                let at = width(&prefix);
-                let col = width(prefix.rsplit('\n').next().expect("last line"))+1;
+                let reason = if !bytes && text::codepoints(text).next() == Some(0xfeff) { "Unexpected UTF-8 BOM (decode using utf-8-sig)" } else { reason };
+                let line = prefix.iter().filter(|&&c| c == 10).count()+1;
+                let col = prefix.iter().rev().take_while(|&&c| c != 10).count()+1;
                 format!("{reason}: line {line} column {col} (char {at})")
             }
             _ => panic!("unexpected JSON refusal {code}"),
@@ -705,16 +729,18 @@ pub fn float_repr(number: f64) -> String {
 }
 
 // CPython 3.13, Lib/json/encoder.py: def py_encode_basestring_ascii(s)
-pub fn encode_basestring_ascii(text: &str, out: &mut String) {
-    encode_string(text, true, out);
+pub fn encode_basestring_ascii(text: &(impl Text + ?Sized), out: &mut String) {
+    let mut encoded = PyStr::new();
+    encode_string(text, true, &mut encoded);
+    out.push_str(encoded.as_str().expect("ASCII"));
 }
 
 // CPython 3.13, Lib/json/encoder.py: def py_encode_basestring(s)
-fn encode_string(text: &str, ascii: bool, out: &mut String) {
+fn encode_string(text: &(impl Text + ?Sized), ascii: bool, out: &mut PyStr) {
     out.push('"');
     for code in text::codepoints(text) {
         if !ascii && code >= 0x7f {
-            text::push(out, code);
+            out.push_codepoint(code);
             continue;
         }
         let Some(c) = char::from_u32(code) else {
@@ -742,8 +768,8 @@ fn encode_string(text: &str, ascii: bool, out: &mut String) {
 }
 
 // CPython 3.13, Lib/json/encoder.py: def _make_iterencode(...) _iterencode(o, _current_indent_level)
-fn encode(value: &Value, options: Dumps, ascii: bool, level: usize, out: &mut String) {
-    let newline = |out: &mut String, level: usize| {
+fn encode(value: &Value, options: Dumps, ascii: bool, level: usize, out: &mut PyStr) {
+    let newline = |out: &mut PyStr, level: usize| {
         if let Some(width) = options.indent {
             out.push('\n');
             out.push_str(&" ".repeat(width * level));
@@ -771,7 +797,7 @@ fn encode(value: &Value, options: Dumps, ascii: bool, level: usize, out: &mut St
             out.push(']');
         }
         Value::Object(pairs) => {
-            let mut ordered: Vec<&(String, Value)> = pairs.iter().collect();
+            let mut ordered: Vec<&(PyStr, Value)> = pairs.iter().collect();
             if options.sort_keys {
                 ordered.sort_by(|a, b| a.0.cmp(&b.0));
             }
@@ -793,21 +819,21 @@ fn encode(value: &Value, options: Dumps, ascii: bool, level: usize, out: &mut St
 
 // CPython 3.13, Lib/json/__init__.py: def dumps(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_nan=True, cls=None, indent=None, separators=None, default=None, sort_keys=False, **kw)
 pub fn dumps(value: &Value, options: Dumps) -> String {
-    let mut out = String::new();
+    let mut out = PyStr::new();
     encode(value, options, true, 0, &mut out);
-    out
+    out.into_string().expect("ASCII")
 }
 
 // CPython 3.13, Lib/json/__init__.py: def dumps(obj, *, ensure_ascii=False, **kw)
-pub fn dumps_unicode(value: &Value, options: Dumps) -> String {
-    let mut out = String::new();
+pub fn dumps_unicode(value: &Value, options: Dumps) -> PyStr {
+    let mut out = PyStr::new();
     encode(value, options, false, 0, &mut out);
     out
 }
 
 // CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
-pub fn loads_unicode(text: &str, grammar: Grammar) -> Parsed {
-    parsed(decode_text(text, grammar))
+pub fn loads_unicode(text: &(impl Text + ?Sized), grammar: Grammar) -> Parsed {
+    loads(text, grammar)
 }
 
 #[cfg(test)]
@@ -850,7 +876,7 @@ mod tests {
         assert!(obj.contains_key(&key));
         obj.set(&key, Value::integer(5));
         let raw = "\u{d7ff}\u{10ffff}";
-        let literal = text::from_utf8(raw);
+        let literal = PyStr::from(raw);
         assert_eq!(text::utf8(&literal).unwrap(), raw);
         assert_eq!(obj.get(&literal), Some(&Value::integer(3)));
         assert_eq!(obj.get("\u{e000}"), Some(&Value::integer(4)));

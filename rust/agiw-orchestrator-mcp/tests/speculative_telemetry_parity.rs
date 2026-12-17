@@ -56,7 +56,7 @@ fn number(rng: &mut XorShift64Star) -> Value {
     match rng.below(12) {
         0 => Null,
         1 => Bool(true),
-        2 => Value::String(soup(rng, 3)),
+        2 => Value::string(soup(rng, 3)),
         3 => Float(f64::from_bits(rng.next_u64())),
         4 => Value::Integer("9".repeat(400)),
         5 => Float(rng.below(200) as f64 / 100.0),
@@ -94,7 +94,7 @@ fn row(rng: &mut XorShift64Star) -> Value {
 fn reason(rng: &mut XorShift64Star) -> Value {
     match rng.below(5) {
         0 | 1 => Null,
-        2 => Value::String(soup(rng, 3)),
+        2 => Value::string(soup(rng, 3)),
         3 => Array(vec![]),
         _ => s(rng.choice(&telemetry::FALLBACK_REASONS)),
     }
@@ -271,7 +271,7 @@ fn draft_rate_non_numbers_match_python() {
         }
     }
     let mut operand = || match rng.below(4) {
-        0 => Value::String(soup(&mut rng, 6)),
+        0 => Value::string(soup(&mut rng, 6)),
         1 => Array(vec![rng.choice(&values).clone(), rate_number(&mut rng)]),
         2 => rate_number(&mut rng),
         _ => rng.choice(&values).clone(),
@@ -284,7 +284,7 @@ fn draft_rate_non_numbers_match_python() {
         .map(|fields| {
             let result = match telemetry::with_draft_rate(fields.clone()) {
                 Ok(value) => value,
-                Err(error) => Array(vec![s(error.class), s(&error.code()), s(&error.message)]),
+                Err(error) => Array(vec![s(error.class), s(error.code()), s(&error.message)]),
             };
             (fields, result)
         })

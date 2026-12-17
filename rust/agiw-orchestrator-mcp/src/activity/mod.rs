@@ -11,6 +11,7 @@ pub use readers::*;
 use crate::eci_fast_check::values::get as field;
 use crate::fleet_state::{equal, text as string};
 use crate::inference_stats::type_name;
+use crate::json::PyStr;
 use crate::json::Value::{self, Array, Bool, Float, Null};
 use crate::machine_state::CLOCK_SKEW_SECONDS;
 use crate::python_str::isspace;
@@ -113,13 +114,25 @@ pub fn review_consistency(stages: &Value) -> Value {
         if !string(status).is_some_and(|s| CONSISTENCY_STATUS.contains(&s)) {
             continue;
         }
-        let evidence: String = string(field(record, "evidence"))
-            .unwrap_or_default()
-            .split(|c: char| isspace(c) || c.is_ascii_control())
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let evidence = crate::json::text::take(&evidence, 160);
+        let mut evidence = Vec::new();
+        if let Some(details) = field(record, "evidence").as_pystr() {
+            let mut space = false;
+            for point in details.codepoints() {
+                if char::from_u32(point).is_some_and(|c| isspace(c) || c.is_ascii_control()) {
+                    space = !evidence.is_empty();
+                    continue;
+                }
+                if space {
+                    evidence.push(u32::from(' '));
+                    space = false;
+                }
+                evidence.push(point);
+                if evidence.len() >= 160 {
+                    break;
+                }
+            }
+        }
+        let evidence: PyStr = evidence.into_iter().take(160).collect();
         return Value::object(vec![
             ("status", status.clone()),
             ("rule", label(field(record, "rule"))),
@@ -195,22 +208,23 @@ pub fn hex64(value: &Value) -> bool {
 }
 
 // activity.py: def _attempt_id(run_id, digest)
-pub fn attempt_id(run_id: &str, digest: &Value) -> Value {
+pub fn attempt_id(run_id: impl Into<PyStr>, digest: &Value) -> Value {
     match string(digest) {
-        Some(hash) if hex64(digest) => Value::String(format!("{run_id}:{hash}")),
+        Some(hash) if hex64(digest) => Value::String(run_id.into() + ":" + hash),
         _ => Null,
     }
 }
 
 // activity.py: def _binding_conflict(value, run_id, digest)
-pub fn binding_conflict(value: &Value, run_id: &str, digest: &Value) -> bool {
-    let attempt = attempt_id(run_id, digest);
+pub fn binding_conflict(value: &Value, run_id: impl Into<PyStr>, digest: &Value) -> bool {
+    let run_id = run_id.into();
+    let attempt = attempt_id(&run_id, digest);
     [value, field(value, "bindings"), field(value, "binding")]
         .iter()
         .any(|binding| {
             binding
                 .get("parentRunId")
-                .is_some_and(|id| string(id) != Some(run_id))
+                .is_some_and(|id| id.as_pystr() != Some(&run_id))
                 || binding
                     .get("routerRequestSha256")
                     .is_some_and(|v| !equal(v, digest))
@@ -223,7 +237,7 @@ pub fn binding_conflict(value: &Value, run_id: &str, digest: &Value) -> bool {
 // activity.py: def _run_evidence(row, digest)
 pub fn run_evidence(mut row: Value, digest: &Value) -> Result<Value, ActivityError> {
     let run_id = row.get("runId").expect("runId").clone();
-    let attempt = attempt_id(string(&run_id).expect("run name"), digest);
+    let attempt = attempt_id(run_id.as_pystr().expect("run name"), digest);
     row.set("attemptId", attempt.clone());
     let mut reported = 0;
     let mut measured = 0;
@@ -278,7 +292,7 @@ pub fn run_evidence(mut row: Value, digest: &Value) -> Result<Value, ActivityErr
             ("evidenced", Bool(false)),
             (
                 "detail",
-                Value::String(format!(
+                Value::string(format!(
                     "NOT AVAILABLE YET: {name} producer is not connected"
                 )),
             ),

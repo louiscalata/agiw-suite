@@ -558,6 +558,7 @@ fn machines(mut command: Command, root: &Path, configs: &[String]) -> Value {
     let Some(Value::String(text)) = items[0].get("text") else {
         panic!("text content: {line}");
     };
+    let text = text.as_str().expect("ASCII tool JSON");
     let Parsed::Value(status) = json::loads(text, LOADS) else {
         panic!("status is JSON: {text}");
     };

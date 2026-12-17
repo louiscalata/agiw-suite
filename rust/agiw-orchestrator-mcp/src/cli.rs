@@ -7,11 +7,11 @@ pub use purge::{cmd_uninstall, peer_link_answers, purge_plan, purge_token, Purge
 use crate::argparse::{Namespace, Parsed, Value as Arg};
 use crate::contract::{self, status_document, PROTOCOL};
 use crate::doctor;
-use crate::json::{self, Value};
-use crate::mem_guard_common::{number, py_str};
-use crate::posix_path::{expanduser, pure};
+use crate::json::{self, PyStr, Value};
+use crate::mem_guard_common::{number, py_str, py_unicode};
+use crate::posix_path::pure_text;
 use crate::py_int::PyInt;
-use crate::python_str::{isspace, strip};
+use crate::python_str::{fsdecode, fsencode_with_message, isspace, strip};
 use crate::redact::{redact, show_path};
 use crate::service::{os_error_class, ServiceError, ServiceIo, ServiceManager};
 use crate::state_lock::{self, StateLock};
@@ -167,7 +167,7 @@ pub trait Inputs: ServiceIo {
     // agiw/cli.py: def cmd_accept(args, out, read_pin)
     fn read_pin(&mut self, prompt: &str) -> Result<String>;
     // agiw/cli.py: def cmd_serve(args, out)
-    fn serve(&mut self, argv: &[String]) -> Result<i32>;
+    fn serve(&mut self, argv: &[PyStr]) -> Result<i32>;
     // agiw/cli.py: def cmd_restore_identity(args, out)
     fn restore_identity(&mut self, state_dir: &Path) -> Result<String>;
     // agiw/cli.py: def peer_link_answers(state_dir, port, probe=None)
@@ -185,11 +185,22 @@ pub trait Inputs: ServiceIo {
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Output {
     pub code: i32,
-    pub stdout: String,
+    pub stdout: PyStr,
     pub stderr: String,
 }
 
 pub trait Printer {
+    // CPython 3.13, Lib/argparse.py: def _print_message(self, message, file=None)
+    fn message(&mut self, message: &str);
+
+    // agiw/cli.py: def _table(rows)
+    fn unicode_line(&mut self, line: &PyStr) -> Result<()> {
+        self.line(
+            json::text::utf8_with_message(line)
+                .map_err(|(code, message)| CliError::raised(code, message))?,
+        )
+    }
+
     // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
     fn line(&mut self, line: &str) -> Result<()>;
 
@@ -206,6 +217,18 @@ pub trait Printer {
 }
 
 impl Printer for Output {
+    // CPython 3.13, Lib/argparse.py: def _print_message(self, message, file=None)
+    fn message(&mut self, message: &str) {
+        self.stdout.push_str(message);
+    }
+
+    // agiw/cli.py: def _table(rows)
+    fn unicode_line(&mut self, line: &PyStr) -> Result<()> {
+        self.stdout.append(line);
+        self.stdout.push('\n');
+        Ok(())
+    }
+
     // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
     fn line(&mut self, line: &str) -> Result<()> {
         self.stdout.push_str(line);
@@ -215,6 +238,11 @@ impl Printer for Output {
 }
 
 impl<W: Write> Printer for W {
+    // CPython 3.13, Lib/argparse.py: def _print_message(self, message, file=None)
+    fn message(&mut self, message: &str) {
+        print_message(self, message);
+    }
+
     // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
     fn line(&mut self, line: &str) -> Result<()> {
         self.write_all(line.as_bytes())
@@ -234,7 +262,7 @@ impl<W: Write> Printer for W {
 }
 
 pub struct Args {
-    pub state_dir: PathBuf,
+    pub state_dir: PyStr,
     pub values: Namespace,
 }
 
@@ -243,13 +271,21 @@ impl Args {
     pub fn new(mut values: Namespace, ctx: &Context<'_>) -> Self {
         for key in ["state_dir", "status_file"] {
             if let Some(Arg::Str(path)) = values.get_mut(key) {
-                *path = pure(path);
+                *path = pure_text(path);
             }
         }
         let state_dir = values["state_dir"]
-            .as_str()
-            .map_or_else(|| ctx.default_state_dir(), PathBuf::from);
+            .as_pystr()
+            .cloned()
+            .unwrap_or_else(|| fsdecode(ctx.default_state_dir().as_os_str()));
         Self { state_dir, values }
+    }
+
+    // agiw/cli.py: def hold_state_lock(state_dir, *, busy_code=EXIT_FAILED)
+    fn state_path(&self) -> Result<PathBuf> {
+        fsencode_with_message(&self.state_dir)
+            .map(PathBuf::from)
+            .map_err(|(code, message)| CliError::raised(code, message))
     }
 
     // agiw/cli.py: def build_parser()
@@ -258,8 +294,12 @@ impl Args {
     }
 
     // agiw/cli.py: def build_parser()
-    fn text(&self, name: &str) -> &str {
-        self.values.get(name).and_then(Arg::as_str).unwrap_or("")
+    fn text(&self, name: &str) -> PyStr {
+        self.values
+            .get(name)
+            .and_then(Arg::as_pystr)
+            .cloned()
+            .unwrap_or_default()
     }
 
     // agiw/cli.py: def build_parser()
@@ -275,7 +315,7 @@ impl Args {
     fn request(&self, io: &mut impl Inputs, path: &str, body: Option<Value>) -> Result<Value> {
         control(
             io,
-            &self.state_dir,
+            &self.state_path()?,
             self.port("status_port"),
             if body.is_none() { "GET" } else { "POST" },
             path,
@@ -349,7 +389,7 @@ pub fn machine_rows(
 }
 
 // agiw/cli.py: def _table(rows)
-pub fn table(rows: &[Vec<String>]) -> Vec<String> {
+pub fn table(rows: &[Vec<PyStr>]) -> Vec<PyStr> {
     let widths = (0..rows[0].len())
         .map(|i| {
             rows.iter()
@@ -365,10 +405,16 @@ pub fn table(rows: &[Vec<String>]) -> Vec<String> {
                 .zip(&widths)
                 .map(|(cell, width)| {
                     let padding = width - json::text::codepoints(cell).count();
-                    format!("{cell}{}", " ".repeat(padding))
+                    cell.clone() + " ".repeat(padding).as_str()
                 })
                 .collect::<Vec<_>>();
-            cells.join("  ").trim_end_matches(isspace).into()
+            let line = PyStr::join(&cells, "  ");
+            let suffix = line
+                .codepoints()
+                .rev()
+                .take_while(|&c| char::from_u32(c).is_some_and(isspace))
+                .count();
+            line.slice(0, line.len() - suffix)
         })
         .collect()
 }
@@ -376,8 +422,11 @@ pub fn table(rows: &[Vec<String>]) -> Vec<String> {
 // agiw/cli.py: def needs_status_file(args)
 pub fn needs_status_file(args: &Args, detected: &str) -> bool {
     let host = args.text("host");
-    (if host.is_empty() { detected } else { host }) == "windows"
-        && args.text("status_file").is_empty()
+    (if host.is_empty() {
+        detected == "windows"
+    } else {
+        host == "windows"
+    }) && args.text("status_file").is_empty()
         && args.text("lmstudio").is_empty()
 }
 
@@ -407,22 +456,22 @@ pub fn cmd_serve(args: &Args, detected: &str, io: &mut impl Inputs) -> Result<i3
     }
     let mut argv = vec![
         "--state-dir".into(),
-        args.state_dir.display().to_string(),
+        args.state_dir.clone(),
         "--status-port".into(),
-        args.values["status_port"].as_int().lexeme(),
+        args.values["status_port"].as_int().lexeme().into(),
         "run".into(),
         "--beacon-port".into(),
-        args.values["beacon_port"].as_int().lexeme(),
+        args.values["beacon_port"].as_int().lexeme().into(),
     ];
     for key in ["host", "name", "status_file", "lmstudio"] {
         let value = args.text(key);
         if !value.is_empty() {
-            argv.extend([format!("--{}", key.replace('_', "-")), value.into()]);
+            argv.extend([format!("--{}", key.replace('_', "-")).into(), value]);
         }
     }
     let _lock = hold_state_lock(
         io,
-        &args.state_dir,
+        &args.state_path()?,
         if args.flag("service") {
             0
         } else {
@@ -479,12 +528,14 @@ pub fn cmd_pair(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> Re
             Value::string(args.text("name")),
         )])),
     )?;
-    out.line(&format!("PIN {}", py_str(Some(field(&doc, "pin")))))?;
-    let peer = py_str(Some(field(&doc, "peer")));
+    out.unicode_line(&(PyStr::from("PIN ") + &py_unicode(Some(field(&doc, "pin")))))?;
+    let peer = py_unicode(Some(field(&doc, "peer")));
     let minutes = invite_minutes(field(&doc, "expiresInSeconds"));
-    out.line(&format!(
-        "On {peer}, run `agiw accept` and type this PIN within {minutes} minutes."
-    ))?;
+    out.unicode_line(
+        &(PyStr::from("On ")
+            + &peer
+            + format!(", run `agiw accept` and type this PIN within {minutes} minutes.").as_str()),
+    )?;
     Ok(0)
 }
 
@@ -499,10 +550,7 @@ pub fn cmd_accept(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> 
             ("pin", Value::string(strip(&pin))),
         ])),
     )?;
-    out.line(&format!(
-        "paired with {}",
-        py_str(Some(field(&doc, "peer")))
-    ))?;
+    out.unicode_line(&(PyStr::from("paired with ") + &py_unicode(Some(field(&doc, "peer")))))?;
     Ok(0)
 }
 
@@ -512,9 +560,13 @@ pub fn cmd_unpair(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> 
     args.request(
         io,
         "/control/unpair",
-        Some(Value::object(vec![("peer", Value::string(name))])),
+        Some(Value::object(vec![("peer", Value::string(&name))])),
     )?;
-    out.line(&format!("unpaired {name}; on that machine, run `agiw unpair <this machine's name>` for this one too"))?;
+    out.unicode_line(
+        &(PyStr::from("unpaired ")
+            + &name
+            + "; on that machine, run `agiw unpair <this machine's name>` for this one too"),
+    )?;
     Ok(0)
 }
 
@@ -524,10 +576,10 @@ pub fn cmd_restore_identity(
     out: &mut impl Printer,
     io: &mut impl Inputs,
 ) -> Result<i32> {
-    let _lock = hold_state_lock(io, &args.state_dir, EXIT_TEMPFAIL)?;
+    let _lock = hold_state_lock(io, &args.state_path()?, EXIT_TEMPFAIL)?;
     out.line(&format!(
         "this machine keeps node {}; its pairings stay valid",
-        io.restore_identity(&args.state_dir)?
+        io.restore_identity(&args.state_path()?)?
     ))?;
     Ok(0)
 }
@@ -541,11 +593,19 @@ fn items<'a>(doc: &'a Value, key: &str) -> &'a [Value] {
     }
 }
 
+// CPython 3.13, Objects/object.c: PyObject_Str(v)
+fn string_value(value: Option<&Value>) -> PyStr {
+    value
+        .and_then(Value::as_pystr)
+        .cloned()
+        .unwrap_or_else(|| py_str(value).into())
+}
+
 // agiw/cli.py: def cmd_peers(args, out)
-fn cell(row: &Value, key: &str) -> String {
+fn cell(row: &Value, key: &str) -> PyStr {
     row.get(key)
         .filter(|v| v.truthy())
-        .map_or_else(|| "?".into(), |v| py_str(Some(v)))
+        .map_or_else(|| "?".into(), |v| string_value(Some(v)))
 }
 
 // agiw/cli.py: def cmd_peers(args, out)
@@ -563,13 +623,15 @@ pub fn cmd_peers(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> R
             crate::inference_stats::type_name(me)
         );
     }
-    out.line(&format!(
-        "this machine: {} ({})",
-        py_str(me.get("name")),
-        py_str(me.get("host"))
-    ))?;
+    out.unicode_line(
+        &(PyStr::from("this machine: ")
+            + &string_value(me.get("name"))
+            + " ("
+            + &string_value(me.get("host"))
+            + ")"),
+    )?;
     let mut rows = vec![["STATE", "NAME", "KIND", "PAIRED", "NOTE"]
-        .map(String::from)
+        .map(PyStr::from)
         .to_vec()];
     for row in items(&doc, "peers") {
         let note = if row.get("inviteWaiting").is_some_and(Value::truthy) {
@@ -583,7 +645,7 @@ pub fn cmd_peers(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> R
             "no"
         };
         rows.push(vec![
-            py_str(row.get("state")),
+            string_value(row.get("state")),
             cell(row, "name"),
             cell(row, "host"),
             paired.into(),
@@ -594,11 +656,11 @@ pub fn cmd_peers(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> R
         out.line("no AGIW machines seen yet (both machines need `agiw serve` on the same LAN, udp/8769 allowed)")?;
     } else {
         for line in table(&rows) {
-            out.line(&line)?;
+            out.unicode_line(&line)?;
         }
     }
     for invite in items(&doc, "invitesShowingPin") {
-        out.line(&format!("showing a PIN for {}", py_str(invite.get("name"))))?;
+        out.unicode_line(&(PyStr::from("showing a PIN for ") + &string_value(invite.get("name"))))?;
     }
     let count = items(&doc, "quarantined").len();
     if count > 0 {
@@ -645,7 +707,7 @@ pub fn cmd_status(
         return Ok(0);
     }
     let mut rows = vec![["MACHINE", "PLATFORM", "STATE", "REASON", "AGE", "MODELS"]
-        .map(String::from)
+        .map(PyStr::from)
         .to_vec()];
     for row in items(&doc, "machines") {
         let age = number(row.get("ageSeconds")).map_or_else(|| "?".into(), |n| format!("{n:.1}s"));
@@ -658,16 +720,16 @@ pub fn cmd_status(
             .filter(|v| v.truthy())
             .or_else(|| row.get("host"));
         rows.push(vec![
-            py_str(name),
+            string_value(name),
             cell(row, "platform"),
-            py_str(row.get("state")),
-            py_str(row.get("reasonCode")),
-            age,
-            count,
+            string_value(row.get("state")),
+            string_value(row.get("reasonCode")),
+            age.into(),
+            count.into(),
         ]);
     }
     for line in table(&rows) {
-        out.line(&redact(&line, None))?;
+        out.unicode_line(&line.map_utf8(|s| redact(s, None)))?;
     }
     if !items(&snapshot.expect("readable snapshot"), "peers")
         .iter()
@@ -695,7 +757,7 @@ pub fn cmd_doctor(
         os: ctx.platform,
     };
     let (code, lines) = doctor::run(
-        &args.state_dir,
+        &args.state_path()?,
         args.port("status_port"),
         args.port("beacon_port"),
         options,
@@ -720,65 +782,57 @@ pub fn cmd_doctor(
 }
 
 // agiw/cli.py: def serve_args(args)
-fn absolute(path: &Path, home: &Path) -> String {
-    let text = path.to_str().expect("UTF-8 path");
-    let expanded = if let Some(rest) = text.strip_prefix('~') {
-        let name = rest.split('/').next().expect("user");
-        let directory = if name.is_empty() {
-            home.as_os_str().to_owned()
-        } else {
-            agiw_posix_sys::passwd_home(Some(name)).expect("Could not determine home directory.")
-        };
-        expanduser(&format!("~{}", &rest[name.len()..]), directory.to_str())
-    } else {
-        text.to_owned()
-    };
-    crate::machine_state::resolve(Path::new(&expanded))
-        .expect("service path")
-        .display()
-        .to_string()
+fn absolute(path: &PyStr, home: &Path) -> Result<PyStr> {
+    let path = PathBuf::from(
+        fsencode_with_message(path).map_err(|(code, message)| CliError::raised(code, message))?,
+    );
+    let expanded = crate::eci_tuning::expand(&path, Some(home))
+        .map_err(|e| CliError::raised("RUNTIMEERROR", e.to_string()))?;
+    let resolved = crate::machine_state::resolve(&expanded)
+        .map_err(|code| CliError::raised(code, "embedded null byte"))?;
+    Ok(fsdecode(resolved.as_os_str()))
 }
 
 // agiw/cli.py: def serve_args(args)
-pub fn serve_args(args: &Args, home: &Path) -> Vec<String> {
-    let mut result = vec!["--state-dir".into(), absolute(&args.state_dir, home)];
+pub fn serve_args(args: &Args, home: &Path) -> Result<Vec<PyStr>> {
+    let mut result = vec!["--state-dir".into(), absolute(&args.state_dir, home)?];
     let port = args.values["status_port"].as_int().lexeme();
     if port != STATUS_PORT.to_string() {
-        result.extend(["--status-port".into(), port]);
+        result.extend([PyStr::from("--status-port"), port.into()]);
     }
-    result
+    Ok(result)
 }
 
 // agiw/cli.py: def serve_options(args)
-pub fn serve_options(args: &Args, home: &Path) -> Vec<String> {
+pub fn serve_options(args: &Args, home: &Path) -> Result<Vec<PyStr>> {
     let mut result = Vec::new();
     for key in ["host", "name", "lmstudio"] {
         let value = args.text(key);
         if !value.is_empty() {
-            result.extend([format!("--{key}"), value.into()]);
+            result.extend([format!("--{key}").into(), value]);
         }
     }
     let file = args.text("status_file");
     if !file.is_empty() {
-        result.extend(["--status-file".into(), absolute(Path::new(file), home)]);
+        result.extend(["--status-file".into(), absolute(&file, home)?]);
     }
     let port = args.values["beacon_port"].as_int().lexeme();
     if port != BEACON_PORT.to_string() {
-        result.extend(["--beacon-port".into(), port]);
+        result.extend(["--beacon-port".into(), port.into()]);
     }
-    result
+    Ok(result)
 }
 
 // agiw/cli.py: def make_manager(args, runner=None, kind=None, home=None, env=None)
 pub fn make_manager(args: &Args, ctx: &Context<'_>) -> Result<ServiceManager> {
     let options = if args.text("action") == "install" {
-        serve_options(args, ctx.home)
+        serve_options(args, ctx.home)?
     } else {
         Vec::new()
     };
     Ok(ServiceManager::new(
         ctx.host_kind(),
-        serve_args(args, ctx.home),
+        serve_args(args, ctx.home)?,
         options,
         ctx.home,
         ctx.python,
@@ -793,8 +847,8 @@ pub fn cmd_service(
     manager: &mut ServiceManager,
     io: &mut impl Inputs,
 ) -> Result<i32> {
-    let steps = match args.text("action") {
-        "install" => {
+    let steps = match args.values["action"].as_str() {
+        Some("install") => {
             if needs_status_file(args, &manager.kind) {
                 return Err(CliError::new(
                     format!("{WINDOWS_SOURCE}; nothing was installed"),
@@ -803,15 +857,15 @@ pub fn cmd_service(
             }
             manager.install(io)?
         }
-        "uninstall" => manager.uninstall(io)?,
-        "status" => {
+        Some("uninstall") => manager.uninstall(io)?,
+        Some("status") => {
             let mut state = manager.status(io)?;
             let path = show_path(
                 Path::new(&py_str(state.get("definition"))),
                 manager.home.to_str(),
             );
             if args.flag("json") {
-                state.set("definition", Value::String(path));
+                state.set("definition", Value::string(path));
                 out.json(&state)?;
                 return Ok(0);
             }
@@ -872,20 +926,22 @@ fn dispatch(
             EXIT_USAGE,
         ));
     }
-    match args.text("command") {
-        "serve" => cmd_serve(args, ctx.detected, io),
-        "pair" => cmd_pair(args, out, io),
-        "accept" => cmd_accept(args, out, io),
-        "unpair" => cmd_unpair(args, out, io),
-        "peers" => cmd_peers(args, out, io),
-        "status" => cmd_status(args, out, ctx, io),
-        "restore-identity" => cmd_restore_identity(args, out, io),
+    match args.values["command"].as_str() {
+        Some("serve") => cmd_serve(args, ctx.detected, io),
+        Some("pair") => cmd_pair(args, out, io),
+        Some("accept") => cmd_accept(args, out, io),
+        Some("unpair") => cmd_unpair(args, out, io),
+        Some("peers") => cmd_peers(args, out, io),
+        Some("status") => cmd_status(args, out, ctx, io),
+        Some("restore-identity") => cmd_restore_identity(args, out, io),
         command => {
             let mut manager = make_manager(args, ctx)?;
             match command {
-                "doctor" => cmd_doctor(args, out, &manager, ctx, io),
-                "service" => cmd_service(args, out, &mut manager, io),
-                "uninstall" => cmd_uninstall(args, out, &mut manager, ctx.platform == "win32", io),
+                Some("doctor") => cmd_doctor(args, out, &manager, ctx, io),
+                Some("service") => cmd_service(args, out, &mut manager, io),
+                Some("uninstall") => {
+                    cmd_uninstall(args, out, &mut manager, ctx.platform == "win32", io)
+                }
                 _ => unreachable!("parsed command"),
             }
         }
@@ -894,13 +950,11 @@ fn dispatch(
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
 pub fn main(argv: &[String], ctx: &Context<'_>, io: &mut impl Inputs) -> Output {
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let code = main_with_writers(argv, ctx, io, &mut stdout, &mut stderr);
-    Output {
-        code,
-        stdout: String::from_utf8(stdout).expect("UTF-8 stdout"),
-        stderr: String::from_utf8(stderr).expect("UTF-8 stderr"),
-    }
+    let mut output = Output::default();
+    let mut stderr = Vec::new();
+    output.code = run(argv, ctx, io, &mut output, &mut stderr);
+    output.stderr = String::from_utf8(stderr).expect("UTF-8 stderr");
+    output
 }
 
 // CPython 3.13, Lib/argparse.py: def _print_message(self, message, file=None)
@@ -935,6 +989,17 @@ pub(crate) fn main_with_writers(
     ctx: &Context<'_>,
     io: &mut impl Inputs,
     mut out: impl Write,
+    err: impl Write,
+) -> i32 {
+    run(argv, ctx, io, &mut out, err)
+}
+
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+fn run(
+    argv: &[String],
+    ctx: &Context<'_>,
+    io: &mut impl Inputs,
+    out: &mut impl Printer,
     mut err: impl Write,
 ) -> i32 {
     let args = match build_parser().parse_args(argv, ctx.columns) {
@@ -943,7 +1008,7 @@ pub(crate) fn main_with_writers(
             stdout,
             stderr,
         } => {
-            print_message(&mut out, &stdout);
+            out.message(&stdout);
             let boundary = stderr
                 .split_once(": error: ")
                 .and_then(|(prefix, _)| prefix.rfind('\n'));
@@ -957,7 +1022,7 @@ pub(crate) fn main_with_writers(
         }
         Parsed::Namespace(values) => Args::new(values, ctx),
     };
-    match dispatch(&args, ctx, &mut out, io) {
+    match dispatch(&args, ctx, out, io) {
         Ok(code) => code,
         Err(e) if e.code == "KEYBOARDINTERRUPT" => 130,
         Err(e) => {

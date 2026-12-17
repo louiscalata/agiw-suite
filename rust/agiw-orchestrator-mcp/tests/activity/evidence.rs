@@ -76,7 +76,7 @@ fn run_row(digest: &Value, size: usize) -> Value {
         .map(|i| {
             let measured = i % 2 == 0;
             Value::object(vec![
-                ("id", Value::String(format!("jev.intake:{RUN}"))),
+                ("id", Value::string(format!("jev.intake:{RUN}"))),
                 ("parentRunId", Value::string(RUN)),
                 ("role", Value::string("intake")),
                 ("model", Value::string("jev-1")),
@@ -146,12 +146,12 @@ fn labels_digests_and_call_coverage() {
         Value::string("a+b"),
         Value::string("bad/model"),
         Value::string("trailing "),
-        Value::String("0".repeat(64)),
-        Value::String("a".repeat(63)),
-        Value::String("a".repeat(65)),
-        Value::String("F".repeat(64)),
-        Value::String("g".repeat(64)),
-        Value::String("abcdef09".repeat(8)),
+        Value::string("0".repeat(64)),
+        Value::string("a".repeat(63)),
+        Value::string("a".repeat(65)),
+        Value::string("F".repeat(64)),
+        Value::string("g".repeat(64)),
+        Value::string("abcdef09".repeat(8)),
     ];
     let fuzz = |rng: &mut Rng| {
         let alphabet = match rng.pick(4) {
@@ -188,13 +188,13 @@ fn labels_digests_and_call_coverage() {
 // activity.py: def _binding_conflict(value, run_id, digest)
 fn binding_conflicts() {
     let mut oracle = Oracle::new();
-    let digest = Value::String("d".repeat(64));
+    let digest = Value::string("d".repeat(64));
     let matching = Value::object(vec![
         ("parentRunId", Value::string(RUN)),
         ("routerRequestSha256", digest.clone()),
         (
             "attemptId",
-            Value::String(format!("{RUN}:{}", "d".repeat(64))),
+            Value::string(format!("{RUN}:{}", "d".repeat(64))),
         ),
     ]);
     let wrong = Value::object(vec![("parentRunId", Value::string("other"))]);
@@ -329,19 +329,19 @@ fn review_order_and_evidence() {
         stages(backend(text("\n\r\t\x07\u{85}\u{2002}")), Null),
         stages(backend(text("  A\x00\x01 \x7f\x1fB   C\t  ")), Null),
         stages(backend(text("\u{a0}α\u{2028}β\u{3000}𝒜\u{feff}")), Null),
-        stages(backend(Value::String("🌊".repeat(161))), Null),
+        stages(backend(Value::string("🌊".repeat(161))), Null),
         stages(
-            backend(Value::String(format!("{}  x", "z".repeat(159)))),
+            backend(Value::string(format!("{}  x", "z".repeat(159)))),
             Null,
         ),
         stages(backend(Null), fallback.clone()),
     ];
     for input in cases(fixed, |rng| {
         let parts = ["x", "β", "\r", "\x00", "\u{85}", "\u{2001}", "🦊", "\x7f"];
-        let evidence = Value::String(
+        let evidence = Value::string(
             (0..rng.pick(400))
                 .map(|_| parts[rng.pick(parts.len())])
-                .collect(),
+                .collect::<String>(),
         );
         let state = if rng.pick(4) == 0 {
             noise(rng)

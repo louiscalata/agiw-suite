@@ -4,7 +4,7 @@ use crate::inference_stats::{expire_map, machine_node, make_node, record, type_n
 use crate::json::{self, Value};
 use crate::machine_state::utc_iso;
 use crate::mem_guard_common::{int_in, number, py_str};
-use crate::python_str::{isprintable, repr, strip};
+use crate::python_str::{isprintable, repr};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -72,7 +72,12 @@ struct Location<'a> {
 
 impl Location<'_> {
     // remote_machines.py: def _invalid(machine_id, field, value, rule, lane_id=None)
-    fn invalid(&self, field: &str, value: &Value, rule: &str) -> ProbeError {
+    fn invalid(
+        &self,
+        field: &(impl json::text::Text + ?Sized),
+        value: &Value,
+        rule: &str,
+    ) -> ProbeError {
         let mut location = format!("machine {}", representation(self.machine));
         if let Some(lane) = self.lane.filter(|id| **id != Null) {
             location.push_str(&format!(", lane {}", representation(lane)));
@@ -96,12 +101,15 @@ impl Location<'_> {
         let Object(pairs) = value else {
             return Err(self.invalid(field, value, "must be an object"));
         };
-        if let Some(key) = required.iter().filter(|k| !value.contains_key(k)).min() {
+        if let Some(key) = required.iter().filter(|k| !value.contains_key(*k)).min() {
             return Err(self.invalid(key, &s("<missing>"), "required field"));
         }
         if let Some((key, val)) = pairs
             .iter()
-            .filter(|(k, _)| !required.contains(&k.as_str()) && !optional.contains(&k.as_str()))
+            .filter(|(k, _)| {
+                !k.as_str().is_some_and(|s| required.contains(&s))
+                    && !k.as_str().is_some_and(|s| optional.contains(&s))
+            })
             .min_by_key(|(k, _)| repr(k))
         {
             return Err(self.invalid(key, val, "field is not allowed"));
@@ -111,7 +119,7 @@ impl Location<'_> {
 
     // remote_machines.py: def validate_config(document)
     fn id_and_label(&self, id: &Value, label: &Value, seen: &mut HashSet<String>) -> Outcome<()> {
-        if !matches!(id, Text(t) if valid_id(t)) {
+        if !matches!(id.as_str(), Some(t) if valid_id(t)) {
             return Err(self.invalid("id", id, ID_RULE));
         }
         if !seen.insert(text(id).into()) {
@@ -122,7 +130,7 @@ impl Location<'_> {
             };
             return Err(self.invalid("id", id, rule));
         }
-        if !matches!(label, Text(t) if (1..=80).contains(&t.len()) && t.bytes().all(|c| c.is_ascii_alphanumeric() || b" ._-".contains(&c)))
+        if !matches!(label.as_str(), Some(t) if (1..=80).contains(&t.len()) && t.bytes().all(|c| c.is_ascii_alphanumeric() || b" ._-".contains(&c)))
         {
             return Err(self.invalid("label", label, LABEL_RULE));
         }
@@ -138,12 +146,10 @@ impl Location<'_> {
                 message: format!("unhashable type: '{}'", type_name(value)),
             });
         }
-        if value != &Null && !matches!(value, Text(t) if allowed.contains(&t.as_str())) {
-            let choices = allowed
-                .iter()
-                .map(|t| repr(t))
-                .collect::<Vec<_>>()
-                .join(", ");
+        if value != &Null
+            && !matches!(value, Text(t) if t.as_str().is_some_and(|s| allowed.contains(&s)))
+        {
+            let choices = allowed.iter().map(repr).collect::<Vec<_>>().join(", ");
             return Err(self.invalid(key, value, &format!("must be one of [{choices}]")));
         }
         Ok(())
@@ -336,7 +342,8 @@ pub fn validate_config(document: &Value) -> Outcome<&Value> {
                 }
             }
             if let Some(v) = lane.get("thinking") {
-                if !matches!(v, Text(t) if matches!(t.as_str(), "on" | "off" | "unknown")) {
+                if !matches!(v, Text(t) if matches!(t.as_str(), Some("on") | Some("off") | Some("unknown")))
+                {
                     return Err(scope.invalid("thinking", v, "must be 'on', 'off' or 'unknown'"));
                 }
             }
@@ -354,7 +361,7 @@ pub fn validate_config(document: &Value) -> Outcome<&Value> {
 }
 
 // remote_machines.py: def _unique(pairs)
-fn strict_json(raw: &str) -> Outcome<Value> {
+fn strict_json(raw: &(impl json::text::Text + ?Sized)) -> Outcome<Value> {
     json::decode_journal(raw).map_err(|code| match code {
         "OBJECT_PAIRS_HOOK" => value_error("duplicate_key"),
         "PARSE_CONSTANT" => value_error("invalid_json_constant"),
@@ -529,13 +536,13 @@ pub fn lane_targets(config: &Value) -> Outcome<Vec<Value>> {
         for lane in array(get(machine, "lanes")) {
             let id = get(lane, "id");
             let mut target = Value::object(vec![
-                ("id", s(&format!("{machine_id}:{}", text(id)))),
+                ("id", s(format!("{machine_id}:{}", text(id)))),
                 ("machine", s(&machine_id)),
                 ("lane", id.clone()),
                 ("label", get(lane, "label").clone()),
                 (
                     "base",
-                    s(&format!(
+                    s(format!(
                         "http://127.0.0.1:{}",
                         py_str(lane.get("localPort"))
                     )),
@@ -553,7 +560,7 @@ pub fn lane_targets(config: &Value) -> Outcome<Vec<Value>> {
 }
 
 // remote_machines.py: def _identity(body)
-pub fn identity(body: &str) -> Outcome<String> {
+pub fn identity(body: &(impl json::text::Text + ?Sized)) -> Outcome<String> {
     let parsed = strict_json(body)?;
     let Array(items) = get(&parsed, "data") else {
         return Err(value_error("identity"));
@@ -564,13 +571,13 @@ pub fn identity(body: &str) -> Outcome<String> {
     let Text(id) = get(item, "id") else {
         return Err(value_error("identity"));
     };
-    if strip(id).is_empty()
+    if id.strip().is_empty()
         || json::text::codepoints(id).count() > 1024
         || !json::text::codepoints(id).all(|code| char::from_u32(code).is_some_and(isprintable))
     {
         return Err(value_error("identity"));
     }
-    Ok(id.clone())
+    Ok(id.as_str().expect("printable").to_owned())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -596,7 +603,7 @@ fn fetch_loopback(url: &str, timeout: f64) -> Outcome<Reply> {
     let (status, body, elapsed) = loopback_get(url, timeout, 1024 * 1024, true)?;
     Ok((
         Value::integer(i128::from(status)),
-        Text(body),
+        Value::string(body),
         Float(elapsed),
     ))
 }
@@ -614,7 +621,7 @@ pub fn probe(target: &Value, fetch: &TimedFetch<'_>) -> Reading {
             .map_or_else(
                 || Reading::failed("identity_unknown"),
                 |model| Reading {
-                    model: Text(model),
+                    model: Value::string(model),
                     latency: Null,
                     reason: Null,
                 },
@@ -643,10 +650,12 @@ pub struct Observation {
 fn iso(when: Option<f64>) -> Outcome<Value> {
     match when {
         None => Ok(Null),
-        Some(t) => utc_iso(&Float(t)).map(Text).map_err(|code| ProbeError {
-            code,
-            message: "year out of range".into(),
-        }),
+        Some(t) => utc_iso(&Float(t))
+            .map(Value::string)
+            .map_err(|code| ProbeError {
+                code,
+                message: "year out of range".into(),
+            }),
     }
 }
 
@@ -723,7 +732,7 @@ pub fn nodes(
     let mut result = Vec::new();
     let pending = Observation::default();
     for machine in registry(config)? {
-        let id = s(&format!("registry:{}", text(get(machine, "id"))));
+        let id = s(format!("registry:{}", text(get(machine, "id"))));
         let children = targets
             .iter()
             .filter(|t| get(t, "machine") == &id)

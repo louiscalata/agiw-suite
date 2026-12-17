@@ -310,8 +310,8 @@ fn integer(value: Option<i128>) -> Value {
 }
 
 // mem_guard_policy.py: def classify(state, cfg=None, *, swap_evidence=None)
-fn strings(values: Vec<String>) -> Value {
-    Value::Array(values.into_iter().map(Value::String).collect())
+fn strings(values: Vec<impl Into<json::PyStr>>) -> Value {
+    Value::Array(values.into_iter().map(Value::string).collect())
 }
 
 // mem_guard_policy.py: def classify(state, cfg=None, *, swap_evidence=None)
@@ -332,14 +332,14 @@ fn common_and_events_match_python() {
         Value::Bool(false),
         Value::string(" - -- "),
         Value::string(" \t\n- a \u{e000}\u{378}b\u{200d}"),
-        Value::String("é😀".repeat(250)),
+        Value::string("é😀".repeat(250)),
     ];
-    texts.extend((0..count).map(|_| Value::String(soup(&mut rng, 32))));
+    texts.extend((0..count).map(|_| Value::string(soup(&mut rng, 32))));
     for text in texts {
         let limit = rng.below(60);
         let answer = Value::Array(vec![
-            Value::String(common::clean_text(Some(&text), limit)),
-            Value::String(events::arg(&text, limit)),
+            Value::string(common::clean_text(Some(&text), limit)),
+            Value::string(events::arg(&text, limit)),
             strings(events::osascript_args(&text, &text)),
         ]);
         cases.add(
@@ -358,7 +358,7 @@ fn common_and_events_match_python() {
             "journal",
             vec![event, Value::Float(now), Value::integer(size as i128)],
             Value::Array(vec![
-                Value::String(line),
+                Value::string(line),
                 Value::Bool(events::should_rotate(Some(size), events::JOURNAL_MAX)),
             ]),
         );
@@ -391,7 +391,7 @@ fn common_and_events_match_python() {
             integer(common::int_in(Some(&v), -10, 10)),
             common::number_in(Some(&v), -10.0, 10.0).map_or(Value::Null, Value::Float),
             integer(common::bytes_or_none(Some(&v))),
-            Value::String(common::gb(common::number(Some(&v)))),
+            Value::string(common::gb(common::number(Some(&v)))),
             Value::Array(vec![Value::string(kind), Value::integer(need)]),
         ]);
         cases.add("numbers", vec![v.clone()], answer);
@@ -399,7 +399,7 @@ fn common_and_events_match_python() {
             "dumps",
             vec![v.clone()],
             outcome(common::dumps(&v), |s| {
-                Value::String(String::from_utf8(s).expect("utf8"))
+                Value::string(String::from_utf8(s).expect("utf8"))
             }),
         );
     }
@@ -448,7 +448,7 @@ fn policy_case(
         Value::Bool(policy::swap_sample_eligible(state, &full)),
         Value::Bool(policy::swap_only_tight(state, &full)),
         Value::Bool(policy::quiet_swap_evidence(state, &full, evidence.as_ref())),
-        Value::String(guard::source_note(state)),
+        Value::string(guard::source_note(state)),
     ]);
     cases.add("policy", args, answer);
 }
@@ -700,7 +700,7 @@ fn probe_parsers_match_python() {
                 Value::Array(vec![
                     Value::integer(pid),
                     Value::integer(rss),
-                    Value::String(comm),
+                    Value::string(comm),
                 ])
             })
             .collect();
@@ -850,10 +850,10 @@ fn grouping_routes_and_snapshots_match_python() {
         unreachable!()
     };
     let sims = vec![
-        "Test Phone".to_string(),
-        "Test Tablet".to_string(),
-        "A".repeat(100),
-        "Other".to_string(),
+        "Test Phone".into(),
+        "Test Tablet".into(),
+        "A".repeat(100).into(),
+        "Other".into(),
     ];
     let gpu = Value::integer(4 * GIB);
     let a = parse(r#"{"id":"Straße","loaded":true,"state":"idle","sizeBytes":700000}"#);
@@ -953,7 +953,7 @@ fn grouping_routes_and_snapshots_match_python() {
                         ],
                         Value::Array(vec![
                             block.clone(),
-                            Value::String(guard::status_text(&block)),
+                            Value::string(guard::status_text(&block)),
                             Value::integer(guard::status_exit(&level).into()),
                             decision.to_dict(),
                             guard::sample_source(Some(&block)),
@@ -978,15 +978,15 @@ fn grouping_routes_and_snapshots_match_python() {
 fn hook_case(cases: &mut Cases, payload: Value, state: &Value, rows: &[Value]) {
     let answer = outcome(hooks::hook_match(&payload), |matched| {
         let pair = matched.map_or(Value::Null, |(what, category)| {
-            Value::Array(vec![Value::String(what), Value::string(category)])
+            Value::Array(vec![Value::string(what), Value::string(category)])
         });
         let decision = guard::hook_decide(&payload, state, None).expect("already matched");
         let result = decision.map_or(Value::Null, |(decision, what)| {
             let message = guard::hook_message(&decision, &what, rows);
             Value::Array(vec![
                 decision.to_dict(),
-                Value::String(what),
-                Value::String(message),
+                Value::string(what),
+                Value::string(message),
             ])
         });
         Value::Array(vec![pair, result])
@@ -1068,7 +1068,7 @@ fn hook_commands_and_refusals_match_python() {
     for cmd in commands {
         let shell = outcome(hooks::simple_commands(&cmd), |cmds| {
             Value::Array(vec![
-                Value::String(hooks::shell_text(&cmd)),
+                Value::string(hooks::shell_text(&cmd)),
                 Value::Bool(hooks::may_be_guarded(&cmd)),
                 Value::Array(cmds.into_iter().map(strings).collect()),
             ])
@@ -1078,7 +1078,7 @@ fn hook_commands_and_refusals_match_python() {
             ("tool_name", Value::string("Bash")),
             (
                 "tool_input",
-                Value::object(vec![("command", Value::String(cmd))]),
+                Value::object(vec![("command", Value::string(cmd))]),
             ),
         ]);
         let state = parse(rng.choice(&[
@@ -1260,7 +1260,7 @@ fn registry_validation_and_recovery_match_python() {
             let identities = match &obj {
                 Value::Object(rows) => Some(
                     rows.iter()
-                        .map(|(k, v)| (k.parse().expect("pid"), v.clone()))
+                        .map(|(k, v)| (k.as_str().unwrap().parse().expect("pid"), v.clone()))
                         .collect(),
                 ),
                 _ => None,
@@ -1317,7 +1317,7 @@ fn registry_validation_and_recovery_match_python() {
     }
     for (count, len) in [(255, 10), (256, 0), (0, 44000), (0, 40000)] {
         let record = vec![entry.clone(); count];
-        let job = Value::object(vec![("label", Value::String("é".repeat(len)))]);
+        let job = Value::object(vec![("label", Value::string("é".repeat(len)))]);
         let fit = registry::recovery_fits(&record, &job).expect("finite");
         cases.add("fits", vec![Value::Array(record), job], Value::Bool(fit));
     }
@@ -1339,7 +1339,7 @@ fn registration_refusals_match_python() {
     ]);
     let snapshot = Value::Object(
         tree.iter()
-            .map(|(k, &(p, u))| (k.to_string(), pids([p, u])))
+            .map(|(k, &(p, u))| (k.to_string().into(), pids([p, u])))
             .collect(),
     );
     for pid in [1, 10, 42, 50, 80, 99, 100] {
@@ -1576,7 +1576,7 @@ fn private_record_bounds_match_python() {
         cases.add(
             "journal",
             vec![event, Value::Float(10.0), Value::integer(20)],
-            outcome(line, Value::String),
+            outcome(line, Value::string),
         );
     }
     cases.compare();

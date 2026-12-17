@@ -86,7 +86,7 @@ pub(crate) fn read(path: &Path) -> Result<Vec<u8>, Error> {
 }
 
 // bundle_nisi.py: def verify(source=SOURCE)
-fn files(manifest: &Value) -> &[(String, Value)] {
+fn files(manifest: &Value) -> &[(crate::json::PyStr, Value)] {
     let Some(Value::Object(entries)) = manifest.get("files") else {
         panic!("pinned manifest has no file list")
     };
@@ -158,12 +158,13 @@ pub fn verify(source: &Path) -> Result<Value, Error> {
     expected.extend(
         files(&manifest)
             .iter()
-            .map(|(name, _)| Path::new("package").join(name)),
+            .map(|(name, _)| Path::new("package").join(name.as_str().expect("pinned name"))),
     );
     if walk(&source, &expected)? != expected {
         return Err(Error::value("Nisi payload file set mismatch"));
     }
     for (name, digest) in files(&manifest) {
+        let name = name.as_str().expect("pinned name");
         let relative = Path::new(name);
         if relative.is_absolute()
             || relative
@@ -173,7 +174,7 @@ pub fn verify(source: &Path) -> Result<Value, Error> {
             return Err(Error::value("Unsafe manifest path"));
         }
         let hash = sha256::hexdigest(&read(&source.join("package").join(relative))?);
-        if &Value::String(hash) != digest {
+        if &Value::string(hash) != digest {
             return Err(Error::value(format!("Nisi payload hash mismatch: {name}")));
         }
     }
@@ -186,7 +187,10 @@ pub use verify as verify_payload;
 pub fn resource_inputs(root: &Path) -> Result<Vec<PathBuf>, Error> {
     let source = source(root);
     let manifest = verify(&source)?;
-    let mut entries: Vec<_> = files(&manifest).iter().map(|(name, _)| name).collect();
+    let mut entries: Vec<_> = files(&manifest)
+        .iter()
+        .map(|(name, _)| name.as_str().expect("pinned name"))
+        .collect();
     entries.sort_unstable();
     let mut paths: Vec<_> = entries
         .into_iter()
@@ -231,7 +235,7 @@ pub fn copy_bundle(destination: &Path, source: &Path) -> Result<Value, Error> {
     let temporary = stage(parent)?;
     let names = files(&manifest)
         .iter()
-        .map(|(name, _)| Path::new("package").join(name))
+        .map(|(name, _)| Path::new("package").join(name.as_str().expect("pinned name")))
         .chain([PathBuf::from("manifest.json")]);
     for name in names {
         let target = temporary.0.join(&name);
@@ -319,7 +323,7 @@ pub fn main(argv: &[String], columns: Option<&str>, root: &Path) -> Parsed {
         Err(error) => {
             let value = Value::object(vec![
                 ("status", Value::string("FAIL")),
-                ("error", Value::String(error.message)),
+                ("error", Value::string(error.message)),
             ]);
             (1, json::dumps(&value, json::DUMPS_DEFAULT_SORTED) + "\n")
         }

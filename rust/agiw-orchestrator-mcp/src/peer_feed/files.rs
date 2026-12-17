@@ -340,9 +340,10 @@ pub fn load_config_at(path: &Path, explicit: bool) -> FeedResult<(Value, Option<
             ("ageSeconds", Value::Null),
             (
                 "detail",
-                Value::String(format!(
-                    "{name} ignored ({why}); publishStatus and peerLink stay off"
-                )),
+                Value::String(
+                    name + format!(" ignored ({why}); publishStatus and peerLink stay off")
+                        .as_str(),
+                ),
             ),
         ]);
         Ok((off.clone(), Some(row)))
@@ -434,7 +435,7 @@ pub fn link_options(
         ("peerLink", Value::Bool(link)),
         ("presence", Value::Bool(publish || link)),
         ("lanLink", Value::Bool(link)),
-        ("enabledBy", Value::String(by.join(", "))),
+        ("enabledBy", Value::string(by.join(", "))),
         ("configSource", source.unwrap_or(Value::Null)),
     ]))
 }

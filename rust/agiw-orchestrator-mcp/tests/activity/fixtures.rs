@@ -10,7 +10,7 @@ type Case = (&'static str, Vec<Value>);
 
 // activity.py: def _verified_stage_call(backend, role, parent_run_id, common_candidate)
 pub(super) fn backend(run_id: &str) -> Value {
-    let candidate = Value::String("c".repeat(64));
+    let candidate = Value::string("c".repeat(64));
     let mut stages = Value::object(vec![]);
     let mut retained = Value::object(vec![]);
     let mut prepare = Value::object(vec![]);
@@ -19,24 +19,24 @@ pub(super) fn backend(run_id: &str) -> Value {
         ("author", "draft", "taskFingerprint", "a"),
         ("reviewer", "review", "reviewTaskFingerprint", "b"),
     ] {
-        let model = Value::String(format!("local/{role}:v1.0+q4"));
-        let task = Value::String(fingerprint.repeat(64));
+        let model = Value::string(format!("local/{role}:v1.0+q4"));
+        let task = Value::string(fingerprint.repeat(64));
         let name = format!("{run_id}.{stage}");
         let binding = Value::object(vec![
-            ("runId", Value::String(format!("opencode.advisory:{name}"))),
+            ("runId", Value::string(format!("opencode.advisory:{name}"))),
             ("taskFingerprint", task.clone()),
             ("candidateFingerprint", candidate.clone()),
         ]);
         prepare.set(key, task);
-        selection.set(&format!("{role}Model"), model.clone());
+        selection.set(format!("{role}Model"), model.clone());
         let mut receipt = binding.clone();
         receipt.set("operation", Value::string(stage));
         receipt.set("status", Value::string(VALIDATED));
         receipt.set("requestedModel", model.clone());
         receipt.set("reportedModel", model);
-        receipt.set("requestSha256", Value::String("1".repeat(64)));
-        receipt.set("responseSha256", Value::String("2".repeat(64)));
-        receipt.set("contentSha256", Value::String("3".repeat(64)));
+        receipt.set("requestSha256", Value::string("1".repeat(64)));
+        receipt.set("responseSha256", Value::string("2".repeat(64)));
+        receipt.set("contentSha256", Value::string("3".repeat(64)));
         receipt.set("resultCandidateFingerprint", candidate.clone());
         receipt.set("elapsedMs", Value::integer(17));
         receipt.set("lifecycle", Value::object(vec![("settled", Bool(true))]));
@@ -51,7 +51,7 @@ pub(super) fn backend(run_id: &str) -> Value {
         retained.set(role, receipt.clone());
         let result = Value::object(vec![
             ("status", Value::string(VALIDATED)),
-            ("runId", Value::String(name)),
+            ("runId", Value::string(name)),
             ("mode", Value::string(stage)),
             ("accepted", Bool(false)),
             ("advisoryOnly", Bool(true)),
@@ -113,7 +113,7 @@ fn completion(total: i128, verified: i128, code: &str, progress: &str) -> Value 
         (
             "evidenceFingerprint",
             if code == "COVERAGE_ASSESSED" {
-                Value::String("e".repeat(64))
+                Value::string("e".repeat(64))
             } else {
                 Null
             },
@@ -215,7 +215,7 @@ pub fn receipt(run_id: &str, finished: f64, digest: &str) -> Value {
             ("elapsedMs", Value::integer(11)),
             (
                 "bindings",
-                Value::object(vec![("runId", Value::String(id))]),
+                Value::object(vec![("runId", Value::string(id))]),
             ),
             (
                 "usage",
@@ -232,7 +232,7 @@ pub fn receipt(run_id: &str, finished: f64, digest: &str) -> Value {
         ("schemaVersion", Value::integer(1)),
         ("kind", Value::string("codemode.monitor.run-receipt.v1")),
         ("runId", Value::string(run_id)),
-        ("finishedAt", Value::String(stamp)),
+        ("finishedAt", Value::string(stamp)),
         (
             "bindings",
             Value::object(vec![("routerRequestSha256", Value::string(digest))]),
@@ -325,16 +325,16 @@ fn role_cases(rng: &mut Rng, count: usize, cases: &mut Vec<Case>) {
             ("roleEvidence.author.operation", Value::string("review")),
             (
                 "roleEvidence.author.requestedModel",
-                Value::String("a".repeat(160)),
+                Value::string("a".repeat(160)),
             ),
             (
                 "roleEvidence.author.reportedModel",
-                Value::String("a".repeat(161)),
+                Value::string("a".repeat(161)),
             ),
             ("roleEvidence.author.status", Value::string("unknown")),
             (
                 "roleEvidence.author.requestSha256",
-                Value::String("F".repeat(64)),
+                Value::string("F".repeat(64)),
             ),
             ("roleEvidence.author.resultCandidateFingerprint", Null),
             ("roleEvidence.author.usage", reordered),
@@ -344,7 +344,7 @@ fn role_cases(rng: &mut Rng, count: usize, cases: &mut Vec<Case>) {
             ("selection.authorModel", Value::string(" local/model")),
             (
                 "stages.prepare.taskFingerprint",
-                Value::String("b".repeat(64)),
+                Value::string("b".repeat(64)),
             ),
             ("stages.draft.operation", Value::string("read")),
             ("stages.draft.recoveryRequired", Value::integer(0)),
@@ -403,7 +403,7 @@ fn completion_cases(rng: &mut Rng, count: usize, cases: &mut Vec<Case>) {
                 "verifiedCriterionIndices",
                 Array(vec![Value::integer(0), Value::integer(3)]),
             ),
-            ("evidenceFingerprint", Value::String("f".repeat(63))),
+            ("evidenceFingerprint", Value::string("f".repeat(63))),
             ("progressStatus", Value::string("HISTORY_UNKNOWN")),
             ("stopReason", Null),
             ("dispatchAuthorized", Value::integer(0)),
@@ -440,14 +440,14 @@ fn owner_cases(rng: &mut Rng, count: usize, cases: &mut Vec<Case>, mut base: Val
             ("schemaVersion", Bool(true)),
             ("exitCode", Bool(false)),
             ("runId", Value::string("other")),
-            ("inputSha256", Value::String("z".repeat(64))),
+            ("inputSha256", Value::string("z".repeat(64))),
             ("finishedUnix", Bool(true)),
-            ("stage", Value::String("s".repeat(64))),
-            ("stage", Value::String("s".repeat(65))),
+            ("stage", Value::string("s".repeat(64))),
+            ("stage", Value::string("s".repeat(65))),
             ("stage", Value::string("2bad")),
             ("checkpoint", Null),
             ("extra", Null),
-            ("result.requestSha256", Value::String("a".repeat(64))),
+            ("result.requestSha256", Value::string("a".repeat(64))),
             ("result.runId", Value::string("other")),
             ("result.schemaVersion", Float(1.0)),
             ("result.advisoryOnly", Value::integer(1)),
@@ -478,7 +478,7 @@ fn archive_cases(rng: &mut Rng, count: usize, cases: &mut Vec<Case>, base: &Valu
         count,
         base,
         [
-            ("result.requestSha256", Value::String("b".repeat(64))),
+            ("result.requestSha256", Value::string("b".repeat(64))),
             ("result.attemptId", Value::string("other")),
             ("result.kind", Null),
             ("result.runId", Value::string("bad id")),
@@ -563,7 +563,7 @@ fn receipt_cases(rng: &mut Rng, count: usize, cases: &mut Vec<Case>, mut base: V
             ("calls.2.usage.totalTokens", Value::integer(11)),
             ("calls.0.status", Value::string("ERROR")),
             ("calls.1.bindings.parentRunId", Null),
-            ("calls.2.role", Value::String("a".repeat(33))),
+            ("calls.2.role", Value::string("a".repeat(33))),
         ],
     );
     for row in rows {

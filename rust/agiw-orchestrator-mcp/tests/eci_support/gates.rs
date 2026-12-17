@@ -248,7 +248,7 @@ pub(super) fn compare_gate(receipt: &Value, folder: &Path) {
             let entry = entry.unwrap();
             files.set(
                 entry.file_name().to_str().unwrap(),
-                Value::String(fs::read_to_string(entry.path()).unwrap()),
+                Value::string(fs::read_to_string(entry.path()).unwrap()),
             );
         }
     }

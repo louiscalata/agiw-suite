@@ -104,7 +104,7 @@ fn port_option(parser: &mut ArgumentParser, name: &str, port: u16) {
 fn build_parser(defaults: &Defaults) -> ArgumentParser {
     let mut parser = ArgumentParser::new("peer_link", Some(DESCRIPTION));
     parser.add_argument(&["--state-dir"], Kind::Store).default = Some(Arg::Str(
-        defaults.state_dir.to_str().expect("UTF-8 path").to_owned(),
+        crate::python_str::fsdecode(defaults.state_dir.as_os_str()),
     ));
     port_option(&mut parser, "--status-port", STATUS_PORT);
     parser.add_subparsers("command", true);
@@ -114,7 +114,7 @@ fn build_parser(defaults: &Defaults) -> ArgumentParser {
     );
     let host = run.add_argument(&["--host"], Kind::Store);
     host.choices = Some(HOST_KINDS.into_iter().map(str::to_owned).collect());
-    host.default = Some(Arg::Str(defaults.host.clone()));
+    host.default = Some(Arg::Str((&defaults.host).into()));
     run.add_argument(&["--name"], Kind::Store).default = Some(Arg::Str(
         defaults
             .hostname
@@ -142,7 +142,7 @@ fn build_parser(defaults: &Defaults) -> ArgumentParser {
     let accept = parser.add_parser("accept", Some("type the PIN another machine is showing"));
     let peer = accept.add_argument(&["peer"], Kind::Store);
     peer.required = false;
-    peer.default = Some(Arg::Str(String::new()));
+    peer.default = Some(Arg::Str("".into()));
     peer.help = Help::Text("needed only when several invites wait".into());
     parser
         .add_parser("unpair", Some("forget a paired machine"))
@@ -329,7 +329,11 @@ pub fn main(
         } => return Ok((code, stdout, stderr)),
         Parsed::Namespace(args) => args,
     };
-    let state_dir = PathBuf::from(pure(args["state_dir"].as_str().expect("state dir")));
+    let path = crate::posix_path::pure_text(args["state_dir"].as_pystr().expect("state dir"));
+    let state_dir = PathBuf::from(
+        crate::python_str::fsencode_with_message(&path)
+            .map_err(|(code, message)| Error::new(code, message))?,
+    );
     let command = args["command"].as_str().expect("command");
     if command == "run" {
         return cmd_run(&args, &parser, columns, state_dir, runtime);
@@ -468,7 +472,7 @@ impl Runtime for LocalRuntime<'_> {
         let running = super::PeerLink::new(options)?.start()?;
         let link = &running.link;
         started(
-            &link.options.name,
+            link.options.name.as_str().expect("UTF-8 command-line name"),
             &link.node,
             link.options.status_port,
             link.options.beacon_port,

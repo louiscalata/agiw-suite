@@ -67,6 +67,8 @@ fn fixture_text(value: &Value) -> Value {
     };
     assert!(!label.is_empty() && label.len() <= 128);
     assert!(label
+        .as_str()
+        .unwrap()
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')));
     value.clone()
@@ -261,7 +263,9 @@ fn loaded_evidence(replay: &mut Replay<'_>, discovery: &Discovery) -> GateResult
 // eci_fast_check_adapter.py: def quantization_name(value)
 fn quantization_name(value: &Value) -> Value {
     match fixture_text(value) {
-        Value::String(v) => Value::String(v.to_ascii_uppercase().replace('-', "_")),
+        Value::String(v) => {
+            Value::string(v.as_str().unwrap().to_ascii_uppercase().replace('-', "_"))
+        }
         _ => Value::Null,
     }
 }
@@ -417,7 +421,7 @@ pub(super) fn gate_inputs(
         proof.set("file_size_source", s("operator-stated"));
         for key in ["file_sha256", "quantization"] {
             proof.set(
-                &format!("{key}_source"),
+                format!("{key}_source"),
                 s(if server_has(key) {
                     "server-reported"
                 } else {
@@ -453,7 +457,7 @@ pub(super) fn gate_inputs(
             }),
         ),
         ("server_facts", discovery.facts),
-        ("endpoint_sha256", s(&digest(&endpoint))),
+        ("endpoint_sha256", s(digest(&endpoint))),
         ("explicit_model_facts", supplied),
         ("explicit_hardware_facts", supplied_hardware),
         (

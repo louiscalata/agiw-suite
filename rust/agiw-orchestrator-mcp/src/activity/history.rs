@@ -297,7 +297,7 @@ fn active_source(
         (state, detail)
     };
     source.set("state", Value::string(state));
-    source.set("detail", Value::String(detail + cut));
+    source.set("detail", Value::string(detail + cut));
     source
 }
 
@@ -317,8 +317,8 @@ fn trace_keys(rows: &mut [Value]) -> Value {
             }
             result
         };
-        row.set("traceKey", Value::String(key.clone()));
-        keys.push(Value::String(key));
+        row.set("traceKey", Value::string(key.clone()));
+        keys.push(Value::string(key));
     }
     Array(keys)
 }

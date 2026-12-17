@@ -207,7 +207,7 @@ pub struct HostShareReader(Flight);
 #[derive(Default)]
 pub struct ShareReader(Flight);
 
-pub type ShareRead = (&'static str, Option<Value>, Option<String>);
+pub type ShareRead = (&'static str, Option<Value>, Option<PyStr>);
 
 impl HostShareReader {
     // peer_feed.py: def __init__(self)
@@ -305,7 +305,7 @@ pub fn windows_feed_with(
     lan_reader: impl FnOnce(f64) -> FeedResult<Option<Value>>,
     share_reader: impl FnOnce(f64) -> ShareRead,
 ) -> (Option<Value>, Value) {
-    let source = |state: &str, age: Value, detail: String| {
+    let source = |state: &str, age: Value, detail: PyStr| {
         Value::object(vec![
             ("id", Value::string("windows-telemetry")),
             ("label", Value::string("Windows")),
@@ -319,12 +319,12 @@ pub fn windows_feed_with(
             let host = string(field(&feed, "host"))
                 .filter(|s| !s.is_empty())
                 .unwrap_or("the PC");
-            let row = source("live",field(&feed,"ageSeconds").clone(), format!("Reported by {host} over the paired LAN link (signed by the paired peer; its own report of its state)"));
+            let row = source("live",field(&feed,"ageSeconds").clone(), format!("Reported by {host} over the paired LAN link (signed by the paired peer; its own report of its state)").into());
             return (Some(feed), row);
         }
         Err(e) if e.class == "LinkUnavailable" => e.message,
         Err(e) => e.class.into(),
-        _ => String::new(),
+        _ => PyStr::new(),
     };
     let (outcome, feed, note) = share_reader(now);
     if let Some(feed) = feed.filter(Value::truthy) {
@@ -332,33 +332,32 @@ pub fn windows_feed_with(
             .filter(|s| !s.is_empty())
             .unwrap_or("the PC");
         let suffix = if lan_note.is_empty() {
-            String::new()
+            PyStr::new()
         } else {
-            format!(": {lan_note}")
+            PyStr::from(": ") + &lan_note
         };
-        let row = source("recorded",field(&feed,"ageSeconds").clone(),format!("Unsigned report from {host} in SharedChami status files (not verified; LAN link not connected{suffix})"));
+        let row = source("recorded",field(&feed,"ageSeconds").clone(),PyStr::from(format!("Unsigned report from {host} in SharedChami status files (not verified; LAN link not connected")) + &suffix + ")");
         return (Some(feed), row);
     }
-    let why = note
-        .as_deref()
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| match outcome {
+    let why = note.filter(|n| !n.is_empty()).unwrap_or_else(|| {
+        PyStr::from(match outcome {
             "stuck" => "share read did not finish (PC asleep or share dropped)",
             "error" => "share status unreadable",
             "ok" => "no fresh PC status on the share",
             _ => panic!("unexpected share outcome"),
-        });
+        })
+    });
     let detail = if lan_note.is_empty() {
-        String::new()
+        PyStr::new()
     } else {
-        format!(" ({lan_note})")
+        PyStr::from(" (") + &lan_note + ")"
     };
     (
         None,
         source(
             "unavailable",
             Value::Null,
-            format!("Not linked: peer link not connected{detail}; {why}"),
+            PyStr::from("Not linked: peer link not connected") + &detail + "; " + &why,
         ),
     )
 }

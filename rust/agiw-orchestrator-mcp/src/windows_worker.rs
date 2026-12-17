@@ -1,6 +1,6 @@
 use crate::argparse::{self, ArgumentParser, Help, Kind, Parsed, Type};
 use crate::fleet_state::{equal, FleetError};
-use crate::json::{self, Value};
+use crate::json::{self, PyStr, Value};
 use crate::mem_guard_common::{encode, py_str};
 use crate::windows_worker_receipt_check::{self as receipt, text};
 use crate::{
@@ -55,11 +55,13 @@ pub fn authorized(header: Option<&str>, token: &[u8]) -> bool {
 }
 
 // windows_worker.py: def _safe_name(value)
-pub fn safe_name(value: &str) -> String {
+pub fn safe_name(value: impl Into<PyStr>) -> String {
+    let value = value.into();
     if value.is_empty() {
         return "job".into();
     }
-    json::text::codepoints(value)
+    value
+        .codepoints()
         .take(80)
         .map(|code| {
             char::from_u32(code)
@@ -97,7 +99,7 @@ pub fn resolve_commit(lookup: impl FnOnce() -> io::Result<Option<String>>) -> Va
     lookup()
         .ok()
         .flatten()
-        .map(Value::String)
+        .map(Value::string)
         .filter(receipt::valid_commit)
         .unwrap_or(Value::Null)
 }
@@ -135,9 +137,13 @@ pub fn write_receipt(directory: &Path, receipt: &mut Value, now_ns: u128) -> Res
         .create(directory)
         .map_err(|error| receipt::path_error(error, directory))?;
     let tmp = directory.join(format!(".receipt-{}", urandom::token_hex(12)));
-    let id = receipt
-        .get("job_id")
-        .map_or_else(|| "job".into(), |v| safe_name(&py_str(Some(v))));
+    let id = receipt.get("job_id").map_or_else(
+        || "job".into(),
+        |v| match v {
+            Value::String(name) => safe_name(name),
+            _ => safe_name(py_str(Some(v))),
+        },
+    );
     let path = directory.join(format!("{id}-{now_ns}.json"));
     let mut file = OpenOptions::new()
         .create_new(true)
@@ -260,7 +266,7 @@ fn field(object: &Value, key: &str) -> Value {
 }
 
 // windows_worker.py: def run_job(self, job)
-fn clean(value: Option<&str>) -> Value {
+fn clean(value: Option<impl Into<PyStr>>) -> Value {
     value
         .and_then(|s| pilot::sanitize_text(s, 200))
         .map_or(Value::Null, Value::String)
@@ -366,17 +372,19 @@ impl Worker {
     }
 
     // windows_worker.py: def validate_job(self, job)
-    pub fn validate_job<'a>(&self, job: &'a Value) -> Result<&'a str> {
+    pub fn validate_job<'a>(&self, job: &'a Value) -> Result<&'a PyStr> {
         self.validate_job_route(job).map(|(id, _)| id)
     }
 
     // windows_worker.py: def _validate_job(self, job)
-    pub fn validate_job_route<'a>(&self, job: &'a Value) -> Result<(&'a str, Value)> {
+    pub fn validate_job_route<'a>(&self, job: &'a Value) -> Result<(&'a PyStr, Value)> {
         if !matches!(job, Value::Object(_)) {
             return Err(refused("BODY_INVALID"));
         }
-        let id = text(job.get("job_id"))
-            .filter(|s| !s.is_empty() && json::text::codepoints(s).count() <= 200)
+        let id = job
+            .get("job_id")
+            .and_then(Value::as_pystr)
+            .filter(|s| !s.is_empty() && s.len() <= 200)
             .ok_or_else(|| refused("JOB_ID_REQUIRED"))?;
         let program = job.get("program");
         let route = validated_route(
@@ -470,7 +478,7 @@ impl Worker {
                     let mut run =
                         |request: fleet_jev_task::Invocation<'_>| self.services.jev(request);
                     let mut analyzers = analysis.analyzers(&mut run);
-                    let mut analyze = |s: &str| Ok(analyzers.post(s));
+                    let mut analyze = |s: &PyStr| Ok(analyzers.post(s));
                     let record = patch::analyze(Some(&mut analyze), &input, "post", "verdict");
                     pilot::apply_preview_post_verdict(&record, result)
                 }
@@ -501,7 +509,7 @@ impl Worker {
                 "schema_version",
                 Value::integer(receipt::JOB_SCHEMA_VERSION),
             ),
-            ("job_id", Value::unicode(id)),
+            ("job_id", Value::string(id)),
             ("worker_id", Value::string(&self.worker_id)),
             ("workerCommit", self.commit.clone()),
             ("route", route),
@@ -512,7 +520,7 @@ impl Worker {
             ("runId", field(report, "runId")),
             ("reportPath", field(&result, "reportPath")),
             ("reportSha256", field(report, "storedReportSha256")),
-            ("code", clean(text(report.get("code")))),
+            ("code", clean(report.get("code").and_then(Value::as_pystr))),
             ("modelTimeoutS", timeout),
             ("disableThinking", disable),
             ("maxTokens", tokens),
@@ -1000,9 +1008,12 @@ pub fn main<T: Serve>(
             };
             options.set(key, value);
         }
-        let receipt_dir =
-            python_str::fsencode_with_message(&posix_path::pure(required("receipt_dir")))
-                .map_err(|(code, message)| FleetError { code, message })?;
+        let directory = args["receipt_dir"].as_pystr().expect("required");
+        let receipt_dir = match directory.as_str() {
+            Some(path) => posix_path::pure(path).into(),
+            None => python_str::fsencode_with_message(directory)
+                .map_err(|(code, message)| FleetError { code, message })?,
+        };
         let worker = Worker::new(
             &id,
             required("model"),
@@ -1027,7 +1038,7 @@ pub fn main<T: Serve>(
         Err(error) => {
             let blocked = Value::object(vec![
                 ("outcome", Value::string("BLOCKED")),
-                ("reason", Value::String(error.message)),
+                ("reason", Value::string(error.message)),
             ]);
             writeln!(ctx.stdout, "{}", json::dumps(&blocked, DUMPS)).expect("stdout");
             return 2;

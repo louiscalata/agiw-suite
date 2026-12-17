@@ -352,7 +352,7 @@ impl ModelControl {
                     state.status.set("settlement", s("unconfirmed"));
                     state.status.set(
                         "message",
-                        s(&format!("Model operation journal is unavailable: {error}")),
+                        s(format!("Model operation journal is unavailable: {error}")),
                     );
                 }
             }
@@ -428,7 +428,7 @@ impl ModelControl {
 
     // model_control.py: def reconcile(self, operation_id)
     pub fn reconcile(&self, operation_id: &Value) -> Outcome<Value> {
-        let Value::String(id) = operation_id else {
+        let Some(id) = operation_id.as_str() else {
             return Err(ControlError::new(
                 400,
                 "An exact model operation ID is required to reconcile.",
@@ -573,7 +573,7 @@ impl ModelControl {
                     state.status.set("settlement", s("unconfirmed"));
                     state.status.set(
                         "message",
-                        s(&format!("Durable model admission was refused: {error}")),
+                        s(format!("Durable model admission was refused: {error}")),
                     );
                     return Err(ControlError::new(
                         409,
@@ -590,7 +590,7 @@ impl ModelControl {
             ("modelId", s(model_id)),
             (
                 "message",
-                s(&format!(
+                s(format!(
                     "LM Studio {action} requested; checking current state."
                 )),
             ),
@@ -693,7 +693,7 @@ impl ModelControl {
         let after = (self.options.now)();
         self.state.lock().expect("model control").status.set(
             "message",
-            s(&format!(
+            s(format!(
                 "LM Studio {action} command completed; waiting for fresh inventory confirmation."
             )),
         );
@@ -815,7 +815,7 @@ impl ModelControl {
                 "failed"
             }),
         );
-        state.status.set("message", Value::String(message));
+        state.status.set("message", Value::string(message));
         state
             .status
             .set("finishedAt", Value::Float((self.options.now)()));
@@ -830,7 +830,7 @@ impl ModelControl {
 pub(crate) fn draft_fields(config: &Value) -> Value {
     let field = |name: &str, value| {
         Value::object(vec![
-            ("key", s(&format!("llm.load.speculativeDecoding.{name}"))),
+            ("key", s(format!("llm.load.speculativeDecoding.{name}"))),
             ("value", value),
         ])
     };

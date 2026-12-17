@@ -205,7 +205,7 @@ fn validation() {
         check(&mut oracle, "finite", value);
     }
     for i in 0..cases {
-        let name = s(&soup(&mut rng, 6));
+        let name = s(soup(&mut rng, 6));
         let pairs = Array(vec![
             Array(vec![name.clone(), Value::integer(2)]),
             Array(vec![

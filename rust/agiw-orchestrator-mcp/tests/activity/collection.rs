@@ -16,7 +16,7 @@ const NOW: f64 = 1_700_000_000.125;
 // activity.py: def _flagged(row)
 fn history_row(i: usize, flag: usize, age: Value) -> Value {
     let mut row = Value::object(vec![
-        ("runId", Value::String(format!("row-{i}"))),
+        ("runId", Value::string(format!("row-{i}"))),
         (
             "source",
             Value::string(if i % 9 == 8 {

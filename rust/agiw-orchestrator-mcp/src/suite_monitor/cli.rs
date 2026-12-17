@@ -106,7 +106,7 @@ fn route_command(args: &Namespace, parser: &ArgumentParser, rt: &mut Runtime<'_>
     let cfg = load_config_at(rt.config_path);
     let path = route_path(&cfg, rt.home)?;
     let record = redact(&Value::object(vec![
-        ("at", Text(iso(&Float((rt.clock)()))?)),
+        ("at", Value::string(iso(&Float((rt.clock)()))?)),
         ("task", Text(clean(args["task"].as_str().expect("task")))),
         ("lane", s(lane)),
         ("tier", num(tier(lane).expect("valid lane"))),
@@ -120,7 +120,7 @@ fn route_command(args: &Namespace, parser: &ArgumentParser, rt: &mut Runtime<'_>
         if e.class == "ValueError" {
             return Err(e);
         }
-        let message = clean(&e.message.replace(rt.home.to_str().expect("home"), "~"));
+        let message = clean_message(&e.message, rt.home);
         writeln!(
             rt.stderr,
             "suite_monitor: route write failed: {}: {message}",
@@ -250,7 +250,7 @@ fn record_command(args: &Namespace, rt: &mut Runtime<'_>) -> Outcome<u8> {
     };
     let cfg = load_config_at(rt.config_path);
     let path = match get(&cfg, "ledgers").get(lane) {
-        Some(value) => rt.home.join(expanded(path_value(value)?, rt.home)?),
+        Some(value) => rt.home.join(expanded(&path_value(value)?, rt.home)?),
         None => rt
             .home
             .join(format!(".local/state/agiw/lanes/{lane}.jsonl")),
@@ -262,7 +262,7 @@ fn record_command(args: &Namespace, rt: &mut Runtime<'_>) -> Outcome<u8> {
             .map_or(Null, |v| Text(clean(v)))
     };
     let record = Value::object(vec![
-        ("at", Text(iso(&Float((rt.clock)()))?)),
+        ("at", Value::string(iso(&Float((rt.clock)()))?)),
         ("lane", s(lane)),
         ("model", cleaned("model")),
         ("exit_code", exit),

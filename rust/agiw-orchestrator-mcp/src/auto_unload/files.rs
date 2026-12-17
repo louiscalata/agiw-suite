@@ -49,7 +49,7 @@ impl Config {
             ("tightIdleMinutes", Value::integer(self.tight_idle_minutes)),
             (
                 "protect",
-                Value::Array(self.protect.iter().cloned().map(Value::String).collect()),
+                Value::Array(self.protect.iter().cloned().map(Value::string).collect()),
             ),
             ("maxPerHour", Value::integer(self.max_per_hour)),
         ])
@@ -87,8 +87,8 @@ pub fn validate_config(value: &Value) -> Result<Config, Error> {
     };
     if let Some(key) = items
         .iter()
-        .map(|(key, _)| key.as_str())
-        .filter(|key| !CONFIG_KEYS.contains(key))
+        .map(|(key, _)| key)
+        .filter(|key| !key.as_str().is_some_and(|s| CONFIG_KEYS.contains(&s)))
         .min()
     {
         return Err(Error::invalid(format!(

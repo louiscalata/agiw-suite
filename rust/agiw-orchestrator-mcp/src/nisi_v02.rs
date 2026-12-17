@@ -185,17 +185,21 @@ fn relative_path(root: &Path, name: &str) -> Outcome<PathBuf> {
 
 // nisi_v02.py: def _when(value, now)
 pub fn when(value: &Value, now: f64) -> (Value, Value) {
-    let Some(stamp) = text(value).filter(|t| json::text::codepoints(t).count() <= 40) else {
+    let Some(stamp) = value
+        .as_pystr()
+        .filter(|t| t.len() <= 40)
+        .and_then(json::PyStr::isoformat_text)
+    else {
         return (Null, Null);
     };
-    let Some(seconds) = observed_timestamp(stamp).filter(|t| t.is_finite() && *t <= now + 60.0)
+    let Some(seconds) = observed_timestamp(&stamp).filter(|t| t.is_finite() && *t <= now + 60.0)
     else {
         return (Null, Null);
     };
     let Ok(mut iso) = utc_iso(&Float(seconds)) else {
         return (Null, Null);
     };
-    if let Some(micros) = crate::python_datetime::fromisoformat(stamp) {
+    if let Some(micros) = crate::python_datetime::fromisoformat(&stamp) {
         let time = crate::civil_time::from_unix_seconds(micros.div_euclid(1_000_000));
         let fraction = micros.rem_euclid(1_000_000);
         iso = time.iso();
@@ -209,7 +213,7 @@ pub fn when(value: &Value, now: f64) -> (Value, Value) {
     } else {
         num(0)
     };
-    (Value::String(iso), age)
+    (Value::string(iso), age)
 }
 
 // nisi_v02.py: def _latest_receipt(base)
@@ -378,7 +382,14 @@ fn runtime_pins(base: &Path, path: &Path, receipt: &Value) -> Outcome<()> {
     }
     for (name, hash) in entries {
         let expected = pin(hash).ok_or_else(|| invalid("INVALID_FILE_PIN"))?;
-        if sha(&relative_path(&runtime, name)?, LIMIT)? != expected {
+        if sha(
+            &relative_path(
+                &runtime,
+                name.as_str().ok_or_else(|| invalid("INVALID_FILE_NAME"))?,
+            )?,
+            LIMIT,
+        )? != expected
+        {
             return Err(invalid("RUNTIME_DRIFT"));
         }
     }
@@ -495,7 +506,7 @@ fn timestamp(now: &Value, message: &str) -> Outcome<f64> {
 
 // nisi_v02.py: def collect_nisi_v02(now, *, home=None)
 fn observed(now: &Value) -> Outcome<Value> {
-    utc_iso(now).map(Value::String).map_err(|code| {
+    utc_iso(now).map(Value::string).map_err(|code| {
         let message = match code {
             "VALUEERROR" => format!(
                 "year {} is out of range",
@@ -716,7 +727,7 @@ fn endpoint_valid(provider: &Value, endpoint: &Value) -> Outcome<bool> {
 
 // nisi_v02.py: def _inventory_counts(inventory)
 fn display_valid(value: &Value) -> bool {
-    text(value).is_some_and(|t| {
+    value.as_pystr().is_some_and(|t| {
         (1..=256).contains(&json::text::codepoints(t).count())
             && !json::text::codepoints(t).any(|c| c < 32 || c == 127)
     })

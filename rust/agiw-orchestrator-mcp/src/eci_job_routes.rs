@@ -1,6 +1,6 @@
 use crate::eci_fast_check::values::s;
 use crate::eci_jobs::{valid_job_id, Engine, JobError, Refused, FACT_FIELDS, INTEGER_FACTS};
-use crate::json::Value;
+use crate::json::{PyStr, Value};
 
 pub const STATUS_PATH: &str = "/api/eci-jobs";
 pub const PREVIEW_PATH: &str = "/api/eci-jobs/preview";
@@ -65,17 +65,31 @@ pub fn request_from_query(query: &Value) -> Result<Value, Refused> {
     let mut request = Value::Object(Vec::new());
     let mut facts = Value::Object(Vec::new());
     for pair in query.split('&') {
-        let (name, text) = pair.split_once('=').ok_or_else(bad_query)?;
-        let name = unquote_plus(name)?;
-        let text = unquote_plus(text)?;
+        let at = pair
+            .codepoints()
+            .position(|c| c == 61)
+            .ok_or_else(bad_query)?;
+        let name = unquote_plus(pair.slice(0, at).as_str().ok_or_else(bad_query)?)?;
+        let mut text = PyStr::new();
+        let mut chunk = String::new();
+        for code in pair.codepoints().skip(at + 1) {
+            if let Some(c) = char::from_u32(code) {
+                chunk.push(c);
+            } else {
+                text.push_str(&unquote_plus(&chunk)?);
+                chunk.clear();
+                text.push_codepoint(code);
+            }
+        }
+        text.push_str(&unquote_plus(&chunk)?);
         if let Some(fact) = name.strip_prefix(FACT_PREFIX) {
             if !FACT_FIELDS.contains(&fact) || facts.contains_key(fact) {
                 return Err(bad_query());
             }
             let value = if INTEGER_FACTS.contains(&fact) {
-                integer(&text)?
+                integer(text.as_str().ok_or_else(bad_query)?)?
             } else {
-                Value::String(text)
+                Value::string(text)
             };
             facts.set(fact, value);
             continue;
@@ -84,9 +98,11 @@ pub fn request_from_query(query: &Value) -> Result<Value, Refused> {
             return Err(bad_query());
         }
         let value = match name.as_str() {
-            field if TEXT_FIELDS.contains(&field) => Value::String(text),
-            field if INTEGER_FIELDS.contains(&field) => integer(&text)?,
-            "disable_thinking" if matches!(text.as_str(), "true" | "false") => {
+            field if TEXT_FIELDS.contains(&field) => Value::string(text),
+            field if INTEGER_FIELDS.contains(&field) => {
+                integer(text.as_str().ok_or_else(bad_query)?)?
+            }
+            "disable_thinking" if matches!(text.as_str(), Some("true" | "false")) => {
                 Value::Bool(text == "true")
             }
             _ => return Err(bad_query()),
@@ -116,17 +132,13 @@ impl ReadOnlyRoutes {
 
     // eci_job_routes.py: def __call__(self, path, query)
     pub fn call(&self, path: &Value, query: &Value) -> (u16, Value) {
-        let path = match path {
-            Value::String(path) => path.as_str(),
-            _ => "",
-        };
-        let result = match path {
-            STATUS_PATH => return (200, self.engine.status()),
-            PREVIEW_PATH => {
+        let result = match path.as_str() {
+            Some(STATUS_PATH) => return (200, self.engine.status()),
+            Some(PREVIEW_PATH) => {
                 request_from_query(query).and_then(|request| self.engine.preview(&request))
             }
-            _ => match path
-                .strip_prefix("/api/eci-jobs/jobs/")
+            other => match other
+                .and_then(|path| path.strip_prefix("/api/eci-jobs/jobs/"))
                 .filter(|id| valid_job_id(id))
             {
                 Some(id) => self.engine.job(id),

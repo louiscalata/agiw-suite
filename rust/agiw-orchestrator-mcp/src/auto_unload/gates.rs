@@ -62,14 +62,14 @@ pub fn names_embedding(value: &Value) -> bool {
 }
 
 // auto_unload.py: def _source_live(snapshot: dict, source_id: str) -> bool
-pub fn source_live(snapshot: &Value, source_id: &str) -> Result<bool, Error> {
+pub fn source_live(snapshot: &Value, source_id: impl Into<json::PyStr>) -> Result<bool, Error> {
+    let source_id = Value::string(source_id);
     if !matches!(snapshot, Value::Object(_)) {
         return Err(Error::attribute(snapshot));
     }
     Ok(array(field(snapshot, "sources")).is_some_and(|sources| {
         sources.iter().any(|source| {
-            string(field(source, "id")) == Some(source_id)
-                && string(field(source, "state")) == Some("live")
+            field(source, "id") == &source_id && string(field(source, "state")) == Some("live")
         })
     }))
 }
@@ -138,7 +138,10 @@ pub fn router_problem(pipeline: &Value, mode: &Value) -> Result<Option<String>, 
         Some("stale") => return blocked(UNRESOLVED_ROUTE),
         Some("idle") => {}
         _ => {
-            let name = clip(status, 32).unwrap_or_else(|| "unknown".to_owned());
+            let name = clip(status, 32).map_or_else(
+                || "unknown".to_owned(),
+                |s| crate::python_str::fs_text(&s, None),
+            );
             return Ok(Some(format!("router status is {name}")));
         }
     }

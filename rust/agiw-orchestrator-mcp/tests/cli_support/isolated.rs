@@ -42,7 +42,7 @@ pub fn run(cwd: &Path, home: &str, case: &Value, exception: Option<&Value>) {
         let [Value::String(class), Value::String(message)] = parts.as_slice() else {
             panic!("expected class and message")
         };
-        let expected = format!("{class}: {message}");
+        let expected = format!("{}: {}", class.as_str().unwrap(), message.as_str().unwrap());
         assert_ne!(code, Some(0), "{case:?}");
         assert!(
             stderr.lines().any(|line| line == expected),

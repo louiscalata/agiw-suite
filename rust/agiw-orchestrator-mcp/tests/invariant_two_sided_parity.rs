@@ -77,7 +77,7 @@ fn files(root: &Path) -> Value {
                 let info = file.metadata().unwrap();
                 Array(vec![
                     s(file.strip_prefix(root).unwrap().to_str().unwrap()),
-                    s(&fs::read_to_string(file).unwrap()),
+                    s(fs::read_to_string(file).unwrap()),
                     num((info.permissions().mode() & 0o777) as usize),
                     Float(
                         info.modified()
@@ -132,7 +132,7 @@ fn two_sided_matches_python() {
     for name in ["20261018-120000", "archive/done.json"] {
         expected.push(Array(vec![
             s("FILENOTFOUNDERROR"),
-            s(&format!(
+            s(format!(
                 "[Errno 2] No such file or directory: 'missing/{name}'"
             )),
         ]));
@@ -153,7 +153,7 @@ fn two_sided_matches_python() {
             };
             label
         } else {
-            soup(&mut rng, 4)
+            soup(&mut rng, 4).into()
         };
         let lane_age = Float(rng.below(3000) as f64 / 1000.0);
         let cache_age = rng.below(11000) as f64 / 1000.0;
@@ -173,7 +173,7 @@ fn two_sided_matches_python() {
         expected.push(Array(vec![jobs, src]));
         let metric = Value::object(vec![
             ("kind", s("local")),
-            ("stage", s(&format!("draft{label}"))),
+            ("stage", s(json::PyStr::from("draft") + &label)),
             ("endpoint", s("http://127.0.0.1:1234")),
             ("model", s("fixture/model")),
             ("tok", value.clone()),

@@ -63,7 +63,8 @@ pub fn bind_evidence(fields: &Value) -> Option<BoundEvidence<'_>> {
             name != "self",
             "TypeError: BoundEvidence.__init__() got multiple values for argument 'self'"
         );
-        if !EVIDENCE_PARAMETERS.contains(&name.as_str()) {
+        let name = name.as_str()?;
+        if !EVIDENCE_PARAMETERS.contains(&name) {
             let hint = EVIDENCE_PARAMETERS
                 .iter()
                 .filter_map(|param| keyword_distance(name, param).map(|cost| (param, cost)))

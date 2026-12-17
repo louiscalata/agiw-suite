@@ -66,7 +66,7 @@ fn isolated_resolver(vary_home: bool) -> bool {
 // fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
 fn compare_resolver(inputs: Vec<(String, V, bool)>) {
     let home = std::env::var("HOME").ok();
-    let mut process = V::object(vec![("PATH", V::String(std::env::var("PATH").unwrap()))]);
+    let mut process = V::object(vec![("PATH", V::string(std::env::var("PATH").unwrap()))]);
     if let Some(home) = &home {
         process.set("HOME", V::string(home));
     }
@@ -81,18 +81,18 @@ fn compare_resolver(inputs: Vec<(String, V, bool)>) {
             exists
         });
         let expanded = match posix_path::try_expanduser(&path, home.as_deref()) {
-            Ok(value) => V::String(value),
+            Ok(value) => V::string(value),
             Err(message) => V::Array(vec![V::string("VALUEERROR"), V::string(message)]),
         };
         let result = match resolved {
-            Ok(value) => value.map_or(V::Null, V::String),
-            Err(e) => V::Array(vec![V::string(e.code), V::String(e.message)]),
+            Ok(value) => value.map_or(V::Null, V::string),
+            Err(e) => V::Array(vec![V::string(e.code), V::string(e.message)]),
         };
         expected.push(V::Array(vec![
             expanded,
             result,
             checked,
-            V::String(j::keyword(strip(&path))),
+            V::string(j::keyword(strip(&path))),
             V::string(""),
             V::string(""),
         ]));
@@ -196,7 +196,7 @@ fn auto_access_parity() {
     if !isolated_resolver(false) {
         return;
     }
-    let env = V::object(vec![("PATH", V::String(std::env::var("PATH").unwrap()))]);
+    let env = V::object(vec![("PATH", V::string(std::env::var("PATH").unwrap()))]);
     fixture("bin/jev-task", 0o700);
     fs::File::create_new("jev-task").unwrap();
     for mode in [0o001, 0o010, 0o600, 0o100] {
@@ -245,7 +245,7 @@ fn analyzers() {
     let binary = bin.to_str().unwrap();
     let mut expected = vec![];
     let mut cases = vec![];
-    let s = V::string;
+    let s = |value: &str| V::string(value);
     let snippets = [
         "",
         "ok\n[pre 1/4 flagged]",
@@ -344,7 +344,7 @@ fn analyzers() {
                 V::Bool(*argv == args),
                 V::integer(job.len() as i128),
                 V::Float(request.timeout),
-                V::String(fs::read_to_string(&file).unwrap()),
+                V::string(fs::read_to_string(&file).unwrap()),
                 V::integer((fs::metadata(&file).unwrap().permissions().mode() & 0o777).into()),
                 V::Bool(file.parent() == Some(request.cwd)),
                 V::Bool(request.env == j::child_env(request.cwd.to_str(), false, &env)),
@@ -375,16 +375,16 @@ fn analyzers() {
         expected.push(V::Array(vec![
             j::resolve_jev_task_bin(Some(binary), &env)
                 .unwrap()
-                .map_or(V::Null, V::String),
+                .map_or(V::Null, V::string),
             V::Float(j::timeout_seconds(&timeout, &env)),
             j::child_env(Some("work"), true, &env),
             j::child_env(None, false, &env),
             j::json_object(out).unwrap_or(V::Null),
             j::ok_value(phase, out),
             s(j::last_line(out)),
-            V::String(j::strip_summary(out)),
+            V::string(j::strip_summary(out)),
             V::Array(paths.iter().map(|p| s(p.to_str().unwrap())).collect()),
-            j::sibling_verdict(&path).map_or(V::Null, V::String),
+            j::sibling_verdict(&path).map_or(V::Null, V::string),
             j::stderr_unavailable(phase, err),
             j::interpret(phase, code, out, err, &path),
             results,
@@ -438,7 +438,7 @@ fn sibling_invalid_utf8() {
             V::string("sibling"),
             V::string(path.to_str().unwrap()),
         ]));
-        actual.push(j::sibling_verdict(&path).map_or(V::Null, V::String));
+        actual.push(j::sibling_verdict(&path).map_or(V::Null, V::string));
     }
     assert_eq!(
         actual,

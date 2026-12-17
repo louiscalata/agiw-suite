@@ -237,7 +237,7 @@ pub fn local_server_stopped(value: &Value) -> Result<bool> {
     };
     if fields
         .iter()
-        .any(|(key, _)| !matches!(key.as_str(), "running" | "port"))
+        .any(|(key, _)| !matches!(key.as_str(), Some("running") | Some("port")))
         || (field(value, "port") != &Value::Null
             && telemetry_records::integer(value.get("port"), 1, 65535).is_none())
     {
@@ -306,7 +306,10 @@ fn redact_path(path: &str) -> &str {
 
 // online_code_repair.py: def _pc_llm_message(value)
 pub fn pc_llm_message(value: &Value) -> String {
-    let chars: Vec<_> = json::text::codepoints(text(value).unwrap_or_default())
+    let chars: Vec<_> = value
+        .as_pystr()
+        .into_iter()
+        .flat_map(json::PyStr::codepoints)
         .map(|code| {
             char::from_u32(code)
                 .filter(|&c| python_str::isprintable(c))

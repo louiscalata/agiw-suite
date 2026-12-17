@@ -176,5 +176,6 @@ def local(directory):
 for raw in sys.stdin:
     name, *args = json.loads(raw)
     operations = {"replace": replacement, "chained": chained, "raw": raw_files, "local": local,
+                  "misdirected": lambda edits: [p._misdirected(edits, ["a"])],
                   "editing": editing, "planning": planning, "workflow": workflow}
     print(json.dumps(operations[name](*args)))

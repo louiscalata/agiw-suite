@@ -44,6 +44,16 @@ pub struct ValidationError(pub String, &'static str);
 impl ValidationError {
     pub const CODE: &'static str = "VALIDATIONERROR";
 
+    // eci_fast_check.py: def load(path)
+    fn io(error: std::io::Error, path: &Path) -> Self {
+        use crate::mem_guard_common::{filename, os_error};
+        if error.raw_os_error().is_none() && path.as_os_str().as_encoded_bytes().contains(&0) {
+            return Self("embedded null byte".into(), "VALUEERROR");
+        }
+        let error = os_error(&error, Some(filename(path)), None);
+        Self(error.text(), error.code())
+    }
+
     // CPython 3.13, Objects/exceptions.c: BaseException_init(self, args, kwds) inherited by eci_fast_check.py: ValidationError
     pub fn new(message: &str) -> Self {
         Self(message.to_owned(), Self::CODE)
@@ -105,7 +115,7 @@ pub fn fields(value: &Value, names: &str) -> EciResult<()> {
     if entries.len() != expected.len()
         || entries
             .iter()
-            .any(|(key, _)| !expected.contains(key.as_str()))
+            .any(|(key, _)| !key.as_str().is_some_and(|k| expected.contains(k)))
     {
         return Err(ValidationError::new("missing or unexpected fields"));
     }
@@ -115,7 +125,7 @@ pub fn fields(value: &Value, names: &str) -> EciResult<()> {
 // eci_fast_check.py: def string(value, nullable=False)
 pub fn string(value: &Value, nullable: bool) -> EciResult<()> {
     if nullable && value == &Value::Null
-        || matches!(value, Value::String(v) if !python_str::strip(v).is_empty())
+        || matches!(value, Value::String(v) if !v.strip().is_empty())
     {
         Ok(())
     } else {
@@ -170,14 +180,12 @@ pub fn decimal(
     positive: bool,
 ) -> EciResult<Fraction> {
     let invalid = || ValidationError::new("expected exact decimal string");
-    let Value::String(v) = value else {
+    let Some(v) = value.as_str() else {
         return Err(invalid());
     };
     let valid_digits =
         |digits: &str| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
-    let (whole, fraction) = v
-        .split_once('.')
-        .map_or((v.as_str(), None), |(a, b)| (a, Some(b)));
+    let (whole, fraction) = v.split_once('.').map_or((v, None), |(a, b)| (a, Some(b)));
     if !valid_digits(whole)
         || (whole.len() > 1 && whole.starts_with('0'))
         || fraction.is_some_and(|f| !valid_digits(f))
@@ -219,7 +227,7 @@ pub fn significance(value: &Value) -> EciResult<Fraction> {
 // eci_fast_check.py: def sha(value, nullable=False)
 pub fn sha(value: &Value, nullable: bool) -> EciResult<()> {
     if nullable && value == &Value::Null
-        || matches!(value, Value::String(v) if v.len() == 64 && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        || matches!(value.as_str(), Some(v) if v.len() == 64 && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
     {
         Ok(())
     } else {
@@ -230,13 +238,14 @@ pub fn sha(value: &Value, nullable: bool) -> EciResult<()> {
 // eci_fast_check.py: def timestamp(value)
 pub fn timestamp(value: &Value) -> EciResult<i64> {
     string(value, false)?;
-    let mut chars = text(value).chars().peekable();
+    let invalid = || ValidationError::new("timestamp requires a timezone and seconds");
+    let timestamp = value.as_str().ok_or_else(invalid)?;
+    let mut chars = timestamp.chars().peekable();
     let digit = |c: char| python_str::decimal_value(c).is_some();
     let matches = |c: Option<char>, pattern: char| match pattern {
         'd' => c.is_some_and(digit),
         other => c == Some(other),
     };
-    let invalid = || ValidationError::new("timestamp requires a timezone and seconds");
     if !"dddd-dd-ddTdd:dd:dd"
         .chars()
         .all(|p| matches(chars.next(), p))
@@ -257,7 +266,7 @@ pub fn timestamp(value: &Value) -> EciResult<i64> {
     if chars.next().is_some() {
         return Err(invalid());
     }
-    python_datetime::fromisoformat(text(value))
+    python_datetime::fromisoformat(timestamp)
         .ok_or_else(|| ValidationError::new("invalid timestamp"))
 }
 
@@ -279,13 +288,18 @@ pub fn unique_object(entries: &[(String, Value)]) -> EciResult<Value> {
     if entries.iter().any(|(key, _)| !keys.insert(key)) {
         return Err(ValidationError::new("duplicate JSON key"));
     }
-    Ok(Value::Object(entries.to_vec()))
+    Ok(Value::Object(
+        entries.iter().map(|(k, v)| (k.into(), v.clone())).collect(),
+    ))
 }
 
 // eci_fast_check.py: def load(path)
 pub fn load(path: &Path) -> EciResult<Value> {
-    let data = std::fs::read_to_string(crate::posix_path::pure(path.to_str().unwrap())).unwrap();
-    load_text(&data).expect("JSONDecodeError")
+    let path = crate::bundle_nisi::pure_path(path);
+    let bytes = std::fs::read(&path).map_err(|e| ValidationError::io(e, &path))?;
+    let data = python_str::utf8_decode(&bytes)
+        .map_err(|message| ValidationError(message, "UNICODEDECODEERROR"))?;
+    load_text(&python_str::universal_newlines(&data)).expect("JSONDecodeError")
 }
 
 // eci_fast_check.py: def load(path)
@@ -312,7 +326,10 @@ pub fn population(rows: &Value) -> EciResult<Value> {
             return Err(ValidationError::new("dataset row must be an object"));
         }
         string(get(row, "id"), false)?;
-        if sorted.insert(text(at(row, "id")), row).is_some() {
+        if sorted
+            .insert(at(row, "id").as_pystr().expect("id"), row)
+            .is_some()
+        {
             return Err(ValidationError::new("duplicate dataset item id"));
         }
         json_value(row)?;
@@ -329,13 +346,21 @@ pub fn demonstrations_for(benchmark: &Value, source: &Value) -> EciResult<Value>
             "demonstrations must be a GSM8K training-example list",
         ));
     }
-    let question = |v: &str| {
-        python_casefold::casefold(
-            &v.split(python_str::isspace)
-                .filter(|w| !w.is_empty())
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
+    let question = |v: &json::PyStr| {
+        let mut normalized = json::PyStr::new();
+        let mut space = false;
+        for c in v.codepoints() {
+            if char::from_u32(c).is_some_and(python_str::isspace) {
+                space = !normalized.is_empty();
+            } else {
+                if space {
+                    normalized.push(' ');
+                    space = false;
+                }
+                normalized.push_codepoint(c);
+            }
+        }
+        normalized.map_utf8(python_casefold::casefold)
     };
     let mut questions = BTreeSet::new();
     let mut ids = BTreeSet::new();
@@ -350,7 +375,7 @@ pub fn demonstrations_for(benchmark: &Value, source: &Value) -> EciResult<Value>
         }
         match at(row, "id") {
             Value::String(id) => {
-                ids.insert(id.as_str());
+                ids.insert(id);
             }
             Value::Array(_) | Value::Object(_) => panic!("TypeError"),
             _ => {}
@@ -362,9 +387,12 @@ pub fn demonstrations_for(benchmark: &Value, source: &Value) -> EciResult<Value>
     for demo in array(demos) {
         if !demo.contains_key("question")
             || !demo.contains_key("answer")
-            || pairs(demo)
-                .iter()
-                .any(|(key, _)| !matches!(key.as_str(), "id" | "question" | "answer" | "rationale"))
+            || pairs(demo).iter().any(|(key, _)| {
+                !matches!(
+                    key.as_str(),
+                    Some("id" | "question" | "answer" | "rationale")
+                )
+            })
         {
             return Err(ValidationError::new(
                 "demonstration requires question/answer and optional id/rationale",
@@ -373,8 +401,10 @@ pub fn demonstrations_for(benchmark: &Value, source: &Value) -> EciResult<Value>
         for (_, value) in pairs(demo) {
             string(value, false)?;
         }
-        if !questions.insert(question(text(at(demo, "question"))))
-            || demo.get("id").is_some_and(|id| !ids.insert(text(id)))
+        if !questions.insert(question(at(demo, "question").as_pystr().expect("question")))
+            || demo
+                .get("id")
+                .is_some_and(|id| !ids.insert(id.as_pystr().expect("id")))
         {
             return Err(ValidationError::new(
                 "demonstrations must be unique and disjoint from test items",
@@ -399,7 +429,7 @@ fn priorities(seed: &Value, ids: &mut [Value]) {
     ids.sort_by_cached_key(|id| {
         (
             digest(&Value::Array(vec![seed.clone(), id.clone()])),
-            text(id).to_owned(),
+            id.as_pystr().expect("id").clone(),
         )
     });
 }
@@ -433,7 +463,7 @@ pub fn make_plan(
             "answer_options",
             "demonstrations",
         ];
-        if !matches!(source, Value::Object(entries) if entries.iter().all(|(key, _)| allowed.contains(&key.as_str())))
+        if !matches!(source, Value::Object(entries) if entries.iter().all(|(key, _)| key.as_str().is_some_and(|s| allowed.contains(&s))))
         {
             return Err(ValidationError::new("invalid dataset descriptor"));
         }
@@ -442,7 +472,7 @@ pub fn make_plan(
         demonstrations_for(&benchmark, source)?;
         let revision = get(source, "revision");
         string(revision, true)?;
-        let baseline = baseline_chance(name);
+        let baseline = name.as_str().and_then(baseline_chance);
         let chance = source
             .get("chance")
             .or(baseline.as_ref())
@@ -470,7 +500,7 @@ pub fn make_plan(
             .min();
         let inferred = choices.map_or_else(
             || match name.as_str() {
-                "arc" => num(4),
+                Some("arc") => num(4),
                 _ if positive => num(2),
                 _ => Value::Null,
             },
@@ -503,16 +533,19 @@ pub fn make_plan(
                 .entry(canonical(label))
                 .or_insert_with(|| (label, Vec::new()))
                 .1
-                .push(text(id));
+                .push(id.as_pystr().expect("id"));
             selected.push(id.clone());
         }
-        let seed = Value::String(digest(&Value::Array(vec![
+        let seed = Value::string(digest(&Value::Array(vec![
             benchmark.clone(),
             version.clone(),
         ])));
         priorities(&seed, &mut selected);
         selected.truncate(count(requested));
-        let selected_set: BTreeSet<_> = selected.iter().map(text).collect();
+        let selected_set: BTreeSet<_> = selected
+            .iter()
+            .map(|id| id.as_pystr().expect("id"))
+            .collect();
         let strata = groups
             .into_values()
             .map(|(label, ids)| {
@@ -530,7 +563,7 @@ pub fn make_plan(
         benchmarks.push(Value::object(vec![
             ("benchmark", benchmark),
             ("dataset_revision", revision.clone()),
-            ("dataset_sha256", Value::String(digest(&population))),
+            ("dataset_sha256", Value::string(digest(&population))),
             ("population", num(rows.len())),
             ("stratum_key", key),
             ("strata", Value::Array(strata)),
@@ -550,7 +583,7 @@ pub fn make_plan(
         ("wall_budget_s", wall_budget_s.clone()),
         ("benchmarks", Value::Array(benchmarks)),
     ]);
-    plan.set("plan_id", Value::String(digest(&plan)));
+    plan.set("plan_id", Value::string(digest(&plan)));
     validate_plan(&plan)?;
     Ok(plan)
 }
@@ -587,7 +620,7 @@ pub fn validate_plan(plan: &Value) -> EciResult<&Value> {
         )?;
         let name = at(b, "benchmark");
         string(name, false)?;
-        if !names.insert(text(name)) {
+        if !names.insert(name.as_pystr().expect("benchmark")) {
             return Err(ValidationError::new("duplicate benchmark"));
         }
         string(at(b, "dataset_revision"), true)?;
@@ -609,14 +642,16 @@ pub fn validate_plan(plan: &Value) -> EciResult<&Value> {
                 return Err(ValidationError::new("invalid chance baseline"));
             }
         }
-        if baseline_chance(text(name))
+        if name
+            .as_str()
+            .and_then(baseline_chance)
             .as_ref()
             .is_some_and(|v| v != chance)
         {
             return Err(ValidationError::new("invalid chance baseline"));
         }
         let seed = at(b, "seed");
-        if seed != &Value::String(digest(&Value::Array(vec![name.clone(), version.clone()]))) {
+        if seed != &Value::string(digest(&Value::Array(vec![name.clone(), version.clone()]))) {
             return Err(ValidationError::new("seed mismatch"));
         }
         let Value::Array(ids) = at(b, "item_ids") else {
@@ -626,7 +661,12 @@ pub fn validate_plan(plan: &Value) -> EciResult<&Value> {
             string(id, false)?;
         }
         if ids.len() != count(requested).min(count(size))
-            || ids.iter().map(text).collect::<BTreeSet<_>>().len() != ids.len()
+            || ids
+                .iter()
+                .map(|id| id.as_pystr().expect("id"))
+                .collect::<BTreeSet<_>>()
+                .len()
+                != ids.len()
         {
             return Err(ValidationError::new("invalid sample ids"));
         }
@@ -690,14 +730,14 @@ pub fn baseline_outcomes(record: &Value) -> Value {
         let mut rows = Value::Object(Vec::new());
         for o in array(at(b, "observations")) {
             rows.set(
-                text(at(o, "item_id")),
+                at(o, "item_id").as_pystr().expect("item_id"),
                 subset(
                     o,
                     "outcome correct parsed finish_reason cut_off answer_value",
                 ),
             );
         }
-        result.set(text(at(b, "benchmark")), rows);
+        result.set(at(b, "benchmark").as_pystr().expect("benchmark"), rows);
     }
     result
 }
@@ -708,7 +748,7 @@ pub fn baseline_snapshot(record: &Value) -> Value {
         ("record_id", at(record, "record_id").clone()),
         (
             "outcomes_sha256",
-            Value::String(digest(&baseline_outcomes(record))),
+            Value::string(digest(&baseline_outcomes(record))),
         ),
         ("record", record.clone()),
     ])
@@ -816,7 +856,7 @@ pub fn _comparisons_validated(record: &Value, baseline: &Value, alpha: &Value) -
                 .unwrap();
             mcnemar(&a, &pair_outcomes(peer), alpha, ids)?
         };
-        result.set(text(name), comparison);
+        result.set(name.as_pystr().expect("benchmark"), comparison);
     }
     Ok(result)
 }
@@ -863,7 +903,7 @@ fn validate_with_seen<'a>(record: &'a Value, seen: &[String]) -> EciResult<&'a V
         return Err(ValidationError::new("provenance must be an object"));
     }
     let id = at(record, "record_id");
-    if seen.len() >= 32 || matches!(id, Value::String(key) if seen.contains(key)) {
+    if seen.len() >= 32 || matches!(id, Value::String(key) if seen.iter().any(|v| v == key)) {
         return Err(ValidationError::new(
             "cyclic or excessively deep baseline chain",
         ));
@@ -941,8 +981,10 @@ fn validate_with_seen<'a>(record: &'a Value, seen: &[String]) -> EciResult<&'a V
         let Value::String(reason) = stop else {
             return Err(ValidationError::new("invalid stop reason"));
         };
-        if !matches!(reason.as_str(), "complete" | "pre" | "budget")
-            && (legacy || reason != "errors")
+        if !matches!(
+            reason.as_str(),
+            Some("complete") | Some("pre") | Some("budget")
+        ) && (legacy || reason != "errors")
         {
             return Err(ValidationError::new("invalid stop reason"));
         }
@@ -964,7 +1006,7 @@ fn validate_with_seen<'a>(record: &'a Value, seen: &[String]) -> EciResult<&'a V
                 0
             };
         }
-        let stop = reason.as_str();
+        let stop = reason;
         if stop == "errors" && consecutive_errors < MAX_CONSECUTIVE_ERRORS {
             return Err(ValidationError::new(
                 "error stop requires consecutive error evidence",
@@ -1425,7 +1467,7 @@ pub fn rank(records: &Value) -> EciResult<Value> {
         group.set("as_of", as_of.clone());
         group.set(
             "title",
-            s(&format!("Screening results as of {}", text(as_of))),
+            s(format!("Screening results as of {}", text(as_of))),
         );
         group.set("label", s("fast check"));
         group.set("rows", Value::Array(rows));

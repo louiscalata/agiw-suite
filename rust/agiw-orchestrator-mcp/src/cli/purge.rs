@@ -213,7 +213,7 @@ pub fn cmd_uninstall(
             e
         }
     };
-    let lock = hold_state_lock(io, &args.state_dir, EXIT_FAILED).map_err(refusal)?;
+    let lock = hold_state_lock(io, &args.state_path()?, EXIT_FAILED).map_err(refusal)?;
     let code = uninstall(args, out, home, windows_registry, io).map_err(refusal)?;
     if let Err(e) = lock.remove_if_state_gone() {
         out.line(&format!(
@@ -241,9 +241,9 @@ fn uninstall(
     }
     let yes = args.flag("yes");
     if yes {
-        peer_link_answers(&args.state_dir, args.port("status_port"), io)?;
+        peer_link_answers(&args.state_path()?, args.port("status_port"), io)?;
     }
-    let plan = purge_plan_with(&args.state_dir, |path, info| io.is_reparse(path, info))?;
+    let plan = purge_plan_with(&args.state_path()?, |path, info| io.is_reparse(path, info))?;
     let verb = if yes { "deleting" } else { "would delete" };
     for path in &plan.delete {
         out.line(&format!("{verb}: {}", show_path(path, home)))?;

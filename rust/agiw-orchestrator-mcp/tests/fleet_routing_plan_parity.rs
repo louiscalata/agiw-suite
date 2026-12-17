@@ -9,7 +9,7 @@ fn planning() {
     let (mut seed, n) = l18::fuzz();
     let mut cases = vec![];
     let mut expected = vec![];
-    let s = V::string;
+    let s = |value: &str| V::string(value);
     for i in 0..32 + n {
         let r = if i < 32 {
             i as u64

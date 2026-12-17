@@ -46,35 +46,47 @@ const URI_SCHEMES: [&str; 12] = [
 ];
 
 // peer_feed.py: def _strip_model_suffix(name)
-pub fn strip_model_suffix(name: &str) -> &str {
+pub fn strip_model_suffix(name: &PyStr) -> PyStr {
     let mut pieces = name.split('.');
     let mut end = pieces.next().expect("first piece").len();
     for piece in pieces {
-        if MODEL_FILE_SUFFIXES.contains(&piece.to_lowercase().as_str()) {
-            return &name[..end];
+        if piece
+            .as_str()
+            .is_some_and(|s| MODEL_FILE_SUFFIXES.contains(&s.to_lowercase().as_str()))
+        {
+            return json::text::take(name, end);
         }
         end += piece.len() + 1;
     }
-    name
+    name.clone()
 }
 
 // peer_feed.py: def _final_name(text)
-fn last_part<'a>(mut parts: impl DoubleEndedIterator<Item = &'a str>) -> Option<String> {
-    let name = parts.rfind(|s| !matches!(*s, "" | "." | ".."))?;
-    if name.starts_with('~')
-        || parts
-            .next_back()
-            .is_some_and(|s| HOME_ROOTS.contains(&s.to_lowercase().as_str()))
+fn last_part(mut parts: impl DoubleEndedIterator<Item = PyStr>) -> Option<PyStr> {
+    let usable = |s: &PyStr| !matches!(s.as_str(), Some("" | "." | ".."));
+    let name = parts.rfind(usable)?;
+    if name.starts_with("~")
+        || parts.next_back().is_some_and(|s| {
+            s.as_str()
+                .is_some_and(|part| HOME_ROOTS.contains(&part.to_lowercase().as_str()))
+        })
     {
         return None;
     }
-    let stem = strip(strip_model_suffix(name));
-    (!matches!(stem, "" | "." | "..") && !stem.contains('%')).then(|| json::text::take(stem, 120))
+    let stem = strip_model_suffix(&name).strip();
+    (usable(&stem) && !stem.contains("%")).then(|| json::text::take(&stem, 120))
 }
 
 // peer_feed.py: def _final_name(text)
-pub fn final_name(text: &str) -> Option<String> {
-    last_part(text.split(['/', '\\', ':']))
+pub fn final_name(text: &PyStr) -> Option<PyStr> {
+    let unified: PyStr = text
+        .codepoints()
+        .map(|point| match char::from_u32(point) {
+            Some('\\' | ':') => u32::from('/'),
+            _ => point,
+        })
+        .collect();
+    last_part(unified.split('/'))
 }
 
 // CPython 3.13, Lib/urllib/parse.py: def unquote(string, encoding='utf-8', errors='replace')
@@ -123,7 +135,7 @@ pub fn public_id(value: &Value) -> Option<String> {
     if id.contains('%') {
         let decoded = unquote(id);
         return text_isprintable(&decoded)
-            .then(|| final_name(&decoded))
+            .then(|| final_name(&PyStr::from(decoded)).and_then(|s| s.into_string().ok()))
             .flatten();
     }
     if let Some((prefix, tag)) = id.split_once(':') {
@@ -135,7 +147,7 @@ pub fn public_id(value: &Value) -> Option<String> {
             || !registry_part(tag, true)
             || URI_SCHEMES.contains(&name.to_lowercase().as_str())
         {
-            return final_name(id);
+            return final_name(&PyStr::from(id))?.into_string().ok();
         }
     }
     let parts: Vec<_> = id.split(['/', '\\']).collect();
@@ -144,29 +156,30 @@ pub fn public_id(value: &Value) -> Option<String> {
         || parts.len() > 2
         || parts
             .iter()
-            .any(|&s| matches!(s, "" | "." | "..") || strip_model_suffix(s) != s)
+            .any(|&s| matches!(s, "" | "." | "..") || strip_model_suffix(&PyStr::from(s)) != s)
         || parts.len() == 2
             && (HOME_ROOTS.contains(&parts[0].to_lowercase().as_str())
                 || SYSTEM_ROOTS.contains(&parts[0].to_lowercase().as_str())
                 || !parts.iter().all(|part| registry_part(part, false)))
     {
-        return last_part(parts.into_iter());
+        return last_part(parts.into_iter().map(PyStr::from))?
+            .into_string()
+            .ok();
     }
     Some(json::text::take(id, 120))
 }
 
 // peer_feed.py: def host_id()
-pub fn host_id_from(hostname: &str) -> String {
+pub fn host_id_from(hostname: &PyStr) -> String {
     let name = hostname
         .split('.')
         .next()
         .expect("short hostname")
         .to_lowercase();
-    if valid_host(&name) {
-        name
-    } else {
-        "mac".into()
-    }
+    name.into_string()
+        .ok()
+        .filter(|s| valid_host(s))
+        .unwrap_or_else(|| "mac".into())
 }
 
 // peer_feed.py: def host_id()
@@ -186,7 +199,7 @@ pub fn mac_gpus(gpu: &Value) -> FeedResult<Value> {
         ("index", Value::integer(0)),
         (
             "name",
-            text(field(gpu, "model"), 80).map_or(Null, Value::String),
+            text(field(gpu, "model"), 80).map_or(Null, Value::string),
         ),
         (
             "utilizationPercent",
@@ -314,7 +327,7 @@ fn sampled_at(snapshot: &Value) -> FeedResult<f64> {
         Value::Integer(d) => {
             integer_float(d).map_err(|e| FeedError::new("OverflowError", e.message))?
         }
-        Value::String(s) => float_from_str(s).ok_or_else(|| {
+        Value::String(s) => s.as_str().and_then(float_from_str).ok_or_else(|| {
             FeedError::new(
                 "ValueError",
                 format!("could not convert string to float: {}", repr(s)),
@@ -358,9 +371,9 @@ fn local_rows(snapshot: &Value) -> FeedResult<Vec<&Value>> {
 }
 
 // peer_feed.py: def mac_presence(snapshot, host_name, *, version=None, dashboard_port=None)
-fn model_groups<'a>(rows: &[&'a Value]) -> FeedResult<Vec<(&'a str, Vec<&'a Value>)>> {
+fn model_groups<'a>(rows: &[&'a Value]) -> FeedResult<Vec<(&'a PyStr, Vec<&'a Value>)>> {
     let mut positions = HashMap::new();
-    let mut groups: Vec<(&str, Vec<&Value>)> = Vec::new();
+    let mut groups: Vec<(&PyStr, Vec<&Value>)> = Vec::new();
     for row in rows {
         let metadata = field(row, "metadata");
         if let Array(instances) = field(metadata, "loadedInstances") {
@@ -377,9 +390,10 @@ fn model_groups<'a>(rows: &[&'a Value]) -> FeedResult<Vec<(&'a str, Vec<&'a Valu
                 "Mac model inventory contains an unpublishable identifier",
             ));
         }
-        let key = string(field(row, "modelKey"))
+        let key = field(row, "modelKey")
+            .as_pystr()
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| string(id).expect("publishable id"));
+            .unwrap_or_else(|| id.as_pystr().expect("publishable id"));
         let position = *positions.entry(key).or_insert_with(|| {
             groups.push((key, Vec::new()));
             groups.len() - 1
@@ -455,7 +469,7 @@ fn aliases(group: &[&Value], model_id: &str) -> FeedResult<Value> {
     let mut add = |value: &Value| {
         if let Some(alias) = public_id(value) {
             if alias != model_id && seen.insert(alias.clone()) {
-                aliases.push(Value::String(alias));
+                aliases.push(Value::string(alias));
             }
         }
     };
@@ -480,12 +494,12 @@ fn aliases(group: &[&Value], model_id: &str) -> FeedResult<Value> {
 }
 
 // peer_feed.py: def mac_presence(snapshot, host_name, *, version=None, dashboard_port=None)
-fn model(key: &str, group: &[&Value], known: bool) -> FeedResult<Value> {
+fn model(key: &PyStr, group: &[&Value], known: bool) -> FeedResult<Value> {
     let row = group
         .iter()
         .copied()
         .find(|r| {
-            string(field(r, "id")) == Some(key)
+            field(r, "id").as_pystr() == Some(key)
                 || string(field(r, "source")) == Some("lmstudio-api")
         })
         .unwrap_or(group[0]);
@@ -647,8 +661,8 @@ pub fn mac_presence_values(
         ("host", host),
         ("platform", Value::string("mac")),
         ("edition", Value::string("mac")),
-        ("version", string(version).map_or(Null, Value::string)),
-        ("observedAt", Value::String(snapshot_stamp(sampled)?)),
+        ("version", version.as_pystr().map_or(Null, Value::string)),
+        ("observedAt", Value::string(snapshot_stamp(sampled)?)),
         (
             "observedUnix",
             Float(format!("{sampled:.3}").parse().expect("finite timestamp")),
@@ -747,7 +761,7 @@ fn same(row: &Value, place: &str, keys: &[&str]) -> FeedResult<()> {
             }
             ("model ", "id") => match value {
                 Array(ids) => ids.len() <= 256,
-                _ => string(value).is_some_and(|s| json::text::codepoints(s).count() <= 256),
+                _ => value.as_pystr().is_some_and(|s| s.len() <= 256),
             },
             ("model ", "slotsBusy" | "slotsTotal") => {
                 finite_number(value)
@@ -875,7 +889,9 @@ pub fn pc_reader_accepts(doc: &Value, host: &str, now: f64) -> FeedResult<bool> 
         return Ok(false);
     };
     Ok(models.iter().take(32).all(|model| {
-        string(field(model, "id")).is_some_and(|id| !strip(id).is_empty())
+        field(model, "id")
+            .as_pystr()
+            .is_some_and(|id| !id.strip().is_empty())
             && string(field(model, "loadedState"))
                 .is_some_and(|state| LOADED_STATES.contains(&state))
     }))

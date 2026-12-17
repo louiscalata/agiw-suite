@@ -1,5 +1,5 @@
 use super::*;
-use fast::values::{text as string, without};
+use fast::values::{pytext as string, without};
 use std::collections::{BTreeMap, BTreeSet};
 
 // eci_tuning.py: def fast_record_id(row)
@@ -13,18 +13,16 @@ pub fn fast_record_id(row: &Value) -> Value {
 }
 
 // eci_tuning.py: def rejection_reason(error)
-fn short_reason(reason: &str) -> bool {
-    !reason.is_empty()
-        && json::text::codepoints(reason).count() <= 200
-        && !reason.chars().any(|c| c < ' ')
+fn short_reason(reason: &json::PyStr) -> bool {
+    !reason.is_empty() && reason.len() <= 200 && !reason.codepoints().any(|c| c < 32)
 }
 
 // eci_tuning.py: def rejection_reason(error)
-pub fn rejection_reason(error: &Error) -> String {
+pub fn rejection_reason(error: &Error) -> json::PyStr {
     if error.fast_validation && short_reason(&error.message) {
         error.message.clone()
     } else {
-        format!("invalid fast-check record ({})", error.class)
+        format!("invalid fast-check record ({})", error.class).into()
     }
 }
 
@@ -57,10 +55,10 @@ pub fn rejected_entry(entry: &Value) -> Result<Value> {
 struct Dataset<'a> {
     hint: Option<&'a str>,
     runs: Vec<Value>,
-    index: BTreeMap<String, usize>,
+    index: BTreeMap<json::PyStr, usize>,
     items: Vec<Value>,
     fast_checks: Vec<Value>,
-    record_ids: BTreeSet<String>,
+    record_ids: BTreeSet<json::PyStr>,
     rejected: Vec<Value>,
     dates: Vec<Value>,
     timestamps: Vec<Value>,
@@ -89,7 +87,7 @@ impl Dataset<'_> {
                 }
                 self.rejected.push(Value::object(vec![
                     ("record_id", fast_record_id(row)),
-                    ("reason", Value::String(rejection_reason(&error))),
+                    ("reason", Value::string(rejection_reason(&error))),
                 ]));
             }
         }
@@ -97,14 +95,16 @@ impl Dataset<'_> {
     }
 
     // eci_tuning.py: def add_run(row, run_id=None)
-    fn add_run(&mut self, row: &Value, run_id: Option<&str>) -> Result<()> {
-        let run = normalize_run(row, self.hint, run_id)?;
+    fn add_run(&mut self, row: &Value, run_id: Option<json::PyStr>) -> Result<()> {
+        let run = normalize_run_with_id(row, self.hint, run_id)?;
         let key = string(at(&run, "run_id"));
         if let Some(&i) = self.index.get(key) {
             if !equal(&self.runs[i], &run) {
-                return Err(Error::validation(format!(
-                    "conflicting run_id: {key}; use distinct run IDs for protocols/settings"
-                )));
+                return Err(Error::validation(
+                    json::PyStr::from("conflicting run_id: ")
+                        + key
+                        + "; use distinct run IDs for protocols/settings",
+                ));
             }
             self.runs[i] = run;
         } else {
@@ -164,20 +164,14 @@ impl Dataset<'_> {
                 }
             }
         } else if let Some(results) = data.get("results") {
-            let parent = path
-                .parent()
-                .and_then(Path::file_name)
-                .unwrap_or_default()
-                .to_str()
-                .unwrap();
+            let parent =
+                python_str::fsdecode(path.parent().and_then(Path::file_name).unwrap_or_default());
             for row in iter(results)?.iter() {
                 mapping(row)?;
-                let fallback = format!(
-                    "{parent}::{}",
-                    row.get("model_id")
-                        .map_or_else(|| "unknown".to_owned(), py_str)
-                );
-                self.add_run(row, Some(&fallback))?;
+                let model = row
+                    .get("model_id")
+                    .map_or_else(|| json::PyStr::from("unknown"), py_str);
+                self.add_run(row, Some(parent.clone() + "::" + &model))?;
             }
         } else {
             let rows = if let Value::Array(rows) = data {
@@ -267,11 +261,9 @@ fn extra(extras: &mut Vec<Value>, path: &Path, row: &Value, hint: Option<&str>) 
                 .get("model_id")
                 .filter(|v| v.truthy())
                 .unwrap_or_else(|| get(row, "model"));
-            Value::String(format!(
-                "{}::{}",
-                path.file_stem().unwrap_or_default().to_str().unwrap(),
-                py_str(model)
-            ))
+            Value::string(
+                python_str::fsdecode(path.file_stem().unwrap_or_default()) + "::" + &py_str(model),
+            )
         }
         v @ (Value::Object(_) | Value::Array(_)) => {
             return Err(Error::new(
@@ -317,7 +309,12 @@ fn extra(extras: &mut Vec<Value>, path: &Path, row: &Value, hint: Option<&str>) 
         fields.retain(|(key, _)| {
             !matches!(
                 key.as_str(),
-                "benchmark" | "raw_score" | "n" | "n_items" | "n_scored" | "stderr"
+                Some("benchmark")
+                    | Some("raw_score")
+                    | Some("n")
+                    | Some("n_items")
+                    | Some("n_scored")
+                    | Some("stderr")
             )
         });
     }
@@ -388,7 +385,7 @@ pub(super) fn utc_now() -> Value {
     let Value::String(iso) = fast::utc_now() else {
         unreachable!()
     };
-    Value::String(iso.replace("+00:00", "Z"))
+    Value::string(iso.as_str().expect("timestamp").replace("+00:00", "Z"))
 }
 
 // eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)

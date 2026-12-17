@@ -1,5 +1,5 @@
-use crate::json::Value;
-use crate::mem_guard_common::{bytes_or_none, gb, int_in, number, number_in, py_str, GIB};
+use crate::json::{PyStr, Value};
+use crate::mem_guard_common::{bytes_or_none, gb, int_in, number, number_in, py_unicode, GIB};
 
 pub const HEAVY_BYTES: i128 = 2 * GIB;
 pub const CONFIG_MAX: usize = 16 << 10;
@@ -62,7 +62,7 @@ fn config_ignored(why: &str) -> Value {
     let mut result = default_config();
     result.set(
         "notes",
-        Value::Array(vec![Value::String(format!("config ignored: {why}"))]),
+        Value::Array(vec![Value::string(format!("config ignored: {why}"))]),
     );
     result
 }
@@ -80,11 +80,11 @@ pub fn load_config(raw: Option<&Value>) -> Value {
                 } else {
                     notes.push(Value::string("config value notifications ignored"));
                 }
-            } else if let Some(&(_, _, low, high)) = SETTINGS.iter().find(|s| s.0 == key) {
+            } else if let Some(&(key, _, low, high)) = SETTINGS.iter().find(|s| s.0 == key) {
                 if let Some(n) = number_in(Some(value), low, high) {
                     result.set(key, Value::Float(n));
                 } else {
-                    notes.push(Value::String(format!(
+                    notes.push(Value::string(format!(
                         "config value {key} ignored (out of range)"
                     )));
                 }
@@ -352,14 +352,14 @@ fn rule_vm_free(vm_free: Option<i128>, cfg: &Value, hits: &mut Hits) {
 }
 
 // mem_guard_policy.py: def _source_reason(s, level, reasons)
-pub fn source_reason(state: &Value, level: &str, reasons: &mut Vec<String>) {
+pub fn source_reason(state: &Value, level: &str, reasons: &mut Vec<PyStr>) {
     if level == "unknown" {
         return;
     }
     match state.get("levelSource") {
         Some(Value::String(s)) if s == "level-file" => {
             let age = number_in(state.get("levelAgeSeconds"),0.0,86400.0).map(|v| format!(" ({v:.0} s old)")).unwrap_or_default();
-            reasons.push(format!("read from the monitor's level file{age}: this process cannot read the kernel's memory sysctls"));
+            reasons.push(format!("read from the monitor's level file{age}: this process cannot read the kernel's memory sysctls").into());
         }
         Some(Value::String(s)) if s == "memory_pressure" => reasons.push("availability from memory_pressure -Q: this process cannot read the kernel's pressure level or swap (no fresh level file)".into()),
         _ => {}
@@ -371,7 +371,7 @@ pub fn classify(
     state: &Value,
     overrides: Option<&Value>,
     evidence: Option<&SwapEvidence<'_>>,
-) -> (&'static str, Vec<String>) {
+) -> (&'static str, Vec<PyStr>) {
     classify_with_config(state, &cfg(overrides), evidence)
 }
 
@@ -380,7 +380,7 @@ pub(crate) fn classify_with_config(
     state: &Value,
     cfg: &Value,
     evidence: Option<&SwapEvidence<'_>>,
-) -> (&'static str, Vec<String>) {
+) -> (&'static str, Vec<PyStr>) {
     let pressure = int_in(state.get("pressure"), 1, 4).filter(|&n| n != 3);
     let avail = number_in(state.get("availablePercent"), 0.0, 100.0);
     let ram = int_in(state.get("ramBytes"), 1, 1 << 52);
@@ -418,11 +418,11 @@ pub(crate) fn classify_with_config(
     } else {
         "ok"
     };
-    reasons.extend(hits.critical);
-    reasons.extend(hits.tight);
-    reasons.extend(hits.watch);
+    reasons.extend(hits.critical.into_iter().map(PyStr::from));
+    reasons.extend(hits.tight.into_iter().map(PyStr::from));
+    reasons.extend(hits.watch.into_iter().map(PyStr::from));
     match cfg.get("notes") {
-        Some(Value::Array(notes)) => reasons.extend(notes.iter().map(|n| py_str(Some(n)))),
+        Some(Value::Array(notes)) => reasons.extend(notes.iter().map(|n| py_unicode(Some(n)))),
         Some(Value::String(notes)) => reasons.extend(crate::json::text::characters(notes)),
         Some(Value::Object(notes)) => reasons.extend(notes.iter().map(|(k, _)| k.clone())),
         _ => {}
@@ -530,7 +530,7 @@ fn admit_with_config(
         .max(setting(cfg, "floor_fraction") * ram.unwrap_or(0) as f64);
     let fits = available.is_some_and(|a| (a - need) as f64 >= floor);
     let what = format!("{kind} work ({})", gb(Some(need as f64)));
-    let why = reasons.first().map_or(level, String::as_str);
+    let why = reasons.first().and_then(PyStr::as_str).unwrap_or(level);
     let decide = |allowed, reason| Decision {
         allowed,
         level,

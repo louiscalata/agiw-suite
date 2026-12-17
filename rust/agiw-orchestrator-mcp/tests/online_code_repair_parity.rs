@@ -80,7 +80,7 @@ fn text(value: &Value) -> &str {
     let Value::String(text) = value else {
         panic!("expected str")
     };
-    text
+    text.as_str().unwrap()
 }
 
 struct Oracle {
@@ -118,7 +118,7 @@ impl Oracle {
             Ok(value) => Value::object(vec![("ok", value)]),
             Err(e) => Value::object(vec![
                 ("error", s(e.code)),
-                ("message", Value::String(e.message)),
+                ("message", Value::string(e.message)),
             ]),
         };
         let actual = json::dumps(&arr(vec![result, s(""), s("")]), json::DUMPS_COMPACT_SORTED);
@@ -876,7 +876,7 @@ fn recovery_conditions_and_journal() {
             first,
             repair.read(),
             calls,
-            Value::String(fs::read_to_string(journal).expect("journal")),
+            Value::string(fs::read_to_string(journal).expect("journal")),
             Value::Bool(pending.exists()),
             Value::Bool(destination.exists()),
         ]);
@@ -1028,7 +1028,7 @@ fn cancellable_listings() {
                 command,
                 |_| (mode != "changed").then(listener),
             )
-            .map(Value::String)
+            .map(Value::string)
         };
         oracle.check(arr(vec![s("listing"), s(mode), s(&output)]), result);
     }

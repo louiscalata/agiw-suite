@@ -212,11 +212,7 @@ sys.exit(eci_tuning.main(sys.argv[2:]))
         );
         oracle.check(
             "main",
-            vec![
-                Value::Array(argv.iter().map(|arg| s(arg)).collect()),
-                s("80"),
-                s(bad),
-            ],
+            vec![Value::Array(argv.iter().map(s).collect()), s("80"), s(bad)],
             checked.map(|(code, _, _)| num(code as usize)),
         );
         for seed in SEEDS {
@@ -254,5 +250,55 @@ sys.exit(eci_tuning.main(sys.argv[2:]))
             .unwrap(),
     );
     assert!(child.0.wait().unwrap().success());
+    oracle.finish(&[("main", 3)]);
+}
+
+#[test]
+// eci_tuning.py: def main(argv=None)
+fn surrogate_policy_and_manifest() {
+    use agiw_orchestrator_mcp::python_str::{fsdecode, fsencode};
+    let mut oracle = Oracle::new();
+    let mut name = fsdecode(oracle.home.as_os_str()) + "/policy";
+    name.push_codepoint(0xdcff);
+    let policy = PathBuf::from(fsencode(&name).unwrap());
+    let (code, out, err) = e::try_main_with(
+        &["apply".to_owned()],
+        Some("80"),
+        frozen,
+        Some(&policy),
+        &oracle.home,
+    )
+    .unwrap();
+    oracle.compare(
+        "main",
+        vec![Value::Array(vec![s("apply")]), s("80"), s(name)],
+        Ok(Value::Array(vec![num(usize::from(code)), Value::Null])),
+        out,
+        err,
+    );
+    let results = oracle.home.join("results.json");
+    let manifest = oracle.home.join("run_manifest.json");
+    fs::write(
+        &results,
+        r#"{"results":[{"model_id":"model\ud800","status":"OK"}]}"#,
+    )
+    .unwrap();
+    for ids in [r#"{"model\ud800":1}"#, r#""prefix model\ud800 suffix""#] {
+        fs::write(
+            &manifest,
+            format!(r#"{{"status":"NOT_COMPUTED","local_identity_map":{ids}}}"#),
+        )
+        .unwrap();
+        cli(
+            &mut oracle,
+            &[
+                "validate",
+                results.to_str().unwrap(),
+                "--manifest",
+                manifest.to_str().unwrap(),
+            ],
+            80,
+        );
+    }
     oracle.finish(&[("main", 3)]);
 }

@@ -17,7 +17,7 @@ const URL: &str = "http://127.0.0.1:49160/v1/chat/completions";
 fn result<T>(r: Result<T, p::PilotError>, value: impl FnOnce(T) -> V) -> V {
     match r {
         Ok(v) => value(v),
-        Err(e) => V::Array(vec![V::string(e.code), V::String(e.message)]),
+        Err(e) => V::Array(vec![V::string(e.code), V::string(e.message)]),
     }
 }
 
@@ -45,7 +45,7 @@ fn router_paths(name: &str, read: impl Fn(&Path, Option<&Path>) -> V) {
     let tmp = l18::Temp(urandom::mkdtemp("pilot-router-"));
     let default = tmp.0.join(ROUTER_CONFIG);
     fs::create_dir_all(default.parent().unwrap()).unwrap();
-    let workers = V::Array(WORKERS.iter().rev().map(|w| V::string(w)).collect());
+    let workers = V::Array(WORKERS.iter().rev().map(V::string).collect());
     let config = V::object(vec![
         ("schemaVersion", V::integer(1)),
         ("workers", workers),
@@ -96,7 +96,7 @@ fn lane_defaults_empty_path_uses_router_config() {
 fn known_workers_empty_path_uses_router_config() {
     router_paths("known_workers", |root, path| {
         result(p::known_workers(root, path), |workers| {
-            V::Array(workers.into_iter().map(V::String).collect())
+            V::Array(workers.into_iter().map(V::string).collect())
         })
     });
 }
@@ -108,7 +108,7 @@ fn evidence() {
     let mut rng = XorShift64Star::new(seed);
     let mut cases = vec![];
     let mut expected = vec![];
-    let s = V::unicode;
+    let s = |value: &str| V::string(value);
     let examples = [
         "",
         "x\0\u{1f}y",
@@ -128,12 +128,12 @@ fn evidence() {
     };
     let boundaries = [
         lone.repeat(150),
-        "ab\u{d7ff} \u{10f800}".to_owned(),
-        json::text::from_utf8("ab\u{d7ff}\u{10f800}").into_owned(),
-        "x".repeat(199) + &lone,
-        "·".repeat(199) + &lone + "tail",
-        "ab".to_owned() + &lone + " /fixture",
-        format!("\t{lone} password={lone} /{lone} {lone}\n"),
+        "ab\u{d7ff} \u{10f800}".into(),
+        "ab\u{d7ff}\u{10f800}".into(),
+        json::PyStr::from("x".repeat(199)) + &lone,
+        json::PyStr::from("·".repeat(199)) + &lone + "tail",
+        json::PyStr::from("ab") + &lone + " /fixture",
+        json::PyStr::from("\t") + &lone + " password=" + &lone + " /" + &lone + " " + &lone + "\n",
     ];
     for i in 0..24 + n + boundaries.len() {
         let value = if i >= 24 + n {
@@ -141,7 +141,7 @@ fn evidence() {
         } else if i < 24 {
             examples[i % examples.len()].into()
         } else {
-            soup(&mut rng, 18)
+            soup(&mut rng, 18).into()
         };
         let r = if i < 24 { i } else { rng.below(192) };
         let setting = [
@@ -165,7 +165,7 @@ fn evidence() {
             V::object(vec![
                 ("httpStatus", V::Bool(true)),
                 ("elapsedMs", setting.clone()),
-                ("outputSample", s(&value)),
+                ("outputSample", V::String(value.clone())),
                 ("errorCode", s("test")),
                 ("extra", s("bad")),
             ]),
@@ -177,11 +177,11 @@ fn evidence() {
             (
                 "evidence",
                 V::object(vec![
-                    ("summary", s(&value)),
+                    ("summary", V::String(value.clone())),
                     ("assertionsExecuted", setting.clone()),
                     (
                         "failures",
-                        V::Array(vec![V::object(vec![("reason", s(&value))])]),
+                        V::Array(vec![V::object(vec![("reason", V::String(value.clone()))])]),
                     ),
                 ]),
             ),
@@ -190,7 +190,7 @@ fn evidence() {
             "files",
             V::Array(vec![V::object(vec![
                 ("path", s(if r % 2 == 0 { "result.txt" } else { "../test" })),
-                ("content", s(&value)),
+                ("content", V::String(value.clone())),
             ])]),
         )]);
         let report = V::object(vec![
@@ -198,7 +198,7 @@ fn evidence() {
                 "outcome",
                 s(if r % 5 == 0 { "BLOCKED" } else { "COMPLETED" }),
             ),
-            ("code", s(&value)),
+            ("code", V::String(value.clone())),
             ("stages", V::Array(vec![stage])),
             ("candidate", candidate),
         ]);
@@ -244,7 +244,7 @@ fn evidence() {
         ]);
         cases.push(V::Array(vec![
             s("logic"),
-            s(&value),
+            V::String(value.clone()),
             s(program),
             data.clone(),
             s(worker),
@@ -276,13 +276,13 @@ fn evidence() {
             p::apply_preview_post_verdict(&record, &data),
             V::String(p::preview_post_text(checkout::root(), program, &data)),
             V::String(p::dirty_summary(&value)),
-            result(p::endpoint(url), V::String),
+            result(p::endpoint(url), V::string),
             result(p::check_worker_id(checkout::root(), worker), s),
             V::Array(
                 p::known_workers(checkout::root(), None)
                     .unwrap()
                     .into_iter()
-                    .map(V::String)
+                    .map(V::string)
                     .collect(),
             ),
             p::lane_defaults(checkout::root(), worker, None).unwrap(),
@@ -304,7 +304,7 @@ fn evidence() {
             ),
             p::completion_settings(checkout::root(), worker).unwrap(),
             result(p::net_flags(major, mode), |v| {
-                V::Array(v.into_iter().map(V::String).collect())
+                V::Array(v.into_iter().map(V::string).collect())
             }),
             result(p::check_child_plan(&mut child, &route), |v| {
                 v.map_or(V::Null, s)
@@ -321,7 +321,7 @@ fn probes() {
     let (mut seed, n) = l18::fuzz();
     let mut cases = vec![];
     let mut expected = vec![];
-    let s = V::string;
+    let s = |value: &str| V::string(value);
     for i in 0..17 + n {
         let r = if i < 17 {
             i
@@ -434,7 +434,7 @@ fn execution() {
     let tmp = l18::Temp(urandom::mkdtemp("pilot-fixture-"));
     let mut expected = vec![];
     let mut cases = vec![];
-    let s = V::string;
+    let s = |value: &str| V::string(value);
     for scenario in 0..25 {
         let root = tmp.0.join(scenario.to_string());
         fs::create_dir(&root).unwrap();
@@ -476,7 +476,7 @@ fn execution() {
                 V::Array(args.iter().map(|v| s(v)).collect()),
                 cmd.env,
                 V::integer(cmd.timeout_s.into()),
-                cmd.input.map_or(V::Null, V::String),
+                cmd.input.map_or(V::Null, V::string),
                 cmd.cwd.map_or(V::Null, |v| s(v.to_str().unwrap())),
             ]));
             let (code, stdout, stderr) = if args[1] == "--version" {
@@ -555,14 +555,14 @@ fn execution() {
             let written = if file.exists() {
                 let body = fs::read_to_string(&file).unwrap();
                 fs::remove_file(file).unwrap();
-                V::String(body)
+                V::string(body)
             } else {
                 V::Null
             };
             V::Array(vec![
                 V::integer(code.into()),
-                V::String(stdout),
-                V::String(stderr),
+                V::string(stdout),
+                V::string(stderr),
                 written,
             ])
         } else {
@@ -605,7 +605,7 @@ fn assert_attribute_error(case: V, call: impl FnOnce() + Send) {
         std::thread::scope(|scope| scope.spawn(call).join()).expect_err("expected Rust panic");
     assert_eq!(
         failure.downcast_ref::<String>().unwrap(),
-        &format!("ATTRIBUTEERROR: {message}")
+        &format!("ATTRIBUTEERROR: {}", message.as_str().unwrap())
     );
 }
 
@@ -635,7 +635,7 @@ fn stored_list_has_no_get() {
 #[test]
 // fleet_local_pilot.py: def readiness(url, model, getter=get)
 fn null_slot_has_no_get() {
-    let s = V::string;
+    let s = |value: &str| V::string(value);
     let replies = V::object(vec![
         ("/health", V::object(vec![("status", s("ok"))])),
         (

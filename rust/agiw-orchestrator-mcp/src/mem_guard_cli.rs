@@ -88,7 +88,7 @@ pub fn cmd_register<O: Write, E: Write>(
                     ("ok", Value::Bool(false)),
                     (
                         "error",
-                        Value::String(clean_text(Some(&Value::String(text)), 300)),
+                        Value::string(clean_text(Some(&Value::string(text)), 300)),
                     ),
                 ]);
                 ctx.out(&json::dumps(&report, DUMPS));
@@ -196,7 +196,7 @@ pub fn parser() -> ArgumentParser {
     wait.type_func = Type::Float;
     wait.default = Some(argparse::Value::Float(0.0));
     admit.add_argument(&["--label"], Kind::Store).default =
-        Some(argparse::Value::Str(String::new()));
+        Some(argparse::Value::Str(json::PyStr::new()));
     let register = parser.add_parser("register", Some("make a job we started pausable"));
     let pid = register.add_argument(&["--pid"], Kind::Store);
     pid.type_func = Type::Int;
@@ -337,7 +337,7 @@ pub fn cmd_status<O: Write, E: Write>(
             },
         )
     } else {
-        mem_guard::status_text(&block)
+        crate::python_str::fs_text(&mem_guard::status_text(&block), None)
     };
     ctx.out(&text);
     Ok(mem_guard::status_exit(level))
@@ -527,7 +527,7 @@ fn check_hook<O: Write, E: Write>(
     writeln!(
         ctx.stderr,
         "{}",
-        mem_guard::hook_message(&decision, &what, &consumers)
+        crate::python_str::fs_text(&mem_guard::hook_message(&decision, &what, &consumers), None)
     )
     .map_err(hook_io_code)?;
     Ok(2)
@@ -554,6 +554,18 @@ pub fn cmd_hook<O: Write, E: Write>(
 // mem_guard.py: def main(argv=None, ctx=None)
 pub fn main<O: Write, E: Write>(
     argv: &[String],
+    ctx: Context<O, E>,
+    inputs: &dyn Inputs,
+    stdin: impl Read,
+    columns: Option<&str>,
+) -> i32 {
+    let args = argv.iter().map(json::PyStr::from).collect::<Vec<_>>();
+    main_unicode(&args, ctx, inputs, stdin, columns)
+}
+
+// mem_guard.py: def main(argv=None, ctx=None)
+pub fn main_unicode<O: Write, E: Write>(
+    argv: &[json::PyStr],
     mut ctx: Context<O, E>,
     inputs: &dyn Inputs,
     stdin: impl Read,
@@ -562,7 +574,7 @@ pub fn main<O: Write, E: Write>(
     if argv.first().is_some_and(|arg| arg == "hook") {
         return cmd_hook(&mut ctx, inputs, stdin);
     }
-    let args = match parser().parse_args(argv, columns) {
+    let args = match parser().parse_py_args(argv, columns) {
         argparse::Parsed::Namespace(args) => args,
         argparse::Parsed::Exit {
             code,
@@ -570,7 +582,7 @@ pub fn main<O: Write, E: Write>(
             stderr,
         } => {
             write!(ctx.stdout, "{stdout}").expect("stdout");
-            write!(ctx.stderr, "{}", crate::python_str::fs_text(&stderr, None)).expect("stderr");
+            write!(ctx.stderr, "{stderr}").expect("stderr");
             return i32::from(code);
         }
     };
@@ -590,10 +602,7 @@ pub fn main<O: Write, E: Write>(
         }
     }
     let pid = || Value::Integer(args["pid"].as_int().lexeme());
-    let label = || {
-        let text = args["label"].as_str().expect("label");
-        Value::String(crate::python_str::fs_text(text, Some(' ')))
-    };
+    let label = || Value::string(args["label"].as_pystr().expect("label"));
     match command {
         "status" => cmd_status(&mut ctx, inputs, args["json"].as_bool()).expect("status"),
         "admit" => {

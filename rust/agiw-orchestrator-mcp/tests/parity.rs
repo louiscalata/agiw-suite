@@ -5,7 +5,7 @@ mod python_version;
 mod surrogates;
 
 use agiw_orchestrator_mcp::free_pool_lane::{json_object, script_fields, PoolRefused};
-use agiw_orchestrator_mcp::json::{self, Parsed, Value};
+use agiw_orchestrator_mcp::json::{self, Parsed, PyStr, Value};
 use agiw_orchestrator_mcp::orchestrator::{ci_status, is_task_id, parse_plan_brief, slug};
 use agiw_orchestrator_mcp::python_str::{int_from_str, splitlines, strip};
 use agiw_orchestrator_mcp::secret_scan::{check_text, contains_secret, is_log_line, TextRefusal};
@@ -87,7 +87,7 @@ fn repository_root() -> PathBuf {
 }
 
 // CPython 3.13, Lib/subprocess.py: def communicate(self, input=None, timeout=None)
-fn oracle(cases: &[(&'static str, String)]) -> Vec<String> {
+fn oracle(cases: &[(&'static str, PyStr)]) -> Vec<String> {
     let mut input = String::new();
     for (kind, text) in cases {
         let case = Value::object(vec![
@@ -135,25 +135,27 @@ fn outcome(result: Result<Value, PoolRefused>) -> Value {
     }
 }
 
-fn rust_answer(kind: &str, text: &str) -> Value {
+// CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
+fn rust_answer(kind: &str, raw: &PyStr) -> Value {
+    let text = || raw.as_str().expect("UTF-8 fixture");
     match kind {
-        "loads" => match json::loads(text, json::LOADS) {
+        "loads" => match json::loads(text(), json::LOADS) {
             Parsed::Value(value) => Value::object(vec![
                 (
                     "compact",
-                    Value::String(json::dumps(&value, json::DUMPS_COMPACT)),
+                    Value::string(json::dumps(&value, json::DUMPS_COMPACT)),
                 ),
                 (
                     "indent",
-                    Value::String(json::dumps(&value, json::DUMPS_INDENT_1)),
+                    Value::string(json::dumps(&value, json::DUMPS_INDENT_1)),
                 ),
                 ("truthy", Value::Bool(value.truthy())),
             ]),
             Parsed::Invalid => Value::object(vec![("invalid", Value::Bool(true))]),
             Parsed::TooDeep => Value::object(vec![("deep", Value::Bool(true))]),
         },
-        "secret" => Value::Bool(contains_secret(text)),
-        "check_text" => match check_text(text) {
+        "secret" => Value::Bool(contains_secret(raw)),
+        "check_text" => match check_text(raw) {
             None => Value::object(vec![("ok", Value::Null)]),
             Some(TextRefusal::SecretValue) => {
                 Value::object(vec![("refused", Value::string("SECRET_VALUE_REFUSED"))])
@@ -162,37 +164,37 @@ fn rust_answer(kind: &str, text: &str) -> Value {
                 Value::object(vec![("refused", Value::string("RAW_LOG_REFUSED"))])
             }
         },
-        "log_line" => Value::Bool(is_log_line(text)),
-        "json_object" => outcome(json_object(text).map(|found| {
-            Value::String(
+        "log_line" => Value::Bool(is_log_line(raw)),
+        "json_object" => outcome(json_object(text()).map(|found| {
+            Value::string(
                 found.map_or("null".to_string(), |v| json::dumps(&v, json::DUMPS_COMPACT)),
             )
         })),
-        "slug" => Value::String(slug(text)),
-        "task_id" => Value::Bool(is_task_id(text)),
-        "int" => match int_from_str(text) {
+        "slug" => Value::string(slug(raw)),
+        "task_id" => Value::Bool(is_task_id(raw)),
+        "int" => match int_from_str(text()) {
             None => Value::Null,
-            Some(n) if n.unsigned_abs() < 10u128.pow(30) => Value::String(n.to_string()),
+            Some(n) if n.unsigned_abs() < 10u128.pow(30) => Value::string(n.to_string()),
             Some(_) => Value::string("big"),
         },
-        "splitlines" => Value::Array(splitlines(text).into_iter().map(Value::string).collect()),
-        "strip" => Value::string(strip(text)),
+        "splitlines" => Value::Array(splitlines(text()).into_iter().map(Value::string).collect()),
+        "strip" => Value::string(strip(text())),
         "plan_brief" => outcome(
-            parse_plan_brief(text).map(|v| Value::String(json::dumps(&v, json::DUMPS_COMPACT))),
+            parse_plan_brief(text()).map(|v| Value::string(json::dumps(&v, json::DUMPS_COMPACT))),
         ),
         "script_fields" => outcome(
-            script_fields(&parse(text))
-                .map(|v| Value::String(json::dumps(&v, json::DUMPS_COMPACT))),
+            script_fields(&parse(text()))
+                .map(|v| Value::string(json::dumps(&v, json::DUMPS_COMPACT))),
         ),
-        "ci_status" => outcome(ci_status(Some(&parse(text))).map(Value::string)),
+        "ci_status" => outcome(ci_status(Some(&parse(text()))).map(Value::string)),
         "float_bits" => {
             let bytes: Vec<u8> = (0..8)
-                .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).expect("hex"))
+                .map(|i| u8::from_str_radix(&text()[2 * i..2 * i + 2], 16).expect("hex"))
                 .collect();
             let number = f64::from_le_bytes(bytes.try_into().expect("8 bytes"));
-            Value::String(json::dumps(&Value::Float(number), json::DUMPS_COMPACT))
+            Value::string(json::dumps(&Value::Float(number), json::DUMPS_COMPACT))
         }
-        "sha256" => Value::String(hexdigest(text.as_bytes())),
+        "sha256" => Value::string(hexdigest(text().as_bytes())),
         other => panic!("unknown kind {other}"),
     }
 }
@@ -399,7 +401,7 @@ fn task_id_candidate(rng: &mut XorShift64Star) -> String {
 }
 
 // CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
-fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, String)> {
+fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, PyStr)> {
     let mut rng = XorShift64Star::new(seed);
     let mut cases = vec![
         ("script_fields", r#"{"output_text":"\ud800","model":"demo","response_id":"r","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}"#.to_owned()),
@@ -409,15 +411,18 @@ fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, String)> {
     let Value::String(lone) = parse(r#""\ud800""#) else {
         panic!("string fixture")
     };
-    cases.extend([
-        ("secret", format!("{lone}token=aaaaaaaaaaaaaaaa")),
-        ("log_line", format!("INFO{lone}")),
-        ("log_line", format!(r#"{{"level":"{lone}"}}"#)),
-        ("check_text", format!("INFO{lone}\n").repeat(5)),
-        ("slug", format!("abc{lone}xyz")),
-        ("task_id", "20261214T115211Z-abc-xyz-abcdef".to_owned()),
-        ("task_id", format!("20261214T115211Z-abc{lone}xyz-abcdef")),
-    ]);
+    let mixed = [
+        ("secret", lone.clone() + "token=aaaaaaaaaaaaaaaa"),
+        ("log_line", PyStr::from("INFO") + &lone),
+        ("log_line", PyStr::from(r#"{"level":""#) + &lone + r#""}"#),
+        ("check_text", (PyStr::from("INFO") + &lone + "\n").repeat(5)),
+        ("slug", PyStr::from("abc") + &lone + "xyz"),
+        ("task_id", "20261214T115211Z-abc-xyz-abcdef".into()),
+        (
+            "task_id",
+            PyStr::from("20261214T115211Z-abc") + &lone + "xyz-abcdef",
+        ),
+    ];
     for _ in 0..per_kind {
         cases.push(("loads", random_json(&mut rng, 0)));
         cases.push(("loads", soup(&mut rng, 8)));
@@ -478,9 +483,14 @@ fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, String)> {
     cases.push(("loads", "1".repeat(4300)));
     cases.push(("loads", "1".repeat(4301)));
     cases
+        .into_iter()
+        .map(|(kind, s)| (kind, PyStr::from(s)))
+        .chain(mixed)
+        .collect()
 }
 
 #[test]
+// CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
 fn rust_matches_python_on_fuzzed_inputs() {
     python_version::require_python();
     let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x5EED_A61F, |s| s.parse().expect("seed"));

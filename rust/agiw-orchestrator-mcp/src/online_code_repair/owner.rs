@@ -497,7 +497,7 @@ impl OwnerGuard {
     ) -> Result<CommandResult> {
         let deadline = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
         let expired = || {
-            let argv = Value::Array(command.iter().cloned().map(Value::String).collect());
+            let argv = Value::Array(command.iter().cloned().map(Value::string).collect());
             Error::new(
                 "TIMEOUTEXPIRED",
                 format!(

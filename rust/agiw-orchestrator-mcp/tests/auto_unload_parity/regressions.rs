@@ -180,7 +180,7 @@ fn ambiguous_running_id_keeps_next_unload_blocked() {
 // auto_unload.py: def _source_live(snapshot, source_id)
 fn distinct_source_ids_are_not_live() {
     let sample = json(r#"{"sources":[{"id":"\ud800","state":"live"}]}"#);
-    assert!(!au::source_live(&sample, text(&json(r#""\ud801""#))).unwrap());
+    assert!(!au::source_live(&sample, json(r#""\ud801""#).as_pystr().unwrap()).unwrap());
 }
 
 #[test]

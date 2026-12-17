@@ -414,7 +414,10 @@ fn note_has_exact_keys(note: &Value) -> bool {
     let Value::Object(pairs) = note else {
         return false;
     };
-    let actual: HashSet<&str> = pairs.iter().map(|(key, _)| key.as_str()).collect();
+    let Some(actual): Option<HashSet<&str>> = pairs.iter().map(|(key, _)| key.as_str()).collect()
+    else {
+        return false;
+    };
     actual
         == HashSet::from([
             "schemaVersion",
@@ -438,7 +441,7 @@ fn note_has_exact_keys(note: &Value) -> bool {
 fn optional_choice(value: Option<&Value>, choices: &[&str], allow_null: bool) -> bool {
     match value {
         Some(Value::Null) => allow_null,
-        Some(Value::String(candidate)) => choices.contains(&candidate.as_str()),
+        Some(Value::String(candidate)) => candidate.as_str().is_some_and(|s| choices.contains(&s)),
         _ => false,
     }
 }
@@ -458,10 +461,7 @@ pub fn router_note(root: &Path, run_id: &str, uid: u32) -> Option<Value> {
     if status != "ok" || !note_has_exact_keys(&note) {
         return None;
     }
-    let digest = match note.get("inputSha256") {
-        Some(Value::String(value)) => value,
-        _ => return None,
-    };
+    let digest = note.get("inputSha256")?.as_str()?;
     let valid_digest = digest.len() == 64
         && digest
             .bytes()
@@ -476,7 +476,7 @@ pub fn router_note(root: &Path, run_id: &str, uid: u32) -> Option<Value> {
         || note.get("untilUnix").is_some_and(finite);
     let valid = note.get("schemaVersion") == Some(&Value::integer(1))
         && note.get("kind") == Some(&Value::string("codemode.router.note.v1"))
-        && note.get("runId") == Some(&Value::String(run_id.to_string()))
+        && note.get("runId") == Some(&Value::string(run_id.to_string()))
         && valid_digest
         && optional_choice(note.get("operation"), &["work", "feedback"], true)
         && optional_choice(note.get("client"), &["codex", "claude", "opencode"], true)
@@ -1068,8 +1068,8 @@ fn openers(value: Value) -> Vec<Opener> {
             };
             Opener {
                 pid: PyInt::from_digits(false, pid),
-                access: access.clone(),
-                name: name.clone(),
+                access: access.as_str().expect("lsof access").to_owned(),
+                name: name.as_str().expect("lsof name").to_owned(),
             }
         })
         .collect()
@@ -1379,9 +1379,9 @@ fn lms_failure(sources: &mut Value, state: &str, detail: &str, complete: Option<
     let mut source = Value::object(vec![
         ("id", Value::string("lms-ps")),
         ("label", Value::string("LM Studio activity")),
-        ("state", Value::String(state.to_string())),
+        ("state", Value::string(state.to_string())),
         ("ageSeconds", Value::Null),
-        ("detail", Value::String(detail.to_string())),
+        ("detail", Value::string(detail.to_string())),
     ]);
     if let Some(complete) = complete {
         source.set("modelsComplete", Value::Bool(complete));
@@ -1444,10 +1444,10 @@ where
     let Value::Array(parsed) = &rows else {
         unreachable!("parsed lms rows are an array")
     };
-    let unique: HashSet<&str> = parsed
+    let unique: HashSet<_> = parsed
         .iter()
         .map(|row| match row.get("id") {
-            Some(Value::String(identifier)) => identifier.as_str(),
+            Some(Value::String(identifier)) => identifier,
             _ => panic!("parsed lms id is text"),
         })
         .collect();

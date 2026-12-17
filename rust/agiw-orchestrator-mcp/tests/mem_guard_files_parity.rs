@@ -343,7 +343,7 @@ fn private_files_and_journal_match_python() {
                 let (value, inode) = common::read_small_json_file(&target, limit, uid);
                 let value = json::dumps(&value.unwrap_or(Value::Null), DUMPS_COMPACT_SORTED);
                 json::dumps(
-                    &Value::Array(vec![Value::String(value), Value::Bool(inode.is_some())]),
+                    &Value::Array(vec![Value::string(value), Value::Bool(inode.is_some())]),
                     DUMPS_COMPACT_SORTED,
                 )
             }

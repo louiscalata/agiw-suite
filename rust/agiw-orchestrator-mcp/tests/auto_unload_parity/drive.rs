@@ -43,7 +43,7 @@ fn callback(shared: &Shared, name: &str, model: Option<&str>) -> au::Reply {
                     n.starts_with('-'),
                     n.trim_start_matches('-'),
                 ),
-                message: msg.clone(),
+                message: msg.as_str().unwrap().to_owned(),
             },
             _ => au::CallbackError::Exception(text(class).to_owned()),
         });
@@ -106,7 +106,7 @@ fn config(path: &Path, value: &Value) {
         }
     } else {
         let data = match value {
-            Value::String(s) => s.clone(),
+            Value::String(s) => s.as_str().unwrap().to_owned(),
             _ => json::dumps(value, json::DUMPS_COMPACT),
         };
         let temp = path.with_extension("edit");
@@ -130,7 +130,7 @@ fn contents(path: &Path) -> Value {
         Err(error) => panic!("{error}"),
     };
     let bytes = if info.is_file() {
-        Value::String(fs::read_to_string(path).unwrap())
+        Value::string(fs::read_to_string(path).unwrap())
     } else {
         Value::Null
     };
@@ -262,7 +262,7 @@ pub(super) fn failures() -> Vec<Value> {
     cases.push(Value::object(vec![
         ("collision", Value::Bool(true)),
         ("cap", Value::integer(1024)),
-        ("seed", Value::String("x".repeat(1024))),
+        ("seed", Value::string("x".repeat(1024))),
         ("steps", Value::Array(vec![scenarios::drive(&sample, 8)])),
     ]));
     let mut invalid = one();

@@ -42,8 +42,9 @@ def invoke(x, root):
         except SystemExit as error:
             return error.code
     if op == "run":
-        files = [path] * x.get("files", 1)
+        files = [Path(x.get("sample_path", path))] * x.get("files", 1)
         output.mkdir()
+        output = Path(x.get("output_path", output))
         if "old_plan" in x:
             a.atomic_json(output / "plan.json", x["old_plan"])
         with contextlib.ExitStack() as stack:

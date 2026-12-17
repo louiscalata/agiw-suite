@@ -1,5 +1,5 @@
 use crate::inference_collect::{self as transport, ProbeError};
-use crate::json::{self, Parsed, Value};
+use crate::json::{self, Parsed, PyStr, Value};
 use crate::mem_guard_common::{number as numeric, py_str};
 use crate::python_str::{decimal_value, is_word, isspace, splitlines};
 use crate::{http_client, python_sum, url_split};
@@ -213,12 +213,12 @@ fn address(chars: &[char], previous: Option<char>, frontier: bool) -> Option<usi
 }
 
 // suite_lanes_local.py: def _clean(value)
-pub(crate) fn redact(text: &str, frontier: bool) -> String {
+pub(crate) fn redact(text: &(impl json::text::Text + ?Sized), frontier: bool) -> PyStr {
     let mut points = json::text::codepoints(text);
     let chars: Vec<_> = json::text::codepoints(text)
         .map(|code| char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER))
         .collect();
-    let mut result = String::new();
+    let mut result = PyStr::new();
     let mut i = 0;
     let mut email_start = true;
     while i < chars.len() {
@@ -239,7 +239,7 @@ pub(crate) fn redact(text: &str, frontier: bool) -> String {
             email_start = true;
         } else {
             let c = chars[i];
-            json::text::push(&mut result, points.next().expect("character"));
+            result.push_codepoint(points.next().expect("character"));
             email_start = !(matches!(c, '.' | '+' | '-')
                 || if frontier {
                     ascii_fold(c).is_ascii_alphanumeric() || matches!(c, '_' | '%')
@@ -253,7 +253,7 @@ pub(crate) fn redact(text: &str, frontier: bool) -> String {
 }
 
 // suite_lanes_local.py: def _clean(value)
-pub fn clean(text: &str) -> String {
+pub fn clean(text: &(impl json::text::Text + ?Sized)) -> PyStr {
     json::text::take(&redact(text, false), 160)
 }
 
@@ -387,7 +387,7 @@ pub fn get_with<S: Read + Write>(
         }
     }
     Ok((
-        Value::String(String::from_utf8_lossy(&body).into_owned()),
+        Value::string(String::from_utf8_lossy(&body).into_owned()),
         200,
     ))
 }
@@ -461,8 +461,8 @@ pub fn lane(
     id: &str,
     now: &str,
     state: &str,
-    reason: &str,
-    model: Option<&str>,
+    reason: &(impl json::text::Text + ?Sized),
+    model: Option<PyStr>,
     metrics: Option<Value>,
 ) -> Value {
     let item = LANES
@@ -475,7 +475,7 @@ pub fn lane(
         ("tier", Value::integer(1)),
         ("label", Value::string(item.label)),
         ("machine", Value::string(item.machine)),
-        ("model", model.map_or(Value::Null, Value::unicode)),
+        ("model", model.map_or(Value::Null, Value::String)),
         ("state", Value::string(state)),
         ("reason", Value::String(clean(reason))),
         ("observed_at", Value::string(now)),
@@ -640,7 +640,10 @@ pub fn llama(
         metrics.set("slots_busy", busy);
         metrics.set("slots_total", total);
         if let Value::String(raw) = raw {
-            rates(&raw, &mut metrics)?;
+            rates(
+                &crate::python_str::fs_text(&raw, Some(char::REPLACEMENT_CHARACTER)),
+                &mut metrics,
+            )?;
         }
         if metrics.get("tok_s") == Some(&Value::Null) && metrics_code != 200 && status == 200 {
             metrics.set("tok_s", slot_rate(&slots)?);
@@ -662,12 +665,19 @@ pub fn llama(
             now,
             "up",
             &reason,
-            actual.as_deref().or(model),
+            actual.or_else(|| model.map(PyStr::from)),
             Some(std::mem::replace(&mut metrics, Value::Null)),
         ))
     };
     match probe() {
-        Err(e) if unavailable(&e) => Ok(lane(id, now, "unknown", FAILED, model, Some(metrics))),
+        Err(e) if unavailable(&e) => Ok(lane(
+            id,
+            now,
+            "unknown",
+            FAILED,
+            model.map(PyStr::from),
+            Some(metrics),
+        )),
         other => other,
     }
 }
@@ -695,7 +705,7 @@ pub fn ollama(base: &str, now: &str, fetch: &Fetch) -> Result<Value, ProbeError>
     let names: Vec<_> = rows
         .iter()
         .filter_map(|row| match row.get("name") {
-            Some(Value::String(name)) => Some(name.as_str()),
+            Some(Value::String(name)) => Some(name.clone()),
             _ => None,
         })
         .collect();
@@ -707,7 +717,7 @@ pub fn ollama(base: &str, now: &str, fetch: &Fetch) -> Result<Value, ProbeError>
             now,
             "up",
             "loaded model observed",
-            Some(&names.join(", ")),
+            Some(PyStr::join(&names, ", ")),
             None,
         )
     })
@@ -732,7 +742,9 @@ pub fn collect_local_lanes_with(
     fetch: Arc<Fetch>,
 ) -> Result<Vec<Value>, ProbeError> {
     let base = |item: &Local| match config.get("local_urls").and_then(|row| row.get(item.id)) {
-        Some(Value::String(url)) => Ok(url.clone()),
+        Some(Value::String(url)) => json::text::utf8_with_message(url)
+            .map(str::to_owned)
+            .map_err(|(code, message)| refusal(code, &message)),
         None => Ok(item.base.to_string()),
         Some(value) => {
             let class = crate::inference_stats::type_name(value);
@@ -798,7 +810,7 @@ pub fn collect_local_lanes_with(
         } else {
             "router backend unavailable"
         },
-        LANES[4].model,
+        LANES[4].model.map(PyStr::from),
         win,
     );
     let deadline = Instant::now() + Duration::from_millis(2100);

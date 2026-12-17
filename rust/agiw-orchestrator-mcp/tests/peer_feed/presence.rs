@@ -26,10 +26,7 @@ fn get<'a>(value: &'a Value, key: &str) -> &'a Value {
 
 // peer_feed.py: def public_id(value)
 fn as_str(value: &Value) -> &str {
-    let Value::String(s) = value else {
-        panic!("string fixture")
-    };
-    s
+    value.as_str().expect("UTF-8 string fixture")
 }
 
 #[test]
@@ -86,10 +83,10 @@ fn identifiers_and_hostnames() {
     .map(Value::string)
     .to_vec();
     ids.extend([
-        Value::String("x".repeat(63)),
-        Value::String("x".repeat(64)),
-        Value::String("🙂".repeat(121)),
-        Value::String("x".repeat(119) + &surrogate(0xd800) + "y"),
+        Value::string("x".repeat(63)),
+        Value::string("x".repeat(64)),
+        Value::string("🙂".repeat(121)),
+        Value::String(PyStr::from("x".repeat(119)) + &surrogate(0xd800) + "y"),
     ]);
     let mut random = rng();
     for _ in 0..cases() {
@@ -100,16 +97,16 @@ fn identifiers_and_hostnames() {
                 "s3", "y", ":", "-", ":", "%FF", "%GG", "+", "~", " @ ", "\t", "💻",
             ]));
         }
-        ids.push(Value::String(name));
+        ids.push(Value::string(name));
     }
     check("_strip_model_suffix", &ids, |v| {
-        Ok(Value::unicode(strip_model_suffix(as_str(v))))
+        Ok(Value::string(strip_model_suffix(v.as_pystr().unwrap())))
     });
     check("_final_name", &ids, |v| {
-        Ok(final_name(as_str(v)).map_or(Null, Value::String))
+        Ok(final_name(v.as_pystr().unwrap()).map_or(Null, Value::String))
     });
     check("host_id", &ids, |v| {
-        Ok(Value::String(host_id_from(as_str(v))))
+        Ok(Value::string(host_id_from(v.as_pystr().unwrap())))
     });
     ids.extend([
         Null,
@@ -119,7 +116,7 @@ fn identifiers_and_hostnames() {
         Object(vec![]),
     ]);
     check("public_id", &ids, |v| {
-        Ok(public_id(v).map_or(Null, Value::String))
+        Ok(public_id(v).map_or(Null, Value::string))
     });
 }
 
@@ -151,8 +148,8 @@ fn bundle_versions() {
         [raw("bad"), xml(Value::string("2"))],
         [xml(Value::string("bad version")), xml(Value::string("2"))],
         [xml(Value::integer(2)), Null],
-        [xml(Value::String("y".repeat(24))), Null],
-        [bin(Value::String("y".repeat(25))), Null],
+        [xml(Value::string("y".repeat(24))), Null],
+        [bin(Value::string("y".repeat(25))), Null],
         [bin(Value::string("é")), xml(Value::string("1.2"))],
         [raw("<plist><dict><key>CFBundleShortVersionString</key><string>1"), Null],
         [raw("<plist><dict><key>CFBundleShortVersionString</key><string>1&#46;0</string></dict></plist>"), Null],
@@ -171,13 +168,13 @@ fn bundle_versions() {
     }
     let expected = oracle(ORACLE, home.path(), &inputs);
     assert_eq!(
-        outcome(Ok(app_version(checkout::root()).map_or(Null, Value::String))),
+        outcome(Ok(app_version(checkout::root()).map_or(Null, Value::string))),
         expected[0]
     );
     for (i, result) in expected[1..].iter().enumerate() {
         let here = home.path().join(i.to_string()).join("Resources");
         assert_eq!(
-            &outcome(Ok(app_version(&here).map_or(Null, Value::String))),
+            &outcome(Ok(app_version(&here).map_or(Null, Value::string))),
             result,
             "app_version case {i}"
         );
@@ -186,7 +183,7 @@ fn bundle_versions() {
 
 // peer_feed.py: def mac_presence(snapshot, host_name, *, version=None, dashboard_port=None)
 fn decode(value: &Value) -> Value {
-    if let Some(Value::String(s)) = value.get("$float") {
+    if let Some(s) = value.get("$float").and_then(Value::as_str) {
         return Float(s.parse().expect("fixture float"));
     }
     match value {
@@ -238,7 +235,7 @@ fn snapshot(random: &mut fuzz_support::XorShift64Star, count: usize) -> Value {
     let mut models = Vec::new();
     let mut observations = Vec::new();
     for i in 0..count {
-        let id = Value::String(format!("vendor/m{i}"));
+        let id = Value::string(format!("vendor/m{i}"));
         let mut model = Value::object(vec![
             ("host", Value::string("mac")),
             ("id", id.clone()),
@@ -262,7 +259,7 @@ fn snapshot(random: &mut fuzz_support::XorShift64Star, count: usize) -> Value {
             ),
         ]);
         if random.below(2) == 0 {
-            let alias = Value::String(format!("alias{i}"));
+            let alias = Value::string(format!("alias{i}"));
             model.set("loadedInstanceIds", Array(vec![alias.clone()]));
             observations.push(Value::object(vec![
                 ("host", Value::string("mac")),
@@ -378,7 +375,7 @@ fn share_projection_and_acceptance() {
         let index = if i < 16 { i } else { random.below(16) };
         match index {
             1 => doc.set("health", Value::string("ok\n")),
-            2 => doc.set("host", Value::String("a".repeat(65))),
+            2 => doc.set("host", Value::string("a".repeat(65))),
             3 => doc.set("gpus", Array(vec![Object(Vec::new()); 5])),
             4 => doc.set("memory", Value::object(vec![("level", Bool(true))])),
             5 => doc.set(
@@ -386,7 +383,7 @@ fn share_projection_and_acceptance() {
                 Array(vec![Value::object(vec![
                     ("id", Value::string("m")),
                     ("loadedState", Value::string("loaded")),
-                    ("activity", Value::String("a".repeat(65))),
+                    ("activity", Value::string("a".repeat(65))),
                 ])]),
             ),
             6 => doc.set(
@@ -458,7 +455,7 @@ fn share_projection_and_acceptance() {
         shares.push(Value::object(vec![
             ("snapshot", snap),
             ("host", Value::string(host)),
-            ("version", Value::String(version)),
+            ("version", Value::string(version)),
             ("dashboard_port", Value::integer(50001)),
             ("now", Float(now)),
         ]));
@@ -468,6 +465,15 @@ fn share_projection_and_acceptance() {
     check("_projection_keeps", &mac, |v| {
         projection_keeps(v).map(|()| Null)
     });
+    let mut share = pc[0].clone();
+    share.set(
+        "models",
+        Array(vec![Value::object(vec![
+            ("id", Value::string(surrogate(0xdfff))),
+            ("loadedState", Value::string("loaded")),
+        ])]),
+    );
+    pc.push(share);
     check("pc_reader_accepts", &pc, |v| {
         pc_reader_accepts(v, "mac", 1000.0).map(Bool)
     });
@@ -509,7 +515,7 @@ fn surrogate_hosts_and_aliases() {
             ("loaded", Bool(true)),
             (
                 "loadedInstanceIds",
-                Value::String(format!("a{lone}ba{lone}c")),
+                Value::String(PyStr::from("a") + &lone + "ba" + &lone + "c"),
             ),
         ]);
         let snap = Value::object(vec![
@@ -518,12 +524,35 @@ fn surrogate_hosts_and_aliases() {
             ("models", Array(vec![row])),
         ]);
         inputs.push(Value::object(vec![
-            ("host", Value::String("x".repeat(62) + &lone + "y")),
+            (
+                "host",
+                Value::String(PyStr::from("x".repeat(62)) + &lone + "y"),
+            ),
             ("snapshot", snap),
         ]));
     }
+    let row = |id| {
+        Value::object(vec![
+            ("host", Value::string("mac")),
+            ("id", Value::string(id)),
+            ("modelKey", Value::string(surrogate(0xd800))),
+            ("loaded", Bool(true)),
+        ])
+    };
+    inputs.push(Value::object(vec![
+        ("host", Value::string("mac")),
+        ("version", Value::string(surrogate(0xdfff))),
+        (
+            "snapshot",
+            Value::object(vec![
+                ("sampledAt", Float(1000.0)),
+                ("activityKnown", Bool(true)),
+                ("models", Array(vec![row("first"), row("second")])),
+            ]),
+        ),
+    ]));
     check("mac_presence", &inputs, |v| {
-        mac_presence_values(get(v, "snapshot"), get(v, "host"), &Null, &Null)
+        mac_presence_values(get(v, "snapshot"), get(v, "host"), get(v, "version"), &Null)
     });
 }
 
@@ -558,11 +587,11 @@ fn projection_length_boundaries() {
         ("memory", "level", 16),
     ] {
         for text in [
-            "A".repeat(limit),
-            "A".repeat(limit + 1),
-            "🍎".repeat(limit),
-            "🍎".repeat(limit + 1),
-            format!("{}\n", "A".repeat(limit)),
+            "A".repeat(limit).into(),
+            "A".repeat(limit + 1).into(),
+            "🍎".repeat(limit).into(),
+            "🍎".repeat(limit + 1).into(),
+            format!("{}\n", "A".repeat(limit)).into(),
             surrogate(0xd800).repeat(limit / 2 + 1),
             surrogate(0xd800).repeat(limit),
             surrogate(0xd800).repeat(limit + 1),

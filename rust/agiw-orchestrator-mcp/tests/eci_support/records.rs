@@ -230,8 +230,8 @@ def check(pair):
         match i % 11 {
             0 => binding = Value::Null,
             1 => binding.set("record", Value::Null),
-            2 => binding.set("record_id", s(&"a".repeat(64))),
-            3 => binding.set("outcomes_sha256", s(&"0".repeat(64))),
+            2 => binding.set("record_id", s("a".repeat(64))),
+            3 => binding.set("outcomes_sha256", s("0".repeat(64))),
             4 => seen.push(at(&binding, "record_id").clone()),
             5 => seen = vec![s("other"); 32],
             6 => seen = vec![s("other"); 31],

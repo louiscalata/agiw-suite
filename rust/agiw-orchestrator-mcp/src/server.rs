@@ -137,7 +137,7 @@ pub fn read_only_diagnosis(action: Option<&str>, snapshot: &Value, now: f64) -> 
         ("status", s("needs-action")),
         ("reasonCode", s("l2_closed")),
         ("readOnly", Bool(true)),
-        ("message", s(&format!("{diagnosis} {next}"))),
+        ("message", s(format!("{diagnosis} {next}"))),
         ("diagnosis", s(&diagnosis)),
         ("nextStep", s(next)),
         ("machines", Array(machines)),
@@ -234,7 +234,7 @@ pub fn host_liveness(machines: &[Value]) -> Value {
             .unwrap()
             .1;
         entry.set("freshForSeconds", Float(limit));
-        table.set(&format!("{platform}:{host}"), entry.clone());
+        table.set(format!("{platform}:{host}"), entry.clone());
         table.set(
             host,
             if seen.insert(host) {
@@ -267,7 +267,7 @@ pub fn host_liveness(machines: &[Value]) -> Value {
             ],
         );
         table.set(host, entry.clone());
-        table.set(&format!("remote:{host}"), entry.clone());
+        table.set(format!("remote:{host}"), entry.clone());
         if string(machine, "replaces") == Some("legacy-pc") {
             table.set("windows", entry.clone());
             table.set("pc", entry);
@@ -354,7 +354,8 @@ pub fn windows_telemetry_current(sources: &Value) -> bool {
     source_current(get(sources, "windows-telemetry"))
         || entries.iter().any(|(id, row)| {
             let Some(host) = id
-                .strip_prefix("windows:")
+                .as_str()
+                .and_then(|s| s.strip_prefix("windows:"))
                 .and_then(|x| x.strip_suffix("-telemetry"))
             else {
                 return false;

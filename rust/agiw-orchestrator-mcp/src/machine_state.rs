@@ -166,7 +166,7 @@ pub fn find_jaryo_root(source_file: &Path) -> Outcome<PathBuf> {
 // machine_state.py: def platform_name(value)
 fn text(value: &Value) -> Option<&str> {
     match value {
-        Value::String(s) => Some(s),
+        Value::String(s) => s.as_str(),
         _ => None,
     }
 }
@@ -500,7 +500,7 @@ pub fn machine_summary(
 #[derive(PartialEq, Eq, Hash)]
 pub(crate) enum Key<'a> {
     Null,
-    Text(&'a str),
+    Text(&'a crate::json::PyStr),
     Integer(String),
     Float(u64),
     NaN(*const f64),
@@ -650,7 +650,7 @@ fn observed_at(now: &Value, age: &Value) -> Outcome<Value> {
         }
         _ => Value::Float(numeric(now)? - numeric(age)?),
     };
-    Ok(Value::String(utc_iso(&seconds)?.replace('Z', "+00:00")))
+    Ok(Value::string(utc_iso(&seconds)?.replace('Z', "+00:00")))
 }
 
 // machine_state.py: def local_summary(snapshot)
@@ -667,8 +667,8 @@ pub fn local_summary(snapshot: &Value) -> Outcome<Value> {
         }
         sources.insert(json_key(field(source, "id"))?, source);
     }
-    let api = sources.get(&Key::Text("lmstudio-api")).copied();
-    let cli = sources.get(&Key::Text("lms-ps")).copied();
+    let api = sources.get(&Key::Text(&"lmstudio-api".into())).copied();
+    let cli = sources.get(&Key::Text(&"lms-ps".into())).copied();
     let live = |s: &Value| text(field(s, "state")) == Some("live");
     let mac = Value::string("mac");
     let summary = |report: &Value, reason: &Value| {
@@ -746,7 +746,8 @@ pub fn machines_summary(snapshot: &Value, peers: &Value) -> Outcome<Value> {
     let now = snapshot
         .get("sampledAt")
         .expect("local summary required sampledAt");
-    let mut seen = HashSet::from([("mac", Key::Text("mac"))]);
+    let mac = "mac".into();
+    let mut seen = HashSet::from([("mac", Key::Text(&mac))]);
     for entry in records(peers)? {
         if !matches!(entry, Value::Object(_)) {
             return Err("ATTRIBUTEERROR");

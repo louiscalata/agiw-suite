@@ -54,7 +54,7 @@ fn policies_and_routes() {
             let route = Value::object(vec![
                 ("machine", s(rng.choice(&["pc", "mac", "PC"]))),
                 ("status", status),
-                ("model", s(&soup(&mut rng, 4))),
+                ("model", s(soup(&mut rng, 4))),
             ]);
             save(
                 &target,
@@ -109,9 +109,9 @@ fn apply(oracle: &mut Oracle, path: &Path, write: bool, proposed: Option<&Value>
         args,
         result.map(|diff| {
             Value::Array(vec![
-                Value::String(diff),
+                Value::string(diff),
                 after.map_or(Value::Null, |bytes| {
-                    Value::String(String::from_utf8(bytes).unwrap())
+                    Value::string(String::from_utf8(bytes).unwrap())
                 }),
             ])
         }),
@@ -149,7 +149,7 @@ fn preview_and_atomic_write() {
         if i > 0 {
             let lines = if i == 1 { 210 } else { rng.below(20) };
             for k in 0..lines {
-                value.set(&format!("user_{k}"), s(&soup(&mut rng, 3)));
+                value.set(format!("user_{k}"), s(soup(&mut rng, 3)));
             }
             if i % 2 == 0 {
                 value.set("runtime_activation", s("previous"));

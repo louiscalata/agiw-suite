@@ -142,7 +142,7 @@ fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
 // auto_unload.py: def _clip(value, limit=MESSAGE_MAX)
 fn string(value: &Value) -> Option<&str> {
     match value {
-        Value::String(s) => Some(s),
+        Value::String(s) => s.as_str(),
         _ => None,
     }
 }
@@ -166,12 +166,20 @@ fn nonnegative(value: &Value) -> bool {
 }
 
 // auto_unload.py: def _clip(value, limit=MESSAGE_MAX)
-pub fn clip(value: &Value, limit: isize) -> Option<String> {
-    let text = string(value)?
-        .split(python_str::isspace)
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
+pub fn clip(value: &Value, limit: isize) -> Option<json::PyStr> {
+    let mut text = json::PyStr::new();
+    let mut separated = false;
+    for c in value.as_pystr()?.codepoints() {
+        if char::from_u32(c).is_some_and(python_str::isspace) {
+            separated = !text.is_empty();
+        } else {
+            if separated {
+                text.push(' ');
+            }
+            text.push_codepoint(c);
+            separated = false;
+        }
+    }
     let end = if limit < 0 {
         json::text::codepoints(&text)
             .count()
@@ -497,13 +505,13 @@ impl Engine {
                     ("maxPerHour", Value::integer(config.max_per_hour)),
                     (
                         "protect",
-                        Value::Array(self.protect_list().into_iter().map(Value::String).collect()),
+                        Value::Array(self.protect_list().into_iter().map(Value::string).collect()),
                     ),
                     ("thresholdSeconds", Value::Null),
                     ("memoryLevel", Value::Null),
                     (
                         "blocked",
-                        Value::String(format!("state unavailable ({})", error.class())),
+                        Value::string(format!("state unavailable ({})", error.class())),
                     ),
                     ("candidates", Value::Array(vec![])),
                     ("recent", Value::Array(vec![])),
@@ -543,7 +551,7 @@ impl Engine {
             ("maxPerHour", Value::integer(self.config.max_per_hour)),
             (
                 "protect",
-                Value::Array(self.protect_list().into_iter().map(Value::String).collect()),
+                Value::Array(self.protect_list().into_iter().map(Value::string).collect()),
             ),
             (
                 "thresholdSeconds",
@@ -697,7 +705,9 @@ impl AutoUnloader {
         match self.options.busy_fn.as_ref()?() {
             Err(_) => Some("the monitor's busy check failed".into()),
             Ok(value) if !value.truthy() => None,
-            Ok(value @ Value::String(_)) => clip(&value, 120),
+            Ok(value @ Value::String(_)) => {
+                clip(&value, 120).map(|s| python_str::fs_text(&s, None))
+            }
             Ok(_) => Some("another monitor operation is running".into()),
         }
     }
@@ -766,14 +776,14 @@ impl AutoUnloader {
                 row.set("result", Value::string("refused"));
                 row.set(
                     "message",
-                    clip(&Value::String(format!("{status}: {message}")), MESSAGE_MAX)
-                        .map_or(Value::Null, Value::String),
+                    clip(&Value::string(format!("{status}: {message}")), MESSAGE_MAX)
+                        .map_or(Value::Null, Value::string),
                 );
             }
             Err(CallbackError::Exception(class)) => {
                 row.set(
                     "message",
-                    Value::String(format!("unload call failed ({class})")),
+                    Value::string(format!("unload call failed ({class})")),
                 );
             }
             Ok(outcome) => {
@@ -810,7 +820,7 @@ impl Engine {
         let (result, message) = if current == op && terminal {
             (
                 field(status, "status").clone(),
-                clip(field(status, "message"), MESSAGE_MAX).map_or(Value::Null, Value::String),
+                clip(field(status, "message"), MESSAGE_MAX).map_or(Value::Null, Value::string),
             )
         } else if matches!(current, Value::String(_)) && current != op {
             (
@@ -840,8 +850,9 @@ impl Engine {
 
 // auto_unload.py: def _accepted(outcome)
 pub fn accepted(outcome: &Value) -> Value {
-    let op = string(field(outcome, "operationId"))
-        .filter(|id| (1..=64).contains(&json::text::codepoints(id).count()));
+    let op = field(outcome, "operationId")
+        .as_pystr()
+        .filter(|id| (1..=64).contains(&id.len()));
     let result = string(field(outcome, "status"))
         .filter(|s| matches!(*s, "succeeded" | "failed"))
         .unwrap_or("requested");
@@ -849,8 +860,8 @@ pub fn accepted(outcome: &Value) -> Value {
         ("result", Value::string(result)),
         (
             "message",
-            clip(field(outcome, "message"), MESSAGE_MAX).map_or(Value::Null, Value::String),
+            clip(field(outcome, "message"), MESSAGE_MAX).map_or(Value::Null, Value::string),
         ),
-        ("operationId", optional(op)),
+        ("operationId", op.map_or(Value::Null, Value::string)),
     ])
 }

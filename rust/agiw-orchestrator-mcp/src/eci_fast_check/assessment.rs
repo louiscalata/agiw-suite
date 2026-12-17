@@ -23,7 +23,7 @@ pub fn normalized(raw: &Value, chance: &Value) -> EciResult<Value> {
         if exact.numerator() == exact.denominator() {
             return Err(ValidationError::new("chance must be below one"));
         }
-        value.clone()
+        value.as_str().expect("decimal").to_owned()
     } else {
         numeric(chance, &num(0), Some(&num(1)), true, false)?;
         if chance == &Value::Null {
@@ -220,8 +220,8 @@ pub fn mcnemar(
         (
             "p_exact",
             Value::Array(vec![
-                s(&exact.numerator().lexeme()),
-                s(&exact.denominator().lexeme()),
+                s(exact.numerator().lexeme()),
+                s(exact.denominator().lexeme()),
             ]),
         ),
     ]))
@@ -362,14 +362,13 @@ pub fn fit_gate(model: &Value, pre: &Value, provenance: &Value) -> EciResult<&'s
         }
     }
     let inputs = at(pre, "inputs");
-    let stated =
-        |key: &str| matches!(field(key), Value::String(v) if STATED_SOURCES.contains(&v.as_str()));
+    let stated = |key: &str| matches!(field(key), Value::String(v) if v.as_str().is_some_and(|s| STATED_SOURCES.contains(&s)));
     if field("served_model") != at(model, "name")
         || field("advertised_models") != &num(1)
         || field("slots_idle") != &Value::Bool(true)
-        || !matches!(field("served_model_source"), Value::String(v) if matches!(v.as_str(), "/props model_alias" | "/props model.id"))
+        || !matches!(field("served_model_source"), Value::String(v) if matches!(v.as_str(), Some("/props model_alias") | Some("/props model.id")))
         || field("evidence_sources")
-            != &Value::Array(ALREADY_LOADED_SOURCES.iter().map(|v| s(v)).collect())
+            != &Value::Array(ALREADY_LOADED_SOURCES.iter().map(s).collect())
         || field("file_size_source") != &s("operator-stated")
         || !stated("file_sha256_source")
         || !stated("quantization_source")
@@ -681,7 +680,7 @@ pub fn identity(model: &Value, hardware: &Value, settings: &Value) -> EciResult<
         match at(hardware, key) {
             Value::Null => (),
             Value::Object(items) if !items.is_empty() => (),
-            Value::String(v) if !python_str::strip(v).is_empty() => (),
+            Value::String(v) if !v.strip().is_empty() => (),
             _ => {
                 return Err(ValidationError::new(
                     "hardware descriptor must be nonempty text, object or null",
@@ -712,7 +711,7 @@ pub fn identity(model: &Value, hardware: &Value, settings: &Value) -> EciResult<
     let manifest = get(settings, "prompt_template_sha256");
     sha(manifest, true)?;
     if let Some(template) = settings.get("prompt_template") {
-        if !matches!(template, Value::Object(_)) || &Value::String(digest(template)) != manifest {
+        if !matches!(template, Value::Object(_)) || &Value::string(digest(template)) != manifest {
             return Err(ValidationError::new(
                 "prompt template hash disagrees with manifest",
             ));
@@ -764,7 +763,7 @@ pub fn validate_observation(o: &Value) -> EciResult<()> {
     )?;
     let field = |k: &str| at(o, k);
     string(field("item_id"), false)?;
-    if !matches!(field("outcome"), Value::String(v) if OUTCOMES.contains(&v.as_str()))
+    if !matches!(field("outcome"), Value::String(v) if v.as_str().is_some_and(|s| OUTCOMES.contains(&s)))
         || !matches!(field("parsed"), Value::Bool(_))
         || !matches!(field("correct"), Value::Bool(_))
     {
@@ -787,7 +786,7 @@ pub fn validate_observation(o: &Value) -> EciResult<()> {
         return Err(ValidationError::new("cut_off must be an explicit boolean"));
     };
     if !cut_off
-        && matches!(field("finish_reason"), Value::String(v) if TOKEN_LIMIT_REASONS.contains(&v.as_str()))
+        && matches!(field("finish_reason"), Value::String(v) if v.as_str().is_some_and(|s| TOKEN_LIMIT_REASONS.contains(&s)))
     {
         return Err(ValidationError::new("finish reason conflicts with cut_off"));
     }
@@ -799,11 +798,8 @@ pub fn validate_observation(o: &Value) -> EciResult<()> {
     let value = field("answer_value");
     if parsed {
         string(value, false)?;
-        let v = text(value);
-        if json::text::codepoints(v).count() > 128
-            || python_str::strip(v) != v
-            || v.chars().any(|c| c < ' ')
-        {
+        let v = pytext(value);
+        if v.len() > 128 || v.strip() != *v || v.codepoints().any(|c| c < 32) {
             return Err(ValidationError::new(
                 "answer_value must be a short normalized string",
             ));
@@ -885,7 +881,7 @@ fn summary(
             unknown += usize::from(at(row, "finish_reason") == &Value::Null);
             if has_answer {
                 parsed += 1;
-                let answer = text(at(row, "answer_value"));
+                let answer = pytext(at(row, "answer_value"));
                 let next = answer_counts.get(answer).map_or(1, |v| count(v) + 1);
                 answer_counts.set(answer, num(next));
                 top = top.max(next);
@@ -997,7 +993,7 @@ pub fn outcomes(bench: &Value) -> Value {
         } else {
             at(row, "correct").clone()
         };
-        result.set(text(at(row, "item_id")), value);
+        result.set(pytext(at(row, "item_id")), value);
     }
     result
 }
@@ -1006,13 +1002,13 @@ pub fn outcomes(bench: &Value) -> Value {
 pub fn _outcomes_v1(bench: &Value) -> Value {
     let mut result = Value::object(vec![]);
     for row in array(at(bench, "observations")) {
-        let value = if matches!(at(row, "outcome"), Value::String(kind) if matches!(kind.as_str(), "correct" | "wrong"))
+        let value = if matches!(at(row, "outcome"), Value::String(kind) if matches!(kind.as_str(), Some("correct") | Some("wrong")))
         {
             at(row, "correct").clone()
         } else {
             Value::Null
         };
-        result.set(text(at(row, "item_id")), value);
+        result.set(pytext(at(row, "item_id")), value);
     }
     result
 }

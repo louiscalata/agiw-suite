@@ -67,7 +67,7 @@ fn compare(oracle: &mut Oracle, case: &Value) {
     let lines: Vec<&[u8]> = array(get(case, "lines"))
         .iter()
         .map(|line| match line {
-            Value::String(raw) => raw.as_bytes(),
+            Value::String(raw) => raw.as_str().expect("UTF-8 fixture").as_bytes(),
             Null => &[0xff][..],
             _ => unreachable!(),
         })
@@ -121,7 +121,7 @@ fn lanes(rng: &mut XorShift64Star) -> Value {
         0 => return Null,
         1 => return Value::object(vec![("amd", alias)]),
         2 => alias.set("kind", s("other")),
-        3 => alias.set("alias", s(&soup(rng, 8))),
+        3 => alias.set("alias", s(soup(rng, 8))),
         4 => alias.set("up", num(1)),
         5 => alias.set("slots", Null),
         6 => alias.set(
@@ -158,7 +158,7 @@ fn gpus(rng: &mut XorShift64Star) -> Value {
     if let Some(row) = rows.first_mut() {
         match rng.below(14) {
             0 => row.set("index", num(0)),
-            1 => row.set("name", s(&soup(rng, 8))),
+            1 => row.set("name", s(soup(rng, 8))),
             2 => row.set("name", s(" ends ")),
             3 => row.set("powerW", Bool(false)),
             4 => row.set("temperatureC", num(151)),
@@ -204,7 +204,7 @@ fn result(status: &str, unix: f64) -> Value {
 
 // telemetry_windows_evidence.py: def _fold_windows_journal(lines, now)
 fn serialized(value: &Value) -> Value {
-    s(&json::dumps(value, json::DUMPS_COMPACT))
+    s(json::dumps(value, json::DUMPS_COMPACT))
 }
 
 // telemetry_windows_evidence.py: def _fold_windows_journal(lines, now)
@@ -291,12 +291,12 @@ fn event(rng: &mut XorShift64Star) -> Value {
     row.set("draftAcceptanceRate", Float(0.75));
     match rng.below(32) {
         0 => return Null,
-        1 => return s(&soup(rng, 10)),
+        1 => return s(soup(rng, 10)),
         2 => row.set("id", s("mac-short")),
         3 => row.set("event", Object(vec![])),
         4 => row.set("event", s("unknown")),
         5 => row.set("v", num(2)),
-        6 => row.set("client", s(&soup(rng, 8))),
+        6 => row.set("client", s(soup(rng, 8))),
         _ => {}
     }
     serialized(&row)
@@ -428,7 +428,7 @@ fn windows_evidence_parity() {
         ],
         vec![serialized(&enqueued), serialized(&cancelled)],
         vec![serialized(&late)],
-        vec![s(" \t\r\n"), s(&"x".repeat(4097)), success.clone()],
+        vec![s(" \t\r\n"), s("x".repeat(4097)), success.clone()],
         vec![s(r#"{"v":1,"v":1}"#)],
         vec![s(r#"{"v":1,"event":[]}"#)],
         vec![s(r#"{"v":1,"unix":NaN}"#), Null],

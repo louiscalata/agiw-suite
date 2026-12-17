@@ -196,8 +196,8 @@ impl PeerLink {
             return json((
                 200,
                 Value::object(vec![
-                    ("ns", Value::String(ns)),
-                    ("proof", Value::String(proof)),
+                    ("ns", Value::string(ns)),
+                    ("proof", Value::string(proof)),
                 ]),
             ));
         }
@@ -228,12 +228,16 @@ impl PeerLink {
             let Some(doc) = object(raw) else {
                 return error(400, "bad body");
             };
-            let arg = |name| doc.get(name).map_or_else(String::new, |v| py_str(Some(v)));
+            let arg = |name: &str| match doc.get(name) {
+                Some(Value::String(value)) => value.clone(),
+                Some(value) => py_str(Some(value)).into(),
+                None => crate::json::PyStr::new(),
+            };
             let peer = arg("peer");
             let result = match req.path.as_str() {
-                "/control/invite" => self.invite(&peer),
-                "/control/accept" => self.accept(&peer, &arg("pin")),
-                "/control/unpair" => self.unpair(&peer),
+                "/control/invite" => self.invite(peer),
+                "/control/accept" => self.accept(peer, arg("pin")),
+                "/control/unpair" => self.unpair(peer),
                 _ => return empty(404),
             };
             return match result {

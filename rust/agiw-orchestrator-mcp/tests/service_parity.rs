@@ -1,6 +1,6 @@
 pub mod cli_support;
 mod service_io;
-use agiw_orchestrator_mcp::json::Value as V;
+use agiw_orchestrator_mcp::json::{PyStr, Value as V};
 use agiw_orchestrator_mcp::service::{self, CompletedProcess, ServiceError, ServiceManager};
 use cli_support::{fuzz, Oracle};
 use service_io::{exception, hex, strings, written, Fixture};
@@ -34,8 +34,8 @@ struct Case<'a> {
     op: &'a str,
     replies: Vec<CompletedProcess>,
     existing: bool,
-    args: Vec<String>,
-    opts: Vec<String>,
+    args: Vec<PyStr>,
+    opts: Vec<PyStr>,
     user: &'a str,
     domain: &'a str,
 }
@@ -46,8 +46,8 @@ impl Case<'_> {
         V::Array(vec![
             V::string(self.kind),
             V::string(self.op),
-            strings(&self.args),
-            strings(&self.opts),
+            V::Array(self.args.iter().map(V::string).collect()),
+            V::Array(self.opts.iter().map(V::string).collect()),
             V::string(self.user),
             V::string(self.domain),
             V::Bool(self.existing),
@@ -91,10 +91,11 @@ impl Case<'_> {
                 std::fs::write(&definition, b"old").expect("write");
             }
             Ok(match self.op {
+                "command" => V::Array(manager.command().into_iter().map(V::string).collect()),
                 "install" => strings(&manager.install(&mut io)?),
                 "uninstall" => strings(&manager.uninstall(&mut io)?),
                 "status" => manager.status(&mut io)?,
-                "windows_task" => V::String(manager.windows_task(&mut io)?),
+                "windows_task" => V::string(manager.windows_task(&mut io)?),
                 "render" => {
                     if self.existing {
                         std::fs::write(home.join("pythonw.exe"), []).expect("fixture");
@@ -105,32 +106,39 @@ impl Case<'_> {
                         &home,
                     );
                     V::Array(vec![
-                        strings(&manager.command()),
-                        V::String(definition.display().to_string()),
+                        V::Array(manager.command().into_iter().map(V::string).collect()),
+                        V::string(definition.display().to_string()),
                         manager
                             .log_path()
-                            .map_or(V::Null, |p| V::String(p.display().to_string())),
-                        V::String(manager.windows_user()),
-                        V::String(python),
+                            .map_or(V::Null, |p| V::string(p.display().to_string())),
+                        V::string(manager.windows_user()),
+                        V::string(python),
                         hex(&manager.render()?),
                     ])
                 }
                 "quote" => V::Array(
                     self.args
                         .iter()
-                        .map(|a| V::String(service::windows_quote(a)))
+                        .map(|a| V::string(service::windows_quote(a)))
                         .collect(),
                 ),
                 "runner" | "latin1" => {
+                    let args = self
+                        .args
+                        .iter()
+                        .cloned()
+                        .map(PyStr::into_string)
+                        .collect::<Result<Vec<_>, _>>()
+                        .expect("runner fixture");
                     let capture = |argv: &[String], timeout: std::time::Duration| {
                         assert_eq!(argv, self.args);
                         assert_eq!(timeout.as_secs(), 60);
                         Ok((9, b"x\xff".to_vec(), b"\xc1!".to_vec()))
                     };
                     let result = if self.op == "runner" {
-                        service::real_runner(&self.args, capture)?
+                        service::real_runner(&args, capture)?
                     } else {
-                        service::real_runner_with_decoder(&self.args, capture, |bytes| {
+                        service::real_runner_with_decoder(&args, capture, |bytes| {
                             bytes.iter().copied().map(char::from).collect()
                         })?
                     };
@@ -451,9 +459,9 @@ fn service_parity() {
             ));
         }
         let args = (0..rng.below(9))
-            .map(|_| rng.choice(&samples).to_string())
+            .map(|_| PyStr::from(*rng.choice(&samples)))
             .collect();
-        let opts = vec!["--name".into(), rng.choice(&samples).to_string()];
+        let opts = vec!["--name".into(), PyStr::from(*rng.choice(&samples))];
         Case {
             kind,
             op,
@@ -463,6 +471,72 @@ fn service_parity() {
             opts,
             user: rng.choice(&samples),
             domain: rng.choice(&samples),
+        }
+        .run(&mut oracle);
+    }
+    oracle.finish();
+}
+
+#[test]
+// agiw/service.py: def render(self)
+fn surrogate_service_arguments() {
+    let mut oracle = Oracle::new(include_str!("service.pyfragment"));
+    let (mut rng, count) = fuzz(0x517519, 48);
+    for index in 0..count + 6 {
+        let mut text = match index {
+            0 => PyStr::new(),
+            1 => PyStr::from("<&>\r\n🦀"),
+            2 => PyStr::from("quoted \\\""),
+            3 => PyStr::from("\u{7}"),
+            4 => PyStr::from("🌿 \t"),
+            5 => PyStr::from("text"),
+            _ => PyStr::from(cli_support::fuzz_support::soup(&mut rng, 16)),
+        };
+        text.push_codepoint(match index {
+            0 | 2 | 3 => 0xd800,
+            1 | 4 => 0xdc80,
+            5 => 0xdfff,
+            _ => 0xd800 + rng.below(2048) as u32,
+        });
+        if matches!(index, 4 | 5) {
+            text.push_codepoint(0xdcff);
+        }
+        if index == 5 {
+            text.push_str(" trailing\\");
+        }
+        for kind in ["mac", "windows"] {
+            for option in [false, true] {
+                let mut args = vec!["--state-dir".into(), "dir <&>".into()];
+                let mut opts = vec!["--name".into(), "test".into()];
+                if option {
+                    opts[1] = text.clone();
+                } else {
+                    args[1] = text.clone();
+                }
+                for op in ["command", "render", "install"] {
+                    Case {
+                        kind,
+                        op,
+                        replies: vec![completed(0, SID)],
+                        existing: index % 2 == 0,
+                        args: args.clone(),
+                        opts: opts.clone(),
+                        user: "account & 🦀",
+                        domain: "test",
+                    }
+                    .run(&mut oracle);
+                }
+            }
+        }
+        Case {
+            kind: "windows",
+            op: "quote",
+            replies: vec![],
+            existing: false,
+            args: vec![text],
+            opts: vec![],
+            user: "account",
+            domain: "test",
         }
         .run(&mut oracle);
     }

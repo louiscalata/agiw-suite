@@ -43,7 +43,7 @@ fn open(parent: &File, name: &OsStr, directory: bool) -> Outcome<File> {
 }
 
 // freeze_build_inputs.py: def freeze_inputs(source_fd, destination, inputs)
-fn manifest_files(mut file: &File) -> Outcome<HashSet<String>> {
+fn manifest_files(mut file: &File) -> Outcome<HashSet<json::PyStr>> {
     let mut raw = Vec::new();
     file.read_to_end(&mut raw)
         .map_err(|e| file_error(e, None))?;
@@ -73,9 +73,9 @@ fn manifest_files(mut file: &File) -> Outcome<HashSet<String>> {
             ))
         }
     };
-    let mut expected = HashSet::from([String::from("vendor/nisi/manifest.json")]);
-    let mut add = |name: &str| {
-        expected.insert(format!("vendor/nisi/package/{name}"));
+    let mut expected = HashSet::from([json::PyStr::from("vendor/nisi/manifest.json")]);
+    let mut add = |name: &json::PyStr| {
+        expected.insert(json::PyStr::from("vendor/nisi/package/") + name);
     };
     match files {
         Value::Object(pairs) => {
@@ -177,7 +177,10 @@ impl Retained {
         } else {
             return Err(refusal(
                 "VALUEERROR",
-                format!("Nonregular build input: {}", fsdecode(name)),
+                format!(
+                    "Nonregular build input: {}",
+                    crate::python_str::fs_text(&fsdecode(name), None)
+                ),
             ));
         }
         Ok(())
@@ -190,13 +193,14 @@ impl Retained {
             .get(OsStr::new("vendor/nisi/manifest.json"))
             .ok_or_else(|| refusal("KEYERROR", "'vendor/nisi/manifest.json'"))?;
         let expected = manifest_files(&self.files[*index].file)?;
-        let parents: HashSet<_> = expected
-            .iter()
-            .flat_map(|name| Path::new(name).ancestors().skip(1))
-            .map(|p| p.to_str().expect("manifest text"))
-            .filter(|p| p.starts_with("vendor/nisi"))
-            .map(str::to_owned)
-            .collect();
+        let mut parents = HashSet::new();
+        for name in &expected {
+            let mut parts = name.split('/').collect::<Vec<_>>();
+            while parts.len() > 2 {
+                parts.pop();
+                parents.insert(json::PyStr::join(&parts, "/"));
+            }
+        }
         let files: HashSet<_> = self
             .indices
             .keys()
@@ -274,7 +278,10 @@ impl Retained {
             if version(&before) != version(&after) {
                 return Err(refusal(
                     "VALUEERROR",
-                    format!("Build input changed while freezing: {}", fsdecode(&name)),
+                    format!(
+                        "Build input changed while freezing: {}",
+                        crate::python_str::fs_text(&fsdecode(&name), None)
+                    ),
                 ));
             }
             let mode = if before.mode() & 0o100 != 0 {

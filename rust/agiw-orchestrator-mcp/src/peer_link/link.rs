@@ -8,7 +8,7 @@ use super::{
 };
 use crate::eci_fast_check::values::s;
 use crate::http::compare_digest;
-use crate::json::{self, Value};
+use crate::json::{self, PyStr, Value};
 use crate::{python_str, urandom};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -38,7 +38,7 @@ type Endpoint = (String, u16);
 pub struct Options {
     pub state_dir: PathBuf,
     pub host: String,
-    pub name: String,
+    pub name: PyStr,
     pub status_provider: StatusProvider,
     pub status_port: u16,
     pub beacon_port: u16,
@@ -103,8 +103,8 @@ impl Identity {
     }
 
     // peer_link.py: def _resolve(self, peer)
-    fn matches(&self, peer: &str) -> bool {
-        self.node == peer || self.name == peer
+    fn matches(&self, peer: &PyStr) -> bool {
+        peer == &self.node || peer == &self.name
     }
 }
 
@@ -169,18 +169,18 @@ pub struct PeerLink {
 }
 
 // peer_link.py: def _resolve(self, peer)
-fn lookup(kind: &str, peer: &str) -> Error {
+fn lookup(kind: &str, peer: &PyStr) -> Error {
     let name = python_str::repr(&json::text::take(peer, 64));
     Error::new("LOOKUPERROR", format!("no single {kind} matches {name}"))
 }
 
 // peer_link.py: def on_start(self, body)
-fn invite_id(body: &Value) -> &str {
+fn invite_id(body: &Value) -> Option<&str> {
     match field(body, "invite") {
-        Value::String(id) => id,
+        Value::String(id) => id.as_str(),
         Value::Array(_) => panic!("TypeError: unhashable type: 'list'"),
         Value::Object(_) => panic!("TypeError: unhashable type: 'dict'"),
-        _ => "",
+        _ => None,
     }
 }
 
@@ -294,7 +294,7 @@ impl PeerLink {
     pub fn me(&self) -> Value {
         Value::object(vec![
             ("node", s(&self.node)),
-            ("name", s(&self.options.name)),
+            ("name", Value::string(&self.options.name)),
             ("host", s(&self.options.host)),
         ])
     }
@@ -471,7 +471,7 @@ impl PeerLink {
                     adopted = Some((address, port));
                     break;
                 }
-                Err(error) => live.error = Value::String(description(&error)),
+                Err(error) => live.error = Value::string(description(&error)),
             }
         }
         let mut state = self.lock();
@@ -611,7 +611,7 @@ impl PeerLink {
         let mut result = Value::object(vec![
             ("schemaVersion", Value::integer(1)),
             ("protocol", s(PROTOCOL)),
-            ("observedAt", Value::String(iso((self.options.wall)()))),
+            ("observedAt", Value::string(iso((self.options.wall)()))),
             ("self", self.me()),
             ("peers", Value::Array(rows)),
             ("invitesShowingPin", Value::Array(outbound)),
@@ -622,7 +622,7 @@ impl PeerLink {
                     self.store
                         .quarantined()
                         .into_iter()
-                        .map(Value::String)
+                        .map(Value::string)
                         .collect(),
                 ),
             ),
@@ -652,11 +652,11 @@ fn same(doc: &Value, key: &str, want: &str) -> bool {
 
 impl PeerLink {
     // peer_link.py: def _resolve(self, peer)
-    fn resolve(state: &State, peer: &str) -> Result<(Identity, Endpoint), Error> {
+    fn resolve(state: &State, peer: &PyStr) -> Result<(Identity, Endpoint), Error> {
         let mut found = state
             .seen
             .iter()
-            .filter(|(n, v)| n == peer || v.identity.as_ref().is_some_and(|i| i.name == peer));
+            .filter(|(n, v)| peer == n || v.identity.as_ref().is_some_and(|i| peer == &i.name));
         let Some((node, v)) = found.next().filter(|_| found.next().is_none()) else {
             return Err(lookup("discovered machine", peer));
         };
@@ -693,11 +693,11 @@ impl PeerLink {
     }
 
     // peer_link.py: def invite(self, peer)
-    pub fn invite(&self, peer: &str) -> Result<Value, Error> {
+    pub fn invite(&self, peer: impl Into<PyStr>) -> Result<Value, Error> {
         let (endpoint, name, id, pin) = {
             let mut state = self.lock();
             self.pins(&mut state);
-            let (peer, endpoint) = Self::resolve(&state, peer)?;
+            let (peer, endpoint) = Self::resolve(&state, &peer.into())?;
             let name = peer.name.clone();
             let pin = random_pin();
             let id = urandom::token_hex(16);
@@ -730,14 +730,16 @@ impl PeerLink {
             ("expiresInSeconds", Value::integer(INVITE_TTL as i128)),
             (
                 "say",
-                Value::String(format!("Type {pin} on {name} within 5 minutes.")),
+                Value::string(format!("Type {pin} on {name} within 5 minutes.")),
             ),
         ]))
     }
 
     // peer_link.py: def on_start(self, body)
     pub fn on_start(&self, body: &Value) -> (u16, Value) {
-        let id = invite_id(body);
+        let Some(id) = invite_id(body) else {
+            return refused(404, "no such invite");
+        };
         let (attempt, spake) = {
             let mut state = self.lock();
             let Some(i) = state.outbound.iter().position(|v| v.id == id) else {
@@ -843,7 +845,9 @@ impl PeerLink {
 
     // peer_link.py: def on_finish(self, body)
     pub fn on_finish(&self, body: &Value) -> (u16, Value) {
-        let id = invite_id(body);
+        let Some(id) = invite_id(body) else {
+            return refused(404, "no such invite");
+        };
         let (done, retry) = {
             let mut state = self.lock();
             if let Some(done) = state.completed.get(id) {
@@ -949,27 +953,26 @@ impl PeerLink {
     }
 
     // peer_link.py: def accept(self, peer, pin)
-    pub fn accept(&self, peer: &str, pin: &str) -> Result<Value, Error> {
-        if json::text::codepoints(pin).count() != 6
-            || !json::text::codepoints(pin).all(|code| {
-                char::from_u32(code)
-                    .and_then(python_str::decimal_value)
-                    .is_some()
+    pub fn accept(&self, peer: impl Into<PyStr>, pin: impl Into<PyStr>) -> Result<Value, Error> {
+        let peer = peer.into();
+        let pin = pin.into();
+        let pin = pin
+            .as_str()
+            .filter(|s| {
+                s.chars().count() == 6 && s.chars().all(|c| python_str::decimal_value(c).is_some())
             })
-        {
-            return Err(Error::value("the PIN is six digits"));
-        }
+            .ok_or_else(|| Error::value("the PIN is six digits"))?;
         let pending = {
             let state = self.lock();
             let mut choices = state
                 .inbound
                 .values()
-                .filter(|v| v.peer.matches(peer) || (peer.is_empty() && state.inbound.len() == 1));
+                .filter(|v| v.peer.matches(&peer) || (peer.is_empty() && state.inbound.len() == 1));
             choices
                 .next()
                 .filter(|_| choices.next().is_none())
                 .cloned()
-                .ok_or_else(|| lookup("pending invite", peer))?
+                .ok_or_else(|| lookup("pending invite", &peer))?
         };
         let name = &pending.peer.name;
         let node = &pending.peer.node;
@@ -1075,7 +1078,7 @@ impl PeerLink {
     }
 
     // peer_link.py: def _cancel_pending(self, peer)
-    fn cancel_pending(state: &State, peer: &str) -> BTreeSet<String> {
+    fn cancel_pending(state: &State, peer: &PyStr) -> BTreeSet<String> {
         state
             .inbound
             .values()
@@ -1088,25 +1091,26 @@ impl PeerLink {
     }
 
     // peer_link.py: def unpair(self, peer)
-    pub fn unpair(&self, peer: &str) -> Result<Value, Error> {
+    pub fn unpair(&self, peer: impl Into<PyStr>) -> Result<Value, Error> {
+        let peer = peer.into();
         let mut state = self.lock();
         let mut nodes = self
             .pins(&mut state)
             .iter()
-            .filter(|(n, v)| *n == peer || text(&v.record, "name") == Some(peer))
+            .filter(|(n, v)| peer == **n || field(&v.record, "name").as_pystr() == Some(&peer))
             .map(|(n, _)| n.clone())
             .collect::<BTreeSet<_>>();
         for done in state.completed.values() {
-            if done.peer.matches(peer) && done.saved.lock().expect("save").is_none() {
+            if done.peer.matches(&peer) && done.saved.lock().expect("save").is_none() {
                 nodes.insert(done.peer.node.clone());
             }
         }
         let cancel = nodes.is_empty();
         if cancel {
-            nodes = Self::cancel_pending(&state, peer)
+            nodes = Self::cancel_pending(&state, &peer);
         }
         if nodes.len() != 1 {
-            return Err(lookup("paired machine", peer));
+            return Err(lookup("paired machine", &peer));
         }
         let node = nodes.pop_first().expect("one node");
         for done in state.completed.values().filter(|v| v.peer.node == node) {

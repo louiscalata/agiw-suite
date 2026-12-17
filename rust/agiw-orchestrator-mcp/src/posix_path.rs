@@ -1,3 +1,4 @@
+use crate::json::PyStr;
 use std::path::{Path, PathBuf};
 
 // CPython 3.13, Lib/pathlib/_local.py: def _parse_path(cls, path) and PurePath.__str__
@@ -19,6 +20,25 @@ pub fn pure(text: &str) -> String {
     } else {
         joined
     }
+}
+
+// CPython 3.13, Lib/pathlib/_local.py: def _parse_path(cls, path) and PurePath.__str__
+pub fn pure_text(text: &PyStr) -> PyStr {
+    if let Some(s) = text.as_str() {
+        return pure(s).into();
+    }
+    let anchor = if text.starts_with("//") && !text.starts_with("///") {
+        "//"
+    } else if text.starts_with("/") {
+        "/"
+    } else {
+        ""
+    };
+    let parts: Vec<_> = text
+        .split('/')
+        .filter(|p| !p.is_empty() && p != ".")
+        .collect();
+    PyStr::from(anchor) + &PyStr::join(&parts, "/")
 }
 
 // CPython 3.13, Lib/posixpath.py: def normpath(path)
@@ -59,7 +79,7 @@ pub fn expanduser(text: &str, home: Option<&str>) -> String {
 
 // CPython 3.13, Lib/posixpath.py: def expanduser(path)
 pub fn try_expanduser(text: &str, home: Option<&str>) -> Result<String, &'static str> {
-    try_expanduser_with(text, home, agiw_posix_sys::passwd_home)
+    try_expanduser_with(text, home, agiw_posix_sys::passwd_home)?.into_string()
 }
 
 // CPython 3.13, Lib/posixpath.py: def expanduser(path)
@@ -67,25 +87,31 @@ pub fn try_expanduser_with(
     text: &str,
     home: Option<&str>,
     passwd_home: impl FnOnce(Option<&str>) -> Option<std::ffi::OsString>,
-) -> Result<String, &'static str> {
+) -> Result<PyStr, &'static str> {
     let Some(rest) = text.strip_prefix('~') else {
-        return Ok(text.to_owned());
+        return Ok(text.into());
     };
     let (user, suffix) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
     if user.contains('\0') {
         return Err("embedded null byte");
     }
-    let mut expanded = match (user, home) {
-        ("", Some(home)) => home.to_owned(),
+    let directory = match (user, home) {
+        ("", Some(home)) => home.into(),
         _ => {
             let name = (!user.is_empty()).then_some(user);
             let Some(directory) = passwd_home(name) else {
-                return Ok(text.to_owned());
+                return Ok(text.into());
             };
             crate::python_str::fsdecode(&directory)
         }
     };
-    expanded.truncate(expanded.trim_end_matches('/').len());
+    let end = directory.len()
+        - directory
+            .codepoints()
+            .rev()
+            .take_while(|&c| c == u32::from('/'))
+            .count();
+    let mut expanded = directory.slice(0, end);
     expanded.push_str(suffix);
     if expanded.is_empty() {
         expanded.push('/');

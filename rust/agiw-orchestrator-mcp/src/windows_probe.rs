@@ -1,6 +1,6 @@
 use crate::inference_stats::{record, StatsError};
 use crate::json::{self, Value};
-use crate::python_str::{int_from_str, is_word, isspace, lstrip, strip};
+use crate::python_str::{int_from_str, is_word, isspace, lstrip};
 use std::io::{self, Write};
 
 pub const PROMPT: &str = "Reply with exactly the word READY and nothing else.";
@@ -76,7 +76,7 @@ pub fn probe_answered(output: &Value) -> bool {
     let Value::String(text) = output else {
         return false;
     };
-    let text = text.to_uppercase();
+    let text = crate::python_str::fs_text(text, Some(char::REPLACEMENT_CHARACTER)).to_uppercase();
     for (index, _) in text.match_indices("NOT") {
         let after = &text[index + 3..];
         if !text[..index].ends_with(is_word)
@@ -123,7 +123,7 @@ fn failed(error: &Failure, request: bool, job: Option<String>) -> Output {
             }),
         ),
         ("code", Value::string(code)),
-        ("jobId", job.map_or(Value::Null, Value::String)),
+        ("jobId", job.map_or(Value::Null, Value::string)),
     ]))
 }
 
@@ -135,7 +135,7 @@ fn ready_model(state: &Value) -> Option<&'static str> {
     if state.get("ok") != Some(&Value::Bool(true))
         || !models
             .iter()
-            .all(|m| matches!(m, Value::String(name) if !strip(name).is_empty()))
+            .all(|m| matches!(m, Value::String(name) if !name.strip().is_empty()))
     {
         return None;
     }
@@ -155,7 +155,7 @@ fn request(owner: &mut impl Owner, seconds: u8) -> Result<Response, Failure> {
             let id = error.job_id.take().or_else(|| {
                 let pending = owner.pending().ok()?;
                 match pending.get("id") {
-                    Some(Value::String(id)) => Some(id.clone()),
+                    Some(Value::String(id)) => id.as_str().map(str::to_owned),
                     _ => None,
                 }
             });
@@ -204,7 +204,7 @@ pub fn main(argv: &[String], owner: &mut impl Owner) -> Output {
     let Some(Value::String(status)) = result.get("status") else {
         return not_run("RESULT_INVALID");
     };
-    if !matches!(status.as_str(), "success" | "error") {
+    if !matches!(status.as_str(), Some("success") | Some("error")) {
         return not_run("RESULT_INVALID");
     }
     let field = |key| result.get(key).cloned().unwrap_or(Value::Null);

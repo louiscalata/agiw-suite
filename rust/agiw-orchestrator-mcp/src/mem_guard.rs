@@ -1,10 +1,9 @@
-use crate::json::{self, Parsed, Value};
-use crate::mem_guard_common::{gb, number, number_in, py_str};
+use crate::json::{self, Parsed, PyStr, Value};
+use crate::mem_guard_common::{gb, number, number_in, py_str, py_unicode};
 use crate::mem_guard_consumers::{describe_consumer, suggestions};
 use crate::mem_guard_hooks::{hook_match, hook_needs};
 use crate::mem_guard_policy::{admit, classify, Decision};
 use crate::mem_guard_probes::STATE_KEYS;
-use crate::python_str::strip;
 
 pub const HOOK_MAX: usize = 1 << 20;
 pub const EXIT_REFUSED: i32 = 75;
@@ -43,7 +42,7 @@ pub fn memory_block(
         ("level", Value::string(level)),
         (
             "reasons",
-            Value::Array(reasons.into_iter().map(Value::String).collect()),
+            Value::Array(reasons.into_iter().map(Value::string).collect()),
         ),
     ]);
     for key in STATE_KEYS {
@@ -54,7 +53,7 @@ pub fn memory_block(
     block.set("paused", Value::Array(paused.to_vec()));
     block.set(
         "suggestions",
-        Value::Array(tips.into_iter().map(Value::String).collect()),
+        Value::Array(tips.into_iter().map(Value::string).collect()),
     );
     block.set(
         "sampledAt",
@@ -80,7 +79,7 @@ pub fn unknown_block(now: f64, reason: &str) -> Value {
 }
 
 // mem_guard.py: def _source(state, detail)
-pub fn source(state: &str, detail: &str) -> Value {
+pub fn source(state: &str, detail: impl Into<PyStr>) -> Value {
     Value::object(vec![
         ("id", Value::string("mem-guard")),
         ("label", Value::string("Memory guard")),
@@ -103,7 +102,7 @@ pub fn sample_source(block: Option<&Value>) -> Value {
         Some(Value::String(s)) if s == "unknown" => {
             source("unavailable", "macOS memory pressure is unreadable")
         }
-        Some(Value::String(s)) => source("live", &format!("Memory {s}")),
+        Some(Value::String(s)) => source("live", PyStr::from("Memory ") + s),
         None => source("unavailable", "Memory probes failed"),
         _ => panic!("invalid memory level"),
     }
@@ -125,7 +124,7 @@ pub fn hook_payload(raw: &[u8]) -> Result<Value, &'static str> {
     };
     if name.is_empty()
         || (name == "Bash"
-            && !matches!(payload.get("tool_input").and_then(|v| v.get("command")), Some(Value::String(s)) if !strip(s).is_empty()))
+            && !matches!(payload.get("tool_input").and_then(|v| v.get("command")), Some(Value::String(s)) if !s.strip().is_empty()))
     {
         return Err("VALUEERROR");
     }
@@ -151,13 +150,15 @@ pub fn hook_decide(
 }
 
 // mem_guard.py: def hook_message(decision, what, consumers)
-pub fn hook_message(decision: &Decision, what: &str, consumers: &[Value]) -> String {
-    let mut tops = consumers
-        .iter()
-        .take(3)
-        .map(describe_consumer)
-        .collect::<Vec<_>>()
-        .join(", ");
+pub fn hook_message(decision: &Decision, what: &str, consumers: &[Value]) -> PyStr {
+    let mut tops = PyStr::join(
+        &consumers
+            .iter()
+            .take(3)
+            .map(describe_consumer)
+            .collect::<Vec<_>>(),
+        ", ",
+    );
     if tops.is_empty() {
         tops = "unknown (process list unreadable)".into();
     }
@@ -166,7 +167,7 @@ pub fn hook_message(decision: &Decision, what: &str, consumers: &[Value]) -> Str
         "quit or shut down something large you are not using",
         String::as_str,
     );
-    format!("mem-guard refused `{what}` because {}. Top consumers: {tops}. What to do: {todo}, then retry; `mem-guard status` shows the details. Nothing was stopped or killed.", decision.reason)
+    PyStr::from(format!("mem-guard refused `{what}` because {}. Top consumers: ",decision.reason)) + &tops + format!(". What to do: {todo}, then retry; `mem-guard status` shows the details. Nothing was stopped or killed.").as_str()
 }
 
 // mem_guard.py: def _status_text(block)
@@ -178,12 +179,9 @@ pub(crate) fn list<'a>(block: &'a Value, key: &str) -> &'a [Value] {
 }
 
 // mem_guard.py: def _status_text(block)
-pub fn status_text(block: &Value) -> String {
-    let mut lines = vec![format!(
-        "Memory: {}",
-        py_str(block.get("level")).to_uppercase()
-    )];
-    let bullets = |v: &Value| format!("  - {}", py_str(Some(v)));
+pub fn status_text(block: &Value) -> PyStr {
+    let mut lines = vec![format!("Memory: {}", py_str(block.get("level")).to_uppercase()).into()];
+    let bullets = |v: &Value| PyStr::from("  - ") + &py_unicode(Some(v));
     lines.extend(list(block, "reasons").iter().map(bullets));
     let size = |key| gb(number(block.get(key)));
     let pressure = match number(block.get("pressure")) {
@@ -213,41 +211,35 @@ pub fn status_text(block: &Value) -> String {
     if !matches!(block.get("gpuAllocBytes"), None | Some(Value::Null)) {
         numbers.push(format!("GPU allocation {}", size("gpuAllocBytes")));
     }
-    lines.push(numbers.join(" | "));
+    lines.push(numbers.join(" | ").into());
     let consumers = list(block, "consumers");
     if !consumers.is_empty() {
         lines.push("Consumers (approximate: shared pages count once per process):".into());
         lines.extend(consumers.iter().map(|row| {
-            format!(
-                "  {} in {} processes",
-                describe_consumer(row),
-                py_str(row.get("processCount"))
-            )
+            PyStr::from("  ")
+                + &describe_consumer(row)
+                + " in "
+                + &py_unicode(row.get("processCount"))
+                + " processes"
         }));
     }
     let paused = list(block, "paused");
     let jobs = if paused.is_empty() {
-        "none".into()
+        PyStr::from("none")
     } else {
-        paused
+        let jobs = paused
             .iter()
-            .map(|job| {
-                format!(
-                    "{} (pid {})",
-                    py_str(job.get("label")),
-                    py_str(job.get("pid"))
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+            .map(|job| py_unicode(job.get("label")) + " (pid " + &py_unicode(job.get("pid")) + ")")
+            .collect::<Vec<_>>();
+        PyStr::join(&jobs, ", ")
     };
-    lines.push(format!("Paused jobs: {jobs}"));
+    lines.push(PyStr::from("Paused jobs: ") + &jobs);
     let tips = list(block, "suggestions");
     if !tips.is_empty() {
         lines.push("Suggestions:".into());
         lines.extend(tips.iter().map(bullets));
     }
-    lines.join("\n")
+    PyStr::join(&lines, "\n")
 }
 
 // mem_guard.py: def _cmd_status(ctx, as_json)

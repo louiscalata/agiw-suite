@@ -4,21 +4,29 @@ use crate::py_int::PyInt;
 use crate::python_sum::{integer_float, FloatError};
 
 // eci_fast_check.py: def population(rows) using row.get("id")
-pub fn get<'a>(value: &'a Value, key: &str) -> &'a Value {
+pub fn get<'a, K: ?Sized>(value: &'a Value, key: &K) -> &'a Value
+where
+    json::PyStr: PartialEq<K>,
+{
     value.get(key).unwrap_or(&Value::Null)
 }
 
 // eci_fast_check.py: def population(rows) using row["id"]
-pub fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
+pub fn at<'a, K: ?Sized>(value: &'a Value, key: &K) -> &'a Value
+where
+    json::PyStr: PartialEq<K>,
+{
     value.get(key).expect("KeyError")
 }
 
 // eci_fast_check.py: def string(value, nullable=False)
+pub fn pytext(value: &Value) -> &json::PyStr {
+    value.as_pystr().expect("TypeError")
+}
+
+// eci_fast_check.py: def sha(value, nullable=False)
 pub fn text(value: &Value) -> &str {
-    let Value::String(v) = value else {
-        panic!("TypeError")
-    };
-    v
+    pytext(value).as_str().expect("validated UTF-8 string")
 }
 
 // eci_fast_check.py: def population(rows)
@@ -30,7 +38,7 @@ pub fn array(value: &Value) -> &[Value] {
 }
 
 // eci_fast_check.py: def fields(value, names)
-pub fn pairs(value: &Value) -> &[(String, Value)] {
+pub fn pairs(value: &Value) -> &[(json::PyStr, Value)] {
     let Value::Object(v) = value else {
         panic!("TypeError")
     };
@@ -38,8 +46,8 @@ pub fn pairs(value: &Value) -> &[(String, Value)] {
 }
 
 // eci_fast_check.py: def make_plan(datasets, count=200, version=PLAN_VERSION, wall_budget_s=None)
-pub fn s(value: &str) -> Value {
-    Value::unicode(value)
+pub fn s(value: impl Into<json::PyStr>) -> Value {
+    Value::string(value)
 }
 
 // eci_fast_check.py: def make_plan(datasets, count=200, version=PLAN_VERSION, wall_budget_s=None)
@@ -74,10 +82,23 @@ pub fn number(value: &Value) -> Result<f64, FloatError> {
 
 // eci_fast_check.py: def validate_record(record, _seen=()) using Fraction(str(value))
 pub fn frac(value: &Value) -> Fraction {
+    try_frac(value).expect("validated decimal")
+}
+
+// eci_fast_check.py: def run_check(plan, datasets, answer, **kwargs) using Fraction(str(clock()))
+pub(super) fn try_frac(value: &Value) -> super::EciResult<Fraction> {
     match value {
-        Value::Integer(_) => Fraction::from_int(int(value)),
-        Value::Float(v) => json::float_repr(*v).parse().unwrap(),
-        Value::String(v) => v.parse().unwrap(),
+        Value::Integer(_) => Ok(Fraction::from_int(int(value))),
+        Value::Float(v) => Ok(json::float_repr(*v).parse().unwrap()),
+        Value::String(v) => v.as_str().and_then(|raw| raw.parse().ok()).ok_or_else(|| {
+            super::ValidationError(
+                format!(
+                    "Invalid literal for Fraction: {}",
+                    crate::python_str::repr(v)
+                ),
+                "VALUEERROR",
+            )
+        }),
         _ => panic!("TypeError"),
     }
 }

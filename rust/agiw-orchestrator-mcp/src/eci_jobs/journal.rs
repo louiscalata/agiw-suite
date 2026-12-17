@@ -7,7 +7,7 @@ const TOO_LARGE: &str = "The job journal exceeds its size limit.";
 // eci_jobs.py: def _entry_line(body)
 pub fn entry_line(body: &Value) -> (Vec<u8>, Value) {
     let mut entry = body.clone();
-    entry.set("sha256", s(&fast::digest(body)));
+    entry.set("sha256", s(fast::digest(body)));
     let mut line = fast::canonical(&entry).into_bytes();
     line.push(b'\n');
     (line, entry)
@@ -60,7 +60,7 @@ fn queued(
     at_time: &Value,
 ) -> Option<Value> {
     let mut job = if let Some(previous) = before {
-        if !RESUMABLE.contains(&text(at(previous, "state")))
+        if !RESUMABLE.contains(&at(previous, "state").as_str()?)
             || attempt != count(at(previous, "attempt")) + 1
         {
             return None;
@@ -81,7 +81,7 @@ fn queued(
         ])
     };
     let review = at(detail, "review_sha256");
-    if review != &s(&review_digest(id, attempt, at(&job, "request"))) {
+    if review != &s(review_digest(id, attempt, at(&job, "request"))) {
         return None;
     }
     for (key, value) in [
@@ -118,7 +118,7 @@ pub fn apply(before: Option<&Value>, entry: &Value) -> Option<Value> {
         if attempt != count(at(&job, "attempt")) {
             return None;
         }
-        let from = text(at(&job, "state"));
+        let from = at(&job, "state").as_str()?;
         if state == "running" {
             fast::fields(detail, "cancel_requested").ok()?;
             let cancel = at(detail, "cancel_requested");
@@ -194,7 +194,7 @@ pub fn replay(raw: &[u8]) -> Replay {
         }
         if at(&entry, "kind") == &s("repair") {
             if state.tail.is_empty()
-                || at(&entry, "skipped_sha256") != &s(&sha256::hexdigest(&state.tail))
+                || at(&entry, "skipped_sha256") != &s(sha256::hexdigest(&state.tail))
             {
                 return damaged();
             }
@@ -303,7 +303,7 @@ fn progress_dict(progress: &Value) -> Value {
     for (key, value) in entries {
         let name = match key {
             Value::String(name) => name,
-            _ => json::dumps(&key, json::DUMPS_COMPACT),
+            _ => json::dumps(&key, json::DUMPS_COMPACT).into(),
         };
         result.push((name, value));
     }
@@ -313,16 +313,19 @@ fn progress_dict(progress: &Value) -> Value {
 // eci_jobs.py: def _view(job, progress=None)
 pub fn view(job: &Value, progress: Option<&Value>) -> Value {
     let mut out=subset(job,"job_id state attempt request submitted_at updated_at started_at ended_at cancel_requested reason result");
-    let state = text(at(job, "state"));
+    let state = at(job, "state").as_str();
     out.set(
         "progress",
         progress
-            .filter(|p| p.truthy() && state == "running")
+            .filter(|p| p.truthy() && state == Some("running"))
             .map_or(Null, progress_dict),
     );
     out.set(
         "resumable",
-        Bool(RESUMABLE.contains(&state) && count(at(job, "attempt")) < MAX_ATTEMPTS),
+        Bool(
+            state.is_some_and(|s| RESUMABLE.contains(&s))
+                && count(at(job, "attempt")) < MAX_ATTEMPTS,
+        ),
     );
     out
 }

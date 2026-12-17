@@ -7,7 +7,7 @@ use crate::inference_stats::{record, type_name, StatsError};
 use crate::json::{self, Value};
 use crate::mem_guard_common::{number, py_str};
 use crate::py_int::PyInt;
-use crate::python_str::{isspace, repr, strip};
+use crate::python_str::{fsencode_with_message, isspace, repr};
 use crate::remote_machines::wall_time;
 use crate::suite_lanes_frontier as frontier;
 use crate::suite_lanes_local::{clean, collect_local_lanes};
@@ -166,7 +166,13 @@ fn invalid_stamp(input: &str) -> Exception {
 pub fn iso(now: &Value) -> Outcome<String> {
     let utc = match now {
         Text(value) => {
-            let input = value.replace('Z', "+00:00");
+            let input = value
+                .isoformat_text()
+                .ok_or_else(|| Exception {
+                    class: "ValueError",
+                    message: format!("Invalid isoformat string: {}", repr(value)),
+                })?
+                .replace('Z', "+00:00");
             let (local, offset) =
                 crate::client_models::fromisoformat(&input).ok_or_else(|| invalid_stamp(&input))?;
             let stamp = crate::civil_time::from_unix_seconds(
@@ -246,11 +252,17 @@ fn error_row(id: &str, message: &str) -> Value {
 }
 
 // suite_monitor.py: def _collector_errors(lane_id, exc)
+fn clean_message(message: &str, home: &Path) -> String {
+    let redacted = home
+        .to_str()
+        .map_or_else(|| message.to_owned(), |prefix| message.replace(prefix, "~"));
+    clean(&redacted).into_string().expect("UTF-8 message")
+}
+
+// suite_monitor.py: def _collector_errors(lane_id, exc)
 pub fn collector_errors(id: &str, exception: &Exception, home: &Path) -> Value {
-    let message = exception
-        .message
-        .replace(home.to_str().expect("UTF-8 home"), "~");
-    error_row(id, &format!("{}: {}", exception.class, clean(&message)))
+    let message = clean_message(&exception.message, home);
+    error_row(id, &format!("{}: {message}", exception.class))
 }
 
 // suite_monitor.py: def collect_suite(now=None, config=None)
@@ -309,7 +321,7 @@ fn pipeline_order(pipeline: &Value) -> Vec<Value> {
     }
     DEFAULT_ORDER
         .iter()
-        .map(|group| Array(group.iter().map(|id| s(id)).collect()))
+        .map(|group| Array(group.iter().map(s).collect()))
         .collect()
 }
 
@@ -317,47 +329,57 @@ fn pipeline_order(pipeline: &Value) -> Vec<Value> {
 fn tier_labels(pipeline: &Value) -> Value {
     let mut labels = match get(pipeline, "tier_labels") {
         Array(items) => items.clone(),
-        _ => DEFAULT_TIERS.iter().map(|label| s(label)).collect(),
+        _ => DEFAULT_TIERS.iter().map(s).collect(),
     };
     if let Some(Text(label)) = labels.get_mut(3) {
-        let mut rest = label.as_str();
-        let mut output = String::new();
         let phrase = "(only if needed)";
-        let mut append = |part: &str| {
-            for code in json::text::codepoints(part) {
-                json::text::push(&mut output, code);
+        let mut output = Vec::new();
+        {
+            let mut rest = label.codepoints().peekable();
+            let space = |&c: &u32| char::from_u32(c).is_some_and(isspace);
+            while let Some(code) = rest.next() {
+                if code == u32::from('(')
+                    && rest
+                        .clone()
+                        .take(phrase.len() - 1)
+                        .map(|code| match char::from_u32(code) {
+                            Some('ı' | 'İ') => 'i',
+                            Some(ch) => ch.to_ascii_lowercase(),
+                            None => char::REPLACEMENT_CHARACTER,
+                        })
+                        .eq(phrase.chars().skip(1))
+                {
+                    while output.last().is_some_and(space) {
+                        output.pop();
+                    }
+                    rest.nth(phrase.len() - 2);
+                    while rest.next_if(space).is_some() {}
+                } else {
+                    output.push(code);
+                }
             }
-        };
-        while let Some((pos, _)) = rest.match_indices('(').find(|&(pos, _)| {
-            json::text::codepoints(&rest[pos..])
-                .take(phrase.len())
-                .map(|code| match char::from_u32(code) {
-                    Some('ı' | 'İ') => 'i',
-                    Some(ch) => ch.to_ascii_lowercase(),
-                    None => char::REPLACEMENT_CHARACTER,
-                })
-                .eq(phrase.chars())
-        }) {
-            append(rest[..pos].trim_end_matches(isspace));
-            let n = rest[pos..].find(')').expect("closing parenthesis");
-            rest = rest[pos + n + 1..].trim_start_matches(isspace);
         }
-        append(rest);
-        *label = strip(&output).into();
+        *label = output.into_iter().collect::<json::PyStr>().strip();
     }
     Array(labels)
 }
 
 // suite_monitor.py: def collect_suite(now=None, config=None)
-fn path_value(value: &Value) -> Outcome<&str> {
-    text(value).ok_or_else(||Exception{class:"TypeError",message:format!("argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",crate::inference_stats::type_name(value))})
+fn path_value(value: &Value) -> Outcome<PathBuf> {
+    let path = value.as_pystr().ok_or_else(||Exception{class:"TypeError",message:format!("argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",crate::inference_stats::type_name(value))})?;
+    fsencode_with_message(path)
+        .map(PathBuf::from)
+        .map_err(|(_, message)| Exception {
+            class: "UnicodeEncodeError",
+            message,
+        })
 }
 
 // suite_monitor.py: def collect_suite(now=None, config=None)
-fn expanded(value: &str, home: &Path) -> Outcome<PathBuf> {
-    crate::eci_tuning::policy_path_with(Some(value), home.to_str()).map_err(|e| Exception {
+fn expanded(value: &Path, home: &Path) -> Outcome<PathBuf> {
+    crate::eci_tuning::expand(value, Some(home)).map_err(|e| Exception {
         class: e.class,
-        message: e.message,
+        message: e.to_string(),
     })
 }
 
@@ -367,8 +389,8 @@ fn route_path(config: &Value, home: &Path) -> Outcome<PathBuf> {
         .get("routes_ledger")
         .map(path_value)
         .transpose()?
-        .unwrap_or("~/.local/state/agiw/lanes/routes.jsonl");
-    let path = expanded(value, home)?;
+        .unwrap_or_else(|| PathBuf::from("~/.local/state/agiw/lanes/routes.jsonl"));
+    let path = expanded(&value, home)?;
     if path.is_absolute() {
         return Ok(path);
     }
@@ -377,11 +399,8 @@ fn route_path(config: &Value, home: &Path) -> Outcome<PathBuf> {
         .filter(|v| v.truthy())
         .map(path_value)
         .transpose()?
-        .map_or(home, Path::new);
-    Ok(crate::posix_path::join(
-        base.to_str().expect("home"),
-        path.to_str().expect("ledger"),
-    ))
+        .unwrap_or_else(|| home.to_owned());
+    Ok(crate::bundle_nisi::pure_path(&base.join(path)))
 }
 
 // suite_monitor.py: def collect_suite(now=None, config=None)
@@ -395,11 +414,11 @@ fn route(raw: &[u8]) -> Option<Value> {
         return None;
     }
     Some(Value::object(vec![
-        ("at", s(text(get(&row, "at"))?)),
-        ("task", s(text(get(&row, "task"))?)),
+        ("at", s(get(&row, "at").as_pystr()?)),
+        ("task", s(get(&row, "task").as_pystr()?)),
         ("lane", s(lane)),
         ("tier", num(tier(lane)?)),
-        ("outcome", s(text(get(&row, "outcome"))?)),
+        ("outcome", s(get(&row, "outcome").as_pystr()?)),
         ("escalated_from", from.clone()),
     ]))
 }
@@ -487,7 +506,7 @@ pub fn collect_suite_with(
     let positions: HashMap<_, _> = order
         .iter()
         .flat_map(array)
-        .filter_map(text)
+        .filter_map(Value::as_pystr)
         .enumerate()
         .map(|(i, id)| (id, i))
         .collect();
@@ -501,14 +520,20 @@ pub fn collect_suite_with(
     }
     lanes.sort_by(|a, b| {
         let pos = |lane: &Value| {
-            text(get(lane, "id"))
+            get(lane, "id")
+                .as_pystr()
                 .and_then(|id| positions.get(id))
                 .copied()
                 .unwrap_or(999)
         };
         tier_order(get(a, "tier"), get(b, "tier")).then_with(|| pos(a).cmp(&pos(b)))
     });
-    if let Ok(file) = File::open(route_path(config, home)?) {
+    let ledger = match route_path(config, home) {
+        Ok(path) => File::open(path).ok(),
+        Err(e) if e.class == "UnicodeEncodeError" => None,
+        Err(e) => return Err(e),
+    };
+    if let Some(file) = ledger {
         for raw in BufReader::new(file).split(b'\n').map_while(Result::ok) {
             if let Some(row) = route(&raw) {
                 routes.push(row);
@@ -517,10 +542,12 @@ pub fn collect_suite_with(
             }
         }
     }
+    let empty = json::PyStr::new();
     routes.sort_by(|a, b| {
-        text(get(b, "at"))
-            .unwrap_or("")
-            .cmp(text(get(a, "at")).unwrap_or(""))
+        get(b, "at")
+            .as_pystr()
+            .unwrap_or(&empty)
+            .cmp(get(a, "at").as_pystr().unwrap_or(&empty))
     });
     routes.truncate(50);
     let pipeline = Value::object(vec![
@@ -530,7 +557,7 @@ pub fn collect_suite_with(
     ]);
     Ok(redact(&Value::object(vec![
         ("schema", s("agiw-suite-monitor/1")),
-        ("generated_at", Text(generated)),
+        ("generated_at", Value::string(generated)),
         ("lanes", Array(lanes)),
         ("pipeline", pipeline),
         ("errors", Array(errors)),

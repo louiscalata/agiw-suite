@@ -48,7 +48,7 @@ fn sample(rng: &mut XorShift64Star) -> Value {
         3 => Null,
         4 => Array(Vec::new()),
         5 => Float(*rng.choice(&[f64::NEG_INFINITY, f64::INFINITY, f64::NAN])),
-        6 => Value::String(soup(rng, 8)),
+        6 => Value::string(soup(rng, 8)),
         7 => Float(*rng.choice(&[0.05, 0.25, 100.0, -0.0, 12.95, 2.55])),
         _ => Value::integer(*rng.choice(&[-1, 0, 1, 100, 256, 257, 100_001])),
     }
@@ -92,7 +92,7 @@ fn scalars_and_attribution() {
         fixtures.add(
             "_text",
             vec![value.clone(), Value::integer(3)],
-            Ok(text(&value, 3).map_or(Null, Value::String)),
+            Ok(text(&value, 3).map_or(Null, Value::string)),
         );
         fixtures.add(
             "normalize_platform",
@@ -280,7 +280,7 @@ fn documents_and_partial_inventories() {
         ("schemaVersion", Float(1.0)),
         ("schemaVersion", Bool(true)),
         ("host", Value::string("-bad")),
-        ("host", Value::string(&"x".repeat(64))),
+        ("host", Value::string("x".repeat(64))),
         ("observedAt", Value::string("1970-01-01T00:00:00")),
         ("observedAt", Value::string("19700101T010000+0100")),
         ("observedAt", Value::string("1970-01-01 00:00:00.125+00:00")),
@@ -313,7 +313,7 @@ fn documents_and_partial_inventories() {
     for doc in [
         Null,
         Value::string("[]"),
-        Value::string(&json::dumps(&base, json::DUMPS_COMPACT)),
+        Value::string(json::dumps(&base, json::DUMPS_COMPACT)),
         Value::string(r#"{"bad":0,"bad":1}"#),
     ] {
         check_report(&mut fixtures, doc, "share", 1.0, None, None);
@@ -380,7 +380,7 @@ fn surrogate_model_ids() {
     let mut random = rng();
     let lone = surrogate(0xd800);
     let fixed = [
-        "x".repeat(255) + &lone,
+        PyStr::from("x".repeat(255)) + &lone,
         lone.repeat(129),
         lone.repeat(256),
         lone.repeat(257),
@@ -392,10 +392,13 @@ fn surrogate_model_ids() {
         let mut doc = report("windows", "sample");
         let models = ["", "first", "second"].map(|suffix| {
             Value::object(vec![
-                ("id", Value::String(format!("{prefix}{suffix}"))),
+                ("id", Value::String(prefix.clone() + suffix)),
                 ("loadedState", Value::string("loaded")),
                 ("lane", Value::string(suffix)),
-                ("activity", Value::String("x".repeat(64) + &lone)),
+                (
+                    "activity",
+                    Value::String(PyStr::from("x".repeat(64)) + &lone),
+                ),
             ])
         });
         doc.set("models", Array(models.into()));
@@ -688,7 +691,7 @@ fn bounded_diagnostics() {
         let args = vec![
             target.clone(),
             source.clone(),
-            Array(nodes.iter().cloned().map(Value::String).collect()),
+            Array(nodes.iter().map(Value::string).collect()),
         ];
         attach_diagnostic(&mut target, &source, &nodes);
         fixtures.add("_attach_diagnostic", args, Ok(target));
@@ -701,7 +704,7 @@ fn bounded_diagnostics() {
 fn reader(value: Value) -> FeedResult<Vec<Value>> {
     match value {
         Array(rows) => Ok(rows),
-        Value::String(reason) => Err(FeedError::unavailable(&reason)),
+        Value::String(reason) => Err(FeedError::new("FeedUnavailable", reason)),
         _ => unreachable!(),
     }
 }

@@ -273,6 +273,12 @@ fn rust_stdio_matches_python_stdio() {
         r#"{"jsonrpc":"2.0","id":{"\ud800":"\udfff","\ud801":"\ud83d\ude00"},"method":"ping"}"#
             .into(),
     );
+    lines.extend([
+        r#"{"jsonrpc":"2.0","id":11,"method":"ping\ud800"}"#.into(),
+        r#"{"jsonrpc":"2.0","method":"notifications/\udcff"}"#.into(),
+        r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"plan\udfff"}}"#.into(),
+        r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"\ud800","arguments":[]}}"#.into(),
+    ]);
     let input = lines.join("\n") + "\n";
     let _copy = std::env::var_os("AGIW_FUZZ_INPUT_COPY").map(|path| {
         let copy = FixtureDir::new("agiw-stdio-copy-");

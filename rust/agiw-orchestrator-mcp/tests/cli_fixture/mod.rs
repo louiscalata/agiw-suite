@@ -1,5 +1,5 @@
 use agiw_orchestrator_mcp::cli::{CliError, Context, Inputs, Result};
-use agiw_orchestrator_mcp::json::Value;
+use agiw_orchestrator_mcp::json::{PyStr, Value};
 use agiw_orchestrator_mcp::service::{CompletedProcess, ServiceError, ServiceIo};
 use std::cell::RefCell;
 use std::path::Path;
@@ -28,8 +28,8 @@ pub fn context<'a>(home: &'a Path, kind: &'a str, columns: &'a str) -> Context<'
 }
 
 // agiw/cli.py: def cmd_serve(args, out)
-pub fn strings(args: &[String]) -> Value {
-    Value::Array(args.iter().cloned().map(Value::String).collect())
+pub fn strings(args: &[impl Clone + Into<PyStr>]) -> Value {
+    Value::Array(args.iter().cloned().map(Value::string).collect())
 }
 
 impl Fixture<'_> {
@@ -120,7 +120,9 @@ impl Inputs for Fixture<'_> {
         body: Option<Value>,
     ) -> Result<(i32, Value)> {
         self.call(vec![
-            Value::string(state_dir.to_str().unwrap()),
+            Value::string(agiw_orchestrator_mcp::python_str::fsdecode(
+                state_dir.as_os_str(),
+            )),
             Value::integer(port.into()),
             Value::string(method),
             Value::string(path),
@@ -131,7 +133,10 @@ impl Inputs for Fixture<'_> {
                 let Value::String(message) = &self.doc else {
                     panic!("expected path text")
                 };
-                Err(CliError::raised("PERMISSIONERROR", message))
+                Err(CliError::raised(
+                    "PERMISSIONERROR",
+                    message.as_str().unwrap(),
+                ))
             }
             "control_subprocess" => Err(CliError::raised("SUBPROCESSERROR", "control failed")),
             "denied" => Err(CliError::raised("PERMISSIONERROR", "no access")),
@@ -156,7 +161,7 @@ impl Inputs for Fixture<'_> {
         Ok("\t  000001\u{2002}".into())
     }
     // agiw/cli.py: def cmd_serve(args, out)
-    fn serve(&mut self, argv: &[String]) -> Result<i32> {
+    fn serve(&mut self, argv: &[PyStr]) -> Result<i32> {
         self.call(vec![Value::string("serve"), strings(argv)]);
         Ok(7)
     }
@@ -164,7 +169,9 @@ impl Inputs for Fixture<'_> {
     fn restore_identity(&mut self, state_dir: &Path) -> Result<String> {
         self.call(vec![
             Value::string("restore"),
-            Value::string(state_dir.to_str().unwrap()),
+            Value::string(agiw_orchestrator_mcp::python_str::fsdecode(
+                state_dir.as_os_str(),
+            )),
         ]);
         Ok("fixture".into())
     }

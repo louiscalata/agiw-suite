@@ -225,13 +225,15 @@ pub fn key_status(result: Option<&HelperOutput>) -> Credential {
     ) {
         (Some(Value::Bool(true)), Some(Value::Bool(true)), Some(Value::String(revision)))
             if (1..=128).contains(&revision.len())
-                && revision
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-')) =>
+                && revision.as_str().is_some_and(|revision| {
+                    revision
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-'))
+                }) =>
         {
             Credential {
                 state: CredentialState::Configured,
-                revision: Some(revision.clone()),
+                revision: revision.as_str().map(str::to_owned),
             }
         }
         (Some(Value::Bool(false)), Some(Value::Bool(true)), Some(Value::Null)) => Credential {

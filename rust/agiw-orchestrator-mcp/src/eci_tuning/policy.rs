@@ -7,46 +7,54 @@ use std::os::unix::fs::OpenOptionsExt;
 mod unified_diff;
 
 // eci_tuning.py: def policy_path()
-fn expand(path: &Path, home: Option<&str>) -> Result<PathBuf> {
-    let path = posix_path::pure(&python_str::fsdecode(path.as_os_str()));
-    let encode = |path: &str| {
-        python_str::fsencode_with_message(path)
-            .map(PathBuf::from)
-            .map_err(|(_, message)| Error::new("UnicodeEncodeError", message))
+pub(crate) fn expand(path: &Path, home: Option<&Path>) -> Result<PathBuf> {
+    let path = crate::bundle_nisi::pure_path(path);
+    let mut parts = path.components();
+    let head = parts.next().expect("normalized path").as_os_str();
+    if !head.as_encoded_bytes().starts_with(b"~") {
+        return Ok(path);
+    }
+    let unresolved = || Error::new("RuntimeError", "Could not determine home directory.");
+    let expanded = match home.filter(|_| head == "~") {
+        Some(home) if home.as_os_str().is_empty() => PathBuf::from("/"),
+        Some(home) => home.to_owned(),
+        None => PathBuf::from(posix_path::expanduser(
+            head.to_str().ok_or_else(unresolved)?,
+            None,
+        )),
     };
-    if !path.starts_with('~') {
-        return encode(&path);
+    if expanded.as_os_str().as_encoded_bytes().starts_with(b"~") {
+        return Err(unresolved());
     }
-    let (head, tail) = path.split_once('/').unwrap_or((&path, ""));
-    let expanded = posix_path::expanduser(head, home);
-    if expanded.starts_with('~') {
-        return Err(Error::new(
-            "RuntimeError",
-            "Could not determine home directory.",
-        ));
-    }
-    encode(&posix_path::pure(&posix_path::posix_join(&expanded, tail)))
+    Ok(crate::bundle_nisi::pure_path(
+        &expanded.join(parts.as_path()),
+    ))
 }
 
 // eci_tuning.py: def policy_path()
 pub(super) fn expanduser(path: &Path) -> Result<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .as_deref()
-        .map(python_str::fsdecode);
-    expand(path, home.as_deref())
+    let home = std::env::var_os("HOME");
+    expand(path, home.as_deref().map(Path::new))
 }
 
 // eci_tuning.py: def policy_path()
 pub fn policy_path_with(config: Option<&str>, home: Option<&str>) -> Result<PathBuf> {
+    policy_paths(config.map(Path::new), home.map(Path::new))
+}
+
+// eci_tuning.py: def policy_path()
+fn policy_paths(config: Option<&Path>, home: Option<&Path>) -> Result<PathBuf> {
     let default = expand(Path::new("~"), home)?.join(".config/agiw/eci-tuning.json");
-    expand(config.map_or(&default, Path::new), home)
+    expand(config.unwrap_or(&default), home)
 }
 
 // eci_tuning.py: def policy_path()
 pub fn policy_path() -> Result<PathBuf> {
-    policy_path_with(
-        std::env::var("AGIW_ECI_TUNING_CONFIG").ok().as_deref(),
-        std::env::var("HOME").ok().as_deref(),
+    policy_paths(
+        std::env::var_os("AGIW_ECI_TUNING_CONFIG")
+            .as_deref()
+            .map(Path::new),
+        std::env::var_os("HOME").as_deref().map(Path::new),
     )
 }
 
@@ -78,7 +86,7 @@ pub fn read_policy_from(path: Option<&Path>, root: &Path) -> Result<Value> {
     for task in ["general", "reasoning", "coding"] {
         let route = get(at(&policy, "routes"), task);
         if route != &Value::Null
-            && !matches!(get(route,"status"),Value::String(status) if matches!(status.as_str(),"PROVISIONAL"|"NOT_COMPUTED"|"NOT_RUN"|"UNKNOWN"))
+            && !matches!(get(route,"status"),Value::String(status) if matches!(status.as_str(),Some("PROVISIONAL")|Some("NOT_COMPUTED")|Some("NOT_RUN")|Some("UNKNOWN")))
         {
             return Err(Error::validation("invalid route status"));
         }

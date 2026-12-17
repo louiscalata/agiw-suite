@@ -1,7 +1,7 @@
-use crate::json::Value;
+use crate::json::{self, PyStr, Value};
 use crate::mem_guard_common::{filename, os_error};
 use crate::posix_path;
-use crate::python_str::{fsdecode, isspace, strip, universal_newlines};
+use crate::python_str::{fsdecode, isspace, strip};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -182,19 +182,28 @@ pub fn transition_service_observation(mut out: Value, state: ServiceObservation)
 }
 
 // agiw/service.py: def _windows_quote(arg)
-pub fn windows_quote(arg: &str) -> String {
-    if !arg.is_empty() && !arg.chars().any(|c| isspace(c) || c == '"') {
-        return arg.to_owned();
+pub fn windows_quote(arg: impl Into<PyStr>) -> PyStr {
+    let arg = arg.into();
+    if !arg.is_empty()
+        && !arg
+            .codepoints()
+            .any(|c| c == u32::from('"') || char::from_u32(c).is_some_and(isspace))
+    {
+        return arg;
     }
-    let mut out = String::from("\"");
+    let mut out = PyStr::from("\"");
     let mut slashes = 0;
-    for c in arg.chars() {
-        if c == '\\' {
+    for c in arg.codepoints() {
+        if c == u32::from('\\') {
             slashes += 1;
             continue;
         }
-        out.push_str(&"\\".repeat(if c == '"' { 2 * slashes + 1 } else { slashes }));
-        out.push(c);
+        out.push_str(&"\\".repeat(if c == u32::from('"') {
+            2 * slashes + 1
+        } else {
+            slashes
+        }));
+        out.push_codepoint(c);
         slashes = 0;
     }
     out.push_str(&"\\".repeat(2 * slashes));
@@ -209,54 +218,65 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-// CPython 3.13, Lib/plistlib.py: def _escape(text)
-fn plist_escape(text: &str) -> Outcome<String> {
+// CPython 3.13, Lib/plistlib.py: def simple_element(self, element, value=None)
+fn plist_element(text: impl Into<PyStr>) -> Outcome<String> {
+    let text = text.into();
     if text
-        .chars()
-        .any(|c| c < ' ' && !matches!(c, '\n' | '\r' | '\t'))
+        .codepoints()
+        .any(|c| c < 32 && !matches!(c, 9 | 10 | 13))
     {
         return Err(ServiceError {
             code: "VALUEERROR",
             message: "strings can't contain control characters; use bytes instead".into(),
         });
     }
-    Ok(escape(&universal_newlines(text)))
+    let escaped = text.universal_newlines().map_utf8(escape);
+    let line = PyStr::from("<string>") + &escaped + "</string>";
+    json::text::utf8_with_message(&line)
+        .map(str::to_owned)
+        .map_err(|(code, message)| ServiceError { code, message })
+}
+
+// CPython 3.13, Lib/plistlib.py: def simple_element(self, element, value=None)
+pub(crate) fn plist_path_text(path: &Path) -> Outcome<&str> {
+    path.to_str()
+        .ok_or_else(|| plist_element(fsdecode(path.as_os_str())).expect_err("non-UTF-8 path"))
 }
 
 // agiw/service.py: def _render_launchd(self)
 pub(crate) fn launchd_plist(
     label: &str,
-    args: &[String],
-    log: &str,
+    args: &[impl Clone + Into<PyStr>],
+    log: impl Into<PyStr>,
     variables: &[(&str, &str)],
     cwd: Option<&str>,
 ) -> Outcome<Vec<u8>> {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n");
     for (key, value) in variables {
         out.push_str(&format!(
-            "\t\t<key>{key}</key>\n\t\t<string>{}</string>\n",
-            plist_escape(value)?
+            "\t\t<key>{key}</key>\n\t\t{}\n",
+            plist_element(value)?
         ));
     }
     out.push_str("\t</dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n");
     out.push_str(&format!(
-        "\t<key>Label</key>\n\t<string>{}</string>\n",
-        plist_escape(label)?
+        "\t<key>Label</key>\n\t{}\n",
+        plist_element(label)?
     ));
     out.push_str("\t<key>ProcessType</key>\n\t<string>Background</string>\n\t<key>ProgramArguments</key>\n\t<array>\n");
     for arg in args {
-        out.push_str(&format!("\t\t<string>{}</string>\n", plist_escape(arg)?));
+        out.push_str(&format!("\t\t{}\n", plist_element(arg.clone())?));
     }
     out.push_str("\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n");
-    let log = plist_escape(log)?;
+    let log = plist_element(log)?;
     for key in ["StandardErrorPath", "StandardOutPath"] {
-        out.push_str(&format!("\t<key>{key}</key>\n\t<string>{log}</string>\n"));
+        out.push_str(&format!("\t<key>{key}</key>\n\t{log}\n"));
     }
     out.push_str("\t<key>ThrottleInterval</key>\n\t<integer>60</integer>\n");
     if let Some(cwd) = cwd {
         out.push_str(&format!(
-            "\t<key>WorkingDirectory</key>\n\t<string>{}</string>\n",
-            plist_escape(cwd)?
+            "\t<key>WorkingDirectory</key>\n\t{}\n",
+            plist_element(cwd)?
         ));
     }
     out.push_str("</dict>\n</plist>\n");
@@ -316,8 +336,8 @@ fn parse_sid(text: &str) -> Option<String> {
 
 pub struct ServiceManager {
     pub kind: String,
-    pub serve_args: Vec<String>,
-    pub serve_options: Vec<String>,
+    pub serve_args: Vec<PyStr>,
+    pub serve_options: Vec<PyStr>,
     pub home: PathBuf,
     pub python: String,
     pub env: BTreeMap<String, String>,
@@ -330,8 +350,8 @@ impl ServiceManager {
     // agiw/service.py: def __init__(self, kind, serve_args=(), serve_options=(), *, home=None, python=None, runner=None, env=None, uid=None, system_dir=None)
     pub fn new(
         kind: &str,
-        serve_args: Vec<String>,
-        serve_options: Vec<String>,
+        serve_args: Vec<PyStr>,
+        serve_options: Vec<PyStr>,
         home: &Path,
         python: &str,
         env: BTreeMap<String, String>,
@@ -346,7 +366,7 @@ impl ServiceManager {
             kind: kind.into(),
             serve_args,
             serve_options,
-            home: PathBuf::from(posix_path::pure(&fsdecode(home.as_os_str()))),
+            home: crate::bundle_nisi::pure_path(home),
             python: python.into(),
             env,
             uid: None,
@@ -356,7 +376,7 @@ impl ServiceManager {
     }
 
     // agiw/service.py: def _default_python(self)
-    pub fn default_python(kind: &str, exe: &Path, base_exec_prefix: &Path) -> String {
+    pub fn default_python(kind: &str, exe: &Path, base_exec_prefix: &Path) -> PyStr {
         if kind == "windows" {
             for p in [
                 exe.with_file_name("pythonw.exe"),
@@ -371,8 +391,8 @@ impl ServiceManager {
     }
 
     // agiw/service.py: def command(self)
-    pub fn command(&self) -> Vec<String> {
-        let mut cmd = vec![self.python.clone(), "-m".into(), "agiw".into()];
+    pub fn command(&self) -> Vec<PyStr> {
+        let mut cmd = vec![PyStr::from(&self.python), "-m".into(), "agiw".into()];
         cmd.extend_from_slice(&self.serve_args);
         cmd.extend(["serve".into(), "--service".into()]);
         cmd.extend_from_slice(&self.serve_options);
@@ -408,7 +428,7 @@ impl ServiceManager {
         if self.kind == "mac" {
             self.render_launchd()
         } else {
-            Ok(self.render_task())
+            self.render_task()
         }
     }
 
@@ -418,7 +438,7 @@ impl ServiceManager {
         launchd_plist(
             LAUNCHD_LABEL,
             &self.command(),
-            &fsdecode(log.as_os_str()),
+            fsdecode(log.as_os_str()),
             &[("PYTHONDONTWRITEBYTECODE", "1")],
             None,
         )
@@ -438,18 +458,13 @@ impl ServiceManager {
     }
 
     // agiw/service.py: def _render_task(self)
-    fn render_task(&self) -> Vec<u8> {
+    fn render_task(&self) -> Outcome<Vec<u8>> {
         let cmd = self.command();
-        let command = escape(&cmd[0]);
+        let command = escape(&self.python);
         let user = escape(&self.windows_user());
-        let arguments = escape(
-            &cmd[1..]
-                .iter()
-                .map(|arg| windows_quote(arg))
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
-        let xml = format!(
+        let arguments = PyStr::join(&cmd[1..].iter().map(windows_quote).collect::<Vec<_>>(), " ")
+            .map_utf8(escape);
+        let xml = PyStr::from(format!(
             r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
@@ -482,16 +497,24 @@ impl ServiceManager {
   <Actions Context="Author">
     <Exec>
       <Command>{command}</Command>
-      <Arguments>{arguments}</Arguments>
+      <Arguments>"#
+        )) + &arguments
+            + r#"</Arguments>
     </Exec>
   </Actions>
 </Task>
-"#
-        );
-        [0xff, 0xfe]
-            .into_iter()
-            .chain(xml.encode_utf16().flat_map(u16::to_le_bytes))
-            .collect()
+"#;
+        let mut data = vec![0xff, 0xfe];
+        for (index, point) in xml.codepoints().enumerate() {
+            let character = char::from_u32(point).ok_or_else(|| ServiceError {
+                code: "UNICODEENCODEERROR",
+                message: format!("'utf-16' codec can't encode character '\\u{point:04x}' in position {index}: surrogates not allowed"),
+            })?;
+            for unit in character.encode_utf16(&mut [0; 2]) {
+                data.extend(unit.to_le_bytes());
+            }
+        }
+        Ok(data)
     }
 
     // agiw/service.py: def _uid_value(self)
@@ -776,14 +799,14 @@ impl ServiceManager {
             )?;
             let domain = format!("gui/{}", self.uid_value());
             let target = format!("{domain}/{LAUNCHD_LABEL}");
+            let path = self.write_definition(io)?;
             let bootstrap = [
                 self.launchctl(),
                 "bootstrap".into(),
                 domain.clone(),
-                fsdecode(path.as_os_str()),
+                plist_path_text(&path)?.to_owned(),
             ];
             let bootout = [self.launchctl(), "bootout".into(), target.clone()];
-            let path = self.write_definition(io)?;
             steps.push(format!("wrote {}", path.display()));
             let start = |io: &mut _| {
                 let stopped = ServiceIo::run(io, &bootout)?;
@@ -844,7 +867,7 @@ impl ServiceManager {
                     "/TN".into(),
                     task.clone(),
                     "/XML".into(),
-                    fsdecode(path.as_os_str()),
+                    plist_path_text(&path)?.to_owned(),
                     "/F".into(),
                 ],
             )?;

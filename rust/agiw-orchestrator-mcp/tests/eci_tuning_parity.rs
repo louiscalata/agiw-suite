@@ -174,9 +174,9 @@ impl Oracle {
     ) {
         let mut result = match actual {
             Ok(v) => vec![s("ok"), v],
-            Err(e) => vec![s(e.class), s(&e.code()), s(&e.message)],
+            Err(e) => vec![s(e.class), s(e.code()), s(&e.message)],
         };
-        result.extend([Value::String(out), Value::String(err)]);
+        result.extend([Value::string(out), Value::string(err)]);
         let got = json::dumps(&Value::Array(result), json::DUMPS_COMPACT);
         let replies = self.request(name, &args);
         let count = self.counts.entry(name).or_default();
@@ -283,14 +283,11 @@ fn cli(oracle: &mut Oracle, argv: &[&str], width: usize) {
     }
     oracle.compare(
         "main",
-        vec![
-            Value::Array(argv.iter().map(|arg| s(arg)).collect()),
-            s(&columns),
-        ],
+        vec![Value::Array(argv.iter().map(s).collect()), s(&columns)],
         Ok(Value::Array(vec![
             num(code as usize),
             written.map_or(Value::Null, |bytes| {
-                Value::String(String::from_utf8(bytes).unwrap())
+                Value::string(String::from_utf8(bytes).unwrap())
             }),
         ])),
         out,

@@ -14,7 +14,7 @@ use std::fs;
 use std::io::{Cursor, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
-use Value::{Array, Bool, Float, Null, Object, String as Text};
+use Value::{Array, Bool, Float, Null, Object};
 
 const URL: &str = "http://127.0.0.1:1/v1";
 const MODEL: &str = "fixture";
@@ -66,7 +66,7 @@ fn fuzz() -> (XorShift64Star, usize) {
 fn invoke(
     x: &Value,
     fixture: &Fixture<'_>,
-    out: &mut String,
+    out: &mut json::PyStr,
     err: &mut String,
 ) -> AdapterResult<Value> {
     let op = text(at(x, "op"));
@@ -103,7 +103,7 @@ fn invoke(
                 .map(|f| s(f.unwrap().file_name().to_str().unwrap()))
                 .collect();
             return Ok(Array(vec![
-                Text(fs::read_to_string(&path).unwrap()),
+                s(fs::read_to_string(&path).unwrap()),
                 num((fs::metadata(&path).unwrap().permissions().mode() & 0o777) as usize),
                 Array(files),
             ]));
@@ -118,8 +118,15 @@ fn invoke(
             return Ok(Null);
         }
         "run" => {
-            let paths = vec![path; x.get("files").map_or(1, count)];
+            let file = |value: &Value| {
+                std::path::PathBuf::from(
+                    agiw_orchestrator_mcp::python_str::fsencode(pytext(value)).unwrap(),
+                )
+            };
+            let paths =
+                vec![x.get("sample_path").map_or(path, file); x.get("files").map_or(1, count)];
             fs::create_dir(&output).unwrap();
+            let output = x.get("output_path").map_or(output, file);
             if let Some(plan) = x.get("old_plan") {
                 atomic_json(&output.join("plan.json"), plan)?;
             }
@@ -134,7 +141,7 @@ fn invoke(
                 result,
                 fast::load(&output.join("plan.json")).unwrap(),
                 fast::load(&output.join("result.json")).unwrap(),
-                Text(fs::read_to_string(output.join("checkpoint.jsonl")).unwrap()),
+                s(fs::read_to_string(output.join("checkpoint.jsonl")).unwrap()),
             ]));
         }
         _ => (),
@@ -165,7 +172,7 @@ fn invoke(
         ),
         "answer" => {
             adapter.ctx = get(x, "ctx").clone();
-            adapter.answer(at(x, "row"), text(at(x, "benchmark")), &Object(vec![]))
+            adapter.answer(at(x, "row"), pytext(at(x, "benchmark")), &Object(vec![]))
         }
         "loaded_evidence" => {
             adapter.discover()?;
@@ -196,21 +203,21 @@ fn parity(inputs: &[Value]) {
             replies: x.get("responses").map_or(&[][..], array),
             requests: RefCell::new(vec![]),
         };
-        let (mut out, mut err) = (String::new(), String::new());
+        let (mut out, mut err) = (json::PyStr::new(), String::new());
         let result = match invoke(x, &fixture, &mut out, &mut err) {
             Ok(value) => Array(vec![s("ok"), value]),
             Err(error) => Array(vec![
                 s(error.class),
-                Text(error.code()),
-                Text(error.message),
+                s(error.code()),
+                s(error.message),
                 num(error.attempts),
             ]),
         };
         let got = Array(vec![
             result,
             Array(fixture.requests.into_inner()),
-            Text(out),
-            Text(err),
+            s(out),
+            s(err),
         ]);
         assert_eq!(
             fast::canonical(&got),
@@ -223,7 +230,7 @@ fn parity(inputs: &[Value]) {
 // eci_fast_check_adapter.py: def request(self, method, path, payload=None, *, optional=False, array=False)
 fn response(status: usize, body: &Value) -> Value {
     let data = json::dumps(body, json::DUMPS_COMPACT);
-    Text(format!(
+    s(format!(
         "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\n\r\n{data}",
         data.len()
     ))
@@ -236,7 +243,7 @@ fn props() -> Value {
             "model",
             Value::object(vec![
                 ("id", s(MODEL)),
-                ("file_sha256", s(&"a".repeat(64))),
+                ("file_sha256", s("a".repeat(64))),
                 ("ftype", s("Q4_K - Medium")),
                 ("size", num(128)),
             ]),
@@ -327,7 +334,7 @@ fn initialization() {
                 let value = match rng.below(5) {
                     0 => Bool(false),
                     1 => Null,
-                    2 => Text(soup(&mut rng, 4)),
+                    2 => s(soup(&mut rng, 4)),
                     3 => Float(rng.below(500) as f64 / 1000.0),
                     _ => num(rng.below(16384)),
                 };
@@ -465,7 +472,7 @@ fn discovery() {
             }
             10 => meta.set("file_size_bytes", num(129)),
             11 => meta.set("sha256", s("bad")),
-            12 => meta.set("file_sha256", s(&"b".repeat(64))),
+            12 => meta.set("file_sha256", s("b".repeat(64))),
             13 => meta.set("quantization", s("Q8_0")),
             14 => meta.set("hardware", Null),
             15 => meta.set("hardware", Value::object(vec![("memory_bytes", num(8193))])),
@@ -681,7 +688,7 @@ fn answers() {
                         s(""),
                         s("B"),
                         s("A"),
-                        Text(noise),
+                        s(noise),
                     ])
                     .clone();
                 match rng.below(5) {
@@ -733,7 +740,7 @@ fn atomic_publication() {
                 2 => s("λ🦀"),
                 3 => num(12),
                 _ => Value::object(vec![
-                    ("text", Text(soup(&mut rng, 8))),
+                    ("text", s(soup(&mut rng, 8))),
                     ("nested", Array(vec![Bool(true), num(rng.below(512))])),
                 ]),
             };
@@ -760,11 +767,11 @@ fn samples(items: usize) -> Value {
     let rows = (0..items)
         .map(|i| {
             let mut r = row();
-            r.set("id", s(&i.to_string()));
+            r.set("id", s(i.to_string()));
             r
         })
         .collect();
-    Text(fast::canonical(&Value::object(vec![(
+    s(fast::canonical(&Value::object(vec![(
         "arc",
         Value::object(vec![("items", Array(rows))]),
     )])))
@@ -809,7 +816,7 @@ fn runs() {
             10 => options.set("available_memory_bytes", num(0)),
             11 => options.set("quantization", s("invalid/device")),
             12 => options.set("quantization", s("Q8_0")),
-            13 => options.set("model_sha256", s(&"b".repeat(64))),
+            13 => options.set("model_sha256", s("b".repeat(64))),
             14 => options.set("cpu", s("conflict")),
             15 => options.set("machine_label", s("bad.local")),
             16 => options.set("memory_bytes", num(10)),
@@ -875,7 +882,7 @@ fn runs() {
                         Null,
                         Bool(false),
                         s("Q4_K_M"),
-                        Text(noise),
+                        s(noise),
                     ])
                     .clone();
                 options.set(key, value);
@@ -972,3 +979,6 @@ fn cli() {
     }
     parity(&inputs);
 }
+
+#[path = "eci_fast_check_adapter/surrogates.rs"]
+mod surrogates;

@@ -144,12 +144,17 @@ fn script() -> PathBuf {
 fn byte_arguments_match_python() {
     python_version::require_python();
     let home = Home::new();
+    let literal = "\u{d7ff}\u{10f800}\u{d7ff}\u{10f7ff}".as_bytes();
+    let mixed = [b"\xff".as_slice(), literal, b"\x80"].concat();
     for (args, bytes, input) in [
         (&["hook"][..], &b"\xff"[..], r#"{"tool_name":"Read"}"#),
         (&["hook"], b"\xff", "{}"),
         (&["status"], b"\xff", ""),
         (&["status"], b"x\xff\x80\\udc80", ""),
         (&["status"], b"--json=\x80", ""),
+        (&["status"], literal, ""),
+        (&["status"], &mixed, ""),
+        (&["register", "--pid"], &mixed, ""),
         (&[], b"\xff", ""),
         (&["admit", "--need"], b"2\xfe'\\\x80", ""),
         (&["register", "--pid"], b"\xff", ""),

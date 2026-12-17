@@ -40,8 +40,14 @@ fn initialize(params: &Value) -> Result<Value, &'static str> {
     };
     let chosen = match &version {
         Value::Array(_) | Value::Object(_) => return Err("TypeError"),
-        Value::String(text) if PROTOCOL_VERSIONS.contains(&text.as_str()) => text.clone(),
-        _ => LATEST_PROTOCOL_VERSION.to_string(),
+        Value::String(text)
+            if text
+                .as_str()
+                .is_some_and(|s| PROTOCOL_VERSIONS.contains(&s)) =>
+        {
+            text.clone()
+        }
+        _ => LATEST_PROTOCOL_VERSION.to_string().into(),
     };
     Ok(Value::object(vec![
         ("protocolVersion", Value::String(chosen)),
@@ -79,13 +85,13 @@ pub fn dispatch(orchestrator: &Orchestrator, request: &Value) -> Reply {
         return Reply::Silent;
     }
     let result = match method.as_str() {
-        "initialize" => match initialize(params) {
+        Some("initialize") => match initialize(params) {
             Ok(result) => result,
             Err(exception) => return Reply::Raised(exception),
         },
-        "ping" => Value::Object(Vec::new()),
-        "tools/list" => Value::object(vec![("tools", tool_schemas())]),
-        "tools/call" => match (params, params.get("name")) {
+        Some("ping") => Value::Object(Vec::new()),
+        Some("tools/list") => Value::object(vec![("tools", tool_schemas())]),
+        Some("tools/call") => match (params, params.get("name")) {
             (Value::Object(_), Some(Value::String(name))) => {
                 orchestrator.call_tool(name, params.get("arguments").unwrap_or(&empty))
             }

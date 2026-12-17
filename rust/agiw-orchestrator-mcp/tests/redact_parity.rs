@@ -33,8 +33,8 @@ fn unset_home_matches_python() {
         let path = format!("{}{suffix}", home.display());
         let expected = oracle.ask(&Value::string(suffix));
         let actual = Value::Array(vec![
-            Value::String(redact(&path, None)),
-            Value::String(show_path(Path::new(&path), None)),
+            Value::string(redact(&path, None)),
+            Value::string(show_path(Path::new(&path), None)),
         ]);
         assert!(actual == expected, "default home mismatch for {suffix:?}");
     }
@@ -48,12 +48,13 @@ fn process_home_matches_python() {
         let [Value::String(op), Value::String(input), expected] = case.as_slice() else {
             panic!("expected home case")
         };
-        let actual = match op.as_str() {
+        let input = input.as_str().unwrap();
+        let actual = match op.as_str().unwrap() {
             "redact" => redact(input, None),
             "show_path" => show_path(Path::new(input), None),
             _ => panic!("unexpected operation"),
         };
-        assert_eq!(&Value::String(actual), expected);
+        assert_eq!(&Value::string(actual), expected);
         return;
     }
     let mut oracle = Oracle::new(include_str!("redact.pyfragment"));
@@ -159,9 +160,9 @@ fn path_and_text() {
             Value::string(&path),
         ]));
         let actual = Value::Array(vec![
-            Value::Array(variants.into_iter().map(Value::String).collect()),
-            Value::String(redact(&text, Some(&home))),
-            Value::String(show_path(Path::new(&path), Some(&home))),
+            Value::Array(variants.into_iter().map(Value::string).collect()),
+            Value::string(redact(&text, Some(&home))),
+            Value::string(show_path(Path::new(&path), Some(&home))),
         ]);
         assert_eq!(actual, expected, "case {i}, {text:?}");
     }

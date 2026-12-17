@@ -1,4 +1,4 @@
-use crate::json::Value;
+use crate::json::{PyStr, Value};
 use crate::telemetry_records::{
     finite, integer, metadata_label, text, TelemetryError, MAX_EXACT_INT,
 };
@@ -143,7 +143,7 @@ pub fn api_model_metadata(item: &Value) -> Value {
                 items
                     .iter()
                     .take(16)
-                    .filter_map(|value| metadata_label(Some(value), 32).map(Value::String))
+                    .filter_map(|value| metadata_label(Some(value), 32).map(Value::string))
                     .collect(),
             ),
             _ => Value::Null,
@@ -169,7 +169,7 @@ pub fn api_model_metadata(item: &Value) -> Value {
                     _ => &empty,
                 };
                 projected.push(Value::object(vec![
-                    ("id", Value::String(instance_id)),
+                    ("id", Value::string(instance_id)),
                     (
                         "context",
                         integer(config.get("context_length"), 1, MAX_EXACT_INT)
@@ -195,7 +195,7 @@ pub fn api_model_metadata(item: &Value) -> Value {
         (Some(Value::Array(raw)), Some(projected))
             if raw.len() <= 16 && raw.len() == projected.len() =>
         {
-            let identifiers: HashSet<String> = projected
+            let identifiers: HashSet<PyStr> = projected
                 .iter()
                 .map(|row| match row.get("id") {
                     Some(Value::String(identifier)) => identifier.clone(),
@@ -215,19 +215,19 @@ pub fn api_model_metadata(item: &Value) -> Value {
     Value::object(vec![
         (
             "type",
-            metadata_label(item.get("type"), 96).map_or(Value::Null, Value::String),
+            metadata_label(item.get("type"), 96).map_or(Value::Null, Value::string),
         ),
         (
             "publisher",
-            metadata_label(item.get("publisher"), 96).map_or(Value::Null, Value::String),
+            metadata_label(item.get("publisher"), 96).map_or(Value::Null, Value::string),
         ),
         (
             "architecture",
-            metadata_label(item.get("architecture"), 96).map_or(Value::Null, Value::String),
+            metadata_label(item.get("architecture"), 96).map_or(Value::Null, Value::string),
         ),
         (
             "quantization",
-            metadata_label(quantization.get("name"), 96).map_or(Value::Null, Value::String),
+            metadata_label(quantization.get("name"), 96).map_or(Value::Null, Value::string),
         ),
         (
             "bitsPerWeight",
@@ -236,11 +236,11 @@ pub fn api_model_metadata(item: &Value) -> Value {
         ),
         (
             "parameters",
-            metadata_label(item.get("params_string"), 96).map_or(Value::Null, Value::String),
+            metadata_label(item.get("params_string"), 96).map_or(Value::Null, Value::string),
         ),
         (
             "format",
-            metadata_label(item.get("format"), 96).map_or(Value::Null, Value::String),
+            metadata_label(item.get("format"), 96).map_or(Value::Null, Value::string),
         ),
         (
             "capabilities",
@@ -397,7 +397,7 @@ pub fn parse_api(payload: &Value, now: f64) -> Result<Value, TelemetryError> {
                     .iter()
                     .map(|instance| instance.get("id").expect("projected instance id").clone())
                     .collect();
-                let unique: HashSet<String> = identifiers
+                let unique: HashSet<PyStr> = identifiers
                     .iter()
                     .map(|value| match value {
                         Value::String(identifier) => identifier.clone(),
@@ -412,7 +412,7 @@ pub fn parse_api(payload: &Value, now: f64) -> Result<Value, TelemetryError> {
             .get("loadedInstances")
             .is_none_or(|value| !value.truthy());
         row.set("metadata", metadata);
-        row.set("modelKey", key.map_or(Value::Null, Value::String));
+        row.set("modelKey", key.map_or(Value::Null, Value::string));
         row.set(
             "loadedInstanceIds",
             loaded_instance_ids
@@ -504,8 +504,8 @@ pub(crate) fn parse_lms_detailed(payload: &Value, _now: f64) -> Result<Value, Lm
             .or_else(|| text(item.get("key"), 160))
             .filter(|value| valid_model_id(value));
         let identifier = text(item.get("identifier"), 160).filter(|value| valid_model_id(value));
-        row.set("modelKey", key.map_or(Value::Null, Value::String));
-        row.set("instanceId", identifier.map_or(Value::Null, Value::String));
+        row.set("modelKey", key.map_or(Value::Null, Value::string));
+        row.set("instanceId", identifier.map_or(Value::Null, Value::string));
         rows.push(row);
     }
     Ok(Value::Array(rows))
@@ -523,7 +523,7 @@ pub fn merge_cli_rows(
     let Value::Array(cli_items) = &*cli_rows else {
         panic!("cli rows annotation violated")
     };
-    let mut api_by_id: HashMap<String, Value> = HashMap::new();
+    let mut api_by_id: HashMap<PyStr, Value> = HashMap::new();
     for (_, row) in model_pairs {
         if row.get("source") == Some(&Value::string("lmstudio-api")) {
             let Value::String(identifier) = row.get("id").expect("api row id") else {
@@ -532,8 +532,8 @@ pub fn merge_cli_rows(
             api_by_id.insert(identifier.clone(), row.clone());
         }
     }
-    let mut api_by_key: HashMap<String, Value> = HashMap::new();
-    let mut api_by_instance: HashMap<String, Option<Value>> = HashMap::new();
+    let mut api_by_key: HashMap<PyStr, Value> = HashMap::new();
+    let mut api_by_instance: HashMap<PyStr, Option<Value>> = HashMap::new();
     for api in api_by_id.values() {
         if let Some(Value::String(key)) = api.get("modelKey") {
             api_by_key.insert(key.clone(), api.clone());
@@ -697,7 +697,7 @@ pub fn merge_cli_rows(
         }
         models_by_id.set(&identifier, row.clone());
     }
-    let collision_ids: HashSet<String> = collisions
+    let collision_ids: HashSet<PyStr> = collisions
         .iter()
         .map(|collision| match collision.get("id") {
             Some(Value::String(identifier)) => identifier.clone(),
@@ -715,7 +715,7 @@ pub fn merge_cli_rows(
             Some(Value::String(key)) => key.clone(),
             _ => continue,
         };
-        let matching: HashSet<String> = cli_items
+        let matching: HashSet<PyStr> = cli_items
             .iter()
             .filter_map(|cli| {
                 let same_key = cli.get("modelKey") == Some(&Value::String(model_key.clone()));
@@ -759,7 +759,7 @@ pub fn merge_cli_rows(
         let Some(Value::String(key)) = catalog.get("modelKey") else {
             continue;
         };
-        let matching: HashSet<String> = cli_items
+        let matching: HashSet<PyStr> = cli_items
             .iter()
             .filter_map(|row| {
                 if row.get("modelKey") == Some(&Value::String(key.clone())) {

@@ -293,8 +293,8 @@ fn check(case: &str, args: &[&str], percentages: &[i128]) -> String {
     assert_eq!(code, i32::from(case == "failed"));
     let actual = Value::Array(vec![
         Value::integer(code.into()),
-        Value::String(String::from_utf8(out).expect("stdout")),
-        Value::String(String::from_utf8(err).expect("stderr")),
+        Value::string(String::from_utf8(out).expect("stdout")),
+        Value::string(String::from_utf8(err).expect("stderr")),
         Value::Array(TRACE.take()),
     ]);
     assert_eq!(actual, expected, "{case}");

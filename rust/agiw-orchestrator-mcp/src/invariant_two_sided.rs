@@ -144,7 +144,7 @@ pub fn read_activity(root: &Path) -> Value {
     for row in &mut runs {
         let digest =
             crate::fleet_state::text(get(row, "_routerRequestSha256")).unwrap_or("unknown");
-        let key = Value::String(format!(
+        let key = Value::string(format!(
             "{}:{}:{digest}",
             text(at(row, "source")),
             text(at(row, "runId"))
@@ -217,7 +217,7 @@ pub fn journal(count: usize, age: f64, success: bool) -> (Value, Value) {
         let mut record = Value::object(vec![
             ("v", num(1)),
             ("event", s("enqueued")),
-            ("id", s(&format!("mac-20260925-080000-{i:032x}"))),
+            ("id", s(format!("mac-20260925-080000-{i:032x}"))),
             ("unix", Float(NOW - age - if success { 1.0 } else { 0.0 })),
             ("model", s("fixture/model")),
             ("timeout", num(60)),
@@ -361,7 +361,7 @@ pub fn healthy(root: &Path, variation: &str, value: &Value) -> (Value, Value, f6
                 update(
                     row,
                     [
-                        ("observedAt", s(&iso(NOW - age))),
+                        ("observedAt", s(iso(NOW - age))),
                         ("ageSeconds", value.clone()),
                     ],
                 )
@@ -430,7 +430,7 @@ fn lane(i: usize, id: &str, busy: bool, lane_age: &Value) -> (Value, Value, Valu
     let lane = Value::object(vec![
         ("id", s(id)),
         ("port", num(port)),
-        ("endpoint", s(&format!("http://127.0.0.1:{port}"))),
+        ("endpoint", s(format!("http://127.0.0.1:{port}"))),
         ("expectedModel", s(&model)),
         ("servedModel", s(&model)),
         ("modelBytes", Null),
@@ -462,7 +462,7 @@ fn lane(i: usize, id: &str, busy: bool, lane_age: &Value) -> (Value, Value, Valu
             ("parallel", num(2)),
             ("context", num(32768)),
             ("ageSeconds", lane_age.clone()),
-            ("role", s(&format!("{id} lane"))),
+            ("role", s(format!("{id} lane"))),
             (
                 "metadata",
                 Value::object(vec![
@@ -903,7 +903,7 @@ pub fn generate(root: &Path) -> Vec<Value> {
                 .map(|index| {
                     let mut m = metric();
                     if stages == "distinct" {
-                        m.set("stage", s(&format!("stage{index}")));
+                        m.set("stage", s(format!("stage{index}")));
                     }
                     if statuses == "mixed" && index % 2 == 1 {
                         m.set("finish", s("length"));
@@ -948,12 +948,12 @@ pub fn generate(root: &Path) -> Vec<Value> {
             let metrics = (0..8.min(count - index * 8))
                 .map(|j| {
                     let mut m = metric();
-                    m.set("stage", s(&format!("stage{j}")));
+                    m.set("stage", s(format!("stage{j}")));
                     m
                 })
                 .collect();
             let doc = Value::object(vec![
-                ("run_id", s(&format!("run-{index}"))),
+                ("run_id", s(format!("run-{index}"))),
                 ("metrics", Array(metrics)),
             ]);
             write_file(

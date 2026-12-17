@@ -30,7 +30,7 @@ pub fn source_live(snapshot: &Value, source_id: &str) -> Outcome<bool> {
 // model_control.py: def _target(snapshot, action, model_id)
 fn field<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
     match row.get(key)? {
-        Value::String(value) => Some(value),
+        Value::String(value) => value.as_str(),
         _ => None,
     }
 }
@@ -86,7 +86,7 @@ pub fn target<'a>(
     if !matches!(action, Value::String(a) if a == "load" || a == "unload") {
         return Err(ControlError::new(400, "Action must be load or unload."));
     }
-    if !matches!(model_id, Value::String(id) if valid_model_id(id)) {
+    if !matches!(model_id, Value::String(id) if id.as_str().is_some_and(valid_model_id)) {
         return Err(ControlError::new(
             400,
             "A valid exact model ID is required.",
@@ -278,8 +278,8 @@ fn memory_decision(memory: &Value, mut cfg: Value, need: Value) -> mem_guard_pol
         let mut invalid = Vec::new();
         for (key, value) in fields {
             match (key.as_str(), &*value) {
-                ("notes", Value::Array(_) | Value::Object(_) | Value::String(_)) => (),
-                ("notes", n) if n.truthy() => return failed(),
+                (Some("notes"), Value::Array(_) | Value::Object(_) | Value::String(_)) => (),
+                (Some("notes"), n) if n.truthy() => return failed(),
                 (_, Value::Bool(flag)) => *value = Value::integer(i128::from(*flag)),
                 (_, Value::Integer(_) | Value::Float(_)) => (),
                 _ => invalid.push(key.clone()),
@@ -288,7 +288,10 @@ fn memory_decision(memory: &Value, mut cfg: Value, need: Value) -> mem_guard_pol
         if !invalid.is_empty() {
             let merged = mem_guard_policy::cfg(Some(&cfg));
             for key in invalid {
-                if threshold_used(memory, &merged, &key) {
+                if key
+                    .as_str()
+                    .is_some_and(|k| threshold_used(memory, &merged, k))
+                {
                     return failed();
                 }
                 cfg.set(&key, Value::integer(0));
@@ -331,7 +334,7 @@ pub fn memory_gate(
             .iter()
             .find(|v| matches!(v, Value::String(t) if !t.is_empty()))
         {
-            message.push_str(&format!(" {tip}."));
+            message.push_str(&format!(" {}.", crate::python_str::fs_text(tip, None)));
         }
     }
     Err(ControlError::new(409, message))
@@ -382,6 +385,9 @@ pub fn exact_loaded_instance(rows: &[Value], model_id: &str, model_key: &str) ->
         return false;
     };
     let [Value::String(instance)] = ids.as_slice() else {
+        return false;
+    };
+    let Some(instance) = instance.as_str() else {
         return false;
     };
     valid_model_id(instance)

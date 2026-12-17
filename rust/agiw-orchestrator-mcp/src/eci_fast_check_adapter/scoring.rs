@@ -1,10 +1,13 @@
 use super::{AdapterError, AdapterResult};
 use crate::eci_fast_check::{self as fast, values::*};
-use crate::json::{text::codepoints, Value};
-use crate::mem_guard_common::py_str;
+use crate::json::{
+    text::{codepoints, utf8_with_message},
+    PyStr, Value,
+};
+use crate::mem_guard_common::py_unicode;
 use crate::py_int::PyInt;
 use crate::python_casefold::casefold;
-use crate::python_str::{isspace, lstrip, splitlines, strip};
+use crate::python_str::{isspace, lstrip, strip};
 use crate::url_split::urlsplit;
 
 pub const DEFAULT_MAX_TOKENS: i128 = 16384;
@@ -84,7 +87,7 @@ fn contains_address(value: &str) -> bool {
 
 // eci_fast_check_adapter.py: def safe_text(value)
 pub fn safe_text(value: &Value) -> Value {
-    let Value::String(raw) = value else {
+    let Some(raw) = value.as_str() else {
         return Value::Null;
     };
     let value = strip(raw);
@@ -205,12 +208,12 @@ pub fn quantization_name(value: &Value) -> Value {
     let Value::String(value) = safe_text(value) else {
         return Value::Null;
     };
-    let upper = value.to_ascii_uppercase();
+    let upper = value.as_str().expect("ASCII").to_ascii_uppercase();
     if let Some((name, description)) = upper.split_once(" - ") {
         if matches!(name.as_bytes(), [b'Q', b'0'..=b'9', b'_', b'K'])
             && matches!(description, "SMALL" | "MEDIUM" | "LARGE")
         {
-            return Value::String(format!("{name}_{}", &description[..1]));
+            return Value::string(format!("{name}_{}", &description[..1]));
         }
         if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             if let Some(bits) = description
@@ -226,13 +229,18 @@ pub fn quantization_name(value: &Value) -> Value {
             }
         }
     }
-    Value::String(upper.replace('-', "_"))
+    Value::string(upper.replace('-', "_"))
 }
 
 // eci_fast_check_adapter.py: def model_name(value)
 pub fn model_name(value: &Value) -> AdapterResult<&str> {
     fast::string(value, false)?;
-    let name = text(value);
+    let invalid = || {
+        AdapterError::validation(
+            "model id must be a public model identifier, not a path or address",
+        )
+    };
+    let name = value.as_str().ok_or_else(invalid)?;
     if name.len() > 256
         || name.starts_with(['/', '.', '\\'])
         || name.contains("..")
@@ -242,15 +250,13 @@ pub fn model_name(value: &Value) -> AdapterResult<&str> {
         || name.contains("://")
         || contains_address(name)
     {
-        return Err(AdapterError::validation(
-            "model id must be a public model identifier, not a path or address",
-        ));
+        return Err(invalid());
     }
     Ok(name)
 }
 
 // eci_fast_check_adapter.py: def choices_for(row)
-pub fn choices_for(row: &Value) -> AdapterResult<Vec<(char, &str)>> {
+pub fn choices_for(row: &Value) -> AdapterResult<Vec<(char, &PyStr)>> {
     let values = match get(row, "choices") {
         Value::Null => return Ok(vec![]),
         Value::Array(values) if (2..=26).contains(&values.len()) => values,
@@ -270,8 +276,13 @@ pub fn choices_for(row: &Value) -> AdapterResult<Vec<(char, &str)>> {
                     && value.contains_key("text") =>
             {
                 let label = match at(value, "label") {
-                    Value::String(v) if matches!(v.as_bytes(), [b'A'..=b'Z' | b'0'..=b'9']) => {
-                        char::from(v.as_bytes()[0])
+                    Value::String(v)
+                        if matches!(
+                            v.as_str().map(str::as_bytes),
+                            Some([b'A'..=b'Z' | b'0'..=b'9'])
+                        ) =>
+                    {
+                        char::from(v.as_str().expect("ASCII").as_bytes()[0])
                     }
                     _ => {
                         return Err(AdapterError::validation(
@@ -288,7 +299,7 @@ pub fn choices_for(row: &Value) -> AdapterResult<Vec<(char, &str)>> {
             }
         };
         fast::string(choice, false)?;
-        result.push((label, text(choice)));
+        result.push((label, choice.as_pystr().expect("validated choice")));
     }
     if result
         .iter()
@@ -301,13 +312,15 @@ pub fn choices_for(row: &Value) -> AdapterResult<Vec<(char, &str)>> {
 }
 
 // eci_fast_check_adapter.py: def unwrap_formatting(text)
-pub fn unwrap_formatting(mut value: &str) -> &str {
-    value = strip(value);
+pub fn unwrap_formatting(value: impl Into<PyStr>) -> PyStr {
+    let mut value = value.into().strip();
     while let Some(wrapper) = ["**", "__", "`", "\"", "'", "*", "_"]
         .iter()
         .find(|&&w| value.len() > w.len() * 2 && value.starts_with(w) && value.ends_with(w))
     {
-        value = strip(&value[wrapper.len()..value.len() - wrapper.len()]);
+        value = value
+            .slice(wrapper.len(), value.len() - wrapper.len())
+            .strip();
     }
     value
 }
@@ -326,65 +339,73 @@ fn ascii_ignore_case(value: &str) -> String {
 }
 
 // eci_fast_check_adapter.py: def final_marker(line)
-fn answer_suffix(line: &str, allow_final: bool) -> Option<&str> {
-    let (label, suffix) = line.split_once(':')?;
-    if codepoints(label).count() > 12 {
-        return None;
-    }
-    match ascii_ignore_case(label).as_str() {
-        "answer" => Some(suffix),
-        "final answer" if allow_final => Some(suffix),
+fn answer_suffix(line: &PyStr, allow_final: bool) -> Option<PyStr> {
+    let end = line
+        .codepoints()
+        .take(13)
+        .position(|c| c == u32::from(':'))?;
+    match ascii_ignore_case(line.slice(0, end).as_str()?).as_str() {
+        "answer" => Some(line.slice(end + 1, line.len())),
+        "final answer" if allow_final => Some(line.slice(end + 1, line.len())),
         _ => None,
     }
 }
 
 // eci_fast_check_adapter.py: def final_marker(line)
-pub fn final_marker(line: &str) -> Option<&str> {
-    let line = strip(line);
-    let emphasized = |v: &str| v.starts_with("**") || v.starts_with("__");
-    let answer = emphasized(line)
-        .then(|| answer_suffix(&line[2..], true))
+pub fn final_marker(line: impl Into<PyStr>) -> Option<PyStr> {
+    let line = line.into().strip();
+    let emphasized = |v: &PyStr| v.starts_with("**") || v.starts_with("__");
+    let answer = emphasized(&line)
+        .then(|| answer_suffix(&line.slice(2, line.len()), true))
         .flatten()
-        .filter(|tail| emphasized(tail))
-        .map(|tail| &tail[2..])
+        .filter(emphasized)
+        .map(|tail| tail.slice(2, tail.len()))
         .or_else(|| {
             let line = unwrap_formatting(line);
-            line.strip_prefix("####")
-                .or_else(|| answer_suffix(line, true))
-        })?;
-    let answer = lstrip(answer);
-    (!answer.is_empty() && !answer.contains('\n')).then(|| unwrap_formatting(answer))
+            line.starts_with("####")
+                .then(|| line.slice(4, line.len()))
+                .or_else(|| answer_suffix(&line, true))
+        })?
+        .strip();
+    (!answer.is_empty() && !answer.contains("\n")).then(|| unwrap_formatting(answer))
 }
 
 // eci_fast_check_adapter.py: def numeric_final(text)
-fn boxed(value: &str) -> Option<&str> {
-    value
-        .strip_prefix(r"\boxed{")?
-        .strip_suffix('}')
-        .filter(|v| !v.is_empty() && !v.contains(['{', '}']))
+fn boxed(value: &PyStr) -> Option<PyStr> {
+    let prefix = r"\boxed{";
+    if !value.starts_with(prefix) || !value.ends_with("}") {
+        return None;
+    }
+    let inner = value.slice(prefix.len(), value.len() - 1);
+    (!inner.is_empty() && !inner.contains("{") && !inner.contains("}")).then_some(inner)
 }
 
 const MATH_DELIMITERS: &[(&str, &str)] =
     &[("$$", "$$"), ("$", "$"), (r"\(", r"\)"), (r"\[", r"\]")];
 
 // eci_fast_check_adapter.py: def numeric_final(text)
-pub fn numeric_final(value: &str) -> Option<(&str, &'static str)> {
-    let lines = splitlines(strip(value));
+pub fn numeric_final(value: impl Into<PyStr>) -> Option<(PyStr, &'static str)> {
+    let lines = value.into().strip().splitlines();
     let line = lines.last()?;
     if let Some(marked) = final_marker(line) {
         return Some((marked, "numeric_marked_final"));
     }
     let last = unwrap_formatting(line);
-    let inner = last.strip_suffix('.').unwrap_or(last);
-    let inner = MATH_DELIMITERS
+    let end = last.len() - usize::from(last.ends_with("."));
+    let mut inner = last.slice(0, end);
+    if let Some((left, _)) = MATH_DELIMITERS
         .iter()
-        .find_map(|(left, _)| inner.strip_prefix(left))
-        .unwrap_or(inner);
-    let inner = MATH_DELIMITERS
+        .find(|(left, _)| inner.starts_with(left))
+    {
+        inner = inner.slice(left.len(), end);
+    }
+    if let Some((_, right)) = MATH_DELIMITERS
         .iter()
-        .find_map(|(_, right)| inner.strip_suffix(right))
-        .unwrap_or(inner);
-    if boxed(strip(inner)).is_some() {
+        .find(|(_, right)| inner.ends_with(right))
+    {
+        inner = inner.slice(0, inner.len() - right.len());
+    }
+    if boxed(&inner.strip()).is_some() {
         return Some((last, "numeric_boxed_final"));
     }
     (lines.len() == 1).then_some((last, "numeric_complete"))
@@ -559,32 +580,36 @@ fn fixed_decimal(value: &str) -> Option<String> {
 }
 
 // eci_fast_check_adapter.py: def number_parts(text)
-fn trim_stop(value: &str) -> &str {
-    let value = strip(value);
-    value
-        .strip_suffix('.')
-        .unwrap_or(value)
-        .trim_end_matches(isspace)
+fn trim_stop(value: &PyStr) -> PyStr {
+    let value = value.strip();
+    if value.ends_with(".") {
+        value.slice(0, value.len() - 1).strip()
+    } else {
+        value
+    }
 }
 
 // eci_fast_check_adapter.py: def number_parts(text)
-pub fn number_parts(value: &str) -> (Value, Value) {
+pub fn number_parts(value: impl Into<PyStr>) -> (Value, Value) {
     let Some((token, _)) = numeric_final(value) else {
         return (Value::Null, Value::Null);
     };
-    let mut token = trim_stop(token);
+    let mut token = trim_stop(&token);
     for &(left, right) in MATH_DELIMITERS {
         if token.starts_with(left)
             && token.ends_with(right)
             && token.len() > left.len() + right.len()
         {
-            token = strip(&token[left.len()..token.len() - right.len()]);
+            token = token.slice(left.len(), token.len() - right.len()).strip();
             break;
         }
     }
-    if let Some(inner) = boxed(token) {
-        token = trim_stop(inner);
+    if let Some(inner) = boxed(&token) {
+        token = trim_stop(&inner);
     }
+    let Some(mut token) = token.as_str() else {
+        return (Value::Null, Value::Null);
+    };
     if token.starts_with(r"\$") {
         token = &token[1..];
     }
@@ -607,7 +632,7 @@ pub fn number_parts(value: &str) -> (Value, Value) {
         if !unit_allowed(word) {
             return (Value::Null, Value::Null);
         }
-        unit = Value::String(casefold(word));
+        unit = Value::string(casefold(word));
         token = number.trim_end_matches(isspace);
     }
     if !number_syntax(token) {
@@ -617,20 +642,20 @@ pub fn number_parts(value: &str) -> (Value, Value) {
         return (Value::Null, unit);
     }
     let normalized = fixed_decimal(&format!("{sign}{}", token.replace(',', "")));
-    (normalized.map_or(Value::Null, Value::String), unit)
+    (normalized.map_or(Value::Null, Value::string), unit)
 }
 
 // eci_fast_check_adapter.py: def number_answer(text)
-pub fn number_answer(value: &str) -> Value {
+pub fn number_answer(value: impl Into<PyStr>) -> Value {
     number_parts(value).0
 }
 
 // eci_fast_check_adapter.py: def reference(row, benchmark)
-pub fn reference(row: &Value, benchmark: &str) -> AdapterResult<String> {
+pub fn reference(row: &Value, benchmark: &(impl PartialEq<str> + ?Sized)) -> AdapterResult<PyStr> {
     fast::string(get(row, "question"), false)?;
     let answer = get(row, "answer");
     fast::string(answer, false)?;
-    let mut answer = text(answer).to_owned();
+    let mut answer = answer.as_pystr().expect("validated answer").clone();
     let options = choices_for(row)?;
     if !options.is_empty() {
         if !options.iter().any(|(label, _)| answer == label.to_string()) {
@@ -646,10 +671,7 @@ pub fn reference(row: &Value, benchmark: &str) -> AdapterResult<String> {
         };
         answer = normalized;
     }
-    if codepoints(&answer).count() > 128
-        || answer != strip(&answer)
-        || codepoints(&answer).any(|c| c < 32)
-    {
+    if answer.len() > 128 || answer != answer.strip() || codepoints(&answer).any(|c| c < 32) {
         return Err(AdapterError::validation(
             "reference must be a short canonical answer",
         ));
@@ -664,25 +686,28 @@ pub fn demonstrations_for(datasets: &Value) -> AdapterResult<Value> {
         let demos = fast::demonstrations_for(&s(benchmark), source)?;
         let mut rendered = Vec::new();
         for demo in array(&demos) {
-            let raw = text(at(demo, "answer"));
+            let raw = at(demo, "answer").as_pystr().expect("validated answer");
             let Value::String(answer) = number_answer(raw) else {
                 return Err(AdapterError::validation(
                     "GSM8K demonstration requires a numeric final answer",
                 ));
             };
-            let mut lines = splitlines(strip(raw));
+            let mut lines = raw.strip().splitlines();
             lines.pop();
-            let reasoning = lines.join("\n");
-            let rationale = demo.get("rationale").map_or("", text);
-            let mut parts: Vec<_> = [rationale, &reasoning]
+            let reasoning = PyStr::join(&lines, "\n");
+            let rationale = demo
+                .get("rationale")
+                .and_then(Value::as_pystr)
+                .cloned()
+                .unwrap_or_default();
+            let mut parts: Vec<_> = [rationale, reasoning]
                 .into_iter()
                 .filter(|v| !v.is_empty())
                 .collect();
-            let result = format!("#### {answer}");
-            parts.push(&result);
+            parts.push(PyStr::from("#### ") + &answer);
             rendered.push(Value::object(vec![
                 ("question", at(demo, "question").clone()),
-                ("answer", Value::String(parts.join("\n"))),
+                ("answer", Value::string(PyStr::join(&parts, "\n"))),
             ]));
         }
         if !rendered.is_empty() {
@@ -709,12 +734,12 @@ pub fn template_manifest(demonstrations: &Value) -> Value {
 }
 
 // eci_fast_check_adapter.py: def prompt_for(row, benchmark, demonstrations=())
-fn render(mut template: &str, fields: &[(&str, &str)]) -> String {
-    let mut result = String::new();
+fn render(mut template: &str, fields: &[(&str, &PyStr)]) -> PyStr {
+    let mut result = PyStr::new();
     for &(name, value) in fields {
         let (left, right) = template.split_once(name).expect("template placeholder");
         result.push_str(left);
-        result.push_str(value);
+        result.append(value);
         template = right;
     }
     result.push_str(template);
@@ -722,27 +747,31 @@ fn render(mut template: &str, fields: &[(&str, &str)]) -> String {
 }
 
 // eci_fast_check_adapter.py: def prompt_for(row, benchmark, demonstrations=())
-pub fn prompt_for(row: &Value, benchmark: &str, demonstrations: &Value) -> AdapterResult<String> {
+pub fn prompt_for(
+    row: &Value,
+    benchmark: &(impl PartialEq<str> + ?Sized),
+    demonstrations: &Value,
+) -> AdapterResult<PyStr> {
     let options = choices_for(row)?;
     let question = row
         .get("question")
         .ok_or_else(|| AdapterError::new("KeyError", "'question'"))?;
-    let question = py_str(Some(question));
+    let question = py_unicode(Some(question));
     if !options.is_empty() {
         let choices = options
             .into_iter()
-            .map(|(label, value)| format!("{label}. {value}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+            .map(|(label, value)| PyStr::from(format!("{label}. ")) + value)
+            .collect::<Vec<_>>();
+        let choices = PyStr::join(&choices, "\n");
         return Ok(render(
             CHOICE,
             &[("{question}", &question), ("{choices}", &choices)],
         ));
     }
     if benchmark != "gsm8k" {
-        return Ok(SHORT.replace("{question}", &question));
+        return Ok(render(SHORT, &[("{question}", &question)]));
     }
-    let question = GSM8K.replace("{question}", &question);
+    let question = render(GSM8K, &[("{question}", &question)]);
     if !demonstrations.truthy() {
         return Ok(question);
     }
@@ -752,13 +781,13 @@ pub fn prompt_for(row: &Value, benchmark: &str, demonstrations: &Value) -> Adapt
             render(
                 DEMONSTRATION,
                 &[
-                    ("{question}", &py_str(Some(at(demo, "question")))),
-                    ("{answer}", &py_str(Some(at(demo, "answer")))),
+                    ("{question}", &py_unicode(Some(at(demo, "question")))),
+                    ("{answer}", &py_unicode(Some(at(demo, "answer")))),
                 ],
             )
         })
-        .collect::<Vec<_>>()
-        .join("\n\n");
+        .collect::<Vec<_>>();
+    let block = PyStr::join(&block, "\n\n");
     Ok(render(
         FEW_SHOT,
         &[("{demonstrations}", &block), ("{question}", &question)],
@@ -773,48 +802,54 @@ enum Rule {
 }
 
 // eci_fast_check_adapter.py: def resolve(candidate)
-fn choice_label(candidate: &str) -> Option<(char, &str)> {
-    let mut chars = candidate.chars();
-    let label = chars.next()?;
+fn choice_label(candidate: &PyStr) -> Option<(char, PyStr)> {
+    let (first, tail) = crate::json::text::split_first(candidate)?;
+    let label = char::from_u32(first)?;
     if !label.is_ascii_alphanumeric() && !matches!(label, 'İ' | 'ı' | 'ſ' | 'K') {
         return None;
     }
-    Some((label.to_uppercase().next().unwrap(), chars.as_str()))
+    Some((label.to_uppercase().next().unwrap(), tail))
 }
 
 // eci_fast_check_adapter.py: def resolve(candidate)
-fn resolve(candidate: &str, options: &[(char, &str)]) -> Option<(char, Rule)> {
+fn resolve(candidate: &PyStr, options: &[(char, &PyStr)]) -> Option<(char, Rule)> {
     let candidate = unwrap_formatting(candidate);
-    let plain = candidate.strip_suffix('.').unwrap_or(candidate);
-    let label = plain
-        .strip_prefix('(')
-        .and_then(|v| v.strip_suffix(')'))
-        .unwrap_or(plain);
-    if let Some((label, "")) = choice_label(label) {
-        if options.iter().any(|(key, _)| *key == label) {
+    let plain = candidate.slice(0, candidate.len() - usize::from(candidate.ends_with(".")));
+    let label = if plain.starts_with("(") && plain.ends_with(")") {
+        plain.slice(1, plain.len() - 1)
+    } else {
+        plain.clone()
+    };
+    if let Some((label, tail)) = choice_label(&label) {
+        if tail.is_empty() && options.iter().any(|(key, _)| *key == label) {
             return Some((label, Rule::Label));
         }
     }
-    if let Some((label, tail)) = choice_label(candidate) {
-        if let Some(tail) = tail
-            .strip_prefix(['.', ')'])
-            .filter(|v| v.starts_with(isspace))
+    if let Some((label, tail)) = choice_label(&candidate) {
+        if (tail.starts_with(".") || tail.starts_with(")"))
+            && tail
+                .codepoints()
+                .nth(1)
+                .and_then(char::from_u32)
+                .is_some_and(isspace)
         {
-            let value = unwrap_formatting(tail);
-            let folded = casefold(value);
-            let plain = folded.strip_suffix('.').unwrap_or(&folded);
+            let value = unwrap_formatting(tail.slice(1, tail.len()));
+            let folded = value.map_utf8(casefold);
+            let plain = folded.slice(0, folded.len() - usize::from(folded.ends_with(".")));
             return options
                 .iter()
                 .any(|(key, value)| {
-                    let value = casefold(value);
+                    let value = value.map_utf8(casefold);
                     *key == label && (value == folded || value == plain)
                 })
                 .then_some((label, Rule::LabelText));
         }
     }
-    for value in [candidate, plain] {
-        let folded = casefold(value);
-        let mut matches = options.iter().filter(|(_, v)| casefold(v) == folded);
+    for value in [&candidate, &plain] {
+        let folded = value.map_utf8(casefold);
+        let mut matches = options
+            .iter()
+            .filter(|(_, v)| v.map_utf8(casefold) == folded);
         if let Some(&(label, _)) = matches.next() {
             return matches.next().is_none().then_some((label, Rule::Text));
         }
@@ -823,13 +858,13 @@ fn resolve(candidate: &str, options: &[(char, &str)]) -> Option<(char, Rule)> {
 }
 
 // eci_fast_check_adapter.py: def parse_answer(content, row, benchmark)
-fn parse_choice(content: &str, options: &[(char, &str)]) -> Option<(char, &'static str)> {
-    let lines = splitlines(content);
-    let last = strip(lines.last()?);
+fn parse_choice(content: &PyStr, options: &[(char, &PyStr)]) -> Option<(char, &'static str)> {
+    let lines = content.splitlines();
+    let last = lines.last()?.strip();
     let mut explicit = None;
     for line in lines {
         if let Some(marked) = final_marker(line) {
-            let (label, rule) = resolve(marked, options)?;
+            let (label, rule) = resolve(&marked, options)?;
             if explicit.is_some_and(|(previous, _)| previous != label) {
                 return None;
             }
@@ -847,7 +882,7 @@ fn parse_choice(content: &str, options: &[(char, &str)]) -> Option<(char, &'stat
             },
         ));
     }
-    let (label, rule) = resolve(last, options)?;
+    let (label, rule) = resolve(&last, options)?;
     Some((
         label,
         match rule {
@@ -859,22 +894,25 @@ fn parse_choice(content: &str, options: &[(char, &str)]) -> Option<(char, &'stat
 }
 
 // eci_fast_check_adapter.py: def parse_answer(content, row, benchmark)
-pub fn parse_answer(content: &str, row: &Value, benchmark: &str) -> AdapterResult<(Value, Value)> {
+pub fn parse_answer(
+    content: impl Into<PyStr>,
+    row: &Value,
+    benchmark: &(impl PartialEq<str> + ?Sized),
+) -> AdapterResult<(Value, Value)> {
     let options = choices_for(row)?;
-    let content = strip(content);
+    let content = content.into().strip();
     let missing = (Value::Null, Value::Null);
     if !options.is_empty() {
-        return Ok(parse_choice(content, &options)
-            .map_or(missing, |(label, rule)| (s(&label.to_string()), s(rule))));
+        return Ok(parse_choice(&content, &options)
+            .map_or(missing, |(label, rule)| (s(label.to_string()), s(rule))));
     }
     if benchmark == "gsm8k" {
-        let (value, unit) = number_parts(content);
+        let (value, unit) = number_parts(&content);
         let reference_unit = match get(row, "answer") {
             Value::String(answer) => number_parts(answer).1,
             _ => Value::Null,
         };
-        let cents =
-            |v: &Value| matches!(v, Value::String(v) if matches!(v.as_str(),"cent"|"cents"));
+        let cents = |v: &Value| matches!(v, Value::String(v) if matches!(v.as_str(),Some("cent")|Some("cents")));
         if value == Value::Null
             || unit != reference_unit && (cents(&unit) || cents(&reference_unit))
         {
@@ -882,12 +920,13 @@ pub fn parse_answer(content: &str, row: &Value, benchmark: &str) -> AdapterResul
         }
         return Ok((value, s(numeric_final(content).expect("parsed number").1)));
     }
-    let marked = splitlines(content)
+    let marked = content
+        .splitlines()
         .last()
         .and_then(|line| answer_suffix(line, false))
         .filter(|v| !v.is_empty());
-    let value = marked.map_or(content, strip);
-    if value.is_empty() || codepoints(value).count() > 128 || codepoints(value).any(|c| c < 32) {
+    let value = marked.as_ref().map_or(content, PyStr::strip);
+    if value.is_empty() || value.len() > 128 || value.codepoints().any(|c| c < 32) {
         return Ok(missing);
     }
     Ok((
@@ -901,14 +940,23 @@ pub fn parse_answer(content: &str, row: &Value, benchmark: &str) -> AdapterResul
 }
 
 // eci_fast_check_adapter.py: def extract_answer(content, row, benchmark)
-pub fn extract_answer(content: &str, row: &Value, benchmark: &str) -> AdapterResult<Value> {
+pub fn extract_answer(
+    content: impl Into<PyStr>,
+    row: &Value,
+    benchmark: &(impl PartialEq<str> + ?Sized),
+) -> AdapterResult<Value> {
     Ok(parse_answer(content, row, benchmark)?.0)
 }
 
 // eci_fast_check_adapter.py: def prompt_size_estimate(messages)
-pub fn prompt_size_estimate(messages: &Value) -> usize {
-    16 + array(messages)
-        .iter()
-        .map(|message| text(at(message, "content")).len() + 8)
-        .sum::<usize>()
+pub fn prompt_size_estimate(messages: &Value) -> AdapterResult<usize> {
+    let mut bytes = 16;
+    for message in array(messages) {
+        let content = at(message, "content").as_pystr().expect("message text");
+        bytes += utf8_with_message(content)
+            .map_err(|(_, message)| AdapterError::new("UnicodeEncodeError", message))?
+            .len()
+            + 8;
+    }
+    Ok(bytes)
 }

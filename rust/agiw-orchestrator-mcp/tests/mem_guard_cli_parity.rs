@@ -320,7 +320,7 @@ fn prepare(root: &Path, registry: &str) {
                 ("pid", Value::integer(42 + i as i128)),
                 ("startTime", Value::string("fixture")),
                 ("comm", Value::string("job")),
-                ("label", Value::String(format!("job {i} é"))),
+                ("label", Value::string(format!("job {i} é"))),
                 ("pausedAt", Value::Float(850.0)),
                 ("resumeBy", Value::integer(deadline)),
                 ("members", Value::Array(Vec::new())),
@@ -420,8 +420,8 @@ impl Suite {
         let root = self.home.0.join("state");
         let fixture = &case.fixture;
         let request = Value::Array(vec![
-            Value::Array(case.args.iter().cloned().map(Value::String).collect()),
-            Value::String(case.columns.clone()),
+            Value::Array(case.args.iter().map(Value::string).collect()),
+            Value::string(case.columns.clone()),
             Value::Array(fixture.states.clone()),
             Value::Array(fixture.rows.clone()),
             fixture.gpu.clone(),
@@ -461,8 +461,8 @@ impl Suite {
         }
         let actual = Value::Array(vec![
             Value::integer(code.into()),
-            Value::String(String::from_utf8(out).expect("stdout")),
-            Value::String(String::from_utf8(err).expect("stderr")),
+            Value::string(String::from_utf8(out).expect("stdout")),
+            Value::string(String::from_utf8(err).expect("stderr")),
             Value::Array(TRACE.take()),
         ]);
         assert_eq!(actual, expected, "{request}, registry {}", case.registry);
@@ -883,7 +883,7 @@ fn fuzz(command: &str, rng: &mut XorShift64Star) -> Case {
             );
             c.input = format!(
                 r#"{{"tool_name":"{tool}","tool_input":{{"command":{}}}}}"#,
-                json::dumps(&Value::String(shell), json::DUMPS_COMPACT)
+                json::dumps(&Value::string(shell), json::DUMPS_COMPACT)
             )
             .into_bytes();
             if rng.below(6) == 0 {
@@ -986,7 +986,7 @@ fn fuzzed_file_configs_match_python() {
         let mut bytes = match i % 4 {
             0 => soup(&mut rng, 10).into_bytes(),
             1 => {
-                cfg.set("notifications", Value::String(soup(&mut rng, 3)));
+                cfg.set("notifications", Value::string(soup(&mut rng, 3)));
                 cfg.set("floor_gib", Value::integer(rng.below(2050) as i128 - 1));
                 json::dumps(&cfg, json::DUMPS_COMPACT).into_bytes()
             }
@@ -1030,7 +1030,7 @@ fn fuzzed_hook_shapes_and_sizes_match_python() {
             3 => ("mcp__Claude_Code_iOS_Simulator__build", Value::Null),
             _ => (
                 *rng.choice(&["Read", "Workflow", "Agent"]),
-                Value::String(soup(&mut rng, 3)),
+                Value::string(soup(&mut rng, 3)),
             ),
         };
         let payload = Value::object(vec![
@@ -1313,7 +1313,7 @@ fn live_samples_obey_the_cli_contract() {
         };
         assert_eq!(
             status.code,
-            agiw_orchestrator_mcp::mem_guard::status_exit(level)
+            agiw_orchestrator_mcp::mem_guard::status_exit(level.as_str().unwrap())
         );
         assert!(matches!(block.get("sampledAt"), Some(Value::Float(_))));
         let admit = binary(python, &["admit", "--need-gb", "0"], b"");

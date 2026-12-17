@@ -895,7 +895,12 @@ impl Probes {
             .iter()
             .any(|row| matches!(row.get("group"), Some(Value::String(s)) if s == "ios-simulator"))
         {
-            self.simulators()
+            self.simulators().map(|names| {
+                names
+                    .into_iter()
+                    .map(crate::json::PyStr::from)
+                    .collect::<Vec<_>>()
+            })
         } else {
             None
         };

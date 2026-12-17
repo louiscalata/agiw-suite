@@ -199,7 +199,7 @@ fn request(home: &Path, args: &[Value]) -> Value {
     Array(vec![
         num(response.status as usize),
         fields,
-        s(&String::from_utf8(payload).unwrap()),
+        s(String::from_utf8(payload).unwrap()),
     ])
 }
 
@@ -210,7 +210,7 @@ fn rust(home: &Path, case: &Value) -> Value {
         "init" => {
             let error =
                 validate_options(text(&args[1]), &args[2], &args[3], args[4].truthy()).unwrap_err();
-            Array(vec![s(&error.code()), s(&error.message)])
+            Array(vec![s(error.code()), s(&error.message)])
         }
         "open" => open_check_jobs(
             args[1].truthy().then_some(home.join("config").as_path()),
@@ -536,7 +536,7 @@ fn fuzz(rng: &mut XorShift64Star, cases: &mut Vec<Value>) {
         unreachable!()
     };
     frame[5] = Value::object(vec![
-        ("text", s(&soup(rng, 20))),
+        ("text", s(soup(rng, 20))),
         ("sequence", num(rng.below(100))),
     ]);
     cases.push(Array(frame));

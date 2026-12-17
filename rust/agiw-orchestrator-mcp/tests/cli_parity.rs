@@ -152,7 +152,7 @@ fn invoke(
                 stdout,
                 stderr,
             } => {
-                out.stdout = stdout;
+                out.stdout = stdout.into();
                 out.stderr = stderr;
                 V::integer(code.into())
             }
@@ -162,13 +162,13 @@ fn invoke(
                     V::Object(
                         args.values
                             .into_iter()
-                            .map(|(k, v)| (k, namespace_value(v)))
+                            .map(|(k, v)| (k.into(), namespace_value(v)))
                             .collect(),
                     )
                 } else {
                     V::Array(vec![
-                        strings(&cli::serve_args(&args, ctx.home)),
-                        strings(&cli::serve_options(&args, ctx.home)),
+                        strings(&cli::serve_args(&args, ctx.home).unwrap()),
+                        strings(&cli::serve_options(&args, ctx.home).unwrap()),
                         V::Bool(cli::needs_status_file(&args, ctx.detected)),
                     ])
                 }
@@ -185,7 +185,7 @@ fn invoke(
         .unwrap_or_else(|e| {
             V::Array(vec![
                 V::string(e.code),
-                V::String(e.message),
+                V::string(e.message),
                 V::integer(e.exit.into()),
                 e.reason.map_or(V::Null, V::string),
                 V::Bool(e.may_have_applied),
@@ -204,12 +204,12 @@ fn invoke(
             let mut other = Vec::new();
             let code = if mode == "writer" {
                 let code = __main__::main(argv, ctx, io, &mut writer, &mut other);
-                out.stdout = writer.text;
+                out.stdout = writer.text.into();
                 out.stderr = String::from_utf8(other).unwrap();
                 code
             } else {
                 let code = __main__::main(argv, ctx, io, &mut other, &mut writer);
-                out.stdout = String::from_utf8(other).unwrap();
+                out.stdout = String::from_utf8(other).unwrap().into();
                 out.stderr = writer.text;
                 code
             };
@@ -259,7 +259,7 @@ fn compare(
     let got = V::Array(vec![
         result,
         V::String(out.stdout),
-        V::String(out.stderr),
+        V::string(out.stderr),
         V::Array(io.calls.into_inner()),
         remaining(&state),
         V::Bool(state.exists()),
@@ -274,7 +274,7 @@ fn compare(
 }
 
 // agiw/cli.py: def cmd_status(args, out)
-fn snapshot(name: &str, paired: bool, age: i128) -> V {
+fn snapshot(name: impl Into<json::PyStr> + Copy, paired: bool, age: i128) -> V {
     let status = V::object(vec![
         ("schemaVersion", V::integer(1)),
         ("generatedAt", V::integer(1_700_000_000 - age)),
@@ -737,6 +737,166 @@ fn lifecycle() {
             "",
         ])));
         compare(&mut oracle, "options", &args, "mac", "", V::Null, 80);
+    }
+    oracle.finish();
+}
+
+#[test]
+// agiw/cli.py: def build_parser()
+fn surrogate_path_arguments() {
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    let (mut rng, count) = fuzz(0xc110, 64);
+    for i in 0..count + 2 {
+        let mut state =
+            agiw_orchestrator_mcp::python_str::fsdecode(oracle.home.as_os_str()) + "//./state-";
+        state.push_codepoint(match i {
+            0 => 0xdc80,
+            1 => 0xdcff,
+            _ => 0xd800 + rng.below(2048) as u32,
+        });
+        let mut file = state.clone() + "//./report-";
+        file.push_codepoint(if i == 0 {
+            0xd800
+        } else {
+            0xd800 + rng.below(2048) as u32
+        });
+        let argv = [
+            "--state-dir".into(),
+            state,
+            "serve".into(),
+            "--status-file".into(),
+            file,
+        ];
+        let request = V::Array(vec![
+            V::string("parse"),
+            V::Array(argv.iter().map(V::string).collect()),
+            V::string("mac"),
+            V::string(""),
+            V::Null,
+            V::string("80"),
+        ]);
+        let expected = oracle.ask(&request);
+        let Parsed::Namespace(ns) = cli::build_parser().parse_py_args(&argv, Some("80")) else {
+            panic!("parse")
+        };
+        let args = Args::new(ns, &context(&oracle.home, "mac", "80"));
+        assert!(!cli::needs_status_file(&args, "windows"));
+        assert_eq!(args.values["state_dir"].as_pystr(), Some(&args.state_dir));
+        let fields = V::Object(
+            args.values
+                .into_iter()
+                .map(|(key, v)| (key.into(), namespace_value(v)))
+                .collect(),
+        );
+        let actual = V::Array(vec![
+            fields,
+            V::string(""),
+            V::string(""),
+            V::Array(vec![]),
+            V::Array(vec![]),
+            V::Bool(false),
+            V::Bool(false),
+        ]);
+        let dump = |v: &V| json::dumps(v, json::DUMPS_COMPACT_SORTED);
+        assert_eq!(dump(&actual), dump(&expected), "case {i}");
+    }
+    oracle.finish();
+}
+
+#[test]
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+fn surrogate_command_arguments() {
+    use agiw_orchestrator_mcp::python_str::fsdecode;
+    use json::PyStr;
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    let home = oracle.home.clone();
+    let ctx = context(&home, "windows", "80");
+    let (mut rng, count) = fuzz(0xc111, 32);
+    for i in 0..count + 2 {
+        let mut name = PyStr::from("node-");
+        name.push_codepoint(match i {
+            0 => 0xd800,
+            1 => 0xdcff,
+            _ => 0xd800 + rng.below(2048) as u32,
+        });
+        let base = fsdecode(home.as_os_str());
+        let mut escaped = base.clone() + "/raw-";
+        escaped.push_codepoint(0xdc80 + rng.below(128) as u32);
+        let doc = V::object(vec![
+            ("peer", V::string(&name)),
+            ("pin", V::string("000001")),
+            ("expiresInSeconds", V::integer(120)),
+        ]);
+        for cmd in ["pair", "accept", "unpair", "serve", "options"] {
+            let state = if cmd == "options" {
+                escaped.clone()
+            } else {
+                base.clone() + "/state"
+            };
+            let mut argv = vec![PyStr::from("--state-dir"), state];
+            if matches!(cmd, "serve" | "options") {
+                argv.extend([PyStr::from("serve"), "--name".into(), name.clone()]);
+                if i % 2 == 0 {
+                    argv.extend([
+                        PyStr::from("--status-file"),
+                        if cmd == "options" {
+                            escaped.clone()
+                        } else {
+                            base.clone() + "/" + &name
+                        },
+                    ]);
+                } else {
+                    argv.extend([PyStr::from("--lmstudio"), name.clone()]);
+                }
+            } else {
+                argv.extend([PyStr::from(cmd), name.clone()]);
+            }
+            setup(&home, "");
+            let expected = oracle.ask(&V::Array(vec![
+                V::string(if cmd == "options" { "options" } else { "main" }),
+                strings(&argv),
+                V::string("windows"),
+                V::string(""),
+                doc.clone(),
+                V::string("80"),
+            ]));
+            setup(&home, "");
+            let Parsed::Namespace(ns) = cli::build_parser().parse_py_args(&argv, ctx.columns)
+            else {
+                panic!("parse")
+            };
+            let args = Args::new(ns, &ctx);
+            let mut io = Fixture {
+                home: &home,
+                scenario: "",
+                doc: doc.clone(),
+                calls: Default::default(),
+            };
+            let mut out = Output::default();
+            let answer = match cmd {
+                "options" => V::Array(vec![
+                    strings(&cli::serve_args(&args, &home).unwrap()),
+                    strings(&cli::serve_options(&args, &home).unwrap()),
+                    V::Bool(cli::needs_status_file(&args, "windows")),
+                ]),
+                "serve" => V::integer(cli::cmd_serve(&args, "windows", &mut io).unwrap().into()),
+                "pair" => V::integer(cli::cmd_pair(&args, &mut out, &mut io).unwrap().into()),
+                "accept" => V::integer(cli::cmd_accept(&args, &mut out, &mut io).unwrap().into()),
+                "unpair" => V::integer(cli::cmd_unpair(&args, &mut out, &mut io).unwrap().into()),
+                _ => unreachable!(),
+            };
+            let state = home.join("state");
+            let actual = V::Array(vec![
+                answer,
+                V::String(out.stdout),
+                V::string(out.stderr),
+                V::Array(io.calls.into_inner()),
+                remaining(&state),
+                V::Bool(state.exists()),
+                V::Bool(home.join("state.agiw-lock").exists()),
+            ]);
+            assert_eq!(actual, expected, "case {i} {cmd}");
+        }
     }
     oracle.finish();
 }

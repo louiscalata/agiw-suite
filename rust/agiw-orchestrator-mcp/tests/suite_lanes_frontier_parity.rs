@@ -6,7 +6,7 @@ use agiw_orchestrator_mcp::json::{self, Value};
 use agiw_orchestrator_mcp::suite_lanes_frontier as lanes;
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 use suite_oracle::{corpus, soup, Oracle, XorShift64Star};
 use Value::{Array, Bool, Float, Null, String as Text};
@@ -18,6 +18,13 @@ const MICROS: i64 = 1735689600000000;
 // suite_lanes_frontier.py: def _files(path, pattern="*")
 fn filename(p: &Path) -> Value {
     s(p.to_str().unwrap())
+}
+
+// suite_lanes_frontier.py: def _lane_ledger(config, lane_id)
+fn ledger_path(config: &Value, lane: &str) -> PathBuf {
+    PathBuf::from(
+        agiw_orchestrator_mcp::python_str::fsencode(&lanes::lane_ledger(config, lane)).unwrap(),
+    )
 }
 
 // suite_lanes_frontier.py: def _records(path)
@@ -226,7 +233,7 @@ fn prepare(base: &Path, i: usize, rng: &mut XorShift64Star, sample: &Value) -> (
         ("event", s("pre")),
     ]);
     let rows = [row.clone(), later];
-    let source = lanes::lane_ledger(&config, "gemini-neon");
+    let source = ledger_path(&config, "gemini-neon");
     let prefix = if i == 0 {
         vec![b'x'; 256 * 1024 + 34]
     } else {
@@ -241,7 +248,7 @@ fn prepare(base: &Path, i: usize, rng: &mut XorShift64Star, sample: &Value) -> (
             continue;
         }
         ledger(
-            &lanes::lane_ledger(&config, id),
+            &ledger_path(&config, id),
             &rows[..(i + idx) % 3],
             b"",
             idx as u64,
@@ -252,7 +259,7 @@ fn prepare(base: &Path, i: usize, rng: &mut XorShift64Star, sample: &Value) -> (
 
 // suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
 fn evaluate(config: &Value, sample: &Value, timestamp: &Value, row: &Value, limit: usize) -> Value {
-    let source = lanes::lane_ledger(config, "gemini-neon");
+    let source = ledger_path(config, "gemini-neon");
     let mut errors = Vec::new();
     let rows = lanes::ledger_rows(&source, Some(&mut errors));
     let (limited, delay, reset) = lanes::rate_fields(row, MICROS);
@@ -268,8 +275,8 @@ fn evaluate(config: &Value, sample: &Value, timestamp: &Value, row: &Value, limi
         },
     );
     let mut direct = vec![
-        filename(&lanes::home(config)),
-        filename(&lanes::path(config, "ledgers.gemini-neon", "fallback")),
+        s(lanes::home(config)),
+        s(lanes::path(config, "ledgers.gemini-neon", "fallback")),
         filename(&source),
         lanes::safe(sample, limit),
         lanes::stamp(lanes::iso(timestamp)),
@@ -292,15 +299,15 @@ fn evaluate(config: &Value, sample: &Value, timestamp: &Value, row: &Value, limi
         ),
         num(lanes::read_tail(&source).unwrap().len()),
         Array(lanes::records(&source)),
-        Text(lanes::event_type(row)),
+        Value::string(lanes::event_type(row)),
         Array(rows),
         Array(errors),
         Array(vec![Bool(limited), retry(delay), lanes::stamp(reset)]),
         shared,
     ];
     let mut errors = Vec::new();
-    let (cli, routes) = lanes::codex(config, MICROS, &mut errors);
-    let claude = lanes::claude(config, MICROS, &mut errors);
+    let (cli, routes) = lanes::codex(config, MICROS, &mut errors).unwrap();
+    let claude = lanes::claude(config, MICROS, &mut errors).unwrap();
     let (jev, tasks) = lanes::jev(config, MICROS, &mut errors);
     direct.extend([
         Array(vec![cli, Array(routes)]),
@@ -311,7 +318,7 @@ fn evaluate(config: &Value, sample: &Value, timestamp: &Value, row: &Value, limi
     ]);
     let frontier = match lanes::collect_frontier_lanes(NOW, config) {
         Ok(result) => Array(vec![s("ok"), collection(result)]),
-        Err((class, msg)) => Array(vec![s(class), Text(msg)]),
+        Err((class, msg)) => Array(vec![s(class), Value::string(msg)]),
     };
     let result = Array(vec![
         Array(direct),
@@ -425,7 +432,7 @@ fn metadata() {
         } else if i < samples.len() {
             s(samples[i])
         } else {
-            Text(format!(
+            Value::string(format!(
                 "{} {} {}",
                 soup(&mut rng, 15),
                 rng.choice(&samples),
@@ -447,5 +454,95 @@ fn metadata() {
         let expected = oracle.ask(&case);
         assert_eq!(actual, expected, "case {i} {case:?}");
         fs::remove_dir_all(&base).unwrap();
+    }
+}
+
+#[test]
+// suite_lanes_frontier.py: def _nisi(config, now, errors)
+fn surrogate_search_and_report_paths() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let (mut rng, count) = corpus(64);
+    let base = oracle.home.join("fixture");
+    let (mut config, _) = prepare(&base, 1, &mut rng, &Null);
+    config.set("codex_show_project_names", Bool(true));
+    for i in 0..count + 2 {
+        let code = match i {
+            0 => 0xdc80,
+            1 => 0xd800,
+            _ => 0xd800 + rng.below(2048) as u32,
+        };
+        let mut part = json::PyStr::from("missing");
+        part.push_codepoint(code);
+        let root = json::PyStr::from(base.to_str().unwrap());
+        config.set(
+            "home",
+            s(if i % 2 == 0 {
+                root.clone() + "/" + &part
+            } else {
+                root.clone()
+            }),
+        );
+        config.set("path", s(root.clone() + "/" + &part + ":" + &root + "/bin"));
+        config.set("nisi_reports", s(part.clone() + "/./reports"));
+        config.set("codex_dir", s(part.clone()));
+        config.set("claude_projects", s(part.clone()));
+        let mut ledgers = Value::object(vec![("gemini-neon", s("custom/gemini.jsonl"))]);
+        ledgers.set("mythos", s(part.clone()));
+        config.set("ledgers", ledgers);
+        let mut errors = Vec::new();
+        let direct = |reply: Result<Value, (&str, String)>| match reply {
+            Ok(value) => Array(vec![s("ok"), value]),
+            Err((code, message)) => Array(vec![s(code), s(message)]),
+        };
+        let output = Array(vec![
+            s(lanes::path(&config, "nisi_reports", "fallback")),
+            lanes::nisi(&config, MICROS, &mut errors),
+            direct(
+                lanes::codex(&config, MICROS, &mut errors)
+                    .map(|(lane, routes)| Array(vec![lane, Array(routes)])),
+            ),
+            direct(lanes::claude(&config, MICROS, &mut errors)),
+            Array(errors),
+            collection(lanes::collect_frontier_lanes(NOW, &config).unwrap()),
+            collection(lanes::collect_tool_lanes(checkout::root(), NOW, &config)),
+        ]);
+        let result = Array(vec![Array(vec![s("ok"), output]), s(""), s("")]);
+        let case = Value::object(vec![("surrogate_paths", config.clone())]);
+        assert_eq!(result, oracle.ask(&case), "case {i}");
+    }
+}
+
+#[test]
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn surrogate_project_names() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let (mut rng, count) = corpus(64);
+    let config = Value::object(vec![
+        ("home", filename(&oracle.home)),
+        ("codex_show_project_names", Bool(true)),
+    ]);
+    let case = Value::object(vec![("project_names", config.clone())]);
+    let session = oracle.home.join(".codex/sessions/demo.jsonl");
+    for i in 0..count + 2 {
+        let code = match i {
+            0 => 0xdc80,
+            1 => 0xd800,
+            _ => 0xd800 + rng.below(2048) as u32,
+        };
+        let mut project = json::PyStr::from("project");
+        project.push_codepoint(code);
+        let cwd = json::PyStr::from("path//./") + &project + "/.";
+        let row = Value::object(vec![
+            ("type", s("session_meta")),
+            ("timestamp", s("2024-12-31T23:50:00Z")),
+            ("payload", Value::object(vec![("cwd", s(cwd))])),
+        ]);
+        ledger(&session, &[row], b"", 15);
+        let mut errors = Vec::new();
+        let (lane, routes) = lanes::codex(&config, MICROS, &mut errors).unwrap();
+        assert_eq!(routes[0].get("task"), Some(&s(project)));
+        let output = Array(vec![Array(vec![lane, Array(routes)]), Array(errors)]);
+        let actual = Array(vec![Array(vec![s("ok"), output]), s(""), s("")]);
+        assert_eq!(actual, oracle.ask(&case), "case {i}");
     }
 }

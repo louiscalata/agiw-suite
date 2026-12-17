@@ -95,11 +95,11 @@ fn scalar(rng: &mut XorShift64Star) -> Value {
         1 => Bool(rng.below(2) == 0),
         2 => Value::integer(rng.below(8) as i128 - 2),
         3 => Float((rng.next_u64() as i32) as f64 / 1024.),
-        4 => Value::String("🦀".repeat(rng.below(120))),
+        4 => Value::string("🦀".repeat(rng.below(120))),
         5 => Value::Integer("9".repeat(320)),
         6 => Value::object(vec![("active", Bool(rng.below(2) == 0))]),
         7 => Array(vec![]),
-        _ => Value::String(soup(rng, 8)),
+        _ => Value::string(soup(rng, 8)),
     }
 }
 
@@ -311,7 +311,7 @@ fn status_providers() {
     };
     cases.add(
         "_parse_iso",
-        vec![Value::unicode(&stamp)],
+        vec![Value::string(&stamp)],
         parse_iso(&stamp).map(Float),
     );
     cases.inventory(Some(r#"{"data":[{"id":"\ud800"}]}"#), None, 0.);
@@ -328,7 +328,7 @@ fn status_providers() {
     ];
     for _ in 0..count {
         let now = (rng.next_u64() as i32) as f64 / 16.;
-        cases.add("_iso", vec![Float(now)], Ok(Value::String(iso(now))));
+        cases.add("_iso", vec![Float(now)], Ok(Value::string(iso(now))));
         let stamp = iso(now);
         cases.add(
             "_parse_iso",
@@ -349,7 +349,7 @@ fn status_providers() {
         );
         let raw = soup(&mut rng, 18);
         files.push((
-            Some(json::dumps(&Value::String(raw), json::DUMPS_COMPACT)),
+            Some(json::dumps(&Value::string(raw), json::DUMPS_COMPACT)),
             (rng.below(120) as f64) - 60.,
         ));
     }
@@ -436,7 +436,7 @@ fn injected_inventory() {
         };
         let state = scalar(&mut rng);
         let model = Value::object(vec![
-            ("id", Value::String(id)),
+            ("id", Value::string(id)),
             ("state", state.clone()),
             ("status", Value::object(vec![("value", state)])),
         ]);

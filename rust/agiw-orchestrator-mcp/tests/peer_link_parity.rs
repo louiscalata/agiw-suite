@@ -137,7 +137,7 @@ fn wire_and_discovery() {
         vec![
             Value::string(node),
             Value::string("mac"),
-            Value::String(name),
+            Value::string(name),
             Value::integer(46000),
             Float(0.),
         ],
@@ -201,7 +201,7 @@ fn wire_and_discovery() {
     ] {
         add(
             "bytes",
-            vec![Value::String(peer::crypto::hex(raw))],
+            vec![Value::string(peer::crypto::hex(raw))],
             peer::strict_json(raw),
         );
     }
@@ -258,12 +258,12 @@ fn wire_and_discovery() {
             "directed_broadcasts",
             addresses
                 .iter()
-                .map(|a| Value::string(&a.to_string()))
+                .map(|a| Value::string(a.to_string()))
                 .collect(),
             Ok(Array(
                 peer::directed_broadcasts(addresses)
                     .into_iter()
-                    .map(Value::String)
+                    .map(Value::string)
                     .collect(),
             )),
         );
@@ -294,7 +294,7 @@ fn wire_and_discovery() {
         add(
             "canonical",
             vec![obj.clone()],
-            Ok(Value::String(
+            Ok(Value::string(
                 String::from_utf8(peer::canonical(&obj)).expect("ASCII"),
             )),
         );
@@ -323,7 +323,7 @@ fn wire_and_discovery() {
         let raw = [0xff, 0xfe, b'"', 0, lo, hi, b'"', 0];
         add(
             "bytes",
-            vec![Value::String(peer::crypto::hex(&raw))],
+            vec![Value::string(peer::crypto::hex(&raw))],
             peer::strict_json(&raw),
         );
     }

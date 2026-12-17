@@ -15,7 +15,7 @@ mod readers;
 #[path = "peer_feed/summary.rs"]
 mod summary;
 
-use agiw_orchestrator_mcp::json::{self, Parsed, Value};
+use agiw_orchestrator_mcp::json::{self, Parsed, PyStr, Value};
 use agiw_orchestrator_mcp::peer_feed::*;
 use agiw_orchestrator_mcp::process::{run, Outcome};
 use agiw_orchestrator_mcp::urandom::mkdtemp;
@@ -57,7 +57,7 @@ fn cases() -> usize {
 }
 
 // CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
-fn surrogate(code: usize) -> String {
+fn surrogate(code: usize) -> PyStr {
     let Parsed::Value(Value::String(s)) = json::loads(&format!(r#""\u{code:04x}""#), json::LOADS)
     else {
         panic!("surrogate fixture")
@@ -71,7 +71,7 @@ fn outcome(result: FeedResult<Value>) -> Value {
         Ok(v) => vec![v, Value::Null, Value::Null],
         Err(e) => vec![
             Value::Null,
-            Value::String(e.code()),
+            Value::string(e.code()),
             Value::String(e.message),
         ],
     })

@@ -148,12 +148,12 @@ fn answer(string: bool, bytes: &[u8]) -> Value {
         assert_eq!(unique, Parsed::Value(value.clone()));
         Value::Bool(true)
     }];
-    result.push(Value::String(eci_fast_check::digest(&value)));
+    result.push(Value::string(eci_fast_check::digest(&value)));
     if let Value::String(s) = &value {
         let mut quoted = String::new();
         json::encode_basestring_ascii(s, &mut quoted);
         assert_eq!(quoted, json::dumps(&value, json::DUMPS_COMPACT));
-        result.push(Value::String(python_str::repr(s)));
+        result.push(Value::string(python_str::repr(s)));
         result.push(match python_str::fsencode_with_message(s) {
             Ok(os) => {
                 let mut hex = String::new();
@@ -161,7 +161,7 @@ fn answer(string: bool, bytes: &[u8]) -> Value {
                     write!(hex, "{byte:02x}").unwrap();
                 }
                 Value::Array(vec![
-                    Value::String(hex),
+                    Value::string(hex),
                     Value::String(python_str::fsdecode(&os)),
                 ])
             }
@@ -181,7 +181,7 @@ fn answer(string: bool, bytes: &[u8]) -> Value {
             let options = json::Dumps { sort_keys, ..style };
             for ascii in [true, false] {
                 let text = if ascii {
-                    json::dumps(&value, options)
+                    json::PyStr::from(json::dumps(&value, options))
                 } else {
                     json::dumps_unicode(&value, options)
                 };
@@ -190,14 +190,14 @@ fn answer(string: bool, bytes: &[u8]) -> Value {
                 };
                 let encoded = match json::text::utf8_with_message(&text) {
                     Ok(bytes) => {
-                        Value::String(agiw_orchestrator_mcp::sha256::hexdigest(bytes.as_bytes()))
+                        Value::string(agiw_orchestrator_mcp::sha256::hexdigest(bytes.as_bytes()))
                     }
                     Err((code, message)) => error(code, &message),
                 };
                 let len = json::text::codepoints(&text).count();
                 result.push(Value::Array(vec![
                     Value::String(text),
-                    Value::String(json::dumps(&again, json::DUMPS_COMPACT)),
+                    Value::string(json::dumps(&again, json::DUMPS_COMPACT)),
                     Value::integer(len as i128),
                     encoded,
                 ]));
@@ -305,8 +305,13 @@ fn rust_strings_match_python() {
     assert!(stdout.ends_with('\n') && !stdout.contains('\r'));
     for (literal, python) in literals.iter().zip(stdout.lines()) {
         let value = Value::string(literal);
+        let direct = Value::String(literal.into());
+        assert_eq!(value, direct);
+        assert_eq!(direct.as_str(), Some(literal.as_str()));
+        assert_eq!(direct.as_pystr().unwrap().len(), literal.chars().count());
         let object = Value::object(vec![(literal, value.clone())]);
-        assert_eq!(object.get(&json::text::from_utf8(literal)), Some(&value));
+        assert_eq!(object.get(literal), Some(&direct));
+        assert_eq!(object.get(&json::PyStr::from(literal)), Some(&value));
         let row = Value::Array(vec![value, object]);
         assert_eq!(
             json::dumps(&row, json::DUMPS_COMPACT),
@@ -314,5 +319,110 @@ fn rust_strings_match_python() {
             "seed {seed}"
         );
         assert_eq!(json::loads_with_message(python).unwrap(), row);
+    }
+}
+
+#[test]
+// CPython 3.13, Lib/json/decoder.py: def py_scanstring(s, end, strict=True, ...), Lib/os.py: def fsdecode(filename), PEP 383
+fn mixed_codepoints_match_python() {
+    use std::ffi::OsStr;
+    python_version::require_python();
+    let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x5EED_A61F, |s| s.parse().expect("seed"));
+    let count = std::env::var("AGIW_FUZZ_CASES").map_or(1500, |s| s.parse().expect("cases"));
+    let mut rng = XorShift64Star::new(seed);
+    let literal = "\u{d7ff}\u{10f7ff}\u{d7ff}\u{10f800}\u{d7ff}\u{10ffff}";
+    let pieces = [
+        literal,
+        r"\ud800",
+        r"\udfff",
+        r"\uD83D\uDE00",
+        "a",
+        r"\udc80",
+        "😀",
+        r"\u0000",
+    ];
+    let mut cases = vec![
+        literal.to_owned(),
+        format!(r"\ud800{literal}"),
+        format!(r"{literal}\udcff{literal}"),
+        format!(r"{literal}\udfff"),
+        format!(r"{literal}\uD83D\uDE00"),
+        format!(r"\ud800\ud800\udc00{literal}\udfff"),
+    ];
+    for _ in 0..count {
+        let length = 1 + rng.below(12);
+        cases.push((0..length).map(|_| *rng.choice(&pieces)).collect());
+    }
+    let mut input = String::new();
+    let mut expected = String::new();
+    let ords =
+        |s: &json::PyStr| Value::Array(s.codepoints().map(|c| Value::integer(c.into())).collect());
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    for body in cases {
+        let doc = format!(r#""{body}""#);
+        let mut raw = literal.as_bytes().to_vec();
+        raw.extend([0xff, 0xe2, 0x82, 0x61, 0xed, 0xa0, 0x80]);
+        raw.extend((0..rng.below(16)).map(|_| rng.next_u64() as u8));
+        input.push_str(&json::dumps(
+            &Value::Array(vec![Value::string(&doc), Value::string(hex(&raw))]),
+            json::DUMPS_COMPACT,
+        ));
+        input.push('\n');
+        let value = json::loads_with_message(&doc).unwrap();
+        let py = value.as_pystr().unwrap();
+        assert_eq!(
+            py.as_str().is_some(),
+            py.codepoints().all(|c| char::from_u32(c).is_some())
+        );
+        let (first, rest) = json::text::split_first(py).unwrap();
+        assert_eq!(first, py.codepoints().next().unwrap());
+        assert_eq!(
+            py,
+            &std::iter::once(first)
+                .chain(rest.codepoints())
+                .collect::<json::PyStr>()
+        );
+        let unicode = json::dumps_unicode(&value, json::DUMPS_COMPACT);
+        assert_eq!(
+            json::loads_unicode(&unicode, json::LOADS),
+            Parsed::Value(value.clone())
+        );
+        let encoded = match json::text::utf8_with_message(&unicode) {
+            Ok(s) => Value::string(hex(s.as_bytes())),
+            Err((code, message)) => error(code, &message),
+        };
+        let name = python_str::fsdecode(OsStr::from_bytes(&raw));
+        assert_eq!(name.as_str(), None);
+        assert_ne!(name, literal);
+        let bytes = python_str::fsencode(&name).unwrap();
+        let row = Value::Array(vec![
+            ords(py),
+            ords(&rest),
+            Value::String(json::text::take(py, 3)),
+            Value::integer(py.len() as i128),
+            Value::string(json::dumps(&value, json::DUMPS_COMPACT)),
+            Value::String(unicode),
+            encoded,
+            ords(&name),
+            Value::string(hex(bytes.as_bytes())),
+        ]);
+        expected.push_str(&json::dumps(&row, json::DUMPS_COMPACT));
+        expected.push('\n');
+    }
+    let actual = super::oracle_batch::run(
+        std::process::Command::new(super::oracle_batch::python())
+            .env_clear()
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                include_str!("../json_codepoints.pyfragment"),
+            ]),
+        &input,
+    );
+    assert_eq!(actual.lines().count(), count + 6);
+    assert!(actual.ends_with('\n') && !actual.contains('\r'));
+    for (i, (python, rust)) in actual.lines().zip(expected.lines()).enumerate() {
+        assert_eq!(python, rust, "case {i}, seed {seed}");
     }
 }

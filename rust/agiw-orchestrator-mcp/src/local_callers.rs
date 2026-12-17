@@ -349,7 +349,7 @@ fn identity(port: &Value, listener: Option<&[Value]>) -> Option<Identity> {
     Some(Identity {
         port,
         pid: pid.clone(),
-        executable: executable.clone(),
+        executable: executable.as_str()?.to_owned(),
     })
 }
 

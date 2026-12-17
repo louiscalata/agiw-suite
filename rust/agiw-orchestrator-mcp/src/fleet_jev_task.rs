@@ -1,6 +1,7 @@
 use crate::fleet_state::{text, FleetError};
 use crate::json::Value;
 use crate::python_str::strip;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 // fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
@@ -69,7 +70,7 @@ pub fn timeout_seconds(timeout: &Value, env: &Value) -> f64 {
             .get("AGIW_JEV_TASK_TIMEOUT")
             .and_then(text)
             .and_then(float_from_str),
-        Value::String(s) => float_from_str(s),
+        Value::String(s) => s.as_str().and_then(float_from_str),
         Value::Bool(b) => Some(f64::from(*b)),
         v => crate::mem_guard_common::number(Some(v)),
     };
@@ -108,7 +109,7 @@ pub fn child_env(workdir: Option<&str>, windows: bool, env: &Value) -> Value {
         &["TMPDIR"][..]
     } {
         if let Some(v) = dir.or_else(|| if *k == "USERPROFILE" { None } else { lookup(k) }) {
-            out.set(k, Value::string(v))
+            out.set(*k, Value::string(v))
         }
     }
     if windows {
@@ -122,7 +123,7 @@ pub fn child_env(workdir: Option<&str>, windows: bool, env: &Value) -> Value {
 }
 
 // fleet_jev_task.py: def _write_text(workdir, text)
-fn write_text(dir: &Path, value: &str) -> PathBuf {
+fn write_text(dir: &Path, value: &[u8]) -> PathBuf {
     let path = dir.join("input.txt");
     OpenOptions::new()
         .write(true)
@@ -130,7 +131,7 @@ fn write_text(dir: &Path, value: &str) -> PathBuf {
         .mode(0o600)
         .open(&path)
         .expect("create input")
-        .write_all(value.as_bytes())
+        .write_all(value)
         .expect("write input");
     path
 }
@@ -183,24 +184,27 @@ pub fn make_analyzers<'a>(
 
 impl Analyzers<'_> {
     // fleet_jev_task.py: def pre(text)
-    pub fn pre(&mut self, value: &str) -> Value {
+    pub fn pre(&mut self, value: &(impl json::text::Text + ?Sized)) -> Value {
         let id = urandom::token_hex(6);
         self.pre_id = Some(id.clone());
         self.invoke("pre", value, &id)
     }
 
     // fleet_jev_task.py: def post(text)
-    pub fn post(&mut self, value: &str) -> Value {
+    pub fn post(&mut self, value: &(impl json::text::Text + ?Sized)) -> Value {
         self.invoke("post", value, &urandom::token_hex(6))
     }
 
-    // fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None)
-    fn invoke(&mut self, phase: &str, value: &str, id: &str) -> Value {
+    // fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None), PEP 383 surrogateescape
+    fn invoke(&mut self, phase: &str, value: &(impl json::text::Text + ?Sized), id: &str) -> Value {
         let Some(bin) = &self.bin else {
             return unavailable(UNAVAILABLE, "no_analyzer");
         };
         let tmp = Workdir(urandom::mkdtemp("agiw-jev-"));
-        let path = write_text(&tmp.0, value);
+        let Ok(bytes) = crate::python_str::fsencode(value) else {
+            return unavailable("JEV_ANALYZER_ERROR", phase);
+        };
+        let path = write_text(&tmp.0, bytes.as_encoded_bytes());
         let mut args = vec![
             phase.into(),
             "--id".into(),
@@ -259,17 +263,18 @@ pub fn json_object(stdout: &str) -> Option<Value> {
 }
 
 // fleet_jev_task.py: def _ok_value(phase, value)
-fn verdict(value: &str) -> Option<String> {
-    let v = Value::String(json::text::take(strip(value), 64));
+fn verdict(value: &json::PyStr) -> Option<String> {
+    let v = Value::String(json::text::take(&value.strip(), 64));
     free_pool_lane::token(Some(&v), "_.-", 63).ok()
 }
 
 // fleet_jev_task.py: def _ok_value(phase, value)
-pub fn ok_value(phase: &str, value: &str) -> Value {
+pub fn ok_value(phase: &str, value: impl Into<json::PyStr>) -> Value {
+    let value = value.into();
     let (key, item) = if phase == "pre" {
-        ("plan", Value::string(value))
-    } else if let Some(v) = verdict(value) {
-        ("verdict", Value::String(v))
+        ("plan", Value::String(value))
+    } else if let Some(v) = verdict(&value) {
+        ("verdict", Value::string(v))
     } else {
         return unavailable(INVALID, phase);
     };
@@ -313,7 +318,7 @@ pub fn sibling_paths(path: &Path) -> Vec<PathBuf> {
     paths
 }
 
-// fleet_jev_task.py: def _sibling_verdict(text_path)
+// fleet_jev_task.py: def _sibling_verdict(text_path), PEP 383 surrogateescape
 pub fn sibling_verdict(path: &Path) -> Option<String> {
     sibling_paths(path).into_iter().find_map(|file| {
         let info = fs::metadata(&file).ok()?;
@@ -321,14 +326,15 @@ pub fn sibling_verdict(path: &Path) -> Option<String> {
             return None;
         }
         let data = fs::read(file).ok()?;
-        let Parsed::Value(row) = json::loads(&String::from_utf8_lossy(&data), json::LOADS) else {
+        let text = crate::python_str::fsdecode(std::ffi::OsStr::from_bytes(&data));
+        let Parsed::Value(row) = json::loads_unicode(&text, json::LOADS) else {
             return None;
         };
-        let s = strip(row.get("statedVerdict").and_then(text)?);
-        if s.eq_ignore_ascii_case("none") {
+        let s = row.get("statedVerdict")?.as_pystr()?.strip();
+        if s.as_str().is_some_and(|s| s.eq_ignore_ascii_case("none")) {
             return None;
         }
-        verdict(s)
+        verdict(&s)
     })
 }
 
@@ -417,7 +423,11 @@ pub fn interpret(phase: &str, code: i32, stdout: &str, stderr: &str, path: &Path
                 )
             }
             Some("ok") => {
-                if let Some(v) = lookup(field).filter(|v| !strip(v).is_empty()) {
+                if let Some(v) = row
+                    .get(field)
+                    .and_then(Value::as_pystr)
+                    .filter(|v| !v.strip().is_empty())
+                {
                     return ok_value(phase, v);
                 } else if phase == "pre" || code != 0 {
                     return invalid();

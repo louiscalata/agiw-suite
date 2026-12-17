@@ -76,7 +76,7 @@ fn markers() {
     }
     for value in raw {
         let outcome = r::parse_nisi_marker(value.as_bytes());
-        oracle.check(arr(vec![s("marker"), Value::String(value)]), outcome);
+        oracle.check(arr(vec![s("marker"), Value::string(value)]), outcome);
     }
     oracle.finish();
 }
@@ -113,7 +113,7 @@ fn ages() {
     {
         oracle.check(
             arr(vec![s("age"), s(&age.to_string())]),
-            r::format_age(age).map(Value::String),
+            r::format_age(age).map(Value::string),
         );
     }
     oracle.finish();
@@ -132,7 +132,7 @@ fn model(identifier: &str) -> Value {
 
 // online_code_repair.py: def _lms_idle_verdict(listing)
 fn verdict((result, evidence): (&str, String)) -> Value {
-    arr(vec![s(result), Value::String(evidence)])
+    arr(vec![s(result), Value::string(evidence)])
 }
 
 #[test]
@@ -542,7 +542,7 @@ fn private_evidence() {
         let subject = *rng.choice(&["marker", "recovered marker"]);
         let result = r::read_private(&handle, name.as_ref(), limit, subject).map(|(raw, meta)| {
             arr(vec![
-                Value::String(String::from_utf8(raw).expect("fixture")),
+                Value::string(String::from_utf8(raw).expect("fixture")),
                 i(meta.dev().into()),
                 i(meta.ino().into()),
                 i(meta.len().into()),

@@ -55,7 +55,7 @@ fn dimensions_match_python() {
         let verified = rng.below(2) == 1;
         let state = *rng.choice(&["running", "waiting", "admitting"]);
         let history = rng.below(2) == 1;
-        let label = s(&soup(&mut rng, 5));
+        let label = s(soup(&mut rng, 5));
         let mode = *rng.choice(&[
             "empty",
             "missing",
@@ -129,7 +129,7 @@ fn dimensions_match_python() {
     for name in ["active-1-running-True-1.0", "win-missing-missing"] {
         expected.push(Array(vec![
             s("FILENOTFOUNDERROR"),
-            s(&format!(
+            s(format!(
                 "[Errno 2] No such file or directory: 'missing/{name}'"
             )),
         ]));

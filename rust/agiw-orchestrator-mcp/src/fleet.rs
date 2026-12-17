@@ -77,7 +77,7 @@ pub fn load_token(path: &str) -> Result<Vec<u8>, &'static str> {
 
 // agiw-suite, agiw/fleet_router_client.py: def worker_url(value, allow_lan=False)
 pub fn worker_url(value: Option<&Value>, allow_lan: bool) -> Result<String, &'static str> {
-    let Some(Value::String(text)) = value else {
+    let Some(text) = value.and_then(Value::as_str) else {
         return Err(REFUSED);
     };
     if text.is_empty() {
@@ -179,7 +179,7 @@ pub fn lane_choice(
     };
     match chosen {
         Value::Null => Ok(()),
-        Value::String(text) if allowed.contains(&text.as_str()) => Ok(()),
+        Value::String(text) if text.as_str().is_some_and(|s| allowed.contains(&s)) => Ok(()),
         _ => Err(REFUSED),
     }
 }
@@ -202,15 +202,15 @@ pub fn load_workers(root: impl AsRef<Path>, path: &str) -> Result<Vec<Worker>, &
     };
     let mut workers = Vec::new();
     for (name, row) in rows {
-        if name.is_empty() || !matches!(row, Value::Object(_)) || !WORKERS.contains(&name.as_str())
-        {
+        let name = name.as_str().ok_or(REFUSED)?;
+        if name.is_empty() || !matches!(row, Value::Object(_)) || !WORKERS.contains(&name) {
             return Err(REFUSED);
         }
         let token_file = match row.get("token_file") {
             Some(Value::String(token_file)) if !token_file.is_empty() => token_file,
             _ => return Err(REFUSED),
         };
-        let token = load_token(token_file)?;
+        let token = load_token(crate::json::text::utf8(token_file)?)?;
         let url = worker_url(
             row.get("url"),
             row.get("allow_lan") == Some(&Value::Bool(true)),
@@ -231,7 +231,7 @@ pub fn load_workers(root: impl AsRef<Path>, path: &str) -> Result<Vec<Worker>, &
             &REQUEST_MODES,
         )?;
         workers.push(Worker {
-            name: name.clone(),
+            name: name.to_owned(),
             url,
             token,
         });
@@ -254,7 +254,7 @@ pub fn probe(worker: &Worker) -> Option<Evidence> {
         return None;
     }
     let url = crate::json::text::utf8(&worker.url).ok()?;
-    let parts = urlsplit(&url).expect("validated worker URL");
+    let parts = urlsplit(url).expect("validated worker URL");
     let port = parts
         .port()
         .expect("validated port")
@@ -277,7 +277,7 @@ pub fn probe(worker: &Worker) -> Option<Evidence> {
         Parsed::Value(ready @ Value::Object(_)) => ready,
         _ => return None,
     };
-    if ready.get("worker_id") != Some(&Value::String(worker.name.clone())) {
+    if ready.get("worker_id") != Some(&Value::string(worker.name.clone())) {
         return None;
     }
     let Some(Value::Bool(busy)) = ready.get("busy") else {

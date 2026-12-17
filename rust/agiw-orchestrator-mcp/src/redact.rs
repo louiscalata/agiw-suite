@@ -106,7 +106,7 @@ fn home_or_default(home: Option<&str>) -> Cow<'_, str> {
     let home = std::env::var_os("HOME")
         .or_else(|| agiw_posix_sys::passwd_home(None))
         .map(|path| fsdecode(&path));
-    let expanded = expanduser("~", home.as_deref());
+    let expanded = expanduser("~", home.as_ref().and_then(crate::json::PyStr::as_str));
     if expanded.starts_with('~') {
         panic!("RuntimeError: Could not determine home directory.");
     }

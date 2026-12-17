@@ -114,7 +114,7 @@ impl State {
                     "queued" => "The engine stopped before the job started.",
                     _ => return None,
                 };
-                Some((id.clone(), message))
+                Some((id.as_str().expect("job id").to_owned(), message))
             })
             .collect();
         for (id, message) in pending {
@@ -153,7 +153,7 @@ impl State {
     // eci_jobs.py: def _repair(self, tail)
     fn repair(&mut self, now: &Now) -> JobResult<()> {
         let mut body = self.header(now, "repair");
-        body.set("skipped_sha256", s(&sha256::hexdigest(&self.snapshot.tail)));
+        body.set("skipped_sha256", s(sha256::hexdigest(&self.snapshot.tail)));
         let (line, entry) = entry_line(&body);
         self.write(&line)?;
         self.snapshot.seq += 1;
@@ -257,11 +257,14 @@ fn sample_paths(sets: &Value) -> Result<Value, JobError> {
             let Value::String(p) = path else {
                 return Err(JobError::new("TypeError",format!("argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",crate::inference_stats::type_name(path))));
             };
-            result.push(s(&posix_path::pure(p)));
+            result.push(s(posix_path::pure_text(p)));
         }
-        if !sample_set_id(name)
+        if !name.as_str().is_some_and(sample_set_id)
             || paths.is_empty()
-            || result.iter().any(|p| !valid_path(Path::new(text(p))))
+            || result.iter().any(|value| {
+                let path = pytext(value);
+                !path.starts_with("/") || path.split('/').any(|part| part == "..")
+            })
         {
             return Err(invalid());
         }
@@ -286,9 +289,7 @@ impl Engine {
                 "mkdir: embedded null character in path",
             ));
         }
-        let directory = dir
-            .to_str()
-            .map_or_else(|| dir.to_owned(), |p| PathBuf::from(posix_path::pure(p)));
+        let directory = crate::bundle_nisi::pure_path(dir);
         let mut state = State::default();
         if let Err(error) = state.open(&directory, &options.now) {
             assert_eq!(error.code, "journal_unavailable");
@@ -428,11 +429,12 @@ impl Engine {
         let mut planned = Null;
         let mut max = Null;
         if let Ok(files) = self.samples(request) {
-            let paths: Vec<_> = array(files)
+            let planned_size = array(files)
                 .iter()
-                .map(|p| PathBuf::from(text(p)))
-                .collect();
-            match catch_exception((self.options.plan_size)(&paths, at(request, "count"))) {
+                .map(job_path)
+                .collect::<Result<Vec<_>, _>>()
+                .and_then(|paths| (self.options.plan_size)(&paths, at(request, "count")));
+            match catch_exception(planned_size) {
                 Some(n) if fast::numeric(&n, &num(1), None, false, true).is_ok() => {
                     let value = int(&n);
                     max = Value::Integer(value.add(&value).lexeme());
@@ -466,7 +468,7 @@ impl Engine {
             ("job_id", s(id)),
             ("attempt", num(attempt)),
             ("request", request.clone()),
-            ("review_sha256", s(&review_digest(id, attempt, request))),
+            ("review_sha256", s(review_digest(id, attempt, request))),
             ("refusals", Array(refusals)),
             ("effects", effects),
         ])
@@ -502,6 +504,12 @@ impl Engine {
                 "The target lane is not in the registry.",
             ));
         };
+        let base = base.as_str().ok_or_else(|| {
+            Refused::new(
+                "invalid_target",
+                "The target lane is not a loopback lane address.",
+            )
+        })?;
         if url_split::urlsplit(base)
             .and_then(|parts| parts.port())
             .ok()
@@ -519,11 +527,9 @@ impl Engine {
                 "The target lane is not a loopback lane address.",
             )
         })?;
-        if !self
-            .options
-            .policy
-            .allowed_targets
-            .contains(text(at(request, "target")))
+        if !at(request, "target")
+            .as_str()
+            .is_some_and(|target| self.options.policy.allowed_targets.contains(target))
         {
             return Err(Refused::new(
                 "target_not_allowed",
@@ -573,7 +579,7 @@ impl Engine {
     fn samples(&self, request: &Value) -> JobResult<&Value> {
         self.options
             .sample_sets
-            .get(text(at(request, "sample_set")))
+            .get(pytext(at(request, "sample_set")))
             .ok_or_else(|| Refused::new("unknown_sample_set", "The sample set is not configured."))
     }
 
@@ -587,7 +593,7 @@ impl Engine {
                 "A reviewed submission is required.",
             ));
         }
-        if at(review, "review_sha256") != &s(&review_digest(id, attempt, request)) {
+        if at(review, "review_sha256") != &s(review_digest(id, attempt, request)) {
             return Err(Refused::new(
                 "review_mismatch",
                 "The review does not match this exact request and attempt.",
@@ -712,7 +718,10 @@ impl Engine {
         let output = self.directory.join("runs").join(text(id));
         request.set("base_url", base);
         request.set("sample_files", files);
-        request.set("output_dir", s(output.to_str().unwrap()));
+        request.set(
+            "output_dir",
+            s(crate::python_str::fsdecode(output.as_os_str())),
+        );
         request.set("job_id", id.clone());
         request.set("attempt", at(job, "attempt").clone());
         Ok(request)
@@ -738,7 +747,7 @@ impl Engine {
             else {
                 return Ok(Null);
             };
-            let id = id.clone();
+            let id = id.as_str().expect("job id").to_owned();
             let job = job.clone();
             let (mut state, checked) = self.callback(state, || {
                 self.require_gate()?;
@@ -792,9 +801,8 @@ impl Engine {
                 ]));
             }
         };
-        let output = Path::new(text(at(&spec, "output_dir")));
-        let result = fs::create_dir_all(output)
-            .map_err(|e| JobError::io(e, output))
+        let result = job_path(at(&spec, "output_dir"))
+            .and_then(|output| fs::create_dir_all(&output).map_err(|e| JobError::io(e, &output)))
             .and_then(|_| self.options.runner.as_ref().unwrap()(&spec, &should_stop, &progress));
         let mut state = self.lock();
         state.progress = None;
@@ -840,16 +848,13 @@ impl Engine {
                 return ("failed", failure(message, Null));
             }
             Err(error) => {
-                let message = if error.class == "ValidationError"
-                    && reason(&s(&error.message)) == error.message
-                {
-                    &error.message
-                } else {
-                    error.class
+                let message = match (error.class, error.message.as_str()) {
+                    ("ValidationError", Some(message)) if reason(&s(message)) == message => message,
+                    _ => error.class,
                 };
                 return (
                     "failed",
-                    failure(reason(&s(&format!("Runner failed: {message}"))), Null),
+                    failure(reason(&s(format!("Runner failed: {message}"))), Null),
                 );
             }
         };

@@ -183,13 +183,24 @@ impl Policy {
                 items
                     .iter()
                     .map(|v| match v {
-                        Value::String(id) if registry_id(id) => Ok(id.clone()),
+                        Value::String(id) => id
+                            .as_str()
+                            .filter(|id| registry_id(id))
+                            .map(str::to_owned)
+                            .ok_or_else(invalid),
                         _ => Err(invalid()),
                     })
                     .collect::<Result<_, _>>()?
             }
-            Value::Object(entries) if entries.iter().all(|(k, _)| registry_id(k)) => {
-                entries.iter().map(|(k, _)| k.clone()).collect()
+            Value::Object(entries)
+                if entries
+                    .iter()
+                    .all(|(k, _)| k.as_str().is_some_and(registry_id)) =>
+            {
+                entries
+                    .iter()
+                    .map(|(k, _)| k.as_str().expect("registry id").to_owned())
+                    .collect()
             }
             Value::String(t) if t.is_empty() => BTreeSet::new(),
             Value::String(_) | Value::Object(_) => return Err(invalid()),
@@ -239,7 +250,7 @@ fn catch_exception<T>(result: Result<T, JobError>) -> Option<T> {
         Ok(value) => Some(value),
         Err(error) => match error.class {
             "KeyboardInterrupt" | "SystemExit" | "GeneratorExit" | "BaseException"
-            | "BaseExceptionGroup" => panic!("{}: {}", error.class, error.message),
+            | "BaseExceptionGroup" => panic!("{}: {error}", error.class),
             _ => None,
         },
     }
@@ -252,7 +263,7 @@ fn invalid(message: &'static str) -> Refused {
 
 // eci_jobs.py: def normalize_request(request, policy=CLOSED)
 fn allowed(value: &Value, keys: &[&str]) -> bool {
-    matches!(value, Value::Object(entries) if entries.iter().all(|(k,_)| keys.contains(&k.as_str())))
+    matches!(value, Value::Object(entries) if entries.iter().all(|(k,_)| k.as_str().is_some_and(|s| keys.contains(&s))))
 }
 
 // eci_jobs.py: def normalize_request(request, policy=CLOSED)
@@ -296,20 +307,23 @@ pub fn normalize_request(request: &Value, policy: &Policy) -> JobResult<Value> {
             "Request needs submission_id, target, model_id and sample_set as text.",
         ));
     }
-    let id = text(at(request, "submission_id"));
-    if !(8..=64).contains(&id.len())
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-    {
+    if !at(request, "submission_id").as_str().is_some_and(|id| {
+        (8..=64).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    }) {
         return Err(invalid(
             "submission_id must be 8 to 64 letters, digits, underscores or hyphens.",
         ));
     }
-    if !registry_id(text(at(request, "target"))) {
+    if !at(request, "target").as_str().is_some_and(registry_id) {
         return Err(invalid("target must be a registry lane id."));
     }
-    if !sample_set_id(text(at(request, "sample_set"))) {
+    if !at(request, "sample_set")
+        .as_str()
+        .is_some_and(sample_set_id)
+    {
         return Err(invalid("sample_set must be a configured sample set id."));
     }
     let range =
@@ -414,6 +428,13 @@ pub fn adapter_runner(
 }
 
 // eci_jobs.py: def adapter_runner(spec, should_stop, progress)
+pub(crate) fn job_path(value: &Value) -> Result<PathBuf, JobError> {
+    crate::python_str::fsencode_with_message(&posix_path::pure_text(pytext(value)))
+        .map(PathBuf::from)
+        .map_err(|(_, message)| JobError::new("UnicodeEncodeError", message))
+}
+
+// eci_jobs.py: def adapter_runner(spec, should_stop, progress)
 pub fn adapter_runner_with(
     spec: &Value,
     should_stop: &ShouldStop<'_>,
@@ -424,8 +445,8 @@ pub fn adapter_runner_with(
     }
     let files: Vec<_> = array(at(spec, "sample_files"))
         .iter()
-        .map(|p| PathBuf::from(posix_path::pure(text(p))))
-        .collect();
+        .map(job_path)
+        .collect::<Result<_, _>>()?;
     let mut options = subset(spec, "count max_tokens");
     options.set("timeout", at(spec, "request_timeout_s").clone());
     for &key in &["wall_budget_s", "disable_thinking"] {
@@ -438,7 +459,7 @@ pub fn adapter_runner_with(
         at(spec, "base_url"),
         at(spec, "model_id"),
         &files,
-        Path::new(text(at(spec, "output_dir"))),
+        &job_path(at(spec, "output_dir"))?,
         &options,
     )
     .map_err(|e| JobError::new(e.class, e.message))
@@ -469,13 +490,13 @@ pub fn utc_now() -> Civil {
 
 // eci_jobs.py: def _stamp(now)
 pub fn stamp(now: &dyn Fn() -> Civil) -> Value {
-    s(&now().iso())
+    s(now().iso())
 }
 
 // eci_jobs.py: def _reason(text)
 pub fn reason(value: &Value) -> &str {
-    match value {
-        Value::String(v)
+    match value.as_str() {
+        Some(v)
             if (1..=200).contains(&v.len())
                 && v.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b" .,:;()_/'-".contains(&b)) =>

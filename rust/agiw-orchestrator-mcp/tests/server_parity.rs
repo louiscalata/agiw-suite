@@ -225,7 +225,7 @@ fn snapshot(rng: &mut XorShift64Star, i: usize) -> Value {
         component.set("reviewerModel", s("A"));
     }
     if i % 6 == 1 {
-        component.set("reviewerModel", s(&soup(rng, 4)));
+        component.set("reviewerModel", s(soup(rng, 4)));
     }
     let mut activity = decode(
         r#"{"complete":true,"runs":[{"activity":"running"}],"current":[{"activity":"queued","livenessObservedAt":1000.125}]}"#,
@@ -374,8 +374,8 @@ fn compare_rows(actual: &Value, expected: &Value, path: &str) {
                     v,
                     expected
                         .get(key)
-                        .unwrap_or_else(|| panic!("missing at {path}.{key}")),
-                    &format!("{path}.{key}"),
+                        .unwrap_or_else(|| panic!("missing at {path}.{key:?}")),
+                    &format!("{path}.{key:?}"),
                 );
             }
         }

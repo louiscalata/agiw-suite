@@ -131,7 +131,7 @@ fn check_configured(oracle: &mut Oracle, dir: &Path) {
     for _ in 0..100 {
         let (view, ids) = e::_configured_view(name);
         if at(at(&view, "dataset"), "pending") == &Value::Bool(false) {
-            let ids = Value::Array(ids.into_iter().map(Value::String).collect());
+            let ids = Value::Array(ids.into_iter().map(Value::string).collect());
             oracle.check(
                 "_configured_view",
                 vec![s(name)],
@@ -387,7 +387,7 @@ fn dataset_views_and_public_policy() {
             ])]),
             7 => Value::Array(vec![Value::object(vec![
                 ("record_id", Value::Null),
-                ("reason", s(&"x".repeat(201))),
+                ("reason", s("x".repeat(201))),
             ])]),
             8 => Value::Array(vec![Value::object(vec![
                 ("record_id", Value::Null),
@@ -399,7 +399,7 @@ fn dataset_views_and_public_policy() {
                 if let Some(first) = batch.first_mut() {
                     first.set(
                         rng.choice(&["reason", "record_id"]),
-                        Value::String(soup(&mut rng, 10)),
+                        Value::string(soup(&mut rng, 10)),
                     );
                 }
                 Value::Array(batch)
@@ -432,4 +432,26 @@ fn dataset_views_and_public_policy() {
         ("_data_view", 3 + fixed + cases()),
         ("status", 3 + policies.len()),
     ]);
+}
+
+#[test]
+// eci_tuning.py: def status(data=None)
+fn surrogate_policy_source_and_ranking_notes() {
+    let mut oracle = Oracle::new();
+    let policy = oracle.home.join("policy.json");
+    fs::write(&policy, r#"{"schema_version":1,"routes":{"general":{"status":"PROVISIONAL","run_id":"left\ud800"}}}"#).unwrap();
+    let mut left = oracle.fixture("left");
+    left.set("run_id", parse(r#""left\ud800""#));
+    left.set("diagnostics", Value::object(vec![("status", s("FAIL"))]));
+    let mut right = left.clone();
+    right.set("run_id", parse(r#""right\udcff""#));
+    let mut data = Value::object(vec![
+        ("runs", Value::Array(vec![left.clone(), right.clone()])),
+        ("items", Value::Array(vec![])),
+    ]);
+    oracle.check("rank", vec![data.clone()], e::rank(&data));
+    right.set("comparability_class", s("pipeline_configured"));
+    data.set("runs", Value::Array(vec![left, right]));
+    check_status(&mut oracle, Some(&data), None);
+    oracle.finish(&[("rank", 1), ("status", 1)]);
 }

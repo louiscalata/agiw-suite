@@ -162,7 +162,7 @@ fn parse(s: &str) -> Value {
 
 // client_models.py: def _tail_records(path: Path, root: Path, limit: int = _MAX_TAIL) -> list[dict[str, Any]]
 fn hex(bytes: &[u8]) -> Value {
-    Value::String(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Value::string(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
 // client_models.py: def _model(value: Any) -> str | None
@@ -171,8 +171,8 @@ fn candidate(rng: &mut XorShift64Star) -> Value {
         0 => Value::Null,
         1 => Value::Bool(true),
         2 => Value::integer(123),
-        3 => Value::String(soup(rng, 4)),
-        4 => Value::String("x".repeat(159 + rng.below(3))),
+        3 => Value::string(soup(rng, 4)),
+        4 => Value::string("x".repeat(159 + rng.below(3))),
         _ => Value::string(rng.choice(&[
             "a",
             "agent.2",
@@ -194,7 +194,7 @@ fn clock(rng: &mut XorShift64Star) -> Value {
         2 => Value::Float(1_700_000_000.0 + rng.below(1000000) as f64 / 1e6),
         3 => Value::Float(f64::from_bits(rng.next_u64())),
         4 => Value::string("2024-02-29T12:35:56.123456Z"),
-        _ => Value::String(format!(
+        _ => Value::string(format!(
             "{:04}-{:02}-{:02}{}{:02}:{:02}:{:02}.{:07}{}",
             1999 + rng.below(103),
             rng.below(14),
@@ -274,8 +274,8 @@ fn models_and_timestamps_match_python() {
         Value::Float(f64::NAN),
         Value::Float(f64::INFINITY),
         Value::Integer("9".repeat(4300)),
-        Value::String("a".repeat(160)),
-        Value::String("z".repeat(161)),
+        Value::string("a".repeat(160)),
+        Value::string("z".repeat(161)),
     ];
     for bound in [
         946684800,
@@ -393,7 +393,7 @@ fn normalization_matches_python() {
             ),
             1 => payload.set("agent_id", candidate(&mut rng)),
             2 => payload.set("session_id", candidate(&mut rng)),
-            3 => payload.set("agent_type", Value::String("🚀".repeat(79 + rng.below(3)))),
+            3 => payload.set("agent_type", Value::string("🚀".repeat(79 + rng.below(3)))),
             4 => payload.set("agent_type", candidate(&mut rng)),
             _ => payload.set("hook_event_name", Value::string("SubagentStop")),
         }
@@ -417,7 +417,7 @@ fn event(what: &str, owner: &str, id: &str, second: usize) -> Value {
         ("agentId", Value::string(id)),
         (
             "observedAt",
-            Value::String(format!("2024-01-01T00:00:{second:02}Z")),
+            Value::string(format!("2024-01-01T00:00:{second:02}Z")),
         ),
         ("agentType", Value::string("review")),
     ])
@@ -724,20 +724,20 @@ fn messages_and_session_choices_match_python() {
             let body = r#"{"role":"assistant","modelID":"model"}"#;
             let setting = r#"{"id":"chosen"}"#;
             (
-                Value::String(body.to_owned() + &" ".repeat(262143 + i - body.len())),
-                Value::String(format!("{setting:width$}", width = 4095 + i)),
+                Value::string(body.to_owned() + &" ".repeat(262143 + i - body.len())),
+                Value::string(format!("{setting:width$}", width = 4095 + i)),
                 Value::integer(1700000000),
             )
         } else {
             let raw = if rng.below(5) == 0 {
                 candidate(&mut rng)
             } else {
-                Value::String(json::dumps(&message, json::DUMPS_COMPACT))
+                Value::string(json::dumps(&message, json::DUMPS_COMPACT))
             };
             let choice = Value::object(vec![("id", candidate(&mut rng))]);
             (
                 raw,
-                Value::String(json::dumps(&choice, json::DUMPS_COMPACT)),
+                Value::string(json::dumps(&choice, json::DUMPS_COMPACT)),
                 clock(&mut rng),
             )
         };
@@ -796,11 +796,11 @@ INSERT INTO message VALUES('s{i}','{{"role":"assistant","modelID":"m{i}"}}',1700
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
             let message = e.to_string();
             let (kind, _) = message.split_once(':').expect("Python exception class");
-            Value::object(vec![("raised", Value::String(kind.to_ascii_uppercase()))])
+            Value::object(vec![("raised", Value::string(kind.to_ascii_uppercase()))])
         }
         Err(e) => panic!("unexpected SQLite error: {e}"),
     };
-    cases.add("session_sql", vec![Value::String(setup)], answer);
+    cases.add("session_sql", vec![Value::string(setup)], answer);
 }
 
 #[test]
@@ -849,7 +849,7 @@ fn bounded_sql_queries_match_python() {
         let model = format!(r#"{{"id":"choice-{i}"}}"#);
         let time = 1700000000 + i % 11;
         sessions.push(Value::Array(vec![
-            Value::String(format!("s{i}")),
+            Value::string(format!("s{i}")),
             Value::string(&model),
             Value::integer(time),
         ]));
@@ -862,7 +862,7 @@ fn bounded_sql_queries_match_python() {
         let raw = format!(r#"{{"role":"assistant","modelID":"m-{i}"}}"#);
         let time = 1700000000.1234567 + i as f64;
         messages.push(Value::Array(vec![
-            Value::String(format!("s{session}")),
+            Value::string(format!("s{session}")),
             Value::string(&raw),
             Value::Float(time),
         ]));
@@ -959,7 +959,7 @@ fn paths(roots: &m::Roots) -> Value {
     Value::Object(
         roots
             .iter()
-            .map(|(k, p)| (k.clone(), Value::string(p.to_str().expect("UTF-8 path"))))
+            .map(|(k, p)| (k.into(), Value::string(p.to_str().expect("UTF-8 path"))))
             .collect(),
     )
 }

@@ -69,7 +69,7 @@ fn hashable(value: &Value) -> Outcome<()> {
 
 // telemetry_router_projection.py: def _record_host(record)
 fn is_host(value: &Value) -> bool {
-    matches!(value, Value::String(name) if matches!(name.as_str(), "mac" | "windows" | "auto"))
+    matches!(value, Value::String(name) if matches!(name.as_str(), Some("mac") | Some("windows") | Some("auto")))
 }
 
 // telemetry_router_projection.py: def _record_host(record)
@@ -81,7 +81,8 @@ pub fn record_host(record: &Value) -> Outcome<Value> {
     }
     let stage = get(checkpoint, "stage");
     hashable(stage)?;
-    if matches!(stage, Value::String(name) if MAC_STAGES.contains(&name.as_str())) {
+    if matches!(stage, Value::String(name) if name.as_str().is_some_and(|s| MAC_STAGES.contains(&s)))
+    {
         return Ok(s("mac"));
     }
     Ok(["selectedHost", "host", "requestedHost"]
@@ -119,7 +120,12 @@ pub fn apply_note(row: &mut Value, note: &Value) -> Outcome<()> {
         row.set(
             "client",
             match client {
-                Value::String(name) if matches!(name.as_str(), "codex" | "claude" | "opencode") => {
+                Value::String(name)
+                    if matches!(
+                        name.as_str(),
+                        Some("codex") | Some("claude") | Some("opencode")
+                    ) =>
+                {
                     client.clone()
                 }
                 _ => Null,
@@ -198,7 +204,7 @@ pub fn router_lanes(rows: &[Value]) -> Outcome<Value> {
 // telemetry_router_projection.py: def _router_queued(row)
 pub fn router_queued(row: &Value) -> Outcome<bool> {
     Ok(required(row, "live")?.truthy()
-        && matches!(required(row, "state")?, Value::String(state) if matches!(state.as_str(), "waiting" | "admitting")))
+        && matches!(required(row, "state")?, Value::String(state) if matches!(state.as_str(), Some("waiting") | Some("admitting"))))
 }
 
 // telemetry_router_projection.py: def _pipeline_rows(observation, now)
@@ -286,15 +292,13 @@ fn owner(marker: &Value, now: f64) -> Option<(&str, f64)> {
     if !keys_match(marker, true) {
         return None;
     }
-    let Value::String(id) = marker.get("runId")? else {
-        return None;
-    };
+    let id = marker.get("runId")?.as_str()?;
     ((1..=128).contains(&id.len())
         && id.as_bytes()[0].is_ascii_alphanumeric()
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-')))
-    .then_some((id.as_str(), started))
+    .then_some((id, started))
 }
 
 // telemetry_router_projection.py: def _marker_attribution(marker, live_ids, now)
@@ -304,13 +308,11 @@ pub fn marker_attribution<'a>(
     now: f64,
 ) -> Option<&'a str> {
     let (child, _) = owner(marker, now)?;
-    if !matches!(marker.get("operation"), Some(Value::String(op)) if matches!(op.as_str(), "draft" | "review" | "answer"))
+    if !matches!(marker.get("operation"), Some(Value::String(op)) if matches!(op.as_str(), Some("draft") | Some("review") | Some("answer")))
     {
         return None;
     }
-    let Value::String(digest) = marker.get("input_sha256")? else {
-        return None;
-    };
+    let digest = marker.get("input_sha256")?.as_str()?;
     if digest.len() != 64
         || !digest
             .bytes()
@@ -393,7 +395,7 @@ pub fn pipeline_marker(
         pipeline.set("pendingMarkerAttributedTo", s(id));
         source.set(
             "detail",
-            Value::String(format!("Nisi call in flight for live route {id}")),
+            Value::string(format!("Nisi call in flight for live route {id}")),
         );
     } else {
         pipeline.set("recoveryRequired", Bool(true));
@@ -401,7 +403,7 @@ pub fn pipeline_marker(
             || *primary == Null
             || *required(primary, "layout")? != s("legacy");
         pipeline.set("pendingMarkerForeign", Bool(foreign));
-        if !matches!(required(pipeline, "status")?, Value::String(name) if matches!(name.as_str(), "unknown" | "stale" | "installing" | "queued"))
+        if !matches!(required(pipeline, "status")?, Value::String(name) if matches!(name.as_str(), Some("unknown") | Some("stale") | Some("installing") | Some("queued")))
         {
             pipeline.set("status", s("recovery-required"));
         }
@@ -435,7 +437,7 @@ pub fn mark_live_route(pipeline: &mut Value, source: &mut Value, mode: &Value) -
     if get(mode, "state") != &s("processing")
         || !get(pipeline, "runId").truthy()
         || get(mode, "routeId") != get(pipeline, "runId")
-        || !matches!(pipeline.get("status"), Some(Value::String(name)) if matches!(name.as_str(), "recovery-required" | "unresolved"))
+        || !matches!(pipeline.get("status"), Some(Value::String(name)) if matches!(name.as_str(), Some("recovery-required") | Some("unresolved")))
     {
         return Ok(());
     }
@@ -476,6 +478,6 @@ pub fn mark_live_route(pipeline: &mut Value, source: &mut Value, mode: &Value) -
         source.set("state", s("live"));
         source.set("observationAgeSeconds", Float(0.0));
     }
-    source.set("detail", Value::String(detail));
+    source.set("detail", Value::string(detail));
     Ok(())
 }

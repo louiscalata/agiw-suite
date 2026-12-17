@@ -27,7 +27,7 @@ const VIEW_TOO_LARGE: &str =
 const CHANGED: &str = "Configured dataset changed during validation; retry.";
 
 pub type Fingerprint = (u64, u64, u64, i128, i128);
-type View = (Value, BTreeSet<String>);
+type View = (Value, BTreeSet<json::PyStr>);
 
 // eci_tuning.py: def _unknown_dataset(reason, pending=False)
 pub fn _unknown_dataset(reason: &str, pending: bool) -> Value {
@@ -198,7 +198,7 @@ fn rejected_view(data: &Value) -> Result<(Value, Value)> {
     if entries.len() > shown.len() {
         note.push_str(&format!(" Showing the first {}.", shown.len()));
     }
-    Ok((Value::Array(shown), Value::String(note)))
+    Ok((Value::Array(shown), Value::string(note)))
 }
 
 // eci_tuning.py: def _data_view(data, origin)
@@ -228,11 +228,12 @@ pub fn _data_view(data: &Value, origin: &str) -> Result<Value> {
                 && equal(required(a, "model")?, required(b, "model")?)
                 && overlap(a, b)?
             {
-                overlaps.push(format!(
-                    "{} / {}: 90% CIs overlap; no clean improvement.",
-                    py_str(required(a, "run_id")?),
-                    py_str(required(b, "run_id")?)
-                ));
+                overlaps.push(
+                    py_str(required(a, "run_id")?)
+                        + " / "
+                        + &py_str(required(b, "run_id")?)
+                        + ": 90% CIs overlap; no clean improvement.",
+                );
             }
         }
     }
@@ -259,31 +260,23 @@ pub fn _data_view(data: &Value, origin: &str) -> Result<Value> {
         ("rejected_fast_checks_note", note),
         (
             "cross_class_note",
-            Value::String(format!("{cross_class}{}", overlaps.join(" "))),
+            Value::string(json::PyStr::from(cross_class) + &json::PyStr::join(&overlaps, " ")),
         ),
     ]))
 }
 
 // eci_tuning.py: def _dataset_failure(error)
 pub fn _dataset_failure(error: &Error) -> Value {
-    let reason = match error.class {
-        "FileNotFoundError" => "Configured dataset.json was not found.",
-        "ValidationError"
-            if matches!(
-                error.message.as_str(),
-                INVALID_PATH
-                    | INVALID_FILE
-                    | INVALID_OPEN
-                    | TOO_LARGE
-                    | TOO_MANY
-                    | RUN_TOO_LARGE
-                    | VIEW_TOO_LARGE
-                    | CHANGED
-            ) =>
-        {
-            &error.message
-        }
-        class if error.is_os_error() || class.starts_with("Unicode") => {
+    let reason = match (error.class, error.message.as_str()) {
+        ("FileNotFoundError", _) => "Configured dataset.json was not found.",
+        (
+            "ValidationError",
+            Some(
+                reason @ (INVALID_PATH | INVALID_FILE | INVALID_OPEN | TOO_LARGE | TOO_MANY
+                | RUN_TOO_LARGE | VIEW_TOO_LARGE | CHANGED),
+            ),
+        ) => reason,
+        (class, _) if error.is_os_error() || class.starts_with("Unicode") => {
             "Configured dataset could not be read."
         }
         _ => "Configured dataset is invalid; check normalized dataset schema and records.",
@@ -397,13 +390,13 @@ pub fn _configured_view(configured: impl AsRef<Path>) -> View {
 // eci_tuning.py: def status(data=None)
 fn project_policy(
     path: Option<&Path>,
-    run_ids: &BTreeSet<String>,
+    run_ids: &BTreeSet<json::PyStr>,
     root: &Path,
 ) -> Result<(Value, Value)> {
     let policy = read_policy_from(path, root)?;
     let mut routes = Value::Object(Vec::new());
     for (task, route) in pairs(at(&policy, "routes")) {
-        if !matches!(task.as_str(), "general" | "reasoning" | "coding")
+        if !matches!(task.as_str(), Some("general" | "reasoning" | "coding"))
             || !matches!(route, Value::Object(_))
         {
             continue;

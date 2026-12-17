@@ -142,9 +142,9 @@ fn challenge_before_disclosure() {
             r#"{"x":"🍎"}"#,
         ]);
         let seconds = *random.choice(&[0.25, 1.0, 3.1, 12.0]);
-        let mut hello = Value::object(vec![("ns", s(&ns)), ("proof", s(server))]);
+        let mut hello = Value::object(vec![("ns", s(&ns)), ("proof", Value::string(server))]);
         match mode {
-            "nonce" => hello.set("ns", Value::String("A".repeat(32))),
+            "nonce" => hello.set("ns", Value::string("A".repeat(32))),
             "proof" => hello.set("proof", s("")),
             "nonascii" => hello.set("proof", s("é")),
             _ => (),
@@ -176,7 +176,7 @@ fn challenge_before_disclosure() {
                         == [
                             ("X-Agiw-Control-Nonce", ns.as_str()),
                             ("Content-Type", "application/json"),
-                            ("X-Agiw-Control-Proof", client.as_str())
+                            ("X-Agiw-Control-Proof", client.as_str().unwrap())
                         ]
                 );
                 assert_eq!(request.deadline, seconds);
@@ -275,7 +275,7 @@ fn framed_responses() {
         let result = control_response(wire.as_bytes(), limit).map(|(status, bytes)| {
             Array(vec![
                 Value::integer(status.into()),
-                Value::String(String::from_utf8(bytes).unwrap()),
+                Value::string(String::from_utf8(bytes).unwrap()),
             ])
         });
         tests.push((

@@ -46,7 +46,7 @@ fn escaped_newline_matches_shlex() {
         let words = shell_words(text)
             .expect("shlex")
             .into_iter()
-            .map(Value::String)
+            .map(Value::string)
             .collect();
         assert_eq!(
             json::loads(&expected, json::LOADS),

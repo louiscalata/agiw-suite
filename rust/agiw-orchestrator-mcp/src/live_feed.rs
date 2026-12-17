@@ -351,7 +351,7 @@ impl<'a> LiveFeed<'a> {
         groups.sort();
         data.set(
             "liveGroups",
-            Array(groups.into_iter().map(Value::String).collect()),
+            Array(groups.into_iter().map(Value::string).collect()),
         );
         Ok(data)
     }

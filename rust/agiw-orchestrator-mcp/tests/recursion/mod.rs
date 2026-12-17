@@ -20,7 +20,7 @@ pub fn exception(call: impl FnOnce() + Send) -> [Value; 2] {
         .unwrap();
     assert_eq!(class, "RecursionError");
     [
-        Value::String(class.to_ascii_uppercase()),
+        Value::string(class.to_ascii_uppercase()),
         Value::string(message),
     ]
 }

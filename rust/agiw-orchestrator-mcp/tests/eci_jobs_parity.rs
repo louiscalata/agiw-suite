@@ -73,7 +73,7 @@ fn refused(err: Refused) -> Value {
 
 // test_eci_jobs.py: def refused(self, code, call, *args, **kwargs)
 fn failed(err: JobError) -> Value {
-    Array(vec![s(&err.code()), s(&err.message), Null])
+    Array(vec![s(err.code()), s(&err.message), Null])
 }
 
 // test_eci_jobs.py: def request(**changes)
@@ -104,7 +104,7 @@ fn values(args: &[Value]) -> Value {
     let settings = Policy::new(&limits[0], &limits[1], &limits[2])
         .map(|p| {
             Array(vec![
-                Array(p.allowed_targets.iter().map(|id| s(id)).collect()),
+                Array(p.allowed_targets.iter().map(s).collect()),
                 Bool(p.gate_open()),
             ])
         })
@@ -125,7 +125,7 @@ fn values(args: &[Value]) -> Value {
         settings,
         normalize_request(raw, &policy()).unwrap_or_else(refused),
         s(&id),
-        s(&review_digest(&id, count(attempt), raw)),
+        s(review_digest(&id, count(attempt), raw)),
         stamp(&|| from_unix_seconds(count(attempt) as i64)),
     ])
 }
@@ -147,10 +147,10 @@ fn requests_policies_and_review_identity() {
         s("600.01"),
         s("1e6"),
         s("-1"),
-        s(&"1".repeat(32)),
-        s(&"1".repeat(33)),
+        s("1".repeat(32)),
+        s("1".repeat(33)),
         s("A bad\nreason"),
-        s(&"x".repeat(200)),
+        s("x".repeat(200)),
         Array(vec![]),
         Value::object(vec![
             ("record_id", Null),
@@ -164,7 +164,7 @@ fn requests_policies_and_review_identity() {
         let item = if i < 64 || i % 2 == 0 {
             odd[i % odd.len()].clone()
         } else {
-            s(&soup(&mut rng, 10))
+            s(soup(&mut rng, 10))
         };
         let k = *rng.choice(REQUEST_FIELDS);
         let mut facts = Value::Object(vec![]);
@@ -180,12 +180,12 @@ fn requests_policies_and_review_identity() {
             8 => raw.set("max_tokens", num(rng.below(70000))),
             9 => raw.set("request_timeout_s", num(rng.below(605))),
             10 => raw.set("sample_set", item.clone()),
-            11 => raw.set("submission_id", s(&"a".repeat(rng.below(70)))),
+            11 => raw.set("submission_id", s("a".repeat(rng.below(70)))),
             12 => raw.set(k, item.clone()),
             13 => raw.set(
                 "facts",
                 Value::object(vec![
-                    ("model_sha256", s(&"a".repeat(64))),
+                    ("model_sha256", s("a".repeat(64))),
                     ("quantization", s("Q4_K_M")),
                     ("gpu", s("sample gpu")),
                     ("memory_bytes", num(64)),
@@ -208,6 +208,14 @@ fn requests_policies_and_review_identity() {
             "values",
             Array(vec![raw, item, Array(limits), num(i + 1)]),
         ));
+    }
+    for key in ["submission_id", "target", "sample_set"] {
+        let mut raw = request();
+        let mut value = pytext(at(&raw, key)).clone();
+        value.push_codepoint(0xd800);
+        raw.set(key, s(value));
+        let limits = Array(vec![Array(vec![s(LANE)]), s("600"), s("60")]);
+        cases.push(case("values", Array(vec![raw, Null, limits, num(1)])));
     }
     compare(&cases, |_, arg| values(array(arg)));
 }
@@ -315,7 +323,7 @@ fn sequence_damage_and_crash_recovery() {
             8 => one.set("seq", Bool(true)),
             9 => one.set("kind", s("other")),
             10 => one.set("attempt", num(2)),
-            11 => one.set("job_id", s(&"a".repeat(32))),
+            11 => one.set("job_id", s("a".repeat(32))),
             12 => two.set("state", s("finished")),
             13 => two.set(
                 "detail",
@@ -352,7 +360,7 @@ fn sequence_damage_and_crash_recovery() {
 }
 
 // eci_jobs.py: def _view(job, progress=None)
-fn view_case(state: &str, progress: Value) -> Value {
+fn view_case(state: impl Into<json::PyStr>, progress: Value) -> Value {
     let mut job = apply(None, &queued()).unwrap();
     job.set("state", s(state));
     case("view", Array(vec![job, progress]))
@@ -399,13 +407,17 @@ fn progress_mappings_and_pair_sequences() {
         view_case("running", Value::Object(vec![])),
         view_case("running", num(0)),
         view_case("queued", Array(vec![Null])),
+        view_case(
+            pytext(&json::loads_with_message(r#""running\ud800""#).unwrap()),
+            Array(vec![Null]),
+        ),
     ];
     for _ in 0..n {
-        let name = s(&soup(&mut rng, 5));
+        let name = s(soup(&mut rng, 5));
         let key = rng
             .choice(&[Bool(true), Null, num(1), Value::Float(0.5), name.clone()])
             .clone();
-        let value = s(&soup(&mut rng, 5));
+        let value = s(soup(&mut rng, 5));
         cases.push(view_case(
             "running",
             Array(vec![
@@ -510,7 +522,7 @@ fn registry_and_admission() {
             2 => Value::integer(-1),
             3 => num(16384),
             4 => num(16383),
-            5 => s(&soup(&mut rng, 6)),
+            5 => s(soup(&mut rng, 6)),
             _ => num(rng.below(32000)),
         };
         if i % 3 != 0 {
@@ -521,7 +533,7 @@ fn registry_and_admission() {
             1 => target.set("base", s("http://127.0.0.1:18082")),
             2 => target.set("base", s("http://example.invalid:9988")),
             3 => target.set("base", s("http://127.0.0.1:invalid")),
-            4 => target.set("base", s(&soup(&mut rng, 4))),
+            4 => target.set("base", s(soup(&mut rng, 4))),
             _ => {}
         }
         let lanes = match i % 13 {
@@ -658,8 +670,8 @@ fn dataset_replacement_and_review_binding() {
         for facts in [
             Value::Object(vec![]),
             Value::object(vec![("model_label", s("other"))]),
-            Value::object(vec![("model_sha256", s(&"a".repeat(64)))]),
-            Value::object(vec![("model_sha256", s(&"b".repeat(64)))]),
+            Value::object(vec![("model_sha256", s("a".repeat(64)))]),
+            Value::object(vec![("model_sha256", s("b".repeat(64)))]),
         ] {
             let mut req = normalized.clone();
             req.set("facts", facts);
@@ -687,11 +699,11 @@ fn dataset_replacement_and_review_binding() {
         s("{\"a\":1,\"a\":2}"),
         s("[]"),
         s("{}"),
-        s(&fast::canonical(&initial)),
-        s(&fast::canonical(&unchanged)),
-        s(&fast::canonical(&existing)),
-        s(&fast::canonical(&many)),
-        s(&fast::canonical(&malformed)),
+        s(fast::canonical(&initial)),
+        s(fast::canonical(&unchanged)),
+        s(fast::canonical(&existing)),
+        s(fast::canonical(&many)),
+        s(fast::canonical(&malformed)),
     ] {
         cases.push(case("sink", Array(vec![document, records[0].clone()])));
     }
@@ -713,7 +725,7 @@ fn dataset_replacement_and_review_binding() {
             .all(|p| p.unwrap().path() == path));
         Array(vec![
             result,
-            fs::read_to_string(path).map_or(Null, Value::String),
+            fs::read_to_string(path).map_or(Null, Value::string),
         ])
     });
 }
@@ -755,6 +767,12 @@ fn adapter_binding_and_local_plan() {
         updated.set("facts", Value::object(vec![(key, s("fixture"))]));
         cases.push(case("adapter", Array(vec![updated, Null])));
     }
+    let mut escaped = spec.clone();
+    let mut path = pytext(at(&spec, "output_dir")).clone() + "/./sample";
+    path.push_codepoint(0xdcff);
+    escaped.set("sample_files", Array(vec![s(&path)]));
+    escaped.set("output_dir", s(path.clone() + "/result"));
+    cases.push(case("adapter", Array(vec![escaped, Null])));
     cases.push(case("adapter", Array(vec![spec, s("cancel")])));
     for files in [
         Null,
@@ -763,6 +781,8 @@ fn adapter_binding_and_local_plan() {
         Array(vec![s("relative")]),
         json::loads_with_message(r#""/\ud800""#).unwrap(),
         Array(vec![s(sample.to_str().unwrap())]),
+        Array(vec![s(path.clone())]),
+        Array(vec![s(path + "/..")]),
         Array(vec![]),
     ] {
         cases.push(case("engine", Value::object(vec![("a", files)])));
@@ -799,8 +819,13 @@ fn adapter_binding_and_local_plan() {
             Ok(Array(vec![
                 url.clone(),
                 model.clone(),
-                Array(paths.iter().map(|p| s(p.to_str().unwrap())).collect()),
-                s(out.to_str().unwrap()),
+                Array(
+                    paths
+                        .iter()
+                        .map(|p| s(agiw_orchestrator_mcp::python_str::fsdecode(p.as_os_str())))
+                        .collect(),
+                ),
+                s(agiw_orchestrator_mcp::python_str::fsdecode(out.as_os_str())),
                 options.clone(),
             ]))
         })
@@ -984,10 +1009,10 @@ fn trace(mode: &str, record: &Value) -> Value {
     push(engine.status());
     push(engine.job(&id).unwrap_or_else(refused));
     push(engine.preview(&req).unwrap_or_else(refused));
-    push(Value::String(
+    push(Value::string(
         fs::read_to_string(state.join("jobs.jsonl")).unwrap(),
     ));
-    push(fs::read_to_string(dir.0.join("dataset.json")).map_or(Null, Value::String));
+    push(fs::read_to_string(dir.0.join("dataset.json")).map_or(Null, Value::string));
     let events = fixture.events.lock().unwrap().clone();
     Array(events)
 }
@@ -1077,7 +1102,7 @@ fn queue_and_attempt_limits_and_unsafe_journals() {
         let mut events = vec![read_status(&root.0), engine.status()];
         for i in 0..if mode == "full" { 9 } else { 1 } {
             let mut req = request();
-            req.set("submission_id", s(&format!("fixture-{i}")));
+            req.set("submission_id", s(format!("fixture-{i}")));
             let preview = engine.preview(&req).unwrap();
             let id = text(at(&preview, "job_id"));
             let mut review = reviewed(&preview);
@@ -1103,6 +1128,6 @@ fn queue_and_attempt_limits_and_unsafe_journals() {
 // eci_jobs.py: def _utc_now()
 fn utc_clock_uses_aware_seconds() {
     let instant = utc_now();
-    let expected = oracle(SCRIPT, &[case("clock", s(&instant.iso()))]);
+    let expected = oracle(SCRIPT, &[case("clock", s(instant.iso()))]);
     assert_eq!(stamp(&|| instant), expected[0]);
 }

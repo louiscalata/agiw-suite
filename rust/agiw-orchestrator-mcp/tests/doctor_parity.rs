@@ -37,7 +37,7 @@ fn rows(rows: Vec<Row>) -> Value {
     Value::Array(
         rows.into_iter()
             .map(|(level, message)| {
-                Value::Array(vec![Value::string(level), Value::String(message)])
+                Value::Array(vec![Value::string(level), Value::string(message)])
             })
             .collect(),
     )
@@ -168,7 +168,7 @@ fn diagnostics() {
             rows(doctor::check_state_dir(&folder, options, acl)),
             rows(doctor::check_ports(tcp, udp, probe)),
             Value::integer(code.into()),
-            Value::Array(lines.into_iter().map(Value::String).collect()),
+            Value::Array(lines.into_iter().map(Value::string).collect()),
         ]);
         assert_eq!(actual, expected, "case {i}: {request:?}");
     }

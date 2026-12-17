@@ -116,7 +116,7 @@ fn play(root: &Path, mode: &'static str) -> Value {
         outcome(b.accept("", "000000")),
     ];
     let shown = a.invite("two").expect("notify");
-    let Some(Value::String(pin)) = shown.get("pin") else {
+    let Some(pin) = shown.get("pin").and_then(Value::as_str) else {
         panic!("PIN missing")
     };
     result.push(Array(vec![
@@ -125,7 +125,7 @@ fn play(root: &Path, mode: &'static str) -> Value {
         Bool(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())),
         Bool(
             shown.get("say")
-                == Some(&Value::String(format!(
+                == Some(&Value::string(format!(
                     "Type {pin} on two within 5 minutes."
                 ))),
         ),
@@ -190,12 +190,12 @@ fn pairing_retries_revocation_and_discovery() {
     opts.name.clone_from(&name);
     let link = PeerLink::new(opts).unwrap();
     actual.push(Array(vec![
-        Value::unicode(&link.options.name),
+        Value::string(&link.options.name),
         outcome(link.invite(&name)),
         outcome(link.accept(&name, "000000")),
         outcome(link.accept("", &name)),
     ]));
-    cases.push(Array(vec![Value::string("lookup"), Value::String(name)]));
+    cases.push(Array(vec![Value::string("lookup"), Value::string(name)]));
     let mut opts = options(&temp.0.join("discovery"), 1, &now);
     opts.transport = Arc::new(|_| panic!("no trusted peers"));
     let link = Arc::new(PeerLink::new(opts).expect("link"));
@@ -208,11 +208,11 @@ fn pairing_retries_revocation_and_discovery() {
         } else {
             *rng.choice(&[ADDRESS, "::1", "192.0.2.4", "8.8.8.8"])
         };
-        let raw = p::make_hello(&node, "windows", &format!("sample-{n}"), 46000, 0.0);
+        let raw = p::make_hello(&node, "windows", format!("sample-{n}"), 46000, 0.0);
         now.store(i as u64, Ordering::SeqCst);
         link.handle_datagram(&raw, address);
         events.push(Array(vec![
-            Value::String(String::from_utf8(raw).expect("hello")),
+            Value::string(String::from_utf8(raw).expect("hello")),
             Value::string(address),
         ]));
     }
@@ -370,7 +370,7 @@ fn raw_request_response_bytes() {
             "//agiw-peer/v2/pair/start",
             "/agiw-peer/v2/pair/finish",
         ] {
-            cases.push(Value::String(format!(
+            cases.push(Value::string(format!(
                 "{method} {path} HTTP/1.1\r\nContent-Length: 2\r\n\r\n{{}}"
             )));
         }
@@ -386,7 +386,7 @@ fn raw_request_response_bytes() {
 fn raw_method_errors() {
     let mut cases = Vec::new();
     for method in ["TRACE", "PATCH", "UNKNOWN", "A<&>'", "ÉCHO"] {
-        cases.push(Value::String(format!("{method} / HTTP/1.1\r\n\r\n")));
+        cases.push(Value::string(format!("{method} / HTTP/1.1\r\n\r\n")));
     }
     check_requests(&cases);
 }
@@ -405,7 +405,7 @@ fn raw_status_signatures() {
         (TRUSTED, "1", nonce.as_str(), "é"),
         (TRUSTED, "1700000000.125", "short", "é"),
     ] {
-        cases.push(Value::String(format!(
+        cases.push(Value::string(format!(
             "GET /agiw-peer/v2/status HTTP/1.1\r\nX-Agiw-Node: {peer}\r\nX-Agiw-Ts: {ts}\r\nX-Agiw-Nonce: {challenge}\r\nX-Agiw-Sig: {sig}\r\n\r\n"
         )));
     }
@@ -425,7 +425,7 @@ fn check_requests(cases: &[Value]) {
         &temp.0,
     );
     for (request, response) in cases.iter().zip(expected) {
-        let Value::String(data) = request else {
+        let Some(data) = request.as_str() else {
             unreachable!()
         };
         let mut raw = Vec::new();

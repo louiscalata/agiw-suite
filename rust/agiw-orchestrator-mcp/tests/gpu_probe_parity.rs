@@ -101,7 +101,7 @@ impl Cases {
         let (reading, source) = gpu::mac_gpu_with(
             |argv, timeout| {
                 calls.push(Value::Array(vec![
-                    Value::Array(argv.iter().cloned().map(Value::String).collect()),
+                    Value::Array(argv.iter().cloned().map(Value::string).collect()),
                     Value::Float(timeout.as_secs_f64()),
                 ]));
                 match status {

@@ -5,6 +5,19 @@ import suite_lanes_frontier as lanes
 
 def run(case):
     now = dt.datetime.fromtimestamp(1735689600, dt.timezone.utc)
+    if isinstance(case, dict) and "project_names" in case:
+        errors = []
+        return lanes._codex(case["project_names"], now, errors), errors
+    if isinstance(case, dict) and "surrogate_paths" in case:
+        config, errors = case["surrogate_paths"], []
+        def direct(fn):
+            try:
+                return ["ok", fn(config, now, errors)]
+            except Exception as exc:
+                return [type(exc).__name__.upper(), str(exc)]
+        return [str(lanes._path(config, "nisi_reports", "fallback")), lanes._nisi(config, now, errors),
+                direct(lanes._codex), direct(lanes._claude), errors,
+                lanes.collect_frontier_lanes(now, config), lanes.collect_tool_lanes(now, config)]
     if isinstance(case, dict):
         return lanes.collect_tool_lanes(now, case)
     config, sample, timestamp, row, limit = case

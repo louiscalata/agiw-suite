@@ -119,7 +119,7 @@ pub(crate) fn records(value: &Value) -> Outcome<&[Value]> {
 // inference_stats.py: def make_node(*, id, machine, role, label, health, ...)
 fn string(value: &Value) -> Option<&str> {
     match value {
-        Value::String(s) => Some(s),
+        Value::String(s) => s.as_str(),
         _ => None,
     }
 }
@@ -138,7 +138,7 @@ pub fn text(value: &Value, limit: usize) -> Outcome<Value> {
         Null => Ok(Null),
         Value::String(s)
             if !s.is_empty()
-                && !s.contains('\0')
+                && !s.contains("\0")
                 && crate::json::text::codepoints(s).count() <= limit =>
         {
             Ok(value.clone())
@@ -211,7 +211,8 @@ fn member(value: &Value, choices: &[&str]) -> Outcome<Value> {
 pub fn make_node(source: &Value) -> Outcome<Value> {
     if let Object(fields) = source {
         for (name, _) in fields {
-            let name = name.as_str();
+            let label = crate::python_str::fs_text(name, None);
+            let name = label.as_str();
             if !IDENTITY.contains(&name)
                 && !RATES.contains(&name)
                 && !COUNTS.contains(&name)
@@ -235,7 +236,7 @@ pub fn make_node(source: &Value) -> Outcome<Value> {
     }
     let missing: Vec<_> = IDENTITY
         .iter()
-        .filter(|name| !source.contains_key(name))
+        .filter(|name| !source.contains_key(*name))
         .map(|name| format!("'{name}'"))
         .collect();
     if let Some((last, others)) = missing.split_last() {
@@ -338,7 +339,7 @@ pub fn client_nodes(nodes: &[Value]) -> Outcome<Vec<Value>> {
                 py_str(Some(required(caller, "id")?))
             );
             extra.push(make_node(&Value::object(vec![
-                ("id", Value::String(id)),
+                ("id", Value::string(id)),
                 ("machine", required(node, "machine")?.clone()),
                 ("role", Value::string("client")),
                 ("label", label.clone()),
@@ -358,7 +359,7 @@ pub fn edges_for(nodes: &[Value]) -> Outcome<Vec<Value>> {
         by_id.insert(key(required(node, "id")?)?, node);
     }
     let models = by_id
-        .get(&Key::Text("pc:router"))
+        .get(&Key::Text(&"pc:router".into()))
         .and_then(|n| n.get("models"))
         .filter(|v| v.truthy());
     let mut edges = Vec::new();
@@ -377,7 +378,7 @@ pub fn edges_for(nodes: &[Value]) -> Outcome<Vec<Value>> {
                 ))
             })?;
             let owner = name.rsplit_once(":caller:").map_or(name, |(left, _)| left);
-            if by_id.contains_key(&Key::Text(owner)) {
+            if by_id.contains_key(&Key::Text(&owner.into())) {
                 edges.push(Value::object(vec![
                     ("from", Value::string(owner)),
                     ("to", id.clone()),

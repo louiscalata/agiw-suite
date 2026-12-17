@@ -99,7 +99,17 @@ fn iso_range_error(stamp: &str) -> Option<Error> {
 }
 
 // peer_link.py: def _parse_iso(text)
-pub fn parse_iso(stamp: &str) -> Result<f64, Error> {
+pub fn parse_iso(stamp: impl Into<json::PyStr>) -> Result<f64, Error> {
+    let stamp = stamp.into();
+    let invalid = || {
+        let expanded = json::PyStr::join(&stamp.split('Z').collect::<Vec<_>>(), "+00:00");
+        Error::value(format!(
+            "Invalid isoformat string: {}",
+            python_str::repr(&expanded)
+        ))
+    };
+    let parsed = stamp.isoformat_text().ok_or_else(invalid)?;
+    let stamp = parsed.as_ref();
     machine_state::observed_timestamp(stamp).ok_or_else(|| {
         let expanded = stamp.replace('Z', "+00:00");
         if machine_state::observed_timestamp(&format!("{expanded}+00:00")).is_some()
@@ -109,10 +119,7 @@ pub fn parse_iso(stamp: &str) -> Result<f64, Error> {
         } else if let Some(error) = iso_range_error(&expanded) {
             error
         } else {
-            Error::value(format!(
-                "Invalid isoformat string: {}",
-                python_str::repr(&expanded)
-            ))
+            invalid()
         }
     })
 }
@@ -128,7 +135,8 @@ pub fn validate_status<'a>(
     } else {
         "host"
     };
-    let (Some(stamp), Value::Array(models)) = (text(doc, "observedAt"), field(doc, "models"))
+    let (Some(stamp), Value::Array(models)) =
+        (field(doc, "observedAt").as_pystr(), field(doc, "models"))
     else {
         return Err(Error::value("status document invalid"));
     };
@@ -146,7 +154,9 @@ pub fn validate_status<'a>(
         }
     }
     for model in models {
-        if text(model, "id").is_none_or(str::is_empty)
+        if field(model, "id")
+            .as_pystr()
+            .is_none_or(json::PyStr::is_empty)
             || !matches!(
                 text(model, "loadedState"),
                 Some("loaded" | "inactive" | "unknown")
@@ -161,7 +171,7 @@ pub fn validate_status<'a>(
 // peer_link.py: def _scalar(value, kind, limit=128)
 fn string(doc: &Value, key: &str, limit: usize) -> Option<Value> {
     let s = text(doc, key)?;
-    python_str::text_isprintable(s).then(|| Value::String(json::text::take(s, limit)))
+    python_str::text_isprintable(s).then(|| Value::string(json::text::take(s, limit)))
 }
 
 // peer_link.py: def hands_off_flag(value)
@@ -177,7 +187,7 @@ pub fn hands_off_flag(value: &Value) -> Option<bool> {
 fn numeric(doc: &Value, out: &mut Value, keys: &[&str], low: f64) {
     for key in keys {
         if mem_guard_common::number_in(doc.get(key), low, f64::INFINITY).is_some() {
-            out.set(key, field(doc, key).clone());
+            out.set(*key, field(doc, key).clone());
         }
     }
 }
@@ -201,7 +211,10 @@ fn project_models(doc: &Value, out: &mut Value) {
         let mut row = Value::object(vec![
             (
                 "id",
-                Value::String(json::text::take(text(model, "id").expect("model id"), 256)),
+                Value::String(json::text::take(
+                    field(model, "id").as_pystr().expect("model id"),
+                    256,
+                )),
             ),
             ("loadedState", field(model, "loadedState").clone()),
         ]);
@@ -424,7 +437,7 @@ fn presence(host: &str, hostname: &str, now: f64, models: Option<Vec<Value>>) ->
         ),
         ("platform", Value::string(host)),
         ("edition", Value::string("peer-link")),
-        ("observedAt", Value::String(iso(now))),
+        ("observedAt", Value::string(iso(now))),
         ("observedUnix", rounded(now)),
         ("health", Value::string(health)),
         ("producer", Value::string(producer)),
@@ -525,7 +538,7 @@ pub fn lmstudio_status(
         models.push(Value::object(vec![
             (
                 "id",
-                Value::String(json::text::take(text(item, "id").expect("clean id"), 256)),
+                Value::string(json::text::take(text(item, "id").expect("clean id"), 256)),
             ),
             ("host", Value::string(host)),
             ("loadedState", Value::string(state)),

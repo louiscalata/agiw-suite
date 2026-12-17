@@ -1,4 +1,4 @@
-use crate::json::text;
+use crate::json::text::{self, PyStr, Text};
 use crate::unicode_15_1::{
     ALNUM_RANGES, DECIMAL_ZEROS, DIGIT_RANGES, PRINTABLE_RANGES, SPACE_RANGES,
 };
@@ -45,19 +45,25 @@ pub fn isprintable(c: char) -> bool {
 }
 
 // CPython 3.13, Objects/unicodeobject.c: static PyObject *unicode_isprintable_impl(PyObject *self)
-pub fn text_isprintable(value: &str) -> bool {
+pub fn text_isprintable(value: &(impl Text + ?Sized)) -> bool {
     text::codepoints(value).all(|code| char::from_u32(code).is_some_and(isprintable))
 }
 
-// CPython 3.13, Lib/os.py: def fsencode(filename)
-pub fn fsencode(text: &str) -> Result<OsString, &'static str> {
+// CPython 3.13, Lib/os.py: def fsencode(filename), PEP 383 surrogateescape
+pub fn fsencode(text: &(impl Text + ?Sized)) -> Result<OsString, &'static str> {
     fsencode_with_message(text).map_err(|(code, _)| code)
 }
 
-// CPython 3.13, Lib/os.py: def fsencode(filename)
-pub fn fsencode_with_message(text: &str) -> Result<OsString, (&'static str, String)> {
-    let mut bytes = Vec::with_capacity(text.len());
-    let mut points = text::codepoints(text).enumerate();
+// CPython 3.13, Lib/os.py: def fsencode(filename), PEP 383 surrogateescape
+pub fn fsencode_with_message(
+    text: &(impl Text + ?Sized),
+) -> Result<OsString, (&'static str, String)> {
+    let (utf8, codes) = text.parts();
+    if codes.is_empty() {
+        return Ok(OsString::from(utf8));
+    }
+    let mut bytes = Vec::with_capacity(codes.len());
+    let mut points = codes.iter().copied().enumerate();
     while let Some((start, code)) = points.next() {
         if (0xdc80..=0xdcff).contains(&code) {
             bytes.push(code as u8);
@@ -70,20 +76,20 @@ pub fn fsencode_with_message(text: &str) -> Result<OsString, (&'static str, Stri
     Ok(OsString::from_vec(bytes))
 }
 
-// CPython 3.13, Lib/os.py: def fsdecode(filename)
-pub fn fsdecode(name: &OsStr) -> String {
-    let mut s = String::new();
+// CPython 3.13, Lib/os.py: def fsdecode(filename), PEP 383 surrogateescape
+pub fn fsdecode(name: &OsStr) -> PyStr {
+    let mut s = PyStr::new();
     for chunk in name.as_bytes().utf8_chunks() {
-        s.push_str(&text::from_utf8(chunk.valid()));
+        s.push_str(chunk.valid());
         for &b in chunk.invalid() {
-            text::push(&mut s, 0xdc00 + u32::from(b));
+            s.push_codepoint(0xdc00 + u32::from(b));
         }
     }
     s
 }
 
-// CPython 3.13, Lib/os.py: def fsdecode(filename)
-pub(crate) fn fs_text(text: &str, replacement: Option<char>) -> String {
+// CPython 3.13, Lib/os.py: def fsdecode(filename), PEP 383 surrogateescape
+pub(crate) fn fs_text(text: &(impl Text + ?Sized), replacement: Option<char>) -> String {
     let mut result = String::new();
     for code in text::codepoints(text) {
         if let Some(c) = char::from_u32(code).or(replacement) {
@@ -96,12 +102,13 @@ pub(crate) fn fs_text(text: &str, replacement: Option<char>) -> String {
 }
 
 // CPython 3.13, Objects/unicodeobject.c: static PyObject *unicode_repr(PyObject *unicode)
-pub fn repr(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
+pub fn repr(text: &(impl Text + ?Sized)) -> String {
+    let quote =
+        if text::codepoints(text).any(|c| c == 39) && !text::codepoints(text).any(|c| c == 34) {
+            '"'
+        } else {
+            '\''
+        };
     let mut out = String::from(quote);
     for code in text::codepoints(text) {
         let Some(c) = char::from_u32(code) else {

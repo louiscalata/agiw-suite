@@ -1,9 +1,9 @@
 use crate::argparse::{self, ArgumentParser, Help, Kind, Type};
-use crate::eci_fast_check::values::{array, at, get, number, pairs, s, text};
+use crate::eci_fast_check::values::{array, at, get, number, pairs, pytext, s, text};
 use crate::http_client::illegal_header_value;
 use crate::inference_stats::type_name;
 use crate::json::{
-    self, Value as Json,
+    self, PyStr, Value as Json,
     Value::{Array, Bool, Float, Null},
 };
 use crate::machine_state::{json_key, Key};
@@ -43,7 +43,7 @@ const UNSORTED: json::Dumps = json::Dumps {
 #[derive(Debug, PartialEq)]
 pub struct Refused {
     pub class: &'static str,
-    pub message: String,
+    pub message: PyStr,
     pub code: &'static str,
     pub exit_code: u8,
     pub detail: Json,
@@ -69,14 +69,15 @@ impl Refused {
     }
 
     // free_pool_call.py: def __init__(self, code, exit_code, **detail)
-    fn reason(self, why: &str) -> Self {
+    fn reason(self, why: impl Into<PyStr>) -> Self {
         self.with("reason", s(why))
     }
 
     // free_pool_call.py: def main(argv=None)
-    fn input(class: &'static str, message: String) -> Self {
+    fn input(class: &'static str, message: impl Into<PyStr>) -> Self {
         let name = match class {
             "VALUEERROR" => "ValueError",
+            "TYPEERROR" => "TypeError",
             "JSONDECODEERROR" => "JSONDecodeError",
             "UNICODEDECODEERROR" => "UnicodeDecodeError",
             "UNICODEENCODEERROR" => "UnicodeEncodeError",
@@ -90,7 +91,7 @@ impl Refused {
         };
         Self {
             class,
-            message,
+            message: message.into(),
             ..Self::new("INPUT_UNAVAILABLE", EXIT_USAGE).with("error", s(name))
         }
     }
@@ -100,7 +101,7 @@ impl Refused {
         if error.kind() == io::ErrorKind::InvalidInput
             && path.as_os_str().as_encoded_bytes().contains(&0)
         {
-            return Self::input("VALUEERROR", "embedded null byte".into());
+            return Self::input("VALUEERROR", "embedded null byte");
         }
         let e = os_error(&error, Some(filename(path)), None);
         Self::input(e.code(), e.text())
@@ -108,11 +109,8 @@ impl Refused {
 }
 
 // free_pool_call.py: def gate(names, text, meta)
-fn field<'a>(v: &'a Json, k: &str) -> &'a str {
-    match get(v, k) {
-        Json::String(t) => t,
-        _ => "",
-    }
+fn field(v: &Json, k: &str) -> PyStr {
+    get(v, k).as_pystr().cloned().unwrap_or_default()
 }
 
 // free_pool_call.py: def _credit_error(status, body)
@@ -136,19 +134,44 @@ fn items(v: &Json) -> &[Json] {
 // free_pool_call.py: def load_machine(cfg, path=None)
 fn float(v: &Json) -> f64 {
     match v {
-        Json::String(t) => float_from_str(t).expect("ValueError"),
         Bool(b) => f64::from(*b),
         _ => number(v).expect("OverflowError"),
+    }
+}
+
+// free_pool_call.py: def load_machine(cfg, path=None)
+fn parsed_float(v: &Json) -> Outcome<f64> {
+    match v {
+        Json::String(t) => t.as_str().and_then(float_from_str).ok_or_else(|| {
+            Refused::input(
+                "VALUEERROR",
+                format!("could not convert string to float: {}", repr(t)),
+            )
+        }),
+        _ => Ok(float(v)),
     }
 }
 
 // free_pool_call.py: def request_caps(cfg, key)
 fn integer(v: &Json) -> i128 {
     match v {
-        Json::Integer(t) | Json::String(t) => int_from_str(t).expect("ValueError"),
+        Json::Integer(t) => int_from_str(t).expect("ValueError"),
         Bool(b) => i128::from(*b),
         Float(x) if x.is_finite() => *x as i128,
         _ => panic!("TypeError"),
+    }
+}
+
+// free_pool_call.py: def request_caps(cfg, key)
+fn parsed_integer(v: &Json) -> Outcome<i128> {
+    match v {
+        Json::String(t) => t.as_str().and_then(int_from_str).ok_or_else(|| {
+            Refused::input(
+                "VALUEERROR",
+                format!("invalid literal for int() with base 10: {}", repr(t)),
+            )
+        }),
+        _ => Ok(integer(v)),
     }
 }
 
@@ -198,46 +221,61 @@ fn extended_secret(t: &str) -> bool {
 }
 
 // free_pool_call.py: def _contains_secret(text)
-fn scan(t: &str, logs: bool) -> Option<TextRefusal> {
-    if extended_secret(t) {
-        return Some(TextRefusal::SecretValue);
-    }
-    let mut masked = std::borrow::Cow::Borrowed(t);
-    for prefix in ["ghp_", "gho_", "ghs_", "github_pat_"] {
-        if masked.contains(prefix) {
-            masked = std::borrow::Cow::Owned(masked.replace(prefix, &format!("G{}", &prefix[1..])));
+fn scan(t: &PyStr, logs: bool) -> Option<TextRefusal> {
+    let mut extended = false;
+    let masked = t.map_utf8(|run| {
+        extended |= extended_secret(run);
+        let mut masked = run.to_owned();
+        for prefix in ["ghp_", "gho_", "ghs_", "github_pat_"] {
+            if masked.contains(prefix) {
+                masked = masked.replace(prefix, &format!("G{}", &prefix[1..]));
+            }
         }
-    }
-    if logs {
-        secret_scan::check_text(&masked)
+        masked
+    });
+    if extended {
+        Some(TextRefusal::SecretValue)
+    } else if logs {
+        secret_scan::check_text(masked)
     } else {
         secret_scan::contains_secret(&masked).then_some(TextRefusal::SecretValue)
     }
 }
 
 // free_pool_call.py: def _contains_secret(text)
-pub fn contains_secret(t: &str) -> bool {
-    scan(t, false).is_some()
+pub fn contains_secret(t: impl Into<PyStr>) -> bool {
+    scan(&t.into(), false).is_some()
 }
 
 pub use crate::secret_scan::is_log_line;
 
 // free_pool_call.py: def check_name(name)
-pub fn check_name(name: &str) -> Outcome<()> {
-    let base = name.rsplit(['/', '\\']).next().unwrap().to_lowercase();
-    let base = base.trim_end_matches([' ', '.']);
+pub fn check_name(name: impl Into<PyStr>) -> Outcome<()> {
+    let name = name.into();
+    let mut chars = name
+        .codepoints()
+        .rev()
+        .skip_while(|code| matches!(code, 32 | 46))
+        .take_while(|code| !matches!(code, 47 | 92))
+        .collect::<Vec<_>>();
+    chars.reverse();
+    let base = chars.into_iter().collect::<PyStr>().to_lowercase();
     if base.is_empty() {
         return Ok(());
     }
-    if !matches!(base, ".env.example" | ".env.sample" | ".env.template")
-        && (matches!(base, ".env" | ".netrc" | ".npmrc" | ".pypirc" | "auth.json")
-            || base.contains(".keychain")
-            || [".env.", "id_rsa", "id_ed25519", "credentials", "secrets"]
-                .iter()
-                .any(|p| base.starts_with(p))
-            || [".pem", ".key", ".p12", ".pfx", ".token"]
-                .iter()
-                .any(|p| base.ends_with(p)))
+    if !matches!(
+        base.as_str(),
+        Some(".env.example" | ".env.sample" | ".env.template")
+    ) && (matches!(
+        base.as_str(),
+        Some(".env" | ".netrc" | ".npmrc" | ".pypirc" | "auth.json")
+    ) || base.contains(".keychain")
+        || [".env.", "id_rsa", "id_ed25519", "credentials", "secrets"]
+            .iter()
+            .any(|p| base.starts_with(p))
+        || [".pem", ".key", ".p12", ".pfx", ".token"]
+            .iter()
+            .any(|p| base.ends_with(p)))
     {
         return Err(Refused::new("SECRET_FILE_REFUSED", EXIT_GATE));
     }
@@ -255,8 +293,8 @@ pub fn check_name(name: &str) -> Outcome<()> {
 
 // free_pool_call.py: def check_text(text)
 fn share_url(t: &str) -> bool {
-    let folded: String = json::text::codepoints(t)
-        .map(|code| char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER))
+    let folded: String = t
+        .chars()
         .map(|c| match c {
             'İ' | 'ı' => 'i',
             'ſ' => 's',
@@ -297,17 +335,28 @@ fn share_url(t: &str) -> bool {
 }
 
 // free_pool_call.py: def check_text(text)
-pub fn check_text(t: &str) -> Outcome<()> {
-    if strip(t).is_empty() {
+pub fn check_text(t: impl Into<PyStr>) -> Outcome<()> {
+    let t = t.into();
+    if t.strip().is_empty() {
         return Err(Refused::new("EMPTY_REFUSED", EXIT_GATE));
     }
-    if json::text::codepoints(t).nth(400_000).is_some() {
+    if t.codepoints().nth(400_000).is_some() {
         return Err(Refused::new("SIZE_REFUSED", EXIT_GATE));
     }
-    if share_url(t) {
+    let (scalar, points) = json::text::Text::parts(&t);
+    if share_url(scalar)
+        || points.split(|&c| char::from_u32(c).is_none()).any(|run| {
+            share_url(
+                &run.iter()
+                    .copied()
+                    .filter_map(char::from_u32)
+                    .collect::<String>(),
+            )
+        })
+    {
         return Err(Refused::new("SOURCE_REFUSED", EXIT_GATE).reason(SOURCE_REASON));
     }
-    match scan(t, true) {
+    match scan(&t, true) {
         Some(TextRefusal::SecretValue) => Err(Refused::new("SECRET_VALUE_REFUSED", EXIT_GATE)),
         Some(TextRefusal::RawLog) => Err(Refused::new("RAW_LOG_REFUSED", EXIT_GATE)),
         None => Ok(()),
@@ -333,24 +382,24 @@ pub fn canon_project(name: &str) -> Option<&'static str> {
 }
 
 // free_pool_call.py: def gate(names, text, meta)
-pub fn gate(names: &[&str], prompt: Option<&str>, meta: &Json) -> Outcome<()> {
+pub fn gate<T: Into<PyStr> + Copy>(names: &[T], prompt: Option<T>, meta: &Json) -> Outcome<()> {
     if matches!(
-        strip(field(meta, "source")).to_lowercase().as_str(),
-        "linear" | "notion" | "granola"
+        field(meta, "source").strip().to_lowercase().as_str(),
+        Some("linear" | "notion" | "granola")
     ) {
         return Err(Refused::new("SOURCE_REFUSED", EXIT_GATE).reason(SOURCE_REASON));
     }
     if get(meta, "security").truthy()
         || matches!(
             field(meta, "kind").to_lowercase().as_str(),
-            "security" | "security_review" | "pentest" | "vulnerability"
+            Some("security" | "security_review" | "pentest" | "vulnerability")
         )
     {
         return Err(Refused::new("SECURITY_REFUSED", EXIT_GATE)
             .reason("security work stays off the free pool"));
     }
     for name in names {
-        check_name(name)?;
+        check_name(*name)?;
     }
     if let Some(t) = prompt {
         check_text(t)?;
@@ -371,7 +420,10 @@ pub fn content_gate(path: &str, t: &str, meta: &Json) -> (bool, Json) {
             ("precheck", s("pass")),
             (
                 "project",
-                canon_project(field(meta, "project")).map_or(Null, s),
+                get(meta, "project")
+                    .as_str()
+                    .and_then(canon_project)
+                    .map_or(Null, s),
             ),
         ]),
     )
@@ -408,20 +460,20 @@ pub fn load_routing(path: &Path) -> Outcome<Json> {
     let models = at(&cfg, "models");
     let groups = at(&cfg, "groups");
     for (key, entry) in pairs(models) {
-        let group = text(at(entry, "group"));
+        let group = pytext(at(entry, "group"));
         if !groups.contains_key(group) {
             return Err(Refused::input(
                 "VALUEERROR",
-                format!("model {key} names unknown group {group}"),
+                PyStr::from("model ") + key + " names unknown group " + group,
             ));
         }
     }
     for (kind, order) in pairs(at(&cfg, "routes")) {
-        for key in array(order).iter().map(text) {
+        for key in array(order).iter().map(pytext) {
             if !models.contains_key(key) {
                 return Err(Refused::input(
                     "VALUEERROR",
-                    format!("route {kind} names unknown model {key}"),
+                    PyStr::from("route ") + kind + " names unknown model " + key,
                 ));
             }
         }
@@ -430,11 +482,20 @@ pub fn load_routing(path: &Path) -> Outcome<Json> {
 }
 
 // free_pool_call.py: def _local_path(value)
-pub fn local_path(value: &str, here: &str, home: &str) -> String {
-    posix_path::pure(&posix_path::posix_join(
-        here,
-        &posix_path::expanduser(value, Some(home)),
-    ))
+pub fn local_path(value: impl Into<PyStr>, here: &str, home: &str) -> PyStr {
+    let mut value = value.into();
+    if value.starts_with("~") {
+        let first = value.split('/').next().expect("path component");
+        if let Some(head) = first.as_str() {
+            let expanded = posix_path::expanduser(head, Some(home));
+            value = PyStr::from(expanded) + &value.slice(first.len(), value.len());
+        }
+    }
+    if !value.starts_with("/") && !here.is_empty() {
+        let separator = if here.ends_with('/') { "" } else { "/" };
+        value = PyStr::from(here) + separator + &value;
+    }
+    posix_path::pure_text(&value)
 }
 
 // free_pool_call.py: def load_machine(cfg, path=None)
@@ -447,24 +508,27 @@ pub fn load_machine(cfg: &Json, path: &Path, here: &str, home: &str) -> Outcome<
         .cloned()
         .unwrap_or_else(|| s("unknown"));
     let share = get(fleet, "split")
-        .get(text(&mid))
+        .get(pytext(&mid))
         .or_else(|| fleet.get("default_share"))
-        .map_or(0.15, float);
+        .map_or(Ok(0.15), parsed_float)?;
     machine.set("machine_id", mid);
     machine.set("share", Float(share));
     for (k, default) in [
         ("receipts_dir", "receipts"),
         ("disabled_file", "free-pool-disabled.json"),
     ] {
-        let value = machine.get(k).filter(|v| v.truthy()).map_or(default, text);
-        machine.set(k, Json::String(local_path(value, here, home)));
+        let value = machine
+            .get(k)
+            .filter(|v| v.truthy())
+            .map_or_else(|| PyStr::from(default), |v| pytext(v).clone());
+        machine.set(k, Json::string(local_path(value, here, home)));
     }
     machine.set(
         "extra_ledgers",
         Array(
             items(get(&machine, "extra_ledgers"))
                 .iter()
-                .map(|p| Json::String(local_path(text(p), here, home)))
+                .map(|p| Json::string(local_path(pytext(p), here, home)))
                 .collect(),
         ),
     );
@@ -472,54 +536,59 @@ pub fn load_machine(cfg: &Json, path: &Path, here: &str, home: &str) -> Outcome<
 }
 
 // free_pool_call.py: def model_base(model_id)
-fn date_suffix(mid: &str) -> Option<usize> {
-    let mut chars = mid.char_indices().rev();
-    let mut start = 0;
-    for expected in "00-00-0000-".chars() {
-        let (pos, c) = chars.next()?;
+fn date_suffix(mid: &PyStr) -> Option<usize> {
+    let mut chars = mid.codepoints().rev();
+    let suffix = "00-00-0000-";
+    for expected in suffix.chars() {
+        let c = char::from_u32(chars.next()?)?;
         if (expected == '-' && c != '-') || (expected == '0' && decimal_value(c).is_none()) {
             return None;
         }
-        start = pos;
     }
-    Some(start)
+    Some(mid.len() - suffix.len())
 }
 
 // free_pool_call.py: def model_base(model_id)
-pub fn model_base(model: &str) -> String {
-    let mid = strip(model).to_lowercase();
-    mid[..date_suffix(&mid).unwrap_or(mid.len())].into()
+pub fn model_base(model: impl Into<PyStr>) -> PyStr {
+    let mid = model.into().strip().to_lowercase();
+    match date_suffix(&mid) {
+        Some(end) => mid.slice(0, end),
+        None => mid,
+    }
 }
 
 // free_pool_call.py: def hard_block_reason(cfg, model_id)
-pub fn hard_block_reason(cfg: &Json, model: &str) -> Option<String> {
-    let mid = strip(model).to_lowercase();
+pub fn hard_block_reason(cfg: &Json, model: impl Into<PyStr>) -> Option<PyStr> {
+    let mid = model.into().strip().to_lowercase();
     let blocks = get(cfg, "hard_blocks");
     if items(get(blocks, "substrings"))
         .iter()
-        .any(|p| mid.contains(text(p)))
+        .any(|p| mid.contains(pytext(p)))
         || items(get(blocks, "prefixes"))
             .iter()
-            .any(|p| mid.starts_with(text(p)))
+            .map(pytext)
+            .any(|p| mid.codepoints().take(p.len()).eq(p.codepoints()))
     {
-        let reason = blocks.get("reason").map_or("billed", text);
-        return Some(format!("{mid} is hard-blocked ({reason})"));
+        let reason = blocks
+            .get("reason")
+            .map_or_else(|| PyStr::from("billed"), |v| pytext(v).clone());
+        return Some(mid + " is hard-blocked (" + &reason + ")");
     }
     None
 }
 
 // free_pool_call.py: def _served_ok(entry, served)
-fn listed(entry: &Json, mid: &str) -> bool {
+fn listed(entry: &Json, mid: &PyStr) -> bool {
     entry.get("listed_id") == Some(&s(mid))
         || items(get(entry, "listed_snapshots")).contains(&s(mid))
 }
 
 // free_pool_call.py: def resolve_model(cfg, requested)
-pub fn resolve_model(cfg: &Json, requested: &str) -> Outcome<String> {
-    let mid = strip(requested).to_lowercase();
+pub fn resolve_model(cfg: &Json, requested: impl Into<PyStr>) -> Outcome<PyStr> {
+    let mid = requested.into().strip().to_lowercase();
     let refused = || Refused::new("MODEL_REFUSED", EXIT_MODEL);
     if let Some(reason) = hard_block_reason(cfg, &mid) {
-        return Err(refused().reason(&reason));
+        return Err(refused().reason(reason));
     }
     let models = at(cfg, "models");
     let mut key = if models.contains_key(&mid) {
@@ -532,19 +601,19 @@ pub fn resolve_model(cfg: &Json, requested: &str) -> Outcome<String> {
             .iter()
             .find(|(_, m)| m.get("listed_id") == Some(&s(&mid)))
         else {
-            return Err(refused().reason(&format!("{mid} is not on the complimentary-token list")));
+            return Err(refused().reason(mid + " is not on the complimentary-token list"));
         };
         key = k.clone();
     }
     if date_suffix(&mid).is_some() && !listed(at(models, &key), &mid) {
-        return Err(refused().reason(&format!("{mid} is not the listed snapshot of {key}")));
+        return Err(refused().reason(mid + " is not the listed snapshot of " + &key));
     }
     Ok(key)
 }
 
 // free_pool_call.py: def classify_group(cfg, model_id)
-pub fn classify_group(cfg: &Json, model: &str) -> String {
-    let mid = strip(model).to_lowercase();
+pub fn classify_group(cfg: &Json, model: impl Into<PyStr>) -> PyStr {
+    let mid = model.into().strip().to_lowercase();
     let models = at(cfg, "models");
     models
         .get(&mid)
@@ -555,34 +624,37 @@ pub fn classify_group(cfg: &Json, model: &str) -> String {
                 .find(|(_, v)| listed(v, &mid))
                 .map(|(_, v)| v)
         })
-        .map_or("unlisted_other", |m| text(at(m, "group")))
-        .into()
+        .map_or_else(
+            || "unlisted_other".into(),
+            |m| pytext(at(m, "group")).clone(),
+        )
 }
 
 // free_pool_call.py: def normalize_group(cfg, name)
-pub fn normalize_group(cfg: &Json, name: &str) -> String {
+pub fn normalize_group(cfg: &Json, name: impl Into<PyStr>) -> PyStr {
+    let name = name.into();
     for (group, entry) in pairs(at(cfg, "groups")) {
-        if group == name || items(get(entry, "legacy_names")).contains(&s(name)) {
+        if group == &name || items(get(entry, "legacy_names")).contains(&s(&name)) {
             return group.clone();
         }
     }
-    name.into()
+    name
 }
 
 // free_pool_call.py: def request_caps(cfg, key)
-pub fn request_caps(cfg: &Json, key: &str) -> (i128, i128) {
-    let entry = at(at(cfg, "models"), key);
+pub fn request_caps(cfg: &Json, key: impl Into<PyStr>) -> Outcome<(i128, i128)> {
+    let entry = at(at(cfg, "models"), &key.into());
     let default = get(get(cfg, "limits"), "default_request_caps");
     let cap = |k, base| {
         entry
             .get(k)
             .or_else(|| default.get(k))
-            .map_or(base, integer)
+            .map_or(Ok(base), parsed_integer)
     };
-    (
-        cap("max_total_tokens", 2900),
-        cap("max_output_tokens", 1000),
-    )
+    Ok((
+        cap("max_total_tokens", 2900)?,
+        cap("max_output_tokens", 1000)?,
+    ))
 }
 
 // free_pool_call.py: def utc_now()
@@ -649,13 +721,17 @@ pub fn row_day(row: &Json) -> Json {
         return at(row, "utc_day").clone();
     }
     let stamp = if get(row, "at").truthy() {
-        field(row, "at")
+        get(row, "at")
     } else {
-        field(row, "time")
+        get(row, "time")
     };
-    date_time(stamp).map_or(Null, |t| {
-        Json::String(civil_time::from_unix_seconds(t.div_euclid(1_000_000)).day_text())
-    })
+    stamp
+        .as_pystr()
+        .and_then(PyStr::isoformat_text)
+        .and_then(|s| date_time(&s))
+        .map_or(Null, |t| {
+            Json::string(civil_time::from_unix_seconds(t.div_euclid(1_000_000)).day_text())
+        })
 }
 
 // free_pool_call.py: def _read_rows(path)
@@ -689,18 +765,22 @@ pub fn row_tokens(row: &Json) -> i128 {
 }
 
 // free_pool_call.py: def ledger_paths(machine)
-fn receipts(machine: &Json) -> &Path {
-    Path::new(text(at(machine, "receipts_dir")))
+fn receipts(machine: &Json) -> Outcome<PathBuf> {
+    path_of(pytext(at(machine, "receipts_dir")))
 }
 
 // free_pool_call.py: def ledger_paths(machine)
-pub fn ledger_paths(machine: &Json) -> Vec<PathBuf> {
-    let root = receipts(machine);
-    let mut paths = vec![root.join(LEDGER_NAME), root.join(CREDIT_LEDGER_NAME)];
+pub fn ledger_paths(machine: &Json) -> Vec<PyStr> {
+    let mut root = field(machine, "receipts_dir");
+    if !root.is_empty() && !root.ends_with("/") {
+        root.push('/');
+    }
+    let mut paths = vec![root.clone() + LEDGER_NAME, root + CREDIT_LEDGER_NAME];
     paths.extend(
         items(get(machine, "extra_ledgers"))
             .iter()
-            .map(|p| PathBuf::from(text(p))),
+            .map(pytext)
+            .cloned(),
     );
     paths
 }
@@ -719,10 +799,14 @@ pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json
     let paths = ledger_paths(machine);
     let mut ledgers = vec![Vec::new(); paths.len()];
     for (path, entries) in paths.iter().zip(&mut ledgers) {
-        if !seen.insert(path.as_os_str()) {
+        if !seen.insert(path) {
             continue;
         }
-        entries.extend(read_rows(path)?.into_iter().map(|row| (Null, row)));
+        entries.extend(
+            read_rows(&path_of(path)?)?
+                .into_iter()
+                .map(|row| (Null, row)),
+        );
         for (rid, row) in entries {
             if row_day(row) != s(day) {
                 continue;
@@ -737,7 +821,7 @@ pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json
                 .find_map(|k| row.get(k).filter(|v| v.truthy()))
                 .cloned()
                 .unwrap_or_else(|| {
-                    Json::String(sha256::hexdigest(
+                    Json::string(sha256::hexdigest(
                         json::dumps(row, json::DUMPS_DEFAULT_SORTED).as_bytes(),
                     ))
                 });
@@ -748,7 +832,7 @@ pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json
                         type_name(rid)
                     );
                 };
-                id.insert_str(0, "reservation:");
+                *id = PyStr::from("reservation:") + &*id;
             }
             let index = *locations.entry(ledger_key(rid)).or_insert(best.len());
             if index == best.len() {
@@ -776,19 +860,19 @@ pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json
             .iter()
             .map(|k| field(row, k))
             .find(|t| !t.is_empty())
-            .unwrap_or("");
+            .unwrap_or_default();
         let group = row
             .get("group")
             .filter(|v| v.truthy())
-            .map_or_else(|| classify_group(cfg, model), |v| text(v).to_owned());
-        for pool in pools(cfg, &normalize_group(cfg, &group)) {
+            .map_or_else(|| classify_group(cfg, &model), |v| pytext(v).clone());
+        for pool in &pools(cfg, normalize_group(cfg, group)) {
             totals.set(
                 pool,
                 Json::integer(totals.get(pool).map_or(0, integer) + row_tokens(row)),
             );
             if field(row, "payer") == "developer" {
                 let mut list = items(get(&billed, pool)).to_vec();
-                list.push(Json::String(model_base(model)));
+                list.push(Json::string(model_base(&model)));
                 billed.set(pool, Array(list));
             }
         }
@@ -797,8 +881,9 @@ pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json
 }
 
 // free_pool_call.py: def _pools(cfg, group)
-pub fn pools<'a>(cfg: &'a Json, group: &'a str) -> Vec<&'a str> {
-    let shared = field(get(at(cfg, "groups"), group), "counts_toward");
+pub fn pools(cfg: &Json, group: impl Into<PyStr>) -> Vec<PyStr> {
+    let group = group.into();
+    let shared = field(get(at(cfg, "groups"), &group), "counts_toward");
     if shared.is_empty() {
         vec![group]
     } else {
@@ -874,25 +959,35 @@ fn file_object(path: &Path) -> Json {
 // free_pool_call.py: def load_disabled(machine, day=None)
 pub fn load_disabled(machine: &Json, day: &str) -> Json {
     let mut result = Json::object(vec![]);
-    for (k, v) in pairs(&file_object(Path::new(text(at(machine, "disabled_file"))))) {
+    let Ok(path) = path_of(pytext(at(machine, "disabled_file"))) else {
+        return result;
+    };
+    for (k, v) in pairs(&file_object(&path)) {
         if get(v, "utc_day") == &Null || get(v, "utc_day") == &s(day) {
-            result.set(&model_base(k), v.clone());
+            result.set(model_base(k), v.clone());
         }
     }
     result
 }
 
 // free_pool_call.py: def disable_for_day(machine, model_id, detail)
-pub fn disable_for_day(machine: &Json, model: &str, detail: &Json, day: &str) -> Outcome<()> {
-    let path = Path::new(text(at(machine, "disabled_file")));
+pub fn disable_for_day(
+    machine: &Json,
+    model: impl Into<PyStr>,
+    detail: &Json,
+    day: &str,
+) -> Outcome<()> {
+    let path = &path_of(pytext(at(machine, "disabled_file")))?;
     let mut raw = file_object(path);
     let mut row = Json::object(vec![
         ("utc_day", s(day)),
         ("reason", s("billing.payer was not openai")),
     ]);
     update(&mut row, detail);
-    raw.set(&model_base(model), row);
-    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+    raw.set(model_base(model), row);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
     let options = json::Dumps {
         indent: Some(2),
         sort_keys: true,
@@ -904,8 +999,11 @@ pub fn disable_for_day(machine: &Json, model: &str, detail: &Json, day: &str) ->
 
 // free_pool_call.py: def credit_blocked(machine)
 pub fn credit_blocked(machine: &Json) -> bool {
+    let Ok(dir) = receipts(machine) else {
+        return false;
+    };
     get(
-        &file_object(&receipts(machine).join(CREDIT_STATE_NAME)),
+        &file_object(&dir.join(CREDIT_STATE_NAME)),
         "credit_exhausted",
     )
     .truthy()
@@ -913,186 +1011,242 @@ pub fn credit_blocked(machine: &Json) -> bool {
 
 // free_pool_call.py: def mark_credit_exhausted(machine, status)
 pub fn mark_credit_exhausted(machine: &Json, status: &Json, now: Duration) -> Outcome<()> {
-    let dir = receipts(machine);
+    let dir = &receipts(machine)?;
     fs::create_dir_all(dir).map_err(|e| Refused::file(dir, e))?;
     let path = dir.join(CREDIT_STATE_NAME);
     let row = Json::object(vec![
         ("credit_exhausted", Bool(true)),
-        ("at", Json::String(iso(now))),
+        ("at", Json::string(iso(now))),
         ("http_status", status.clone()),
     ]);
     fs::write(&path, json::dumps(&row, UNSORTED)).map_err(|e| Refused::file(&path, e))
 }
 
 // free_pool_call.py: def estimate_input(text, cfg)
-pub fn estimate_input(t: &str, cfg: &Json) -> i128 {
-    t.len().div_ceil(3) as i128
-        + get(cfg, "limits")
-            .get("request_overhead_tokens")
-            .map_or(64, integer)
+pub fn estimate_input(t: &(impl json::text::Text + ?Sized), cfg: &Json) -> Outcome<i128> {
+    let overhead = get(cfg, "limits")
+        .get("request_overhead_tokens")
+        .map_or(Ok(64), parsed_integer)?;
+    let encoded =
+        json::text::utf8_with_message(t).map_err(|(code, msg)| Refused::input(code, msg))?;
+    Ok(encoded.len().div_ceil(3) as i128 + overhead)
 }
 
 // free_pool_call.py: def worst_cost(cfg, key, est_in, max_out)
-pub fn worst_cost(cfg: &Json, key: &str, est_in: i128, max_out: i128) -> f64 {
-    let price = at(at(cfg, "models"), key)
+pub fn worst_cost(cfg: &Json, key: impl Into<PyStr>, est_in: i128, max_out: i128) -> Outcome<f64> {
+    let price = at(at(cfg, "models"), &key.into())
         .get("price_usd_per_1m")
         .map(array);
-    let (a, b) = price.map_or((100.0, 100.0), |p| (float(&p[0]), float(&p[1])));
-    est_in as f64 * a / 1e6 + max_out as f64 * b / 1e6
+    let unit_cost = |value: &Json| {
+        if matches!(value, Json::String(t) if t.as_str().is_none()) {
+            return Err(Refused::input(
+                "TYPEERROR",
+                "unsupported operand type(s) for /: 'str' and 'float'",
+            ));
+        }
+        parsed_float(value)
+    };
+    let (a, b) = match price {
+        Some(p) => (unit_cost(&p[0])?, unit_cost(&p[1])?),
+        None => (100.0, 100.0),
+    };
+    Ok(est_in as f64 * a / 1e6 + max_out as f64 * b / 1e6)
 }
 
 // free_pool_call.py: def candidates(cfg, kind=None, model=None)
-pub fn candidates(cfg: &Json, kind: &str, model: &str) -> Outcome<Vec<String>> {
+pub fn candidates(
+    cfg: &Json,
+    kind: impl Into<PyStr>,
+    model: impl Into<PyStr>,
+) -> Outcome<Vec<PyStr>> {
+    let kind = kind.into();
     if !kind.is_empty() {
-        let order = at(cfg, "routes").get(kind).ok_or_else(|| {
-            Refused::new("KIND_REFUSED", EXIT_USAGE).reason(&format!("unknown task kind {kind}"))
+        let order = at(cfg, "routes").get(&kind).ok_or_else(|| {
+            Refused::new("KIND_REFUSED", EXIT_USAGE)
+                .reason(PyStr::from("unknown task kind ") + &kind)
         })?;
-        if items(get(cfg, "local_lanes_only")).contains(&s(kind)) || !order.truthy() {
-            return Err(
-                Refused::new("LOCAL_LANES_ONLY", EXIT_BUDGET).reason(&format!(
-                    "{kind}: no free-pool model is trusted; use local lanes"
-                )),
-            );
+        if items(get(cfg, "local_lanes_only")).contains(&s(&kind)) || !order.truthy() {
+            return Err(Refused::new("LOCAL_LANES_ONLY", EXIT_BUDGET)
+                .reason(kind + ": no free-pool model is trusted; use local lanes"));
         }
-        return Ok(array(order).iter().map(|x| text(x).into()).collect());
+        return Ok(array(order).iter().map(pytext).cloned().collect());
     }
     let key = resolve_model(cfg, model)?;
     let fallback = items(get(get(cfg, "legacy_model_fallback"), &key));
     Ok(std::iter::once(key)
-        .chain(fallback.iter().map(|x| text(x).into()))
+        .chain(fallback.iter().map(pytext).cloned())
         .collect())
 }
 
 // free_pool_call.py: def block_reason(cfg, key, req, state)
-pub fn block_reason(cfg: &Json, key: &str, req: &Json, state: &Json, day: &str) -> Option<String> {
-    let entry = at(at(cfg, "models"), key);
-    let group = text(at(entry, "group"));
+pub fn block_reason(
+    cfg: &Json,
+    key: impl Into<PyStr>,
+    req: &Json,
+    state: &Json,
+    day: &str,
+) -> Outcome<Option<PyStr>> {
+    let key = key.into();
+    let entry = at(at(cfg, "models"), &key);
+    let group = pytext(at(entry, "group"));
     let groups = at(cfg, "groups");
     let g = at(groups, group);
-    if let Some(reason) = hard_block_reason(cfg, entry.get("listed_id").map_or(key, text)) {
-        return Some(reason);
+    if let Some(reason) = hard_block_reason(cfg, entry.get("listed_id").map_or(&key, pytext)) {
+        return Ok(Some(reason));
     }
     if items(get(cfg, "doc_status_blocked")).contains(get(entry, "doc_status")) {
-        return Some(format!(
-            "{} per OpenAI docs",
-            py_str(entry.get("doc_status"))
-        ));
+        let status = get(entry, "doc_status");
+        let label = status
+            .as_pystr()
+            .cloned()
+            .unwrap_or_else(|| py_str(Some(status)).into());
+        return Ok(Some(label + " per OpenAI docs"));
     }
     if get(g, "disabled").truthy() {
-        return Some(format!(
-            "{group} disabled: {}",
-            g.get("disabled_reason").map_or("see config", text)
-        ));
+        let reason = g
+            .get("disabled_reason")
+            .map_or_else(|| "see config".into(), |v| pytext(v).clone());
+        return Ok(Some(group.clone() + " disabled: " + &reason));
     }
     if !get(entry, "enabled").truthy() {
-        return Some(
+        return Ok(Some(
             entry
                 .get("disabled_reason")
                 .filter(|x| x.truthy())
-                .map_or("disabled in config", text)
-                .into(),
-        );
+                .map_or_else(|| "disabled in config".into(), |v| pytext(v).clone()),
+        ));
     }
     let verified = get(entry, "verified_machines");
     if verified != &Null && !array(verified).contains(get(state, "machine_id")) {
-        return Some("not yet probed with payer=openai on this machine".into());
+        return Ok(Some(
+            "not yet probed with payer=openai on this machine".into(),
+        ));
     }
-    if get(state, "disabled").contains_key(key) {
-        return Some("disabled until 00:00 UTC after a payer other than openai".into());
+    if get(state, "disabled").contains_key(&key) {
+        return Ok(Some(
+            "disabled until 00:00 UTC after a payer other than openai".into(),
+        ));
     }
     if get(entry, "requires_hard").truthy() && !get(req, "hard").truthy() {
-        return Some("needs --hard".into());
+        return Ok(Some("needs --hard".into()));
     }
     if items(get(cfg, "code_kinds")).contains(get(req, "kind"))
         && !get(entry, "code_trusted").truthy()
     {
-        return Some(
+        return Ok(Some(
             entry
                 .get("code_trust_note")
                 .filter(|x| x.truthy())
-                .map_or("not trusted for code until its probe passes", text)
-                .into(),
-        );
+                .map_or_else(
+                    || "not trusted for code until its probe passes".into(),
+                    |v| pytext(v).clone(),
+                ),
+        ));
     }
     for pool in pools(cfg, group) {
-        let bucket = at(groups, pool);
+        let bucket = at(groups, &pool);
         if items(get(bucket, "blocked_utc_days")).contains(&s(day)) {
-            return Some(format!(
-                "{pool} is blocked for {day} in free_pool_routing.json"
+            return Ok(Some(
+                pool + " is blocked for " + day + " in free_pool_routing.json",
             ));
         }
-        if get(bucket, "block_if_billed_today").truthy() && get(get(state, "billed"), pool).truthy()
+        if get(bucket, "block_if_billed_today").truthy()
+            && get(get(state, "billed"), &pool).truthy()
         {
-            return Some(format!("{pool} had a developer-billed call today"));
+            return Ok(Some(pool + " had a developer-billed call today"));
         }
     }
     size_or_budget_reason(cfg, key, req, state)
 }
 
 // free_pool_call.py: def size_or_budget_reason(cfg, key, req, state)
-fn allowed(cfg: &Json, group: &str, state: &Json) -> i128 {
-    let margin = get(cfg, "limits")
-        .get("near_cap_margin")
-        .map_or(0.05, float);
-    (float(at(at(at(cfg, "groups"), group), "fleet_ceiling"))
-        * float(at(state, "share"))
-        * (1.0 - margin)) as i128
+fn allowed(cfg: &Json, group: &PyStr, state: &Json, margin: f64) -> Outcome<i128> {
+    let ceiling = at(get(at(cfg, "groups"), group), "fleet_ceiling");
+    let share = at(state, "share");
+    if [ceiling, share]
+        .iter()
+        .any(|v| matches!(v, Json::String(t) if t.as_str().is_none()))
+    {
+        return Err(Refused::input(
+            "TYPEERROR",
+            "can't multiply sequence by non-int of type 'float'",
+        ));
+    }
+    Ok((parsed_float(ceiling)? * parsed_float(share)? * (1.0 - margin)) as i128)
 }
 
 // free_pool_call.py: def size_or_budget_reason(cfg, key, req, state)
-fn total(req: &Json) -> i128 {
-    integer(at(req, "est_in")) + integer(at(req, "max_out"))
+fn total(req: &Json) -> Outcome<i128> {
+    Ok(parsed_integer(at(req, "est_in"))? + parsed_integer(at(req, "max_out"))?)
 }
 
 // free_pool_call.py: def size_or_budget_reason(cfg, key, req, state)
-pub fn size_or_budget_reason(cfg: &Json, key: &str, req: &Json, state: &Json) -> Option<String> {
-    let group = text(at(at(at(cfg, "models"), key), "group"));
-    let (max_total, max_output) = request_caps(cfg, key);
-    let max_out = integer(at(req, "max_out"));
-    let total = total(req);
+pub fn size_or_budget_reason(
+    cfg: &Json,
+    key: impl Into<PyStr>,
+    req: &Json,
+    state: &Json,
+) -> Outcome<Option<PyStr>> {
+    let key = key.into();
+    let group = pytext(at(at(at(cfg, "models"), &key), "group"));
+    let (max_total, max_output) = request_caps(cfg, &key)?;
+    let max_out = parsed_integer(at(req, "max_out"))?;
+    let total = total(req)?;
     if max_out > max_output {
-        return Some(format!(
-            "--max-output {max_out} is over this model's free cap {max_output}"
+        return Ok(Some(
+            format!("--max-output {max_out} is over this model's free cap {max_output}").into(),
         ));
     }
     if total > max_total {
-        return Some(format!(
-            "worst case {total} tokens is over this model's free request cap {max_total}"
+        return Ok(Some(
+            format!("worst case {total} tokens is over this model's free request cap {max_total}")
+                .into(),
         ));
     }
+    let margin = get(cfg, "limits")
+        .get("near_cap_margin")
+        .map_or(Ok(0.05), parsed_float)?;
     for pool in pools(cfg, group) {
-        let limit = allowed(cfg, pool, state);
-        let used = get(state, "used").get(pool).map_or(0, integer);
+        let limit = allowed(cfg, &pool, state, margin)?;
+        let used = get(state, "used")
+            .get(&pool)
+            .map_or(Ok(0), parsed_integer)?;
         if used + total > limit {
-            return Some(format!(
-                "{pool} would reach {} of this machine's {limit} (near cap)",
-                used + total
+            return Ok(Some(
+                pool + format!(
+                    " would reach {} of this machine's {limit} (near cap)",
+                    used + total
+                )
+                .as_str(),
             ));
         }
     }
     let cap = get(cfg, "limits")
         .get("run_cost_cap_usd")
-        .map_or(1.0, float);
-    if float(at(state, "spent_usd")) + worst_cost(cfg, key, integer(at(req, "est_in")), max_out)
+        .map_or(Ok(1.0), parsed_float)?;
+    if parsed_float(at(state, "spent_usd"))?
+        + worst_cost(cfg, key, parsed_integer(at(req, "est_in"))?, max_out)?
         > cap
     {
-        return Some(format!("worst-case cost would pass the ${cap:.2} run cap"));
+        return Ok(Some(
+            format!("worst-case cost would pass the ${cap:.2} run cap").into(),
+        ));
     }
-    None
+    Ok(None)
 }
 
 // free_pool_call.py: def plan(cfg, req, state)
-pub fn plan(cfg: &Json, req: &Json, state: &Json, day: &str) -> Outcome<(String, Json)> {
+pub fn plan(cfg: &Json, req: &Json, state: &Json, day: &str) -> Outcome<(PyStr, Json)> {
     let mut route = Vec::new();
     let mut order = candidates(cfg, field(req, "kind"), field(req, "model"))?;
     if get(req, "no_reroute").truthy() {
         order.truncate(1);
     }
     for key in order {
-        if let Some(why) = block_reason(cfg, &key, req, state, day) {
+        if let Some(why) = block_reason(cfg, &key, req, state, day)? {
             route.push(Json::object(vec![
                 ("model", s(&key)),
-                ("skipped", Json::String(why)),
+                ("skipped", Json::string(why)),
             ]));
         } else {
             route.push(Json::object(vec![
@@ -1332,8 +1486,8 @@ fn check_header(value: &Json) -> Outcome<()> {
 // free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
 pub fn post(
     machine: &Json,
-    model: &str,
-    prompt: &str,
+    model: impl Into<PyStr>,
+    prompt: impl Into<PyStr>,
     max_out: i128,
     timeout: f64,
     effort: &Json,
@@ -1342,7 +1496,7 @@ pub fn post(
     let (source, key) = load_api_key(&runtime.credentials(machine))?
         .ok_or_else(|| Refused::new("KEY_UNAVAILABLE", EXIT_USAGE))?;
     let mut headers = Json::object(vec![
-        ("Authorization", Json::String(format!("Bearer {key}"))),
+        ("Authorization", Json::string(format!("Bearer {key}"))),
         ("Content-Type", s("application/json")),
     ]);
     for (key, name) in [
@@ -1421,21 +1575,33 @@ pub fn post(
 }
 
 // free_pool_call.py: def output_text(data)
-pub fn output_text(data: &Json) -> String {
+pub fn output_text(data: &Json) -> PyStr {
     items(get(data, "output"))
         .iter()
         .flat_map(|item| items(get(item, "content")))
-        .filter(|chunk| matches!(field(chunk, "type"), "output_text" | "text"))
-        .map(|chunk| string_or_empty(get(chunk, "text")))
-        .collect()
+        .filter(|chunk| matches!(get(chunk, "type").as_str(), Some("output_text" | "text")))
+        .fold(PyStr::new(), |mut output, chunk| {
+            match get(chunk, "text") {
+                Json::String(s) => output.append(s),
+                value => output.push_str(&string_or_empty(value)),
+            }
+            output
+        })
 }
 
 // free_pool_call.py: def _base_row(cfg, machine, req, key)
-pub fn base_row(cfg: &Json, machine: &Json, req: &Json, key: &str, now: Duration) -> Json {
+pub fn base_row(
+    cfg: &Json,
+    machine: &Json,
+    req: &Json,
+    key: impl Into<PyStr>,
+    now: Duration,
+) -> Json {
+    let key = &key.into();
     let entry = at(at(cfg, "models"), key);
     Json::object(vec![
-        ("at", Json::String(iso(now))),
-        ("utc_day", Json::String(utc_day(now))),
+        ("at", Json::string(iso(now))),
+        ("utc_day", Json::string(utc_day(now))),
         ("machine_id", at(machine, "machine_id").clone()),
         ("source", at(req, "source").clone()),
         ("lane", at(req, "lane").clone()),
@@ -1458,7 +1624,7 @@ pub fn base_row(cfg: &Json, machine: &Json, req: &Json, key: &str, now: Duration
 }
 
 // free_pool_call.py: def _reserve(cfg, machine, req)
-fn current_plan(cfg: &Json, machine: &Json, req: &Json, day: &str) -> Outcome<(String, Json)> {
+fn current_plan(cfg: &Json, machine: &Json, req: &Json, day: &str) -> Outcome<(PyStr, Json)> {
     let (used, billed) = usage_today(cfg, machine, day)?;
     let state = Json::object(vec![
         ("machine_id", at(machine, "machine_id").clone()),
@@ -1472,7 +1638,7 @@ fn current_plan(cfg: &Json, machine: &Json, req: &Json, day: &str) -> Outcome<(S
 }
 
 pub struct Reservation {
-    pub key: String,
+    pub key: PyStr,
     pub route: Json,
     pub id: String,
 }
@@ -1485,7 +1651,7 @@ pub fn reserve(
     runtime: &impl Runtime,
 ) -> Outcome<Reservation> {
     let _lock = Lock::acquire(
-        receipts(machine),
+        &receipts(machine)?,
         Duration::from_secs(15),
         Duration::from_secs(120),
     )?;
@@ -1493,15 +1659,15 @@ pub fn reserve(
     let mut row = base_row(cfg, machine, req, &key, runtime.now());
     let nonce = format!(
         "{}{}{}",
-        field(&row, "at"),
+        text(at(&row, "at")),
         runtime.now().as_nanos(),
         runtime.pid()
     );
     let id = sha256::hexdigest(nonce.as_bytes())[..20].to_owned();
     row.set("kind", s("reservation"));
     row.set("reservation_id", s(&id));
-    row.set("est_tokens", Json::integer(total(req)));
-    append(&receipts(machine).join(LEDGER_NAME), &row)?;
+    row.set("est_tokens", Json::integer(total(req)?));
+    append(&receipts(machine)?.join(LEDGER_NAME), &row)?;
     Ok(Reservation { key, route, id })
 }
 
@@ -1518,15 +1684,15 @@ pub fn finish(
     row.set("kind", s("usage"));
     row.set("reservation_id", s(&reservation.id));
     update(&mut row, fields);
-    append(&receipts(machine).join(LEDGER_NAME), &row)?;
+    append(&receipts(machine)?.join(LEDGER_NAME), &row)?;
     Ok(row)
 }
 
 // free_pool_call.py: def _served_ok(entry, served)
-pub fn served_ok(entry: &Json, served: &str) -> bool {
+pub fn served_ok(entry: &Json, served: impl Into<PyStr>) -> bool {
     let id = field(entry, "listed_id");
-    let mid = served.to_lowercase();
-    mid == id || listed(entry, &mid) || (date_suffix(id).is_none() && model_base(&mid) == id)
+    let mid = served.into().to_lowercase();
+    mid == id || listed(entry, &mid) || (date_suffix(&id).is_none() && model_base(&mid) == id)
 }
 
 // free_pool_call.py: def call(cfg, machine, req)
@@ -1542,15 +1708,13 @@ pub fn call(
     }
     let reservation = reserve(cfg, machine, req, runtime)?;
     let entry = at(at(cfg, "models"), &reservation.key);
-    let model = entry
-        .get("request_id")
-        .map_or(reservation.key.as_str(), text);
+    let model = entry.get("request_id").map_or(&reservation.key, pytext);
     match post(
         machine,
         model,
-        text(at(req, "prompt")),
-        integer(at(req, "max_out")),
-        float(at(req, "timeout")),
+        pytext(at(req, "prompt")),
+        parsed_integer(at(req, "max_out"))?,
+        parsed_float(at(req, "timeout"))?,
         get(entry, "reasoning_effort"),
         runtime,
     ) {
@@ -1559,7 +1723,7 @@ pub fn call(
             let fields = Json::object(vec![
                 (
                     "total_tokens",
-                    Json::integer(if billed { total(req) } else { 0 }),
+                    Json::integer(if billed { total(req)? } else { 0 }),
                 ),
                 ("outcome", s(e.code)),
                 ("possibly_billed", Bool(billed)),
@@ -1596,7 +1760,7 @@ pub fn record_response(
     let payer = get(&billing, "payer").clone();
     let count = match get(&usage, "total_tokens") {
         v @ (Json::Integer(_) | Bool(_)) => v.clone(),
-        _ => Json::integer(total(req)),
+        _ => Json::integer(total(req)?),
     };
     let served = served_ok(entry, field(data, "model"));
     let fields = Json::object(vec![
@@ -1626,16 +1790,19 @@ pub fn record_response(
         ("billing", billing),
         ("route", reservation.route),
         ("receipt", row),
-        ("output_text", s(&output)),
+        ("output_text", Json::String(output.clone())),
     ]);
     if !served || payer != s("openai") {
         let reason = if payer == s("openai") {
             "unlisted-snapshot".into()
         } else {
-            py_str(Some(&payer))
+            payer
+                .as_pystr()
+                .cloned()
+                .unwrap_or_else(|| py_str(Some(&payer)).into())
         };
         append(
-            &receipts(machine).join(CREDIT_LEDGER_NAME),
+            &receipts(machine)?.join(CREDIT_LEDGER_NAME),
             at(&result, "receipt"),
         )?;
         let detail = Json::object(vec![
@@ -1647,13 +1814,17 @@ pub fn record_response(
         result.set("status", s("payer_refused"));
         result.set(
             "guard",
-            Json::String(format!(
-                "billing.payer={reason}: {key} disabled until 00:00 UTC; stop this run"
-            )),
+            Json::string(
+                PyStr::from("billing.payer=")
+                    + &reason
+                    + ": "
+                    + key
+                    + " disabled until 00:00 UTC; stop this run",
+            ),
         );
         return Ok((EXIT_PAYER, result));
     }
-    if strip(&output).is_empty() {
+    if output.strip().is_empty() {
         result.set("status", s("empty"));
         return Ok((EXIT_EMPTY, result));
     }
@@ -1669,7 +1840,7 @@ pub struct Exit {
 
 // free_pool_call.py: def check_model(m, disabled)
 pub fn check_model(cfg: &Json, m: &str, disabled: &Json) -> Option<Exit> {
-    let refused = |why: &str| {
+    let refused = |why: PyStr| {
         let body = Json::object(vec![("refused", s(m)), ("reason", s(why))]);
         Some(Exit {
             code: EXIT_MODEL,
@@ -1682,24 +1853,27 @@ pub fn check_model(cfg: &Json, m: &str, disabled: &Json) -> Option<Exit> {
         Err(e) => return refused(field(&e.detail, "reason")),
     };
     let entry = at(at(cfg, "models"), &key);
-    if !matches!(field(entry, "group"), "official_1M" | "official_10M") {
+    if !matches!(
+        get(entry, "group").as_str(),
+        Some("official_1M" | "official_10M")
+    ) {
         return refused(
-            "empirical model: only free_pool_call.py's per-request size guard may send it",
+            "empirical model: only free_pool_call.py's per-request size guard may send it".into(),
         );
     }
     if items(get(cfg, "doc_status_blocked")).contains(get(entry, "doc_status"))
         || !get(entry, "enabled").truthy()
     {
-        return refused("disabled in free_pool_routing.json");
+        return refused("disabled in free_pool_routing.json".into());
     }
     let blocked = match disabled {
         Json::Object(entries) => entries.iter().any(|(k, _)| model_base(k) == model_base(m)),
         _ => items(disabled)
             .iter()
-            .any(|k| model_base(text(k)) == model_base(m)),
+            .any(|k| model_base(pytext(k)) == model_base(m)),
     };
     if blocked {
-        return refused("disabled after developer billing");
+        return refused("disabled after developer billing".into());
     }
     None
 }
@@ -1730,7 +1904,7 @@ pub fn load_routing_kinds(path: &Path) -> Vec<String> {
     }
     pairs(at(&cfg, "routes"))
         .iter()
-        .map(|(k, _)| k.clone())
+        .map(|(k, _)| crate::python_str::fs_text(k, None))
         .collect()
 }
 
@@ -1769,7 +1943,7 @@ fn parser(prog: &str, kinds: &[String]) -> ArgumentParser {
         ("--destined-public", ""),
     ] {
         let a = p.add_argument(&[name], Kind::Store);
-        a.default = Some(argparse::Value::Str(String::new()));
+        a.default = Some(argparse::Value::Str(PyStr::new()));
         if !desc.is_empty() {
             a.help = help(desc);
         }
@@ -1790,7 +1964,7 @@ fn parser(prog: &str, kinds: &[String]) -> ArgumentParser {
     p.add_argument(&["--record"], Kind::Store);
     p.add_argument(&["--json"], Kind::StoreTrue);
     p.add_argument(&["--task-json"], Kind::Store).default =
-        Some(argparse::Value::Str(String::new()));
+        Some(argparse::Value::Str(PyStr::new()));
     p.add_argument(&["--routing"], Kind::Store);
     p.add_argument(&["--machine-config"], Kind::Store);
     for name in ["--private", "--strict-free", "--opt-in-astra"] {
@@ -1805,7 +1979,7 @@ fn parser(prog: &str, kinds: &[String]) -> ArgumentParser {
         "--budget-config",
     ] {
         let arg = p.add_argument(&[name], Kind::Store);
-        arg.default = Some(argparse::Value::Str(String::new()));
+        arg.default = Some(argparse::Value::Str(PyStr::new()));
         arg.help = help(if name == "--repo" {
             "OWNER/REPO; the repo name selects one of the four projects"
         } else {
@@ -1822,7 +1996,7 @@ fn argument(value: argparse::Value) -> Json {
         argparse::Value::Bool(b) => Bool(b),
         argparse::Value::Int(v) => Json::Integer(v.lexeme()),
         argparse::Value::Float(x) => Float(x),
-        argparse::Value::Str(t) => Json::String(t),
+        argparse::Value::Str(t) => Json::string(t),
         argparse::Value::List(v) => Array(v.into_iter().map(argument).collect()),
     }
 }
@@ -1839,7 +2013,7 @@ fn options(argv: &[String]) -> Vec<String> {
             break;
         }
         if opt.len() >= 5 && "--record".starts_with(opt) {
-            let values: Vec<_> = words.by_ref().take(2).map(|v| s(v)).collect();
+            let values: Vec<_> = words.by_ref().take(2).map(s).collect();
             if opt != word || values.len() != 2 || values.contains(&s("--")) {
                 args.push("--record".into());
                 break;
@@ -1865,11 +2039,15 @@ pub fn parse_args(
     let mut p = parser(prog, kinds);
     match p.parse_args(&options(argv), columns) {
         argparse::Parsed::Namespace(ns) => {
-            let mut args = Json::Object(ns.into_iter().map(|(k, v)| (k, argument(v))).collect());
+            let mut args = Json::Object(
+                ns.into_iter()
+                    .map(|(k, v)| (k.into(), argument(v)))
+                    .collect(),
+            );
             if get(&args, "record").truthy() {
                 args.set(
                     "record",
-                    parse(field(&args, "record")).expect("record pair"),
+                    parse(text(at(&args, "record"))).expect("record pair"),
                 )
             }
             Ok(args)
@@ -1914,34 +2092,49 @@ pub fn write(obj: &Json) -> String {
 }
 
 // free_pool_call.py: def _read_prompt(args)
-pub fn read_prompt(args: &Json) -> Outcome<(Vec<&str>, String)> {
+fn path_of(path: &PyStr) -> Outcome<PathBuf> {
+    crate::python_str::fsencode_with_message(path)
+        .map(PathBuf::from)
+        .map_err(|(code, message)| Refused::input(code, message))
+}
+
+// free_pool_call.py: def _read_prompt(args)
+pub fn read_prompt(args: &Json) -> Outcome<(Vec<&PyStr>, PyStr)> {
     let mut names = Vec::new();
     let mut chunks = Vec::new();
     if let Some(path) = ["prompt_file", "prompt_path"]
         .iter()
-        .map(|k| field(args, k))
+        .filter_map(|k| get(args, k).as_pystr())
         .find(|p| !p.is_empty())
     {
         names.push(path);
-        chunks.push(read_text(Path::new(path))?);
+        chunks.push(read_text(&path_of(path)?)?.into());
     } else if let Json::String(prompt) = get(args, "prompt") {
         chunks.push(prompt.clone());
     }
-    for path in items(get(args, "file")).iter().map(text) {
+    for path in items(get(args, "file")).iter().map(pytext) {
         names.push(path);
-        let path = Path::new(path);
-        let basename = path.file_name().unwrap_or_default().to_str().unwrap();
-        chunks.push(format!("--- {basename} ---\n{}", read_text(path)?));
+        let normalized = posix_path::pure_text(path);
+        let basename = normalized.split('/').next_back().expect("component");
+        chunks.push(
+            PyStr::from("--- ")
+                + &basename
+                + " ---\n"
+                + read_text(&path_of(&normalized)?)?.as_str(),
+        );
     }
-    Ok((names, chunks.join("\n\n")))
+    Ok((names, PyStr::join(&chunks, "\n\n")))
 }
 
 // free_pool_call.py: def _budget_report(cfg, machine)
 pub fn budget_report(cfg: &Json, machine: &Json, day: &str) -> Outcome<Json> {
     let (used, billed) = usage_today(cfg, machine, day)?;
+    let margin = get(cfg, "limits")
+        .get("near_cap_margin")
+        .map_or(Ok(0.05), parsed_float)?;
     let mut groups = Json::object(vec![]);
     for (name, _) in pairs(at(cfg, "groups")) {
-        let charged: BTreeSet<&str> = items(get(&billed, name)).iter().map(text).collect();
+        let charged: BTreeSet<_> = items(get(&billed, name)).iter().map(pytext).collect();
         groups.set(
             name,
             Json::object(vec![
@@ -1949,7 +2142,10 @@ pub fn budget_report(cfg: &Json, machine: &Json, day: &str) -> Outcome<Json> {
                     "used",
                     used.get(name).cloned().unwrap_or_else(|| Json::integer(0)),
                 ),
-                ("allowed", Json::integer(allowed(cfg, name, machine))),
+                (
+                    "allowed",
+                    Json::integer(allowed(cfg, name, machine, margin)?),
+                ),
                 (
                     "billed_models_today",
                     Array(charged.into_iter().map(s).collect()),
@@ -1968,16 +2164,8 @@ pub fn budget_report(cfg: &Json, machine: &Json, day: &str) -> Outcome<Json> {
 // free_pool_call.py: def _record_external(cfg, machine, args)
 pub fn record_external(cfg: &Json, machine: &Json, args: &Json, now: Duration) -> Outcome<Json> {
     let record = array(at(args, "record"));
-    let key = resolve_model(cfg, text(&record[0]))?;
-    let count = int_from_str(text(&record[1])).ok_or_else(|| {
-        Refused::input(
-            "VALUEERROR",
-            format!(
-                "invalid literal for int() with base 10: {}",
-                crate::python_str::repr(text(&record[1]))
-            ),
-        )
-    })?;
+    let key = resolve_model(cfg, pytext(&record[0]))?;
+    let count = parsed_integer(&record[1])?;
     let label = |k| {
         args.get(k)
             .filter(|v| v.truthy())
@@ -1987,8 +2175,8 @@ pub fn record_external(cfg: &Json, machine: &Json, args: &Json, now: Duration) -
     let id = sha256::hexdigest(now.as_nanos().to_string().as_bytes());
     let row = Json::object(vec![
         ("kind", s("usage")),
-        ("at", Json::String(iso(now))),
-        ("utc_day", Json::String(utc_day(now))),
+        ("at", Json::string(iso(now))),
+        ("utc_day", Json::string(utc_day(now))),
         ("machine_id", at(machine, "machine_id").clone()),
         ("model", s(&key)),
         ("group", at(at(at(cfg, "models"), &key), "group").clone()),
@@ -1998,7 +2186,7 @@ pub fn record_external(cfg: &Json, machine: &Json, args: &Json, now: Duration) -
         ("entry_id", s(&id[..16])),
         ("possibly_billed", Bool(true)),
     ]);
-    append(&receipts(machine).join(LEDGER_NAME), &row)?;
+    append(&receipts(machine)?.join(LEDGER_NAME), &row)?;
     Ok(Json::object(vec![
         ("recorded", Json::integer(count)),
         ("model", s(&key)),
@@ -2006,37 +2194,55 @@ pub fn record_external(cfg: &Json, machine: &Json, args: &Json, now: Duration) -
 }
 
 // free_pool_call.py: def _request(cfg, args, text, meta)
-pub fn request(cfg: &Json, args: &Json, prompt: &str, meta: &Json) -> Outcome<Json> {
+pub fn request(
+    cfg: &Json,
+    args: &Json,
+    prompt: &(impl json::text::Text + ?Sized),
+    meta: &Json,
+) -> Outcome<Json> {
     let limits = get(cfg, "limits");
     let max_out = match get(args, "max_output") {
-        Null => limits.get("default_max_output").map_or(1000, integer),
-        v => integer(v),
+        Null => limits
+            .get("default_max_output")
+            .map_or(Ok(1000), parsed_integer)?,
+        v => parsed_integer(v)?,
     };
-    if max_out <= 0 || max_out > limits.get("max_output_ceiling").map_or(16000, integer) {
+    if max_out <= 0
+        || max_out
+            > limits
+                .get("max_output_ceiling")
+                .map_or(Ok(16000), parsed_integer)?
+    {
         return Err(Refused::new("MAX_OUTPUT_REFUSED", EXIT_USAGE));
     }
-    let est_in = if prompt.is_empty() {
+    let est_in = if json::text::codepoints(prompt).next().is_none() {
         (args
             .get("est_tokens")
             .filter(|v| v.truthy())
-            .map_or(0, integer)
+            .map_or(Ok(0), parsed_integer)?
             - max_out)
             .max(0)
     } else {
-        estimate_input(prompt, cfg)
+        estimate_input(prompt, cfg)?
     };
-    let tag = |k| match strip(field(args, k)) {
-        "" => Null,
-        t => s(t),
+    let prompt =
+        json::text::utf8_with_message(prompt).map_err(|(code, msg)| Refused::input(code, msg))?;
+    let tag = |k| {
+        let value = field(args, k).strip();
+        if value.is_empty() {
+            Null
+        } else {
+            s(value)
+        }
     };
-    let project = canon_project(field(meta, "project"))
+    let project = get(meta, "project")
+        .as_str()
+        .and_then(canon_project)
         .or_else(|| {
-            canon_project(
-                strip(field(args, "repo"))
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap(),
-            )
+            let repo = field(args, "repo").strip();
+            let part = repo.split('/').next_back()?;
+            let component = part.split('\\').next_back()?;
+            component.as_str().and_then(canon_project)
         })
         .map(s)
         .or_else(|| {
@@ -2056,7 +2262,7 @@ pub fn request(cfg: &Json, args: &Json, prompt: &str, meta: &Json) -> Outcome<Js
         ("prompt", s(prompt)),
         (
             "prompt_sha256",
-            Json::String(sha256::hexdigest(prompt.as_bytes())),
+            Json::string(sha256::hexdigest(prompt.as_bytes())),
         ),
         ("est_in", Json::integer(est_in)),
         ("max_out", Json::integer(max_out)),
@@ -2074,10 +2280,10 @@ pub fn check_real_call(args: &Json, req: &Json) -> Outcome<()> {
         return Err(Refused::new("PROJECT_REFUSED", EXIT_GATE)
             .reason("--project must be nisi, jaryo, opos or agiw-suite"));
     }
-    if strip(field(req, "prompt")).is_empty() {
+    if field(req, "prompt").strip().is_empty() {
         return Err(Refused::new("EMPTY_REFUSED", EXIT_GATE));
     }
-    let timeout = float(at(args, "timeout"));
+    let timeout = parsed_float(at(args, "timeout"))?;
     if !(0.0 < timeout && timeout < 3600.0) {
         return Err(Refused::new("TIMEOUT_REFUSED", EXIT_USAGE));
     }
@@ -2088,13 +2294,16 @@ pub fn check_real_call(args: &Json, req: &Json) -> Outcome<()> {
 pub fn offline(cfg: &Json, machine: &Json, args: &Json, req: &Json, day: &str) -> Outcome<String> {
     let (key, route) = current_plan(cfg, machine, req, day)?;
     if get(args, "precheck_only").truthy() && !get(args, "json").truthy() {
-        return Ok(key + "\n");
+        return Ok(json::text::utf8_with_message(&key)
+            .map_err(|(code, msg)| Refused::input(code, msg))?
+            .to_string()
+            + "\n");
     }
     Ok(write(&Json::object(vec![
         ("precheck", s("pass")),
         ("model", s(&key)),
         ("route", route),
-        ("est_tokens", Json::integer(total(req))),
+        ("est_tokens", Json::integer(total(req)?)),
     ])))
 }
 
@@ -2109,15 +2318,15 @@ pub struct Settings<'a> {
 
 // free_pool_call.py: def run(argv=None)
 pub fn run(mut args: Json, settings: &Settings<'_>, runtime: &mut impl Runtime) -> Outcome<Exit> {
-    let path = |name, default| {
+    let path = |name, default: &Path| {
         args.get(name)
             .filter(|v| v.truthy())
-            .map_or(default, |v| Path::new(text(v)))
+            .map_or_else(|| Ok(default.to_owned()), |v| path_of(pytext(v)))
     };
-    let cfg = load_routing(path("routing", settings.routing))?;
+    let cfg = load_routing(&path("routing", settings.routing)?)?;
     let machine = load_machine(
         &cfg,
-        path("machine_config", settings.machine),
+        &path("machine_config", settings.machine)?,
         settings.here,
         settings.home,
     )?;
@@ -2151,7 +2360,7 @@ pub fn run(mut args: Json, settings: &Settings<'_>, runtime: &mut impl Runtime) 
             }),
         );
     }
-    let mut meta = load_task_json(Some(Path::new(field(&args, "task_json"))))?;
+    let mut meta = load_task_json(Some(&path_of(&field(&args, "task_json"))?))?;
     if !meta.contains_key("project") {
         meta.set("project", get(&args, "project").clone());
     }
@@ -2163,7 +2372,7 @@ pub fn run(mut args: Json, settings: &Settings<'_>, runtime: &mut impl Runtime) 
     meta.set("kind", get(&args, "kind").clone());
     let (names, t) = read_prompt(&args)?;
     let dry = get(&args, "dry_run").truthy() || get(&args, "precheck_only").truthy();
-    gate(&names, (!t.is_empty() || !dry).then_some(t.as_str()), &meta)?;
+    gate(&names, (!t.is_empty() || !dry).then_some(&t), &meta)?;
     let req = request(&cfg, &args, &t, &meta)?;
     if dry {
         return Ok(ok(offline(

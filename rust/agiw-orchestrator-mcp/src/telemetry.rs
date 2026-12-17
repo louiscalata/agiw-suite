@@ -32,7 +32,10 @@ pub fn valid_active_route(active: &Value, per_run: bool) -> Option<(String, f64,
     let Value::Object(pairs) = active else {
         panic!("active route annotation violated")
     };
-    let keys: HashSet<&str> = pairs.iter().map(|(key, _)| key.as_str()).collect();
+    let keys: HashSet<&str> = pairs
+        .iter()
+        .map(|(key, _)| key.as_str())
+        .collect::<Option<_>>()?;
     let mut base: HashSet<&str> = [
         "schemaVersion",
         "runId",
@@ -47,7 +50,10 @@ pub fn valid_active_route(active: &Value, per_run: bool) -> Option<(String, f64,
         let Some(Value::Object(lock)) = active.get("runLock") else {
             return None;
         };
-        let lock_keys: HashSet<&str> = lock.iter().map(|(key, _)| key.as_str()).collect();
+        let lock_keys: HashSet<&str> = lock
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect::<Option<_>>()?;
         if lock_keys != HashSet::from(["dev", "ino"])
             || ["dev", "ino"].into_iter().any(|key| {
                 !matches!(active.get("runLock").and_then(|value| value.get(key)), Some(Value::Integer(lexeme)) if !lexeme.starts_with('-'))
@@ -60,9 +66,7 @@ pub fn valid_active_route(active: &Value, per_run: bool) -> Option<(String, f64,
     if active.get("schemaVersion") != Some(&Value::integer(1)) {
         return None;
     }
-    let Some(Value::String(run_id)) = active.get("runId") else {
-        return None;
-    };
+    let run_id = active.get("runId")?.as_str()?;
     let run_bytes = run_id.as_bytes();
     if !(1..=80).contains(&run_bytes.len())
         || !run_bytes[0].is_ascii_alphanumeric()
@@ -72,9 +76,7 @@ pub fn valid_active_route(active: &Value, per_run: bool) -> Option<(String, f64,
     {
         return None;
     }
-    let Some(Value::String(digest)) = active.get("inputSha256") else {
-        return None;
-    };
+    let digest = active.get("inputSha256")?.as_str()?;
     if digest.len() != 64
         || !digest
             .bytes()
@@ -82,9 +84,7 @@ pub fn valid_active_route(active: &Value, per_run: bool) -> Option<(String, f64,
     {
         return None;
     }
-    let Some(Value::String(stage)) = active.get("stage") else {
-        return None;
-    };
+    let stage = active.get("stage")?.as_str()?;
     let stage_bytes = stage.as_bytes();
     if !(1..=64).contains(&stage_bytes.len())
         || !stage_bytes[0].is_ascii_alphabetic()
@@ -108,7 +108,7 @@ pub fn valid_active_route(active: &Value, per_run: bool) -> Option<(String, f64,
             if keys != base || stage != "started" {
                 return None;
             }
-            Some((run_id.clone(), started, started))
+            Some((run_id.to_owned(), started, started))
         }
         Some(checkpoint @ Value::Object(checkpoint_pairs)) => {
             let mut expected = base;
@@ -125,7 +125,7 @@ pub fn valid_active_route(active: &Value, per_run: bool) -> Option<(String, f64,
             let checkpoint_keys: HashSet<&str> = checkpoint_pairs
                 .iter()
                 .map(|(key, _)| key.as_str())
-                .collect();
+                .collect::<Option<_>>()?;
             if checkpoint_keys
                 != HashSet::from([
                     "schemaVersion",
@@ -154,7 +154,7 @@ pub fn valid_active_route(active: &Value, per_run: bool) -> Option<(String, f64,
                 Value::Integer(lexeme) => lexeme.parse::<i128>().expect("finite integer") as f64,
                 _ => unreachable!("finite accepts only numbers"),
             };
-            Some((run_id.clone(), started, recorded))
+            Some((run_id.to_owned(), started, recorded))
         }
         Some(_) | None => None,
     }
@@ -206,8 +206,8 @@ pub fn parse_lsof(listing: &str) -> Result<Value, TelemetryError> {
             if let Some(pid) = &pid {
                 rows.push(Value::Array(vec![
                     Value::Integer(pid.clone()),
-                    Value::String(access.clone().unwrap_or_default()),
-                    Value::String(rest.to_string()),
+                    Value::string(access.clone().unwrap_or_default()),
+                    Value::string(rest.to_string()),
                 ]));
             }
         }
@@ -263,9 +263,9 @@ pub fn afm_source(afm: &Value) -> Value {
         (
             "detail",
             Value::String(if executable {
-                "Adapter executable metadata sampled on this Mac; inference not tested".to_string()
+                "Adapter executable metadata sampled on this Mac; inference not tested".into()
             } else {
-                format!("Adapter {state}; inference not tested")
+                json::PyStr::from("Adapter ") + state + "; inference not tested"
             }),
         ),
     ])

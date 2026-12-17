@@ -43,7 +43,7 @@ fn aware_timestamps() {
                     "Z", "+00:00", "-00:15", "+05:30", "-23:59", "+22:99", "+23:60", "-24:00",
                     "+00:١٢",
                 ] {
-                    cases.push(Value::String(format!("{date}T{time}{fraction}{zone}")));
+                    cases.push(Value::string(format!("{date}T{time}{fraction}{zone}")));
                 }
             }
         }
@@ -51,7 +51,7 @@ fn aware_timestamps() {
     assert_eq!(cases.len(), 6912);
     for tail in ["+", "-", "Z", "+00:00", "-00:15", "7Z", "89+", "７-", "a"] {
         for zone in ["+00:00", "-00:15", "Z"] {
-            cases.push(Value::String(format!(
+            cases.push(Value::string(format!(
                 "2024-01-01T00:00:00.123456{tail}{zone}"
             )));
         }
@@ -77,8 +77,8 @@ def check(text):
         let Value::String(input) = case else {
             unreachable!()
         };
-        let got =
-            fromisoformat(input).map_or(Value::Null, |micros| Value::integer(i128::from(micros)));
-        assert_eq!(got, expected, "{input}");
+        let got = fromisoformat(input.as_str().unwrap())
+            .map_or(Value::Null, |micros| Value::integer(i128::from(micros)));
+        assert_eq!(got, expected, "{input:?}");
     }
 }

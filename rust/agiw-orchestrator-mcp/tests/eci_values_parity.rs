@@ -10,14 +10,14 @@ fn record_values() {
     let mut rng = XorShift64Star::new(0x1117_f596_e237_27d7);
     let cases = (0..512)
         .map(|i| {
-            let id = s(&soup(&mut rng, 8));
+            let id = s(soup(&mut rng, 8));
             let planned = if i % 5 == 0 {
                 Value::Integer("9".repeat(1 + rng.below(300)))
             } else {
                 num(1 + rng.below(100))
             };
             let elapsed = Value::Float(rng.next_u64() as f64 / 1e14);
-            let rows = Value::Array((0..rng.below(4)).map(|_| s(&soup(&mut rng, 5))).collect());
+            let rows = Value::Array((0..rng.below(4)).map(|_| s(soup(&mut rng, 5))).collect());
             let mut row = Value::object(vec![
                 ("id", id),
                 ("rows", rows),
@@ -56,8 +56,8 @@ def check(row):
             num(count(planned).min(rows.len())),
             Value::Float(number(planned).unwrap()),
             Value::Array(vec![
-                s(&elapsed.numerator().lexeme()),
-                s(&elapsed.denominator().lexeme()),
+                s(elapsed.numerator().lexeme()),
+                s(elapsed.denominator().lexeme()),
             ]),
             subset(row, "id planned"),
             without(row, "rows revision"),
@@ -91,7 +91,7 @@ def check(value):
     );
     for (value, want) in inputs.iter().zip(expected) {
         let got = match number(value) {
-            Ok(x) => Value::String(format!("{:016x}", x.to_bits())),
+            Ok(x) => Value::string(format!("{:016x}", x.to_bits())),
             Err(exc) => Value::Array(vec![s(exc.code), s(exc.message)]),
         };
         assert_eq!(got, want, "{value:?}");

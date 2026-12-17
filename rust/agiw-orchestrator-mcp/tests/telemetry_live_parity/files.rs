@@ -215,7 +215,7 @@ fn router_note_fields_match_python() {
         ("schemaVersion", Value::Bool(true)),
         ("kind", Value::string("other")),
         ("runId", Value::string("run-b")),
-        ("inputSha256", Value::String("A".repeat(64))),
+        ("inputSha256", Value::string("A".repeat(64))),
         ("operation", Value::Array(Vec::new())),
         ("client", Value::string("missing")),
         ("host", Value::Bool(false)),

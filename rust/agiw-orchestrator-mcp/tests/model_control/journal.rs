@@ -40,7 +40,7 @@ fn answer(result: Result<Value, JournalError>) -> Value {
         Ok(value) => Value::object(vec![("ok", value)]),
         Err(error) => Value::object(vec![
             ("raised", Value::string(error.code())),
-            ("message", Value::string(&error.to_string())),
+            ("message", Value::string(error.to_string())),
         ]),
     }
 }
@@ -70,7 +70,7 @@ fn journal_transactions() {
         let mut result = answer(outcome);
         result.set(
             "disk",
-            fs::read_to_string(&path).map_or(Value::Null, Value::String),
+            fs::read_to_string(&path).map_or(Value::Null, Value::string),
         );
         writeln!(expected, "{}", json::dumps(&result, DUMPS_COMPACT_SORTED)).unwrap();
     };
@@ -162,7 +162,7 @@ fn journal_corruption_and_evidence() {
     let mut ready = answer(Ok(Value::Null));
     ready.set(
         "disk",
-        Value::String(json::dumps(
+        Value::string(json::dumps(
             &Value::object(vec![
                 ("schema", Value::integer(1)),
                 ("generation", Value::integer(0)),
@@ -181,7 +181,7 @@ fn journal_corruption_and_evidence() {
         .unwrap();
         let request = Value::Array(vec![
             Value::string("inject"),
-            raw.map_or(Value::Null, Value::String),
+            raw.map_or(Value::Null, Value::string),
         ]);
         writeln!(input, "{}", json::dumps(&request, DUMPS_COMPACT_SORTED)).unwrap();
         writeln!(
@@ -214,7 +214,7 @@ fn journal_corruption_and_evidence() {
         inject(Some(format!("{valid:<size$}")));
     }
     for (key, value) in [
-        ("operationId", Value::string(&"A".repeat(32))),
+        ("operationId", Value::string("A".repeat(32))),
         ("action", Value::string("stop")),
         ("modelId", Value::string("-bad")),
         ("modelKey", Value::string("bad key")),

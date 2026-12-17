@@ -123,7 +123,10 @@ pub fn parse_json(raw: &[u8]) -> Outcome<Value> {
     ) else {
         return Err(NON_JSON);
     };
-    if !finite_literals(&decoded) {
+    if !finite_literals(&crate::python_str::fs_text(
+        &decoded,
+        Some(char::REPLACEMENT_CHARACTER),
+    )) {
         return Err(NON_JSON);
     }
     let mut pending = vec![(&data, 0)];

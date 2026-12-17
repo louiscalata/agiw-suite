@@ -19,7 +19,7 @@ impl Cases {
         self.calls.push(Array(call));
         self.actual.push(Array(match result {
             Ok(value) => vec![s("ok"), value],
-            Err(error) => vec![s(error.class), s(&error.code()), Text(error.message)],
+            Err(error) => vec![s(error.class), s(error.code()), s(error.message)],
         }));
     }
 
@@ -112,7 +112,7 @@ fn endpoint_and_public_facts() {
                 33 => Bool(false),
                 34 => num(10),
                 35 => Array(vec![]),
-                36..=41 => Text("x".repeat([127, 128, 129, 255, 256, 257][index - 36])),
+                36..=41 => s("x".repeat([127, 128, 129, 255, 256, 257][index - 36])),
                 _ => s(names[index - 32]),
             };
             (url, value)
@@ -332,16 +332,17 @@ fn screening_answers() {
     let (mut rng, count) = fuzz();
     let lone = json::loads_with_message(r#""\ud800""#).unwrap();
     cases.add("safe_text", &[&lone], Ok(safe_text(&lone)));
-    let label = format!("{}: A", text(&lone).repeat(12));
+    let lone = lone.as_pystr().expect("string");
+    let label = lone.repeat(12) + ": A";
     cases.add(
         "final_marker",
         &[&s(&label)],
         Ok(final_marker(&label).map_or(Null, s)),
     );
     for size in [128, 129] {
-        let answer = text(&lone).repeat(size);
+        let answer = lone.repeat(size);
         let row = Value::object(vec![("question", s("Q")), ("answer", s(&answer))]);
-        let content = format!("Answer: {answer}");
+        let content = json::PyStr::from("Answer: ") + &answer;
         cases.add(
             "reference",
             &[&row, &s("short")],
@@ -353,6 +354,31 @@ fn screening_answers() {
             parse_answer(&content, &row, "short").map(|(value, rule)| Array(vec![value, rule])),
         );
     }
+    let literal = json::PyStr::from("\u{d7ff}\u{10f800}");
+    let row = Value::object(vec![
+        ("question", s(&literal)),
+        ("answer", s("B")),
+        ("choices", Array(vec![s(&literal), s(lone)])),
+    ]);
+    for answer in [&literal, lone, &(literal.clone() + lone)] {
+        let content = json::PyStr::from("**Answer:** ") + answer;
+        let messages = Array(vec![Value::object(vec![("content", s(&content))])]);
+        cases.add(
+            "parse_answer",
+            &[&s(&content), &row, &s("arc")],
+            parse_answer(&content, &row, "arc").map(|(value, rule)| Array(vec![value, rule])),
+        );
+        cases.add(
+            "prompt_size_estimate",
+            &[&messages],
+            prompt_size_estimate(&messages).map(num),
+        );
+    }
+    cases.add(
+        "prompt_for",
+        &[&row, &s("arc")],
+        prompt_for(&row, "arc", &Array(vec![])).map(Text),
+    );
     let examples: [&str; 64] = [
         "",
         " ",
@@ -496,7 +522,7 @@ fn screening_answers() {
                         Array(
                             options
                                 .into_iter()
-                                .map(|(key, v)| Array(vec![s(&key.to_string()), s(v)]))
+                                .map(|(key, v)| Array(vec![s(key.to_string()), s(v)]))
                                 .collect(),
                         )
                     }),
@@ -552,7 +578,7 @@ fn demonstration_values() {
         ),
     ];
     let random = (0..count).map(|_| {
-        let text = Text(soup(&mut rng, 6));
+        let text = s(soup(&mut rng, 6));
         let number = num(rng.below(1000));
         (
             Array(vec![text, number.clone()]),
@@ -587,7 +613,7 @@ fn demonstration_prompts() {
         let answer = if index < 64 {
             s("Reason\n#### -1,234.00")
         } else {
-            s(&numeric_case(&mut rng))
+            s(numeric_case(&mut rng))
         };
         let mut demo = Value::object(vec![("question", s(&question)), ("answer", answer)]);
         if index % 2 == 0 {
@@ -635,7 +661,7 @@ fn demonstration_prompts() {
         cases.add(
             "prompt_size_estimate",
             &[&messages],
-            Ok(num(prompt_size_estimate(&messages))),
+            prompt_size_estimate(&messages).map(num),
         );
     }
     cases.verify();

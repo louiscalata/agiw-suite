@@ -174,7 +174,7 @@ fn mac_gpu_result(
             Value::string(if live { "live" } else { "unavailable" }),
         ),
         ("ageSeconds", age),
-        ("detail", Value::String(detail)),
+        ("detail", Value::string(detail)),
     ]);
     (gpu, source)
 }

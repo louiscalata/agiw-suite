@@ -327,17 +327,17 @@ fn spawn_tree() -> Rc<Tree> {
 fn normalize(value: &Value, roles: &BTreeMap<u32, &'static str>, field: &str) -> Value {
     match value {
         Value::Integer(text) => match text.parse::<u32>().ok().and_then(|n| roles.get(&n)) {
-            Some(role) if field != "count" => Value::String(role.to_string()),
+            Some(role) if field != "count" => Value::string(role.to_string()),
             _ => value.clone(),
         },
-        Value::String(_) if field == "startTime" => Value::String("<start>".to_string()),
+        Value::String(_) if field == "startTime" => Value::string("<start>".to_string()),
         Value::Array(items) => {
             Value::Array(items.iter().map(|v| normalize(v, roles, field)).collect())
         }
         Value::Object(pairs) => Value::Object(
             pairs
                 .iter()
-                .map(|(k, v)| (k.clone(), normalize(v, roles, k)))
+                .map(|(k, v)| (k.clone(), normalize(v, roles, k.as_str().unwrap())))
                 .collect(),
         ),
         _ => value.clone(),
@@ -363,7 +363,7 @@ fn rust_run(tree: &Tree) -> Vec<Value> {
         let shown = result.unwrap_or_else(|error| {
             Value::Array(vec![
                 Value::string(error.code()),
-                Value::String(error.text()),
+                Value::string(error.text()),
             ])
         });
         out.push(Value::Array(vec![shown, states(&tree.watched)]));
@@ -648,8 +648,8 @@ fn rust_cli(root: &Path, tree: &Tree) -> Value {
         let err = String::from_utf8(std::mem::take(&mut ctx.stderr)).expect("utf-8");
         steps.push(Value::Array(vec![
             Value::integer(code),
-            Value::String(out),
-            Value::String(err),
+            Value::string(out),
+            Value::string(err),
         ]));
     };
     let pid = |n: u32| Value::integer(i128::from(n));
@@ -707,7 +707,7 @@ fn shown_cli(result: &Value, roles: &BTreeMap<u32, &'static str>) -> Vec<String>
                 panic!("step")
             };
             let text = |value: &Value| match value {
-                Value::String(text) => normalize_output(text, roles),
+                Value::String(text) => normalize_output(text.as_str().unwrap(), roles),
                 _ => panic!("output text"),
             };
             format!(

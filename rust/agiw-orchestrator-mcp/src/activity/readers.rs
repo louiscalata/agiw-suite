@@ -251,9 +251,9 @@ pub fn read_actives(root: &Path) -> (Vec<Value>, bool, &'static str) {
     let (status, legacy) = read_retry(&root.join("active.json"));
     let mut problem = status == "unreadable" || listing == "unsafe";
     if let Some(record) = legacy {
-        match record.get("runId") {
-            Some(Value::String(id)) if valid_run_id(id) => {
-                let run_id = id.clone();
+        match record.get("runId").and_then(Value::as_str) {
+            Some(id) if valid_run_id(id) => {
+                let run_id = id.to_owned();
                 add_record(&mut records, &run_id, Some(record), false);
             }
             _ => problem = true,

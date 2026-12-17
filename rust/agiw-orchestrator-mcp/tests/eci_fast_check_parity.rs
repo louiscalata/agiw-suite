@@ -33,7 +33,7 @@ def check(args):
     for (idx, (args, want)) in inputs.iter().zip(expected).enumerate() {
         let actual = match rust(array(args)) {
             Ok(value) => Value::Array(vec![s("ok"), value]),
-            Err(err) => Value::Array(vec![s(err.code()), s(&err.to_string())]),
+            Err(err) => Value::Array(vec![s(err.code()), s(err.to_string())]),
         };
         assert_eq!(
             json::dumps(&actual, json::DUMPS_COMPACT_SORTED),
@@ -60,7 +60,7 @@ fn random_json(rng: &mut XorShift64Star, depth: usize) -> Value {
         0 => Value::Null,
         1 => Value::Bool(rng.below(2) == 0),
         2 => Value::integer(i128::from(rng.next_u64() as i64)),
-        3 => Value::String(soup(rng, 9)),
+        3 => Value::string(soup(rng, 9)),
         4 => {
             let x = f64::from_bits(rng.next_u64());
             if !x.is_finite() || rng.below(5) == 0 {
@@ -78,7 +78,7 @@ fn random_json(rng: &mut XorShift64Star, depth: usize) -> Value {
         _ => {
             let mut value = Value::Object(Vec::new());
             for _ in 0..rng.below(6) {
-                value.set(&soup(rng, 4), random_json(rng, depth - 1));
+                value.set(soup(rng, 4), random_json(rng, depth - 1));
             }
             value
         }
@@ -102,9 +102,9 @@ fn hashing_and_json_validation() {
             .map(|&x| Value::Array(vec![Value::Float(x)])),
     );
     parity("canonical", &cases, |args| {
-        Ok(Value::String(canonical(&args[0])))
+        Ok(Value::string(canonical(&args[0])))
     });
-    parity("digest", &cases, |args| Ok(Value::String(digest(&args[0]))));
+    parity("digest", &cases, |args| Ok(Value::string(digest(&args[0]))));
     for i in (1..CASES).step_by(29) {
         cases[i] = Value::Array(vec![Value::object(vec![(
             "a",
@@ -145,7 +145,7 @@ fn fields_and_scalars() {
         }
         fields_cases.push(Value::Array(vec![obj, s(&names)]));
         let value = match i % 5 {
-            0 => s(&soup(&mut rng, 6)),
+            0 => s(soup(&mut rng, 6)),
             1 => s("\u{85}\x1c\u{2003}"),
             2 => Value::Null,
             3 => s(&key),
@@ -215,9 +215,9 @@ fn fields_and_scalars() {
                 "", "1.", "+0.2", "０.１", "3e-5", "-1", "0..01", "0.4\n", "0.000_5", "01", "0.0 ",
             ])),
             1 => s(rng.choice(&["1.0", "0", "1", "0.000", "0.05"])),
-            2 => s(&rng.next_u64().to_string()),
+            2 => s(rng.next_u64().to_string()),
             3 => v,
-            _ => s(&format!("0.{}", rng.next_u64())),
+            _ => s(format!("0.{}", rng.next_u64())),
         };
         alphas.push(Value::Array(vec![threshold.clone()]));
         decimals.push(Value::Array(vec![
@@ -248,8 +248,8 @@ fn fields_and_scalars() {
     });
     let ratio = |f: Fraction| {
         Value::Array(vec![
-            Value::String(f.numerator().lexeme()),
-            Value::String(f.denominator().lexeme()),
+            Value::string(f.numerator().lexeme()),
+            Value::string(f.denominator().lexeme()),
         ])
     };
     parity("significance", &alphas, |args| {
@@ -336,11 +336,11 @@ fn unique_keys_and_loading() {
     let mut unique = Vec::new();
     let mut files = Vec::new();
     for i in 0..CASES {
-        let key = s(&soup(&mut rng, 6));
+        let key = s(soup(&mut rng, 6));
         let other = if i.is_multiple_of(3) {
             key.clone()
         } else {
-            s(&soup(&mut rng, 6))
+            s(soup(&mut rng, 6))
         };
         let a = random_json(&mut rng, 2);
         let b = random_json(&mut rng, 3);
@@ -357,7 +357,7 @@ fn unique_keys_and_loading() {
                 canonical(&b)
             )
         };
-        files.push(Value::Array(vec![Value::String(raw)]));
+        files.push(Value::Array(vec![Value::string(raw)]));
         unique.push(Value::Array(vec![Value::Array(vec![
             Value::Array(vec![key, a]),
             Value::Array(vec![other, b]),
@@ -394,8 +394,8 @@ fn dataset_rows(rng: &mut XorShift64Star) -> Vec<Value> {
     let mut rows = Vec::new();
     for index in 0..1 + rng.below(10) {
         let mut row = Value::object(vec![
-            ("id", s(&format!("{index} {}", soup(rng, 5)))),
-            ("question", s(&format!("{index} Straße ᴁ Σ"))),
+            ("id", s(format!("{index} {}", soup(rng, 5)))),
+            ("question", s(format!("{index} Straße ᴁ Σ"))),
             ("data", Value::Float(rng.below(1000) as f64 / 3.0)),
         ]);
         if rng.below(3) != 0 {
@@ -426,7 +426,7 @@ fn populations_and_demonstrations() {
         let mut rows = dataset_rows(&mut rng);
         let mut source = Value::object(vec![("items", Value::Array(rows.clone()))]);
         let mut demo = Value::object(vec![
-            ("question", s(&format!("train {}", soup(&mut rng, 7)))),
+            ("question", s(format!("train {}", soup(&mut rng, 7)))),
             ("answer", s("A")),
         ]);
         match i % 13 {
@@ -474,6 +474,10 @@ fn populations_and_demonstrations() {
             Value::Array(rows)
         }]));
     }
+    samples.push(
+        json::loads_with_message(r#"[[{"id":"\ud800"},{"id":"\ud7ff\udbfe\udc00"}]]"#).unwrap(),
+    );
+    demos.push(json::loads_with_message(r#"["gsm8k",{"items":[{"id":"\ud800","question":"\udfff  Straße"}],"demonstrations":[{"question":"\udfff STRASSE","answer":"A"}]}]"#).unwrap());
     parity("population", &samples, |args| population(&args[0]));
     parity("demonstrations_for", &demos, |args| {
         demonstrations_for(&args[0], &args[1])
@@ -498,7 +502,7 @@ fn plan_arguments(rng: &mut XorShift64Star, i: usize) -> Value {
             );
         }
         if i.is_multiple_of(5) {
-            source.set("revision", s(&format!("r{}", rng.next_u64())));
+            source.set("revision", s(format!("r{}", rng.next_u64())));
         }
         if i.is_multiple_of(6) && matches!(name, "短答" | "ß\n") {
             source.set("chance", s("0.01"));
@@ -519,7 +523,7 @@ fn plan_arguments(rng: &mut XorShift64Star, i: usize) -> Value {
     } else {
         num(1 + rng.below(10))
     };
-    let version = s(&format!("v{}{}", i, soup(rng, 3)));
+    let version = s(format!("v{}{}", i, soup(rng, 3)));
     let budget = if i.is_multiple_of(2) {
         Value::Null
     } else {
@@ -646,7 +650,7 @@ def check(i): return g.replay_case(json.loads(g.CORPUS.read_text())['cases'][i])
                 data = canonical(&record);
             }
             7 => argv.extend([s("--count"), num(n)]),
-            8 => argv.extend([s("--version"), s(&format!("v{i}"))]),
+            8 => argv.extend([s("--version"), s(format!("v{i}"))]),
             9 => argv.extend([s("--count"), s("1.5")]),
             10 => argv.extend([s("--count"), s("0")]),
             11 => argv.extend([s("--wall-budget-s=0.001")]),
@@ -660,7 +664,7 @@ def check(i): return g.replay_case(json.loads(g.CORPUS.read_text())['cases'][i])
             19 => data = r#"{"test":1,"test":2}"#.to_string(),
             20 => argv.extend([s("--co"), s("٤")]),
             21 => argv = vec![s("validate"), s("MISSING")],
-            23 => argv.extend([s("--wall-budget-s"), s(&"1".repeat(4301))]),
+            23 => argv.extend([s("--wall-budget-s"), s("1".repeat(4301))]),
             24 => argv = vec![s("plan"), s("INPUT/"), s("--output"), s("OUTPUT/.")],
             25 => {
                 data = format!(
@@ -670,8 +674,8 @@ def check(i): return g.replay_case(json.loads(g.CORPUS.read_text())['cases'][i])
             }
             26 => {
                 let mut faulty = record.clone();
-                faulty.set("alpha", s(&format!("0.{}", "1".repeat(4301))));
-                faulty.set("record_id", s(&digest(&without(&faulty, "record_id"))));
+                faulty.set("alpha", s(format!("0.{}", "1".repeat(4301))));
+                faulty.set("record_id", s(digest(&without(&faulty, "record_id"))));
                 data = canonical(&faulty);
                 argv = vec![s("validate"), s("INPUT")];
             }
@@ -742,15 +746,24 @@ def check(args):
                 Value::String(name)
                     if matches!(
                         name.as_str(),
-                        "INPUT" | "INPUT/" | "OUTPUT" | "OUTPUT/." | "MISSING"
+                        Some("INPUT")
+                            | Some("INPUT/")
+                            | Some("OUTPUT")
+                            | Some("OUTPUT/.")
+                            | Some("MISSING")
                     ) =>
                 {
-                    dir.0.join(name).to_str().unwrap().to_owned()
+                    dir.0
+                        .join(name.as_str().unwrap())
+                        .to_str()
+                        .unwrap()
+                        .to_owned()
                 }
                 Value::String(name) if name == "--out=OUTPUT" => {
                     format!("--out={}", output.to_str().unwrap())
                 }
-                Value::String(name) | Value::Integer(name) => name.clone(),
+                Value::String(name) => name.as_str().unwrap().to_owned(),
+                Value::Integer(name) => name.clone(),
                 _ => unreachable!(),
             })
             .collect::<Vec<_>>();
@@ -759,15 +772,15 @@ def check(args):
         let written = if output.exists() {
             let bytes = std::fs::read_to_string(&output).unwrap();
             std::fs::remove_file(&output).unwrap();
-            Value::String(bytes)
+            Value::string(bytes)
         } else {
             Value::Null
         };
         assert_eq!(
             Value::Array(vec![
                 num(usize::from(code)),
-                Value::String(stdout),
-                Value::String(stderr),
+                Value::string(stdout),
+                Value::string(stderr),
                 written
             ]),
             want,
@@ -776,3 +789,6 @@ def check(args):
         );
     }
 }
+
+#[path = "eci_support/surrogates.rs"]
+mod surrogates;

@@ -586,7 +586,7 @@ impl Handler {
         };
         let accepted = if let Some((field, choices, repair)) = owner {
             let choice = choices.iter().find(|value| {
-                get(&data, field) == &s(value)
+                get(&data, field) == &s(*value)
                     && fields == 2
                     && get(&data, "reviewed") == &Value::Bool(true)
             });

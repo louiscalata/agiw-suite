@@ -27,9 +27,9 @@ fn signed_integer_limits() {
             unreachable!()
         };
         assert_eq!(
-            int_from_str(text).map(Value::integer),
+            int_from_str(text.as_str().unwrap()).map(Value::integer),
             Some(expected),
-            "{text}"
+            "{text:?}"
         );
     }
 }

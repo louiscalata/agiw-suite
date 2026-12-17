@@ -187,7 +187,12 @@ pub fn pin_from_manifest_bytes(data: &[u8]) -> Result<NisiPin, Error> {
     let Some(Value::String(version)) = doc.get("version") else {
         return Err(Error::value("Nisi manifest has no version"));
     };
-    NisiPin::new(version, &hexdigest(data))
+    NisiPin::new(
+        version
+            .as_str()
+            .ok_or_else(|| Error::value(format!("Invalid Nisi version: {}", repr(version))))?,
+        &hexdigest(data),
+    )
 }
 
 // nisi_release_pin.py: def upstream_from_manifest(manifest_bytes)
@@ -200,8 +205,12 @@ pub fn upstream_from_manifest(data: &[u8]) -> Result<String, Error> {
             "Nisi manifest source_url or version is missing",
         ));
     };
+    let version = version
+        .as_str()
+        .ok_or_else(|| Error::value("Nisi manifest source_url does not match its version"))?;
     let upstream = source
-        .strip_prefix("https://github.com/")
+        .as_str()
+        .and_then(|s| s.strip_prefix("https://github.com/"))
         .and_then(|s| s.strip_suffix(&format!("/releases/tag/v{version}")));
     match upstream {
         Some(owner_repo)

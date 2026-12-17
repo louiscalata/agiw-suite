@@ -140,7 +140,7 @@ pub fn model_input(source: &str, mode: Option<&str>) -> Input {
             ("status", s("generating")),
         ])),
         Some("capped") => rows_mut(&mut payload, "models").extend((0..256).map(|i| {
-            let id = Value::String(format!("capped-{i}"));
+            let id = Value::string(format!("capped-{i}"));
             if source == "api" {
                 Value::object(vec![("key", id), ("loaded_instances", Array(vec![]))])
             } else {
@@ -187,7 +187,7 @@ pub fn peer(platform: &str, mode: Option<&str>) -> Value {
         "live"
     };
     let mut source = Value::object(vec![
-        ("id", Value::String(format!("{platform}:{host}-telemetry"))),
+        ("id", Value::string(format!("{platform}:{host}-telemetry"))),
         ("label", s(&host)),
         ("host", s(&host)),
         ("platform", s(platform)),
@@ -205,7 +205,7 @@ pub fn peer(platform: &str, mode: Option<&str>) -> Value {
         (
             "detail",
             if !ok {
-                Value::String(reason.replace('_', " "))
+                Value::string(reason.replace('_', " "))
             } else if win {
                 s("Unsigned report via share")
             } else {
@@ -214,7 +214,7 @@ pub fn peer(platform: &str, mode: Option<&str>) -> Value {
         ),
     ]);
     if reason == "stale" {
-        source.set("observedAt", Value::String(iso(NOW - 60.)));
+        source.set("observedAt", Value::string(iso(NOW - 60.)));
     }
     let feed = if ok {
         let busy = |id: &str| {
@@ -237,7 +237,7 @@ pub fn peer(platform: &str, mode: Option<&str>) -> Value {
             ("via", s(if win { "share" } else { "ssh" })),
             ("host", s(&host)),
             ("health", s("ok")),
-            ("observedAt", Value::String(iso(NOW))),
+            ("observedAt", Value::string(iso(NOW))),
             ("ageSeconds", Float(0.)),
             ("models", Array(models)),
             (
@@ -401,7 +401,7 @@ fn inventory_source(input: Input, models: &mut Value) -> Value {
             "Local inventory invalid or unavailable".into()
         }
     };
-    row.set("detail", Value::String(detail + &suffix));
+    row.set("detail", Value::string(detail + &suffix));
     row
 }
 
@@ -516,7 +516,7 @@ pub fn collect_inputs(api: Input, cli: Input, peers: Vec<Value>) -> Value {
         ("host", s("mac")),
         (
             "observedAt",
-            Value::String(machine_state::utc_iso(&Float(NOW)).expect("clock")),
+            Value::string(machine_state::utc_iso(&Float(NOW)).expect("clock")),
         ),
         ("sampledAt", Float(NOW)),
         (
@@ -600,7 +600,7 @@ fn model_snapshot(mutations: &Value) -> Value {
         let inactive = (0..256)
             .map(|i| {
                 Value::object(vec![
-                    ("key", Value::String(format!("inactive-{i}"))),
+                    ("key", Value::string(format!("inactive-{i}"))),
                     ("loaded_instances", Array(vec![])),
                 ])
             })

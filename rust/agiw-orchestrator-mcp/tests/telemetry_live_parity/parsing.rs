@@ -33,8 +33,8 @@ fn check_listener(oracle: &mut Oracle, listing: &str, path: &str) {
     .map_or(Value::Null, |(pid, kind, path)| {
         Value::Array(vec![
             Value::Integer(pid.lexeme()),
-            Value::String(kind),
-            Value::String(path),
+            Value::string(kind),
+            Value::string(path),
         ])
     });
     let answer = Value::object(vec![

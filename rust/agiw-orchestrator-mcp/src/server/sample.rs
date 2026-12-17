@@ -151,7 +151,7 @@ fn gather(
     *stage = "local_callers";
     let port = verified_direct_lmstudio_port(data).map_or(Null, |p| Value::integer(p.into()));
     let listener =
-        verified_direct_lmstudio_listener(data).map(|(pid, name)| [pid, Value::String(name)]);
+        verified_direct_lmstudio_listener(data).map(|(pid, name)| [pid, Value::string(name)]);
     let (rows, caller_source) = callers.sample(
         models,
         &port,

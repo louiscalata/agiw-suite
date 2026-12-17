@@ -86,7 +86,7 @@ fn py_int_arithmetic_matches_python() {
     let input: String = corpus
         .iter()
         .map(|case| {
-            let items = case.iter().map(|item| Value::string(item)).collect();
+            let items = case.iter().map(Value::string).collect();
             json_text::dumps(&Value::Array(items), DUMPS_COMPACT_SORTED) + "\n"
         })
         .collect();
