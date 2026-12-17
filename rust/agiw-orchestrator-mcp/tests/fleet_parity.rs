@@ -348,7 +348,7 @@ fn fixture_url(raw: &str, port: u16) -> bool {
     };
     let expected = format!("http://127.0.0.1:{port}");
     let allow_lan =
-        value == Value::string(&expected) || value == Value::string(&format!("{expected}/"));
+        value == Value::string(&expected) || value == Value::string(format!("{expected}/"));
     if let Ok(destination) = worker_url(Some(&value), allow_lan) {
         assert_eq!(destination, expected, "unowned fleet destination");
     }
