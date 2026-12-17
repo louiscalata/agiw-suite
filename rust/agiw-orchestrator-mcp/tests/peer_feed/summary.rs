@@ -553,6 +553,79 @@ fn observation(platform: &str, host: &str, via: &str) -> Value {
 
 #[test]
 // peer_feed.py: def _attach_diagnostic(target, observation, candidate_nodes=())
+fn diagnostic_slice_boundaries() {
+    let mut fixtures = Fixtures::default();
+    let target = feed_failure("windows", FIRST, "not_connected", None);
+    let source = observation("windows", "sample", "share");
+    for (count, extra) in [
+        (0, None),
+        (0, Some(Value::string(""))),
+        (0, Some(Array(vec![Value::string("")]))),
+        (MAX_FEED_DIAGNOSTICS - 1, Some(Value::string("x"))),
+        (MAX_FEED_DIAGNOSTICS, Some(Value::string("x"))),
+    ] {
+        let mut target = source_with(
+            target.clone(),
+            "diagnostics",
+            Array(vec![Value::object(vec![]); count]),
+        );
+        let mut source = source.clone();
+        if let Some(value) = extra {
+            source = source_with(source, "diagnostics", value);
+        }
+        let args = vec![target.clone(), source.clone()];
+        attach_diagnostic(&mut target, &source, &[]);
+        fixtures.add("_attach_diagnostic", args, Ok(target));
+    }
+    fixtures.compare();
+}
+
+// peer_feed.py: def _attach_diagnostic(target, observation, candidate_nodes=())
+fn diagnostic_error(value: Value, error: FeedError) {
+    let mut target = feed_failure("windows", FIRST, "not_connected", None);
+    let source = source_with(
+        observation("windows", "sample", "share"),
+        "diagnostics",
+        value,
+    );
+    let home = temp();
+    let input = Array(vec![
+        Value::string("_attach_diagnostic"),
+        Array(vec![target.clone(), source.clone()]),
+    ]);
+    let expected = oracle(include_str!("summary.pyfragment"), home.path(), &[input]);
+    assert!(
+        expected == [outcome(Err(error))],
+        "unexpected Python result"
+    );
+    attach_diagnostic(&mut target, &source, &[]);
+}
+
+#[test]
+#[should_panic(expected = "'int' object is not subscriptable")]
+// peer_feed.py: def _attach_diagnostic(target, observation, candidate_nodes=())
+fn non_sliceable_diagnostics() {
+    diagnostic_error(
+        Value::integer(7),
+        FeedError::new("TypeError", "'int' object is not subscriptable"),
+    );
+}
+
+#[test]
+#[should_panic(expected = "dictionary update sequence element #0 has length 1")]
+// peer_feed.py: def _attach_diagnostic(target, observation, candidate_nodes=())
+fn nonempty_string_diagnostics() {
+    diagnostic_error(
+        Value::string("x"),
+        FeedError::new(
+            "ValueError",
+            "dictionary update sequence element #0 has length 1; 2 is required",
+        ),
+    );
+}
+
+#[test]
+// peer_feed.py: def _attach_diagnostic(target, observation, candidate_nodes=())
 fn bounded_diagnostics() {
     let mut fixtures = Fixtures::default();
     let mut random = rng();

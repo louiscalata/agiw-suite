@@ -522,16 +522,28 @@ pub fn attach_diagnostic(target: &mut Value, observation: &Value, candidate_node
     let Array(diagnostics) = mutable_field(target, "diagnostics") else {
         panic!("diagnostics must be a list")
     };
-    let previous: &[Value] = match field(source, "diagnostics") {
-        Array(rows) => rows,
-        _ => &[],
+    let previous: &[Value] = match source.get("diagnostics") {
+        None => &[],
+        Some(Array(rows)) => rows,
+        Some(Value::String(s)) if s.is_empty() => &[],
+        Some(text @ Value::String(_)) => std::slice::from_ref(text),
+        Some(value) => panic!(
+            "{}",
+            presence::slice_error(value, MAX_FEED_DIAGNOSTICS).message
+        ),
     };
     for item in std::iter::once(&diagnostic).chain(previous.iter().take(MAX_FEED_DIAGNOSTICS)) {
         if diagnostics.len() >= MAX_FEED_DIAGNOSTICS {
             target.set("diagnosticsTruncated", Bool(true));
             break;
         }
-        diagnostics.push(item.clone());
+        diagnostics.push(match item {
+            Value::String(s) if s.is_empty() => Object(Vec::new()),
+            Value::String(_) => {
+                panic!("dictionary update sequence element #0 has length 1; 2 is required")
+            }
+            _ => item.clone(),
+        });
     }
 }
 
