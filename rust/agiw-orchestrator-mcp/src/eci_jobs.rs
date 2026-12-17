@@ -229,7 +229,19 @@ impl Policy {
 
     // eci_jobs.py: def gate_open(self)
     pub fn gate_open(&self) -> bool {
-        (self.gate)().unwrap_or(false)
+        catch_exception((self.gate)()).unwrap_or(false)
+    }
+}
+
+// eci_jobs.py: def gate_open(self)
+fn catch_exception<T>(result: Result<T, JobError>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => match error.class {
+            "KeyboardInterrupt" | "SystemExit" | "GeneratorExit" | "BaseException"
+            | "BaseExceptionGroup" => panic!("{}: {}", error.class, error.message),
+            _ => None,
+        },
     }
 }
 

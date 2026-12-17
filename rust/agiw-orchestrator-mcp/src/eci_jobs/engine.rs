@@ -125,7 +125,10 @@ impl State {
 
     // eci_jobs.py: def _write(self, payload)
     fn write(&mut self, payload: &[u8]) -> JobResult<()> {
-        let stream = self.journal.as_mut().expect("journal open");
+        let stream = self
+            .journal
+            .as_mut()
+            .expect("TypeError: 'NoneType' object cannot be interpreted as an integer");
         if !matches!(stream.write(payload),Ok(n) if n==payload.len()) || stream.sync_all().is_err()
         {
             let message = "The job journal could not be written; job state is unknown.";
@@ -429,8 +432,8 @@ impl Engine {
                 .iter()
                 .map(|p| PathBuf::from(text(p)))
                 .collect();
-            match (self.options.plan_size)(&paths, at(request, "count")) {
-                Ok(n) if fast::numeric(&n, &num(1), None, false, true).is_ok() => {
+            match catch_exception((self.options.plan_size)(&paths, at(request, "count"))) {
+                Some(n) if fast::numeric(&n, &num(1), None, false, true).is_ok() => {
                     let value = int(&n);
                     max = Value::Integer(value.add(&value).lexeme());
                     planned = n;
@@ -532,7 +535,7 @@ impl Engine {
 
     // eci_jobs.py: def _lane(self, request)
     fn lane(&self, request: &Value) -> Option<Value> {
-        let Array(lanes) = (self.options.targets.as_ref()?)().ok()? else {
+        let Array(lanes) = catch_exception((self.options.targets.as_ref()?)())? else {
             return None;
         };
         let mut matches = lanes
@@ -607,7 +610,6 @@ impl Engine {
             self.require_parts()
         });
         decision?;
-        state.usable()?;
         if pairs(&state.snapshot.jobs)
             .iter()
             .filter(|(_, j)| text(at(j, "state")) == "queued")
@@ -743,7 +745,6 @@ impl Engine {
                 self.require_parts()?;
                 Ok(self.spec(&job))
             });
-            state.usable()?;
             let spec = match checked? {
                 Ok(spec) => spec,
                 Err(err) => {
@@ -797,7 +798,6 @@ impl Engine {
             .and_then(|_| self.options.runner.as_ref().unwrap()(&spec, &should_stop, &progress));
         let mut state = self.lock();
         state.progress = None;
-        state.usable()?;
         if matches!(&result,Err(e) if e.class=="KeyboardInterrupt") {
             state.transition(
                 now,
@@ -819,7 +819,6 @@ impl Engine {
         let request = at(job, "request").clone();
         let (mut state, (next, detail)) =
             self.callback(state, || self.finish(&request, result, expired()));
-        state.usable()?;
         state.transition(now, id, next, detail)
     }
 
