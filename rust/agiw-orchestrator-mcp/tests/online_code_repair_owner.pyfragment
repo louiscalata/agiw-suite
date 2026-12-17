@@ -1,0 +1,76 @@
+import threading
+from unittest.mock import patch
+import telemetry
+
+def run(request):
+    op, *args = request
+    if op == "config":
+        user, hosts, listing = args
+        with patch.object(os, "environ", {"AGIW_SHARE_USERNAME": user, "AGIW_SHARE_HOSTS": hosts}), patch.object(m, "_bounded_command", return_value=listing):
+            share = m.ShareControl()
+            config = share._config
+            return [share.configuration_ready, config.username if config else None, config.hosts if config else None, share.mounted()]
+    if op == "disabled":
+        with patch.object(os, "environ", {}), patch.object(m, "_run_bounded", side_effect=AssertionError):
+            share = m.ShareControl()
+            if args:
+                return share.mount(args[0])
+            return [share.force_unmount(), share.reachable_host(), share.settle(0)]
+    if op == "dispatch":
+        reply = m.CommandResult(3, json.dumps(args[0]).encode())
+        with patch.object(m, "_run_bounded", return_value=reply):
+            return m.ShareControl().dispatch_status()
+    if op == "probe":
+        code, data = args
+        with patch.object(m, "_run_bounded", return_value=m.CommandResult(code, data.encode())):
+            return m.windows_inference_probe()
+    if op == "pipe":
+        return m._pipe_json(m.CommandResult(0, args[0].encode()), args[1])
+    if op == "entry":
+        with patch.object(m, "ENTRY", root / "bin" / "online-code-entry"):
+            return m._entry_source().decode()
+    if op == "lock":
+        target = root / "lock"
+        with open(root / "opened", "rb") as file, m.ShareControl._hold_lock(target) as held:
+            return [m._lock_matches_path(file.fileno(), target), held]
+    if op == "owners":
+        state = root / ".local/state"
+        share = m.ShareControl()
+        with patch.object(m, "ROUTER_OWNER_LOCK", state / "codemode-router/owner.lock"), patch.object(m, "WINDOWS_OWNER_STATE", state / "codemode-windows"):
+            with share.hold_router() as router, share.hold_owner() as owner:
+                return [router, owner]
+    if op == "jobs":
+        with patch.object(telemetry, "_WINDOWS_JOBS_PATH", root / "jobs"), patch.object(telemetry, "_pid_alive", return_value=False), patch.object(m.time, "time", return_value=800.0):
+            return m.ShareControl().open_jobs()
+    if op == "readers":
+        with patch.object(telemetry, "_bounded_command", return_value=args[0]), patch.object(telemetry, "_WINDOWS_WORKER_CMD", root / "bin/chami-dispatch"), patch.object(telemetry, "_SHAREDCHAMI_ENSURE", root / "bin/chami-ensure"):
+            return m.ShareControl().stuck_readers()
+    if op == "launcher":
+        with patch.object(m, "_run_bounded", side_effect=AssertionError):
+            m.launcher_runner(tuple(args[0]), None if args[1] is None else bytes(args[1]), 2.0)
+    if op == "fixture":
+        with patch.object(m, "LAUNCHER", root / "bin/initiate-online-code-mode"):
+            reply = m.launcher_runner(tuple(args[0]), args[1].encode() if args[1] else None, 5.0)
+            return [reply.returncode, reply.stdout.decode()]
+    if op == "start":
+        with patch.object(m, "_find_lms", return_value=str(root / ".lmstudio/bin/lms")):
+            return m._start_local_api()
+    if op == "run":
+        argv, data, timeout, cancel = args
+        owner = m._OwnerChildren()
+        m._OWNER_THREAD.children = owner
+        timer = None
+        try:
+            if cancel == "before":
+                owner.cancel()
+            elif cancel == "during":
+                timer = threading.Timer(0.1, owner.cancel)
+                timer.start()
+            result = m._run_bounded(argv, None if data is None else b"x"*data, timeout)
+            return [result.returncode, result.stdout.decode()]
+        finally:
+            if timer is not None:
+                timer.cancel()
+                timer.join()
+            del m._OWNER_THREAD.children
+    raise AssertionError(op)

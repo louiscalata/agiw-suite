@@ -13,6 +13,7 @@ pub struct Response {
 
 struct Reader {
     stream: TcpStream,
+    deadline: Option<std::time::Instant>,
     buffer: Vec<u8>,
     closed: bool,
 }
@@ -22,6 +23,13 @@ impl Reader {
     fn fill(&mut self) -> Option<bool> {
         if self.closed {
             return Some(false);
+        }
+        if let Some(deadline) = self.deadline {
+            self.stream
+                .set_read_timeout(Some(
+                    deadline.checked_duration_since(std::time::Instant::now())?,
+                ))
+                .ok()?;
         }
         let mut chunk = [0u8; 8192];
         match self.stream.read(&mut chunk) {
@@ -332,8 +340,18 @@ pub fn get(
     }
     request.extend_from_slice(b"Connection: close\r\n\r\n");
     stream.write_all(&request).ok()?;
+    read_response(stream, limit, None)
+}
+
+// telemetry.py: def _bounded_http(endpoint=None)
+pub(crate) fn read_response(
+    stream: TcpStream,
+    limit: usize,
+    deadline: Option<std::time::Instant>,
+) -> Option<Response> {
     let mut reader = Reader {
         stream,
+        deadline,
         buffer: Vec::new(),
         closed: false,
     };
