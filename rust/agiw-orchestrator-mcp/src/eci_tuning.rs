@@ -51,7 +51,6 @@ pub const METRICS: [&str; 6] = [
     "peak_memory_bytes",
     "gpu_memory_bytes",
 ];
-const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 pub(crate) const INDENT: json::Dumps = json::Dumps {
     indent: Some(2),
     separators: json::INDENTED,
@@ -59,12 +58,7 @@ pub(crate) const INDENT: json::Dumps = json::Dumps {
 };
 
 // eci_tuning.py: def status(data=None)
-pub fn catalog() -> PathBuf {
-    catalog_from(Path::new(ROOT))
-}
-
-// eci_tuning.py: def status(data=None)
-fn catalog_from(root: &Path) -> PathBuf {
+pub fn catalog(root: &Path) -> PathBuf {
     root.join("eci_tuning_catalog.json")
 }
 

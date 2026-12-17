@@ -177,7 +177,7 @@ sys.exit(eci_tuning.main(sys.argv[2:]))
             "test_support/eci_tuning/results.json".to_owned(),
         ];
         assert_eq!(
-            e::main(&args, Some("80")),
+            e::main(&args, Some("80"), &std::env::current_dir().unwrap()),
             (
                 1,
                 String::new(),
@@ -196,7 +196,13 @@ sys.exit(eci_tuning.main(sys.argv[2:]))
         vec!["apply", input, "--config", policy.to_str().unwrap()],
     ] {
         let args = argv.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        let actual = e::main_with(&args, Some("80"), frozen, Some(Path::new(bad)));
+        let actual = e::main_with(
+            &args,
+            Some("80"),
+            frozen,
+            Some(Path::new(bad)),
+            &oracle.home,
+        );
         let checked = e::try_main_with(
             &args,
             Some("80"),

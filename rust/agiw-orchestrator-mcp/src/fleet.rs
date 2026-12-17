@@ -6,6 +6,7 @@ use crate::python_str::int_from_str;
 use crate::url_split::{urlsplit, VALUE_ERROR};
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::time::Duration;
 
 pub const WORKERS: [&str; 3] = ["m5-macbook-pro", "dual-gpu-pc", "monterey-mac-pro"];
@@ -16,10 +17,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(3);
 pub const READ_LIMIT: usize = 65537;
 pub const TOKEN_LIMIT: usize = 4096;
 pub const TOKEN_MINIMUM: usize = 32;
-pub const ROUTER_CONFIG: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../preview-pilot/fleet-workers.json"
-);
+pub const ROUTER_CONFIG: &str = "preview-pilot/fleet-workers.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Worker {
@@ -113,8 +111,8 @@ pub fn worker_url(value: Option<&Value>, allow_lan: bool) -> Result<String, &'st
 }
 
 // agiw-suite, agiw/fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
-pub fn lane_defaults(name: &str) -> Result<Value, &'static str> {
-    let raw = std::fs::read(ROUTER_CONFIG).map_err(|error| os_error_code(&error))?;
+pub fn lane_defaults(root: &Path, name: &str) -> Result<Value, &'static str> {
+    let raw = std::fs::read(root.join(ROUTER_CONFIG)).map_err(|error| os_error_code(&error))?;
     let text = String::from_utf8(raw).map_err(|_| "UNICODEDECODEERROR")?;
     let config = match crate::json::loads(&text, LOADS) {
         Parsed::Value(config) => config,
@@ -156,10 +154,10 @@ fn plus_sixty(value: &Value) -> Result<Value, &'static str> {
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def job_timeout(name, value=None)
-pub fn job_timeout(name: &str, value: Option<&Value>) -> Result<(), &'static str> {
+pub fn job_timeout(root: &Path, name: &str, value: Option<&Value>) -> Result<(), &'static str> {
     let chosen = match value {
         None | Some(Value::Null) => {
-            let lane = lane_defaults(name)?;
+            let lane = lane_defaults(root, name)?;
             if let Some(configured) = lane.get("job_timeout_s") {
                 configured.clone()
             } else if let Some(model) = lane.get("model_timeout_s") {
@@ -186,13 +184,14 @@ pub fn job_timeout(name: &str, value: Option<&Value>) -> Result<(), &'static str
 
 // agiw-suite, agiw/fleet_local_pilot.py: def response_format(worker_id, value=None) and def request_mode(worker_id, value=None)
 pub fn lane_choice(
+    root: &Path,
     name: &str,
     value: Option<&Value>,
     key: &str,
     allowed: &[&str],
 ) -> Result<(), &'static str> {
     let chosen = match value {
-        None | Some(Value::Null) => lane_defaults(name)?
+        None | Some(Value::Null) => lane_defaults(root, name)?
             .get(key)
             .cloned()
             .unwrap_or(Value::Null),
@@ -206,7 +205,7 @@ pub fn lane_choice(
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def load_workers(path)
-pub fn load_workers(path: &str) -> Result<Vec<Worker>, &'static str> {
+pub fn load_workers(root: &Path, path: &str) -> Result<Vec<Worker>, &'static str> {
     let raw = std::fs::read(posix_path::pure(path)).map_err(|error| os_error_code(&error))?;
     let config = match json_bytes::loads(&raw, LOADS_UNIQUE_FINITE) {
         Parsed::Value(config @ Value::Object(_)) => config,
@@ -236,14 +235,16 @@ pub fn load_workers(path: &str) -> Result<Vec<Worker>, &'static str> {
             row.get("url"),
             row.get("allow_lan") == Some(&Value::Bool(true)),
         )?;
-        job_timeout(name, row.get("job_timeout_s"))?;
+        job_timeout(root, name, row.get("job_timeout_s"))?;
         lane_choice(
+            root,
             name,
             row.get("response_format"),
             "response_format",
             &RESPONSE_FORMATS,
         )?;
         lane_choice(
+            root,
             name,
             row.get("request_mode"),
             "request_mode",

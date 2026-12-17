@@ -1,3 +1,4 @@
+mod checkout;
 pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::eci_fast_check::values::{num, s};
@@ -315,7 +316,7 @@ fn evaluate(config: &Value, sample: &Value, timestamp: &Value, row: &Value, limi
     let result = Array(vec![
         Array(direct),
         frontier,
-        collection(lanes::collect_tool_lanes(NOW, config)),
+        collection(lanes::collect_tool_lanes(checkout::root(), NOW, config)),
     ]);
     Array(vec![Array(vec![s("ok"), result]), s(""), s("")])
 }
@@ -331,7 +332,7 @@ fn project_version_endings() {
     ]);
     let mut check = |project: &str| {
         fs::write(oracle.home.join("pyproject.toml"), project).unwrap();
-        let tools = collection(lanes::collect_tool_lanes(NOW, &config));
+        let tools = collection(lanes::collect_tool_lanes(checkout::root(), NOW, &config));
         let actual = Array(vec![Array(vec![s("ok"), tools]), s(""), s("")]);
         assert_eq!(actual, oracle.ask(&config), "{project:?}");
     };

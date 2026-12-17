@@ -42,14 +42,18 @@ mod tests {
     use crate::orchestrator::Config;
 
     #[test]
+    // agiw-suite, agiw/orchestrator_mcp.py: def run_stdio(orchestrator: Orchestrator, input_stream: TextIO, output_stream: TextIO) -> None
     fn lines_in_lines_out() {
-        let orchestrator = Orchestrator::new(Config {
-            root: "/nonexistent/agiw-root".to_string(),
-            free_pool_call: None,
-            fleet_configs: Vec::new(),
-            gh: "gh".to_string(),
-            repos: Vec::new(),
-        });
+        let orchestrator = Orchestrator::new(
+            crate::checkout::fixture::root(),
+            Config {
+                root: "/nonexistent/agiw-root".to_string(),
+                free_pool_call: None,
+                fleet_configs: Vec::new(),
+                gh: "gh".to_string(),
+                repos: Vec::new(),
+            },
+        );
         let input = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n\nnull\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/x\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}";
         let mut output = Vec::new();
         run_stdio(&orchestrator, &input[..], &mut output);

@@ -458,7 +458,10 @@ fn production_bridge_default() {
     let mut oracle = Oracle::new(ORACLE, &root);
     let mut request = bridge_request(1000.125);
     request.set("production", Value::Bool(true));
-    oracle.check(request, (r::Options::production().bridge_probe)(1000.125));
+    oracle.check(
+        request,
+        (r::Options::production(checkout::root()).bridge_probe)(1000.125),
+    );
     oracle.finish();
 }
 

@@ -128,7 +128,7 @@ fn execute(
         .map(|s| PathBuf::from(posix_path::pure(s)))
         .collect();
     let paths = if inputs.is_empty() {
-        &[catalog_from(root)][..]
+        &[catalog(root)][..]
     } else {
         inputs.as_slice()
     };
@@ -186,8 +186,9 @@ pub fn main_with(
     columns: Option<&str>,
     now: impl FnOnce() -> Value,
     policy: Option<&Path>,
+    root: &Path,
 ) -> (u8, String, String) {
-    match try_main_with(argv, columns, now, policy, Path::new(ROOT)) {
+    match try_main_with(argv, columns, now, policy, root) {
         Ok(output) => output,
         Err(e) if e.class == "RuntimeError" => (1, String::new(), format!("{}: {e}\n", e.class)),
         Err(e) => panic!("unexpected {}", e.class),
@@ -247,6 +248,6 @@ pub fn try_main_with(
 }
 
 // eci_tuning.py: def main(argv=None)
-pub fn main(argv: &[String], columns: Option<&str>) -> (u8, String, String) {
-    main_with(argv, columns, utc_now, None)
+pub fn main(argv: &[String], columns: Option<&str>, root: &Path) -> (u8, String, String) {
+    main_with(argv, columns, utc_now, None, root)
 }

@@ -1,3 +1,4 @@
+mod checkout;
 mod fuzz_support;
 mod leaf_oracle;
 mod python_version;
@@ -551,7 +552,7 @@ elif os.fork() == 0:
 "#;
     fs::write(&path, format!("#!{} -IBS\n{script}", python.trim())).expect("write helper");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("executable helper");
-    let connection = JevConnection::new(Some(&path));
+    let connection = JevConnection::new(&dir.0, Some(&path));
     let before = connection.status();
     let after = connection.status();
     let report = leaf_oracle::run(Command::new(&path).arg("report"), "");
@@ -712,7 +713,7 @@ fn unavailable_helpers_match_python() {
         Some("/nonexistent/fixture"),
         Some("/bin/echo"),
     ] {
-        let connection = JevConnection::new(path.map(Path::new));
+        let connection = JevConnection::new(checkout::root(), path.map(Path::new));
         cases.add(
             "unavailable",
             vec![path.map_or(Value::Null, Value::string)],
@@ -728,7 +729,7 @@ fn non_utf8_helper_matches_python() {
     python_version::require_python();
     let raw = b"/nonexistent/jev-\xff";
     let path = Path::new(OsStr::from_bytes(raw));
-    let connection = JevConnection::new(Some(path));
+    let connection = JevConnection::new(checkout::root(), Some(path));
     let mut cases = Cases::default();
     cases.add(
         "unavailable",

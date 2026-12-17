@@ -1310,16 +1310,16 @@ fn project_version(text: &str) -> Result<Value, Failure> {
 }
 
 // suite_lanes_frontier.py: def collect_tool_lanes(now, config)
-fn suite_version(config: &Value) -> Result<Value, Failure> {
-    let repo = match get(config, "repo_dir") {
+fn suite_version(root: &Path, config: &Value) -> Result<Value, Failure> {
+    let source = match get(config, "repo_dir") {
         Text(value) if !value.is_empty() => {
-            posix_path::expanduser(value, std::env::var("HOME").ok().as_deref())
+            let repo = posix_path::expanduser(value, std::env::var("HOME").ok().as_deref());
+            posix_path::join(&repo, "pyproject.toml")
         }
         value if value.truthy() => return Err(path_type(value)),
-        _ => concat!(env!("CARGO_MANIFEST_DIR"), "/../..").into(),
+        _ => root.join("pyproject.toml"),
     };
-    let source = posix_path::join(&repo, "pyproject.toml");
-    if repo.contains('\0') {
+    if source.as_os_str().as_encoded_bytes().contains(&0) {
         return Err(("ValueError", "embedded null byte".into()));
     }
     let bytes = fs::read(&source).map_err(|e| file_error(&source, e))?;
@@ -1328,7 +1328,7 @@ fn suite_version(config: &Value) -> Result<Value, Failure> {
 }
 
 // suite_lanes_frontier.py: def collect_tool_lanes(now, config)
-pub fn collect_tool_lanes(now: f64, config: &Value) -> Collection {
+pub fn collect_tool_lanes(root: &Path, now: f64, config: &Value) -> Collection {
     let now = iso(&Float(now)).expect("valid UTC time");
     let mut errors = Vec::new();
     let search = get(config, "path");
@@ -1365,7 +1365,7 @@ pub fn collect_tool_lanes(now: f64, config: &Value) -> Collection {
             lane("claude-code", "agent", 2, "Claude Code", "unknown", None)
         }
     };
-    let suite = match suite_version(config) {
+    let suite = match suite_version(root, config) {
         Ok(version) => {
             let mut row = lane(
                 "agiw-suite",

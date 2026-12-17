@@ -1,3 +1,4 @@
+mod checkout;
 mod fuzz_support;
 mod l15;
 
@@ -31,7 +32,7 @@ fn run(root: &Path, nodes: &[PathBuf], replies: &[&str]) -> V {
     let trace = record.clone();
     let responses: Vec<String> = replies.iter().map(|r| r.to_string()).collect();
     let owner = BundledComponents::new(
-        root.to_path_buf(),
+        root,
         nodes.to_vec(),
         Arc::new(move |argv, cwd, env, timeout| {
             let cwd = cwd.expect("working directory");
@@ -95,7 +96,11 @@ fn check_parity() {
     let invalid = root.join("invalid");
     fs::create_dir_all(invalid.join("nisi")).expect("invalid");
     fs::create_dir(root.join("vendor")).expect("vendor");
-    bundle_nisi::copy_bundle(&root.join("vendor/nisi"), &bundle_nisi::source()).expect("payload");
+    bundle_nisi::copy_bundle(
+        &root.join("vendor/nisi"),
+        &bundle_nisi::source(checkout::root()),
+    )
+    .expect("payload");
     let nodes = ["absent", "not-executable", "first", "second"].map(|name| root.join(name));
     for (i, path) in nodes.iter().enumerate().skip(1) {
         fs::write(path, "fixture").expect("fixture");

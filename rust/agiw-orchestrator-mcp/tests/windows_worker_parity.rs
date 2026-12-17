@@ -1,3 +1,4 @@
+mod checkout;
 pub mod l18;
 
 use agiw_orchestrator_mcp::fleet_state::FleetError;
@@ -74,6 +75,7 @@ impl Services for Fake {
         timeout: u64,
     ) -> io::Result<Option<String>> {
         assert_eq!(&args[..2], ["git", "-C"]);
+        assert_eq!(Path::new(args[2]), checkout::root());
         assert_eq!(&args[3..], ["rev-parse", "HEAD"]);
         assert_eq!(environment, ("GIT_OPTIONAL_LOCKS", "0"));
         assert_eq!(timeout, 5);
@@ -175,7 +177,7 @@ fn basic(case: &J) -> J {
         Some("Bearer é"),
         Some("Bearer z "),
     ];
-    let commit = worker::git_commit(&Fake::new(case)).expect("git fixture");
+    let commit = worker::git_commit(checkout::root(), &Fake::new(case)).expect("git fixture");
     J::Array(vec![
         worker::validate_bind(case.get("bind").unwrap(), flag(case, "lan"))
             .map(J::string)
@@ -330,7 +332,10 @@ fn job(case: &J) -> Result<J, FleetError> {
         case.get("id").unwrap(),
         "m",
         text(case, "endpoint"),
-        Path::new(text(case, "dir")),
+        worker::WorkerPaths {
+            root: checkout::root(),
+            receipt_dir: Path::new(text(case, "dir")),
+        },
         case.get("options").unwrap(),
         &J::Null,
         services.clone(),
@@ -353,6 +358,7 @@ fn job(case: &J) -> Result<J, FleetError> {
     let mut results = vec![
         worker.ready(),
         worker::validated_route(
+            checkout::root(),
             request.get("route").unwrap_or(&J::Null),
             text(case, "id"),
             request.get("program"),
@@ -408,6 +414,7 @@ fn cli(case: &J) -> J {
     let code = worker::main(
         &args,
         worker::Context {
+            root: checkout::root(),
             prog: "worker",
             columns: Some("80"),
             env: &J::Null,
@@ -575,7 +582,10 @@ fn jev_route() -> J {
     jev.set(
         "request",
         J::object(vec![
-            ("state", fleet_jev::task_state(&program).unwrap()),
+            (
+                "state",
+                fleet_jev::task_state(checkout::root(), &program).unwrap(),
+            ),
             ("questions", fleet_jev::plan_questions()),
         ]),
     );

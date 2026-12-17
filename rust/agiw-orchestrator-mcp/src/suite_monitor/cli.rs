@@ -340,7 +340,7 @@ pub fn main_with(argv: &[String], rt: &mut Runtime<'_>) -> Outcome<u8> {
 }
 
 // suite_monitor.py: def main(argv=None)
-pub fn main(argv: &[String]) -> Outcome<u8> {
+pub fn main(root: &Path, argv: &[String]) -> Outcome<u8> {
     let home = std::env::home_dir().expect("home");
     main_with(
         argv,
@@ -350,7 +350,7 @@ pub fn main(argv: &[String]) -> Outcome<u8> {
             prog: "suite_monitor.py",
             columns: std::env::var("COLUMNS").ok().as_deref(),
             clock: &wall_time,
-            collect: &mut || collect_suite(None, None),
+            collect: &mut || collect_suite(root, None, None),
             sleep: &mut |s| std::thread::sleep(Duration::from_secs_f64(s)),
             stdout: &mut io::stdout(),
             stderr: &mut io::stderr(),

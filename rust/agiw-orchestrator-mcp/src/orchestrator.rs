@@ -27,8 +27,9 @@ pub const REFUSED_MARKERS: [&str; 5] =
     ["linear.app", "notion.so", "notion.site", "granola", ".env"];
 pub const LANE: &str = "dot-orchestrator";
 pub const MAX_OUTPUT: u32 = 600;
+pub(crate) const NISI_REPO: &str = "louiscalata/nisi";
 pub const DEFAULT_REPOS: [&str; 5] = [
-    "louiscalata/nisi",
+    NISI_REPO,
     "louiscalata/jaryo",
     "louiscalata/old-phone-os",
     "louiscalata/agiw-suite",
@@ -55,6 +56,7 @@ pub struct Config {
 }
 
 pub struct Orchestrator {
+    checkout: PathBuf,
     pub config: Config,
     github_cache: Mutex<Option<(Instant, Value)>>,
 }
@@ -317,8 +319,9 @@ pub fn tool_error(code: &str) -> Value {
 
 impl Orchestrator {
     // agiw-suite, agiw/orchestrator_mcp.py: def __init__(self, config: Config)
-    pub fn new(config: Config) -> Orchestrator {
+    pub fn new(root: &Path, config: Config) -> Orchestrator {
         Orchestrator {
+            checkout: root.to_path_buf(),
             config,
             github_cache: Mutex::new(None),
         }
@@ -389,7 +392,7 @@ impl Orchestrator {
     fn machines(&self) -> Value {
         let mut answer = Vec::new();
         for filename in &self.config.fleet_configs {
-            match fleet::load_workers(filename) {
+            match fleet::load_workers(&self.checkout, filename) {
                 Err(code) => answer.push(Value::object(vec![
                     ("config", Value::String(path_name(filename))),
                     ("error", Value::string(code)),
@@ -1106,6 +1109,7 @@ mod tests {
         }
     }
 
+    // agiw-suite, agiw/orchestrator_mcp.py: def __init__(self, config: Config)
     fn orchestrator() -> (Orchestrator, PathBuf) {
         let root = urandom::mkdtemp("agiw-orchestrator-test-");
         let config = Config {
@@ -1115,7 +1119,7 @@ mod tests {
             gh: "/nonexistent/gh".to_string(),
             repos: vec!["o/r".to_string()],
         };
-        (Orchestrator::new(config), root)
+        (Orchestrator::new(&root, config), root)
     }
 
     #[test]

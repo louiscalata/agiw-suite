@@ -1,3 +1,4 @@
+mod checkout;
 pub mod l18;
 
 use agiw_orchestrator_mcp::argparse::Parsed;
@@ -54,6 +55,7 @@ fn claims(args: &[J]) -> J {
     let reason = |problem: Option<&str>| problem.map_or(J::Null, J::string);
     J::Array(vec![
         J::Bool(check::valid_route(
+            checkout::root(),
             r.get("route").unwrap_or(&J::Null),
             "unit",
             r.get("program"),
@@ -64,9 +66,9 @@ fn claims(args: &[J]) -> J {
         J::Bool(check::number(now)),
         check::evaluate(h, &J::string("m"), now, Some(actual), Some(expected)),
         reason(check::job_identity_problem(r, "unit", Some("m"), Some("j"))),
-        reason(check::job_provenance_problem(r, "unit")),
+        reason(check::job_provenance_problem(checkout::root(), r, "unit")),
         reason(check::job_evidence_problem(r, Some(now))),
-        check::validate_job_receipt(r, "unit", Some("m"), Some("j"), Some(now)),
+        check::validate_job_receipt(checkout::root(), r, "unit", Some("m"), Some("j"), Some(now)),
     ])
 }
 
@@ -98,7 +100,7 @@ fn compare(cases: &[J]) {
                     code,
                     stdout,
                     stderr,
-                } = check::main(&args, "worker-check", Some("80"), 1000.0)
+                } = check::main(checkout::root(), &args, "worker-check", Some("80"), 1000.0)
                 else {
                     panic!("exit")
                 };

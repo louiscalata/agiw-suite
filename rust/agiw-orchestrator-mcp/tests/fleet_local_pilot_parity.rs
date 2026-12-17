@@ -1,3 +1,4 @@
+mod checkout;
 pub mod l18;
 mod recursion;
 use agiw_orchestrator_mcp::{
@@ -197,7 +198,7 @@ fn evidence() {
             p::sanitize_text(&value, 200).map_or(V::Null, V::String),
             p::author_evidence(&author),
             V::Array(
-                p::acceptance_criteria(program)
+                p::acceptance_criteria(checkout::root(), program)
                     .into_iter()
                     .map(V::String)
                     .collect(),
@@ -212,25 +213,35 @@ fn evidence() {
             ),
             V::Bool(p::preview_run_failed(&data)),
             p::apply_preview_post_verdict(&record, &data),
-            V::String(p::preview_post_text(program, &data)),
+            V::String(p::preview_post_text(checkout::root(), program, &data)),
             V::String(p::dirty_summary(&value)),
             result(p::endpoint(url), V::String),
-            result(p::check_worker_id(worker), s),
+            result(p::check_worker_id(checkout::root(), worker), s),
             V::Array(
-                p::known_workers(None)
+                p::known_workers(checkout::root(), None)
                     .unwrap()
                     .into_iter()
                     .map(V::String)
                     .collect(),
             ),
-            p::lane_defaults(worker, None).unwrap(),
-            result(p::model_timeout_s(worker, Some(&setting)), |n| {
-                V::integer(n.into())
-            }),
-            result(p::max_tokens(worker, Some(&setting)), |v| v),
-            result(p::request_mode(worker, Some(&setting)), |v| v),
-            result(p::response_format(worker, Some(&setting)), |v| v),
-            p::completion_settings(worker).unwrap(),
+            p::lane_defaults(checkout::root(), worker, None).unwrap(),
+            result(
+                p::model_timeout_s(checkout::root(), worker, Some(&setting)),
+                |n| V::integer(n.into()),
+            ),
+            result(
+                p::max_tokens(checkout::root(), worker, Some(&setting)),
+                |v| v,
+            ),
+            result(
+                p::request_mode(checkout::root(), worker, Some(&setting)),
+                |v| v,
+            ),
+            result(
+                p::response_format(checkout::root(), worker, Some(&setting)),
+                |v| v,
+            ),
+            p::completion_settings(checkout::root(), worker).unwrap(),
             result(p::net_flags(major, mode), |v| {
                 V::Array(v.into_iter().map(V::String).collect())
             }),
@@ -438,6 +449,7 @@ fn execution() {
             )]))
         };
         let mut pilot = p::Pilot {
+            checkout: checkout::root(),
             root: &root,
             env: &env,
             windows: false,

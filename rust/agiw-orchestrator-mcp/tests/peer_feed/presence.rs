@@ -171,13 +171,13 @@ fn bundle_versions() {
     }
     let expected = oracle(ORACLE, home.path(), &inputs);
     assert_eq!(
-        outcome(Ok(app_version(None).map_or(Null, Value::String))),
+        outcome(Ok(app_version(checkout::root()).map_or(Null, Value::String))),
         expected[0]
     );
     for (i, result) in expected[1..].iter().enumerate() {
         let here = home.path().join(i.to_string()).join("Resources");
         assert_eq!(
-            &outcome(Ok(app_version(Some(&here)).map_or(Null, Value::String))),
+            &outcome(Ok(app_version(&here).map_or(Null, Value::String))),
             result,
             "app_version case {i}"
         );

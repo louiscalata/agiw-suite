@@ -105,22 +105,9 @@ pub fn bundled_helper(darwin: bool, module: &Path) -> Option<PathBuf> {
 }
 
 // jev_connection.py: def _default_helper() -> Path | None
-pub fn default_helper() -> Option<PathBuf> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    let executable = std::env::current_exe().ok()?.canonicalize().ok()?;
-    let directory = executable.parent()?;
-    let module = if directory.file_name()? == "MacOS" {
-        directory
-            .parent()?
-            .join("Resources/jev_connection.py")
-            .canonicalize()
-            .ok()?
-    } else {
-        executable
-    };
-    bundled_helper(true, &module).filter(|path| path.is_file())
+pub fn default_helper(root: &Path) -> Option<PathBuf> {
+    bundled_helper(cfg!(target_os = "macos"), &root.join("jev_connection.py"))
+        .filter(|path| path.is_file())
 }
 
 pub struct HelperOutput {
@@ -402,10 +389,10 @@ pub struct JevConnection {
 
 impl JevConnection {
     // jev_connection.py: def __init__(self, helper_path: str | os.PathLike[str] | None = None)
-    pub fn new(helper_path: Option<&Path>) -> Self {
+    pub fn new(root: &Path, helper_path: Option<&Path>) -> Self {
         let helper = match helper_path {
             Some(path) => Some(normalized_path(path)),
-            None => default_helper(),
+            None => default_helper(root),
         };
         Self {
             helper_command: Arc::new(move |command, timeout| {

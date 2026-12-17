@@ -220,6 +220,7 @@ fn cache_and_fallback() {
     for ms in [0, 1999, 2000] {
         let mut current = cache
             .cached_suite(
+                &oracle.home,
                 || start + Duration::from_millis(ms),
                 || {
                     counter += 1;

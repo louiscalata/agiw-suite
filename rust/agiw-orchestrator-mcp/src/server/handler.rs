@@ -17,7 +17,6 @@ use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const JOBS: &str = "/api/eci-jobs";
 const JOB_PREFIX: &str = "/api/eci-jobs/jobs/";
 const JSON: &str = "application/json";
@@ -90,9 +89,10 @@ pub struct Options {
     pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
 }
 
-impl Default for Options {
+impl Options {
     // server.py: def __init__(self, address, store, *, durable_model_control=False, l2_open=False, control_capability=None, check_jobs=None)
-    fn default() -> Self {
+    pub fn new(root: &Path) -> Self {
+        let tuning_root = root.to_owned();
         Self {
             control_capability: None,
             l2_open: false,
@@ -103,8 +103,8 @@ impl Default for Options {
             components: None,
             jev: None,
             suite: Arc::new(|| None),
-            tuning: Arc::new(|| eci_tuning::status(None).ok()),
-            root: PathBuf::from(ROOT),
+            tuning: Arc::new(move || eci_tuning::status(None, &tuning_root).ok()),
+            root: root.to_owned(),
             home: None,
             clock: Arc::new(super::store::wall_time),
         }
@@ -346,7 +346,7 @@ impl Handler {
         let clock = options.clock.clone();
         control.now = Box::new(move || clock());
         let jev = options.jev.take().unwrap_or_else(|| {
-            let client = JevConnection::new(None);
+            let client = JevConnection::new(&options.root, None);
             Arc::new(move |check| {
                 if check {
                     client.request_check()

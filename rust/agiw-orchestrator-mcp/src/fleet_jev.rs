@@ -9,10 +9,7 @@ pub const JEV_MODEL: &str = "jev-1.14.0";
 pub const KEY_ENV: &str = "TYPESAFE_API_KEY";
 pub const UNDERSPECIFIED_THRESHOLD: f64 = 0.5;
 pub const RESPONSE_LIMIT: usize = 1024 * 1024;
-pub const TASKS: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../preview-pilot/program-tasks.json"
-);
+pub const TASKS: &str = "preview-pilot/program-tasks.json";
 const INVALID: &str = "JEV_RESPONSE_INVALID";
 const UNAVAILABLE: &str = "JEV_UNAVAILABLE";
 const REQUIRED: &str = "JEV_API_KEY_REQUIRED";
@@ -98,8 +95,8 @@ pub fn task_state_at(program: &Value, path: &Path) -> Result<Value> {
 }
 
 // fleet_jev.py: def task_state(program)
-pub fn task_state(program: &Value) -> Result<Value> {
-    task_state_at(program, Path::new(TASKS))
+pub fn task_state(root: &Path, program: &Value) -> Result<Value> {
+    task_state_at(program, &root.join(TASKS))
 }
 
 // fleet_jev.py: def _probability(value)
@@ -267,8 +264,8 @@ impl<'a> JevJudge<'a> {
 pub type Judge<'a> = dyn FnMut(&Value, &Value) -> Result<Value> + 'a;
 
 // fleet_jev.py: def preanalyze(program, judge)
-pub fn preanalyze(program: &Value, judge: Option<&mut Judge<'_>>) -> Result<Value> {
-    let state = task_state(program)?;
+pub fn preanalyze(root: &Path, program: &Value, judge: Option<&mut Judge<'_>>) -> Result<Value> {
+    let state = task_state(root, program)?;
     let questions = plan_questions();
     let response = judge.ok_or_else(|| jev_error(REQUIRED))?(&state, &questions).map_err(|e| {
         if e.code == "JEVERROR" {
@@ -300,7 +297,7 @@ pub fn preanalyze(program: &Value, judge: Option<&mut Judge<'_>>) -> Result<Valu
 }
 
 // fleet_jev.py: def valid_evidence(jev, program)
-pub fn valid_evidence(jev: &Value, program: &Value) -> bool {
+pub fn valid_evidence(root: &Path, jev: &Value, program: &Value) -> bool {
     if !matches!(jev,Value::Object(fields) if fields.len()==6) {
         return false;
     }
@@ -323,7 +320,7 @@ pub fn valid_evidence(jev: &Value, program: &Value) -> bool {
         && fields
             .iter()
             .all(|(k, v)| jev.get(k).is_some_and(|x| equal(v, x)))
-        && task_state(program).is_ok_and(|state| {
+        && task_state(root, program).is_ok_and(|state| {
             jev.get("request").is_some_and(|r| {
                 equal(
                     r,
