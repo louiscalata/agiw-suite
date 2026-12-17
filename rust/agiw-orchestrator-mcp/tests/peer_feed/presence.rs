@@ -478,6 +478,80 @@ fn share_projection_and_acceptance() {
 
 #[test]
 // peer_feed.py: def _projection_keeps(doc)
+fn projection_length_boundaries() {
+    let base = Value::object(vec![
+        ("observedAt", Value::string("1970-01-01T00:00:00Z")),
+        ("models", Array(vec![])),
+        ("gpus", Array(vec![])),
+        ("memory", Object(vec![])),
+    ]);
+    let model = Value::object(vec![
+        ("id", Value::string("m")),
+        ("loadedState", Value::string("loaded")),
+    ]);
+    let mut inputs = Vec::new();
+    for (section, key, limit) in [
+        ("", "kind", 64),
+        ("", "host", 64),
+        ("", "platform", 64),
+        ("", "edition", 64),
+        ("", "health", 64),
+        ("", "producer", 64),
+        ("", "version", 32),
+        ("models", "id", 256),
+        ("models", "host", 64),
+        ("models", "activity", 64),
+        ("models", "lane", 64),
+        ("models", "servedModel", 64),
+        ("gpus", "name", 80),
+        ("memory", "level", 16),
+    ] {
+        for text in [
+            "A".repeat(limit),
+            "A".repeat(limit + 1),
+            "🍎".repeat(limit),
+            "🍎".repeat(limit + 1),
+            format!("{}\n", "A".repeat(limit)),
+        ] {
+            let mut doc = base.clone();
+            let value = Value::String(text);
+            match section {
+                "" => doc.set(key, value),
+                "models" => {
+                    let mut row = model.clone();
+                    row.set(key, value);
+                    doc.set(section, Array(vec![row]));
+                }
+                "gpus" => doc.set(section, Array(vec![Value::object(vec![(key, value)])])),
+                "memory" => doc.set(section, Value::object(vec![(key, value)])),
+                _ => unreachable!(),
+            }
+            inputs.push(doc);
+        }
+    }
+    for (key, row, limit) in [
+        ("models", model, 32),
+        ("gpus", Object(vec![]), 4),
+        ("components", Object(vec![]), 4),
+    ] {
+        for count in [limit, limit + 1] {
+            let mut doc = base.clone();
+            let mut rows = vec![row.clone(); count];
+            if key == "components" {
+                rows[count - 1].set("id", Value::string("nisi"));
+            }
+            doc.set(key, Array(rows));
+            inputs.push(doc);
+        }
+    }
+    assert_eq!(inputs.len(), 76);
+    check("_projection_keeps", &inputs, |v| {
+        projection_keeps(v).map(|()| Null)
+    });
+}
+
+#[test]
+// peer_feed.py: def _projection_keeps(doc)
 fn malformed_projection_rows() {
     let mut inputs = Vec::new();
     let mut random = rng();

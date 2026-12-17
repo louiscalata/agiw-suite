@@ -34,9 +34,7 @@ fn network_error(error: io::Error) -> FeedError {
         ErrorKind::WouldBlock | ErrorKind::TimedOut => {
             FeedError::new("TimeoutError", "peer exceeded the deadline")
         }
-        ErrorKind::UnexpectedEof => {
-            FeedError::new("IncompleteRead", "IncompleteRead(0 bytes read)")
-        }
+        ErrorKind::UnexpectedEof => incomplete_read(0),
         _ => FeedError::io(error, None),
     }
 }
@@ -74,43 +72,69 @@ fn headers(input: &mut impl BufRead) -> FeedResult<Vec<u8>> {
 }
 
 // CPython 3.13, Lib/http/client.py: def _read_chunked(self, amt=None)
+fn incomplete_read(used: usize) -> FeedError {
+    FeedError::new(
+        "IncompleteRead",
+        format!("IncompleteRead({used} bytes read)"),
+    )
+}
+
+// CPython 3.13, Lib/http/client.py: def _read_and_discard_trailer(self)
+fn discard_trailer(input: &mut impl BufRead) -> FeedResult<()> {
+    for _ in 0..=MAX_HEADERS {
+        if matches!(
+            line(input, "trailer line")?.as_slice(),
+            b"" | b"\r\n" | b"\n"
+        ) {
+            return Ok(());
+        }
+    }
+    Err(FeedError::new(
+        "HTTPException",
+        format!("got more than {MAX_HEADERS} trailers"),
+    ))
+}
+
+// CPython 3.13, Lib/http/client.py: def _read_chunked(self, amt=None)
 fn chunked(input: &mut impl BufRead, limit: usize) -> FeedResult<Vec<u8>> {
     let mut result = Vec::new();
+    let mut block = [0; 8192];
+    let mut left = 0;
     loop {
-        let raw = line(input, "chunk size")?;
-        let size = int_from_hex_bytes(raw.split(|b| *b == b';').next().expect("first field"))
-            .filter(|n| *n >= 0)
-            .ok_or_else(|| {
-                FeedError::new(
-                    "IncompleteRead",
-                    format!("IncompleteRead({} bytes read)", result.len() % 8192),
-                )
-            })?;
-        if size == 0 {
-            while !matches!(
-                line(input, "trailer line")?.as_slice(),
-                b"" | b"\r\n" | b"\n"
-            ) {}
-            return Ok(result);
+        let mut used = 0;
+        while used < block.len() {
+            let read_error = |error: io::Error| match error.kind() {
+                ErrorKind::UnexpectedEof => incomplete_read(used),
+                _ => network_error(error),
+            };
+            if left == 0 {
+                if used != 0 || !result.is_empty() {
+                    input.read_exact(&mut [0; 2]).map_err(read_error)?;
+                }
+                let raw = line(input, "chunk size")?;
+                let size = raw.split(|b| *b == b';').next().expect("first field");
+                left = int_from_hex_bytes(size)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| incomplete_read(used))?;
+                if left == 0 {
+                    discard_trailer(input)?;
+                    break;
+                }
+            }
+            let amount = left.min((block.len() - used) as i128) as usize;
+            input
+                .read_exact(&mut block[used..used + amount])
+                .map_err(read_error)?;
+            used += amount;
+            left -= amount as i128;
         }
-        let amount = size.min((limit + 1 - result.len()) as i128) as u64;
-        let count = input
-            .take(amount)
-            .read_to_end(&mut result)
-            .map_err(network_error)?;
-        if count as u64 != amount {
-            return Err(FeedError::new(
-                "IncompleteRead",
-                format!(
-                    "IncompleteRead({} bytes read)",
-                    (result.len() - count) % 8192
-                ),
-            ));
-        }
-        if result.len() > limit {
+        if used > limit - result.len() {
             return Err(FeedError::new("ValueError", "peer reply too large"));
         }
-        input.read_exact(&mut [0; 2]).map_err(network_error)?;
+        result.extend_from_slice(&block[..used]);
+        if used < block.len() {
+            return Ok(result);
+        }
     }
 }
 

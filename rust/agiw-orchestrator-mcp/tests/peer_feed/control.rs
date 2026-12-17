@@ -271,6 +271,18 @@ fn windows_selection() {
 fn framed_responses() {
     let home = temp();
     let mut tests = Vec::new();
+    let mut response = |wire: &str, limit| {
+        let result = control_response(wire.as_bytes(), limit).map(|(status, bytes)| {
+            Array(vec![
+                Value::integer(status.into()),
+                Value::String(String::from_utf8(bytes).unwrap()),
+            ])
+        });
+        tests.push((
+            Array(vec![s("response"), s(wire), Value::integer(limit as i128)]),
+            result,
+        ));
+    };
     for wire in [
         "",
         "bad\r\n",
@@ -284,18 +296,51 @@ fn framed_responses() {
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nx\r\n",
     ] {
         for limit in [1, 2, 5] {
-            let result = control_response(wire.as_bytes(), limit).map(|(status, bytes)| {
-                Array(vec![
-                    Value::integer(status.into()),
-                    Value::String(String::from_utf8(bytes).unwrap()),
-                ])
-            });
-            tests.push((
-                Array(vec![s("response"), s(wire), Value::integer(limit as i128)]),
-                result,
-            ));
+            response(wire, limit);
         }
     }
+    let header = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    for body in [
+        "2710\r\n{}",
+        "2\r\n{",
+        "2\r\n{}",
+        "2\r\n{}\r",
+        "2\r\n{}\r\n",
+        "2\r\n{}\r\nx\r\n",
+        "1\r\n{\r\n2\r\n}",
+        "1\r\n{\r\n1\r\n}\r\n0\r\n\r\n",
+    ] {
+        for limit in [1, 2, 5] {
+            response(&format!("{header}{body}"), limit);
+        }
+    }
+    for length in [8191, 8192, 8193] {
+        let payload = "a".repeat(length);
+        for limit in [1, 8191, 8192, 8193] {
+            response(&format!("{header}2001\r\n{payload}"), limit);
+            response(&format!("{header}{length:x}\r\n{payload}\r\n2\r\nb"), limit);
+        }
+    }
+    for count in [100, 101] {
+        let trailers = "X-Test: t\r\n".repeat(count);
+        for limit in [1, 2] {
+            response(&format!("{header}2\r\n{{}}\r\n0\r\n{trailers}\r\n"), limit);
+        }
+    }
+    let mut random = rng();
+    for _ in 0..cases() {
+        let length = 1 + random.below(64);
+        let body = format!(
+            "1\r\nx\r\n{length:x}\r\n{}\r\n0\r\n\r\n",
+            "y".repeat(length)
+        );
+        let end = random.below(body.len() + 1);
+        response(
+            &format!("{header}{}", &body[..end]),
+            random.below(length + 2),
+        );
+    }
+    assert_eq!(tests.len(), 82 + cases());
     for raw in [
         "null",
         "{",

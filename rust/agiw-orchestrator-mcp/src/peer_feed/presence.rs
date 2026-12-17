@@ -708,7 +708,7 @@ pub fn mac_presence(
 }
 
 // peer_feed.py: def mac_presence(snapshot, host_name, *, version=None, dashboard_port=None)
-fn slice_error(value: &Value, end: usize) -> FeedError {
+pub(super) fn slice_error(value: &Value, end: usize) -> FeedError {
     if matches!(value, Object(_)) {
         FeedError::new("KeyError", format!("slice(None, {end}, None)"))
     } else {
