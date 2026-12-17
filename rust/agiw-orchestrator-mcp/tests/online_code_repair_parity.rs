@@ -260,6 +260,7 @@ fn path_redaction() {
         "\"",
     ];
     let mut cases: Vec<_> = pieces.iter().map(|v| s(v)).collect();
+    cases.push(parse(r#""queue\ud800unavailable\udfffnow""#));
     cases.extend([Value::Null, i(17), s(&"z".repeat(210)), s("‘ok’ /X\u{a0}a")]);
     for _ in 0..count {
         let value: String = (0..rng.below(20)).map(|_| *rng.choice(&pieces)).collect();

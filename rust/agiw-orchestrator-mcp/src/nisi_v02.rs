@@ -185,7 +185,7 @@ fn relative_path(root: &Path, name: &str) -> Outcome<PathBuf> {
 
 // nisi_v02.py: def _when(value, now)
 pub fn when(value: &Value, now: f64) -> (Value, Value) {
-    let Some(stamp) = text(value).filter(|t| t.chars().count() <= 40) else {
+    let Some(stamp) = text(value).filter(|t| json::text::codepoints(t).count() <= 40) else {
         return (Null, Null);
     };
     let Some(seconds) = observed_timestamp(stamp).filter(|t| t.is_finite() && *t <= now + 60.0)
@@ -717,7 +717,8 @@ fn endpoint_valid(provider: &Value, endpoint: &Value) -> Outcome<bool> {
 // nisi_v02.py: def _inventory_counts(inventory)
 fn display_valid(value: &Value) -> bool {
     text(value).is_some_and(|t| {
-        (1..=256).contains(&t.chars().count()) && !t.chars().any(|c| c.is_ascii_control())
+        (1..=256).contains(&json::text::codepoints(t).count())
+            && !json::text::codepoints(t).any(|c| c < 32 || c == 127)
     })
 }
 

@@ -235,7 +235,7 @@ pub fn json_object(stdout: &str) -> Option<Value> {
 
 // fleet_jev_task.py: def _ok_value(phase, value)
 fn verdict(value: &str) -> Option<String> {
-    let v = Value::String(strip(value).chars().take(64).collect());
+    let v = Value::String(json::text::take(strip(value), 64));
     free_pool_lane::token(Some(&v), "_.-", 63).ok()
 }
 

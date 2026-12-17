@@ -250,6 +250,7 @@ fn machine_tables() {
         b"{",
         br#"{"version":1,"pairs":[],"machines":[{"id":"a","role":"standard","labels":["\ufffd"]}]}"#,
         br#"{"version":1,"pairs":[],"machines":[{"id":"a","role":"standard","labels":["\ufffd","\ud800"]}]}"#,
+        br#"{"version":1,"pairs":[],"machines":[{"id":"a","role":"standard","labels":["port\udfffA"]}]}"#,
         br#"{"version":true,"pairs":[],"machines":[]}"#,
         br#"{"version":1,"pairs":[],"machines":[]}"#,
         "4".repeat(4301).as_bytes(),

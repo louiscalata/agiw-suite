@@ -44,6 +44,11 @@ pub fn isprintable(c: char) -> bool {
     in_ranges(&PRINTABLE_RANGES, c)
 }
 
+// CPython 3.13, Objects/unicodeobject.c: static PyObject *unicode_isprintable_impl(PyObject *self)
+pub fn text_isprintable(value: &str) -> bool {
+    text::codepoints(value).all(|code| char::from_u32(code).is_some_and(isprintable))
+}
+
 // CPython 3.13, Lib/os.py: def fsencode(filename)
 pub fn fsencode(text: &str) -> Result<OsString, &'static str> {
     fsencode_with_message(text).map_err(|(code, _)| code)

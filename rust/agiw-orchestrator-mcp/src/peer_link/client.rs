@@ -308,12 +308,11 @@ pub(super) fn encode(text: &str, ascii: bool) -> Result<Vec<u8>, Error> {
         ("latin-1", 256)
     };
     let mut bytes = Vec::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        let code = c as u32;
+    let mut chars = crate::json::text::codepoints(text);
+    while let Some(code) = chars.next() {
         if code >= limit {
             let index = bytes.len();
-            let more = chars.take_while(|c| *c as u32 >= limit).count();
+            let more = chars.take_while(|&c| c >= limit).count();
             let which = if more != 0 {
                 format!("characters in position {index}-{}", index + more)
             } else {

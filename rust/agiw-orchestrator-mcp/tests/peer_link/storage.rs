@@ -281,6 +281,19 @@ fn private_files_and_trust() {
             result,
         ));
     }
+    let Value::String(name) = parse(&format!(r#""{}\ud800x""#, "a".repeat(63))) else {
+        unreachable!()
+    };
+    let result =
+        trust(&home.0.join(format!("r{}", cases.len())), "valid", &name).unwrap_or_else(refusal);
+    cases.push((
+        Array(vec![
+            Value::string("trust"),
+            Value::string("valid"),
+            Value::String(name),
+        ]),
+        result,
+    ));
     let root = home.0.join("snapshots");
     for _ in 0..=count {
         let path = root.join("peers.json");

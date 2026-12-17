@@ -1,6 +1,6 @@
 use super::*;
 use crate::machine_state::{observed_timestamp, platform_name, PEER_FUTURE_SKEW};
-use crate::python_str::{isprintable, strip};
+use crate::python_str::{strip, text_isprintable};
 use crate::python_sum::integer_float;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,9 +25,7 @@ pub fn number(value: &Value, low: f64, high: f64) -> FeedResult<Option<f64>> {
 // peer_feed.py: def _text(value, limit)
 pub fn text(value: &Value, limit: usize) -> Option<String> {
     let s = string(value)?;
-    s.chars()
-        .all(isprintable)
-        .then(|| s.chars().take(limit).collect())
+    text_isprintable(s).then(|| json::text::take(s, limit))
 }
 
 // peer_feed.py: def _summary(doc, via, now, platform="windows")
@@ -98,7 +96,7 @@ fn summarize_models(doc: &Value) -> FeedResult<(Value, bool)> {
         let Some(id) = model_id(model).filter(|id| !strip(id).is_empty()) else {
             continue;
         };
-        let id = id.chars().take(256).collect::<String>();
+        let id = json::text::take(id, 256);
         if !seen.insert(id.clone()) {
             continue;
         }

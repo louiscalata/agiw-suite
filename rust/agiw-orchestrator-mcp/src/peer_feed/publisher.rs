@@ -321,10 +321,7 @@ pub fn failure(exc: &FeedError) -> (&'static str, String) {
         | "UnicodeEncodeError"
         | "UnicodeTranslateError" => (
             "error",
-            format!(
-                "presence refused: {}",
-                exc.message.chars().take(120).collect::<String>()
-            ),
+            format!("presence refused: {}", json::text::take(&exc.message, 120)),
         ),
         name => ("error", format!("presence write failed ({name})")),
     }

@@ -129,7 +129,7 @@ fn invalid_stamp(input: &str) -> Exception {
         }
         let time = &input[end..];
         if !time.is_empty() {
-            let clock = &time[time.chars().next()?.len_utf8()..];
+            let (_, clock) = json::text::split_first(time)?;
             let fields = clock.split(['+', '-', '.', ',']).next()?.replace(':', "");
             if !matches!(fields.len(), 2 | 4 | 6) || !fields.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
@@ -323,23 +323,26 @@ fn tier_labels(pipeline: &Value) -> Value {
         let mut rest = label.as_str();
         let mut output = String::new();
         let phrase = "(only if needed)";
-        while let Some(pos) = rest.char_indices().find_map(|(pos, c)| {
-            (c == '('
-                && rest[pos..]
-                    .chars()
-                    .take(phrase.len())
-                    .map(|ch| match ch {
-                        'ı' | 'İ' => 'i',
-                        _ => ch.to_ascii_lowercase(),
-                    })
-                    .eq(phrase.chars()))
-            .then_some(pos)
+        let mut append = |part: &str| {
+            for code in json::text::codepoints(part) {
+                json::text::push(&mut output, code);
+            }
+        };
+        while let Some((pos, _)) = rest.match_indices('(').find(|&(pos, _)| {
+            json::text::codepoints(&rest[pos..])
+                .take(phrase.len())
+                .map(|code| match char::from_u32(code) {
+                    Some('ı' | 'İ') => 'i',
+                    Some(ch) => ch.to_ascii_lowercase(),
+                    None => char::REPLACEMENT_CHARACTER,
+                })
+                .eq(phrase.chars())
         }) {
-            output.push_str(rest[..pos].trim_end_matches(isspace));
+            append(rest[..pos].trim_end_matches(isspace));
             let n = rest[pos..].find(')').expect("closing parenthesis");
             rest = rest[pos + n + 1..].trim_start_matches(isspace);
         }
-        output.push_str(rest);
+        append(rest);
         *label = strip(&output).into();
     }
     Array(labels)

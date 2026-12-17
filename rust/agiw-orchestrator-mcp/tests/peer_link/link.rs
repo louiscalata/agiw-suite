@@ -183,6 +183,19 @@ fn pairing_retries_revocation_and_discovery() {
     }
     let (mut rng, count) = fuzz();
     let now = Arc::new(AtomicU64::new(0));
+    let Value::String(name) = super::parse(&format!(r#""{}\ud800x""#, "a".repeat(63))) else {
+        unreachable!()
+    };
+    let mut opts = options(&temp.0.join("lookup"), 1, &now);
+    opts.name.clone_from(&name);
+    let link = PeerLink::new(opts).unwrap();
+    actual.push(Array(vec![
+        Value::string(&link.options.name),
+        outcome(link.invite(&name)),
+        outcome(link.accept(&name, "000000")),
+        outcome(link.accept("", &name)),
+    ]));
+    cases.push(Array(vec![Value::string("lookup"), Value::String(name)]));
     let mut opts = options(&temp.0.join("discovery"), 1, &now);
     opts.transport = Arc::new(|_| panic!("no trusted peers"));
     let link = Arc::new(PeerLink::new(opts).expect("link"));

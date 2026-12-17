@@ -1,5 +1,6 @@
 mod fuzz_support;
 mod l15;
+mod recursion;
 use agiw_orchestrator_mcp::{
     argparse::Parsed,
     bundle_nisi,
@@ -347,4 +348,41 @@ fn releases() {
 // nisi_release_pin.py: def main(argv=None)
 fn fs_read() -> String {
     std::fs::read_to_string(bundle_nisi::source().join("manifest.json")).expect("manifest")
+}
+
+#[test]
+// nisi_release_pin.py: def main(argv=None)
+fn deep_release_manifest() {
+    let upstream = pin::upstream_from_manifest(fs_read().as_bytes()).unwrap();
+    let latest = format!("https://github.com/{upstream}/releases/latest/download/manifest.json");
+    for body in recursion::documents() {
+        let args = vec![
+            "ok".to_owned(),
+            body,
+            latest.clone(),
+            latest.replace("latest/download", "download/v0.3.3"),
+        ];
+        let input = V::Array(vec![V::Array(vec![
+            V::string("main"),
+            V::Array(args.iter().cloned().map(V::String).collect()),
+        ])]);
+        let output = l15::oracle(
+            include_str!("nisi_release_pin.pyfragment"),
+            &json::dumps(&input, json::DUMPS_COMPACT),
+        );
+        let [class, message] = recursion::exception(|| {
+            let _ = download("main", &args);
+        });
+        assert_eq!(
+            json::loads_with_message(&output).unwrap(),
+            V::Array(vec![
+                V::Null,
+                class,
+                message,
+                V::Null,
+                V::string(""),
+                V::string(""),
+            ])
+        );
+    }
 }

@@ -374,6 +374,38 @@ fn documents_and_partial_inventories() {
 }
 
 #[test]
+// peer_feed.py: def _summary(doc, via, now, platform="windows")
+fn surrogate_model_ids() {
+    let mut fixtures = Fixtures::default();
+    let mut random = rng();
+    let lone = surrogate(0xd800);
+    let fixed = [
+        "x".repeat(255) + &lone,
+        lone.repeat(129),
+        lone.repeat(256),
+        lone.repeat(257),
+    ];
+    for prefix in fixed.into_iter().chain(
+        (0..cases())
+            .map(|_| surrogate(0xd800 + random.below(2048)).repeat(125 + random.below(136))),
+    ) {
+        let mut doc = report("windows", "sample");
+        let models = ["", "first", "second"].map(|suffix| {
+            Value::object(vec![
+                ("id", Value::String(format!("{prefix}{suffix}"))),
+                ("loadedState", Value::string("loaded")),
+                ("lane", Value::string(suffix)),
+                ("activity", Value::String("x".repeat(64) + &lone)),
+            ])
+        });
+        doc.set("models", Array(models.into()));
+        doc.set("modelsTotal", Value::integer(3));
+        check_report(&mut fixtures, doc, "lan", 1.0, None, None);
+    }
+    fixtures.compare();
+}
+
+#[test]
 // peer_feed.py: def summarize_document(doc, via, now, *, platform=None, host=None)
 fn strict_bytes() {
     let mut fixtures = Fixtures::default();

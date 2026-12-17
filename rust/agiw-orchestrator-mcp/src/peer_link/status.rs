@@ -1,7 +1,7 @@
 use super::{
     field, rounded, strict_json, text, Error, MAX_MODELS, MAX_STATUS_BYTES, STATUS_MAX_AGE,
 };
-use crate::json::Value;
+use crate::json::{self, Value};
 use crate::{machine_state, mem_guard_common, python_str};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -57,7 +57,7 @@ fn iso_range_error(stamp: &str) -> Option<Error> {
     }
     let mut clock = [0; 4];
     if !rest.is_empty() {
-        let time = rest.chars().skip(1).collect::<String>();
+        let (_, time) = json::text::split_first(rest)?;
         let split = time.find(['+', '-']).unwrap_or(time.len());
         clock = clock_parts(&time[..split])?;
         if split < time.len() {
@@ -161,9 +161,7 @@ pub fn validate_status<'a>(
 // peer_link.py: def _scalar(value, kind, limit=128)
 fn string(doc: &Value, key: &str, limit: usize) -> Option<Value> {
     let s = text(doc, key)?;
-    s.chars()
-        .all(python_str::isprintable)
-        .then(|| Value::String(s.chars().take(limit).collect()))
+    python_str::text_isprintable(s).then(|| Value::String(json::text::take(s, limit)))
 }
 
 // peer_link.py: def hands_off_flag(value)
@@ -203,13 +201,7 @@ fn project_models(doc: &Value, out: &mut Value) {
         let mut row = Value::object(vec![
             (
                 "id",
-                Value::String(
-                    text(model, "id")
-                        .expect("model id")
-                        .chars()
-                        .take(256)
-                        .collect(),
-                ),
+                Value::String(json::text::take(text(model, "id").expect("model id"), 256)),
             ),
             ("loadedState", field(model, "loadedState").clone()),
         ]);
@@ -460,7 +452,7 @@ pub fn linux_status(path: &Path, hostname: &str, now: f64) -> Result<Value, Erro
 // peer_link.py: def clean_id(item)
 fn clean_id(item: &Value) -> bool {
     text(item, "id")
-        .is_some_and(|s| !python_str::strip(s).is_empty() && s.chars().all(python_str::isprintable))
+        .is_some_and(|s| !python_str::strip(s).is_empty() && python_str::text_isprintable(s))
 }
 
 // peer_link.py: def model_list(payload)
@@ -533,13 +525,7 @@ pub fn lmstudio_status(
         models.push(Value::object(vec![
             (
                 "id",
-                Value::String(
-                    text(item, "id")
-                        .expect("clean id")
-                        .chars()
-                        .take(256)
-                        .collect(),
-                ),
+                Value::String(json::text::take(text(item, "id").expect("clean id"), 256)),
             ),
             ("host", Value::string(host)),
             ("loadedState", Value::string(state)),

@@ -103,7 +103,7 @@ pub fn decorate_consumers(
                     "devices",
                     Value::Array(devices.iter().cloned().map(Value::String).collect()),
                 );
-                row.set("label", Value::String(label.chars().take(80).collect()));
+                row.set("label", Value::String(crate::json::text::take(&label, 80)));
             }
             Value::String(group) if group == "llm-server" => {
                 if let Some(models) = models {

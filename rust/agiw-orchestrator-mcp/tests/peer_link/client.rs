@@ -144,7 +144,14 @@ fn http_framing_and_wire_bytes() {
     ] {
         add(req.clone(), &raw, false);
     }
+    let Value::String(lone) = super::parse(r#""\ud800""#) else {
+        panic!("surrogate fixture")
+    };
     for (method, path, name, value) in [
+        ("GET", lone.as_str(), "X", "fixture"),
+        ("GET", "/", lone.as_str(), "fixture"),
+        ("GET", "/", "X", lone.as_str()),
+        ("GET", "/", "X", &format!("a{lone}☃")),
         ("POST", "/test", "X", "fixture"),
         ("GET", "/bad path", "X", "fixture"),
         ("GET", "/é", "X", "fixture"),

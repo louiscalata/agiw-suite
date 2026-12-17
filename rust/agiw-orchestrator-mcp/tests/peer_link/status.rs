@@ -204,6 +204,16 @@ fn projection_and_validation() {
         doc.set(field, bad);
         cases.validate(doc, "mac", Some(0.));
     }
+    let mut boundary = base.clone();
+    boundary.set(
+        "models",
+        parse(&format!(
+            r#"[{{"id":"{}\ud800x","loadedState":"loaded","host":"\udfff"}}]"#,
+            "a".repeat(255)
+        )),
+    );
+    let projected = project_status(&boundary);
+    cases.add("project_status", vec![boundary], Ok(projected));
     let mut capped = base;
     capped.set(
         "models",
@@ -296,6 +306,16 @@ fn status_providers() {
             parse_iso(stamp).map(Float),
         );
     }
+    let Value::String(stamp) = parse(r#""2024-01-01\ud80025:00:00Z""#) else {
+        unreachable!()
+    };
+    cases.add(
+        "_parse_iso",
+        vec![Value::string(&stamp)],
+        parse_iso(&stamp).map(Float),
+    );
+    cases.inventory(Some(r#"{"data":[{"id":"\ud800"}]}"#), None, 0.);
+    cases.inventory(None, Some(r#"{"data":[{"id":"\udfff"},{"id":"ok"}]}"#), 0.);
     let mut files = vec![
         (None, 0.0),
         (Some("{}".into()), 30.),

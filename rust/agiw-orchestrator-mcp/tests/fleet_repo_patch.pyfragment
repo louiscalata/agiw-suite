@@ -41,7 +41,9 @@ def planning(payload, body, reply, diff, active):
     scores = p._keyword_scores(lines, task)
     excerpts, sizes = {}, {}
     prompt = p._user_prompt({"a": body}, task, ["a", "b"], body, excerpts, file_chars=sizes)
+    seen = []
     def advise(text):
+        seen.append(text)
         if reply == "timeout":
             raise TimeoutError()
         if reply == "error":
@@ -56,6 +58,7 @@ def planning(payload, body, reply, diff, active):
         p._bound_plan(body),
         p._analyze(advise if active else None, body, "pre", "plan"),
         p._analyze(advise if active else None, body, "post", "verdict"),
+        seen,
         p._changed_line_count(diff),
         capture(p._parse_diff_limits, diff, 1),
         p._task_keywords(task),
@@ -151,9 +154,11 @@ def raw_files(payload, mode, content):
     def staged_diff(spec, workdir, tmp):
         staged.append(list((workdir / "a").read_bytes()))
         return ["a"], b"diff"
-    if mode == "edit":
+    if mode in ("edit", "escape"):
         patcher = p.chat_patcher("http://127.0.0.1:1/v1/chat/completions", "fixture", 1)
     reply = "a\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE"
+    if mode == "escape":
+        reply = '{"files":{"a":"\udc80new"}}'
     with patch.object(p, "_clone", clone), patch.object(p, "_staged_diff", staged_diff), \
          patch.object(p, "_chat_reply", return_value=(reply, "stop")):
         return [p.run(payload, patcher), staged]

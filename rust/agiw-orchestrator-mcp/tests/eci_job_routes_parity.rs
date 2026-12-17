@@ -101,7 +101,7 @@ fn shaping_and_refusals_match_python() {
         "",
         "0x1",
     ];
-    let queries: [Value; 32] = [
+    let queries: [Value; 33] = [
         Null, Bool(true), num(1), s(""), s("count"), s("model_id="), s("=foo"), s("count=0&"), s("&count=1"),
         s("count=1&%63ount=2"), s("%6dodel_id=a+b%2bc"), s("model_id=é%C3%A9"),
         s("sample_set=foo%2"), s("target=foo%FF"), s("facts.cpu=x&facts.%63pu=y"),
@@ -113,6 +113,7 @@ fn shaping_and_refusals_match_python() {
         s("request_timeout_s=99&max_tokens=16384&count=7&wall_budget_s=0.05"),
         s(SEED_QUERY), s("submission_id=one%26two%3Dthree"), s("model_id=%00"),
         s(&format!("target={}", "é".repeat(4089))), s(&format!("target={}", "é".repeat(4090))),
+        json::loads_with_message(&format!(r#""target={}""#, r"\ud800".repeat(4089))).unwrap(),
     ];
     cases.extend(
         integers

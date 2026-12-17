@@ -5,7 +5,7 @@ use agiw_orchestrator_mcp::civil_time::from_unix_seconds;
 use agiw_orchestrator_mcp::eci_fast_check::{self as fast, values::*};
 use agiw_orchestrator_mcp::eci_jobs::*;
 use agiw_orchestrator_mcp::json::{
-    Value,
+    self, Value,
     Value::{Array, Bool, Null},
 };
 use eci_job_support::{oracle, Temp};
@@ -357,6 +357,10 @@ fn progress_mappings_and_pair_sequences() {
     let done = pair(s("done"), num(1));
     let mut cases = vec![
         view_case("running", Array(vec![done.clone()])),
+        view_case(
+            "running",
+            json::loads_with_message(r#"["\ud800a","b\udfff"]"#).unwrap(),
+        ),
         view_case("running", Array(vec![done, pair(s("done"), num(2))])),
         view_case("running", Value::object(vec![("done", num(1))])),
         view_case(
@@ -432,6 +436,11 @@ invalid_progress!(
     invalid_progress_element,
     Array(vec![Null]),
     "TypeError: cannot convert dictionary update sequence element #0 to a sequence"
+);
+invalid_progress!(
+    surrogate_progress_pair,
+    json::loads_with_message(r#"["\ud800"]"#).unwrap(),
+    "ValueError: dictionary update sequence element #0 has length 1; 2 is required"
 );
 invalid_progress!(
     short_progress_pair,
@@ -746,6 +755,7 @@ fn adapter_binding_and_local_plan() {
         Bool(true),
         Array(vec![num(1)]),
         Array(vec![s("relative")]),
+        json::loads_with_message(r#""/\ud800""#).unwrap(),
         Array(vec![s(sample.to_str().unwrap())]),
         Array(vec![]),
     ] {

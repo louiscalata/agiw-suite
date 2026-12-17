@@ -2,7 +2,7 @@ pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::eci_fast_check::values::{array, num, s};
 use agiw_orchestrator_mcp::inference_collect::ProbeError;
-use agiw_orchestrator_mcp::json::Value;
+use agiw_orchestrator_mcp::json::{self, Value};
 use agiw_orchestrator_mcp::suite_lanes_local as local;
 use std::io::{self, Cursor, Read, Write};
 use std::sync::{Arc, Mutex};
@@ -190,8 +190,11 @@ fn observations() {
                 .into(),
         ),
     )]);
-    for i in 0..count + samples.len() {
-        let text = if i < samples.len() {
+    let boundary = count + samples.len();
+    for i in 0..=boundary {
+        let text = if i == boundary {
+            json::loads_with_message(&format!(r#""{}\udfffz""#, "x".repeat(159))).unwrap()
+        } else if i < samples.len() {
             s(samples[i])
         } else {
             Text(format!(

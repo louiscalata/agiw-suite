@@ -83,18 +83,18 @@ pub fn safe(value: &Value, limit: usize) -> Value {
     };
     let mut out = String::new();
     let mut run = false;
-    for c in redact(raw, true).chars() {
-        if matches!(c, '\n' | '\r' | '\t') {
+    for code in json::text::codepoints(&redact(raw, true)) {
+        if matches!(code, 9 | 10 | 13) {
             if !run {
                 out.push(' ');
             }
             run = true;
         } else {
-            out.push(c);
+            json::text::push(&mut out, code);
             run = false;
         }
     }
-    let text: String = strip(&out).chars().take(limit).collect();
+    let text = json::text::take(strip(&out), limit);
     if text.is_empty() {
         Null
     } else {

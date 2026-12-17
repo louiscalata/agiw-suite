@@ -53,6 +53,15 @@ fn cases() -> usize {
     std::env::var("AGIW_FUZZ_CASES").map_or(256, |s| s.parse().expect("case count"))
 }
 
+// CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
+fn surrogate(code: usize) -> String {
+    let Parsed::Value(Value::String(s)) = json::loads(&format!(r#""\u{code:04x}""#), json::LOADS)
+    else {
+        panic!("surrogate fixture")
+    };
+    s
+}
+
 // peer_feed.py: def failure_reason(exc)
 fn outcome(result: FeedResult<Value>) -> Value {
     Value::Array(match result {

@@ -1,8 +1,8 @@
 use crate::inference_stats::{record, records, type_name, StatsError};
-use crate::json::Value;
+use crate::json::{self, Value};
 use crate::machine_state::{finite_number, machine_summary, platform_name, utc_iso};
 use crate::mem_guard_common::{int_in, number};
-use crate::python_str::isprintable;
+use crate::python_str::text_isprintable;
 use std::collections::HashSet;
 
 pub const PROTOCOL: &str = "agiw-peer/2";
@@ -158,8 +158,8 @@ pub fn row(
 // peer_link.py: def _scalar(value, kind, limit=128)
 fn string_field(src: &Value, dst: &mut Value, key: &str, limit: usize) {
     if let Some(Value::String(s)) = src.get(key) {
-        if s.chars().all(isprintable) {
-            dst.set(key, Value::String(s.chars().take(limit).collect()))
+        if text_isprintable(s) {
+            dst.set(key, Value::String(json::text::take(s, limit)))
         }
     }
 }
@@ -195,7 +195,7 @@ fn project_models(doc: &Value, out: &mut Value) {
             let mut row = Value::object(vec![
                 (
                     "id",
-                    Value::String(text(field(model, "id"), "").chars().take(256).collect()),
+                    Value::String(json::text::take(text(field(model, "id"), ""), 256)),
                 ),
                 ("loadedState", field(model, "loadedState").clone()),
             ]);
@@ -224,7 +224,7 @@ fn project_gpus(doc: &Value, out: &mut Value) {
             .filter(|g| matches!(g, Value::Object(_)))
         {
             let mut row = Value::object(vec![]);
-            if matches!(gpu.get("name"), Some(Value::String(s)) if s.chars().all(isprintable)) {
+            if matches!(gpu.get("name"), Some(Value::String(s)) if text_isprintable(s)) {
                 row.set("name", field(gpu, "name").clone())
             }
             numeric_fields(
@@ -248,7 +248,7 @@ fn project_gpus(doc: &Value, out: &mut Value) {
 fn project_memory(doc: &Value, out: &mut Value) {
     let memory = field(doc, "memory");
     let mut row = Value::object(vec![]);
-    if matches!(memory.get("level"), Some(Value::String(s)) if s.chars().all(isprintable)) {
+    if matches!(memory.get("level"), Some(Value::String(s)) if text_isprintable(s)) {
         row.set("level", field(memory, "level").clone())
     }
     numeric_fields(memory, &mut row, &["availablePercent"], false);

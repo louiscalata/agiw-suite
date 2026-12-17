@@ -248,6 +248,24 @@ fn sealed_values() {
         ]));
         expected.push(outcome(result.map(Value::String)));
     }
+    let Value::String(lone) = super::parse(r#""\ud800""#) else {
+        panic!("surrogate fixture")
+    };
+    let sample = Value::string("dpapi1:YWJj");
+    expected.push(outcome(seal(&lone, "a", protect).map(Value::String)));
+    cases.push(Array(vec![
+        Value::string("seal"),
+        Value::string(&lone),
+        Value::string("a"),
+    ]));
+    expected.push(outcome(
+        unseal(&sample, &lone, unprotect).map(Value::String),
+    ));
+    cases.push(Array(vec![
+        Value::string("unseal"),
+        sample,
+        Value::String(lone),
+    ]));
     for item in stored {
         let result = unseal(&item, "a", unprotect);
         cases.push(Array(vec![

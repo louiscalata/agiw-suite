@@ -416,9 +416,12 @@ fn metadata() {
         "123.123.123.123",
         "⚙",
     ];
-    for i in 0..count + timestamps.len() {
+    let boundary = count + timestamps.len();
+    for i in 0..=boundary {
         let base = oracle.home.join(i.to_string());
-        let sample = if i < samples.len() {
+        let sample = if i == boundary {
+            json::loads_with_message(&format!(r#""{}\ud800x""#, "x".repeat(159))).unwrap()
+        } else if i < samples.len() {
             s(samples[i])
         } else {
             Text(format!(
@@ -433,7 +436,7 @@ fn metadata() {
             .unwrap_or_else(|| rng.choice(&timestamps))
             .clone();
         let (config, row) = prepare(&base, i, &mut rng, &sample);
-        let limit = if i < samples.len() {
+        let limit = if i < samples.len() || i == boundary {
             160
         } else {
             rng.below(128)

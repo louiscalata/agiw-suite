@@ -8,7 +8,7 @@ use agiw_orchestrator_mcp::speculative_config as config;
 use fuzz_support::{soup, XorShift64Star};
 use Value::{Array, Bool, Float, Null};
 
-const FIXED: [&str; 40] = [
+const FIXED: [&str; 42] = [
     "null",
     "true",
     "42",
@@ -49,6 +49,8 @@ const FIXED: [&str; 40] = [
     r#"{"modelPath":null,"fallback":null}"#,
     r#"{"type":"draft-dflash","gpuLayersDraft":null}"#,
     r#"{"deviceDraft":" ","modelKey":"\n"}"#,
+    r#"["\ud800x"]"#,
+    r#"["\udfff"]"#,
 ];
 
 // speculative_config.py: def validate_speculative(spec, machine_id, lane_id=None)

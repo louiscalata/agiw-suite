@@ -253,8 +253,8 @@ pub fn check_name(name: &str) -> Outcome<()> {
 
 // free_pool_call.py: def check_text(text)
 fn share_url(t: &str) -> bool {
-    let folded: String = t
-        .chars()
+    let folded: String = json::text::codepoints(t)
+        .map(|code| char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER))
         .map(|c| match c {
             'İ' | 'ı' => 'i',
             'ſ' => 's',
@@ -299,7 +299,7 @@ pub fn check_text(t: &str) -> Outcome<()> {
     if strip(t).is_empty() {
         return Err(Refused::new("EMPTY_REFUSED", EXIT_GATE));
     }
-    if t.chars().count() > 400_000 {
+    if json::text::codepoints(t).nth(400_000).is_some() {
         return Err(Refused::new("SIZE_REFUSED", EXIT_GATE));
     }
     if share_url(t) {
@@ -616,7 +616,7 @@ fn date_time(stamp: &str) -> Option<i64> {
     if rest.is_empty() {
         return python_datetime::fromisoformat(&format!("{date}T00:00:00Z"));
     }
-    let tail = &rest[rest.chars().next()?.len_utf8()..];
+    let (_, tail) = json::text::split_first(rest)?;
     let (time, zone) = tail.split_at(tail.find(['+', '-', 'Z']).unwrap_or(tail.len()));
     let zone = match zone {
         "" | "Z" => "Z".into(),
@@ -1314,6 +1314,10 @@ pub fn post(
         payload.set("reasoning", Json::object(vec![("effort", effort.clone())]))
     }
     let body = json::dumps(&payload, UNSORTED);
+    let decode = |bytes: &[u8]| match json_bytes::decode_with_message(bytes, json::LOADS) {
+        Err(("RECURSIONERROR", message)) => panic!("RecursionError: {message}"),
+        result => result,
+    };
     match runtime.send(Post {
         endpoint: ENDPOINT,
         headers,
@@ -1324,13 +1328,20 @@ pub fn post(
     }) {
         Reply::Success(raw) => {
             let bytes = &raw[..raw.len().min(8 * 1024 * 1024)];
-            json_bytes::decode_with_message(bytes, json::LOADS)
-                .map_err(|(code, message)| Refused::input(code, message))
+            decode(bytes).map_err(|(code, message)| Refused::input(code, message))
         }
         Reply::Http(status, raw) => {
-            let parsed = match json_bytes::loads(&raw[..raw.len().min(65536)], json::LOADS) {
-                json::Parsed::Value(body) => body,
-                _ => Null,
+            let bytes = if raw.is_empty() {
+                b"{}"
+            } else {
+                &raw[..raw.len().min(65536)]
+            };
+            let parsed = match decode(bytes) {
+                Ok(body) => body,
+                Err(("VALUEERROR" | "JSONDECODEERROR" | "UNICODEDECODEERROR", _)) => {
+                    Json::object(vec![])
+                }
+                Err((code, message)) => panic!("{code}: {message}"),
             };
             let http_status = Json::integer(status.into());
             if credit_error(status, &parsed) {

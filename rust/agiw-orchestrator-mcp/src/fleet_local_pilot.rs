@@ -376,14 +376,19 @@ pub fn completion_settings(worker: &str) -> Result<Value> {
 }
 
 // fleet_local_pilot.py: def sanitize_text(value, limit=200)
-fn redact_labels(chars: &[char]) -> Vec<char> {
+fn redaction_char(point: u32) -> char {
+    char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER)
+}
+
+// fleet_local_pilot.py: def sanitize_text(value, limit=200)
+fn redact_labels(chars: &[u32]) -> Vec<u32> {
     let folded: Vec<_> = chars
         .iter()
-        .map(|c| match c {
+        .map(|&code| match redaction_char(code) {
             'İ' | 'ı' => 'i',
             'ſ' => 's',
             'K' => 'k',
-            _ => c.to_ascii_lowercase(),
+            c => c.to_ascii_lowercase(),
         })
         .collect();
     let mut out = Vec::new();
@@ -408,13 +413,22 @@ fn redact_labels(chars: &[char]) -> Vec<char> {
         if let Some(label) = label {
             let end = at + label.len();
             let mut next = end;
-            while chars.get(next).copied().is_some_and(isspace) {
+            while chars
+                .get(next)
+                .is_some_and(|&code| isspace(redaction_char(code)))
+            {
                 next += 1
             }
             let start = next;
-            if matches!(chars.get(next), Some(':' | '=')) {
+            if matches!(
+                chars.get(next).copied().map(redaction_char),
+                Some(':' | '=')
+            ) {
                 next += 1;
-                while chars.get(next).copied().is_some_and(isspace) {
+                while chars
+                    .get(next)
+                    .is_some_and(|&code| isspace(redaction_char(code)))
+                {
                     next += 1
                 }
                 if next == chars.len() {
@@ -422,11 +436,11 @@ fn redact_labels(chars: &[char]) -> Vec<char> {
                 }
             }
             if next < chars.len() {
-                while next < chars.len() && !isspace(chars[next]) {
+                while next < chars.len() && !isspace(redaction_char(chars[next])) {
                     next += 1
                 }
                 out.extend_from_slice(&chars[at..end]);
-                out.extend(" [redacted]".chars());
+                out.extend(json::text::codepoints(" [redacted]"));
                 at = next;
                 continue;
             }
@@ -438,18 +452,19 @@ fn redact_labels(chars: &[char]) -> Vec<char> {
 }
 
 // fleet_local_pilot.py: def sanitize_text(value, limit=200)
-fn redact_paths(chars: &[char], windows: bool) -> Vec<char> {
+fn redact_paths(chars: &[u32], windows: bool) -> Vec<u32> {
+    let at = |i: usize| redaction_char(chars[i]);
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         let offset = if windows
-            && chars[i].is_ascii_alphabetic()
-            && chars.get(i + 1..i + 3) == Some(&[':', '\\'])
+            && at(i).is_ascii_alphabetic()
+            && chars.get(i + 1..i + 3) == Some(&[':' as u32, '\\' as u32])
         {
             3
         } else if !windows
-            && chars[i] == '/'
-            && (i == 0 || isspace(chars[i - 1]) || "'\"(=".contains(chars[i - 1]))
+            && at(i) == '/'
+            && (i == 0 || isspace(at(i - 1)) || "'\"(=".contains(at(i - 1)))
         {
             1
         } else {
@@ -457,11 +472,11 @@ fn redact_paths(chars: &[char], windows: bool) -> Vec<char> {
         };
         if offset != 0 {
             let mut end = i + offset;
-            while end < chars.len() && !isspace(chars[end]) && !"'\"".contains(chars[end]) {
+            while end < chars.len() && !isspace(at(end)) && !"'\"".contains(at(end)) {
                 end += 1
             }
             if end > i + offset {
-                out.extend("[path]".chars());
+                out.extend(json::text::codepoints("[path]"));
                 i = end;
                 continue;
             }
@@ -476,10 +491,10 @@ fn redact_paths(chars: &[char], windows: bool) -> Vec<char> {
 pub fn sanitize_text(value: &str, limit: usize) -> Option<String> {
     let mut chars = Vec::with_capacity(value.len());
     let mut previous = false;
-    for c in value.chars() {
-        if c.is_ascii_control() {
+    for c in json::text::codepoints(value) {
+        if matches!(c, 0..=31 | 127) {
             if !previous {
-                chars.push(' ')
+                chars.push(' ' as u32)
             }
             previous = true;
         } else {
@@ -492,21 +507,23 @@ pub fn sanitize_text(value: &str, limit: usize) -> Option<String> {
     let mut at = 0;
     while at < paths.len() {
         let start = at;
-        while at < paths.len() && (paths[at].is_ascii_alphanumeric() || "+/_=-".contains(paths[at]))
-        {
+        while paths.get(at).is_some_and(|&point| {
+            let c = redaction_char(point);
+            c.is_ascii_alphanumeric() || "+/_=-".contains(c)
+        }) {
             at += 1;
         }
         if at - start >= 24 {
             redacted.push_str("[redacted]")
         } else {
-            redacted.extend(&paths[start..at]);
+            redacted.extend(paths[start..at].iter().copied().map(redaction_char));
         }
         if at < paths.len() {
-            redacted.push(paths[at]);
+            json::text::push(&mut redacted, paths[at]);
             at += 1
         }
     }
-    let clean: String = strip(&redacted).chars().take(limit).collect();
+    let clean = json::text::take(strip(&redacted), limit);
     (!clean.is_empty()).then_some(clean)
 }
 
@@ -575,14 +592,22 @@ pub fn author_evidence(receipts: &Value) -> Value {
 
 // fleet_local_pilot.py: def _acceptance_criteria(program)
 pub fn acceptance_criteria(program: &str) -> Vec<String> {
+    acceptance_criteria_at(program, Path::new(TASKS))
+}
+
+// fleet_local_pilot.py: def _acceptance_criteria(program)
+pub fn acceptance_criteria_at(program: &str, path: &Path) -> Vec<String> {
     if program.is_empty() {
         return Vec::new();
     }
-    let Ok(bytes) = fs::read(TASKS) else {
+    let Ok(bytes) = fs::read(path) else {
         return Vec::new();
     };
-    let json::Parsed::Value(manifest) = crate::json_bytes::loads(&bytes, json::LOADS) else {
-        return Vec::new();
+    let manifest = match crate::json_bytes::decode_with_message(&bytes, json::LOADS) {
+        Ok(value) => value,
+        Err(("RECURSIONERROR", message)) => panic!("RecursionError: {message}"),
+        Err(("VALUEERROR" | "JSONDECODEERROR" | "UNICODEDECODEERROR", _)) => return Vec::new(),
+        Err((code, message)) => panic!("{code}: {message}"),
     };
     let criteria = field(
         field(field(&manifest, "tasks"), program),
@@ -934,9 +959,21 @@ pub fn dirty_summary(porcelain: &str) -> String {
         .iter()
         .take(3)
         .map(|line| {
-            let head: String = line.chars().take(3).collect();
-            let tail = sanitize_text(&line[head.len()..], 80).unwrap_or_default();
-            head + &tail
+            let mut head = String::new();
+            let mut rest = *line;
+            for _ in 0..3 {
+                let Some((point, next)) = json::text::split_first(rest) else {
+                    return head;
+                };
+                json::text::push(&mut head, point);
+                rest = next;
+            }
+            if let Some(tail) = sanitize_text(rest, 80) {
+                for point in json::text::codepoints(&tail) {
+                    json::text::push(&mut head, point);
+                }
+            }
+            head
         })
         .collect::<Vec<_>>()
         .join("; ");

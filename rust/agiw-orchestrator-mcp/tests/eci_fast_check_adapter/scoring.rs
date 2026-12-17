@@ -2,7 +2,7 @@ use super::eci_job_support::oracle;
 use super::fuzz_support::{soup, XorShift64Star};
 use agiw_orchestrator_mcp::eci_fast_check::values::*;
 use agiw_orchestrator_mcp::eci_fast_check_adapter::*;
-use agiw_orchestrator_mcp::json::Value;
+use agiw_orchestrator_mcp::json::{self, Value};
 use Value::{Array, Bool, Float, Null, String as Text};
 
 #[derive(Default)]
@@ -330,6 +330,29 @@ fn choice_case(rng: &mut XorShift64Star) -> String {
 fn screening_answers() {
     let mut cases = Cases::default();
     let (mut rng, count) = fuzz();
+    let lone = json::loads_with_message(r#""\ud800""#).unwrap();
+    cases.add("safe_text", &[&lone], Ok(safe_text(&lone)));
+    let label = format!("{}: A", text(&lone).repeat(12));
+    cases.add(
+        "final_marker",
+        &[&s(&label)],
+        Ok(final_marker(&label).map_or(Null, s)),
+    );
+    for size in [128, 129] {
+        let answer = text(&lone).repeat(size);
+        let row = Value::object(vec![("question", s("Q")), ("answer", s(&answer))]);
+        let content = format!("Answer: {answer}");
+        cases.add(
+            "reference",
+            &[&row, &s("short")],
+            reference(&row, "short").map(Text),
+        );
+        cases.add(
+            "parse_answer",
+            &[&s(&content), &row, &s("short")],
+            parse_answer(&content, &row, "short").map(|(value, rule)| Array(vec![value, rule])),
+        );
+    }
     let examples: [&str; 64] = [
         "",
         " ",

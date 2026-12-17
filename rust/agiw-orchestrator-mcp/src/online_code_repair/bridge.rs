@@ -233,7 +233,7 @@ pub(super) fn probe_nisi_v02_bridge(now: f64, home: &Path) -> Result<Value> {
             drift = names;
         }
         let stamp = text(field(&receipt, "verifiedAt"))
-            .filter(|s| s.chars().count() <= 40)
+            .filter(|s| json::text::codepoints(s).count() <= 40)
             .and_then(observed_timestamp);
         if text(field(&receipt, "status")) == Some("VERIFIED")
             && stamp.is_some_and(|s| s <= now + 60.0)

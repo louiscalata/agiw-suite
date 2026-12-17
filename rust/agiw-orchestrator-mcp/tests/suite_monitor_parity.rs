@@ -1,6 +1,6 @@
 pub mod suite_oracle;
 use agiw_orchestrator_mcp::eci_fast_check::values::{num, s};
-use agiw_orchestrator_mcp::json::Value;
+use agiw_orchestrator_mcp::json::{self, Value};
 use agiw_orchestrator_mcp::suite_monitor::{self as suite, Exception, Outcome, Runtime};
 use std::fs;
 use std::sync::Arc;
@@ -136,6 +136,14 @@ fn timezone_offsets() {
             rng.below(1_000_000)
         )
     });
+    let stamp = json::loads_with_message(r#""2025-01-01\ud80025:00:00Z""#).unwrap();
+    check(
+        &mut oracle,
+        vec![s("iso"), stamp.clone()],
+        suite::iso(&stamp).map(Text),
+        "",
+        "",
+    );
     for zone in directed.into_iter().map(String::from).chain(generated) {
         let stamp = Text(format!("2025-01-01T00:00{zone}"));
         check(
@@ -331,7 +339,12 @@ fn aggregation() {
         );
     }
     fs::write(&path, &ledger).unwrap();
-    for i in 0..cases {
+    for i in 0..=cases {
+        let label = if i == cases {
+            json::loads_with_message(r#""\ud800\ud7ff (Only if needed) \udbfe\udc00""#).unwrap()
+        } else {
+            s(" a (Only if needed) b ")
+        };
         let pipeline = Value::object(vec![
             (
                 "order",
@@ -342,10 +355,7 @@ fn aggregation() {
                 ])
                 .clone(),
             ),
-            (
-                "tier_labels",
-                Array(vec![s("t"), Null, s("p"), s(" a (Only if needed) b ")]),
-            ),
+            ("tier_labels", Array(vec![s("t"), Null, s("p"), label])),
         ]);
         let cfg = Value::object(vec![
             ("routes_ledger", s(path.to_str().unwrap())),

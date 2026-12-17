@@ -83,6 +83,10 @@ def execute(root, scenario, url, cli, options, child):
             value = result(lambda:p.execute("live" if scenario==9 else "fixture",url,"demo",**options))
         return [value,trace]
 
+def criteria(directory, program):
+    with patch.object(p, "PILOT", Path(directory)):
+        return result(p._acceptance_criteria, program)
+
 def stored(store, data):
     return result(p._verify_stored, Path(store), data)
 
@@ -92,4 +96,4 @@ def slots(url, replies):
 
 for line in sys.stdin:
     name,*args = json.loads(line)
-    print(json.dumps({"stored":stored,"slots":slots,"logic":logic,"probe":probe,"execute":execute}[name](*args)))
+    print(json.dumps({"criteria":criteria,"stored":stored,"slots":slots,"logic":logic,"probe":probe,"execute":execute}[name](*args)))

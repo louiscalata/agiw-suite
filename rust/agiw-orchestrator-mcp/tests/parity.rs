@@ -414,6 +414,18 @@ fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, String)> {
         ("plan_brief", r#"{"title":"\ud800","goal":"g","steps":["s"],"acceptance":["a"],"risks":[],"lane_hint":"human"}"#.to_owned()),
         ("json_object", r#"{"\ud800":1,"\ud801":2}"#.to_owned()),
     ];
+    let Value::String(lone) = parse(r#""\ud800""#) else {
+        panic!("string fixture")
+    };
+    cases.extend([
+        ("secret", format!("{lone}token=aaaaaaaaaaaaaaaa")),
+        ("log_line", format!("INFO{lone}")),
+        ("log_line", format!(r#"{{"level":"{lone}"}}"#)),
+        ("check_text", format!("INFO{lone}\n").repeat(5)),
+        ("slug", format!("abc{lone}xyz")),
+        ("task_id", "20261214T115211Z-abc-xyz-abcdef".to_owned()),
+        ("task_id", format!("20261214T115211Z-abc{lone}xyz-abcdef")),
+    ]);
     for _ in 0..per_kind {
         cases.push(("loads", random_json(&mut rng, 0)));
         cases.push(("loads", soup(&mut rng, 8)));

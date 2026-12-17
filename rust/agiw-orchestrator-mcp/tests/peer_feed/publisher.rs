@@ -48,6 +48,12 @@ fn reasons_and_fixed_diagnostics() {
             FeedError::new("InventoryUnknown", cause),
         );
     }
+    let message = "x".repeat(119) + &surrogate(0xd800) + "y";
+    add(
+        "ValueError",
+        s(&message),
+        FeedError::new("ValueError", message),
+    );
     let classes = [
         "InventoryUnknown",
         "LinkUnavailable",

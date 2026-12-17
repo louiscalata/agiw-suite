@@ -197,6 +197,7 @@ fn sibling_invalid_utf8() {
         b"{\"statedVerdict\":\"NOT_READY\",\"\x80\":\"extra\"}",
         b"{\"statedVerdict\":\"RE\xffADY\"}",
         b"{\"statedVerdict\":\"READY\"}\xff",
+        br#"{"statedVerdict":"123456789012345678901234567890123456789012345678901234567890123\ud800"}"#,
     ]
     .into_iter()
     .enumerate()

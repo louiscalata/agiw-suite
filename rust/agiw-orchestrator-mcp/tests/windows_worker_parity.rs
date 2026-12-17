@@ -462,6 +462,12 @@ fn startup() {
             ("lan", J::Bool(i >= 8 && choose(2) == 1)),
         ]));
     }
+    let mut named = cases[0].clone();
+    named.set(
+        "name",
+        json::loads_with_message(r#""a\ud800b\udfff""#).unwrap(),
+    );
+    cases.push(named);
     compare(&cases);
 }
 
@@ -663,6 +669,14 @@ fn execution() {
         c.set("options", opts);
         cases.push(c);
     }
+    let mut boundary = fixture(&dir);
+    let mut job = sample_job();
+    job.set(
+        "job_id",
+        json::loads_with_message(&format!(r#""{}\ud800""#, "a".repeat(199))).unwrap(),
+    );
+    boundary.set("job", job);
+    cases.push(boundary);
     let mut lookup = fixture(&dir);
     lookup.set("lookup_error", J::Bool(true));
     cases.push(lookup);

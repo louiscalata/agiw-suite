@@ -306,10 +306,12 @@ fn redact_path(path: &str) -> &str {
 
 // online_code_repair.py: def _pc_llm_message(value)
 pub fn pc_llm_message(value: &Value) -> String {
-    let chars: Vec<_> = text(value)
-        .unwrap_or_default()
-        .chars()
-        .map(|c| if python_str::isprintable(c) { c } else { ' ' })
+    let chars: Vec<_> = json::text::codepoints(text(value).unwrap_or_default())
+        .map(|code| {
+            char::from_u32(code)
+                .filter(|&c| python_str::isprintable(c))
+                .unwrap_or(' ')
+        })
         .collect();
     let mut result = String::new();
     let mut at = 0;

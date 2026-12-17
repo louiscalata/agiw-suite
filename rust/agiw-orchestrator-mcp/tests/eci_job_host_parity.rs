@@ -127,6 +127,7 @@ fn hooks_paths_and_registry_match_python() {
         s("/a/.../b"),
         s(&format!("/{}", "界".repeat(1023))),
         s(&format!("/{}", "界".repeat(1024))),
+        json::loads_with_message(&format!(r#""/{}""#, r"\ud800".repeat(1023))).unwrap(),
     ] {
         cases.push(example("directory", value));
     }

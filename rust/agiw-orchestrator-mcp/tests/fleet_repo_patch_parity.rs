@@ -9,6 +9,14 @@ use std::path::Path;
 
 const ORACLE: &str = include_str!("fleet_repo_patch.pyfragment");
 
+// CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
+fn surrogate() -> String {
+    let V::String(s) = json::loads_with_message(r#""\udc80""#).unwrap() else {
+        panic!("surrogate fixture")
+    };
+    s
+}
+
 // fleet_repo_patch.py: def validate_spec(payload, allow_local_source=False)
 fn n(v: usize) -> V {
     V::integer(v as i128)
@@ -81,7 +89,7 @@ fn edit_blocks_and_replacements() {
     let mut actual = Vec::new();
     for (i, fixed) in (0..count)
         .map(|i| (i, false))
-        .chain((0..15).map(|i| (i, true)))
+        .chain((0..19).map(|i| (i, true)))
     {
         let mut choose = |choices: &[&str]| {
             let at = if fixed {
@@ -106,6 +114,17 @@ fn edit_blocks_and_replacements() {
             "old", "old", "\nold\n", "  old", "", "old\r\n", "β", "a", "  ",
         ]);
         let replacement = choose(&["new", "", "old", "other\ntext", "α β", "🥑"]);
+        let (source, search, replacement) = match (fixed, i) {
+            (true, 15) => (source, "x".repeat(599) + &surrogate() + "end", replacement),
+            (true, 16) => (format!("a{}b", surrogate()), "\u{d7ff}".into(), replacement),
+            (true, 17) => (
+                format!("a{}b", surrogate()),
+                "\u{10fc80}".into(),
+                replacement,
+            ),
+            (true, 18) => ("a\u{d7ff}b".into(), "b".into(), "\u{10f800}".into()),
+            _ => (source, search, replacement),
+        };
         let path = choose(&[
             "a",
             "a",
@@ -125,6 +144,7 @@ fn edit_blocks_and_replacements() {
         let block =
             format!("{path}\n<<<<<<< SEARCH\n{search}\n=======\n{replacement}\n>>>>>>> REPLACE");
         let value = match i % 15 {
+            _ if fixed && i >= 15 => block,
             0 => "".to_owned(),
             1 => "not an edit".to_owned(),
             2 => format!("<think hidden>run</think>\n\x60\x60\x60txt\n{block}\n\x60\x60\x60"),
@@ -213,7 +233,7 @@ fn specs_advice_and_excerpts() {
     let mut actual = Vec::new();
     for (i, fixed) in (0..count)
         .map(|i| (i, false))
-        .chain((0..16).map(|i| (i, true)))
+        .chain((0..20).map(|i| (i, true)))
     {
         let active = i % 4 != 3;
         let task = [
@@ -228,8 +248,16 @@ fn specs_advice_and_excerpts() {
         } else {
             l18::next(&mut seed) as usize % 6
         }];
+        let boundary = fixed && i >= 16;
+        let long_task = if boundary {
+            " ".repeat(if i == 16 { 7998 } else { 7999 }) + &surrogate()
+        } else {
+            String::new()
+        };
+        let task = if boundary { long_task.as_str() } else { task };
         let mut payload = spec(task);
         match i % 16 {
+            _ if boundary => {}
             0 => payload.set("repo", V::string("https://github.com/user/name?x")),
             1 => payload.set("repo", V::string("https://GITHUB.COM///example/abc///")),
             2 => payload.set(
@@ -254,6 +282,12 @@ fn specs_advice_and_excerpts() {
             _ => {}
         }
         let body = match i % 10 {
+            _ if boundary => match i {
+                16 => "x".repeat(3987) + &surrogate() + &"z".repeat(13),
+                17 => "a".repeat(5999) + &surrogate() + "middle" + &surrogate() + &"z".repeat(5999),
+                18 => surrogate().repeat(16000) + "\n",
+                _ => "x".repeat(15999) + &surrogate(),
+            },
             0 => format!(
                 "{}# Licence\nA color example.\n## Behaviour\n{}\n# Section\n{}",
                 "a regular plain line\n".repeat(800),
@@ -272,12 +306,21 @@ fn specs_advice_and_excerpts() {
                 })
             ),
         };
-        let diff = if active {
+        let long_diff;
+        let diff = if boundary {
+            long_diff = format!("+{}{}\n-a\n", " ".repeat(4094), surrogate());
+            &long_diff
+        } else if active {
             "--- a\n+++ b\n@@ -1 +1 @@\n+++ example\n-x\n+a\n"
         } else {
             "diff --git a b\n--- a\n+++ b\n"
         };
         let reply = match i % 7 {
+            _ if boundary => V::object(vec![
+                ("status", V::string("ok")),
+                ("plan", V::string(&body)),
+                ("verdict", V::String("p".repeat(63) + &surrogate())),
+            ]),
             0 => V::string("timeout"),
             1 => V::string("error"),
             2 => V::object(vec![
@@ -297,10 +340,14 @@ fn specs_advice_and_excerpts() {
                 ("verdict", V::string(" PASS ")),
             ]),
         };
-        let mut advise = |_: &str| match &reply {
-            V::String(s) if s == "timeout" => Err("TIMEOUTERROR"),
-            V::String(_) => Err("VALUEERROR"),
-            _ => Ok(reply.clone()),
+        let mut seen = vec![];
+        let mut advise = |input: &str| {
+            seen.push(V::string(input));
+            match &reply {
+                V::String(s) if s == "timeout" => Err("TIMEOUTERROR"),
+                V::String(_) => Err("VALUEERROR"),
+                _ => Ok(reply.clone()),
+            }
         };
         let mut analyze = |phase: &str, key: &str| {
             patch::analyze(
@@ -351,6 +398,7 @@ fn specs_advice_and_excerpts() {
             V::String(patch::bound_plan(&body)),
             analyze("pre", "plan"),
             analyze("post", "verdict"),
+            V::Array(seen),
             n(patch::changed_line_count(diff)),
             limits,
             V::Array(
@@ -531,8 +579,12 @@ fn stored_reports_and_callbacks() {
     for (mode, fixed) in (0..count)
         .map(|i| (modes[i % modes.len()], false))
         .chain(modes.map(|mode| (mode, true)))
+        .chain([("surrogate", true)])
     {
         let mut payload = spec("fix colour and license");
+        if mode == "surrogate" {
+            payload.set("task", V::string(&surrogate()));
+        }
         if mode == "lines" {
             payload.set("max_changed_lines", n(1));
         }
@@ -558,7 +610,9 @@ fn stored_reports_and_callbacks() {
                 }
             }
         };
+        let lone = surrogate();
         let first=match mode{
+            "surrogate"=>lone.as_str(),
             "json"=>r#"{"files":{"a":"changed\n"}}"#,
             "delete"=>r#"{"files":{"a":null}}"#,
             "malformed"=>"a\n<<<<<<< SEARCH\nbroken",
@@ -768,6 +822,7 @@ fn raw_files_and_patcher_failures() {
                 "edit",
                 "\u{e000}\u{e001}\u{e0ff}\nold\n".as_bytes().to_vec(),
             ),
+            ("escape", b"\x80\nold\n".to_vec()),
             ("exception", vec![]),
             ("refused", vec![]),
         ])
@@ -800,10 +855,15 @@ fn raw_files_and_patcher_failures() {
                 }
             }
         };
-        let result = if mode == "edit" {
+        let result = if matches!(mode, "edit" | "escape") {
             let mut opener = |_: &str, _: &[u8], _: usize| {
+                let escaped = format!(r#"{{"files":{{"a":"{}new"}}}}"#, surrogate());
                 let reply = choice(
-                    "a\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE",
+                    if mode == "escape" {
+                        &escaped
+                    } else {
+                        "a\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE"
+                    },
                     "stop",
                 );
                 Ok(json::dumps(

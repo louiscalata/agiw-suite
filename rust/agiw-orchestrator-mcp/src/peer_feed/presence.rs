@@ -3,7 +3,7 @@ use crate::fleet_state::equal;
 use crate::inference_stats::{self, type_name, StatsError};
 use crate::machine_state::{finite_number, utc_iso_milliseconds, PEER_FUTURE_SKEW};
 use crate::mem_guard_common::{int_in, schema_one};
-use crate::python_str::{float_from_str, fsdecode, isprintable, repr, strip};
+use crate::python_str::{float_from_str, fsdecode, repr, strip, text_isprintable};
 use crate::python_sum::integer_float;
 use std::collections::{HashMap, HashSet};
 use Value::{Array, Bool, Float, Null, Object};
@@ -69,8 +69,7 @@ fn last_part<'a>(mut parts: impl DoubleEndedIterator<Item = &'a str>) -> Option<
         return None;
     }
     let stem = strip(strip_model_suffix(name));
-    (!matches!(stem, "" | "." | "..") && !stem.contains('%'))
-        .then(|| stem.chars().take(120).collect())
+    (!matches!(stem, "" | "." | "..") && !stem.contains('%')).then(|| json::text::take(stem, 120))
 }
 
 // peer_feed.py: def _final_name(text)
@@ -114,7 +113,7 @@ fn registry_part(part: &str, tag: bool) -> bool {
 // peer_feed.py: def public_id(value)
 pub fn public_id(value: &Value) -> Option<String> {
     let raw = string(value)?;
-    if !raw.chars().all(isprintable) {
+    if !text_isprintable(raw) {
         return None;
     }
     let id = strip(raw);
@@ -123,9 +122,7 @@ pub fn public_id(value: &Value) -> Option<String> {
     }
     if id.contains('%') {
         let decoded = unquote(id);
-        return decoded
-            .chars()
-            .all(isprintable)
+        return text_isprintable(&decoded)
             .then(|| final_name(&decoded))
             .flatten();
     }
@@ -155,7 +152,7 @@ pub fn public_id(value: &Value) -> Option<String> {
     {
         return last_part(parts.into_iter());
     }
-    Some(id.chars().take(120).collect())
+    Some(json::text::take(id, 120))
 }
 
 // peer_feed.py: def host_id()
@@ -469,7 +466,7 @@ fn aliases(group: &[&Value], model_id: &str) -> FeedResult<Value> {
         match field(row, "loadedInstanceIds") {
             Array(ids) => ids.iter().for_each(&mut add),
             Object(items) => items.iter().for_each(|(key, _)| add(&Value::string(key))),
-            Value::String(s) => s.chars().for_each(|c| add(&Value::String(c.to_string()))),
+            Value::String(s) => json::text::characters(s).for_each(|c| add(&Value::String(c))),
             v if v.truthy() => {
                 return Err(FeedError::new(
                     "TypeError",
@@ -640,7 +637,7 @@ pub fn mac_presence_values(
     let level = string(field(memory, "level")).filter(|s| MEMORY_LEVELS.contains(s));
     let port = int_in(Some(dashboard_port), 1, 65535);
     let host = match host_name {
-        Value::String(name) => Value::String(name.chars().take(63).collect()),
+        Value::String(name) => Value::String(json::text::take(name, 63)),
         Array(items) => Array(items.iter().take(63).cloned().collect()),
         _ => return Err(slice_error(host_name, 63)),
     };
@@ -750,20 +747,17 @@ fn same(row: &Value, place: &str, keys: &[&str]) -> FeedResult<()> {
             }
             ("model ", "id") => match value {
                 Array(ids) => ids.len() <= 256,
-                _ => string(value).is_some_and(|s| s.chars().count() <= 256),
+                _ => string(value).is_some_and(|s| json::text::codepoints(s).count() <= 256),
             },
             ("model ", "slotsBusy" | "slotsTotal") => {
                 finite_number(value)
                     && crate::mem_guard_common::number(Some(value)).is_some_and(|n| n >= 0.0)
             }
             ("", "observedUnix") => finite_number(value),
-            ("gpu ", "name") | ("memory ", "level") => {
-                string(value).is_some_and(|s| s.chars().all(isprintable))
-            }
+            ("gpu ", "name") | ("memory ", "level") => string(value).is_some_and(text_isprintable),
             ("gpu " | "memory ", _) => finite_number(value),
-            _ => {
-                string(value).is_some_and(|s| s.chars().count() <= 64 && s.chars().all(isprintable))
-            }
+            _ => string(value)
+                .is_some_and(|s| json::text::codepoints(s).count() <= 64 && text_isprintable(s)),
         };
         if !kept {
             return Err(projection_error(place, key));

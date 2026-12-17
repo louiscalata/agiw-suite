@@ -89,6 +89,7 @@ fn identifiers_and_hostnames() {
         Value::String("x".repeat(63)),
         Value::String("x".repeat(64)),
         Value::String("🙂".repeat(121)),
+        Value::String("x".repeat(119) + &surrogate(0xd800) + "y"),
     ]);
     let mut random = rng();
     for _ in 0..cases() {
@@ -493,6 +494,40 @@ fn share_projection_and_acceptance() {
 }
 
 #[test]
+// peer_feed.py: def mac_presence(snapshot, host_name, *, version=None, dashboard_port=None)
+fn surrogate_hosts_and_aliases() {
+    let mut random = rng();
+    let mut inputs = Vec::new();
+    for code in [0xd800, 0xdfff]
+        .into_iter()
+        .chain((0..cases()).map(|_| 0xd800 + random.below(2048)))
+    {
+        let lone = surrogate(code);
+        let row = Value::object(vec![
+            ("host", Value::string("mac")),
+            ("id", Value::string("model")),
+            ("loaded", Bool(true)),
+            (
+                "loadedInstanceIds",
+                Value::String(format!("a{lone}ba{lone}c")),
+            ),
+        ]);
+        let snap = Value::object(vec![
+            ("sampledAt", Float(1000.0)),
+            ("activityKnown", Bool(true)),
+            ("models", Array(vec![row])),
+        ]);
+        inputs.push(Value::object(vec![
+            ("host", Value::String("x".repeat(62) + &lone + "y")),
+            ("snapshot", snap),
+        ]));
+    }
+    check("mac_presence", &inputs, |v| {
+        mac_presence_values(get(v, "snapshot"), get(v, "host"), &Null, &Null)
+    });
+}
+
+#[test]
 // peer_feed.py: def _projection_keeps(doc)
 fn projection_length_boundaries() {
     let base = Value::object(vec![
@@ -528,6 +563,9 @@ fn projection_length_boundaries() {
             "🍎".repeat(limit),
             "🍎".repeat(limit + 1),
             format!("{}\n", "A".repeat(limit)),
+            surrogate(0xd800).repeat(limit / 2 + 1),
+            surrogate(0xd800).repeat(limit),
+            surrogate(0xd800).repeat(limit + 1),
         ] {
             let mut doc = base.clone();
             let value = Value::String(text);
@@ -560,7 +598,7 @@ fn projection_length_boundaries() {
             inputs.push(doc);
         }
     }
-    assert_eq!(inputs.len(), 76);
+    assert_eq!(inputs.len(), 76 + 14 * 3);
     check("_projection_keeps", &inputs, |v| {
         projection_keeps(v).map(|()| Null)
     });

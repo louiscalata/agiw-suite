@@ -186,7 +186,9 @@ fn assignment_at(chars: &[char], at: usize) -> Option<(usize, usize)> {
 
 // agiw-suite, agiw/free_pool_lane.py: def _contains_secret(text)
 pub fn contains_secret(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
+    let chars: Vec<char> = json::text::codepoints(text)
+        .map(|c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
     if (0..chars.len()).any(|at| secret_at(&chars, at)) {
         return true;
     }
@@ -277,7 +279,9 @@ fn log_body(chars: &[char], at: usize) -> bool {
 
 // agiw-suite, agiw/free_pool_lane.py: _LOG_LINE = re.compile(...).match(line)
 pub fn log_line_match(line: &str) -> bool {
-    let chars: Vec<char> = line.chars().collect();
+    let chars: Vec<char> = json::text::codepoints(line)
+        .map(|c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
     let start = run_length(&chars, 0, isspace);
     if chars.get(start) == Some(&'<') {
         let priority = decimal_run(&chars, start + 1);
@@ -308,7 +312,7 @@ pub fn is_log_line(line: &str) -> bool {
     if !lstrip(line).starts_with('{') {
         return false;
     }
-    match json::loads(line, json::LOADS) {
+    match json::loads_unicode(line, json::LOADS) {
         Parsed::Value(row @ Value::Object(_)) => LOG_KEYS.iter().any(|key| row.contains_key(key)),
         _ => false,
     }

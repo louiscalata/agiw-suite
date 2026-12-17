@@ -59,7 +59,7 @@ pub fn request_from_query(query: &Value) -> Result<Value, Refused> {
     let Value::String(query) = query else {
         return Err(bad_query());
     };
-    if query.is_empty() || query.chars().count() > MAX_QUERY_BYTES {
+    if query.is_empty() || crate::json::text::codepoints(query).count() > MAX_QUERY_BYTES {
         return Err(bad_query());
     }
     let mut request = Value::Object(Vec::new());

@@ -260,10 +260,10 @@ fn progress_pair(index: usize, item: &Value) -> (Value, Value) {
             _ => wrong_pair_length(index, entries.len()),
         },
         Value::String(text) => {
-            let mut chars = text.chars();
+            let mut chars = json::text::characters(text);
             match (chars.next(), chars.next(), chars.next()) {
-                (Some(key), Some(value), None) => (s(&key.to_string()), s(&value.to_string())),
-                _ => wrong_pair_length(index, text.chars().count()),
+                (Some(key), Some(value), None) => (Value::String(key), Value::String(value)),
+                _ => wrong_pair_length(index, json::text::codepoints(text).count()),
             }
         }
         _ => panic!(

@@ -4,7 +4,7 @@ use crate::json::{self, Value};
 use crate::mem_guard_common::{filename, int_in, number, os_error, py_str};
 use crate::posix_path::{expanduser, pure};
 use crate::py_int::PyInt;
-use crate::python_str::{is_word, isalnum, isprintable};
+use crate::python_str::{is_word, isalnum, text_isprintable};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
@@ -157,7 +157,7 @@ fn labels(record: &Value) -> Outcome<Vec<String>> {
         .iter()
         .map(|v| {
             string(Some(v))
-                .filter(|s| !s.is_empty() && s.chars().all(isprintable))
+                .filter(|s| !s.is_empty() && text_isprintable(s))
                 .map(String::from)
                 .ok_or_else(|| invalid("Invalid machine links label"))
         })

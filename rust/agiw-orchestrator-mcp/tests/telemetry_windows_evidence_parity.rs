@@ -77,7 +77,11 @@ fn compare(oracle: &mut Oracle, case: &Value) {
         Ok((Object(entries), _, _)) if !entries.is_empty() => &entries[0].1,
         _ => &Object(vec![]),
     };
-    let fields = evidence::windows_job_evidence(job);
+    let mut job = job.clone();
+    if let Some(flags) = case.get("flags") {
+        job.set("flags", flags.clone());
+    }
+    let fields = evidence::windows_job_evidence(&job);
     let (report, classified) = report(case);
     let actual = [
         capture(Ok(
@@ -393,6 +397,12 @@ fn windows_evidence_parity() {
     let mut oracle = Oracle::new(include_str!("telemetry_windows_evidence.pyfragment"));
     let (mut rng, count) = corpus(256);
     let success = serialized(&result("success", 100.0));
+    let mut flagged = result("success", 100.0);
+    let lone = json::loads_with_message(r#""a\ud800b\udfff""#).unwrap();
+    flagged.set("client", lone.clone());
+    let mut sample = case(&mut XorShift64Star::new(1), vec![serialized(&flagged)]);
+    sample.set("flags", lone);
+    compare(&mut oracle, &sample);
     let mut old = result("error", 99.0);
     old.set("client", s("old-client"));
     let mut enqueued = result("success", 50.0);

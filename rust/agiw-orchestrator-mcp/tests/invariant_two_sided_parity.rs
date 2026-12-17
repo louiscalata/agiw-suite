@@ -140,13 +140,21 @@ fn two_sided_matches_python() {
     let generated = t::generate(&root.0);
     assert_eq!(generated.len(), 347);
     expected.extend(generated);
-    for i in 0..n {
+    for i in 0..=n {
         let dir = root.0.join(format!("extra-{i}"));
         let count = 1 + rng.below(4);
         let age = *rng.choice(&[0.0, 1.0, 3.125, 90.0, 299.999, 301.0, 1800.0, 86400.0]);
         let success = rng.below(2) == 1;
         let value = num(rng.below(1 << 16));
-        let label = soup(&mut rng, 4);
+        let label = if i == n {
+            let Value::String(label) = json::loads_with_message(r#""\ud800verified""#).unwrap()
+            else {
+                panic!("stage fixture")
+            };
+            label
+        } else {
+            soup(&mut rng, 4)
+        };
         let lane_age = Float(rng.below(3000) as f64 / 1000.0);
         let cache_age = rng.below(11000) as f64 / 1000.0;
         inputs.push(Array(vec![

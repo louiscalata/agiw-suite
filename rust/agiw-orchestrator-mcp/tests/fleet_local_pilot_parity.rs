@@ -1,4 +1,5 @@
 pub mod l18;
+mod recursion;
 use agiw_orchestrator_mcp::{
     argparse::Parsed,
     fleet::WORKERS,
@@ -60,8 +61,22 @@ fn evidence() {
         "A23456789012345678901234",
         "safe",
     ];
-    for i in 0..24 + n {
-        let value = if i < 24 {
+    let V::String(lone) = json::loads_with_message(r#""\ud800""#).unwrap() else {
+        panic!("string fixture")
+    };
+    let boundaries = [
+        lone.repeat(150),
+        "ab\u{d7ff} \u{10f800}".to_owned(),
+        json::text::from_utf8("ab\u{d7ff}\u{10f800}").into_owned(),
+        "x".repeat(199) + &lone,
+        "·".repeat(199) + &lone + "tail",
+        "ab".to_owned() + &lone + " /fixture",
+        format!("\t{lone} password={lone} /{lone} {lone}\n"),
+    ];
+    for i in 0..24 + n + boundaries.len() {
+        let value = if i >= 24 + n {
+            boundaries[i - 24 - n].clone()
+        } else if i < 24 {
             examples[i % examples.len()].into()
         } else {
             soup(&mut rng, 18)
@@ -569,4 +584,28 @@ fn null_slot_has_no_get() {
         };
         let _ = p::readiness(URL, "demo", getter, || 88.0);
     });
+}
+
+#[test]
+// fleet_local_pilot.py: def _acceptance_criteria(program)
+fn deep_program_manifest() {
+    let dir = l18::Temp(urandom::mkdtemp("pilot-tasks-"));
+    let path = dir.0.join("program-tasks.json");
+    for input in recursion::documents() {
+        fs::write(&path, &input).unwrap();
+        let cases = ["", "demo"].map(|program| {
+            V::Array(vec![
+                V::string("criteria"),
+                V::string(dir.0.to_str().unwrap()),
+                V::string(program),
+            ])
+        });
+        let expected = l18::oracle(include_str!("fleet_local_pilot.pyfragment"), &cases);
+        assert!(p::acceptance_criteria_at("", &path).is_empty());
+        let error = recursion::exception(|| {
+            p::acceptance_criteria_at("demo", &path);
+        });
+        assert_eq!(expected, [V::Array(vec![]), V::Array(error.into())]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), input);
+    }
 }

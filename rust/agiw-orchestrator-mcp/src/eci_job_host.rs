@@ -90,7 +90,8 @@ fn invalid() -> ConfigError {
 pub fn directory(value: &Value) -> Result<&str, ConfigError> {
     match value {
         Value::String(path)
-            if path.chars().count() <= MAX_PATH_CHARS && valid_path(Path::new(path)) =>
+            if json::text::codepoints(path).count() <= MAX_PATH_CHARS
+                && valid_path(Path::new(path)) =>
         {
             Ok(path)
         }

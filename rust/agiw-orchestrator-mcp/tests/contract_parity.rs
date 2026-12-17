@@ -1,7 +1,7 @@
 pub mod cli_support;
 
 use agiw_orchestrator_mcp::contract::{self, ContractError};
-use agiw_orchestrator_mcp::json::Value;
+use agiw_orchestrator_mcp::json::{self, Value};
 use cli_support::{
     fuzz,
     fuzz_support::{soup, XorShift64Star},
@@ -212,8 +212,25 @@ fn snapshot(i: usize, rng: &mut XorShift64Star, doc: &Value) -> (Value, Value) {
 fn envelope_and_rows() {
     let mut oracle = Oracle::new(include_str!("contract.pyfragment"));
     let (mut rng, count) = fuzz(1704, 192);
-    for i in 0..count + 38 {
-        let doc = document(i, &mut rng);
+    for i in (0..count + 38).map(Some).chain([None]) {
+        let mut doc = document(i.unwrap_or(0), &mut rng);
+        if i.is_none() {
+            let lone = json::loads_with_message(r#""\udfff""#).unwrap();
+            doc.set(
+                "models",
+                json::loads_with_message(&format!(
+                    r#"[{{"id":"{}\ud800x","loadedState":"loaded","lane":"\ud800"}}]"#,
+                    "x".repeat(255)
+                ))
+                .unwrap(),
+            );
+            doc.set(
+                "gpus",
+                Array(vec![Value::object(vec![("name", lone.clone())])]),
+            );
+            doc.set("memory", Value::object(vec![("level", lone)]));
+        }
+        let i = i.unwrap_or(0);
         let (snapshot, now) = snapshot(i, &mut rng, &doc);
         let full = i < 38 || rng.below(2) == 0;
         let local = Value::object(vec![

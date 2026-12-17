@@ -8,7 +8,7 @@ use super::{
 };
 use crate::eci_fast_check::values::s;
 use crate::http::compare_digest;
-use crate::json::Value;
+use crate::json::{self, Value};
 use crate::{python_str, urandom};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -170,7 +170,7 @@ pub struct PeerLink {
 
 // peer_link.py: def _resolve(self, peer)
 fn lookup(kind: &str, peer: &str) -> Error {
-    let name = python_str::repr(&peer.chars().take(64).collect::<String>());
+    let name = python_str::repr(&json::text::take(peer, 64));
     Error::new("LOOKUPERROR", format!("no single {kind} matches {name}"))
 }
 
@@ -229,7 +229,7 @@ impl PeerLink {
         let node = storage::load_identity(&options.state_dir)?;
         storage::load_control_token(&options.state_dir)?;
         let store = TrustStore::new(&options.state_dir);
-        options.name = options.name.chars().take(64).collect();
+        options.name = json::text::take(&options.name, 64);
         options.allow_loopback_lan = options.allow_loopback;
         Ok(Self {
             node,
@@ -950,7 +950,12 @@ impl PeerLink {
 
     // peer_link.py: def accept(self, peer, pin)
     pub fn accept(&self, peer: &str, pin: &str) -> Result<Value, Error> {
-        if pin.chars().count() != 6 || !pin.chars().all(|c| python_str::decimal_value(c).is_some())
+        if json::text::codepoints(pin).count() != 6
+            || !json::text::codepoints(pin).all(|code| {
+                char::from_u32(code)
+                    .and_then(python_str::decimal_value)
+                    .is_some()
+            })
         {
             return Err(Error::value("the PIN is six digits"));
         }

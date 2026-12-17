@@ -484,6 +484,14 @@ fn policy_and_admission_match_python() {
     let custom = parse(
         r#"{"floor_fraction":0.25,"floor_gib":2,"tight_available_percent":30,"notes":["override",true,10]}"#,
     );
+    policy_case(
+        &mut cases,
+        &parse(r#"{"pressure":2,"levelSource":"memory_pressure"}"#),
+        &parse(r#"{"notes":"x\ud800y\udfff"}"#),
+        &Value::integer(GIB),
+        None,
+        None,
+    );
     for pressure in ["true", "null", "1", "2", "3", "4", "1.0"] {
         for available in [
             "null", "0", "9.5", "10", "19.5", "20", "34.9", "35", "50", "100",
@@ -849,6 +857,9 @@ fn grouping_routes_and_snapshots_match_python() {
     let ps = "1 200 /LM Studio\n2 250 /CoreSimulator/Chrome\n3 150 /lms\n4 333 Chrome\n5 10 /codex\n6 333 /a/other\n7 11 /a/last\n8 333 /b/another\n9 89 Claude\n10 1 /b/other";
     let rows = probes::parse_ps(ps);
     let pair = parse(r#"{"STRASSE":"author","B":"reviewer","D":"bogus"}"#);
+    let Value::String(lone) = parse(r#""\ud800""#) else {
+        unreachable!()
+    };
     let sims = vec![
         "Test Phone".to_string(),
         "Test Tablet".to_string(),
@@ -858,7 +869,7 @@ fn grouping_routes_and_snapshots_match_python() {
     let gpu = Value::integer(4 * GIB);
     let a = parse(r#"{"id":"Straße","loaded":true,"state":"idle","sizeBytes":700000}"#);
     let b = parse(r#"{"id":"B","loaded":true,"state":"idle","sizeBytes":100000}"#);
-    for models in [
+    for (models, sims) in [
         None,
         Some(vec![]),
         Some(vec![a.clone(), b.clone()]),
@@ -876,7 +887,11 @@ fn grouping_routes_and_snapshots_match_python() {
             Value::Null,
         ]),
         Some(vec![a.clone(); 10]),
-    ] {
+    ]
+    .into_iter()
+    .map(|models| (models, sims.clone()))
+    .chain([(None, vec![lone.repeat(66)])])
+    {
         for top in [-1, 2, 5] {
             let groups =
                 consumers::group_consumers(&rows, models.as_deref(), Some(&sims), Some(&gpu), top);

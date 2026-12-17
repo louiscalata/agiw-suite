@@ -214,7 +214,10 @@ fn address(chars: &[char], previous: Option<char>, frontier: bool) -> Option<usi
 
 // suite_lanes_local.py: def _clean(value)
 pub(crate) fn redact(text: &str, frontier: bool) -> String {
-    let chars: Vec<_> = text.chars().collect();
+    let mut points = json::text::codepoints(text);
+    let chars: Vec<_> = json::text::codepoints(text)
+        .map(|code| char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
     let mut result = String::new();
     let mut i = 0;
     let mut email_start = true;
@@ -231,11 +234,12 @@ pub(crate) fn redact(text: &str, frontier: bool) -> String {
             .or_else(|| address(rest, i.checked_sub(1).map(|j| chars[j]), frontier));
         if let Some(width) = width {
             result.push_str("[redacted]");
+            points.nth(width - 1).expect("redacted text");
             i += width;
             email_start = true;
         } else {
             let c = chars[i];
-            result.push(c);
+            json::text::push(&mut result, points.next().expect("character"));
             email_start = !(matches!(c, '.' | '+' | '-')
                 || if frontier {
                     ascii_fold(c).is_ascii_alphanumeric() || matches!(c, '_' | '%')
@@ -250,7 +254,7 @@ pub(crate) fn redact(text: &str, frontier: bool) -> String {
 
 // suite_lanes_local.py: def _clean(value)
 pub fn clean(text: &str) -> String {
-    redact(text, false).chars().take(160).collect()
+    json::text::take(&redact(text, false), 160)
 }
 
 // suite_lanes_local.py: def _clean(value)

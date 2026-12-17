@@ -719,7 +719,7 @@ impl TrustStore {
         }
         let record = Value::object(vec![
             ("nodeUuid", Value::string(node)),
-            ("name", Value::String(name.chars().take(64).collect())),
+            ("name", Value::String(json::text::take(name, 64))),
             ("host", Value::string(host)),
             ("linkKey", Value::String(hex(key))),
             ("pinnedAt", milliseconds()),

@@ -437,8 +437,8 @@ fn cleaned(value: &Value, limit: usize) -> Option<String> {
     let Value::String(raw) = value else {
         return None;
     };
-    let clean: String = raw
-        .chars()
+    let clean: String = json::text::codepoints(raw)
+        .filter_map(char::from_u32)
         .filter(|c| python_str::isprintable(*c))
         .collect();
     let result: String = clean.trim().chars().take(limit).collect();

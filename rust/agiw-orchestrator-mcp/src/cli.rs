@@ -370,7 +370,7 @@ pub fn table(rows: &[Vec<String>]) -> Vec<String> {
     let widths = (0..rows[0].len())
         .map(|i| {
             rows.iter()
-                .map(|r| r[i].chars().count())
+                .map(|r| json::text::codepoints(&r[i]).count())
                 .max()
                 .expect("rows")
         })
@@ -380,7 +380,10 @@ pub fn table(rows: &[Vec<String>]) -> Vec<String> {
             let cells = row
                 .iter()
                 .zip(&widths)
-                .map(|(cell, width)| format!("{cell:width$}"))
+                .map(|(cell, width)| {
+                    let padding = width - json::text::codepoints(cell).count();
+                    format!("{cell}{}", " ".repeat(padding))
+                })
                 .collect::<Vec<_>>();
             cells.join("  ").trim_end_matches(isspace).into()
         })

@@ -1,6 +1,6 @@
 use super::{AdapterError, AdapterResult};
 use crate::eci_fast_check::{self as fast, values::*};
-use crate::json::Value;
+use crate::json::{text::codepoints, Value};
 use crate::mem_guard_common::py_str;
 use crate::py_int::PyInt;
 use crate::python_casefold::casefold;
@@ -89,7 +89,7 @@ pub fn safe_text(value: &Value) -> Value {
     };
     let value = strip(raw);
     if value.is_empty()
-        || raw.chars().count() > 128
+        || codepoints(raw).count() > 128
         || !value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_ .()+,:-".contains(&b))
@@ -328,7 +328,7 @@ fn ascii_ignore_case(value: &str) -> String {
 // eci_fast_check_adapter.py: def final_marker(line)
 fn answer_suffix(line: &str, allow_final: bool) -> Option<&str> {
     let (label, suffix) = line.split_once(':')?;
-    if label.chars().count() > 12 {
+    if codepoints(label).count() > 12 {
         return None;
     }
     match ascii_ignore_case(label).as_str() {
@@ -646,7 +646,10 @@ pub fn reference(row: &Value, benchmark: &str) -> AdapterResult<String> {
         };
         answer = normalized;
     }
-    if answer.chars().count() > 128 || answer != strip(&answer) || answer.chars().any(|c| c < ' ') {
+    if codepoints(&answer).count() > 128
+        || answer != strip(&answer)
+        || codepoints(&answer).any(|c| c < 32)
+    {
         return Err(AdapterError::validation(
             "reference must be a short canonical answer",
         ));
@@ -884,7 +887,7 @@ pub fn parse_answer(content: &str, row: &Value, benchmark: &str) -> AdapterResul
         .and_then(|line| answer_suffix(line, false))
         .filter(|v| !v.is_empty());
     let value = marked.map_or(content, strip);
-    if value.is_empty() || value.chars().count() > 128 || value.chars().any(|c| c < ' ') {
+    if value.is_empty() || codepoints(value).count() > 128 || codepoints(value).any(|c| c < 32) {
         return Ok(missing);
     }
     Ok((

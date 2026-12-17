@@ -296,7 +296,7 @@ pub fn make_hello(node: &str, host: &str, name: &str, port: i64, now: f64) -> Ve
         ("p", Value::string(PROTOCOL)),
         ("node", Value::string(node)),
         ("host", Value::string(host)),
-        ("name", Value::String(name.chars().take(64).collect())),
+        ("name", Value::String(json::text::take(name, 64))),
         ("port", Value::integer(port.into())),
         ("ts", rounded(now)),
     ]))
@@ -314,8 +314,8 @@ fn hello_fields(body: &Value) -> Option<(&str, &str, &str, u16)> {
     (is_uuid(node)
         && HOST_KINDS.contains(&host)
         && !name.is_empty()
-        && name.chars().count() <= 64
-        && name.chars().all(python_str::isprintable)
+        && json::text::codepoints(name).count() <= 64
+        && python_str::text_isprintable(name)
         && port >= 1024)
         .then_some((node, host, name, port))
 }

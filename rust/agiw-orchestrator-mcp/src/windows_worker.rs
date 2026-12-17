@@ -59,15 +59,12 @@ pub fn safe_name(value: &str) -> String {
     if value.is_empty() {
         return "job".into();
     }
-    value
-        .chars()
+    json::text::codepoints(value)
         .take(80)
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || "._-".contains(c) {
-                c
-            } else {
-                '_'
-            }
+        .map(|code| {
+            char::from_u32(code)
+                .filter(|c| c.is_ascii_alphanumeric() || "._-".contains(*c))
+                .unwrap_or('_')
         })
         .collect()
 }
@@ -367,7 +364,7 @@ impl Worker {
             return Err(refused("BODY_INVALID"));
         }
         let id = text(job.get("job_id"))
-            .filter(|s| !s.is_empty() && s.chars().count() <= 200)
+            .filter(|s| !s.is_empty() && json::text::codepoints(s).count() <= 200)
             .ok_or_else(|| refused("JOB_ID_REQUIRED"))?;
         let program = job.get("program");
         let route = validated_route(

@@ -64,8 +64,8 @@ fn ascii(text: &str) -> Result<&[u8], Error> {
     let Some(start) = text.bytes().position(|b| !b.is_ascii()) else {
         return Ok(text.as_bytes());
     };
-    let mut run = text[start..].chars().take_while(|c| !c.is_ascii());
-    let point = run.next().expect("non-ASCII") as u32;
+    let mut run = crate::json::text::codepoints(&text[start..]).take_while(|&code| code >= 128);
+    let point = run.next().expect("non-ASCII");
     let extra = run.count();
     let location = if extra == 0 {
         let escaped = match point {

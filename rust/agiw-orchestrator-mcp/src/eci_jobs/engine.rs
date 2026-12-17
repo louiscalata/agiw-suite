@@ -238,7 +238,7 @@ fn sample_paths(sets: &Value) -> Result<Value, JobError> {
         let paths = match files {
             Array(items) => items.clone(),
             Value::Object(entries) => entries.iter().map(|(k, _)| s(k)).collect(),
-            Value::String(chars) => chars.chars().map(|c| s(&c.to_string())).collect(),
+            Value::String(chars) => json::text::characters(chars).map(Value::String).collect(),
             _ => {
                 return Err(JobError::new(
                     "TypeError",

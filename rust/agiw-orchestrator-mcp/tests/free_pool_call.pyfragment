@@ -69,6 +69,9 @@ def fake_send(request, timeout):
         raise urllib.error.HTTPError("fixture", c["status"], "", {}, payload)
     return payload
 
+def text_cases(c):
+    return [result(f.check_text, c["t"]), result(f._row_day, c["row"])]
+
 def cli(c):
     directory = Path(c["dir"])
     directory.mkdir()
@@ -164,4 +167,4 @@ def credentials(c):
 for line in sys.stdin:
     c = json.loads(line)
     trace = []
-    print(json.dumps({"usage":usage,"logic":logic,"cli":cli,"call":cli,"private":private,"files":files,"credentials":credentials}[c["op"]](c),sort_keys=True))
+    print(json.dumps({"text":text_cases,"usage":usage,"logic":logic,"cli":cli,"call":cli,"private":private,"files":files,"credentials":credentials}[c["op"]](c),sort_keys=True))

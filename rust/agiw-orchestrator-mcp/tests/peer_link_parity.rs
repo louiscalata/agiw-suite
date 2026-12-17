@@ -131,6 +131,27 @@ fn wire_and_discovery() {
         expected.push(outcome(result))
     };
     let node = "00000000-0000-4000-8000-000000000001";
+    let Value::String(name) = parse(&format!(r#""{}\ud800x""#, "a".repeat(63))) else {
+        unreachable!()
+    };
+    let hello = peer::make_hello(node, "mac", &name, 46000, 0.);
+    let encoded = std::str::from_utf8(&hello).unwrap();
+    add(
+        "make_hello",
+        vec![
+            Value::string(node),
+            Value::string("mac"),
+            Value::String(name),
+            Value::integer(46000),
+            Float(0.),
+        ],
+        Ok(Value::string(encoded)),
+    );
+    add(
+        "read_hello",
+        vec![Value::string(encoded)],
+        Ok(peer::read_hello(&hello).unwrap_or(Null)),
+    );
     for raw in [
         "",
         "[",

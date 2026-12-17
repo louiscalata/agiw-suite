@@ -437,6 +437,20 @@ fn control_and_output() {
             );
         }
     }
+    let V::String(peer) = json::loads_with_message(r#""ab\ud800""#).unwrap() else {
+        unreachable!()
+    };
+    for cmd in ["peers", "status"] {
+        compare(
+            &mut oracle,
+            "main",
+            &words(cmd),
+            "mac",
+            "",
+            snapshot(&peer, true, 30),
+            80,
+        );
+    }
     for cmd in ["peers", "status", "status --json"] {
         compare(
             &mut oracle,

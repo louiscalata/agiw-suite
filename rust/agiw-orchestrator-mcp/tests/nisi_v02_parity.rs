@@ -117,6 +117,16 @@ fn inventory(index: usize, rng: &mut XorShift64Star) -> Value {
         21 => status = "PARTIAL",
         22 => status = "NOT_CONFIGURED",
         23 => status = "UNAVAILABLE",
+        usize::MAX => {
+            model.set(
+                "displayName",
+                parse(&format!(r#""{}""#, r"\ud800".repeat(129))),
+            );
+            model.set(
+                "instanceIds",
+                parse(&format!(r#"["{}\udfff"]"#, "x".repeat(255))),
+            );
+        }
         32.. => {
             let bogus = Value::String(soup(rng, 5));
             if rng.below(2) == 0 {
@@ -470,9 +480,17 @@ fn python_activation_and_bridge() {
     let root = l15::Temp::new();
     let (seed, n) = l15::fuzz();
     let mut rng = XorShift64Star::new(seed);
+    let mut pure = pure_cases(&mut rng, n);
+    pure.push(Array(vec![
+        s("{}"),
+        parse(r#""2026-09-25\ud80012:00:00.00000000000000+00:00""#),
+        Null,
+        inventory(usize::MAX, &mut rng),
+        s("file"),
+    ]));
     let data = Value::object(vec![
         ("root", path_value(&root.0)),
-        ("pure", Array(pure_cases(&mut rng, n))),
+        ("pure", Array(pure)),
         ("disk", Array(disk_cases(&mut rng, n))),
         ("process", Array(process_cases(&mut rng, n))),
         ("activation", Array(activation_cases(&mut rng, n))),

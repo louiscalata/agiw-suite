@@ -143,7 +143,7 @@ pub fn windows_job_evidence(job: &Value) -> Outcome<Value> {
                 Array(_) => field.clone(),
                 Object(items) => Array(items.iter().map(|(key, _)| s(key)).collect()),
                 Value::String(text) => {
-                    Array(text.chars().map(|c| Value::String(c.to_string())).collect())
+                    Array(json::text::characters(text).map(Value::String).collect())
                 }
                 _ => {
                     return Err(StatsError::TypeError(format!(
@@ -182,10 +182,10 @@ fn new_job(id: &str) -> Value {
 // telemetry_windows_evidence.py: def _fold_windows_journal(lines, now)
 fn valid_client(name: &str) -> bool {
     let alnum = |c: char| c.is_ascii_alphanumeric() || matches!(c, 'İ' | 'ı' | 'ſ' | 'K');
-    let mut chars = name.chars();
-    chars.next().is_some_and(alnum)
-        && name.chars().count() <= 40
-        && chars.all(|c| alnum(c) || matches!(c, '.' | '_' | '-'))
+    let mut chars = json::text::codepoints(name).map(char::from_u32);
+    chars.next().flatten().is_some_and(alnum)
+        && json::text::codepoints(name).count() <= 40
+        && chars.all(|c| c.is_some_and(|c| alnum(c) || matches!(c, '.' | '_' | '-')))
 }
 
 // telemetry_windows_evidence.py: def _fold_windows_journal(lines, now)

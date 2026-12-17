@@ -206,7 +206,8 @@ pub fn ci_status(rollup: Option<&Value>) -> Result<&'static str, PoolRefused> {
 // agiw-suite, agiw/orchestrator_mcp.py: def _slug(title: str) -> str
 pub fn slug(title: &str) -> String {
     let mut answer = String::new();
-    for c in title.to_lowercase().chars() {
+    for code in json::text::codepoints(&title.to_lowercase()) {
+        let c = char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER);
         if c.is_ascii_lowercase() || c.is_ascii_digit() {
             answer.push(c);
         } else if !answer.ends_with('-') || answer.is_empty() {

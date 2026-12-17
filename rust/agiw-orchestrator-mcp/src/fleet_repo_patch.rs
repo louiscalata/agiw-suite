@@ -1,13 +1,20 @@
 use crate::fleet_local_pilot as pilot;
 use crate::fleet_state::{text, FleetError};
-use crate::json::{self, Value as V};
-use crate::python_str::{isspace, splitlines, strip, universal_newlines as lf};
+use crate::json::{
+    self,
+    text::{codepoints, take},
+    Value as V,
+};
+use crate::python_str::{
+    fsdecode, fsencode_with_message, isspace, splitlines, strip, universal_newlines as lf,
+};
 use crate::sha256::hexdigest;
 use crate::{free_pool_lane, posix_path, process, python_casefold, urandom, url_split};
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -167,7 +174,7 @@ pub(crate) fn validate_spec(payload: &V, allow_local_source: bool) -> Result<V, 
             .unwrap_or_else(|| field(payload, "bounded_scope")),
     )?;
     let task = text(field(payload, "task"))
-        .filter(|s| (1..=8000).contains(&s.chars().count()))
+        .filter(|s| (1..=8000).contains(&codepoints(s).count()))
         .ok_or("TASK_REFUSED")?;
     let bytes = integer(field(payload, "max_diff_bytes"))
         .filter(|n| (1..=262144).contains(n))
@@ -216,8 +223,8 @@ pub fn pending_analysis(enabled: bool, phase: &str) -> V {
 // fleet_repo_patch.py: def _bound_plan(plan)
 pub fn bound_plan(plan: &str) -> String {
     let marker = "\n[truncated]";
-    if plan.chars().count() > 4000 {
-        plan.chars().take(4000 - marker.len()).collect::<String>() + marker
+    if codepoints(plan).count() > 4000 {
+        take(plan, 4000 - marker.len()) + marker
     } else {
         plan.to_owned()
     }
@@ -227,11 +234,12 @@ pub type Analyzer<'a> = dyn FnMut(&str) -> Result<V, &'static str> + 'a;
 
 // fleet_repo_patch.py: def _analyze(analyzer, text, phase, field)
 pub fn analyze(analyzer: Option<&mut Analyzer<'_>>, input: &str, phase: &str, key: &str) -> V {
-    let size = input.chars().count();
+    let size = codepoints(input).count();
+    let bytes = encode_bytes(input);
     let out = V::object(vec![
         ("truncated", V::Bool(size > 12000)),
         ("inputChars", number(size)),
-        ("inputSha256", V::String(hexdigest(input.as_bytes()))),
+        ("inputSha256", V::String(hexdigest(&bytes))),
     ]);
     let unavailable = |code: &str, stage: &str| {
         let mut result = V::object(vec![
@@ -247,11 +255,13 @@ pub fn analyze(analyzer: Option<&mut Analyzer<'_>>, input: &str, phase: &str, ke
     };
     let clipped;
     let input = if size > 12000 {
-        clipped = input
-            .chars()
-            .take(6000)
-            .chain(input.chars().skip(size - 6000))
-            .collect::<String>();
+        clipped = {
+            let mut text = take(input, 6000);
+            for code in codepoints(input).skip(size - 6000) {
+                json::text::push(&mut text, code);
+            }
+            text
+        };
         &clipped
     } else {
         input
@@ -279,7 +289,7 @@ pub fn analyze(analyzer: Option<&mut Analyzer<'_>>, input: &str, phase: &str, ke
     let result_value = if key == "plan" {
         bound_plan(text(field(&result, key)).expect("plan"))
     } else {
-        let verdict: String = value(key).expect("verdict").chars().take(64).collect();
+        let verdict = take(value(key).expect("verdict"), 64);
         if !verdict
             .bytes()
             .enumerate()
@@ -379,7 +389,7 @@ pub fn clean_edit_text(input: &V) -> Result<String, EditRefused> {
 // fleet_repo_patch.py: def _legacy_json_files(text)
 pub fn legacy_json_files(input: &V) -> Result<Option<V>, EditRefused> {
     let clean = clean_edit_text(input)?;
-    let json::Parsed::Value(data) = json::loads(&clean, json::LOADS) else {
+    let json::Parsed::Value(data) = json::loads_unicode(&clean, json::LOADS) else {
         return Ok(None);
     };
     if let Some(files @ V::Object(_)) = data.get("files") {
@@ -407,7 +417,7 @@ pub fn edit_path(line: &str) -> Option<&str> {
 
 // fleet_repo_patch.py: def _next_mark(lines, start, pattern)
 fn mark(line: &str) -> Option<char> {
-    let symbol = line.chars().next()?;
+    let symbol = char::from_u32(codepoints(line).next()?)?;
     let label = match symbol {
         '<' => "SEARCH",
         '=' => "",
@@ -529,17 +539,27 @@ pub fn replace_once(content: &str, search: &str, replace: &str) -> Result<String
         return Ok(replace_lines(lines, at, needle.len(), replace));
     }
     if !strip(search).is_empty() {
-        let mut hits = content.match_indices(search);
-        if let Some((first, _)) = hits.next() {
-            if hits.next().is_some() {
+        let body: Vec<_> = codepoints(content).collect();
+        let target: Vec<_> = codepoints(search).collect();
+        let mut hits = body.windows(target.len());
+        if let Some(first) = hits.position(|window| window == target) {
+            let end = first + target.len();
+            if body[end..]
+                .windows(target.len())
+                .any(|window| window == target)
+            {
                 return Err(EditRefused::invalid("SEARCH_NOT_UNIQUE"));
             }
-            return Ok(format!(
-                "{}{}{}",
-                &content[..first],
-                replace,
-                &content[first + search.len()..]
-            ));
+            let mut updated = String::new();
+            for point in body[..first]
+                .iter()
+                .copied()
+                .chain(codepoints(replace))
+                .chain(body[end..].iter().copied())
+            {
+                json::text::push(&mut updated, point);
+            }
+            return Ok(updated);
         }
     }
     Err(EditRefused::invalid("SEARCH_NOT_FOUND"))
@@ -686,7 +706,7 @@ const EXCERPT_STOPWORDS: &str = r#"about against all also and any are but check 
 pub fn retry_note(reason: &str, paths: &[String], noop: &[String]) -> String {
     let note=match reason{
         "NOOP_EDITS"=>{
-            let quoted=noop.iter().take(3).map(|s|s.chars().take(600).collect::<String>()).collect::<Vec<_>>().join("\n---\n");
+            let quoted=noop.iter().take(3).map(|s|take(s,600)).collect::<Vec<_>>().join("\n---\n");
             format!("Your previous reply changed nothing: its REPLACE text was identical to this SEARCH text:\n{quoted}\nThe REPLACE must differ from that SEARCH. If the shown text needs no change for one part of the task, edit another part it supports.")
         }
         "EXAMPLE_COPY"=>"Your previous reply copied the format example instead of editing the files. Never output the example itself.".to_owned(),
@@ -822,7 +842,7 @@ pub fn line_index(lines: &[&str]) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
     let mut above = vec![0];
     let mut nearest = 0;
     for (i, line) in lines.iter().enumerate() {
-        prefix.push(prefix[i] + line.chars().count() + 1);
+        prefix.push(prefix[i] + codepoints(line).count() + 1);
         above.push(nearest);
         let heading = line.trim_start_matches(' ');
         let tail = heading.trim_start_matches('#');
@@ -940,12 +960,13 @@ pub fn fence_for(value: &str) -> String {
 
 // fleet_repo_patch.py: def _file_excerpt(content, task)
 pub fn file_excerpt<'a>(content: &'a str, task: &str) -> Option<(Vec<&'a str>, Vec<Window>)> {
-    (content.chars().count() > BUDGET).then(|| (splitlines(content), select_windows(content, task)))
+    (codepoints(content).count() > BUDGET)
+        .then(|| (splitlines(content), select_windows(content, task)))
 }
 
 // fleet_repo_patch.py: def _estimate_max_tokens(task, visible_file_chars)
 pub fn estimate_max_tokens(task: &str, visible_file_chars: usize) -> usize {
-    (512 + task.chars().count() / 4 + visible_file_chars / 6).clamp(1024, pilot::MAX_MAX_TOKENS)
+    (512 + codepoints(task).count() / 4 + visible_file_chars / 6).clamp(1024, pilot::MAX_MAX_TOKENS)
 }
 
 pub struct Prompt {
@@ -987,7 +1008,7 @@ pub fn user_prompt(files: &V, task: &str, allowlist: &[String], analysis: Option
                 for (start, end) in windows {
                     ranges.push(V::Array(vec![number(start), number(end)]));
                     let value = window_text(&lines, (start, end));
-                    count += value.chars().count();
+                    count += codepoints(&value).count();
                     let fence = fence_for(&value);
                     blocks.push(format!("[lines {start}-{end}]\n{fence}\n{value}\n{fence}"));
                 }
@@ -997,7 +1018,7 @@ pub fn user_prompt(files: &V, task: &str, allowlist: &[String], analysis: Option
                 let fence = fence_for(body);
                 let nl = if body.ends_with('\n') { "" } else { "\n" };
                 parts.push(format!("### {path}\n{fence}\n{body}{nl}{fence}"));
-                count = body.chars().count();
+                count = codepoints(body).count();
             }
         }
         file_chars.set(path, number(count));
@@ -1120,11 +1141,7 @@ fn attempt(
     if let Some(V::Object(items)) = legacy_json_files(content)? {
         let mut out = V::Object(vec![]);
         for (path, value) in &items {
-            let mut new = match_line_endings(field(files, path), value);
-            if let V::String(body) = &mut new {
-                *body = decode_bytes(body.as_bytes());
-            }
-            out.set(path, new);
+            out.set(path, match_line_endings(field(files, path), value));
         }
         last.set("format", V::string("json-files"));
         last.set("edits", number(items.len()));
@@ -1139,17 +1156,7 @@ fn attempt(
             reason: Some(reason),
         });
     }
-    let escaped: Vec<_> = edits
-        .iter()
-        .map(|(path, search, replace)| {
-            (
-                path.clone(),
-                decode_bytes(search.as_bytes()),
-                decode_bytes(replace.as_bytes()),
-            )
-        })
-        .collect();
-    let out = apply_edits(files, &escaped, allowlist)?;
+    let out = apply_edits(files, &edits, allowlist)?;
     let count = noop_edit_count(files, &edits, &out);
     for (_, search, replace) in &edits {
         if normalize_edit_text(search) == normalize_edit_text(replace) {
@@ -1213,17 +1220,10 @@ fn patch_chat(
         request
             .files
             .iter()
-            .map(|(path, data)| (path.clone(), V::String(decode_bytes(data))))
+            .map(|(path, data)| (path.clone(), V::String(fsdecode(OsStr::from_bytes(data)))))
             .collect(),
     );
-    let visible = V::Object(
-        request
-            .files
-            .iter()
-            .map(|(path, data)| (path.clone(), V::String(display_bytes(data))))
-            .collect(),
-    );
-    let prompt = user_prompt(&visible, request.task, request.allowlist, request.analysis);
+    let prompt = user_prompt(&files, request.task, request.allowlist, request.analysis);
     let tokens = chat.max_tokens.map_or_else(
         || estimate_max_tokens(request.task, prompt.visible),
         |n| {
@@ -1245,7 +1245,7 @@ fn patch_chat(
         ("retries", number(0)),
         (
             "promptChars",
-            number(SYSTEM_PROMPT.chars().count() + prompt.user.chars().count()),
+            number(SYSTEM_PROMPT.chars().count() + codepoints(&prompt.user).count()),
         ),
         ("fileChars", prompt.file_chars),
     ]));
@@ -1267,7 +1267,7 @@ fn patch_chat(
         let (content, finish) = ask(chat, &messages, tokens, last)?;
         let excerpt = pilot::sanitize_text(&content, 2048);
         diagnostics.last_output_excerpt = excerpt.clone();
-        let chars = number(content.chars().count());
+        let chars = number(codepoints(&content).count());
         last.set("finishReason", finish.clone());
         last.set("outputChars", chars.clone());
         last.set("outputExcerpt", V::Null);
@@ -1649,71 +1649,11 @@ fn read_files(workdir: &Path, allowlist: &[String]) -> Result<Vec<(String, Vec<u
     Ok(files)
 }
 
-const BYTE_BASE: u32 = 0xe000;
-const LOW_LITERAL: char = '\u{e000}';
-const HIGH_LITERAL: char = '\u{e001}';
-
-// fleet_repo_patch.py: def _read_files(workdir, allowlist)
-fn byte_char(byte: u8) -> char {
-    char::from_u32(BYTE_BASE + u32::from(byte)).expect("private-use byte")
-}
-
-// fleet_repo_patch.py: def _read_files(workdir, allowlist)
-fn display_bytes(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        text.push_str(chunk.valid());
-        text.extend(chunk.invalid().iter().copied().map(byte_char));
-    }
-    text
-}
-
-// fleet_repo_patch.py: def _read_files(workdir, allowlist)
-fn decode_bytes(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        for ch in chunk.valid().chars() {
-            if ('\u{e000}'..='\u{e0ff}').contains(&ch) {
-                let byte = (ch as u32 - BYTE_BASE) as u8;
-                text.push(if byte < 128 {
-                    LOW_LITERAL
-                } else {
-                    HIGH_LITERAL
-                });
-                text.push(byte_char(byte | 0x80));
-            } else {
-                text.push(ch);
-            }
-        }
-        text.extend(chunk.invalid().iter().copied().map(byte_char));
-    }
-    text
-}
-
 // fleet_repo_patch.py: def _apply(workdir, allowlist, out)
 fn encode_bytes(content: &str) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(content.len());
-    let mut chars = content.chars();
-    while let Some(ch) = chars.next() {
-        let literal = match ch {
-            LOW_LITERAL | HIGH_LITERAL => {
-                let code = chars.next().expect("escaped literal");
-                assert!(('\u{e080}'..='\u{e0ff}').contains(&code));
-                if ch == LOW_LITERAL {
-                    byte_char((code as u32 - BYTE_BASE) as u8 & 0x7f)
-                } else {
-                    code
-                }
-            }
-            '\u{e080}'..='\u{e0ff}' => {
-                bytes.push((ch as u32 - BYTE_BASE) as u8);
-                continue;
-            }
-            _ => ch,
-        };
-        bytes.extend_from_slice(literal.encode_utf8(&mut [0; 4]).as_bytes());
-    }
-    bytes
+    fsencode_with_message(content)
+        .unwrap_or_else(|(_, message)| panic!("UnicodeEncodeError: {message}"))
+        .into_vec()
 }
 
 // fleet_repo_patch.py: def _apply(workdir, allowlist, out)
@@ -1837,7 +1777,7 @@ pub fn changed_line_count(diff: &str) -> usize {
 
 // fleet_repo_patch.py: def _diff_excerpt(diff_text)
 fn diff_excerpt(diff: &str) -> Option<String> {
-    pilot::sanitize_text(&diff.chars().take(4096).collect::<String>(), 2048)
+    pilot::sanitize_text(&take(diff, 4096), 2048)
 }
 
 // fleet_repo_patch.py: def _parse_diff_limits(diff_text, max_changed_lines, diff_bytes=None)
@@ -1851,7 +1791,7 @@ pub fn parse_diff_limits(
         if changed_lines > max {
             return Err(DiffRefused {
                 code: "DIFF_TOO_MANY_LINES",
-                diff_bytes: diff_bytes.unwrap_or(diff.len()),
+                diff_bytes: diff_bytes.unwrap_or_else(|| encode_bytes(diff).len()),
                 changed_lines,
                 excerpt: diff_excerpt(diff),
             });
@@ -1897,7 +1837,7 @@ fn staged_diff(
         tmp,
         t,
     )?;
-    let decoded = crate::python_str::fsdecode(std::ffi::OsStr::from_bytes(&diff));
+    let decoded = fsdecode(OsStr::from_bytes(&diff));
     if diff.len() > integer(field(spec, "max_diff_bytes")).expect("max_diff_bytes") {
         return Err(Failure::Diff(DiffRefused {
             code: "DIFF_TOO_LARGE",
@@ -2031,22 +1971,12 @@ fn run_checkout(
     let task = text(field(spec, "task")).expect("task");
     let enabled = field(spec, "jev_analysis").truthy();
     if enabled {
-        let mut input = task.as_bytes().to_vec();
+        let mut input = task.to_owned();
         for (path, content) in &files {
-            write!(input, "\n\n--- {path} ---\n").expect("file heading");
-            for (i, &byte) in content.iter().enumerate() {
-                if byte != b'\r' || content.get(i + 1) != Some(&b'\n') {
-                    input.push(byte);
-                }
-            }
+            let body = fsdecode(OsStr::from_bytes(content));
+            input.push_str(&format!("\n\n--- {path} ---\n{body}").replace("\r\n", "\n"));
         }
-        let mut pre = analyze(
-            execution.jev_pre.as_deref_mut(),
-            &display_bytes(&input),
-            "pre",
-            "plan",
-        );
-        pre.set("inputSha256", V::String(hexdigest(&input)));
+        let pre = analyze(execution.jev_pre.as_deref_mut(), &input, "pre", "plan");
         analysis.set("jevPre", pre);
     }
     let request = PatchRequest {
@@ -2062,7 +1992,7 @@ fn run_checkout(
     })?;
     apply(&workdir, &allowlist, &out)?;
     let (changed, diff) = staged_diff(spec, &allowlist, &workdir, tmp, execution.git)?;
-    let decoded = crate::python_str::fsdecode(std::ffi::OsStr::from_bytes(&diff));
+    let decoded = fsdecode(OsStr::from_bytes(&diff));
     if enabled {
         let post = analyze(
             execution.jev_post.as_deref_mut(),

@@ -1,4 +1,5 @@
 pub mod l18;
+mod recursion;
 
 use agiw_orchestrator_mcp::{
     eci_fast_check::values::{array, at, get, pairs, s, text},
@@ -928,6 +929,18 @@ fn injected_availability() {
 }
 
 // free_pool_call.py: def call(cfg, machine, req)
+fn invoke(case: &Json, call: impl FnOnce() -> f::Outcome<Json> + Send) -> Json {
+    if get(case, "deep").truthy() {
+        let exception = recursion::exception(|| {
+            let _ = call();
+        });
+        Array(vec![Array(exception.into()), s(""), s("")])
+    } else {
+        result(call())
+    }
+}
+
+// free_pool_call.py: def call(cfg, machine, req)
 fn direct(c: &Json) -> Json {
     let (dir, argv) = prepare(c);
     let root = dir.to_str().unwrap();
@@ -964,16 +977,10 @@ fn direct(c: &Json) -> Json {
     let response = result(
         f::record_response(&cfg, &machine, &req, reservation, at(c, "response"), NOW).map(pair),
     );
-    let send = result(f::post(
-        &machine,
-        "a",
-        &prompt,
-        500,
-        120.0,
-        &s("low"),
-        &mut rt,
-    ));
-    let called = result(f::call(&cfg, &machine, &req, &mut rt).map(pair));
+    let send = invoke(c, || {
+        f::post(&machine, "a", &prompt, 500, 120.0, &s("low"), &mut rt)
+    });
+    let called = invoke(c, || f::call(&cfg, &machine, &req, &mut rt).map(pair));
     let external = written(f::write(
         &f::record_external(&cfg, &machine, &args, NOW).unwrap(),
     ));
@@ -1003,7 +1010,8 @@ fn injected_calls() {
     let tmp = Temp(urandom::mkdtemp("pool-call-"));
     let mut cases = Vec::new();
     for (ix, status) in [
-        200, 200, 200, 200, 200, 400, 400, 429, 503, 200, 402, 307, 404, -1, -2, -3, 200, 200,
+        200, 200, 200, 200, 200, 400, 400, 429, 503, 200, 402, 307, 404, -1, -2, -3, 200, 200, 400,
+        402,
     ]
     .into_iter()
     .enumerate()
@@ -1017,7 +1025,9 @@ fn injected_calls() {
             ],
         );
         c.set("status", int(status));
-        let answer = if ix == 17 {
+        let answer = if ix >= 18 {
+            ""
+        } else if ix == 17 {
             r#"{"model":"a","billing":{"payer":"openai"},"id":"\ud800","output":[{"content":[{"type":"text","text":"\udc80"}]}]}"#
         } else {
             REPLIES[ix % REPLIES.len()]
@@ -1094,4 +1104,63 @@ fn private_file_open_does_not_follow_symlinks() {
             f::read_private_key_file(file, false).map(|v| Bool(!v.is_empty())),
         )])
     })
+}
+
+#[test]
+// free_pool_call.py: def check_text(text)
+fn surrogate_text_and_dates() {
+    let (mut seed, count) = l18::fuzz();
+    let mut cases = Vec::new();
+    for i in 0..count + 5 {
+        let code = 0xd800 + l18::next(&mut seed) % 2048;
+        let lone = parse(&format!(r#""\u{code:04x}""#));
+        let sep = text(&lone);
+        let value = match i {
+            0 => "x".repeat(399_999) + sep,
+            1 => "x".repeat(400_000) + sep,
+            2 => format!("https://linear.app{sep}"),
+            3 => format!("INFO{sep}\n").repeat(5),
+            4 => format!("{sep}token=aaaaaaaaaaaaaaaa"),
+            _ => sep.repeat((l18::next(&mut seed) % 128 + 1) as usize),
+        };
+        cases.push(Json::object(vec![
+            ("op", s("text")),
+            ("t", s(&value)),
+            (
+                "row",
+                Json::object(vec![("at", s(&format!("2024-01-01{sep}23:59:59-01:00")))]),
+            ),
+        ]));
+    }
+    compare(cases, |c| {
+        Array(vec![
+            done(f::check_text(text(at(c, "t")))),
+            ok(f::row_day(at(c, "row"))),
+        ])
+    })
+}
+
+#[test]
+// free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+fn deep_http_error_before_credit_check() {
+    let tmp = Temp(urandom::mkdtemp("pool-deep-"));
+    let mut cases = Vec::new();
+    for status in [402, 200] {
+        for body in recursion::documents() {
+            let mut case = fixture(
+                &tmp,
+                cases.len(),
+                "call",
+                &[
+                    "--model", "a", "--prompt", "π", "--source", "code", "--lane", "test",
+                ],
+            );
+            case.set("status", int(status));
+            case.set("answer", Json::String(body));
+            case.set("response", parse(REPLIES[0]));
+            case.set("deep", Bool(true));
+            cases.push(case);
+        }
+    }
+    compare(cases, direct);
 }

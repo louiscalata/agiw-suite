@@ -269,7 +269,7 @@ fn sequence(value: &Value) -> Option<Cow<'_, [Value]>> {
         Array(items) => Some(Cow::Borrowed(items)),
         Object(items) => Some(Cow::Owned(items.iter().map(|(name, _)| s(name)).collect())),
         Value::String(text) => Some(Cow::Owned(
-            text.chars().map(|c| s(&c.to_string())).collect(),
+            json::text::characters(text).map(Value::String).collect(),
         )),
         _ => None,
     }

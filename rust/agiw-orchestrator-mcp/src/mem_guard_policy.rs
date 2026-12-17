@@ -423,7 +423,7 @@ pub(crate) fn classify_with_config(
     reasons.extend(hits.watch);
     match cfg.get("notes") {
         Some(Value::Array(notes)) => reasons.extend(notes.iter().map(|n| py_str(Some(n)))),
-        Some(Value::String(notes)) => reasons.extend(notes.chars().map(|c| c.to_string())),
+        Some(Value::String(notes)) => reasons.extend(crate::json::text::characters(notes)),
         Some(Value::Object(notes)) => reasons.extend(notes.iter().map(|(k, _)| k.clone())),
         _ => {}
     }

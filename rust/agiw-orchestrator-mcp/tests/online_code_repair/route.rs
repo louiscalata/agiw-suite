@@ -480,12 +480,26 @@ fn activation_pins_and_drift() {
         for stamp in [1000.125, now] {
             oracle.check(bridge_request(stamp), (options.bridge_probe)(stamp));
         }
+        let base = temp.0.join(".local/share/nisi-runtime");
+        let receipt = fs::read_dir(&base)
+            .unwrap()
+            .map(|row| row.unwrap().path().join("receipt.json"))
+            .find(|file| file.is_file())
+            .unwrap();
+        let original = fs::read_to_string(&receipt).unwrap();
+        let mut data = parse(&original);
+        data.set(
+            "verifiedAt",
+            parse(r#""2026-09-25\ud80012:00:00.00000000000000+00:00""#),
+        );
+        write_receipt(&receipt, &data, 0o600);
+        oracle.check(bridge_request(now), (options.bridge_probe)(now));
+        fs::write(receipt, original).unwrap();
         let scripts = temp.0.join(".codex/skills/local-llm-orchestrator/scripts");
         for name in ["nisi_validate.mjs", "nisi_bridge.mjs"] {
             fs::write(scripts.join(name), b"drift").expect("changed host file");
             oracle.check(bridge_request(now), (options.bridge_probe)(now));
         }
-        let base = temp.0.join(".local/share/nisi-runtime");
         let extra = base.join("rollback-00000000-new");
         fs::create_dir(&extra).expect("additional rollback");
         let invalid = extra.join("receipt.json");
