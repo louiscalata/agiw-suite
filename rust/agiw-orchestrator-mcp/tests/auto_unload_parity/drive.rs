@@ -43,7 +43,7 @@ fn callback(shared: &Shared, name: &str, model: Option<&str>) -> au::Reply {
                     n.starts_with('-'),
                     n.trim_start_matches('-'),
                 ),
-                message: msg.as_str().unwrap().to_owned(),
+                message: msg.clone(),
             },
             _ => au::CallbackError::Exception(text(class).to_owned()),
         });

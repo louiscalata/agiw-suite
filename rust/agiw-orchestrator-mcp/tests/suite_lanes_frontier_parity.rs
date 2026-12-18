@@ -449,6 +449,22 @@ fn metadata() {
         } else {
             rng.below(128)
         };
+        if i == 0 {
+            let mut event = row.clone();
+            event.set(
+                "type",
+                json::loads_with_message(r#""StaRt\ud800""#).unwrap(),
+            );
+            let actual = evaluate(&config, &sample, &timestamp, &event, limit);
+            let case = Array(vec![
+                config.clone(),
+                sample.clone(),
+                timestamp.clone(),
+                event,
+                num(limit),
+            ]);
+            assert_eq!(actual, oracle.ask(&case));
+        }
         let actual = evaluate(&config, &sample, &timestamp, &row, limit);
         let case = Array(vec![config, sample, timestamp, row, num(limit)]);
         let expected = oracle.ask(&case);
@@ -465,6 +481,15 @@ fn surrogate_search_and_report_paths() {
     let base = oracle.home.join("fixture");
     let (mut config, _) = prepare(&base, 1, &mut rng, &Null);
     config.set("codex_show_project_names", Bool(true));
+    let repo = base.join("ré");
+    fs::create_dir(&repo).unwrap();
+    fs::write(
+        repo.join("pyproject.toml"),
+        "[project]\nversion = \"2.3.4\"\n",
+    )
+    .unwrap();
+    let mut encoded = json::PyStr::from(base.to_str().unwrap()) + "/r";
+    encoded.extend([0xdcc3, 0xdca9]);
     for i in 0..count + 2 {
         let code = match i {
             0 => 0xdc80,
@@ -509,6 +534,11 @@ fn surrogate_search_and_report_paths() {
         let result = Array(vec![Array(vec![s("ok"), output]), s(""), s("")]);
         let case = Value::object(vec![("surrogate_paths", config.clone())]);
         assert_eq!(result, oracle.ask(&case), "case {i}");
+        let mut project = config.clone();
+        project.set("repo_dir", s(&encoded));
+        let tools = collection(lanes::collect_tool_lanes(checkout::root(), NOW, &project));
+        let actual = Array(vec![Array(vec![s("ok"), tools]), s(""), s("")]);
+        assert_eq!(actual, oracle.ask(&project), "project {i}");
     }
 }
 

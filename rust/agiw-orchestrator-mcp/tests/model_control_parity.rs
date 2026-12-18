@@ -634,6 +634,7 @@ fn invalid_timeout_and_selection() {
         s(""),
         s("1"),
         s("stale"),
+        json::loads_with_message(r#""\ud800""#).unwrap(),
     ] {
         let result = Value::Array(vec![
             outcome(control.join(&value, None).map(Value::Bool)),

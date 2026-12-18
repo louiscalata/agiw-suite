@@ -40,10 +40,7 @@ impl Drop for Scratch {
 
 // agiw-suite, rust/agiw-orchestrator-mcp/tests/stdio_parity.rs: fn scratch(name: &str) -> PathBuf
 fn scratch(name: &str) -> Scratch {
-    let path =
-        std::env::temp_dir().join(format!("agiw-fleet-parity-{}-{name}", std::process::id()));
-    drop(std::fs::remove_dir_all(&path));
-    std::fs::create_dir_all(&path).expect("scratch root");
+    let path = agiw_orchestrator_mcp::urandom::mkdtemp(&format!("agiw-fleet-parity-{name}-"));
     Scratch { path }
 }
 
@@ -373,14 +370,15 @@ fn row(
             fields.push(format!("\"token_file\":{text}"));
         }
     }
-    let mut ipv_future = false;
+    let mut owned_address = false;
     if rng.below(40) != 0 {
         let url = url(rng, port);
-        ipv_future = url.contains("[v1.") || url.contains("[V1.");
+        owned_address = url == format!("\"http://127.0.0.1:{port}\"")
+            || url == format!("\"http://127.0.0.1:{port}/\"");
         fields.push(format!("\"url\":{url}"));
     }
     match rng.below(4) {
-        0 if !ipv_future => fields.push("\"allow_lan\":true".to_string()),
+        0 if owned_address => fields.push("\"allow_lan\":true".to_string()),
         1 => fields.push("\"allow_lan\":1".to_string()),
         _ => {}
     }
@@ -497,13 +495,13 @@ fn machines(mut command: Command, root: &Path, configs: &[String]) -> Value {
         "--repo",
         "o/r",
     ]);
+    command
+        .arg("--free-pool-call")
+        .arg(root.join("absent-caller"));
     for config in configs {
         command.args(["--fleet-config", config]);
     }
-    command
-        .env_clear()
-        .env("PATH", std::env::var("PATH").expect("PATH"))
-        .env("HOME", root);
+    command.env_clear().env("PATH", root).env("HOME", root);
     let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"status\",\"arguments\":{\"include_github\":false}}}\n";
     let line = oracle_batch::run(&mut command, request);
     let Parsed::Value(response) = json::loads(line.trim_end(), LOADS) else {
@@ -597,5 +595,46 @@ fn rust_machines_match_python_machines() {
     assert!(
         reachable > 0 && errors > 0,
         "corpus must reach both reachable workers ({reachable}) and config errors ({errors})"
+    );
+}
+
+#[test]
+// agiw/fleet_router_client.py: def load_workers(path)
+fn worker_paths_and_ports() {
+    use agiw_orchestrator_mcp::fleet;
+    let directory = scratch("worker-path");
+    let input = directory.path.join("config.json");
+    let mut missing =
+        agiw_orchestrator_mcp::python_str::fsdecode(directory.path.join("missing-").as_os_str());
+    missing.push_codepoint(0xdcff);
+    let worker = Value::object(vec![("token_file", Value::string(missing))]);
+    let contents = Value::object(vec![(
+        "workers",
+        Value::object(vec![("dual-gpu-pc", worker)]),
+    )]);
+    std::fs::write(&input, json::dumps(&contents, json::DUMPS_COMPACT)).unwrap();
+    let root = repository_root();
+    let urls = json::loads_with_message(r#"["http://127.0.0.1:1\ud800","http://[::1]:99","http://localhost:99","http://x\udcff:99/"]"#).unwrap();
+    let mut command = Command::new(oracle_batch::python());
+    command
+        .env_clear()
+        .env("HOME", &directory.path)
+        .env("TMPDIR", &directory.path)
+        .current_dir(&directory.path)
+        .args(["-I", "-B", "-c", include_str!("fleet_paths.pyfragment")])
+        .arg(&root);
+    let oracle = oracle_batch::run(&mut command, &json::dumps(&urls, json::DUMPS_COMPACT));
+    let Value::Array(urls) = urls else {
+        unreachable!()
+    };
+    let mut cases = vec![Value::string(
+        fleet::load_workers(&root, input.to_str().unwrap()).unwrap_err(),
+    )];
+    for url in &urls {
+        cases.push(fleet::worker_url(Some(url), true).map_or_else(Value::string, Value::string));
+    }
+    assert_eq!(
+        Value::Array(cases),
+        json::loads_with_message(&oracle).unwrap()
     );
 }

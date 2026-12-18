@@ -400,3 +400,26 @@ fn router_projection_parity() {
         compare(&mut oracle, &case(&mut rng, pending));
     }
 }
+
+#[test]
+// telemetry_router_projection.py: def _mark_live_route(pipeline, source, mode)
+fn attribution_preserves_codepoints() {
+    let mut sample = case(&mut XorShift64Star::new(1), Value::object(vec![]));
+    let mut pipeline = get(&sample, "pipeline").clone();
+    pipeline.set("status", s("unresolved"));
+    pipeline.set(
+        "pendingMarkerAttributedTo",
+        s([0xd800]
+            .into_iter()
+            .collect::<agiw_orchestrator_mcp::json::PyStr>()),
+    );
+    sample.set("pipeline", pipeline);
+    sample.set(
+        "mode",
+        Value::object(vec![("state", s("processing")), ("routeId", s("root.jev"))]),
+    );
+    compare(
+        &mut Oracle::new(include_str!("telemetry_router_projection.pyfragment")),
+        &sample,
+    );
+}

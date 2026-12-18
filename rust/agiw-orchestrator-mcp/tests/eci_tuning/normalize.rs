@@ -428,3 +428,16 @@ fn surrogate_labels_and_protocols() {
         ("validate_eci_provenance", n),
     ]);
 }
+
+#[test]
+// eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
+fn machine_lowercase_unicode_version() {
+    let mut oracle = Oracle::new();
+    let row = parse(r#"{"run_id":"r","model":"m","machine":"\u1c89\ud800"}"#);
+    oracle.check(
+        "normalize_run",
+        vec![row.clone()],
+        e::normalize_run(&row, None, None),
+    );
+    oracle.finish(&[("normalize_run", 1)]);
+}

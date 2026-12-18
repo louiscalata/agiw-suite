@@ -14,7 +14,7 @@ struct State {
     snapshot: Option<Value>,
     history: Vec<Value>,
     events: Vec<Value>,
-    previous: HashMap<String, ModelState>,
+    previous: HashMap<PyStr, ModelState>,
     sequence: u64,
     diagnostics: Vec<Value>,
 }
@@ -90,7 +90,7 @@ fn qualify_sources(data: &mut Value) -> Value {
         } else {
             s("incomplete")
         };
-        status.set(string(source, "id").expect("source id"), state);
+        status.set(get(source, "id").as_pystr().expect("source id"), state);
     }
     let liveness = get(data, "liveness").clone();
     for row in rows_mut(data, "models") {
@@ -242,7 +242,7 @@ impl State {
     fn transitions(&mut self, data: &Value, live: bool) {
         let mut states = HashMap::new();
         for row in list(data, "models") {
-            let key = format!("{}:{}", py_str(row.get("host")), py_str(row.get("id")));
+            let key = py_unicode(row.get("host")) + ":" + &py_unicode(row.get("id"));
             let current = ModelState {
                 state: get(row, "state").clone(),
                 source: get(row, "source").clone(),
@@ -326,7 +326,7 @@ impl SnapshotStore {
             &s(stage),
             &ProbeError {
                 code,
-                message: String::new(),
+                message: PyStr::new(),
             },
             &Float((self.clock)()),
             success,

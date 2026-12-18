@@ -128,6 +128,12 @@ fn summaries() {
         document(vec![row("mac"), registry.clone()]),
         document(vec![row("mac"), registry.clone(), registry.clone()]),
     ];
+    let mut reason = row("mac");
+    reason.set(
+        "reasonCode",
+        s(agiw_orchestrator_mcp::json::PyStr::from_iter([0xd800])),
+    );
+    cases.push(document(vec![reason, row("windows")]));
     registry.set("id", s("registry:Bad"));
     cases.push(document(vec![row("mac"), registry]));
     let mut fleet = document(vec![row("mac"), row("windows")]);
@@ -437,6 +443,8 @@ fn command() {
             .clone(),
         );
     }
+    let directed = args.len();
+    args.push(vec![]);
     for (i, args) in args.into_iter().enumerate() {
         let mut mac = row("mac");
         mac.set(
@@ -455,6 +463,15 @@ fn command() {
                 "fleetState",
                 Value::object(vec![("summary", s("Snapshot"))]),
             )
+        }
+        if i == directed {
+            data.set(
+                "fleetState",
+                Value::object(vec![(
+                    "summary",
+                    s(agiw_orchestrator_mcp::json::PyStr::from_iter([0xd800])),
+                )]),
+            );
         }
         let argv = args.iter().map(|t| t.to_string()).collect::<Vec<_>>();
         let path = RefCell::new(None);

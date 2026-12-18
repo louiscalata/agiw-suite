@@ -11,12 +11,19 @@ use fuzz_support::{soup, XorShift64Star};
 use std::path::PathBuf;
 use std::process::Command;
 
-const HOME: &str = "/home/fuzz";
+// agiw/orchestrator_mcp.py: def _parser()
+fn home() -> String {
+    std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .into_os_string()
+        .into_string()
+        .unwrap()
+}
 
 const ORACLE: &str = r#"
 import contextlib, io, json, os, sys
 sys.path.insert(0, sys.argv[1])
-os.environ["HOME"] = "/home/fuzz"
 import importlib
 _parser = getattr(importlib.import_module(sys.argv[2]), "_parser")
 for line in sys.stdin:
@@ -314,6 +321,8 @@ fn check_parity(
                 repository_root().to_str().expect("UTF-8"),
                 module,
             ])
+            .env_clear()
+            .env("HOME", home())
             .env("PYTHONIOENCODING", "utf-8"),
         &input,
     )
@@ -349,7 +358,7 @@ fn rust_argparse_matches_python_argparse() {
     ];
     check_parity(
         "agiw.orchestrator_mcp",
-        &parser(HOME),
+        &parser(home()),
         corpus,
         &[],
         &OPTIONS,
@@ -374,5 +383,41 @@ fn rust_mem_guard_parser_matches_python() {
         &MEM_GUARD_COMMANDS,
         &MEM_GUARD_OPTIONS,
         &values,
+    );
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def _parser()
+fn append_keeps_codepoints() {
+    python_version::require_python();
+    let mut item = json::PyStr::from("a");
+    item.push_codepoint(0xdcff);
+    let argv = [json::PyStr::from("--fleet-config"), item];
+    let input = Value::object(vec![
+        (
+            "argv",
+            Value::Array(argv.iter().map(Value::string).collect()),
+        ),
+        ("columns", Value::Null),
+    ]);
+    let output = oracle_batch::run(
+        Command::new(oracle_batch::python())
+            .args(["-IB", "-c", ORACLE])
+            .arg(repository_root())
+            .arg("agiw.orchestrator_mcp")
+            .env_clear()
+            .env("HOME", home()),
+        &(json::dumps(&input, DUMPS_COMPACT_SORTED) + "\n"),
+    );
+    let expected = json::loads_with_message(&output).unwrap();
+    let Parsed::Namespace(ns) = parser(home()).parse_py_args(&argv, None) else {
+        panic!("parse")
+    };
+    let values = ns["fleet_config"].as_strings().unwrap();
+    assert_eq!(
+        expected.get("ns").unwrap().get("fleet_config"),
+        Some(&Value::Array(
+            values.into_iter().map(Value::string).collect()
+        ))
     );
 }

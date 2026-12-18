@@ -318,11 +318,16 @@ pub fn main_with(argv: &[String], rt: &mut Runtime<'_>) -> Outcome<u8> {
             Err(_) => {}
             Ok(data) => {
                 let output = if args["json"].as_bool() {
-                    compact(&data)?
+                    compact(&data)?.into_bytes()
                 } else {
-                    table(&data, (rt.clock)())?
+                    fsencode_with_message(&table(&data, (rt.clock)())?)
+                        .map_err(|(_, message)| Exception {
+                            class: "UnicodeEncodeError",
+                            message,
+                        })?
+                        .into_encoded_bytes()
                 };
-                rt.stdout.write_all(output.as_bytes()).expect("stdout");
+                rt.stdout.write_all(&output).expect("stdout");
                 if args["once"].as_bool() || watch.is_none() {
                     return Ok(0);
                 }

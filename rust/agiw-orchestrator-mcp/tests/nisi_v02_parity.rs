@@ -71,6 +71,8 @@ fn parse(raw: &str) -> Value {
     v
 }
 
+const DISTINCT_INSTANCES: usize = usize::MAX - 1;
+
 // nisi_v02.py: def _inventory_counts(inventory)
 fn inventory(index: usize, rng: &mut XorShift64Star) -> Value {
     let mut model = parse(
@@ -117,6 +119,7 @@ fn inventory(index: usize, rng: &mut XorShift64Star) -> Value {
         21 => status = "PARTIAL",
         22 => status = "NOT_CONFIGURED",
         23 => status = "UNAVAILABLE",
+        DISTINCT_INSTANCES => model.set("instanceIds", parse(r#"["\ud800","\ud801","\\ud800"]"#)),
         usize::MAX => {
             model.set(
                 "displayName",
@@ -481,6 +484,13 @@ fn python_activation_and_bridge() {
     let (seed, n) = l15::fuzz();
     let mut rng = XorShift64Star::new(seed);
     let mut pure = pure_cases(&mut rng, n);
+    pure.push(Array(vec![
+        s("{}"),
+        Null,
+        Null,
+        inventory(DISTINCT_INSTANCES, &mut rng),
+        s("file"),
+    ]));
     pure.push(Array(vec![
         s("{}"),
         parse(r#""2026-09-25\ud80012:00:00.00000000000000+00:00""#),

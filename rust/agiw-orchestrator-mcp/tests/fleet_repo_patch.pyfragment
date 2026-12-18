@@ -171,7 +171,8 @@ def raw_files(payload, mode, content):
         return [p.run(payload, patcher), staged]
 
 def local(directory):
-    return [capture(p._normalize_repo, directory, True), capture(p._normalize_repo, directory, False)]
+    with patch.object(p, "_is_git_repo", side_effect=lambda path: (path / ".git/HEAD").is_file()):
+        return [capture(p._normalize_repo, directory, True), capture(p._normalize_repo, directory, False)]
 
 for raw in sys.stdin:
     name, *args = json.loads(raw)

@@ -9,7 +9,8 @@ use fuzz_support::{soup, XorShift64Star};
 use std::sync::{Arc, Mutex};
 use Value::{Array, Bool, Float, Null};
 
-const CONFIGS: [&str; 8] = [
+const CONFIGS: [&str; 9] = [
+    r#"{"enabled":true,"backend":"llama.cpp","modelPath":"file","modelKey":"key","nMax":"32\ud800"}"#,
     "null",
     "[]",
     "{}",

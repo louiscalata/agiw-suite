@@ -3,7 +3,7 @@ use agiw_orchestrator_mcp::{
     fleet_jev_task as j,
     json::{self, Value as V},
     posix_path,
-    process::{self, Outcome},
+    process::{self, Outcome, SurrogateOutcome},
     python_str::strip,
     urandom,
 };
@@ -15,7 +15,17 @@ use std::{
 
 // fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
 fn isolated_resolver(vary_home: bool) -> bool {
-    if let Some(root) = std::env::var_os("AGIW_RESOLVER_CHILD") {
+    if let Some(root) = std::env::var_os("AGIW_RESOLVER_CHILD").filter(|root| {
+        let path = std::path::Path::new(root);
+        path.file_name()
+            .is_some_and(|s| s.as_encoded_bytes().starts_with(b"resolver-"))
+            && std::env::args_os()
+                .skip(1)
+                .eq(["--exact", std::thread::current().name().unwrap()])
+            && std::env::var_os("TMPDIR").as_ref() == Some(root)
+            && std::env::var_os("PATH")
+                == std::env::join_paths([path.to_path_buf(), path.join("bin")]).ok()
+    }) {
         assert_eq!(
             std::env::current_dir().unwrap(),
             fs::canonicalize(root).unwrap()
@@ -76,10 +86,11 @@ fn compare_resolver(inputs: Vec<(String, V, bool)>) {
         let configured = (i % 2 == 0).then_some(path.as_str());
         env.set("AGIW_JEV_TASK", V::string(&path));
         let mut checked = V::Null;
-        let resolved = j::resolve_jev_task_bin_with(configured, &env, |p| {
-            checked = V::string(p);
-            exists
-        });
+        let resolved =
+            j::resolve_jev_task_bin_with(configured.map(Into::into).as_ref(), &env, |p| {
+                checked = V::string(p);
+                exists
+            });
         let expanded = match posix_path::try_expanduser(&path, home.as_deref()) {
             Ok(value) => V::string(value),
             Err(message) => V::Array(vec![V::string("VALUEERROR"), V::string(message)]),
@@ -264,16 +275,22 @@ fn analyzers() {
         "[post 2/4 flagged]",
         "\n\n  ABC  \n\n",
     ];
-    for i in 0..32 + n {
+    for i in 0..33 + n {
         let r = if i < 32 {
             i
+        } else if i == 32 + n {
+            4
         } else {
             l18::next(&mut seed) as usize
         };
         let phase = if r % 2 == 0 { "pre" } else { "post" };
         let mode = r % 7;
         let code = [0, 0, 0, 1, 2, 3][(r / 2) % 6];
-        let out = snippets[r % snippets.len()];
+        let out = if i == 32 + n {
+            r#"{"status":"unavailable","errorCode":" E\ud800 ","stage":" S\udcff "}"#
+        } else {
+            snippets[r % snippets.len()]
+        };
         let err = [
             "",
             "note [unavailable pre details: NOT_SET at setup ; reason]",
@@ -319,8 +336,8 @@ fn analyzers() {
         let mut run = |request: j::Invocation<'_>| {
             let argv = &request.argv;
             let file = request.cwd.join("input.txt");
-            let phase = &argv[2];
-            let job = &argv[4];
+            let phase = argv[2].as_str().unwrap();
+            let job = argv[4].as_str().unwrap();
             if phase == "pre" {
                 prior = Some(job.to_owned())
             }
@@ -338,7 +355,7 @@ fn analyzers() {
                 if phase == "pre" { "draft" } else { "review" },
             ];
             if phase == "post" {
-                args.extend(["--pre-id", prior.as_ref().unwrap_or(job)])
+                args.extend(["--pre-id", prior.as_deref().unwrap_or(job)])
             }
             trace.push(V::Array(vec![
                 V::Bool(*argv == args),
@@ -347,15 +364,18 @@ fn analyzers() {
                 V::string(fs::read_to_string(&file).unwrap()),
                 V::integer((fs::metadata(&file).unwrap().permissions().mode() & 0o777).into()),
                 V::Bool(file.parent() == Some(request.cwd)),
-                V::Bool(request.env == j::child_env(request.cwd.to_str(), false, &env)),
+                V::Bool(
+                    request.env
+                        == j::child_env(Some(&request.cwd.to_str().unwrap().into()), false, &env),
+                ),
             ]));
             dirs.push(request.cwd.to_path_buf());
             match mode {
-                1 => Outcome::TimedOut,
-                2 => Outcome::NotStarted(std::io::ErrorKind::NotFound),
+                1 => SurrogateOutcome::TimedOut,
+                2 => SurrogateOutcome::NotStarted(std::io::ErrorKind::NotFound),
                 _ => {
                     create(&j::sibling_paths(&file)[mode % 2]);
-                    Outcome::Exited {
+                    SurrogateOutcome::Exited {
                         code: Some(code),
                         stdout: out.into(),
                         stderr: err.into(),
@@ -364,7 +384,7 @@ fn analyzers() {
             }
         };
         let mut pair = j::make_analyzers(
-            (mode != 0).then_some(binary),
+            (mode != 0).then_some(&binary.into()),
             &timeout,
             "python3",
             &env,
@@ -373,15 +393,15 @@ fn analyzers() {
         );
         let results = V::Array(vec![pair.pre("projected"), pair.post("review")]);
         expected.push(V::Array(vec![
-            j::resolve_jev_task_bin(Some(binary), &env)
+            j::resolve_jev_task_bin(Some(&binary.into()), &env)
                 .unwrap()
                 .map_or(V::Null, V::string),
             V::Float(j::timeout_seconds(&timeout, &env)),
-            j::child_env(Some("work"), true, &env),
+            j::child_env(Some(&"work".into()), true, &env),
             j::child_env(None, false, &env),
             j::json_object(out).unwrap_or(V::Null),
             j::ok_value(phase, out),
-            s(j::last_line(out)),
+            V::string(j::last_line(out)),
             V::string(j::strip_summary(out)),
             V::Array(paths.iter().map(|p| s(p.to_str().unwrap())).collect()),
             j::sibling_verdict(&path).map_or(V::Null, V::string),
@@ -443,5 +463,77 @@ fn sibling_invalid_utf8() {
     assert_eq!(
         actual,
         l18::oracle(include_str!("fleet_jev_task.pyfragment"), &cases)
+    );
+}
+
+#[test]
+// fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None)
+fn analyzer_bytes() {
+    use agiw_orchestrator_mcp::python_str::fsdecode;
+    let tmp = l18::Temp(urandom::mkdtemp("analyzer-codec-"));
+    let bin = tmp.0.join("fixture.py");
+    fs::write(&bin, include_str!("fleet_analyzer_output.pyfragment")).unwrap();
+    let env = json::loads_with_message(
+        r#"{"PATH":"/bin:\udcff","TMPDIR":"/tmp/\udc80","AGIW_JEV_TASK":"~/fixture-\udcff"}"#,
+    )
+    .unwrap();
+    let mut env = env;
+    let mut fake = fsdecode(tmp.0.as_os_str()) + "/fixture-";
+    fake.push_codepoint(0xdcff);
+    env.set("AGIW_JEV_TASK", V::string(&fake));
+    let binary = bin.to_str().unwrap();
+    let oracle = l18::oracle(
+        include_str!("fleet_analyzer_bytes.pyfragment"),
+        &[V::Array(vec![V::string(binary), env.clone()])],
+    );
+    let mut checked = V::Null;
+    let resolved = j::resolve_jev_task_bin_with(None, &env, |path| {
+        checked = V::string(path);
+        true
+    })
+    .unwrap();
+    let mut run = |request: j::Invocation<'_>| request.run();
+    let interpreter = l18::interpreter::python();
+    let mut adapter = j::make_analyzers(
+        Some(&binary.into()),
+        &V::Null,
+        interpreter.to_str().unwrap(),
+        &env,
+        false,
+        &mut run,
+    );
+    let answer = adapter.pre("sample");
+    let V::String(lone) = json::loads_with_message(r#""\ud800""#).unwrap() else {
+        unreachable!()
+    };
+    let failure = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let mut fail = |_: j::Invocation<'_>| panic!("invalid text reached runner");
+                j::make_analyzers(
+                    Some(&binary.into()),
+                    &V::Null,
+                    "python3",
+                    &env,
+                    false,
+                    &mut fail,
+                )
+                .pre(&lone)
+            })
+            .join()
+    });
+    let raised = match failure {
+        Ok(value) => value,
+        Err(e) => V::string(e.downcast_ref::<String>().unwrap()),
+    };
+    assert_eq!(
+        oracle,
+        [V::Array(vec![
+            answer,
+            raised,
+            j::child_env(None, false, &env),
+            resolved.map_or(V::Null, V::string),
+            checked
+        ])]
     );
 }

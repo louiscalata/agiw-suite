@@ -197,8 +197,12 @@ impl LocalRuntime for NativeRuntime {
     // online_code_repair.py: def _local_server_stopped()
     fn status(&self) -> Result<Value> {
         raise_if_cancelled(current_owner().as_deref())?;
-        let lms = crate::model_control::find_lms(&home())
-            .map_err(|e| Error::new("CONTROLERROR", e.message))?;
+        let lms = crate::model_control::find_lms(&home()).map_err(|e| {
+            Error::new(
+                "CONTROLERROR",
+                e.message.into_string().expect("fixed CLI error"),
+            )
+        })?;
         let output = bounded_command(
             vec![
                 lms.into_os_string().into_string().expect("UTF-8 LMS path"),

@@ -1,5 +1,5 @@
 use crate::ip_address::{ip_address, IpAddress};
-use crate::json::{Value, INT_MAX_STR_DIGITS};
+use crate::json::{PyStr, Value, INT_MAX_STR_DIGITS};
 use crate::mem_guard_common::os_error;
 use crate::process::ChildGuard;
 use crate::py_int::PyInt;
@@ -334,7 +334,7 @@ pub type Runner<'a> = dyn FnMut(&[String], f64) -> Result<CommandOutput, CallerE
 struct Identity {
     port: u16,
     pid: String,
-    executable: String,
+    executable: PyStr,
 }
 
 // local_callers.py: def sample(self, models: list[dict[str, Any]], *, port: int | None = None, listener: tuple[int, str] | None = None, activity_known: bool = False) -> tuple[list[dict[str, Any]] | None, dict[str, Any]]
@@ -349,14 +349,14 @@ fn identity(port: &Value, listener: Option<&[Value]>) -> Option<Identity> {
     Some(Identity {
         port,
         pid: pid.clone(),
-        executable: executable.as_str()?.to_owned(),
+        executable: executable.clone(),
     })
 }
 
 pub struct LocalCallers<'a> {
     runner: Option<Box<Runner<'a>>>,
     clock: Box<dyn FnMut() -> f64 + 'a>,
-    executable: Box<dyn FnMut(i32) -> Option<String> + 'a>,
+    executable: Box<dyn FnMut(i32) -> Option<PyStr> + 'a>,
     last_run: Option<(Identity, f64)>,
     last: Sample,
 }
@@ -369,8 +369,10 @@ impl Default for LocalCallers<'_> {
 }
 
 // telemetry.py: def _listener_executable(pid: int) -> str | None
-fn listener_executable(pid: i32) -> Option<String> {
-    agiw_posix_sys::process_path(pid)?.into_string().ok()
+fn listener_executable(pid: i32) -> Option<PyStr> {
+    Some(crate::python_str::fsdecode(&agiw_posix_sys::process_path(
+        pid,
+    )?))
 }
 
 impl<'a> LocalCallers<'a> {
@@ -378,7 +380,7 @@ impl<'a> LocalCallers<'a> {
     pub fn new(
         runner: Option<Box<Runner<'a>>>,
         clock: Option<Box<dyn FnMut() -> f64 + 'a>>,
-        executable: Option<Box<dyn FnMut(i32) -> Option<String> + 'a>>,
+        executable: Option<Box<dyn FnMut(i32) -> Option<PyStr> + 'a>>,
     ) -> Self {
         let start = Instant::now();
         Self {
@@ -600,6 +602,6 @@ mod tests {
                 .expect("start fixture"),
         );
         let path = listener_executable(i32::try_from(child.0.id()).expect("fixture PID"));
-        assert_eq!(path.as_deref(), Some("/bin/sleep"));
+        assert_eq!(path, Some(PyStr::from("/bin/sleep")));
     }
 }

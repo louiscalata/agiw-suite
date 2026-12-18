@@ -607,7 +607,7 @@ fn sample_case(cases: &mut Cases, ticks: &[Tick]) {
             calls.borrow_mut().push(Value::integer(pid.into()));
             let path = ticks[index.get()].paths[path_index.get()];
             path_index.set(path_index.get() + 1);
-            path.map(str::to_string)
+            path.map(Into::into)
         })),
     );
     let mut answers = Vec::new();
@@ -638,6 +638,15 @@ fn sampling_identity_budget_and_cache_match_python() {
     python_version::require_python();
     let (mut rng, count) = corpus();
     let mut cases = Cases::default();
+    sample_case(
+        &mut cases,
+        &[Tick {
+            owner: fixture(r#"[982,"/x\udcff"]"#),
+            known: Value::Bool(true),
+            models: vec![],
+            ..Tick::busy(100.0)
+        }],
+    );
     let busy = Tick::busy(100.0);
     let next = Tick::busy(101.0);
     let failed = Tick {

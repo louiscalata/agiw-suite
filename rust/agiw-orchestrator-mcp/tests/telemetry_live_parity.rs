@@ -380,26 +380,44 @@ impl Scratch {
         (home, executable)
     }
 
+    // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+    fn with_descendant(
+        &self,
+        relative_home: &str,
+        mode: &str,
+        command: &str,
+    ) -> (PathBuf, PathBuf) {
+        let (home, executable) = self.script(
+            relative_home,
+            &format!(r#"exec "$0.python" -IB "$0.fixture" "$0" {mode}"#),
+        );
+        if !executable.with_extension("python").exists() {
+            symlink(oracle_io::python(), executable.with_extension("python"))
+                .expect("fixture Python");
+        }
+        std::fs::write(
+            executable.with_extension("fixture"),
+            include_str!("telemetry_live_parity/descendant.pyfragment"),
+        )
+        .expect("fixture");
+        std::fs::write(executable.with_extension("command"), command).expect("command");
+        (home, executable)
+    }
+
     // telemetry.py: def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any
     fn clear_script_pid(&self, executable: &Path) {
-        let pid_file = executable.with_extension("child.pid");
-        Self::stop_descendant(&pid_file);
-        match std::fs::remove_file(pid_file) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => panic!("remove script pid: {error}"),
-        }
+        Self::stop_descendant(&executable.with_extension("child.pid"));
     }
 
     // telemetry.py: def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any
     fn stop_descendant(pid_file: &Path) {
-        if let Some(pid) = std::fs::read_to_string(pid_file)
-            .ok()
-            .and_then(|text| text.parse::<i32>().ok())
-            .filter(|pid| *pid > 1)
-        {
-            drop(agiw_posix_sys::kill(pid, agiw_posix_sys::SIGKILL));
-        }
+        let lease = match std::fs::File::open(pid_file) {
+            Ok(lease) => lease,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("open script pid: {error}"),
+        };
+        std::fs::remove_file(pid_file).expect("remove script pid");
+        lease.lock().expect("descendant released fixture");
     }
 }
 
@@ -1234,10 +1252,7 @@ fn local_command_callers_match_python() {
         "command-session",
         "exec python3 -I -c 'import os; p=os.getpid(); print(\"session\" if p==os.getpgid(0)==os.getsid(0) else \"shared\", end=\"\")'",
     );
-    let (_, held) = scratch.script(
-        "command-held",
-        "sleep 5 & printf '%s' \"$!\" > \"$0.child.pid\"; printf ok; exit 0",
-    );
+    let (_, held) = scratch.with_descendant("command-held", "held", "printf ok; exit 0");
     let (_, zero) = scratch.script("command-zero", "printf ok");
     let (_, huge) = scratch.script("command-huge", "head -c 1048576 /dev/zero");
     for (executable, limit, timeout, merge_stderr, inherited_fd) in [
@@ -1306,22 +1321,18 @@ fn lms_cli_inventory_matches_python() {
     let (large_home, large_executable) = scratch.script("lms-large", "printf 'xxxxxxxx'");
     let (exit_home, exit_executable) = scratch.script("lms-exit", "exit 3");
     let (timeout_home, timeout_executable) = scratch.script("lms-timeout", "exec sleep 5");
-    let (timeout_child_home, timeout_child_executable) = scratch.script(
-        "lms-timeout-child",
-        "sleep 5 & printf '%s' \"$!\" > \"$0.child.pid\"; exec sleep 5",
-    );
-    let (held_home, held_executable) = scratch.script(
+    let (timeout_child_home, timeout_child_executable) =
+        scratch.with_descendant("lms-timeout-child", "held", "exec sleep 5");
+    let (held_home, held_executable) = scratch.with_descendant(
         "lms-held",
-        "sleep 5 & printf '%s' \"$!\" > \"$0.child.pid\"; printf '{\"running\":true,\"port\":1235}'; exit 0",
+        "held",
+        "printf '{\"running\":true,\"port\":1235}'; exit 0",
     );
     let (delayed_home, delayed_executable) = scratch.script(
         "lms-delayed",
         "(printf '{\"running\":true,\"port\":1235}') & wait",
     );
-    let (late_home, late_executable) = scratch.script(
-        "lms-late",
-        "sleep 5 & printf '%s' \"$!\" > \"$0.child.pid\"; exit 0",
-    );
+    let (late_home, late_executable) = scratch.with_descendant("lms-late", "held", "exit 0");
     let (eof_home, eof_executable) = scratch.script("lms-eof", "exec 1>&-; exec sleep 5");
     let (zero_home, zero_executable) =
         scratch.script("lms-zero", "printf '{\"running\":true,\"port\":1235}'");
@@ -1393,7 +1404,12 @@ fn lms_cli_inventory_matches_python() {
                 .expect("child pid")
                 .parse()
                 .expect("numeric child pid");
-                agiw_posix_sys::kill(child_pid, 0).expect("LMS descendant survives CLI cleanup");
+                assert!(child_pid > 1);
+                let lease = std::fs::File::open(executable.with_extension("child.pid")).unwrap();
+                assert!(
+                    matches!(lease.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+                    "LMS descendant survives CLI cleanup"
+                );
             }
             scratch.clear_script_pid(executable);
         }
@@ -1650,17 +1666,6 @@ mod files;
 #[path = "telemetry_live_parity/parsing.rs"]
 mod parsing;
 
-// POSIX.1-2017, ps: -o stat= state code Z for a terminated process its parent has not reaped
-fn is_zombie(pid: i32) -> bool {
-    let output = Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
-        .expect("ps");
-    String::from_utf8_lossy(&output.stdout)
-        .trim_start()
-        .starts_with('Z')
-}
-
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 fn assert_descendant_gone(executable: &Path) {
     let pid_file = executable.with_extension("child.pid");
@@ -1668,14 +1673,14 @@ fn assert_descendant_gone(executable: &Path) {
         .expect("command spawned a descendant")
         .parse()
         .expect("child PID");
+    assert!(pid > 1);
+    let lease = std::fs::File::open(&pid_file).expect("fixture lease");
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
-        let gone = match agiw_posix_sys::kill(pid, 0) {
-            Err(error) => {
-                assert_eq!(error.raw_os_error(), Some(3));
-                true
-            }
-            Ok(()) => is_zombie(pid),
+        let gone = match lease.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(error) => panic!("check fixture: {error}"),
+            Ok(()) => true,
         };
         if gone {
             std::fs::remove_file(&pid_file).expect("discard reaped PID");
@@ -1855,10 +1860,7 @@ fn failed_command_stops_silent_descendants() {
     let scratch = Scratch::new();
     let mut oracle = Oracle::new();
     for body in ["exit 7", "printf '\\377'"] {
-        let (_, executable) = scratch.script(
-            "silent",
-            &format!("sleep 5 >/dev/null & printf '%s' \"$!\" > \"$0.child.pid\"; {body}"),
-        );
+        let (_, executable) = scratch.with_descendant("silent", "silent", body);
         let path = executable.to_str().expect("UTF-8");
         let case = Value::object(vec![
             ("kind", Value::string("bounded_command")),

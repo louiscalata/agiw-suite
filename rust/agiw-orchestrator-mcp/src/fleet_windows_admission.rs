@@ -1,6 +1,6 @@
 use crate::fleet_routing_plan::{WorkerEvidence, MAX_AGE_SECONDS};
 use crate::fleet_state::text;
-use crate::json::Value;
+use crate::json::{PyStr, Value};
 use crate::mem_guard_common::{int_in, number as numeric};
 
 const EVIDENCE_PARAMETERS: [&str; 10] = [
@@ -20,9 +20,9 @@ pub struct BoundEvidence<'a> {
     share_present: bool,
     transport_bound: bool,
     observed_at: Option<f64>,
-    served_model: Option<&'a str>,
-    reservation_job: Option<&'a str>,
-    reservation_model: Option<&'a str>,
+    served_model: Option<&'a PyStr>,
+    reservation_job: Option<&'a PyStr>,
+    reservation_model: Option<&'a PyStr>,
     reservation_expires_at: Option<f64>,
 }
 
@@ -63,7 +63,10 @@ pub fn bind_evidence(fields: &Value) -> Option<BoundEvidence<'_>> {
             name != "self",
             "TypeError: BoundEvidence.__init__() got multiple values for argument 'self'"
         );
-        let name = name.as_str()?;
+        let Some(name) = name.as_str() else {
+            let rendered = crate::python_str::fs_text(name, None);
+            panic!("TypeError: BoundEvidence.__init__() got an unexpected keyword argument '{rendered}'");
+        };
         if !EVIDENCE_PARAMETERS.contains(&name) {
             let hint = EVIDENCE_PARAMETERS
                 .iter()
@@ -82,13 +85,13 @@ pub fn bind_evidence(fields: &Value) -> Option<BoundEvidence<'_>> {
         observed_at: number(fields.get("observed_at")),
         served_model: fields
             .get("served_model")
-            .and_then(text)
+            .and_then(Value::as_pystr)
             .filter(|_| verified("model_verified")),
         reservation_job: fields
             .get("reservation_job")
-            .and_then(text)
+            .and_then(Value::as_pystr)
             .filter(|_| verified("reservation_valid")),
-        reservation_model: fields.get("reservation_model").and_then(text),
+        reservation_model: fields.get("reservation_model").and_then(Value::as_pystr),
         reservation_expires_at: number(fields.get("reservation_expires_at")),
     })
 }
@@ -167,17 +170,19 @@ pub fn assess(
     else {
         return reject("heartbeat-stale-or-unknown");
     };
-    let Some(row) = text(lane)
+    let Some(row) = lane
+        .as_pystr()
         .and_then(|k| lanes.get(k))
         .filter(|r| r.get("up") == yes)
     else {
         return reject("lane-unavailable");
     };
-    if text(requested_model).is_none_or(str::is_empty) || row.get("model") != Some(requested_model)
+    if requested_model.as_pystr().is_none_or(PyStr::is_empty)
+        || row.get("model") != Some(requested_model)
     {
         return reject("advertised-model-mismatch");
     }
-    if evidence.served_model != text(requested_model) {
+    if evidence.served_model != requested_model.as_pystr() {
         return reject("served-model-unverified-or-mismatch");
     }
     let zero = Value::integer(0);
@@ -197,9 +202,9 @@ pub fn assess(
     {
         return reject("remote-idle-or-capacity-unverified");
     }
-    if text(job_id).is_none_or(str::is_empty)
-        || evidence.reservation_job != text(job_id)
-        || evidence.reservation_model != text(requested_model)
+    if job_id.as_pystr().is_none_or(PyStr::is_empty)
+        || evidence.reservation_job != job_id.as_pystr()
+        || evidence.reservation_model != requested_model.as_pystr()
         || evidence
             .reservation_expires_at
             .is_none_or(|expires| expires <= now)

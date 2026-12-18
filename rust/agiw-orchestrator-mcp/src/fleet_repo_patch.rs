@@ -1,7 +1,7 @@
 use crate::fleet_local_pilot as pilot;
 use crate::fleet_state::{text, FleetError};
 use crate::json::{self, text::take, PyStr, Value as V};
-use crate::python_str::{fs_text, fsdecode, fsencode_with_message, isspace, strip};
+use crate::python_str::{fs_text, fsdecode, fsencode, fsencode_with_message, isspace, strip};
 use crate::sha256::hexdigest;
 use crate::{free_pool_lane, posix_path, process, python_casefold, urandom, url_split};
 use std::collections::BTreeSet;
@@ -41,46 +41,72 @@ fn is_git_repo(path: &Path) -> bool {
     }
     let tmp = Checkout(urandom::mkdtemp("repo-check-"));
     let args = [
-        "git",
-        "-C",
-        path.to_str().expect("repo path"),
-        "rev-parse",
-        "--git-dir",
-    ]
-    .map(String::from);
+        "git".into(),
+        "-C".into(),
+        path.as_os_str().to_owned(),
+        "rev-parse".into(),
+        "--git-dir".into(),
+    ];
+    let env = git_env(&tmp.0)
+        .into_iter()
+        .map(|(k, v)| (k.into(), fsencode(&v).expect("filesystem environment")))
+        .collect::<Vec<_>>();
     matches!(
-        process::run(&args, None, &git_env(&tmp.0), Duration::from_secs(30)),
+        process::run_os(&args, None, &env, Duration::from_secs(30)),
         process::Outcome::Exited { code: Some(0), .. }
     )
 }
 
 // fleet_repo_patch.py: def _normalize_repo(repo, allow_local_source=False)
-pub fn normalize_repo(repo: &V, allow_local_source: bool) -> Result<String, &'static str> {
+pub fn normalize_repo(repo: &V, allow_local_source: bool) -> Result<PyStr, &'static str> {
+    normalize_repo_with(repo, allow_local_source, is_git_repo)
+}
+
+// fleet_repo_patch.py: def _normalize_repo(repo, allow_local_source=False)
+pub fn normalize_repo_with(
+    repo: &V,
+    allow_local_source: bool,
+    check: impl FnOnce(&Path) -> bool,
+) -> Result<PyStr, &'static str> {
     let refused = "REPO_REFUSED";
-    let repo = text(repo).filter(|s| !s.is_empty()).ok_or(refused)?;
-    if allow_local_source && Path::new(repo).is_absolute() {
-        let path = Path::new(repo);
-        if !is_git_repo(path) {
+    let repo = repo.as_pystr().filter(|s| !s.is_empty()).ok_or(refused)?;
+    if allow_local_source && repo.starts_with("/") {
+        let name = fsencode(repo).map_err(|_| refused)?;
+        let path = Path::new(&name);
+        if !path.exists() || !check(path) {
             return Err(refused);
         }
         return path
             .canonicalize()
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(|p| fsdecode(p.as_os_str()))
             .map_err(|_| refused);
     }
-    let mut s = strip(repo);
-    if let Some((before, after)) = s.strip_suffix(')').and_then(|r| r.rsplit_once('(')) {
-        if !after.contains(')') && before.ends_with(isspace) {
-            s = before.trim_end_matches(isspace);
+    let mut cleaned = repo.strip();
+    if cleaned.ends_with(")") {
+        let count = cleaned
+            .codepoints()
+            .rev()
+            .skip(1)
+            .take_while(|&c| !matches!(c, 40 | 41))
+            .count();
+        let end = cleaned.len().saturating_sub(count + 2);
+        if cleaned.slice(end, end + 1) == "("
+            && cleaned
+                .codepoints()
+                .nth(end.saturating_sub(1))
+                .and_then(char::from_u32)
+                .is_some_and(isspace)
+        {
+            cleaned = cleaned.slice(0, end).strip();
         }
     }
-    let s = s.strip_suffix(".git").unwrap_or(s);
-    let url = if s.starts_with("github.com/") {
-        format!("https://{s}")
-    } else {
-        s.to_owned()
-    };
-    let u = url_split::urlsplit(&url)?;
+    if cleaned.ends_with(".git") {
+        cleaned = cleaned.slice(0, cleaned.len() - 4);
+    }
+    if cleaned.starts_with("github.com/") {
+        cleaned = PyStr::from("https://") + &cleaned;
+    }
+    let u = url_split::urlsplit_text(&cleaned)?;
     let parts: Vec<_> = u.path.trim_matches('/').split('/').collect();
     if u.scheme != "https"
         || u.hostname().as_deref() != Some("github.com")
@@ -98,19 +124,22 @@ pub fn normalize_repo(repo: &V, allow_local_source: bool) -> Result<String, &'st
     {
         return Err(refused);
     }
-    Ok(format!("https://github.com/{}/{}", parts[0], parts[1]))
+    Ok(format!("https://github.com/{}/{}", parts[0], parts[1]).into())
 }
 
 // fleet_repo_patch.py: def _validate_allowlist(items)
-fn relative(path: &str) -> bool {
-    !path.starts_with('/')
+fn relative(path: &PyStr) -> bool {
+    !path.starts_with("/")
         && !path.split('/').any(|part| {
-            part == ".." || python_casefold::casefold(part).trim_end_matches([' ', '.']) == ".git"
+            part == ".."
+                || part.as_str().is_some_and(|s| {
+                    python_casefold::casefold(s).trim_end_matches([' ', '.']) == ".git"
+                })
         })
 }
 
 // fleet_repo_patch.py: def _validate_allowlist(items)
-pub fn validate_allowlist(items: &V) -> Result<Vec<String>, &'static str> {
+pub fn validate_allowlist(items: &V) -> Result<Vec<PyStr>, &'static str> {
     let refused = "ALLOWLIST_REFUSED";
     let V::Array(values) = items else {
         return Err(refused);
@@ -120,15 +149,16 @@ pub fn validate_allowlist(items: &V) -> Result<Vec<String>, &'static str> {
     }
     let mut out = Vec::new();
     for v in values {
-        let item = text(v).ok_or(refused)?;
+        let item = v.as_pystr().ok_or(refused)?;
         if item.is_empty()
-            || item.contains(['\0', '\\'])
-            || item.starts_with('-')
+            || item.contains("\0")
+            || item.contains("\\")
+            || item.starts_with("-")
             || !relative(item)
         {
             return Err(refused);
         }
-        let path = posix_path::pure(item);
+        let path = posix_path::pure_text(item);
         if !out.contains(&path) {
             out.push(path);
         }
@@ -236,7 +266,7 @@ pub fn analyze(analyzer: Option<&mut Analyzer<'_>>, input: &PyStr, phase: &str, 
         ("inputChars", number(size)),
         ("inputSha256", V::string(hexdigest(&bytes))),
     ]);
-    let unavailable = |code: &str, stage: &str| {
+    let unavailable = |code: PyStr, stage: PyStr| {
         let mut result = V::object(vec![
             ("status", V::string("unavailable")),
             ("stage", V::string(stage)),
@@ -246,7 +276,7 @@ pub fn analyze(analyzer: Option<&mut Analyzer<'_>>, input: &PyStr, phase: &str, 
         result
     };
     let Some(analyzer) = analyzer else {
-        return unavailable("JEV_UNAVAILABLE", "no_analyzer");
+        return unavailable("JEV_UNAVAILABLE".into(), "no_analyzer".into());
     };
     let clipped;
     let input = if size > 12000 {
@@ -257,26 +287,29 @@ pub fn analyze(analyzer: Option<&mut Analyzer<'_>>, input: &PyStr, phase: &str, 
     };
     let result = match analyzer(input) {
         Ok(v) => v,
-        Err("TIMEOUTERROR" | "TIMEOUTEXPIRED") => return unavailable("JEV_TIMEOUT", phase),
-        Err(_) => return unavailable("JEV_ANALYZER_ERROR", phase),
+        Err("TIMEOUTERROR" | "TIMEOUTEXPIRED") => {
+            return unavailable("JEV_TIMEOUT".into(), phase.into())
+        }
+        Err(_) => return unavailable("JEV_ANALYZER_ERROR".into(), phase.into()),
     };
     let value = |name| {
-        text(field(&result, name))
-            .map(strip)
+        field(&result, name)
+            .as_pystr()
+            .map(PyStr::strip)
             .filter(|s| !s.is_empty())
     };
     let status = text(field(&result, "status"));
     if status == Some("unavailable") {
         return unavailable(
-            value("errorCode").unwrap_or("JEV_UNAVAILABLE"),
-            value("stage").unwrap_or(phase),
+            value("errorCode").unwrap_or_else(|| "JEV_UNAVAILABLE".into()),
+            value("stage").unwrap_or_else(|| phase.into()),
         );
     }
     let Some(answer) = field(&result, key)
         .as_pystr()
         .filter(|s| status == Some("ok") && !s.strip().is_empty())
     else {
-        return unavailable("JEV_INVALID_OUTPUT", phase);
+        return unavailable("JEV_INVALID_OUTPUT".into(), phase.into());
     };
     let result_value = if key == "plan" {
         bound_plan(answer)
@@ -287,7 +320,7 @@ pub fn analyze(analyzer: Option<&mut Analyzer<'_>>, input: &PyStr, phase: &str, 
                 .enumerate()
                 .all(|(i, b)| b.is_ascii_alphanumeric() || i > 0 && b"_.-".contains(&b))
         }) {
-            return unavailable("JEV_INVALID_OUTPUT", phase);
+            return unavailable("JEV_INVALID_OUTPUT".into(), phase.into());
         }
         verdict
     };
@@ -462,14 +495,11 @@ fn next_mark(lines: &[PyStr], start: usize, pattern: char) -> Result<usize, Edit
 pub type Edit = (PyStr, PyStr, PyStr);
 
 // fleet_repo_patch.py: def parse_edits(text, allowlist=None)
-pub fn parse_edits(input: &V, allowlist: &[String]) -> Result<Vec<Edit>, EditRefused> {
+pub fn parse_edits(input: &V, allowlist: &[PyStr]) -> Result<Vec<Edit>, EditRefused> {
     let cleaned = clean_edit_text(input)?;
     let lines: Vec<_> = cleaned.split('\n').collect();
     let mut paths = allowlist.iter().filter(|s| !s.is_empty());
-    let sole = paths
-        .next()
-        .filter(|_| paths.next().is_none())
-        .map(String::as_str);
+    let sole = paths.next().filter(|_| paths.next().is_none());
     let mut position = 0;
     let mut edits = Vec::new();
     while position < lines.len() {
@@ -480,7 +510,7 @@ pub fn parse_edits(input: &V, allowlist: &[String]) -> Result<Vec<Edit>, EditRef
         let divider = next_mark(&lines, position + 1, '=')?;
         let end = next_mark(&lines, divider + 1, '>')?;
         let path = path_before(&lines[..position])
-            .or_else(|| sole.map(PyStr::from))
+            .or_else(|| sole.cloned())
             .ok_or(EditRefused::invalid("MALFORMED_BLOCK"))?;
         edits.push((
             path,
@@ -578,7 +608,7 @@ pub fn replace_once_unicode(
 }
 
 // fleet_repo_patch.py: def apply_edits(files, edits, allowlist)
-pub fn apply_edits(files: &V, edits: &[Edit], allowlist: &[String]) -> Result<V, EditRefused> {
+pub fn apply_edits(files: &V, edits: &[Edit], allowlist: &[PyStr]) -> Result<V, EditRefused> {
     if edits.is_empty() {
         return Err(EditRefused::invalid("NO_EDITS"));
     }
@@ -598,7 +628,7 @@ pub fn apply_edits(files: &V, edits: &[Edit], allowlist: &[String]) -> Result<V,
     }
     let mut out = V::Object(vec![]);
     for (path, search, replace) in edits {
-        if !allowlist.iter().any(|p| path == p.as_str()) {
+        if !allowlist.contains(path) {
             return Err(EditRefused {
                 code: "ALLOWLIST_VIOLATION",
                 reason: None,
@@ -727,7 +757,7 @@ Rules:
 const EXCERPT_STOPWORDS: &str = r#"about against all also and any are but check class correct could doc docs docs-only each edit edits exactly file files finding first for from have into its just made make match must not one only pass per same should stale task than that the their then there they this two use used via what when where which while will with would"#;
 
 // fleet_repo_patch.py: def _retry_note(reason, paths, noop_searches=())
-pub fn retry_note(reason: &str, paths: &[String], noop: &[PyStr]) -> PyStr {
+pub fn retry_note(reason: &str, paths: &[PyStr], noop: &[PyStr]) -> PyStr {
     let note = match reason {
         "NOOP_EDITS" => {
             let quotes = noop.iter().take(3).map(|s| take(s, 600)).collect::<Vec<_>>();
@@ -738,8 +768,8 @@ pub fn retry_note(reason: &str, paths: &[String], noop: &[PyStr]) -> PyStr {
         "OFF_ALLOWLIST" => "Your previous reply edited paths that are not allowed.".into(),
         _ => "Your previous reply contained no SEARCH/REPLACE blocks.".into()
     };
-    let paths = paths.join(", ");
-    note + format!(" The file contents are in the message above. Make the best minimal edit for the task now. To add text, SEARCH an existing line near where it belongs and REPLACE it with that line plus the new text. The REPLACE text must differ from the SEARCH text. Allowed paths: {paths}. {RESPOND_ONLY}").as_str()
+    let paths = PyStr::join(paths, ", ");
+    note + " The file contents are in the message above. Make the best minimal edit for the task now. To add text, SEARCH an existing line near where it belongs and REPLACE it with that line plus the new text. The REPLACE text must differ from the SEARCH text. Allowed paths: " + &paths + ". " + RESPOND_ONLY
 }
 
 // fleet_repo_patch.py: def _misdirected(edits, allowlist)
@@ -759,12 +789,8 @@ fn placeholder(value: &PyStr) -> bool {
 }
 
 // fleet_repo_patch.py: def _misdirected(edits, allowlist)
-pub fn misdirected(edits: &[Edit], allowlist: &[String]) -> Option<&'static str> {
-    if edits.is_empty()
-        || edits
-            .iter()
-            .any(|(path, _, _)| allowlist.iter().any(|p| path == p.as_str()))
-    {
+pub fn misdirected(edits: &[Edit], allowlist: &[PyStr]) -> Option<&'static str> {
+    if edits.is_empty() || edits.iter().any(|(path, _, _)| allowlist.contains(path)) {
         return None;
     }
     let copied = edits.iter().any(|(path, a, b)| {
@@ -1029,7 +1055,7 @@ pub struct Prompt {
 pub fn user_prompt(
     files: &V,
     task: &PyStr,
-    allowlist: &[String],
+    allowlist: &[PyStr],
     analysis: Option<&PyStr>,
 ) -> Prompt {
     let V::Object(items) = files else {
@@ -1041,7 +1067,7 @@ pub fn user_prompt(
             ", ",
         )
     } else {
-        allowlist.join(", ").into()
+        PyStr::join(allowlist, ", ")
     };
     let mut parts = vec![
         NO_TOOLS.into(),
@@ -1102,15 +1128,12 @@ pub fn user_prompt(
     let missing = allowlist
         .iter()
         .filter(|p| !files.contains_key(*p))
-        .map(|p| format!("- {p}"))
+        .map(|p| PyStr::from("- ") + p)
         .collect::<Vec<_>>();
     if !missing.is_empty() {
         parts.push(
-            format!(
-                "### Paths that do not exist yet (create them with an empty SEARCH)\n{}",
-                missing.join("\n")
-            )
-            .into(),
+            PyStr::from("### Paths that do not exist yet (create them with an empty SEARCH)\n")
+                + &PyStr::join(&missing, "\n"),
         );
     }
     parts.push(PyStr::from("### Task\n") + task);
@@ -1128,11 +1151,11 @@ pub fn user_prompt(
 }
 
 pub struct PatchRequest<'a> {
-    pub files: &'a [(String, Vec<u8>)],
+    pub files: &'a [(PyStr, Vec<u8>)],
     pub task: &'a PyStr,
     pub workdir: &'a Path,
     pub analysis: Option<&'a PyStr>,
-    pub allowlist: &'a [String],
+    pub allowlist: &'a [PyStr],
 }
 
 #[derive(Default)]
@@ -1147,7 +1170,7 @@ pub enum PatchError {
     Exception,
 }
 
-pub type FileChanges = Vec<(String, V)>;
+pub type FileChanges = Vec<(PyStr, V)>;
 pub type Patcher<'a> =
     dyn FnMut(PatchRequest<'_>, &mut Diagnostics) -> Result<FileChanges, PatchError> + 'a;
 
@@ -1213,7 +1236,7 @@ fn chat_reply(chat: &mut Chat<'_>, prompt: &V, last: &mut V) -> Result<(PyStr, V
 // fleet_repo_patch.py: def attempt(messages)
 fn attempt(
     files: &V,
-    allowlist: &[String],
+    allowlist: &[PyStr],
     content: &V,
     last: &mut V,
     noop: &mut Vec<PyStr>,
@@ -1303,7 +1326,7 @@ fn patch_chat(
         request
             .files
             .iter()
-            .map(|(path, data)| (path.into(), V::String(fsdecode(OsStr::from_bytes(data)))))
+            .map(|(path, data)| (path.clone(), V::String(fsdecode(OsStr::from_bytes(data)))))
             .collect(),
     );
     let prompt = user_prompt(&files, request.task, request.allowlist, request.analysis);
@@ -1401,15 +1424,7 @@ fn patch_chat(
         let V::Object(items) = result.map_err(|e| e.code)? else {
             return Err("PATCH_OUTPUT_INVALID");
         };
-        return items
-            .into_iter()
-            .map(|(path, value)| {
-                Ok((
-                    path.into_string().map_err(|_| "ALLOWLIST_VIOLATION")?,
-                    value,
-                ))
-            })
-            .collect();
+        return Ok(items);
     }
     unreachable!()
 }
@@ -1428,34 +1443,35 @@ const GIT_FLAGS: [&str; 10] = [
 ];
 
 // fleet_repo_patch.py: def _env(tmp, name=os.name, environ=os.environ)
-pub fn env(tmp: &Path, windows: bool, environ: &[(String, String)]) -> Vec<(String, String)> {
-    let home = tmp.join("home").to_string_lossy().into_owned();
+pub fn env(tmp: &Path, windows: bool, environ: &[(String, PyStr)]) -> Vec<(String, PyStr)> {
+    let home = fsdecode(tmp.join("home").as_os_str());
     let get = |name: &str| {
         environ
             .iter()
             .find(|(k, _)| k == name)
-            .map(|(_, v)| v.as_str())
+            .map(|(_, v)| v.clone())
     };
     let mut pairs = vec![
-        ("PATH", get("PATH").unwrap_or("")),
-        ("HOME", home.as_str()),
-        ("GIT_CONFIG_NOSYSTEM", "1"),
-        ("GIT_CONFIG_GLOBAL", "/dev/null"),
-        ("GIT_TERMINAL_PROMPT", "0"),
-        ("GIT_OPTIONAL_LOCKS", "0"),
+        ("PATH", get("PATH").unwrap_or_default()),
+        ("HOME", home.clone()),
+        ("GIT_CONFIG_NOSYSTEM", "1".into()),
+        ("GIT_CONFIG_GLOBAL", "/dev/null".into()),
+        ("GIT_TERMINAL_PROMPT", "0".into()),
+        ("GIT_OPTIONAL_LOCKS", "0".into()),
     ];
-    let askpass;
     if windows {
         let root = get("SYSTEMROOT")
             .filter(|v| !v.is_empty())
-            .unwrap_or(r"C:\Windows");
-        let windir = get("WINDIR").filter(|v| !v.is_empty()).unwrap_or(root);
+            .unwrap_or_else(|| r"C:\Windows".into());
+        let windir = get("WINDIR")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| root.clone());
         pairs.extend([
             ("SYSTEMROOT", root),
             ("WINDIR", windir),
-            ("TEMP", &home),
-            ("TMP", &home),
-            ("USERPROFILE", &home),
+            ("TEMP", home.clone()),
+            ("TMP", home.clone()),
+            ("USERPROFILE", home),
         ]);
         for key in ["COMSPEC", "PATHEXT"] {
             if let Some(v) = get(key) {
@@ -1463,29 +1479,29 @@ pub fn env(tmp: &Path, windows: bool, environ: &[(String, String)]) -> Vec<(Stri
             }
         }
     } else {
-        askpass = free_pool_lane::which("false", std::env::var("PATH").ok().as_deref())
-            .unwrap_or_else(|| "false".to_owned());
-        pairs.push(("GIT_ASKPASS", &askpass));
+        let path = std::env::var_os("PATH")
+            .as_deref()
+            .map(fsdecode)
+            .unwrap_or_else(|| free_pool_lane::CS_PATH.into());
+        let askpass = free_pool_lane::which_text("false", &path).unwrap_or_else(|| "false".into());
+        pairs.push(("GIT_ASKPASS", askpass));
     }
-    pairs
-        .into_iter()
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect()
+    pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
 }
 
 // fleet_repo_patch.py: def _env(tmp, name=os.name, environ=os.environ)
-fn git_env(tmp: &Path) -> Vec<(String, String)> {
-    env(
-        tmp,
-        false,
-        &[("PATH".to_owned(), std::env::var("PATH").unwrap_or_default())],
-    )
+fn git_env(tmp: &Path) -> Vec<(String, PyStr)> {
+    let path = std::env::var_os("PATH")
+        .as_deref()
+        .map(fsdecode)
+        .unwrap_or_default();
+    env(tmp, false, &[("PATH".into(), path)])
 }
 
 pub struct GitRequest<'a> {
-    pub argv: Vec<String>,
+    pub argv: Vec<PyStr>,
     pub cwd: &'a Path,
-    pub environment: Vec<(String, String)>,
+    pub environment: Vec<(String, PyStr)>,
     pub timeout: usize,
 }
 
@@ -1534,16 +1550,17 @@ impl From<io::Error> for Failure {
 // fleet_repo_patch.py: def _git_out(args, cwd, tmp, timeout)
 fn git_out(
     git: &mut Git<'_>,
-    args: &[&str],
+    args: &[impl Clone + Into<PyStr>],
     cwd: &Path,
     tmp: &Path,
     timeout: usize,
 ) -> Result<Vec<u8>, Failure> {
     let argv = std::iter::once("git")
         .chain(GIT_FLAGS)
-        .chain(args.iter().copied())
-        .map(str::to_owned)
-        .collect();
+        .map(PyStr::from)
+        .chain(args.iter().cloned().map(Into::into))
+        .collect::<Vec<_>>();
+    let checkout = argv.iter().any(|s| s == "checkout");
     git(GitRequest {
         argv,
         cwd,
@@ -1552,7 +1569,7 @@ fn git_out(
     })
     .map_err(|e| match e {
         GitError::Exit(stderr) => Failure::Git(
-            if args.contains(&"checkout") {
+            if checkout {
                 "COMMIT_NOT_FOUND"
             } else {
                 "GIT_FAILED"
@@ -1567,7 +1584,7 @@ fn git_out(
 // fleet_repo_patch.py: def _git(args, cwd, tmp, timeout)
 fn git(
     git: &mut Git<'_>,
-    args: &[&str],
+    args: &[impl Clone + Into<PyStr>],
     cwd: &Path,
     tmp: &Path,
     timeout: usize,
@@ -1657,17 +1674,20 @@ fn inside(root: &Path, path: &Path) -> bool {
 }
 
 // fleet_repo_patch.py: def _safe_target(workdir, rel)
-fn safe_target(workdir: &Path, rel: &str) -> Result<PathBuf, Failure> {
+fn safe_target(workdir: &Path, rel: &PyStr) -> Result<PathBuf, Failure> {
     if !relative(rel) {
         return Err(Failure::Refused("PATH_ESCAPE"));
     }
     let mut path = workdir.to_owned();
     let mut parts = rel
         .split('/')
-        .filter(|part| !matches!(*part, "" | "."))
+        .filter(|part| !part.is_empty() && part != ".")
         .peekable();
     while let Some(part) = parts.next() {
-        path.push(part);
+        path.push(
+            fsencode_with_message(&part)
+                .unwrap_or_else(|(_, message)| panic!("UnicodeEncodeError: {message}")),
+        );
         if path.is_symlink() {
             return Err(Failure::Refused("PATH_ESCAPE"));
         }
@@ -1691,14 +1711,17 @@ fn safe_target(workdir: &Path, rel: &str) -> Result<PathBuf, Failure> {
 }
 
 // fleet_repo_patch.py: def _read_files(workdir, allowlist)
-fn read_files(workdir: &Path, allowlist: &[String]) -> Result<Vec<(String, Vec<u8>)>, Failure> {
+fn read_files(workdir: &Path, allowlist: &[PyStr]) -> Result<Vec<(PyStr, Vec<u8>)>, Failure> {
     let mut total = 0;
     let mut files = vec![];
     for rel in allowlist {
         let mut path = workdir.to_owned();
         let mut meta = None;
-        for part in rel.split('/').filter(|p| !matches!(*p, "" | ".")) {
-            path.push(part);
+        for part in rel.split('/').filter(|p| !p.is_empty() && p != ".") {
+            path.push(
+                fsencode_with_message(&part)
+                    .unwrap_or_else(|(_, message)| panic!("UnicodeEncodeError: {message}")),
+            );
             meta = match path.symlink_metadata() {
                 Ok(st) if st.is_symlink() => return Err(Failure::Refused("PATH_ESCAPE")),
                 Ok(st) => Some(st),
@@ -1735,7 +1758,7 @@ fn encode_bytes(content: &PyStr) -> Vec<u8> {
 }
 
 // fleet_repo_patch.py: def _apply(workdir, allowlist, out)
-fn apply(workdir: &Path, allowlist: &[String], out: &FileChanges) -> Result<(), Failure> {
+fn apply(workdir: &Path, allowlist: &[PyStr], out: &FileChanges) -> Result<(), Failure> {
     for (rel, content) in out {
         if !allowlist.contains(rel) {
             return Err(Failure::Refused("ALLOWLIST_VIOLATION"));
@@ -1758,18 +1781,18 @@ fn apply(workdir: &Path, allowlist: &[String], out: &FileChanges) -> Result<(), 
 // fleet_repo_patch.py: def _clone(spec, tmp)
 fn clone_repo(spec: &V, tmp: &Path, runner: &mut Git<'_>) -> Result<PathBuf, Failure> {
     let t = integer(field(spec, "timeout_seconds")).expect("timeout");
-    let repo = text(field(spec, "repo")).expect("repo");
+    let repo = field(spec, "repo").as_pystr().expect("repo");
     let commit = text(field(spec, "commit")).expect("commit");
     let workdir = tmp.join("repo");
     git(
         runner,
         &[
-            "clone",
-            "--quiet",
-            "--no-checkout",
-            "--filter=blob:none",
-            repo,
-            workdir.to_str().expect("workdir"),
+            "clone".into(),
+            "--quiet".into(),
+            "--no-checkout".into(),
+            "--filter=blob:none".into(),
+            repo.clone(),
+            fsdecode(workdir.as_os_str()),
         ],
         tmp,
         tmp,
@@ -1832,7 +1855,11 @@ fn clone_repo(spec: &V, tmp: &Path, runner: &mut Git<'_>) -> Result<PathBuf, Fai
     fs::set_permissions(&pre_push, Permissions::from_mode(0o755))?;
     git(
         runner,
-        &["config", "core.hooksPath", hooks.to_str().expect("hooks")],
+        &[
+            "config".into(),
+            "core.hooksPath".into(),
+            fsdecode(hooks.as_os_str()),
+        ],
         &workdir,
         tmp,
         t,
@@ -1886,7 +1913,7 @@ pub fn parse_diff_limits(
 // fleet_repo_patch.py: def _staged_diff(spec, workdir, tmp)
 fn staged_diff(
     spec: &V,
-    allowlist: &[String],
+    allowlist: &[PyStr],
     workdir: &Path,
     tmp: &Path,
     runner: &mut Git<'_>,
@@ -1902,7 +1929,8 @@ fn staged_diff(
     )?;
     let mut files = vec![];
     for path in changed.split(|b| *b == 0).filter(|s| !s.is_empty()) {
-        let Some(path) = allowlist.iter().find(|item| item.as_bytes() == path) else {
+        let path = fsdecode(OsStr::from_bytes(path));
+        if !allowlist.contains(&path) {
             return Err(Failure::Refused("ALLOWLIST_VIOLATION"));
         };
         files.push(V::string(path));
@@ -2050,7 +2078,7 @@ fn run_checkout(
     };
     let allowlist = paths
         .iter()
-        .map(|v| text(v).expect("validated path").to_owned())
+        .map(|v| v.as_pystr().expect("validated path").clone())
         .collect::<Vec<_>>();
     let files = read_files(&workdir, &allowlist)?;
     let task = field(spec, "task").as_pystr().expect("task");
@@ -2059,7 +2087,9 @@ fn run_checkout(
         let mut input = task.clone();
         for (path, content) in &files {
             let body = fsdecode(OsStr::from_bytes(content));
-            input.push_str(&format!("\n\n--- {path} ---\n").replace("\r\n", "\n"));
+            input.push_str("\n\n--- ");
+            input.append(&path.map_utf8(|s| s.replace("\r\n", "\n")));
+            input.push_str(" ---\n");
             input.append(&body.map_utf8(|s| s.replace("\r\n", "\n")));
         }
         let pre = analyze(execution.jev_pre.as_deref_mut(), &input, "pre", "plan");
@@ -2242,7 +2272,7 @@ pub fn execute_job(
         ("jevPre", get("jevPre")),
         ("jevPost", get("jevPost")),
         ("reportStored", V::Bool(true)),
-        ("reportPath", V::string(path.to_str().expect("report path"))),
+        ("reportPath", V::string(fsdecode(path.as_os_str()))),
     ]);
     for key in ["git_stderr", "patch"] {
         if result.contains_key(key) {

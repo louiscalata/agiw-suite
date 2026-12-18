@@ -8,7 +8,17 @@ use std::time::Duration;
 // fleet_windows_admission.py: def BoundEvidence.__init__(self, transport_bound, share_present, observed_at, served_model, model_verified, reservation_valid, reservation_job, reservation_model, reservation_expires_at)
 fn unknown_evidence_keywords() {
     const INPUT: &str = "AGIW_BOUND_PROOF";
-    if let Ok(input) = std::env::var(INPUT) {
+    if let Some(input) = std::env::var(INPUT).ok().filter(|_| {
+        std::env::args_os()
+            .skip(1)
+            .eq(["--exact", "unknown_evidence_keywords", "--nocapture"])
+            && std::env::current_dir().is_ok_and(|dir| {
+                dir.file_name()
+                    .is_some_and(|s| s.as_encoded_bytes().starts_with(b"agiw-binding-"))
+                    && std::env::var_os("HOME")
+                        .is_some_and(|h| std::fs::canonicalize(h).is_ok_and(|p| p == dir))
+            })
+    }) {
         let json::Parsed::Value(proof) = json::loads(&input, json::LOADS) else {
             panic!("invalid proof")
         };
@@ -17,6 +27,7 @@ fn unknown_evidence_keywords() {
     }
     let (mut seed, n) = l18::fuzz();
     let mut cases = vec![
+        json::loads_with_message(r#"{"\ud800":1}"#).unwrap(),
         V::object(vec![("unknown", V::Null)]),
         V::object(vec![("self", V::Null), ("bad", V::Null)]),
         V::object(vec![("z", V::Null), ("a", V::Null), ("self", V::Null)]),
@@ -87,7 +98,7 @@ fn admission() {
     let s = V::string;
     let one = V::integer(1);
     let yes = V::Bool(true);
-    for i in 0..30 + n {
+    for i in 0..33 + n {
         let mut proof = V::object(vec![
             ("transport_bound", yes.clone()),
             ("share_present", yes.clone()),
@@ -121,7 +132,7 @@ fn admission() {
         let mut name = s("lane");
         let mut model = s("demo");
         let mut job = s("job");
-        let bad = if i < 30 {
+        let bad = if i < 30 || i >= 30 + n {
             V::Null
         } else {
             [
@@ -138,6 +149,8 @@ fn admission() {
         };
         match if i < 30 {
             i
+        } else if i >= 30 + n {
+            i - n
         } else {
             l18::next(&mut seed) as usize % 30
         } {
@@ -170,12 +183,28 @@ fn admission() {
             25 => slots.set("busy", bad),
             26 => slots.set("total", bad),
             27 => slots = bad,
+            30 => name = json::loads_with_message(r#""lane\ud800""#).unwrap(),
+            31 => {
+                model = json::loads_with_message(r#""m\ud800""#).unwrap();
+                proof.set("served_model", model.clone());
+                proof.set("reservation_model", model.clone());
+                lane.set("model", model.clone());
+            }
+            32 => {
+                job = json::loads_with_message(r#""job\udcff""#).unwrap();
+                proof.set("reservation_job", job.clone());
+            }
             28 => proof.set("reservation_expires_at", now.clone()),
             _ => {}
         }
         lane.set("pcSlots", slots);
         status.set("worker", worker);
-        status.set("lanes", V::object(vec![("lane", lane)]));
+        let key = if i == 30 + n {
+            name.as_pystr().unwrap().clone()
+        } else {
+            "lane".into()
+        };
+        status.set("lanes", V::Object(vec![(key, lane)]));
         let bindings: &[bool] = match (&proof, i) {
             (V::Object(_), 29) => &[true, false],
             (V::Object(_), _) => &[true],

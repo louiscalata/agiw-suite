@@ -212,6 +212,20 @@ mod tests {
     }
 
     // mem_guard.py: def main(argv=None, ctx=None)
+    fn fixture_child(name: &str) -> bool {
+        std::env::var("GUARD_TEST").as_deref() == Ok(name)
+            && std::env::args_os().any(|arg| arg == "--exact")
+            && std::env::current_dir().is_ok_and(|cwd| {
+                cwd.file_name()
+                    .is_some_and(|f| f.as_encoded_bytes().starts_with(b"mem-guard-"))
+                    && std::env::temp_dir().canonicalize().is_ok_and(|p| p == cwd)
+                    && std::env::var_os("HOME").is_some_and(|home| {
+                        PathBuf::from(home).canonicalize().is_ok_and(|p| p == cwd)
+                    })
+            })
+    }
+
+    // mem_guard.py: def main(argv=None, ctx=None)
     fn compare(name: &str, oracle: &str) {
         let root = Home(mkdtemp("mem-guard-"));
         let env = [
@@ -226,7 +240,11 @@ mod tests {
                 matches!(outcome, Outcome::Exited { code: Some(0), .. }),
                 "{outcome:?}"
             );
-            std::fs::read(root.0.join("result")).expect("result")
+            if let Outcome::Exited { stderr, .. } = outcome {
+                stderr.into_bytes()
+            } else {
+                unreachable!()
+            }
         };
         let driver = format!(
             r#"
@@ -242,7 +260,6 @@ sys.path.insert(0, sys.argv[1])
             driver,
             checkout::root().to_str().expect("checkout").into(),
         ]);
-        std::fs::remove_file(root.0.join("result")).expect("reset result");
         let rust = check(&[test_binary(), "--exact".into(), format!("tests::{name}")]);
         assert_eq!(rust, result);
     }
@@ -251,12 +268,11 @@ sys.path.insert(0, sys.argv[1])
     // CPython 3.13, Lib/pathlib/_abc.py: def home(cls)
     fn empty_home_matches_python() {
         let name = "empty_home_matches_python";
-        if std::env::var("GUARD_TEST").as_deref() == Ok(name) {
-            std::fs::write(
-                "result",
-                home_dir(Some("".into())).as_os_str().as_encoded_bytes(),
-            )
-            .expect("result");
+        if fixture_child(name) {
+            use std::io::Write;
+            std::io::stderr()
+                .write_all(home_dir(Some("".into())).as_os_str().as_encoded_bytes())
+                .expect("result");
             return;
         }
         compare(
@@ -266,7 +282,7 @@ from unittest.mock import patch
 with patch.dict(os.environ, HOME=""):
     value = str(pathlib.Path.home())
     assert value == os.path.expanduser("~") == "/"
-pathlib.Path("result").write_text(value)"#,
+sys.stderr.write(value)"#,
         );
     }
 
@@ -274,7 +290,7 @@ pathlib.Path("result").write_text(value)"#,
     // mem_guard_events.py: def __call__(self, title, body)
     fn notifier_inherits_environment_like_python() {
         let name = "notifier_inherits_environment_like_python";
-        if std::env::var("GUARD_TEST").as_deref() == Ok(name) {
+        if fixture_child(name) {
             let mut args = osascript_args(&Value::string("title"), &Value::string("body"));
             args.splice(
                 0..1,
@@ -294,7 +310,10 @@ pathlib.Path("result").write_text(value)"#,
             else {
                 panic!("notification probe")
             };
-            std::fs::write("result", stdout).expect("result");
+            use std::io::Write;
+            std::io::stderr()
+                .write_all(stdout.as_bytes())
+                .expect("result");
             return;
         }
         compare(
@@ -304,7 +323,7 @@ import mem_guard as g, subprocess
 def runner(args, **kw):
     command = ["/bin/sh", "-c", 'printf "%s\\n" "$HOME" "$TMPDIR" "$GUARD_TEST" "$@"', "sh", *args[1:]]
     result = subprocess.run(command, **kw)
-    pathlib.Path("result").write_text(result.stdout)
+    sys.stderr.write(result.stdout)
 assert g.OsascriptNotifier(runner)("title", "body")
 "#,
         );
@@ -315,7 +334,7 @@ assert g.OsascriptNotifier(runner)("title", "body")
     fn interrupt_cancels_in_flight_notification() {
         let name = "interrupt_cancels_in_flight_notification";
         let shell = ": > ready; exec /bin/sleep 4";
-        if std::env::var("GUARD_TEST").as_deref() == Ok(name) {
+        if fixture_child(name) {
             agiw_posix_sys::record_sigint();
             let _ = run_notification(&["/bin/sh".into(), "-c".into(), shell.into()]);
             assert!(agiw_posix_sys::interrupted());

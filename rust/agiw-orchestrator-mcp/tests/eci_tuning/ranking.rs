@@ -274,3 +274,85 @@ fn rankings_preserve_each_supplied_component_order() {
     }
     oracle.finish(&[("rank", SEEDS.len())]);
 }
+
+#[test]
+// eci_tuning.py: def compare_runs(a, b)
+fn distinct_component_reasons() {
+    let mut oracle = Oracle::new();
+    let row = parse(r#"{"run_id":"r","components":{"\ud800":{},"\\ud800":{}}}"#);
+    oracle.check(
+        "compare_runs",
+        vec![row.clone(), row.clone()],
+        e::compare_runs(&row, &row),
+    );
+    oracle.finish(&[("compare_runs", 1)]);
+}
+
+#[test]
+// eci_tuning.py: def item_evidence(items)
+fn benchmark_codepoints() {
+    let mut oracle = Oracle::new();
+    let mut random = rng(13);
+    for round in 0..=cases() {
+        let high = if round == 0 {
+            0xd800
+        } else {
+            0xd800 + random.below(1024) as u32
+        };
+        let low = if round == 0 {
+            0xdc00
+        } else {
+            0xdc00 + random.below(1024) as u32
+        };
+        let scalar = 0x10000 + ((high - 0xd800) << 10) + low - 0xdc00;
+        let points = [
+            vec![high],
+            format!("\\u{high:04x}").chars().map(u32::from).collect(),
+            vec![high, low],
+            vec![scalar],
+            vec![0xfffd],
+            vec![0xd7ff],
+            vec![0xe000],
+        ];
+        let ords = |key: &json::PyStr| {
+            Value::Array(key.codepoints().map(|c| Value::integer(c.into())).collect())
+        };
+        let keys = points.map(|v| v.into_iter().collect::<json::PyStr>());
+        let items = keys
+            .iter()
+            .map(|k| Value::object(vec![("benchmark", s(k)), ("item_id", s("x"))]))
+            .collect::<Vec<_>>();
+        let mut evidence = e::item_evidence(&Value::Array(items.clone())).unwrap();
+        let counts = pairs(at(&evidence, "by_benchmark"))
+            .iter()
+            .map(|(k, n)| Value::Array(vec![ords(k), n.clone()]))
+            .collect();
+        evidence.set("by_benchmark", Value::Array(counts));
+        let tuples = array(at(&evidence, "item_keys"))
+            .iter()
+            .map(|pair| {
+                Value::Array(vec![
+                    ords(array(pair)[0].as_pystr().unwrap()),
+                    array(pair)[1].clone(),
+                ])
+            })
+            .collect();
+        evidence.set("item_keys", Value::Array(tuples));
+        let run = |i: usize| {
+            Value::object(vec![
+                ("run_id", s("r")),
+                (
+                    "item_evidence",
+                    e::item_evidence(&Value::Array(vec![items[i].clone()])).unwrap(),
+                ),
+            ])
+        };
+        let comparison = e::compare_runs(&run(2), &run(3)).unwrap();
+        oracle.check(
+            "benchmark_codepoints",
+            vec![Value::Array(keys.iter().map(ords).collect())],
+            Ok(Value::Array(vec![evidence, comparison])),
+        );
+    }
+    oracle.finish(&[("benchmark_codepoints", cases() + 1)]);
+}

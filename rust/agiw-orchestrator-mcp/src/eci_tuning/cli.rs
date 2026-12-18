@@ -116,22 +116,23 @@ fn execute(
     policy: &Path,
     root: &Path,
 ) -> Result<String> {
+    let encode = |s: &json::PyStr| {
+        python_str::fsencode_with_message(&posix_path::pure_text(s))
+            .map(PathBuf::from)
+            .map_err(|(_, message)| Error::new("UnicodeEncodeError", message))
+    };
     let path = |key| {
         args.get(key)
             .and_then(crate::argparse::Value::as_pystr)
-            .map(|s| {
-                python_str::fsencode_with_message(&posix_path::pure_text(s))
-                    .map(PathBuf::from)
-                    .map_err(|(_, message)| Error::new("UnicodeEncodeError", message))
-            })
+            .map(encode)
             .transpose()
     };
-    let inputs: Vec<_> = args["inputs"]
+    let inputs = args["inputs"]
         .as_strings()
         .unwrap()
         .iter()
-        .map(|s| PathBuf::from(posix_path::pure(s)))
-        .collect();
+        .map(encode)
+        .collect::<Result<Vec<_>>>()?;
     let paths = if inputs.is_empty() {
         &[catalog(root)][..]
     } else {

@@ -3,7 +3,7 @@ mod inventory;
 pub mod journal;
 
 use crate::eci_fast_check::values::{get, s, text};
-use crate::json::Value;
+use crate::json::{PyStr, Value};
 use crate::mem_guard_common::{int_in, number};
 use crate::telemetry_inventory::valid_model_id;
 pub use cli::*;
@@ -22,12 +22,12 @@ pub type Outcome<T> = Result<T, ControlError>;
 pub struct ControlError {
     pub status: Option<u16>,
     pub class: &'static str,
-    pub message: String,
+    pub message: PyStr,
 }
 
 impl ControlError {
     // model_control.py: def __init__(self, status: int, message: str)
-    pub fn new(status: u16, message: impl Into<String>) -> Self {
+    pub fn new(status: u16, message: impl Into<PyStr>) -> Self {
         Self {
             status: Some(status),
             class: "ControlError",
@@ -44,7 +44,7 @@ impl ControlError {
     }
 
     // model_control.py: def _work(self, action, model_id, model_key, started, action_guard=None, operation=None, speculative=None)
-    pub fn exception(class: &'static str, message: impl Into<String>) -> Self {
+    pub fn exception(class: &'static str, message: impl Into<PyStr>) -> Self {
         Self {
             status: None,
             class,
@@ -252,8 +252,8 @@ impl State {
     }
 
     // model_control.py: def _selected_operation(self, operation_id)
-    fn selected(&self, id: Option<&str>) -> Outcome<Option<Arc<Operation>>> {
-        if id.is_some_and(|id| get(&self.status, "operationId") != &s(id)) {
+    fn selected(&self, id: Option<&Value>) -> Outcome<Option<Arc<Operation>>> {
+        if id.is_some_and(|id| get(&self.status, "operationId") != id) {
             return Err(ControlError::new(
                 409,
                 "The selected model operation is no longer current.",
@@ -371,7 +371,7 @@ impl ModelControl {
     // model_control.py: def cancel(self, operation_id=None)
     pub fn cancel(&self, operation_id: Option<&str>) -> Outcome<Value> {
         let mut state = self.state.lock().expect("model control");
-        if let Some(op) = state.selected(operation_id)? {
+        if let Some(op) = state.selected(operation_id.map(s).as_ref())? {
             if get(&state.status, "status") == &s("running")
                 || op.cleanup_failed.load(Ordering::Acquire)
             {
@@ -402,7 +402,7 @@ impl ModelControl {
             .state
             .lock()
             .expect("model control")
-            .selected(operation_id)?;
+            .selected(operation_id.map(s).as_ref())?;
         let Some(worker) = op.as_ref().and_then(|op| op.worker.get()) else {
             return Ok(true);
         };
@@ -428,13 +428,7 @@ impl ModelControl {
 
     // model_control.py: def reconcile(self, operation_id)
     pub fn reconcile(&self, operation_id: &Value) -> Outcome<Value> {
-        let Some(id) = operation_id.as_str() else {
-            return Err(ControlError::new(
-                400,
-                "An exact model operation ID is required to reconcile.",
-            ));
-        };
-        if id.is_empty() {
+        if !operation_id.as_pystr().is_some_and(|id| !id.is_empty()) {
             return Err(ControlError::new(
                 400,
                 "An exact model operation ID is required to reconcile.",
@@ -448,7 +442,7 @@ impl ModelControl {
                     "Model operation journal is unavailable; manual recovery is required.",
                 ));
             }
-            let op = state.selected(Some(id))?;
+            let op = state.selected(Some(operation_id))?;
             if get(&state.status, "status") == &s("running") || state.worker_active() {
                 return Err(ControlError::new(
                     409,
@@ -465,7 +459,7 @@ impl ModelControl {
         let snapshot = (self.options.store)()?;
         let mut state = self.state.lock().expect("model control");
         if !state
-            .selected(Some(id))?
+            .selected(Some(operation_id))?
             .is_some_and(|selected| Arc::ptr_eq(&selected, &op))
             || state.status != before
             || state.worker_active()
@@ -736,7 +730,7 @@ impl ModelControl {
         let action = &op.action;
         let mut observed_at = result.as_ref().ok();
         let mut message = match &result {
-            Ok(_) => format!("Model {action} confirmed by fresh LM Studio inventory."),
+            Ok(_) => format!("Model {action} confirmed by fresh LM Studio inventory.").into(),
             Err(e) if e.status.is_some() => e.message.clone(),
             Err(e)
                 if matches!(
@@ -762,9 +756,9 @@ impl ModelControl {
                         | "ProcessLookupError"
                 ) =>
             {
-                format!("LM Studio {action} could not run: {}.", e.class)
+                format!("LM Studio {action} could not run: {}.", e.class).into()
             }
-            Err(_) => format!("LM Studio {action} failed unexpectedly."),
+            Err(_) => format!("LM Studio {action} failed unexpectedly.").into(),
         };
         let cancelled = op.cancelled.load(Ordering::Acquire);
         if cancelled {

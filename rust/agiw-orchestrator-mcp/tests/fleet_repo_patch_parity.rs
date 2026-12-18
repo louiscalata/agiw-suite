@@ -26,7 +26,7 @@ fn n(v: usize) -> V {
 }
 
 // fleet_repo_patch.py: def validate_spec(payload, allow_local_source=False)
-fn strings(v: &[String]) -> V {
+fn strings(v: &[PyStr]) -> V {
     V::Array(v.iter().map(V::string).collect())
 }
 
@@ -150,9 +150,9 @@ fn edit_blocks_and_replacements() {
             "  ",
         ]);
         let allow = if i % 2 == 0 {
-            vec!["a".to_owned()]
+            vec!["a".into()]
         } else {
-            vec!["a".to_owned(), "dir/b".to_owned()]
+            vec!["a".into(), "dir/b".into()]
         };
         let block = PyStr::from(format!("{path}\n<<<<<<< SEARCH\n"))
             + &search
@@ -254,7 +254,7 @@ fn specs_advice_and_excerpts() {
     let mut actual = Vec::new();
     for (i, fixed) in (0..count)
         .map(|i| (i, false))
-        .chain((0..20).map(|i| (i, true)))
+        .chain((0..24).map(|i| (i, true)))
     {
         let active = i % 4 != 3;
         let task = [
@@ -269,7 +269,7 @@ fn specs_advice_and_excerpts() {
         } else {
             l18::next(&mut seed) as usize % 6
         }];
-        let boundary = fixed && i >= 16;
+        let boundary = fixed && (16..20).contains(&i);
         let task = if boundary {
             PyStr::from(" ".repeat(if i == 16 { 7998 } else { 7999 })) + &surrogate()
         } else {
@@ -277,7 +277,16 @@ fn specs_advice_and_excerpts() {
         };
         let mut payload = spec(&task);
         match i % 16 {
-            _ if boundary => {}
+            _ if fixed && i == 22 => payload.set(
+                "repo",
+                json::loads_with_message(r#""github.com/example/fixture.git (tag\ud800)""#)
+                    .unwrap(),
+            ),
+            _ if fixed && i == 23 => payload.set(
+                "repo",
+                json::loads_with_message(r#""https://[::/x/\udcff""#).unwrap(),
+            ),
+            _ if fixed && i >= 16 => {}
             0 => payload.set("repo", V::string("https://github.com/user/name?x")),
             1 => payload.set("repo", V::string("https://GITHUB.COM///example/abc///")),
             2 => payload.set(
@@ -300,6 +309,12 @@ fn specs_advice_and_excerpts() {
             13 => payload.set("repo", V::string("https://[::/x/y")),
             12 => payload.set("repo", V::string("http://github.com/example/abc")),
             _ => {}
+        }
+        if fixed && i == 20 {
+            payload.set(
+                "allowlist",
+                json::loads_with_message(r#"["dir/a\udcff","dir//./a\udcff","x\ud800"]"#).unwrap(),
+            );
         }
         let body = if boundary {
             match i {
@@ -344,6 +359,10 @@ fn specs_advice_and_excerpts() {
             "diff --git a b\n--- a\n+++ b\n".into()
         };
         let reply = match i % 7 {
+            _ if fixed && i == 21 => json::loads_with_message(
+                r#"{"status":"unavailable","errorCode":" E\ud800 ","stage":" S\udcff "}"#,
+            )
+            .unwrap(),
             _ if boundary => V::object(vec![
                 ("status", V::string("ok")),
                 ("plan", V::string(&body)),
@@ -413,8 +432,8 @@ fn specs_advice_and_excerpts() {
             Path::new("isolated"),
             active,
             &[
-                ("PATH".to_owned(), String::new()),
-                ("COMSPEC".to_owned(), "command".to_owned()),
+                ("PATH".to_owned(), PyStr::new()),
+                ("COMSPEC".to_owned(), "command".into()),
             ],
         );
         actual.push(vec![
@@ -496,18 +515,18 @@ fn git_fixture(
     let home = tmp.join("home");
     assert!(request
         .environment
-        .contains(&("HOME".to_owned(), home.to_str().unwrap().to_owned())));
+        .contains(&("HOME".to_owned(), fsdecode(home.as_os_str()))));
     commands.push(V::Array(vec![
         V::Array(
             request
                 .argv
                 .iter()
-                .map(|s| V::string(s.replace(tmp.to_str().unwrap(), "<tmp>")))
+                .map(|s| V::string(s.map_utf8(|v| v.replace(tmp.to_str().unwrap(), "<tmp>"))))
                 .collect(),
         ),
         n(request.timeout),
     ]));
-    match args[0].as_str() {
+    match args[0].as_str().unwrap() {
         "clone" => {
             match mode {
                 "git" => {
@@ -798,7 +817,8 @@ fn local_source() {
     let mut observed = Vec::new();
     for path in [&dir, &root, &root.join("absent")] {
         let repo = V::string(path.to_str().unwrap());
-        let allowed = patch::normalize_repo(&repo, true);
+        let allowed =
+            patch::normalize_repo_with(&repo, true, |path| path.join(".git/HEAD").is_file());
         assert_eq!(allowed.is_ok(), path == &dir);
         let denied = patch::normalize_repo(&repo, false);
         cases.push(V::Array(vec![V::string("local"), repo]));
@@ -1144,6 +1164,7 @@ fn chat_applies_in_item_order() {
         V::Array(["a", "dir", "dir/b", "other"].map(V::string).into()),
     );
     let bodies = [
+        r#"{"files":{"a":1,"\udcff":"x"}}"#,
         r#"{"files":{"a":"first","dir":"file","dir/b":"blocked","outside":1}}"#,
         r#"{"files":{"a":"first","dir/b":"file","dir":"blocked","other":1}}"#,
         r#"{"files":{"a":"first","outside":false,"other":1}}"#,
@@ -1268,7 +1289,7 @@ fn literal_and_surrogate_replacements() {
                 + "\n>>>>>>> REPLACE",
         );
         let files = V::object(vec![("a", content.clone())]);
-        let allow = ["a".to_owned()];
+        let allow = ["a".into()];
         let edits = patch::parse_edits(&block, &allow).unwrap();
         actual.push(vec![
             patch::apply_edits(&files, &edits, &allow).unwrap_or_else(edit_error)

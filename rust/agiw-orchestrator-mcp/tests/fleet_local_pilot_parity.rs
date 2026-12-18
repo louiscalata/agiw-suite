@@ -80,6 +80,17 @@ fn router_paths(name: &str, read: impl Fn(&Path, Option<&Path>) -> V) {
         ]));
         expected.push(read(root, path));
     }
+    if name == "known_workers" {
+        let mismatch = tmp.0.join("mismatch");
+        fs::write(&mismatch, r#"{"schemaVersion":1,"workers":["test\ud800"]}"#).unwrap();
+        cases.push(V::Array(vec![
+            V::string("router"),
+            V::string(name),
+            V::string(default.to_str().unwrap()),
+            V::string(mismatch.to_str().unwrap()),
+        ]));
+        expected.push(read(&tmp.0, Some(&mismatch)));
+    }
     compare(&cases, expected);
 }
 
@@ -134,6 +145,7 @@ fn evidence() {
         json::PyStr::from("·".repeat(199)) + &lone + "tail",
         json::PyStr::from("ab") + &lone + " /fixture",
         json::PyStr::from("\t") + &lone + " password=" + &lone + " /" + &lone + " " + &lone + "\n",
+        lone.clone(),
     ];
     for i in 0..24 + n + boundaries.len() {
         let value = if i >= 24 + n {
@@ -143,7 +155,13 @@ fn evidence() {
         } else {
             soup(&mut rng, 18).into()
         };
-        let r = if i < 24 { i } else { rng.below(192) };
+        let r = if i < 24 {
+            i
+        } else if i == 24 + n + boundaries.len() - 1 {
+            3
+        } else {
+            rng.below(192)
+        };
         let setting = [
             V::Null,
             V::integer(30),
@@ -173,7 +191,14 @@ fn evidence() {
         ]);
         let stage = V::object(vec![
             ("stage", s("validate")),
-            ("status", s(if r % 3 == 0 { "PASS" } else { "FAIL" })),
+            (
+                "status",
+                if i == 24 + n + boundaries.len() - 1 {
+                    V::string(&lone)
+                } else {
+                    s(if r % 3 == 0 { "PASS" } else { "FAIL" })
+                },
+            ),
             (
                 "evidence",
                 V::object(vec![
@@ -435,11 +460,16 @@ fn execution() {
     let mut expected = vec![];
     let mut cases = vec![];
     let s = |value: &str| V::string(value);
-    for scenario in 0..25 {
+    for scenario in 0..33 {
         let root = tmp.0.join(scenario.to_string());
         fs::create_dir(&root).unwrap();
         let root = root.canonicalize().unwrap();
-        let store = p::report_store_dir(&root.join("report-store"));
+        let refused = matches!(scenario, 25 | 26 | 30..=32);
+        let store = if refused {
+            root.join("report-store")
+        } else {
+            p::report_store_dir(&root.join("report-store"))
+        };
         let path = store.join("report.json");
         let report = V::object(vec![
             ("outcome", s("COMPLETED")),
@@ -458,7 +488,7 @@ fn execution() {
             12 => "bad".into(),
             _ => json::dumps(&raw, json::DUMPS_COMPACT),
         };
-        if scenario != 13 {
+        if scenario != 13 && !refused {
             fs::write(
                 &path,
                 match scenario {
@@ -473,7 +503,7 @@ fn execution() {
         let mut run = |cmd: p::Command<'_>| {
             let args = cmd.argv;
             trace.push(V::Array(vec![
-                V::Array(args.iter().map(|v| s(v)).collect()),
+                V::Array(args.iter().map(V::string).collect()),
                 cmd.env,
                 V::integer(cmd.timeout_s.into()),
                 cmd.input.map_or(V::Null, V::string),
@@ -521,6 +551,14 @@ fn execution() {
             node_versions: HashMap::new(),
         };
         let options = match scenario {
+            25 => json::loads_with_message(r#"{"program":"bad\ud800"}"#).unwrap(),
+            26 => json::loads_with_message(r#"{"worker_id":"bad\ud800"}"#).unwrap(),
+            27 => json::loads_with_message(r#"{"node":"node-\udcff"}"#).unwrap(),
+            28 => json::loads_with_message(r#"{"source":"agent\ud800"}"#).unwrap(),
+            29 => V::object(vec![("report_store", V::string(agiw_orchestrator_mcp::json::PyStr::from(root.to_str().unwrap()) + "/reports-" + &std::iter::once(0xdcffu32).collect::<agiw_orchestrator_mcp::json::PyStr>()))]),
+            30 => json::loads_with_message(r#"{"worker_id":"bad\ud800","route":{"worker":"bad\ud800","reason":"strict-local","preanalysis":"local"}}"#).unwrap(),
+            31 => V::object(vec![("report_store", V::integer(1))]),
+            32 => json::loads_with_message(r#"{"report_store":"invalid-\ud800"}"#).unwrap(),
             1 => V::object(vec![("worker_id", s(WORKERS[2]))]),
             16 => V::object(vec![("program", s("bad"))]),
             17 => V::object(vec![("route", V::Object(vec![]))]),
@@ -528,7 +566,7 @@ fn execution() {
             _ => V::Object(vec![]),
         };
         let mut cli = V::Null;
-        let value = if scenario >= 19 {
+        let value = if (19..=24).contains(&scenario) {
             let args: Vec<_> = match scenario {
                 19 => vec!["--help"],
                 20 => vec!["--mode", "bad"],
@@ -577,6 +615,11 @@ fn execution() {
                 |v| v,
             )
         };
+        if refused {
+            assert!(!store.exists());
+            assert!(trace.is_empty());
+            assert!(!root.join("pilot.lock").exists());
+        }
         expected.push(V::Array(vec![value, V::Array(trace)]));
         cases.push(V::Array(vec![
             s("execute"),
@@ -681,4 +724,47 @@ fn deep_program_manifest() {
         assert_eq!(expected, [V::Array(vec![]), V::Array(error.into())]);
         assert_eq!(fs::read_to_string(&path).unwrap(), input);
     }
+}
+
+#[test]
+// fleet_local_pilot.py: def clean_env()
+fn pilot_tools_and_paths() {
+    let dir = l18::Temp(urandom::mkdtemp("pilot-paths-"));
+    let root = dir.0.to_str().unwrap();
+    let path = agiw_orchestrator_mcp::python_str::fsdecode(dir.0.join("missing-").as_os_str());
+    let mut cases = Vec::new();
+    let mut expected = Vec::new();
+    for point in [0xdcff, 0xd800] {
+        let suffix = std::iter::once(point).collect::<json::PyStr>();
+        let data = V::object(vec![
+            ("report", V::object(vec![("reportStored", V::Bool(true))])),
+            ("reportStorePath", V::string(path.clone() + &suffix)),
+        ]);
+        let env = V::object(vec![
+            (
+                "AGIW_NODE",
+                V::string(json::PyStr::from(r"C:\node-") + &suffix + r"\node"),
+            ),
+            (
+                "AGIW_GIT",
+                V::string(json::PyStr::from(r"C:\git-") + &suffix + r"\git"),
+            ),
+            (
+                "SYSTEMROOT",
+                V::string(json::PyStr::from(r"C:\system-") + &suffix),
+            ),
+            ("PATH", V::string(root)),
+        ]);
+        expected.push(V::Array(vec![
+            result(p::node_binary(&env, true), V::string),
+            result(p::git_binary(&env), V::string),
+            p::clean_env(&dir.0, &env, true),
+            p::verify_stored(&dir.0, &data).map_or(V::Null, V::string),
+        ]));
+        cases.push(V::Array(vec![V::string(root), env, data]));
+    }
+    assert_eq!(
+        expected,
+        l18::oracle(include_str!("fleet_pilot_tools.pyfragment"), &cases)
+    );
 }

@@ -140,10 +140,10 @@ impl<'a> OpenAIAdapter<'a> {
         options: &Value,
         transport: &'a dyn Transport,
     ) -> AdapterResult<Self> {
-        let Some(url) = base_url.as_str() else {
+        let Some(url) = base_url.as_pystr() else {
             return Err(AdapterError::validation("invalid base URL"));
         };
-        let (host, port, prefix) = validate_base_url(url)?;
+        let (host, port, prefix) = validate_base_url_text(url)?;
         fast::string(model_id, false)?;
         let label = options
             .get("model_label")
@@ -1079,7 +1079,7 @@ pub fn main_with(
         .as_strings()
         .unwrap()
         .into_iter()
-        .map(PathBuf::from)
+        .map(|name| PathBuf::from(crate::python_str::fsencode(&name).expect("UTF-8 argv")))
         .collect();
     let mut options = Object(vec![]);
     for (k, v) in args {

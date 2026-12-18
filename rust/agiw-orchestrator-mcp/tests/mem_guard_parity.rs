@@ -42,6 +42,8 @@ def fixture(data, mode=0o600, owner=7, regular=True):
     return written
 
 def run(kind, args):
+    if kind == "status_text":
+        return g._status_text(*args)
     if kind == "text":
         s, limit = args
         argv = []
@@ -1579,5 +1581,20 @@ fn private_record_bounds_match_python() {
             outcome(line, Value::string),
         );
     }
+    cases.compare();
+}
+
+#[test]
+// mem_guard.py: def _status_text(block)
+fn status_text_preserves_codepoints() {
+    let block = parse(
+        r#"{"level":"w\ud800","availablePercent":"x\udcff","reasons":[],"consumers":[],"paused":[],"suggestions":[]}"#,
+    );
+    let mut cases = Cases::default();
+    cases.add(
+        "status_text",
+        vec![block.clone()],
+        Value::String(guard::status_text(&block)),
+    );
     cases.compare();
 }

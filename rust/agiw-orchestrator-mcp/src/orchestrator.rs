@@ -6,12 +6,14 @@ use crate::json::{self, Parsed, PyStr, Value};
 use crate::posix_path;
 use crate::process::{self, Outcome};
 use crate::py_int::PyInt;
-use crate::python_str::{fs_text, int_digits, universal_newlines};
+use crate::python_str::{fs_text, fsencode, int_digits, universal_newlines};
 use crate::secret_scan::{check_text, contains_secret};
 use crate::sha256;
 use crate::urandom;
+use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -48,11 +50,11 @@ const TOOL_SCHEMAS: &str = r#"[
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    pub root: String,
-    pub free_pool_call: Option<String>,
-    pub fleet_configs: Vec<String>,
-    pub gh: String,
-    pub repos: Vec<String>,
+    pub root: PathBuf,
+    pub free_pool_call: Option<PyStr>,
+    pub fleet_configs: Vec<PyStr>,
+    pub gh: OsString,
+    pub repos: Vec<PyStr>,
 }
 
 pub struct Orchestrator {
@@ -79,8 +81,8 @@ pub fn spawn_error_code(kind: ErrorKind) -> &'static str {
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _private_file_write(path: Path, content: str) -> None
-pub fn private_file_write(path: &Path, content: &str) {
-    lane::mkdir_private(path.parent().expect("file has a parent"));
+pub fn private_file_write(path: &Path, content: &str) -> Result<(), PoolRefused> {
+    lane::mkdir_private(path.parent().expect("file has a parent"))?;
     let mut handle = OpenOptions::new()
         .write(true)
         .create(true)
@@ -95,6 +97,7 @@ pub fn private_file_write(path: &Path, content: &str) {
         path,
         std::fs::Permissions::from_mode(0o600),
     ));
+    Ok(())
 }
 
 // CPython 3.13, Objects/abstract.c: PyObject *PyNumber_Long(PyObject *o)
@@ -287,19 +290,12 @@ pub fn parse_plan_brief(output: &(impl json::text::Text + ?Sized)) -> Result<Val
 }
 
 // CPython 3.13, Lib/pathlib/_abc.py: PurePathBase.name
-fn path_name(text: &str) -> String {
-    let pure = posix_path::pure(text);
-    let last = pure.rsplit('/').next().unwrap_or_default();
-    if last == "." {
-        String::new()
-    } else {
-        last.to_string()
-    }
-}
-
-// CPython 3.13, Lib/pathlib/_abc.py: PathBase.home()
-fn home() -> String {
-    std::env::var("HOME").expect("HOME is set")
+fn path_name(text: &PyStr) -> PyStr {
+    posix_path::pure_text(text)
+        .split('/')
+        .next_back()
+        .filter(|part| part != ".")
+        .unwrap_or_default()
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _tool_result(result: dict[str, Any], is_error: bool) -> dict[str, Any]
@@ -343,17 +339,17 @@ impl Orchestrator {
 
     // agiw-suite, agiw/orchestrator_mcp.py: def inbox(self) -> Path
     pub fn inbox(&self) -> PathBuf {
-        posix_path::join(&self.config.root, "inbox")
+        self.config.root.join("inbox")
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def results(self) -> Path
     pub fn results(&self) -> PathBuf {
-        posix_path::join(&self.config.root, "results")
+        self.config.root.join("results")
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def receipts(self) -> Path
     pub fn receipts(&self) -> PathBuf {
-        posix_path::join(&self.config.root, "receipts")
+        self.config.root.join("receipts")
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def paused_path(self) -> Path
@@ -384,8 +380,8 @@ impl Orchestrator {
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def _append_receipt(self, row: dict[str, Any]) -> None
-    fn append_receipt(&self, row: &Value) {
-        lane::mkdir_private(&self.receipts());
+    fn append_receipt(&self, row: &Value) -> Result<(), PoolRefused> {
+        lane::mkdir_private(&self.receipts())?;
         let path = self.receipt_path();
         let mut handle = OpenOptions::new()
             .append(true)
@@ -400,13 +396,16 @@ impl Orchestrator {
             &path,
             std::fs::Permissions::from_mode(0o600),
         ));
+        Ok(())
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def _machines(self) -> list[dict[str, Any]]
     fn machines(&self) -> Value {
         let mut answer = Vec::new();
         for filename in &self.config.fleet_configs {
-            match fleet::load_workers(self.checkout.as_ref(), filename) {
+            match fsencode(filename)
+                .and_then(|path| fleet::load_workers(self.checkout.as_ref(), path))
+            {
                 Err(code) => answer.push(Value::object(vec![
                     ("config", Value::string(path_name(filename))),
                     ("error", Value::string(code)),
@@ -435,28 +434,33 @@ impl Orchestrator {
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def _github(self) -> dict[str, Any] one repository
-    fn github_repo(&self, repo: &str, environment: &[(String, String)]) -> Value {
-        let mut command: Vec<String> = [
-            self.config.gh.as_str(),
-            "pr",
-            "list",
-            "-R",
-            repo,
-            "--state",
-            "open",
-            "--limit",
-            "20",
-            "--json",
-        ]
-        .iter()
-        .map(|word| word.to_string())
-        .collect();
-        command.push("number,title,url,isDraft,headRefName,statusCheckRollup".to_string());
-        if self.config.gh.ends_with(".py") {
-            command.insert(0, PYTHON.to_string());
+    fn github_repo(&self, repo: &PyStr, environment: &[(OsString, OsString)]) -> Value {
+        let Ok(name) = fsencode(repo) else {
+            return Value::object(vec![("error", Value::string("UNICODEENCODEERROR"))]);
+        };
+        let mut command = vec![
+            self.config.gh.clone(),
+            "pr".into(),
+            "list".into(),
+            "-R".into(),
+            name,
+        ];
+        command.extend(
+            [
+                "--state",
+                "open",
+                "--limit",
+                "20",
+                "--json",
+                "number,title,url,isDraft,headRefName,statusCheckRollup",
+            ]
+            .map(OsString::from),
+        );
+        if self.config.gh.as_bytes().ends_with(b".py") {
+            command.insert(0, PYTHON.into());
         }
         let error = |code: &str| Value::object(vec![("error", Value::string(code))]);
-        let stdout = match process::run(&command, None, environment, Duration::from_secs(20)) {
+        let stdout = match process::run_os(&command, None, environment, Duration::from_secs(20)) {
             Outcome::NotStarted(kind) => return error(spawn_error_code(kind)),
             Outcome::TimedOut => return error("TIMEOUTEXPIRED"),
             Outcome::Exited {
@@ -502,16 +506,11 @@ impl Orchestrator {
             }
         }
         let mut environment = vec![
-            (
-                "PATH".to_string(),
-                std::env::var("PATH").unwrap_or_default(),
-            ),
-            (
-                "HOME".to_string(),
-                std::env::var("HOME").unwrap_or_default(),
-            ),
+            ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
+            ("HOME".into(), std::env::var_os("HOME").unwrap_or_default()),
         ];
-        environment.extend(std::env::vars().filter(|(key, _)| key.starts_with("GH_")));
+        environment
+            .extend(std::env::vars_os().filter(|(key, _)| key.as_bytes().starts_with(b"GH_")));
         let mut result = Value::Object(Vec::new());
         for repo in &self.config.repos {
             result.set(repo, self.github_repo(repo, &environment));
@@ -523,33 +522,36 @@ impl Orchestrator {
     // agiw-suite, agiw/orchestrator_mcp.py: def _pool_today(self) -> dict[str, Any]
     fn pool_today(&self) -> Result<Value, PoolRefused> {
         let error = |code: &str| Ok(Value::object(vec![("error", Value::string(code))]));
-        let Some(script) = lane::resolve_free_pool_call(self.config.free_pool_call.as_deref())
-        else {
+        let Some(script) = lane::resolve_free_pool_call(self.config.free_pool_call.as_ref()) else {
             return error("FREE_POOL_UNAVAILABLE");
         };
         let workdir = urandom::mkdtemp("agiw-orchestrator-");
         let prompt_path = lane::write_prompt(&workdir, "status");
-        let command: Vec<String> = [
-            PYTHON,
-            &script,
-            prompt_path.to_str().expect("UTF-8 path"),
-            "--model",
-            "gpt-5.4-mini",
-            "--max-output",
-            "16",
-            "--budget-only",
-        ]
-        .iter()
-        .map(|word| word.to_string())
-        .collect();
-        let host = vec![
-            (
-                "PATH".to_string(),
-                std::env::var("PATH").unwrap_or_default(),
-            ),
-            ("HOME".to_string(), home()),
+        let mut command = vec![
+            PYTHON.into(),
+            script.into_os_string(),
+            prompt_path.into_os_string(),
         ];
-        let outcome = process::run(
+        command.extend(
+            [
+                "--model",
+                "gpt-5.4-mini",
+                "--max-output",
+                "16",
+                "--budget-only",
+            ]
+            .map(OsString::from),
+        );
+        let host = vec![
+            ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
+            (
+                "HOME".into(),
+                std::env::var_os("HOME")
+                    .or_else(|| agiw_posix_sys::passwd_home(None))
+                    .expect("Path.home"),
+            ),
+        ];
+        let outcome = process::run_os(
             &command,
             Some(&workdir),
             &lane::child_env(Some(&workdir), &host),
@@ -654,7 +656,7 @@ impl Orchestrator {
             (
                 "free_pool_call_found",
                 Value::Bool(
-                    lane::resolve_free_pool_call(self.config.free_pool_call.as_deref()).is_some(),
+                    lane::resolve_free_pool_call(self.config.free_pool_call.as_ref()).is_some(),
                 ),
             ),
         ]);
@@ -670,8 +672,8 @@ impl Orchestrator {
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def _pause_planning(self) -> None
-    fn pause_planning(&self) {
-        private_file_write(&self.paused_path(), "payer requires review\n");
+    fn pause_planning(&self) -> Result<(), PoolRefused> {
+        private_file_write(&self.paused_path(), "payer requires review\n")
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def _require_guard_success(self, returncode: int) -> None
@@ -681,7 +683,7 @@ impl Orchestrator {
         }
         let mapped = lane::map_exit(code);
         if mapped == "PAYER_REFUSED" {
-            self.pause_planning();
+            self.pause_planning()?;
         }
         Err(PoolRefused(mapped))
     }
@@ -690,7 +692,7 @@ impl Orchestrator {
     fn plan_admission(
         &self,
         arguments: &Value,
-    ) -> Result<(String, String, &'static str, String), PoolRefused> {
+    ) -> Result<(String, String, &'static str, PathBuf), PoolRefused> {
         let request = match arguments.get("request") {
             Some(Value::String(text))
                 if !text.is_empty() && json::text::codepoints(text).count() <= 4000 =>
@@ -725,8 +727,7 @@ impl Orchestrator {
         if self.paused_path().exists() {
             return Err(PoolRefused("PAYER_PAUSED"));
         }
-        let Some(script) = lane::resolve_free_pool_call(self.config.free_pool_call.as_deref())
-        else {
+        let Some(script) = lane::resolve_free_pool_call(self.config.free_pool_call.as_ref()) else {
             return Err(PoolRefused("FREE_POOL_UNAVAILABLE"));
         };
         let request = request.into_string().map_err(PoolRefused)?;
@@ -736,12 +737,12 @@ impl Orchestrator {
     // agiw-suite, agiw/orchestrator_mcp.py: def plan(self, arguments: dict[str, Any]) -> dict[str, Any] try block
     fn plan_call(
         &self,
-        command: &[String],
+        command: &[OsString],
         workdir: &Path,
         fields: &mut Option<Value>,
     ) -> Result<Value, PoolRefused> {
         let host = lane::host_environment();
-        let stdout = match process::run(
+        let stdout = match process::run_os(
             command,
             Some(workdir),
             &lane::child_env(Some(workdir), &host),
@@ -759,7 +760,7 @@ impl Orchestrator {
         let found = lane::script_fields(&data)?;
         *fields = Some(found.clone());
         if found.get("payer") != Some(&Value::string("openai")) {
-            self.pause_planning();
+            self.pause_planning()?;
             return Err(PoolRefused("PAYER_REFUSED"));
         }
         let output = found
@@ -795,27 +796,29 @@ Do not execute anything. Request:\n"
                 + &request;
         let workdir = urandom::mkdtemp("agiw-orchestrator-");
         let prompt_path = lane::write_prompt(&workdir, &prompt);
-        let command: Vec<String> = [
-            PYTHON,
-            &script,
-            prompt_path.to_str().expect("UTF-8 path"),
-            "--model",
-            model,
-            "--project",
-            &project,
-            "--source",
-            "spec",
-            "--lane",
-            LANE,
-            "--no-reroute",
-            "--timeout",
-            "120",
-            "--max-output",
-            &MAX_OUTPUT.to_string(),
-        ]
-        .iter()
-        .map(|word| word.to_string())
-        .collect();
+        let mut command = vec![
+            PYTHON.into(),
+            script.into_os_string(),
+            prompt_path.into_os_string(),
+        ];
+        command.extend(
+            [
+                "--model",
+                model,
+                "--project",
+                &project,
+                "--source",
+                "spec",
+                "--lane",
+                LANE,
+                "--no-reroute",
+                "--timeout",
+                "120",
+                "--max-output",
+                &MAX_OUTPUT.to_string(),
+            ]
+            .map(OsString::from),
+        );
         let mut fields: Option<Value> = None;
         let answer = self.plan_call(&command, &workdir, &mut fields);
         let found = fields.unwrap_or(Value::Object(Vec::new()));
@@ -853,8 +856,7 @@ Do not execute anything. Request:\n"
                 Value::string(sha256::hexdigest(prompt.as_bytes())),
             ),
         ]);
-        self.append_receipt(&receipt);
-        lane::cleanup(&workdir)?;
+        self.append_receipt(&receipt).and(lane::cleanup(&workdir))?;
         answer
     }
 
@@ -895,7 +897,7 @@ Do not execute anything. Request:\n"
             return Err(PoolRefused("SECRET_VALUE_REFUSED"));
         }
         let inbox = self.inbox();
-        lane::mkdir_private(&inbox);
+        lane::mkdir_private(&inbox)?;
         let count = match std::fs::read_dir(&inbox) {
             Ok(entries) => entries
                 .map(|entry| entry.expect("inbox entry"))
@@ -944,7 +946,10 @@ Do not execute anything. Request:\n"
             .expect("write queued task");
         Ok(Value::object(vec![
             ("id", Value::string(identifier)),
-            ("path", Value::string(path.to_str().expect("UTF-8 path"))),
+            (
+                "path",
+                Value::string(crate::python_str::fsdecode(path.as_os_str())),
+            ),
         ]))
     }
 
@@ -1083,7 +1088,8 @@ Do not execute anything. Request:\n"
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _parser() -> argparse.ArgumentParser
-pub fn parser(home: &str) -> ArgumentParser {
+pub fn parser(home: impl Into<PyStr>) -> ArgumentParser {
+    let home = home.into();
     let mut parser = ArgumentParser::new("agiw-orchestrator", None);
     parser.add_argument(&["--stdio"], Kind::StoreTrue);
     parser.add_argument(&["--host"], Kind::Store).default =
@@ -1092,12 +1098,12 @@ pub fn parser(home: &str) -> ArgumentParser {
     port.type_func = Type::Int;
     port.default = Some(argparse::Value::Int(PyInt::from_i128(18795)));
     parser.add_argument(&["--token-file"], Kind::Store).default = Some(argparse::Value::Str(
-        format!("{home}/.config/agiw/orchestrator-mcp.token").into(),
+        home.clone() + "/.config/agiw/orchestrator-mcp.token",
     ));
     parser.add_argument(&["--no-auth"], Kind::StoreTrue);
     parser.add_argument(&["--allow-origin"], Kind::Append).dest = "allow_origins".to_string();
     parser.add_argument(&["--root"], Kind::Store).default = Some(argparse::Value::Str(
-        format!("{home}/pending-review/dot-orchestrator").into(),
+        home + "/pending-review/dot-orchestrator",
     ));
     parser.add_argument(&["--free-pool-call"], Kind::Store);
     parser
@@ -1123,11 +1129,11 @@ mod tests {
     fn orchestrator() -> (Orchestrator, PathBuf) {
         let root = urandom::mkdtemp("agiw-orchestrator-test-");
         let config = Config {
-            root: root.to_str().expect("UTF-8").to_string(),
-            free_pool_call: Some("/nonexistent/free_pool_call.py".to_string()),
-            fleet_configs: vec!["/etc/fleet/a.json".to_string()],
-            gh: "/nonexistent/gh".to_string(),
-            repos: vec!["o/r".to_string()],
+            root: root.clone(),
+            free_pool_call: Some("/nonexistent/free_pool_call.py".into()),
+            fleet_configs: vec!["/etc/fleet/a.json".into()],
+            gh: "/nonexistent/gh".into(),
+            repos: vec!["o/r".into()],
         };
         (Orchestrator::new(&root, config), root)
     }

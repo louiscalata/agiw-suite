@@ -139,6 +139,7 @@ impl Inputs for Fixture<'_> {
                 ))
             }
             "control_subprocess" => Err(CliError::raised("SUBPROCESSERROR", "control failed")),
+            "denied_doc" => Ok((403, self.doc.clone())),
             "denied" => Err(CliError::raised("PERMISSIONERROR", "no access")),
             "missing" => Err(CliError::raised("FILENOTFOUNDERROR", "absent")),
             "refused" => Err(CliError::raised("CONNECTIONREFUSEDERROR", "refused")),

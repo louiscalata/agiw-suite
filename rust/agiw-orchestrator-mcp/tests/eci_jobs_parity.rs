@@ -497,7 +497,12 @@ fn lane() -> Value {
 fn registry_and_admission() {
     let (mut rng, n) = corpus();
     let mut cases = vec![];
+    let mut guarded = lane();
+    let mut address = json::PyStr::from("http://127.0.0.1:8081/");
+    address.push_codepoint(0xd800);
+    guarded.set("base", s(address));
     for (lanes, gate) in [
+        (Array(vec![guarded]), Bool(true)),
         (Array(vec![lane()]), Null),
         (Null, Bool(true)),
         (Null, Null),

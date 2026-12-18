@@ -2,8 +2,10 @@ pub mod cli_support;
 
 use agiw_orchestrator_mcp::doctor::{self, BindOption, Options, Row};
 use agiw_orchestrator_mcp::json::Value;
+use agiw_orchestrator_mcp::python_str::fsdecode;
 use cli_support::{fuzz, Oracle};
 use std::fs::{self, Permissions};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 
@@ -59,12 +61,20 @@ fn diagnostics() {
     ];
     let states = ["free", "in use", "unknown", "other"];
     let os_types = ["darwin", "win32", "linux"];
-    for i in 0..count + folders.len() * os_types.len() {
+    let n = count + folders.len() * os_types.len();
+    for i in 0..=n {
         let folder = oracle.home.join(if i < folders.len() * os_types.len() {
             folders[i / os_types.len()]
         } else {
             *rng.choice(&folders)
         });
+        let folder = if i == n {
+            oracle
+                .home
+                .join(std::ffi::OsStr::from_bytes(b"folder-\xff"))
+        } else {
+            folder
+        };
         let os = *rng.choice(&os_types);
         let os = if i < folders.len() * os_types.len() {
             os_types[i % os_types.len()]
@@ -104,7 +114,7 @@ fn diagnostics() {
             }
         };
         let request = Value::Array(vec![
-            Value::string(folder.to_str().expect("path")),
+            Value::string(fsdecode(folder.as_os_str())),
             Value::string(kind),
             Value::string(os),
             Value::Array(

@@ -25,7 +25,7 @@ impl Fixture<'_> {
             return Err(Failure {
                 transport: *get(self.case, "transport") == Bool(true),
                 code: attr("code"),
-                job_id: attr("job"),
+                job_id: get(self.case, "job").as_pystr().cloned(),
             });
         }
         Ok(get(self.case, stage).clone())
@@ -291,6 +291,20 @@ fn windows_probe_parity() {
     ] {
         compare(&mut oracle, case(s(answer)));
     }
+    let mut pending = case(Null);
+    pending.set("fail", Array(vec![s("request")]));
+    pending.set(
+        "pending",
+        Value::object(vec![(
+            "id",
+            s([0xd800]
+                .into_iter()
+                .collect::<agiw_orchestrator_mcp::json::PyStr>()),
+        )]),
+    );
+    compare(&mut oracle, pending.clone());
+    pending.set("job", get(get(&pending, "pending"), "id").clone());
+    compare(&mut oracle, pending);
     for code in probe::CODES {
         let mut value = case(Null);
         value.set("fail", Array(vec![s("request")]));

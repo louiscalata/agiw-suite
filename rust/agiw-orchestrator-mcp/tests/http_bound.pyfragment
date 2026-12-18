@@ -1,0 +1,16 @@
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+from agiw import orchestrator_mcp as module
+
+bind = module.make_http_server
+def bound(*args, **kwargs):
+    try:
+        server = bind(*args, **kwargs)
+    except OSError as error:
+        print(f"bind failed: {error.strerror}", file=sys.stderr, flush=True)
+        raise
+    print(server.server_address[1], file=sys.stderr, flush=True)
+    return server
+
+module.make_http_server = bound
+raise SystemExit(module.main())

@@ -214,7 +214,7 @@ fn byte_home_keeps_state_under_original_path() {
         home.command("python3")
             .env("HOME", &dir)
             .args([
-                "-I",
+                "-IB",
                 "-c",
                 r#"
 import sys
@@ -279,7 +279,7 @@ fn hook_pipe(ignore: bool) {
         let mut command = home.command("python3");
         command
             .args([
-                "-I",
+                "-IB",
                 "-c",
                 r#"
 import os, signal, sys
@@ -316,7 +316,7 @@ fn tty_width_matches_python() {
     let run = |python, width, columns: Option<&str>, args: &[&str]| {
         let mut cmd = home.command("python3");
         cmd.args([
-            "-I",
+            "-IB",
             "-c",
             r#"
 import errno, os, select, subprocess, sys, termios, time, tty

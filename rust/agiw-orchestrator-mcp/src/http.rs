@@ -21,7 +21,7 @@ pub const THREAD_STACK: usize = 64 * 1024 * 1024;
 pub struct Settings {
     pub orchestrator: Orchestrator,
     pub token: String,
-    pub allow_origins: Vec<String>,
+    pub allow_origins: Vec<json::PyStr>,
 }
 
 pub(crate) struct Request {
@@ -422,15 +422,15 @@ mod tests {
             orchestrator: Orchestrator::new(
                 crate::checkout::fixture::root(),
                 Config {
-                    root: "/nonexistent/agiw-root".to_string(),
+                    root: "/nonexistent/agiw-root".into(),
                     free_pool_call: None,
                     fleet_configs: Vec::new(),
-                    gh: "gh".to_string(),
+                    gh: "gh".into(),
                     repos: Vec::new(),
                 },
             ),
             token: "secret-token".to_string(),
-            allow_origins: vec!["https://chatgpt.com".to_string()],
+            allow_origins: vec!["https://chatgpt.com".into()],
         };
         std::thread::spawn(move || serve_forever(listener, settings));
         address

@@ -154,7 +154,7 @@ impl Cases {
         lanes: &[Value],
         table: &Value,
         result: Outcome<Value>,
-        mut calls: Vec<String>,
+        mut calls: Vec<json::PyStr>,
     ) {
         let case = Array(vec![
             s(kind),
@@ -496,44 +496,54 @@ impl Cases {
     // inference_collect.py: def _request(fetch, url)
     fn probe(&mut self, kind: &str, args: Vec<Value>, lanes: &[Value], table: &Value) {
         let calls = Mutex::new(vec![]);
-        let fetch = |url: &str| {
-            calls.lock().expect("calls").push(url.to_string());
+        let fetch = |url: &json::PyStr| {
+            calls.lock().expect("calls").push(url.clone());
             let path = url
                 .split_once("://")
                 .expect("URL")
                 .1
-                .split_once('/')
-                .map_or(String::new(), |(_, p)| format!("/{p}"));
+                .split_once("/")
+                .map_or_else(json::PyStr::new, |(_, p)| json::PyStr::from("/") + &p);
             match get(table, &path) {
                 Text(reason) if reason == "PermissionError" => Err(ProbeError {
                     code: "PERMISSIONERROR",
                     message: "hidden".into(),
                 }),
-                Text(reason) => Err(ProbeError::new(reason.as_str().unwrap())),
+                Text(reason) => Err(ProbeError::new(reason)),
                 Array(reply) => Ok((reply[0].clone(), reply[1].clone(), reply[2].clone())),
                 _ => Err(ProbeError::new("refused")),
             }
         };
-        let timed = |url: &str, seconds: f64| {
+        let timed = |url: &json::PyStr, seconds: f64| {
             assert!(seconds > 0.0 && seconds <= 0.4);
             fetch(url)
         };
         let rates = ic::RateMemory::new();
         let a = &args;
         let result = match kind {
-            "_request" => ic::request(&fetch, text(&a[0])).map(|response| match response {
-                Ok((status, body, elapsed)) => {
-                    Array(vec![Null, Array(vec![status, body, elapsed])])
-                }
-                Err(reason) => Array(vec![Value::string(reason), Null]),
-            }),
-            "_read_llama" => {
-                ic::read_llama(&a[0], text(&a[1]), &fetch, &rates, 1000.0, &a[3], &a[1])
+            "_request" => {
+                ic::request(&fetch, a[0].as_pystr().unwrap()).map(|response| match response {
+                    Ok((status, body, elapsed)) => {
+                        Array(vec![Null, Array(vec![status, body, elapsed])])
+                    }
+                    Err(reason) => Array(vec![Value::string(reason), Null]),
+                })
             }
-            "_read_router" => ic::read_router(&a[0], text(&a[1]), &fetch, &a[2], &a[1]),
+            "_read_llama" => ic::read_llama(
+                &a[0],
+                a[1].as_pystr().unwrap(),
+                &fetch,
+                &rates,
+                1000.0,
+                &a[3],
+                &a[1],
+            ),
+            "_read_router" => {
+                ic::read_router(&a[0], a[1].as_pystr().unwrap(), &fetch, &a[2], &a[1])
+            }
             "_read_pc" => ic::read_pc(&a[0], lanes, &fetch, &rates, 1000.0, &a[2], a[3].truthy()),
             "_read_lmstudio" => ic::read_lmstudio(&fetch, &a[0]),
-            "_read_veritas" => ic::read_veritas(&fetch, &a[0], text(&a[1])),
+            "_read_veritas" => ic::read_veritas(&fetch, &a[0], a[1].as_pystr().unwrap()),
             "collect_map" | "attach" => {
                 let remote = Registry(&a[5]);
                 let mut collector = ic::Collector::new(&fetch);
@@ -813,7 +823,34 @@ fn readers() {
             &table,
         );
     }
-    cases.check(12 * (count + 11));
+    for target in [
+        Value::object(vec![("id", s(json::PyStr::from_iter([0xd800; 14])))]),
+        parse(r#"{"id":"pc:test","base":"http://127.0.0.1:19194","service":"x\ud800"}"#),
+        parse(r#"{"id":"pc:test","base":"http://127.0.0.1:19194/\udcff"}"#),
+        parse(r#"{"id":"pc:router","base":"http://127.0.0.1:19194/\ud800"}"#),
+    ] {
+        cases.probe(
+            "_read_pc",
+            vec![target, Float(1000.0), observed.clone(), Bool(false)],
+            &specs,
+            &parse("{}"),
+        );
+    }
+    for url in [
+        r#""\ud800""#,
+        r#""http://127.0.0.1:1\ud800""#,
+        r#""http://127.0.0.1:19196/\udcff""#,
+        r#""http://[\ud800]""#,
+        r#""http://a\ud800／""#,
+    ] {
+        cases.probe(
+            "_read_veritas",
+            vec![observed.clone(), parse(url)],
+            &specs,
+            &parse("{}"),
+        );
+    }
+    cases.check(12 * (count + 11) + 9);
 }
 
 #[test]
@@ -879,7 +916,34 @@ fn collection_and_attachment() {
         cases.probe("collect_map", args.clone(), lanes, &table);
         cases.probe("attach", args, lanes, &table);
     }
-    cases.check(3 * (count + 24));
+    cases.probe(
+        "collect_map",
+        vec![
+            s("mac"),
+            parse(r#"{"now":1000,"veritas_url":"\ud800"}"#),
+            Bool(false),
+            Null,
+            Null,
+            Array(vec![]),
+        ],
+        &specs,
+        &parse("{}"),
+    );
+    cases.probe(
+        "collect_map",
+        vec![
+            s("mac"),
+            parse(r#"{"now":1000,"veritas_url":"http://127.0.0.1:19196/\udcff"}"#),
+            Bool(false),
+            Null,
+            Null,
+            Array(vec![]),
+        ],
+        &specs,
+        &parse("{}"),
+    );
+    cases.probe("attach",vec![s("linux"),parse(r#"{"now":1000}"#),Bool(false),parse("{}"),parse(r#"{"schema":"agiw.inference-map.v1","observedAt":"1970-01-01\ud80000:15:01.25Z","nodes":[],"edges":[]}"#),Array(vec![])],&specs,&parse("{}"));
+    cases.check(3 * (count + 24) + 3);
 }
 
 #[test]

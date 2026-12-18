@@ -7,7 +7,7 @@ use crate::inference_stats::{
 };
 use crate::json::{self, PyStr, Value};
 use crate::machine_state::{finite_number, observed_timestamp, utc_iso, utc_parts};
-use crate::mem_guard_common::{number, py_str};
+use crate::mem_guard_common::{number, py_unicode};
 use crate::py_int::PyInt;
 use crate::python_str::{float_from_str, isspace, repr};
 use std::collections::HashMap;
@@ -33,8 +33,9 @@ impl From<StatsError> for ProbeError {
         let message = match error {
             StatsError::ValueError(s)
             | StatsError::TypeError(s)
-            | StatsError::AttributeError(s) => s,
-            StatsError::KeyError(key) => repr(key),
+            | StatsError::AttributeError(s) => s.into(),
+            StatsError::KeyError(key) => repr(key).into(),
+            StatsError::UnexpectedKeyword(msg) => msg,
             StatsError::OverflowError => "int too large to convert to float".into(),
         };
         Self { code, message }
@@ -117,7 +118,7 @@ pub fn collector_diagnostic(
 
 #[derive(Default)]
 pub struct RateMemory {
-    previous: Mutex<HashMap<String, Value>>,
+    previous: Mutex<HashMap<PyStr, Value>>,
 }
 
 impl RateMemory {
@@ -127,7 +128,7 @@ impl RateMemory {
     }
 
     // inference_collect.py: def update(self, key, counters, now)
-    pub fn update(&self, key: &str, counters: &Value, now: f64) -> (Value, Value) {
+    pub fn update(&self, key: impl Into<PyStr>, counters: &Value, now: f64) -> (Value, Value) {
         let mut sample = counters.clone();
         if !sample.contains_key("at") {
             sample.set("at", Float(now));
@@ -136,7 +137,7 @@ impl RateMemory {
             .previous
             .lock()
             .expect("rates")
-            .insert(key.to_string(), sample);
+            .insert(key.into(), sample);
         let Some(previous) = previous else {
             return (Null, Null);
         };
@@ -213,16 +214,17 @@ pub fn iso(when: &Value) -> Outcome<Value> {
                 format!("[Errno {errno}] {}", agiw_posix_sys::strerror(errno))
             }
             _ => panic!("unexpected timestamp refusal"),
-        },
+        }
+        .into(),
     })
 }
 
 pub type Reply = (Value, Value, Value);
-pub type Fetch<'a> = dyn Fn(&str) -> Outcome<Reply> + Sync + 'a;
-pub type TimedFetch<'a> = dyn Fn(&str, f64) -> Outcome<Reply> + Sync + 'a;
+pub type Fetch<'a, S = str> = dyn Fn(&S) -> Outcome<Reply> + Sync + 'a;
+pub type TimedFetch<'a, S = str> = dyn Fn(&S, f64) -> Outcome<Reply> + Sync + 'a;
 
 // inference_collect.py: def _request(fetch, url)
-pub fn request(fetch: &Fetch<'_>, url: &str) -> Outcome<Result<Reply, String>> {
+pub fn request(fetch: &Fetch<'_, PyStr>, url: &PyStr) -> Outcome<Result<Reply, PyStr>> {
     match fetch(url) {
         Ok(reply @ (Integer(_), Text(_), _)) => Ok(Ok(reply)),
         Ok(_) => Ok(Err("unavailable".into())),
@@ -275,7 +277,9 @@ fn decoded(input: &(impl json::text::Text + ?Sized)) -> Outcome<Value> {
         Err("JSONDECODEERROR") => Ok(Null),
         Err(code @ ("VALUEERROR" | "RECURSIONERROR")) => Err(ProbeError {
             code,
-            message: json::loads_with_message(input).expect_err("decode failed"),
+            message: json::loads_with_message(input)
+                .expect_err("decode failed")
+                .into(),
         }),
         Err(_) => panic!("unexpected JSON refusal"),
     }
@@ -479,8 +483,9 @@ pub fn transport_failure(
     spec: &Value,
     endpoint: &Value,
     observed: &Value,
-    reason: &str,
+    reason: impl Into<PyStr>,
 ) -> Outcome<Value> {
+    let reason = reason.into();
     blank(
         spec,
         observed,
@@ -501,8 +506,8 @@ pub fn direct_targets(lanes: &[Value]) -> Outcome<Vec<Value>> {
         .iter()
         .map(|lane| {
             let id = required(lane, "id")?;
-            let service = format!("127.0.0.1:{}", py_str(Some(required(lane, "port")?)));
-            let base = format!("http://{service}");
+            let service = PyStr::from("127.0.0.1:") + &py_unicode(Some(required(lane, "port")?));
+            let base = PyStr::from("http://") + &service;
             Ok(Value::object(vec![
                 ("id", id.clone()),
                 ("service", Value::string(service)),
@@ -529,8 +534,8 @@ fn success(status: &Value) -> bool {
 // inference_collect.py: def _read_llama(spec, base, fetch, rates, now, observed, endpoint)
 pub fn read_llama(
     spec: &Value,
-    base: &str,
-    fetch: &Fetch<'_>,
+    base: &PyStr,
+    fetch: &Fetch<'_, PyStr>,
     rates: &RateMemory,
     now: f64,
     observed: &Value,
@@ -544,9 +549,9 @@ pub fn read_llama(
         blank(&local, observed, endpoint, health, reason, extra)
     };
     for path in ["/metrics", "/slots", "/props"] {
-        match request(fetch, &format!("{base}{path}"))? {
+        match request(fetch, &(base.clone() + path))? {
             Err(reason)
-                if matches!(reason.as_str(), "refused" | "timeout")
+                if matches!(reason.as_str(), Some("refused" | "timeout"))
                     && metrics == Null
                     && slots == Null
                     && props == Null =>
@@ -567,7 +572,7 @@ pub fn read_llama(
         }
     }
     if metrics == Null && slots == Null && props == Null {
-        return match request(fetch, &format!("{base}/health"))? {
+        return match request(fetch, &(base.clone() + "/health"))? {
             Err(reason) => transport_failure(spec, endpoint, observed, &reason),
             Ok((status, _, elapsed)) if success(&status) => node(
                 "ok",
@@ -593,7 +598,7 @@ pub fn read_llama(
                 .filter_map(|key| metrics.get(key).map(|v| (key, v.clone())))
                 .collect(),
         );
-        rates.update(&py_str(spec.get("id")), &counters, now)
+        rates.update(py_unicode(spec.get("id")), &counters, now)
     };
     let context = slots
         .get("limit")
@@ -628,14 +633,14 @@ pub fn read_llama(
 // inference_collect.py: def _read_router(spec, base, fetch, observed, endpoint)
 pub fn read_router(
     spec: &Value,
-    base: &str,
-    fetch: &Fetch<'_>,
+    base: &PyStr,
+    fetch: &Fetch<'_, PyStr>,
     observed: &Value,
     endpoint: &Value,
 ) -> Outcome<Value> {
     let mut local = spec.clone();
     local.set("machine", Value::string("pc"));
-    let (status, body, elapsed) = match request(fetch, &format!("{base}/v1/models"))? {
+    let (status, body, elapsed) = match request(fetch, &(base.clone() + "/v1/models"))? {
         Err(reason) => return transport_failure(&local, endpoint, observed, &reason),
         Ok(result) => result,
     };
@@ -664,7 +669,7 @@ pub fn read_router(
 pub fn read_pc(
     target: &Value,
     lanes: &[Value],
-    fetch: &Fetch<'_>,
+    fetch: &Fetch<'_, PyStr>,
     rates: &RateMemory,
     now: f64,
     observed: &Value,
@@ -681,7 +686,7 @@ pub fn read_pc(
             (
                 "id",
                 if id.truthy() {
-                    Value::string(py_str(Some(id)))
+                    Value::string(py_unicode(Some(id)))
                 } else {
                     Value::string("pc:unknown")
                 },
@@ -713,7 +718,7 @@ pub fn read_pc(
             vec![],
         );
     }
-    let base = text(endpoint).ok_or_else(|| {
+    let base = endpoint.as_pystr().ok_or_else(|| {
         StatsError::TypeError(format!(
             "unsupported operand type(s) for +: '{}' and 'str'",
             type_name(endpoint)
@@ -724,14 +729,14 @@ pub fn read_pc(
     }
     let mut node = read_llama(spec, base, fetch, rates, now, observed, endpoint)?;
     if let Some(service) = target.get("service").filter(|v| v.truthy()) {
-        let name = text(service).ok_or_else(|| {
+        let name = service.as_pystr().ok_or_else(|| {
             StatsError::TypeError(format!(
                 "can only concatenate str (not \"{}\") to str",
                 type_name(service)
             ))
         })?;
-        let upstream = format!("http://{name}");
-        if base != upstream {
+        let upstream = PyStr::from("http://") + name;
+        if base != &upstream {
             node.set("upstream", Value::string(upstream));
         }
     }
@@ -756,21 +761,26 @@ fn mac_spec(role: &str) -> Value {
 }
 
 // inference_collect.py: def _read_lmstudio(fetch, observed)
-pub fn read_lmstudio(fetch: &Fetch<'_>, observed: &Value) -> Outcome<Value> {
+pub fn read_lmstudio(fetch: &Fetch<'_, PyStr>, observed: &Value) -> Outcome<Value> {
     let spec = mac_spec("lmstudio");
     let endpoint = Value::string(STUDIO);
     let node =
         |health: &str, reason, extra| blank(&spec, observed, &endpoint, health, reason, extra);
-    let failure = |reason: &str| transport_failure(&spec, &endpoint, observed, reason);
-    let (loaded, latency) = match request(fetch, &format!("http://{STUDIO}/api/v0/models"))? {
-        Err(reason) if matches!(reason.as_str(), "refused" | "timeout") => return failure(&reason),
+    let failure = |reason: &PyStr| transport_failure(&spec, &endpoint, observed, reason);
+    let (loaded, latency) = match request(
+        fetch,
+        &PyStr::from(format!("http://{STUDIO}/api/v0/models")),
+    )? {
+        Err(reason) if matches!(reason.as_str(), Some("refused" | "timeout")) => {
+            return failure(&reason)
+        }
         Ok((status, Text(body), elapsed)) if status == Value::integer(200) => {
             (lmstudio_loaded(&body)?, ms(&elapsed))
         }
         _ => (Null, Null),
     };
     let Array(rows) = loaded else {
-        return match request(fetch, &format!("http://{STUDIO}/v1/models"))? {
+        return match request(fetch, &PyStr::from(format!("http://{STUDIO}/v1/models")))? {
             Err(reason) => failure(&reason),
             Ok((status, _, elapsed)) if status == Value::integer(200) => node(
                 "not_measured",
@@ -794,7 +804,7 @@ pub fn read_lmstudio(fetch: &Fetch<'_>, observed: &Value) -> Outcome<Value> {
 }
 
 // inference_collect.py: def _read_veritas(fetch, observed, url)
-pub fn read_veritas(fetch: &Fetch<'_>, observed: &Value, url: &str) -> Outcome<Value> {
+pub fn read_veritas(fetch: &Fetch<'_, PyStr>, observed: &Value, url: &PyStr) -> Outcome<Value> {
     let spec = mac_spec("veritas");
     let absent = |reason: &str| {
         blank(
@@ -809,7 +819,7 @@ pub fn read_veritas(fetch: &Fetch<'_>, observed: &Value, url: &str) -> Outcome<V
     if url.is_empty() {
         return absent("not_configured");
     }
-    let Some((port, _)) = transport::loopback_port(url, false)? else {
+    let Some(port) = transport::veritas_port(url)? else {
         return absent("url_not_loopback");
     };
     let endpoint = Value::string(format!("127.0.0.1:{port}"));
@@ -1165,8 +1175,8 @@ pub(crate) fn project_snapshot(snapshot: &mut Value, nodes: &[Value]) -> Outcome
 }
 
 pub enum Requests<'a> {
-    Callback(&'a Fetch<'a>),
-    Timed(&'a TimedFetch<'a>),
+    Callback(&'a Fetch<'a, PyStr>),
+    Timed(&'a TimedFetch<'a, PyStr>),
 }
 
 pub struct Collector<'a> {
@@ -1179,7 +1189,7 @@ pub struct Collector<'a> {
 
 impl<'a> Collector<'a> {
     // inference_collect.py: def collect_map(host, *, fetch=None, rates=None, now=None, **kwargs)
-    pub fn new(fetch: &'a Fetch<'a>) -> Self {
+    pub fn new(fetch: &'a Fetch<'a, PyStr>) -> Self {
         Self {
             requests: Requests::Callback(fetch),
             rates: None,
@@ -1197,7 +1207,7 @@ pub fn collect_map(host: &str, options: &Value, collector: &Collector<'_>) -> Ou
     }
     let start = Instant::now();
     let requests = &collector.requests;
-    let fetch = |url: &str| match requests {
+    let fetch = |url: &PyStr| match requests {
         Requests::Callback(fetch) => fetch(url),
         Requests::Timed(fetch) => {
             let remaining = 0.8 - start.elapsed().as_secs_f64();
@@ -1242,11 +1252,15 @@ pub fn collect_map(host: &str, options: &Value, collector: &Collector<'_>) -> Ou
     let unconfigured = text(field(tunnel, "reason")) == Some("host_unconfigured");
     let studio = field(options, "lmstudio");
     let veritas = if mac && *field(options, "veritas_url") == Null {
-        std::env::var("VERITAS_REVIEWER_URL").unwrap_or_default()
-    } else {
-        text(field(options, "veritas_url"))
+        std::env::var_os("VERITAS_REVIEWER_URL")
+            .as_deref()
+            .map(crate::python_str::fsdecode)
             .unwrap_or_default()
-            .to_owned()
+    } else {
+        field(options, "veritas_url")
+            .as_pystr()
+            .cloned()
+            .unwrap_or_default()
     };
     let mut mac_reads = [None, None];
     let mut pc_reads = vec![None; targets.len()];
@@ -1353,8 +1367,10 @@ pub fn attach(
                     ("edges", Array(vec![])),
                 ])
             };
-            let last = text(field(&document, "observedAt"))
-                .and_then(observed_timestamp)
+            let last = field(&document, "observedAt")
+                .as_pystr()
+                .and_then(PyStr::isoformat_text)
+                .and_then(|s| observed_timestamp(&s))
                 .map_or(Null, Float);
             let now = field(options, "now");
             let diagnostic = collector_diagnostic(

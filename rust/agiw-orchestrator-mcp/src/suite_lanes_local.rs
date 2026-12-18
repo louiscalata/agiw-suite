@@ -291,7 +291,7 @@ pub type Reply = Result<(Value, u16), ProbeError>;
 fn refusal(code: &'static str, message: &str) -> ProbeError {
     ProbeError {
         code,
-        message: message.to_owned(),
+        message: message.into(),
     }
 }
 
@@ -410,10 +410,10 @@ fn socket_error(error: io::Error) -> ProbeError {
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
 fn read_error(error: ProbeError) -> ProbeError {
     match error.message.as_str() {
-        "oversize" => refusal("VALUEERROR", "response_too_large"),
-        "timeout" => refusal("TIMEOUTERROR", "timed out"),
-        "incomplete_body" => refusal("INCOMPLETEREAD", "IncompleteRead(0 bytes read)"),
-        "unavailable" => refusal("OSERROR", "http_error"),
+        Some("oversize") => refusal("VALUEERROR", "response_too_large"),
+        Some("timeout") => refusal("TIMEOUTERROR", "timed out"),
+        Some("incomplete_body") => refusal("INCOMPLETEREAD", "IncompleteRead(0 bytes read)"),
+        Some("unavailable") => refusal("OSERROR", "http_error"),
         _ => error,
     }
 }
@@ -597,22 +597,23 @@ fn unavailable(error: &ProbeError) -> bool {
     )
 }
 
-pub type Fetch = dyn Fn(&str) -> Reply + Send + Sync;
+pub type Fetch = dyn Fn(&PyStr) -> Reply + Send + Sync;
 
 // suite_lanes_local.py: def _llama(lane_id, base, now, model)
 pub fn llama(
     id: &str,
-    base: &str,
+    base: impl Into<PyStr>,
     now: &str,
     model: Option<&str>,
     fetch: &Fetch,
 ) -> Result<Value, ProbeError> {
+    let base = base.into();
     let mut metrics = empty_metrics();
     let mut probe = || -> Result<Value, ProbeError> {
-        fetch(&format!("{base}/health"))?;
-        let (props, _) = fetch(&format!("{base}/props"))?;
-        let (slots, status) = fetch(&format!("{base}/slots"))?;
-        let (raw, metrics_code) = match fetch(&format!("{base}/metrics")) {
+        fetch(&(base.clone() + "/health"))?;
+        let (props, _) = fetch(&(base.clone() + "/props"))?;
+        let (slots, status) = fetch(&(base.clone() + "/slots"))?;
+        let (raw, metrics_code) = match fetch(&(base.clone() + "/metrics")) {
             Ok(reply) => reply,
             Err(e) if unavailable(&e) => (Value::Null, 0),
             Err(e) => return Err(e),
@@ -683,10 +684,11 @@ pub fn llama(
 }
 
 // suite_lanes_local.py: def _ollama(base, now)
-pub fn ollama(base: &str, now: &str, fetch: &Fetch) -> Result<Value, ProbeError> {
+pub fn ollama(base: impl Into<PyStr>, now: &str, fetch: &Fetch) -> Result<Value, ProbeError> {
+    let base = base.into();
     let id = "mini-ollama";
-    let reply = fetch(&format!("{base}/api/ps"))
-        .and_then(|(payload, _)| fetch(&format!("{base}/api/version")).map(|_| payload));
+    let reply = fetch(&(base.clone() + "/api/ps"))
+        .and_then(|(payload, _)| fetch(&(base.clone() + "/api/version")).map(|_| payload));
     let payload = match reply {
         Ok(value) => value,
         Err(e) if unavailable(&e) => return Ok(lane(id, now, "unknown", FAILED, None, None)),
@@ -742,10 +744,8 @@ pub fn collect_local_lanes_with(
     fetch: Arc<Fetch>,
 ) -> Result<Vec<Value>, ProbeError> {
     let base = |item: &Local| match config.get("local_urls").and_then(|row| row.get(item.id)) {
-        Some(Value::String(url)) => json::text::utf8_with_message(url)
-            .map(str::to_owned)
-            .map_err(|(code, message)| refusal(code, &message)),
-        None => Ok(item.base.to_string()),
+        Some(Value::String(url)) => Ok(url.clone()),
+        None => Ok(PyStr::from(item.base)),
         Some(value) => {
             let class = crate::inference_stats::type_name(value);
             let message = if class == "list" {
@@ -774,7 +774,7 @@ pub fn collect_local_lanes_with(
             let _ = send.send(row);
         });
     }
-    let router = fetch(&format!("{}/stats", base(&LANES[3])?));
+    let router = fetch(&(base(&LANES[3])? + "/stats"));
     if let Err(e) = &router {
         if !unavailable(e) {
             return Err(e.clone());
@@ -832,5 +832,13 @@ pub fn collect_local_lanes_with(
 
 // suite_lanes_local.py: def collect_local_lanes(now, config)
 pub fn collect_local_lanes(now: &str, config: &Value) -> Result<Vec<Value>, ProbeError> {
-    collect_local_lanes_with(now, config, Arc::new(|url| get(url, TIMEOUT)))
+    collect_local_lanes_with(
+        now,
+        config,
+        Arc::new(|url| {
+            let url = json::text::utf8_with_message(url)
+                .map_err(|(code, message)| refusal(code, &message))?;
+            get(url, TIMEOUT)
+        }),
+    )
 }

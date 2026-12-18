@@ -108,6 +108,11 @@ pub(super) fn cases(rng: &mut XorShift64Star, count: usize) -> Vec<Value> {
         route(&mut out, value.clone());
         out.extend([name(value.clone()), journal(value.clone()), pair(value)]);
     }
+    out.push(name(json(r#""eMBeddIng\ud800""#)));
+    route(
+        &mut out,
+        replace(&quiet, "pipeline.status", json(r#""x\ud800""#)),
+    );
     for text in ["EMBEd", "not-embedding", "emb ed", "éEmBeD🙂", "EMBＥD"] {
         out.push(name(Value::string(text)));
     }

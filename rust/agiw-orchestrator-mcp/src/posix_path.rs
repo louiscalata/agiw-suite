@@ -88,22 +88,40 @@ pub fn try_expanduser_with(
     home: Option<&str>,
     passwd_home: impl FnOnce(Option<&str>) -> Option<std::ffi::OsString>,
 ) -> Result<PyStr, &'static str> {
-    let Some(rest) = text.strip_prefix('~') else {
-        return Ok(text.into());
-    };
-    let (user, suffix) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    if user.contains('\0') {
+    expand_with(&text.into(), home.map(PyStr::from).as_ref(), passwd_home)
+}
+
+// CPython 3.13, Lib/posixpath.py: def expanduser(path)
+pub fn try_expanduser_text(text: &PyStr, home: Option<&PyStr>) -> Result<PyStr, &'static str> {
+    expand_with(text, home, agiw_posix_sys::passwd_home)
+}
+
+// CPython 3.13, Lib/posixpath.py: def expanduser(path)
+fn expand_with(
+    text: &PyStr,
+    home: Option<&PyStr>,
+    passwd_home: impl FnOnce(Option<&str>) -> Option<std::ffi::OsString>,
+) -> Result<PyStr, &'static str> {
+    if !text.starts_with("~") {
+        return Ok(text.clone());
+    }
+    let slash = text
+        .codepoints()
+        .position(|c| c == 47)
+        .unwrap_or(text.len());
+    let user = text.slice(1, slash);
+    if user.contains("\0") {
         return Err("embedded null byte");
     }
-    let directory = match (user, home) {
-        ("", Some(home)) => home.into(),
-        _ => {
-            let name = (!user.is_empty()).then_some(user);
-            let Some(directory) = passwd_home(name) else {
-                return Ok(text.into());
+    let directory = match (user.as_str(), home) {
+        (Some(""), Some(home)) => home.clone(),
+        (Some(name), _) => {
+            let Some(directory) = passwd_home((!name.is_empty()).then_some(name)) else {
+                return Ok(text.clone());
             };
             crate::python_str::fsdecode(&directory)
         }
+        (None, _) => return Ok(text.clone()),
     };
     let end = directory.len()
         - directory
@@ -112,7 +130,7 @@ pub fn try_expanduser_with(
             .take_while(|&c| c == u32::from('/'))
             .count();
     let mut expanded = directory.slice(0, end);
-    expanded.push_str(suffix);
+    expanded.append(&text.slice(slash, text.len()));
     if expanded.is_empty() {
         expanded.push('/');
     }
@@ -129,6 +147,20 @@ pub fn posix_join(directory: &str, name: &str) -> String {
     } else {
         format!("{directory}/{name}")
     }
+}
+
+// CPython 3.13, Lib/posixpath.py: def abspath(path)
+pub fn absolute_path(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).expect("os.getcwd");
+    let mut normalized = PathBuf::new();
+    for part in absolute.components() {
+        if part == std::path::Component::ParentDir {
+            normalized.pop();
+        } else {
+            normalized.push(part);
+        }
+    }
+    normalized
 }
 
 // CPython 3.13, Lib/posixpath.py: def abspath(path)

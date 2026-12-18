@@ -345,12 +345,15 @@ fn event_time(record: &Value) -> Option<f64> {
         || !matches!(text(record.get("event")?)?, "start" | "terminal")
         || !subagent_id(text(record.get("ownerSessionId")?)?)
         || !subagent_id(text(record.get("agentId")?)?)
-        || json::text::codepoints(text(record.get("agentType")?)?).count() > 80
+        || record.get("agentType")?.as_pystr()?.len() > 80
     {
         return None;
     }
-    iso_timestamp(text(record.get("observedAt")?)?, true)
-        .filter(|t| (946684800.0..=4102444800.0).contains(t))
+    iso_timestamp(
+        &record.get("observedAt")?.as_pystr()?.isoformat_text()?,
+        true,
+    )
+    .filter(|t| (946684800.0..=4102444800.0).contains(t))
 }
 
 // client_models.py: def collect_claude_subagents(now: float, *, feed_path: Path | None = None, owner_session_id: str | None = None, source_complete: bool = False) -> dict[str, Any]

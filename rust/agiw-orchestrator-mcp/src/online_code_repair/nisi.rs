@@ -422,8 +422,12 @@ pub fn resident_pair(listing: &Value) -> Result<ResidentPair<'_>> {
 pub fn lms_ps_listing() -> Result<Value> {
     lms_ps_listing_with(
         || {
-            crate::model_control::find_lms(&home())
-                .map_err(|e| Error::new("CONTROLERROR", e.message))
+            crate::model_control::find_lms(&home()).map_err(|e| {
+                Error::new(
+                    "CONTROLERROR",
+                    e.message.into_string().expect("fixed CLI error"),
+                )
+            })
         },
         bounded_command,
     )

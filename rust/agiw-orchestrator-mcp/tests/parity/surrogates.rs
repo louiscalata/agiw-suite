@@ -426,3 +426,81 @@ fn mixed_codepoints_match_python() {
         assert_eq!(python, rust, "case {i}, seed {seed}");
     }
 }
+
+#[test]
+// CPython 3.13, Lib/collections/__init__.py: def __setitem__(self, key, value)
+fn key_identity_by_codepoint() {
+    use std::collections::{BTreeSet, HashMap, HashSet};
+    python_version::require_python();
+    let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x5eed, |v| v.parse().unwrap());
+    let count = std::env::var("AGIW_FUZZ_CASES").map_or(100, |v| v.parse().unwrap());
+    let mut rng = XorShift64Star::new(seed);
+    let mut input = String::new();
+    let mut expected = String::new();
+    let codes = |key: &json::PyStr| {
+        Value::Array(key.codepoints().map(|c| Value::integer(c.into())).collect())
+    };
+    for i in 0..=count {
+        let h = if i == 0 {
+            0xd800
+        } else {
+            0xd800 + rng.below(1024) as u32
+        };
+        let l = if i == 0 {
+            0xdc00
+        } else {
+            0xdc00 + rng.below(1024) as u32
+        };
+        let scalar = 0x10000 + ((h - 0xd800) << 10) + l - 0xdc00;
+        let keys = [
+            vec![h],
+            format!("\\u{h:04x}").chars().map(u32::from).collect(),
+            vec![h, l],
+            vec![scalar],
+            vec![0xfffd],
+            vec![0xd7ff],
+            vec![0xe000],
+        ]
+        .map(|v| v.into_iter().collect::<json::PyStr>());
+        writeln!(
+            input,
+            "{}",
+            json::dumps(
+                &Value::Array(keys.iter().map(codes).collect()),
+                json::DUMPS_COMPACT
+            )
+        )
+        .unwrap();
+        let unique = keys.iter().collect::<HashSet<_>>();
+        let sorted = keys.iter().collect::<BTreeSet<_>>();
+        let mut table = keys.iter().cloned().zip(0..).collect::<HashMap<_, i128>>();
+        assert_eq!(table.insert(keys[0].clone(), 99), Some(0));
+        let row = Value::Array(vec![
+            Value::integer(unique.len() as i128),
+            Value::integer(table.len() as i128),
+            Value::Array(sorted.into_iter().map(codes).collect()),
+            Value::Array(
+                keys.iter()
+                    .map(|k| Value::integer(table[&(k.slice(0, 1) + &k.slice(1, k.len()))]))
+                    .collect(),
+            ),
+            Value::Array(
+                keys.iter()
+                    .flat_map(|a| {
+                        keys.iter().map(move |b| {
+                            Value::Array(vec![Value::Bool(a == b), Value::Bool(a < b)])
+                        })
+                    })
+                    .collect(),
+            ),
+        ]);
+        writeln!(expected, "{}", json::dumps(&row, json::DUMPS_COMPACT)).unwrap();
+    }
+    let actual = super::oracle_batch::run(
+        std::process::Command::new(super::oracle_batch::python())
+            .env_clear()
+            .args(["-IB", "-c", include_str!("../json_keys.pyfragment")]),
+        &input,
+    );
+    assert_eq!(actual, expected, "seed {seed}");
+}

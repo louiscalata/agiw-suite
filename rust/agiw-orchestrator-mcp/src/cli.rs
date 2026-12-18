@@ -11,12 +11,13 @@ use crate::json::{self, PyStr, Value};
 use crate::mem_guard_common::{number, py_str, py_unicode};
 use crate::posix_path::pure_text;
 use crate::py_int::PyInt;
-use crate::python_str::{fsdecode, fsencode_with_message, isspace, strip};
-use crate::redact::{redact, show_path};
+use crate::python_str::{fs_text, fsdecode, fsencode_with_message, isspace, strip};
+use crate::redact::{redact_text, show_path, show_path_in};
 use crate::service::{os_error_class, ServiceError, ServiceIo, ServiceManager};
 use crate::state_lock::{self, StateLock};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 pub const EXIT_FAILED: i32 = 1;
@@ -32,7 +33,7 @@ pub const WINDOWS_SOURCE: &str = r"on Windows, pass --status-file with the Windo
 #[derive(Debug, PartialEq, Eq)]
 pub struct CliError {
     pub code: &'static str,
-    pub message: String,
+    pub message: PyStr,
     pub exit: i32,
     pub reason: Option<&'static str>,
     pub may_have_applied: bool,
@@ -54,7 +55,7 @@ fn class(code: &str) -> &'static str {
 
 impl CliError {
     // agiw/cli.py: def __init__(self, message, code=EXIT_FAILED)
-    pub fn new(message: impl Into<String>, exit: i32) -> Self {
+    pub fn new(message: impl Into<PyStr>, exit: i32) -> Self {
         Self {
             code: "CLIERROR",
             message: message.into(),
@@ -65,7 +66,7 @@ impl CliError {
     }
 
     // agiw/cli.py: def control(state_dir, port, method, path, body=None)
-    pub fn raised(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn raised(code: &'static str, message: impl Into<PyStr>) -> Self {
         Self {
             code,
             ..Self::new(message, EXIT_FAILED)
@@ -186,7 +187,7 @@ pub trait Inputs: ServiceIo {
 pub struct Output {
     pub code: i32,
     pub stdout: PyStr,
-    pub stderr: String,
+    pub stderr: PyStr,
 }
 
 pub trait Printer {
@@ -194,12 +195,7 @@ pub trait Printer {
     fn message(&mut self, message: &str);
 
     // agiw/cli.py: def _table(rows)
-    fn unicode_line(&mut self, line: &PyStr) -> Result<()> {
-        self.line(
-            json::text::utf8_with_message(line)
-                .map_err(|(code, message)| CliError::raised(code, message))?,
-        )
-    }
+    fn unicode_line(&mut self, line: &PyStr) -> Result<()>;
 
     // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
     fn line(&mut self, line: &str) -> Result<()>;
@@ -245,7 +241,14 @@ impl<W: Write> Printer for W {
 
     // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
     fn line(&mut self, line: &str) -> Result<()> {
-        self.write_all(line.as_bytes())
+        self.unicode_line(&line.into())
+    }
+
+    // agiw/cli.py: def _table(rows)
+    fn unicode_line(&mut self, line: &PyStr) -> Result<()> {
+        let bytes = fsencode_with_message(line)
+            .map_err(|(code, message)| CliError::raised(code, message))?;
+        self.write_all(bytes.as_bytes())
             .and_then(|_| self.write_all(b"\n"))
             .and_then(|_| self.flush())
             .map_err(|e| {
@@ -367,8 +370,8 @@ pub fn control(
     if status != 200 {
         return Err(CliError::new(
             doc.get("error").filter(|v| v.truthy()).map_or_else(
-                || format!("the peer link answered {status}"),
-                |v| py_str(Some(v)),
+                || format!("the peer link answered {status}").into(),
+                |v| py_unicode(Some(v)),
             ),
             EXIT_FAILED,
         ));
@@ -729,7 +732,7 @@ pub fn cmd_status(
         ]);
     }
     for line in table(&rows) {
-        out.unicode_line(&line.map_utf8(|s| redact(s, None)))?;
+        out.unicode_line(&crate::redact::redact_text(&line, None))?;
     }
     if !items(&snapshot.expect("readable snapshot"), "peers")
         .iter()
@@ -776,7 +779,7 @@ pub fn cmd_doctor(
         return Err(e);
     }
     for line in lines {
-        out.line(&line)?;
+        out.unicode_line(&line)?;
     }
     Ok(code)
 }
@@ -860,10 +863,7 @@ pub fn cmd_service(
         Some("uninstall") => manager.uninstall(io)?,
         Some("status") => {
             let mut state = manager.status(io)?;
-            let path = show_path(
-                Path::new(&py_str(state.get("definition"))),
-                manager.home.to_str(),
-            );
+            let path = show_path_in(&manager.definition_path(), &manager.home);
             if args.flag("json") {
                 state.set("definition", Value::string(path));
                 out.json(&state)?;
@@ -879,29 +879,31 @@ pub fn cmd_service(
                 Some(Value::Bool(false)) => "no",
                 _ => "unknown",
             };
-            vec![
-                format!("service ({}): {installed}, definition {path}", manager.kind),
-                format!(
-                    "loaded: {}, running: {}",
-                    answer("loaded"),
-                    answer("running")
-                ),
-            ]
+            let heading = PyStr::from(format!(
+                "service ({}): {installed}, definition ",
+                manager.kind
+            )) + &path;
+            out.unicode_line(&redact_text(&heading, manager.home.to_str()))?;
+            vec![format!(
+                "loaded: {}, running: {}",
+                answer("loaded"),
+                answer("running")
+            )]
         }
         _ => unreachable!("service action"),
     };
     let home = manager.home.to_str();
     for step in steps {
-        out.line(&redact(&show_paths_in(&step, home), home))?;
+        out.unicode_line(&redact_text(&show_paths_in(&step, home), home))?;
     }
     Ok(0)
 }
 
 // agiw/cli.py: def _show_paths_in(step, home=None)
-pub fn show_paths_in(step: &str, home: Option<&str>) -> String {
+pub fn show_paths_in(step: &str, home: Option<&str>) -> PyStr {
     for prefix in ["wrote ", "removed "] {
         if let Some(path) = step.strip_prefix(prefix) {
-            return format!("{prefix}{}", show_path(Path::new(path), home));
+            return PyStr::from(prefix) + &show_path(Path::new(path), home);
         }
     }
     step.into()
@@ -952,8 +954,14 @@ fn dispatch(
 pub fn main(argv: &[String], ctx: &Context<'_>, io: &mut impl Inputs) -> Output {
     let mut output = Output::default();
     let mut stderr = Vec::new();
-    output.code = run(argv, ctx, io, &mut output, &mut stderr);
-    output.stderr = String::from_utf8(stderr).expect("UTF-8 stderr");
+    let (code, message) = run(argv, ctx, io, &mut output, &mut stderr);
+    output.code = code;
+    output.stderr = match message {
+        Some(error) => PyStr::from("agiw: ") + &error + "\n",
+        None => String::from_utf8(stderr)
+            .expect("UTF-8 argparse diagnostics")
+            .into(),
+    };
     output
 }
 
@@ -980,7 +988,7 @@ fn uncaught(error: CliError) -> ! {
         | "TIMEOUTEXPIRED" => class(error.code),
         code => code,
     };
-    panic!("{name}: {}", error.message)
+    panic!("{name}: {}", fs_text(&error.message, None))
 }
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
@@ -989,9 +997,13 @@ pub(crate) fn main_with_writers(
     ctx: &Context<'_>,
     io: &mut impl Inputs,
     mut out: impl Write,
-    err: impl Write,
+    mut err: impl Write,
 ) -> i32 {
-    run(argv, ctx, io, &mut out, err)
+    let (code, message) = run(argv, ctx, io, &mut out, &mut err);
+    if let Some(error) = message {
+        writeln!(err, "agiw: {}", fs_text(&error, None)).expect("stderr");
+    }
+    code
 }
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
@@ -1001,7 +1013,7 @@ fn run(
     io: &mut impl Inputs,
     out: &mut impl Printer,
     mut err: impl Write,
-) -> i32 {
+) -> (i32, Option<PyStr>) {
     let args = match build_parser().parse_args(argv, ctx.columns) {
         Parsed::Exit {
             code,
@@ -1018,24 +1030,23 @@ fn run(
             } else {
                 print_message(&mut err, &stderr);
             }
-            return code.into();
+            return (code.into(), None);
         }
         Parsed::Namespace(values) => Args::new(values, ctx),
     };
     match dispatch(&args, ctx, out, io) {
-        Ok(code) => code,
-        Err(e) if e.code == "KEYBOARDINTERRUPT" => 130,
+        Ok(code) => (code, None),
+        Err(e) if e.code == "KEYBOARDINTERRUPT" => (130, None),
         Err(e) => {
             let (message, exit) = match e.code {
                 "CLIERROR" | "CONTROLUNREACHABLE" => (e.message, e.exit),
                 "SERVICEERROR" => (e.message, EXIT_FAILED),
                 code => match os_error_class(code) {
-                    Some(name) => (format!("{name}: {}", e.message), EXIT_FAILED),
+                    Some(name) => (PyStr::from(name) + ": " + &e.message, EXIT_FAILED),
                     None => uncaught(e),
                 },
             };
-            writeln!(err, "agiw: {}", redact(&message, None)).expect("stderr");
-            exit
+            (exit, Some(redact_text(&message, None)))
         }
     }
 }

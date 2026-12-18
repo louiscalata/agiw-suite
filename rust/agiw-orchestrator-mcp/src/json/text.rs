@@ -168,7 +168,64 @@ impl PyStr {
 
     // CPython 3.13, Objects/unicodeobject.c: unicode_lower_impl(self)
     pub fn to_lowercase(&self) -> Self {
-        self.map_utf8(str::to_lowercase)
+        self.map_utf8(|text| {
+            let mut result = String::with_capacity(text.len());
+            let mut start = 0;
+            for (i, c) in text.char_indices() {
+                if !c.is_ascii()
+                    && !crate::python_str::isprintable(c)
+                    && (c.is_uppercase() || c.is_lowercase())
+                {
+                    result.push_str(&text[start..i].to_lowercase());
+                    result.push(c);
+                    start = i + c.len_utf8();
+                }
+            }
+            result.push_str(&text[start..].to_lowercase());
+            result
+        })
+    }
+
+    // CPython 3.13, Lib/urllib/parse.py: def urlsplit(url, scheme='', allow_fragments=True)
+    pub fn split_once(&self, separator: &str) -> Option<(Self, Self)> {
+        self.partition_once(separator, false)
+    }
+
+    // inference_stats.py: def edges_for(nodes)
+    pub fn rsplit_once(&self, separator: &str) -> Option<(Self, Self)> {
+        self.partition_once(separator, true)
+    }
+
+    // inference_stats.py: def edges_for(nodes)
+    fn partition_once(&self, separator: &str, reverse: bool) -> Option<(Self, Self)> {
+        match &self.0 {
+            Storage::Utf8(s) => {
+                let (left, right) = if reverse {
+                    s.rsplit_once(separator)
+                } else {
+                    s.split_once(separator)
+                }?;
+                Some((left.into(), right.into()))
+            }
+            Storage::Points(p) => {
+                let needle: Vec<_> = separator.chars().map(u32::from).collect();
+                let index = if needle.is_empty() {
+                    if reverse {
+                        p.len()
+                    } else {
+                        0
+                    }
+                } else if reverse {
+                    p.windows(needle.len()).rposition(|w| w == needle)?
+                } else {
+                    p.windows(needle.len()).position(|w| w == needle)?
+                };
+                Some((
+                    self.slice(0, index),
+                    self.slice(index + needle.len(), p.len()),
+                ))
+            }
+        }
     }
 
     // CPython 3.13, Objects/unicodeobject.c: unicode_split_impl(self, sep, maxsplit)

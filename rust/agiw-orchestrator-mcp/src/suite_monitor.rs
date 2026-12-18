@@ -4,8 +4,8 @@ pub use cli::{main, main_with, Runtime};
 use crate::eci_fast_check::values::{array, get, int, num, s};
 use crate::fleet_state::{equal, text};
 use crate::inference_stats::{record, type_name, StatsError};
-use crate::json::{self, Value};
-use crate::mem_guard_common::{number, py_str};
+use crate::json::{self, PyStr, Value};
+use crate::mem_guard_common::{number, py_unicode};
 use crate::py_int::PyInt;
 use crate::python_str::{fsencode_with_message, isspace, repr};
 use crate::remote_machines::wall_time;
@@ -467,7 +467,10 @@ pub fn collect_suite_with(
             "OVERFLOWERROR" => "OverflowError",
             other => other,
         },
-        message: e.message,
+        message: e
+            .message
+            .into_string()
+            .expect("local probe messages are UTF-8"),
     })?;
     let shared = Arc::new(local_config.clone());
     let receivers: Vec<_> = collectors
@@ -700,14 +703,13 @@ pub fn format_retry(rate: &Value, now: f64) -> Outcome<String> {
 }
 
 // suite_monitor.py: def _table(data)
-pub fn table(data: &Value, now: f64) -> Outcome<String> {
-    use std::fmt::Write;
-    let mut out=String::from("TIER  LANE             STATE         MODEL                  TOK/S  SLOTS  RATE LIMIT  REASON\n");
+pub fn table(data: &Value, now: f64) -> Outcome<PyStr> {
+    let mut out=PyStr::from("TIER  LANE             STATE         MODEL                  TOK/S  SLOTS  RATE LIMIT  REASON\n");
     for lane in array(get(data, "lanes")) {
         let metrics = get(lane, "metrics");
         let slots = match (get(metrics, "slots_busy"), get(metrics, "slots_total")) {
             (Null, _) | (_, Null) => "?".into(),
-            (busy, total) => format!("{}/{}", py_str(Some(busy)), py_str(Some(total))),
+            (busy, total) => py_unicode(Some(busy)) + "/" + &py_unicode(Some(total)),
         };
         let mut rate = lane
             .get("rate_limit")
@@ -720,28 +722,31 @@ pub fn table(data: &Value, now: f64) -> Outcome<String> {
         );
         let tok_s = match get(metrics, "tok_s") {
             Null => "?".into(),
-            n => py_str(Some(n)),
+            n => py_unicode(Some(n)),
         };
         let field = |name, default: &str| {
             lane.get(name)
-                .map_or_else(|| default.to_string(), |v| py_str(Some(v)))
+                .map_or_else(|| default.into(), |v| py_unicode(Some(v)))
         };
         let label = |name| {
             lane.get(name)
                 .filter(|v| v.truthy())
-                .map_or_else(|| "?".into(), |v| py_str(Some(v)))
+                .map_or_else(|| "?".into(), |v| py_unicode(Some(v)))
         };
-        writeln!(
-            out,
-            "{:<5} {:<16} {:<13} {:<22} {tok_s:<6} {slots:<6} {:<11} {}",
-            field("tier", "?"),
-            field("id", "?"),
-            field("state", "unknown"),
-            label("model"),
-            format_retry(&rate, now)?,
-            label("reason")
-        )
-        .expect("format table");
+        for (value, width) in [
+            (field("tier", "?"), 5usize),
+            (field("id", "?"), 16),
+            (field("state", "unknown"), 13),
+            (label("model"), 22),
+            (tok_s, 6),
+            (slots, 6),
+            (format_retry(&rate, now)?.into(), 11),
+        ] {
+            out.append(&value);
+            out.push_str(&" ".repeat(width.saturating_sub(value.len()) + 1));
+        }
+        out.append(&label("reason"));
+        out.push('\n');
     }
     Ok(out)
 }

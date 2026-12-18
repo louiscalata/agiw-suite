@@ -1,7 +1,6 @@
 use crate::fleet_state::{equal, text, FleetError};
 use crate::json::{self, Parsed, Value};
 use crate::mem_guard_common::{finite, number_in};
-use crate::python_str::strip;
 use std::path::Path;
 
 pub const JEV_ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
@@ -83,9 +82,9 @@ pub fn task_state_at(program: &Value, path: &Path) -> Result<Value> {
     };
     let task = manifest
         .get("tasks")
-        .and_then(|tasks| tasks.get(text(program)?))
+        .and_then(|tasks| tasks.get(program.as_pystr()?))
         .ok_or_else(invalid)?;
-    let nonempty = |v: &Value| text(v).is_some_and(|s| !strip(s).is_empty());
+    let nonempty = |v: &Value| v.as_pystr().is_some_and(|s| !s.strip().is_empty());
     if manifest.get("schemaVersion")!=Some(&Value::integer(1)) || !matches!(task,Value::Object(fields) if fields.len()==5)
     || !["taskId","mode","language"].iter().all(|k|task.get(k).is_some_and(nonempty))
     || !["allowedFiles","acceptanceCriteria"].iter().all(|k|matches!(task.get(k),Some(Value::Array(rows)) if !rows.is_empty()&&rows.iter().all(nonempty))){

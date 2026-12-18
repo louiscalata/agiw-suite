@@ -1,7 +1,7 @@
 use crate::eci_fast_check::values::{array, get, num, s, text};
 use crate::inference_collect::{self, loopback_get, Fetch, Outcome, ProbeError, Reply, TimedFetch};
 use crate::inference_stats::{expire_map, machine_node, make_node, record, type_name};
-use crate::json::{self, Value};
+use crate::json::{self, PyStr, Value};
 use crate::machine_state::utc_iso;
 use crate::mem_guard_common::{int_in, number, py_str};
 use crate::python_str::{isprintable, repr};
@@ -143,7 +143,7 @@ impl Location<'_> {
         if matches!(value, Object(_) | Array(_)) {
             return Err(ProbeError {
                 code: "TYPEERROR",
-                message: format!("unhashable type: '{}'", type_name(value)),
+                message: format!("unhashable type: '{}'", type_name(value)).into(),
             });
         }
         if value != &Null
@@ -367,7 +367,9 @@ fn strict_json(raw: &(impl json::text::Text + ?Sized)) -> Outcome<Value> {
         "PARSE_CONSTANT" => value_error("invalid_json_constant"),
         _ => ProbeError {
             code,
-            message: json::loads_with_message(raw).expect_err("invalid JSON"),
+            message: json::loads_with_message(raw)
+                .expect_err("invalid JSON")
+                .into(),
         },
     })
 }
@@ -491,7 +493,10 @@ pub fn load_config_with(
     };
     if let Err(error) = validate_config(&config) {
         return fail(if error.code == "VALUEERROR" {
-            &error.message
+            error
+                .message
+                .as_str()
+                .expect("validation reason is a string literal or repr")
         } else {
             "schema_invalid"
         });
@@ -589,7 +594,7 @@ pub struct Reading {
 
 impl Reading {
     // remote_machines.py: def _probe(target, fetch)
-    fn failed(reason: &str) -> Self {
+    fn failed(reason: impl Into<PyStr>) -> Self {
         Self {
             model: Null,
             latency: Null,

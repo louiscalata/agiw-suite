@@ -1,13 +1,16 @@
 mod python_version;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use agiw_orchestrator_mcp::local_callers::endpoint;
+use agiw_orchestrator_mcp::process::{run_os, Output};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const TOKEN: &str = "parity-token-0123456789";
 
+// agiw/orchestrator_mcp.py: def main(argv=None)
 fn repository_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -15,12 +18,18 @@ fn repository_root() -> PathBuf {
         .expect("repository root")
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("bind")
-        .local_addr()
-        .expect("addr")
-        .port()
+// agiw/orchestrator_mcp.py: def main(argv=None)
+fn rust_server() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator"))
+}
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    // agiw/orchestrator_mcp.py: def main(argv=None)
+    fn drop(&mut self) {
+        drop(std::fs::remove_dir_all(&self.0));
+    }
 }
 
 struct Server {
@@ -29,50 +38,145 @@ struct Server {
 }
 
 impl Drop for Server {
-    // Rust std, process.rs: pub fn kill(&mut self) -> io::Result<()>
+    // agiw/orchestrator_mcp.py: def main(argv=None)
     fn drop(&mut self) {
         drop(self.child.kill());
         drop(self.child.wait());
     }
 }
 
-fn start(mut command: Command, scratch: &PathBuf) -> Server {
-    let port = free_port();
+// agiw/orchestrator_mcp.py: def main(argv=None)
+fn server_args(scratch: &Path) -> [std::ffi::OsString; 12] {
+    [
+        "--port".into(),
+        "0".into(),
+        "--token-file".into(),
+        scratch.join("token").into_os_string(),
+        "--root".into(),
+        scratch.join("root").into_os_string(),
+        "--gh".into(),
+        scratch.join("absent").into_os_string(),
+        "--repo".into(),
+        "o/r".into(),
+        "--free-pool-call".into(),
+        scratch.join("absent").into_os_string(),
+    ]
+}
+
+// agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
+fn rust_port(child: &mut Child, scratch: &Path) -> u16 {
+    let pid = child.id().to_string();
+    let argv = [
+        "/usr/sbin/lsof".into(),
+        "-nP".into(),
+        "-a".into(),
+        "-p".into(),
+        pid.clone().into(),
+        "-i4TCP".into(),
+        "-sTCP:LISTEN".into(),
+        "-Fpn".into(),
+    ];
+    let env = [
+        ("HOME".into(), scratch.into()),
+        ("TMPDIR".into(), scratch.into()),
+    ];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "server exited during startup"
+        );
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "server startup timed out");
+        match run_os(&argv, Some(scratch), &env, remaining) {
+            Output::Exited {
+                code: Some(0),
+                stdout,
+                ..
+            } => {
+                let mut lines = stdout.lines();
+                assert_eq!(
+                    lines.next().and_then(|line| line.strip_prefix('p')),
+                    Some(pid.as_str())
+                );
+                let (host, port) = lines
+                    .find_map(|line| endpoint(line.strip_prefix('n')?))
+                    .expect("child listener");
+                assert_eq!(host, "127.0.0.1");
+                return port;
+            }
+            Output::Exited {
+                code: Some(1),
+                stdout,
+                stderr,
+            } if stdout.is_empty() && stderr.is_empty() => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => panic!("lsof failed for server {pid}: {other:?}"),
+        }
+    }
+}
+
+// agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
+fn python_port(ready: std::process::ChildStderr) -> u16 {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(ready);
+        let mut line = String::new();
+        let result = reader.read_line(&mut line).map(|_| line);
+        drop(sender.send(result));
+        drop(std::io::copy(&mut reader, &mut std::io::sink()));
+    });
+    let reply = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("server startup timed out")
+        .expect("startup pipe");
+    reply
+        .trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("server did not bind: {reply}"))
+}
+
+// agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
+fn start(mut command: Command, scratch: &Path) -> Server {
+    let rust = command.get_program() == env!("CARGO_BIN_EXE_agiw-orchestrator");
     let token_file = scratch.join("token");
     std::fs::write(&token_file, format!("{TOKEN}\n")).expect("token");
     std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     command
-        .args([
-            "--port",
-            &port.to_string(),
-            "--token-file",
-            token_file.to_str().expect("UTF-8"),
-        ])
-        .args([
-            "--root",
-            scratch.join("root").to_str().expect("UTF-8"),
-            "--gh",
-            "/nonexistent/gh",
-            "--repo",
-            "o/r",
-        ])
+        .args(server_args(scratch))
+        .current_dir(scratch)
         .env_clear()
-        .env("PATH", std::env::var("PATH").expect("PATH"))
+        .env("PATH", scratch)
         .env("HOME", scratch)
+        .env("TMPDIR", scratch)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let child = command.spawn().expect("spawn server");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(Instant::now() < deadline, "server did not listen");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    Server { child, port }
+        .stderr(if rust { Stdio::null() } else { Stdio::piped() });
+    let mut server = Server {
+        child: command.spawn().expect("spawn server"),
+        port: 0,
+    };
+    server.port = if rust {
+        rust_port(&mut server.child, scratch)
+    } else {
+        python_port(server.child.stderr.take().unwrap())
+    };
+    assert!(
+        server.child.try_wait().unwrap().is_none(),
+        "server exited during startup"
+    );
+    assert_ne!(server.port, 0);
+    server
 }
 
-fn exchange(port: u16, raw: &[u8]) -> (u16, String, String) {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+// agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
+fn exchange(server: &mut Server, raw: &[u8]) -> (u16, String, String) {
+    assert!(server.child.try_wait().unwrap().is_none(), "server exited");
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     stream.write_all(raw).expect("send");
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).expect("read");
@@ -96,6 +200,7 @@ fn exchange(port: u16, raw: &[u8]) -> (u16, String, String) {
     (status, content_type, body.to_string())
 }
 
+// agiw/orchestrator_mcp.py: def do_POST(self)
 fn post(body: &[u8], headers: &str) -> Vec<u8> {
     let mut raw = format!(
         "POST /mcp HTTP/1.1\r\nContent-Length: {}\r\n{headers}\r\n",
@@ -107,16 +212,17 @@ fn post(body: &[u8], headers: &str) -> Vec<u8> {
 }
 
 #[test]
+// agiw/orchestrator_mcp.py: def main(argv=None)
 fn rust_http_matches_python_http() {
     python_version::require_python();
-    let scratch = std::env::temp_dir().join(format!("agiw-http-parity-{}", std::process::id()));
-    drop(std::fs::remove_dir_all(&scratch));
+    let root = Scratch(agiw_orchestrator_mcp::urandom::mkdtemp("agiw-http-parity-"));
+    let scratch = root.0.clone();
     let python_scratch = scratch.join("python");
     let rust_scratch = scratch.join("rust");
     std::fs::create_dir_all(&python_scratch).expect("scratch");
     std::fs::create_dir_all(&rust_scratch).expect("scratch");
-    let mut python_command = Command::new("python3");
-    let bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); from agiw.orchestrator_mcp import main; raise SystemExit(main())";
+    let mut python_command = Command::new(python_version::python());
+    let bootstrap = include_str!("http_bound.pyfragment");
     python_command.args([
         "-I",
         "-B",
@@ -124,11 +230,8 @@ fn rust_http_matches_python_http() {
         bootstrap,
         repository_root().to_str().expect("UTF-8"),
     ]);
-    let python = start(python_command, &python_scratch);
-    let rust = start(
-        Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator")),
-        &rust_scratch,
-    );
+    let mut python = start(python_command, &python_scratch);
+    let mut rust = start(rust_server(), &rust_scratch);
     let auth = format!("Authorization: Bearer {TOKEN}\r\n");
     let ping = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
     let call = b"{\"jsonrpc\":\"2.0\",\"id\":\"c\",\"method\":\"tools/call\",\"params\":{\"name\":\"task_result\",\"arguments\":{}}}";
@@ -195,8 +298,8 @@ fn rust_http_matches_python_http() {
         b"GET /nothing\r\n".to_vec(),
     ];
     for raw in &requests {
-        let (p_status, p_type, p_body) = exchange(python.port, raw);
-        let (r_status, _, r_body) = exchange(rust.port, raw);
+        let (p_status, p_type, p_body) = exchange(&mut python, raw);
+        let (r_status, _, r_body) = exchange(&mut rust, raw);
         let shown = String::from_utf8_lossy(raw);
         assert_eq!(p_status, r_status, "status for {shown:?}");
         if !p_type.starts_with("text/html") {
@@ -209,10 +312,13 @@ fn rust_http_matches_python_http() {
 }
 
 #[test]
+// agiw/orchestrator_mcp.py: def main(argv=None)
 fn rust_token_file_refusals_match_python() {
     python_version::require_python();
-    let scratch = std::env::temp_dir().join(format!("agiw-token-parity-{}", std::process::id()));
-    drop(std::fs::remove_dir_all(&scratch));
+    let root = Scratch(agiw_orchestrator_mcp::urandom::mkdtemp(
+        "agiw-token-parity-",
+    ));
+    let scratch = root.0.clone();
     std::fs::create_dir_all(scratch.join("directory")).expect("scratch");
     let cases: [(&[u8], u32); 8] = [
         (b"\xff", 0o600),
@@ -231,12 +337,12 @@ fn rust_token_file_refusals_match_python() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(*mode)).expect("chmod");
         paths.push(path);
     }
-    let bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); from agiw.orchestrator_mcp import main; raise SystemExit(main())";
+    let bootstrap = include_str!("http_bound.pyfragment");
     for path in &paths {
         let mut answers = Vec::new();
         for python in [true, false] {
             let mut command = if python {
-                let mut command = Command::new("python3");
+                let mut command = Command::new(python_version::python());
                 command.args([
                     "-I",
                     "-B",
@@ -246,13 +352,14 @@ fn rust_token_file_refusals_match_python() {
                 ]);
                 command
             } else {
-                Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator"))
+                rust_server()
             };
             let output = command
                 .args(["--port", "1", "--token-file", path.to_str().expect("UTF-8")])
                 .env_clear()
-                .env("PATH", std::env::var("PATH").expect("PATH"))
+                .env("PATH", &scratch)
                 .env("HOME", &scratch)
+                .env("TMPDIR", &scratch)
                 .stdin(Stdio::null())
                 .output()
                 .expect("run server");
@@ -268,16 +375,19 @@ fn rust_token_file_refusals_match_python() {
 }
 
 #[test]
+// agiw/orchestrator_mcp.py: def main(argv=None)
 fn rust_sigint_exit_matches_python() {
     python_version::require_python();
-    let scratch = std::env::temp_dir().join(format!("agiw-sigint-parity-{}", std::process::id()));
-    drop(std::fs::remove_dir_all(&scratch));
+    let root = Scratch(agiw_orchestrator_mcp::urandom::mkdtemp(
+        "agiw-sigint-parity-",
+    ));
+    let scratch = root.0.clone();
     let python_scratch = scratch.join("python");
     let rust_scratch = scratch.join("rust");
     std::fs::create_dir_all(&python_scratch).expect("scratch");
     std::fs::create_dir_all(&rust_scratch).expect("scratch");
-    let mut python_command = Command::new("python3");
-    let bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); from agiw.orchestrator_mcp import main; raise SystemExit(main())";
+    let mut python_command = Command::new(python_version::python());
+    let bootstrap = include_str!("http_bound.pyfragment");
     python_command.args([
         "-I",
         "-B",
@@ -288,12 +398,9 @@ fn rust_sigint_exit_matches_python() {
     let mut codes = Vec::new();
     for mut server in [
         start(python_command, &python_scratch),
-        start(
-            Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator")),
-            &rust_scratch,
-        ),
+        start(rust_server(), &rust_scratch),
     ] {
-        let (status, _, _) = exchange(server.port, b"GET /healthz HTTP/1.1\r\n\r\n");
+        let (status, _, _) = exchange(&mut server, b"GET /healthz HTTP/1.1\r\n\r\n");
         assert_eq!(status, 200);
         let pid = i32::try_from(server.child.id()).expect("pid");
         agiw_posix_sys::kill(pid, agiw_posix_sys::SIGINT).expect("SIGINT");

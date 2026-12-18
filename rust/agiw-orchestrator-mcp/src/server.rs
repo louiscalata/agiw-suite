@@ -1,9 +1,9 @@
 use crate::eci_fast_check::values::{get, num, s};
 use crate::fleet_state::text;
-use crate::json::Value;
+use crate::json::{PyStr, Value};
 use crate::machine_state::{finite_number, platform_name, CLOCK_SKEW_SECONDS, FRESH_SECONDS};
 use crate::mem_guard::{list, unknown_block};
-use crate::mem_guard_common::{number, py_str};
+use crate::mem_guard_common::{number, py_unicode};
 use crate::telemetry_records::finite;
 use std::collections::HashSet;
 use Value::{Array, Bool, Float, Null, Object};
@@ -223,7 +223,7 @@ pub fn host_liveness(machines: &[Value]) -> Value {
     for machine in machines {
         let (Some(platform), Some(host)) = (
             platform_name(get(machine, "platform")),
-            string(machine, "host"),
+            get(machine, "host").as_pystr(),
         ) else {
             continue;
         };
@@ -234,7 +234,7 @@ pub fn host_liveness(machines: &[Value]) -> Value {
             .unwrap()
             .1;
         entry.set("freshForSeconds", Float(limit));
-        table.set(format!("{platform}:{host}"), entry.clone());
+        table.set(PyStr::from(platform) + ":" + host, entry.clone());
         table.set(
             host,
             if seen.insert(host) {
@@ -249,7 +249,7 @@ pub fn host_liveness(machines: &[Value]) -> Value {
         );
     }
     for machine in machines {
-        let Some(host) = string(machine, "host") else {
+        let Some(host) = get(machine, "host").as_pystr() else {
             continue;
         };
         if string(machine, "observationSource") != Some("registry") {
@@ -267,7 +267,7 @@ pub fn host_liveness(machines: &[Value]) -> Value {
             ],
         );
         table.set(host, entry.clone());
-        table.set(format!("remote:{host}"), entry.clone());
+        table.set(PyStr::from("remote:") + host, entry.clone());
         if string(machine, "replaces") == Some("legacy-pc") {
             table.set("windows", entry.clone());
             table.set("pc", entry);
@@ -281,13 +281,9 @@ pub fn row_is_live(row: &Value, liveness: &Value) -> bool {
     let entry = if get(row, "platform").truthy() {
         get(
             liveness,
-            &format!(
-                "{}:{}",
-                py_str(row.get("platform")),
-                py_str(row.get("host"))
-            ),
+            &(py_unicode(row.get("platform")) + ":" + &py_unicode(row.get("host"))),
         )
-    } else if let Some(host) = string(row, "host") {
+    } else if let Some(host) = get(row, "host").as_pystr() {
         get(liveness, host)
     } else {
         return false;
@@ -317,8 +313,8 @@ pub fn activity_is_known(rows: &[Value], source_status: &Value, liveness: Option
         .all(|row| match get(row, "loaded") {
             Bool(false) => true,
             Bool(true) => {
-                let source_known = match string(row, "host") {
-                    Some("mac") => string(row, "source") == Some("lms-ps"),
+                let source_known = match get(row, "host").as_pystr() {
+                    Some(host) if host == "mac" => string(row, "source") == Some("lms-ps"),
                     Some(host) => string(get(liveness, host), "state") == Some("up"),
                     None => false,
                 };
@@ -382,7 +378,7 @@ fn withdraw_model(row: &mut Value) {
 pub fn enforce_snapshot_evidence(data: &Value, now: f64) -> Value {
     let mut sources = Object(vec![]);
     for row in list(data, "sources") {
-        if let Some(id) = string(row, "id") {
+        if let Some(id) = get(row, "id").as_pystr() {
             sources.set(id, row.clone());
         }
     }

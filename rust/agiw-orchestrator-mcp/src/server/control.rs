@@ -4,7 +4,6 @@ use crate::inference_collect::{self, Outcome};
 use crate::mem_guard::source;
 use crate::model_control::{ControlError, GuardExit};
 use crate::python_casefold::casefold;
-use crate::python_str::strip;
 use crate::telemetry_live::{observe_retry, private_dir, safe_file};
 use agiw_posix_sys::{getuid, O_NOFOLLOW, O_NONBLOCK};
 use std::fs::OpenOptions;
@@ -48,15 +47,16 @@ pub fn memory_route_context(data: &Value) -> (Option<Value>, bool) {
         .unwrap_or(&Null);
     let live = string(nisi, "state") == Some("in-use")
         || string(get(data, "pipeline"), "status") == Some("running");
-    let (Some(author), Some(reviewer)) =
-        (string(nisi, "authorModel"), string(nisi, "reviewerModel"))
-    else {
+    let (Some(author), Some(reviewer)) = (
+        get(nisi, "authorModel").as_pystr(),
+        get(nisi, "reviewerModel").as_pystr(),
+    ) else {
         return (None, live);
     };
     if string(nisi, "state") != Some("ready")
-        || strip(author).is_empty()
-        || strip(reviewer).is_empty()
-        || casefold(author) == casefold(reviewer)
+        || author.strip().is_empty()
+        || reviewer.strip().is_empty()
+        || author.map_utf8(casefold) == reviewer.map_utf8(casefold)
     {
         return (None, live);
     }
@@ -67,14 +67,18 @@ pub fn memory_route_context(data: &Value) -> (Option<Value>, bool) {
         note_suppressed("memory_route_context.pair", "AttributeError");
         return (None, live);
     }
-    let mut pair = Value::object(vec![(author, s("author")), (reviewer, s("reviewer"))]);
+    let mut pair = Object(vec![
+        (author.clone(), s("author")),
+        (reviewer.clone(), s("reviewer")),
+    ]);
     for (key, role) in [(author, "author"), (reviewer, "reviewer")] {
         let aliases: Vec<_> = rows
             .iter()
             .filter(|r| {
-                !get(r, "representedByInstances").truthy() && string(r, "modelKey") == Some(key)
+                !get(r, "representedByInstances").truthy()
+                    && get(r, "modelKey").as_pystr() == Some(key)
             })
-            .filter_map(|r| string(r, "id"))
+            .filter_map(|r| get(r, "id").as_pystr())
             .collect();
         if !aliases.is_empty() {
             let Object(fields) = &mut pair else {
@@ -113,7 +117,7 @@ pub fn memory_sample(
     }
     let mut states = Object(vec![]);
     for row in list(data, "sources") {
-        let Some(id) = string(row, "id") else {
+        let Some(id) = get(row, "id").as_pystr() else {
             return fallback();
         };
         states.set(id, get(row, "state").clone());
@@ -242,7 +246,10 @@ pub fn router_unload_guard(
         })
         .unwrap_or_else(|| Some("fresh router read failed".into()));
     if let Some(reason) = problem {
-        return Err(refuse(&format!("Router is not quiet ({reason})")));
+        return Err(ControlError::new(
+            409,
+            PyStr::from("Router is not quiet (") + &reason + "); auto-unload stopped.",
+        ));
     }
     Ok(Box::new(move || {
         drop(lock);
@@ -271,14 +278,14 @@ pub fn verified_direct_lmstudio_port(snapshot: &Value) -> Option<u16> {
 }
 
 // server.py: def _verified_direct_lmstudio_listener(snapshot)
-pub fn verified_direct_lmstudio_listener(snapshot: &Value) -> Option<(Value, String)> {
+pub fn verified_direct_lmstudio_listener(snapshot: &Value) -> Option<(Value, PyStr)> {
     verified_direct_lmstudio_port(snapshot)?;
     let source = list(snapshot, "sources")
         .iter()
         .find(|row| string(row, "id") == Some("lmstudio-api"))?;
     let owner = get(source, "verifiedListener");
     let pid = get(owner, "pid");
-    let executable = string(owner, "executable")?;
+    let executable = get(owner, "executable").as_pystr()?;
     if string(owner, "kind") != Some("lmstudio")
         || !matches!(pid,Value::Integer(n) if n!="0"&&!n.starts_with('-'))
         || executable.is_empty()

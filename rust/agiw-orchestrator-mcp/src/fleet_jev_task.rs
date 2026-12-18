@@ -1,15 +1,17 @@
 use crate::fleet_state::{text, FleetError};
-use crate::json::Value;
-use crate::python_str::strip;
+use crate::json::{PyStr, Value};
+use crate::python_str::{fs_text, fsdecode, fsencode, fsencode_with_message};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 // fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
 pub fn resolve_jev_task_bin(
-    configured: Option<&str>,
+    configured: Option<&PyStr>,
     env: &Value,
-) -> Result<Option<String>, FleetError> {
-    resolve_jev_task_bin_with(configured, env, |path| Path::new(path).is_file())
+) -> Result<Option<PyStr>, FleetError> {
+    resolve_jev_task_bin_with(configured, env, |path| {
+        fsencode(path).is_ok_and(|raw| Path::new(&raw).is_file())
+    })
 }
 
 // fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
@@ -19,32 +21,41 @@ pub fn keyword(value: &str) -> String {
 
 // fleet_jev_task.py: def resolve_jev_task_bin(configured=None, env=None)
 pub fn resolve_jev_task_bin_with(
-    configured: Option<&str>,
+    configured: Option<&PyStr>,
     env: &Value,
-    is_file: impl FnOnce(&str) -> bool,
-) -> Result<Option<String>, FleetError> {
-    let Some(value) = configured.or_else(|| env.get("AGIW_JEV_TASK").and_then(text)) else {
+    is_file: impl FnOnce(&PyStr) -> bool,
+) -> Result<Option<PyStr>, FleetError> {
+    let Some(value) = configured.or_else(|| env.get("AGIW_JEV_TASK").and_then(Value::as_pystr))
+    else {
         return Ok(None);
     };
-    let value = strip(value);
-    Ok(match keyword(value).as_str() {
-        "" | "off" | "0" | "false" => None,
-        "auto" => crate::free_pool_lane::which("jev-task", std::env::var("PATH").ok().as_deref()),
+    let value = value.strip();
+    Ok(match value.to_lowercase().as_str() {
+        Some("" | "off" | "0" | "false") => None,
+        Some("auto") => {
+            let path = std::env::var_os("PATH")
+                .as_deref()
+                .map(fsdecode)
+                .unwrap_or_else(|| free_pool_lane::CS_PATH.into());
+            free_pool_lane::which_text("jev-task", &path)
+        }
         _ => {
-            let path =
-                crate::posix_path::try_expanduser(value, std::env::var("HOME").ok().as_deref())
-                    .map_err(|message| FleetError {
-                        code: "VALUEERROR",
-                        message: message.into(),
-                    })?;
+            let path = crate::posix_path::try_expanduser_text(
+                &value,
+                std::env::var_os("HOME").as_deref().map(fsdecode).as_ref(),
+            )
+            .map_err(|message| FleetError {
+                code: "VALUEERROR",
+                message: message.into(),
+            })?;
             is_file(&path).then_some(path)
         }
     })
 }
 
 use crate::json::{self, Parsed};
-use crate::python_str::{decimal_value, float_from_str, is_word, isspace, lstrip, splitlines};
-use crate::{free_pool_lane, process::Outcome, urandom};
+use crate::python_str::{decimal_value, float_from_str, is_word, isspace, lstrip};
+use crate::{free_pool_lane, process::SurrogateOutcome as Outcome, urandom};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -55,7 +66,7 @@ const UNAVAILABLE: &str = "JEV_UNAVAILABLE";
 const INVALID: &str = "JEV_INVALID_OUTPUT";
 
 // fleet_jev_task.py: def _unavailable(code="JEV_UNAVAILABLE", stage="no_analyzer")
-pub fn unavailable(code: &str, stage: &str) -> Value {
+pub fn unavailable(code: impl Into<PyStr>, stage: impl Into<PyStr>) -> Value {
     Value::object(vec![
         ("status", Value::string("unavailable")),
         ("stage", Value::string(stage)),
@@ -78,10 +89,10 @@ pub fn timeout_seconds(timeout: &Value, env: &Value) -> f64 {
 }
 
 // fleet_jev_task.py: def _command(bin_path, args)
-pub fn command(bin_path: &str, args: Vec<String>, python: &str) -> Vec<String> {
+pub fn command(bin_path: &PyStr, args: Vec<PyStr>, python: &str) -> Vec<PyStr> {
     let mut cmd = Vec::new();
-    if bin_path.to_ascii_lowercase().ends_with(".py") {
-        cmd.push(python.to_owned())
+    if bin_path.to_lowercase().ends_with(".py") {
+        cmd.push(python.into())
     }
     cmd.push(bin_path.to_owned());
     cmd.extend(args);
@@ -89,17 +100,21 @@ pub fn command(bin_path: &str, args: Vec<String>, python: &str) -> Vec<String> {
 }
 
 // fleet_jev_task.py: def _child_env(workdir=None, name=os.name, environ=os.environ)
-pub fn child_env(workdir: Option<&str>, windows: bool, env: &Value) -> Value {
-    let lookup = |k| env.get(k).and_then(text);
-    let mut out = Value::object(vec![("PATH", Value::string(lookup("PATH").unwrap_or("")))]);
+pub fn child_env(workdir: Option<&PyStr>, windows: bool, env: &Value) -> Value {
+    let lookup = |k| env.get(k).and_then(Value::as_pystr);
+    let mut out = Value::object(vec![(
+        "PATH",
+        Value::string(lookup("PATH").cloned().unwrap_or_default()),
+    )]);
     if windows {
         let root = lookup("SYSTEMROOT")
             .filter(|s| !s.is_empty())
-            .unwrap_or(r"C:\Windows");
-        out.set("SYSTEMROOT", Value::string(root));
+            .cloned()
+            .unwrap_or_else(|| r"C:\Windows".into());
+        out.set("SYSTEMROOT", Value::string(&root));
         out.set(
             "WINDIR",
-            Value::string(lookup("WINDIR").filter(|s| !s.is_empty()).unwrap_or(root)),
+            Value::string(lookup("WINDIR").filter(|s| !s.is_empty()).unwrap_or(&root)),
         );
     }
     let dir = workdir.filter(|v| !v.is_empty());
@@ -145,13 +160,38 @@ impl Drop for Workdir {
 }
 
 pub struct Invocation<'a> {
-    pub argv: Vec<String>,
+    pub argv: Vec<PyStr>,
     pub cwd: &'a Path,
     pub env: Value,
     pub timeout: f64,
 }
+
+impl Invocation<'_> {
+    // fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None)
+    pub fn run(self) -> Outcome {
+        let encode = |s: &PyStr| {
+            fsencode_with_message(s)
+                .unwrap_or_else(|(_, message)| panic!("UnicodeEncodeError: {message}"))
+        };
+        let argv: Vec<_> = self.argv.iter().map(encode).collect();
+        let Value::Object(items) = self.env else {
+            panic!("environment")
+        };
+        let env: Vec<_> = items
+            .iter()
+            .map(|(k, v)| (encode(k), encode(v.as_pystr().expect("environment string"))))
+            .collect();
+        crate::process::run_surrogateescape(
+            &argv,
+            Some(self.cwd),
+            &env,
+            std::time::Duration::from_secs_f64(self.timeout),
+        )
+    }
+}
+
 pub struct Analyzers<'a> {
-    bin: Option<String>,
+    bin: Option<PyStr>,
     seconds: f64,
     pre_id: Option<String>,
     pub python: &'a str,
@@ -162,7 +202,7 @@ pub struct Analyzers<'a> {
 
 // fleet_jev_task.py: def make_analyzers(bin_path, timeout=30)
 pub fn make_analyzers<'a>(
-    bin_path: Option<&str>,
+    bin_path: Option<&PyStr>,
     timeout: &Value,
     python: &'a str,
     env: &'a Value,
@@ -171,8 +211,9 @@ pub fn make_analyzers<'a>(
 ) -> Analyzers<'a> {
     Analyzers {
         bin: bin_path
+            .and_then(|s| fsencode(s).ok())
             .filter(|s| Path::new(s).is_file())
-            .map(crate::posix_path::abspath),
+            .map(|s| fsdecode(crate::posix_path::absolute_path(Path::new(&s)).as_os_str())),
         seconds: timeout_seconds(timeout, env),
         pre_id: None,
         python,
@@ -201,16 +242,15 @@ impl Analyzers<'_> {
             return unavailable(UNAVAILABLE, "no_analyzer");
         };
         let tmp = Workdir(urandom::mkdtemp("agiw-jev-"));
-        let Ok(bytes) = crate::python_str::fsencode(value) else {
-            return unavailable("JEV_ANALYZER_ERROR", phase);
-        };
+        let bytes = fsencode_with_message(value)
+            .unwrap_or_else(|(_, message)| panic!("UnicodeEncodeError: {message}"));
         let path = write_text(&tmp.0, bytes.as_encoded_bytes());
         let mut args = vec![
             phase.into(),
             "--id".into(),
             id.into(),
             "--text".into(),
-            path.display().to_string(),
+            fsdecode(path.as_os_str()),
             "--driver".into(),
             "never".into(),
             "--kind".into(),
@@ -228,7 +268,7 @@ impl Analyzers<'_> {
         }
         let request = Invocation {
             argv: command(bin, args, self.python),
-            env: child_env(tmp.0.to_str(), self.windows, self.env),
+            env: child_env(Some(&fsdecode(tmp.0.as_os_str())), self.windows, self.env),
             cwd: &tmp.0,
             timeout: self.seconds,
         };
@@ -246,17 +286,17 @@ impl Analyzers<'_> {
 }
 
 // fleet_jev_task.py: def _json_object(stdout)
-pub fn json_object(stdout: &str) -> Option<Value> {
-    let s = strip(stdout);
-    let lines = splitlines(s);
+pub fn json_object(stdout: impl Into<PyStr>) -> Option<Value> {
+    let s = stdout.into().strip();
+    let lines = s.splitlines();
     [
         Some(s),
-        lines.last().copied().map(strip),
-        lines.first().copied().map(strip),
+        lines.last().map(PyStr::strip),
+        lines.first().map(PyStr::strip),
     ]
     .into_iter()
     .flatten()
-    .find_map(|v| match json::loads(v, json::LOADS) {
+    .find_map(|v| match json::loads_unicode(&v, json::LOADS) {
         Parsed::Value(obj @ Value::Object(_)) => Some(obj),
         _ => None,
     })
@@ -282,28 +322,41 @@ pub fn ok_value(phase: &str, value: impl Into<json::PyStr>) -> Value {
 }
 
 // fleet_jev_task.py: def _last_line(stdout)
-pub fn last_line(stdout: &str) -> &str {
-    splitlines(stdout.trim_end_matches(isspace))
+pub fn last_line(stdout: impl Into<PyStr>) -> PyStr {
+    stdout
+        .into()
+        .strip()
+        .splitlines()
         .last()
-        .map_or("", |s| strip(s))
+        .map(PyStr::strip)
+        .unwrap_or_default()
 }
 
 // fleet_jev_task.py: def _strip_summary(stdout)
-pub fn strip_summary(stdout: &str) -> String {
-    let mut lines = splitlines(stdout.trim_end_matches(isspace));
+pub fn strip_summary(stdout: impl Into<PyStr>) -> PyStr {
+    let mut lines = stdout.into().strip().splitlines();
     if let Some(last) = lines.last() {
-        let line = strip(last);
-        let suffix = line
-            .strip_prefix("[pre")
-            .or_else(|| line.strip_prefix("[post"));
-        if suffix
-            .and_then(|s| s.strip_suffix(']'))
-            .is_some_and(|s| !s.contains(']') && !s.starts_with(is_word))
-        {
+        let line = last.strip();
+        let prefix = if line.starts_with("[pre") {
+            Some(4)
+        } else if line.starts_with("[post") {
+            Some(5)
+        } else {
+            None
+        };
+        if prefix.is_some_and(|n| {
+            line.ends_with("]")
+                && !line.slice(n, line.len() - 1).contains("]")
+                && !line
+                    .codepoints()
+                    .nth(n)
+                    .and_then(char::from_u32)
+                    .is_some_and(is_word)
+        }) {
             lines.pop();
         }
     }
-    strip(&lines.join("\n")).to_owned()
+    PyStr::join(&lines, "\n").strip()
 }
 
 // fleet_jev_task.py: def _sibling_paths(text_path)
@@ -339,7 +392,9 @@ pub fn sibling_verdict(path: &Path) -> Option<String> {
 }
 
 // fleet_jev_task.py: def _stderr_unavailable(phase, stderr)
-pub fn stderr_unavailable(phase: &str, stderr: &str) -> Value {
+pub fn stderr_unavailable(phase: &str, stderr: impl Into<PyStr>) -> Value {
+    let raw = stderr.into();
+    let stderr = fs_text(&raw, Some(char::REPLACEMENT_CHARACTER));
     for (_, tail) in stderr
         .match_indices("[unavailable")
         .map(|(i, s)| (i, &stderr[i + s.len()..]))
@@ -373,11 +428,21 @@ pub fn stderr_unavailable(phase: &str, stderr: &str) -> Value {
             {
                 continue;
             }
-            let code = strip(code);
-            let stage = strip(stage);
+            let start = stderr[..stderr.len() - rest.len()].chars().count();
+            let mid = start + code.chars().count();
+            let code = raw.slice(start, mid).strip();
+            let stage = raw.slice(mid + 2, mid + 2 + stage.chars().count()).strip();
             return unavailable(
-                if code.is_empty() { UNAVAILABLE } else { code },
-                if stage.is_empty() { phase } else { stage },
+                if code.is_empty() {
+                    UNAVAILABLE.into()
+                } else {
+                    code
+                },
+                if stage.is_empty() {
+                    phase.into()
+                } else {
+                    stage
+                },
             );
         }
     }
@@ -408,18 +473,30 @@ fn flagged(s: &str) -> Option<&'static str> {
 }
 
 // fleet_jev_task.py: def _interpret(phase, code, stdout, stderr, text_path)
-pub fn interpret(phase: &str, code: i32, stdout: &str, stderr: &str, path: &Path) -> Value {
+pub fn interpret(
+    phase: &str,
+    code: i32,
+    stdout: impl Into<PyStr>,
+    stderr: impl Into<PyStr>,
+    path: &Path,
+) -> Value {
+    let stdout = stdout.into();
     let field = if phase == "pre" { "plan" } else { "verdict" };
-    let data = json_object(stdout);
+    let data = json_object(&stdout);
     let invalid = || unavailable(INVALID, phase);
     if let Some(row) = &data {
         let lookup = |k| row.get(k).and_then(text);
-        let clean = |k| lookup(k).map(strip).filter(|s| !s.is_empty());
+        let clean = |k| {
+            row.get(k)
+                .and_then(Value::as_pystr)
+                .map(PyStr::strip)
+                .filter(|s| !s.is_empty())
+        };
         match lookup("status") {
             Some("unavailable") => {
                 return unavailable(
-                    clean("errorCode").unwrap_or(UNAVAILABLE),
-                    clean("stage").unwrap_or(phase),
+                    clean("errorCode").unwrap_or_else(|| UNAVAILABLE.into()),
+                    clean("stage").unwrap_or_else(|| phase.into()),
                 )
             }
             Some("ok") => {
@@ -439,7 +516,7 @@ pub fn interpret(phase: &str, code: i32, stdout: &str, stderr: &str, path: &Path
     if matches!(code, 2 | 3) {
         return stderr_unavailable(phase, stderr);
     }
-    if code != 0 || data.is_none() && lstrip(stdout).starts_with('{') {
+    if code != 0 || data.is_none() && stdout.strip().starts_with("{") {
         return invalid();
     }
     if phase == "pre" {
@@ -451,6 +528,12 @@ pub fn interpret(phase: &str, code: i32, stdout: &str, stderr: &str, path: &Path
         };
     }
     sibling_verdict(path)
-        .or_else(|| flagged(last_line(stdout)).map(String::from))
+        .or_else(|| {
+            flagged(&fs_text(
+                &last_line(stdout),
+                Some(char::REPLACEMENT_CHARACTER),
+            ))
+            .map(String::from)
+        })
         .map_or_else(invalid, |v| ok_value(phase, &v))
 }

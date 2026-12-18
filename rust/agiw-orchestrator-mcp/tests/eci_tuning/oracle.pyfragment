@@ -69,6 +69,8 @@ def component_reply(name, args, result):
         component_keys(name, result[1])
 
 def invoke(name, args):
+    if name == "benchmark_codepoints":
+        return benchmark_codepoints(*args)
     if name == "ingest_documents":
         path = Path(args[0])
         return e.ingest([path], _documents={path: args[1]})

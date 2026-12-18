@@ -285,8 +285,12 @@ impl OpenAIAdapter<'_> {
             format!(":{}", self.port)
         };
         let mut request = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1{suffix}\r\n");
-        crate::inference_collect::check_request_ascii(&request, 0)
-            .map_err(|error| AdapterError::new("UnicodeEncodeError", error.message))?;
+        crate::inference_collect::check_request_ascii(&request, 0).map_err(|error| {
+            AdapterError::new(
+                "UnicodeEncodeError",
+                error.message.into_string().expect("ASCII codec diagnostic"),
+            )
+        })?;
         let body = payload.filter(|v| **v != Null).map(fast::canonical);
         if body.is_some()
             || matches!(

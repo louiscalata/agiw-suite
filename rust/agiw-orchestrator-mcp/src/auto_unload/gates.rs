@@ -58,7 +58,9 @@ pub fn valid_journal_row(row: &Value) -> Result<bool, Error> {
 
 // auto_unload.py: def _names_embedding(value: Any) -> bool
 pub fn names_embedding(value: &Value) -> bool {
-    string(value).is_some_and(|name| casefold(name).contains("embed"))
+    value
+        .as_pystr()
+        .is_some_and(|name| name.map_utf8(casefold).contains("embed"))
 }
 
 // auto_unload.py: def _source_live(snapshot: dict, source_id: str) -> bool
@@ -118,8 +120,8 @@ pub fn feed_problem(snapshot: &Value, wall: f64) -> Option<&'static str> {
 }
 
 // auto_unload.py: def router_problem(pipeline: Any, mode: Any) -> Optional[str]
-pub fn router_problem(pipeline: &Value, mode: &Value) -> Result<Option<String>, Error> {
-    let blocked = |message: &str| Ok(Some(message.to_owned()));
+pub fn router_problem(pipeline: &Value, mode: &Value) -> Result<Option<json::PyStr>, Error> {
+    let blocked = |message: &str| Ok(Some(message.into()));
     if !matches!(pipeline, Value::Object(_)) {
         return blocked("router state is unavailable");
     }
@@ -138,11 +140,8 @@ pub fn router_problem(pipeline: &Value, mode: &Value) -> Result<Option<String>, 
         Some("stale") => return blocked(UNRESOLVED_ROUTE),
         Some("idle") => {}
         _ => {
-            let name = clip(status, 32).map_or_else(
-                || "unknown".to_owned(),
-                |s| crate::python_str::fs_text(&s, None),
-            );
-            return Ok(Some(format!("router status is {name}")));
+            let name = clip(status, 32).unwrap_or_else(|| "unknown".into());
+            return Ok(Some(json::PyStr::from("router status is ") + &name));
         }
     }
     let Some(runs) = array(field(pipeline, "pipelines")) else {
@@ -180,7 +179,7 @@ pub fn router_problem(pipeline: &Value, mode: &Value) -> Result<Option<String>, 
 }
 
 // auto_unload.py: def route_problem(snapshot: dict) -> Optional[str]
-pub fn route_problem(snapshot: &Value) -> Result<Option<String>, Error> {
+pub fn route_problem(snapshot: &Value) -> Result<Option<json::PyStr>, Error> {
     if !matches!(snapshot, Value::Object(_)) {
         return Err(Error::attribute(snapshot));
     }
@@ -191,7 +190,7 @@ pub fn route_problem(snapshot: &Value) -> Result<Option<String>, Error> {
     if problem.is_some() {
         return Ok(problem);
     }
-    let blocked = |message: &str| Ok(Some(message.to_owned()));
+    let blocked = |message: &str| Ok(Some(message.into()));
     let Some(runs) = array(field(field(snapshot, "activity"), "runs")) else {
         return blocked("route activity is unavailable");
     };

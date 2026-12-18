@@ -5,6 +5,7 @@ use agiw_orchestrator_mcp::json::{self, Parsed, Value, DUMPS_COMPACT_SORTED};
 use agiw_orchestrator_mcp::mem_guard_common as common;
 use agiw_orchestrator_mcp::mem_guard_registry::Registry;
 use std::collections::BTreeMap;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -127,6 +128,9 @@ struct Tree {
 // POSIX.1-2017, Shell Command Language 2.9.3: Asynchronous Lists
 fn spawn_tree() -> Tree {
     let shell = Command::new("/bin/sh")
+        .process_group(0)
+        .env_clear()
+        .env("PATH", "/bin:/usr/bin")
         .args([
             "-c",
             "sleep 1000 & /bin/sh -c 'sleep 1000 & sleep 1000 & wait' & wait",
@@ -181,13 +185,11 @@ fn spawn_tree() -> Tree {
 }
 
 impl Drop for Tree {
-    // POSIX.1-2017, kill(2): int kill(pid_t pid, int sig)
+    // mem_guard.py: def _cmd_watch(ctx, interval, ticks)
     fn drop(&mut self) {
-        for pid in self.roles.keys() {
-            let pid = i32::try_from(*pid).expect("pid");
-            drop(agiw_posix_sys::kill(pid, agiw_posix_sys::SIGCONT));
-            drop(agiw_posix_sys::kill(pid, agiw_posix_sys::SIGKILL));
-        }
+        let group = -i32::try_from(self.shell.id()).expect("owned group");
+        drop(agiw_posix_sys::kill(group, agiw_posix_sys::SIGCONT));
+        drop(agiw_posix_sys::kill(group, agiw_posix_sys::SIGKILL));
         drop(self.shell.wait());
     }
 }
@@ -228,9 +230,13 @@ fn fresh_root(name: &str) -> PathBuf {
 fn python_run(root: &Path, tree: &Tree) -> Vec<Value> {
     let watched: Vec<String> = tree.watched.iter().map(u32::to_string).collect();
     python_version::require_python();
-    let output = Command::new("python3")
+    let output = Command::new(python_version::python())
+        .env_clear()
+        .env("HOME", root)
+        .env("TMPDIR", root)
+        .env("PATH", "/bin:/usr/bin")
         .args([
-            "-I",
+            "-IB",
             "-c",
             ORACLE,
             repository_root().to_str().expect("utf-8 path"),
@@ -409,9 +415,13 @@ fn parse(text: &str) -> Value {
 fn python_watch(root: &Path, tree: &Tree) -> Value {
     python_version::require_python();
     let watched: Vec<String> = tree.watched.iter().map(u32::to_string).collect();
-    let output = Command::new("python3")
+    let output = Command::new(python_version::python())
+        .env_clear()
+        .env("HOME", root)
+        .env("TMPDIR", root)
+        .env("PATH", "/bin:/usr/bin")
         .args([
-            "-I",
+            "-IB",
             "-c",
             WATCH_ORACLE,
             repository_root().to_str().expect("utf-8 path"),
@@ -657,9 +667,13 @@ fn rust_cli(root: &Path, tree: &Tree) -> Value {
 // mem_guard.py: def main(argv=None, ctx=None)
 fn python_cli(root: &Path, tree: &Tree) -> Value {
     python_version::require_python();
-    let output = Command::new("python3")
+    let output = Command::new(python_version::python())
+        .env_clear()
+        .env("HOME", root)
+        .env("TMPDIR", root)
+        .env("PATH", "/bin:/usr/bin")
         .args([
-            "-I",
+            "-IB",
             "-c",
             CLI_ORACLE,
             repository_root().to_str().expect("utf-8 path"),

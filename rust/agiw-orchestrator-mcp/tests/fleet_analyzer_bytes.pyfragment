@@ -1,0 +1,14 @@
+import json
+from unittest.mock import patch
+from agiw import fleet_jev_task as j
+for line in sys.stdin:
+    binary, env = json.loads(line)
+    pre, _ = j.make_analyzers(binary)
+    answer = pre("sample")
+    try:
+        raised = pre("\ud800")
+    except Exception as exc:
+        raised = f"{type(exc).__name__}: {exc}"
+    with patch.object(j.os.path, "isfile", return_value=True) as check:
+        resolved = j.resolve_jev_task_bin(None, env)
+    print(json.dumps([answer, raised, j._child_env(None, "posix", env), resolved, check.call_args.args[0]]))

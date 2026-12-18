@@ -116,13 +116,13 @@ impl Value {
     }
 
     // CPython 3.13, Lib/argparse.py: class Namespace(_AttributeHolder) attribute of list[str] or None
-    pub fn as_strings(&self) -> Option<Vec<String>> {
+    pub fn as_strings(&self) -> Option<Vec<PyStr>> {
         match self {
             Value::None => None,
             Value::List(items) => Some(
                 items
                     .iter()
-                    .map(|item| item.as_str().expect("str item").to_string())
+                    .map(|item| item.as_pystr().expect("str item").clone())
                     .collect(),
             ),
             other => panic!("expected list, got {other:?}"),
@@ -213,7 +213,7 @@ fn collapse_long_breaks(text: &str) -> String {
 }
 
 // CPython 3.13, Lib/argparse.py: self._whitespace_matcher = _re.compile(r'\s+', _re.ASCII)
-fn normalize_whitespace(text: &str) -> String {
+fn collapse_whitespace(text: &str) -> String {
     let mut out = String::new();
     let mut in_space = false;
     for c in text.chars() {
@@ -227,7 +227,26 @@ fn normalize_whitespace(text: &str) -> String {
             in_space = false;
         }
     }
-    strip(&out).to_string()
+    out
+}
+
+// CPython 3.13, Lib/argparse.py: def _split_lines(self, text, width)
+fn wrap_help(text: &PyStr, width: i128) -> Vec<PyStr> {
+    let normalized = text.map_utf8(collapse_whitespace).strip();
+    let shape = fs_text(&normalized, Some(char::REPLACEMENT_CHARACTER));
+    let mut offset = 0;
+    textwrap::wrap(&shape, width, "", "")
+        .into_iter()
+        .map(|line| {
+            let width = line.chars().count();
+            if normalized.codepoints().nth(offset) == Some(32) && !line.starts_with(' ') {
+                offset += 1;
+            }
+            let part = normalized.slice(offset, offset + width);
+            offset += width;
+            part
+        })
+        .collect()
 }
 
 impl Action {
@@ -495,22 +514,19 @@ impl ArgumentParser {
     fn format_action(
         &self,
         header: &str,
-        help: &Help,
-        subactions: &[(String, Help)],
+        help: Option<PyStr>,
+        subactions: &[(String, PyStr)],
         layout: (i128, i128, i128),
         current_indent: i128,
-    ) -> String {
+    ) -> PyStr {
         let (width, max_help_position, action_max_length) = layout;
         let help_position = (action_max_length + 2).min(max_help_position);
         let help_width = (width - help_position).max(11);
         let action_width = help_position - current_indent - 2;
         let spaces = |count: i128| " ".repeat(usize::try_from(count).expect("indent"));
         let header_length = header.chars().count() as i128;
-        let text = match help {
-            Help::Text(text) if !text.is_empty() => Some(text.as_str()),
-            _ => None,
-        };
-        let mut parts = String::new();
+        let text = help.filter(|s| !s.is_empty());
+        let mut parts = PyStr::new();
         let mut indent_first = 0;
         match text {
             None => parts.push_str(&format!("{}{header}\n", spaces(current_indent))),
@@ -524,25 +540,31 @@ impl ArgumentParser {
             }
         }
         match text {
-            Some(text) if !strip(text).is_empty() => {
-                assert!(!text.contains('%'), "help text needs % expansion");
-                let lines = textwrap::wrap(&normalize_whitespace(text), help_width, "", "");
-                parts.push_str(&format!("{}{}\n", spaces(indent_first), lines[0]));
-                for line in &lines[1..] {
-                    parts.push_str(&format!("{}{line}\n", spaces(help_position)));
+            Some(text) if !text.strip().is_empty() => {
+                assert!(!text.contains("%"), "help text needs % expansion");
+                for (i, line) in wrap_help(&text, help_width).iter().enumerate() {
+                    parts.push_str(&spaces(if i == 0 { indent_first } else { help_position }));
+                    parts.append(line);
+                    parts.push('\n');
                 }
             }
-            _ if !parts.ends_with('\n') => parts.push('\n'),
+            _ if !parts.ends_with("\n") => parts.push('\n'),
             _ => {}
         }
         for (name, help) in subactions {
-            parts.push_str(&self.format_action(name, help, &[], layout, current_indent + 2));
+            parts.append(&self.format_action(
+                name,
+                Some(help.clone()),
+                &[],
+                layout,
+                current_indent + 2,
+            ));
         }
         parts
     }
 
     // CPython 3.13, Lib/argparse.py: def _get_subactions(self)
-    fn subactions(&self, action: &Action) -> Vec<(String, Help)> {
+    fn subactions(&self, action: &Action) -> Vec<(String, PyStr)> {
         if action.kind != Kind::Parsers {
             return Vec::new();
         }
@@ -552,13 +574,24 @@ impl ArgumentParser {
                 command
                     .help
                     .as_ref()
-                    .map(|help| (command.name.clone(), Help::Text(help.clone())))
+                    .map(|help| (command.name.clone(), PyStr::from(help)))
             })
             .collect()
     }
 
     // CPython 3.13, Lib/argparse.py: def format_help(self)
     pub fn format_help(&self, columns: i128) -> String {
+        self.format_help_text(columns, None)
+            .into_string()
+            .expect("scalar help")
+    }
+
+    // CPython 3.13, Lib/argparse.py: def format_help(self)
+    pub(crate) fn format_help_text(
+        &self,
+        columns: i128,
+        override_help: Option<(&str, PyStr)>,
+    ) -> PyStr {
         let width = columns - 2;
         let max_help_position = 24.min((width - 20).max(4));
         let visible: Vec<&Action> = self
@@ -578,7 +611,7 @@ impl ArgumentParser {
             .max()
             .unwrap_or(0);
         let layout = (width, max_help_position, action_max_length);
-        let mut text = self.format_usage_text(width);
+        let mut text = PyStr::from(self.format_usage_text(width));
         if let Some(description) = &self.description {
             assert!(
                 !description.contains("%(prog)"),
@@ -586,7 +619,7 @@ impl ArgumentParser {
             );
             let text_width = width.max(11);
             text.push_str(&textwrap::fill(
-                &normalize_whitespace(description),
+                strip(&collapse_whitespace(description)),
                 text_width,
                 "",
                 "",
@@ -594,13 +627,18 @@ impl ArgumentParser {
             text.push_str("\n\n");
         }
         for (heading, positional) in [("positional arguments", true), ("options", false)] {
-            let items: String = visible
+            let items: Vec<PyStr> = visible
                 .iter()
                 .filter(|action| action.option_strings.is_empty() == positional)
                 .map(|action| {
+                    let help = match (&override_help, &action.help) {
+                        (Some((dest, text)), _) if *dest == action.dest => Some(text.clone()),
+                        (_, Help::Text(text)) => Some(PyStr::from(text)),
+                        _ => None,
+                    };
                     self.format_action(
                         &self.invocation(action),
-                        &action.help,
+                        help,
                         &self.subactions(action),
                         layout,
                         2,
@@ -608,10 +646,15 @@ impl ArgumentParser {
                 })
                 .collect();
             if !items.is_empty() {
-                text.push_str(&format!("\n{heading}:\n{items}\n"));
+                text.push_str(&format!("\n{heading}:\n"));
+                text.append(&PyStr::join(&items, ""));
+                text.push('\n');
             }
         }
-        collapse_long_breaks(&text).trim_matches('\n').to_string() + "\n"
+        let text = text.map_utf8(collapse_long_breaks);
+        let first = text.codepoints().take_while(|&c| c == 10).count();
+        let last = text.len() - text.codepoints().rev().take_while(|&c| c == 10).count();
+        text.slice(first, last) + "\n"
     }
 
     // CPython 3.13, Lib/argparse.py: def format_usage(self)
@@ -741,7 +784,10 @@ impl ArgumentParser {
                         "ArgumentTypeError" => Failure::Argument(format!(
                             "argument {}: {}",
                             action_name(action),
-                            error.message
+                            error
+                                .message
+                                .as_str()
+                                .expect("fixed port validation message")
                         )),
                         other => panic!("unexpected port error {other}"),
                     })?;

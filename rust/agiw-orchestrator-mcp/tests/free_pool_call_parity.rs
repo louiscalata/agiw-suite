@@ -741,6 +741,14 @@ fn command_and_receipts() {
         .enumerate()
         .map(|(index, args)| fixture(&tmp, index, "cli", args))
         .collect();
+    let mut help = fixture(&tmp, cases.len(), "cli", &["--help"]);
+    let mut cfg = parse(CONFIG);
+    cfg.set(
+        "routes",
+        parse(r#"{"\udcff":["a"],"\\udcff":["a"],"z":["a"]}"#),
+    );
+    help.set("routing", s(f::write(&cfg)));
+    cases.push(help);
     let (mut seed, count) = l18::fuzz();
     let statuses = [
         200, 200, 200, 200, 200, 400, 400, 429, 503, 200, 402, 307, 404, -1, -2, -3,
@@ -850,7 +858,7 @@ fn state(c: &Json) -> Json {
             Ok(t) => stream(
                 f::Exit {
                     code: 0,
-                    stdout: t,
+                    stdout: t.into(),
                     stderr: String::new(),
                 },
                 true,

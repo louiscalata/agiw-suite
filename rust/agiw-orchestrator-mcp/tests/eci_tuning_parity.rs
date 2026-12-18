@@ -71,6 +71,8 @@ impl Interpreter {
         let pipe = oracle_io::Oracle::new(python(home, seed).args([
             "-c",
             concat!(
+                include_str!("eci_tuning/benchmark_codepoints.pyfragment"),
+                "\n",
                 include_str!("eci_tuning/dataset.pyfragment"),
                 "\n",
                 include_str!("eci_tuning/oracle.pyfragment")
