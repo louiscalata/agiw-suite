@@ -566,7 +566,19 @@ fn rust_task_listing_orders_by_signed_mtime_like_python() {
 #[test]
 // agiw/orchestrator_mcp.py: def main(argv=None)
 fn outside_checkout_matches_python() {
+    check_lazy_commands(outside_checkout::Location::Detached);
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def main(argv=None)
+fn original_binary_lazy_commands_match_python() {
+    check_lazy_commands(outside_checkout::Location::Original);
+}
+
+// agiw/orchestrator_mcp.py: def main(argv=None)
+fn check_lazy_commands(location: outside_checkout::Location) {
     outside_checkout::compare(
+        location,
         env!("CARGO_BIN_EXE_agiw-orchestrator"),
         python_server,
         &[

@@ -8,6 +8,11 @@ use std::time::{Duration, Instant};
 
 struct Temp(PathBuf);
 
+pub enum Location {
+    Original,
+    Detached,
+}
+
 impl Drop for Temp {
     // CPython 3.13, Lib/tempfile.py: def cleanup(self)
     fn drop(&mut self) {
@@ -16,11 +21,23 @@ impl Drop for Temp {
 }
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
-pub fn compare(binary: &str, python: impl Fn() -> Command, cases: &[&[&str]], input: &[u8]) {
+pub fn compare(
+    location: Location,
+    binary: &str,
+    python: impl Fn() -> Command,
+    cases: &[&[&str]],
+    input: &[u8],
+) {
     crate::python_version::require_python();
     let home = Temp(mkdtemp("agiw-detached-"));
-    let exe = home.0.join("detached");
-    fs::copy(binary, &exe).expect("copy executable outside checkout");
+    let exe = match location {
+        Location::Original => PathBuf::from(binary),
+        Location::Detached => {
+            let path = home.0.join("detached");
+            fs::copy(binary, &path).expect("copy executable outside checkout");
+            path
+        }
+    };
     let stdin = home.0.join("input");
     let stdout = home.0.join("out");
     let stderr = home.0.join("err");
