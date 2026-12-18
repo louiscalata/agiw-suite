@@ -494,6 +494,20 @@ fn lifecycle_and_feed_bounds_match_python() {
     let epoch = 1704067200.0;
     let start = json::dumps(&event("start", "owner", "agent", 0), json::DUMPS_COMPACT);
     let end = json::dumps(&event("terminal", "owner", "agent", 1), json::DUMPS_COMPACT);
+    feed(
+        &mut cases,
+        format!("{start}\n{end}")
+            .replace("T00", r"\ud80000")
+            .as_bytes(),
+        epoch + 1.0,
+    );
+    feed(
+        &mut cases,
+        format!("{start}\n{end}")
+            .replace("review", r"x\ud800")
+            .as_bytes(),
+        epoch + 1.0,
+    );
     for age in [
         -0.001, -0.0004, 0.0, 1.2345, 29.9999, 30.0, 30.0004, 30.0006,
     ] {

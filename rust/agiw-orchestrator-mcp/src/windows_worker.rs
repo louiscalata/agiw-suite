@@ -37,11 +37,12 @@ fn refused(reason: &str) -> FleetError {
 }
 
 // windows_worker.py: def validate_bind(bind, allow_lan=False)
-pub fn validate_bind(bind: &Value, allow_lan: bool) -> Result<&str> {
-    let bind = text(Some(bind))
+pub fn validate_bind(bind: &Value, allow_lan: bool) -> Result<&PyStr> {
+    let bind = bind
+        .as_pystr()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| refused("BIND_REFUSED"))?;
-    if !allow_lan && !matches!(bind, "::1" | "localhost") && !bind.starts_with("127.") {
+    if !allow_lan && bind != "::1" && bind != "localhost" && !bind.starts_with("127.") {
         return Err(refused("NON_LOOPBACK_BIND_REQUIRES_ALLOW_LAN"));
     }
     Ok(bind)
@@ -171,7 +172,7 @@ pub fn write_receipt(directory: &Path, receipt: &mut Value, now_ns: u128) -> Res
 }
 
 pub struct Analysis {
-    pub bin: String,
+    pub bin: PyStr,
     pub timeout: Value,
     pub env: Value,
 }
@@ -180,7 +181,7 @@ impl Analysis {
     // windows_worker.py: def __init__(self, worker_id, model, model_endpoint, receipt_dir, ...)
     pub fn analyzers<'a>(
         &'a self,
-        run: &'a mut dyn FnMut(fleet_jev_task::Invocation<'_>) -> crate::process::Outcome,
+        run: &'a mut dyn FnMut(fleet_jev_task::Invocation<'_>) -> crate::process::SurrogateOutcome,
     ) -> fleet_jev_task::Analyzers<'a> {
         fleet_jev_task::make_analyzers(
             Some(&self.bin),
@@ -216,7 +217,7 @@ pub trait Services: Send + Sync {
     fn repo_patch(&self, payload: &Value, kwargs: &Value, analysis: Option<&Analysis>)
         -> JobResult;
     // windows_worker.py: def run_job(self, job)
-    fn jev(&self, request: fleet_jev_task::Invocation<'_>) -> crate::process::Outcome;
+    fn jev(&self, request: fleet_jev_task::Invocation<'_>) -> crate::process::SurrogateOutcome;
     // windows_worker.py: def write_receipt(directory, receipt)
     fn time_ns(&self) -> u128 {
         SystemTime::now()
@@ -284,9 +285,11 @@ impl Worker {
         services: Arc<dyn Services>,
     ) -> Result<Self> {
         let root = paths.root;
-        let id = text(Some(worker_id))
+        let id = worker_id
+            .as_pystr()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| refused("WORKER_ID_REQUIRED"))?;
+        let id = id.as_str().ok_or_else(|| refused("UNKNOWN_WORKER_ID"))?;
         pilot::check_worker_id(root, id)?;
         let base_url = pilot::endpoint(model_endpoint)?;
         let timeout = pilot::model_timeout_s(root, id, non_null(options, "model_timeout_s"))?;
@@ -296,7 +299,9 @@ impl Worker {
         if text(Some(&mode)) != Some("chat") {
             pilot::completion_settings(root, id)?;
         }
-        let analysis = text(options.get("jev_task"))
+        let analysis = options
+            .get("jev_task")
+            .and_then(Value::as_pystr)
             .map(|v| fleet_jev_task::resolve_jev_task_bin(Some(v), env))
             .transpose()?
             .flatten()
@@ -837,7 +842,7 @@ pub fn create_server<T>(
     bind: &Value,
     port: u16,
     allow_lan: bool,
-    listen: impl FnOnce(&str, u16, Handler) -> Result<T>,
+    listen: impl FnOnce(&PyStr, u16, Handler) -> Result<T>,
 ) -> Result<T> {
     let address = validate_bind(bind, allow_lan)?;
     listen(address, port, Handler { worker, token })
@@ -857,11 +862,13 @@ pub struct Server {
 
 impl Server {
     // windows_worker.py: def create_server(worker, token, bind="127.0.0.1", port=0, allow_lan=False)
-    pub fn listen(bind: &str, port: u16, handler: Handler) -> Result<Self> {
+    pub fn listen(bind: &PyStr, port: u16, handler: Handler) -> Result<Self> {
         let ip = if bind == "localhost" {
             std::net::Ipv4Addr::LOCALHOST.into()
         } else {
-            bind.parse::<std::net::IpAddr>()
+            bind.as_str()
+                .ok_or_else(|| refused("BIND_REFUSED"))?
+                .parse::<std::net::IpAddr>()
                 .map_err(|_| refused("BIND_REFUSED"))?
         };
         let listener = TcpListener::bind((ip, port)).map_err(|error| {
@@ -967,7 +974,7 @@ pub fn main<T: Serve>(
     argv: &[String],
     ctx: Context<'_>,
     load: impl FnOnce(&str) -> Result<Vec<u8>>,
-    listen: impl FnOnce(&str, u16, Handler) -> Result<T>,
+    listen: impl FnOnce(&PyStr, u16, Handler) -> Result<T>,
 ) -> u8 {
     let args = match parser(ctx.root, ctx.prog).parse_args(argv, ctx.columns) {
         Parsed::Exit {

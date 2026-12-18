@@ -1,11 +1,11 @@
 mod fixture_dir;
 mod python_version;
-use agiw_orchestrator_mcp::local_callers::validate_output;
+use agiw_orchestrator_mcp::local_callers::{endpoint, validate_output};
 use agiw_orchestrator_mcp::machine_links::RESERVED_PORTS;
-use agiw_orchestrator_mcp::process::{run, ChildGuard, Outcome};
+use agiw_orchestrator_mcp::process::{run_os, ChildGuard, Outcome};
 use fixture_dir::FixtureDir;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -28,23 +28,23 @@ struct Server<'a> {
 }
 
 // agiw/orchestrator_mcp.py: def main(argv=None)
-fn server_command(python: bool, scratch: &Path, port: u16, token_file: &Path) -> Command {
-    let mut command = if python {
+fn server_command(bootstrap: Option<&str>, scratch: &Path, token_file: &Path) -> Command {
+    let mut command = if let Some(bootstrap) = bootstrap {
         let mut command = Command::new(python_version::python());
         command
-            .args(["-I", "-B", "-c", include_str!("http_listener.pyfragment")])
+            .args(["-I", "-B", "-c", bootstrap])
             .arg(repository_root());
         command
     } else {
         Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator"))
     };
     command
-        .arg("--port")
-        .arg(port.to_string())
+        .args(["--port", "0"])
         .arg("--token-file")
         .arg(token_file)
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").expect("PATH"))
+        .current_dir(scratch)
+        .env("PATH", scratch)
         .env("HOME", scratch)
         .env("TMPDIR", scratch)
         .stdin(Stdio::null());
@@ -76,89 +76,140 @@ fn listener_requires_a_single_matching_child_and_loopback_endpoint() {
     assert!(!owns("p42\ncserver\nn127.0.0.1:50123"));
 }
 
-impl Server<'_> {
-    // local_callers.py: def _pids(self, state, port, deadline)
-    fn owns_listener(&self) -> bool {
-        let pid = self.child.0.id();
-        let home = self.home.to_str().expect("fixture path");
-        let lsof = if Path::new("/usr/sbin/lsof").is_file() {
-            "/usr/sbin/lsof"
-        } else {
-            "/usr/bin/lsof"
-        };
-        let result = run(
-            &[
-                lsof.into(),
-                "-nP".into(),
-                "-a".into(),
-                "-p".into(),
-                pid.to_string(),
-                format!("-i4TCP:{}", self.address.port()),
-                "-sTCP:LISTEN".into(),
-                "-Fpcn".into(),
-            ],
-            None,
-            &[("HOME".into(), home.into()), ("TMPDIR".into(), home.into())],
-            Duration::from_secs(2),
-        );
-        matches!(result, Outcome::Exited { code: Some(0), stdout, stderr }
-            if stderr.is_empty() && owns_listener(&stdout, pid, self.address))
+// local_callers.py: def _pids(self, state, port, deadline)
+fn listener(child: &ChildGuard, home: &Path, timeout: Duration) -> Option<SocketAddr> {
+    let pid = child.0.id();
+    let lsof = if Path::new("/usr/sbin/lsof").is_file() {
+        "/usr/sbin/lsof"
+    } else {
+        "/usr/bin/lsof"
+    };
+    let argv = [
+        lsof.into(),
+        "-nP".into(),
+        "-a".into(),
+        "-p".into(),
+        pid.to_string().into(),
+        "-i4TCP".into(),
+        "-sTCP:LISTEN".into(),
+        "-Fpcn".into(),
+    ];
+    let env = [("HOME".into(), home.into()), ("TMPDIR".into(), home.into())];
+    match run_os(&argv, Some(home), &env, timeout) {
+        Outcome::Exited {
+            code: Some(0),
+            stdout,
+            stderr,
+        } if stderr.is_empty() => {
+            assert_eq!(stdout.lines().next(), Some(format!("p{pid}").as_str()));
+            let (host, port) = stdout
+                .lines()
+                .find_map(|line| endpoint(line.strip_prefix('n')?))
+                .expect("child listener");
+            assert_eq!(host, "127.0.0.1");
+            assert_ne!(port, 0);
+            let address = ([127, 0, 0, 1], port).into();
+            assert!(
+                owns_listener(&stdout, pid, address),
+                "unverified child listener"
+            );
+            Some(address)
+        }
+        Outcome::Exited {
+            code: Some(1),
+            stdout,
+            stderr,
+        } if stdout.is_empty() && stderr.is_empty() => None,
+        other => panic!("lsof failed for server {pid}: {other:?}"),
     }
 }
 
 // agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
-fn candidate(previous: &[SocketAddr]) -> SocketAddr {
-    (0..64)
-        .map(|_| {
-            TcpListener::bind(("127.0.0.1", 0))
-                .expect("select loopback fixture port")
-                .local_addr()
-                .expect("fixture address")
-        })
-        .find(|address| {
-            !previous.contains(address)
-                && !RESERVED_PORTS.contains(&address.port())
-                && !matches!(address.port(), 38400 | 38511)
-        })
-        .expect("select a new unrestricted loopback port")
+fn python_port(ready: std::process::ChildStderr) -> u16 {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(ready);
+        let mut line = String::new();
+        let result = reader.read_line(&mut line).map(|_| line);
+        drop(sender.send(result));
+        drop(std::io::copy(&mut reader, &mut std::io::sink()));
+    });
+    let reply = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("server startup timed out")
+        .expect("startup pipe");
+    reply
+        .trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("server did not bind: {reply}"))
 }
 
-// agiw/orchestrator_mcp.py: def main(argv=None)
-fn start(python: bool, scratch: &Path) -> Server<'_> {
-    std::fs::create_dir(scratch).expect("server home");
+// agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
+fn start(python: bool, home: &Path) -> Server<'_> {
+    let scratch = home.join(if python { "python" } else { "rust" });
+    std::fs::create_dir(&scratch).expect("server directory");
     let token_file = scratch.join("token");
     std::fs::write(&token_file, format!("{TOKEN}\n")).expect("token");
     std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     let mut attempted = Vec::new();
     for _ in 0..5 {
-        let address = candidate(&attempted);
-        attempted.push(address);
-        let mut command = server_command(python, scratch, address.port(), &token_file);
+        let bootstrap = python.then_some(include_str!("http_bound.pyfragment"));
+        let mut command = server_command(bootstrap, home, &token_file);
         command
             .arg("--root")
             .arg(scratch.join("root"))
-            .args(["--gh", "/nonexistent/gh", "--repo", "o/r"])
+            .arg("--gh")
+            .arg(scratch.join("absent-gh"))
+            .args(["--repo", "o/r"])
+            .arg("--free-pool-call")
+            .arg(scratch.join("absent-caller"))
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let server = Server {
-            child: ChildGuard(command.spawn().expect("spawn server")),
-            address,
-            home: scratch,
-        };
+            .stderr(if python {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
+        let mut child = ChildGuard(command.spawn().expect("spawn server"));
+        let bound =
+            python.then(|| python_port(child.0.stderr.take().expect("Python startup pipe")));
         let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline
-            && agiw_posix_sys::peek_exit_code(&server.child.0)
-                .expect("check server")
-                .is_none()
-        {
-            if server.owns_listener() {
-                return server;
+        loop {
+            assert_eq!(
+                agiw_posix_sys::peek_exit_code(&child.0).expect("check server"),
+                None,
+                "server exited during startup"
+            );
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "server startup timed out");
+            if let Some(address) = listener(&child, home, remaining.min(Duration::from_secs(2))) {
+                if let Some(port) = bound {
+                    assert_eq!(address.port(), port, "Python bound a different port");
+                }
+                if attempted.contains(&address) {
+                    break;
+                }
+                attempted.push(address);
+                if RESERVED_PORTS.contains(&address.port())
+                    || matches!(address.port(), 38400 | 38511)
+                {
+                    break;
+                }
+                assert_eq!(
+                    agiw_posix_sys::peek_exit_code(&child.0).expect("check server"),
+                    None,
+                    "server exited during startup"
+                );
+                return Server {
+                    child,
+                    address,
+                    home,
+                };
             }
             std::thread::sleep(Duration::from_millis(20));
         }
     }
     let name = if python { "Python" } else { "Rust" };
-    panic!("lsof could not verify {name} child listener ownership on five ports: {attempted:?}");
+    panic!("lsof could not verify {name} child listener ownership in five attempts: {attempted:?}");
 }
 
 // CPython 3.13, Lib/subprocess.py: def wait(self, timeout=None)
@@ -175,7 +226,16 @@ fn wait(child: &mut ChildGuard) -> ExitStatus {
 
 // agiw/orchestrator_mcp.py: def _handler_class(orchestrator, token, allow_origins)
 fn exchange(server: &Server<'_>, raw: &[u8]) -> (u16, String, String) {
-    assert!(server.owns_listener(), "server no longer owns its listener");
+    assert_eq!(
+        listener(&server.child, server.home, Duration::from_secs(2)),
+        Some(server.address),
+        "server no longer owns its listener"
+    );
+    assert_eq!(
+        agiw_posix_sys::peek_exit_code(&server.child.0).expect("check server"),
+        None,
+        "server exited"
+    );
     let timeout = Duration::from_secs(10);
     let mut stream = TcpStream::connect_timeout(&server.address, timeout).expect("connect");
     stream
@@ -227,10 +287,8 @@ fn post(body: &[u8], headers: &str) -> Vec<u8> {
 fn rust_http_matches_python_http() {
     python_version::require_python();
     let scratch = &FixtureDir::new("agiw-http-parity-").0;
-    let python_home = scratch.join("python");
-    let rust_home = scratch.join("rust");
-    let python = start(true, &python_home);
-    let rust = start(false, &rust_home);
+    let python = start(true, scratch);
+    let rust = start(false, scratch);
     let auth = format!("Authorization: Bearer {TOKEN}\r\n");
     let ping = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
     let call = b"{\"jsonrpc\":\"2.0\",\"id\":\"c\",\"method\":\"tools/call\",\"params\":{\"name\":\"task_result\",\"arguments\":{}}}";
@@ -334,9 +392,9 @@ fn rust_token_file_refusals_match_python() {
     }
     for path in &paths {
         let mut answers = Vec::new();
-        for python in [true, false] {
+        for bootstrap in [Some(include_str!("http_listener.pyfragment")), None] {
             let mut child = ChildGuard(
-                server_command(python, scratch, 0, path)
+                server_command(bootstrap, scratch, path)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .spawn()
@@ -374,8 +432,7 @@ fn rust_sigint_exit_matches_python() {
     let scratch = &FixtureDir::new("agiw-sigint-parity-").0;
     let mut codes = Vec::new();
     for python in [true, false] {
-        let home = scratch.join(if python { "python" } else { "rust" });
-        let mut server = start(python, &home);
+        let mut server = start(python, scratch);
         let (status, _, _) = exchange(&server, b"GET /healthz HTTP/1.1\r\n\r\n");
         assert_eq!(status, 200);
         let pid = i32::try_from(server.child.0.id()).expect("pid");

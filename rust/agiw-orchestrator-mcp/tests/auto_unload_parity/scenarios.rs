@@ -397,6 +397,23 @@ pub(super) fn scenarios() -> Vec<Value> {
     let sample = snapshot(vec![row("b"), row("c")]);
     let mut cases = vec![
         thresholds(),
+        scenario(vec![drive(
+            &snapshot(vec![
+                row("z"),
+                json(
+                    r#"{"host":"mac","source":"lmstudio-api","modelKey":"z","metadata":{"type":"eMBeddIng\ud800"}}"#,
+                ),
+            ]),
+            7,
+        )]),
+        scenario(vec![patch(tick(&sample, 1.0), r#"{"busy":"x\ud800"}"#)]),
+        scenario(vec![
+            drive(&sample, 6),
+            patch(
+                tick(&sample, 10.0),
+                r#"{"unload":{"throw":"ValueError","status":409,"message":"x\ud800"}}"#,
+            ),
+        ]),
         observations(),
         toggles(),
         callbacks(),

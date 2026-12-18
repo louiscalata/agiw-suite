@@ -1834,7 +1834,7 @@ pub fn record_response(
 #[derive(Debug, PartialEq)]
 pub struct Exit {
     pub code: u8,
-    pub stdout: String,
+    pub stdout: PyStr,
     pub stderr: String,
 }
 
@@ -1844,7 +1844,7 @@ pub fn check_model(cfg: &Json, m: &str, disabled: &Json) -> Option<Exit> {
         let body = Json::object(vec![("refused", s(m)), ("reason", s(why))]);
         Some(Exit {
             code: EXIT_MODEL,
-            stdout: json::dumps(&body, UNSORTED) + "\n",
+            stdout: (json::dumps(&body, UNSORTED) + "\n").into(),
             stderr: String::new(),
         })
     };
@@ -1882,13 +1882,13 @@ pub fn check_model(cfg: &Json, m: &str, disabled: &Json) -> Option<Exit> {
 fn usage(message: &str) -> Exit {
     Exit {
         code: EXIT_USAGE,
-        stdout: String::new(),
+        stdout: PyStr::new(),
         stderr: format!("free_pool_call: {message}\n"),
     }
 }
 
 // free_pool_call.py: def load_routing_kinds()
-pub fn load_routing_kinds(path: &Path) -> Vec<String> {
+pub fn load_routing_kinds(path: &Path) -> Vec<PyStr> {
     let Ok(cfg) = load_task_json(Some(path)) else {
         return vec![];
     };
@@ -1904,18 +1904,16 @@ pub fn load_routing_kinds(path: &Path) -> Vec<String> {
     }
     pairs(at(&cfg, "routes"))
         .iter()
-        .map(|(k, _)| crate::python_str::fs_text(k, None))
+        .map(|(k, _)| k.clone())
         .collect()
 }
 
 // free_pool_call.py: def parse_args(argv)
-fn parser(prog: &str, kinds: &[String]) -> ArgumentParser {
+fn parser(prog: &str) -> ArgumentParser {
     let mut p = ArgumentParser::new(
         prog,
         Some("Guarded free-pool caller (see module docstring)."),
     );
-    let mut kinds = kinds.to_vec();
-    kinds.sort();
     let help = |t: &str| Help::Text(t.to_owned());
     let arg = p.add_argument(&["prompt_path"], Kind::Store);
     arg.required = false;
@@ -1925,8 +1923,7 @@ fn parser(prog: &str, kinds: &[String]) -> ArgumentParser {
     let attach = p.add_argument(&["--file"], Kind::Append);
     attach.default = Some(argparse::Value::List(Vec::new()));
     attach.help = help("attach a reviewed code/spec file");
-    p.add_argument(&["--kind"], Kind::Store).help =
-        help(&format!("task kind: {}", kinds.join(", ")));
+    p.add_argument(&["--kind"], Kind::Store);
     p.add_argument(&["--model"], Kind::Store).help =
         help("legacy: request a model; reroutes through legacy_model_fallback");
     for (name, desc) in [
@@ -2034,9 +2031,9 @@ pub fn parse_args(
     argv: &[String],
     prog: &str,
     columns: Option<&str>,
-    kinds: &[String],
+    kinds: &[PyStr],
 ) -> Result<Json, Exit> {
-    let mut p = parser(prog, kinds);
+    let mut p = parser(prog);
     match p.parse_args(&options(argv), columns) {
         argparse::Parsed::Namespace(ns) => {
             let mut args = Json::Object(
@@ -2068,6 +2065,8 @@ pub fn parse_args(
             }))
         }
         argparse::Parsed::Exit { code, stderr, .. } => {
+            let mut kinds = kinds.to_vec();
+            kinds.sort();
             for action in &mut p.actions {
                 match action.dest.as_str() {
                     "record" => action.dest = "MODEL TOKENS".into(),
@@ -2079,7 +2078,13 @@ pub fn parse_args(
             let width = argparse::terminal_columns(columns);
             Err(Exit {
                 code,
-                stdout: p.format_help(width),
+                stdout: p.format_help_text(
+                    width,
+                    Some((
+                        "kind",
+                        PyStr::from("task kind: ") + &PyStr::join(&kinds, ", "),
+                    )),
+                ),
                 stderr,
             })
         }
@@ -2330,9 +2335,9 @@ pub fn run(mut args: Json, settings: &Settings<'_>, runtime: &mut impl Runtime) 
         settings.here,
         settings.home,
     )?;
-    let ok = |stdout| Exit {
+    let ok = |stdout: String| Exit {
         code: 0,
-        stdout,
+        stdout: stdout.into(),
         stderr: String::new(),
     };
     if get(&args, "budget_only").truthy() {
@@ -2387,7 +2392,7 @@ pub fn run(mut args: Json, settings: &Settings<'_>, runtime: &mut impl Runtime) 
     let (code, result) = call(&cfg, &machine, &req, runtime)?;
     Ok(Exit {
         code,
-        stdout: write(&result),
+        stdout: write(&result).into(),
         stderr: String::new(),
     })
 }
@@ -2413,7 +2418,7 @@ pub fn main(argv: &[String], settings: &Settings<'_>, runtime: &mut impl Runtime
             update(&mut result, &e.detail);
             Exit {
                 code: e.exit_code,
-                stdout: write(&result),
+                stdout: write(&result).into(),
                 stderr: String::new(),
             }
         }

@@ -140,13 +140,13 @@ impl Services for Fake {
     fn jev(
         &self,
         request: agiw_orchestrator_mcp::fleet_jev_task::Invocation<'_>,
-    ) -> agiw_orchestrator_mcp::process::Outcome {
+    ) -> agiw_orchestrator_mcp::process::SurrogateOutcome {
         assert_eq!(request.argv[1], "post");
         assert!(request.cwd.join("input.txt").is_file());
-        agiw_orchestrator_mcp::process::Outcome::Exited {
+        agiw_orchestrator_mcp::process::SurrogateOutcome::Exited {
             code: Some(0),
             stdout: r#"{"status":"ok","verdict":"OK"}"#.into(),
-            stderr: String::new(),
+            stderr: Default::default(),
         }
     }
     // windows_worker.py: def write_receipt(directory, receipt)
@@ -508,6 +508,16 @@ fn startup() {
         json::loads_with_message(r#""a\ud800b\udfff""#).unwrap(),
     );
     cases.push(named);
+    for (name, lan) in [
+        (r#""127.\ud800""#, false),
+        (r#""host\ud800""#, true),
+        (r#""host\ud800""#, false),
+    ] {
+        let mut bind = cases[0].clone();
+        bind.set("bind", json::loads_with_message(name).unwrap());
+        bind.set("lan", J::Bool(lan));
+        cases.push(bind);
+    }
     compare(&cases);
 }
 
@@ -728,6 +738,9 @@ fn execution() {
     let mut publication = fixture(&blocked);
     publication.set("publication_error", J::Bool(true));
     cases.push(publication);
+    let mut unknown = fixture(&temp.0);
+    unknown.set("id", json::loads_with_message(r#""worker\ud800""#).unwrap());
+    cases.push(unknown);
     compare(&cases);
     assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
 }

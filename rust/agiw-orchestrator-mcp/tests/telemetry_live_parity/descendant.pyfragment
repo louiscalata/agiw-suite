@@ -1,0 +1,21 @@
+import fcntl
+import os
+import sys
+import time
+
+exe, mode = sys.argv[1:]
+with open(exe + ".command") as source:
+    command = source.read()
+path = exe + ".child.pid"
+with open(path, "x") as lease:
+    fcntl.flock(lease, fcntl.LOCK_EX)
+    pid = os.fork()
+    if pid == 0:
+        if mode == "silent":
+            os.close(1)
+        end = time.monotonic() + 5
+        while os.fstat(lease.fileno()).st_nlink and time.monotonic() < end:
+            time.sleep(.01)
+        os._exit(0)
+    lease.write(str(pid))
+os.execv("/bin/sh", ["sh", "-c", command, exe])

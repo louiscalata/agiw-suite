@@ -163,8 +163,8 @@ fn pure(case: &Value) -> Result<Value, Error> {
         "_source_live" => Value::Bool(au::source_live(arg, text(&rest[0]))?),
         "_memory_level" => Value::string(au::memory_level(arg, wall())?),
         "feed_problem" => optional(au::feed_problem(arg, wall())),
-        "router_problem" => optional(au::router_problem(arg, &rest[0])?.as_deref()),
-        "route_problem" => optional(au::route_problem(arg)?.as_deref()),
+        "router_problem" => au::router_problem(arg, &rest[0])?.map_or(Value::Null, Value::String),
+        "route_problem" => au::route_problem(arg)?.map_or(Value::Null, Value::String),
         "resident_route_pair" => au::resident_route_pair(arg)
             .map_or(Value::Null, |(author, reviewer)| {
                 Value::Array(vec![Value::string(author), Value::string(reviewer)])

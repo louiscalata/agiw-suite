@@ -1,10 +1,11 @@
+use crate::json::PyStr;
 use crate::python_casefold::casefold;
-use crate::redact::{redact, show_path};
+use crate::redact::{redact_text, show_path};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-pub type Row = (&'static str, String);
+pub type Row = (&'static str, PyStr);
 
 #[derive(Clone, Copy)]
 pub struct Options<'a> {
@@ -64,7 +65,7 @@ New-NetFirewallRule -DisplayName 'AGIW peer link UDP' -Direction Inbound \
 -Protocol UDP -LocalPort {udp} -Profile Private -Action Allow. \
 agiw changes no firewall settings.")
     };
-    vec![("info", text)]
+    vec![("info", text.into())]
 }
 
 // agiw/doctor.py: def _secret_files(state_dir)
@@ -121,12 +122,13 @@ pub fn check_state_dir(
     options: Options<'_>,
     mut acl: impl FnMut(&Path, bool) -> Result<(), &'static str>,
 ) -> Vec<Row> {
-    let shown = show_path(state_dir, options.home);
+    let shown = PyStr::from("state folder ") + &show_path(state_dir, options.home);
+    let state = |tail: &str| shown.clone() + tail;
     let info = match state_dir.symlink_metadata() {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return vec![(
                 "info",
-                format!("state folder {shown}: not created yet (`agiw serve` creates it, private to you)"),
+                state(": not created yet (`agiw serve` creates it, private to you)"),
             )];
         }
         Err(err) => {
@@ -135,15 +137,12 @@ pub fn check_state_dir(
                 std::io::ErrorKind::NotADirectory => "NotADirectoryError",
                 _ => "OSError",
             };
-            return vec![(
-                "fail",
-                format!("state folder {shown}: cannot be read ({class})"),
-            )];
+            return vec![("fail", state(&format!(": cannot be read ({class})")))];
         }
         Ok(info) if !info.is_dir() => {
             return vec![(
                 "fail",
-                format!("state folder {shown}: not a plain folder (a link or a file); the peer link refuses it"),
+                state(": not a plain folder (a link or a file); the peer link refuses it"),
             )];
         }
         Ok(info) => info,
@@ -153,42 +152,38 @@ pub fn check_state_dir(
     let mac = options.os == "darwin";
     let folder = if windows {
         match acl(state_dir, true) {
-            Ok(()) => (
-                "ok",
-                format!("state folder {shown}: owned by you and closed to other accounts"),
-            ),
+            Ok(()) => ("ok", state(": owned by you and closed to other accounts")),
             Err(class) => (
                 "warn",
-                format!(
-                    "state folder {shown}: not private ({class}). The peer link tightens \
+                state(&format!(
+                    ": not private ({class}). The peer link tightens \
 it at start and retires any secret others could read; pair again if asked."
-                ),
+                )),
             ),
         }
     } else if info.uid() != uid {
         (
             "fail",
-            format!("state folder {shown}: belongs to another user; the peer link refuses it"),
+            state(": belongs to another user; the peer link refuses it"),
         )
     } else if info.mode() & 0o077 != 0 {
         (
             "warn",
-            format!(
-                "state folder {shown}: open to other users (mode {:o}); \
+            state(&format!(
+                ": open to other users (mode {:o}); \
 the peer link resets it to 700 at start and retires exposed secrets",
                 info.mode() & 0o7777
-            ),
+            )),
         )
     } else if let Some(class) = mac.then(|| acl(state_dir, true).err()).flatten() {
         (
             "warn",
-            format!("state folder {shown}: has an extended ACL ({class}); the peer link removes it at start"),
+            state(&format!(
+                ": has an extended ACL ({class}); the peer link removes it at start"
+            )),
         )
     } else {
-        (
-            "ok",
-            format!("state folder {shown}: owned by you, mode 700"),
-        )
+        ("ok", state(": owned by you, mode 700"))
     };
     let mut rows = vec![folder];
     let loose = secret_files(state_dir)
@@ -207,12 +202,13 @@ the peer link resets it to 700 at start and retires exposed secrets",
             format!(
                 "{loose} key file(s) could have been read by others; the peer link replaces \
 the control token and sets such pairings aside (pair those machines again)"
-            ),
+            )
+            .into(),
         ));
     }
     rows.push((
         "info",
-        format!("{} paired machine(s) on record", paired_count(state_dir)),
+        format!("{} paired machine(s) on record", paired_count(state_dir)).into(),
     ));
     rows
 }
@@ -230,12 +226,18 @@ pub fn check_ports(tcp: i64, udp: i64, mut probe: impl FnMut(i64, &str) -> Strin
                 "free" => "peer link: not running",
                 _ => "peer link: could not be checked; run `agiw status` to check",
             };
-            rows.push(("info", status.to_owned()));
+            rows.push(("info", status.into()));
         }
         rows.push(match state.as_str() {
-            "free" => ("ok", format!("{proto}/{port}: free for the peer link")),
-            "in use" => ("info", format!("{proto}/{port}: in use")),
-            _ => ("info", format!("{proto}/{port}: could not be checked")),
+            "free" => (
+                "ok",
+                format!("{proto}/{port}: free for the peer link").into(),
+            ),
+            "in use" => ("info", format!("{proto}/{port}: in use").into()),
+            _ => (
+                "info",
+                format!("{proto}/{port}: could not be checked").into(),
+            ),
         });
     }
     rows
@@ -249,7 +251,7 @@ pub fn run(
     options: Options<'_>,
     probe: impl FnMut(i64, &str) -> String,
     acl: impl FnMut(&Path, bool) -> Result<(), &'static str>,
-) -> (i32, Vec<String>) {
+) -> (i32, Vec<PyStr>) {
     let version = options
         .version
         .iter()
@@ -257,21 +259,22 @@ pub fn run(
         .map(i64::to_string)
         .collect::<Vec<_>>()
         .join(".");
-    let mut rows = vec![
+    let mut rows: Vec<Row> = vec![
         (
             if options.version >= &[3, 9][..] {
                 "ok"
             } else {
                 "fail"
             },
-            format!("Python {version} (3.9 or later needed)"),
+            format!("Python {version} (3.9 or later needed)").into(),
         ),
         (
             "info",
             format!(
                 "this machine: {} (agiw-peer/2, tcp/{tcp} status, udp/{udp} discovery)",
                 options.kind
-            ),
+            )
+            .into(),
         ),
     ];
     rows.extend(check_state_dir(state_dir, options, acl));
@@ -283,7 +286,7 @@ pub fn run(
         } else {
             "not installed (`agiw service install` starts agiw at login)"
         };
-        rows.push(("info", format!("login service: {label}")));
+        rows.push(("info", format!("login service: {label}").into()));
     }
     let code = i32::from(rows.iter().any(|(level, _)| *level == "fail"));
     let output = rows
@@ -296,7 +299,7 @@ pub fn run(
                 "info" => "[info]",
                 _ => unreachable!(),
             };
-            redact(&format!("{label} {text}"), options.home)
+            redact_text(&(PyStr::from(label) + " " + &text), options.home)
         })
         .collect();
     (code, output)

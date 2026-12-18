@@ -65,16 +65,25 @@ pub fn overlap(a: &Value, b: &Value) -> Result<bool> {
     Ok(ordered(low, high, "<=")?.is_some_and(Ordering::is_le))
 }
 
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum HashKey {
+    Text(json::PyStr),
+    Number(String),
+    None,
+}
+
 // eci_tuning.py: def item_evidence(items)
-fn hash_key(value: &Value) -> Result<String> {
+fn hash_key(value: &Value) -> Result<HashKey> {
     match value {
         Value::Array(_) | Value::Object(_) => Err(Error::new(
             "TypeError",
             format!("unhashable type: '{}'", type_name(value)),
         )),
-        Value::Bool(v) => Ok(u8::from(*v).to_string()),
-        Value::Float(v) if v.fract() == 0.0 => Ok(PyInt::from_f64(*v).lexeme()),
-        _ => Ok(json::dumps(value, json::DUMPS_COMPACT)),
+        Value::String(v) => Ok(HashKey::Text(v.clone())),
+        Value::Null => Ok(HashKey::None),
+        Value::Bool(v) => Ok(HashKey::Number(u8::from(*v).to_string())),
+        Value::Float(v) if v.fract() == 0.0 => Ok(HashKey::Number(PyInt::from_f64(*v).lexeme())),
+        _ => Ok(HashKey::Number(json::dumps(value, json::DUMPS_COMPACT))),
     }
 }
 
@@ -178,7 +187,7 @@ fn fields_or_empty<'a>(row: &'a Value, key: &str) -> Result<&'a Value> {
 }
 
 // eci_tuning.py: def compare_runs(a, b)
-fn item_set(row: &Value) -> Result<BTreeSet<Vec<String>>> {
+fn item_set(row: &Value) -> Result<BTreeSet<Vec<HashKey>>> {
     let mut result = BTreeSet::new();
     if let Some(keys) = fields_or_empty(row, "item_evidence")?.get("item_keys") {
         for tuple in iter(keys)?.iter() {
@@ -206,7 +215,11 @@ fn positive_integer(n: &Value) -> Result<bool> {
 }
 
 // eci_tuning.py: def compare_runs(a, b)
-fn component_reasons(left: &Value, right: &Value, reasons: &mut BTreeSet<String>) -> Result<()> {
+fn component_reasons(
+    left: &Value,
+    right: &Value,
+    reasons: &mut BTreeSet<json::PyStr>,
+) -> Result<()> {
     let names = |components: &Value| {
         pairs(components)
             .iter()
@@ -220,7 +233,6 @@ fn component_reasons(left: &Value, right: &Value, reasons: &mut BTreeSet<String>
     for name in left_names.intersection(&right_names) {
         let a = mapping(get(left, name))?;
         let b = mapping(get(right, name))?;
-        let name = python_str::fs_text(name, None);
         for key in [
             "score",
             "normalized_score",
@@ -229,26 +241,30 @@ fn component_reasons(left: &Value, right: &Value, reasons: &mut BTreeSet<String>
             "prompt_template_id",
         ] {
             if get(a, key) == &Value::Null || get(b, key) == &Value::Null {
-                reasons.insert(format!("{name}.{key} unknown"));
+                reasons.insert(name.clone() + "." + key + " unknown");
             }
         }
         if !get(a, "admitted").truthy() || !get(b, "admitted").truthy() {
-            reasons.insert(format!("{name} not admitted"));
+            reasons.insert(name.clone() + " not admitted");
         }
         for key in ["n", "scorer_id", "prompt_template_id"] {
             if !equal(get(a, key), get(b, key)) {
-                reasons.insert(format!("{name}.{key} differs"));
+                reasons.insert(name.clone() + "." + key + " differs");
             }
         }
         if !positive_integer(get(a, "n"))? || !positive_integer(get(b, "n"))? {
-            reasons.insert(format!("{name}.n must be a positive integer"));
+            reasons.insert(name.clone() + ".n must be a positive integer");
         }
     }
     Ok(())
 }
 
 // eci_tuning.py: def compare_runs(a, b)
-fn evidence_reasons(row: &Value, components: &Value, reasons: &mut BTreeSet<String>) -> Result<()> {
+fn evidence_reasons(
+    row: &Value,
+    components: &Value,
+    reasons: &mut BTreeSet<json::PyStr>,
+) -> Result<()> {
     let empty;
     let mut attached = get(row, "item_evidence");
     if !attached.truthy() {
@@ -264,16 +280,13 @@ fn evidence_reasons(row: &Value, components: &Value, reasons: &mut BTreeSet<Stri
             None => &Value::Null,
         };
         if !equal(count, get(mapping(component)?, "n")) {
-            reasons.insert(format!(
-                "{} observed item count differs from denominator",
-                python_str::fs_text(name, None)
-            ));
+            reasons.insert(name.clone() + " observed item count differs from denominator");
         }
     }
     for key in ["truncated", "truncation_unknown", "parsed_missing"] {
         let value = get(attached, key);
         if value == &Value::Null || value.truthy() {
-            reasons.insert(format!("item evidence: {key}"));
+            reasons.insert(format!("item evidence: {key}").into());
         }
     }
     Ok(())
@@ -283,7 +296,7 @@ fn evidence_reasons(row: &Value, components: &Value, reasons: &mut BTreeSet<Stri
 pub fn compare_runs(left: &Value, right: &Value) -> Result<Value> {
     mapping(left)?;
     mapping(right)?;
-    let mut reasons = BTreeSet::new();
+    let mut reasons = BTreeSet::<json::PyStr>::new();
     for key in [
         "comparability_class",
         "hardware_profile_id",
@@ -295,9 +308,9 @@ pub fn compare_runs(left: &Value, right: &Value) -> Result<Value> {
         "backend_version",
     ] {
         if !get(left, key).truthy() || !get(right, key).truthy() {
-            reasons.insert(format!("{key} unknown"));
+            reasons.insert(format!("{key} unknown").into());
         } else if !equal(get(left, key), get(right, key)) {
-            reasons.insert(format!("{key} differs"));
+            reasons.insert(format!("{key} differs").into());
         }
     }
     for row in [left, right] {
@@ -330,9 +343,9 @@ pub fn compare_runs(left: &Value, right: &Value) -> Result<Value> {
     );
     for key in SETTINGS {
         if get(a, key) == &Value::Null || get(b, key) == &Value::Null {
-            reasons.insert(format!("settings.{key} unknown"));
+            reasons.insert(format!("settings.{key} unknown").into());
         } else if !equal(get(a, key), get(b, key)) {
-            reasons.insert(format!("settings.{key} differs"));
+            reasons.insert(format!("settings.{key} differs").into());
         }
     }
     let (a, b) = (
@@ -589,7 +602,7 @@ pub fn rank(data: &Value) -> Result<Value> {
     mapping(data)?;
     let empty = Value::Array(Vec::new());
     let items = iter(data.get("items").unwrap_or(&empty))?;
-    let mut observed = BTreeMap::<String, Vec<&Value>>::new();
+    let mut observed = BTreeMap::<HashKey, Vec<&Value>>::new();
     for item in items.iter() {
         observed
             .entry(hash_key(required(item, "run_id")?)?)

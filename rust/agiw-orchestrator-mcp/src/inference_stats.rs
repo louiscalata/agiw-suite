@@ -1,6 +1,6 @@
-use crate::json::Value;
+use crate::json::{PyStr, Value};
 use crate::machine_state::{self, finite_number, observation_age, Key};
-use crate::mem_guard_common::{number, py_str};
+use crate::mem_guard_common::{number, py_unicode};
 use crate::py_int::PyInt;
 use crate::python_str::{decimal_value, int_from_str};
 use std::collections::{HashMap, HashSet};
@@ -34,6 +34,7 @@ pub enum StatsError {
     ValueError(String),
     KeyError(&'static str),
     TypeError(String),
+    UnexpectedKeyword(PyStr),
     AttributeError(String),
     OverflowError,
 }
@@ -44,7 +45,7 @@ impl StatsError {
         match self {
             Self::ValueError(_) => "VALUEERROR",
             Self::KeyError(_) => "KEYERROR",
-            Self::TypeError(_) => "TYPEERROR",
+            Self::TypeError(_) | Self::UnexpectedKeyword(_) => "TYPEERROR",
             Self::AttributeError(_) => "ATTRIBUTEERROR",
             Self::OverflowError => "OVERFLOWERROR",
         }
@@ -211,26 +212,25 @@ fn member(value: &Value, choices: &[&str]) -> Outcome<Value> {
 pub fn make_node(source: &Value) -> Outcome<Value> {
     if let Object(fields) = source {
         for (name, _) in fields {
-            let label = crate::python_str::fs_text(name, None);
-            let name = label.as_str();
-            if !IDENTITY.contains(&name)
-                && !RATES.contains(&name)
-                && !COUNTS.contains(&name)
-                && !matches!(
-                    name,
-                    "endpoint"
-                        | "modelId"
-                        | "upstream"
-                        | "reason"
-                        | "observedAt"
-                        | "detail"
-                        | "models"
-                        | "callers"
-                )
-            {
-                return Err(TypeError(format!(
-                    "make_node() got an unexpected keyword argument '{name}'"
-                )));
+            if !name.as_str().is_some_and(|name| {
+                IDENTITY.contains(&name)
+                    || RATES.contains(&name)
+                    || COUNTS.contains(&name)
+                    || matches!(
+                        name,
+                        "endpoint"
+                            | "modelId"
+                            | "upstream"
+                            | "reason"
+                            | "observedAt"
+                            | "detail"
+                            | "models"
+                            | "callers"
+                    )
+            }) {
+                return Err(UnexpectedKeyword(
+                    PyStr::from("make_node() got an unexpected keyword argument '") + name + "'",
+                ));
             }
         }
     }
@@ -298,11 +298,14 @@ fn node_fields(source: &Value) -> Outcome<Value> {
 
 // inference_stats.py: def _url_port(url)
 pub fn url_port(url: &Value) -> Outcome<Option<u16>> {
-    let Some((_, rest)) = string(url).and_then(|s| s.split_once("://")) else {
+    let Some((_, rest)) = url.as_pystr().and_then(|s| s.split_once("://")) else {
         return Ok(None);
     };
     let host = rest.split('/').next().expect("first split field");
-    let Some((_, port)) = host.rsplit_once(':') else {
+    let Some((_, port)) = host.rsplit_once(":") else {
+        return Ok(None);
+    };
+    let Some(port) = port.as_str() else {
         return Ok(None);
     };
     if port.is_empty() || !port.chars().all(|c| decimal_value(c).is_some()) {
@@ -333,11 +336,9 @@ pub fn client_nodes(nodes: &[Value]) -> Outcome<Vec<Value>> {
                 Some(label) => label,
                 None => required(caller, "id")?,
             };
-            let id = format!(
-                "{}:caller:{}",
-                py_str(Some(required(node, "id")?)),
-                py_str(Some(required(caller, "id")?))
-            );
+            let id = py_unicode(Some(required(node, "id")?))
+                + ":caller:"
+                + &py_unicode(Some(required(caller, "id")?));
             extra.push(make_node(&Value::object(vec![
                 ("id", Value::string(id)),
                 ("machine", required(node, "machine")?.clone()),
@@ -363,7 +364,7 @@ pub fn edges_for(nodes: &[Value]) -> Outcome<Vec<Value>> {
         .and_then(|n| n.get("models"))
         .filter(|v| v.truthy());
     let mut edges = Vec::new();
-    let mut lanes: HashMap<&str, Vec<&Value>> = HashMap::new();
+    let mut lanes: HashMap<PyStr, Vec<&Value>> = HashMap::new();
     for node in nodes {
         let id = field(node, "id");
         let role = string(required(node, "role")?);
@@ -371,14 +372,16 @@ pub fn edges_for(nodes: &[Value]) -> Outcome<Vec<Value>> {
             continue;
         }
         if role == Some("client") {
-            let name = string(id).ok_or_else(|| {
+            let name = id.as_pystr().ok_or_else(|| {
                 AttributeError(format!(
                     "'{}' object has no attribute 'rsplit'",
                     type_name(id)
                 ))
             })?;
-            let owner = name.rsplit_once(":caller:").map_or(name, |(left, _)| left);
-            if by_id.contains_key(&Key::Text(&owner.into())) {
+            let owner = name
+                .rsplit_once(":caller:")
+                .map_or_else(|| name.clone(), |(left, _)| left);
+            if by_id.contains_key(&Key::Text(&owner)) {
                 edges.push(Value::object(vec![
                     ("from", Value::string(owner)),
                     ("to", id.clone()),
@@ -400,7 +403,10 @@ pub fn edges_for(nodes: &[Value]) -> Outcome<Vec<Value>> {
                 .get("upstream")
                 .filter(|v| v.truthy())
                 .or_else(|| node.get("endpoint"));
-            if let Some((_, port)) = endpoint.and_then(string).and_then(|s| s.rsplit_once(':')) {
+            if let Some((_, port)) = endpoint
+                .and_then(Value::as_pystr)
+                .and_then(|s| s.rsplit_once(":"))
+            {
                 lanes.entry(port).or_default().push(id);
             }
         }
@@ -411,7 +417,7 @@ pub fn edges_for(nodes: &[Value]) -> Outcome<Vec<Value>> {
             let Some(port) = url_port(field(model, "upstream"))? else {
                 continue;
             };
-            if let Some(ids) = lanes.get(port.to_string().as_str()) {
+            if let Some(ids) = lanes.get(&PyStr::from(port.to_string())) {
                 for &id in ids {
                     edges.push(Value::object(vec![
                         ("from", Value::string("pc:router")),

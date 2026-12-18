@@ -1,6 +1,7 @@
 use crate::http_client::{int_from_hex_bytes, parse_headers, parse_status, MAX_HEADERS, MAX_LINE};
+use crate::json::PyStr;
 use crate::python_str::{int_from_str, repr, strip};
-use crate::url_split::{urlsplit, VALUE_ERROR};
+use crate::url_split::{urlsplit, urlsplit_text, SplitResult, VALUE_ERROR};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
@@ -8,12 +9,12 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeError {
     pub code: &'static str,
-    pub message: String,
+    pub message: PyStr,
 }
 
 impl ProbeError {
     // inference_collect.py: def __init__(self, reason)
-    pub fn new(reason: &str) -> Self {
+    pub fn new(reason: impl Into<PyStr>) -> Self {
         Self {
             code: "PROBEERROR",
             message: reason.into(),
@@ -21,7 +22,7 @@ impl ProbeError {
     }
 
     // inference_collect.py: def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False)
-    fn value(message: impl Into<String>) -> Self {
+    fn value(message: impl Into<PyStr>) -> Self {
         Self {
             code: VALUE_ERROR,
             message: message.into(),
@@ -44,24 +45,29 @@ impl From<io::Error> for ProbeError {
 type Probe<T> = Result<T, ProbeError>;
 
 // inference_collect.py: def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False)
-fn url_error(url: &str) -> ProbeError {
-    let normalized = url.replace(['\t', '\r', '\n'], "");
-    let netloc = normalized
-        .split_once("//")
-        .expect("invalid netloc")
-        .1
-        .split(['/', '#', '?'])
-        .next()
-        .expect("first field");
-    if netloc.contains('[') != netloc.contains(']') {
+fn netloc_text(url: &PyStr) -> PyStr {
+    let normalized: PyStr = url
+        .codepoints()
+        .filter(|c| !matches!(c, 9 | 10 | 13))
+        .collect();
+    let (_, rest) = normalized.split_once("//").expect("URL authority");
+    rest.codepoints()
+        .take_while(|c| !matches!(c, 47 | 35 | 63))
+        .collect()
+}
+
+// inference_collect.py: def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False)
+fn url_error(url: &PyStr) -> ProbeError {
+    let netloc = netloc_text(url);
+    if netloc.contains("[") != netloc.contains("]") {
         return ProbeError::value("Invalid IPv6 URL");
     }
-    if netloc.contains('[') {
-        let address = netloc.rsplit('@').next().expect("host");
-        let host = match address.split_once('[') {
-            Some(("", rest)) => {
-                let (host, tail) = rest.split_once(']').unwrap_or((rest, ""));
-                if !tail.is_empty() && !tail.starts_with(':') {
+    if netloc.contains("[") {
+        let address = netloc.split('@').next_back().expect("host");
+        let host = match address.split_once("[") {
+            Some((prefix, rest)) if prefix.is_empty() => {
+                let (host, tail) = rest.split_once("]").unwrap_or_else(|| (rest, PyStr::new()));
+                if !tail.is_empty() && !tail.starts_with(":") {
                     return ProbeError::value("Invalid IPv6 URL");
                 }
                 host
@@ -69,27 +75,52 @@ fn url_error(url: &str) -> ProbeError {
             Some(_) => return ProbeError::value("Invalid IPv6 URL"),
             None => address.split(':').next().expect("host"),
         };
-        if host.starts_with(['v', 'V']) {
+        if host.starts_with("v") || host.starts_with("V") {
             return ProbeError::value("IPvFuture address is invalid");
         }
-        if crate::ip_address::ipv4_from_string(host).is_some() {
+        if host
+            .as_str()
+            .and_then(crate::ip_address::ipv4_from_string)
+            .is_some()
+        {
             return ProbeError::value("An IPv4 address cannot be in brackets");
         }
-        if crate::ip_address::ip_address(host).is_none() {
+        if host
+            .as_str()
+            .and_then(crate::ip_address::ip_address)
+            .is_none()
+        {
             return ProbeError::value(format!(
                 "{} does not appear to be an IPv4 or IPv6 address",
-                repr(host)
+                repr(&host)
             ));
         }
     }
-    ProbeError::value(format!(
-        "netloc '{netloc}' contains invalid characters under NFKC normalization"
-    ))
+    ProbeError::value(
+        PyStr::from("netloc '")
+            + &netloc
+            + "' contains invalid characters under NFKC normalization",
+    )
 }
 
 // inference_collect.py: def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False)
 pub(crate) fn loopback_port(url: &str, check_password: bool) -> Probe<Option<(u16, String)>> {
-    let parts = urlsplit(url).map_err(|_| url_error(url))?;
+    let parts = urlsplit(url).map_err(|_| url_error(&PyStr::from(url)))?;
+    loopback_parts(parts, check_password, None)
+}
+
+// inference_collect.py: def _read_veritas(fetch, observed, url)
+pub(super) fn veritas_port(url: &PyStr) -> Probe<Option<u16>> {
+    let parts = urlsplit_text(url).map_err(|_| url_error(url))?;
+    Ok(loopback_parts(parts, false, Some(url))?.map(|(port, _)| port))
+}
+
+// inference_collect.py: def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False)
+fn loopback_parts(
+    parts: SplitResult,
+    check_password: bool,
+    original: Option<&PyStr>,
+) -> Probe<Option<(u16, String)>> {
     if parts.scheme != "http" || parts.hostname().as_deref() != Some("127.0.0.1") {
         return Ok(None);
     }
@@ -112,9 +143,13 @@ pub(crate) fn loopback_port(url: &str, check_password: bool) -> Probe<Option<(u1
         if port_text.bytes().all(|b| b.is_ascii_digit()) {
             ProbeError::value("Port out of range 0-65535")
         } else {
+            let port = original.map(|url| {
+                let netloc = netloc_text(url);
+                netloc.slice(netloc.len() - port_text.chars().count(), netloc.len())
+            });
             ProbeError::value(format!(
                 "Port could not be cast to integer value as {}",
-                repr(port_text)
+                port.as_ref().map_or_else(|| repr(port_text), repr)
             ))
         }
     })?
@@ -347,7 +382,8 @@ pub fn check_request_ascii(
         };
         return Err(ProbeError {
             code: "UNICODEENCODEERROR",
-            message: format!("'ascii' codec can't encode {which}: ordinal not in range(128)"),
+            message: format!("'ascii' codec can't encode {which}: ordinal not in range(128)")
+                .into(),
         });
     }
     Ok(())

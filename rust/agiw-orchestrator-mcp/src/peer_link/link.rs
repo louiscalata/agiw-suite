@@ -157,7 +157,7 @@ struct State {
     inbound: HashMap<String, Arc<Inbound>>,
     completed: HashMap<String, Arc<Completion>>,
     worker: Option<(std::thread::JoinHandle<()>, Instant, bool)>,
-    poll_error: Option<String>,
+    poll_error: Option<PyStr>,
 }
 
 pub struct PeerLink {
@@ -185,12 +185,12 @@ fn invite_id(body: &Value) -> Option<&str> {
 }
 
 // peer_link.py: def on_start(self, body)
-fn refused(status: u16, message: &str) -> (u16, Value) {
+fn refused(status: u16, message: impl Into<PyStr>) -> (u16, Value) {
     (status, Value::object(vec![("error", s(message))]))
 }
 
 // peer_link.py: def _poll_peer(self, node, pin, seen)
-fn description(e: &Error) -> String {
+fn description(e: &Error) -> PyStr {
     let class = match e.code {
         "VALUEERROR" => "ValueError",
         "PERMISSIONERROR" => "PermissionError",
@@ -211,10 +211,7 @@ fn description(e: &Error) -> String {
         "RUNTIMEERROR" => "RuntimeError",
         code => code,
     };
-    format!("{class}: {}", e.message)
-        .chars()
-        .take(200)
-        .collect()
+    (PyStr::from(class) + ": " + &e.message).slice(0, 200)
 }
 
 impl PeerLink {
@@ -606,7 +603,7 @@ impl PeerLink {
                 ])
             })
             .collect();
-        let poll_error = state.poll_error.as_deref().map_or(Null, s);
+        let poll_error = state.poll_error.as_ref().map_or(Null, s);
         drop(state);
         let mut result = Value::object(vec![
             ("schemaVersion", Value::integer(1)),

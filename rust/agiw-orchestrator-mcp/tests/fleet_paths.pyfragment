@@ -1,0 +1,12 @@
+import json
+import sys
+sys.path.insert(0, sys.argv[1])
+from agiw import fleet_router_client as fleet
+
+def result(fn, *args):
+    try:
+        return fn(*args)
+    except Exception as exc:
+        return type(exc).__name__.upper()
+
+print(json.dumps([result(fleet.load_workers, 'config.json')] + [result(fleet.worker_url, u, True) for u in json.load(sys.stdin)]))

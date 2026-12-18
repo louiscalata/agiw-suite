@@ -1,0 +1,7 @@
+def benchmark_codepoints(keys):
+    items = [dict(benchmark="".join(map(chr, k)), item_id="x") for k in keys]
+    evidence = e.item_evidence(items)
+    evidence["by_benchmark"] = [[list(map(ord, k)), n] for k, n in evidence["by_benchmark"].items()]
+    evidence["item_keys"] = [[list(map(ord, k)), i] for k, i in evidence["item_keys"]]
+    left, right = [dict(run_id="r", item_evidence=e.item_evidence([item])) for item in items[2:4]]
+    return [evidence, e.compare_runs(left, right)]

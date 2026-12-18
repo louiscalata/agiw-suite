@@ -72,7 +72,8 @@ impl Cases {
                 let detail = match error {
                     StatsError::ValueError(message)
                     | StatsError::TypeError(message)
-                    | StatsError::AttributeError(message) => message,
+                    | StatsError::AttributeError(message) => message.into(),
+                    StatsError::UnexpectedKeyword(message) => message,
                     StatsError::KeyError(key) => key.into(),
                     StatsError::OverflowError => "int too large to convert to float".into(),
                 };
@@ -178,6 +179,7 @@ fn validation_matches_python() {
     for raw in [
         "{}",
         r#"{"extra":true}"#,
+        r#"{"x\ud800":true}"#,
         r#"{"id":"n","label":"x","role":"client"}"#,
         r#"{"id":"n","label":"x","role":"client","machine":"pc"}"#,
     ] {
@@ -303,6 +305,20 @@ fn public_map_matches_python() {
     python_version::require_python();
     let (mut rng, n) = corpus();
     let mut cases = Cases::default();
+    let caller = parse(
+        r#"{"id":"m:caller:\ud800","role":"client","machine":"pc","label":"a","health":"ok"}"#,
+    );
+    for nodes in [
+        vec![caller.clone()],
+        vec![lane("m", "pc", "machine"), caller],
+    ] {
+        cases.add(
+            "edges_for",
+            vec![Array(nodes.clone())],
+            stats::edges_for(&nodes).map(Array),
+        );
+        public(&mut cases, document(nodes, vec![]));
+    }
     let mut base = lane("pc", "pc", "machine");
     base.set("observationSource", Value::string("registry"));
     base.set("private", Value::string("omitted"));
@@ -444,6 +460,28 @@ fn ports_and_graphs_match_python() {
     python_version::require_python();
     let (mut rng, n) = corpus();
     let mut cases = Cases::default();
+    for url in [r#""http://host:15/\udcff""#, r#""http://\ud800:16""#] {
+        let value = parse(url);
+        let result = stats::url_port(&value).map(|p| p.map_or(Null, |n| Value::integer(n.into())));
+        cases.add("_url_port", vec![value], result);
+    }
+    graph(
+        &mut cases,
+        vec![parse(
+            r#"{"id":"m","machine":"pc","callers":[{"id":"\ud800"},{"id":"\\ud800"}]}"#,
+        )],
+    );
+    let nodes = vec![
+        parse(
+            r#"{"id":"pc:router","role":"router","machine":"pc","models":[{"id":"z","upstream":"http://x\ud800:18/path"}]}"#,
+        ),
+        parse(r#"{"id":"pc:test","role":"llama","machine":"pc","endpoint":"x\ud800:18"}"#),
+    ];
+    cases.add(
+        "edges_for",
+        vec![Array(nodes.clone())],
+        stats::edges_for(&nodes).map(Array),
+    );
     for port in [
         "",
         "0",

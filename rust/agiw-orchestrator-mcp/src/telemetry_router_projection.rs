@@ -46,6 +46,9 @@ impl From<StatsError> for ProjectionError {
         let code = err.code();
         let message = match err {
             StatsError::KeyError(key) => repr(key),
+            StatsError::UnexpectedKeyword(msg) => {
+                msg.into_string().expect("fixed projection fields")
+            }
             StatsError::TypeError(msg)
             | StatsError::ValueError(msg)
             | StatsError::AttributeError(msg) => msg,
@@ -461,12 +464,13 @@ pub fn mark_live_route(pipeline: &mut Value, source: &mut Value, mode: &Value) -
     } else {
         records(steps)?;
     }
-    let mut detail =
-        String::from("Live route; its run lock (legacy: owner lock and work process) was verified");
+    let mut detail = crate::json::PyStr::from(
+        "Live route; its run lock (legacy: owner lock and work process) was verified",
+    );
     let attributed = get(pipeline, "pendingMarkerAttributedTo");
     if attributed.truthy() {
         detail.push_str("; Nisi call in flight for live route ");
-        detail.push_str(&py_str(Some(attributed)));
+        detail.append(&crate::mem_guard_common::py_unicode(Some(attributed)));
     }
     if foreign {
         detail.push_str("; a Nisi pending marker belongs to no live route");

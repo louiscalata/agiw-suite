@@ -1,6 +1,6 @@
 use crate::eci_fast_check::values::{get, s};
 use crate::json::Value;
-use crate::mem_guard_common::py_str;
+use crate::mem_guard_common::py_unicode;
 use crate::model_control::{draft_fields, DraftRunner, Outcome};
 use crate::speculative_config::{resolve_speculative_plan, Plan};
 use Value::{Array, Null};
@@ -30,7 +30,7 @@ pub fn llama_cpp_draft_args(effective_config: &Value) -> Outcome<Value> {
         if value != &Null {
             args.push(s(flag));
             args.push(if stringify {
-                Value::string(py_str(Some(value)))
+                Value::string(py_unicode(Some(value)))
             } else {
                 value.clone()
             });

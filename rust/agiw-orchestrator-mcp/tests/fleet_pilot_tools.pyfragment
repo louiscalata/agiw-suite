@@ -1,0 +1,11 @@
+import json, ntpath
+from pathlib import Path
+from unittest.mock import patch
+from agiw import fleet_local_pilot as pilot
+for line in sys.stdin:
+    root, env, data = json.loads(line)
+    with patch.object(pilot, "PILOT", Path(root)), patch.object(pilot, "_is_windows", return_value=True), \
+         patch.object(pilot.os, "environ", env), patch.object(pilot.os, "path", ntpath), patch.object(pilot.os, "pathsep", ";"):
+        result = [pilot.node_binary(), pilot.git_binary(), pilot.clean_env()]
+    result.append(pilot._verify_stored(Path(root), data))
+    print(json.dumps(result))

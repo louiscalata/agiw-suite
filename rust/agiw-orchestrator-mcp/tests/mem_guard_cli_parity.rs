@@ -390,7 +390,9 @@ impl Suite {
     fn check_config(&mut self, path: &Path, error: Option<&str>) {
         let mut request = Value::object(vec![(
             "path",
-            Value::string(path.to_str().expect("fixture path")),
+            Value::string(agiw_orchestrator_mcp::python_str::fsdecode(
+                path.as_os_str(),
+            )),
         )]);
         if let Some(why) = error {
             request.set("error", Value::string(why));
@@ -731,6 +733,11 @@ fn config_long_name_matches_python() {
     let mut suite = Suite::new();
     let parent = suite.home.0.join("regular");
     fs::write(&parent, b"").expect("non-directory");
+    use std::os::unix::ffi::OsStrExt;
+    suite.check_config(
+        &parent.join(std::ffi::OsStr::from_bytes(b"name-\xff.json")),
+        None,
+    );
     suite.check_config(&parent.join(format!("a  b\t{}.json", "é".repeat(85))), None);
     suite.finish();
 }

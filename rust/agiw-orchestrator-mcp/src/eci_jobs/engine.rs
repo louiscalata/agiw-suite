@@ -504,13 +504,7 @@ impl Engine {
                 "The target lane is not in the registry.",
             ));
         };
-        let base = base.as_str().ok_or_else(|| {
-            Refused::new(
-                "invalid_target",
-                "The target lane is not a loopback lane address.",
-            )
-        })?;
-        if url_split::urlsplit(base)
+        if url_split::urlsplit_text(base)
             .and_then(|parts| parts.port())
             .ok()
             .flatten()
@@ -521,7 +515,7 @@ impl Engine {
                 "The target lane uses a protected port.",
             ));
         }
-        adapter::validate_base_url(base).map_err(|_| {
+        adapter::validate_base_url_text(base).map_err(|_| {
             Refused::new(
                 "invalid_target",
                 "The target lane is not a loopback lane address.",

@@ -742,7 +742,7 @@ fn model_fields(model: &Value) -> Outcome<()> {
         || !(digest == &Null
             || text(digest).is_some_and(|t| lower_hex(t.strip_prefix("sha256:").unwrap_or(t), 64)))
         || !matches!(get(model,"instanceIds"),Array(items) if items.len() <= 64 &&
-            items.iter().all(|item| display_valid(item) && seen.insert(text(item))))
+            items.iter().all(|item| display_valid(item) && seen.insert(item.as_pystr())))
     {
         return Err(invalid("MODEL_FIELDS_INVALID"));
     }

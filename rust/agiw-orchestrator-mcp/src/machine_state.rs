@@ -334,8 +334,10 @@ pub fn observation_age(report: &Value, now: &Value) -> Outcome<Option<Value>> {
             .get("ageSeconds")
             .filter(|v| finite_number(v))
             .cloned(),
-        stamp => text(stamp)
-            .and_then(observed_timestamp)
+        stamp => stamp
+            .as_pystr()
+            .and_then(|s| s.isoformat_text())
+            .and_then(|s| observed_timestamp(&s))
             .and_then(|ts| Some(numeric(now).ok()? - ts))
             .filter(|age| age.is_finite())
             .map(Value::Float),

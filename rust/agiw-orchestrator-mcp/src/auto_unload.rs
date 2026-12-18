@@ -204,7 +204,7 @@ fn rounded(value: f64, digits: usize) -> f64 {
 
 #[derive(Debug)]
 pub enum CallbackError {
-    Refused { status: PyInt, message: String },
+    Refused { status: PyInt, message: json::PyStr },
     Exception(String),
 }
 
@@ -295,7 +295,7 @@ struct Engine {
     journal_error: Option<String>,
     candidates: Vec<Candidate>,
     tight: Option<(f64, f64)>,
-    blocked: Option<String>,
+    blocked: Option<json::PyStr>,
     threshold: Option<i128>,
     memory: Option<&'static str>,
     ticked_at: Option<f64>,
@@ -364,10 +364,8 @@ impl AutoUnloader {
     pub fn tick(&self, snapshot: &Value) -> Value {
         let _session = self.enter();
         if let Err(error) = self.decide(snapshot) {
-            self.engine.lock().expect("unloader").blocked = Some(format!(
-                "internal error ({}); nothing was unloaded",
-                error.class()
-            ));
+            self.engine.lock().expect("unloader").blocked =
+                Some(format!("internal error ({}); nothing was unloaded", error.class()).into());
         }
         self.state()
     }
@@ -558,7 +556,10 @@ impl Engine {
                 self.threshold.map_or(Value::Null, Value::integer),
             ),
             ("memoryLevel", optional(self.memory)),
-            ("blocked", optional(self.blocked.as_deref())),
+            (
+                "blocked",
+                self.blocked.clone().map_or(Value::Null, Value::String),
+            ),
             (
                 "candidates",
                 Value::Array(self.candidates.iter().map(Candidate::value).collect()),
@@ -581,7 +582,7 @@ impl Engine {
         owner: bool,
         mono: f64,
         wall: f64,
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<Option<json::PyStr>, Error> {
         while self
             .attempts
             .front()
@@ -610,11 +611,11 @@ impl Engine {
             Vec::new()
         };
         Ok(if let Some(error) = &self.config_error {
-            Some(format!("config invalid: {error}"))
+            Some(format!("config invalid: {error}").into())
         } else if !self.config.enabled {
             Some("auto-unload is off".into())
         } else if !owner {
-            self.owner_problem.clone()
+            self.owner_problem.as_ref().map(json::PyStr::from)
         } else if let Some(problem) = problem {
             Some(problem.into())
         } else if self.route_pair.is_none() {
@@ -679,7 +680,8 @@ impl AutoUnloader {
         let mut engine = self.engine.lock().expect("unloader");
         let count = engine.attempts.len();
         engine.blocked = blocked.or_else(|| {
-            (count as i128 >= limit).then(|| format!("hourly limit reached ({count}/{limit})"))
+            (count as i128 >= limit)
+                .then(|| format!("hourly limit reached ({count}/{limit})").into())
         });
         if engine.blocked.is_none() {
             let target = engine
@@ -701,19 +703,17 @@ impl AutoUnloader {
     }
 
     // auto_unload.py: def _busy(self)
-    fn busy(&self) -> Option<String> {
+    fn busy(&self) -> Option<json::PyStr> {
         match self.options.busy_fn.as_ref()?() {
             Err(_) => Some("the monitor's busy check failed".into()),
             Ok(value) if !value.truthy() => None,
-            Ok(value @ Value::String(_)) => {
-                clip(&value, 120).map(|s| python_str::fs_text(&s, None))
-            }
+            Ok(value @ Value::String(_)) => clip(&value, 120),
             Ok(_) => Some("another monitor operation is running".into()),
         }
     }
 
     // auto_unload.py: def _fresh_route_problem(self)
-    fn fresh_route_problem(&self) -> Option<String> {
+    fn fresh_route_problem(&self) -> Option<json::PyStr> {
         let failed = || Some("the fresh router check failed".into());
         match self.options.route_check_fn.as_ref()?() {
             Err(_) => failed(),
@@ -736,7 +736,7 @@ impl AutoUnloader {
         drop(engine);
         if let Some(problem) = self.fresh_route_problem() {
             self.engine.lock().expect("unloader").blocked =
-                Some(format!("fresh router check: {problem}"));
+                Some(json::PyStr::from("fresh router check: ") + &problem);
             return Ok(());
         }
         let stamp = Value::Float(rounded(wall, 3));
@@ -776,8 +776,11 @@ impl AutoUnloader {
                 row.set("result", Value::string("refused"));
                 row.set(
                     "message",
-                    clip(&Value::string(format!("{status}: {message}")), MESSAGE_MAX)
-                        .map_or(Value::Null, Value::string),
+                    clip(
+                        &Value::string(json::PyStr::from(format!("{status}: ")) + &message),
+                        MESSAGE_MAX,
+                    )
+                    .map_or(Value::Null, Value::string),
                 );
             }
             Err(CallbackError::Exception(class)) => {

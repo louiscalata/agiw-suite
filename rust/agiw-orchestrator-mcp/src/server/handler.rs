@@ -5,7 +5,7 @@ use crate::auto_unload::{self, AutoUnloader};
 use crate::eci_fast_check::values::{get, s};
 use crate::http::{self, Connection};
 use crate::jev_connection::JevConnection;
-use crate::json::{self, Parsed, Value};
+use crate::json::{self, Parsed, PyStr, Value};
 use crate::model_control::{self, ControlError, ModelControl};
 use crate::{civil_time, eci_tuning, machine_state, python_str, url_split};
 use std::fs;
@@ -287,7 +287,7 @@ impl Response {
     }
 
     // server.py: def control_error(self, status, message)
-    fn control_error(status: u16, message: &str) -> Self {
+    fn control_error(status: u16, message: impl Into<PyStr>) -> Self {
         Self::json(
             status,
             &Value::object(vec![("status", s("error")), ("message", s(message))]),
@@ -575,7 +575,7 @@ impl Handler {
             if data != Value::object(vec![("action", s(action))]) {
                 return Response::control_error(
                     400,
-                    &format!("Body must contain only action: {action}."),
+                    format!("Body must contain only action: {action}."),
                 );
             }
             return self.component(jev, true);
@@ -593,7 +593,7 @@ impl Handler {
             let Some(choice) = choice else {
                 return Response::control_error(
                     400,
-                    &format!(
+                    format!(
                         "Body must contain only reviewed: true and {field}: {}.",
                         choices.join(", ")
                     ),

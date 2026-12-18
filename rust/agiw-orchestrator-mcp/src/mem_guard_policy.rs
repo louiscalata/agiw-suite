@@ -58,11 +58,13 @@ pub fn config_from_record(raw: &Value, regular: bool, owner: u32, uid: u32, size
 }
 
 // mem_guard_policy.py: def load_config(path=None, *, uid=None)
-fn config_ignored(why: &str) -> Value {
+fn config_ignored(why: impl Into<PyStr>) -> Value {
     let mut result = default_config();
     result.set(
         "notes",
-        Value::Array(vec![Value::string(format!("config ignored: {why}"))]),
+        Value::Array(vec![Value::string(
+            PyStr::from("config ignored: ") + &why.into(),
+        )]),
     );
     result
 }
@@ -127,7 +129,7 @@ pub(crate) fn load_config_file_with(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return default_config(),
         Err(error) => {
             let name = match path.components().next_back() {
-                Some(Component::Normal(name)) => name.to_string_lossy(),
+                Some(Component::Normal(name)) => crate::python_str::fsdecode(name),
                 Some(Component::ParentDir) => "..".into(),
                 _ => "".into(),
             };
@@ -136,7 +138,7 @@ pub(crate) fn load_config_file_with(
             } else {
                 "unreadable"
             };
-            return config_ignored(&format!("{name} is {why}"));
+            return config_ignored(name + " is " + why);
         }
     };
     let describe = |error: std::io::Error| {

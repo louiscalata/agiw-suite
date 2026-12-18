@@ -120,10 +120,10 @@ mod tests {
         Orchestrator::new(
             crate::checkout::fixture::root(),
             Config {
-                root: "/nonexistent/agiw-root".to_string(),
+                root: "/nonexistent/agiw-root".into(),
                 free_pool_call: None,
                 fleet_configs: Vec::new(),
-                gh: "gh".to_string(),
+                gh: "gh".into(),
                 repos: Vec::new(),
             },
         )

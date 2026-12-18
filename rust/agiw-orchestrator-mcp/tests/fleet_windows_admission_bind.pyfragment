@@ -6,6 +6,6 @@ for line in sys.stdin:
     try:
         BoundEvidence(**proof)
     except TypeError as error:
-        print(json.dumps(f"{type(error).__name__}: {error}"))
+        print(json.dumps(f"{type(error).__name__}: {error}".encode("utf-8", "backslashreplace").decode("utf-8")))
     else:
         print("null")

@@ -247,6 +247,57 @@ fn run_dispatch() {
 fn control_commands() {
     let mut suite = cases();
     let (mut rng, count) = fuzz();
+    let mark = s([0xd800]
+        .into_iter()
+        .collect::<agiw_orchestrator_mcp::json::PyStr>());
+    for args in [None, Some(["peers"].as_slice())] {
+        suite.add(
+            args,
+            "80",
+            "mac",
+            409,
+            Value::object(vec![("error", mark.clone())]),
+        );
+    }
+    suite.add(
+        Some(&["peers"]),
+        "80",
+        "mac",
+        200,
+        Value::object(vec![(
+            "peers",
+            Array(vec![Value::object(vec![
+                ("state", mark.clone()),
+                ("name", mark.clone()),
+                ("host", mark.clone()),
+                ("node", mark.clone()),
+                ("inviteWaiting", Bool(false)),
+            ])]),
+        )]),
+    );
+    suite.add(
+        Some(&["invite", "peer"]),
+        "80",
+        "mac",
+        200,
+        Value::object(vec![("pin", mark.clone()), ("say", mark.clone())]),
+    );
+    suite.add(
+        Some(&["accept"]),
+        "80",
+        "mac",
+        200,
+        Value::object(vec![("peer", mark.clone())]),
+    );
+    for key in ["unpaired", "cancelled"] {
+        suite.add(
+            Some(&["unpair", "peer"]),
+            "80",
+            "mac",
+            200,
+            Value::object(vec![(key, mark.clone())]),
+        );
+    }
     for (status, doc) in [
         (200, Value::object(vec![])),
         (500, Null),

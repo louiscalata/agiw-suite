@@ -3,7 +3,7 @@ use crate::client_models::fromisoformat;
 use crate::eci_fast_check::values::{get, num, s};
 use crate::inference_stats::type_name;
 use crate::json::{self, Parsed, PyStr, Value};
-use crate::mem_guard_common::{filename, number, os_error, py_str};
+use crate::mem_guard_common::{filename, number, os_error, py_str, py_unicode};
 use crate::python_str::{float_from_str, fsdecode, fsencode, fsencode_with_message};
 use crate::suite_lanes_local::{empty_metrics, empty_rate, redact};
 use crate::{free_pool_lane, json_bytes, posix_path};
@@ -289,12 +289,12 @@ fn first<'a>(obj: &'a Value, fields: &[&str]) -> &'a Value {
 }
 
 // suite_lanes_frontier.py: def _event_type(obj)
-pub fn event_type(obj: &Value) -> String {
+pub fn event_type(obj: &Value) -> PyStr {
     let name = first(obj, &["type", "event", "kind"]);
     if name == &Null {
-        String::new()
+        PyStr::new()
     } else {
-        py_str(Some(name)).to_lowercase()
+        py_unicode(Some(name)).to_lowercase()
     }
 }
 
@@ -479,7 +479,7 @@ pub fn codex(
             if kind == "session_meta" {
                 session_start.get_or_insert(t);
             }
-            let event = py_str(payload.get("type")).to_lowercase();
+            let event = py_unicode(payload.get("type")).to_lowercase();
             if kind == "event_msg" && event == "task_started" && t >= cutoff {
                 task_starts += 1;
             }
@@ -917,10 +917,10 @@ pub fn jev(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> (Value, Vec<V
             continue;
         };
         let at = stamp(Some(t));
-        let raw = py_str(Some(first(row, &["kind", "event", "phase", "verb"]))).to_lowercase();
+        let raw = py_unicode(Some(first(row, &["kind", "event", "phase", "verb"]))).to_lowercase();
         let kind = ["triage", "pre", "post"]
             .into_iter()
-            .find(|name| raw.contains(name))
+            .find(|name| raw.contains(*name))
             .unwrap_or("record");
         let result = first(row, &["outcome", "result"]);
         let outcome = match result {
@@ -1373,10 +1373,11 @@ pub(crate) fn project_field(text: &str, field: &str) -> Result<Value, Failure> {
 fn suite_version(root: &Path, config: &Value) -> Result<Value, Failure> {
     let source = match get(config, "repo_dir") {
         Text(value) if !value.is_empty() => {
-            let value = json::text::utf8_with_message(value)
-                .map_err(|(_, msg)| ("UnicodeEncodeError", msg))?;
-            let repo = posix_path::expanduser(value, std::env::var("HOME").ok().as_deref());
-            posix_path::join(&repo, "pyproject.toml")
+            let path =
+                fsencode_with_message(value).map_err(|(_, msg)| ("UnicodeEncodeError", msg))?;
+            crate::eci_tuning::expand(Path::new(&path), std::env::home_dir().as_deref())
+                .map_err(|e| (e.class, e.to_string()))?
+                .join("pyproject.toml")
         }
         value if value.truthy() => return Err(path_type(value)),
         _ => root.join("pyproject.toml"),

@@ -1,6 +1,6 @@
-use super::{get, int_in, number, s, text, valid_model_id, ControlError, Outcome, Value};
+use super::{get, int_in, number, s, text, valid_model_id, ControlError, Outcome, PyStr, Value};
 use crate::inference_stats::type_name;
-use crate::mem_guard_common::{bytes_or_none, number_in, py_str, GIB};
+use crate::mem_guard_common::{bytes_or_none, number_in, py_unicode, GIB};
 use crate::mem_guard_policy;
 use std::path::Path;
 
@@ -322,19 +322,22 @@ pub fn memory_gate(
             format!("'{}' object has no attribute 'get'", type_name(row)),
         ));
     }
-    let name = field(row, "name")
+    let name = row
+        .get("name")
+        .and_then(Value::as_pystr)
         .filter(|v| !v.is_empty())
-        .map_or_else(|| py_str(row.get("id")), str::to_owned);
-    let mut message = format!(
-        "Not enough free memory to load {name} safely: {}.",
-        decision.reason
-    );
+        .cloned()
+        .unwrap_or_else(|| py_unicode(row.get("id")));
+    let mut message = PyStr::from("Not enough free memory to load ") + &name;
+    message.push_str(&format!(" safely: {}.", decision.reason));
     if let Value::Array(tips) = get(memory, "suggestions") {
         if let Some(Value::String(tip)) = tips
             .iter()
             .find(|v| matches!(v, Value::String(t) if !t.is_empty()))
         {
-            message.push_str(&format!(" {}.", crate::python_str::fs_text(tip, None)));
+            message.push(' ');
+            message.append(tip);
+            message.push('.');
         }
     }
     Err(ControlError::new(409, message))

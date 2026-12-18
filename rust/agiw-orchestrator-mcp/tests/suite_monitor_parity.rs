@@ -24,7 +24,7 @@ fn check(
     oracle: &mut Oracle,
     case: Vec<Value>,
     result: Outcome<Value>,
-    stdout: &str,
+    stdout: impl Into<json::PyStr>,
     stderr: &str,
 ) {
     let case = Array(case);
@@ -59,6 +59,10 @@ fn helpers() {
         Null,
         s("2026-12-22T15:01:04Z"),
     ];
+    let data = json::loads_with_message(r#"{"lanes":[{"id":"x\udcff"}]}"#).unwrap();
+    let output = suite::table(&data, NOW).unwrap();
+    let answer = oracle.ask(&Array(vec![s("table"), data]));
+    assert_eq!(Array(vec![capture(Ok(Null)), s(output), s("")]), answer);
     let path = oracle.home.join("config");
     for i in 0..cases {
         let stamp = timestamps[i % timestamps.len()].clone();

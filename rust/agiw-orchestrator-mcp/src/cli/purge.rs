@@ -3,8 +3,9 @@ use super::{
     EXIT_FAILED, STATUS_PORT,
 };
 use crate::doctor::uuid_matches;
+use crate::json::PyStr;
 use crate::python_casefold::casefold;
-use crate::redact::{redact, show_path};
+use crate::redact::{redact, redact_text, show_path};
 use crate::service::ServiceManager;
 use crate::state_lock::Error;
 use std::fs::{self, Metadata};
@@ -185,10 +186,9 @@ pub fn cmd_uninstall(
     let steps = manager.uninstall(io)?;
     let home = manager.home.to_str();
     for step in &steps {
-        out.line(&format!(
-            "login service: {}",
-            redact(&show_paths_in(step, home), home)
-        ))?;
+        out.unicode_line(
+            &(PyStr::from("login service: ") + &redact_text(&show_paths_in(step, home), home)),
+        )?;
     }
     if !args.flag("purge_keys") || !args.flag("yes") {
         return uninstall(args, out, home, windows_registry, io);
@@ -206,7 +206,7 @@ pub fn cmd_uninstall(
     let refusal = |e: CliError| {
         if matches!(e.code, "CLIERROR" | "CONTROLUNREACHABLE") {
             CliError::new(
-                format!("{result}; no key file was deleted: {}", e.message),
+                PyStr::from(result.as_str()) + "; no key file was deleted: " + &e.message,
                 e.exit,
             )
         } else {
@@ -216,12 +216,11 @@ pub fn cmd_uninstall(
     let lock = hold_state_lock(io, &args.state_path()?, EXIT_FAILED).map_err(refusal)?;
     let code = uninstall(args, out, home, windows_registry, io).map_err(refusal)?;
     if let Err(e) = lock.remove_if_state_gone() {
-        out.line(&format!(
-            "could not remove the state lock file: {} ({}: {})",
-            show_path(lock.path(), home),
-            class(e.code),
-            redact(&e.message, home)
-        ))?;
+        out.unicode_line(
+            &(PyStr::from("could not remove the state lock file: ")
+                + &show_path(lock.path(), home)
+                + format!(" ({}: {})", class(e.code), redact(&e.message, home)).as_str()),
+        )?;
         return Ok(EXIT_FAILED);
     }
     Ok(code)
@@ -246,16 +245,15 @@ fn uninstall(
     let plan = purge_plan_with(&args.state_path()?, |path, info| io.is_reparse(path, info))?;
     let verb = if yes { "deleting" } else { "would delete" };
     for path in &plan.delete {
-        out.line(&format!("{verb}: {}", show_path(path, home)))?;
+        out.unicode_line(&(PyStr::from(verb) + ": " + &show_path(path, home)))?;
     }
     if windows_registry {
         out.line(&format!(r"{verb}: this account's pairing generations under HKCU\Software\AGIW\PeerLink\TrustGenerations"))?;
     }
     for path in &plan.keep {
-        out.line(&format!(
-            "left in place (not created by agiw): {}",
-            show_path(path, home)
-        ))?;
+        out.unicode_line(
+            &(PyStr::from("left in place (not created by agiw): ") + &show_path(path, home)),
+        )?;
     }
     if !yes {
         out.line("keys: dry run, no key files were deleted. Add --yes to delete these files. Your other machines keep their side; run `agiw unpair <this machine>` there.")?;
@@ -270,12 +268,12 @@ fn uninstall(
             Err(e) => {
                 failed += 1;
                 let err = Error::io(e, Some(path));
-                out.line(&format!(
-                    "could not delete: {} ({}: {})",
-                    show_path(path, home),
-                    class(err.code),
-                    redact(&err.message, home)
-                ))?;
+                out.unicode_line(
+                    &(PyStr::from("could not delete: ")
+                        + &show_path(path, home)
+                        + format!(" ({}: {})", class(err.code), redact(&err.message, home))
+                            .as_str()),
+                )?;
             }
         }
     }
@@ -301,11 +299,13 @@ fn uninstall(
     };
     out.line(&format!("deleted {deleted} file(s){failures}. Run `agiw unpair <this machine>` on your other machines."))?;
     if let Some(e) = revoke_error {
-        out.line(&format!(
-            "revoking the Windows pairing generations failed ({}: {})",
-            class(e.code),
-            redact(&e.message, home)
-        ))?;
+        out.unicode_line(
+            &(PyStr::from("revoking the Windows pairing generations failed (")
+                + class(e.code)
+                + ": "
+                + &redact_text(&e.message, home)
+                + ")"),
+        )?;
         return Ok(EXIT_FAILED);
     }
     Ok(i32::from(failed > 0))

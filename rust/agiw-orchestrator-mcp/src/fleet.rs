@@ -1,5 +1,5 @@
 use crate::http_client::{self, illegal_header_value};
-use crate::json::{Parsed, Value, LOADS_UNIQUE_FINITE};
+use crate::json::{Parsed, PyStr, Value, LOADS_UNIQUE_FINITE};
 use crate::json_bytes;
 use crate::posix_path;
 use crate::python_str::int_from_str;
@@ -22,7 +22,7 @@ pub const ROUTER_CONFIG: &str = "preview-pilot/fleet-workers.json";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Worker {
     pub name: String,
-    pub url: String,
+    pub url: PyStr,
     pub token: Vec<u8>,
 }
 
@@ -55,11 +55,12 @@ pub fn os_error_code(error: &std::io::Error) -> &'static str {
 }
 
 // agiw-suite, agiw/windows_worker.py: def load_token(path)
-pub fn load_token(path: &str) -> Result<Vec<u8>, &'static str> {
-    if path.contains('\0') {
+pub fn load_token(path: impl Into<PyStr>) -> Result<Vec<u8>, &'static str> {
+    let path = path.into();
+    if path.contains("\0") {
         return Err(VALUE_ERROR);
     }
-    let path = crate::python_str::fsencode(&posix_path::pure(path))?;
+    let path = crate::python_str::fsencode(&posix_path::pure_text(&path))?;
     let info = std::fs::symlink_metadata(&path).map_err(|error| os_error_code(&error))?;
     if !info.file_type().is_file() || info.permissions().mode() & 0o7777 != 0o600 {
         return Err(REFUSED);
@@ -76,14 +77,14 @@ pub fn load_token(path: &str) -> Result<Vec<u8>, &'static str> {
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def worker_url(value, allow_lan=False)
-pub fn worker_url(value: Option<&Value>, allow_lan: bool) -> Result<String, &'static str> {
-    let Some(text) = value.and_then(Value::as_str) else {
+pub fn worker_url(value: Option<&Value>, allow_lan: bool) -> Result<PyStr, &'static str> {
+    let Some(text) = value.and_then(Value::as_pystr) else {
         return Err(REFUSED);
     };
     if text.is_empty() {
         return Err(REFUSED);
     }
-    let parts = urlsplit(text)?;
+    let parts = crate::url_split::urlsplit_text(text)?;
     let refused = parts.scheme != "http"
         || parts.username().is_some_and(|user| !user.is_empty())
         || parts
@@ -104,9 +105,14 @@ pub fn worker_url(value: Option<&Value>, allow_lan: bool) -> Result<String, &'st
         return Err(REFUSED);
     }
     Ok(if loopback {
-        format!("http://127.0.0.1:{port}")
+        format!("http://127.0.0.1:{port}").into()
     } else {
-        text.trim_end_matches('/').to_string()
+        let slashes = text
+            .codepoints()
+            .rev()
+            .take_while(|&c| c == u32::from('/'))
+            .count();
+        text.slice(0, text.len() - slashes)
     })
 }
 
@@ -185,8 +191,11 @@ pub fn lane_choice(
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def load_workers(path)
-pub fn load_workers(root: impl AsRef<Path>, path: &str) -> Result<Vec<Worker>, &'static str> {
-    let raw = std::fs::read(posix_path::pure(path)).map_err(|error| os_error_code(&error))?;
+pub fn load_workers(
+    root: impl AsRef<Path>,
+    path: impl AsRef<Path>,
+) -> Result<Vec<Worker>, &'static str> {
+    let raw = std::fs::read(path).map_err(|error| os_error_code(&error))?;
     let config = match json_bytes::loads(&raw, LOADS_UNIQUE_FINITE) {
         Parsed::Value(config @ Value::Object(_)) => config,
         _ => return Err(REFUSED),
@@ -210,7 +219,7 @@ pub fn load_workers(root: impl AsRef<Path>, path: &str) -> Result<Vec<Worker>, &
             Some(Value::String(token_file)) if !token_file.is_empty() => token_file,
             _ => return Err(REFUSED),
         };
-        let token = load_token(crate::json::text::utf8(token_file)?)?;
+        let token = load_token(token_file)?;
         let url = worker_url(
             row.get("url"),
             row.get("allow_lan") == Some(&Value::Bool(true)),

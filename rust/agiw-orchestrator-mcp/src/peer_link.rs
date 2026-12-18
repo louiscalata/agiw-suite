@@ -35,7 +35,7 @@ pub const MAX_PEERS: usize = 32;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     pub code: &'static str,
-    pub message: String,
+    pub message: json::PyStr,
     os_error: bool,
 }
 
@@ -80,7 +80,7 @@ fn is_os_error(code: &str) -> bool {
 
 impl Error {
     // peer_link.py: def strict_json(raw)
-    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(code: &'static str, message: impl Into<json::PyStr>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -89,7 +89,7 @@ impl Error {
     }
 
     // peer_link.py: def lmstudio_status(base, host)
-    pub fn os_error(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn os_error(code: &'static str, message: impl Into<json::PyStr>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -98,7 +98,7 @@ impl Error {
     }
 
     // peer_link.py: def validate_status(doc, host, now=None)
-    pub fn value(message: impl Into<String>) -> Self {
+    pub fn value(message: impl Into<json::PyStr>) -> Self {
         Self::new("VALUEERROR", message)
     }
 

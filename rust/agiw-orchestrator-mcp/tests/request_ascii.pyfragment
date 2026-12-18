@@ -3,7 +3,7 @@ import json
 import sys
 
 for line in sys.stdin:
-    path = json.loads(line)
+    path = "".join(map(chr, json.loads(line)))
     try:
         http.client.HTTPConnection._encode_request(None, "GET " + path)
     except UnicodeEncodeError as error:

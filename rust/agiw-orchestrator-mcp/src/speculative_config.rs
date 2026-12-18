@@ -35,7 +35,7 @@ fn representation(value: &Value) -> String {
 // speculative_config.py: def _invalid_spec(machine_id, field, value, rule, lane_id=None)
 pub fn invalid_spec(
     machine_id: &Value,
-    field: &str,
+    field: &(impl json::text::Text + ?Sized),
     value: &Value,
     rule: &str,
     lane_id: &Value,
@@ -225,7 +225,7 @@ pub fn validate_speculative<'a>(
     {
         return Err(invalid_spec(
             machine_id,
-            &crate::python_str::fs_text(field, None),
+            field,
             value,
             "field is not allowed",
             lane_id,

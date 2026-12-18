@@ -46,13 +46,13 @@ pub(crate) fn text(value: Option<&Value>) -> Option<&str> {
 pub fn valid_route(
     root: &Path,
     route: &Value,
-    expected_worker: &str,
+    expected_worker: impl Into<json::PyStr>,
     program: Option<&Value>,
 ) -> bool {
     let Value::Object(fields) = route else {
         return false;
     };
-    if text(route.get("worker")) != Some(expected_worker) {
+    if route.get("worker").and_then(Value::as_pystr) != Some(&expected_worker.into()) {
         return false;
     }
     match (

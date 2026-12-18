@@ -1,5 +1,7 @@
-use std::ffi::OsStr;
+use crate::json::PyStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -16,16 +18,19 @@ impl Drop for ChildGuard {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Outcome {
+pub enum Output<T> {
     Exited {
         code: Option<i32>,
-        stdout: String,
-        stderr: String,
+        stdout: T,
+        stderr: T,
     },
     Undecodable,
     TimedOut,
     NotStarted(ErrorKind),
 }
+
+pub type Outcome = Output<String>;
+pub type SurrogateOutcome = Output<PyStr>;
 
 // CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout) reader thread
 fn drain(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
@@ -44,17 +49,17 @@ fn remaining(deadline: Instant) -> Duration {
 }
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs) TimeoutExpired branch
-fn expire(child: &mut Child, interrupted: bool) -> Outcome {
+fn expire<T: Default>(child: &mut Child, interrupted: bool) -> Output<T> {
     child.kill().expect("kill child");
     child.wait().expect("reap child");
     if interrupted {
-        Outcome::Exited {
+        Output::Exited {
             code: None,
-            stdout: String::new(),
-            stderr: String::new(),
+            stdout: T::default(),
+            stderr: T::default(),
         }
     } else {
-        Outcome::TimedOut
+        Output::TimedOut
     }
 }
 
@@ -65,6 +70,35 @@ pub fn run(
     env: &[(String, String)],
     timeout: Duration,
 ) -> Outcome {
+    capture(command_os(argv, cwd, env), timeout, false, decode)
+}
+
+// CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+pub fn run_os(
+    argv: &[OsString],
+    cwd: Option<&Path>,
+    env: &[(OsString, OsString)],
+    timeout: Duration,
+) -> Outcome {
+    capture(command_os(argv, cwd, env), timeout, false, decode)
+}
+
+// agiw/fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None)
+pub fn run_surrogateescape(
+    argv: &[OsString],
+    cwd: Option<&Path>,
+    env: &[(OsString, OsString)],
+    timeout: Duration,
+) -> SurrogateOutcome {
+    let mut cmd = command_os(argv, cwd, env);
+    cmd.stdin(Stdio::null());
+    capture(cmd, timeout, false, |bytes| {
+        Some(crate::python_str::fsdecode(OsStr::from_bytes(bytes)).universal_newlines())
+    })
+}
+
+// CPython 3.13, Lib/subprocess.py: def _execute_child(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env, *args)
+fn command_os<T: AsRef<OsStr>>(argv: &[T], cwd: Option<&Path>, env: &[(T, T)]) -> Command {
     let mut command = Command::new(&argv[0]);
     command
         .args(&argv[1..])
@@ -73,7 +107,7 @@ pub fn run(
     if let Some(directory) = cwd {
         command.current_dir(directory);
     }
-    capture(command, timeout, false)
+    command
 }
 
 // mem_guard.py: def _run(runner, args, timeout, env=None)
@@ -90,16 +124,28 @@ pub fn run_interruptible(
     if let Some(pairs) = env {
         command.env_clear().envs(pairs.iter().copied());
     }
-    capture(command, timeout, true)
+    capture(command, timeout, true, decode)
 }
 
 // CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout)
-fn capture(mut command: Command, timeout: Duration, interruptible: bool) -> Outcome {
+fn decode(bytes: &[u8]) -> Option<String> {
+    std::str::from_utf8(bytes)
+        .ok()
+        .map(crate::python_str::universal_newlines)
+}
+
+// CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout)
+fn capture<T: Default>(
+    mut command: Command,
+    timeout: Duration,
+    interruptible: bool,
+    decode: impl Fn(&[u8]) -> Option<T>,
+) -> Output<T> {
     let deadline = Instant::now() + timeout;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut guard = match command.spawn() {
         Ok(child) => ChildGuard(child),
-        Err(error) => return Outcome::NotStarted(error.kind()),
+        Err(error) => return Output::NotStarted(error.kind()),
     };
     let child = &mut guard.0;
     let stdout = drain(child.stdout.take().expect("stdout is piped"));
@@ -127,14 +173,13 @@ fn capture(mut command: Command, timeout: Duration, interruptible: bool) -> Outc
     };
     loop {
         if let Some(status) = child.try_wait().expect("poll child") {
-            let (Ok(text), Ok(errors)) = (String::from_utf8(bytes), String::from_utf8(errors))
-            else {
-                return Outcome::Undecodable;
+            let (Some(stdout), Some(stderr)) = (decode(&bytes), decode(&errors)) else {
+                return Output::Undecodable;
             };
-            return Outcome::Exited {
+            return Output::Exited {
                 code: status.code(),
-                stdout: crate::python_str::universal_newlines(&text),
-                stderr: crate::python_str::universal_newlines(&errors),
+                stdout,
+                stderr,
             };
         }
         if remaining(deadline).is_zero() || cancelled() {
@@ -155,7 +200,7 @@ mod tests {
 
     // agiw/free_pool_lane.py: def _child_env(workdir=None, env_file=None, environ=None)
     fn path_env() -> Vec<(String, String)> {
-        vec![("PATH".to_string(), std::env::var("PATH").expect("PATH"))]
+        vec![("PATH".to_string(), "/usr/bin:/bin".to_string())]
     }
 
     #[test]

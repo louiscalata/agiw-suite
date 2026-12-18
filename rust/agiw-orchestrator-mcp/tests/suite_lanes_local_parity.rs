@@ -191,7 +191,12 @@ fn observations() {
         ),
     )]);
     let boundary = count + samples.len();
-    for i in 0..=boundary {
+    for i in 0..=boundary + 1 {
+        let config = if i > boundary {
+            json::loads_with_message(r#"{"local_urls":{"linux-5080":"fixture\ud800","mbp-muse":"fixture\\ud800","mini-ollama":"fixture\udcff","macpro-router":"fixture\ud800"}}"#).unwrap()
+        } else {
+            config.clone()
+        };
         let text = if i == boundary {
             json::loads_with_message(&format!(r#""{}\udfffz""#, "x".repeat(159))).unwrap()
         } else if i < samples.len() {
@@ -301,12 +306,13 @@ fn observations() {
             fixtures.clone(),
             config.clone(),
         ]);
+        let expected = oracle.ask(&case);
         let urls = Arc::new(Mutex::new(Vec::new()));
         let capture = Arc::clone(&urls);
         let fetch: Arc<local::Fetch> = Arc::new(move |url| {
             capture.lock().unwrap().push(url.to_owned());
             let data = fixtures
-                .get(url.rsplit('/').next().unwrap())
+                .get(&url.split('/').next_back().unwrap())
                 .expect("known endpoint");
             if data == &Null {
                 return Err(ProbeError {
@@ -334,7 +340,7 @@ fn observations() {
             s(""),
             s(""),
         ]);
-        assert_eq!(actual, oracle.ask(&case), "{case:?}");
+        assert_eq!(actual, expected, "{case:?}");
     }
 }
 

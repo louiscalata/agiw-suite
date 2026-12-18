@@ -312,6 +312,18 @@ fn row() -> Value {
 fn initialization() {
     let (mut rng, n) = fuzz();
     let mut inputs = vec![];
+    for prefix in [
+        "http://127.0.0.1:1/",
+        "http://127.0.0.1:1",
+        "http://127.0.0.1:8081/",
+    ] {
+        let mut address = json::PyStr::from(prefix);
+        address.push_codepoint(0xd800);
+        inputs.push(Value::object(vec![
+            ("op", s("new")),
+            ("base_url", s(address)),
+        ]));
+    }
     for i in 0..n + 12 {
         let mut x = Value::object(vec![("op", s("new"))]);
         let mut options = Object(vec![]);

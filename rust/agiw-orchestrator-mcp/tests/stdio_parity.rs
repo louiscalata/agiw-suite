@@ -7,8 +7,10 @@ mod python_version;
 use agiw_orchestrator_mcp::json;
 use fixture_dir::FixtureDir;
 use fuzz_support::{soup, XorShift64Star};
+use std::ffi::OsStr;
 use std::fs::FileTimes;
 use std::io::Write;
+use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
@@ -74,19 +76,22 @@ fn fuzz_copy_refuses_escape_and_existing_files() {
 
 // agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
 fn run(mut command: Command, root: &Path, input: &str) -> Vec<String> {
+    if !command.get_args().any(|arg| arg == "--free-pool-call") {
+        command.arg("--free-pool-call").arg(root.join("absent.py"));
+    }
     command
         .args([
             "--stdio",
             "--no-auth",
             "--root",
             root.to_str().expect("UTF-8"),
-            "--gh",
-            "/nonexistent/gh",
             "--repo",
             "o/r",
         ])
+        .arg("--gh")
+        .arg(root.join("absent-gh"))
         .env_clear()
-        .env("PATH", std::env::var("PATH").expect("PATH"))
+        .env("PATH", oracle_batch::python().parent().unwrap())
         .env("HOME", root)
         .env("TMPDIR", root);
     oracle_batch::run(&mut command, input)
@@ -580,4 +585,166 @@ fn outside_checkout_matches_python() {
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{"include_github":false}}}
 "#,
     );
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def main(argv=None)
+fn byte_home_and_argv_match_python() {
+    python_version::require_python();
+    let root = scratch("bytes");
+    let path = root.join(OsStr::from_bytes(b"missing-\xff"));
+    for i in 0..3 {
+        let mut replies = Vec::new();
+        for mut server in [python_server(), rust_server()] {
+            server
+                .env_clear()
+                .env("HOME", if i == 0 { &path } else { &root })
+                .env("TMPDIR", &root)
+                .env("PATH", &root)
+                .arg("--free-pool-call")
+                .arg(root.join("absent.py"));
+            if i != 0 {
+                server.arg("--fleet-config").arg(&path);
+            }
+            if i == 2 {
+                server.args(["--stdio", "--no-auth", "--root"]).arg(&path);
+            } else {
+                server.arg("--help");
+            }
+            let input = if i == 2 {
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"status\",\"arguments\":{\"include_github\":false}}}\n"
+            } else {
+                ""
+            };
+            replies.push(oracle_batch::run(&mut server, input));
+        }
+        assert_eq!(replies[0], replies[1]);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+// agiw/free_pool_lane.py: def resolve_free_pool_call(configured=None, env=None)
+fn supplied_missing_byte_path_does_not_fall_back() {
+    python_version::require_python();
+    let root = scratch("pool-override");
+    let script = root.join("free_pool_call.py");
+    std::fs::write(&script, include_str!("stdio_pool_environment.pyfragment")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut replies = Vec::new();
+    for mut server in [python_server(), rust_server()] {
+        server
+            .env_clear()
+            .env("HOME", &root)
+            .env("TMPDIR", &root)
+            .env("PATH", &root)
+            .env(
+                "AGIW_FREE_POOL_CALL",
+                root.join(OsStr::from_bytes(b"missing-\xff")),
+            )
+            .args(["--stdio", "--no-auth", "--root"])
+            .arg(&root);
+        let input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"status\",\"arguments\":{\"include_github\":false}}}\n";
+        replies.push(oracle_batch::run(&mut server, input));
+    }
+    assert!(replies[0].contains("FREE_POOL_UNAVAILABLE"));
+    assert_eq!(replies[0], replies[1]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+// agiw/free_pool_lane.py: def _child_env(workdir=None, env_file=None, environ=None)
+fn plan_child_environment_matches_python() {
+    python_version::require_python();
+    let tools = scratch("pool-env");
+    for i in 0..3 {
+        let script = tools.join("caller.py");
+        std::fs::write(&script, include_str!("stdio_pool_environment.pyfragment")).unwrap();
+        let script = if i == 2 {
+            tools.join(OsStr::from_bytes(b"dir-\xfe/../caller.py"))
+        } else {
+            script
+        };
+        let mut replies = Vec::new();
+        for mut server in [python_server(), rust_server()] {
+            let root = scratch("pool-plan");
+            server
+                .env_clear()
+                .env("HOME", &root)
+                .env("TMPDIR", &root)
+                .env("PATH", oracle_batch::python().parent().unwrap())
+                .env("OPENAI_API_KEY", "paid-sentinel")
+                .env("OPENAI_FREE_POOL_API_KEY", "fixture-only")
+                .env("CODEX_API_FREE_POOL_ENV", root.join("fixture"))
+                .env("AGIW_FREE_POOL_CALL", &script)
+                .args(["--stdio", "--no-auth", "--root"])
+                .arg(&root);
+            if i == 1 {
+                server.env("X", OsStr::from_bytes(b"\xff"));
+            }
+            let input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"plan\",\"arguments\":{\"project\":\"nisi\",\"request\":\"fixture\"}}}\n";
+            replies.push(oracle_batch::run(&mut server, input));
+            std::fs::remove_dir_all(root).unwrap();
+        }
+        assert!(replies[0].contains("brief"));
+        assert_eq!(replies[0], replies[1]);
+    }
+    std::fs::remove_dir_all(tools).unwrap();
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def queue_task(self, arguments)
+fn queue_and_plan_with_byte_root() {
+    use agiw_orchestrator_mcp::{orchestrator::is_task_id, python_str::fsdecode};
+    python_version::require_python();
+    let root = scratch("byte-root");
+    let script = root.join("free_pool_call.py");
+    std::fs::write(&script, FAKE_FREE_POOL).unwrap();
+    let blocked = root.join("blocked");
+    std::fs::write(&blocked, []).unwrap();
+    for parent in [&blocked, &root] {
+        let directory = parent.join(OsStr::from_bytes(b"state-\xff"));
+        let mut replies = Vec::new();
+        for mut server in [python_server(), rust_server()] {
+            server
+                .env_clear()
+                .env("HOME", &root)
+                .env("TMPDIR", &root)
+                .env("PATH", oracle_batch::python().parent().unwrap())
+                .arg("--free-pool-call")
+                .arg(&script)
+                .args(["--stdio", "--no-auth", "--root"])
+                .arg(&directory);
+            let input = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"queue_task","arguments":{"title":"test","brief":"body","project":"none"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"plan","arguments":{"request":"MODE:payer","project":"nisi"}}}
+"#;
+            let mut output = oracle_batch::run(&mut server, input);
+            let json::Parsed::Value(reply) =
+                json::loads(output.lines().next().unwrap(), json::LOADS)
+            else {
+                panic!("queue reply");
+            };
+            let item = reply
+                .get("result")
+                .unwrap()
+                .get("structuredContent")
+                .unwrap();
+            if let Some(id) = item.get("id").and_then(json::Value::as_str) {
+                assert!(is_task_id(id));
+                let path = directory.join("inbox").join(format!("{id}.json"));
+                assert_eq!(
+                    item.get("path"),
+                    Some(&json::Value::string(fsdecode(path.as_os_str())))
+                );
+                assert!(path.is_file());
+                output = output.replace(id, "generated-id");
+            }
+            if directory.exists() {
+                std::fs::remove_dir_all(&directory).unwrap();
+            }
+            replies.push(output);
+        }
+        assert_eq!(replies[0], replies[1]);
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }

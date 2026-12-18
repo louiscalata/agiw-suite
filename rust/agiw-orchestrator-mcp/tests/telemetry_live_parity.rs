@@ -9,7 +9,6 @@ use agiw_orchestrator_mcp::telemetry_live::{
     LmsStatusCache, Opener, ProcessInfo, RouterRecordCache, TelemetryRoots,
 };
 use agiw_orchestrator_mcp::telemetry_records::TelemetryError;
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::os::fd::AsRawFd;
@@ -318,7 +317,7 @@ for line in sys.stdin:
 
 struct Scratch {
     path: PathBuf,
-    release: OnceCell<std::fs::File>,
+    descendants: Vec<PathBuf>,
 }
 
 impl Scratch {
@@ -326,7 +325,7 @@ impl Scratch {
     fn new() -> Self {
         Self {
             path: agiw_orchestrator_mcp::urandom::mkdtemp("agiw-telemetry-live-"),
-            release: OnceCell::new(),
+            descendants: Vec::new(),
         }
     }
 
@@ -369,48 +368,53 @@ impl Scratch {
     }
 
     // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
-    fn descendant_script(&self, name: &str, redirect: &str, body: &str) -> (PathBuf, PathBuf) {
-        self.release.get_or_init(|| {
-            let file = std::fs::File::create_new(self.path.join("release")).expect("release file");
-            file.lock().expect("hold descendants");
-            file
-        });
-        let command = format!(
-            r#""$0.python" -I -B "$0.py" "$0.live" {redirect} || exit 99
-{body}"#
+    fn with_descendant(
+        &mut self,
+        relative_home: &str,
+        mode: &str,
+        command: &str,
+    ) -> (PathBuf, PathBuf) {
+        let (home, executable) = self.script(
+            relative_home,
+            &format!(r#"exec "$0.python" -IB "$0.fixture" "$0" {mode}"#),
         );
-        let (home, executable) = self.script(name, &command);
-        let python = executable.with_extension("python");
-        if !python.is_symlink() {
-            symlink(oracle_io::python(), python).expect("descendant interpreter");
+        if !executable.with_extension("python").exists() {
+            symlink(oracle_io::python(), executable.with_extension("python"))
+                .expect("fixture Python");
         }
         std::fs::write(
-            executable.with_extension("py"),
-            include_str!("telemetry_descendant.pyfragment"),
+            executable.with_extension("fixture"),
+            include_str!("telemetry_live_parity/descendant.pyfragment"),
         )
-        .expect("write descendant fixture");
+        .expect("fixture");
+        std::fs::write(executable.with_extension("command"), command).expect("command");
+        self.descendants
+            .push(executable.with_extension("child.pid"));
         (home, executable)
     }
 
     // telemetry.py: def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any
     fn release_lms(&self, executable: &Path) {
-        let release = self.release.get().expect("held LMS fixture");
-        let lifetime = std::fs::File::open(executable.with_extension("live"))
-            .expect("LMS spawned a descendant");
+        let (marker, lease) = descendant_lease(executable);
+        assert!(self.descendants.contains(&marker));
         assert!(
-            matches!(lifetime.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+            matches!(lease.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
             "LMS descendant survives CLI cleanup"
         );
-        release.unlock().expect("release LMS descendant");
-        assert_descendant_gone(executable);
-        release.lock().expect("hold next LMS fixture");
+        std::fs::remove_file(marker).expect("release LMS descendant");
+        wait_for_descendant(&lease).expect("LMS descendant survived release");
     }
 }
 
 impl Drop for Scratch {
     // telemetry_records.py: def _safe_file(path: Path, limit: int) -> dict[str, Any]
     fn drop(&mut self) {
-        drop(self.release.take());
+        for marker in &self.descendants {
+            if let Ok(lease) = std::fs::File::open(marker) {
+                drop(std::fs::remove_file(marker));
+                drop(wait_for_descendant(&lease));
+            }
+        }
         drop(std::fs::remove_dir_all(&self.path));
     }
 }
@@ -1016,7 +1020,7 @@ fn record_files_match_python() {
 #[test]
 // telemetry.py: def _router_openers(root: Path) -> list[tuple[int, str, str]] | None
 fn local_command_callers_match_python() {
-    let scratch = Scratch::new();
+    let mut scratch = Scratch::new();
     let mut oracle = Oracle::new();
     let router = scratch.mkdir("router", 0o700);
     scratch.mkdir("router/locks", 0o700);
@@ -1262,7 +1266,7 @@ fn local_command_callers_match_python() {
         "exec \"$0.python\" -I -c 'import os; p=os.getpid(); print(\"session\" if p==os.getpgid(0)==os.getsid(0) else \"shared\", end=\"\")'",
     );
     symlink(oracle_io::python(), session.with_extension("python")).expect("session interpreter");
-    let (_, held) = scratch.descendant_script("command-held", "", "printf ok; exit 0");
+    let (_, held) = scratch.with_descendant("command-held", "held", "printf ok; exit 0");
     let (_, zero) = scratch.script("command-zero", "printf ok");
     let (_, huge) = scratch.script("command-huge", "head -c 1048576 /dev/zero");
     for (executable, limit, timeout, merge_stderr, inherited_fd) in [
@@ -1321,7 +1325,7 @@ fn local_command_callers_match_python() {
 #[test]
 // telemetry.py: def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any
 fn lms_cli_inventory_matches_python() {
-    let scratch = Scratch::new();
+    let mut scratch = Scratch::new();
     let mut oracle = Oracle::new();
     let (ok_home, ok_executable) =
         scratch.script("lms-ok", "printf '{\"running\":true,\"port\":1235}'");
@@ -1330,17 +1334,17 @@ fn lms_cli_inventory_matches_python() {
     let (exit_home, exit_executable) = scratch.script("lms-exit", "exit 3");
     let (timeout_home, timeout_executable) = scratch.script("lms-timeout", "exec sleep 5");
     let (timeout_child_home, timeout_child_executable) =
-        scratch.descendant_script("lms-timeout-child", "", "exec sleep 5");
-    let (held_home, held_executable) = scratch.descendant_script(
+        scratch.with_descendant("lms-timeout-child", "held", "exec sleep 5");
+    let (held_home, held_executable) = scratch.with_descendant(
         "lms-held",
-        "",
+        "held",
         "printf '{\"running\":true,\"port\":1235}'; exit 0",
     );
     let (delayed_home, delayed_executable) = scratch.script(
         "lms-delayed",
         "(printf '{\"running\":true,\"port\":1235}') & wait",
     );
-    let (late_home, late_executable) = scratch.descendant_script("lms-late", "", "exit 0");
+    let (late_home, late_executable) = scratch.with_descendant("lms-late", "held", "exit 0");
     let (eof_home, eof_executable) = scratch.script("lms-eof", "exec 1>&-; exec sleep 5");
     let (zero_home, zero_executable) =
         scratch.script("lms-zero", "printf '{\"running\":true,\"port\":1235}'");
@@ -1667,22 +1671,35 @@ mod parsing;
 
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 fn assert_descendant_gone(executable: &Path) {
-    let marker = executable.with_extension("live");
-    let lifetime = std::fs::File::open(&marker).expect("command spawned a descendant");
+    let (marker, lease) = descendant_lease(executable);
+    wait_for_descendant(&lease).expect("descendant survived command timeout");
+    std::fs::remove_file(marker).expect("discard descendant marker");
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn descendant_lease(executable: &Path) -> (PathBuf, std::fs::File) {
+    let marker = executable.with_extension("child.pid");
+    let lease = std::fs::File::open(&marker).expect("command spawned a descendant");
+    let pid: i32 = std::io::read_to_string(&lease)
+        .expect("read descendant marker")
+        .parse()
+        .expect("child PID");
+    assert!(pid > 1);
+    (marker, lease)
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+fn wait_for_descendant(lease: &std::fs::File) -> std::io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
-        match lifetime.try_lock() {
-            Ok(()) => {
-                std::fs::remove_file(marker).expect("discard descendant marker");
-                return;
+        match lease.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(std::io::ErrorKind::TimedOut.into())
             }
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(error) => panic!("cannot verify fixture descendant exit: {error}"),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
         }
-        assert!(
-            Instant::now() < deadline,
-            "descendant survived command timeout"
-        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -1932,10 +1949,10 @@ fn live_lms_first_invalid_row_matches_python() {
 #[test]
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 fn failed_command_stops_silent_descendants() {
-    let scratch = Scratch::new();
+    let mut scratch = Scratch::new();
     let mut oracle = Oracle::new();
     for body in ["exit 7", "printf '\\377'"] {
-        let (_, executable) = scratch.descendant_script("silent", ">/dev/null", body);
+        let (_, executable) = scratch.with_descendant("silent", "silent", body);
         let path = executable.to_str().expect("UTF-8");
         let case = Value::object(vec![
             ("kind", Value::string("bounded_command")),

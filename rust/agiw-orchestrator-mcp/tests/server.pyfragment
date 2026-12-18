@@ -63,5 +63,14 @@ for line in sys.stdin:
     op, *args = json.loads(line)
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        result = (evidence if op == 'evidence' else store_case)(*args)
+        if op == 'publish':
+            store = m.SnapshotStore()
+            for data in args[0]:
+                store.publish(data)
+            result = store.snapshot
+        elif op == 'liveness':
+            live = m.host_liveness(args[0])
+            result = [live, [m.row_is_live(row, live) for row in args[1]]]
+        else:
+            result = (evidence if op == 'evidence' else store_case)(*args)
     print(json.dumps([result, out.getvalue(), err.getvalue()], separators=(',', ':')))

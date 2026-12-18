@@ -390,12 +390,76 @@ fn compare_rows(actual: &Value, expected: &Value, path: &str) {
 }
 
 #[test]
+// server.py: def publish(self, data, *, partial=False)
+fn surrogate_snapshot_identity() {
+    let root = Temp::new();
+    let mut rows = vec![];
+    let live = decode(
+        r#"[{"host":"x\ud800","observationSource":"registry","replaces":"legacy-pc"},{"host":"y\ud800","platform":"windows","state":"up"}]"#,
+    );
+    let liveness = host_liveness(array(&live));
+    let models = decode(
+        r#"[{"host":"windows","ageSeconds":0},{"host":"y\ud800","platform":"windows","ageSeconds":0}]"#,
+    );
+    rows.push(Array(vec![s("liveness"), live, models.clone()]));
+    let actual = Array(vec![
+        Array(vec![
+            liveness.clone(),
+            Array(
+                array(&models)
+                    .iter()
+                    .map(|m| Bool(row_is_live(m, &liveness)))
+                    .collect(),
+            ),
+        ]),
+        s(""),
+        s(""),
+    ]);
+    for publications in [
+        decode(r#"[{"sampledAt":1,"sources":[{"id":"\ud800","state":"down"}]}]"#),
+        decode(
+            r#"[{"sampledAt":1,"models":[{"id":"\ud800","name":"a","host":"windows","ageSeconds":0,"source":"fixture","state":"busy"}]},{"sampledAt":2,"models":[{"id":"\\ud800","name":"b","host":"windows","ageSeconds":0,"source":"fixture","state":"idle"}]}]"#,
+        ),
+    ] {
+        rows.push(Array(vec![s("publish"), publications]));
+    }
+    let output = oracle(include_str!("server.pyfragment"), &root.0, &rows);
+    compare_rows(&actual, &output[0], "host liveness");
+    for (row, answer) in rows.iter().zip(output).skip(1) {
+        let store = SnapshotStore::with_clock(|| NOW);
+        for data in array(&array(row)[1]) {
+            store.publish(data, false);
+        }
+        compare_rows(
+            &Array(vec![store.latest().unwrap(), s(""), s("")]),
+            &answer,
+            "publish",
+        );
+    }
+}
+
+#[test]
 // server.py: def enforce_snapshot_evidence(data)
 fn evidence_and_aging() {
     python_version::require_python();
     let root = Temp::new();
     let (mut rng, n) = corpus();
     let mut cases = vec![];
+    let mut route = snapshot(&mut corpus().0, 0);
+    route.set(
+        "components",
+        decode(
+            r#"[{"id":"nisi","state":"ready","authorModel":"a\ud800","reviewerModel":"a\\ud800"}]"#,
+        ),
+    );
+    route.set(
+        "models",
+        decode(r#"[{"modelKey":"a\ud800","id":"x\ud800","host":"mac","ageSeconds":0}]"#),
+    );
+    cases.push(Array(vec![s("evidence"), route, Bool(false)]));
+    let mut row = snapshot(&mut corpus().0, 0);
+    row.set("sources",decode(r#"[{"id":"lmstudio-api","state":"live","route":"direct","endpoint":"127.0.0.1:4321","verifiedListener":{"pid":982,"kind":"lmstudio","executable":"/x\udcff"}},{"id":"\ud800","state":"down"}]"#));
+    cases.push(Array(vec![s("evidence"), row, Bool(false)]));
     for i in 0..n + 24 {
         cases.push(Array(vec![
             s("evidence"),

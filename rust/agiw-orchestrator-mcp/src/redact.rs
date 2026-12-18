@@ -1,80 +1,88 @@
-use crate::posix_path::{abspath, expanduser, pure};
-use crate::python_str::{decimal_value, fsdecode, is_word, isspace};
-use std::borrow::Cow;
+use crate::json::PyStr;
+use crate::posix_path::{absolute_path, pure_text, try_expanduser_text};
+use crate::python_str::{decimal_value, fsdecode, fsencode, is_word, isspace};
 use std::path::Path;
 
 pub const HIDDEN_PATH: &str = "(a folder outside your home; not shown)";
 
 // agiw/redact.py: def _home_variants(home)
-pub fn home_variants(home: &str) -> Vec<String> {
-    let mut variants = vec![
-        home.to_owned(),
-        home.trim_end_matches(['/', '\\']).to_owned(),
-    ];
-    if let Ok(resolved) = crate::machine_state::resolve(Path::new(home)) {
-        variants.push(resolved.into_os_string().into_string().expect("UTF-8 path"));
+pub fn home_variants(home: &str) -> Vec<PyStr> {
+    variants(&home.into())
+}
+
+// agiw/redact.py: def _home_variants(home)
+fn variants(home: &PyStr) -> Vec<PyStr> {
+    let slash = |c: &u32| matches!(c, 47 | 92);
+    let end = home.len() - home.codepoints().rev().take_while(slash).count();
+    let mut variants = vec![home.clone(), home.slice(0, end)];
+    if let Some(resolved) = fsencode(home)
+        .ok()
+        .and_then(|s| crate::machine_state::resolve(Path::new(&s)).ok())
+    {
+        variants.push(fsdecode(resolved.as_os_str()));
     }
-    if home.contains('\\') {
-        variants.push(home.replace('\\', "/"));
+    if home.contains("\\") {
+        variants.push(
+            home.codepoints()
+                .map(|c| if c == 92 { 47 } else { c })
+                .collect(),
+        );
     }
-    variants.retain(|v| v.trim_matches(['/', '\\']).chars().count() >= 2);
+    variants.retain(|v| {
+        let mut points = v.codepoints();
+        points.position(|c| !slash(&c)).is_some() && points.any(|c| !slash(&c))
+    });
     variants.sort();
     variants.dedup();
-    variants.sort_by_key(|v| std::cmp::Reverse(v.chars().count()));
+    variants.sort_by_key(|v| std::cmp::Reverse(v.len()));
     variants
 }
 
 // agiw/redact.py: def redact(text, home=None)
-fn replace(text: &str, replacement: &str, matched: impl Fn(Option<char>, &str) -> usize) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    let mut previous = None;
-    while let Some(ch) = rest.chars().next() {
-        let n = matched(previous, rest);
+fn replace(
+    text: &PyStr,
+    replacement: &str,
+    matched: impl Fn(Option<char>, &[u32]) -> usize,
+) -> PyStr {
+    let points: Vec<_> = text.codepoints().collect();
+    let mut out = PyStr::new();
+    let mut index = 0;
+    while index < points.len() {
+        let previous = index.checked_sub(1).and_then(|i| char::from_u32(points[i]));
+        let n = matched(previous, &points[index..]);
         if n > 0 {
             out.push_str(replacement);
-            previous = rest[..n].chars().next_back();
-            rest = &rest[n..];
+            index += n;
         } else {
-            out.push(ch);
-            previous = Some(ch);
-            rest = &rest[ch.len_utf8()..];
+            out.push_codepoint(points[index]);
+            index += 1;
         }
     }
     out
 }
 
 // agiw/redact.py: def redact(text, home=None)
-fn folded(ch: char) -> char {
+fn folded(code: u32) -> u32 {
+    let Some(ch) = char::from_u32(code) else {
+        return code;
+    };
     let lower = ch.to_lowercase().next().expect("lowercase");
     let mut upper = lower.to_uppercase();
     let first = upper.next().expect("uppercase");
-    if upper.next().is_none() {
-        first
-    } else {
-        lower
-    }
+    u32::from(if upper.next().is_none() { first } else { lower })
 }
 
 // agiw/redact.py: def redact(text, home=None)
-fn prefix(text: &str, pattern: &str, ignore_case: bool) -> Option<usize> {
-    if !ignore_case {
-        return text.starts_with(pattern).then_some(pattern.len());
-    }
-    let mut cursor = text.chars();
-    for expected in pattern.chars() {
-        if folded(cursor.next()?) != folded(expected) {
-            return None;
-        }
-    }
-    Some(text.len() - cursor.as_str().len())
+fn prefix(text: &[u32], pattern: &str) -> bool {
+    text.len() >= pattern.len() && pattern.bytes().zip(text).all(|(x, &y)| u32::from(x) == y)
 }
 
 // agiw/redact.py: def redact(text, home=None)
-fn share_end(text: &str, start: usize, allow_empty: bool) -> usize {
+fn share_end(text: &[u32], start: usize, allow_empty: bool) -> usize {
     let length = text[start..]
-        .find(|ch| isspace(ch) || matches!(ch, '\'' | '"'))
-        .unwrap_or(text.len() - start);
+        .iter()
+        .take_while(|&&c| !matches!(c, 39 | 34) && !char::from_u32(c).is_some_and(isspace))
+        .count();
     if allow_empty || length > 0 {
         start + length
     } else {
@@ -83,60 +91,83 @@ fn share_end(text: &str, start: usize, allow_empty: bool) -> usize {
 }
 
 // agiw/redact.py: def redact(text, home=None)
-fn mounted(_: Option<char>, text: &str) -> usize {
+fn mounted(_: Option<char>, text: &[u32]) -> usize {
     for root in ["/Volumes/", "/mnt/", "/media/"] {
-        if text.starts_with(root) {
+        if prefix(text, root) {
             return share_end(text, root.len(), false);
         }
     }
-    if let Some(user) = text.strip_prefix("/run/user/") {
-        let tail = user.trim_start_matches(|ch| decimal_value(ch).is_some());
-        if tail.len() < user.len() && tail.starts_with("/gvfs/") {
-            return share_end(text, text.len() - tail.len() + "/gvfs/".len(), false);
+    if prefix(text, "/run/user/") {
+        let user = &text["/run/user/".len()..];
+        let n = user
+            .iter()
+            .take_while(|&&c| char::from_u32(c).and_then(decimal_value).is_some())
+            .count();
+        if n > 0 && prefix(&user[n..], "/gvfs/") {
+            return share_end(text, "/run/user/".len() + n + "/gvfs/".len(), false);
         }
     }
     0
 }
 
 // CPython 3.13, Lib/pathlib/_local.py: def expanduser(self)
-fn home_or_default(home: Option<&str>) -> Cow<'_, str> {
+fn home_or_default(home: Option<&str>) -> PyStr {
     if let Some(home) = home {
-        return Cow::Borrowed(home);
+        return PyStr::from(home);
     }
-    let home = std::env::var_os("HOME")
-        .or_else(|| agiw_posix_sys::passwd_home(None))
-        .map(|path| fsdecode(&path));
-    let expanded = expanduser("~", home.as_ref().and_then(crate::json::PyStr::as_str));
-    if expanded.starts_with('~') {
+    let home = std::env::var_os("HOME").map(|path| fsdecode(&path));
+    let expanded = try_expanduser_text(&"~".into(), home.as_ref()).expect("expanduser");
+    if expanded.starts_with("~") {
         panic!("RuntimeError: Could not determine home directory.");
     }
-    Cow::Owned(pure(&expanded))
+    pure_text(&expanded)
 }
 
 // agiw/redact.py: def redact(text, home=None)
 pub fn redact(text: &str, home: Option<&str>) -> String {
-    let mut out = text.to_owned();
-    for variant in home_variants(&home_or_default(home)) {
-        let ignore = variant.contains('\\')
-            || (variant.as_bytes()[0].is_ascii_alphabetic()
-                && variant.as_bytes().get(1) == Some(&b':'));
+    redact_text(&text.into(), home)
+        .into_string()
+        .expect("scalar input")
+}
+
+// agiw/redact.py: def redact(text, home=None)
+pub fn redact_text(text: &PyStr, home: Option<&str>) -> PyStr {
+    let mut out = text.clone();
+    for variant in variants(&home_or_default(home)) {
+        let pattern: Vec<_> = variant.codepoints().collect();
+        let ignore = variant.contains("\\")
+            || (char::from_u32(pattern[0]).is_some_and(|ch| ch.is_ascii_alphabetic())
+                && pattern.get(1) == Some(&58));
         out = replace(&out, "~", |_, rest| {
-            prefix(rest, &variant, ignore)
-                .filter(|&size| {
-                    rest[size..].chars().next().is_none_or(|ch| {
+            let n = pattern.len();
+            let matches = rest.len() >= n
+                && pattern
+                    .iter()
+                    .zip(rest)
+                    .all(|(&x, &y)| x == y || ignore && folded(x) == folded(y));
+            if matches
+                && rest.get(n).is_none_or(|&c| {
+                    char::from_u32(c).is_some_and(|ch| {
                         isspace(ch) || matches!(ch, '\\' | '/' | '\'' | '"' | ')' | ',' | ':' | ';')
                     })
                 })
-                .unwrap_or(0)
+            {
+                n
+            } else {
+                0
+            }
         });
     }
     out = replace(&out, "[sealed secret]", |_, rest| {
-        let Some(data) = rest.strip_prefix("dpapi1:") else {
+        if !prefix(rest, "dpapi1:") {
             return 0;
-        };
-        let n = data
-            .bytes()
-            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+        }
+        let n = rest["dpapi1:".len()..]
+            .iter()
+            .take_while(|&&c| {
+                char::from_u32(c)
+                    .is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '/' | '='))
+            })
             .count();
         if n == 0 {
             0
@@ -148,7 +179,10 @@ pub fn redact(text: &str, home: Option<&str>) -> String {
         if prev.is_some_and(|ch| ch.is_ascii_hexdigit()) {
             return 0;
         }
-        let n = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
+        let n = rest
+            .iter()
+            .take_while(|&&c| char::from_u32(c).is_some_and(|ch| ch.is_ascii_hexdigit()))
+            .count();
         if n >= 32 {
             n
         } else {
@@ -156,13 +190,17 @@ pub fn redact(text: &str, home: Option<&str>) -> String {
         }
     });
     out = replace(&out, "[share path]", |_, rest| {
-        let Some(server) = rest.strip_prefix(r"\\") else {
+        if !prefix(rest, r"\\") {
+            return 0;
+        }
+        let server = &rest[2..];
+        let Some(n) = server
+            .iter()
+            .position(|&c| c == 92 || char::from_u32(c).is_some_and(isspace))
+        else {
             return 0;
         };
-        let Some(n) = server.find(|ch| ch == '\\' || isspace(ch)) else {
-            return 0;
-        };
-        if n > 0 && server[n..].starts_with('\\') {
+        if n > 0 && server[n] == 92 {
             share_end(rest, 3 + n, true)
         } else {
             0
@@ -173,8 +211,13 @@ pub fn redact(text: &str, home: Option<&str>) -> String {
             return 0;
         }
         for scheme in ["smb://", "cifs://", "afp://", "nfs://"] {
-            if let Some(n) = prefix(rest, scheme, true) {
-                return share_end(rest, n, false);
+            if rest.len() >= scheme.len()
+                && scheme
+                    .bytes()
+                    .zip(rest)
+                    .all(|(x, &y)| folded(x.into()) == folded(y))
+            {
+                return share_end(rest, scheme.len(), false);
             }
         }
         0
@@ -183,16 +226,24 @@ pub fn redact(text: &str, home: Option<&str>) -> String {
 }
 
 // agiw/redact.py: def show_path(path, home=None)
-pub fn show_path(path: &Path, home: Option<&str>) -> String {
-    let home = abspath(&home_or_default(home));
-    let path = abspath(path.to_str().expect("UTF-8 path"));
-    if home.starts_with("//") == path.starts_with("//") {
-        if let Ok(relative) = Path::new(&path).strip_prefix(home) {
+pub fn show_path(path: &Path, home: Option<&str>) -> PyStr {
+    let home = fsencode(&home_or_default(home)).expect("decoded HOME");
+    show_path_in(path, Path::new(&home))
+}
+
+// agiw/redact.py: def show_path(path, home=None)
+pub fn show_path_in(path: &Path, home: &Path) -> PyStr {
+    let double = |path: &Path| {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        bytes.starts_with(b"//") && !bytes.starts_with(b"///")
+    };
+    if double(home) == double(path) {
+        if let Ok(relative) = absolute_path(path).strip_prefix(absolute_path(home)) {
             if relative.as_os_str().is_empty() {
-                return "~".to_owned();
+                return "~".into();
             }
-            return format!("~/{}", relative.display());
+            return PyStr::from("~/") + &fsdecode(relative.as_os_str());
         }
     }
-    HIDDEN_PATH.to_owned()
+    HIDDEN_PATH.into()
 }

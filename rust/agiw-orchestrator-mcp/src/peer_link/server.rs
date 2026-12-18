@@ -216,17 +216,14 @@ impl PeerLink {
             let Some(raw) = body.filter(|b| self.local_control(req, b)) else {
                 return empty(404);
             };
-            let error = |status, message: &str| {
+            let error = |status, message: &crate::json::PyStr| {
                 json((
                     status,
-                    Value::object(vec![(
-                        "error",
-                        Value::String(message.chars().take(200).collect()),
-                    )]),
+                    Value::object(vec![("error", Value::String(message.slice(0, 200)))]),
                 ))
             };
             let Some(doc) = object(raw) else {
-                return error(400, "bad body");
+                return error(400, &"bad body".into());
             };
             let arg = |name: &str| match doc.get(name) {
                 Some(Value::String(value)) => value.clone(),

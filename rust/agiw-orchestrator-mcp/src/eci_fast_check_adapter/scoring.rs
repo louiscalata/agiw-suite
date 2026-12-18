@@ -8,7 +8,7 @@ use crate::mem_guard_common::py_unicode;
 use crate::py_int::PyInt;
 use crate::python_casefold::casefold;
 use crate::python_str::{isspace, lstrip, strip};
-use crate::url_split::urlsplit;
+use crate::url_split::urlsplit_text;
 
 pub const DEFAULT_MAX_TOKENS: i128 = 16384;
 pub const MIN_MAX_TOKENS: i128 = 8192;
@@ -30,8 +30,15 @@ const FEW_SHOT: &str =
 
 // eci_fast_check_adapter.py: def validate_base_url(url)
 pub fn validate_base_url(url: &str) -> AdapterResult<(&'static str, u16, &'static str)> {
+    validate_base_url_text(&url.into())
+}
+
+// eci_fast_check_adapter.py: def validate_base_url(url)
+pub(crate) fn validate_base_url_text(
+    url: &PyStr,
+) -> AdapterResult<(&'static str, u16, &'static str)> {
     let invalid = |_| AdapterError::validation("invalid base URL");
-    let parsed = urlsplit(url).map_err(invalid)?;
+    let parsed = urlsplit_text(url).map_err(invalid)?;
     let port = parsed.port().map_err(invalid)?;
     if port.is_some()
         && parsed
@@ -46,8 +53,11 @@ pub fn validate_base_url(url: &str) -> AdapterResult<(&'static str, u16, &'stati
         || port == 0
         || parsed.netloc != format!("127.0.0.1:{port}")
         || !matches!(parsed.path.as_str(), "" | "/" | "/v1" | "/v1/")
-        || url.contains(['?', '#'])
-        || url.chars().any(|c| isspace(c) || c < ' ')
+        || url.contains("?")
+        || url.contains("#")
+        || url
+            .codepoints()
+            .any(|c| c < 32 || char::from_u32(c).is_some_and(isspace))
     {
         return Err(AdapterError::validation(
             "base URL must be http://127.0.0.1:PORT with optional /v1",

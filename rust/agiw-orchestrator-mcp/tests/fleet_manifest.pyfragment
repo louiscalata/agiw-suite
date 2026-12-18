@@ -1,0 +1,8 @@
+import json
+from pathlib import Path
+from unittest.mock import patch
+from agiw import fleet_jev as j
+for line in sys.stdin:
+    path, key = json.loads(line)
+    with patch.object(j, "TASKS", Path(path)):
+        print(json.dumps(j.task_state(key)))

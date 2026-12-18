@@ -360,6 +360,10 @@ fn ages_match_python() {
         let answer = state::observation_age(&report, &now).map(|v| v.unwrap_or(Null));
         cases.add("observation_age", vec![report, now], answer);
     };
+    add(
+        parse(r#"{"observedAt":"1970-01-01\ud80000:00:01Z"}"#),
+        Float(2.0),
+    );
     for s in [
         "",
         "Z",

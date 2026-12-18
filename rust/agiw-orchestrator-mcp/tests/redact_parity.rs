@@ -50,7 +50,7 @@ fn process_home_matches_python() {
         };
         let input = input.as_str().unwrap();
         let actual = match op.as_str().unwrap() {
-            "redact" => redact(input, None),
+            "redact" => redact(input, None).into(),
             "show_path" => show_path(Path::new(input), None),
             _ => panic!("unexpected operation"),
         };
@@ -165,6 +165,32 @@ fn path_and_text() {
             Value::string(show_path(Path::new(&path), Some(&home))),
         ]);
         assert_eq!(actual, expected, "case {i}, {text:?}");
+    }
+    oracle.finish();
+}
+
+#[test]
+// agiw/redact.py: def show_path(path, home=None)
+fn show_path_keeps_bytes() {
+    use agiw_orchestrator_mcp::python_str::fsdecode;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let mut oracle = Oracle::new(include_str!("redact.pyfragment"));
+    for fragment in [
+        b"folder-\xff".as_slice(),
+        b"path-\xff/../name-\x80",
+        b"../neighbor-\x81",
+    ] {
+        let path = oracle.home.join(OsStr::from_bytes(fragment));
+        let expected = oracle.ask(&Value::object(vec![
+            ("home", Value::string(fsdecode(oracle.home.as_os_str()))),
+            ("op", Value::string("show_path")),
+            ("input", Value::string(fsdecode(path.as_os_str()))),
+        ]));
+        assert_eq!(
+            Value::string(show_path(&path, oracle.home.to_str())),
+            expected
+        );
     }
     oracle.finish();
 }

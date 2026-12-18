@@ -177,8 +177,20 @@ fn rust_answer(kind: &str, raw: &PyStr) -> Value {
             Some(n) if n.unsigned_abs() < 10u128.pow(30) => Value::string(n.to_string()),
             Some(_) => Value::string("big"),
         },
-        "splitlines" => Value::Array(splitlines(text()).into_iter().map(Value::string).collect()),
-        "strip" => Value::string(strip(text())),
+        "splitlines" => {
+            let lines = raw.splitlines();
+            if let Some(s) = raw.as_str() {
+                assert_eq!(lines, splitlines(s));
+            }
+            Value::Array(lines.into_iter().map(Value::string).collect())
+        }
+        "strip" => {
+            let trimmed = raw.strip();
+            if let Some(s) = raw.as_str() {
+                assert_eq!(trimmed, strip(s));
+            }
+            Value::String(trimmed)
+        }
         "plan_brief" => outcome(
             parse_plan_brief(text()).map(|v| Value::string(json::dumps(&v, json::DUMPS_COMPACT))),
         ),
@@ -411,7 +423,9 @@ fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, PyStr)> {
     let Value::String(lone) = parse(r#""\ud800""#) else {
         panic!("string fixture")
     };
-    let mixed = [
+    let mut mixed = vec![
+        ("strip", PyStr::from(" ") + &lone + " "),
+        ("splitlines", PyStr::from("\r\n") + &lone + "\u{2028}"),
         ("secret", lone.clone() + "token=aaaaaaaaaaaaaaaa"),
         ("log_line", PyStr::from("INFO") + &lone),
         ("log_line", PyStr::from(r#"{"level":""#) + &lone + r#""}"#),
@@ -471,6 +485,14 @@ fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, PyStr)> {
             };
             cases.push(("float_bits", format!("{:016x}", bits.swap_bytes())));
         }
+    }
+    let mut random = XorShift64Star::new(seed ^ 0x5d80);
+    for _ in 0..per_kind {
+        let mut value = PyStr::from(soup(&mut random, 8));
+        value.push_codepoint(0xd800 + random.below(0x800) as u32);
+        value.push_str(&soup(&mut random, 8));
+        mixed.push(("strip", value.clone()));
+        mixed.push(("splitlines", value));
     }
     cases.push((
         "loads",

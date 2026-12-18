@@ -101,7 +101,7 @@ pub(crate) fn equal(a: &Value, b: &Value) -> bool {
 
 // fleet_state.py: def _stamp(value)
 pub fn stamp(value: &Value) -> Option<f64> {
-    observed_timestamp(text(value)?)
+    observed_timestamp(&value.as_pystr()?.isoformat_text()?)
 }
 
 // fleet_state.py: def _clock(row, now, default)

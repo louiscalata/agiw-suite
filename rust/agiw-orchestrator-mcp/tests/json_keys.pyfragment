@@ -1,0 +1,11 @@
+import json
+import sys
+
+for line in sys.stdin:
+    keys = ["".join(map(chr, codes)) for codes in json.loads(line)]
+    table = {k: i for i, k in enumerate(keys)}
+    table[keys[0]] = 99
+    result = [len(set(keys)), len(table), [list(map(ord, k)) for k in sorted(table)],
+              [table[k[:1] + k[1:]] for k in keys],
+              [[a == b, a < b] for a in keys for b in keys]]
+    print(json.dumps(result, separators=(",", ":")))

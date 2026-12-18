@@ -153,7 +153,7 @@ fn invoke(
                 stderr,
             } => {
                 out.stdout = stdout.into();
-                out.stderr = stderr;
+                out.stderr = stderr.into();
                 V::integer(code.into())
             }
             Parsed::Namespace(ns) => {
@@ -192,6 +192,16 @@ fn invoke(
             ])
         }),
         "rows" => V::Array(cli::machine_rows(&io.doc, &ctx.now).unwrap()),
+        "bytes" => {
+            let mut data = Vec::new();
+            let mut err = Vec::new();
+            let code = __main__::main(argv, ctx, io, &mut data, &mut err);
+            out.stderr = String::from_utf8(err).unwrap().into();
+            V::Array(vec![
+                V::integer(code.into()),
+                V::Array(data.into_iter().map(|b| V::integer(b.into())).collect()),
+            ])
+        }
         "writer" | "writer_err" => {
             let V::Integer(index) = &io.doc else {
                 panic!("expected write index")
@@ -205,12 +215,12 @@ fn invoke(
             let code = if mode == "writer" {
                 let code = __main__::main(argv, ctx, io, &mut writer, &mut other);
                 out.stdout = writer.text.into();
-                out.stderr = String::from_utf8(other).unwrap();
+                out.stderr = String::from_utf8(other).unwrap().into();
                 code
             } else {
                 let code = __main__::main(argv, ctx, io, &mut other, &mut writer);
                 out.stdout = String::from_utf8(other).unwrap().into();
-                out.stderr = writer.text;
+                out.stderr = writer.text.into();
                 code
             };
             V::Array(vec![V::integer(code.into()), V::Array(writer.events)])
@@ -896,6 +906,77 @@ fn surrogate_command_arguments() {
                 V::Bool(home.join("state.agiw-lock").exists()),
             ]);
             assert_eq!(actual, expected, "case {i} {cmd}");
+        }
+    }
+    oracle.finish();
+}
+
+#[test]
+// agiw/cli.py: def cmd_peers(args, out)
+fn peers_surrogateescape_bytes() {
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    let (mut rng, count) = fuzz(0xfeed, 48);
+    for index in 0..=count {
+        let mut name = json::PyStr::from("x");
+        name.push_codepoint(if index == 0 {
+            0xdcff
+        } else {
+            0xdc80 + rng.below(128) as u32
+        });
+        let doc = V::object(vec![(
+            "self",
+            V::object(vec![("name", V::string(name)), ("host", V::string("mac"))]),
+        )]);
+        compare(&mut oracle, "bytes", &words("peers"), "mac", "", doc, 80);
+    }
+    oracle.finish();
+}
+
+#[test]
+// agiw/cli.py: def cmd_status(args, out)
+fn status_redacts_full_share() {
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    for prefix in ["smb://share/", "/mnt/", r"\\server\", "nfs://"] {
+        let mut name = json::PyStr::from(prefix);
+        name.push_codepoint(0xdcff);
+        name.push_str("/private");
+        let doc = V::object(vec![(
+            "self",
+            V::object(vec![("name", V::string(name)), ("host", V::string("mac"))]),
+        )]);
+        compare(&mut oracle, "main", &words("status"), "mac", "", doc, 80);
+    }
+    oracle.finish();
+}
+
+#[test]
+// agiw/cli.py: def control(state_dir, port, method, path, body=None)
+fn control_keeps_message_until_redaction() {
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    for prefix in ["message ", "smb://share/"] {
+        for code in [0xd800, 0xdcff] {
+            let mut error = json::PyStr::from(prefix);
+            error.push_codepoint(code);
+            error.push_str("/private");
+            let doc = V::object(vec![("error", V::string(error))]);
+            compare(
+                &mut oracle,
+                "control",
+                &words("GET"),
+                "mac",
+                "denied_doc",
+                doc.clone(),
+                80,
+            );
+            compare(
+                &mut oracle,
+                "main",
+                &words("peers"),
+                "mac",
+                "denied_doc",
+                doc,
+                80,
+            );
         }
     }
     oracle.finish();

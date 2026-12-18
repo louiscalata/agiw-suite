@@ -59,7 +59,8 @@ fn arithmetic(left: &Value, right: &Value, subtract: bool) -> Outcome<Value> {
                 "unsupported operand type(s) for {op}: '{}' and '{}'",
                 type_name(left),
                 type_name(right)
-            ),
+            )
+            .into(),
         });
     }
     if !matches!(left, Float(_)) && !matches!(right, Float(_)) {
@@ -131,7 +132,7 @@ fn source_id(source: &Value) -> Outcome<&Value> {
     if matches!(id, Array(_) | Object(_)) {
         return Err(ProbeError {
             code: "TYPEERROR",
-            message: format!("unhashable type: '{}'", type_name(id)),
+            message: format!("unhashable type: '{}'", type_name(id)).into(),
         });
     }
     Ok(id)
@@ -204,7 +205,7 @@ fn withdraw_claims(pair: &mut Value) -> Outcome<()> {
             _ => {
                 return Err(ProbeError {
                     code: "TYPEERROR",
-                    message: format!("'{}' object is not iterable", type_name(nodes)),
+                    message: format!("'{}' object is not iterable", type_name(nodes)).into(),
                 })
             }
         };
@@ -212,7 +213,8 @@ fn withdraw_claims(pair: &mut Value) -> Outcome<()> {
             if !matches!(row, Object(_)) {
                 return Err(ProbeError {
                     code: "ATTRIBUTEERROR",
-                    message: format!("'{}' object has no attribute 'update'", type_name(row)),
+                    message: format!("'{}' object has no attribute 'update'", type_name(row))
+                        .into(),
                 });
             }
             row.set("residencyReason", Value::string("cache-unavailable"));

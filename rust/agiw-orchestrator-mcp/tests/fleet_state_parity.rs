@@ -443,6 +443,21 @@ fn endpoint_evidence_and_coverage_match_python() {
     python_version::require_python();
     let mut cases = Cases::default();
     let (mut rng, count) = corpus();
+    let node = parse(
+        r#"{"id":"lane","machine":"pc","health":"ok","modelId":"demo","observedAt":"1970-01-01T00:00:00Z","expiresAt":"1970-01-01\ud80000:00:01Z"}"#,
+    );
+    cases.clock(node.clone(), 2.0, 30.0);
+    let lanes = fleet::build_lane_facts(&[&node], 2.0).expect("valid lane");
+    cases.add(
+        "_build_lane_facts",
+        vec![Array(vec![node.clone()]), Float(2.0)],
+        Ok(Array(lanes)),
+    );
+    cases.build(
+        Null,
+        Value::object(vec![("nodes", Array(vec![node]))]),
+        Float(2.0),
+    );
     for reason in [
         "refused",
         "timeout",

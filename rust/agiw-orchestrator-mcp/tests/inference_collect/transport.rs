@@ -325,6 +325,7 @@ fn request_ascii_matches_python() {
         json::PyStr::from("/ascii"),
         json::PyStr::from("/\u{d7ff}\u{10f800}"),
         [0xd800, 0x61].into_iter().collect(),
+        [0x2f, 0xd800, 0xdfef].into_iter().collect(),
         [0x61, 0xdc80, 0xdfff, 0x62].into_iter().collect(),
         [0x61, 0x1f600].into_iter().collect(),
     ];
@@ -341,10 +342,12 @@ fn request_ascii_matches_python() {
     let mut input = String::new();
     let mut expected = String::new();
     for path in paths {
-        let line = json::dumps(&Value::String(path), DUMPS_COMPACT);
-        let json::Parsed::Value(Value::String(path)) = json::loads(&line, json::LOADS) else {
-            unreachable!()
-        };
+        let points = Array(
+            path.codepoints()
+                .map(|c| Value::integer(c.into()))
+                .collect(),
+        );
+        let line = json::dumps(&points, DUMPS_COMPACT);
         let result = match super::ic::check_request_ascii(&path, 4) {
             Ok(()) => Null,
             Err(error) => Array(vec![

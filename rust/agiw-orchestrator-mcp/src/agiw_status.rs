@@ -9,7 +9,7 @@ use crate::json_bytes;
 use crate::machine_state::{
     expire_machines, finite_number, machine_summary, observation_age, platform_name, TRUST_LEVELS,
 };
-use crate::mem_guard_common::{int_in, number, py_str};
+use crate::mem_guard_common::{int_in, number, py_str, py_unicode};
 use crate::python_str::int_from_str;
 use crate::remote_machines::{home_dir, valid_id, wall_time};
 use std::collections::HashSet;
@@ -66,9 +66,9 @@ impl From<ProbeError> for StatusUnavailable {
     // agiw_status.py: def _snapshot(port, timeout)
     fn from(error: ProbeError) -> Self {
         match error.message.as_str() {
-            "oversize" => OVERSIZE,
-            "timeout" => unavailable("timeout"),
-            "refused" => unavailable("refused"),
+            Some("oversize") => OVERSIZE,
+            Some("timeout") => unavailable("timeout"),
+            Some("refused") => unavailable("refused"),
             _ => UNAVAILABLE,
         }
     }
@@ -374,7 +374,9 @@ fn registry_row<'a>(row: &'a Value, ids: &mut HashSet<&'a str>) -> Outcome<Value
 fn project_row(row: &Value, now: &Value, age: f64) -> Outcome<Value> {
     let state = text(get(row, "state"));
     if !matches!(state, Some("up" | "down" | "unknown"))
-        || !text(get(row, "reasonCode")).is_some_and(|v| !v.is_empty())
+        || !get(row, "reasonCode")
+            .as_pystr()
+            .is_some_and(|v| !v.is_empty())
     {
         return Err(SCHEMA);
     }
@@ -586,7 +588,7 @@ pub fn main_with(
     argv: &[String],
     columns: Option<&str>,
     read: impl FnOnce(Option<&Path>) -> Value,
-) -> (u8, String, String) {
+) -> (u8, json::PyStr, String) {
     let mut parser = ArgumentParser::new("agiw_status.py", Some(DESCRIPTION));
     parser.add_argument(&["--json"], Kind::StoreTrue).help =
         Help::Text("print the Mac and PC summary as JSON".into());
@@ -597,7 +599,7 @@ pub fn main_with(
             code,
             stdout,
             stderr,
-        } => return (code, stdout, stderr),
+        } => return (code, stdout.into(), stderr),
         Parsed::Namespace(args) => args,
     };
     let endpoint = args["endpoint"]
@@ -605,22 +607,22 @@ pub fn main_with(
         .map(crate::posix_path::pure)
         .map(PathBuf::from);
     let data = read(endpoint.as_deref());
-    let mut output = String::new();
+    let mut output = json::PyStr::new();
     if args["json"].as_bool() {
         output.push_str(&json::dumps(&data, json::DUMPS_COMPACT));
         output.push('\n');
     } else {
         if let Some(fleet) = data.get("fleetState") {
-            output.push_str(&py_str(fleet.get("summary")));
+            output.append(&py_unicode(fleet.get("summary")));
             output.push('\n');
         }
         for row in array(get(&data, "machines")) {
-            output.push_str(&format!(
-                "{}: {} ({})",
-                py_str(row.get("host")),
-                py_str(row.get("state")),
-                py_str(row.get("reasonCode"))
-            ));
+            output.append(&py_unicode(row.get("host")));
+            output.push_str(": ");
+            output.append(&py_unicode(row.get("state")));
+            output.push_str(" (");
+            output.append(&py_unicode(row.get("reasonCode")));
+            output.push(')');
             for (key, label) in [
                 ("generationTokensPerSecond", "gen"),
                 ("promptTokensPerSecond", "prompt"),
@@ -636,7 +638,7 @@ pub fn main_with(
 }
 
 // agiw_status.py: def main(argv=None)
-pub fn main(argv: &[String]) -> (u8, String, String) {
+pub fn main(argv: &[String]) -> (u8, json::PyStr, String) {
     main_with(argv, std::env::var("COLUMNS").ok().as_deref(), |path| {
         summary(path, TIMEOUT, None)
     })

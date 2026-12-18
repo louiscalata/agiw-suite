@@ -1,5 +1,5 @@
 use crate::inference_stats::{record, StatsError};
-use crate::json::{self, Value};
+use crate::json::{self, PyStr, Value};
 use crate::python_str::{int_from_str, is_word, isspace, lstrip};
 use std::io::{self, Write};
 
@@ -29,7 +29,7 @@ pub const CODES: [&str; 17] = [
 pub struct Failure {
     pub transport: bool,
     pub code: Option<String>,
-    pub job_id: Option<String>,
+    pub job_id: Option<PyStr>,
 }
 
 pub trait Owner {
@@ -100,7 +100,7 @@ fn not_run(code: &str) -> Output {
 }
 
 // windows_probe.py: def main(argv: list[str]) -> int
-fn failed(error: &Failure, request: bool, job: Option<String>) -> Output {
+fn failed(error: &Failure, request: bool, job: Option<PyStr>) -> Output {
     if !request && !error.transport {
         return not_run("PROBE_FAILED");
     }
@@ -154,10 +154,7 @@ fn request(owner: &mut impl Owner, seconds: u8) -> Result<Response, Failure> {
         Err(mut error) => {
             let id = error.job_id.take().or_else(|| {
                 let pending = owner.pending().ok()?;
-                match pending.get("id") {
-                    Some(Value::String(id)) => id.as_str().map(str::to_owned),
-                    _ => None,
-                }
+                pending.get("id")?.as_pystr().cloned()
             });
             Ok(Response::Emitted(failed(&error, true, id)))
         }

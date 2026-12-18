@@ -20,6 +20,7 @@ fn capture(result: Result<Value, StatsError>) -> Value {
         Err(error) => {
             let message = match &error {
                 StatsError::KeyError(key) => repr(key),
+                StatsError::UnexpectedKeyword(msg) => return Array(vec![s(error.code()), s(msg)]),
                 StatsError::TypeError(msg)
                 | StatsError::AttributeError(msg)
                 | StatsError::ValueError(msg) => msg.clone(),

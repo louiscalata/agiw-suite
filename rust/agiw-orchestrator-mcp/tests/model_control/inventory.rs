@@ -149,6 +149,14 @@ fn inventory_and_admission() {
             writeln!(input, "{}", json::dumps(&args, json::DUMPS_COMPACT)).unwrap();
             writeln!(expected, "{}", json::dumps(&result, DUMPS_COMPACT_SORTED)).unwrap();
         };
+    let mut model = row(false);
+    model.set("name", json::loads_with_message(r#""n\ud800""#).unwrap());
+    let mut snap = sample(vec![model]);
+    snap.set(
+        "memory",
+        json::loads_with_message(r#"{"suggestions":["s\ud800"]}"#).unwrap(),
+    );
+    check(snap, "load", MODEL, MODEL, 999.0, None);
     let bad = [
         Value::Null,
         Value::Bool(false),

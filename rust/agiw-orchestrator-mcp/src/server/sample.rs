@@ -112,7 +112,7 @@ fn extend(
         let wrong = required(data, name)?;
         return Err(ProbeError {
             code: "ATTRIBUTEERROR",
-            message: format!("'{}' object has no attribute 'extend'", type_name(wrong)),
+            message: format!("'{}' object has no attribute 'extend'", type_name(wrong)).into(),
         });
     };
     target.extend(rows);
@@ -305,7 +305,8 @@ fn partial(
             message: format!(
                 "unsupported operand type(s) for -: 'float' and '{}'",
                 type_name(get(&snapshot, "fullSampledAt"))
-            ),
+            )
+            .into(),
         })?;
     if runtime.time() - last <= FULL_SAMPLE_MAX_AGE {
         let now = Float(runtime.time());

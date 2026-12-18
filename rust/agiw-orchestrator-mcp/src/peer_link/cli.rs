@@ -3,8 +3,8 @@ use crate::argparse::{
     terminal_columns, ArgumentParser, Help, Kind, Namespace, Parsed, Type, Value as Arg,
 };
 use crate::inference_stats::type_name;
-use crate::json::Value;
-use crate::mem_guard_common::py_str;
+use crate::json::{PyStr, Value};
+use crate::mem_guard_common::py_unicode;
 use crate::posix_path::pure;
 use crate::py_int::PyInt;
 use crate::python_str::{repr, strip};
@@ -71,7 +71,7 @@ pub trait Runtime {
     fn getpass(&mut self, prompt: &str) -> Result<String, Error>;
 }
 
-type Output = (u8, String, String);
+type Output = (u8, PyStr, PyStr);
 
 // peer_link.py: def _control(state_dir, port, method, path, body=None)
 pub fn control(
@@ -85,8 +85,8 @@ pub fn control(
     let (status, doc) = runtime.control(state_dir, port, method, path, body)?;
     if status != 200 {
         let message = doc.get("error").filter(|v| v.truthy()).map_or_else(
-            || format!("peer link answered {status}"),
-            |v| py_str(Some(v)),
+            || format!("peer link answered {status}").into(),
+            |v| py_unicode(Some(v)),
         );
         return Err(Error::new("SYSTEMEXIT", message));
     }
@@ -203,7 +203,7 @@ fn cmd_run(
         else {
             unreachable!()
         };
-        return Ok((code, stdout, stderr));
+        return Ok((code, stdout.into(), stderr.into()));
     };
     let mut stdout = String::new();
     let run = RunArgs {
@@ -221,7 +221,7 @@ fn cmd_run(
         )
         .expect("string");
     })?;
-    Ok((0, stdout, String::new()))
+    Ok((0, stdout.into(), PyStr::new()))
 }
 
 // peer_link.py: def _cmd_peers(args)
@@ -246,7 +246,7 @@ fn field<'a>(doc: &'a Value, name: &str) -> Result<&'a Value, Error> {
 }
 
 // peer_link.py: def _cmd_peers(args)
-fn cmd_peers(doc: &Value) -> Result<String, Error> {
+fn cmd_peers(doc: &Value) -> Result<PyStr, Error> {
     let rows = field(doc, "peers")?;
     let Value::Array(rows) = rows else {
         return Err(Error::new(
@@ -257,60 +257,58 @@ fn cmd_peers(doc: &Value) -> Result<String, Error> {
     if rows.is_empty() {
         return Ok("no AGIW machines seen yet\n".into());
     }
-    let mut stdout = String::new();
+    let mut stdout = PyStr::new();
     for row in rows {
         let extra = if field(row, "inviteWaiting")?.truthy() {
             " (invite waiting: run `accept`)"
         } else {
             ""
         };
-        let display = |key: &str| -> Result<String, Error> {
+        let display = |key: &str| -> Result<PyStr, Error> {
             let v = field(row, key)?;
             Ok(if v.truthy() {
-                py_str(Some(v))
+                py_unicode(Some(v))
             } else {
                 "?".into()
             })
         };
-        let state = py_str(Some(field(row, "state")?));
+        let state = py_unicode(Some(field(row, "state")?));
         let name = display("name")?;
         let host = display("host")?;
-        let node = py_str(Some(field(row, "node")?));
-        writeln!(stdout, "{state:<10} {name:<24} {host:<8} {node}{extra}").expect("string");
+        let node = py_unicode(Some(field(row, "node")?));
+        for (value, width) in [(state, 10usize), (name, 24), (host, 8)] {
+            stdout.append(&value);
+            stdout.push_str(&" ".repeat(width.saturating_sub(value.len()) + 1));
+        }
+        stdout.append(&node);
+        stdout.push_str(extra);
+        stdout.push('\n');
     }
     Ok(stdout)
 }
 
 // peer_link.py: def _cmd_invite(args)
-fn cmd_invite(doc: &Value) -> Result<String, Error> {
-    Ok(format!(
-        "PIN {}  -  {}\n",
-        py_str(Some(field(doc, "pin")?)),
-        py_str(Some(field(doc, "say")?))
-    ))
+fn cmd_invite(doc: &Value) -> Result<PyStr, Error> {
+    Ok(PyStr::from("PIN ")
+        + &py_unicode(Some(field(doc, "pin")?))
+        + "  -  "
+        + &py_unicode(Some(field(doc, "say")?))
+        + "\n")
 }
 
 // peer_link.py: def _cmd_accept(args)
-fn cmd_accept(doc: &Value) -> Result<String, Error> {
-    Ok(format!(
-        "paired with {}\n",
-        py_str(Some(field(doc, "peer")?))
-    ))
+fn cmd_accept(doc: &Value) -> Result<PyStr, Error> {
+    Ok(PyStr::from("paired with ") + &py_unicode(Some(field(doc, "peer")?)) + "\n")
 }
 
 // peer_link.py: def _cmd_unpair(args)
-fn cmd_unpair(doc: &Value) -> Result<String, Error> {
-    if let Some(cancelled) = doc.get("cancelled") {
-        Ok(format!(
-            "cancelled the pending pairing with {}\n",
-            py_str(Some(cancelled))
-        ))
+fn cmd_unpair(doc: &Value) -> Result<PyStr, Error> {
+    let (prefix, peer) = if let Some(cancelled) = doc.get("cancelled") {
+        ("cancelled the pending pairing with ", cancelled)
     } else {
-        Ok(format!(
-            "unpaired {}\n",
-            py_str(Some(field(doc, "unpaired")?))
-        ))
-    }
+        ("unpaired ", field(doc, "unpaired")?)
+    };
+    Ok(PyStr::from(prefix) + &py_unicode(Some(peer)) + "\n")
 }
 
 // peer_link.py: def main(argv=None)
@@ -326,7 +324,7 @@ pub fn main(
             code,
             stdout,
             stderr,
-        } => return Ok((code, stdout, stderr)),
+        } => return Ok((code, stdout.into(), stderr.into())),
         Parsed::Namespace(args) => args,
     };
     let path = crate::posix_path::pure_text(args["state_dir"].as_pystr().expect("state dir"));
@@ -361,9 +359,7 @@ pub fn main(
         body.as_ref(),
     );
     let doc = match response {
-        Err(e) if e.code == "SYSTEMEXIT" => {
-            return Ok((1, String::new(), format!("{}\n", e.message)))
-        }
+        Err(e) if e.code == "SYSTEMEXIT" => return Ok((1, PyStr::new(), e.message + "\n")),
         result => result?,
     };
     let stdout = match command {
@@ -373,7 +369,7 @@ pub fn main(
         "unpair" => cmd_unpair(&doc)?,
         _ => unreachable!(),
     };
-    Ok((0, stdout, String::new()))
+    Ok((0, stdout, PyStr::new()))
 }
 
 pub type StatusGet = Arc<dyn Fn(&str, Duration, usize) -> Result<Vec<u8>, Error> + Send + Sync>;

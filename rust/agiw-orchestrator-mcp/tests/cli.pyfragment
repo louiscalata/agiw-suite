@@ -28,6 +28,8 @@ class Writer(io.StringIO):
 
 def control(directory, port, method, path, body):
     calls.append([str(directory), port, method, path, body])
+    if scenario == 'denied_doc':
+        return 403, doc
     if scenario == 'home_error':
         raise PermissionError(doc)
     if scenario == 'control_subprocess':
@@ -116,6 +118,9 @@ for line in sys.stdin:
     mode, args, kind, scenario, doc, os.environ['COLUMNS'] = json.loads(line)
     calls = []
     out = Writer() if mode == 'writer' else io.StringIO()
+    if mode == 'bytes':
+        data = io.BytesIO()
+        out = io.TextIOWrapper(data, encoding='utf-8', errors='surrogateescape')
     err = Writer() if mode == 'writer_err' else io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
@@ -130,6 +135,10 @@ for line in sys.stdin:
         result = [result, out.events]
     if mode == 'writer_err':
         result = [result, err.events]
+    if mode == 'bytes':
+        out.flush()
+        result = [result, list(data.getvalue())]
+        out = io.StringIO()
     left = sorted(str(p.relative_to(state)) for p in state.rglob('*')) if state.is_dir() and not state.is_symlink() else []
     for definition in (home / 'Library' / 'LaunchAgents').glob('*.plist'):
         definition.unlink()

@@ -1,7 +1,7 @@
 use std::fs::{DirBuilder, File};
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 // CPython 3.13, Python/bootstrap_hash.c: static int dev_urandom(char *buffer, Py_ssize_t size, int raise)
 pub fn bytes(count: usize) -> Vec<u8> {
@@ -34,10 +34,7 @@ pub fn gettempdir() -> PathBuf {
         if let Some(value) = std::env::var_os(name) {
             let path = PathBuf::from(value);
             if path.is_dir() {
-                return Path::new(&crate::posix_path::abspath(
-                    path.to_str().expect("temp dir is UTF-8"),
-                ))
-                .to_path_buf();
+                return crate::posix_path::absolute_path(&path);
             }
         }
     }

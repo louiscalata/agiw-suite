@@ -245,6 +245,7 @@ fn python(home: &Path) -> Command {
         .env_clear()
         .env("HOME", home)
         .env("TMPDIR", home)
+        .env("PATH", "/bin:/usr/bin")
         .current_dir(home)
         .args(["-IB", "-c"]);
     command

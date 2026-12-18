@@ -1,6 +1,7 @@
 use crate::json::{self, Parsed, PyStr, Value};
-use crate::python_str::{splitlines, strip};
+use crate::python_str::{fsdecode, fsencode, splitlines, strip};
 use crate::secret_scan::contains_secret;
+use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -73,50 +74,58 @@ pub(crate) fn which_text(name: &str, search: &PyStr) -> Option<PyStr> {
 }
 
 // agiw-suite, agiw/free_pool_lane.py: def resolve_free_pool_call(configured=None, env=None)
-pub fn resolve_free_pool_call(configured: Option<&str>) -> Option<String> {
-    let environment = std::env::var(CALL_ENV).ok();
-    let value = configured.map(str::to_string).or(environment);
-    if let Some(value) = value.filter(|v| !strip(v).is_empty()) {
-        let home = std::env::var("HOME").ok();
-        let path = crate::posix_path::abspath(&crate::posix_path::expanduser(
-            strip(&value),
-            home.as_deref(),
-        ));
-        return Path::new(&path).is_file().then_some(path);
+pub fn resolve_free_pool_call(configured: Option<&PyStr>) -> Option<PathBuf> {
+    let environment = |name| std::env::var_os(name).map(|v| fsdecode(&v));
+    let value = configured.cloned().or_else(|| environment(CALL_ENV));
+    if let Some(value) = value.map(|v| v.strip()).filter(|v| !v.is_empty()) {
+        let expanded =
+            crate::posix_path::try_expanduser_text(&value, environment("HOME").as_ref()).ok()?;
+        let path = crate::posix_path::absolute_path(Path::new(&fsencode(&expanded).ok()?));
+        return path.is_file().then_some(path);
     }
-    let path_variable = std::env::var("PATH").ok();
-    which("free_pool_call.py", path_variable.as_deref())
-        .or_else(|| which("free_pool_call", path_variable.as_deref()))
-        .map(|found| crate::posix_path::abspath(&found))
+    let search = environment("PATH").unwrap_or_else(|| CS_PATH.into());
+    let script = which_text("free_pool_call.py", &search)
+        .or_else(|| which_text("free_pool_call", &search))?;
+    Some(crate::posix_path::absolute_path(Path::new(
+        &fsencode(&script).ok()?,
+    )))
 }
 
+const CHILD_VARS: [&str; 5] = [
+    "PATH",
+    "HOME",
+    "CODEX_API_FREE_POOL_ENV",
+    "OPENAI_FREE_POOL_API_KEY",
+    "TMPDIR",
+];
+
 // agiw-suite, agiw/free_pool_lane.py: def _child_env(workdir=None, env_file=None, environ=None)
-pub fn child_env(workdir: Option<&Path>, host: &[(String, String)]) -> Vec<(String, String)> {
+pub fn child_env(
+    workdir: Option<&Path>,
+    host: &[(OsString, OsString)],
+) -> Vec<(OsString, OsString)> {
     let get = |key: &str| host.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
-    let mut env = vec![("PATH".to_string(), get("PATH").unwrap_or_default())];
-    if let Some(home) = get("HOME").filter(|v| !v.is_empty()) {
-        env.push(("HOME".to_string(), home));
-    }
-    if let Some(key) = get("OPENAI_API_KEY").filter(|v| !v.is_empty()) {
-        env.push(("OPENAI_API_KEY".to_string(), key));
-    }
-    match workdir {
-        Some(directory) => env.push((
-            "TMPDIR".to_string(),
-            directory.to_str().expect("workdir is UTF-8").to_string(),
-        )),
-        None => {
-            if let Some(tmp) = get("TMPDIR") {
-                env.push(("TMPDIR".to_string(), tmp));
-            }
+    let mut env = vec![("PATH".into(), get("PATH").unwrap_or_default())];
+    for name in &CHILD_VARS[1..4] {
+        if let Some(value) = get(name).filter(|v| !v.is_empty()) {
+            env.push((name.into(), value));
         }
+    }
+    if let Some(tmp) = workdir
+        .map(|p| p.as_os_str().to_owned())
+        .or_else(|| get("TMPDIR"))
+    {
+        env.push(("TMPDIR".into(), tmp));
     }
     env
 }
 
-// CPython 3.13, Lib/os.py: environ
-pub fn host_environment() -> Vec<(String, String)> {
-    std::env::vars().collect()
+// agiw/free_pool_lane.py: def _child_env(workdir=None, env_file=None, environ=None)
+pub fn host_environment() -> Vec<(OsString, OsString)> {
+    CHILD_VARS
+        .iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (name.into(), value)))
+        .collect()
 }
 
 // agiw-suite, agiw/free_pool_lane.py: def _write_prompt(workdir, text)
@@ -366,19 +375,21 @@ pub fn script_fields(data: &Value) -> Result<Value, PoolRefused> {
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _mkdir_private(path)
-pub fn mkdir_private(path: &Path) {
+pub fn mkdir_private(path: &Path) -> Result<(), PoolRefused> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).expect("create parent directories");
+        std::fs::create_dir_all(parent)
+            .map_err(|error| PoolRefused(crate::fleet::os_error_code(&error)))?;
     }
     match std::fs::DirBuilder::new().mode(0o700).create(path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => {}
-        Err(error) => panic!("mkdir {}: {error}", path.display()),
+        Err(error) => return Err(PoolRefused(crate::fleet::os_error_code(&error))),
     }
     drop(std::fs::set_permissions(
         path,
         std::fs::Permissions::from_mode(0o700),
     ));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -456,16 +467,16 @@ mod tests {
     #[test]
     fn child_env_is_minimal() {
         let host = vec![
-            ("PATH".to_string(), "/bin".to_string()),
-            ("HOME".to_string(), String::new()),
-            ("SECRET".to_string(), "x".to_string()),
-            ("TMPDIR".to_string(), "/t".to_string()),
+            ("PATH".into(), "/bin".into()),
+            ("HOME".into(), OsString::new()),
+            ("SECRET".into(), "x".into()),
+            ("TMPDIR".into(), "/t".into()),
         ];
         assert_eq!(
             child_env(None, &host),
             vec![
-                ("PATH".to_string(), "/bin".to_string()),
-                ("TMPDIR".to_string(), "/t".to_string())
+                (OsString::from("PATH"), OsString::from("/bin")),
+                (OsString::from("TMPDIR"), OsString::from("/t"))
             ]
         );
     }

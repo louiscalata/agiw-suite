@@ -4,10 +4,12 @@ use crate::fleet_jev::{DUMPS, TASKS};
 use crate::fleet_routing_plan::{plan, WorkerEvidence};
 pub use crate::fleet_state::FleetError as PilotError;
 use crate::fleet_state::{equal, text};
-use crate::free_pool_lane::which;
+use crate::free_pool_lane::{which_text, CS_PATH};
 use crate::json::{self, PyStr, Value};
 use crate::mem_guard_common::{int_in, number_in, schema_one};
-use crate::python_str::{decimal_value, isspace, repr, strip};
+use crate::python_str::{
+    decimal_value, fsdecode, fsencode, fsencode_with_message, isspace, repr, strip,
+};
 use crate::url_split::urlsplit;
 use crate::windows_worker_receipt_check::{path_error, valid_route};
 use std::collections::HashMap;
@@ -60,25 +62,39 @@ pub fn redirect_request() -> PilotError {
 }
 
 // fleet_local_pilot.py: def node_binary()
-pub fn node_binary(env: &Value, windows: bool) -> Result<String> {
-    if let Some(tool) = env
-        .get("AGIW_NODE")
-        .and_then(text)
+fn configured_tool(env: &Value, key: &str, name: &str) -> Option<PyStr> {
+    env.get(key)
+        .and_then(Value::as_pystr)
         .filter(|s| !s.is_empty())
-        .map(String::from)
-        .or_else(|| which("node", env.get("PATH").and_then(text)))
-    {
+        .cloned()
+        .or_else(|| {
+            which_text(
+                name,
+                env.get("PATH")
+                    .and_then(Value::as_pystr)
+                    .unwrap_or(&CS_PATH.into()),
+            )
+        })
+}
+
+// fleet_local_pilot.py: def node_binary()
+pub fn node_binary(env: &Value, windows: bool) -> Result<PyStr> {
+    if let Some(tool) = configured_tool(env, "AGIW_NODE", "node") {
         return Ok(tool);
     }
     if !windows {
         for dir in ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"] {
-            let path = PathBuf::from(crate::posix_path::expanduser(
-                dir,
-                env.get("HOME").and_then(text),
-            ))
-            .join("node");
-            if path.is_file() && agiw_posix_sys::access_executable(&path) {
-                return Ok(path.display().to_string());
+            let folder = crate::posix_path::try_expanduser_text(
+                &dir.into(),
+                env.get("HOME").and_then(Value::as_pystr),
+            )
+            .expect("fixed folder");
+            let Ok(path) = fsencode(&(folder + "/node")) else {
+                continue;
+            };
+            let path = Path::new(&path);
+            if path.is_file() && agiw_posix_sys::access_executable(path) {
+                return Ok(fsdecode(path.as_os_str()));
             }
         }
     }
@@ -715,7 +731,7 @@ pub fn preview_run_failed(result: &Value) -> bool {
         || matches!(field(result,"childExitCode"),Integer(n) if n!="0")
         || items(field(report, "stages"))
             .iter()
-            .any(|row| text(field(row, "status")).is_some_and(|s| s != "PASS"))
+            .any(|row| field(row, "status").as_pystr().is_some_and(|s| s != "PASS"))
 }
 
 // fleet_local_pilot.py: def apply_preview_post_verdict(record, result)
@@ -821,7 +837,8 @@ pub fn known_workers(root: &Path, path: Option<&Path>) -> Result<Vec<String>> {
         return Err(invalid());
     }
     for w in workers {
-        let name = text(w)
+        let name = w
+            .as_pystr()
             .filter(|s| !s.is_empty())
             .ok_or_else(invalid)?
             .to_owned();
@@ -830,10 +847,13 @@ pub fn known_workers(root: &Path, path: Option<&Path>) -> Result<Vec<String>> {
         }
         names.push(name)
     }
-    if names.len() != WORKERS.len() || !names.iter().all(|s| WORKERS.contains(&s.as_str())) {
+    if names.len() != WORKERS.len() || !names.iter().all(|s| WORKERS.iter().any(|name| s == name)) {
         return Err(refused("ROUTER_CONFIG_MISMATCH"));
     }
-    Ok(names)
+    Ok(names
+        .into_iter()
+        .map(|s| s.into_string().expect("worker in WORKERS"))
+        .collect())
 }
 
 // fleet_local_pilot.py: def check_worker_id(worker_id)
@@ -900,12 +920,15 @@ pub fn verify_stored(store: &Path, data: &Value) -> Option<&'static str> {
     }
     let Some(path) = data
         .get("reportStorePath")
-        .and_then(text)
+        .and_then(Value::as_pystr)
         .filter(|s| !s.is_empty())
-        .map(Path::new)
     else {
         return Some("REPORT_PATH_MISSING");
     };
+    let Ok(encoded) = fsencode(path) else {
+        return Some("REPORT_NOT_STORED");
+    };
+    let path = Path::new(&encoded);
     if !inside(store, path) || !path.is_file() {
         return Some("REPORT_NOT_STORED");
     }
@@ -923,18 +946,13 @@ pub fn verify_stored(store: &Path, data: &Value) -> Option<&'static str> {
 }
 
 // fleet_local_pilot.py: def git_binary()
-pub fn git_binary(env: &Value) -> Result<String> {
-    env.get("AGIW_GIT")
-        .and_then(text)
-        .filter(|v| !v.is_empty())
-        .map(String::from)
-        .or_else(|| which("git", env.get("PATH").and_then(text)))
-        .ok_or_else(|| refused("GIT_NOT_FOUND"))
+pub fn git_binary(env: &Value) -> Result<PyStr> {
+    configured_tool(env, "AGIW_GIT", "git").ok_or_else(|| refused("GIT_NOT_FOUND"))
 }
 
 // fleet_local_pilot.py: def clean_env()
 pub fn clean_env(root: &Path, env: &Value, windows: bool) -> Value {
-    let home = Value::string(root.join("empty-home").display().to_string());
+    let home = Value::string(fsdecode(root.join("empty-home").as_os_str()));
     let mut out = Value::object(vec![
         ("HOME", home.clone()),
         ("TMPDIR", home.clone()),
@@ -943,24 +961,23 @@ pub fn clean_env(root: &Path, env: &Value, windows: bool) -> Value {
     if windows {
         let system = env
             .get("SYSTEMROOT")
-            .and_then(text)
-            .unwrap_or(r"C:\Windows");
-        let mut dirs = vec![
-            format!("{}\\System32", system.trim_end_matches(['\\', '/'])),
-            system.into(),
-        ];
+            .and_then(Value::as_pystr)
+            .cloned()
+            .unwrap_or_else(|| r"C:\Windows".into());
+        let sep = |c: &u32| matches!(c, 47 | 92);
+        let end = system.len() - system.codepoints().rev().take_while(sep).count();
+        let mut dirs = vec![system.slice(0, end) + r"\System32", system.clone()];
         for (key, tool) in [("AGIW_NODE", "node"), ("AGIW_GIT", "git")] {
-            if let Some(path) = env
-                .get(key)
-                .and_then(text)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .or_else(|| which(tool, env.get("PATH").and_then(text)))
-            {
-                dirs.push(path.rsplit_once(['\\', '/']).map_or("", |(d, _)| d).into());
+            if let Some(path) = configured_tool(env, key, tool) {
+                let end = path
+                    .codepoints()
+                    .rev()
+                    .position(|c| sep(&c))
+                    .map_or(0, |n| path.len() - n - 1);
+                dirs.push(path.slice(0, end));
             }
         }
-        out.set("PATH", Value::string(dirs.join(";")));
+        out.set("PATH", Value::string(PyStr::join(&dirs, ";")));
         out.set("SYSTEMROOT", Value::string(system));
         for k in ["TEMP", "TMP", "USERPROFILE"] {
             out.set(k, home.clone())
@@ -995,7 +1012,7 @@ pub fn dirty_summary(porcelain: impl Into<PyStr>) -> PyStr {
 }
 
 pub struct Command<'a> {
-    pub argv: Vec<String>,
+    pub argv: Vec<PyStr>,
     pub env: Value,
     pub cwd: Option<&'a Path>,
     pub timeout_s: i64,
@@ -1015,7 +1032,7 @@ pub struct Pilot<'a> {
     pub getter: &'a mut dyn FnMut(&str) -> Result<Value>,
     pub clock: &'a dyn Fn() -> f64,
     pub time_ns: &'a dyn Fn() -> u128,
-    pub node_versions: HashMap<String, u64>,
+    pub node_versions: HashMap<PyStr, u64>,
 }
 
 // fleet_local_pilot.py: def integrity()
@@ -1035,9 +1052,9 @@ pub fn integrity(pilot: &mut Pilot<'_>) -> Result<&'static str> {
         }
         argv.extend([
             "-C".into(),
-            pilot.root.join("vendor/nisi-0.3.1").display().to_string(),
+            fsdecode(pilot.root.join("vendor/nisi-0.3.1").as_os_str()),
         ]);
-        argv.extend(args.iter().map(|s| s.to_string()));
+        argv.extend(args.iter().map(PyStr::from));
         let output = (pilot.run)(Command {
             argv,
             env: env.clone(),
@@ -1074,7 +1091,7 @@ pub fn integrity(pilot: &mut Pilot<'_>) -> Result<&'static str> {
 }
 
 // fleet_local_pilot.py: def node_major(node_bin)
-pub fn node_major(pilot: &mut Pilot<'_>, node_bin: &str) -> Result<u64> {
+pub fn node_major(pilot: &mut Pilot<'_>, node_bin: &PyStr) -> Result<u64> {
     if let Some(n) = pilot.node_versions.get(node_bin) {
         return Ok(*n);
     }
@@ -1134,16 +1151,24 @@ pub fn execute(
     options: &Value,
 ) -> Result<Value> {
     let root = pilot.checkout;
-    let option = |k| options.get(k).and_then(text);
-    let program = option("program").unwrap_or(PROGRAMS[0]);
-    if !PROGRAMS.contains(&program) {
-        return Err(refused("PROGRAM_REFUSED"));
-    }
-    let worker = option("worker_id").unwrap_or(WORKERS[0]);
+    let program = match options.get("program") {
+        None => PROGRAMS[0],
+        Some(v) => PROGRAMS
+            .into_iter()
+            .find(|p| v.as_pystr().is_some_and(|s| s == p))
+            .ok_or_else(|| refused("PROGRAM_REFUSED"))?,
+    };
+    let default_worker = Value::string(WORKERS[0]);
+    let worker = options.get("worker_id").unwrap_or(&default_worker);
     let provided = field(options, "route");
-    if provided != &Null && !valid_route(root, provided, worker, Some(&Value::string(program))) {
+    if provided != &Null
+        && !worker
+            .as_pystr()
+            .is_some_and(|name| valid_route(root, provided, name, Some(&Value::string(program))))
+    {
         return Err(refused("ROUTE_REFUSED"));
     }
+    let worker = text(worker).ok_or_else(|| refused("UNKNOWN_WORKER_ID"))?;
     check_worker_id(root, worker)?;
     let timeout = model_timeout_s(root, worker, options.get("timeout_s"))?;
     let tokens = max_tokens(root, worker, options.get("max_output_tokens"))?;
@@ -1162,12 +1187,28 @@ pub fn execute(
     if !matches!(mode, "fixture" | "live") {
         return Err(refused("MODE_REFUSED"));
     }
-    let path = option("report_store")
-        .filter(|s| !s.is_empty())
-        .map_or_else(|| pilot.root.join("report-store"), PathBuf::from);
+    let path = match options.get("report_store").filter(|v| v.truthy()) {
+        Some(raw) => {
+            let name = raw.as_pystr().ok_or_else(|| PilotError {
+                code: "TYPEERROR",
+                message: format!(
+                    "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
+                    crate::inference_stats::type_name(raw)
+                ),
+            })?;
+            PathBuf::from(
+                fsencode_with_message(&crate::posix_path::pure_text(name))
+                    .map_err(|(code, message)| PilotError { code, message })?,
+            )
+        }
+        None => pilot.root.join("report-store"),
+    };
     let store = create_store(&path)?;
-    let binary = match option("node").filter(|s| !s.is_empty()) {
-        Some(s) => s.to_owned(),
+    let binary = match options.get("node").filter(|v| v.truthy()) {
+        Some(v) => v
+            .as_pystr()
+            .ok_or_else(|| refused("NODE_VERSION_UNKNOWN"))?
+            .clone(),
         None => node_binary(pilot.env, pilot.windows)?,
     };
     let net = net_flags(node_major(pilot, &binary)?, mode)?;
@@ -1188,7 +1229,13 @@ pub fn execute(
     let local = route(
         root,
         evidence,
-        option("source").unwrap_or("agent"),
+        options
+            .get("source")
+            .map_or(Some("agent"), text)
+            .ok_or_else(|| PilotError {
+                code: "VALUEERROR",
+                message: "Unknown request source".into(),
+            })?,
         (pilot.clock)(),
         worker,
     )?;
@@ -1218,14 +1265,15 @@ pub fn execute(
         }
     }
     cfg.set("route", selected.clone());
-    cfg.set("reportStore", Value::string(store.display().to_string()));
+    let store_text = fsdecode(store.as_os_str());
+    cfg.set("reportStore", Value::string(&store_text));
     let mut argv = vec![binary, "--permission".into()];
-    argv.extend(net.iter().cloned());
+    argv.extend(net.iter().map(PyStr::from));
     argv.extend([
-        format!("--allow-fs-read={}", pilot.root.display()),
-        format!("--allow-fs-read={}", store.display()),
-        format!("--allow-fs-write={}", store.display()),
-        pilot.root.join(program).display().to_string(),
+        PyStr::from("--allow-fs-read=") + &fsdecode(pilot.root.as_os_str()),
+        PyStr::from("--allow-fs-read=") + &store_text,
+        PyStr::from("--allow-fs-write=") + &store_text,
+        fsdecode(pilot.root.join(program).as_os_str()),
     ]);
     let output = (pilot.run)(Command {
         argv,

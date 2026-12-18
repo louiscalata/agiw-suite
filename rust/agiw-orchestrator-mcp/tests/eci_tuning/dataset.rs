@@ -170,9 +170,16 @@ fn check_status(oracle: &mut Oracle, data: Option<&Value>, directory: Option<&st
 #[test]
 // eci_tuning.py: def status(data=None)
 fn status_preserves_dataset_directory_bytes() {
-    if std::env::var("AGIW_ECI_TEST_CHILD").as_deref() == Ok("dataset-bytes") {
+    if std::env::var("AGIW_ECI_TEST_CHILD").as_deref() == Ok("dataset-bytes")
+        && std::env::args_os().any(|a| a == "--exact")
+        && std::env::current_dir().unwrap() == std::env::temp_dir().canonicalize().unwrap()
+    {
         let root = std::env::current_dir().unwrap();
-        save(&root.join("status.json"), &e::status(None, &root).unwrap());
+        use std::io::Write;
+        let status = e::status(None, &root).unwrap();
+        std::io::stderr()
+            .write_all(json::dumps(&status, json::DUMPS_COMPACT).as_bytes())
+            .unwrap();
         return;
     }
     let mut oracle = Oracle::new();
@@ -199,11 +206,13 @@ fn status_preserves_dataset_directory_bytes() {
                 .env("AGIW_ECI_TEST_CHILD", "dataset-bytes")
                 .current_dir(&oracle.home)
                 .stdout(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()
                 .unwrap(),
         );
-        assert_eq!(child.0.wait().unwrap().code(), Some(0));
-        let status = parse(&fs::read_to_string(oracle.home.join("status.json")).unwrap());
+        let reply = std::io::read_to_string(child.0.stderr.take().unwrap()).unwrap();
+        assert_eq!(child.0.wait().unwrap().code(), Some(0), "{reply}");
+        let status = parse(&reply);
         oracle.check(
             "status",
             vec![Value::Null, Value::String(fsdecode(raw.as_os_str()))],

@@ -530,17 +530,20 @@ fn machines(mut command: Command, root: &Path, configs: &[String]) -> Value {
         "--no-auth",
         "--root",
         root.to_str().expect("UTF-8"),
-        "--gh",
-        "/nonexistent/gh",
         "--repo",
         "o/r",
     ]);
+    command
+        .arg("--gh")
+        .arg(root.join("absent-gh"))
+        .arg("--free-pool-call")
+        .arg(root.join("absent-caller"));
     for config in configs {
         command.args(["--fleet-config", config]);
     }
     command
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").expect("PATH"))
+        .env("PATH", root)
         .env("HOME", root)
         .env("TMPDIR", root);
     let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"status\",\"arguments\":{\"include_github\":false}}}\n";
@@ -583,10 +586,10 @@ fn lan_worker_urls_match_without_connecting() {
         .env("TMPDIR", &home.0);
     let input = "http://localhost:49152\nhttp://[::1]:49152/\n";
     let expected = oracle_batch::run(&mut python, input);
-    let mut actual = String::new();
+    let mut actual = json::PyStr::new();
     for url in input.lines() {
         let normalized = worker_url(Some(&Value::string(url)), true).expect("valid worker URL");
-        actual.push_str(&normalized);
+        actual.append(&normalized);
         actual.push('\n');
     }
     assert_eq!(actual, expected);
@@ -673,5 +676,46 @@ fn rust_machines_match_python_machines() {
     assert!(
         reachable > 0 && errors > 0,
         "corpus must reach both reachable workers ({reachable}) and config errors ({errors})"
+    );
+}
+
+#[test]
+// agiw/fleet_router_client.py: def load_workers(path)
+fn worker_paths_and_ports() {
+    use agiw_orchestrator_mcp::fleet;
+    let directory = scratch("worker-path");
+    let input = directory.0.join("config.json");
+    let mut missing =
+        agiw_orchestrator_mcp::python_str::fsdecode(directory.0.join("missing-").as_os_str());
+    missing.push_codepoint(0xdcff);
+    let worker = Value::object(vec![("token_file", Value::string(missing))]);
+    let contents = Value::object(vec![(
+        "workers",
+        Value::object(vec![("dual-gpu-pc", worker)]),
+    )]);
+    std::fs::write(&input, json::dumps(&contents, json::DUMPS_COMPACT)).unwrap();
+    let root = repository_root();
+    let urls = json::loads_with_message(r#"["http://127.0.0.1:1\ud800","http://[::1]:99","http://localhost:99","http://x\udcff:99/"]"#).unwrap();
+    let mut command = Command::new(oracle_batch::python());
+    command
+        .env_clear()
+        .env("HOME", &directory.0)
+        .env("TMPDIR", &directory.0)
+        .current_dir(&directory.0)
+        .args(["-I", "-B", "-c", include_str!("fleet_paths.pyfragment")])
+        .arg(&root);
+    let oracle = oracle_batch::run(&mut command, &json::dumps(&urls, json::DUMPS_COMPACT));
+    let Value::Array(urls) = urls else {
+        unreachable!()
+    };
+    let mut cases = vec![Value::string(
+        fleet::load_workers(&root, input.to_str().unwrap()).unwrap_err(),
+    )];
+    for url in &urls {
+        cases.push(fleet::worker_url(Some(url), true).map_or_else(Value::string, Value::string));
+    }
+    assert_eq!(
+        Value::Array(cases),
+        json::loads_with_message(&oracle).unwrap()
     );
 }

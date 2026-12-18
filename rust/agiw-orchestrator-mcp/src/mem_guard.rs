@@ -1,5 +1,5 @@
 use crate::json::{self, Parsed, PyStr, Value};
-use crate::mem_guard_common::{gb, number, number_in, py_str, py_unicode};
+use crate::mem_guard_common::{gb, number, number_in, py_unicode};
 use crate::mem_guard_consumers::{describe_consumer, suggestions};
 use crate::mem_guard_hooks::{hook_match, hook_needs};
 use crate::mem_guard_policy::{admit, classify, Decision};
@@ -180,7 +180,8 @@ pub(crate) fn list<'a>(block: &'a Value, key: &str) -> &'a [Value] {
 
 // mem_guard.py: def _status_text(block)
 pub fn status_text(block: &Value) -> PyStr {
-    let mut lines = vec![format!("Memory: {}", py_str(block.get("level")).to_uppercase()).into()];
+    let mut lines =
+        vec![PyStr::from("Memory: ") + &py_unicode(block.get("level")).map_utf8(str::to_uppercase)];
     let bullets = |v: &Value| PyStr::from("  - ") + &py_unicode(Some(v));
     lines.extend(list(block, "reasons").iter().map(bullets));
     let size = |key| gb(number(block.get(key)));
@@ -193,25 +194,26 @@ pub fn status_text(block: &Value) -> PyStr {
     };
     let available = match block.get("availablePercent") {
         None | Some(Value::Null) => "?".into(),
-        value => format!("{}%", py_str(value)),
+        value => py_unicode(value) + "%",
     };
     let mut numbers = vec![
-        format!("RAM {}", size("ramBytes")),
-        format!("pressure {pressure}"),
-        format!("available {available}"),
+        format!("RAM {}", size("ramBytes")).into(),
+        format!("pressure {pressure}").into(),
+        PyStr::from("available ") + &available,
         format!(
             "swap {} of {}",
             size("swapUsedBytes"),
             size("swapTotalBytes")
-        ),
-        format!("compressor {}", size("compressedBytes")),
-        format!("wired {}", size("wiredBytes")),
-        format!("VM volume free {}", size("vmFreeBytes")),
+        )
+        .into(),
+        format!("compressor {}", size("compressedBytes")).into(),
+        format!("wired {}", size("wiredBytes")).into(),
+        format!("VM volume free {}", size("vmFreeBytes")).into(),
     ];
     if !matches!(block.get("gpuAllocBytes"), None | Some(Value::Null)) {
-        numbers.push(format!("GPU allocation {}", size("gpuAllocBytes")));
+        numbers.push(format!("GPU allocation {}", size("gpuAllocBytes")).into());
     }
-    lines.push(numbers.join(" | ").into());
+    lines.push(PyStr::join(&numbers, " | "));
     let consumers = list(block, "consumers");
     if !consumers.is_empty() {
         lines.push("Consumers (approximate: shared pages count once per process):".into());

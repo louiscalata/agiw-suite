@@ -161,3 +161,27 @@ fn judgment() {
         assert_eq!(a, &b, "case {i}")
     }
 }
+
+#[test]
+// fleet_jev.py: def task_state(program)
+fn task_manifest_keys() {
+    let tmp = l18::Temp(agiw_orchestrator_mcp::urandom::mkdtemp("manifest-"));
+    let path = tmp.0.join("fixture.json");
+    let manifest = r#"{"schemaVersion":1,"tasks":{"\ud800":{"taskId":"\ud800","mode":"m","language":"t","allowedFiles":["a\udcff"],"acceptanceCriteria":["a"]},"\\ud800":{"taskId":"literal","mode":"m","language":"t","allowedFiles":["a"],"acceptanceCriteria":["a"]}}}"#;
+    std::fs::write(&path, manifest).unwrap();
+    let V::Array(keys) = json::loads_with_message(r#"["\ud800","\\ud800"]"#).unwrap() else {
+        unreachable!()
+    };
+    let cases = keys
+        .iter()
+        .map(|k| V::Array(vec![V::string(path.to_str().unwrap()), k.clone()]))
+        .collect::<Vec<_>>();
+    let values = keys
+        .iter()
+        .map(|k| result(j::task_state_at(k, &path)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        l18::oracle(include_str!("fleet_manifest.pyfragment"), &cases),
+        values
+    );
+}
