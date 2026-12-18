@@ -627,7 +627,8 @@ fn worker_defaults_without_socket_match_python() {
     let configs = ["workers.json".to_string()];
     let mut python = python_server("");
     python.current_dir(&directory.0);
-    let mut rust = Command::new(checkout_bin::binary("agiw-orchestrator"));
+    let binary = checkout_bin::binary("agiw-orchestrator");
+    let mut rust = Command::new(binary.path());
     rust.current_dir(&directory.0);
     let expected = machines(python, &scratch("python").0, &configs);
     let Value::Array(rows) = &expected else {
@@ -647,6 +648,7 @@ fn rust_machines_match_python_machines() {
     let mut rng = XorShift64Star::new(seed);
     let mut reachable = 0usize;
     let mut errors = 0usize;
+    let binary = checkout_bin::binary("agiw-orchestrator");
     for round in 0..rounds {
         let directory = scratch(&format!("configs-{round}"));
         let mut workers = Vec::new();
@@ -670,11 +672,7 @@ fn rust_machines_match_python_machines() {
             let (stop, stopped) = mpsc::channel();
             scope.spawn(|| serve(&workers, stopped));
             let expected = machines(python, &python_root.0, &configs);
-            let actual = machines(
-                Command::new(checkout_bin::binary("agiw-orchestrator")),
-                &rust_root.0,
-                &configs,
-            );
+            let actual = machines(Command::new(binary.path()), &rust_root.0, &configs);
             drop(stop);
             (expected, actual)
         });
