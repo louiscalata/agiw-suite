@@ -1342,7 +1342,19 @@ fn live_samples_obey_the_cli_contract() {
 #[test]
 // mem_guard.py: def main(argv=None, ctx=None)
 fn outside_checkout_matches_python() {
+    check_rootless_commands(outside_checkout::Location::Detached);
+}
+
+#[test]
+// mem_guard.py: def main(argv=None, ctx=None)
+fn original_binary_rootless_commands_match_python() {
+    check_rootless_commands(outside_checkout::Location::Original);
+}
+
+// mem_guard.py: def main(argv=None, ctx=None)
+fn check_rootless_commands(location: outside_checkout::Location) {
     outside_checkout::compare(
+        location,
         env!("CARGO_BIN_EXE_mem-guard"),
         || {
             let mut python = Command::new(oracle_io::python());

@@ -1,3 +1,4 @@
+mod checkout_bin;
 mod fixture_dir;
 mod fuzz_support;
 mod oracle_batch;
@@ -595,6 +596,48 @@ fn lan_worker_urls_match_without_connecting() {
     assert_eq!(actual, expected);
 }
 
+// agiw/orchestrator_mcp.py: def main(argv=None)
+fn python_server(ports: &str) -> Command {
+    let mut python = Command::new(oracle_batch::python());
+    python
+        .args(["-I", "-B", "-c", include_str!("fleet_probe.pyfragment")])
+        .arg(repository_root())
+        .arg(ports);
+    python
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def _machines(self)
+fn worker_defaults_without_socket_match_python() {
+    python_version::require_python();
+    let directory = scratch("defaults");
+    let fixture = directory.0.join("fixture");
+    std::fs::write(&fixture, [0xff; 32]).expect("invalid UTF-8 stops the probe before connect");
+    std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    let worker = Value::object(vec![
+        ("token_file", Value::string("fixture")),
+        ("url", Value::string("http://127.0.0.1:49152")),
+    ]);
+    let config = Value::object(vec![("workers", Value::object(vec![(NAMES[1], worker)]))]);
+    std::fs::write(
+        directory.0.join("workers.json"),
+        json::dumps(&config, json::DUMPS_COMPACT),
+    )
+    .expect("config");
+    let configs = ["workers.json".to_string()];
+    let mut python = python_server("");
+    python.current_dir(&directory.0);
+    let mut rust = Command::new(checkout_bin::binary("agiw-orchestrator"));
+    rust.current_dir(&directory.0);
+    let expected = machines(python, &scratch("python").0, &configs);
+    let Value::Array(rows) = &expected else {
+        panic!("machines array");
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get("worker"), Some(&Value::string(NAMES[1])));
+    assert_eq!(machines(rust, &scratch("rust").0, &configs), expected);
+}
+
 #[test]
 // agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
 fn rust_machines_match_python_machines() {
@@ -612,7 +655,6 @@ fn rust_machines_match_python_machines() {
             .collect();
         let python_root = scratch(&format!("python-{round}"));
         let rust_root = scratch(&format!("rust-{round}"));
-        let mut python = Command::new(oracle_batch::python());
         let ports = workers
             .iter()
             .map(|(listener, _)| {
@@ -623,16 +665,13 @@ fn rust_machines_match_python_machines() {
                     .to_string()
             })
             .collect::<Vec<_>>();
-        python
-            .args(["-I", "-B", "-c", include_str!("fleet_probe.pyfragment")])
-            .arg(repository_root())
-            .arg(ports.join(","));
+        let python = python_server(&ports.join(","));
         let (expected, actual) = std::thread::scope(|scope| {
             let (stop, stopped) = mpsc::channel();
             scope.spawn(|| serve(&workers, stopped));
             let expected = machines(python, &python_root.0, &configs);
             let actual = machines(
-                Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator")),
+                Command::new(checkout_bin::binary("agiw-orchestrator")),
                 &rust_root.0,
                 &configs,
             );
