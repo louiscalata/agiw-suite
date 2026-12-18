@@ -2,10 +2,28 @@ use agiw_orchestrator_mcp::urandom::token_hex;
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, OnceLock};
+
+pub struct Binary {
+    directory: PathBuf,
+    path: PathBuf,
+}
+
+impl Binary {
+    // Rust std, path.rs: pub fn as_path(&self) -> &Path
+    pub fn path(&self) -> &Path {
+        self.path.as_path()
+    }
+}
+
+impl Drop for Binary {
+    // Rust std, fs.rs: pub fn remove_dir_all<P: AsRef<Path>>(path: P) -> io::Result<()>
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.directory).expect("remove private binary directory");
+    }
+}
 
 // Rust std, fs.rs: pub fn create_dir<P: AsRef<Path>>(path: P) -> io::Result<()>
-fn process_directory() -> PathBuf {
+fn private_directory() -> PathBuf {
     let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for component in ["target", "checkout-bin"] {
         dir.push(component);
@@ -27,20 +45,56 @@ fn process_directory() -> PathBuf {
 }
 
 // Rust std, fs.rs: pub fn hard_link<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> io::Result<()>
-pub fn binary(name: &str) -> &'static Path {
-    static DIRECTORY: LazyLock<PathBuf> = LazyLock::new(process_directory);
-    static ORCHESTRATOR: OnceLock<PathBuf> = OnceLock::new();
-    static MEM_GUARD: OnceLock<PathBuf> = OnceLock::new();
-    let (path, source) = match name {
-        "agiw-orchestrator" => (&ORCHESTRATOR, env!("CARGO_BIN_EXE_agiw-orchestrator")),
-        "mem-guard" => (&MEM_GUARD, env!("CARGO_BIN_EXE_mem-guard")),
+pub fn binary(name: &str) -> Binary {
+    let source = match name {
+        "agiw-orchestrator" => env!("CARGO_BIN_EXE_agiw-orchestrator"),
+        "mem-guard" => env!("CARGO_BIN_EXE_mem-guard"),
         _ => panic!("unknown test binary"),
     };
-    path.get_or_init(|| {
-        let destination = DIRECTORY.join(name);
-        if fs::hard_link(source, &destination).is_err() {
-            fs::copy(source, &destination).expect("copy executable into checkout");
-        }
-        destination
+    let directory = private_directory();
+    let guard = Binary {
+        path: directory.join(name),
+        directory,
+    };
+    if fs::hard_link(source, guard.path()).is_err() {
+        fs::copy(source, guard.path()).expect("copy executable into checkout");
+    }
+    guard
+}
+
+#[test]
+// Rust std, fs.rs: pub fn remove_dir_all<P: AsRef<Path>>(path: P) -> io::Result<()>
+fn drop_removes_only_its_own_directory() {
+    let other = binary("agiw-orchestrator");
+    let directory = {
+        let guard = binary("agiw-orchestrator");
+        assert_ne!(guard.directory, other.directory);
+        assert!(guard.directory.is_dir());
+        assert!(guard.path().is_file());
+        guard.directory.clone()
+    };
+    assert!(!directory.try_exists().expect("check dropped directory"));
+    assert!(other.path().is_file());
+}
+
+#[test]
+// Rust std, thread/scoped.rs: pub fn join(self) -> Result<T>
+fn panic_removes_binary_directory() {
+    let guard = binary("mem-guard");
+    let directory = guard.directory.clone();
+    assert!(directory.is_dir());
+    let panic = std::thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                assert!(guard.path().is_file());
+                panic!("binary holder panicked");
+            })
+            .join()
     })
+    .expect_err("holder must panic");
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"binary holder panicked")
+    );
+    assert!(!directory.try_exists().expect("check unwound directory"));
 }
