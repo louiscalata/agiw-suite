@@ -2,6 +2,7 @@
 compile_error!("agiw-posix-sys targets Unix (macOS) hosts");
 
 mod at;
+pub mod entropy;
 #[cfg(target_os = "macos")]
 pub mod libproc;
 pub mod listdir;

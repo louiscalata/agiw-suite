@@ -1,15 +1,12 @@
-use std::fs::{DirBuilder, File};
-use std::io::{ErrorKind, Read};
+use std::fs::DirBuilder;
+use std::io::ErrorKind;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 
-// CPython 3.13, Python/bootstrap_hash.c: static int dev_urandom(char *buffer, Py_ssize_t size, int raise)
+// CPython 3.13, Modules/posixmodule.c: os_urandom_impl
 pub fn bytes(count: usize) -> Vec<u8> {
     let mut buffer = vec![0u8; count];
-    File::open("/dev/urandom")
-        .expect("open /dev/urandom")
-        .read_exact(&mut buffer)
-        .expect("read /dev/urandom");
+    agiw_posix_sys::entropy::fill(&mut buffer).expect("os.urandom");
     buffer
 }
 
