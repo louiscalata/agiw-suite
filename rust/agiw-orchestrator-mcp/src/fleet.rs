@@ -17,6 +17,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(3);
 pub const READ_LIMIT: usize = 65537;
 pub const TOKEN_LIMIT: usize = 4096;
 pub const TOKEN_MINIMUM: usize = 32;
+pub const KEYCHAIN_PREFIX: &str = "keychain:";
 pub const ROUTER_CONFIG: &str = "preview-pilot/fleet-workers.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,8 +56,118 @@ pub fn os_error_code(error: &std::io::Error) -> &'static str {
 }
 
 // agiw-suite, agiw/windows_worker.py: def load_token(path)
+fn keychain_reference(path: &PyStr) -> bool {
+    path.len() >= KEYCHAIN_PREFIX.len()
+        && path.slice(0, KEYCHAIN_PREFIX.len()).as_str() == Some(KEYCHAIN_PREFIX)
+}
+
+// agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
+fn service_valid(service: &str) -> bool {
+    let width = service.chars().count();
+    (1..=128).contains(&width)
+        && service
+            .chars()
+            .all(|c| matches!(c, 'A'..='Z' | 'a'..='z' | '0'..='9' | '.' | '_' | '-'))
+}
+
+// agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
+fn keychain_account() -> String {
+    if let Some(user) = std::env::var_os("USER") {
+        match user.to_str() {
+            Some(text) if !text.is_empty() => return text.to_string(),
+            None if !user.is_empty() => panic!("USER is not Unicode"),
+            _ => {}
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| agiw_posix_sys::passwd_home(None))
+        .expect("Path.home");
+    let text = home.to_str().expect("Path.home");
+    let trimmed = text.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    match trimmed.rfind('/') {
+        Some(index) => trimmed[index + 1..].to_string(),
+        None => trimmed.to_string(),
+    }
+}
+
+// agiw/orchestrator_mcp.py: def _error_code(exc: BaseException) -> str
+fn process_error(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::NotFound
+        | ErrorKind::PermissionDenied
+        | ErrorKind::IsADirectory
+        | ErrorKind::NotADirectory
+        | ErrorKind::AlreadyExists
+        | ErrorKind::Interrupted
+        | ErrorKind::WouldBlock
+        | ErrorKind::TimedOut
+        | ErrorKind::BrokenPipe
+        | ErrorKind::ConnectionRefused
+        | ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted => os_error_code(&std::io::Error::new(kind, "security")),
+        _ => "OSERROR",
+    }
+}
+
+// agiw-suite, agiw/windows_worker.py: def load_token(path)
+fn bounded_token(raw: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+    if raw.len() > TOKEN_LIMIT {
+        return Err(REFUSED);
+    }
+    let token = http_client::bytes_strip(&raw);
+    if token.len() < TOKEN_MINIMUM {
+        return Err(REFUSED);
+    }
+    Ok(token.to_vec())
+}
+
+// agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
+fn keychain_token(
+    service: &str,
+    mut run: impl FnMut(&[String], Duration) -> crate::process::Output<Vec<u8>>,
+) -> Result<Vec<u8>, &'static str> {
+    if !service_valid(service) {
+        return Err(REFUSED);
+    }
+    let argv = vec![
+        "/usr/bin/security".to_string(),
+        "find-generic-password".to_string(),
+        "-a".to_string(),
+        keychain_account(),
+        "-s".to_string(),
+        service.to_string(),
+        "-w".to_string(),
+    ];
+    let raw = match run(&argv, Duration::from_secs(15)) {
+        crate::process::Output::Exited {
+            code: Some(0),
+            stdout,
+            ..
+        } => stdout,
+        crate::process::Output::Exited { .. } => return Err("CALLEDPROCESSERROR"),
+        crate::process::Output::TimedOut => return Err("TIMEOUTEXPIRED"),
+        crate::process::Output::NotStarted(kind) => return Err(process_error(kind)),
+        crate::process::Output::Undecodable => panic!("security stdout is raw bytes"),
+    };
+    bounded_token(raw)
+}
+
+// agiw-suite, agiw/windows_worker.py: def load_token(path)
 pub fn load_token(path: impl Into<PyStr>) -> Result<Vec<u8>, &'static str> {
     let path = path.into();
+    if keychain_reference(&path) {
+        if !cfg!(target_os = "macos") {
+            return Err(REFUSED);
+        }
+        let rest = path.slice(KEYCHAIN_PREFIX.len(), path.len());
+        let Some(service) = rest.as_str() else {
+            return Err(REFUSED);
+        };
+        return keychain_token(service, crate::process::run_inherited_bytes);
+    }
     if path.contains("\0") {
         return Err(VALUE_ERROR);
     }
@@ -66,14 +177,7 @@ pub fn load_token(path: impl Into<PyStr>) -> Result<Vec<u8>, &'static str> {
         return Err(REFUSED);
     }
     let raw = std::fs::read(&path).map_err(|error| os_error_code(&error))?;
-    if raw.len() > TOKEN_LIMIT {
-        return Err(REFUSED);
-    }
-    let token = http_client::bytes_strip(&raw);
-    if token.len() < TOKEN_MINIMUM {
-        return Err(REFUSED);
-    }
-    Ok(token.to_vec())
+    bounded_token(raw)
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def worker_url(value, allow_lan=False)
@@ -296,4 +400,106 @@ pub fn probe(worker: &Worker) -> Option<Evidence> {
         model_ready: ready.get("model_ready") == Some(&Value::Bool(true)),
         busy: *busy,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{keychain_account, keychain_token, load_token, KEYCHAIN_PREFIX, REFUSED};
+    use crate::process::Output;
+    use std::time::Duration;
+
+    type KeychainRun = (
+        Result<Vec<u8>, &'static str>,
+        Option<(Vec<String>, Duration)>,
+    );
+
+    // agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
+    fn run_case(service: &str, output: Output<Vec<u8>>) -> KeychainRun {
+        let mut seen = None;
+        let result = keychain_token(service, |argv, timeout| {
+            seen = Some((argv.to_vec(), timeout));
+            output.clone()
+        });
+        (result, seen)
+    }
+
+    #[test]
+    // agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
+    fn keychain_runner() {
+        let service = "fleet.token-1";
+        let body = vec![b'k'; 32];
+        let mut padded = b" \t\x0b".to_vec();
+        padded.extend_from_slice(&body);
+        padded.extend_from_slice(b"\r\n\x0c");
+        let (result, seen) = run_case(
+            service,
+            Output::Exited {
+                code: Some(0),
+                stdout: padded,
+                stderr: Vec::new(),
+            },
+        );
+        assert_eq!(result.expect("token"), body);
+        let (argv, timeout) = seen.expect("runner");
+        assert_eq!(timeout, Duration::from_secs(15));
+        assert_eq!(
+            argv,
+            vec![
+                "/usr/bin/security".to_string(),
+                "find-generic-password".to_string(),
+                "-a".to_string(),
+                keychain_account(),
+                "-s".to_string(),
+                service.to_string(),
+                "-w".to_string(),
+            ]
+        );
+        let (result, seen) = run_case(
+            service,
+            Output::Exited {
+                code: Some(0),
+                stdout: b"short\n".to_vec(),
+                stderr: Vec::new(),
+            },
+        );
+        assert_eq!(result, Err(REFUSED));
+        assert!(seen.is_some());
+        let (result, seen) = run_case(
+            service,
+            Output::Exited {
+                code: Some(0),
+                stdout: vec![b'a'; 4097],
+                stderr: Vec::new(),
+            },
+        );
+        assert_eq!(result, Err(REFUSED));
+        assert!(seen.is_some());
+        let (result, seen) = run_case(
+            service,
+            Output::Exited {
+                code: Some(44),
+                stdout: body,
+                stderr: Vec::new(),
+            },
+        );
+        assert_eq!(result, Err("CALLEDPROCESSERROR"));
+        assert!(seen.is_some());
+        let (result, seen) = run_case(service, Output::TimedOut);
+        assert_eq!(result, Err("TIMEOUTEXPIRED"));
+        assert!(seen.is_some());
+        for reference in [
+            "keychain:".to_string(),
+            "keychain: ".to_string(),
+            "keychain:a/b".to_string(),
+            format!("keychain:{}", "a".repeat(129)),
+            "keychain:service\n".to_string(),
+        ] {
+            let service = reference.strip_prefix(KEYCHAIN_PREFIX).expect("prefix");
+            assert_eq!(
+                keychain_token(service, |_, _| panic!("runner")),
+                Err(REFUSED)
+            );
+            assert_eq!(load_token(reference), Err(REFUSED));
+        }
+    }
 }
