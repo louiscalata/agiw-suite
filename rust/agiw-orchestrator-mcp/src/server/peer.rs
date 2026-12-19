@@ -1,5 +1,6 @@
 use super::*;
 use crate::model_control::{ControlError, Outcome};
+use crate::state_lock::StateLock;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -26,6 +27,8 @@ pub trait PeerFeed: Send + Sync + 'static {
     fn publisher(&self, options: &Value, port: Option<u16>) -> Outcome<Publisher>;
     // server.py: def start_peer_link(store, report=None)
     fn hostname(&self) -> Outcome<String>;
+    // server.py: def start_peer_link(store, report=None)
+    fn default_state_dir(&self) -> &Path;
     // server.py: def provide()
     fn mac_presence(&self, snapshot: Option<Value>, name: &str) -> Outcome<Value>;
     // server.py: def start_peer_link(store, report=None)
@@ -62,24 +65,77 @@ pub fn peer_options(
     }
 }
 
+pub struct LockedPeerLink {
+    link: Link,
+    lock: StateLock,
+}
+
+impl LockedPeerLink {
+    // server.py: def stop(self)
+    pub fn stop(self) -> Outcome<()> {
+        let LockedPeerLink { link, mut lock } = self;
+        let stopped = link();
+        lock.release().expect("unlock state");
+        stopped
+    }
+}
+
+// server.py: def start_peer_link(store, report=None)
+fn lock_failure(error: crate::state_lock::Error) -> ControlError {
+    let class = match error.code {
+        "STATELOCKBUSY" => "StateLockBusy",
+        "RUNTIMEERROR" => "RuntimeError",
+        "VALUEERROR" => "ValueError",
+        "OSERROR" => "OSError",
+        "FILENOTFOUNDERROR" => "FileNotFoundError",
+        "PERMISSIONERROR" => "PermissionError",
+        "ISADIRECTORYERROR" => "IsADirectoryError",
+        "NOTADIRECTORYERROR" => "NotADirectoryError",
+        "FILEEXISTSERROR" => "FileExistsError",
+        "INTERRUPTEDERROR" => "InterruptedError",
+        "TIMEOUTERROR" => "TimeoutError",
+        "BLOCKINGIOERROR" => "BlockingIOError",
+        "CHILDPROCESSERROR" => "ChildProcessError",
+        "CONNECTIONERROR" => "ConnectionError",
+        "BROKENPIPEERROR" => "BrokenPipeError",
+        "CONNECTIONABORTEDERROR" => "ConnectionAbortedError",
+        "CONNECTIONREFUSEDERROR" => "ConnectionRefusedError",
+        "CONNECTIONRESETERROR" => "ConnectionResetError",
+        "PROCESSLOOKUPERROR" => "ProcessLookupError",
+        other => other,
+    };
+    ControlError::exception(class, error.message.as_str())
+}
+
+// server.py: def start_peer_link(store, report=None)
+fn open_peer_link(feed: &Arc<impl PeerFeed>, store: Arc<SnapshotStore>) -> Outcome<LockedPeerLink> {
+    let host = feed.hostname()?;
+    let name = host.split('.').next().unwrap();
+    let lower = name.to_lowercase();
+    let mut lock = StateLock::new(feed.default_state_dir()).map_err(lock_failure)?;
+    lock.acquire().map_err(lock_failure)?;
+    let provider = Arc::clone(feed);
+    match feed.start(
+        "mac",
+        name,
+        Box::new(move || provider.mac_presence(store.latest(), &lower)),
+    ) {
+        Ok(link) => Ok(LockedPeerLink { link, lock }),
+        Err(error) => {
+            lock.release().expect("unlock state");
+            Err(error)
+        }
+    }
+}
+
 // server.py: def start_peer_link(store, report=None)
 pub fn start_peer_link(
     feed: Arc<impl PeerFeed>,
     store: Arc<SnapshotStore>,
     report: Option<&dyn Presence>,
     mut diagnostic: impl FnMut(Value),
-) -> Option<Link> {
-    let result = feed.hostname().and_then(|host| {
-        let name = host.split('.').next().unwrap();
-        let lower = name.to_lowercase();
-        let provider = Arc::clone(&feed);
-        feed.start(
-            "mac",
-            name,
-            Box::new(move || provider.mac_presence(store.latest(), &lower)),
-        )
-    });
-    match result {
+) -> Option<LockedPeerLink> {
+    match open_peer_link(&feed, store) {
         Ok(link) => Some(link),
         Err(error) => {
             diagnostic(Value::object(vec![
@@ -99,8 +155,8 @@ pub fn start_peer_link(
 }
 
 // server.py: def stop_peer_link(link)
-pub fn stop_peer_link(link: Link) -> Option<Value> {
-    link()
+pub fn stop_peer_link(link: LockedPeerLink) -> Option<Value> {
+    link.stop()
         .err()
         .and_then(|error| note_suppressed("peer_link.stop", error.class))
 }

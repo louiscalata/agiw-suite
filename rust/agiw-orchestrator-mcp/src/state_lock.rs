@@ -35,7 +35,7 @@ impl Error {
     }
 }
 
-pub trait WindowsLock: std::fmt::Debug {
+pub trait WindowsLock: std::fmt::Debug + Send {
     // agiw/state_lock.py: def _open_lock(path)
     fn open_shared(
         &self,
