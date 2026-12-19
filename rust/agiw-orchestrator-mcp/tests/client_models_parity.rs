@@ -1128,3 +1128,25 @@ fn isolated_clients_and_paths_match_python() {
     }
     cases.compare();
 }
+
+#[test]
+// client_models.py: def _roots() -> dict[str, Path]
+fn unset_home_matches_python() {
+    if std::env::var_os("HOME").is_some()
+        || std::env::var_os("XDG_DATA_HOME").is_some()
+        || std::env::var_os("XDG_CONFIG_HOME").is_some()
+    {
+        let output = fixture_command()
+            .env_remove("HOME")
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .expect("run unset HOME fixture");
+        assert_fixture_passed(output);
+        return;
+    }
+    python_version::require_python();
+    let mut cases = Cases::default();
+    cases.add("roots", vec![], paths(&m::roots()));
+    cases.compare();
+}
