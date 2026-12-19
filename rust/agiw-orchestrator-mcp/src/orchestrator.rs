@@ -78,11 +78,7 @@ fn io_refused(error: std::io::Error) -> PoolRefused {
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _error_code(exc: BaseException) -> str
 pub fn spawn_error_code(kind: ErrorKind) -> &'static str {
-    match kind {
-        ErrorKind::NotFound => "FILENOTFOUNDERROR",
-        ErrorKind::PermissionDenied => "PERMISSIONERROR",
-        other => panic!("subprocess could not start: {other:?}"),
-    }
+    fleet::io_error_code(kind).unwrap_or("OSERROR")
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _private_file_write(path: Path, content: str) -> None
