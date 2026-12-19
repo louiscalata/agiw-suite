@@ -608,3 +608,63 @@ fn http_survives_resets_and_idle_connections() {
         );
     }
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+// agiw/orchestrator_mcp.py: def _read_token(path)
+fn rust_keychain_reference_refusals_match_python() {
+    python_version::require_python();
+    let scratch = &FixtureDir::new("agiw-keychain-parity-").0;
+    let long = format!("keychain:{}", "a".repeat(129));
+    let references = ["keychain:", "keychain:a/b", "keychain:a b", long.as_str()];
+    for reference in references {
+        for bootstrap in [Some(include_str!("http_listener.pyfragment")), None] {
+            let mut child = ChildGuard(
+                server_command(bootstrap, scratch, Path::new(reference))
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .expect("run server"),
+            );
+            let status = wait(&mut child);
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            child
+                .0
+                .stdout
+                .take()
+                .expect("stdout")
+                .read_to_end(&mut stdout)
+                .expect("read stdout");
+            child
+                .0
+                .stderr
+                .take()
+                .expect("stderr")
+                .read_to_end(&mut stderr)
+                .expect("read stderr");
+            assert!(stdout.is_empty(), "{reference}");
+            let text = String::from_utf8_lossy(&stderr);
+            if bootstrap.is_some() {
+                assert_eq!(status.code(), Some(1), "{reference}");
+                let last = text
+                    .lines()
+                    .rev()
+                    .find(|line| !line.is_empty())
+                    .unwrap_or("");
+                assert!(
+                    last.ends_with("KEYCHAIN_SERVICE_INVALID"),
+                    "{reference}: {last}"
+                );
+            } else {
+                assert!(!status.success(), "{reference}");
+                assert_ne!(status.code(), Some(2), "{reference}");
+                assert!(text.contains("REFUSED"), "{reference}: {text}");
+                assert!(
+                    !text.contains("token file is required"),
+                    "{reference}: {text}"
+                );
+            }
+        }
+    }
+}
