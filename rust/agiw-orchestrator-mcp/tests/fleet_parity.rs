@@ -825,3 +825,82 @@ fn worker_reset_after_accept_matches_python() {
     assert_eq!(extra, "");
     process.check();
 }
+
+#[test]
+// agiw/fleet_router_client.py: def probe(self)
+fn worker_without_host_uses_localhost() {
+    python_version::require_python();
+    let directory = scratch("no-host");
+    let fixture = directory.0.join("fixture");
+    std::fs::write(&fixture, [b'x'; 32]).expect("fixture");
+    std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    let (listener_v4, listener_v6, port) = loop {
+        let v4 = TcpListener::bind(("127.0.0.1", 0)).expect("v4");
+        let port = v4.local_addr().unwrap().port();
+        if RESERVED_PORTS.contains(&port) || port == 38400 || port == 38511 {
+            continue;
+        }
+        let v6 = match TcpListener::bind(("::1", port)) {
+            Ok(v6) => v6,
+            Err(_) => continue,
+        };
+        break (v4, v6, port);
+    };
+    listener_v4.set_nonblocking(true).unwrap();
+    listener_v6.set_nonblocking(true).unwrap();
+    let body = format!(
+        r#"{{"worker_id":"{}","model_ready":true,"busy":false}}"#,
+        NAMES[1]
+    );
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    )
+    .into_bytes();
+    let workers = vec![(listener_v4, reply.clone()), (listener_v6, reply)];
+    let config = Value::object(vec![(
+        "workers",
+        Value::object(vec![(
+            NAMES[1],
+            Value::object(vec![
+                ("allow_lan", Value::Bool(true)),
+                ("token_file", Value::string("fixture")),
+                ("url", Value::string(format!("http://:{port}"))),
+            ]),
+        )]),
+    )]);
+    std::fs::write(
+        directory.0.join("workers.json"),
+        json::dumps(&config, json::DUMPS_COMPACT),
+    )
+    .unwrap();
+    let configs = ["workers.json".to_string()];
+    let (python, rust) = std::thread::scope(|scope| {
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let serve = scope.spawn(|| serve(&workers, stop_rx));
+        let mut python = python_server(&format!("*{port}"));
+        python.current_dir(&directory.0);
+        let python = machines(python, &scratch("python").0, &configs);
+        let binary = checkout_bin::binary("agiw-orchestrator");
+        let mut rust = Command::new(binary.path());
+        rust.current_dir(&directory.0);
+        let rust = machines(rust, &scratch("rust").0, &configs);
+        drop(stop_tx);
+        serve.join().unwrap();
+        (python, rust)
+    });
+    assert_eq!(rust, python);
+    let Value::Array(rows) = python else {
+        panic!("rows")
+    };
+    assert_eq!(
+        rows,
+        vec![Value::object(vec![
+            ("worker", Value::string(NAMES[1])),
+            ("reachable", Value::Bool(true)),
+            ("model_ready", Value::Bool(true)),
+            ("busy", Value::Bool(false)),
+        ])]
+    );
+}

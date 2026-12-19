@@ -1,14 +1,23 @@
 import sys
 
 sys.path.insert(0, sys.argv.pop(1))
-owned = {("127.0.0.1", int(port)) for port in sys.argv.pop(1).split(",") if port}
+owned = set()
+for port in sys.argv.pop(1).split(","):
+    if not port:
+        continue
+    value = int(port.lstrip("*"))
+    owned.add(("127.0.0.1", value))
+    if port.startswith("*"):
+        owned.add(("", value))
+        owned.add(("::1", value))
 blocked = []
+
 
 def restrict(event, args):
     if event == "socket.getaddrinfo":
         endpoint = args[:2]
     elif event == "socket.connect":
-        endpoint = args[1]
+        endpoint = args[1][:2]
     else:
         return
     if endpoint not in owned:

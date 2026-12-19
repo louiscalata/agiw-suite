@@ -96,6 +96,7 @@ pub fn illegal_header_value(value: &[u8]) -> bool {
 
 // CPython 3.13, Lib/socket.py: def create_connection(address, timeout=..., source_address=None, *, all_errors=False)
 fn connect(host: &str, port: u16, timeout: Duration) -> Option<TcpStream> {
+    let host = if host.is_empty() { "localhost" } else { host };
     let addresses: Vec<SocketAddr> = (host, port).to_socket_addrs().ok()?.collect();
     for address in addresses {
         if let Ok(stream) = TcpStream::connect_timeout(&address, timeout) {
