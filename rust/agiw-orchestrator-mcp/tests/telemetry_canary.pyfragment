@@ -1,0 +1,26 @@
+import hashlib, json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+def digest(value):
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+for line in sys.stdin:
+    case = json.loads(line)
+    if case.get("op") == "digest":
+        print(json.dumps(digest(case["value"])), flush=True)
+        continue
+    telemetry._CANARY_ROOT = Path(case["root"])
+    telemetry._CANARY_PATH = Path(case["path"])
+    offset = case.get("uid_offset", 0)
+    previous = os.getuid
+    def current_uid(previous=previous, offset=offset):
+        return previous() + offset
+    os.getuid = current_uid
+    try:
+        summary, source = telemetry._canary(case["now"])
+    finally:
+        os.getuid = previous
+    print(json.dumps([summary, source]), flush=True)

@@ -1,0 +1,37 @@
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+home = Path(sys.argv[2])
+
+def norm_read(journal):
+    if isinstance(journal, tuple):
+        return {"raw": None, "complete": True}
+    if isinstance(journal, telemetry._JournalTail):
+        return {"raw": journal.hex(), "complete": False}
+    if isinstance(journal, bytes):
+        return {"raw": journal.hex(), "complete": True}
+    return {"raw": None, "complete": True}
+
+def answer(case):
+    try:
+        telemetry._WINDOWS_JOBS_PATH = home / case["path"]
+        dead = case.get("dead", [])
+        telemetry._pid_alive = lambda pid, dead=dead: pid not in dead
+        fn = case["fn"]
+        if fn == "jobs":
+            return list(telemetry._windows_jobs(case["now"]))
+        if fn == "read":
+            return norm_read(telemetry._read_windows_journal())
+        if fn == "classify":
+            jobs = case["jobs"]
+            in_flight, recent, last, unsettled = telemetry._classify_windows_jobs(jobs, case["now"])
+            return [in_flight, recent, last, unsettled, jobs]
+        return ["ERR", "ValueError"]
+    except Exception as exc:
+        name = "OSError" if isinstance(exc, OSError) else type(exc).__name__
+        return ["ERR", name]
+
+for line in sys.stdin:
+    print(json.dumps(answer(json.loads(line))), flush=True)
