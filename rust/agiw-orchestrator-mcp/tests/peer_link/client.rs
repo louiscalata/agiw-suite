@@ -400,3 +400,68 @@ fn authenticate_before_control() {
     }
     compare(&cases, &actual);
 }
+
+struct FailedSocket {
+    on_write: bool,
+    error: io::ErrorKind,
+}
+
+impl Read for FailedSocket {
+    // CPython 3.13, Lib/socket.py: def readinto(self, b)
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::new(self.error, "fixture"))
+    }
+}
+
+impl Write for FailedSocket {
+    // CPython 3.13, Lib/http/client.py: def send(self, data)
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.on_write {
+            Err(io::Error::new(self.error, "fixture"))
+        } else {
+            Ok(bytes.len())
+        }
+    }
+
+    // Rust std::io::Write::flush
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+// peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
+fn socket_reset_errors() {
+    use io::ErrorKind;
+    let req = Request::<String> {
+        address: "127.0.0.1".into(),
+        port: 0,
+        method: "GET".into(),
+        path: "/".into(),
+        headers: vec![],
+        body: vec![],
+        limit: 128,
+    };
+    let mut cases = vec![];
+    let mut actual = vec![];
+    for (class, error) in [
+        ("ConnectionResetError", ErrorKind::ConnectionReset),
+        ("ConnectionAbortedError", ErrorKind::ConnectionAborted),
+        ("BrokenPipeError", ErrorKind::BrokenPipe),
+        ("OSError", ErrorKind::Other),
+    ] {
+        for on_write in [false, true] {
+            let mut stream = FailedSocket { on_write, error };
+            cases.push(Array(vec![
+                Value::string("failure"),
+                Value::string(class),
+                Bool(on_write),
+            ]));
+            actual.push(Array(vec![
+                outcome(http_with(&req, &mut stream, false).map(|_| Null)),
+                Array(vec![]),
+            ]));
+        }
+    }
+    compare(&cases, &actual);
+}

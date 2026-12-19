@@ -7,11 +7,14 @@ mod fuzz_support;
 mod handler;
 #[path = "server/launch.rs"]
 mod launch;
+pub mod oracle_io;
+use oracle_io::child as oracle_child;
 mod python_version;
 #[path = "observer_oracle/runner.rs"]
 mod runner;
 #[path = "server/sample.rs"]
 mod sample;
+mod socket_resets;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
 use agiw_orchestrator_mcp::urandom::mkdtemp;

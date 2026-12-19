@@ -550,7 +550,7 @@ impl Handler {
         let Some(raw) = read(length as usize).filter(|v| v.len() == length as usize) else {
             return error(400, "Incomplete request body.");
         };
-        Some(self.post_body(path, owner, &raw))
+        self.post_body(path, owner, &raw)
     }
 
     // server.py: def do_POST(self)
@@ -559,11 +559,11 @@ impl Handler {
         path: &str,
         owner: Option<(&str, &[&str], &dyn Repair)>,
         raw: &[u8],
-    ) -> Response {
+    ) -> Option<Response> {
         let parsed =
             std::str::from_utf8(raw).map(|text| json::loads(text, json::LOADS_UNIQUE_FINITE));
         let Ok(Parsed::Value(data)) = parsed else {
-            return Response::control_error(400, INVALID_JSON);
+            return Some(Response::control_error(400, INVALID_JSON));
         };
         if matches!(path, JEVCHECK | NISICHECK) {
             let jev = path == JEVCHECK;
@@ -573,12 +573,12 @@ impl Handler {
                 "self-check"
             };
             if data != Value::object(vec![("action", s(action))]) {
-                return Response::control_error(
+                return Some(Response::control_error(
                     400,
                     format!("Body must contain only action: {action}."),
-                );
+                ));
             }
-            return self.component(jev, true);
+            return Some(self.component(jev, true));
         }
         let fields = match &data {
             Value::Object(fields) => fields.len(),
@@ -591,13 +591,13 @@ impl Handler {
                     && get(&data, "reviewed") == &Value::Bool(true)
             });
             let Some(choice) = choice else {
-                return Response::control_error(
+                return Some(Response::control_error(
                     400,
                     format!(
                         "Body must contain only reviewed: true and {field}: {}.",
                         choices.join(", ")
                     ),
-                );
+                ));
             };
             if field == "scope" {
                 self.owner_action(format!("fix-{choice}"), || repair.request_fix(choice))
@@ -608,31 +608,38 @@ impl Handler {
             }
         } else if path == AUTO_UNLOAD {
             if fields != 1 || !matches!(get(&data, "enabled"), Value::Bool(_)) {
-                return Response::control_error(
+                return Some(Response::control_error(
                     400,
                     "Body must contain only enabled: true or false.",
-                );
+                ));
             }
-            return match self
-                .auto_unloader
-                .get()
-                .expect("auto-unload enabled")
-                .set_enabled(get(&data, "enabled"))
-            {
-                Ok(state) => Response::json(200, &state),
-                Err(error) if error.code == "VALUEERROR" => {
-                    Response::control_error(409, &error.message)
-                }
-                Err(_) => Response::control_error(503, "Could not save the auto-unload setting."),
-            };
+            return Some(
+                match self
+                    .auto_unloader
+                    .get()
+                    .expect("auto-unload enabled")
+                    .set_enabled(get(&data, "enabled"))
+                {
+                    Ok(state) => Response::json(200, &state),
+                    Err(error) if error.code == "VALUEERROR" => {
+                        Response::control_error(409, &error.message)
+                    }
+                    Err(_) => {
+                        Response::control_error(503, "Could not save the auto-unload setting.")
+                    }
+                },
+            );
         } else {
             if fields != 2 || !data.contains_key("action") || !data.contains_key("modelId") {
-                return Response::control_error(400, "Body must contain only action and modelId.");
+                return Some(Response::control_error(
+                    400,
+                    "Body must contain only action and modelId.",
+                ));
             }
             self.model_control
                 .request(get(&data, "action"), get(&data, "modelId"), None, None)
         };
-        match accepted {
+        Some(match accepted {
             Ok(data) => Response::json(
                 if get(&data, "reasonCode") == &s("l2_closed") {
                     423
@@ -654,8 +661,13 @@ impl Handler {
             {
                 Response::control_error(400, INVALID_JSON)
             }
+            Err(error)
+                if error.class == "RuntimeError" && error.message == "can't start new thread" =>
+            {
+                return None
+            }
             Err(error) => panic!("{}", error.code()),
-        }
+        })
     }
 
     // server.py: def do_GET(self)
@@ -803,15 +815,7 @@ impl MonitorServer {
         while !self.stopping.load(Ordering::Acquire) {
             match self.listener.accept() {
                 Ok((stream, _)) => self.process_request(stream),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10))
-                }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
-                    ) => {}
-                Err(error) => panic!("accept: {error}"),
+                Err(error) => http::accept_backoff(&error),
             }
         }
     }
@@ -819,11 +823,11 @@ impl MonitorServer {
     // server.py: def process_request(self, request, client_address)
     fn process_request(self: &Arc<Self>, stream: TcpStream) {
         let Some(slot) = self.slots.claim(Duration::from_millis(500)) else {
-            drop(stream.shutdown(Shutdown::Both));
+            drop(stream.shutdown(Shutdown::Write));
             return;
         };
         let server = self.clone();
-        thread::Builder::new()
+        if let Err(error) = thread::Builder::new()
             .stack_size(http::THREAD_STACK)
             .spawn(move || {
                 let _slot = slot;
@@ -831,7 +835,9 @@ impl MonitorServer {
                     Self::handle_error(error);
                 }
             })
-            .expect("monitor connection");
+        {
+            Self::handle_error(error);
+        }
     }
 
     // server.py: def handle_error(self, *_)
@@ -841,12 +847,14 @@ impl MonitorServer {
     fn process_request_thread(&self, stream: TcpStream) -> io::Result<()> {
         stream.set_nonblocking(false)?;
         stream.set_write_timeout(Some(http::SOCKET_TIMEOUT))?;
-        let mut deadline = Deadline::new(stream.try_clone()?);
+        let mut deadline = Deadline::new(stream.try_clone()?)?;
         let mut connection = Connection {
             stream,
             buffer: Vec::new(),
             deadline: Some(Instant::now() + http::REQUEST_DEADLINE),
             http09: false,
+            error: None,
+            log_context: None,
         };
         let response = match http::parse_request(&mut connection) {
             Ok(request) => {
@@ -856,6 +864,9 @@ impl MonitorServer {
             }
             Err(status) => status.map(|status| Response::reply(status, b"", "text/plain")),
         };
+        if let Some(error) = connection.error.take() {
+            return Err(error);
+        }
         let Some(response) = response else {
             return Ok(());
         };
@@ -902,14 +913,14 @@ struct Deadline(Option<mpsc::Sender<()>>);
 
 impl Deadline {
     // server.py: def expire()
-    fn new(stream: TcpStream) -> Self {
+    fn new(stream: TcpStream) -> io::Result<Self> {
         let (cancel, rx) = mpsc::channel();
-        thread::spawn(move || {
+        thread::Builder::new().spawn(move || {
             if rx.recv_timeout(http::REQUEST_DEADLINE) == Err(mpsc::RecvTimeoutError::Timeout) {
                 drop(stream.shutdown(Shutdown::Both));
             }
-        });
-        Self(Some(cancel))
+        })?;
+        Ok(Self(Some(cancel)))
     }
 
     // server.py: def release_deadline(self, request)

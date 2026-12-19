@@ -29,7 +29,9 @@ const REPAIRS: [&str; 3] = [
 const HEADLESS: &str = "/api/online-code-mode/headless";
 const OWNER: &str = "/api/online-code-mode/entry";
 
-struct Owner;
+struct Owner {
+    fail_start: bool,
+}
 
 impl Repair for Owner {
     // server.py: def do_GET(self)
@@ -38,6 +40,14 @@ impl Repair for Owner {
     }
     // server.py: def owner_action(self, action, request)
     fn request_fix(&self, scope: &str) -> Outcome<Value> {
+        if self.fail_start {
+            return Err(
+                agiw_orchestrator_mcp::model_control::ControlError::exception(
+                    "RuntimeError",
+                    "can't start new thread",
+                ),
+            );
+        }
         Ok(Value::object(vec![("fix", s(scope))]))
     }
     // server.py: def owner_action(self, action, request)
@@ -114,7 +124,9 @@ fn options(home: &Path, mode: &str) -> Options {
         repair: if mode == "off" {
             None
         } else {
-            Some(Arc::new(Owner))
+            Some(Arc::new(Owner {
+                fail_start: mode == "thread",
+            }))
         },
         components: Some(component("nisi")),
         jev: Some(component("jev")),
@@ -901,6 +913,33 @@ fn uncaught_handler_errors_write_nothing() {
 }
 
 #[test]
+// server.py: def handle_error(self, *_)
+fn monitor_worker_start_failure_closes_without_reply() {
+    python_version::require_python();
+    let temp = Temp::new();
+    let handler = Handler::new(
+        0,
+        Arc::new(SnapshotStore::new()),
+        options(&temp.0, "thread"),
+    );
+    let body = br#"{"reviewed":true,"scope":"local"}"#;
+    let case = post("thread", REPAIRS[2], body);
+    let rows = oracle(RAW, &temp.0, &[raw_input(s("thread"), &case)]);
+    assert_eq!(
+        rows,
+        [Array(vec![
+            s("RUNTIMEERROR"),
+            s("can't start new thread"),
+            s("")
+        ])]
+    );
+    let headers = standard_headers(body.len());
+    assert!(handler
+        .dispatch("POST", REPAIRS[2], &headers, |_| Some(body.to_vec()))
+        .is_none());
+}
+
+#[test]
 // server.py: def process_request_thread(self, request, client_address)
 fn monitor_closes_without_reply_loopback() {
     use std::io::Read;
@@ -949,4 +988,103 @@ fn monitor_serve_forever_loopback() {
         drop(request(3));
         drop(request(0));
     });
+}
+
+#[test]
+// server.py: def process_request_thread(self, request, client_address)
+fn monitor_survives_resets_loopback() {
+    use crate::{oracle_io, socket_resets};
+    use agiw_orchestrator_mcp::machine_links::RESERVED_PORTS;
+    use std::io::Read;
+    python_version::require_python();
+    let temp = Temp::new();
+    let health = get("off", "/monitor");
+    let answer = oracle(SCRIPT, &temp.0, std::slice::from_ref(&health)).remove(0);
+    assert_eq!(count(&array(&answer)[0]), 200);
+    let mut reserved = RESERVED_PORTS.to_vec();
+    reserved.extend([38400, 38511]);
+    let server = (0..8)
+        .map(|_| {
+            MonitorServer::new(0, Arc::new(SnapshotStore::new()), options(&temp.0, "off"))
+                .expect("bind monitor to an ephemeral IPv4 loopback port")
+        })
+        .find(|server| !reserved.contains(&server.port()))
+        .expect("unreserved monitor port");
+    server.set_auto_unloader(Arc::new(Auto(false)));
+    let mut python = oracle_io::Oracle::new(
+        std::process::Command::new(oracle_io::python())
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                include_str!("../server_resets.pyfragment"),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+            ])
+            .args(reserved.iter().map(u16::to_string))
+            .env_clear()
+            .env("HOME", &temp.0)
+            .env("TMPDIR", &temp.0)
+            .current_dir(&temp.0),
+    );
+    let python_port = python.read().trim().parse::<u16>().unwrap();
+    let pid = python.id();
+    let rust_pid = std::process::id();
+    std::thread::scope(|scope| {
+        let _shutdown = Shutdown(server.clone());
+        let worker = scope.spawn(|| server.serve_forever());
+        for port in [python_port, server.port()] {
+            let mut probe = || {
+                drop(exchange(port, &health, &answer));
+                assert_eq!(python.ask("pid"), format!("{pid}\n"));
+                assert_eq!(std::process::id(), rust_pid);
+                assert!(!worker.is_finished());
+            };
+            let mut case = post("off", AUTO, br#"{"enabled":true}"#);
+            let full = raw_request(port, &case);
+            let host = format!("127.0.0.1:{port}");
+            let denied = format!(
+                "POST {AUTO} HTTP/1.0\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Length: 2\r\n\r\n{{}}"
+            );
+            for payload in [
+                b"".as_slice(),
+                b"POST /api/mod",
+                b"GET /monitor HTTP/1.0\r\nHost: 127.",
+                &full[..full.len() - 1],
+                denied.as_bytes(),
+                &full,
+                &raw_request(port, &get("off", "/api/stream")),
+            ] {
+                socket_resets::reset(
+                    &temp.0,
+                    port,
+                    payload,
+                    if payload.is_empty() { 50 } else { 1 },
+                );
+                probe();
+            }
+            let body = br#"{"action":"connection-check"}"#;
+            assert_eq!(body.len(), 29);
+            let request = post("off", JEV, body);
+            let bytes = raw_request(port, &request);
+            let payload = &bytes[..bytes.len() - (body.len() - 2)];
+            assert_eq!(bytes.len() - payload.len(), body.len() - 2);
+            for _ in 0..10 {
+                socket_resets::reset(&temp.0, port, payload, 100);
+                probe();
+            }
+            drop(socket_resets::idle(port, 20));
+            probe();
+            let Array(fields) = &mut case else {
+                unreachable!()
+            };
+            fields[4] = Array(vec![num(123)]);
+            let mut response = Vec::new();
+            send(port, &case, Duration::from_secs(5))
+                .read_to_end(&mut response)
+                .unwrap();
+            assert!(response.is_empty(), "body timeout wrote {response:?}");
+            probe();
+        }
+    });
+    python.finish();
 }

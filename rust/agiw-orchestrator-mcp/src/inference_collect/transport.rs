@@ -465,7 +465,9 @@ impl TimedStream {
 impl Read for TimedStream {
     // inference_collect.py: def expire()
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        self.stream
+            .set_read_timeout(Some(self.remaining()?))
+            .map_err(|e| crate::http::timeout_error(&self.stream, e))?;
         self.stream.read(buffer)
     }
 }
@@ -473,7 +475,9 @@ impl Read for TimedStream {
 impl Write for TimedStream {
     // inference_collect.py: def expire()
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.stream.set_write_timeout(Some(self.remaining()?))?;
+        self.stream
+            .set_write_timeout(Some(self.remaining()?))
+            .map_err(|e| crate::http::timeout_error(&self.stream, e))?;
         self.stream.write(buffer)
     }
 

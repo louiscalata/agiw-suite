@@ -1,11 +1,22 @@
-import contextlib, io, json, sys
+import contextlib, io, json, os, sys
 sys.path.insert(0, sys.argv[1])
 import suite_lanes_local as local
+
+class FailingRead(io.BytesIO):
+    def readinto(self, buffer):
+        count = super().readinto(buffer)
+        if count:
+            return count
+        if failure == "reset":
+            raise ConnectionResetError("fixture reset")
+        raise OSError(5, os.strerror(5))
 
 class Socket:
     def sendall(self, data):
         trace.append(data.decode("ascii"))
     def makefile(self, mode):
+        if operation == "read_error":
+            return io.BufferedReader(FailingRead(reply))
         return io.BytesIO(reply)
     def close(self):
         pass
@@ -44,6 +55,10 @@ for line in sys.stdin:
                     return None, 501
                 local._get = bad_request
                 result = local._llama("mbp-muse", "fixture", "now", None)
+            elif operation == "read_error":
+                url, wire, failure = args
+                reply = wire.encode("ascii")
+                result = get(url, 1.0)
             elif operation == "get":
                 url, timeout, wire = args
                 reply = (wire.encode("latin1") if isinstance(wire, str)

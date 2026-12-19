@@ -1,4 +1,4 @@
-mod child;
+pub mod child;
 mod python;
 use child::Process;
 pub use python::{python, resolve};

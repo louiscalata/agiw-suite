@@ -325,12 +325,8 @@ pub fn get(
     limit: usize,
 ) -> Option<Response> {
     let mut stream = connect(host, port, timeout)?;
-    stream
-        .set_read_timeout(Some(timeout))
-        .expect("set_read_timeout");
-    stream
-        .set_write_timeout(Some(timeout))
-        .expect("set_write_timeout");
+    stream.set_read_timeout(Some(timeout)).ok()?;
+    stream.set_write_timeout(Some(timeout)).ok()?;
     let mut request = format!("GET {path} HTTP/1.1\r\nAccept-Encoding: identity\r\nHost: {host_header}\r\nUser-Agent: Python-urllib/3.13\r\n").into_bytes();
     for (name, value) in headers_out {
         request.extend_from_slice(name.as_bytes());

@@ -4,7 +4,7 @@ use crate::json::{self, Parsed};
 use crate::json_rpc::{dispatch, error, Reply};
 use crate::orchestrator::Orchestrator;
 use crate::python_str::int_from_str;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -40,45 +40,123 @@ impl Request {
     }
 }
 
+// CPython 3.13, Objects/exceptions.c: OSError_new(type, args, kwds)
+pub(crate) fn socket_code(error: &io::Error) -> &'static str {
+    crate::fleet::io_error_code(error.kind()).unwrap_or("OSERROR")
+}
+
+// CPython 3.13, Objects/exceptions.c: OSError_new(type, args, kwds)
+pub(crate) fn socket_class(error: &io::Error) -> &'static str {
+    crate::service::os_error_class(socket_code(error)).expect("OSError subclass")
+}
+
+// CPython 3.13, Lib/socket.py: def readinto(self, b)
+pub(crate) fn timeout_error(stream: &TcpStream, error: io::Error) -> io::Error {
+    if error.kind() == ErrorKind::InvalidInput {
+        if let Ok(Some(pending)) = stream.take_error() {
+            return pending;
+        }
+        if stream
+            .peer_addr()
+            .is_err_and(|e| e.kind() == ErrorKind::NotConnected)
+        {
+            return ErrorKind::ConnectionReset.into();
+        }
+    }
+    error
+}
+
+// CPython 3.13, Lib/socketserver.py: def _handle_request_noblock(self)
+pub(crate) fn accept_backoff(error: &io::Error) {
+    let delay = match error.kind() {
+        ErrorKind::WouldBlock => 10,
+        ErrorKind::Interrupted | ErrorKind::ConnectionAborted => 1,
+        _ => 100,
+    };
+    std::thread::sleep(Duration::from_millis(delay));
+}
+
+// CPython 3.13, Lib/socketserver.py: def handle_error(self, request, client_address)
+pub(crate) fn handle_error(addr: SocketAddr, class: &str, message: &str) {
+    let rule = "-".repeat(40);
+    let _ = writeln!(io::stderr().lock(),
+        "{rule}\nException occurred during processing of request from ('{}', {})\n{class}: {message}\n{rule}",
+        addr.ip(), addr.port());
+}
+
+// CPython 3.13, Lib/socketserver.py: def handle_error(self, request, client_address)
+pub(crate) fn report_socket_error(addr: SocketAddr, error: &io::Error) {
+    let message = match error.raw_os_error() {
+        Some(_) => crate::mem_guard_common::os_error(error, None, None).text(),
+        None => error.to_string(),
+    };
+    handle_error(addr, socket_class(error), &message);
+}
+
+// agiw/orchestrator_mcp.py: def handle_error(self, request, client_address)
+pub(crate) fn socket_error(addr: SocketAddr, error: &io::Error) {
+    if !matches!(
+        error.kind(),
+        ErrorKind::BrokenPipe
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::TimedOut
+            | ErrorKind::WouldBlock
+    ) {
+        report_socket_error(addr, error);
+    }
+}
+
 pub(crate) struct Connection {
     pub(crate) stream: TcpStream,
     pub(crate) buffer: Vec<u8>,
     pub(crate) deadline: Option<Instant>,
     pub(crate) http09: bool,
+    pub(crate) error: Option<io::Error>,
+    pub(crate) log_context: Option<String>,
+}
+
+impl Drop for Connection {
+    // CPython 3.13, Lib/socketserver.py: def shutdown_request(self, request)
+    fn drop(&mut self) {
+        drop(self.stream.shutdown(Shutdown::Write));
+    }
 }
 
 impl Connection {
-    // CPython 3.13, Lib/socketserver.py: def _rfile.read(n) with socket.settimeout(1.0) and the 2 s watchdog
-    fn fill(&mut self) -> Fill {
-        let wait = match self.deadline {
-            Some(deadline) => {
-                SOCKET_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()))
-            }
-            None => SOCKET_TIMEOUT,
-        };
+    // agiw/orchestrator_mcp.py: def handle(self)
+    fn timeout(&self) -> io::Result<Duration> {
+        let wait = self.deadline.map_or(SOCKET_TIMEOUT, |deadline| {
+            SOCKET_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()))
+        });
         if wait.is_zero() {
-            return Fill::Failed;
+            return Err(ErrorKind::TimedOut.into());
         }
+        Ok(wait)
+    }
+
+    // CPython 3.13, Lib/socket.py: def readinto(self, b)
+    fn recv(&mut self, chunk: &mut [u8]) -> io::Result<usize> {
         self.stream
-            .set_read_timeout(Some(wait))
-            .expect("set_read_timeout");
+            .set_read_timeout(Some(self.timeout()?))
+            .map_err(|error| timeout_error(&self.stream, error))?;
+        self.stream.read(chunk)
+    }
+
+    // CPython 3.13, Lib/socket.py: def readinto(self, b)
+    fn fill(&mut self) -> Fill {
         let mut chunk = [0u8; 8192];
-        match self.stream.read(&mut chunk) {
+        match self.recv(&mut chunk) {
             Ok(0) => Fill::Eof,
             Ok(count) => {
                 self.buffer.extend_from_slice(&chunk[..count]);
                 Fill::Data
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::ConnectionReset
-                ) =>
-            {
+            Err(error) if error.kind() == ErrorKind::Interrupted => Fill::Data,
+            Err(error) => {
+                self.error = Some(error);
                 Fill::Failed
             }
-            Err(e) if e.kind() == ErrorKind::Interrupted => Fill::Data,
-            Err(e) => panic!("recv: {e}"),
         }
     }
 
@@ -115,10 +193,30 @@ impl Connection {
         Some(std::mem::replace(&mut self.buffer, rest))
     }
 
+    // agiw/orchestrator_mcp.py: def log_message(self, format_string, *args)
+    fn log_message(&self, status: &str) {
+        if let Some(context) = &self.log_context {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "{context} {}",
+                crate::python_str::repr(&status.chars().take(40).collect::<String>())
+            );
+        }
+    }
+
+    // CPython 3.13, Lib/socketserver.py: def write(self, b)
+    fn write(&mut self, data: &[u8]) -> io::Result<()> {
+        self.stream
+            .set_write_timeout(Some(self.timeout()?))
+            .map_err(|error| timeout_error(&self.stream, error))?;
+        self.stream.write_all(data)
+    }
+
     // CPython 3.13, Lib/http/server.py: def send_response(self, code, message=None) and def end_headers(self)
     fn send(&mut self, status: u16, body: &[u8], headers: &[(&str, &str)]) {
+        self.log_message(&status.to_string());
         if self.http09 {
-            drop(self.stream.write_all(body));
+            self.error = self.write(body).err();
             return;
         }
         let mut head = format!(
@@ -136,7 +234,7 @@ impl Connection {
         head.push_str("\r\n");
         let mut bytes = head.into_bytes();
         bytes.extend_from_slice(body);
-        drop(self.stream.write_all(&bytes));
+        self.error = self.write(&bytes).err();
     }
 }
 
@@ -235,6 +333,15 @@ pub(crate) fn parse_request(connection: &mut Connection) -> Result<Request, Opti
     let mut path = words[1].to_string();
     if path.starts_with("//") {
         path = format!("/{}", path.trim_start_matches('/'));
+    }
+    if let Some(context) = &mut connection.log_context {
+        let method = words[0].chars().take(16).collect::<String>();
+        let logged_path = path.chars().take(160).collect::<String>();
+        *context = format!(
+            "{} {}",
+            crate::python_str::repr(&method),
+            crate::python_str::repr(&logged_path)
+        );
     }
     if words.len() == 2 {
         connection.http09 = true;
@@ -349,14 +456,9 @@ fn do_post(connection: &mut Connection, request: &Request, settings: &Settings) 
 }
 
 // CPython 3.13, Lib/http/server.py: def handle_one_request(self)
-fn handle(stream: TcpStream, settings: &Settings) {
-    let mut connection = Connection {
-        stream,
-        buffer: Vec::new(),
-        deadline: Some(Instant::now() + REQUEST_DEADLINE),
-        http09: false,
-    };
-    let request = match parse_request(&mut connection) {
+fn handle(connection: &mut Connection, settings: &Settings) {
+    connection.deadline = Some(Instant::now() + REQUEST_DEADLINE);
+    let request = match parse_request(connection) {
         Ok(request) => request,
         Err(None) => return,
         Err(Some(status)) => {
@@ -368,10 +470,9 @@ fn handle(stream: TcpStream, settings: &Settings) {
         ("GET", "/healthz") => connection.send(200, b"{\"ok\":true}", &[]),
         ("GET" | "DELETE", "/mcp") => connection.send(405, b"", &[]),
         ("GET" | "DELETE", _) => connection.send(404, b"", &[]),
-        ("POST", _) => do_post(&mut connection, &request, settings),
+        ("POST", _) => do_post(connection, &request, settings),
         _ => connection.send(501, b"", &[("Connection", "close")]),
     }
-    drop(connection.stream.shutdown(Shutdown::Both));
 }
 
 // CPython 3.13, Lib/socketserver.py: def server_bind(self) with address_family = socket.AF_INET
@@ -388,24 +489,47 @@ pub fn bind(host: &str, port: u16) -> TcpListener {
 pub fn serve_forever(listener: TcpListener, settings: Settings) {
     let settings = Arc::new(settings);
     let slots = Arc::new(AtomicUsize::new(0));
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else {
-            continue;
+    loop {
+        let (stream, addr) = match listener.accept() {
+            Ok(pair) => pair,
+            Err(error) => {
+                accept_backoff(&error);
+                continue;
+            }
+        };
+        let mut connection = Connection {
+            stream,
+            buffer: Vec::new(),
+            deadline: None,
+            http09: false,
+            error: None,
+            log_context: Some("'-' '-'".into()),
         };
         if slots.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             slots.fetch_sub(1, Ordering::SeqCst);
-            drop(stream.shutdown(Shutdown::Both));
             continue;
         }
         let settings = Arc::clone(&settings);
-        let slots = Arc::clone(&slots);
-        std::thread::Builder::new()
+        let active = Arc::clone(&slots);
+        if std::thread::Builder::new()
             .stack_size(THREAD_STACK)
             .spawn(move || {
-                handle(stream, &settings);
-                slots.fetch_sub(1, Ordering::SeqCst);
+                handle(&mut connection, &settings);
+                if let Some(error) = &connection.error {
+                    if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
+                        connection.log_message("-");
+                    } else {
+                        socket_error(addr, error);
+                    }
+                }
+                drop(connection);
+                active.fetch_sub(1, Ordering::SeqCst);
             })
-            .expect("spawn request thread");
+            .is_err()
+        {
+            slots.fetch_sub(1, Ordering::SeqCst);
+            handle_error(addr, "RuntimeError", "can't start new thread");
+        }
     }
 }
 

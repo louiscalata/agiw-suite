@@ -63,7 +63,7 @@ fn route(
     request
         .headers
         .push(("Content-Length".into(), req.body.len().to_string()));
-    let mut response = target.handle_request(&request);
+    let mut response = target.handle_request(&request)?;
     if req.path.ends_with("/finish") {
         let mut calls = finishes.lock().expect("finish calls");
         calls.push(Value::integer(response.status.into()));
@@ -358,6 +358,18 @@ impl Read for OpenClient {
 
 #[test]
 // peer_link.py: def process_request_thread(self, request, client_address)
+fn reset_reading_post_body() {
+    check_requests(
+        &["/control/invite", "/agiw-peer/v2/pair/notify"].map(|path| {
+            Value::string(format!(
+                "POST {path} HTTP/1.1\r\nContent-Length: 2\r\nX-Failed-Body: yes\r\n\r\n"
+            ))
+        }),
+    );
+}
+
+#[test]
+// peer_link.py: def process_request_thread(self, request, client_address)
 fn raw_request_response_bytes() {
     let mut cases = Vec::new();
     for method in ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"] {
@@ -441,4 +453,122 @@ fn check_requests(cases: &[Value]) {
             "{data}"
         );
     }
+}
+
+#[test]
+// peer_link.py: def process_request_thread(self, request, client_address)
+fn loopback_resets() {
+    use crate::{interpreter, oracle_child, python_version, socket_resets};
+    use std::io::{BufRead, Write};
+    use std::process::{self, Command};
+    use std::time::Duration;
+
+    python_version::require_python();
+    let home = Temp::new();
+    let mut opts = options(&home.0, 1, &Arc::new(AtomicU64::new(0)));
+    opts.status_port = 0;
+    opts.beacon_port = 0;
+    p::storage::write_private(&opts.state_dir.join("control-token"), &"c".repeat(64))
+        .expect("fixture");
+    let running = PeerLink::new(opts)
+        .expect("link")
+        .start()
+        .expect("loopback server");
+    let config = &running.link.options;
+    let pid = process::id();
+    let mut python = oracle_child::Process::spawn(
+        Command::new(interpreter::python())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").expect("PATH"))
+            .env("HOME", &home.0)
+            .env("TMPDIR", &home.0)
+            .current_dir(&home.0)
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                include_str!("../peer_link_resets.pyfragment"),
+            ])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .arg(&home.0)
+            .arg(config.status_port.to_string()),
+    );
+    let oracle_pid = python.child.0.id();
+    let mut replies = BufReader::new(python.child.0.stdout.take().expect("stdout")).lines();
+    let mut next = |p: &mut oracle_child::Process| {
+        replies
+            .next()
+            .unwrap_or_else(|| p.fail("missing reply"))
+            .expect("reply")
+    };
+    let port: u16 = next(&mut python).parse().expect("loopback port");
+    for (name, data) in [
+        ("empty", b"".as_slice()),
+        ("line", b"GET /control"),
+        ("headers", b"POST /control/invite HTTP/1.1\r\nContent-Len"),
+        (
+            "body",
+            b"POST /control/invite HTTP/1.1\r\nContent-Length: 2\r\n\r\n{",
+        ),
+        (
+            "unauthenticated",
+            b"POST /control/invite HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}",
+        ),
+        ("authenticated", b""),
+        ("idle", b""),
+    ] {
+        for endpoint in [config.status_port, port] {
+            match name {
+                "authenticated" => (),
+                "idle" => {
+                    for mut client in socket_resets::idle(endpoint, 20) {
+                        let closed = client
+                            .set_read_timeout(Some(Duration::from_secs(5)))
+                            .and_then(|()| client.shutdown(std::net::Shutdown::Write))
+                            .and_then(|()| client.read(&mut [0; 1]));
+                        match closed {
+                            Ok(n) => assert_eq!(n, 0),
+                            Err(e) => assert!(matches!(
+                                e.kind(),
+                                io::ErrorKind::ConnectionReset
+                                    | io::ErrorKind::ConnectionAborted
+                                    | io::ErrorKind::NotConnected
+                                    | io::ErrorKind::InvalidInput
+                            )),
+                        }
+                    }
+                }
+                _ => socket_resets::reset(
+                    &home.0,
+                    endpoint,
+                    data,
+                    if data.is_empty() { 50 } else { 1 },
+                ),
+            }
+        }
+        writeln!(python.child.0.stdin.as_mut().expect("stdin"), "{name}").expect("query");
+        let expected = super::parse(&next(&mut python));
+        let (code, doc) = p::client::control_request(
+            &config.state_dir,
+            config.status_port,
+            "GET",
+            "/control/peers",
+            None,
+            p::MAX_STATUS_BYTES,
+            Duration::from_secs(3),
+        )
+        .expect("peer probe");
+        assert_eq!(code, 200, "{name}");
+        assert_eq!(pid, process::id());
+        assert_eq!(python.child.0.try_wait().expect("server status"), None);
+        let answer = Array(vec![
+            Value::integer(oracle_pid.into()),
+            Value::integer(code.into()),
+            doc,
+        ]);
+        assert_eq!(p::canonical(&answer), p::canonical(&expected), "{name}");
+    }
+    drop(python.child.0.stdin.take());
+    assert!(replies.next().is_none());
+    python.check();
 }

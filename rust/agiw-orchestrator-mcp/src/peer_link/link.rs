@@ -412,10 +412,12 @@ impl PeerLink {
         for (pin, seen) in targets {
             let link = self.clone();
             let done = tx.clone();
-            std::thread::spawn(move || {
-                link.poll_peer(pin, seen);
-                drop(done)
-            });
+            std::thread::Builder::new()
+                .spawn(move || {
+                    link.poll_peer(pin, seen);
+                    drop(done)
+                })
+                .map_err(|_| Error::new("RUNTIMEERROR", "can't start new thread"))?;
         }
         drop(tx);
         let _ = rx.recv_timeout(Duration::from_secs(21));
@@ -491,6 +493,16 @@ impl PeerLink {
 
     // peer_link.py: def _bounded_self_status(self)
     pub fn bounded_self_status(&self) -> Value {
+        self.try_bounded_self_status().unwrap_or_else(|_| {
+            Value::object(vec![
+                ("error", s("local status unavailable or invalid")),
+                ("code", s("unavailable")),
+            ])
+        })
+    }
+
+    // peer_link.py: def _bounded_self_status(self)
+    pub(super) fn try_bounded_self_status(&self) -> Result<Value, Error> {
         let error =
             |msg: &str, code: &str| Value::object(vec![("error", s(msg)), ("code", s(code))]);
         let timeout = || error("local status timed out", "timeout");
@@ -499,22 +511,25 @@ impl PeerLink {
             let mut state = self.lock();
             if let Some((worker, at, expired)) = &state.worker {
                 if !worker.is_finished() {
-                    return if !expired && at.elapsed() < SELF_STATUS_DEADLINE {
+                    return Ok(if !expired && at.elapsed() < SELF_STATUS_DEADLINE {
                         error("local status read in progress", "busy")
                     } else {
                         timeout()
-                    };
+                    });
                 }
             }
             let provider = self.options.status_provider.clone();
             let wall = self.options.wall.clone();
             let host = self.options.host.clone();
             let started = Instant::now();
-            let worker = std::thread::spawn(move || {
-                let answer = provider()
-                    .and_then(|doc| validate_status(&doc, &host, Some(wall())).map(project_status));
-                drop(tx.send(answer));
-            });
+            let worker = std::thread::Builder::new()
+                .spawn(move || {
+                    let answer = provider().and_then(|doc| {
+                        validate_status(&doc, &host, Some(wall())).map(project_status)
+                    });
+                    drop(tx.send(answer));
+                })
+                .map_err(|_| Error::new("RUNTIMEERROR", "can't start new thread"))?;
             let id = worker.thread().id();
             state.worker = Some((worker, started, false));
             id
@@ -530,12 +545,12 @@ impl PeerLink {
                 }
             }
         }
-        match result {
+        Ok(match result {
             Ok(Ok(doc)) => doc,
             Ok(Err(_)) => error("local status unavailable or invalid", "unavailable"),
             Err(mpsc::RecvTimeoutError::Timeout) => timeout(),
             Err(mpsc::RecvTimeoutError::Disconnected) => panic!("provider thread failed"),
-        }
+        })
     }
 
     // peer_link.py: def snapshot(self, *, include_self_status=False)

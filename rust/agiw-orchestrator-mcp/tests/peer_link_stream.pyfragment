@@ -16,6 +16,11 @@ class OpenClient(io.BytesIO):
         assert line, "unexpected read from open client"
         return line
 
+    def read(self, size=-1):
+        if data.endswith("X-Failed-Body: yes\r\n\r\n"):
+            raise TimeoutError("timed out")
+        return super().read(size)
+
 class Socket:
     def makefile(self,*args):
         return OpenClient(data.encode("latin-1"))

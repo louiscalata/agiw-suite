@@ -295,6 +295,22 @@ fn refusal(code: &'static str, message: &str) -> ProbeError {
     }
 }
 
+struct ResponseReader<R> {
+    stream: R,
+    failure: Option<ProbeError>,
+}
+
+impl<R: Read> Read for ResponseReader<R> {
+    // CPython 3.13, Lib/socket.py: def readinto(self, b)
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.stream.read(buffer).inspect_err(|error| {
+            if error.kind() != io::ErrorKind::Interrupted {
+                self.failure = Some(socket_error(error));
+            }
+        })
+    }
+}
+
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
 pub fn get_with<S: Read + Write>(
     url: &str,
@@ -337,16 +353,21 @@ pub fn get_with<S: Read + Write>(
         return Err(refusal("VALUEERROR", "Timeout value out of range"));
     }
     let mut stream =
-        connect(port, Duration::from_secs_f64(timeout.min(2.))).map_err(socket_error)?;
-    stream.write_all(request.as_bytes()).map_err(socket_error)?;
-    let mut reader = BufReader::new(stream);
+        connect(port, Duration::from_secs_f64(timeout.min(2.))).map_err(|e| socket_error(&e))?;
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| socket_error(&e))?;
+    let mut reader = BufReader::new(ResponseReader {
+        stream,
+        failure: None,
+    });
     let (status, headers) = loop {
         let mut line = Vec::new();
         reader
             .by_ref()
             .take(http_client::MAX_LINE as u64 + 1)
             .read_until(b'\n', &mut line)
-            .map_err(socket_error)?;
+            .map_err(|e| socket_error(&e))?;
         if line.len() > http_client::MAX_LINE {
             return Err(refusal(
                 "LINETOOLONG",
@@ -365,7 +386,8 @@ pub fn get_with<S: Read + Write>(
                 &line.iter().copied().map(char::from).collect::<String>(),
             )
         })?;
-        let headers = transport::read_headers(&mut reader).map_err(read_error)?;
+        let headers =
+            transport::read_headers(&mut reader).map_err(|e| read_error(reader.get_mut(), e))?;
         if status == 100 {
             continue;
         }
@@ -379,8 +401,8 @@ pub fn get_with<S: Read + Write>(
         200..=299 => {}
         _ => return Err(refusal("OSERROR", "http_error")),
     }
-    let body =
-        transport::read_body(&mut reader, status, &headers, LIMIT, false).map_err(read_error)?;
+    let body = transport::read_body(&mut reader, status, &headers, LIMIT, false)
+        .map_err(|e| read_error(reader.get_mut(), e))?;
     if let Ok(text) = std::str::from_utf8(&body) {
         if let Parsed::Value(v) = json::loads(text, json::LOADS) {
             return Ok((v, 200));
@@ -393,22 +415,26 @@ pub fn get_with<S: Read + Write>(
 }
 
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
-fn socket_error(error: io::Error) -> ProbeError {
+fn socket_error(error: &io::Error) -> ProbeError {
     if matches!(
         error.kind(),
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
     ) {
         return refusal("TIMEOUTERROR", "timed out");
     }
-    if error.raw_os_error().is_some() {
-        let error = crate::mem_guard_common::os_error(&error, None, None);
-        return refusal(error.code(), &error.text());
-    }
-    refusal("OSERROR", &error.to_string())
+    let message = if error.raw_os_error().is_some() {
+        crate::mem_guard_common::os_error(error, None, None).text()
+    } else {
+        error.to_string()
+    };
+    refusal(crate::http::socket_code(error), &message)
 }
 
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
-fn read_error(error: ProbeError) -> ProbeError {
+fn read_error<R>(reader: &mut ResponseReader<R>, error: ProbeError) -> ProbeError {
+    if let Some(failure) = reader.failure.take() {
+        return failure;
+    }
     match error.message.as_str() {
         Some("oversize") => refusal("VALUEERROR", "response_too_large"),
         Some("timeout") => refusal("TIMEOUTERROR", "timed out"),
@@ -422,8 +448,12 @@ fn read_error(error: ProbeError) -> ProbeError {
 pub fn get(url: &str, timeout: f64) -> Reply {
     get_with(url, timeout, |port, duration| {
         let stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), duration)?;
-        stream.set_read_timeout(Some(duration))?;
-        stream.set_write_timeout(Some(duration))?;
+        stream
+            .set_read_timeout(Some(duration))
+            .map_err(|e| crate::http::timeout_error(&stream, e))?;
+        stream
+            .set_write_timeout(Some(duration))
+            .map_err(|e| crate::http::timeout_error(&stream, e))?;
         Ok(stream)
     })
 }
@@ -763,16 +793,18 @@ pub fn collect_local_lanes_with(
         let url = base(item);
         let now = now.to_owned();
         let fetch = Arc::clone(&fetch);
-        std::thread::spawn(move || {
-            let row = url.and_then(|url| {
-                if item.id == "mini-ollama" {
-                    ollama(&url, &now, &*fetch)
-                } else {
-                    llama(item.id, &url, &now, item.model, &*fetch)
-                }
-            });
-            let _ = send.send(row);
-        });
+        std::thread::Builder::new()
+            .spawn(move || {
+                let row = url.and_then(|url| {
+                    if item.id == "mini-ollama" {
+                        ollama(&url, &now, &*fetch)
+                    } else {
+                        llama(item.id, &url, &now, item.model, &*fetch)
+                    }
+                });
+                let _ = send.send(row);
+            })
+            .map_err(|_| refusal("RUNTIMEERROR", "can't start new thread"))?;
     }
     let router = fetch(&(base(&LANES[3])? + "/stats"));
     if let Err(e) = &router {

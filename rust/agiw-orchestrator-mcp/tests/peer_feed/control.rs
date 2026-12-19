@@ -268,6 +268,38 @@ fn windows_selection() {
 
 #[test]
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline=FETCH_DEADLINE, *, connection=None, keep_alive=False)
+fn socket_read_errors() {
+    use std::io::{self, Read};
+    struct Reset;
+    impl Read for Reset {
+        // CPython 3.13, Lib/socket.py: def readinto(self, b)
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "fixture reset",
+            ))
+        }
+    }
+    let home = temp();
+    let mut random = rng();
+    let mut tests = Vec::new();
+    let reply = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntrue\r\n0\r\n\r\n";
+    let offsets = [0, 17, reply.len() - 9];
+    for i in 0..offsets.len() + cases() {
+        let wire = &reply[..offsets
+            .get(i)
+            .copied()
+            .unwrap_or_else(|| random.below(reply.len()))];
+        tests.push((
+            Array(vec![s("reset"), s(wire), Value::integer(16)]),
+            control_response(wire.as_bytes().chain(Reset), 16).map(|_| Null),
+        ));
+    }
+    compare(home.path(), tests)
+}
+
+#[test]
+// peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline=FETCH_DEADLINE, *, connection=None, keep_alive=False)
 fn framed_responses() {
     let home = temp();
     let mut tests = Vec::new();

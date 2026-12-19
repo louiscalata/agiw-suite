@@ -34,7 +34,15 @@ pub struct Evidence {
 
 // CPython 3.13, Objects/exceptions.c: static PyObject *OSError_new(PyTypeObject *type, PyObject *args, PyObject *kwds) errno_map
 pub fn os_error_code(error: &std::io::Error) -> &'static str {
-    match error.kind() {
+    io_error_code(error.kind()).unwrap_or_else(|| {
+        error.raw_os_error().expect("file errors carry an errno");
+        "OSERROR"
+    })
+}
+
+// CPython 3.13, Objects/exceptions.c: OSError_new(type, args, kwds)
+pub(crate) fn io_error_code(kind: ErrorKind) -> Option<&'static str> {
+    Some(match kind {
         ErrorKind::NotFound => "FILENOTFOUNDERROR",
         ErrorKind::PermissionDenied => "PERMISSIONERROR",
         ErrorKind::IsADirectory => "ISADIRECTORYERROR",
@@ -47,11 +55,8 @@ pub fn os_error_code(error: &std::io::Error) -> &'static str {
         ErrorKind::ConnectionRefused => "CONNECTIONREFUSEDERROR",
         ErrorKind::ConnectionReset => "CONNECTIONRESETERROR",
         ErrorKind::ConnectionAborted => "CONNECTIONABORTEDERROR",
-        _ => {
-            error.raw_os_error().expect("file errors carry an errno");
-            "OSERROR"
-        }
-    }
+        _ => return None,
+    })
 }
 
 // agiw-suite, agiw/windows_worker.py: def load_token(path)
