@@ -12,13 +12,13 @@ What the AGIW Suite download and the source each cover, how the two machines con
 
 | Component | Version in this checkout |
 | --- | --- |
-| Mac app | **1.1.1 (build 15)** |
+| Mac app | **1.2.0 (build 16)** |
 | `agiw` CLI | **1.1.0** |
 | Windows preview | **1.1.0** |
 | Android monitor | **1.1.0** |
 | Vendored Nisi | **0.3.3** |
 
-The source tag v1.1.0 is `c776a2c` (the merge of #66). The earlier label 1.2.0 (13) was not shipped. The following source changes were recorded after the older Build 7.
+The source tag v1.1.0 is `c776a2c` (the merge of #66). The earlier label 1.2.0 (13) was not shipped. The current 1.2.0 is build 16. The following source changes were recorded after the older Build 7.
 
 - The dashboard window opens the Overview at `/`; the compact popover opens `/monitor`. The shell polls `/api/snapshot` on a one-second timer without overlapping requests (`Monitor.swift`, `MonitorShellPolicy.landingPath`, `consumeStartup` and `pollSnapshot`).
 - The shell keeps the theme and text-size choice and the dashboard window frame in its own preferences. It writes the pair into each page's `agiw-theme` and `agiw-text-size` storage keys at document start; the web store stays nonpersistent. A page reports a change only when its write alters the pair it held, so a page that repaints its old choice cannot replace a newer one. A change shows in the other surface at its next page load. Every page with the Theme control mounts Text size beside it (`web/jaryo.mjs`, [contract](monitor-preferences.md)), so both choices can be made and are kept. A saved frame that overlaps an attached screen is clamped to the screen it overlaps most before the window is shown; a frame that overlaps no screen is ignored and the window is centred.
