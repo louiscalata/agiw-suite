@@ -161,6 +161,19 @@ fn prepare(base: &Path, i: usize, rng: &mut XorShift64Star, sample: &Value) -> (
         let exe = base.join("bin/nisi");
         fs::write(&exe, []).unwrap();
         fs::set_permissions(exe, fs::Permissions::from_mode(0o700)).unwrap();
+        let body: Option<&[u8]> = match (i / 3) % 8 {
+            0 => Some(b"{\"version\":\"1.2.3\"}"),
+            1 => Some(b"{\"version\":\"1.2.3\\n\"}"),
+            2 => Some(b"{\"version\":\"1.2.1000\"}"),
+            3 => Some(b"{\"version\":3}"),
+            4 => Some(b"[\"1.2.3\"]"),
+            5 => Some(b"{"),
+            6 => Some(b"\xff{\"version\":\"9.9.9\"}"),
+            _ => None,
+        };
+        if let Some(body) = body {
+            fs::write(base.join("package.json"), body).unwrap();
+        }
     }
     if i % 3 == 2 {
         fs::write(base.join("bin/agiw-jev"), []).unwrap();

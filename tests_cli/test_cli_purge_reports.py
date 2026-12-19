@@ -1,4 +1,4 @@
-"""Fourth-round CLI regressions: temporary state, fake services and registry only."""
+"""CLI purge and registry reports: temporary state, fake services and registry only."""
 
 import io
 import os
@@ -13,11 +13,11 @@ from agiw import cli
 from agiw.state_lock import StateLockBusy
 
 
-class CliFix4(unittest.TestCase):
+class CliPurgeReports(unittest.TestCase):
     def setUp(self):
         forbid_real_commands(self)
         isolate_windows_registry(self)
-        self.home = temp_dir(self, "agiw-cli-fix4-").resolve()
+        self.home = temp_dir(self, "agiw-cli-purge-").resolve()
         self.state = self.home / "state"
         self.state.mkdir()
         self.key = self.state / "identity.json"

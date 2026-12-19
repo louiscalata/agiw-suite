@@ -115,21 +115,20 @@ fn state_lifecycle() {
 }
 
 use agiw_orchestrator_mcp::state_lock::WindowsLock;
-use std::cell::RefCell;
 use std::io::{self, Seek};
 use std::os::unix::fs::OpenOptionsExt;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
 struct Api {
     op: &'static str,
-    calls: Rc<RefCell<Vec<Value>>>,
+    calls: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Api {
     // agiw/state_lock.py: def acquire(self)
     fn record(&self, mut file: &fs::File, mode: i128, count: u32) -> io::Result<()> {
-        self.calls.borrow_mut().push(Value::Array(vec![
+        self.calls.lock().unwrap().push(Value::Array(vec![
             Value::integer(mode),
             Value::integer(count.into()),
             Value::integer(file.stream_position()?.into()),
@@ -149,7 +148,7 @@ impl WindowsLock for Api {
         disposition: u32,
         flags: u32,
     ) -> Result<fs::File, Error> {
-        self.calls.borrow_mut().push(Value::Array(
+        self.calls.lock().unwrap().push(Value::Array(
             [access, share, disposition, flags]
                 .into_iter()
                 .map(|v| Value::integer(v.into()))
@@ -216,7 +215,10 @@ fn windows_lock_callbacks() {
             Err(e) => Value::Array(vec![Value::string(e.code), Value::string(e.message)]),
         };
         assert_eq!(
-            Value::Array(vec![result, Value::Array(api.calls.take())]),
+            Value::Array(vec![
+                result,
+                Value::Array(std::mem::take(&mut *api.calls.lock().unwrap()))
+            ]),
             expected,
             "{op}"
         );

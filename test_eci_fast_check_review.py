@@ -1,4 +1,4 @@
-"""Round-two review regressions. In-memory adapters and temporary files only."""
+"""Fast-check regressions. In-memory adapters and temporary files only."""
 
 import contextlib
 import copy

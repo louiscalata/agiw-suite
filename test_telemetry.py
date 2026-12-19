@@ -3992,7 +3992,7 @@ class RouterDualReadTests(unittest.TestCase):
             return activity.collect_activity(now)
 
     def test_converge_hostile_numbers_never_fail_the_observation(self):
-        """Sol #3: an integer too large for a float (JSON allows any length) makes math.isfinite
+        """An integer too large for a float (JSON allows any length) makes math.isfinite
         raise OverflowError.  In a record, a note, the fence, a Nisi marker or the readiness receipt
         it now only invalidates that one file: every other run is still observed."""
         state = self.per_run_layout(policy="multi")
@@ -4036,7 +4036,7 @@ class RouterDualReadTests(unittest.TestCase):
         self.assertFalse(telemetry._finite(2**53))
 
     def test_converge_legacy_live_route_past_the_freshness_limit_is_live_and_stalled(self):
-        """Sol #4 / review 6: R2.9 legacy liveness is rules (i)-(iv); the checkpoint's age is not
+        """R2.9 legacy liveness is rules (i)-(iv); the checkpoint's age is not
         one of them.  A route still holding owner.lock with its exact work process 301 s after its
         last checkpoint is live but stalled (it stops blinking), never an unresolved run."""
         with self.holder("legacy", "legacy-live", "a" * 64, stage="backend_draft") as pid:
@@ -4158,7 +4158,7 @@ class RouterDualReadTests(unittest.TestCase):
         self.assertEqual([row["runId"] for row in telemetry._router_observation(time.time())["rows"]], ["run-v"])
 
     def test_converge_a_live_row_past_the_read_budget_is_still_inode_checked(self):
-        """Sol #1: rows past the 4 full reads had no runLock, so a held lock was live without the
+        """Rows past the 4 full reads had no runLock, so a held lock was live without the
         inode rule.  A held lock past the budget now has its record read too (bounded, cached):
         the original lock is live and bound, an impostor on a replaced lock is never live, and if
         even that budget is spent the row is live with its identity marked unverified."""
@@ -4216,7 +4216,7 @@ class RouterDualReadTests(unittest.TestCase):
         self.assertEqual(mode["runCounts"]["running"], 0)
 
     def test_converge_an_invalid_record_never_drives_the_pipeline_or_activity(self):
-        """Sol #6: a readable JSON object outside the closed envelope is 'unreadable' everywhere:
+        """A readable JSON object outside the closed envelope is 'unreadable' everywhere:
         the pipeline does not take its stage or time, and activity does not show it as a run."""
         state = self.per_run_layout(policy="multi")
         self.run_in_process(state, "run-x", "a" * 64, stage="backend_draft", keep=False)
@@ -4232,7 +4232,7 @@ class RouterDualReadTests(unittest.TestCase):
         self.assertEqual([(r["runId"], r["status"], r["stage"]) for r in runs], [("run-x", "unreadable", None)])
 
     def test_converge_a_queued_primary_is_listed_never_promoted_to_running(self):
-        """Sol #8 (and mutant ML): a live run whose note says waiting / admitting is queued: the
+        """A live run whose note says waiting / admitting is queued: the
         pipeline says so and _mark_live_route never turns it into ROUTE RUNNING, with or without a
         foreign marker; a begun run waiting for a lane is waiting and counted queued."""
         state = self.per_run_layout(policy="multi")
@@ -4263,7 +4263,7 @@ class RouterDualReadTests(unittest.TestCase):
         self.assertEqual(pipeline["status"], "queued")
 
     def test_converge_a_marker_must_be_whole_to_be_attributed(self):
-        """Sol #5: only the marker pipeline_integrations writes (operation draft/review/answer, a
+        """Only the marker pipeline_integrations writes (operation draft/review/answer, a
         sha256 digest, a finite start not in the future) is attributed to a live run; an unreadable
         marker beside a live route stays an error instead of being overwritten with 'live'."""
         state = self.per_run_layout(policy="multi")
@@ -4299,7 +4299,7 @@ class RouterDualReadTests(unittest.TestCase):
         self.assertIn("Nisi marker invalid or unreadable", source["detail"])
 
     def test_converge_the_install_fence_is_read_closed(self):
-        """Sol #10 / review 8 (and mutant MJ): a fence the router's own reader refuses (a stamp that
+        """A fence the router's own reader refuses (a stamp that
         is not YYYYmmddTHHMMSSZ, a sinceUnix that is not a finite number) is 'invalid': no route is
         admitted.  No fence while the installed code carries router_fence.py is 'missing', never
         the single-run router, and a legacy record under it is never live."""
@@ -4463,10 +4463,10 @@ class RouterDualReadTests(unittest.TestCase):
         runs = self.activity_runs(router)["runs"]
         self.assertEqual([(r["runId"], r["layout"]) for r in runs], [("run-dup", "per-run")])
 
-    # -- p2-readers converge (2026-09-27): the Claude reviewer's and Sol's round-2 findings ----------
+    # -- run-record readers ---------------------------------------------------------------------
 
-    def test_p2conv_a_held_lock_never_makes_an_unreadable_record_live(self):
-        """Sol High (round-1 #1/#6 and N2): a held run lock proves a run live only on the inode its
+    def test_a_held_lock_never_makes_an_unreadable_record_live(self):
+        """A held run lock proves a run live only on the inode its
         valid record binds.  Beside a record outside the envelope, or bad JSON, the row is
         'unreadable' with its lock held: never running, never counted running, never a lane holder,
         and activity never promotes it, not even from an observation taken while it was whole."""
@@ -4500,7 +4500,7 @@ class RouterDualReadTests(unittest.TestCase):
                         [(r["runId"], r["status"], r["activity"]) for r in runs], [("run-x", "unreadable", "unknown")]
                     )
 
-    def test_p2conv_activity_lists_a_live_route_older_than_its_four_record_reads(self):
+    def test_activity_lists_a_live_route_older_than_its_four_record_reads(self):
         """Claude reviewer (Low): activity read only the 4 newest records, so a live run in a long
         PC call (older record) vanished from Live activity while the tab said Processing.  Every
         run the observation verified live is listed."""
@@ -4543,7 +4543,7 @@ class RouterDualReadTests(unittest.TestCase):
         self.assertIn("1 verified live", result["sources"][0]["detail"])
         self.assertEqual(len({r["traceKey"] for r in result["runs"]}), 5)
 
-    def test_p2conv_a_deeply_nested_record_is_one_unreadable_row_everywhere(self):
+    def test_a_deeply_nested_record_is_one_unreadable_row_everywhere(self):
         """Claude reviewer (Medium): json.loads raises RecursionError on a deeply nested record (a
         2 MB file, under the 3 MiB cap).  activity caught only OSError/ValueError/TypeError, so its
         catch-all emptied every active row, the live run included.  It is now one unreadable row."""
@@ -4568,8 +4568,8 @@ class RouterDualReadTests(unittest.TestCase):
         )
         self.assertEqual(result["sources"][0]["state"], "live")
 
-    def test_p2conv_one_run_id_in_both_layouts_never_hides_a_live_legacy_route(self):
-        """Sol N1: an unreadable active/R.json suppressed the legacy active.json of R, so R's L0
+    def test_one_run_id_in_both_layouts_never_hides_a_live_legacy_route(self):
+        """An unreadable active/R.json suppressed the legacy active.json of R, so R's L0
         proof never ran and a live legacy route was hidden.  Now both rows show, the legacy one is
         verified by its own rules, and the collision is named."""
         with self.holder("legacy", "run-c", "a" * 64, stage="backend_draft") as pid:
@@ -4597,8 +4597,8 @@ class RouterDualReadTests(unittest.TestCase):
             )
             self.assertEqual(len({r["traceKey"] for r in runs}), 2)
 
-    def test_p2conv_a_foreign_input_under_one_run_id_is_a_collision_not_one_row(self):
-        """Sol N1 (the fold rule): a legacy record is one run with active/R.json only when that
+    def test_a_foreign_input_under_one_run_id_is_a_collision_not_one_row(self):
+        """A legacy record is one run with active/R.json only when that
         per-run record is valid, has the same input and the legacy route is not live."""
         state = self.per_run_layout(policy=None, fence=None)
         self.run_in_process(state, "run-dup", "a" * 64, stage="backend_review", keep=False)
@@ -4627,8 +4627,8 @@ class RouterDualReadTests(unittest.TestCase):
             [("legacy", "unresolved"), ("per-run", "unreadable")],
         )
 
-    def test_p2conv_a_live_legacy_route_is_never_folded_into_its_per_run_twin(self):
-        """Sol N1 (the fold rule, live side): even a valid active/R.json with the same input never
+    def test_a_live_legacy_route_is_never_folded_into_its_per_run_twin(self):
+        """Even a valid active/R.json with the same input never
         hides R's legacy route while the legacy rules prove it live: both rows, collision named."""
         with self.holder("legacy", "run-t", "a" * 64, stage="backend_draft") as pid:
             record = json.loads((self.root / "active.json").read_text())
@@ -4649,8 +4649,8 @@ class RouterDualReadTests(unittest.TestCase):
         self.assertEqual((rows["legacy"]["pid"], mode["state"], mode["routeId"]), (pid, "processing", "run-t"))
         self.assertIn("both journal layouts", mode["evidence"])
 
-    def test_p2conv_a_listed_record_proves_nothing_unless_locks_is_a_private_directory(self):
-        """Sol N4: O_NOFOLLOW guards only the lock file's own name.  A locks/ that is a symlink (or
+    def test_a_listed_record_proves_nothing_unless_locks_is_a_private_directory(self):
+        """O_NOFOLLOW guards only the lock file's own name.  A locks/ that is a symlink (or
         not private) makes every per-run lock 'unsafe' and the observation an error."""
         state = self.per_run_layout(policy="multi")
         self.run_in_process(state, "run-l", "a" * 64, stage="backend_draft")
@@ -4668,8 +4668,8 @@ class RouterDualReadTests(unittest.TestCase):
         self.assertNotEqual(mode["state"], "processing")
         self.assertEqual(telemetry._private_dir(self.root / "locks"), "ok")
 
-    def test_p2conv_notes_are_read_to_their_enumerated_schema(self):
-        """Sol N5 (and reviewer mutant R9): a note is used only when every field is one the spec
+    def test_notes_are_read_to_their_enumerated_schema(self):
+        """A note is used only when every field is one the spec
         enumerates (host may also be 'auto', which the router records for an auto request) and it
         names its own run; otherwise it is ignored: a begun run reads running, a record-less one is
         still in admission (begin writes the record first)."""
@@ -4703,7 +4703,7 @@ class RouterDualReadTests(unittest.TestCase):
         row = self.row(self.observe()[0], "run-p")
         self.assertEqual((row["layout"], row["note"], row["state"], row["live"]), ("note", None, "admitting", True))
 
-    def test_p2conv_note_must_bind_the_record_input_before_attributing_a_run(self):
+    def test_note_must_bind_the_record_input_before_attributing_a_run(self):
         """A stale or foreign note under the same run ID cannot change a begun run's phase,
         client, host or lane. Its held L1 still proves the record live."""
         state = self.per_run_layout(policy="multi")
@@ -4727,8 +4727,8 @@ class RouterDualReadTests(unittest.TestCase):
             ({"running": 1, "queued": 0, "unresolved": 0}, []),
         )
 
-    def test_p2conv_multi_policy_says_a_caller_override_is_not_observable(self):
-        """Sol round-1 #9: CODEMODE_ROUTER_CONCURRENCY=off|single forces single for the caller whose
+    def test_multi_policy_says_a_caller_override_is_not_observable(self):
+        """CODEMODE_ROUTER_CONCURRENCY=off|single forces single for the caller whose
         environment has it.  That is each router process's environment, never the Monitor's: the
         Monitor's own variable changes nothing, and under multi the admission says the override is
         not observable."""
@@ -4741,7 +4741,7 @@ class RouterDualReadTests(unittest.TestCase):
         self.set_policy(state, "single")
         self.assertIsNone(self.observe()[1]["admission"]["callerOverride"])
 
-    def test_p2conv_legacy_owner_is_exactly_one_work_process_with_no_run_lock_open(self):
+    def test_legacy_owner_is_exactly_one_work_process_with_no_run_lock_open(self):
         """Reviewer mutants R3, R4 (R2.9 legacy rule (iv)): a process that also has a locks/ file
         open is never the legacy owner, and two matching processes are ambiguous (None)."""
         root = telemetry._real_root(self.root)
@@ -4755,7 +4755,7 @@ class RouterDualReadTests(unittest.TestCase):
             with mock.patch.object(telemetry, "_router_openers", return_value=[(111, "u", owner), (222, "u", owner)]):
                 self.assertIsNone(telemetry._router_owner_process(1001.0))
 
-    def test_p2conv_run_attribution_needs_the_work_argv_and_the_start_window(self):
+    def test_run_attribution_needs_the_work_argv_and_the_start_window(self):
         """Reviewer mutants R5, R6: a gate or any other opener of a run's lock, or a work process
         that started outside the window of the run's record, is never 'its work process'."""
         lock_name = str(telemetry._real_root(self.root) / "locks" / "run-a.lock")
@@ -4783,7 +4783,7 @@ class RouterDualReadTests(unittest.TestCase):
                 telemetry._run_owners(self.root, [row])
                 self.assertEqual(row["pid"], expected)
 
-    def test_p2conv_a_lock_path_replaced_during_the_probe_is_unknown(self):
+    def test_a_lock_path_replaced_during_the_probe_is_unknown(self):
         """Reviewer mutant R7: the probe re-checks the lock path after flock; another file there by
         then means the result describes nothing: 'unknown'."""
         locks = self.root / "locks"
@@ -4799,7 +4799,7 @@ class RouterDualReadTests(unittest.TestCase):
         with mock.patch.object(Path, "lstat", lstat):
             self.assertEqual(telemetry._probe_lock(locks / "a.lock"), "unknown")
 
-    def test_p2conv_unsafe_run_directories_are_an_error_in_telemetry_and_activity(self):
+    def test_unsafe_run_directories_are_an_error_in_telemetry_and_activity(self):
         """Reviewer mutant R8 and Sol N6: active/, notes/ or locks/ with group or other bits (or
         another owner) is an observation error; activity no longer returns an empty listing that
         reads "No unresolved router pointer"."""
@@ -4823,7 +4823,7 @@ class RouterDualReadTests(unittest.TestCase):
             self.assertEqual(telemetry._router_listing(self.root / "active", ".json")[2], "unsafe")
         self.assertIsNone(telemetry._router_observation(time.time())["error"])
 
-    def test_p2conv_legacy_archived_uncleared_and_invalid_timing(self):
+    def test_legacy_archived_uncleared_and_invalid_timing(self):
         """Reviewer mutants R10, R13: a legacy record whose archive exists is archived-uncleared;
         a legacy record whose start is after its checkpoint is never live, even with owner.lock
         held EX and a matching owner process."""
@@ -4851,7 +4851,7 @@ class RouterDualReadTests(unittest.TestCase):
         self.assertIn("invalid timing", row["evidence"])
         self.assertEqual(mode["taskState"], "unfinished")
 
-    def test_p2conv_a_marker_with_any_other_key_set_is_never_attributed(self):
+    def test_a_marker_with_any_other_key_set_is_never_attributed(self):
         """Reviewer mutant R14: only the exact 5-key marker is attributed to a live run."""
         state = self.per_run_layout(policy="multi")
         self.run_in_process(state, "run-x", "a" * 64, stage="backend_draft")
@@ -4869,7 +4869,7 @@ class RouterDualReadTests(unittest.TestCase):
         self.assertIsNone(pipeline["pendingMarkerAttributedTo"])
         self.assertEqual((pipeline["recoveryRequired"], pipeline["pendingMarkerForeign"]), (True, True))
 
-    def test_p2conv_an_unreadable_install_fence_is_invalid_and_never_proves_a_legacy_route(self):
+    def test_an_unreadable_install_fence_is_invalid_and_never_proves_a_legacy_route(self):
         """Reviewer mutant R15: a fence the router cannot read (bad JSON, mode 0644, a second link)
         is 'invalid', like one outside its schema: every entrypoint refuses FENCE_INVALID, so a
         legacy record under it is never live and admission is not the single-run router."""
@@ -4898,7 +4898,7 @@ class RouterDualReadTests(unittest.TestCase):
             (self.row(router, "legacy-live")["live"], mode["admission"]["source"]), (False, "fence-invalid")
         )
 
-    def test_p2conv_a_note_or_run_lock_that_is_not_private_proves_nothing(self):
+    def test_a_note_or_run_lock_that_is_not_private_proves_nothing(self):
         """Reviewer mutants R16, R17: a stale note whose lock file is not a private regular file
         (0644 here, even held) gives no row; a run's lock file that is unsafe or could not be probed
         makes its row 'unverified', never 'unresolved' (liveness cannot be proven)."""

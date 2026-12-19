@@ -1,4 +1,4 @@
-export function checkFix1({packet, api, $, input, check}) {
+export function checkIntegrated({packet, api, $, input, check}) {
   const {snapshot,status}=packet,{dimension,expected:e}=snapshot.fixtureScenario;
   if(dimension==='hands-off-signals'){
     check(snapshot.handsOff.active===e.active,'independent hands-off signal',snapshot.handsOff);

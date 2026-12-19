@@ -367,6 +367,13 @@ class OrchestratorMcpTestCase(unittest.TestCase):
         self.assertFalse((script.parent / "argv.json").exists())
 
 
+class ReadTokenTestCase(unittest.TestCase):
+    def test_keychain_reference_uses_worker_loader(self) -> None:
+        with mock.patch.object(om.windows_worker, "load_token", return_value=b"t" * 40) as load:
+            self.assertEqual(om._read_token(Path("keychain:agiw.orchestrator-mcp")), "t" * 40)
+        load.assert_called_once_with("keychain:agiw.orchestrator-mcp")
+
+
 class HttpServerTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()

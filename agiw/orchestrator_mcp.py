@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, TextIO
 
+from agiw import windows_worker
 from agiw.fleet_router_client import FleetRouterClient, load_workers
 from agiw.free_pool_lane import (
     PoolRefused,
@@ -929,7 +930,10 @@ def _is_loopback(host: str) -> bool:
         return host.lower() == "localhost"
 
 
-def _read_token(path: Path) -> str:
+def _read_token(path: Path | str) -> str:
+    if str(path).startswith(windows_worker.KEYCHAIN_PREFIX):
+        return windows_worker.load_token(str(path)).decode("utf-8")
+    path = Path(path)
     try:
         info = path.stat()
         token = path.read_text(encoding="utf-8").strip()
