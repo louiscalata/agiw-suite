@@ -302,3 +302,65 @@ fn windows_lan_priority_and_share_fallbacks() {
     assert_eq!(inputs.len(), 30 + cases());
     assert_eq!(answers, oracle(SCRIPT, home.path(), &inputs));
 }
+
+#[test]
+// peer_feed.py: def from_share(now, root=None, anchor=None, *, _all_hosts=False)
+fn bounded_share_reads_permission_fallback_and_repeat_scans() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = temp();
+    let mut inputs = Vec::new();
+    let mut answers = Vec::new();
+    let mut peers = Vec::new();
+
+    for mode in [0o400, 0o600] {
+        let name = format!("mode_{mode:o}");
+        let path = home.path().join(&name);
+        let peer_dir = path.join("agiw-peers");
+        fs::create_dir_all(&peer_dir).unwrap();
+        write_report(&peer_dir, "pc", "windows", "pc", "00.002");
+        fs::write(path.join("windows-status.json"), WINDOWS).unwrap();
+        fs::set_permissions(&peer_dir, fs::Permissions::from_mode(mode)).unwrap();
+        peers.push(peer_dir);
+
+        let root = home.path().join(&name);
+        let base = home.path().join("");
+        for (label, row) in [
+            (
+                "from_share",
+                from_share(0.0, Some(&root), Some(&base)).map(|v| v.unwrap_or(Null)),
+            ),
+            (
+                "from_share_hosts",
+                from_share_hosts(0.0, Some(&root), Some(&base)).map(Array),
+            ),
+        ] {
+            inputs.push(Array(vec![
+                Value::string(label),
+                Value::string(&name),
+                Value::string(""),
+                Float(0.0),
+            ]));
+            answers.push(outcome(row));
+        }
+    }
+
+    let expected = oracle(SCRIPT, home.path(), &inputs);
+
+    for peer_dir in peers {
+        fs::set_permissions(&peer_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    for ((input, actual), wanted) in inputs.iter().zip(answers).zip(expected) {
+        assert_eq!(actual, wanted, "{input:?}");
+    }
+
+    let folder_name = "repeat_scan";
+    let folder_path = home.path().join(folder_name);
+    fs::create_dir_all(&folder_path).unwrap();
+    write_report(&folder_path, "pc", "windows", "pc", "00.002");
+    let folder = fs::File::open(&folder_path).unwrap();
+    let first = agiw_posix_sys::peer_feed::entries(&folder, 10).unwrap();
+    let second = agiw_posix_sys::peer_feed::entries(&folder, 10).unwrap();
+    assert_eq!(first, second);
+}
