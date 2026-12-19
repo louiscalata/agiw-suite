@@ -1,0 +1,10 @@
+import os
+
+inherited = []
+for fd in (9, 50, 51):
+    try:
+        if os.get_inheritable(fd):
+            inherited.append(fd)
+    except OSError:
+        pass
+print(inherited)

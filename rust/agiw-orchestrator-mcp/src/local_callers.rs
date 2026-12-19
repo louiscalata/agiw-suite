@@ -265,20 +265,21 @@ fn bounded_command(
         .map_err(unavailable("nonblocking"))?;
     let stderr = writer.try_clone().map_err(unavailable("dup"))?;
     let mut child = ChildGuard(
-        Command::new(&args[0])
-            .args(&args[1..])
-            .stdin(Stdio::null())
-            .stdout(OwnedFd::from(writer))
-            .stderr(OwnedFd::from(stderr))
-            .process_group(0)
-            .spawn()
-            .map_err(|err| match err.raw_os_error() {
-                Some(_) => {
-                    let error = os_error(&err, Some(repr(&args[0])), None);
-                    CallerError(error.code(), error.text())
-                }
-                None => unavailable("spawn")(err),
-            })?,
+        agiw_posix_sys::subprocess::spawn_closed(
+            Command::new(&args[0])
+                .args(&args[1..])
+                .stdin(Stdio::null())
+                .stdout(OwnedFd::from(writer))
+                .stderr(OwnedFd::from(stderr))
+                .process_group(0),
+        )
+        .map_err(|err| match err.raw_os_error() {
+            Some(_) => {
+                let error = os_error(&err, Some(repr(&args[0])), None);
+                CallerError(error.code(), error.text())
+            }
+            None => unavailable("spawn")(err),
+        })?,
     );
     let timeout = Duration::from_secs_f64(timeout);
     let started = Instant::now();
