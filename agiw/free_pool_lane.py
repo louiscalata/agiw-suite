@@ -19,6 +19,16 @@ import tempfile
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+if __package__:
+    from .free_pool_call import _ASSIGNMENT, _is_log_line
+else:
+    # Direct execution with python -I omits the script directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from free_pool_call import _ASSIGNMENT, _is_log_line
+    finally:
+        sys.path.pop(0)
+
 ALLOWED_PROJECTS = {"nisi", "jaryo", "opos", "agiw-suite"}
 REFUSED_SOURCES = {"linear", "notion", "granola"}
 # general/mini request the official 10M mini so small jobs stay off the Sol bucket.
@@ -68,18 +78,6 @@ _SECRET = re.compile(
     r"|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[abpr]-|xapp-|-----BEGIN [A-Z ]*PRIVATE KEY-----"
     r"|(?i:Bearer)[ \t]+[A-Za-z0-9.~+/_=-]{20,}|AIza[0-9A-Za-z_-]{35}"
 )
-_ASSIGNMENT = re.compile(
-    r"(?:\b|_)(?:api[_-]?key|secret|token|password|passwd|auth|credential|private[_-]?key)"
-    r"['\"]?\s*[:=]\s*['\"]?([A-Za-z0-9/+_=-]{16,})",
-    re.IGNORECASE,
-)
-_LOG_LINE = re.compile(
-    r"^\s*(?:<\d{1,3}>(?:\d+ )?)?\[?(?:\d{4}-\d\d-\d\d[T ]\d\d:\d\d"
-    r"|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d{1,2} +\d\d:\d\d:\d\d"
-    r"|(?:INFO|WARN(?:ING)?|ERROR|DEBUG)\b)",
-    re.IGNORECASE,
-)
-_LOG_KEYS = {"level", "severity", "ts", "timestamp", "time"}
 
 
 class PoolRefused(RuntimeError):  # noqa: N818 - public exception name
@@ -125,18 +123,6 @@ def _check_name(name):
         name.encode("utf-8")
     except UnicodeError:
         raise PoolRefused("REQUEST_INVALID") from None
-
-
-def _is_log_line(line):
-    if _LOG_LINE.match(line):
-        return True
-    if not line.lstrip().startswith("{"):
-        return False
-    try:
-        row = json.loads(line)
-    except (ValueError, RecursionError):
-        return False
-    return isinstance(row, dict) and not _LOG_KEYS.isdisjoint(row)
 
 
 def _check_text(text):
@@ -268,7 +254,7 @@ def _cleanup(workdir):
             pass
 
     if sys.version_info >= (3, 12):
-        shutil.rmtree(workdir, onexc=lambda func, path, exc: retry(func, path, exc))
+        shutil.rmtree(workdir, onexc=retry)
     else:
         shutil.rmtree(workdir, onerror=retry)
 
@@ -276,7 +262,7 @@ def _cleanup(workdir):
 def _json_object(stdout):
     text = (stdout or "").strip()
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    candidates = [text] + ([lines[-1], lines[0]] if lines else [])
+    candidates = (text, lines[-1], lines[0]) if len(lines) > 1 else (text,)
     for candidate in candidates:
         try:
             data = json.loads(candidate, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
@@ -332,7 +318,7 @@ def _script_fields(data):
     usage = data.get("usage")
     counts = _usage_counts(usage, ("input_tokens", "output_tokens", "total_tokens"))
     for field, detail in (("input_tokens_details", "cached_tokens"), ("output_tokens_details", "reasoning_tokens")):
-        if isinstance(usage, dict) and field in usage:
+        if field in usage:
             counts[field] = _usage_counts(usage[field], (detail,))
     result = {"model_served": served, "response_id": response_id, "output_text": text, "usage": counts}
     billing = data.get("billing") if isinstance(data.get("billing"), dict) else {}
@@ -395,10 +381,7 @@ class FreePoolLane:
                 raise PoolRefused("CALLER_UNAVAILABLE") from exc
             if proc.returncode != 0:
                 raise PoolRefused(_map_exit(proc.returncode))
-            data = _json_object(proc.stdout)
-            if data is None:
-                raise PoolRefused("RESPONSE_INVALID")
-            return _script_fields(data)
+            return _script_fields(_json_object(proc.stdout))
         finally:
             _cleanup(workdir)
 
