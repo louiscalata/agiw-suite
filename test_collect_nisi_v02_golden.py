@@ -7,26 +7,14 @@ import unittest
 
 import nisi_v02
 from test_support.collect_nisi_v02_golden.support import load_cases, run_case
-from test_support.exception_outcome import comparable
+from test_support.collector_golden import add_collector_tests
 
 
 class CollectNisiV02GoldenTests(unittest.TestCase):
     """Preserve complete results, partial snapshots and escaping errors."""
 
 
-def _golden_test(case):
-    def test(self):
-        actual = run_case(nisi_v02, case)
-        self.assertEqual(comparable(case["expected"], actual), actual)
-
-    return test
-
-
-for _case in load_cases("commit"):
-    _name = "test_" + _case["name"]
-    if hasattr(CollectNisiV02GoldenTests, _name):
-        raise ValueError(f"Duplicate golden case: {_name}")
-    setattr(CollectNisiV02GoldenTests, _name, _golden_test(_case))
+add_collector_tests(CollectNisiV02GoldenTests, load_cases("commit"), nisi_v02, run_case)
 
 
 if __name__ == "__main__":

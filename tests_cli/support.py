@@ -24,6 +24,14 @@ NISI_AVAILABLE = (
 ).is_file() and shutil.which("node") is not None
 
 
+def write_previous_definition(manager):
+    """Plant the service definition a failed install must restore."""
+    path = manager.definition_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"previous definition\n")
+    return path
+
+
 def temp_dir(case: unittest.TestCase, prefix: str = "agiw-") -> Path:
     path = Path(tempfile.mkdtemp(prefix=prefix))
     case.addCleanup(shutil.rmtree, path, True)

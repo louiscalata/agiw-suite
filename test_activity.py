@@ -12,6 +12,7 @@ from unittest import mock
 
 import activity
 import telemetry
+from test_support.legacy_route import legacy_route_record
 
 
 class ActivityTests(unittest.TestCase):
@@ -72,27 +73,6 @@ class ActivityTests(unittest.TestCase):
         path.write_text(json.dumps(value))
         path.chmod(0o600)
         return path
-
-    @staticmethod
-    def _route(run_id, stage, started, recorded, evidence):
-        """A whole legacy router record: the closed envelope the router writes."""
-        return {
-            "schemaVersion": 1,
-            "runId": run_id,
-            "inputSha256": "a" * 64,
-            "stage": stage,
-            "sequence": 1,
-            "startedUnix": started,
-            "checkpoint": {
-                "schemaVersion": 1,
-                "runId": run_id,
-                "inputSha256": "a" * 64,
-                "sequence": 1,
-                "stage": stage,
-                "recordedUnix": recorded,
-                "evidence": evidence,
-            },
-        }
 
     def _backend_with_calls(self):
         parent = "bound-route"
@@ -180,7 +160,7 @@ class ActivityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             pointer = self._write(
                 Path(temp) / "active.json",
-                self._route(
+                legacy_route_record(
                     "route-8",
                     "backend_draft",
                     time.time() - 10000,
@@ -208,7 +188,7 @@ class ActivityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             pointer = self._write(
                 Path(temp) / "active.json",
-                self._route("route-old", "backend_answer", time.time() - 1000, time.time() - 900, {}),
+                legacy_route_record("route-old", "backend_answer", time.time() - 1000, time.time() - 900, {}),
             )
             with (
                 mock.patch.object(activity, "_ACTIVE", pointer),
@@ -782,7 +762,7 @@ class RouteOrderActivityTests(unittest.TestCase):
 
         # A lock-verified running record older than every archive still leads the feed.
         live_id, digest = "route-live-old", "a" * 64
-        record = ActivityTests._route(live_id, "backend_draft", self.now - 31 * day, self.now - 30 * day, {})
+        record = legacy_route_record(live_id, "backend_draft", self.now - 31 * day, self.now - 30 * day, {})
         self._private(self.root / "active.json", record, self.now - 30 * day)
         self.observation.return_value = {
             "root": str(self.root),
@@ -823,7 +803,7 @@ class RouteOrderActivityTests(unittest.TestCase):
 
         # A lock-verified running record takes one slot: the receipt still stays, the newest archives fill the rest.
         live_id, digest = "route-live", "a" * 64
-        record = ActivityTests._route(live_id, "backend_draft", self.now - 2 * day, self.now - day, {})
+        record = legacy_route_record(live_id, "backend_draft", self.now - 2 * day, self.now - day, {})
         self._private(self.root / "active.json", record, self.now - day)
         self.observation.return_value = {
             "root": str(self.root),

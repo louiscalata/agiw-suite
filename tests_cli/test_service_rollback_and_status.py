@@ -7,7 +7,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from unittest import mock
 
-from support import FakeRunner, forbid_real_commands, temp_dir
+from support import FakeRunner, forbid_real_commands, temp_dir, write_previous_definition
 
 from agiw.service import ServiceError, ServiceManager
 
@@ -32,12 +32,6 @@ class ServiceRollbackAndStatus(unittest.TestCase):
             **kwargs,
         )
 
-    def existing(self, manager):
-        path = manager.definition_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"previous definition\n")
-        return path
-
     def windows_runner(self, state="Ready", code=0, stderr=""):
         calls = []
 
@@ -57,7 +51,7 @@ class ServiceRollbackAndStatus(unittest.TestCase):
 
     def test_mac_rollback_boots_out_loaded_new_job_before_bootstrap(self):
         manager = self.manager("mac", python="python")
-        path = self.existing(manager)
+        path = write_previous_definition(manager)
         calls = []
         new_loaded = [False]
 
@@ -86,7 +80,7 @@ class ServiceRollbackAndStatus(unittest.TestCase):
         for print_code in (0, 113):
             with self.subTest(print_code=print_code):
                 manager = self.manager("mac", python="python")
-                path = self.existing(manager)
+                path = write_previous_definition(manager)
                 calls = []
 
                 def runner(argv):
@@ -127,7 +121,7 @@ class ServiceRollbackAndStatus(unittest.TestCase):
     def test_windows_missing_state_is_missing_and_stale_definition_is_removed(self):
         runner = self.windows_runner("", code=3)
         manager = self.manager("windows", runner, python="python")
-        path = self.existing(manager)
+        path = write_previous_definition(manager)
         state = manager.status()
         self.assertEqual((state["loaded"], state["running"]), (False, False))
         manager.uninstall()
@@ -151,7 +145,7 @@ class ServiceRollbackAndStatus(unittest.TestCase):
             with self.subTest(enum=enum):
                 runner = self.windows_runner(enum + "\n")
                 manager = self.manager("windows", runner, python="python")
-                path = self.existing(manager)
+                path = write_previous_definition(manager)
                 manager.uninstall()
                 self.assertFalse(path.exists())
                 self.assertFalse(any("/Query" in argv for argv in runner.calls))
@@ -163,7 +157,7 @@ class ServiceRollbackAndStatus(unittest.TestCase):
             with self.subTest(enum=enum):
                 runner = self.windows_runner(enum + "\n")
                 manager = self.manager("windows", runner, python="python")
-                path = self.existing(manager)
+                path = write_previous_definition(manager)
                 with self.assertRaisesRegex(ServiceError, "definition was kept.*" + enum):
                     manager.uninstall()
                 self.assertEqual(path.read_bytes(), b"previous definition\n")
@@ -174,7 +168,7 @@ class ServiceRollbackAndStatus(unittest.TestCase):
             with self.subTest(output=output, code=code):
                 runner = self.windows_runner(output, code, "Zugriff verweigert")
                 manager = self.manager("windows", runner, python="python")
-                path = self.existing(manager)
+                path = write_previous_definition(manager)
                 state = manager.status()
                 self.assertIsNone(state["loaded"])
                 self.assertIsNone(state["running"])

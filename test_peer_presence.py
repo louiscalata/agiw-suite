@@ -23,24 +23,10 @@ from unittest import mock
 
 import peer_feed
 import peer_link
+from test_support.peer_fixtures import foreign_owner, pc_probes
 
 HERE = Path(__file__).resolve().parent
-WINDOWS = HERE / "windows"
 HOST = "example-mbp"
-
-
-def pc_probes():
-    """The PC edition's own reader (windows/agiw_win/probes.py), imported read-only for interop checks."""
-    if not (WINDOWS / "agiw_win" / "probes.py").is_file():
-        raise unittest.SkipTest("PC edition sources are not in this checkout")
-    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-    sys.path.insert(0, str(WINDOWS))
-    try:
-        from agiw_win import probes
-    finally:
-        sys.path.remove(str(WINDOWS))
-        sys.dont_write_bytecode = before
-    return probes
 
 
 def snapshot(age=1.0, **over):
@@ -981,28 +967,7 @@ class Config(unittest.TestCase):
         # Review finding D3: only a file this user owns may turn the opt-ins on.
         self.path.write_text('{"publishStatus": true, "peerLink": true}')
         os.chmod(self.path, 0o600)
-        target, real_fstat = os.stat(self.path).st_ino, os.fstat
-
-        def fstat(fd):
-            info = real_fstat(fd)
-            if info.st_ino != target:
-                return info
-            return os.stat_result(
-                (
-                    info.st_mode,
-                    info.st_ino,
-                    info.st_dev,
-                    info.st_nlink,
-                    info.st_uid + 1,
-                    info.st_gid,
-                    info.st_size,
-                    int(info.st_atime),
-                    int(info.st_mtime),
-                    int(info.st_ctime),
-                )
-            )
-
-        with mock.patch.object(peer_feed.os, "fstat", side_effect=fstat):
+        with foreign_owner(os.stat(self.path).st_ino):
             options, row = peer_feed.load_config(self.path)
             linked = peer_feed.link_options(peer_link_flag=True, config_path=self.path)
         self.assertEqual(options, {"publishStatus": False, "peerLink": False})

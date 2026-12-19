@@ -15,8 +15,8 @@ import eci_tuning as e
 from test_eci_tuning_correctness import comparable_run, compare_with_items, observations
 
 
-class TuningReviewFixTests(unittest.TestCase):
-    def test_05_comparisons_require_same_benchmark_item_sets(self):
+class TuningRegressionTests(unittest.TestCase):
+    def test_comparisons_require_same_benchmark_item_sets(self):
         left, right = comparable_run(), comparable_run("right")
         items = observations("left") + observations("right")
         self.assertEqual(list(inspect.signature(e.compare_runs).parameters), ["a", "b"])
@@ -29,7 +29,7 @@ class TuningReviewFixTests(unittest.TestCase):
         ranked = e.rank(dict(runs=[left, right], items=items, fast_checks=[]))
         self.assertIn("item set differs", ranked["baseline_protocol"]["comparisons"][0]["reasons"])
 
-    def test_09_transient_read_error_is_not_cached(self):
+    def test_transient_read_error_is_not_cached(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "dataset.json"
             source.write_text(json.dumps(dict(schema_version=1, runs=[], items=[])))
