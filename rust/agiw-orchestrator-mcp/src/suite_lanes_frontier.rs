@@ -994,6 +994,39 @@ pub fn jev(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> (Value, Vec<V
 }
 
 // suite_lanes_frontier.py: def _nisi(config, now, errors)
+fn nisi_version(executable: &PyStr) -> Option<Value> {
+    let resolved = fs::canonicalize(PathBuf::from(fsencode(executable).ok()?)).ok()?;
+    let pkg = resolved.parent()?.parent()?.join("package.json");
+    let bytes = fs::read(pkg).ok()?;
+    let Parsed::Value(data @ Object(_)) = json_bytes::loads(&bytes, json::LOADS) else {
+        return None;
+    };
+    let Text(raw) = get(&data, "version") else {
+        return None;
+    };
+    let mut parts = 0;
+    let mut digits = 0;
+    for code in raw.codepoints() {
+        if code == 46 {
+            if digits == 0 || digits > 3 {
+                return None;
+            }
+            parts += 1;
+            digits = 0;
+        } else if (48..=57).contains(&code) {
+            digits += 1;
+        } else {
+            return None;
+        }
+    }
+    if parts == 2 && (1..=3).contains(&digits) {
+        Some(s(raw.as_str().expect("version")))
+    } else {
+        None
+    }
+}
+
+// suite_lanes_frontier.py: def _nisi(config, now, errors)
 pub fn nisi(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> Value {
     let search = match get(config, "path") {
         Text(p) => p.clone(),
@@ -1001,7 +1034,9 @@ pub fn nisi(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> Value {
             .map_or_else(|| free_pool_lane::CS_PATH.into(), |p| fsdecode(&p)),
         _ => PyStr::new(),
     };
-    let executable = free_pool_lane::which_text("nisi", &search).is_some();
+    let found = free_pool_lane::which_text("nisi", &search);
+    let executable = found.is_some();
+    let version = found.as_ref().and_then(nisi_version);
     let reports = path(config, "nisi_reports", ".local/state/nisi/reports");
     let mut activity = Vec::new();
     for report in existing(&reports)
@@ -1044,7 +1079,7 @@ pub fn nisi(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> Value {
         "usage",
         Value::object(vec![
             ("recent_runs", num(activity.len())),
-            ("version", if executable { s("0.3.3") } else { Null }),
+            ("version", version.unwrap_or(Null)),
         ]),
     );
     activity.truncate(8);
