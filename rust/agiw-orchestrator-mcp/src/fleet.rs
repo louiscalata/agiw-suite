@@ -273,8 +273,13 @@ pub fn probe(worker: &Worker) -> Option<Evidence> {
         .port()
         .expect("validated port")
         .expect("validated port");
-    let hostname = parts.hostname().expect("validated host");
-    let host = hostname.trim_start_matches('[').trim_end_matches(']');
+    let host = parts
+        .netloc
+        .rsplit_once(':')
+        .expect("validated port")
+        .0
+        .trim_start_matches('[')
+        .trim_end_matches(']');
     let response = http_client::get(
         host,
         &parts.netloc,

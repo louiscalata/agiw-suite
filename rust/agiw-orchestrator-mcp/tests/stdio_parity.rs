@@ -760,3 +760,41 @@ fn queue_and_plan_with_byte_root() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+// agiw/orchestrator_mcp.py: def _github(self)
+fn unstartable_gh_returns_codes() {
+    python_version::require_python();
+    let long = "d".repeat(300);
+    let input = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"status\",\"arguments\":{}}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n"
+    )
+    .to_string();
+    for (target, code) in [
+        ("absent-gh", "OSERROR"),
+        ("file/gh", "NOTADIRECTORYERROR"),
+        (long.as_str(), "OSERROR"),
+    ] {
+        let answers =
+            [("gh-python", python_server()), ("gh-rust", rust_server())].map(|(name, server)| {
+                let root = scratch(name);
+                std::fs::write(root.join("file"), "x").expect("file");
+                std::os::unix::fs::symlink(target, root.join("absent-gh")).expect("link gh");
+                let lines = run(server, &root, &input);
+                assert_eq!(lines.len(), 2, "{lines:?}");
+                let github = lines[0]
+                    .rsplit_once("\"github\":")
+                    .expect("github")
+                    .1
+                    .split_once("}}")
+                    .expect("end")
+                    .0
+                    .to_string();
+                std::fs::remove_dir_all(&root).expect("cleanup");
+                (github, lines[1].clone())
+            });
+        assert!(answers[0].0.contains(&format!("\"{code}\"")), "{answers:?}");
+        assert_eq!(answers[0], answers[1], "{code}");
+    }
+}
