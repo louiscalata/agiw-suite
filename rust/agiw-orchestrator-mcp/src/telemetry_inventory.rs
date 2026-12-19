@@ -568,7 +568,8 @@ pub fn merge_cli_rows(
         unreachable!("validated cli rows")
     };
     let mut collisions = Vec::new();
-    for row in cli_items.iter_mut().take(256) {
+    let mut stored_index: HashMap<PyStr, usize> = HashMap::new();
+    for (index, row) in cli_items.iter_mut().take(256).enumerate() {
         let Value::String(identifier) = row.get("id").expect("cli row id") else {
             panic!("cli row id is text")
         };
@@ -695,6 +696,7 @@ pub fn merge_cli_rows(
                 continue;
             }
         }
+        stored_index.insert(identifier.clone(), index);
         models_by_id.set(&identifier, row.clone());
     }
     let collision_ids: HashSet<PyStr> = collisions
@@ -788,9 +790,20 @@ pub fn merge_cli_rows(
             && !matching.is_empty()
             && instances.as_ref() != Some(&matching)
         {
-            for row in cli_items.iter_mut() {
+            for (index, row) in cli_items.iter_mut().enumerate() {
                 if row.get("modelKey") == Some(&Value::String(key.clone())) {
                     row.set("inventoryComplete", Value::Bool(false));
+                    let Value::String(identifier) = row.get("id").expect("cli row id") else {
+                        panic!("cli id is text")
+                    };
+                    if stored_index.get(identifier) == Some(&index) {
+                        let mut aliased = models_by_id
+                            .get(identifier)
+                            .expect("aliased model row")
+                            .clone();
+                        aliased.set("inventoryComplete", Value::Bool(false));
+                        models_by_id.set(identifier, aliased);
+                    }
                 }
             }
         }

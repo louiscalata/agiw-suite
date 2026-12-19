@@ -1,0 +1,51 @@
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+def fetch(spec, bag):
+    def inner(endpoint=None):
+        bag["http"] += 1
+        if isinstance(spec, dict) and "raise" in spec:
+            kind = spec["raise"]
+            if kind == "timeout":
+                raise TimeoutError()
+            if kind == "refused":
+                raise ConnectionRefusedError()
+            if kind == "nonjson":
+                raise json.JSONDecodeError("x", "", 0)
+            if kind == "oversize":
+                raise ValueError("response too large")
+            if kind == "os":
+                raise OSError(5, "io")
+            raise RuntimeError("x")
+        return spec["ok"]
+    return inner
+
+for line in sys.stdin:
+    case = json.loads(line)
+    try:
+        status = case["status"]
+        telemetry._lms_server_status = lambda status=status: status
+        env = case["env"]
+        if env is None:
+            os.environ.pop("AGIW_LMSTUDIO_API_PORT", None)
+        else:
+            os.environ["AGIW_LMSTUDIO_API_PORT"] = env
+        bag = {"items": list(case["listeners"]), "listener": 0, "http": 0}
+        def listener(port, bag=bag):
+            bag["listener"] += 1
+            if not bag["items"]:
+                return None
+            item = bag["items"].pop(0)
+            if item is None:
+                return None
+            return tuple(item)
+        telemetry._inventory_listener = listener
+        telemetry._bounded_http = fetch(case["http"], bag)
+        sources = []
+        models = case["models"]
+        telemetry._collect_lmstudio_inventory(case["sampled"], sources, models)
+        answer = [sources, models, None, bag["listener"], bag["http"]]
+    except Exception as exc:
+        answer = [type(exc).__name__, str(exc)]
+    print(json.dumps(answer), flush=True)
