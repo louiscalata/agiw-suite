@@ -96,7 +96,18 @@ elif name == 'cargo' and args[:1] == ['build']:
 else:
     sys.exit(98)
 """.format(python=sys.executable)
-            for name in ("uname", "security", "xcrun", "xcodebuild", "xcode-select", "codesign", "hdiutil", "lipo", "cargo", "rustc"):
+            for name in (
+                "uname",
+                "security",
+                "xcrun",
+                "xcodebuild",
+                "xcode-select",
+                "codesign",
+                "hdiutil",
+                "lipo",
+                "cargo",
+                "rustc",
+            ):
                 tool = tool_dir / name
                 tool.write_text(shim)
                 tool.chmod(0o700)
@@ -228,9 +239,7 @@ else:
                 )
                 self.assertEqual(result.returncode, 99, result.stderr)
                 signs = [call for call in calls if call[0] == "codesign" and "--sign" in call]
-                self.assertEqual(
-                    [call[call.index("--sign") + 1] for call in signs], [chosen, chosen, chosen]
-                )
+                self.assertEqual([call[call.index("--sign") + 1] for call in signs], [chosen, chosen, chosen])
                 self.assertEqual(signs[0][signs[0].index("--identifier") + 1], "JevKeychain")
                 self.assertTrue(signs[0][-1].endswith("/Contents/MacOS/JevKeychain"))
                 self.assertEqual(signs[1][signs[1].index("--identifier") + 1], "agiw-orchestrator")
