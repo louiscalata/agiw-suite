@@ -268,8 +268,7 @@ esac
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse(
                 any(
-                    call[0] in ("codesign", "hdiutil", "cargo", "rustc")
-                    or call[:3] == ["xcrun", "swiftc", "-O"]
+                    call[0] in ("codesign", "hdiutil", "cargo", "rustc") or call[:3] == ["xcrun", "swiftc", "-O"]
                     for call in observed
                 ),
                 (result.stderr, observed),

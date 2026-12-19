@@ -22,9 +22,7 @@ def rust_freeze_inputs(script):
         raise AssertionError(f"{script} has no rust_inputs array")
     listed = shlex.split(match.group(1))
     src_dir = REPO / "rust/agiw-orchestrator-mcp/src"
-    sources = sorted(
-        path.relative_to(REPO).as_posix() for path in src_dir.glob("*.rs") if path.is_file()
-    )
+    sources = sorted(path.relative_to(REPO).as_posix() for path in src_dir.glob("*.rs") if path.is_file())
     extras = [
         path.name
         for path in src_dir.iterdir()
@@ -151,7 +149,7 @@ class PackageResourceTests(unittest.TestCase):
             self.assertEqual(set(frozen) & packaged, set(), script)
             self.assertNotIn("preview-pilot/fleet-workers.json", packaged)
             if script == "build.sh":
-                self.assertIn('"${rust_inputs[@]}" vendor/nisi <<\'PYFREEZE\'', text)
+                self.assertIn("\"${rust_inputs[@]}\" vendor/nisi <<'PYFREEZE'", text)
             else:
                 self.assertIn('"${rust_inputs[@]}" vendor/nisi)', text.split("build_inputs=", 1)[1])
                 self.assertIn('"${build_inputs[@]}"', text)
