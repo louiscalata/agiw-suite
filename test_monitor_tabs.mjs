@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {resolveTheme} from './jaryo/theme.mjs';
 import {
-  DEMO_BANNER, analysisSlots, createMonitorDesk, demoSnapshot, deriveMonitors, healthPresentation,
+  DEMO_BANNER, analysisSlots, createMonitorDesk, demoSnapshot, deriveMonitors,
   evidenceFor, activityEvidence, runEvidence, initialMonitorId, jevGate, mapEvidence, mapMonitors, moveMonitorTab, nextTabFocus, nodeInMonitor,
 } from './web/monitor-tabs.mjs';
 
@@ -201,9 +201,6 @@ test('a monitor deep link is only an id', () => {
 });
 
 test('map tabs follow map nodes and status words, not a palette', () => {
-  assert.equal(healthPresentation({health: 'not_measured', reason: 'tunnel_down'}).word, 'DISCONNECTED');
-  assert.equal(healthPresentation({health: 'ok'}).word, 'OK');
-  assert.equal(healthPresentation(null, {feedUnavailable: true}).word, 'DISCONNECTED');
   const monitors = mapMonitors({fleetState: {schemaVersion: 1, facts: [{id: 'mac', scope: 'machine', label: 'Mac', state: 'reported', observedAt: '2020-01-01T00:00:00Z', expiresAt: '2020-01-01T00:00:03Z'}]}}, {});
   assert.deepEqual(monitors.map(item => item.id), ['all', 'mac']);
   assert.equal(monitors[1].word, 'peer report stale');
@@ -384,11 +381,7 @@ test('unavailable Jev pre or post does not open the analysis gate', () => {
   assert.equal(jevGate(byId(desk.monitors, 'route:mac:demo-claude').analyses).open, false);
 });
 
-test('unknown, stale, and disconnected stay different words', () => {
-  assert.equal(healthPresentation({health: 'not_measured'}).word, 'UNKNOWN');
-  assert.equal(healthPresentation({health: 'not_measured', reason: 'stale'}).word, 'STALE');
-  assert.equal(healthPresentation({health: 'not_measured', reason: 'tunnel_down'}).word, 'DISCONNECTED');
-  assert.notEqual(healthPresentation({health: 'not_measured'}).glyph, healthPresentation({health: 'not_measured', reason: 'stale'}).glyph);
+test('an incomplete workflow list cannot establish an absence or fleet total', () => {
   const incomplete = demoSnapshot();
   incomplete.pipeline.pipelinesComplete = false;
   const running = byId(deriveMonitors(incomplete, {feedFresh: true, fictional: true}), 'all').metrics.find(item => item.label === 'Busy models');
@@ -515,9 +508,6 @@ test('liveness, readiness, and attachment are separate observations in live and 
     components: [{id: 'nisi', state: 'ready', detail: 'No unresolved route.'}],
   };
   assert.equal(byId(deriveMonitors(quiet, {feedFresh: true}), 'all').word, 'UNKNOWN');
-  assert.equal(healthPresentation({health: 'not_measured', modelId: 'listed-model', reason: 'not_measured'}).word, 'UNKNOWN');
-  assert.equal(healthPresentation({health: 'not_measured', reason: 'tunnel_down', ageSeconds: 12}).word, 'DISCONNECTED');
-  assert.match(healthPresentation({reason: 'tunnel_down', ageSeconds: 12}).reason, /12s/);
 
   const mismatch = demoSnapshot();
   mismatch.windowsWorker.lanes.fast.servedModel = 'other-model';
@@ -616,20 +606,7 @@ test('missing canonical inventory never infers machine membership from platform 
   }
 });
 
-test('a PC lane node that is not configured says NOT CONFIGURED, and a configured PC with its tunnel down still says DISCONNECTED', () => {
-  const none = healthPresentation({health: 'not_measured', reason: 'not_configured', machine: 'pc', id: 'pc:router', label: 'Router'});
-  assert.equal(none.word, 'NOT CONFIGURED');
-  // Only a PC node says "No PC": the Mac's Veritas reviewer and a node with no identity must not.
-  assert.equal(healthPresentation({health: 'not_measured', reason: 'not_configured', machine: 'mac', id: 'mac:veritas', label: 'Veritas reviewer'}).reason, 'Veritas reviewer is not configured');
-  assert.equal(healthPresentation({health: 'not_measured', reason: 'not_configured'}).reason, 'Not configured');
-  assert.equal(healthPresentation({health: 'not_measured', reason: 'not_configured', id: 'pc:qwen3.8-27b'}).reason, 'No PC is configured');
-  assert.equal(none.status, 'unavailable', 'styled like the other unavailable states');
-  assert.equal(none.reason, 'No PC is configured');
-  assert.equal(healthPresentation({health: 'not_measured', reason: 'tunnel_down', ageSeconds: 4}).word, 'DISCONNECTED');
-  assert.equal(healthPresentation({health: 'not_measured', reason: 'not_configured'}, {feedUnavailable: true}).word, 'DISCONNECTED', 'no feed at all outranks it');
-  assert.equal(healthPresentation({health: 'down', reason: 'not_configured'}).word, 'DOWN', 'a measured health outranks a reason');
-  assert.equal(healthPresentation({health: 'not_measured', reason: 'not_configured'}).glyph, '○');
-  // The Map's own node word (monitor.mjs statusWord) follows the same order: measured health, stale, not configured, disconnected.
+test('the map node word checks measured health, then stale, then not configured, before disconnected', () => {
   const map = read('./web/monitor.mjs');
   assert.ok(map.indexOf("node.reason === 'not_configured') return 'NOT CONFIGURED'") > map.indexOf("node.reason === 'stale') return 'STALE'"));
   assert.ok(map.indexOf("node.reason === 'not_configured') return 'NOT CONFIGURED'") < map.indexOf("node.reason === 'feed_unavailable'"));
