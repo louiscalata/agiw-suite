@@ -96,7 +96,9 @@ fn ipv6_int_from_string(text: &str) -> Option<u128> {
     for part in &parts[..parts_hi] {
         value = (value << 16) | parse_hextet(part)?;
     }
-    value <<= 16 * skipped;
+    for _ in 0..skipped {
+        value <<= 16;
+    }
     for part in &parts[parts.len() - parts_lo..] {
         value = (value << 16) | parse_hextet(part)?;
     }

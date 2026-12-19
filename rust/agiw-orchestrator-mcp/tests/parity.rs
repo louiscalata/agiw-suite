@@ -724,3 +724,52 @@ fn utf8_decode_matches_python_unicode_decode_error() {
     }
     assert!(failures > 10000, "{failures}");
 }
+
+#[test]
+// CPython 3.13, Lib/ipaddress.py: def _ip_int_from_string(cls, ip_str)
+fn ipv6_group_skips_match_python() {
+    python_version::require_python();
+
+    let mut candidates = vec![
+        "::".to_string(),
+        "::1".to_string(),
+        "1::".to_string(),
+        "1:2:3:4:5:6:7:8".to_string(),
+        "0:0:0:0:0:0:0:0".to_string(),
+        "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff".to_string(),
+        "::ffff:1.2.3.4".to_string(),
+    ];
+    for hi in 0..=8 {
+        for lo in 0..=8 {
+            let hi_groups: Vec<String> = (1..=hi).map(|n| format!("{n:x}")).collect();
+            let lo_groups: Vec<String> = ((hi + 1)..=(hi + lo)).map(|n| format!("{n:x}")).collect();
+            let text = match (hi_groups.is_empty(), lo_groups.is_empty()) {
+                (true, true) => "::".to_string(),
+                (true, false) => format!("::{}", lo_groups.join(":")),
+                (false, true) => format!("{}::", hi_groups.join(":")),
+                (false, false) => format!("{}::{}", hi_groups.join(":"), lo_groups.join(":")),
+            };
+            candidates.push(text);
+        }
+    }
+
+    let script = "import ipaddress, sys\nfor line in sys.stdin.read().split('\\n'):\n    try:\n        print(str(int(ipaddress.IPv6Address(line))))\n    except ValueError:\n        print('-')\n";
+    let input = candidates.join("\n");
+    let expected: Vec<String> = oracle_batch::run(
+        Command::new(oracle_batch::python())
+            .args(["-I", "-c", script])
+            .env("PYTHONIOENCODING", "utf-8"),
+        &input,
+    )
+    .lines()
+    .map(str::to_string)
+    .collect();
+    assert_eq!(expected.len(), candidates.len());
+
+    for (text, expected) in candidates.iter().zip(expected.iter()) {
+        let actual = agiw_orchestrator_mcp::ip_address::ipv6_from_string(text)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "-".to_string());
+        assert_eq!(&actual, expected, "mismatch for {text:?}");
+    }
+}
