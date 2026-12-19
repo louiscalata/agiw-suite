@@ -172,7 +172,7 @@ def _peer_models(raw_models: Any, legacy: bool = False) -> tuple[list[dict[str, 
     return models, complete
 
 
-RELAYED_PLATFORMS = {"mac": ("linux",)}  # relayer -> platforms it may relay (PLAN 3.2: the Mac relays Linux only)
+RELAYED_PLATFORMS = {"mac": ("linux",)}  # relayer -> platforms it may relay. The Mac relays Linux only.
 
 
 def _validate_peer(value: Any, now: float) -> dict[str, Any] | None:

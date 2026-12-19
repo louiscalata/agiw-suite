@@ -290,8 +290,6 @@ def probe_lane(
 
 
 LANE_UP = {"idle", "busy", "slots_unknown"}
-# No current evidence about the lane at all: never reported as down.
-LANE_NO_EVIDENCE = {"unknown", "stale", "undeclared", "unreachable", "no_identity", "health_unknown"}
 
 
 def lane_health(lane: dict[str, Any]) -> dict[str, str]:

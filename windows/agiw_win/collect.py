@@ -137,7 +137,7 @@ def mac_from_presence(
     peers_source: dict[str, Any] | None = None,
     config_reason: str | None = None,
 ) -> dict[str, Any]:
-    """snapshot.macPeer from the Mac's own presence only (0.2.0 has no LAN probe of the Mac).
+    """snapshot.macPeer from the Mac's own presence only. This PC does not probe the Mac over the LAN.
 
     The share link stands in for the configured Mac only: its hosts.json name must match the report's host (ignoring
     case and any domain). Without a configured name, no report can be attributed. The shape keeps the dashboard's
@@ -746,8 +746,8 @@ class Collector:
             result_sources[value_name] = source
         gpus, jobs, pipeline, share = (results[k] for k in ("gpus", "jobs", "pipeline", "share"))
 
-        # The Mac is known only from its own presence (PLAN A3: the LAN probe of its LM Studio is gone), attributed
-        # only by the current configured identity (hosts.json).
+        # The Mac is known only from its own presence. The LAN probe of its LM Studio is gone, and a report is
+        # attributed only by the current configured identity (hosts.json).
         name, config_reason = probes.configured_mac_identity(self.share_root)
         peers, peers_source = self._guard(
             sources,
