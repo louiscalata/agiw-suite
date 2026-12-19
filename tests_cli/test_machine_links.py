@@ -4,6 +4,7 @@ import socket
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from fractions import Fraction
 from ipaddress import IPv4Address
@@ -312,14 +313,14 @@ class MachineLinksTests(unittest.TestCase):
                 release.set()
                 finished.wait(1)
 
-    def test_transfer_limits_detached_callbacks_to_one_per_link_kind(self):
+    @contextmanager
+    def blocked_callbacks(self, remaining):
         from threading import Event, Lock
 
         release = Event()
         finished = Event()
         guard = Lock()
         attempts = []
-        remaining = len(self.pair.links)
 
         def send(link, offset, data):
             nonlocal remaining
@@ -333,36 +334,22 @@ class MachineLinksTests(unittest.TestCase):
                     if not remaining:
                         finished.set()
 
-        with patch.object(links, "open_stream"):
+        try:
+            with patch.object(links, "open_stream"):
+                yield send, attempts
+        finally:
+            release.set()
+            self.assertTrue(finished.wait(1))
+
+    def test_transfer_limits_detached_callbacks_to_one_per_link_kind(self):
+        with self.blocked_callbacks(len(self.pair.links)) as (send, attempts):
             report = links.transfer(self.pair, b"payload", send, send_timeout=0.02)
-        self.assertFalse(report.complete)
-        self.assertEqual(sum(item.size for item in report.pending), 7)
-        self.assertCountEqual(attempts, ["thunderbolt", "ethernet", "wifi"])
-        release.set()
-        self.assertTrue(finished.wait(1))
+            self.assertFalse(report.complete)
+            self.assertEqual(sum(item.size for item in report.pending), 7)
+            self.assertCountEqual(attempts, ["thunderbolt", "ethernet", "wifi"])
 
     def test_transfer_caps_callback_workers_across_concurrent_calls(self):
-        from threading import Event, Lock
-
-        release = Event()
-        finished = Event()
-        guard = Lock()
-        attempts = []
-        remaining = links.MAX_CALLBACK_THREADS
-
-        def send(link, offset, data):
-            nonlocal remaining
-            with guard:
-                attempts.append(link.kind)
-            try:
-                release.wait()
-            finally:
-                with guard:
-                    remaining -= 1
-                    if not remaining:
-                        finished.set()
-
-        with patch.object(links, "open_stream"):
+        with self.blocked_callbacks(links.MAX_CALLBACK_THREADS) as (send, attempts):
             for _ in range(links.MAX_CALLBACK_THREADS // len(links.LINK_KINDS)):
                 report = links.transfer(self.pair, b"payload", send, send_timeout=0.02)
                 self.assertFalse(report.complete)
@@ -370,8 +357,6 @@ class MachineLinksTests(unittest.TestCase):
             report = links.transfer(self.pair, b"payload", send, send_timeout=0.02)
             self.assertFalse(report.complete)
             self.assertEqual(len(attempts), links.MAX_CALLBACK_THREADS)
-        release.set()
-        self.assertTrue(finished.wait(1))
 
     def test_transfer_does_not_retry_ranges_already_acknowledged_by_a_link(self):
         ethernet_retries = 0

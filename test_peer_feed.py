@@ -21,6 +21,7 @@ from unittest import mock
 import peer_feed
 import peer_link
 from machine_state import machines_summary
+from test_support.peer_fixtures import foreign_owner, pc_probes
 
 
 def presence(age=2.0, platform="windows", **extra):
@@ -1228,24 +1229,6 @@ class MacPresence(unittest.TestCase):
             peer_feed.mac_presence(None, "example-mac")
 
 
-HERE = Path(__file__).resolve().parent
-WINDOWS = HERE / "windows"
-
-
-def pc_probes():
-    """The PC edition's own producer (windows/agiw_win/probes.py), imported read-only for interop checks."""
-    if not (WINDOWS / "agiw_win" / "probes.py").is_file():
-        raise unittest.SkipTest("PC edition sources are not in this checkout")
-    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-    sys.path.insert(0, str(WINDOWS))
-    try:
-        from agiw_win import probes
-    finally:
-        sys.path.remove(str(WINDOWS))
-        sys.dont_write_bytecode = before
-    return probes
-
-
 class PcMemoryLevels(unittest.TestCase):
     """Review finding A1: every level the PC's producer emits, "tight" above all, reaches the Mac's reader."""
 
@@ -1590,30 +1573,6 @@ class ObserverToken(unittest.TestCase):
         return feed, source, direct
 
     def test_token_problems_change_nothing_and_send_nothing(self):
-        real_fstat = os.fstat
-
-        def foreign(target):
-            def fstat(fd):
-                info = real_fstat(fd)
-                if info.st_ino != target:
-                    return info
-                return os.stat_result(
-                    (
-                        info.st_mode,
-                        info.st_ino,
-                        info.st_dev,
-                        info.st_nlink,
-                        info.st_uid + 1,
-                        info.st_gid,
-                        info.st_size,
-                        int(info.st_atime),
-                        int(info.st_mtime),
-                        int(info.st_ctime),
-                    )
-                )
-
-            return mock.patch.object(peer_feed.os, "fstat", side_effect=fstat)
-
         def open_folder():
             self.put("control-token", VALID_TOKEN.encode())
             os.chmod(self.dir, 0o757)
@@ -1633,7 +1592,7 @@ class ObserverToken(unittest.TestCase):
                 None,
                 "unreadable",
             ),
-            ("foreign", lambda: self.put("control-token", VALID_TOKEN.encode()), foreign, "another user"),
+            ("foreign", lambda: self.put("control-token", VALID_TOKEN.encode()), foreign_owner, "another user"),
             ("open folder", open_folder, None, "writable by other users"),
             ("group-readable folder", group_folder, None, "owner-only"),
         ]

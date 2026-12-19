@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 import telemetry
+from test_support.legacy_route import legacy_route_record
 
 # Snapshot fixtures never read the installed peer link or a mounted share.
 _NO_WINDOWS_WORKER = (
@@ -52,6 +53,16 @@ _NO_PAIR = {
     "pairSays": {"note": "", "engines": []},
 }
 _MODULE_PATCHES = []
+
+
+def empty_worker_cache():
+    return {
+        "checkedMonotonic": float("-inf"),
+        "heartbeatUnix": None,
+        "modelsAdvertised": [],
+        "modelCount": 0,
+        "probeRunning": False,
+    }
 
 
 def setUpModule():
@@ -352,23 +363,13 @@ class TelemetryParsingTests(unittest.TestCase):
 
     @staticmethod
     def _active_route(now):
-        return {
-            "schemaVersion": 1,
-            "runId": "bound-route",
-            "inputSha256": "a" * 64,
-            "stage": "backend_draft",
-            "sequence": 1,
-            "startedUnix": now - 15,
-            "checkpoint": {
-                "schemaVersion": 1,
-                "runId": "bound-route",
-                "inputSha256": "a" * 64,
-                "sequence": 1,
-                "stage": "backend_draft",
-                "recordedUnix": now - 5,
-                "evidence": {"prompt": "PRIVATE_ROUTER_TASK"},
-            },
-        }
+        return legacy_route_record(
+            "bound-route",
+            "backend_draft",
+            now - 15,
+            now - 5,
+            {"prompt": "PRIVATE_ROUTER_TASK"},
+        )
 
     def test_online_mode_inactive_requires_initialized_empty_journal(self):
         now = 2_000_000_000.0
@@ -1100,13 +1101,7 @@ class TelemetryParsingTests(unittest.TestCase):
             self.assertEqual(observed[1:4], (["Qwen3.8-27B Q4_K_M", "gpt-oss-20b"], 2, None))
             # A pre-1.2 worker sends neither a version nor GPUs.
             self.assertEqual(observed[4], {"workerVersion": None, "gpus": None})
-            cache = {
-                "checkedMonotonic": float("-inf"),
-                "heartbeatUnix": None,
-                "modelsAdvertised": [],
-                "modelCount": 0,
-                "probeRunning": False,
-            }
+            cache = empty_worker_cache()
             with (
                 mock.patch.object(telemetry, "_WINDOWS_WORKER_CACHE", cache),
                 mock.patch.object(telemetry, "_windows_worker_probe", return_value=observed),
@@ -1133,13 +1128,7 @@ class TelemetryParsingTests(unittest.TestCase):
 
     def test_windows_worker_slow_success_does_not_block_sampling_or_duplicate_probe(self):
         now = time.time()
-        cache = {
-            "checkedMonotonic": float("-inf"),
-            "heartbeatUnix": None,
-            "modelsAdvertised": [],
-            "modelCount": 0,
-            "probeRunning": False,
-        }
+        cache = empty_worker_cache()
         entered = threading.Event()
         release = threading.Event()
         calls = []
@@ -1312,13 +1301,7 @@ class TelemetryParsingTests(unittest.TestCase):
 
     def test_windows_worker_pauses_before_dispatch_when_smb_reader_is_uninterruptible(self):
         now = time.time()
-        cache = {
-            "checkedMonotonic": float("-inf"),
-            "heartbeatUnix": None,
-            "modelsAdvertised": [],
-            "modelCount": 0,
-            "probeRunning": False,
-        }
+        cache = empty_worker_cache()
         reader = f"{telemetry._WINDOWS_WORKER_CMD} _io-child"
         listing = f"{os.getuid()} U /usr/bin/python3 -I -S {reader}\n"
         with (
@@ -1373,13 +1356,7 @@ class TelemetryParsingTests(unittest.TestCase):
 
     def test_windows_worker_failed_probe_backs_off_without_repeating_queue_read(self):
         now = time.time()
-        cache = {
-            "checkedMonotonic": float("-inf"),
-            "heartbeatUnix": None,
-            "modelsAdvertised": [],
-            "modelCount": 0,
-            "probeRunning": False,
-        }
+        cache = empty_worker_cache()
         with (
             mock.patch.object(telemetry, "_WINDOWS_WORKER_CACHE", cache),
             mock.patch.object(telemetry, "_windows_worker_probe", return_value=None) as probe,
@@ -1416,13 +1393,7 @@ class TelemetryParsingTests(unittest.TestCase):
                 "time.sleep(600)\n"
             )
             command.chmod(0o700)
-            cache = {
-                "checkedMonotonic": float("-inf"),
-                "heartbeatUnix": None,
-                "modelsAdvertised": [],
-                "modelCount": 0,
-                "probeRunning": False,
-            }
+            cache = empty_worker_cache()
             reader = None
             try:
                 telemetry._WINDOWS_WORKER_CANCEL.clear()
@@ -1503,13 +1474,7 @@ class TelemetryParsingTests(unittest.TestCase):
 
     def test_unexpected_windows_probe_error_is_generic_and_observable(self):
         now = time.time()
-        cache = {
-            "checkedMonotonic": float("-inf"),
-            "heartbeatUnix": None,
-            "modelsAdvertised": [],
-            "modelCount": 0,
-            "probeRunning": False,
-        }
+        cache = empty_worker_cache()
         with (
             mock.patch.object(telemetry, "_WINDOWS_WORKER_CACHE", cache),
             mock.patch.object(telemetry, "_windows_worker_probe", side_effect=RuntimeError("PRIVATE WINDOWS PATH")),
@@ -1524,13 +1489,7 @@ class TelemetryParsingTests(unittest.TestCase):
 
     def test_windows_probe_thread_start_failure_is_inconclusive(self):
         now = time.time()
-        cache = {
-            "checkedMonotonic": float("-inf"),
-            "heartbeatUnix": None,
-            "modelsAdvertised": [],
-            "modelCount": 0,
-            "probeRunning": False,
-        }
+        cache = empty_worker_cache()
         with (
             mock.patch.object(telemetry, "_WINDOWS_WORKER_CACHE", cache),
             mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("private")),
@@ -1561,33 +1520,12 @@ class TelemetryParsingTests(unittest.TestCase):
             self.assertIsNotNone(result)
             self.assertEqual(result[1:4], (["gpt-oss-20b"], 1, None))
 
-    @staticmethod
-    def _route_record(run_id, stage, started, recorded, evidence):
-        """A whole legacy router record (the closed envelope the router writes)."""
-        return {
-            "schemaVersion": 1,
-            "runId": run_id,
-            "inputSha256": "a" * 64,
-            "stage": stage,
-            "sequence": 1,
-            "startedUnix": started,
-            "checkpoint": {
-                "schemaVersion": 1,
-                "runId": run_id,
-                "inputSha256": "a" * 64,
-                "sequence": 1,
-                "stage": stage,
-                "recordedUnix": recorded,
-                "evidence": evidence,
-            },
-        }
-
     def test_pipeline_stale_record_is_not_active_and_text_is_projected_away(self):
         with tempfile.TemporaryDirectory() as temp:
             active = Path(temp) / "active.json"
             active.write_text(
                 json.dumps(
-                    self._route_record(
+                    legacy_route_record(
                         "safe-run-1",
                         "backend_draft",
                         time.time() - 3600,
@@ -1683,7 +1621,7 @@ class TelemetryParsingTests(unittest.TestCase):
             active = Path(temp) / "active.json"
             active.write_text(
                 json.dumps(
-                    self._route_record(
+                    legacy_route_record(
                         "safe-run-2", "backend_review", time.time() - 7200, time.time() - 10, {"recoveryRequired": True}
                     )
                 )

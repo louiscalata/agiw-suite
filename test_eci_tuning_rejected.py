@@ -3,40 +3,24 @@
 import copy
 import json
 import os
-import tempfile
-import time
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import eci_tuning as e
+from test_support.tuning_dataset import TuningDatasetCase
 
 
 def entry(i):
     return {"record_id": f"{i:064x}", "reason": "summary disagrees with observations"}
 
 
-class RejectedFastCheckViewTests(unittest.TestCase):
+class RejectedFastCheckViewTests(TuningDatasetCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=e.ROOT)
-        self.addCleanup(self.temp.cleanup)
-        self.directory = Path(self.temp.name)
-        self.env = patch.dict(os.environ, {"AGIW_ECI_TUNING_CONFIG": str(self.directory / "policy.json")})
-        self.env.start()
-        self.addCleanup(self.env.stop)
+        super().setUp()
         os.environ.pop("AGIW_ECI_TUNING_DATASET_DIR", None)
 
     def dataset(self, rejected):
         return dict(e.ingest([e.CATALOG]), rejected_fast_checks=rejected)
-
-    def settled(self):
-        for _ in range(100):
-            result = e.status()
-            if "in progress" not in (result.get("dataset", {}).get("reason") or ""):
-                return result
-            time.sleep(0.01)
-        self.fail("fixture validation did not settle")
-        return None
 
     def test_bundled_view_lists_no_rejections_with_a_note(self):
         result = e.status()
@@ -87,7 +71,7 @@ class RejectedFastCheckViewTests(unittest.TestCase):
             encoding="utf-8",
         )
         with patch.dict(os.environ, {"AGIW_ECI_TUNING_DATASET_DIR": str(self.directory)}):
-            result = self.settled()
+            result = self.wait_for_dataset()
         self.assertEqual(result["dataset"]["status"], "configured")
         self.assertEqual(len(result["rejected_fast_checks"]), 1)
         self.assertIsNone(result["rejected_fast_checks"][0]["record_id"])
