@@ -1128,3 +1128,51 @@ fn isolated_clients_and_paths_match_python() {
     }
     cases.compare();
 }
+
+#[test]
+// client_models.py: def _safe(path: Path, root: Path, *, directory: bool = False) -> bool
+fn safe_hard_link_requires_single_link() {
+    python_version::require_python();
+
+    let root =
+        std::env::temp_dir().join(format!("agiw-orchestrator-mcp-{}-safe", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let root = fs::canonicalize(&root).unwrap();
+
+    let single = root.join("single");
+    fs::write(&single, b"single").unwrap();
+    let first = root.join("first");
+    fs::write(&first, b"linked").unwrap();
+    let second = root.join("second");
+    fs::hard_link(&first, &second).unwrap();
+
+    let mut cases = Cases::default();
+    let root_s = root.to_string_lossy().into_owned();
+
+    for (name, path, directory, expected) in [
+        ("single", &single, false, true),
+        ("first", &first, false, false),
+        ("second", &second, false, false),
+        ("root", &root, true, true),
+    ] {
+        let path = path.to_string_lossy().into_owned();
+        let safe = m::safe(Path::new(&path), Path::new(&root_s), directory);
+        assert_eq!(safe, expected, "{}", name);
+        cases.add(
+            "safe",
+            vec![
+                Value::string(&path),
+                Value::string(&root_s),
+                Value::Bool(directory),
+            ],
+            Value::Bool(safe),
+        );
+    }
+
+    cases.compare();
+
+    fs::remove_file(&single).unwrap();
+    fs::remove_file(&first).unwrap();
+    fs::remove_file(&second).unwrap();
+    fs::remove_dir(&root).unwrap();
+}
