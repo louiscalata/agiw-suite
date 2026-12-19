@@ -5,6 +5,7 @@ on:
     paths:
       - 'rust/agiw-orchestrator-mcp/**'
       - 'agiw/orchestrator_mcp.py'
+      - 'agiw/free_pool_call.py'
       - 'agiw/free_pool_lane.py'
       - '.github/workflows/rust-orchestrator-mcp.yml'
   push:
@@ -12,6 +13,7 @@ on:
     paths:
       - 'rust/agiw-orchestrator-mcp/**'
       - 'agiw/orchestrator_mcp.py'
+      - 'agiw/free_pool_call.py'
       - 'agiw/free_pool_lane.py'
       - '.github/workflows/rust-orchestrator-mcp.yml'
 
