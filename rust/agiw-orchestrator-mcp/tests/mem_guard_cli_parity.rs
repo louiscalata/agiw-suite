@@ -310,13 +310,14 @@ fn prepare(root: &Path, registry: &str) {
         "overdue" | "broken" => vec![900],
         "paused" => vec![1100],
         "mixed" => vec![900, 950, 1100],
+        "huge-pauser" => vec![99999999999],
         _ => panic!("unknown registry"),
     };
     let jobs = jobs
         .into_iter()
         .enumerate()
         .map(|(i, deadline)| {
-            Value::object(vec![
+            let mut fields = vec![
                 ("pid", Value::integer(42 + i as i128)),
                 ("startTime", Value::string("fixture")),
                 ("comm", Value::string("job")),
@@ -324,7 +325,20 @@ fn prepare(root: &Path, registry: &str) {
                 ("pausedAt", Value::Float(850.0)),
                 ("resumeBy", Value::integer(deadline)),
                 ("members", Value::Array(Vec::new())),
-            ])
+            ];
+            if registry == "huge-pauser" {
+                let digits = format!("1{}", "0".repeat(400));
+                let big =
+                    agiw_orchestrator_mcp::py_int::PyInt::from_digits(false, &digits).lexeme();
+                fields.push((
+                    "pauser",
+                    Value::object(vec![
+                        ("pid", Value::Integer(big)),
+                        ("startTime", Value::string("fixture")),
+                    ]),
+                ));
+            }
+            Value::object(fields)
         })
         .collect();
     let record = Value::object(vec![
@@ -1369,4 +1383,15 @@ fn check_rootless_commands(location: outside_checkout::Location) {
         ],
         b"",
     );
+}
+
+#[test]
+// mem_guard.py: def main(argv=None, ctx=None)
+fn pauser_pid_beyond_machine_integers_matches_python() {
+    python_version::require_python();
+    let rust = run_binary(false, &["resume-overdue"], b"", "huge-pauser", false);
+    let python = run_binary(true, &["resume-overdue"], b"", "huge-pauser", false);
+    assert_eq!(rust, python);
+    assert_eq!(rust.code, 0);
+    assert!(rust.stdout.contains("resumed 1"));
 }
