@@ -1,5 +1,5 @@
 #[path = "../oracle_io/child.rs"]
-mod child;
+pub mod child;
 #[path = "../oracle_io/python.rs"]
 mod python;
 use child::Process;

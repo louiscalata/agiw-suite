@@ -3,7 +3,7 @@ use super::{
     lower_hex, storage::load_control_token, strict_json, text, try_canonical, validate_status,
     Error, MAX_STATUS_BYTES, PREFIX,
 };
-use crate::http::compare_digest;
+use crate::http::{compare_digest, socket_code, timeout_error};
 use crate::http_client::{
     illegal_header_value, int_from_hex_bytes, parse_headers, parse_status, MAX_HEADERS, MAX_LINE,
 };
@@ -246,6 +246,9 @@ fn io_error(error: io::Error) -> Error {
     ) {
         return Error::new("TIMEOUTERROR", "peer exceeded the deadline");
     }
+    if error.raw_os_error().is_none() {
+        return Error::os_error(socket_code(&error), error.to_string());
+    }
     let error = os_error(&error, None, None);
     Error::new(error.code(), error.text())
 }
@@ -273,7 +276,9 @@ struct Timed<'a> {
 impl Read for Timed<'_> {
     // peer_link.py: def expire()
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.socket.set_read_timeout(Some(remaining(self.end)?))?;
+        self.socket
+            .set_read_timeout(Some(remaining(self.end)?))
+            .map_err(|error| timeout_error(self.socket, error))?;
         self.socket.read(buf)
     }
 }
@@ -281,7 +286,9 @@ impl Read for Timed<'_> {
 impl Write for Timed<'_> {
     // peer_link.py: def expire()
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.socket.set_write_timeout(Some(remaining(self.end)?))?;
+        self.socket
+            .set_write_timeout(Some(remaining(self.end)?))
+            .map_err(|error| timeout_error(self.socket, error))?;
         self.socket.write(buf)
     }
 

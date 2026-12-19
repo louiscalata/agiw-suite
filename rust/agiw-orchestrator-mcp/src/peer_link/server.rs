@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     civil_time,
-    http::{compare_digest, reason},
+    http::{self, compare_digest, reason},
     http_client,
     json::Value,
     mem_guard_common::py_str,
@@ -180,33 +180,37 @@ impl PeerLink {
     }
 
     // peer_link.py: def do_GET(self)
-    fn get(&self, req: &Request) -> Response {
+    fn get(&self, req: &Request) -> Result<Response, super::Error> {
         if req.path == "/control/hello" && loopback_plain(req) {
             let nc = header(&req.headers, "X-Agiw-Client-Nonce").unwrap_or("");
             if !lower_hex(nc, 32) {
-                return empty(400);
+                return Ok(empty(400));
             }
             let Some(token) = self.current_control_token() else {
-                return empty(503);
+                return Ok(empty(503));
             };
             let Some(ns) = self.new_control_challenge(nc, &token) else {
-                return empty(429);
+                return Ok(empty(429));
             };
             let proof = control_server_proof(&token, nc, &ns);
-            return json((
+            return Ok(json((
                 200,
                 Value::object(vec![
                     ("ns", Value::string(ns)),
                     ("proof", Value::string(proof)),
                 ]),
-            ));
+            )));
         }
         if matches!(req.path.as_str(), "/control/peers" | "/control/status")
             && self.local_control(req, b"")
         {
-            return json((200, self.snapshot(req.path == "/control/status")));
+            let mut snapshot = self.snapshot(false);
+            if req.path == "/control/status" {
+                snapshot.set("selfStatus", self.try_bounded_self_status()?);
+            }
+            return Ok(json((200, snapshot)));
         }
-        empty(404)
+        Ok(empty(404))
     }
 
     // peer_link.py: def do_POST(self)
@@ -256,13 +260,8 @@ impl PeerLink {
         }
     }
 
-    // peer_link.py: def do_PUT(self)
-    pub fn handle_request(&self, req: &Request) -> Response {
-        self.dispatch(req).expect("peer handler raised")
-    }
-
     // CPython 3.13, Lib/http/server.py: def handle_one_request(self)
-    fn dispatch(&self, req: &Request) -> Result<Response, super::Error> {
+    pub fn handle_request(&self, req: &Request) -> Result<Response, super::Error> {
         Ok(match req.method.as_str() {
             "GET"
                 if req.path == format!("{PREFIX}/status")
@@ -270,7 +269,7 @@ impl PeerLink {
             {
                 return self.status(req);
             }
-            "GET" => self.get(req),
+            "GET" => return self.get(req),
             "POST" => self.do_post(req),
             "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS" => empty(405),
             _ => unsupported_method(&req.method),
@@ -360,7 +359,9 @@ impl Read for Connection<'_> {
         if wait.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        self.stream.set_read_timeout(Some(wait))?;
+        self.stream
+            .set_read_timeout(Some(wait))
+            .map_err(|error| http::timeout_error(self.stream, error))?;
         self.stream.read(buf)
     }
 }
@@ -384,7 +385,9 @@ impl Write for Connection<'_> {
         if wait.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        self.stream.set_write_timeout(Some(wait))?;
+        self.stream
+            .set_write_timeout(Some(wait))
+            .map_err(|error| http::timeout_error(self.stream, error))?;
         self.stream.write(data)
     }
 
@@ -432,15 +435,27 @@ fn send(
     raw.push_str("\r\n");
     let mut bytes = encode(&raw, false).expect("Latin-1 response headers");
     bytes.extend(response.body);
-    stream.write_all(&bytes)
+    stream.write_all(&bytes)?;
+    stream.flush()
 }
 
 // peer_link.py: def process_request_thread(self, request, client_address)
 pub fn process_request_thread(
     link: &PeerLink,
+    reader: impl BufRead,
+    stream: &mut impl Write,
+    address: &str,
+) -> io::Result<()> {
+    process_request(link, reader, stream, address, None)
+}
+
+// CPython 3.13, Lib/http/server.py: def handle_one_request(self)
+fn process_request(
+    link: &PeerLink,
     mut reader: impl BufRead,
     stream: &mut impl Write,
     address: &str,
+    peer: Option<SocketAddr>,
 ) -> io::Result<()> {
     let mut persistent = false;
     loop {
@@ -493,33 +508,57 @@ pub fn process_request_thread(
             }
         }
         let (method, path) = (words[0], words[1]);
+        let path = if path.starts_with("//") {
+            format!("/{}", path.trim_start_matches('/'))
+        } else {
+            path.to_owned()
+        };
         let headers = http_client::parse_headers(&raw);
         let mut body = vec![];
         if method == "POST" {
+            let control = path.starts_with("/control/");
+            if !control && !lan_source(address, link.options.allow_loopback) {
+                return fail(404);
+            }
             if let Some(len) = length(&headers) {
-                reader.by_ref().take(len as u64).read_to_end(&mut body)?;
+                if reader
+                    .by_ref()
+                    .take(len as u64)
+                    .read_to_end(&mut body)
+                    .is_err()
+                {
+                    return fail(if control { 404 } else { 400 });
+                }
             }
         }
         let req = Request {
             address: address.to_owned(),
             port: link.options.status_port,
             method: method.into(),
-            path: if path.starts_with("//") {
-                format!("/{}", path.trim_start_matches('/'))
-            } else {
-                path.into()
-            },
+            path,
             headers,
             body,
             limit: 0,
         };
-        let response = match link.dispatch(&req) {
+        let response = match link.handle_request(&req) {
             Ok(response) => response,
-            Err(error) if error.code == "TYPEERROR" => return Ok(()),
-            Err(error) => panic!("peer handler raised: {error:?}"),
+            Err(error) => {
+                if let Some(addr) = peer {
+                    let class = match error.code {
+                        "TYPEERROR" => "TypeError",
+                        "RUNTIMEERROR" => "RuntimeError",
+                        code => code,
+                    };
+                    http::handle_error(addr, class, error.message.as_str().unwrap_or(class));
+                } else if error.code != "TYPEERROR" {
+                    return Err(io::Error::other(format!("{error:?}")));
+                }
+                return Ok(());
+            }
         };
         if http09 || words.get(2) == Some(&"HTTP/0.9") {
-            return stream.write_all(&response.body);
+            stream.write_all(&response.body)?;
+            return stream.flush();
         }
         let keep = response.status != 501
             && (keep_alive(&req, &response)
@@ -583,11 +622,12 @@ impl Drop for Running {
 fn serve(link: &Arc<PeerLink>, stop: &Stop, listener: TcpListener) {
     let server = Arc::new(Mutex::new(LinkServer::default()));
     while !*stop.flag.lock().expect("stop flag") {
-        let Ok((stream, addr)) = listener.accept() else {
-            if stop.wait(Duration::from_millis(10)) {
-                break;
+        let (stream, addr) = match listener.accept() {
+            Ok(request) => request,
+            Err(error) => {
+                http::accept_backoff(&error);
+                continue;
             }
-            continue;
         };
         let end = Instant::now() + REQUEST_DEADLINE;
         if stream.set_nonblocking(false).is_err() {
@@ -596,7 +636,7 @@ fn serve(link: &Arc<PeerLink>, stop: &Stop, listener: TcpListener) {
         let address = addr.ip().to_string();
         let lan = link.options.allow_loopback_lan;
         if !server.lock().expect("pool").admit(&address, lan) {
-            hard_close(&stream);
+            drop(stream.shutdown(Shutdown::Write));
             continue;
         }
         let slot = Slot {
@@ -605,33 +645,49 @@ fn serve(link: &Arc<PeerLink>, stop: &Stop, listener: TcpListener) {
             lan,
         };
         let link = link.clone();
-        std::thread::Builder::new()
-            .stack_size(crate::http::THREAD_STACK)
+        let stream = Arc::new(stream);
+        let request = stream.clone();
+        if std::thread::Builder::new()
+            .stack_size(http::THREAD_STACK)
             .spawn(move || {
                 let (cancel, wait) = mpsc::channel::<()>();
-                let watchdog = stream.try_clone().expect("duplicate request socket");
-                std::thread::spawn(move || {
-                    let timeout = end.saturating_duration_since(Instant::now());
-                    if matches!(
-                        wait.recv_timeout(timeout),
-                        Err(mpsc::RecvTimeoutError::Timeout)
-                    ) {
-                        hard_close(&watchdog);
+                let watchdog = request.clone();
+                if std::thread::Builder::new()
+                    .spawn(move || {
+                        let timeout = end.saturating_duration_since(Instant::now());
+                        if matches!(
+                            wait.recv_timeout(timeout),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            hard_close(&watchdog);
+                        }
+                    })
+                    .is_err()
+                {
+                    http::handle_error(addr, "RuntimeError", "can't start new thread");
+                } else {
+                    let input = BufReader::new(Connection {
+                        stream: &request,
+                        end,
+                    });
+                    let mut output = Connection {
+                        stream: &request,
+                        end,
+                    };
+                    if let Err(error) =
+                        process_request(&link, input, &mut output, &slot.address, Some(addr))
+                    {
+                        http::socket_error(addr, &error);
                     }
-                });
-                let input = BufReader::new(Connection {
-                    stream: &stream,
-                    end,
-                });
-                let mut output = Connection {
-                    stream: &stream,
-                    end,
-                };
-                let _ = process_request_thread(&link, input, &mut output, &slot.address);
+                }
                 drop(cancel);
-                hard_close(&stream);
+                drop(request.shutdown(Shutdown::Write));
             })
-            .expect("request thread");
+            .is_err()
+        {
+            http::handle_error(addr, "RuntimeError", "can't start new thread");
+            drop(stream.shutdown(Shutdown::Write));
+        }
     }
 }
 

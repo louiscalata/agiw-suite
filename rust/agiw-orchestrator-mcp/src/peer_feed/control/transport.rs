@@ -1,32 +1,10 @@
 use super::*;
 use crate::http_client::{int_from_hex_bytes, parse_headers, parse_status, MAX_HEADERS, MAX_LINE};
+use crate::inference_collect::TimedStream;
 use crate::python_str::int_from_str;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
-
-struct Connection {
-    stream: TcpStream,
-    deadline: Instant,
-}
-
-impl Connection {
-    // peer_link.py: def expire()
-    fn remaining(&self) -> io::Result<Duration> {
-        self.deadline
-            .checked_duration_since(Instant::now())
-            .filter(|left| !left.is_zero())
-            .ok_or(ErrorKind::TimedOut.into())
-    }
-}
-
-impl Read for Connection {
-    // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline=FETCH_DEADLINE, *, connection=None, keep_alive=False)
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(Some(self.remaining()?))?;
-        self.stream.read(buffer)
-    }
-}
 
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline=FETCH_DEADLINE, *, connection=None, keep_alive=False)
 fn network_error(error: io::Error) -> FeedError {
@@ -35,6 +13,9 @@ fn network_error(error: io::Error) -> FeedError {
             FeedError::new("TimeoutError", "peer exceeded the deadline")
         }
         ErrorKind::UnexpectedEof => incomplete_read(0),
+        _ if error.raw_os_error().is_none() => {
+            FeedError::new(crate::http::socket_class(&error), error.to_string())
+        }
         _ => FeedError::io(error, None),
     }
 }
@@ -207,7 +188,7 @@ pub(super) fn get(request: ControlRequest<'_>) -> FeedResult<(u16, Vec<u8>)> {
     }
     let deadline = Instant::now() + timeout;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, request.port));
-    let mut conn = Connection {
+    let mut conn = TimedStream {
         stream: TcpStream::connect_timeout(&address, timeout).map_err(network_error)?,
         deadline,
     };
@@ -221,12 +202,7 @@ pub(super) fn get(request: ControlRequest<'_>) -> FeedResult<(u16, Vec<u8>)> {
         text.push_str(&format!("{key}: {value}\r\n"));
     }
     text.push_str("Connection: close\r\n\r\n");
-    conn.stream
-        .set_write_timeout(Some(conn.remaining().map_err(network_error)?))
-        .map_err(network_error)?;
-    conn.stream
-        .write_all(text.as_bytes())
-        .map_err(network_error)?;
+    conn.write_all(text.as_bytes()).map_err(network_error)?;
     let response = control_response(conn, request.limit);
     if Instant::now() >= deadline {
         return Err(network_error(ErrorKind::TimedOut.into()));

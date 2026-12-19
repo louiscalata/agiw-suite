@@ -14,10 +14,18 @@ def run(case):
             return feed.from_peer_link(now, home)
     if kind == "strict":
         return feed.peer_link.strict_json(args[0].encode())
-    if kind == "response":
+    if kind in ("response", "reset"):
         raw, size = args
+        class Reset(io.BytesIO):
+            def readinto(self, buffer):
+                count = super().readinto(buffer)
+                if count:
+                    return count
+                raise ConnectionResetError("fixture reset")
         class Memory:
             def makefile(self, mode):
+                if kind == "reset":
+                    return io.BufferedReader(Reset(raw.encode()))
                 return io.BytesIO(raw.encode())
         class Fixture:
             sock = Memory()

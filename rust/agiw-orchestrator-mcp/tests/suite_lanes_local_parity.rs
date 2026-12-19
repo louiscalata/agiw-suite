@@ -14,12 +14,19 @@ const SCRIPT: &str = include_str!("suite_lanes_local.pyfragment");
 struct Fixture<'a> {
     wire: Cursor<Vec<u8>>,
     trace: &'a mut Vec<Value>,
+    failure: Option<io::Error>,
 }
 
 impl Read for Fixture<'_> {
     // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.wire.read(buf)
+        let count = self.wire.read(buf)?;
+        if count == 0 && !buf.is_empty() {
+            if let Some(error) = self.failure.take() {
+                return Err(error);
+            }
+        }
+        Ok(count)
     }
 }
 
@@ -141,6 +148,7 @@ fn get() {
             Ok(Fixture {
                 trace: &mut trace,
                 wire: Cursor::new(bytes),
+                failure: None,
             })
         });
         let result = match reply {
@@ -148,6 +156,47 @@ fn get() {
             Err(e) => Array(vec![s(e.code), Value::string(e.message)]),
         };
         let case = Array(vec![s("get"), s(url), Float(timeout), wire]);
+        assert_eq!(
+            Array(vec![result, Array(trace), s(""), s("")]),
+            oracle.ask(&case),
+            "{case:?}"
+        );
+    }
+}
+
+#[test]
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+fn socket_read_errors() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let (mut rng, count) = corpus(64);
+    let url = "http://127.0.0.1:0/metrics";
+    let reply = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntrue";
+    let offsets = [0, 17, reply.len() - 1];
+    for i in 0..2 * offsets.len() + count {
+        let wire = &reply[..offsets
+            .get(i / 2)
+            .copied()
+            .unwrap_or_else(|| rng.below(reply.len()))];
+        let (kind, failure) = if i % 2 == 0 {
+            (
+                "reset",
+                io::Error::new(io::ErrorKind::ConnectionReset, "fixture reset"),
+            )
+        } else {
+            ("io", io::Error::from_raw_os_error(5))
+        };
+        let mut trace = Vec::new();
+        let error = local::get_with(url, 1., |port, duration| {
+            trace.extend([num(port as usize), Float(duration.as_secs_f64())]);
+            Ok(Fixture {
+                trace: &mut trace,
+                wire: Cursor::new(wire.as_bytes().to_vec()),
+                failure: Some(failure),
+            })
+        })
+        .unwrap_err();
+        let case = Array(vec![s("read_error"), s(url), s(wire), s(kind)]);
+        let result = Array(vec![s(error.code), Value::string(error.message)]);
         assert_eq!(
             Array(vec![result, Array(trace), s(""), s("")]),
             oracle.ask(&case),

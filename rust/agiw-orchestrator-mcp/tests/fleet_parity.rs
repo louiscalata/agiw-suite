@@ -9,7 +9,7 @@ use agiw_orchestrator_mcp::json::{self, Parsed, Value, LOADS};
 use agiw_orchestrator_mcp::machine_links::RESERVED_PORTS;
 use fixture_dir::FixtureDir;
 use fuzz_support::{soup, XorShift64Star};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -755,4 +755,73 @@ fn worker_paths_and_ports() {
         Value::Array(cases),
         json::loads_with_message(&oracle).unwrap()
     );
+}
+
+#[test]
+// agiw/fleet_router_client.py: def probe(self)
+fn worker_reset_after_accept_matches_python() {
+    python_version::require_python();
+    let directory = scratch("reset");
+    let mut excluded = RESERVED_PORTS.to_vec();
+    excluded.extend([38400, 38511]);
+    let attempts = 256;
+    let mut process = oracle_batch::child::Process::spawn(
+        Command::new(oracle_batch::python())
+            .args(["-I", "-B", "-c", include_str!("fleet_reset.pyfragment")])
+            .arg(
+                excluded
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            )
+            .arg((2 * attempts).to_string())
+            .env_clear()
+            .env("HOME", &directory.0)
+            .env("TMPDIR", &directory.0)
+            .current_dir(&directory.0),
+    );
+    let mut stdout = BufReader::new(process.child.0.stdout.take().expect("oracle stdout"));
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("fixture port");
+    assert!(line.ends_with('\n'));
+    let port = line.trim().parse::<u16>().expect("fixture port");
+    assert!(port > 0 && !excluded.contains(&port));
+    let path = directory.0.join("fixture");
+    std::fs::write(&path, [b'x'; 32]).expect("fixture");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    let worker = Value::object(vec![
+        ("token_file", Value::string("fixture")),
+        ("url", Value::string(format!("http://127.0.0.1:{port}"))),
+    ]);
+    let config = Value::object(vec![("workers", Value::object(vec![(NAMES[1], worker)]))]);
+    std::fs::write(
+        directory.0.join("workers.json"),
+        json::dumps(&config, json::DUMPS_COMPACT),
+    )
+    .expect("config");
+    let configs = vec!["workers.json".to_string(); attempts];
+    let mut python = python_server(&port.to_string());
+    python.current_dir(&directory.0);
+    let binary = checkout_bin::binary("agiw-orchestrator");
+    let mut rust = Command::new(binary.path());
+    rust.current_dir(&directory.0);
+    let expected = machines(python, &scratch("python").0, &configs);
+    let actual = machines(rust, &scratch("rust").0, &configs);
+    assert_eq!(actual, expected);
+    let row = Value::object(vec![
+        ("worker", Value::string(NAMES[1])),
+        ("reachable", Value::Bool(false)),
+        ("model_ready", Value::Bool(false)),
+        ("busy", Value::Bool(false)),
+    ]);
+    assert_eq!(actual, Value::Array(vec![row; attempts]));
+    line.clear();
+    stdout.read_line(&mut line).expect("done line");
+    assert_eq!(line, "done\n");
+    drop(process.child.0.stdin.take());
+    let mut extra = String::new();
+    stdout.read_to_string(&mut extra).expect("remaining stdout");
+    assert_eq!(extra, "");
+    process.check();
 }

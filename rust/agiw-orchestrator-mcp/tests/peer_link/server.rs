@@ -181,7 +181,7 @@ fn reject_malformed_or_unauthenticated_requests() {
             fields,
             Value::string(body),
         ]));
-        actual.push(response(&link.handle_request(&req)));
+        actual.push(response(&link.handle_request(&req).expect("response")));
     };
     for method in ["PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"] {
         add(LOCAL, method, "/control/peers", &[], "");
@@ -312,7 +312,7 @@ fn authenticated_control_and_replay() {
                 let mut req = req.clone();
                 if keep {
                     req.headers.push(("Connection".into(), "keep-alive".into()));
-                    return Ok((link.handle_request(&req), true));
+                    return Ok((link.handle_request(&req)?, true));
                 }
                 if mode == "origin" {
                     req.headers.push(("Origin".into(), "null".into()));
@@ -329,9 +329,9 @@ fn authenticated_control_and_replay() {
                     req.headers
                         .push(("Content-Length".into(), req.body.len().to_string()));
                 }
-                let answer = link.handle_request(&req);
+                let answer = link.handle_request(&req)?;
                 replies.push(response(&answer));
-                replies.push(response(&link.handle_request(&req)));
+                replies.push(response(&link.handle_request(&req)?));
                 Ok((answer, false))
             })
             .expect("control response");

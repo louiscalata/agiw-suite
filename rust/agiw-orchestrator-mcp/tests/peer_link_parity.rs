@@ -14,6 +14,7 @@ mod oracle_child;
 mod python_version;
 #[path = "peer_link/server.rs"]
 mod server;
+mod socket_resets;
 #[path = "peer_link/status.rs"]
 mod status;
 #[path = "peer_link/storage.rs"]

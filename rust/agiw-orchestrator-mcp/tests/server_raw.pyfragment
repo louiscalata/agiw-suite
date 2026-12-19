@@ -20,6 +20,9 @@ def handle_error(*args):
     errors.append([type(exc).__name__.upper(), str(exc)])
     m.MonitorServer.handle_error(server, *args)
 
+def failed_start(scope):
+    raise RuntimeError("can't start new thread")
+
 for line in sys.stdin:
     enabled, raw = json.loads(line)
     if server is None:
@@ -27,13 +30,15 @@ for line in sys.stdin:
             m.mac_online_code_controls_enabled = lambda: enabled
         server = m.MonitorServer(("127.0.0.1", 0), store, l2_open=True, control_capability="fixture")
         server.RequestHandlerClass = m.Handler
+        if enabled == "thread":
+            server.online_code_repair.request_fix = failed_start
     h = m.Handler.__new__(m.Handler)
     h.server = server
     h.rfile = io.BytesIO(bytes(raw))
     h.wfile = io.BytesIO()
     try:
         h.handle_one_request()
-    except ValueError as error:
+    except (RuntimeError if enabled == "thread" else ValueError) as error:
         result = [type(error).__name__.upper(), str(error), h.wfile.getvalue().decode("latin-1")]
         errors, writes, closed = [], [], []
         server.handle_error = handle_error

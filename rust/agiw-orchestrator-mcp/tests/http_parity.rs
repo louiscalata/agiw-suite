@@ -1,5 +1,9 @@
 mod fixture_dir;
+pub mod fuzz_support;
+#[path = "oracle_io/child.rs"]
+mod oracle_child;
 mod python_version;
+mod socket_resets;
 use agiw_orchestrator_mcp::local_callers::{endpoint, validate_output};
 use agiw_orchestrator_mcp::machine_links::RESERVED_PORTS;
 use agiw_orchestrator_mcp::process::{run_os, ChildGuard, Outcome};
@@ -125,14 +129,14 @@ fn listener(child: &ChildGuard, home: &Path, timeout: Duration) -> Option<Socket
 }
 
 // agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
-fn python_port(ready: std::process::ChildStderr) -> u16 {
+fn python_port(ready: std::process::ChildStderr, mut log: std::fs::File) -> u16 {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(ready);
         let mut line = String::new();
         let result = reader.read_line(&mut line).map(|_| line);
         drop(sender.send(result));
-        drop(std::io::copy(&mut reader, &mut std::io::sink()));
+        drop(std::io::copy(&mut reader, &mut log));
     });
     let reply = receiver
         .recv_timeout(Duration::from_secs(10))
@@ -153,6 +157,7 @@ fn start(python: bool, home: &Path) -> Server<'_> {
     std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     let mut attempted = Vec::new();
     for _ in 0..5 {
+        let log = std::fs::File::create(scratch.join("stderr")).expect("server log");
         let bootstrap = python.then_some(include_str!("http_bound.pyfragment"));
         let mut command = server_command(bootstrap, home, &token_file);
         command
@@ -167,11 +172,11 @@ fn start(python: bool, home: &Path) -> Server<'_> {
             .stderr(if python {
                 Stdio::piped()
             } else {
-                Stdio::null()
+                log.try_clone().expect("stderr").into()
             });
         let mut child = ChildGuard(command.spawn().expect("spawn server"));
         let bound =
-            python.then(|| python_port(child.0.stderr.take().expect("Python startup pipe")));
+            python.then(|| python_port(child.0.stderr.take().expect("Python startup pipe"), log));
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             assert_eq!(
@@ -443,4 +448,83 @@ fn rust_sigint_exit_matches_python() {
     }
     assert_eq!(codes[0], codes[1]);
     assert_eq!(codes[0], (Some(0), None));
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def process_request_thread(self, request, client_address)
+fn http_survives_resets_and_idle_connections() {
+    python_version::require_python();
+    let home = &FixtureDir::new("agiw-http-resets-").0;
+    let servers = [start(true, home), start(false, home)];
+    let pids = servers.each_ref().map(|server| server.child.0.id());
+    let probe = || {
+        let [expected, actual] = servers.each_ref().map(|server| {
+            let answer = exchange(server, b"GET /healthz HTTP/1.1\r\n\r\n");
+            assert_eq!(
+                agiw_posix_sys::peek_exit_code(&server.child.0).expect("alive"),
+                None
+            );
+            answer
+        });
+        assert_eq!(servers.each_ref().map(|server| server.child.0.id()), pids);
+        assert_eq!(expected.0, 200);
+        assert_eq!(expected.2, r#"{"ok":true}"#);
+        assert_eq!(actual, expected);
+    };
+    let ping = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let authorized = post(ping, &format!("Authorization: Bearer {TOKEN}\r\n"));
+    let unauthenticated = post(ping, "");
+    let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0xA61_0013, |s| s.parse().expect("seed"));
+    let cases = std::env::var("AGIW_FUZZ_CASES").map_or(4, |s| s.parse().expect("cases"));
+    let mut rng = fuzz_support::XorShift64Star::new(seed);
+    let fixed = [
+        b"".as_slice(),
+        b"POST /mc",
+        b"POST /mcp HTTP/1.1\r\nContent-Len",
+        &authorized[..authorized.len() - 1],
+        &unauthenticated,
+        &authorized,
+    ];
+    let partial = (0..cases).map(|_| &authorized[..1 + rng.below(authorized.len() - 1)]);
+    for payload in fixed.into_iter().chain(partial) {
+        for server in &servers {
+            socket_resets::reset(
+                home,
+                server.address.port(),
+                payload,
+                if payload.is_empty() { 50 } else { 1 },
+            );
+        }
+        probe();
+    }
+    let idle = servers
+        .each_ref()
+        .map(|server| socket_resets::idle(server.address.port(), 20));
+    std::thread::sleep(Duration::from_millis(1500));
+    probe();
+    drop(idle);
+    for name in ["python", "rust"] {
+        let log = std::fs::read_to_string(home.join(name).join("stderr")).expect("server log");
+        assert_eq!(
+            log.lines()
+                .filter(|line| *line == "'GET' '/healthz' '200'")
+                .count(),
+            fixed.len() + cases + 1,
+            "{name}: {log}"
+        );
+        assert!(
+            log.lines().any(|line| line == "'-' '-' '-'"),
+            "{name}: {log}"
+        );
+        assert!(
+            log.lines().all(|line| matches!(
+                line,
+                "'-' '-' '-'"
+                    | "'GET' '/healthz' '200'"
+                    | "'POST' '/mcp' '401'"
+                    | "'POST' '/mcp' '200'"
+            )),
+            "{name}: {log}"
+        );
+    }
 }

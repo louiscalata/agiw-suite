@@ -429,15 +429,18 @@ fn run_collector(
     collector: Collector,
     now: f64,
     config: Arc<Value>,
-) -> mpsc::Receiver<Outcome<Collection>> {
+) -> Outcome<mpsc::Receiver<Outcome<Collection>>> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name(format!("suite-lane-{index}"))
         .spawn(move || {
             let _ = tx.send(collector(now, &config));
         })
-        .expect("spawn collector");
-    rx
+        .map_err(|_| Exception {
+            class: "RuntimeError",
+            message: "can't start new thread".into(),
+        })?;
+    Ok(rx)
 }
 
 // suite_monitor.py: def collect_suite(now=None, config=None)
@@ -465,6 +468,7 @@ pub fn collect_suite_with(
             "INCOMPLETEREAD" => "IncompleteRead",
             "LINETOOLONG" => "LineTooLong",
             "OVERFLOWERROR" => "OverflowError",
+            "RUNTIMEERROR" => "RuntimeError",
             other => other,
         },
         message: e
@@ -477,7 +481,7 @@ pub fn collect_suite_with(
         .into_iter()
         .enumerate()
         .map(|(i, collector)| run_collector(i, collector, now, shared.clone()))
-        .collect();
+        .collect::<Outcome<_>>()?;
     let deadline = Instant::now() + timeout;
     let mut errors = Vec::new();
     let mut routes = Vec::new();

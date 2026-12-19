@@ -36,6 +36,25 @@ def transport(method, path, name, value, body, limit, keep, raw):
         trace.append(wire.sent.hex())
         conn.close()
 
+def failure(class_name, on_write):
+    import builtins
+    class FailedReader(io.BytesIO):
+        def readline(self, *args):
+            raise getattr(builtins, class_name)("fixture")
+
+    class FailedSocket(Wire):
+        def sendall(self, data):
+            if on_write:
+                raise getattr(builtins, class_name)("fixture")
+
+        def makefile(self, mode):
+            return FailedReader()
+
+    conn = p.http.client.HTTPConnection("127.0.0.1", 0)
+    conn.sock = FailedSocket(b"")
+    conn.auto_open = 0
+    return p._http("127.0.0.1", 0, "GET", "/", {}, None, 128, connection=conn)
+
 def fetch(mode, nonce, now, raw):
     def send(address, port, method, path, headers, body, limit):
         record(address, port, method, path, headers, body, limit, False)
@@ -96,7 +115,7 @@ for line in sys.stdin:
     trace = []
     command, *args = json.loads(line)
     try:
-        answer = ["ok", {"transport":transport, "fetch":fetch, "control":control}[command](*args)]
+        answer = ["ok", {"failure":failure, "transport":transport, "fetch":fetch, "control":control}[command](*args)]
     except Exception as error:
         answer = [type(error).__name__.upper(), str(error)]
     print(json.dumps([answer, trace]))
