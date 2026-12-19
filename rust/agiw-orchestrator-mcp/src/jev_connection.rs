@@ -147,15 +147,15 @@ fn helper_command(helper: Option<&Path>, command: &str, timeout: Duration) -> He
     let Some(path) = helper.filter(|path| path.is_absolute() && path.is_file()) else {
         return Ok(None);
     };
-    let Ok(child) = Command::new(path)
-        .arg(command)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    else {
+    let Ok(child) = agiw_posix_sys::subprocess::spawn_closed(
+        Command::new(path)
+            .arg(command)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    ) else {
         return Ok(None);
     };
     let mut guard = ChildGuard(child);

@@ -1,6 +1,8 @@
 #[cfg(not(unix))]
 compile_error!("agiw-posix-sys targets Unix (macOS) hosts");
 
+use std::os::unix::process::CommandExt;
+
 mod at;
 pub mod entropy;
 #[cfg(target_os = "macos")]
@@ -12,6 +14,7 @@ mod passwd;
 pub mod peer_feed;
 pub mod peer_socket;
 pub mod server;
+pub mod subprocess;
 pub use passwd::passwd_home;
 
 pub const SIGINT: i32 = 2;
@@ -594,28 +597,26 @@ fn mark_linux_descriptors(
     }
 }
 
-#[cfg(target_os = "macos")]
-// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+// CPython 3.13, Modules/_posixsubprocess.c: child_exec
 pub fn start_new_session(command: &mut std::process::Command) -> std::io::Result<()> {
-    use std::os::unix::process::CommandExt;
+    unsafe { command.pre_exec(create_session) };
+    close_fds(command)
+}
+
+#[cfg(target_os = "macos")]
+// CPython 3.13, Modules/_posixsubprocess.c: _close_open_fds
+fn close_fds(command: &mut std::process::Command) -> std::io::Result<()> {
     let directory = std::fs::File::open("/dev/fd")?;
-    unsafe {
-        command.pre_exec(move || {
-            create_session()?;
-            mark_descriptors_close_on_exec(&directory)
-        })
-    };
+    unsafe { command.pre_exec(move || mark_descriptors_close_on_exec(&directory)) };
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
-// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
-pub fn start_new_session(command: &mut std::process::Command) -> std::io::Result<()> {
-    use std::os::unix::process::CommandExt;
+// CPython 3.13, Modules/_posixsubprocess.c: _close_open_fds
+fn close_fds(command: &mut std::process::Command) -> std::io::Result<()> {
     let limit = open_descriptor_limit();
     unsafe {
         command.pre_exec(move || {
-            create_session()?;
             mark_linux_descriptors(
                 limit,
                 close_range_on_exec,

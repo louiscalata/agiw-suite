@@ -1,0 +1,14 @@
+import json
+import subprocess
+import sys
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+for line in sys.stdin:
+    argv, cwd, env = json.loads(line)
+    try:
+        result = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
+    except OSError as exc:
+        reply = [type(exc).__name__.upper(), str(exc), exc.errno]
+    else:
+        reply = [result.returncode, result.stdout, result.stderr]
+    print(json.dumps(reply), flush=True)
