@@ -143,7 +143,8 @@ impl Drop for Stream {
 
 // peer_feed.py: def _peer_names(directory)
 fn stream(directory: &File) -> io::Result<Stream> {
-    let handle = super::openat_read(directory, OsStr::new("."), true)?;
+    let mut handle = directory.try_clone()?;
+    std::io::Seek::rewind(&mut handle)?;
     let dir = unsafe { fdopendir(handle.as_raw_fd()) };
     if dir.is_null() {
         return Err(io::Error::last_os_error());
