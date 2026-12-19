@@ -81,7 +81,11 @@ pub fn resolve_free_pool_call(configured: Option<&str>) -> Option<String> {
 pub fn child_env(workdir: Option<&Path>, host: &[(String, String)]) -> Vec<(String, String)> {
     let get = |key: &str| host.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
     let mut env = vec![("PATH".to_string(), get("PATH").unwrap_or_default())];
-    for name in ["HOME", "CODEX_API_FREE_POOL_ENV", "OPENAI_FREE_POOL_API_KEY"] {
+    for name in [
+        "HOME",
+        "CODEX_API_FREE_POOL_ENV",
+        "OPENAI_FREE_POOL_API_KEY",
+    ] {
         if let Some(value) = get(name).filter(|v| !v.is_empty()) {
             env.push((name.to_string(), value));
         }
@@ -464,8 +468,14 @@ mod tests {
             ("PATH".to_string(), "/bin".to_string()),
             ("HOME".to_string(), "/Users/me".to_string()),
             ("OPENAI_API_KEY".to_string(), "sk-paid".to_string()),
-            ("CODEX_API_FREE_POOL_ENV".to_string(), "/tmp/free.env".to_string()),
-            ("OPENAI_FREE_POOL_API_KEY".to_string(), "sk-free".to_string()),
+            (
+                "CODEX_API_FREE_POOL_ENV".to_string(),
+                "/tmp/free.env".to_string(),
+            ),
+            (
+                "OPENAI_FREE_POOL_API_KEY".to_string(),
+                "sk-free".to_string(),
+            ),
             ("SECRET".to_string(), "x".to_string()),
         ];
         assert_eq!(
@@ -473,8 +483,14 @@ mod tests {
             vec![
                 ("PATH".to_string(), "/bin".to_string()),
                 ("HOME".to_string(), "/Users/me".to_string()),
-                ("CODEX_API_FREE_POOL_ENV".to_string(), "/tmp/free.env".to_string()),
-                ("OPENAI_FREE_POOL_API_KEY".to_string(), "sk-free".to_string())
+                (
+                    "CODEX_API_FREE_POOL_ENV".to_string(),
+                    "/tmp/free.env".to_string()
+                ),
+                (
+                    "OPENAI_FREE_POOL_API_KEY".to_string(),
+                    "sk-free".to_string()
+                )
             ]
         );
         let empty = vec![
