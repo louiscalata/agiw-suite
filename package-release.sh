@@ -13,7 +13,7 @@ if [[ "$(uname -s)" != Darwin ]]; then
     echo "A macOS host is required to build the release candidate." >&2
     exit 2
 fi
-for required_cmd in xcrun xcodebuild xcode-select codesign hdiutil plutil shasum git cmp lipo /usr/bin/python3; do
+for required_cmd in xcrun xcodebuild xcode-select codesign hdiutil plutil shasum git cmp lipo cargo rustc /usr/bin/python3; do
     if ! command -v "$required_cmd" >/dev/null 2>&1; then
         echo "Missing required command: $required_cmd" >&2
         exit 2
@@ -61,7 +61,16 @@ for legal_file in "${legal_files[@]}"; do
         exit 2
     fi
 done
-for resource in "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift package-release.sh freeze_build_inputs.py; do
+rust_inputs=(
+    rust/agiw-orchestrator-mcp/Cargo.toml
+    rust/agiw-orchestrator-mcp/Cargo.lock
+    rust/agiw-orchestrator-mcp/.cargo/config.toml
+    preview-pilot/fleet-workers.json
+)
+for src in "$project_dir"/rust/agiw-orchestrator-mcp/src/*.rs; do
+    rust_inputs+=("${src#"$project_dir"/}")
+done
+for resource in "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift package-release.sh freeze_build_inputs.py "${rust_inputs[@]}"; do
     if [[ ! -f "$project_dir/$resource" || -L "$project_dir/$resource" ]]; then
         echo "Missing or symlinked release input: $resource" >&2
         exit 2
@@ -81,7 +90,7 @@ cleanup() {
 }
 trap cleanup EXIT
 input_dir="$source_stage_dir/inputs"
-build_inputs=("${resources[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py vendor/nisi)
+build_inputs=("${resources[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py "${rust_inputs[@]}" vendor/nisi)
 # Retain the root and the helper itself before reading executable source.
 /usr/bin/python3 - "$project_dir" "$input_dir" "${build_inputs[@]}" <<'PYFREEZE'
 import os
@@ -124,6 +133,10 @@ xcode_version="$(xcodebuild -version)"
 sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
 swiftc_path="$(xcrun --find swiftc)"
 swiftc_version="$(xcrun swiftc --version 2>/dev/null | head -n 1)"
+cargo_path="$(command -v cargo)"
+cargo_version="$(cargo --version 2>/dev/null | head -n 1)"
+rustc_path="$(command -v rustc)"
+rustc_version="$(rustc --version 2>/dev/null | head -n 1)"
 
 output_dir="${MONITOR_RELEASE_OUTPUT_DIR:-$project_dir/dist}"
 if [[ -L "$output_dir" ]]; then
@@ -151,6 +164,18 @@ stage_dmg="$stage_dir/$release_name.dmg"
 mkdir -p "$stage_app/Contents/MacOS" "$stage_app/Contents/Resources/web" "$stage_app/Contents/Resources/Legal" "$mount_dir"
 /usr/bin/python3 "$input_dir/bundle_nisi.py" --destination "$stage_app/Contents/Resources/nisi"
 
+cargo_target_dir="$stage_dir/cargo-target"
+(
+    cd -- "$input_dir/rust/agiw-orchestrator-mcp"
+    CARGO_TARGET_DIR="$cargo_target_dir" \
+    MACOSX_DEPLOYMENT_TARGET=13.0 \
+    RUSTFLAGS="--remap-path-prefix=${input_dir}=/frozen --remap-path-prefix=${stage_dir}=/stage --remap-path-prefix=${HOME}=/home" \
+    cargo build --release --locked --offline --target aarch64-apple-darwin \
+        --manifest-path "$input_dir/rust/agiw-orchestrator-mcp/Cargo.toml" \
+        --bin agiw-orchestrator
+)
+cp "$cargo_target_dir/aarch64-apple-darwin/release/agiw-orchestrator" \
+    "$stage_app/Contents/MacOS/agiw-orchestrator"
 xcrun swiftc -O -warnings-as-errors -target "$arch-apple-macosx13.0" \
     -framework Cocoa -framework WebKit -framework Metal \
     "$input_dir/Monitor.swift" -o "$stage_app/Contents/MacOS/InferenceMonitor"
@@ -172,6 +197,7 @@ done
 plutil -lint "$stage_app/Contents/Info.plist"
 
 codesign --force --sign "$sign_identity" --options runtime --timestamp "$stage_app/Contents/MacOS/JevKeychain"
+codesign --force --sign "$sign_identity" --options runtime --timestamp "$stage_app/Contents/MacOS/agiw-orchestrator"
 codesign --force --sign "$sign_identity" --options runtime --timestamp "$stage_app"
 codesign --verify --deep --strict --verbose=2 "$stage_app"
 app_signature="$(codesign -dv --verbose=4 "$stage_app" 2>&1)"
@@ -186,6 +212,10 @@ if [[ "$(lipo -archs "$stage_app/Contents/MacOS/InferenceMonitor")" != "$arch" ]
 fi
 if [[ "$(lipo -archs "$stage_app/Contents/MacOS/JevKeychain")" != "$arch" ]]; then
     echo "Jev Keychain helper must be arm64." >&2
+    exit 1
+fi
+if [[ "$(lipo -archs "$stage_app/Contents/MacOS/agiw-orchestrator")" != "$arch" ]]; then
+    echo "Orchestrator MCP server must be arm64." >&2
     exit 1
 fi
 
@@ -206,6 +236,8 @@ The public CLI offers a fixed demo and a fixed local-model example; the owner's
 private Nisi/Jev router is a separately installed integration. Model serving,
 Windows workers and SharedChami recovery also require configured components.
 No models, Node interpreter or Python interpreter are bundled in this DMG.
+The app includes its orchestrator MCP server at Contents/MacOS/agiw-orchestrator.
+That binary is signed with the app and is not a separate download.
 The optional Jev connector uses TypeSafe's hosted API. Configure your own API key
 in AGIW's native Components screen; it is stored in this Mac's login Keychain.
 Saving the key makes no network request. An explicit Check Jev connection sends
@@ -240,6 +272,10 @@ mounted_app="$mount_dir/Inference Monitor.app"
 codesign --verify --deep --strict --verbose=2 "$mounted_app"
 if [[ "$(lipo -archs "$mounted_app/Contents/MacOS/InferenceMonitor")" != "$arch" ]]; then
     echo "Mounted app architecture does not match the release label." >&2
+    exit 1
+fi
+if ! cmp -s "$stage_app/Contents/MacOS/agiw-orchestrator" "$mounted_app/Contents/MacOS/agiw-orchestrator"; then
+    echo "Mounted orchestrator differs from the staged binary." >&2
     exit 1
 fi
 if ! cmp -s "$input_dir/Info.plist" "$mounted_app/Contents/Info.plist"; then
@@ -281,11 +317,15 @@ if [[ "$(git -C "$project_dir" rev-parse HEAD)" != "$source_commit" ]] ||
    [[ "$(xcodebuild -version)" != "$xcode_version" ]] ||
    [[ "$(xcrun --sdk macosx --show-sdk-version)" != "$sdk_version" ]] ||
    [[ "$(xcrun --find swiftc)" != "$swiftc_path" ]] ||
-   [[ "$(xcrun swiftc --version 2>/dev/null | head -n 1)" != "$swiftc_version" ]]; then
+   [[ "$(xcrun swiftc --version 2>/dev/null | head -n 1)" != "$swiftc_version" ]] ||
+   [[ "$(command -v cargo)" != "$cargo_path" ]] ||
+   [[ "$(cargo --version 2>/dev/null | head -n 1)" != "$cargo_version" ]] ||
+   [[ "$(command -v rustc)" != "$rustc_path" ]] ||
+   [[ "$(rustc --version 2>/dev/null | head -n 1)" != "$rustc_version" ]]; then
     echo "Source revision, release script, or selected toolchain changed during the build." >&2
     exit 1
 fi
-for resource in "${resources[@]}" "${nisi_inputs[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py; do
+for resource in "${resources[@]}" "${nisi_inputs[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py "${rust_inputs[@]}"; do
     if ! cmp -s "$rechecked_dir/$resource" "$input_dir/$resource"; then
         echo "Release input changed during the build: $resource" >&2
         exit 1
@@ -298,13 +338,14 @@ fi
 
 dmg_sha256="$(shasum -a 256 "$stage_dmg" | awk '{print $1}')"
 install_sha256="$(shasum -a 256 "$stage_dir/INSTALL.txt" | awk '{print $1}')"
-/usr/bin/python3 - "$stage_dir/manifest.json" "$input_dir" "$source_commit" "$source_dirty" "$script_sha256" "$version" "$build" "$bundle_id" "$arch" "$xcode_version" "$sdk_version" "$swiftc_version" "$dmg_sha256" "$install_sha256" "${resources[@]}" "${nisi_inputs[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py <<'PY'
+mcp_sha256="$(shasum -a 256 "$stage_app/Contents/MacOS/agiw-orchestrator" | awk '{print $1}')"
+/usr/bin/python3 - "$stage_dir/manifest.json" "$input_dir" "$source_commit" "$source_dirty" "$script_sha256" "$version" "$build" "$bundle_id" "$arch" "$xcode_version" "$sdk_version" "$swiftc_version" "$cargo_version" "$rustc_version" "$mcp_sha256" "$dmg_sha256" "$install_sha256" "${resources[@]}" "${nisi_inputs[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py "${rust_inputs[@]}" <<'PY'
 import hashlib
 import json
 import sys
 from pathlib import Path
 
-out, frozen, commit, dirty, script_hash, version, build, bundle_id, arch, xcode_version, sdk_version, swiftc_version, dmg_hash, install_hash, *inputs = sys.argv[1:]
+out, frozen, commit, dirty, script_hash, version, build, bundle_id, arch, xcode_version, sdk_version, swiftc_version, cargo_version, rustc_version, mcp_sha256, dmg_hash, install_hash, *inputs = sys.argv[1:]
 frozen = Path(frozen)
 # The manifest records exact relative inputs. The caller passes source files by
 # name so no owner's absolute path is written into the distributable metadata.
@@ -320,6 +361,12 @@ record = {
     'xcodeVersion': xcode_version,
     'macosSdkVersion': sdk_version,
     'swiftcVersion': swiftc_version,
+    'cargoVersion': cargo_version,
+    'rustcVersion': rustc_version,
+    'mcpServer': {
+        'path': 'Inference Monitor.app/Contents/MacOS/agiw-orchestrator',
+        'sha256': mcp_sha256,
+    },
     'dmgSha256BeforeNotarization': dmg_hash,
     'candidateStatus': 'signed_unnotarized',
     'installationNoteSha256': install_hash,

@@ -81,10 +81,22 @@ elif name == 'codesign' and os.environ.get('ARCH_TEST_RESOURCES'):
     with open(os.environ['ARCH_TEST_CALLS'], 'a') as stream:
         stream.write(json.dumps(['staged-resources', staged]) + '\\n')
     sys.exit(98)
+elif name == 'cargo' and args == ['--version']:
+    print('cargo 1.85.0')
+elif name == 'rustc' and args == ['--version']:
+    print('rustc 1.85.0')
+elif name == 'cargo' and args[:1] == ['build']:
+    target_dir = os.environ.get('CARGO_TARGET_DIR')
+    if not target_dir or '--target' not in args:
+        sys.exit(98)
+    target = args[args.index('--target') + 1]
+    binary = pathlib.Path(target_dir) / target / 'release' / 'agiw-orchestrator'
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_bytes(b'fixture only')
 else:
     sys.exit(98)
 """.format(python=sys.executable)
-            for name in ("uname", "security", "xcrun", "xcodebuild", "xcode-select", "codesign", "hdiutil", "lipo"):
+            for name in ("uname", "security", "xcrun", "xcodebuild", "xcode-select", "codesign", "hdiutil", "lipo", "cargo", "rustc"):
                 tool = tool_dir / name
                 tool.write_text(shim)
                 tool.chmod(0o700)
@@ -136,6 +148,13 @@ else:
         self.assertEqual(result.returncode, 97, result.stderr)
         compile_call = next(call for call in calls if call[:3] == ["xcrun", "swiftc", "-O"])
         self.assertEqual(compile_call[compile_call.index("-target") + 1], "arm64-apple-macosx13.0")
+        cargo_call = next(call for call in calls if call[:2] == ["cargo", "build"])
+        self.assertIn("--locked", cargo_call)
+        self.assertIn("--offline", cargo_call)
+        self.assertEqual(cargo_call[cargo_call.index("--target") + 1], "aarch64-apple-darwin")
+        self.assertEqual(cargo_call[cargo_call.index("--bin") + 1], "agiw-orchestrator")
+        manifest = cargo_call[cargo_call.index("--manifest-path") + 1]
+        self.assertTrue(manifest.endswith("/inputs/rust/agiw-orchestrator-mcp/Cargo.toml"), manifest)
 
     def test_installer_rejects_wrong_or_universal_executable_before_signing(self):
         for architecture in ("x86_64", "arm64 x86_64"):
@@ -152,6 +171,13 @@ else:
                 compile_call = next(call for call in calls if call[:3] == ["xcrun", "swiftc", "-O"])
                 self.assertEqual(compile_call[compile_call.index("-target") + 1], "arm64-apple-macosx13.0")
                 self.assertFalse(any(call[:2] == ["uname", "-m"] for call in calls), calls)
+                cargo_call = next(call for call in calls if call[:2] == ["cargo", "build"])
+                self.assertIn("--locked", cargo_call)
+                self.assertIn("--offline", cargo_call)
+                self.assertEqual(cargo_call[cargo_call.index("--target") + 1], "aarch64-apple-darwin")
+                self.assertEqual(cargo_call[cargo_call.index("--bin") + 1], "agiw-orchestrator")
+                manifest = cargo_call[cargo_call.index("--manifest-path") + 1]
+                self.assertTrue(manifest.endswith("/inputs/rust/agiw-orchestrator-mcp/Cargo.toml"), manifest)
 
     def test_installer_and_packager_stage_three_machine_core_and_status_cli(self):
         for script in ("build.sh", "package-release.sh"):
@@ -198,13 +224,19 @@ else:
                     identities=listing,
                     team="TEAM000001",
                     explicit_identity=explicit,
-                    expected_sign_calls=5,
+                    expected_sign_calls=7,
                 )
                 self.assertEqual(result.returncode, 99, result.stderr)
                 signs = [call for call in calls if call[0] == "codesign" and "--sign" in call]
-                self.assertEqual([call[call.index("--sign") + 1] for call in signs], [chosen, chosen])
+                self.assertEqual(
+                    [call[call.index("--sign") + 1] for call in signs], [chosen, chosen, chosen]
+                )
                 self.assertEqual(signs[0][signs[0].index("--identifier") + 1], "JevKeychain")
                 self.assertTrue(signs[0][-1].endswith("/Contents/MacOS/JevKeychain"))
+                self.assertEqual(signs[1][signs[1].index("--identifier") + 1], "agiw-orchestrator")
+                self.assertTrue(signs[1][-1].endswith("/Contents/MacOS/agiw-orchestrator"))
+                self.assertIn("--timestamp=none", signs[1])
+                self.assertTrue(signs[2][-1].endswith(".app"))
                 self.assertTrue(all("-" != call[call.index("--sign") + 1] for call in signs))
                 self.assertEqual(any(call[0] == "security" for call in calls), explicit is None)
                 self.assertIn("Team ID TEAM000001", result.stdout)
@@ -213,7 +245,7 @@ else:
         for team in ("not set", "short"):
             with self.subTest(team=team):
                 result, calls = self.run_script(
-                    "build.sh", compiled_architecture="arm64", team=team, expected_sign_calls=3
+                    "build.sh", compiled_architecture="arm64", team=team, expected_sign_calls=4
                 )
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("no Apple Team ID", result.stderr)
