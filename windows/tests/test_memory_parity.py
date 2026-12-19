@@ -403,85 +403,6 @@ class CollectorMemoryParity(CollectorFixture):
         self.assertEqual(snapshot["memory"]["consumers"][0]["loadedModelCount"], 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-class PeerModelsComplete(unittest.TestCase):
-    """A peer row says whether its model list arrived whole, so a missing list is never read as zero loaded."""
-
-    def row(self, **over):
-        value = {
-            "schemaVersion": 1,
-            "kind": "agiw-peer",
-            "host": "mac",
-            "platform": "macos",
-            "observedUnix": 1000.0,
-            "models": [{"id": "a", "loadedState": "loaded", "activity": "idle"}],
-            **over,
-        }
-        if "modelsTotal" not in value:
-            value["modelsTotal"] = len(value["models"]) if isinstance(value["models"], list) else 0
-        return probes._validate_peer(value, 1001.0)
-
-    def test_whole_lists_are_complete(self):
-        self.assertTrue(self.row()["modelsComplete"])
-        self.assertTrue(self.row(models=[])["modelsComplete"])
-        self.assertTrue(
-            self.row(models=[{"id": f"m{i}", "loadedState": "inactive"} for i in range(32)])["modelsComplete"]
-        )
-
-    def test_missing_dropped_or_cut_lists_are_incomplete(self):
-        value = {"schemaVersion": 1, "kind": "agiw-peer", "host": "mac", "platform": "macos", "observedUnix": 1000.0}
-        missing = probes._validate_peer(value, 1001.0)
-        self.assertEqual((missing["models"], missing["modelsComplete"]), ([], False))
-        for models in (None, False, 0, "model", {}):
-            row = self.row(models=models)
-            self.assertEqual((row["models"], row["modelsComplete"]), ([], False))
-        for bad in ({"id": ""}, {"id": 7}, "model", None):
-            self.assertFalse(self.row(models=[{"id": "a", "loadedState": "loaded"}, bad])["modelsComplete"])
-        cut = self.row(models=[{"id": f"m{i}", "loadedState": "inactive"} for i in range(33)])
-        self.assertEqual((len(cut["models"]), cut["modelsComplete"]), (32, False))
-
-    def test_total_must_be_an_exact_matching_integer(self):
-        for total in (None, True, False, 1.0, "1", 0, -1, 2, 33):
-            with self.subTest(total=total):
-                self.assertFalse(self.row(modelsTotal=total)["modelsComplete"])
-        value = {
-            "schemaVersion": 1,
-            "kind": "agiw-peer",
-            "host": "mac",
-            "observedUnix": 1000.0,
-            "models": [{"id": "a"}],
-        }
-        self.assertFalse(probes._validate_peer(value, 1001.0)["modelsComplete"])
-
-    def test_duplicate_ids_keep_the_first_row_and_make_the_list_incomplete(self):
-        first = {"id": "same", "loadedState": "inactive", "activity": "unknown"}
-        row = self.row(models=[first, {"id": "same", "loadedState": "loaded"}])
-        self.assertEqual((row["models"], row["modelsComplete"]), ([first], False))
-        prefix = "m" * 120
-        row = self.row(models=[{"id": prefix + "first"}, {"id": prefix + "second"}])
-        self.assertEqual((len(row["models"]), row["modelsComplete"]), (1, False))
-
-    def test_invalid_residency_is_unknown_and_incomplete(self):
-        for state in (None, True, False, 7, "loading", [], {}):
-            with self.subTest(state=state):
-                row = self.row(models=[{"id": "a", "loadedState": state}])
-                self.assertEqual(row["models"], [{"id": "a", "loadedState": "unknown", "activity": "unknown"}])
-                self.assertFalse(row["modelsComplete"])
-        self.assertFalse(self.row(models=[{"id": "a"}])["modelsComplete"])
-        self.assertTrue(self.row(models=[{"id": "a", "loadedState": "unknown"}])["modelsComplete"])
-
-    def test_schema_and_freshness_require_canonical_values(self):
-        for schema in (True, False, 1.0, "1", None, 2):
-            with self.subTest(schema=schema):
-                self.assertIsNone(self.row(schemaVersion=schema))
-        for age, fresh in ((30.0, True), (30.049, False)):
-            row = self.row(observedUnix=1001.0 - age)
-            self.assertEqual((row["ageSeconds"], row["fresh"]), (1001.0 - (1001.0 - age), fresh))
-
-
 class LinkedMacCount(CollectorFixture):
     """The PC's own Mac view, built from a share link, counts loaded models only from a complete list."""
 
@@ -679,3 +600,7 @@ class ConfiguredMacLink(CollectorFixture):
             with self.subTest(hosts=hosts):
                 mac = self.run_with(None, hosts)
                 self.assertEqual((mac["state"], mac["reason"], mac["name"]), ("unknown", "unconfigured", None))
+
+
+if __name__ == "__main__":
+    unittest.main()

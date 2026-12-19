@@ -338,7 +338,7 @@ def pc_status(snapshot: dict[str, Any]) -> dict[str, Any]:
     mac_peer = snapshot.get("macPeer")
     mac_peer = mac_peer if isinstance(mac_peer, dict) else {}
     if mac_peer.get("state") != "linked":
-        # 0.2.0 has no LAN probe: the Mac is known only from its own fresh presence on the share.
+        # The Mac is known only from its own fresh presence on the share. This PC does not probe it over the LAN.
         limitations.append(
             "no Mac configured in hosts.json; Mac reports not attributed"
             if mac_peer.get("reason") == "unconfigured"

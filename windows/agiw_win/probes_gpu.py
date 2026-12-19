@@ -389,7 +389,7 @@ def hands_off(
     notification_state: Any,
     gpu_complete: bool = True,
 ) -> dict[str, Any]:
-    """The hands-off flag (critic correction 3: ``handsOff``, never ``gaming``).
+    """The hands-off flag (``handsOff``, never ``gaming``).
 
     active True: a GPU is above 40 % or a game/app/presentation suppresses notifications. active False: every GPU has a live
     reading at or below 40 % and the session reports no full-screen app. Anything unread makes it None (unknown);

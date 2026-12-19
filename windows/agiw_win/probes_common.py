@@ -209,7 +209,3 @@ def source_current(source: Any) -> bool:
     return (
         _number(age, 0, 30) is not None and source.get("complete") is not False and source.get("truncated") is not True
     )
-
-
-def python_info() -> str:
-    return f"Python {sys.version.split()[0]}"

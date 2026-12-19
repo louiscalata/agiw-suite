@@ -683,12 +683,12 @@ class EndToEnd(unittest.TestCase):
         again = self.collector.collect()
         self.assertEqual([p["host"] for p in again["peers"]], ["otherpc"])
         self.assertTrue(again["peers"][0]["fresh"])
-        # The share link is the only way the Mac node connects (0.2.0 has no LAN probe).
+        # The share link is the only way the Mac node connects. This PC does not probe the Mac over the LAN.
         self.assertEqual(again["macPeer"]["state"], "linked")
         self.assertEqual(again["macPeer"]["loadedCount"], 2)
 
     def test_a_stalled_poller_is_stale_not_live(self):
-        # Codex finding 4: an old idle result must not keep the lane looking live.
+        # An old idle result must not keep the lane looking live.
         self.collector.collect()
         poller = next(p for k, p in self.collector._pollers.items() if k[0] == "deep")
         poller.stop()
@@ -701,10 +701,9 @@ class EndToEnd(unittest.TestCase):
         self.assertFalse(activity_is_known(data["models"], {s["id"]: s["state"] for s in data["sources"]}))
 
     def test_lane_expiry_uses_unrounded_poll_time(self):
-        # Slot activity AND capacity expire after 5 s. The 11.8 s inclusive
+        # Slot activity and capacity expire after 5 s. The 11.8 s inclusive
         # inventory deadline preserves health/residency, never current slots.
-        # Pass 9 cleared expired published slots; retaining total=2 here was a
-        # stale expectation. The recorded total belongs only in lastObservation.
+        # The recorded total belongs only in lastObservation.
         observed = 1000.0
         self.collector.clock = lambda: observed
         self.fast_state["busy"] = True
@@ -775,7 +774,7 @@ class EndToEnd(unittest.TestCase):
                 self.assertTrue(all(m["loaded"] is None for m in snap["models"]))
 
     def test_one_broken_probe_does_not_lose_the_sample(self):
-        # Codex finding 1 (general): a crashing probe becomes an error source.
+        # A crashing probe becomes an error source.
         def broken():
             raise RuntimeError("boom")
 
@@ -785,14 +784,14 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue(any(s["id"] == "mem-guard" and s["state"] == "error" for s in data["sources"]))
 
     def test_port_in_use_fails_clearly(self):
-        # Codex finding 2: never move to another port.
+        # A taken port stays taken. The observer does not move to another port.
         from agiw_win.server import PortUnavailable, bind
 
         with self.assertRaises(PortUnavailable):
             bind(SnapshotStore(), self.server.web_root, self.port, retry_seconds=0.2)
 
     def test_slow_client_is_cut_off(self):
-        # Codex finding 3: a client that never finishes its request is closed by the deadline.
+        # A client that never finishes its request is closed by the deadline.
         import socket as s_
 
         conn = s_.create_connection(("127.0.0.1", self.port), timeout=6)
