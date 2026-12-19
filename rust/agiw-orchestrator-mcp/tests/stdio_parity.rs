@@ -798,3 +798,100 @@ fn unstartable_gh_returns_codes() {
         assert_eq!(answers[0], answers[1], "{code}");
     }
 }
+
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
+fn run_with_locale(
+    mut command: Command,
+    root: &Path,
+    input: &[u8],
+    extra: Option<(&str, &str)>,
+) -> (bool, Vec<u8>) {
+    if !command.get_args().any(|arg| arg == "--free-pool-call") {
+        command.arg("--free-pool-call").arg(root.join("absent.py"));
+    }
+    command
+        .args([
+            "--stdio",
+            "--no-auth",
+            "--root",
+            root.to_str().expect("UTF-8"),
+            "--repo",
+            "o/r",
+        ])
+        .arg("--gh")
+        .arg(root.join("absent-gh"))
+        .env_clear()
+        .env("PATH", oracle_batch::python().parent().unwrap())
+        .env("HOME", root)
+        .env("TMPDIR", root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some((key, value)) = extra {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().expect("spawn");
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        let _ = stdin.write_all(input);
+    }
+    let output = child.wait_with_output().expect("wait");
+    (output.status.success(), output.stdout)
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
+fn undecodable_stdin_bytes_match_python() {
+    python_version::require_python();
+    let mut input = Vec::new();
+    input.extend_from_slice(br#"{"jsonrpc":"2.0","id":""#);
+    input.push(0xff);
+    input.extend_from_slice(br#"","method":"ping"}"#);
+    input.push(b'\n');
+    input.extend_from_slice(br#"{"jsonrpc":"2.0","id":""#);
+    input.extend_from_slice(&[0xe2, 0x82]);
+    input.extend_from_slice(br#"","method":"ping"}"#);
+    input.push(b'\n');
+    input.extend_from_slice(br#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#);
+    input.push(b'\n');
+    let cases: [Option<(&str, &str)>; 5] = [
+        None,
+        Some(("LC_ALL", "C")),
+        Some(("LC_ALL", "POSIX")),
+        Some(("LC_CTYPE", "UTF-8")),
+        Some(("LANG", "C.UTF-8")),
+    ];
+    for extra in cases {
+        let python_root = scratch("undec-py");
+        let rust_root = scratch("undec-rs");
+        let python = run_with_locale(python_server(), &python_root, &input, extra);
+        let rust = run_with_locale(rust_server(), &rust_root, &input, extra);
+        assert_eq!(python, rust);
+        assert!(python.0);
+        assert_eq!(
+            python
+                .1
+                .split(|&byte| byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .count(),
+            3
+        );
+        std::fs::remove_dir_all(python_root).expect("cleanup");
+        std::fs::remove_dir_all(rust_root).expect("cleanup");
+    }
+    let strict: [Option<(&str, &str)>; 2] = [
+        Some(("LANG", "en_US.UTF-8")),
+        Some(("LC_ALL", "en_US.UTF-8")),
+    ];
+    for extra in strict {
+        let python_root = scratch("strict-py");
+        let rust_root = scratch("strict-rs");
+        let python = run_with_locale(python_server(), &python_root, &input, extra);
+        let rust = run_with_locale(rust_server(), &rust_root, &input, extra);
+        assert!(!python.0);
+        assert!(!rust.0);
+        assert_eq!(python.1, rust.1);
+        std::fs::remove_dir_all(python_root).expect("cleanup");
+        std::fs::remove_dir_all(rust_root).expect("cleanup");
+    }
+}

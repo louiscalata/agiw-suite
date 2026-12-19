@@ -4,7 +4,10 @@ use crate::orchestrator::Orchestrator;
 use std::io::{BufRead, Write};
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _safe_json_loads(text: str) -> Any | None
-fn reply_to_line(orchestrator: &Orchestrator, line: &str) -> Option<json::Value> {
+fn reply_to_line(
+    orchestrator: &Orchestrator,
+    line: &(impl json::text::Text + ?Sized),
+) -> Option<json::Value> {
     match json::loads(line, json::LOADS) {
         Parsed::Value(json::Value::Null) | Parsed::Invalid => {
             Some(error(json::Value::Null, -32700, "Parse error"))
@@ -18,6 +21,18 @@ fn reply_to_line(orchestrator: &Orchestrator, line: &str) -> Option<json::Value>
     }
 }
 
+// CPython 3.13, Python/initconfig.c: config_init_stdio_encoding
+fn stdin_surrogateescape() -> bool {
+    let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()));
+    match locale.as_deref() {
+        None | Some("C") | Some("POSIX") | Some("C.UTF-8") | Some("C.utf8") | Some("UTF-8") => true,
+        // Unknown locale name is a documented gap: treated as strict.
+        _ => false,
+    }
+}
+
 // agiw-suite, agiw/orchestrator_mcp.py: def run_stdio(orchestrator: Orchestrator, input_stream: TextIO, output_stream: TextIO) -> None
 pub fn run_stdio(orchestrator: &Orchestrator, mut input: impl BufRead, mut output: impl Write) {
     let mut buffer = Vec::new();
@@ -26,8 +41,18 @@ pub fn run_stdio(orchestrator: &Orchestrator, mut input: impl BufRead, mut outpu
         if input.read_until(b'\n', &mut buffer).expect("read stdin") == 0 {
             return;
         }
-        let line = std::str::from_utf8(&buffer).expect("stdin is UTF-8");
-        if let Some(response) = reply_to_line(orchestrator, line) {
+        let response = if let Ok(line) = std::str::from_utf8(&buffer) {
+            reply_to_line(orchestrator, line)
+        } else if stdin_surrogateescape() {
+            let line = crate::python_str::fsdecode(
+                <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&buffer),
+            );
+            reply_to_line(orchestrator, &line)
+        } else {
+            let line = std::str::from_utf8(&buffer).expect("stdin is UTF-8");
+            reply_to_line(orchestrator, line)
+        };
+        if let Some(response) = response {
             output
                 .write_all((json::dumps(&response, json::DUMPS_COMPACT) + "\n").as_bytes())
                 .expect("write stdout");
