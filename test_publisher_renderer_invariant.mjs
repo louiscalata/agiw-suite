@@ -5,16 +5,16 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { harness, fleetTileExpectations } from './test_support/monitor-harness.mjs';
 import * as layout from './web/map-layout.mjs';
-import { checkFix11, checkUnknownActivity, hasFreshRunInventory } from './test_support/fix11_assertions.mjs';
-import { checkFix1 } from './test_support/fix1_assertions.mjs';
+import { checkTwoSided, checkUnknownActivity, hasFreshRunInventory } from './test_support/two_sided_assertions.mjs';
+import { checkIntegrated } from './test_support/integrated_assertions.mjs';
 
 const now = 1_800_000_000;
 let rendererNow = now;
 class ClockDate extends Date { static now() { return rendererNow * 1000; } }
 
-test('fix9 generative invariant: Python publishers -> JSON -> actual web renderer, two-sided exact/degraded/frozen properties and every single/pair degradation',
+test('publisher-renderer generative invariant: Python publishers -> JSON -> actual web renderer, two-sided exact/degraded/frozen properties and every single/pair degradation',
   {skip: process.platform === 'win32' ? 'Requires POSIX fcntl through the Mac telemetry publisher' : false}, () => {
-  const child = spawnSync('python3', ['-B', 'test_support/fix9_cases.py'], {
+  const child = spawnSync('python3', ['-B', 'test_support/degradation_cases.py'], {
     cwd: fileURLToPath(new URL('.', import.meta.url)), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   assert.equal(child.status, 0, child.stderr);
   const cases = child.stdout.trim().split('\n').map(line => JSON.parse(line));
@@ -22,7 +22,7 @@ test('fix9 generative invariant: Python publishers -> JSON -> actual web rendere
   for (const packet of cases) {
     const { host, changes, snapshot, status } = packet;
     const bad = new Set(changes.map(([sid]) => sid));
-    const scenario = snapshot.fixtureScenario, dimension = scenario?.dimension || 'fix9';
+    const scenario = snapshot.fixtureScenario, dimension = scenario?.dimension || 'single-and-pair';
     dimensions[dimension] ??= { cases: 0, failedCases: 0, violations: 0 };
     const exactIntegration = dimension==='hands-off-signals' ? scenario.expected.active!==null
       : ['route-inspector-clock','lan-observation-clock'].includes(dimension) ? scenario.expected.current
@@ -41,8 +41,8 @@ test('fix9 generative invariant: Python publishers -> JSON -> actual web rendere
       const exactActivity = hasFreshRunInventory(snapshot, rendererNow);
       if (!exactActivity) checkUnknownActivity({$, check});
       if (dimension === 'healthy-exact') { check(exactActivity, 'healthy inventory must be fresh', snapshot.activity); exactHealthy[host] += Number(exactActivity); }
-      if(['hands-off-signals','route-inspector-clock','activity-ui-cap','history-helper-read','lan-observation-clock'].includes(dimension))checkFix1({packet,api,$,input,check});
-      if (['healthy-exact','route-semantics','journal-semantics','frozen-capture','source-boundary','history-read','fast-overlay','journal-read'].includes(dimension)) checkFix11({packet, api, $, input, check});
+      if(['hands-off-signals','route-inspector-clock','activity-ui-cap','history-helper-read','lan-observation-clock'].includes(dimension))checkIntegrated({packet,api,$,input,check});
+      if (['healthy-exact','route-semantics','journal-semantics','frozen-capture','source-boundary','history-read','fast-overlay','journal-read'].includes(dimension)) checkTwoSided({packet, api, $, input, check});
       if (dimension === 'route-clock') {
         const expected = scenario.expected, tiles = $('activityTiles').textContent;
         const routeTile = tiles.match(/Routes(.*)$/)?.[1] ?? '';
@@ -157,9 +157,9 @@ test('fix9 generative invariant: Python publishers -> JSON -> actual web rendere
   const examples = [...new Map(failures.map(f => [`${f.host}:${f.changes.map(c=>c[0]).join('+')}:${f.field}`, f])).values()];
   assert.equal(exactHealthy.mac, 14); assert.equal(exactHealthy.windows, 14);
   const report = { exactHealthy, cases: cases.length, counts, dimensions, properties, violations: failures.length, failures };
-  if (process.env.FIX10_REPORT) writeFileSync(process.env.FIX10_REPORT, JSON.stringify(report, null, 2) + '\n');
+  if (process.env.RENDERER_INVARIANT_REPORT) writeFileSync(process.env.RENDERER_INVARIANT_REPORT, JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify({ ...report, failures: undefined, examples: examples.slice(0, 30) }));
-  assert.equal(dimensions.fix9.cases, 16881); // original coverage is retained verbatim
+  assert.equal(dimensions['single-and-pair'].cases, 16881); // original coverage is retained verbatim
   assert.equal(dimensions['route-clock'].cases, 1568);
   assert.equal(dimensions['route-cap'].cases, 216);
   assert.equal(dimensions['lane-window'].cases, 120);

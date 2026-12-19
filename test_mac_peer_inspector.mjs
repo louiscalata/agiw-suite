@@ -351,7 +351,7 @@ test('failure detail is bounded literal DOM text and malformed detail cannot inj
   }
 });
 
-test('Sol7: stale complete-empty peer list is explicitly historical in both inspectors', () => {
+test('stale complete-empty peer list is explicitly historical in both inspectors', () => {
   for (const kind of ['mac-peer', 'mac-model']) {
     const peer = {host: 'test-mac', fresh: false, ageSeconds: 45, platform: 'macos',
       source: 'agiw-peers', loadedListComplete: true, models: []};

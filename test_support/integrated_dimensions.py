@@ -4,8 +4,8 @@ import itertools
 from pathlib import Path
 
 from agiw_win import collect, probes
-from fix10_dimensions import scenario
-from fix11_dimensions import replace_source, route_projection
+from renderer_bound_dimensions import scenario
+from two_sided_oracles import replace_source, route_projection
 
 import activity
 

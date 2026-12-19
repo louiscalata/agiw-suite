@@ -1,4 +1,4 @@
-"""A3 review regressions: unknown evidence must survive machine and public projections."""
+"""Unknown evidence must survive machine and public projections."""
 
 import json
 import sys

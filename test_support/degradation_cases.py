@@ -266,10 +266,10 @@ def main():
     busy_bases = {host: healthy(host, active=True) for host in ("mac", "windows")}
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
-        from fix1_dimensions import dimensions as integrated
-        from fix9_raw import raw_cases
-        from fix10_dimensions import dimensions
-        from fix11_dimensions import dimensions as two_sided
+        from integrated_dimensions import dimensions as integrated
+        from raw_transport_cases import raw_cases
+        from renderer_bound_dimensions import dimensions
+        from two_sided_oracles import dimensions as two_sided
 
         for data, changes, inputs in itertools.chain(
             source_cases(bases),

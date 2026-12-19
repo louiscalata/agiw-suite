@@ -1,4 +1,4 @@
-"""Third-round service regressions: fake runners and temporary homes only."""
+"""Service rollback and status checks: fake runners and temporary homes only."""
 
 import plistlib
 import subprocess
@@ -16,10 +16,10 @@ TASK = "\\AGIW\\PeerLink-" + SID
 NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
 
 
-class ServiceFix3(unittest.TestCase):
+class ServiceRollbackAndStatus(unittest.TestCase):
     def setUp(self):
         forbid_real_commands(self)
-        self.home = temp_dir(self, "agiw-service-fix3-")
+        self.home = temp_dir(self, "agiw-service-rollback-")
 
     def manager(self, kind, runner=None, **kwargs):
         return ServiceManager(

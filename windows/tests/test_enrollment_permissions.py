@@ -1,4 +1,4 @@
-"""Fix pass 7: enrollment trust, process sampling and incomplete collector evidence."""
+"""Enrollment trust, process sampling and incomplete collector evidence."""
 
 import json
 import shutil

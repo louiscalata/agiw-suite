@@ -308,7 +308,7 @@ cancel an operation.
 
 ```sh
 python3 -B -m unittest test_eci_tuning test_package_resources test_server.TransportTest
-node --test test_eci_tuning_ui.mjs test_inference_fix_ui.mjs test_tab_consistency.mjs
+node --test test_eci_tuning_ui.mjs test_inference_repair_ui.mjs test_tab_consistency.mjs
 ```
 
 These are offline fixture, policy, loopback transport and Node module/source

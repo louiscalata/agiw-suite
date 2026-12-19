@@ -80,7 +80,7 @@ def run(data=None, answer=None, **kwargs):
     )
 
 
-class RuntimeRound2Tests(unittest.TestCase):
+class CheckpointTests(unittest.TestCase):
     def test_second_synchronized_checkpoint_writer_refused_before_adapter(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as temp:
             path = Path(temp) / "checkpoint.jsonl"

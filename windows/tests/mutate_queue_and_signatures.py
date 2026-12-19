@@ -1,4 +1,4 @@
-"""Bounded in-memory mutations. Run from windows: python -B tests/mutate_fix2.py.
+"""Bounded in-memory mutations. Run from windows: python -B tests/mutate_queue_and_signatures.py.
 
 No production file is edited. Signature mutations require native Windows/PowerShell;
 skipped tests are reported as unexecuted, never as killed mutations.
@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agiw_win import probes, probes_workload
 
 from tests import test_build_and_feed as build_tests
-from tests.test_integration_fix2 import QueueDirectoryEvidence
+from tests.test_linked_queue_evidence import QueueDirectoryEvidence
 
 
 def run(suite):
