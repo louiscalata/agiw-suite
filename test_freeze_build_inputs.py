@@ -154,9 +154,19 @@ class BuildInputTests(unittest.TestCase):
             re.search(r"resources=\((.*?)\)", (cls.repo / "package-release.sh").read_text(), re.DOTALL).group(1)
         )
         cls.nisi_inputs = [str(path.relative_to(cls.repo)) for path in bundle_nisi.resource_inputs()]
+        rust_sources = sorted((cls.repo / "rust/agiw-orchestrator-mcp/src").glob("*.rs"))
+        if not rust_sources:
+            raise OSError("missing rust orchestrator sources")
+        cls.rust_inputs = [
+            "rust/agiw-orchestrator-mcp/Cargo.toml",
+            "rust/agiw-orchestrator-mcp/Cargo.lock",
+            "rust/agiw-orchestrator-mcp/.cargo/config.toml",
+            "preview-pilot/fleet-workers.json",
+        ] + [str(path.relative_to(cls.repo)) for path in rust_sources]
         cls.names = (
             cls.resources
             + cls.nisi_inputs
+            + cls.rust_inputs
             + [
                 "Info.plist",
                 "Monitor.swift",
@@ -224,6 +234,8 @@ esac
                 "hdiutil",
                 "lipo",
                 "plutil",
+                "cargo",
+                "rustc",
             ):
                 tool = tools / name
                 tool.write_text(shim)
@@ -255,7 +267,11 @@ esac
             observed = [line.split() for line in calls.read_text().splitlines()]
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse(
-                any(call[0] in ("codesign", "hdiutil") or call[:3] == ["xcrun", "swiftc", "-O"] for call in observed),
+                any(
+                    call[0] in ("codesign", "hdiutil", "cargo", "rustc")
+                    or call[:3] == ["xcrun", "swiftc", "-O"]
+                    for call in observed
+                ),
                 (result.stderr, observed),
             )
             self.assertFalse((root / "home/Applications/Inference Monitor.app").exists())
@@ -269,6 +285,7 @@ esac
             names = (
                 self.resources
                 + self.nisi_inputs
+                + self.rust_inputs
                 + ["Info.plist", "Monitor.swift", "JevKeychain.swift", "freeze_build_inputs.py"]
             )
             if script == "package-release.sh":
