@@ -443,6 +443,21 @@ fn inventory_matches_python() {
             r#"{"kind":"merge","isolate":true,"api":{"models":[{"key":"same","loaded_instances":[{"id":"api-instance"}]}]},"cli":{"models":[{"identifier":"same","modelKey":"other","status":"idle"}]}}"#
         ),
         value!(
+            r#"{"kind":"merge","isolate":true,"api":{"models":[{"key":"m","loaded_instances":[{"id":"i1"}]}]},"cli":{"models":[{"identifier":"i2","modelKey":"m"}]}}"#
+        ),
+        value!(
+            r#"{"kind":"merge","isolate":true,"api":{"models":[{"key":"m","loaded_instances":[{"id":"i1"},{"id":"i2"}]}]},"cli":{"models":[{"identifier":"i1","modelKey":"m"}]}}"#
+        ),
+        value!(
+            r#"{"kind":"merge","isolate":true,"api":{"models":[{"key":"m","loaded_instances":[{"id":"other"}]}]},"cli":{"models":[{"identifier":"m","modelKey":"m"}]}}"#
+        ),
+        value!(
+            r#"{"kind":"merge","isolate":true,"api":{"models":[{"key":"m","loaded_instances":[{"id":"i1"}]},{"key":"other","loaded_instances":[{"id":"z"}]}]},"cli":{"models":[{"identifier":"other","modelKey":"m"},{"identifier":"i2","modelKey":"m"}]}}"#
+        ),
+        value!(
+            r#"{"kind":"merge","isolate":false,"api":{"models":[{"key":"m","loaded_instances":[{"id":"i1"}]}]},"cli":{"models":[{"identifier":"i2","modelKey":"m"}]}}"#
+        ),
+        value!(
             r#"{"kind":"flag","count":256,"sources":[{"id":"lmstudio-api","state":"live"},{"id":"other","state":"live"}]}"#
         ),
         value!(
@@ -475,6 +490,20 @@ fn inventory_matches_python() {
             Value::object(vec![("models", Value::Array(entries))]),
         ),
     ]));
+    let case1 = value!(
+        r#"{"kind":"merge","isolate":true,"api":{"models":[{"key":"m","loaded_instances":[{"id":"i1"}]}]},"cli":{"models":[{"identifier":"i2","modelKey":"m"}]}}"#
+    );
+    let python_case1 = run_oracle!(std::slice::from_ref(&case1));
+    let complete = python_case1
+        .first()
+        .and_then(|row| row.get("ok"))
+        .and_then(|ok| ok.get("models"))
+        .and_then(|models| models.get("i2"))
+        .and_then(|row| row.get("inventoryComplete"));
+    assert!(
+        complete == Some(&Value::Bool(false)),
+        "case 1 python models[i2][inventoryComplete] must be exactly false, got {complete:?}"
+    );
     assert_parity!(cases, |case: &Value| {
         let kind = case.get("kind").and_then(Value::as_str).expect("case kind");
         let ok = |value| Value::object(vec![("ok", value)]);
