@@ -431,6 +431,86 @@ fn rust_token_file_refusals_match_python() {
 }
 
 #[test]
+// agiw/orchestrator_mcp.py: def call_tool(self, name, arguments)
+fn unopenable_files_return_codes_and_keep_the_server() {
+    python_version::require_python();
+    let home = &FixtureDir::new("agiw-http-files-").0;
+    std::os::unix::fs::symlink(python_version::python(), home.join("python3"))
+        .expect("link python3");
+    let mut all = Vec::new();
+
+    for python in [true, false] {
+        let dir = home.join(if python { "python" } else { "rust" });
+        let server = start(python, home);
+        let auth = format!("Authorization: Bearer {TOKEN}\r\n");
+        std::fs::write(dir.join("absent-caller"), b"x").expect("seed absent-caller");
+
+        let call = |body: &str| -> String {
+            let (status, _, answer) = exchange(&server, &post(body.as_bytes(), &auth));
+            assert_eq!(status, 200);
+            assert_eq!(exchange(&server, b"GET /healthz HTTP/1.1\r\n\r\n").0, 200);
+            answer
+        };
+
+        let plan = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan","arguments":{"request":"do a thing","project":"nisi"}}}"#;
+        let queue = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"queue_task","arguments":{"title":"a title that is at least forty characters long","brief":"b","project":"nisi"}}}"#;
+        let mut answers = Vec::new();
+
+        let answer = call(plan);
+        assert!(answer.contains("CALLER_REFUSED"), "{answer}");
+        answers.push(answer);
+
+        std::fs::remove_file(dir.join("root/receipts/orchestrator-lane.jsonl"))
+            .expect("remove receipt");
+        std::fs::create_dir(dir.join("root/receipts/orchestrator-lane.jsonl"))
+            .expect("mkdir receipt path");
+        let answer = call(plan);
+        assert!(answer.contains("ISADIRECTORYERROR"), "{answer}");
+        answers.push(answer);
+
+        std::fs::remove_dir_all(dir.join("root")).expect("remove root");
+        std::fs::create_dir_all(dir.join("root")).expect("mkdir root");
+        std::fs::write(dir.join("root/receipts"), b"x").expect("file receipts");
+        std::fs::write(dir.join("root/inbox"), b"x").expect("file inbox");
+        let answer = call(plan);
+        assert!(answer.contains("FILEEXISTSERROR"), "{answer}");
+        answers.push(answer);
+        let answer = call(queue);
+        assert!(answer.contains("FILEEXISTSERROR"), "{answer}");
+        answers.push(answer);
+
+        std::fs::remove_dir_all(dir.join("root")).expect("remove root");
+        std::fs::write(dir.join("root"), b"x").expect("file root");
+        let answer = call(plan);
+        assert!(answer.contains("NOTADIRECTORYERROR"), "{answer}");
+        answers.push(answer);
+        let answer = call(queue);
+        assert!(answer.contains("NOTADIRECTORYERROR"), "{answer}");
+        answers.push(answer);
+
+        std::fs::remove_file(dir.join("root")).expect("remove file root");
+        let mut deep = dir.join("deep");
+        while deep.as_os_str().len() < 960 {
+            let want = (960usize
+                .saturating_sub(deep.as_os_str().len())
+                .saturating_sub(1))
+            .clamp(1, 200);
+            deep.push("d".repeat(want));
+        }
+        std::fs::create_dir_all(&deep).expect("create deep");
+        std::os::unix::fs::symlink(&deep, dir.join("root")).expect("link root");
+        let answer = call(queue);
+        assert!(answer.contains("OSERROR"), "{answer}");
+        answers.push(answer);
+
+        all.push(answers);
+    }
+
+    assert_eq!(all[0], all[1]);
+    assert_eq!(all[0].len(), 7);
+}
+
+#[test]
 // agiw/orchestrator_mcp.py: def main(argv=None)
 fn rust_sigint_exit_matches_python() {
     python_version::require_python();

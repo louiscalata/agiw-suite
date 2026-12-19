@@ -72,6 +72,11 @@ pub fn tool_schemas() -> Value {
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _error_code(exc: BaseException) -> str
+fn io_refused(error: std::io::Error) -> PoolRefused {
+    PoolRefused(fleet::io_error_code(error.kind()).unwrap_or("OSERROR"))
+}
+
+// agiw-suite, agiw/orchestrator_mcp.py: def _error_code(exc: BaseException) -> str
 pub fn spawn_error_code(kind: ErrorKind) -> &'static str {
     match kind {
         ErrorKind::NotFound => "FILENOTFOUNDERROR",
@@ -83,16 +88,23 @@ pub fn spawn_error_code(kind: ErrorKind) -> &'static str {
 // agiw-suite, agiw/orchestrator_mcp.py: def _private_file_write(path: Path, content: str) -> None
 pub fn private_file_write(path: &Path, content: &str) -> Result<(), PoolRefused> {
     lane::mkdir_private(path.parent().expect("file has a parent"))?;
-    let mut handle = OpenOptions::new()
+    let mut handle = match OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
         .open(path)
-        .expect("open private file");
-    handle
-        .write_all(content.as_bytes())
-        .expect("write private file");
+    {
+        Ok(handle) => handle,
+        Err(error) => return Err(io_refused(error)),
+    };
+    if let Err(error) = handle.write_all(content.as_bytes()) {
+        drop(std::fs::set_permissions(
+            path,
+            std::fs::Permissions::from_mode(0o600),
+        ));
+        return Err(io_refused(error));
+    }
     drop(std::fs::set_permissions(
         path,
         std::fs::Permissions::from_mode(0o600),
@@ -383,15 +395,24 @@ impl Orchestrator {
     fn append_receipt(&self, row: &Value) -> Result<(), PoolRefused> {
         lane::mkdir_private(&self.receipts())?;
         let path = self.receipt_path();
-        let mut handle = OpenOptions::new()
+        let mut handle = match OpenOptions::new()
             .append(true)
             .create(true)
             .mode(0o600)
             .open(&path)
-            .expect("open receipt file");
-        handle
-            .write_all((json::dumps(row, json::DUMPS_COMPACT_SORTED) + "\n").as_bytes())
-            .expect("write receipt");
+        {
+            Ok(handle) => handle,
+            Err(error) => return Err(io_refused(error)),
+        };
+        if let Err(error) =
+            handle.write_all((json::dumps(row, json::DUMPS_COMPACT_SORTED) + "\n").as_bytes())
+        {
+            drop(std::fs::set_permissions(
+                &path,
+                std::fs::Permissions::from_mode(0o600),
+            ));
+            return Err(io_refused(error));
+        }
         drop(std::fs::set_permissions(
             &path,
             std::fs::Permissions::from_mode(0o600),
@@ -899,10 +920,22 @@ Do not execute anything. Request:\n"
         let inbox = self.inbox();
         lane::mkdir_private(&inbox)?;
         let count = match std::fs::read_dir(&inbox) {
-            Ok(entries) => entries
-                .map(|entry| entry.expect("inbox entry"))
-                .filter(|entry| entry.path().is_file())
-                .count(),
+            Ok(entries) => {
+                let mut count = 0;
+                for entry in entries {
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(_) => {
+                            count = INBOX_LIMIT;
+                            break;
+                        }
+                    };
+                    if entry.path().is_file() {
+                        count += 1;
+                    }
+                }
+                count
+            }
             Err(_) => INBOX_LIMIT,
         };
         if count >= INBOX_LIMIT {
@@ -939,11 +972,11 @@ Do not execute anything. Request:\n"
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
                 return Err(PoolRefused("QUEUE_COLLISION"))
             }
-            Err(error) => panic!("create {}: {error}", path.display()),
+            Err(error) => return Err(io_refused(error)),
         };
-        handle
-            .write_all(json::dumps(&record, json::DUMPS_COMPACT).as_bytes())
-            .expect("write queued task");
+        if let Err(error) = handle.write_all(json::dumps(&record, json::DUMPS_COMPACT).as_bytes()) {
+            return Err(io_refused(error));
+        }
         Ok(Value::object(vec![
             ("id", Value::string(identifier)),
             (

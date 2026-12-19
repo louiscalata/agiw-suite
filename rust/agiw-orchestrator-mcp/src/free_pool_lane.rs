@@ -376,14 +376,24 @@ pub fn script_fields(data: &Value) -> Result<Value, PoolRefused> {
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _mkdir_private(path)
 pub fn mkdir_private(path: &Path) -> Result<(), PoolRefused> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| PoolRefused(crate::fleet::os_error_code(&error)))?;
-    }
-    match std::fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => {}
-        Err(error) => return Err(PoolRefused(crate::fleet::os_error_code(&error))),
+    let created = match std::fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    PoolRefused(crate::fleet::io_error_code(error.kind()).unwrap_or("OSERROR"))
+                })?;
+                std::fs::DirBuilder::new().mode(0o700).create(path)
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    };
+    if created.is_err() && !path.is_dir() {
+        return Err(PoolRefused(
+            crate::fleet::io_error_code(created.err().unwrap().kind()).unwrap_or("OSERROR"),
+        ));
     }
     drop(std::fs::set_permissions(
         path,
