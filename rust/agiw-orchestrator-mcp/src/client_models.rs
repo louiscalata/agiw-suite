@@ -187,11 +187,8 @@ pub(crate) fn fromisoformat(s: &str) -> Option<(i64, Option<i64>)> {
             .strip_suffix('Z')
             .map_or((time, None), |clock| (clock, Some(0))),
     };
-    let clock = if offset.is_some()
-        && matches!(clock.len(), 3 | 5 | 7)
-        && clock.bytes().all(|b| b.is_ascii_digit())
-    {
-        &clock[..clock.len() - 1]
+    let clock = if offset.is_some() {
+        clock_before_zone(clock)?
     } else {
         clock
     };
@@ -1230,4 +1227,30 @@ pub fn collect_clients(
         *CACHE.lock().expect("client cache") = Some((Instant::now(), result.clone()));
     }
     result
+}
+
+// CPython 3.13, Modules/_datetimemodule.c: static int parse_isoformat_time(const char *dtstr, size_t dtlen, int *hour, int *minute, int *second, int *microsecond, int *tzoffset, int *tzmicrosecond)
+fn clock_before_zone(clock: &str) -> Option<&str> {
+    if iso_clock(clock, false).is_some() {
+        return Some(clock);
+    }
+    if let Some(i) = clock.find(['.', ',']) {
+        let fraction = &clock[i + 1..];
+        let leading = fraction
+            .as_bytes()
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if leading >= 6 {
+            let shortened = &clock[..i + 1 + leading];
+            return iso_clock(shortened, false).map(|_| shortened);
+        }
+        return None;
+    }
+    let extra = clock.as_bytes().last().copied()?;
+    if !extra.is_ascii() || extra == b'.' || extra == b',' {
+        return None;
+    }
+    let shortened = &clock[..clock.len() - 1];
+    iso_clock(shortened, false).map(|_| shortened)
 }
