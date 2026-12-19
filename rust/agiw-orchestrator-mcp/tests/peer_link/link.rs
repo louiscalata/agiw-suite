@@ -252,36 +252,35 @@ fn unhashable_invite(method: &str, invite: Value, message: &str) {
             Value::string(message)
         ])]
     );
-    match method {
+    let err = match method {
         "on_start" => link.on_start(&body),
         "on_finish" => link.on_finish(&body),
         _ => unreachable!(),
-    };
+    }
+    .expect_err("type error");
+    assert_eq!(err.code, "TYPEERROR");
+    assert_eq!(err.message.as_str(), Some(message));
 }
 
 #[test]
-#[should_panic(expected = "TypeError: unhashable type: 'list'")]
 // peer_link.py: def on_start(self, body)
 fn start_with_list_invite() {
     unhashable_invite("on_start", Array(vec![]), "unhashable type: 'list'");
 }
 
 #[test]
-#[should_panic(expected = "TypeError: unhashable type: 'dict'")]
 // peer_link.py: def on_start(self, body)
 fn start_with_dict_invite() {
     unhashable_invite("on_start", Value::object(vec![]), "unhashable type: 'dict'");
 }
 
 #[test]
-#[should_panic(expected = "TypeError: unhashable type: 'list'")]
 // peer_link.py: def on_finish(self, body)
 fn finish_with_list_invite() {
     unhashable_invite("on_finish", Array(vec![]), "unhashable type: 'list'");
 }
 
 #[test]
-#[should_panic(expected = "TypeError: unhashable type: 'dict'")]
 // peer_link.py: def on_finish(self, body)
 fn finish_with_dict_invite() {
     unhashable_invite(
@@ -571,4 +570,65 @@ fn loopback_resets() {
     drop(python.child.0.stdin.take());
     assert!(replies.next().is_none());
     python.check();
+}
+
+#[test]
+// peer_link.py: def do_POST(self)
+fn malformed_invite_then_next_request() {
+    let temp = Temp::new();
+    let link = PeerLink::new(options(&temp.0, 1, &Arc::new(AtomicU64::new(0)))).expect("fixture");
+    let hello = b"GET /control/hello HTTP/1.0\r\nX-Agiw-Client-Nonce: 0123456789abcdef0123456789abcdef\r\n\r\n";
+    let from_python = oracle(
+        include_str!("../peer_link_link.pyfragment"),
+        &[
+            Array(vec![
+                Value::string("on_start"),
+                Value::object(vec![("invite", Array(vec![]))]),
+            ]),
+            Array(vec![
+                Value::string("on_start"),
+                Value::object(vec![("invite", Value::object(vec![]))]),
+            ]),
+            Array(vec![
+                Value::string("on_finish"),
+                Value::object(vec![("invite", Array(vec![]))]),
+            ]),
+            Array(vec![
+                Value::string("on_finish"),
+                Value::object(vec![("invite", Value::object(vec![]))]),
+            ]),
+        ],
+        &temp.0,
+    );
+    for (i, (path, message)) in [
+        ("/agiw-peer/v2/pair/start", "unhashable type: 'list'"),
+        ("/agiw-peer/v2/pair/start", "unhashable type: 'dict'"),
+        ("/agiw-peer/v2/pair/finish", "unhashable type: 'list'"),
+        ("/agiw-peer/v2/pair/finish", "unhashable type: 'dict'"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let payload = if message.ends_with("'list'") {
+            "{\"invite\":[]}"
+        } else {
+            "{\"invite\":{}}"
+        };
+        let raw = format!(
+            "POST {path} HTTP/1.0\r\nContent-Length: {}\r\n\r\n{payload}",
+            payload.len()
+        )
+        .into_bytes();
+        let mut out = Vec::new();
+        p::process_request_thread(&link, raw.as_slice(), &mut out, ADDRESS).expect("request");
+        assert!(out.is_empty());
+        let rust_answer = Array(vec![
+            Value::string(if out.is_empty() { "TYPEERROR" } else { "HTTP" }),
+            Value::string(message),
+        ]);
+        assert_eq!(from_python[i], rust_answer);
+        out.clear();
+        p::process_request_thread(&link, hello.as_slice(), &mut out, ADDRESS).expect("request");
+        assert!(out.starts_with(b"HTTP/1.0 200 OK\r\n"));
+    }
 }
