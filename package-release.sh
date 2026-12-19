@@ -224,8 +224,10 @@ AGIW Suite Inference Monitor: installation
 
 Requires an Apple silicon Mac with macOS 13 or later, plus
 Python 3.9 or later at /opt/homebrew/bin/python3, /usr/local/bin/python3,
-or /usr/bin/python3. In Terminal, run the available path with --version
-(for example, /opt/homebrew/bin/python3 --version) before opening the app.
+or /usr/bin/python3. The one at /usr/bin/python3 works only after Apple's
+Command Line Tools are installed (xcode-select --install). In Terminal, run
+the available path with --version (for example, /opt/homebrew/bin/python3
+--version) before opening the app.
 
 Copy Inference Monitor.app to Applications, then open it. The app observes local
 inference on this Mac. Public Nisi 0.3.3 is included by default: its Apache-2.0
