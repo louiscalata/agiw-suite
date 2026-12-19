@@ -1959,6 +1959,48 @@ def _find_lms() -> str | None:
 
 
 _LMS_COMMAND_TIMEOUT = 1.0  # seconds one `lms` status or inventory run may take
+_LMSTUDIO_PROCESS_MAX = 1_048_576  # bytes of process table read to find LM Studio
+
+
+class _LMStudioNotRunningError(OSError):
+    """LM Studio is closed, and `lms` would start it."""
+
+
+class _LMStudioUnknownError(OSError):
+    """The process table could not say whether LM Studio is running."""
+
+
+def _is_lmstudio_executable(path: str) -> bool:
+    """The app's main executable (also with --run-as-service) or the headless daemon, by path."""
+    return path.endswith("/LM Studio.app/Contents/MacOS/LM Studio") or path.rsplit("/", 1)[-1] == "llmster"
+
+
+def _require_lmstudio_running() -> None:
+    """Raise unless this user already runs LM Studio: `lms` starts it when it is closed."""
+    try:
+        listing = _bounded_command(["/bin/ps", "-axo", "uid=,comm=", "-ww"], limit=_LMSTUDIO_PROCESS_MAX, timeout=1.0)
+        rows = [fields for fields in (line.split(None, 1) for line in listing.splitlines()) if len(fields) == 2]
+        if not rows:
+            raise ValueError("process table is empty")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise _LMStudioUnknownError("process table unavailable") from error
+    uid = str(os.getuid())
+    if not any(owner == uid and _is_lmstudio_executable(path.rstrip()) for owner, path in rows):
+        raise _LMStudioNotRunningError("LM Studio is not running")
+
+
+def _lms_environment() -> dict[str, str]:
+    """Environment in which `lms` only connects. Given this path it fails when LM Studio does not
+    answer, where it would otherwise start the app: one that is quitting still has a process."""
+    home = _HOME / ".lmstudio"
+    try:
+        with open(_HOME / ".lmstudio-home-pointer", encoding="utf-8") as pointer:
+            named = Path(pointer.read(4096).strip())
+        if named.is_absolute():
+            home = named
+    except (OSError, ValueError):
+        pass
+    return {"LMS_API_SERVER_INFO_PATH": str(home / ".internal/http-server.json"), **os.environ}
 
 
 def _bounded_lms() -> dict[str, Any]:
@@ -1969,10 +2011,13 @@ def _bounded_lms() -> dict[str, Any]:
 
 
 def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any:
-    """One `lms <arguments>` run with a deadline (one second by default) and an output cap; its stdout as JSON."""
+    """One `lms <arguments>` run with a deadline (one second by default) and an output cap; its stdout as JSON.
+
+    Never starts LM Studio: when it is closed, or that cannot be told, this raises and runs nothing."""
     executable = _find_lms()
     if not executable:
         raise FileNotFoundError("lms unavailable")
+    _require_lmstudio_running()
     process = subprocess.Popen(
         [executable, *arguments],
         stdin=subprocess.DEVNULL,
@@ -1980,6 +2025,7 @@ def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS
         stderr=subprocess.DEVNULL,
         close_fds=True,
         start_new_session=True,
+        env=_lms_environment(),
     )
     assert process.stdout is not None
     output = bytearray()
@@ -3140,14 +3186,19 @@ def _collect_lms_activity(
                 "detail": "lms status timed out",
             }
         )
-    except Exception:
+    except Exception as error:
+        state, detail = "error", "lms status invalid or unavailable"
+        if isinstance(error, _LMStudioNotRunningError):
+            state, detail = "unavailable", "LM Studio is not running; loaded models were not sampled"
+        elif isinstance(error, _LMStudioUnknownError):
+            state, detail = "unavailable", "Could not tell whether LM Studio is running; loaded models were not sampled"
         sources.append(
             {
                 "id": "lms-ps",
                 "label": "LM Studio activity",
-                "state": "error",
+                "state": state,
                 "ageSeconds": None,
-                "detail": "lms status invalid or unavailable",
+                "detail": detail,
             }
         )
         # Keep inventory state, but never carry forward activity from an old sample.

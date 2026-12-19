@@ -7,9 +7,11 @@ import contextlib
 import http.server
 import io
 import os
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import telemetry
@@ -18,6 +20,126 @@ from server import SnapshotStore
 _UNCHANGED = object()
 _LM_LISTENER = (41, "lmstudio", "/Applications/LM Studio.app/Contents/MacOS/LM Studio")
 _PAIR_LISTENER = (52, "pair", "/Applications/NVIDIA PAIR.app/Contents/MacOS/nvpair-proxy")
+
+
+class ClosedLmStudioTests(unittest.TestCase):
+    """`lms` starts LM Studio when it is closed, so observing must not run it then."""
+
+    APP = "/Applications/LM Studio.app/Contents/MacOS/LM Studio"
+
+    def setUp(self):
+        for name, value in (
+            ("_find_lms", mock.Mock(return_value="/owner/.lmstudio/bin/lms")),
+            ("_LMS_STATUS_CACHE", {"nextCheck": float("-inf"), "value": None}),
+        ):
+            patcher = mock.patch.object(telemetry, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.popen = self.start(mock.patch.object(telemetry.subprocess, "Popen", side_effect=OSError("spawned")))
+
+    def start(self, patcher):
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def processes(self, *rows, uid=None):
+        owner = os.getuid() if uid is None else uid
+        listing = "".join(f"{owner:>5} {path}\n" for path in ("/sbin/launchd", *rows))
+        return mock.patch.object(telemetry, "_bounded_command", return_value=listing)
+
+    def activity(self, models=None):
+        sources = []
+        telemetry._collect_lms_activity(100.0, sources, {} if models is None else models)
+        self.assertEqual([row["id"] for row in sources], ["lms-ps"])
+        return sources[0]
+
+    def test_closed_lm_studio_is_never_started(self):
+        with self.processes():
+            self.assertIsNone(telemetry._lms_server_status())
+            source = self.activity()
+        self.popen.assert_not_called()
+        self.assertEqual(source["state"], "unavailable")
+        self.assertEqual(source["detail"], "LM Studio is not running; loaded models were not sampled")
+        self.assertNotIn("modelsComplete", source)
+
+    def test_lookalike_processes_do_not_count_as_lm_studio(self):
+        for path in (
+            "/Applications/LM Studio.app/Contents/Frameworks/LM Studio Helper.app/Contents/MacOS/LM Studio Helper",
+            "/owner/.lmstudio/bin/lms",
+            "/Applications/Not LM Studio.app/Contents/MacOS/LM Studio",
+            "/usr/bin/not-llmster",
+            "LM Studio",
+        ):
+            with self.subTest(path=path), self.processes(path):
+                self.assertRaises(telemetry._LMStudioNotRunningError, telemetry._bounded_lms)
+        with self.processes(self.APP, uid=os.getuid() + 1):
+            self.assertRaises(telemetry._LMStudioNotRunningError, telemetry._bounded_lms)
+        self.popen.assert_not_called()
+
+    def test_running_lm_studio_is_sampled(self):
+        for path in (
+            self.APP,
+            "/Users/owner/Apps/LM Studio.app/Contents/MacOS/LM Studio",
+            "/owner/.lmstudio/llmster",
+            "llmster",
+        ):
+            for read in (telemetry._bounded_lms, telemetry._lms_server_status):
+                with self.subTest(path=path, read=read.__name__), self.processes(path):
+                    self.popen.reset_mock()
+                    with contextlib.suppress(OSError):
+                        read()
+                    self.popen.assert_called_once()
+                    self.assertEqual(self.popen.call_args.args[0][0], "/owner/.lmstudio/bin/lms")
+
+    def test_process_check_reads_executables_not_arguments(self):
+        with self.processes(self.APP) as command, contextlib.suppress(OSError):
+            telemetry._bounded_lms()
+        self.assertEqual(command.call_args.args[0], ["/bin/ps", "-axo", "uid=,comm=", "-ww"])
+
+    def test_unreadable_process_table_starts_nothing_and_says_so(self):
+        for result in (
+            {"side_effect": TimeoutError("slow")},
+            {"side_effect": OSError("refused")},
+            {"side_effect": ValueError("too large")},
+            {"return_value": ""},
+        ):
+            with self.subTest(result=result), mock.patch.object(telemetry, "_bounded_command", **result):
+                self.assertIsNone(telemetry._lms_server_status())
+                source = self.activity()
+            self.assertEqual(source["state"], "unavailable")
+            self.assertIn("Could not tell whether LM Studio is running", source["detail"])
+        self.popen.assert_not_called()
+
+    def test_closed_lm_studio_keeps_no_activity_from_an_old_sample(self):
+        models = {"a": {"loaded": True, "state": "generating"}, "b": {"loaded": False, "state": "generating"}}
+        with self.processes():
+            self.activity(models)
+        self.assertEqual([models["a"]["state"], models["b"]["state"]], ["loaded", "unloaded"])
+        self.popen.assert_not_called()
+
+    def test_lms_is_told_to_connect_only(self):
+        # A quitting LM Studio still has a process, so the process check alone leaves a gap.
+        name = "LMS_API_SERVER_INFO_PATH"
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ):
+            os.environ.pop(name, None)
+            home = Path(temp)
+            with mock.patch.object(telemetry, "_HOME", home), self.processes(self.APP):
+                self.assertRaisesRegex(OSError, "spawned", telemetry._bounded_lms)
+                sent = self.popen.call_args.kwargs["env"]
+                self.assertEqual(sent[name], str(home / ".lmstudio/.internal/http-server.json"))
+                self.assertEqual(sent["PATH"], os.environ["PATH"])
+                (home / ".lmstudio-home-pointer").write_text("/Volumes/Models/lmstudio\n")
+                self.assertEqual(
+                    telemetry._lms_environment()[name], "/Volumes/Models/lmstudio/.internal/http-server.json"
+                )
+                os.environ[name] = "/owner/set.json"
+                self.assertEqual(telemetry._lms_environment()[name], "/owner/set.json")
+
+    def test_reopened_lm_studio_is_seen_on_the_next_sample(self):
+        with self.processes():
+            self.assertIsNone(telemetry._lms_server_status())
+        with self.processes(self.APP):
+            telemetry._lms_server_status()
+        self.popen.assert_called_once()
 
 
 class EndpointEvidenceTests(unittest.TestCase):

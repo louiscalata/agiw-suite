@@ -5,6 +5,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Routine sampling no longer starts LM Studio. The observer runs `lms` only when LM Studio is already open for this user, and only to connect; otherwise it reports loaded models as not sampled. Explicit load, unload and Fix actions can still start it.
+
 ## [1.2.0] - 2026-12-19
 
 Mac app **1.2.0 (build 16)** was published only on GitHub. It is Developer ID signed and notarized by Apple. The ticket is stapled to the DMG. The CLI, Windows preview and Android monitor remain at **1.1.0**.

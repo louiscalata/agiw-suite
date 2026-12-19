@@ -5052,11 +5052,16 @@ class LmStudioPortAndPairAttributionTests(unittest.TestCase):
             runner.return_value = {"running": True, "port": 1240}
             self.assertEqual(_REAL_LMS_SERVER_STATUS()["port"], 1240)
 
+    @contextlib.contextmanager
     def _lms_stand_in(self, temp, body):
         script = Path(temp) / "lms"
         script.write_text("#!/bin/sh\n" + body + "\n")
         script.chmod(0o700)
-        return mock.patch.object(telemetry, "_find_lms", return_value=str(script))
+        with (
+            mock.patch.object(telemetry, "_find_lms", return_value=str(script)),
+            mock.patch.object(telemetry, "_require_lmstudio_running"),
+        ):
+            yield
 
     @contextlib.contextmanager
     def _recorded_lms_process(self):
@@ -5167,6 +5172,7 @@ class LmStudioPortAndPairAttributionTests(unittest.TestCase):
 
         with (
             mock.patch.object(telemetry, "_find_lms", return_value="/nonexistent/lms"),
+            mock.patch.object(telemetry, "_require_lmstudio_running"),
             mock.patch.object(telemetry.subprocess, "Popen", return_value=Lingering()),
             self.assertRaises(TimeoutError) as raised,
         ):
