@@ -1503,17 +1503,18 @@ impl Registry {
             let (Some(pauser), Some(ids)) = (pauser, ids.as_ref()) else {
                 continue;
             };
-            let pauser_pid =
-                int_in(pauser.get("pid"), i128::MIN, i128::MAX).expect("validated pauser");
-            if pauser_pid == self.pid {
+            let pauser_pid = int_in(pauser.get("pid"), i128::MIN, i128::MAX);
+            if pauser_pid == Some(self.pid) {
                 continue;
             }
-            let same = ids.get(&pauser_pid).is_some_and(|current| {
-                same_start_here(
-                    pauser.get("startTime").expect("validated pauser"),
-                    current.get("startTime").expect("identity"),
-                )
-            });
+            let same = pauser_pid
+                .and_then(|pid| ids.get(&pid))
+                .is_some_and(|current| {
+                    same_start_here(
+                        pauser.get("startTime").expect("validated pauser"),
+                        current.get("startTime").expect("identity"),
+                    )
+                });
             if !same {
                 due.insert(job_pid(job));
             }
