@@ -1,0 +1,48 @@
+import json, sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+_sleeps = []
+
+def _sleep(seconds):
+    _sleeps.append(seconds)
+
+telemetry.time.sleep = _sleep
+
+def wall_of(value):
+    if value == "nan":
+        return float("nan")
+    return float(value)
+
+for line in sys.stdin:
+    case = json.loads(line)
+    try:
+        if case["fn"] == "listed":
+            _sleeps.clear()
+            telemetry._ROUTER_RECORD_CACHE.clear()
+            status, record, info = telemetry._router_listed_record(
+                Path(case["path"]), Path(case["archive"]), read=case["read"]
+            )
+            answer = {
+                "status": status,
+                "record": record,
+                "has_info": info is not None,
+                "sleeps": list(_sleeps),
+            }
+        else:
+            telemetry._LAST_ROUTER_OBSERVATION["sampledAt"] = case["sampled"]
+            telemetry._LAST_ROUTER_OBSERVATION["value"] = case["value"]
+            wall = wall_of(case["wall"])
+            telemetry.time.time = lambda w=wall: w
+            answer = {"value": telemetry.last_router_observation(float(case["max_age"]))}
+    except Exception as exc:
+        answer = {
+            "status": type(exc).__name__,
+            "record": None,
+            "has_info": False,
+            "sleeps": list(_sleeps),
+            "value": None,
+        }
+    print(json.dumps(answer), flush=True)

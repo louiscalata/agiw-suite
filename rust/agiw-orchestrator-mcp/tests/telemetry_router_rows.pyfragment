@@ -1,0 +1,22 @@
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+def answer(case):
+    try:
+        record = case["record"]
+        readable = case["readable"]
+        if case["fn"] == "per_run":
+            return telemetry._per_run_row(case["run_id"], record, readable)
+        return telemetry._router_row(
+            case["run_id"],
+            case["layout"],
+            record,
+            readable=readable,
+            per_run=case["per_run"],
+        )
+    except Exception as exc:
+        return ["ERR", type(exc).__name__]
+
+for line in sys.stdin:
+    print(json.dumps(answer(json.loads(line))), flush=True)
