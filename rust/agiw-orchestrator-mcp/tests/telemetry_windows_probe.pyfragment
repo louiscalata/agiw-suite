@@ -1,0 +1,69 @@
+import json, os, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+REAL_UID = os.getuid()
+
+def answer(case):
+    saved = (
+        telemetry._WINDOWS_WORKER_CMD,
+        telemetry._windows_worker_reader_blocked,
+        telemetry._WINDOWS_WORKER_LAST_STUCK,
+        telemetry._bounded_command,
+        telemetry.time.time,
+        os.getuid,
+    )
+    recorded = {"call": None}
+
+    def fake(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None):
+        recorded["call"] = [list(arguments), limit, timeout, list(ok_codes)]
+        reply = case["reply"]
+        if reply == "timeout":
+            raise TimeoutError("process metadata timed out")
+        if reply == "oserror":
+            raise OSError("process metadata unavailable")
+        if reply == "oversized":
+            raise ValueError("process metadata too large")
+        code = reply["code"]
+        stdout = reply["stdout"]
+        if code not in ok_codes:
+            raise OSError("process metadata unavailable")
+        if len(stdout.encode("utf-8")) > limit:
+            raise ValueError("process metadata too large")
+        return stdout
+
+    try:
+        telemetry._WINDOWS_WORKER_CMD = pathlib.Path(case["command"])
+        telemetry._windows_worker_reader_blocked = lambda: case["blocked"]
+        telemetry._WINDOWS_WORKER_LAST_STUCK = case["last_stuck"]
+        telemetry._bounded_command = fake
+        telemetry.time.time = lambda: case["wall"]
+        os.getuid = lambda: REAL_UID + case["uid_offset"]
+        try:
+            result = telemetry._windows_worker_probe_locked()
+        except telemetry._WindowsWorkerPaused as exc:
+            body = {"paused": exc.args[0]}
+        except telemetry._WindowsWorkerCondition as exc:
+            body = {"condition": list(exc.args)}
+        except Exception as exc:
+            body = {"raised": type(exc).__name__}
+        else:
+            body = {"result": None if result is None else list(result)}
+        body["call"] = recorded["call"]
+        return body
+    finally:
+        (
+            telemetry._WINDOWS_WORKER_CMD,
+            telemetry._windows_worker_reader_blocked,
+            telemetry._WINDOWS_WORKER_LAST_STUCK,
+            telemetry._bounded_command,
+            telemetry.time.time,
+            os.getuid,
+        ) = saved
+
+for line in sys.stdin:
+    case = json.loads(line)
+    try:
+        print(json.dumps(answer(case)), flush=True)
+    except Exception as exc:
+        print(json.dumps({"raised": type(exc).__name__, "call": None}), flush=True)

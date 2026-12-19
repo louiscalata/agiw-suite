@@ -1,0 +1,29 @@
+import json, os, sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import telemetry
+import telemetry_records
+
+root = Path(sys.argv[2])
+real_uid = os.getuid()
+for line in sys.stdin:
+    case = json.loads(line)
+    telemetry._WINDOWS_HEADLESS_PATH = root / case["name"]
+    offset = int(case.get("uid_offset", 0))
+
+    def fake_uid():
+        return real_uid + offset
+
+    saved = (os.getuid, telemetry.os.getuid, telemetry_records.os.getuid)
+    os.getuid = fake_uid
+    telemetry.os.getuid = fake_uid
+    telemetry_records.os.getuid = fake_uid
+    try:
+        try:
+            answer = telemetry._windows_headless(case["now"])
+        except Exception as exc:
+            answer = [type(exc).__name__.upper(), str(exc)]
+    finally:
+        os.getuid, telemetry.os.getuid, telemetry_records.os.getuid = saved
+    print(json.dumps(answer), flush=True)
