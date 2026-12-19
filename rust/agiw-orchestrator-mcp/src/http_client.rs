@@ -162,13 +162,15 @@ fn header_line(line: &str) -> bool {
 // CPython 3.13, Lib/email/_policybase.py: Compat32.header_source_parse(self, sourcelines)
 fn header_source_parse(lines: &[&str]) -> (String, String) {
     let (name, value) = lines[0].split_once(':').expect("header line has a colon");
-    let mut value = value.trim_start_matches([' ', '\t']).to_string();
-    for line in &lines[1..] {
-        value.push_str(line);
-    }
+    let value = std::iter::once(value)
+        .chain(lines[1..].iter().copied())
+        .collect::<String>();
     (
         name.to_string(),
-        value.trim_end_matches(['\r', '\n']).to_string(),
+        value
+            .trim_start_matches([' ', '\t', '\r', '\n'])
+            .trim_end_matches(['\r', '\n'])
+            .to_string(),
     )
 }
 
