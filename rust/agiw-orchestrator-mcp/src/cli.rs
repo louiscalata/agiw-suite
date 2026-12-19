@@ -591,6 +591,8 @@ pub fn cmd_restore_identity(
 fn items<'a>(doc: &'a Value, key: &str) -> &'a [Value] {
     match doc.get(key) {
         Some(Value::Array(items)) => items,
+        Some(Value::Object(fields)) if fields.is_empty() => &[],
+        Some(Value::String(text)) if text.is_empty() => &[],
         None => &[],
         _ => panic!("expected list for {key}"),
     }
@@ -665,7 +667,13 @@ pub fn cmd_peers(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> R
     for invite in items(&doc, "invitesShowingPin") {
         out.unicode_line(&(PyStr::from("showing a PIN for ") + &string_value(invite.get("name"))))?;
     }
-    let count = items(&doc, "quarantined").len();
+    let count = match doc.get("quarantined").filter(|v| v.truthy()) {
+        None => 0,
+        Some(Value::Array(items)) => items.len(),
+        Some(Value::Object(fields)) => fields.len(),
+        Some(Value::String(text)) => text.codepoints().count(),
+        Some(_) => panic!("expected sized value for quarantined"),
+    };
     if count > 0 {
         out.line(&format!(
             "{count} pairing(s) set aside because their keys could have been read; pair again"

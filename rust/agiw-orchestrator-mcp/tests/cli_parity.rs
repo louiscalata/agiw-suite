@@ -981,3 +981,44 @@ fn control_keeps_message_until_redaction() {
     }
     oracle.finish();
 }
+
+#[test]
+// agiw/cli.py: def cmd_peers(args, out)
+fn peers_accept_empty_and_sized_values() {
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    for (key, values) in [
+        ("peers", vec![V::object(vec![]), V::string("")]),
+        ("invitesShowingPin", vec![V::object(vec![]), V::string("")]),
+        (
+            "quarantined",
+            vec![
+                V::string("abc"),
+                V::string("a\u{1f60a}"),
+                V::object(vec![("a", V::integer(1)), ("b", V::integer(2))]),
+                V::object(vec![]),
+                V::string(""),
+                V::integer(0),
+                V::Null,
+                V::Bool(false),
+                V::Array(vec![V::integer(1), V::integer(2)]),
+            ],
+        ),
+    ] {
+        for value in values {
+            for command in ["peers", "status"] {
+                let doc = V::object(vec![
+                    (
+                        "self",
+                        V::object(vec![
+                            ("name", V::string("local")),
+                            ("host", V::string("mac")),
+                        ]),
+                    ),
+                    (key, value.clone()),
+                ]);
+                compare(&mut oracle, "main", &words(command), "mac", "", doc, 80);
+            }
+        }
+    }
+    oracle.finish();
+}
