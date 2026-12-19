@@ -1088,3 +1088,56 @@ fn monitor_survives_resets_loopback() {
     });
     python.finish();
 }
+
+#[test]
+// server.py: def do_POST(self)
+fn folded_request_headers_match_python() {
+    python_version::require_python();
+    let temp = Temp::new();
+    let handler = Handler::new(0, Arc::new(SnapshotStore::new()), options(&temp.0, "on"));
+    let base = post("on", CONTROL, b"{}");
+    let headers = standard_headers(2);
+    let mut cases = vec![base.clone()];
+    for i in 0..headers.len() {
+        for prefix in ["\r\n ", "\r\n\t "] {
+            let mut folded = headers.clone();
+            folded[i].1 = format!("{prefix}{}", folded[i].1);
+            let Array(mut case) = base.clone() else {
+                unreachable!()
+            };
+            case[3] = pairs(folded);
+            cases.push(Array(case));
+        }
+    }
+    let inputs: Vec<_> = cases
+        .iter()
+        .map(|case| raw_input(Bool(true), case))
+        .collect();
+    let oracle_answers = oracle(RAW, &temp.0, &inputs);
+    let mut python_status = None;
+    for (case, answer) in cases.iter().zip(oracle_answers) {
+        let bytes = raw_request(0, case);
+        let header_end = bytes.iter().position(|&b| b == b'\n').unwrap() + 1;
+        let body_start = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let headers =
+            agiw_orchestrator_mcp::http_client::parse_headers(&bytes[header_end..body_start]);
+        let response = handler
+            .dispatch("POST", CONTROL, &headers, |_| {
+                Some(bytes[body_start..].to_vec())
+            })
+            .unwrap();
+        let rust_answer = Array(vec![
+            num(response.status.into()),
+            s(std::str::from_utf8(&response.payload).unwrap()),
+        ]);
+        assert_eq!(answer, rust_answer);
+        let [status, _] = array(&answer) else {
+            panic!("answer")
+        };
+        if let Some(prev) = &python_status {
+            assert_eq!(prev, status);
+        } else {
+            python_status = Some(status.clone());
+        }
+    }
+}
