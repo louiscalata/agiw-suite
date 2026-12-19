@@ -175,12 +175,12 @@ fn lookup(kind: &str, peer: &PyStr) -> Error {
 }
 
 // peer_link.py: def on_start(self, body)
-fn invite_id(body: &Value) -> Option<&str> {
+fn invite_id(body: &Value) -> Result<Option<&str>, Error> {
     match field(body, "invite") {
-        Value::String(id) => id.as_str(),
-        Value::Array(_) => panic!("TypeError: unhashable type: 'list'"),
-        Value::Object(_) => panic!("TypeError: unhashable type: 'dict'"),
-        _ => None,
+        Value::String(id) => Ok(id.as_str()),
+        Value::Array(_) => Err(Error::new("TYPEERROR", "unhashable type: 'list'")),
+        Value::Object(_) => Err(Error::new("TYPEERROR", "unhashable type: 'dict'")),
+        _ => Ok(None),
     }
 }
 
@@ -748,10 +748,15 @@ impl PeerLink {
     }
 
     // peer_link.py: def on_start(self, body)
-    pub fn on_start(&self, body: &Value) -> (u16, Value) {
-        let Some(id) = invite_id(body) else {
-            return refused(404, "no such invite");
+    pub fn on_start(&self, body: &Value) -> Result<(u16, Value), Error> {
+        let Some(id) = invite_id(body)? else {
+            return Ok(refused(404, "no such invite"));
         };
+        Ok(self.on_start_id(body, id))
+    }
+
+    // peer_link.py: def on_start(self, body)
+    fn on_start_id(&self, body: &Value, id: &str) -> (u16, Value) {
         let (attempt, spake) = {
             let mut state = self.lock();
             let Some(i) = state.outbound.iter().position(|v| v.id == id) else {
@@ -856,10 +861,15 @@ impl PeerLink {
     }
 
     // peer_link.py: def on_finish(self, body)
-    pub fn on_finish(&self, body: &Value) -> (u16, Value) {
-        let Some(id) = invite_id(body) else {
-            return refused(404, "no such invite");
+    pub fn on_finish(&self, body: &Value) -> Result<(u16, Value), Error> {
+        let Some(id) = invite_id(body)? else {
+            return Ok(refused(404, "no such invite"));
         };
+        Ok(self.on_finish_id(body, id))
+    }
+
+    // peer_link.py: def on_finish(self, body)
+    fn on_finish_id(&self, body: &Value, id: &str) -> (u16, Value) {
         let (done, retry) = {
             let mut state = self.lock();
             if let Some(done) = state.completed.get(id) {

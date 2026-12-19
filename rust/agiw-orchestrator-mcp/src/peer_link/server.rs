@@ -214,11 +214,11 @@ impl PeerLink {
     }
 
     // peer_link.py: def do_POST(self)
-    fn do_post(&self, req: &Request) -> Response {
+    fn do_post(&self, req: &Request) -> Result<Response, super::Error> {
         let body = length(&req.headers).map(|n| &req.body[..n.min(req.body.len())]);
         if req.path.starts_with("/control/") {
             let Some(raw) = body.filter(|b| self.local_control(req, b)) else {
-                return empty(404);
+                return Ok(empty(404));
             };
             let error = |status, message: &crate::json::PyStr| {
                 json((
@@ -227,7 +227,7 @@ impl PeerLink {
                 ))
             };
             let Some(doc) = object(raw) else {
-                return error(400, &"bad body".into());
+                return Ok(error(400, &"bad body".into()));
             };
             let arg = |name: &str| match doc.get(name) {
                 Some(Value::String(value)) => value.clone(),
@@ -239,25 +239,25 @@ impl PeerLink {
                 "/control/invite" => self.invite(peer),
                 "/control/accept" => self.accept(peer, arg("pin")),
                 "/control/unpair" => self.unpair(peer),
-                _ => return empty(404),
+                _ => return Ok(empty(404)),
             };
-            return match result {
+            return Ok(match result {
                 Ok(doc) => json((200, doc)),
                 Err(e) => error(409, &e.message),
-            };
+            });
         }
         if !lan_source(&req.address, self.options.allow_loopback) {
-            return empty(404);
+            return Ok(empty(404));
         }
         let Some(doc) = body.and_then(object) else {
-            return empty(400);
+            return Ok(empty(400));
         };
-        match req.path.strip_prefix(PREFIX) {
+        Ok(match req.path.strip_prefix(PREFIX) {
             Some("/pair/notify") => json(self.on_notify(&doc, &req.address)),
-            Some("/pair/start") => json(self.on_start(&doc)),
-            Some("/pair/finish") => json(self.on_finish(&doc)),
+            Some("/pair/start") => json(self.on_start(&doc)?),
+            Some("/pair/finish") => json(self.on_finish(&doc)?),
             _ => empty(404),
-        }
+        })
     }
 
     // CPython 3.13, Lib/http/server.py: def handle_one_request(self)
@@ -270,7 +270,7 @@ impl PeerLink {
                 return self.status(req);
             }
             "GET" => return self.get(req),
-            "POST" => self.do_post(req),
+            "POST" => return self.do_post(req),
             "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS" => empty(405),
             _ => unsupported_method(&req.method),
         })
