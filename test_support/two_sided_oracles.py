@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from unittest import mock
 
-from fix10_dimensions import scenario
+from renderer_bound_dimensions import scenario
 
 import activity
 import telemetry

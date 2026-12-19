@@ -426,8 +426,7 @@ pub fn is_windows_reparse_point(path: &Path) -> io::Result<bool> {
 
 // client_models.py: def _roots() -> dict[str, Path]
 pub fn roots() -> Roots {
-    let home = std::env::var("HOME").expect("home directory");
-    let home = posix_path::expanduser("~", Some(&home));
+    let home = posix_path::expanduser("~", std::env::var("HOME").ok().as_deref());
     let base = |xdg, win, windows_dir, unix_dir| {
         std::env::var(xdg).unwrap_or_else(|_| {
             if cfg!(windows) {

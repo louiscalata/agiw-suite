@@ -91,7 +91,7 @@ class LaneProcessesTest(unittest.TestCase):
         self.assertEqual(callers[0]["connectedSeconds"], 0.0)
 
     def test_listener_on_another_address_is_not_the_lane(self):
-        # Codex round 2, finding 9: 127.0.0.2:1234 or a LAN address on the same port is another program.
+        # 127.0.0.2:1234 or a LAN address on the same port is another program.
         self.table = [
             row(LISTEN, "127.0.0.2", 1234, "0.0.0.0", 0, 22),
             row(LISTEN, "10.99.0.71", 1234, "0.0.0.0", 0, 21),
@@ -104,7 +104,6 @@ class LaneProcessesTest(unittest.TestCase):
         self.assertEqual(callers, [])
 
     def test_ipv6_caller_counts_when_the_lane_listens_on_ipv6(self):
-        # Codex round 2, finding 10.
         self.table = [
             row(LISTEN, "::", 1234, "::", 0, 11),
             row(ESTAB, "::1", 50003, "::1", 1234, 21),
@@ -220,7 +219,7 @@ class MergeAdapters(unittest.TestCase):
 
 
 class GpuEngines(unittest.TestCase):
-    """Codex round 2, finding 14: utilisation is the busiest physical engine, not a sum across engines."""
+    """Utilisation is the busiest physical engine, not a sum across engines."""
 
     def test_busiest_engine_not_engine_type_sum(self):
         import types

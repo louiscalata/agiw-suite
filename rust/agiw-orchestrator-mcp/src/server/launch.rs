@@ -142,7 +142,7 @@ fn auto_unloader(
 #[derive(Default)]
 struct LinkSlot {
     closed: bool,
-    link: Option<Link>,
+    link: Option<LockedPeerLink>,
 }
 
 impl LinkSlot {

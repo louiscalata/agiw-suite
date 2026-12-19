@@ -115,21 +115,20 @@ fn state_lifecycle() {
 }
 
 use agiw_orchestrator_mcp::state_lock::WindowsLock;
-use std::cell::RefCell;
 use std::io::{self, Seek};
 use std::os::unix::fs::OpenOptionsExt;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
 struct Api {
     op: &'static str,
-    calls: Rc<RefCell<Vec<Value>>>,
+    calls: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Api {
     // agiw/state_lock.py: def acquire(self)
     fn record(&self, mut file: &fs::File, mode: i128, count: u32) -> io::Result<()> {
-        self.calls.borrow_mut().push(Value::Array(vec![
+        self.calls.lock().unwrap().push(Value::Array(vec![
             Value::integer(mode),
             Value::integer(count.into()),
             Value::integer(file.stream_position()?.into()),
@@ -149,7 +148,7 @@ impl WindowsLock for Api {
         disposition: u32,
         flags: u32,
     ) -> Result<fs::File, Error> {
-        self.calls.borrow_mut().push(Value::Array(
+        self.calls.lock().unwrap().push(Value::Array(
             [access, share, disposition, flags]
                 .into_iter()
                 .map(|v| Value::integer(v.into()))
@@ -216,10 +215,52 @@ fn windows_lock_callbacks() {
             Err(e) => Value::Array(vec![Value::string(e.code), Value::string(e.message)]),
         };
         assert_eq!(
-            Value::Array(vec![result, Value::Array(api.calls.take())]),
+            Value::Array(vec![
+                result,
+                Value::Array(std::mem::take(&mut *api.calls.lock().unwrap()))
+            ]),
             expected,
             "{op}"
         );
     }
+    oracle.finish();
+}
+
+#[test]
+// CPython 3.13, Lib/pathlib/_local.py: def mkdir(self, mode=0o777, parents=False, exist_ok=False)
+fn uncreatable_lock_folder_names_the_same_path() {
+    let mut oracle = Oracle::new(include_str!("state_lock.pyfragment"));
+    let home = oracle.home.clone();
+    let ro = home.join("ro");
+    fs::create_dir(&ro).unwrap();
+    fs::set_permissions(&ro, fs::Permissions::from_mode(0o500)).unwrap();
+    fs::write(home.join("plain"), b"plain").unwrap();
+
+    let cases = [
+        home.join("ro/a/b/state"),
+        home.join("ro/a/state"),
+        home.join("ro/state"),
+        home.join("plain/a/b/state"),
+        home.join("plain/state"),
+        home.join("fresh/a/b/state"),
+    ];
+
+    let rust: Vec<_> = cases.iter().map(|path| result(path, "keep")).collect();
+    fs::remove_dir_all(home.join("fresh")).unwrap();
+    let py: Vec<_> = cases
+        .iter()
+        .map(|path| ask(&mut oracle, path, "keep"))
+        .collect();
+
+    assert_eq!(rust, py);
+    let Value::Array(items) = &rust[0] else {
+        panic!("error expected")
+    };
+    let Value::String(message) = &items[1] else {
+        panic!("message expected")
+    };
+    assert!(message.as_str().unwrap().ends_with("ro/a'"));
+
+    fs::set_permissions(&ro, fs::Permissions::from_mode(0o700)).unwrap();
     oracle.finish();
 }

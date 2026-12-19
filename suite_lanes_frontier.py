@@ -619,6 +619,16 @@ def _jev(config: dict, now: dt.datetime, errors: list):
 
 def _nisi(config: dict, now: dt.datetime, errors: list) -> dict:
     executable = shutil.which("nisi", path=config.get("path"))
+    version = None
+    if executable:
+        try:
+            pkg = Path(os.path.realpath(executable)).parent.parent / "package.json"
+            data = json.loads(pkg.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        raw = data.get("version") if isinstance(data, dict) else None
+        if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", raw):
+            version = raw
     reports = _path(config, "nisi_reports", ".local/state/nisi/reports")
     files = _files(reports, "**/*") if reports.exists() else []
     recent = []
@@ -658,7 +668,7 @@ def _nisi(config: dict, now: dt.datetime, errors: list) -> dict:
         if recent
         else "nisi executable not found",
         recent[0]["at"] if recent else None,
-        usage={"recent_runs": len(recent), "version": "0.3.3" if executable else None},
+        usage={"recent_runs": len(recent), "version": version},
         recent=recent[:8],
     )
 

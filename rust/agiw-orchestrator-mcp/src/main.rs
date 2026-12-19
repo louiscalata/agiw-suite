@@ -7,6 +7,7 @@ use agiw_orchestrator_mcp::python_str::{
     fsdecode, fsencode, strip, universal_newlines, utf8_decode,
 };
 use agiw_orchestrator_mcp::stdio::run_stdio;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,8 +23,20 @@ impl AsRef<Path> for Checkout {
     }
 }
 
-// agiw-suite, agiw/orchestrator_mcp.py: def _read_token(path: Path) -> str
+// agiw-suite, agiw/orchestrator_mcp.py: def _read_token(path: Path | str) -> str
 fn read_token(path: &Path) -> Result<String, String> {
+    if path
+        .as_os_str()
+        .as_bytes()
+        .starts_with(agiw_orchestrator_mcp::fleet::KEYCHAIN_PREFIX.as_bytes())
+    {
+        let text = path
+            .to_str()
+            .unwrap_or_else(|| panic!("{}", agiw_orchestrator_mcp::fleet::REFUSED));
+        let raw =
+            agiw_orchestrator_mcp::fleet::load_token(text).unwrap_or_else(|code| panic!("{code}"));
+        return utf8_decode(&raw);
+    }
     let required = || "token file is required".to_string();
     let info = std::fs::metadata(path).map_err(|_| required())?;
     let bytes = std::fs::read(path).map_err(|_| required())?;

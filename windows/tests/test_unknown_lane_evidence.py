@@ -1,4 +1,4 @@
-"""Fix pass 3: missing evidence remains unknown in the PC snapshot."""
+"""Missing evidence remains unknown in the PC snapshot."""
 
 import json
 import sys

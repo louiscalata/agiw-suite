@@ -5,6 +5,28 @@ use std::io::{self, Seek, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+// CPython 3.13, Lib/pathlib/_local.py: def mkdir(self, mode=0o777, parents=False, exist_ok=False)
+fn mkdir(path: &Path) -> Result<(), Error> {
+    match fs::create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let parent = path.parent().expect("absolute lock path");
+            if parent == path {
+                Err(Error::io(e, Some(path)))
+            } else {
+                mkdir(parent)?;
+                match fs::create_dir(path) {
+                    Ok(()) => Ok(()),
+                    Err(e) if !path.is_dir() => Err(Error::io(e, Some(path))),
+                    Err(_) => Ok(()),
+                }
+            }
+        }
+        Err(e) if !path.is_dir() => Err(Error::io(e, Some(path))),
+        Err(_) => Ok(()),
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Error {
     pub code: &'static str,
@@ -35,7 +57,7 @@ impl Error {
     }
 }
 
-pub trait WindowsLock: std::fmt::Debug {
+pub trait WindowsLock: std::fmt::Debug + Send {
     // agiw/state_lock.py: def _open_lock(path)
     fn open_shared(
         &self,
@@ -130,7 +152,7 @@ impl StateLock {
             ));
         }
         let parent = self.path.parent().expect("absolute lock path");
-        fs::create_dir_all(parent).map_err(|e| Error::io(e, Some(parent)))?;
+        mkdir(parent)?;
         let windows = self.windows.as_deref();
         let mut fd = open_lock(&self.path, windows)?;
         let metadata = fd.metadata().map_err(|e| Error::io(e, None))?;

@@ -176,7 +176,11 @@ fn system_file() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(CONFIG).filter(|path| !path.is_empty()) {
         return Some(PathBuf::from(path));
     }
-    let mut path = PathBuf::from(std::env::var_os("HOME").expect("HOME is set"));
+    let mut path = PathBuf::from(
+        std::env::var_os("HOME")
+            .or_else(|| agiw_posix_sys::passwd_home(None))
+            .expect("home directory"),
+    );
     if path.as_os_str().is_empty() {
         path.push("/");
     }

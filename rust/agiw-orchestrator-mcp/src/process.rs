@@ -83,6 +83,13 @@ pub fn run_os(
     capture(command_os(argv, cwd, env), timeout, false, false, decode)
 }
 
+// CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+pub fn run_inherited_bytes(argv: &[String], timeout: Duration) -> Output<Vec<u8>> {
+    let mut command = Command::new(&argv[0]);
+    command.args(&argv[1..]);
+    capture(command, timeout, false, true, |bytes| Some(bytes.to_vec()))
+}
+
 // agiw/fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None)
 pub fn run_surrogateescape(
     argv: &[OsString],

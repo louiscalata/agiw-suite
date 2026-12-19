@@ -63,7 +63,7 @@ class QueueDirectoryEvidence(unittest.TestCase):
             root = Path(tmp) / "queue"
             self.assert_unknown(root)
             root.mkdir()
-            self.assert_unknown(root)  # sol10-A1 #2: all state directories absent.
+            self.assert_unknown(root)  # all state directories absent.
             for state in ("pending", "claimed", "completed"):
                 (root / state).mkdir()
             pipeline, source = probes.route_queue(root, 1_800_000_000)

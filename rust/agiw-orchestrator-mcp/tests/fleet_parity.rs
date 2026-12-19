@@ -236,6 +236,15 @@ fn reply(rng: &mut XorShift64Star, name: &str, port: u16) -> Vec<u8> {
 
 // agiw-suite, agiw/windows_worker.py: def load_token(path) inputs
 fn token_file(rng: &mut XorShift64Star, directory: &Path, index: usize) -> String {
+    if rng.below(40) == 0 {
+        return match rng.below(5) {
+            0 => "keychain:".to_string(),
+            1 => "keychain:a b".to_string(),
+            2 => "keychain:a/b".to_string(),
+            3 => format!("keychain:{}", "a".repeat(129)),
+            _ => "keychain:service\n".to_string(),
+        };
+    }
     let path = directory.join(format!("token-{index}"));
     let core = "t0k3n-abcdefghijklmnopqrstuvwxyz-0123456789";
     if rng.below(3) != 0 {

@@ -12,13 +12,18 @@ assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 
 sys.path.insert(0, sys.argv[1])
 root = Path(sys.argv[2])
 import server as m
+from agiw.state_lock import StateLock, StateLockBusy
 
 peer = types.ModuleType("peer_feed")
 link = types.ModuleType("peer_link")
 sys.modules["peer_feed"] = peer
 sys.modules["peer_link"] = link
 socket.gethostname = lambda: "Fixture.example"
-link.default_state_dir = lambda: root
+state_dir = root
+
+def default_state():
+    return state_dir
+link.default_state_dir = default_state
 link.directed_broadcasts = lambda: []
 peer.host_id = lambda: "fixture"
 peer.app_version = lambda: None
@@ -45,7 +50,7 @@ peer.mac_presence = presence
 
 class Link:
     def __init__(self, path, platform, name, provide, broadcast):
-        assert path == root and broadcast == []
+        assert path == state_dir and broadcast == []
         trace.append(["start", platform, name, provide()])
     def start(self):
         if failure in (4, 5):
@@ -62,16 +67,28 @@ def report(error):
     if failure == 5:
         raise RuntimeError("report")
 
+def lock_probe(path):
+    lock = StateLock(path)
+    try:
+        lock.acquire()
+    except StateLockBusy:
+        return "busy"
+    lock.release()
+    return "free"
+
 def refused(addr, store, **options):
     raise OSError(failure + 1, os.strerror(failure + 1))
 m.MonitorServer = refused
 m.time.time = lambda: when
 
 for line in sys.stdin:
-    index, failure, publish, lan, port, when, pid = json.loads(line)
+    index, failure, publish, lan, port, when, pid, prelock = json.loads(line)
     trace = []
     out, err = io.StringIO(), io.StringIO()
     os.getpid = lambda: pid
+    state_dir = root / "python-peer" / str(index)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    external = StateLock(state_dir).acquire() if prelock else None
     path = root / "python" / str(index) / "endpoint.json"
     if failure == 7:
         path.parent.mkdir(parents=True)
@@ -79,24 +96,29 @@ for line in sys.stdin:
     m.write_endpoint(port, path)
     assert not path.with_name("untouched").exists()
     record = [path.read_text(), stat.S_IMODE(path.stat().st_mode)] if path.exists() else None
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        try:
-            opts, pub = m.peer_options(publish, lan, None, port)
-            result = [opts, pub is not None]
-        except FileNotFoundError as exc:
-            result = [type(exc).__name__.upper(), str(exc)]
-        store = m.SnapshotStore()
-        if publish:
-            store.publish({"sampledAt": when})
-        active = m.start_peer_link(store, report=report)
-        if active is not None:
-            m.stop_peer_link(active)
-    peer_err = err.getvalue()
-    err = io.StringIO()
-    sys.argv = ["server.py", "--port", str(port)]
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        try:
-            m.main()
-        except SystemExit as exc:
-            code = exc.code
-    print(json.dumps([record, result, active is not None, trace, peer_err, code, out.getvalue(), err.getvalue()]))
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                opts, pub = m.peer_options(publish, lan, None, port)
+                result = [opts, pub is not None]
+            except FileNotFoundError as exc:
+                result = [type(exc).__name__.upper(), str(exc)]
+            store = m.SnapshotStore()
+            if publish:
+                store.publish({"sampledAt": when})
+            active = m.start_peer_link(store, report=report)
+            if active is not None:
+                m.stop_peer_link(active)
+        peer_err = err.getvalue()
+        err = io.StringIO()
+        sys.argv = ["server.py", "--port", str(port)]
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                m.main()
+            except SystemExit as exc:
+                code = exc.code
+        probed = lock_probe(state_dir)
+        print(json.dumps([record, result, active is not None, trace, peer_err, code, out.getvalue(), err.getvalue(), probed]))
+    finally:
+        if external is not None:
+            external.release()

@@ -331,7 +331,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
                 )
                 self.assertEqual(calls, [code])
 
-    def test_p2conv_a_huge_elapsed_never_hides_the_install_refusal(self):
+    def test_a_huge_elapsed_never_hides_the_install_refusal(self):
         """Sol N7: elapsedSeconds is read before the code; math.isfinite(10**400) raised
         OverflowError, so an install refusal carrying one went to the generic error path.  It is
         bounded first: the refusal keeps its own words, and a success with it is not a verified

@@ -302,10 +302,10 @@ max-complexity = 15
 "test_eci_fast_check_review.py" = ["B023"]
 
 # B023 (16): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-"test_eci_fast_check_round2.py" = ["B023"]
+"test_eci_fast_check_admission.py" = ["B023"]
 
 # BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-"test_eci_fast_check_runtime_round2.py" = ["BLE001"]
+"test_eci_fast_check_checkpoints.py" = ["BLE001"]
 
 # UP031 (1): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_eci_job_host.py" = ["UP031"]
@@ -395,27 +395,27 @@ max-complexity = 15
 "test_share_and_probe.py" = ["B023", "E731", "N803"]
 
 # B023 (3): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-"test_sol7_findings.py" = ["B023"]
+"test_caller_alias_evidence.py" = ["B023"]
 
 # UP031 (1): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_static_module_transport.py" = ["UP031"]
 
 # B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-"test_support/fix10_dimensions.py" = ["B023"]
+"test_support/renderer_bound_dimensions.py" = ["B023"]
 
 # B023 (4): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-"test_support/fix11_dimensions.py" = ["B023", "C901"]
+"test_support/two_sided_oracles.py" = ["B023", "C901"]
 
 # B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # E402 (6): Moving an existing import changes module execution order; defer it to a separately reviewed import cleanup.
 # T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
-"test_support/fix9_cases.py" = ["B023", "E402", "T201"]
+"test_support/degradation_cases.py" = ["B023", "E402", "T201"]
 
 # B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 # E731 (3): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
-"test_support/fix9_raw.py" = ["B023", "C901", "E731"]
+"test_support/raw_transport_cases.py" = ["B023", "C901", "E731"]
 
 # BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
@@ -423,7 +423,6 @@ max-complexity = 15
 
 # E402 (4): Moving an existing import changes module execution order; defer it to a separately reviewed import cleanup.
 # T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
-"test_support/reproduce-integration-findings.py" = ["E402", "T201"]
 
 # N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 # UP031 (2): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
@@ -446,11 +445,11 @@ max-complexity = 15
 "test_windows_workflow_coverage.py" = ["C901"]
 
 # B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-"tests_cli/test_cli_fix4.py" = ["B023"]
+"tests_cli/test_cli_purge_reports.py" = ["B023"]
 
 # B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # UP031 (3): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
-"tests_cli/test_cli_fix5.py" = ["B023", "UP031"]
+"tests_cli/test_cli_strict_inputs.py" = ["B023", "UP031"]
 
 # B023 (3): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 # E731 (1): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
@@ -460,7 +459,7 @@ max-complexity = 15
 "tests_cli/test_host_kind.py" = ["N818"]
 
 # B023 (3): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-"tests_cli/test_service_fix3.py" = ["B023"]
+"tests_cli/test_service_rollback_and_status.py" = ["B023"]
 
 # UP031 (1): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "tests_cli/test_service_observation.py" = ["UP031"]
@@ -491,7 +490,7 @@ max-complexity = 15
 "windows/agiw_win/server.py" = ["C901", "E402", "N818", "T201"]
 
 # T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
-"windows/tests/mutate_fix2.py" = ["T201"]
+"windows/tests/mutate_queue_and_signatures.py" = ["T201"]
 
 # T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "windows/tests/mutate_install_cleanup.py" = ["T201"]
@@ -500,7 +499,7 @@ max-complexity = 15
 "windows/tests/test_build_and_feed.py" = ["I001"]
 
 # E731 (2): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
-"windows/tests/test_fix7_probes.py" = ["E731"]
+"windows/tests/test_probe_refusal_evidence.py" = ["E731"]
 
 # B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "windows/tests/test_gpu_lifecycle.py" = ["B023"]
@@ -514,7 +513,7 @@ max-complexity = 15
 "windows/tests/test_install_cleanup.py" = ["N802", "N805"]
 
 # B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-"windows/tests/test_integration_fix2.py" = ["B023"]
+"windows/tests/test_linked_queue_evidence.py" = ["B023"]
 
 # B023 (4): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "windows/tests/test_memory_parity.py" = ["B023"]
@@ -530,7 +529,7 @@ max-complexity = 15
 "windows/tests/test_server.py" = ["B007", "B023"]
 
 # B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-"windows/tests/test_sol_review_regressions.py" = ["B023"]
+"windows/tests/test_gpu_owner_relay_evidence.py" = ["B023"]
 
 # C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "windows/tests/test_tray.py" = ["C901"]

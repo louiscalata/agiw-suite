@@ -1298,17 +1298,33 @@ def write_endpoint(port, path=None):
         pass
 
 
+class LockedPeerLink:
+    """A started peer link and the state folder lock it holds until stop(), as `agiw serve` holds it."""
+
+    def __init__(self, link, lock):
+        self.link, self.lock = link, lock
+
+    def stop(self):
+        try:
+            self.link.stop()
+        finally:
+            self.lock.release()
+
+
 def start_peer_link(store, report=None):
     """Serve this Mac's latest snapshot to paired machines over the LAN; pairing needs a typed PIN.
 
-    Never raises: any failure (a busy port, a corrupt or exposed state file, a slow ACL check) leaves the link
-    off, notes it on stderr and hands the exception to report (PresencePublisher.link_failed, which shows an
-    'agiw-peer-link' error row under Sources). The observer keeps running either way."""
+    The link takes the state folder lock that `agiw serve` takes before it reads or creates the node identity,
+    so two processes never both create one. Never raises: any failure (a held state lock, a busy port, a
+    corrupt or exposed state file, a slow ACL check) leaves the link off, notes it on stderr and hands the
+    exception to report (PresencePublisher.link_failed, which shows an 'agiw-peer-link' error row under
+    Sources). The observer keeps running either way."""
     try:
         import socket
 
         import peer_feed
         import peer_link
+        from agiw.state_lock import StateLock
         name = socket.gethostname().split('.')[0]
 
         def provide():
@@ -1316,8 +1332,15 @@ def start_peer_link(store, report=None):
                 snapshot = store.snapshot
             return peer_feed.mac_presence(snapshot, name.lower())
 
-        return peer_link.PeerLink(peer_link.default_state_dir(), 'mac', name, provide,
-                                  broadcast=peer_link.directed_broadcasts()).start()
+        state_dir = peer_link.default_state_dir()
+        lock = StateLock(state_dir).acquire()
+        try:
+            link = peer_link.PeerLink(state_dir, 'mac', name, provide,
+                                      broadcast=peer_link.directed_broadcasts()).start()
+        except BaseException:
+            lock.release()
+            raise
+        return LockedPeerLink(link, lock)
     except Exception as exc:
         print(json.dumps({'peerLink': 'unavailable', 'reason': type(exc).__name__}), file=sys.stderr, flush=True)
         if report is not None:

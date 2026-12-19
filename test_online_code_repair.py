@@ -1092,7 +1092,7 @@ class OnlineCodeRepairTests(unittest.TestCase):
             self.assertEqual(during, [True, True])
             self.assertFalse(telemetry._monitor_holds_router_owner())
 
-    def test_p2conv_huge_integers_never_raise_out_of_the_fix_readers(self):
+    def test_huge_integers_never_raise_out_of_the_fix_readers(self):
         """Sol N7 (and the two sibling reads in this file): math.isfinite(10**400) raises
         OverflowError, which escaped the readiness receipt's and the Nisi marker's own error
         handling; a huge integer is now simply not a usable number."""

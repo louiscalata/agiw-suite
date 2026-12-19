@@ -14,6 +14,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -49,15 +50,37 @@ def validate_bind(bind, allow_lan=False):
     return bind
 
 
+KEYCHAIN_PREFIX = "keychain:"
+
+
+def find_generic_password(service):
+    """macOS `security find-generic-password -a USER -s SERVICE -w`; a missing item raises CalledProcessError."""
+    if sys.platform != "darwin":
+        raise Refused("KEYCHAIN_UNAVAILABLE")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", service):
+        raise Refused("KEYCHAIN_SERVICE_INVALID")
+    account = os.environ.get("USER") or Path.home().name
+    done = subprocess.run(
+        ["/usr/bin/security", "find-generic-password", "-a", account, "-s", service, "-w"],
+        capture_output=True,
+        check=True,
+        timeout=15,
+    )
+    return done.stdout
+
+
 def load_token(path):
-    """A shared token is a regular, non-symlink 0600 file of at least 32 bytes."""
-    p = Path(path)
-    info = os.lstat(str(p))
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-        raise Refused("TOKEN_FILE_UNSAFE")
-    if os.name == "posix" and stat.S_IMODE(info.st_mode) != 0o600:
-        raise Refused("TOKEN_MODE_UNSAFE")
-    raw = p.read_bytes()
+    """A shared token is a regular, non-symlink 0600 file of at least 32 bytes, or a `keychain:SERVICE` item."""
+    if str(path).startswith(KEYCHAIN_PREFIX):
+        raw = find_generic_password(str(path)[len(KEYCHAIN_PREFIX) :])
+    else:
+        p = Path(path)
+        info = os.lstat(str(p))
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            raise Refused("TOKEN_FILE_UNSAFE")
+        if os.name == "posix" and stat.S_IMODE(info.st_mode) != 0o600:
+            raise Refused("TOKEN_MODE_UNSAFE")
+        raw = p.read_bytes()
     if len(raw) > 4096:
         raise Refused("TOKEN_TOO_LARGE")
     token = raw.strip()

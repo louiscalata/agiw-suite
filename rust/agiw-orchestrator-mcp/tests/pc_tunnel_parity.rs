@@ -832,3 +832,51 @@ fn supervisor_argument_encoding_matches_python() {
         cases.answers,
     );
 }
+
+#[test]
+// pc_tunnel.py: def load_config(path=None, environ=None)
+fn unset_home_matches_python() {
+    const CHILD: &str = "AGIW_PC_TUNNEL_UNSET_HOME_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let output = leaf_oracle::run(
+            Command::new(python_version::python())
+                .env_remove("HOME")
+                .args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    "import json, sys\nsys.path.insert(0, sys.argv[1])\nimport pc_tunnel\nprint(json.dumps(pc_tunnel.load_config()))",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+                ]),
+            "",
+        );
+        let json::Parsed::Value(expected) = json::loads(&output, json::LOADS) else {
+            panic!("invalid oracle JSON");
+        };
+        let actual = tunnel::load_config(None, None);
+        assert!(actual == expected, "config differs");
+        return;
+    }
+
+    python_version::require_python();
+    let thread = std::thread::current();
+    let test = thread.name().expect("test name");
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
+        .args(["--exact", test])
+        .env_remove("HOME")
+        .env_remove("AGIW_PC_SSH_CONFIG")
+        .env_remove("AGIW_PC_SSH_USER")
+        .env_remove("AGIW_PC_SSH_HOST")
+        .env_remove("AGIW_PC_SSH_IDENTITY")
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env(CHILD, "1");
+    let output = child.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}

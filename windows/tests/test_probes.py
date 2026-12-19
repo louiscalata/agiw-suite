@@ -213,8 +213,8 @@ class SlowSlots(unittest.TestCase):
         self.assertLess(seen["health"], 1.0)
 
 
-class Round2(unittest.TestCase):
-    """Codex review round 2 (2026-10-10, PC-run): one test per fixed finding."""
+class ProbeEdgeCases(unittest.TestCase):
+    """Probe, publisher and peer-folder edge cases."""
 
     def test_http_query_and_validated_host_header(self):
         import socket
@@ -1525,7 +1525,7 @@ class Queue(unittest.TestCase):
             os.utime(root / "claimed" / "c.json", (old, old))
             pipeline, source = probes.route_queue(root)
         self.assertEqual(pipeline["queue"]["staleClaimed"], 1)
-        # Codex round 2, finding 6: a recent claim is "claimed" (execution unknown), never "running".
+        # A recent claim is "claimed" (execution unknown), never "running".
         self.assertEqual(pipeline["status"], "claimed")
         self.assertIn("execution unknown", source["detail"])
         self.assertIn("older than 15 min", source["detail"])

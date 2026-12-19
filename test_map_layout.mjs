@@ -52,7 +52,7 @@ test('three-machine map groups lanes into separate caption bands at readable sca
   assert.ok(fit.scale>=.85,`three-machine overview shrank to ${fit.scale}`);
 });
 
-test('Sol7: a partial PC inventory with only inactive retained rows has no numeric loaded count', () => {
+test('a partial PC inventory with only inactive retained rows has no numeric loaded count', () => {
   const view = layoutModule.pcReportView({via: 'share', ageSeconds: 0, health: 'ok', modelsComplete: false,
     models: [{id: 'inactive', loadedState: 'inactive', activity: 'unknown'}]}, {feedFresh: true});
   assert.equal(view.words, 'Reports loaded unknown · activity unknown');
@@ -635,7 +635,7 @@ test('vitals summarise Mac, PC, route and the latest non-probe activity without 
   assert.equal(v.pc.detail, 'Headless 3h 25m · 1/2 lanes · fast last 105 tok/s · 9s ago');
   assert.deepEqual(v.route, { tone: 'ok', detail: 'Idle · pair ready' });
   assert.deepEqual(v.activity, { tone: 'ok', detail: 'codex → PC fast 104 tok/s', short: 'codex → PC fast' });
-  // Round 3 review: the short PC chip names the lane its speed belongs to.
+  // The short PC chip names the lane its speed belongs to.
   assert.equal(v.pc.short, 'On 3h 25m · fast last 105 tok/s · 9s ago');
   const stale = vitalsView({ fresh: false, feed: [] });
   assert.deepEqual([stale.mac.tone, stale.pc.detail, stale.route.detail, stale.activity.detail], ['muted', 'Signal stale', 'Route age unknown', 'Activity unknown (feed unavailable or stale)']);
@@ -984,7 +984,7 @@ test('Follow-up 4: a heartbeat whose lane detail was rejected says "Lane detail 
 test('C: the Mac GPU sample reads only when fresh and within bounds', () => {
   const gpu = { model: 'Apple M5 Max', cores: 40, utilizationPercent: 46, rendererPercent: 41, tilerPercent: 9, allocatedBytes: 40_500_000_000, inUseBytes: 31_200_000_000, ageSeconds: .4 };
   const view = macGpuView(gpu, { feedFresh: true, snapshotAge: 1 });
-  // Round 3 review: "allocated" was vague; the tile says the whole GPU is this busy and holds this much memory.
+  // "allocated" was vague; the tile says the whole GPU is this busy and holds this much memory.
   // 27 Sep: binary gigabytes, like the memory guard and the Memory section beside it (40.5e9 bytes read 37.7 GB there too).
   assert.deepEqual([view.known, view.percent, view.chip, view.tile], [true, 46, 'GPU 46%', '46% busy · 37.7 GB GPU memory']);
   assert.deepEqual(view.rows, [['GPU', 'Apple M5 Max · 40 cores'], ['GPU utilisation', '46%'], ['Renderer · tiler', '41% · 9%'],
@@ -1075,7 +1075,7 @@ test('C: prompt and generation speeds and the hit-token-limit flag reach activit
 
 test('C and follow-up 2: the Mac chip adds a known GPU sample; only a live activity path says running', () => {
   const base = { fresh: true, models: [{ state: 'idle', loaded: true }], activityKnown: true, loadedKnown: true, feed: [] };
-  // Round 3 review: the idle short chip keeps the state ("Idle · GPU 46%"), so a whole-GPU figure never reads as work.
+  // The idle short chip keeps the state ("Idle · GPU 46%"), so a whole-GPU figure never reads as work.
   assert.deepEqual(vitalsView({ ...base, gpu: { known: true, chip: 'GPU 46%' } }).mac, { tone: 'ok', detail: '1 loaded · idle · GPU 46%', short: 'Idle · GPU 46%' });
   assert.equal(vitalsView({ ...base, activityKnown: false, gpu: { known: true, chip: 'GPU 46%' } }).mac.short, 'Activity unknown · GPU 46%');
   assert.deepEqual(vitalsView({ ...base, models: [{ state: 'generating', loaded: true }], gpu: { known: true, chip: 'GPU 92%' } }).mac,
@@ -1140,7 +1140,6 @@ test('B: a known live route remains visible when PC job counts are unknown', () 
   assert.deepEqual(summary.tiles, [['In flight', 'Unknown'], ['Answered', 'Unknown'], ['Failed', 'Unknown'], ['Routes', '1']]);
 });
 
-// Round 3 review follow-ups, 26 Sep 2026.
 
 const GPU = { index: 0, name: 'NVIDIA GeForce RTX 4070', utilizationPercent: 32, memoryUsedMiB: 11980, memoryTotalMiB: 12282, temperatureC: 54, powerW: 118.5 };
 
@@ -1163,7 +1162,7 @@ test('A3 fix 4 finding 4: fresh unknown worker health preserves GPU evidence and
   assert.equal(pcGpuView({ ...worker, gpus: [{ ...GPU, utilizationPercent: 101 }] }, { feedFresh: true }).known, false);
 });
 
-test('Round 3: the PC GPU and worker version come from a fresh worker heartbeat, checked again', () => {
+test('The PC GPU and worker version come from a fresh worker heartbeat, checked again', () => {
   const worker = laneWorker({ workerVersion: '1.2', gpus: [{ ...GPU, index: 1, name: 'Second', utilizationPercent: 3 }, GPU] });
   const view = pcGpuView(worker, { feedFresh: true, snapshotAge: 1 });
   assert.deepEqual([view.known, view.version, view.chip, view.text, view.tile],
@@ -1191,7 +1190,7 @@ test('Round 3: the PC GPU and worker version come from a fresh worker heartbeat,
   assert.equal(pcGpuView(laneWorker({ workerVersion: '1.2; rm -rf /', gpus: [GPU] }), { feedFresh: true }).version, null);
 });
 
-test('Round 3: the PC chip shows the GPU in its detail, names the fast lane when short and follows Pause', () => {
+test('The PC chip shows the GPU in its detail, names the fast lane when short and follows Pause', () => {
   const lanes = windowsLaneView(laneWorker(), { inFlight: [], recent: [{ id: 'a', state: 'success', lane: 'fast', predictedPerSecond: 104.2, ageSeconds: 9 }] }, { feedFresh: true });
   const pcGpu = pcGpuView(laneWorker({ gpus: [GPU] }), { feedFresh: true });
   const base = { fresh: true, lanes, worker: { state: 'advertised' }, feed: [], pcGpu };
@@ -1203,7 +1202,7 @@ test('Round 3: the PC chip shows the GPU in its detail, names the fast lane when
   assert.equal(vitalsView({ ...base, worker: { state: 'degraded' }, jobs: { running: true }, activityLive: false }).pc.tone, 'warn');
 });
 
-test('Round 3: a cancelled PC job is settled: "cancelled" on the chip, muted, never a failure', () => {
+test('A cancelled PC job is settled: "cancelled" on the chip, muted, never a failure', () => {
   const jobs = { inFlight: [{ id: 'open', client: 'codex', lane: 'fast', ageSeconds: 4, cancelRequested: true }],
     recent: [{ id: 'c', state: 'cancelled', client: 'claude', lane: 'deep', elapsedSeconds: 11.5, ageSeconds: 2, predictedPerSecond: 40 }] };
   const feed = activityFeed(jobs, [], { feedFresh: true });
@@ -1216,7 +1215,7 @@ test('Round 3: a cancelled PC job is settled: "cancelled" on the chip, muted, ne
   assert.deepEqual([summary.tone, summary.line, summary.tiles[2]], ['ok', 'Nothing running now', ['Failed', '0']]);
 });
 
-test('Round 3: the Live activity meaning names the running job or the newest failure, not the plumbing', () => {
+test('The Live activity meaning names the running job or the newest failure, not the plumbing', () => {
   const jobs = { inFlight: [{ id: 'j', client: 'claude', lane: 'deep', ageSeconds: 32.7 }, { id: 'k', client: 'opencode', lane: 'fast', ageSeconds: 3 }], recent: [] };
   assert.equal(activitySummary(activityFeed(jobs, [], { feedFresh: true }), { live: true }).meaning, 'OpenCode is waiting on the PC fast lane (3 s). 1 more running.');
   assert.equal(activitySummary(activityFeed({ inFlight: [jobs.inFlight[0]] }, [], { feedFresh: true }), { live: true }).meaning, 'Claude is waiting on the PC deep lane (32 s).');
@@ -1963,7 +1962,7 @@ test('app wires Mac reports to live feeds, attributes share-only evidence, and n
   assert.match(app, /Open memory details for this \$\{snapshot\?\.host==='windows'\?'PC':'Mac'\}/);
 });
 
-test('Sol7: represented catalog is retained in telemetry but excluded from runtime stars and counts', () => {
+test('represented catalog is retained in telemetry but excluded from runtime stars and counts', () => {
   const rows = [{id: 'provider/a', host: 'mac', loaded: true, representedByInstances: true},
     {id: 'alias-a', modelKey: 'provider/a', host: 'mac', loaded: true}];
   for (const scope of ['core', 'all']) {
