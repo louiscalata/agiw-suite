@@ -19,6 +19,14 @@ name = "fleet-local-pilot"
 path = "src/fleet_local_pilot_main.rs"
 
 [[bin]]
+name = "worker-service"
+path = "src/worker_service_main.rs"
+
+[[bin]]
+name = "fleet-router-client"
+path = "src/fleet_router_client_main.rs"
+
+[[bin]]
 name = "suite-monitor"
 path = "src/suite_monitor_main.rs"
 

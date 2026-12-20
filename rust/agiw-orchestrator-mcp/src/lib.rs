@@ -116,6 +116,7 @@ pub mod telemetry_windows_jobs;
 pub mod telemetry_windows_probe;
 pub mod textwrap;
 pub mod tool_programs;
+pub mod tool_services;
 pub mod unicode_15_1;
 pub mod urandom;
 pub mod url_split;

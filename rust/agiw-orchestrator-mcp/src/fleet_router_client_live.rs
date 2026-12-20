@@ -391,13 +391,13 @@ impl Transport for LiveTransport<'_> {
 }
 
 // agiw/fleet_router_client.py: def main(argv=None)
-pub fn main(
+pub fn main<N: std::fmt::Display>(
     argv: &[String],
     columns: Option<&str>,
     root: &Path,
     mut judge: Option<&mut Judge<'_>>,
     now_fn: &mut dyn FnMut() -> f64,
-    time_ns: impl FnOnce() -> u128,
+    time_ns: impl FnOnce() -> N,
 ) -> (u8, String, String) {
     let mut parser = ArgumentParser::new("fleet_router_client.py", Some(DESCRIPTION));
     parser.add_argument(&["--config"], Kind::Store).required = true;
