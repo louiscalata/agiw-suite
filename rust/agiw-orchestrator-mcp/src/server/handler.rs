@@ -962,11 +962,11 @@ impl MonitorServer {
     }
 }
 
-struct Deadline(Option<mpsc::Sender<()>>);
+pub(crate) struct Deadline(Option<mpsc::Sender<()>>);
 
 impl Deadline {
-    // server.py: def expire()
-    fn new(stream: TcpStream) -> io::Result<Self> {
+    // server.py: def expire(), agiw/orchestrator_mcp.py: def _shutdown_connection(self)
+    pub(crate) fn new(stream: TcpStream) -> io::Result<Self> {
         let (cancel, rx) = mpsc::channel();
         thread::Builder::new().spawn(move || {
             if rx.recv_timeout(http::REQUEST_DEADLINE) == Err(mpsc::RecvTimeoutError::Timeout) {
@@ -977,7 +977,7 @@ impl Deadline {
     }
 
     // server.py: def release_deadline(self, request)
-    fn release_deadline(&mut self) {
+    pub(crate) fn release_deadline(&mut self) {
         self.0 = None;
     }
 }
