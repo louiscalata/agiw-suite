@@ -440,6 +440,36 @@ impl PrivateGroup {
     }
 }
 
+// online_code_repair.py: def _headless(self, action)
+fn headless_result(root: &Path, action: &str) -> Value {
+    let mut options = scripted(root);
+    options.l2_open = true;
+    options.pc_llm = Some(root.join("switch"));
+    let repair = r::OnlineCodeRepair::new(options);
+    let first = repair.request_headless(action).expect("switch");
+    assert!(repair.join(5.0));
+    arr(vec![first, repair.read()])
+}
+
+#[test]
+// online_code_repair.py: def _headless(self, action)
+fn headless_without_shebang() {
+    let root = Temp::new();
+    let mut oracle = Oracle::new(SOURCE, &root.0);
+    let path = root.0.join("switch");
+    private_file(
+        &path,
+        b": > \"$0.ran\"\nprintf '%s\\n' '{\"state\":\"off\"}'\n",
+        0o700,
+    );
+    oracle.check(
+        arr(vec![s("headless"), s("off")]),
+        Ok(headless_result(&root.0, "off")),
+    );
+    assert!(!path.with_extension("ran").try_exists().expect("marker"));
+    oracle.finish();
+}
+
 #[test]
 // online_code_repair.py: def _headless(self, action)
 fn headless_switch() {
@@ -476,19 +506,11 @@ fn headless_switch() {
             .expect("switch fixture");
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("switch mode");
         }
-        let mut options = scripted(&root.0);
-        options.l2_open = true;
-        options.pc_llm = Some(path.clone());
-        let repair = r::OnlineCodeRepair::new(options);
-        let first = repair.request_headless(action).expect("switch");
-        assert!(repair.join(5.0));
+        let result = headless_result(&root.0, action);
         if mode == 0o700 {
             group.assert_stopped();
         }
-        oracle.check(
-            arr(vec![s("headless"), s(action)]),
-            Ok(arr(vec![first, repair.read()])),
-        );
+        oracle.check(arr(vec![s("headless"), s(action)]), Ok(result));
         if mode == 0o700 {
             group.assert_stopped();
         }
