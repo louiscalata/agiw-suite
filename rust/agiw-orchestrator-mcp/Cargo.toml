@@ -15,6 +15,10 @@ name = "free-pool-call"
 path = "src/free_pool_call_main.rs"
 
 [[bin]]
+name = "free-pool-lane"
+path = "src/free_pool_lane_main.rs"
+
+[[bin]]
 name = "fleet-local-pilot"
 path = "src/fleet_local_pilot_main.rs"
 

@@ -57,23 +57,34 @@ fn communicate(command: &mut Command, input: String, timeout: Duration) -> io::R
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or(io::ErrorKind::InvalidInput)?;
-    let remaining = || deadline.saturating_duration_since(Instant::now());
-    let mut child = ChildGuard(
+    let child = ChildGuard(
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?,
     );
-    let mut stdin = child.0.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    collect_output(child, Some(input), deadline)
+}
+
+// free_pool_lane.py: def _invoke(self, script, body, request, model)
+pub(crate) fn collect_output(
+    mut child: ChildGuard,
+    input: Option<String>,
+    deadline: Instant,
+) -> io::Result<Output> {
+    let remaining = || deadline.saturating_duration_since(Instant::now());
     let stdout = drain(child.0.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?)?;
     let stderr = drain(child.0.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?)?;
-    let (tx, rx) = mpsc::channel();
-    thread::Builder::new().spawn(move || {
-        let _ = tx.send(emit(&mut stdin, input.as_bytes()));
-    })?;
     let timeout_error = |_| io::ErrorKind::TimedOut;
-    rx.recv_timeout(remaining()).map_err(timeout_error)??;
+    if let Some(input) = input {
+        let mut stdin = child.0.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let (tx, rx) = mpsc::channel();
+        thread::Builder::new().spawn(move || {
+            let _ = tx.send(emit(&mut stdin, input.as_bytes()));
+        })?;
+        rx.recv_timeout(remaining()).map_err(timeout_error)??;
+    }
     let stdout = stdout.recv_timeout(remaining()).map_err(timeout_error)??;
     let stderr = stderr.recv_timeout(remaining()).map_err(timeout_error)??;
     loop {

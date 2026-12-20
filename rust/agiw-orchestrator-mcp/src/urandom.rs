@@ -18,11 +18,13 @@ pub fn token_hex(count: usize) -> String {
 const NAME_CHARACTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
 
 // CPython 3.13, Lib/tempfile.py: class _RandomNameSequence.__next__(self)
-fn random_name() -> String {
-    bytes(8)
+fn random_name() -> std::io::Result<String> {
+    let mut random = [0; 8];
+    agiw_posix_sys::entropy::fill(&mut random)?;
+    Ok(random
         .iter()
         .map(|b| NAME_CHARACTERS[*b as usize % NAME_CHARACTERS.len()] as char)
-        .collect()
+        .collect())
 }
 
 // CPython 3.13, Lib/tempfile.py: def _candidate_tempdir_list()
@@ -40,15 +42,20 @@ pub fn gettempdir() -> PathBuf {
 
 // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
 pub fn mkdtemp(prefix: &str) -> PathBuf {
-    let parent = gettempdir();
-    loop {
-        let path = parent.join(format!("{prefix}{}", random_name()));
+    try_mkdtemp(&gettempdir(), prefix).expect("mkdtemp")
+}
+
+// CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
+pub(crate) fn try_mkdtemp(parent: &std::path::Path, prefix: &str) -> std::io::Result<PathBuf> {
+    for _ in 0..238328 {
+        let path = parent.join(format!("{prefix}{}", random_name()?));
         match DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => return path,
+            Ok(()) => return Ok(path),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(error) => panic!("mkdtemp {}: {error}", path.display()),
+            Err(error) => return Err(error),
         }
     }
+    Err(ErrorKind::AlreadyExists.into())
 }
 
 #[cfg(test)]

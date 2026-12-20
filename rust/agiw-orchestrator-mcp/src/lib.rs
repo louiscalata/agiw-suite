@@ -36,6 +36,7 @@ pub mod fleet_windows_admission;
 pub mod fraction;
 pub mod free_pool_call;
 pub mod free_pool_lane;
+pub mod free_pool_lane_live;
 pub mod freeze_build_inputs;
 pub mod gpu_probe;
 pub mod http;
