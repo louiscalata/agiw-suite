@@ -160,7 +160,7 @@ pub fn peer_link_answers(state_dir: &Path, port: i64, io: &impl Inputs) -> Resul
             continue;
         }
         let state = io.probe(checked, proto).map_err(|e| {
-            if e.code == "KEYBOARDINTERRUPT" {
+            if crate::service::os_error_class(e.code).is_none() && e.code != "LOOSESECRET" {
                 return e;
             }
             refuse(format!(
@@ -213,17 +213,22 @@ pub fn cmd_uninstall(
             e
         }
     };
-    let lock = hold_state_lock(io, &args.state_path()?, EXIT_FAILED).map_err(refusal)?;
-    let code = uninstall(args, out, home, windows_registry, io).map_err(refusal)?;
-    if let Err(e) = lock.remove_if_state_gone() {
-        out.unicode_line(
-            &(PyStr::from("could not remove the state lock file: ")
-                + &show_path(lock.path(), home)
-                + format!(" ({}: {})", class(e.code), redact(&e.message, home)).as_str()),
-        )?;
-        return Ok(EXIT_FAILED);
-    }
-    Ok(code)
+    let mut lock = hold_state_lock(io, &args.state_path()?, EXIT_FAILED).map_err(refusal)?;
+    let result = uninstall(args, out, home, windows_registry, io)
+        .map_err(refusal)
+        .and_then(|code| {
+            if let Err(e) = lock.remove_if_state_gone() {
+                out.unicode_line(
+                    &(PyStr::from("could not remove the state lock file: ")
+                        + &show_path(lock.path(), home)
+                        + format!(" ({}: {})", class(e.code), redact(&e.message, home)).as_str()),
+                )?;
+                return Ok(EXIT_FAILED);
+            }
+            Ok(code)
+        });
+    lock.release()?;
+    result
 }
 
 // agiw/cli.py: def _cmd_uninstall(args, out, manager, probe=None)
@@ -240,7 +245,7 @@ fn uninstall(
     }
     let yes = args.flag("yes");
     if yes {
-        peer_link_answers(&args.state_path()?, args.port("status_port"), io)?;
+        peer_link_answers(&args.state_path()?, args.port("status_port")?, io)?;
     }
     let plan = purge_plan_with(&args.state_path()?, |path, info| io.is_reparse(path, info))?;
     let verb = if yes { "deleting" } else { "would delete" };

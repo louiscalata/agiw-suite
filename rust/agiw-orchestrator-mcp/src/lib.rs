@@ -13,6 +13,7 @@ pub mod bundled_components;
 pub mod checkout;
 pub mod civil_time;
 pub mod cli;
+pub mod cli_live;
 pub mod client_models;
 pub mod contract;
 pub mod doctor;

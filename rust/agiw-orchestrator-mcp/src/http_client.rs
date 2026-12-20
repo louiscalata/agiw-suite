@@ -95,15 +95,17 @@ pub fn illegal_header_value(value: &[u8]) -> bool {
 }
 
 // CPython 3.13, Lib/socket.py: def create_connection(address, timeout=..., source_address=None, *, all_errors=False)
-fn connect(host: &str, port: u16, timeout: Duration) -> Option<TcpStream> {
+fn connect(host: &str, port: u16, timeout: Duration) -> std::io::Result<TcpStream> {
     let host = if host.is_empty() { "localhost" } else { host };
-    let addresses: Vec<SocketAddr> = (host, port).to_socket_addrs().ok()?.collect();
+    let addresses: Vec<SocketAddr> = (host, port).to_socket_addrs()?.collect();
+    let mut last = std::io::Error::other("getaddrinfo returns an empty list");
     for address in addresses {
-        if let Ok(stream) = TcpStream::connect_timeout(&address, timeout) {
-            return Some(stream);
+        match TcpStream::connect_timeout(&address, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = error,
         }
     }
-    None
+    Err(last)
 }
 
 // CPython 3.13, Lib/http/client.py: def _read_headers(fp)
@@ -327,9 +329,22 @@ pub fn get(
     timeout: Duration,
     limit: usize,
 ) -> Option<Response> {
+    let stream = send_get(host, host_header, port, path, headers_out, timeout).ok()?;
+    read_response(stream, limit, None)
+}
+
+// CPython 3.13, Lib/urllib/request.py: def do_open(self, http_class, req, **http_conn_args)
+pub(crate) fn send_get(
+    host: &str,
+    host_header: &str,
+    port: u16,
+    path: &str,
+    headers_out: &[(&str, &[u8])],
+    timeout: Duration,
+) -> std::io::Result<TcpStream> {
     let mut stream = connect(host, port, timeout)?;
-    stream.set_read_timeout(Some(timeout)).ok()?;
-    stream.set_write_timeout(Some(timeout)).ok()?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     let mut request = format!("GET {path} HTTP/1.1\r\nAccept-Encoding: identity\r\nHost: {host_header}\r\nUser-Agent: Python-urllib/3.13\r\n").into_bytes();
     for (name, value) in headers_out {
         request.extend_from_slice(name.as_bytes());
@@ -338,8 +353,8 @@ pub fn get(
         request.extend_from_slice(b"\r\n");
     }
     request.extend_from_slice(b"Connection: close\r\n\r\n");
-    stream.write_all(&request).ok()?;
-    read_response(stream, limit, None)
+    stream.write_all(&request)?;
+    Ok(stream)
 }
 
 // telemetry.py: def _bounded_http(endpoint=None)

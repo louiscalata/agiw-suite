@@ -192,7 +192,9 @@ the peer link resets it to 700 at start and retires exposed secrets",
             if windows {
                 return acl(path, false).is_err();
             }
-            let info = path.symlink_metadata().expect("os.lstat");
+            let Ok(info) = path.symlink_metadata() else {
+                return true;
+            };
             info.mode() & 0o077 != 0 || info.uid() != uid || (mac && acl(path, false).is_err())
         })
         .count();

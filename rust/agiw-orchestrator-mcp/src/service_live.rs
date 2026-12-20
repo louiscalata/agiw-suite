@@ -1,6 +1,5 @@
 use crate::process::ChildGuard;
 use crate::service::{CompletedProcess, ServiceError, ServiceIo};
-use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -25,28 +24,19 @@ impl ServiceIo for LiveServiceIo {
                 Ok(child) => ChildGuard(child),
                 Err(error) => return Err(ServiceError::from_io(&error, Path::new(&argv[0]))),
             };
-            let mut stdout_pipe = child
+            let stdout_pipe = child
                 .0
                 .stdout
                 .take()
                 .ok_or_else(|| ServiceError::new("stdout is not piped"))?;
-            let mut stderr_pipe = child
+            let stderr_pipe = child
                 .0
                 .stderr
                 .take()
                 .ok_or_else(|| ServiceError::new("stderr is not piped"))?;
-            let (stdout_tx, stdout_rx) = mpsc::channel();
-            std::thread::spawn(move || {
-                let mut buffer = Vec::new();
-                let result = stdout_pipe.read_to_end(&mut buffer).map(|_| buffer);
-                drop(stdout_tx.send(result));
-            });
-            let (stderr_tx, stderr_rx) = mpsc::channel();
-            std::thread::spawn(move || {
-                let mut buffer = Vec::new();
-                let result = stderr_pipe.read_to_end(&mut buffer).map(|_| buffer);
-                drop(stderr_tx.send(result));
-            });
+            let issue = |error| ServiceError::from_io(&error, Path::new(&argv[0]));
+            let stdout_rx = crate::process::drain(stdout_pipe).map_err(issue)?;
+            let stderr_rx = crate::process::drain(stderr_pipe).map_err(issue)?;
             let deadline = Instant::now() + timeout;
             let timeout_error = || {
                 let rendered = format!(

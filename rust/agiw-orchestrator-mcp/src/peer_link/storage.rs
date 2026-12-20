@@ -4,7 +4,6 @@ use crate::json::{self, Value};
 use crate::mem_guard_common::{filename, os_error};
 use crate::python_casefold::casefold;
 use crate::python_str::{strip, universal_newlines, utf8_decode};
-use crate::urandom;
 use std::collections::BTreeMap;
 use std::fs::{self, File, Metadata, Permissions};
 use std::io::{ErrorKind, Read, Write};
@@ -218,12 +217,26 @@ pub fn has_extended_acl(output: &str) -> bool {
 #[cfg(target_os = "macos")]
 // peer_link.py: def _only_me(path, is_dir)
 fn access_command(program: &str, arg: &str, path: &Path) -> Result<(Option<i32>, String), Error> {
-    use crate::process::{run_interruptible, Outcome};
+    use crate::process::{run_inherited_bytes, Output};
     use std::ffi::OsStr;
     let args = [OsStr::new(program), OsStr::new(arg), path.as_os_str()];
-    match run_interruptible(&args, std::time::Duration::from_secs(10), None) {
-        Outcome::Exited { code, stdout, .. } => Ok((code, stdout)),
-        Outcome::TimedOut => Err(Error::new(
+    match run_inherited_bytes(&args, std::time::Duration::from_secs(10)) {
+        Output::Exited {
+            code,
+            stdout,
+            stderr,
+        } => {
+            if program == "/bin/chmod" {
+                return Ok((code, String::new()));
+            }
+            let decode = |bytes: &[u8]| {
+                utf8_decode(bytes).map_err(|message| Error::new("UNICODEDECODEERROR", message))
+            };
+            let text = decode(&stdout)?;
+            decode(&stderr)?;
+            Ok((code, universal_newlines(&text)))
+        }
+        Output::TimedOut => Err(Error::new(
             "TIMEOUTEXPIRED",
             format!(
                 "Command '[{0}, {1}, {2}]' timed out after 10 seconds",
@@ -232,15 +245,19 @@ fn access_command(program: &str, arg: &str, path: &Path) -> Result<(Option<i32>,
                 filename(path)
             ),
         )),
-        Outcome::Undecodable | Outcome::NotStarted(_) => Err(Error::new(
-            "PERMISSIONERROR",
-            format!("could not read the access list of {}", basename(path)),
+        Output::Undecodable => Err(Error::new(
+            "UNICODEDECODEERROR",
+            "invalid UTF-8 in access list",
+        )),
+        Output::NotStarted(kind) => Err(Error::new(
+            crate::fleet::io_error_code(kind).unwrap_or("OSERROR"),
+            std::io::Error::from(kind).to_string(),
         )),
     }
 }
 
 // peer_link.py: def _only_me(path, is_dir)
-fn only_me(path: &Path, is_dir: bool) -> Result<(), Error> {
+pub(crate) fn only_me(path: &Path, is_dir: bool) -> Result<(), Error> {
     #[cfg(target_os = "macos")]
     {
         let (code, output) = access_command("/bin/ls", if is_dir { "-led" } else { "-le" }, path)?;
@@ -314,6 +331,19 @@ fn replace(from: &Path, to: &Path) -> Result<(), Error> {
     })
 }
 
+// CPython 3.13, Lib/secrets.py: def token_bytes(nbytes=None)
+pub(super) fn random_bytes<const N: usize>() -> Result<[u8; N], Error> {
+    let mut bytes = [0; N];
+    agiw_posix_sys::entropy::fill(&mut bytes).map_err(|error| {
+        if error.raw_os_error().is_none() {
+            return Error::new("OSERROR", error.to_string());
+        }
+        let os = os_error(&error, None, None);
+        Error::new(os.code(), os.text())
+    })?;
+    Ok(bytes)
+}
+
 // peer_link.py: def _write_private(path, text)
 pub fn write_private(path: &Path, text: &str) -> Result<(), Error> {
     restrict_dir(parent_dir(path))?;
@@ -321,7 +351,7 @@ pub fn write_private(path: &Path, text: &str) -> Result<(), Error> {
         ".{}.{}.{}.tmp",
         basename(path),
         std::process::id(),
-        urandom::token_hex(4)
+        hex(&random_bytes::<4>()?)
     ));
     let mut file = File::options()
         .create_new(true)
@@ -458,25 +488,27 @@ fn identity_or_damaged(path: &Path) -> Result<Option<(String, String)>, Error> {
 }
 
 // peer_link.py: def load_identity(state_dir)
-fn uuid4() -> String {
-    let mut bytes = urandom::bytes(16);
+fn uuid4() -> Result<String, Error> {
+    let mut bytes = random_bytes::<16>()?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let raw = hex(&bytes);
-    format!(
+    Ok(format!(
         "{}-{}-{}-{}-{}",
         &raw[..8],
         &raw[8..12],
         &raw[12..16],
         &raw[16..20],
         &raw[20..]
-    )
+    ))
 }
 
 // peer_link.py: def load_identity(state_dir)
 fn milliseconds() -> Value {
-    let ts = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock");
-    Value::integer((ts.as_secs_f64() * 1000.) as i128)
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or_else(|e| -e.duration().as_secs_f64(), |t| t.as_secs_f64());
+    Value::integer((ts * 1000.) as i128)
 }
 
 // peer_link.py: def load_identity(state_dir)
@@ -498,7 +530,7 @@ pub fn load_identity(state_dir: &Path) -> Result<String, Error> {
         Some(pair) => pair,
         None if backup.is_some() => return Err(Error::new("IDENTITYDAMAGED", format!("{IDENTITY_FILE} is missing but {IDENTITY_BACKUP} exists; run `agiw restore-identity`"))),
         None => {
-            let node = uuid4();
+            let node = uuid4()?;
             let text = json::dumps(&Value::object(vec![("nodeUuid", Value::string(&node)), ("createdAt", milliseconds())]), DUMPS);
             write_private(&main, &text)?;
             (node, text)
@@ -563,7 +595,7 @@ pub fn load_control_token(state_dir: &Path) -> Result<String, Error> {
         }
         _ => {}
     }
-    let value = urandom::token_hex(32);
+    let value = hex(&random_bytes::<32>()?);
     write_private(&path, &format!("{value}\n"))?;
     Ok(value)
 }
