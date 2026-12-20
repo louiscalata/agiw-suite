@@ -789,31 +789,32 @@ impl PeerLink {
             stop: Arc::default(),
             finished,
         };
+        let sender = tx;
         let launch = |name: &str, run: Worker| {
             let stop = running.stop.clone();
             let link = running.link.clone();
-            let done = tx.clone();
+            let done = sender.clone();
             std::thread::Builder::new()
                 .name(format!("agiw-peer-{name}"))
                 .spawn(move || {
                     run(&link, &stop);
                     drop(done);
                 })
-                .expect("peer thread");
+                .map_err(|_| super::Error::new("RUNTIMEERROR", "can't start new thread"))
         };
         launch(
             "serve_forever",
             Box::new(move |link, stop| serve(link, stop, listener)),
-        );
+        )?;
         launch(
             "_listen",
             Box::new(move |link, stop| listen(link, stop, &udp)),
-        );
+        )?;
         launch(
             "_announce",
             Box::new(move |link, stop| announce(link, stop, &outbound)),
-        );
-        launch("_poll", Box::new(poll));
+        )?;
+        launch("_poll", Box::new(poll))?;
         Ok(running)
     }
 }

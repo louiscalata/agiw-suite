@@ -9,16 +9,19 @@ pub fn effective_uid() -> u32 {
 }
 
 // server.py: def main()
-fn register(sig: i32) {
+fn register(sig: i32) -> std::io::Result<()> {
     let previous = unsafe { super::ffi::signal(sig, super::record_interrupt) };
-    assert_ne!(previous, usize::MAX, "signal returned SIG_ERR");
+    if previous == usize::MAX {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 // server.py: def main()
-pub fn record_shutdown() {
+pub fn record_shutdown() -> std::io::Result<()> {
     super::INTERRUPTED.store(false, std::sync::atomic::Ordering::Relaxed);
-    register(super::SIGTERM);
-    register(super::SIGINT);
+    register(super::SIGTERM)?;
+    register(super::SIGINT)
 }
 
 extern "C" {

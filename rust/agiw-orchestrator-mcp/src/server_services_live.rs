@@ -202,23 +202,16 @@ impl Services for LiveServices {
     }
 
     // server.py: def main()
-    fn runtime(&self, context: SampleContext) -> impl Runtime + Send + 'static {
-        let (pipeline, mode) = projections(&self.roots, self.probes);
-        LiveRuntime {
-            roots: self.roots.clone(),
-            context,
-            snapshot: self.snapshot.clone(),
-            readers: (self.readers)(),
-            sources: LiveFeedSources::with_probes(
-                self.roots.clone(),
-                (self.probes)(&self.roots),
-                pipeline,
-                mode,
-            ),
-            guard: self.guard.get().cloned(),
-            guard_probes: self.guard_probes.clone(),
-            notifier: self.notifier.clone(),
-            rates: RateMemory::new(),
+    fn sampler(&self, context: SampleContext) -> impl FnOnce(&SnapshotStore) + Send + 'static {
+        let mut runtime = self.runtime(context);
+        move |store| {
+            server::sample(
+                store,
+                &mut runtime,
+                None,
+                server::sample::TICK,
+                server::sample::FULL_INTERVAL,
+            )
         }
     }
 
@@ -240,5 +233,28 @@ impl Services for LiveServices {
     // server.py: def main()
     fn stop_probe(&self, timeout: Duration) {
         (self.stop)(timeout);
+    }
+}
+
+impl LiveServices {
+    // server.py: def main()
+    pub fn runtime(&self, context: SampleContext) -> impl Runtime + Send + 'static {
+        let (pipeline, mode) = projections(&self.roots, self.probes);
+        LiveRuntime {
+            roots: self.roots.clone(),
+            context,
+            snapshot: self.snapshot.clone(),
+            readers: (self.readers)(),
+            sources: LiveFeedSources::with_probes(
+                self.roots.clone(),
+                (self.probes)(&self.roots),
+                pipeline,
+                mode,
+            ),
+            guard: self.guard.get().cloned(),
+            guard_probes: self.guard_probes.clone(),
+            notifier: self.notifier.clone(),
+            rates: RateMemory::new(),
+        }
     }
 }

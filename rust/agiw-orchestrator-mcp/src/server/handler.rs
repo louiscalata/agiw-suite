@@ -326,7 +326,12 @@ pub struct Handler {
 
 impl Handler {
     // server.py: def __init__(self, address, store, *, durable_model_control=False, l2_open=False, control_capability=None, check_jobs=None)
-    pub fn new(port: u16, store: Arc<SnapshotStore>, mut options: Options) -> Self {
+    pub fn new(port: u16, store: Arc<SnapshotStore>, options: Options) -> Self {
+        Self::try_new(port, store, options).expect("model control")
+    }
+
+    // server.py: def __init__(self, address, store, *, durable_model_control=False, l2_open=False, control_capability=None, check_jobs=None)
+    fn try_new(port: u16, store: Arc<SnapshotStore>, mut options: Options) -> io::Result<Self> {
         if !(options.controls_enabled)() {
             options.repair = None;
         }
@@ -334,7 +339,8 @@ impl Handler {
         let home = options
             .home
             .take()
-            .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").expect("HOME")));
+            .or_else(std::env::home_dir)
+            .ok_or_else(|| io::Error::other("home directory unavailable"))?;
         let config = home.join(".config/agiw/mem-guard.json");
         let cli = model_control::Cli::new(home, |path| std::process::Command::new(path));
         let mut control = model_control::Options::new(
@@ -342,6 +348,16 @@ impl Handler {
             model_control::Runner::Cli(cli),
         );
         control.journal_path = options.journal_path.take();
+        if control
+            .journal_path
+            .as_ref()
+            .is_some_and(|path| path.parent().is_none())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid journal path",
+            ));
+        }
         control.memory_config = Box::new(move || Some(model_control::memory_config(&config)));
         let clock = options.clock.clone();
         control.now = Box::new(move || clock());
@@ -355,17 +371,17 @@ impl Handler {
                 }
             })
         });
-        Self {
+        Ok(Self {
             port,
             store,
-            model_control: ModelControl::new(control).expect("model control"),
+            model_control: ModelControl::new(control).map_err(io::Error::other)?,
             repair: options.repair.take(),
             options,
             action: Mutex::new(None),
             jev,
             auto_unloader: OnceLock::new(),
             streams: Slots::new(3),
-        }
+        })
     }
 
     // server.py: def main()
@@ -742,7 +758,7 @@ impl Drop for Permit {
 }
 
 pub struct MonitorServer {
-    listener: TcpListener,
+    listener: Mutex<Option<TcpListener>>,
     handler: Handler,
     slots: Arc<Slots>,
     stopping: AtomicBool,
@@ -782,12 +798,14 @@ pub fn validate_options(
 impl MonitorServer {
     // server.py: def __init__(self, address, store, *, durable_model_control=False, l2_open=False, control_capability=None, check_jobs=None)
     pub fn new(port: u16, store: Arc<SnapshotStore>, options: Options) -> io::Result<Arc<Self>> {
+        let mut handler = Handler::try_new(port, store, options)?;
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))?;
+        handler.port = listener.local_addr()?.port();
         agiw_posix_sys::server::set_backlog(&listener)?;
         listener.set_nonblocking(true)?;
         Ok(Arc::new(Self {
-            handler: Handler::new(listener.local_addr()?.port(), store, options),
-            listener,
+            handler,
+            listener: Mutex::new(Some(listener)),
             slots: Slots::new(http::MAX_CONNECTIONS),
             stopping: AtomicBool::new(false),
             streams_stopped: AtomicBool::new(false),
@@ -812,32 +830,67 @@ impl MonitorServer {
 
     // server.py: def main()
     pub fn serve_forever(self: &Arc<Self>) {
+        drop(self.serve(Duration::from_millis(250)));
+    }
+
+    // server.py: def main()
+    pub(super) fn server_close(&self) {
+        self.listener.lock().expect("listener").take();
+    }
+
+    // server.py: def main()
+    pub(super) fn serve(self: &Arc<Self>, interval: Duration) -> io::Result<()> {
+        let listener = self.listener.lock().expect("listener");
+        let Some(listener) = listener.as_ref() else {
+            return Ok(());
+        };
         while !self.stopping.load(Ordering::Acquire) {
-            match self.listener.accept() {
-                Ok((stream, _)) => self.process_request(stream),
+            let start = Instant::now();
+            loop {
+                match agiw_posix_sys::pipe_ready(listener) {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) => return Err(error),
+                }
+                let remaining = interval.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    break;
+                }
+                thread::sleep(remaining.min(Duration::from_millis(10)));
+            }
+            if self.stopping.load(Ordering::Acquire) {
+                break;
+            }
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    if let Err(error) = self.process_request(stream) {
+                        Self::handle_error(error);
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
                 Err(error) => http::accept_backoff(&error),
             }
         }
+        Ok(())
     }
 
     // server.py: def process_request(self, request, client_address)
-    fn process_request(self: &Arc<Self>, stream: TcpStream) {
+    fn process_request(self: &Arc<Self>, stream: TcpStream) -> io::Result<()> {
         let Some(slot) = self.slots.claim(Duration::from_millis(500)) else {
             drop(stream.shutdown(Shutdown::Write));
-            return;
+            return Ok(());
         };
         let server = self.clone();
-        if let Err(error) = thread::Builder::new()
+        thread::Builder::new()
             .stack_size(http::THREAD_STACK)
             .spawn(move || {
                 let _slot = slot;
                 if let Err(error) = server.process_request_thread(stream) {
                     Self::handle_error(error);
                 }
-            })
-        {
-            Self::handle_error(error);
-        }
+            })?;
+        Ok(())
     }
 
     // server.py: def handle_error(self, *_)

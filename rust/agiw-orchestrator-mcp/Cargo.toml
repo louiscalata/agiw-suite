@@ -18,6 +18,10 @@ path = "src/main.rs"
 name = "mem-guard"
 path = "src/mem_guard_main.rs"
 
+[[bin]]
+name = "agiw-monitor"
+path = "src/agiw_monitor_main.rs"
+
 [dependencies]
 agiw-posix-sys = { path = "../agiw-posix-sys" }
 

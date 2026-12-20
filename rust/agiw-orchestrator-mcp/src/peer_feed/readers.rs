@@ -185,18 +185,24 @@ impl Flight {
         }
         let running = Arc::clone(&self.0);
         let (tx, rx) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
+        if std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
                 let result = read();
                 running.store(false, Ordering::Release);
                 drop(tx.send(result));
             })
-            .expect("start share reader");
+            .is_err()
+        {
+            self.0.store(false, Ordering::Release);
+            return Some(Err(FeedError::unavailable("cannot start share reader")));
+        }
         match rx.recv_timeout(timeout) {
             Ok(result) => Some(result),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("share reader failed"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Some(Err(FeedError::unavailable("share reader failed")))
+            }
         }
     }
 }

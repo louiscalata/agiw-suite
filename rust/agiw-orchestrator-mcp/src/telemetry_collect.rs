@@ -114,10 +114,14 @@ pub(crate) fn bounded_http(port: u16) -> Result<Value, FetchError> {
 impl Readers {
     // telemetry.py: def collect_snapshot()
     pub fn system(roots: TelemetryRoots) -> Outcome<Self> {
+        Ok(Self::with_worker(roots, WindowsWorker::production()?))
+    }
+
+    // telemetry.py: def collect_snapshot()
+    pub fn with_worker(roots: TelemetryRoots, worker: Arc<WindowsWorker>) -> Self {
         let start = Instant::now();
-        let worker = WindowsWorker::production()?;
         let home = roots.home.clone();
-        Ok(Self {
+        Self {
             roots,
             wall: Box::new(|| {
                 SystemTime::now()
@@ -142,7 +146,7 @@ impl Readers {
                     message: e.message.into(),
                 })
             }),
-        })
+        }
     }
 
     // telemetry.py: def _inventory_listener(port)

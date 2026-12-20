@@ -87,7 +87,7 @@ impl LockedPeerLink {
     pub fn stop(self) -> Outcome<()> {
         let LockedPeerLink { link, mut lock } = self;
         let stopped = link();
-        lock.release().expect("unlock state");
+        lock.release().map_err(lock_failure)?;
         stopped
     }
 }
@@ -134,7 +134,7 @@ fn open_peer_link(feed: &Arc<impl PeerFeed>, store: Arc<SnapshotStore>) -> Outco
     ) {
         Ok(link) => Ok(LockedPeerLink { link, lock }),
         Err(error) => {
-            lock.release().expect("unlock state");
+            lock.release().map_err(lock_failure)?;
             Err(error)
         }
     }
