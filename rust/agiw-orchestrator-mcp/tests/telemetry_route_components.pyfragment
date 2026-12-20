@@ -1,0 +1,21 @@
+import json, signal, sys
+from pathlib import Path
+
+signal.alarm(30)
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+telemetry._JEV_ENV_PATH = Path.home() / "opt-in"
+for line in sys.stdin:
+    signal.alarm(30)
+    case = json.loads(line)
+    telemetry._last_jev_judgment = lambda now: (case["age"], case["model"])
+    try:
+        result = telemetry._route_components(
+            case["pipeline"], case["pins"], case["models"], 1700000000.0,
+            case["inventoryComplete"], models_complete=case["modelsComplete"]
+        )
+        answer = {"ok": result}
+    except Exception as exc:
+        answer = {"raised": type(exc).__name__.upper()}
+    print(json.dumps(answer), flush=True)

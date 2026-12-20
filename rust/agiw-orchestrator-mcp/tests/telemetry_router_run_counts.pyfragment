@@ -1,0 +1,19 @@
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+for line in sys.stdin:
+    case = json.loads(line)
+    original = telemetry._router_namespace_initialized
+    def initialized(case=case):
+        return case["namespace_initialized"]
+    telemetry._router_namespace_initialized = initialized
+    try:
+        try:
+            result = telemetry._router_projection(case["observation"], case["now"])
+            answer = {"ok": result}
+        except Exception as exc:
+            answer = {"raised": type(exc).__name__}
+    finally:
+        telemetry._router_namespace_initialized = original
+    print(json.dumps(answer), flush=True)
