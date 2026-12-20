@@ -1,8 +1,11 @@
+#[path = "cli_fixture/program.rs"]
+mod program;
 pub mod suite_oracle;
 mod tool_checkout;
 
 use agiw_orchestrator_mcp::peer_link::storage::{IDENTITY_BACKUP, IDENTITY_FILE};
 use agiw_orchestrator_mcp::process::ChildGuard;
+use program::{isolate, python};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, Permissions};
@@ -14,8 +17,6 @@ use std::time::{Duration, Instant};
 use suite_oracle::{corpus, oracle_io};
 use tool_checkout::FixtureDir;
 
-const FRAGMENT: &str = include_str!("agiw_program.pyfragment");
-const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const BINARY: &str = env!("CARGO_BIN_EXE_agiw");
 type Files = BTreeMap<PathBuf, (u32, Option<Vec<u8>>)>;
 
@@ -25,25 +26,6 @@ struct Outcome {
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     files: Files,
-}
-
-// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
-fn python(mode: &str) -> Command {
-    let mut command = Command::new(oracle_io::python());
-    command.args(["-I", "-B", "-c", FRAGMENT, ROOT, mode]);
-    command
-}
-
-// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
-fn isolate(command: &mut Command, home: &Path) {
-    command
-        .env_clear()
-        .env("HOME", home)
-        .env("TMPDIR", home)
-        .env("PATH", home.join("bin"))
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_STATE_HOME", home.join("state"))
-        .current_dir(home);
 }
 
 // agiw/cli.py: def cmd_restore_identity(args, out)

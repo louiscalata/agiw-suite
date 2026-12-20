@@ -18,7 +18,7 @@ use std::time::Duration;
 pub type TcpProbe = Box<dyn Fn() -> io::Result<Box<dyn FnOnce(SocketAddrV4) -> io::Result<()>>>>;
 
 // agiw/doctor.py: def probe_port(port, proto, *, address="0.0.0.0")
-fn socket(tcp: bool, open: &TcpProbe) -> io::Result<Bind> {
+pub fn socket(tcp: bool, open: &TcpProbe) -> io::Result<Bind> {
     let stream = tcp.then(open).transpose()?;
     Ok(Box::new(move |address, port, option| {
         let ip = address.parse().map_err(|_| io::ErrorKind::InvalidInput)?;
