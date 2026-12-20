@@ -107,6 +107,17 @@ pub fn windows_worker_refresh(
     monotonic: f64,
     wall: f64,
 ) {
+    apply_probe_result(cache, outcome, || monotonic, || wall);
+    cache_set(cache, "probeRunning", Value::Bool(false));
+}
+
+// telemetry.py: def _windows_worker_refresh(cache)
+pub(crate) fn apply_probe_result(
+    cache: &mut Value,
+    outcome: RefreshOutcome,
+    monotonic: impl FnOnce() -> f64,
+    wall: impl FnOnce() -> f64,
+) {
     match outcome {
         RefreshOutcome::Observed(observed) => {
             let missing = observed.is_none();
@@ -118,7 +129,7 @@ pub fn windows_worker_refresh(
                 cache,
                 "retryAfterMonotonic",
                 Value::Float(if missing {
-                    monotonic + WINDOWS_WORKER_FAILURE_BACKOFF_SECONDS
+                    monotonic() + WINDOWS_WORKER_FAILURE_BACKOFF_SECONDS
                 } else {
                     0.0
                 }),
@@ -161,7 +172,7 @@ pub fn windows_worker_refresh(
             cache_set(cache, "probeBusy", Value::Bool(false));
             cache_set(cache, "stuckReaders", Value::integer(0));
             cache_set(cache, "retryAfterMonotonic", Value::Float(0.0));
-            cache_set(cache, "heartbeatUnix", Value::Float(wall - age));
+            cache_set(cache, "heartbeatUnix", Value::Float(wall() - age));
             cache_set(cache, "modelsAdvertised", Value::Array(Vec::new()));
             cache_set(cache, "modelCount", Value::integer(0));
             cache_set(cache, "workerCondition", Value::string(kind));
@@ -190,11 +201,10 @@ pub fn windows_worker_refresh(
             cache_set(
                 cache,
                 "retryAfterMonotonic",
-                Value::Float(monotonic + WINDOWS_WORKER_FAILURE_BACKOFF_SECONDS),
+                Value::Float(monotonic() + WINDOWS_WORKER_FAILURE_BACKOFF_SECONDS),
             );
         }
     }
-    cache_set(cache, "probeRunning", Value::Bool(false));
 }
 
 // telemetry.py: def _windows_worker(now: float) -> tuple[dict[str, Any], dict[str, Any]]

@@ -43,7 +43,7 @@ impl Probes {
             runner: Box::new(system_run),
             reader_blocked: Box::new(move || {
                 let count = online_code_repair::windows_worker_stuck_readers_at(&home, uid);
-                online_code_repair::windows_worker_reader_blocked(count)
+                crate::telemetry_windows_worker_live::reader_blocked(count)
             }),
         }
     }
