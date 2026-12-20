@@ -321,7 +321,7 @@ fn start_server(
 }
 
 // once_common.py: def wait_health(port, proc, record, cap_mb)
-fn exit_code(status: ExitStatus) -> i32 {
+pub(crate) fn exit_code(status: ExitStatus) -> i32 {
     status
         .code()
         .unwrap_or_else(|| -status.signal().unwrap_or(1))
@@ -428,7 +428,7 @@ fn terminate(pid: u32) -> io::Result<()> {
 }
 
 // once_common.py: def reap(proc, record)
-fn wait(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+pub(crate) fn wait(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
     let deadline = Instant::now() + timeout;
     loop {
         let status = child.try_wait()?;
