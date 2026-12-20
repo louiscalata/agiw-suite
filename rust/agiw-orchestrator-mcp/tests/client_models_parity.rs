@@ -1004,7 +1004,7 @@ fn assert_fixture_passed(output: Output) {
 fn relative_paths_match_python() {
     const CHILD: &str = "AGIW_CLIENT_MODELS_RELATIVE_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let dir = mkdtemp("agiw-client-models-");
+        let dir = mkdtemp("agiw-client-models-").expect("mkdtemp");
         fs::DirBuilder::new()
             .mode(0o700)
             .create(dir.join("src"))

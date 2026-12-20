@@ -36,7 +36,7 @@ impl Oracle {
     // CPython 3.13, Lib/subprocess.py: def __init__(self, args, ...)
     pub fn new(script: &str) -> Self {
         python_version::require_python();
-        let temp = Temp(mkdtemp("agiw-cli-"));
+        let temp = Temp(mkdtemp("agiw-cli-").expect("mkdtemp"));
         let home = temp.0.canonicalize().expect("temporary home");
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")

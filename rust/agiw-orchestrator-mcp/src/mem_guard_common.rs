@@ -64,9 +64,23 @@ pub fn int_in(value: Option<&Value>, low: i128, high: i128) -> Option<i128> {
 pub fn number(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Float(n) => Some(*n),
-        Value::Integer(text) => Some(text.parse().expect("JSON integer")),
+        Value::Integer(text) => text.parse().ok(),
         _ => None,
     }
+}
+
+// mem_guard_common.py: def _number_in(value, low, high)
+pub fn finite_number(value: Option<&Value>) -> Result<Option<f64>, Error> {
+    let n = number(value);
+    if matches!(value, Some(Value::Integer(_))) && n.is_some_and(f64::is_infinite) {
+        return Err(Error::OverflowError);
+    }
+    Ok(n.filter(|v| v.is_finite()))
+}
+
+// mem_guard_common.py: def _number_in(value, low, high)
+pub fn checked_number_in(value: Option<&Value>, low: f64, high: f64) -> Result<Option<f64>, Error> {
+    Ok(finite_number(value)?.filter(|v| (low..=high).contains(v)))
 }
 
 // mem_guard_common.py: def _number_in(value, low, high)
@@ -460,6 +474,7 @@ pub fn write_file(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    OverflowError,
     RegistryError(String),
     OSError {
         errno: i32,
@@ -474,6 +489,7 @@ impl Error {
     // CPython 3.13, Objects/exceptions.c: static PyObject * OSError_str(PyOSErrorObject *self)
     pub fn text(&self) -> String {
         match self {
+            Error::OverflowError => "int too large to convert to float".into(),
             Error::RegistryError(message) => message.clone(),
             Error::OSError {
                 errno,
@@ -512,6 +528,7 @@ impl Error {
     // CPython 3.13, Objects/exceptions.c: static PyObject * OSError_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
     pub fn code(&self) -> &'static str {
         match self {
+            Error::OverflowError => "OVERFLOWERROR",
             Error::RegistryError(_) => "REGISTRYERROR",
             Error::OSError { errno, .. } => {
                 crate::fleet::os_error_code(&std::io::Error::from_raw_os_error(*errno))

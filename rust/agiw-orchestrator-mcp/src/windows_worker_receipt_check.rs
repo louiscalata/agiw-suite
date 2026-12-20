@@ -100,7 +100,7 @@ pub fn identity(s: &Metadata, windows: bool) -> Vec<i128> {
 
 // windows_worker_receipt_check.py: def read_regular(path, limit)
 pub fn read_regular(path: &str, limit: u64) -> Result<Vec<u8>, Error> {
-    let path = PathBuf::from(posix_path::abspath(path));
+    let path = posix_path::abspath(path).map_err(|(code, message)| Error { code, message })?;
     let stat = |p: &Path| fs::symlink_metadata(p).map_err(|error| path_error(error, p));
     let mut current = PathBuf::new();
     for component in path.components() {

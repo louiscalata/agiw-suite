@@ -9,7 +9,7 @@ use fixture_dir::FixtureDir;
 use fuzz_support::{soup, XorShift64Star};
 use std::ffi::OsStr;
 use std::fs::FileTimes;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,7 +25,7 @@ fn repository_root() -> PathBuf {
 
 // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
 fn scratch(name: &str) -> PathBuf {
-    agiw_orchestrator_mcp::urandom::mkdtemp(&format!("agiw-stdio-{name}-"))
+    agiw_orchestrator_mcp::urandom::mkdtemp(&format!("agiw-stdio-{name}-")).expect("mkdtemp")
 }
 
 // agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
@@ -75,7 +75,12 @@ fn fuzz_copy_refuses_escape_and_existing_files() {
 }
 
 // agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
-fn run(mut command: Command, root: &Path, input: &str) -> Vec<String> {
+fn run(command: Command, root: &Path, input: &str) -> Vec<String> {
+    run_with_temp(command, root, input, root)
+}
+
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
+fn run_with_temp(mut command: Command, root: &Path, input: &str, tmpdir: &Path) -> Vec<String> {
     if !command.get_args().any(|arg| arg == "--free-pool-call") {
         command.arg("--free-pool-call").arg(root.join("absent.py"));
     }
@@ -93,7 +98,10 @@ fn run(mut command: Command, root: &Path, input: &str) -> Vec<String> {
         .env_clear()
         .env("PATH", oracle_batch::python().parent().unwrap())
         .env("HOME", root)
-        .env("TMPDIR", root);
+        .env("TMPDIR", tmpdir);
+    if tmpdir != root {
+        command.env("TEMP", root);
+    }
     oracle_batch::run(&mut command, input)
         .lines()
         .map(str::to_string)
@@ -365,6 +373,29 @@ print(json.dumps(answer))
 "#;
 
 #[test]
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
+fn unwritable_tmpdir_stdio_status_then_ping() {
+    python_version::require_python();
+    let root = &FixtureDir::new("agiw-stdio-temp-").0;
+    let blocked = root.join("blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let script = root.join("free_pool_call.py");
+    std::fs::write(&script, FAKE_FREE_POOL).unwrap();
+    let input = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{"include_github":false}}}
+{"jsonrpc":"2.0","id":2,"method":"ping"}
+"#;
+    let replies = [python_server(), rust_server()].map(|mut server| {
+        server.arg("--free-pool-call").arg(&script);
+        run_with_temp(server, root, input, &blocked)
+    });
+    assert_eq!(replies[0], replies[1]);
+    assert_eq!(replies[1].len(), 2);
+    assert!(replies[1][0].contains(r#""developer_billed":7"#));
+    assert!(replies[1][0].contains(r#""isError":false"#));
+}
+
+#[test]
 // agiw/orchestrator_mcp.py: def plan(self, arguments)
 fn rust_plan_and_status_match_python_with_fake_free_pool() {
     python_version::require_python();
@@ -569,6 +600,116 @@ fn rust_task_listing_orders_by_signed_mtime_like_python() {
 }
 
 #[test]
+// agiw/orchestrator_mcp.py: def task_result(self, arguments: dict[str, Any]) -> dict[str, Any]
+fn task_result_unsearchable_directories_match_python() {
+    python_version::require_python();
+    let root = FixtureDir::new("agiw-task-permissions-");
+    let id = "20261214T115211Z-task-0a1b2c";
+    let requests = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"task_result","arguments":{{"id":"{id}"}}}}}}
+{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"task_result","arguments":{{}}}}}}
+"#
+    );
+    let inbox = root.0.join("inbox");
+    let results = root.0.join("results");
+    std::fs::create_dir(&inbox).unwrap();
+    std::fs::create_dir(&results).unwrap();
+    std::fs::write(inbox.join(format!("{id}.json")), "{}").unwrap();
+    let done = results.join(format!("{id}.json"));
+    std::fs::write(&done, "done").unwrap();
+    for directory in [&results, &inbox] {
+        if directory == &inbox {
+            std::fs::remove_file(&done).unwrap();
+        }
+        for mode in [0o000, 0o600, 0o400] {
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode)).unwrap();
+            let expected = run(python_server(), &root.0, &requests);
+            let actual = run(rust_server(), &root.0, &requests);
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(actual, expected, "{directory:?} mode {mode:o}");
+        }
+    }
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def task_result(self, arguments: dict[str, Any]) -> dict[str, Any]
+fn task_listing_path_errors_match_python() {
+    python_version::require_python();
+    let root = FixtureDir::new("agiw-task-paths-");
+    let inbox = root.0.join("inbox");
+    let results = root.0.join("results");
+    let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"task_result\",\"arguments\":{}}}\n";
+    let check = || {
+        assert_eq!(
+            run(rust_server(), &root.0, request),
+            run(python_server(), &root.0, request)
+        );
+    };
+    std::fs::create_dir(&inbox).unwrap();
+    std::fs::write(inbox.join("task.json"), "{}").unwrap();
+    check();
+    std::fs::write(&results, "").unwrap();
+    check();
+    std::fs::remove_file(&results).unwrap();
+    std::os::unix::fs::symlink("results", &results).unwrap();
+    check();
+    std::fs::remove_file(&results).unwrap();
+    std::fs::create_dir(&results).unwrap();
+    std::fs::write(results.join("target"), "done").unwrap();
+    std::os::unix::fs::symlink("target", results.join("task.json")).unwrap();
+    check();
+    std::fs::write(inbox.join(format!("{}.md", "a".repeat(252))), "").unwrap();
+    check();
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def task_result(self, arguments: dict[str, Any]) -> dict[str, Any]
+fn task_result_survives_result_removal_like_python() {
+    use std::sync::mpsc::{self, TryRecvError};
+
+    const REQUESTS: usize = 2000;
+    python_version::require_python();
+    let root = FixtureDir::new("agiw-result-removal-");
+    let id = "20261219T000000Z-t-abcdef";
+    let request = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"task_result","arguments":{{"id":"{id}"}}}}}}
+"#
+    );
+    let ping = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n";
+    let results = root.0.join("results");
+    std::fs::create_dir(&results).unwrap();
+    let file = results.join(format!("{id}.json"));
+    std::fs::write(&file, "").unwrap();
+    let mut oracle = Command::new(oracle_batch::python());
+    let bootstrap = include_str!("task_result_removal.pyfragment");
+    oracle
+        .args(["-I", "-B", "-c", bootstrap])
+        .arg(repository_root());
+    let expected = run(oracle, &root.0, &(request.repeat(3) + ping));
+    assert!(expected[0].contains("\"status\":\"done\""));
+    assert!(expected[1].contains("RESULT_UNREADABLE"));
+    assert!(expected[2].contains("\"status\":\"unknown\""));
+    let input = request.repeat(REQUESTS) + ping;
+    let replies = std::thread::scope(|scope| {
+        let (stop, stopped) = mpsc::channel::<()>();
+        scope.spawn(move || {
+            while let Err(TryRecvError::Empty) = stopped.try_recv() {
+                std::fs::write(&file, "").unwrap();
+                std::fs::remove_file(&file).unwrap();
+            }
+        });
+        let replies = run(rust_server(), &root.0, &input);
+        drop(stop);
+        replies
+    });
+    assert_eq!(replies.len(), REQUESTS + 1);
+    assert_eq!(replies.last(), expected.last());
+    for reply in &replies[..REQUESTS] {
+        assert!(expected[..3].contains(reply), "{reply}");
+    }
+}
+
+#[test]
 // agiw/orchestrator_mcp.py: def main(argv=None)
 fn outside_checkout_matches_python() {
     check_lazy_commands(outside_checkout::Location::Detached);
@@ -597,6 +738,49 @@ fn check_lazy_commands(location: outside_checkout::Location) {
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{"include_github":false}}}
 "#,
     );
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def main(argv=None)
+fn unresolved_user_paths_match_python() {
+    python_version::require_python();
+    let home = &FixtureDir::new("agiw-expanduser-").0;
+    let input = home.join("input");
+    std::fs::write(
+        &input,
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
+    )
+    .unwrap();
+    let missing = "~nosuchuser_zz/x";
+    let cases: &[(&[&str], i32)] = &[
+        (&["--stdio", "--no-auth", "--root", missing], 1),
+        (&["--token-file", missing], 1),
+        (&["--stdio", "--token-file", missing], 1),
+        (&["--stdio", "--root", "./~nosuchuser_zz/x"], 1),
+        (&["--root", missing, "--token-file", "absent"], 2),
+        (&["--stdio", "--root", "~/x", "--token-file", "absent"], 0),
+    ];
+    for &(args, expected) in cases {
+        let [python, rust] = [python_server(), rust_server()].map(|mut server| {
+            let output = server
+                .args(args)
+                .env_clear()
+                .env("HOME", home)
+                .current_dir(home)
+                .stdin(std::fs::File::open(&input).unwrap())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            (
+                output.status.code(),
+                output.stdout,
+                stderr.lines().last().map(str::to_owned),
+            )
+        });
+        assert_eq!(python.0, Some(expected), "{args:?}");
+        assert_eq!(python.1.is_empty(), expected != 0, "{args:?}");
+        assert_eq!(python, rust, "{args:?}");
+    }
 }
 
 #[test]
@@ -633,6 +817,43 @@ fn byte_home_and_argv_match_python() {
         assert_eq!(replies[0], replies[1]);
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+// agiw/free_pool_lane.py: def resolve_free_pool_call(configured=None, env=None)
+fn deleted_cwd_relative_caller() {
+    python_version::require_python();
+    let root = FixtureDir::new("agiw-stdio-cwd-");
+    let gone = root.0.join("gone");
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let status = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{"include_github":false}}}"#;
+    let plan = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"plan","arguments":{"request":"test","project":"nisi"}}}"#;
+    let replies = [python_server(), rust_server()].map(|mut server| {
+        std::fs::create_dir(&gone).unwrap();
+        let mut child = oracle_batch::child::Process::spawn(
+            server
+                .env_clear()
+                .current_dir(&gone)
+                .args(["--stdio", "--no-auth", "--free-pool-call", "relative.py"])
+                .arg("--root")
+                .arg(&root.0),
+        );
+        let mut input = child.child.0.stdin.take().unwrap();
+        let mut lines = BufReader::new(child.child.0.stdout.take().unwrap()).lines();
+        writeln!(input, "{ping}").unwrap();
+        let pong = lines.next().unwrap().unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        writeln!(input, "{status}\n{plan}\n{ping}").unwrap();
+        drop(input);
+        let result = lines.collect::<std::io::Result<Vec<_>>>().unwrap();
+        child.check();
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[2], pong);
+        result
+    });
+    assert!(replies[0][0].contains("FILENOTFOUNDERROR"));
+    assert!(replies[0][1].contains("FILENOTFOUNDERROR"));
+    assert_eq!(replies[0], replies[1]);
 }
 
 #[test]
@@ -702,6 +923,51 @@ fn plan_child_environment_matches_python() {
         assert_eq!(replies[0], replies[1]);
     }
     std::fs::remove_dir_all(tools).unwrap();
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def queue_task(self, arguments)
+fn queue_task_brief_depth_matches_python() {
+    python_version::require_python();
+    for (depth, leaf) in [
+        (990, ""),
+        (991, ""),
+        (1100, ""),
+        (3000, ""),
+        (989, r#"{"x":[]}"#),
+        (989, "[0,[]]"),
+        (990, "1.5"),
+    ] {
+        let value = "[".repeat(depth) + leaf + &"]".repeat(depth);
+        let input = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"queue_task","arguments":{"title":"T","project":"none","brief":{"k":VALUE}}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"task_result","arguments":{}}}
+"#.replace("VALUE", &value);
+        let root = FixtureDir::new("agiw-brief-depth-");
+        let [python, rust] = [python_server(), rust_server()].map(|server| {
+            let lines = run(server, &root.0, &input);
+            assert_eq!(lines.len(), 2);
+            let mut files = std::fs::read_dir(root.0.join("inbox")).unwrap();
+            let path = files.next().unwrap().unwrap().path();
+            assert!(files.next().is_none());
+            assert_eq!(path.extension().unwrap(), "json");
+            let id = path.file_stem().unwrap().to_str().unwrap();
+            let record = std::fs::read_to_string(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let created = record
+                .split_once(r#""created_at":""#)
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap();
+            (
+                lines.join("\n").replace(id, "<id>"),
+                record.replace(id, "<id>").replace(created, "<time>"),
+            )
+        });
+        assert_eq!(rust.0, python.0, "reply at depth {depth} with {leaf}");
+        assert_eq!(rust.1, python.1, "inbox at depth {depth} with {leaf}");
+    }
 }
 
 #[test]
@@ -805,7 +1071,7 @@ fn run_with_locale(
     root: &Path,
     input: &[u8],
     extra: Option<(&str, &str)>,
-) -> (bool, Vec<u8>) {
+) -> (Option<i32>, Vec<u8>) {
     if !command.get_args().any(|arg| arg == "--free-pool-call") {
         command.arg("--free-pool-call").arg(root.join("absent.py"));
     }
@@ -836,7 +1102,33 @@ fn run_with_locale(
         let _ = stdin.write_all(input);
     }
     let output = child.wait_with_output().expect("wait");
-    (output.status.success(), output.stdout)
+    (output.status.code(), output.stdout)
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
+fn fatal_stdio_lines_preserve_earlier_replies_and_exit_one() {
+    python_version::require_python();
+    let home = &FixtureDir::new("agiw-fatal-stdio-").0;
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let lines = [
+        "[".repeat(200_000) + &"]".repeat(200_000),
+        r#"{"a":"#.repeat(200_000) + "1" + &"}".repeat(200_000),
+        r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":[]}}"#.into(),
+        r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":{}}}"#.into(),
+        r#"{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":[]}}"#.into(),
+    ];
+    let mut codes = Vec::new();
+    for line in lines {
+        let input = format!("{ping}\nnull\n{line}\n{ping}\n");
+        let [python, rust] = [python_server(), rust_server()]
+            .map(|server| run_with_locale(server, home, input.as_bytes(), None));
+        assert_eq!(python.0, Some(1));
+        assert_eq!(python.1.iter().filter(|&&b| b == b'\n').count(), 2);
+        assert_eq!(python.1, rust.1);
+        codes.push(rust.0);
+    }
+    assert_eq!(codes, [Some(1); 5]);
 }
 
 #[test]
@@ -867,7 +1159,7 @@ fn undecodable_stdin_bytes_match_python() {
         let python = run_with_locale(python_server(), &python_root, &input, extra);
         let rust = run_with_locale(rust_server(), &rust_root, &input, extra);
         assert_eq!(python, rust);
-        assert!(python.0);
+        assert_eq!(python.0, Some(0));
         assert_eq!(
             python
                 .1
@@ -888,8 +1180,8 @@ fn undecodable_stdin_bytes_match_python() {
         let rust_root = scratch("strict-rs");
         let python = run_with_locale(python_server(), &python_root, &input, extra);
         let rust = run_with_locale(rust_server(), &rust_root, &input, extra);
-        assert!(!python.0);
-        assert!(!rust.0);
+        assert_eq!(python.0, Some(1));
+        assert_eq!(rust.0, python.0);
         assert_eq!(python.1, rust.1);
         std::fs::remove_dir_all(python_root).expect("cleanup");
         std::fs::remove_dir_all(rust_root).expect("cleanup");

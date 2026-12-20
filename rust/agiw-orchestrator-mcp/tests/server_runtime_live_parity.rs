@@ -118,9 +118,9 @@ impl Plan {
             wait: Box::new(move |stop, delay| {
                 seen.lock().unwrap().push(Array(vec![
                     Float(delay),
-                    store.latest().unwrap_or(Null),
+                    store.latest().expect("latest").unwrap_or(Null),
                     store.diagnostics(),
-                    store.read().unwrap_or(Null),
+                    store.read().expect("read").unwrap_or(Null),
                 ]));
                 if waiting.step.fetch_add(1, Ordering::SeqCst) + 1 >= waiting.stages.len() {
                     stop.store(true, Ordering::Release);
@@ -181,7 +181,7 @@ impl Presence for Publisher {
 
     // peer_feed.py: def offer(self, read_snapshot)
     fn offer(&self, store: &SnapshotStore) -> Outcome<()> {
-        let sequence = store.read().and_then(|row| row.get("sequence").cloned());
+        let sequence = store.read()?.and_then(|row| row.get("sequence").cloned());
         self.offered.lock().unwrap().push(sequence.unwrap_or(Null));
         self.plan.check("offer")?;
         self.inner.offer(store)
@@ -310,7 +310,7 @@ fn run(home: &Path, plan: Plan, watchdog: bool) -> Value {
             vec![home.join("absent"); plan.index() + 1],
         )])
     });
-    sample(&store, &mut runtime, Some(&mut feed), 0.15, 2.);
+    sample(&store, &mut runtime, Some(&mut feed), 0.15, 2.).expect("sample");
     let state = auto.state();
     auto.close();
     publisher.close();

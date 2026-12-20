@@ -1,4 +1,4 @@
-use crate::free_pool_lane::{resolve_free_pool_call, CALL_ENV};
+use crate::free_pool_lane::{resolve_free_pool_call, PoolRefused, CALL_ENV};
 use crate::json::PyStr;
 use crate::orchestrator::PYTHON;
 use crate::process::Outcome;
@@ -24,17 +24,20 @@ impl PoolLaunch {
     }
 
     // agiw/free_pool_lane.py: def resolve_free_pool_call(configured=None, env=None)
-    pub(crate) fn command(&self, configured: Option<&PyStr>) -> Option<Vec<OsString>> {
+    pub(crate) fn command(
+        &self,
+        configured: Option<&PyStr>,
+    ) -> Result<Option<Vec<OsString>>, PoolRefused> {
         let selected = configured
             .cloned()
             .or_else(|| std::env::var_os(CALL_ENV).as_deref().map(fsdecode))
             .unwrap_or_default();
         if selected.strip().is_empty() {
             if let Some(binary) = self.neighbour() {
-                return Some(vec![binary.into_os_string()]);
+                return Ok(Some(vec![binary.into_os_string()]));
             }
         }
-        let script = resolve_free_pool_call(Some(&selected))?;
-        Some(vec![PYTHON.into(), script.into_os_string()])
+        Ok(resolve_free_pool_call(Some(&selected))?
+            .map(|script| vec![PYTHON.into(), script.into_os_string()]))
     }
 }

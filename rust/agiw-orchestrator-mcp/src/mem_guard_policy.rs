@@ -1,5 +1,7 @@
 use crate::json::{PyStr, Value};
-use crate::mem_guard_common::{bytes_or_none, gb, int_in, number, number_in, py_unicode, GIB};
+use crate::mem_guard_common::{
+    bytes_or_none, checked_number_in, gb, int_in, number, py_unicode, Error, GIB,
+};
 
 pub const HEAVY_BYTES: i128 = 2 * GIB;
 pub const CONFIG_MAX: usize = 16 << 10;
@@ -44,7 +46,13 @@ pub fn default_config() -> Value {
 }
 
 // mem_guard_policy.py: def load_config(path=None, *, uid=None)
-pub fn config_from_record(raw: &Value, regular: bool, owner: u32, uid: u32, size: usize) -> Value {
+pub fn config_from_record(
+    raw: &Value,
+    regular: bool,
+    owner: u32,
+    uid: u32,
+    size: usize,
+) -> Result<Value, Error> {
     let why = if !regular {
         "not a regular file"
     } else if owner != uid {
@@ -54,7 +62,7 @@ pub fn config_from_record(raw: &Value, regular: bool, owner: u32, uid: u32, size
     } else {
         return load_config(Some(raw));
     };
-    config_ignored(why)
+    Ok(config_ignored(why))
 }
 
 // mem_guard_policy.py: def load_config(path=None, *, uid=None)
@@ -70,10 +78,10 @@ fn config_ignored(why: impl Into<PyStr>) -> Value {
 }
 
 // mem_guard_policy.py: def load_config(path=None, *, uid=None)
-pub fn load_config(raw: Option<&Value>) -> Value {
+pub fn load_config(raw: Option<&Value>) -> Result<Value, Error> {
     let mut result = default_config();
     let mut notes = Vec::new();
-    let Some(raw) = raw else { return result };
+    let Some(raw) = raw else { return Ok(result) };
     if let Value::Object(fields) = raw {
         for (key, value) in fields {
             if key == "notifications" {
@@ -83,7 +91,7 @@ pub fn load_config(raw: Option<&Value>) -> Value {
                     notes.push(Value::string("config value notifications ignored"));
                 }
             } else if let Some(&(key, _, low, high)) = SETTINGS.iter().find(|s| s.0 == key) {
-                if let Some(n) = number_in(Some(value), low, high) {
+                if let Some(n) = checked_number_in(Some(value), low, high)? {
                     result.set(key, Value::Float(n));
                 } else {
                     notes.push(Value::string(format!(
@@ -96,7 +104,7 @@ pub fn load_config(raw: Option<&Value>) -> Value {
         notes.push(Value::string("config ignored: not a JSON object"));
     }
     result.set("notes", Value::Array(notes));
-    result
+    Ok(result)
 }
 
 // mem_guard_policy.py: def load_config(path=None, *, uid=None)
@@ -106,16 +114,7 @@ pub fn config_read_error(why: &str) -> Value {
 }
 
 // mem_guard_policy.py: def load_config(path=None, *, uid=None)
-pub fn load_config_file(path: &std::path::Path, uid: u32) -> Value {
-    load_config_file_with(path, uid, |raw| load_config(Some(raw)))
-}
-
-// mem_guard_policy.py: def load_config(path=None, *, uid=None)
-pub(crate) fn load_config_file_with(
-    path: &std::path::Path,
-    uid: u32,
-    configure: impl FnOnce(&Value) -> Value,
-) -> Value {
+pub fn load_config_file(path: &std::path::Path, uid: u32) -> Result<Value, Error> {
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::path::Component;
@@ -126,7 +125,7 @@ pub(crate) fn load_config_file_with(
         .open(path)
     {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return default_config(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(default_config()),
         Err(error) => {
             let name = match path.components().next_back() {
                 Some(Component::Normal(name)) => crate::python_str::fsdecode(name),
@@ -138,7 +137,7 @@ pub(crate) fn load_config_file_with(
             } else {
                 "unreadable"
             };
-            return config_ignored(name + " is " + why);
+            return Ok(config_ignored(name + " is " + why));
         }
     };
     let describe = |error: std::io::Error| {
@@ -146,12 +145,12 @@ pub(crate) fn load_config_file_with(
     };
     let info = match file.metadata() {
         Ok(info) => info,
-        Err(error) => return describe(error),
+        Err(error) => return Ok(describe(error)),
     };
     let mut data = Vec::new();
     if info.is_file() && info.uid() == uid && info.size() <= CONFIG_MAX as u64 {
         if let Err(error) = file.take(CONFIG_MAX as u64 + 1).read_to_end(&mut data) {
-            return describe(error);
+            return Ok(describe(error));
         }
     }
     let size = data.len().max(info.size() as usize);
@@ -161,8 +160,8 @@ pub(crate) fn load_config_file_with(
     match crate::python_str::utf8_decode(&data)
         .and_then(|text| crate::json::loads_with_message(&text))
     {
-        Ok(raw) => configure(&raw),
-        Err(why) => config_read_error(&why),
+        Ok(raw) => load_config(Some(&raw)),
+        Err(why) => Ok(config_read_error(&why)),
     }
 }
 
@@ -191,40 +190,45 @@ pub struct SwapEvidence<'a> {
 }
 
 // mem_guard_policy.py: def _swap_sample_eligible(state, cfg)
-pub fn swap_sample_eligible(state: &Value, cfg: &Value) -> bool {
-    if !matches!(state.get("levelSource"), Some(Value::String(s)) if s == "sysctl")
-        || int_in(state.get("pressure"), 1, 4) != Some(1)
-    {
-        return false;
+pub fn swap_sample_eligible(state: &Value, cfg: &Value) -> Result<bool, Error> {
+    if !matches!(state.get("levelSource"), Some(Value::String(s)) if s == "sysctl") {
+        return Ok(false);
     }
-    let (Some(ram), Some(swap), Some(avail), Some(vm_free)) = (
+    let (Some(ram), Some(swap), Some(avail), Some(vm_free), Some(1)) = (
         int_in(state.get("ramBytes"), 1, 1 << 52),
         bytes_or_none(state.get("swapUsedBytes")),
-        number_in(state.get("availablePercent"), 0.0, 100.0),
+        checked_number_in(state.get("availablePercent"), 0.0, 100.0)?,
         bytes_or_none(state.get("vmFreeBytes")),
+        int_in(state.get("pressure"), 1, 4),
     ) else {
-        return false;
+        return Ok(false);
     };
     let fraction = swap as f64 / ram as f64;
-    avail >= SWAP_TREND_MIN_AVAILABLE_PERCENT.max(setting(cfg, "watch_available_percent"))
-        && vm_free as f64
-            >= SWAP_TREND_MIN_VM_FREE_GIB.max(2.0 * setting(cfg, "critical_vm_free_gib"))
-                * GIB as f64
-        && setting(cfg, "tight_swap_fraction") <= fraction
-        && fraction < setting(cfg, "critical_swap_fraction")
-        && bytes_or_none(state.get("swapInBytes")).is_some()
-        && bytes_or_none(state.get("swapOutBytes")).is_some()
-        && number_in(state.get("vmStatSampledAt"), 0.0, (1_i64 << 40) as f64).is_some()
+    Ok(
+        avail >= SWAP_TREND_MIN_AVAILABLE_PERCENT.max(setting(cfg, "watch_available_percent"))
+            && vm_free as f64
+                >= SWAP_TREND_MIN_VM_FREE_GIB.max(2.0 * setting(cfg, "critical_vm_free_gib"))
+                    * GIB as f64
+            && setting(cfg, "tight_swap_fraction") <= fraction
+            && fraction < setting(cfg, "critical_swap_fraction")
+            && bytes_or_none(state.get("swapInBytes")).is_some()
+            && bytes_or_none(state.get("swapOutBytes")).is_some()
+            && checked_number_in(state.get("vmStatSampledAt"), 0.0, (1_i64 << 40) as f64)?
+                .is_some(),
+    )
 }
 
 // mem_guard_policy.py: def _swap_only_tight(state, cfg)
-pub fn swap_only_tight(state: &Value, cfg: &Value) -> bool {
-    if !swap_sample_eligible(state, cfg) {
-        return false;
+pub fn swap_only_tight(state: &Value, cfg: &Value) -> Result<bool, Error> {
+    if !swap_sample_eligible(state, cfg)? {
+        return Ok(false);
     }
     let mut without = state.clone();
     without.set("swapUsedBytes", Value::Null);
-    matches!(classify_with_config(&without, cfg, None).0, "ok" | "watch")
+    Ok(matches!(
+        classify_with_config(&without, cfg, None)?.0,
+        "ok" | "watch"
+    ))
 }
 
 // mem_guard_policy.py: def _quiet_swap_evidence(state, cfg, evidence)
@@ -232,27 +236,27 @@ pub fn quiet_swap_evidence(
     state: &Value,
     cfg: &Value,
     evidence: Option<&SwapEvidence<'_>>,
-) -> bool {
+) -> Result<bool, Error> {
     let Some(e) = evidence else {
-        return false;
+        return Ok(false);
     };
     if !std::ptr::eq(e.second, state)
         || !(SWAP_TREND_MIN_SECONDS..=SWAP_TREND_MAX_SECONDS).contains(&e.window_seconds)
         || !(0.0..=SWAP_TREND_MAX_AGE_SECONDS).contains(&e.age_seconds)
-        || !swap_sample_eligible(e.first, cfg)
-        || !swap_only_tight(state, cfg)
+        || !swap_sample_eligible(e.first, cfg)?
+        || !swap_only_tight(state, cfg)?
         || e.first.get("ramBytes") != state.get("ramBytes")
         || number(state.get("vmStatSampledAt")) <= number(e.first.get("vmStatSampledAt"))
     {
-        return false;
+        return Ok(false);
     }
     let delta = |key| {
         bytes_or_none(state.get(key)).expect("eligible second sample")
             - bytes_or_none(e.first.get(key)).expect("eligible first sample")
     };
-    delta("swapUsedBytes") <= 0
+    Ok(delta("swapUsedBytes") <= 0
         && (0..=SWAP_TREND_MAX_SWAPINS_BYTES).contains(&delta("swapInBytes"))
-        && delta("swapOutBytes") == 0
+        && delta("swapOutBytes") == 0)
 }
 
 #[derive(Default)]
@@ -293,7 +297,7 @@ fn rule_swap(
     cfg: &Value,
     evidence: Option<&SwapEvidence<'_>>,
     hits: &mut Hits,
-) {
+) -> Result<(), Error> {
     if let (Some(swap), Some(ram)) = (swap, ram) {
         let fraction = swap as f64 / ram as f64;
         let text = format!(
@@ -304,7 +308,7 @@ fn rule_swap(
         if fraction >= setting(cfg, "critical_swap_fraction") {
             hits.critical.push(text);
         } else if fraction >= setting(cfg, "tight_swap_fraction") {
-            if quiet_swap_evidence(state, cfg, evidence) {
+            if quiet_swap_evidence(state, cfg, evidence)? {
                 hits.watch
                     .push(text + " (no swap growth or swapouts during fresh confirmation)");
             } else {
@@ -314,6 +318,7 @@ fn rule_swap(
             hits.watch.push(text);
         }
     }
+    Ok(())
 }
 
 // mem_guard_policy.py: def _rule_compressor(compressed, ram, pressure, avail, cfg, hits)
@@ -354,18 +359,19 @@ fn rule_vm_free(vm_free: Option<i128>, cfg: &Value, hits: &mut Hits) {
 }
 
 // mem_guard_policy.py: def _source_reason(s, level, reasons)
-pub fn source_reason(state: &Value, level: &str, reasons: &mut Vec<PyStr>) {
+pub fn source_reason(state: &Value, level: &str, reasons: &mut Vec<PyStr>) -> Result<(), Error> {
     if level == "unknown" {
-        return;
+        return Ok(());
     }
     match state.get("levelSource") {
         Some(Value::String(s)) if s == "level-file" => {
-            let age = number_in(state.get("levelAgeSeconds"),0.0,86400.0).map(|v| format!(" ({v:.0} s old)")).unwrap_or_default();
+            let age = checked_number_in(state.get("levelAgeSeconds"), 0.0, 86400.0)?.map(|v| format!(" ({v:.0} s old)")).unwrap_or_default();
             reasons.push(format!("read from the monitor's level file{age}: this process cannot read the kernel's memory sysctls").into());
         }
         Some(Value::String(s)) if s == "memory_pressure" => reasons.push("availability from memory_pressure -Q: this process cannot read the kernel's pressure level or swap (no fresh level file)".into()),
         _ => {}
     }
+    Ok(())
 }
 
 // mem_guard_policy.py: def classify(state, cfg=None, *, swap_evidence=None)
@@ -373,7 +379,7 @@ pub fn classify(
     state: &Value,
     overrides: Option<&Value>,
     evidence: Option<&SwapEvidence<'_>>,
-) -> (&'static str, Vec<PyStr>) {
+) -> Result<(&'static str, Vec<PyStr>), Error> {
     classify_with_config(state, &cfg(overrides), evidence)
 }
 
@@ -382,9 +388,9 @@ pub(crate) fn classify_with_config(
     state: &Value,
     cfg: &Value,
     evidence: Option<&SwapEvidence<'_>>,
-) -> (&'static str, Vec<PyStr>) {
+) -> Result<(&'static str, Vec<PyStr>), Error> {
     let pressure = int_in(state.get("pressure"), 1, 4).filter(|&n| n != 3);
-    let avail = number_in(state.get("availablePercent"), 0.0, 100.0);
+    let avail = checked_number_in(state.get("availablePercent"), 0.0, 100.0)?;
     let ram = int_in(state.get("ramBytes"), 1, 1 << 52);
     let mut hits = Hits::default();
     rule_pressure(pressure, &mut hits);
@@ -396,7 +402,7 @@ pub(crate) fn classify_with_config(
         cfg,
         evidence,
         &mut hits,
-    );
+    )?;
     rule_compressor(
         bytes_or_none(state.get("compressedBytes")),
         ram,
@@ -429,8 +435,8 @@ pub(crate) fn classify_with_config(
         Some(Value::Object(notes)) => reasons.extend(notes.iter().map(|(k, _)| k.clone())),
         _ => {}
     }
-    source_reason(state, level, &mut reasons);
-    (level, reasons)
+    source_reason(state, level, &mut reasons)?;
+    Ok((level, reasons))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -468,13 +474,16 @@ impl Decision {
 }
 
 // mem_guard_policy.py: def _kind_and_need(need_bytes, kind)
-pub fn kind_and_need(need_bytes: &Value, kind: Option<&str>) -> (&'static str, i128) {
-    let Some(size) = number_in(Some(need_bytes), 0.0, (1_i64 << 50) as f64) else {
-        return ("heavy", HEAVY_BYTES);
+pub fn kind_and_need(
+    need_bytes: &Value,
+    kind: Option<&str>,
+) -> Result<(&'static str, i128), Error> {
+    let Some(size) = checked_number_in(Some(need_bytes), 0.0, (1_i64 << 50) as f64)? else {
+        return Ok(("heavy", HEAVY_BYTES));
     };
     let size = size as i128;
     let heavy = size >= HEAVY_BYTES || kind == Some("heavy");
-    (if heavy { "heavy" } else { "light" }, size)
+    Ok((if heavy { "heavy" } else { "light" }, size))
 }
 
 // mem_guard_policy.py: def admit(need_bytes, kind=None, state=None, cfg=None, *, swap_evidence=None)
@@ -485,15 +494,16 @@ pub fn admit(
     overrides: Option<&Value>,
     evidence: Option<&SwapEvidence<'_>>,
 ) -> Decision {
-    let (kind, need) = kind_and_need(need_bytes, kind);
+    let Ok((kind, need)) = kind_and_need(need_bytes, kind) else {
+        return failed_admission("heavy", HEAVY_BYTES);
+    };
     if state.truthy() && !matches!(state, Value::Object(_))
         || overrides.is_some_and(|v| v.truthy() && !matches!(v, Value::Object(_)))
-        || matches!(need_bytes, Value::Integer(_))
-            && number(Some(need_bytes)).is_some_and(f64::is_infinite)
     {
         return failed_admission(kind, need);
     }
     admit_with_config(need, kind, state, &cfg(overrides), evidence)
+        .unwrap_or_else(|_| failed_admission(kind, need))
 }
 
 // mem_guard_policy.py: def admit(need_bytes, kind=None, state=None, cfg=None, *, swap_evidence=None)
@@ -521,10 +531,10 @@ fn admit_with_config(
     state: &Value,
     cfg: &Value,
     evidence: Option<&SwapEvidence<'_>>,
-) -> Decision {
-    let (level, reasons) = classify_with_config(state, cfg, evidence);
+) -> Result<Decision, Error> {
+    let (level, reasons) = classify_with_config(state, cfg, evidence)?;
     let ram = int_in(state.get("ramBytes"), 1, 1 << 52);
-    let percent = number_in(state.get("availablePercent"), 0.0, 100.0);
+    let percent = checked_number_in(state.get("availablePercent"), 0.0, 100.0)?;
     let available = percent
         .zip(ram)
         .map(|(p, r)| (p * r as f64 / 100.0) as i128);
@@ -551,7 +561,7 @@ fn admit_with_config(
             gb(Some(floor))
         )
     };
-    match level {
+    Ok(match level {
         "critical" => decide(
             false,
             format!("memory is critical ({why}); {what} refused until it recovers"),
@@ -601,5 +611,5 @@ fn admit_with_config(
         "ok" if fits => decide(true, format!("memory ok; {}; admitted", headroom())),
         "ok" => decide(false, format!("{}; refused", headroom())),
         _ => unreachable!("classified level"),
-    }
+    })
 }

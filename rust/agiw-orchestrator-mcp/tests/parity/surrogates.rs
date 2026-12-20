@@ -214,7 +214,7 @@ fn surrogate_round_trips_match_python() {
     let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x5EED_A61F, |s| s.parse().expect("seed"));
     let count = std::env::var("AGIW_FUZZ_CASES").map_or(1500, |s| s.parse().expect("cases"));
     let cases = corpus(seed, count);
-    let home = urandom::mkdtemp("json-parity-");
+    let home = urandom::mkdtemp("json-parity-").expect("mkdtemp");
     let mut input = String::new();
     for (string, bytes) in &cases {
         input.push(if *string { 's' } else { 'b' });

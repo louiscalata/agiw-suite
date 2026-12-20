@@ -5,13 +5,12 @@ use super::{
 };
 use crate::client_models::ClientRows;
 use crate::eci_fast_check::values::{get, s, without};
-use crate::fleet_state::text;
 use crate::inference_collect::{collector_diagnostic, vram_from_reading, Outcome, ProbeError};
 use crate::inference_stats::{records, required, type_name};
 use crate::json::Value::{self, Array, Bool, Float, Null, Object};
 use crate::live_feed::{shift_ages, LiveFeed, Sources};
 use crate::local_callers::LocalCallers;
-use crate::mem_guard_common::number;
+use crate::machine_state::numeric;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -140,14 +139,9 @@ fn gather(
         vram = vram_from_reading(get(&gpu, "allocatedBytes"), total);
     }
     data.set("macGpu", gpu);
+    let states = super::source_states(records(required(data, "sources")?)?)?;
     let models = data.get("models").map_or(Ok(&[][..]), records)?;
-    let mut states = Object(vec![]);
-    for row in records(required(data, "sources")?)? {
-        if let Some(id) = text(required(row, "id")?) {
-            states.set(id, get(row, "state").clone());
-        }
-    }
-    let known = activity_is_known(models, &states, None);
+    let known = activity_is_known(models, &states, None)?;
     *stage = "local_callers";
     let port = verified_direct_lmstudio_port(data).map_or(Null, |p| Value::integer(p.into()));
     let listener =
@@ -232,7 +226,7 @@ fn full(
         ("vram", vram),
         ("remote_config", config),
     ]);
-    let previous = store.read().unwrap_or(Null);
+    let previous = store.read()?.unwrap_or(Null);
     runtime.attach(&mut data, get(&previous, "inference"), &options)?;
     *stage = "activity";
     let inventory = router_run_inventory(&data, &runtime.last_router_observation());
@@ -262,7 +256,7 @@ fn full(
         Err(error) => unavailable(&mut data, "presence_sources", &error, runtime.time())?,
     }
     *stage = "snapshot_publish";
-    store.publish(&data, false);
+    store.publish(&data, false)?;
     *stage = "model_reconcile";
     let state = runtime.model_state()?;
     if string(&state, "settlement") == Some("unconfirmed") && !get(&state, "workerActive").truthy()
@@ -294,20 +288,13 @@ fn partial(
     if groups.is_empty() {
         return Ok(());
     }
-    let Some(snapshot) = store.read() else {
+    let Some(snapshot) = store.read()? else {
         return Ok(());
     };
     let last = snapshot
         .get("fullSampledAt")
-        .map_or(Some(0.), |time| number(Some(time)))
-        .ok_or_else(|| ProbeError {
-            code: "TYPEERROR",
-            message: format!(
-                "unsupported operand type(s) for -: 'float' and '{}'",
-                type_name(get(&snapshot, "fullSampledAt"))
-            )
-            .into(),
-        })?;
+        .map_or(Ok(0.), numeric)
+        .map_err(super::snapshot_error)?;
     if runtime.time() - last <= FULL_SAMPLE_MAX_AGE {
         let now = Float(runtime.time());
         let (mut data, delta) =
@@ -318,7 +305,7 @@ fn partial(
             let twice_aged = shift_ages(shared_fleet, &delta)?.clone();
             data.set("fleetState", twice_aged);
         }
-        store.publish(&data, true);
+        store.publish(&data, true)?;
         feed.set_baseline(prints);
     }
     Ok(())
@@ -331,7 +318,7 @@ pub fn sample(
     feed: Option<&mut LiveFeed<'_>>,
     tick: f64,
     full_interval: f64,
-) {
+) -> Outcome<()> {
     let home = runtime.home().to_owned();
     let mut default_feed = LiveFeed::new(move || Ok(crate::live_feed::paths(&home)));
     let feed = match feed {
@@ -352,8 +339,9 @@ pub fn sample(
             full(store, runtime, &mut callers, feed, &mut stage)
         };
         if let Err(error) = result {
-            store.publish_error(stage, error.code);
+            store.publish_error(stage, error.code)?;
         }
         runtime.wait(tick.min(next_full - runtime.monotonic()).max(0.02));
     }
+    Ok(())
 }

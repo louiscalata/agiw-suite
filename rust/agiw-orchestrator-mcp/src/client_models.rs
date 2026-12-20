@@ -136,21 +136,32 @@ fn iso_date(s: &str) -> Option<(i64, &str)> {
     (civil_from_days(days) == (year, month as u32, day as u32)).then_some((days, &rest[2..]))
 }
 
+// CPython 3.13, Modules/_datetimemodule.c: parse_hh_mm_ss_ff
+fn iso_fraction(s: &str) -> Option<(&str, &str)> {
+    if s.len() >= 8 && s.bytes().take(7).all(|b| b.is_ascii_digit()) {
+        return s.split_at_checked(6);
+    }
+    if matches!(s.as_bytes(), [_, _, b':', _, _, b':', _, _, b':', _, ..]) {
+        return Some((s.get(..8)?, s.get(9..)?));
+    }
+    s.split_once(['.', ','])
+}
+
 // client_models.py: def _timestamp(value: Any) -> float | None
 fn iso_clock(s: &str, offset: bool) -> Option<i64> {
-    // CPython also accepts fractional digits immediately after compact HHMMSS.
-    let parts = s
-        .split_once(['.', ','])
-        .or_else(|| (s.len() >= 8 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.split_at(6)));
-    let (clock, fraction) = match parts {
+    let (clock, fraction) = match iso_fraction(s) {
         Some((clock, f)) => {
+            let f = match f.split_once('\0') {
+                Some((digits, _)) if digits.len() >= 6 => digits,
+                _ => f,
+            };
             if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             let n = f.len().min(6);
             (clock, digits(&f[..n])? * 10i64.pow(6 - n as u32))
         }
-        None => (s, 0),
+        None => (s.strip_suffix('\0').unwrap_or(s), 0),
     };
     let hour = digits(clock.get(..2)?)?;
     let (minute, second) = match clock.len() {
@@ -1227,24 +1238,26 @@ pub fn collect_clients(
 
 // CPython 3.13, Modules/_datetimemodule.c: static int parse_isoformat_time(const char *dtstr, size_t dtlen, int *hour, int *minute, int *second, int *microsecond, int *tzoffset, int *tzmicrosecond)
 fn clock_before_zone(clock: &str) -> Option<&str> {
+    if clock.contains('Z') {
+        return None;
+    }
     if iso_clock(clock, false).is_some() {
         return Some(clock);
     }
-    if let Some(i) = clock.find(['.', ',']) {
-        let fraction = &clock[i + 1..];
+    if let Some((_, fraction)) = iso_fraction(clock) {
         let leading = fraction
             .as_bytes()
             .iter()
             .take_while(|b| b.is_ascii_digit())
             .count();
         if leading >= 6 {
-            let shortened = &clock[..i + 1 + leading];
+            let shortened = clock.strip_suffix(&fraction[leading..])?;
             return iso_clock(shortened, false).map(|_| shortened);
         }
         return None;
     }
     let extra = clock.as_bytes().last().copied()?;
-    if !extra.is_ascii() || extra == b'.' || extra == b',' {
+    if !extra.is_ascii() || extra == b'.' || extra == b',' || clock.contains('\0') {
         return None;
     }
     let shortened = &clock[..clock.len() - 1];

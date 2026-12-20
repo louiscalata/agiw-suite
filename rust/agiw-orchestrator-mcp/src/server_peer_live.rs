@@ -123,6 +123,7 @@ impl LivePeerFeed {
         options: &Value,
         port: Option<u16>,
     ) -> Outcome<PublisherOptions> {
+        let host_id = crate::peer_feed::host_id().map_err(feed_error)?;
         let enabled = option(options, "presence")?.truthy();
         let enabled_by = option(options, "enabledBy")?;
         let enabled_by = enabled_by.as_str().unwrap_or("").to_string();
@@ -131,8 +132,7 @@ impl LivePeerFeed {
             Value::Null => None,
             other => Some(other),
         };
-        let mut configured =
-            PublisherOptions::new(crate::peer_feed::host_id().map_err(feed_error)?);
+        let mut configured = PublisherOptions::new(host_id);
         configured.enabled = enabled;
         configured.version = app_version(&self.here);
         configured.dashboard_port = port;
@@ -221,7 +221,11 @@ impl Presence for LivePresence {
     fn offer(&self, store: &crate::server::SnapshotStore) -> crate::inference_collect::Outcome<()> {
         let publisher = self.publisher.lock().expect("publisher lock");
         publisher
-            .offer(|| Ok(store.read()))
+            .offer(|| {
+                store
+                    .read()
+                    .map_err(|error| FeedError::new(error.code, error.message))
+            })
             .map(drop)
             .map_err(|error| {
                 publisher.recover_start_failure();

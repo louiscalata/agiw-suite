@@ -29,6 +29,12 @@ fn main() -> ExitCode {
         machine: &path("AGIW_FREE_POOL_MACHINE", "free_pool_machine.json"),
     };
     let mut runtime = tool_programs::FreePool::new(settings.home);
-    let exit = free_pool_call::main(&argv, &settings, &mut runtime);
-    tool_programs::finish(exit.code, &exit.stdout, &exit.stderr)
+    match free_pool_call::main(&argv, &settings, &mut runtime) {
+        Ok(exit) => tool_programs::finish(exit.code, &exit.stdout, &exit.stderr),
+        Err(error) => {
+            let message = error.message.as_str().unwrap_or(error.code);
+            let stderr = format!("Traceback (most recent call last):\nOverflowError: {message}\n");
+            tool_programs::finish(error.exit_code, "", &stderr)
+        }
+    }
 }

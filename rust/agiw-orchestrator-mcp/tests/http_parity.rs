@@ -150,6 +150,11 @@ fn python_port(ready: std::process::ChildStderr, mut log: std::fs::File) -> u16 
 
 // agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
 fn start(python: bool, home: &Path) -> Server<'_> {
+    start_with_temp(python, home, home)
+}
+
+// agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
+fn start_with_temp<'a>(python: bool, home: &'a Path, tmpdir: &Path) -> Server<'a> {
     let scratch = home.join(if python { "python" } else { "rust" });
     std::fs::create_dir(&scratch).expect("server directory");
     let token_file = scratch.join("token");
@@ -174,6 +179,9 @@ fn start(python: bool, home: &Path) -> Server<'_> {
             } else {
                 log.try_clone().expect("stderr").into()
             });
+        if tmpdir != home {
+            command.env("TMPDIR", tmpdir).env("TEMP", home);
+        }
         let mut child = ChildGuard(command.spawn().expect("spawn server"));
         let bound =
             python.then(|| python_port(child.0.stderr.take().expect("Python startup pipe"), log));
@@ -288,6 +296,37 @@ fn post(body: &[u8], headers: &str) -> Vec<u8> {
 }
 
 #[test]
+// agiw/orchestrator_mcp.py: def do_POST(self)
+fn unwritable_tmpdir_http_status_then_healthz() {
+    python_version::require_python();
+    let home = &FixtureDir::new("agiw-http-temp-").0;
+    let blocked = home.join("blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    std::os::unix::fs::symlink(python_version::python(), home.join("python3")).unwrap();
+    let request = post(
+        br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{"include_github":false}}}"#,
+        &format!("Authorization: Bearer {TOKEN}\r\n"),
+    );
+    let replies = [true, false].map(|python| {
+        let server = start_with_temp(python, home, &blocked);
+        let dir = home.join(if python { "python" } else { "rust" });
+        std::fs::write(
+            dir.join("absent-caller"),
+            r#"print('{"budget":{"developer_billed":7}}')"#,
+        )
+        .unwrap();
+        let (status, _, body) = exchange(&server, &request);
+        assert_eq!(status, 200);
+        assert_eq!(exchange(&server, b"GET /healthz HTTP/1.1\r\n\r\n").0, 200);
+        body
+    });
+    assert_eq!(replies[0], replies[1]);
+    assert!(replies[1].contains(r#""developer_billed":7"#));
+    assert!(replies[1].contains(r#""isError":false"#));
+}
+
+#[test]
 // agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
 fn rust_http_matches_python_http() {
     python_version::require_python();
@@ -327,6 +366,24 @@ fn rust_http_matches_python_http() {
         ),
         post(b"{", &auth),
         post(b"null", &auth),
+        post(("[".repeat(10_000) + &"]".repeat(10_000)).as_bytes(), &auth),
+        post(
+            (r#"{"a":"#.repeat(10_000) + "1" + &"}".repeat(10_000)).as_bytes(),
+            &auth,
+        ),
+        post(
+            br#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":[]}}"#,
+            &auth,
+        ),
+        post(
+            br#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":{}}}"#,
+            &auth,
+        ),
+        post(
+            br#"{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":[]}}"#,
+            &auth,
+        ),
+        post(ping, &auth),
         post(b"\xff\xfe", &auth),
         post(b"\xef\xbb\xbf{}", &auth),
         format!("POST /mcp HTTP/1.1\r\n{auth}Content-Length: abc\r\n\r\n").into_bytes(),
@@ -370,6 +427,30 @@ fn rust_http_matches_python_http() {
     }
     drop(python);
     drop(rust);
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def queue_task(self, arguments)
+fn http_queue_task_brief_depth_matches_python() {
+    python_version::require_python();
+    let home = &FixtureDir::new("agiw-http-brief-").0;
+    let auth = format!("Authorization: Bearer {TOKEN}\r\n");
+    let [python, rust] = [true, false].map(|python| {
+        let server = start(python, home);
+        let inbox = home.join(if python { "python" } else { "rust" }).join("root/inbox");
+        [981, 982, 1100].map(|depth| {
+            let value = "[".repeat(depth) + &"]".repeat(depth);
+            let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"queue_task","arguments":{"title":"T","project":"none","brief":{"k":VALUE}}}}"#.replace("VALUE", &value);
+            let (status, _, reply) = exchange(&server, &post(body.as_bytes(), &auth));
+            assert_eq!(status, 200);
+            let path = std::fs::read_dir(&inbox).unwrap().next().unwrap().unwrap().path();
+            let record = std::fs::read_to_string(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let brief = record.split_once(r#""brief":"#).unwrap().1.to_owned();
+            (reply.contains("RECURSIONERROR"), brief)
+        })
+    });
+    assert_eq!(rust, python);
 }
 
 #[test]
@@ -606,5 +687,65 @@ fn http_survives_resets_and_idle_connections() {
             )),
             "{name}: {log}"
         );
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+// agiw/orchestrator_mcp.py: def _read_token(path)
+fn rust_keychain_reference_refusals_match_python() {
+    python_version::require_python();
+    let scratch = &FixtureDir::new("agiw-keychain-parity-").0;
+    let long = format!("keychain:{}", "a".repeat(129));
+    let references = ["keychain:", "keychain:a/b", "keychain:a b", long.as_str()];
+    for reference in references {
+        for bootstrap in [Some(include_str!("http_listener.pyfragment")), None] {
+            let mut child = ChildGuard(
+                server_command(bootstrap, scratch, Path::new(reference))
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .expect("run server"),
+            );
+            let status = wait(&mut child);
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            child
+                .0
+                .stdout
+                .take()
+                .expect("stdout")
+                .read_to_end(&mut stdout)
+                .expect("read stdout");
+            child
+                .0
+                .stderr
+                .take()
+                .expect("stderr")
+                .read_to_end(&mut stderr)
+                .expect("read stderr");
+            assert!(stdout.is_empty(), "{reference}");
+            let text = String::from_utf8_lossy(&stderr);
+            if bootstrap.is_some() {
+                assert_eq!(status.code(), Some(1), "{reference}");
+                let last = text
+                    .lines()
+                    .rev()
+                    .find(|line| !line.is_empty())
+                    .unwrap_or("");
+                assert!(
+                    last.ends_with("KEYCHAIN_SERVICE_INVALID"),
+                    "{reference}: {last}"
+                );
+            } else {
+                assert!(!status.success(), "{reference}");
+                assert_ne!(status.code(), Some(2), "{reference}");
+                assert!(text.contains("REFUSED"), "{reference}: {text}");
+                assert!(
+                    !text.contains("token file is required"),
+                    "{reference}: {text}"
+                );
+            }
+        }
     }
 }

@@ -12,7 +12,7 @@ struct Temporary(PathBuf);
 impl Temporary {
     // test_eci_fast_check_run_check_golden.py: def replay_case(case, module=f)
     fn new() -> Self {
-        Self(agiw_orchestrator_mcp::urandom::mkdtemp("eci-golden-"))
+        Self(agiw_orchestrator_mcp::urandom::mkdtemp("eci-golden-").expect("mkdtemp"))
     }
 }
 

@@ -106,6 +106,13 @@ impl From<ServiceError> for CliError {
     }
 }
 
+impl From<(&'static str, String)> for CliError {
+    // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+    fn from((code, message): (&'static str, String)) -> Self {
+        Self::raised(code, message)
+    }
+}
+
 impl From<state_lock::Error> for CliError {
     // agiw/cli.py: def hold_state_lock(state_dir, *, busy_code=EXIT_FAILED)
     fn from(e: state_lock::Error) -> Self {
@@ -168,7 +175,7 @@ pub trait Inputs: ServiceIo {
     fn control_request(
         &mut self,
         state_dir: &Path,
-        port: i64,
+        port: &PyInt,
         method: &str,
         path: &str,
         body: Option<Value>,
@@ -180,7 +187,7 @@ pub trait Inputs: ServiceIo {
     // agiw/cli.py: def cmd_restore_identity(args, out)
     fn restore_identity(&mut self, state_dir: &Path) -> Result<String>;
     // agiw/cli.py: def peer_link_answers(state_dir, port, probe=None)
-    fn probe(&self, port: i64, proto: &str) -> Result<String>;
+    fn probe(&self, port: &PyInt, proto: &str) -> Result<String>;
     // agiw/cli.py: def cmd_doctor(args, out, manager)
     fn acl(&self, path: &Path, directory: bool) -> std::result::Result<(), &'static str>;
     // agiw/cli.py: def _link_or_reparse(path, info)
@@ -196,6 +203,7 @@ pub struct Output {
     pub code: i32,
     pub stdout: PyStr,
     pub stderr: PyStr,
+    pub exception: Option<CliError>,
 }
 
 pub trait Printer {
@@ -310,10 +318,8 @@ impl Args {
     }
 
     // agiw/cli.py: def build_parser()
-    fn port(&self, name: &str) -> Result<i64> {
-        self.values[name].as_int().lexeme().parse().map_err(|_| {
-            CliError::raised("OVERFLOWERROR", "Python int too large to convert to C long")
-        })
+    fn port(&self, name: &str) -> &PyInt {
+        self.values[name].as_int()
     }
 
     // agiw/cli.py: def control(state_dir, port, method, path, body=None)
@@ -321,7 +327,7 @@ impl Args {
         control(
             io,
             &self.state_path()?,
-            self.port("status_port")?,
+            self.port("status_port"),
             if body.is_none() { "GET" } else { "POST" },
             path,
             body,
@@ -333,7 +339,7 @@ impl Args {
 pub fn control(
     io: &mut impl Inputs,
     state_dir: &Path,
-    port: i64,
+    port: &PyInt,
     method: &str,
     path: &str,
     body: Option<Value>,
@@ -791,8 +797,8 @@ pub fn cmd_doctor(
     };
     let (code, lines) = doctor::run(
         &args.state_path()?,
-        args.port("status_port")?,
-        args.port("beacon_port")?,
+        args.port("status_port"),
+        args.port("beacon_port"),
         options,
         |port, proto| {
             if error.is_some() {
@@ -804,7 +810,7 @@ pub fn cmd_doctor(
             })
         },
         |path, directory| io.acl(path, directory),
-    );
+    )?;
     if let Some(e) = error {
         return Err(e);
     }
@@ -821,8 +827,7 @@ fn absolute(path: &PyStr, home: &Path) -> Result<PyStr> {
     );
     let expanded = crate::eci_tuning::expand(&path, Some(home))
         .map_err(|e| CliError::raised("RUNTIMEERROR", e.to_string()))?;
-    let resolved = crate::machine_state::resolve(&expanded)
-        .map_err(|code| CliError::raised(code, "embedded null byte"))?;
+    let resolved = crate::machine_state::resolve(&expanded)?;
     Ok(fsdecode(resolved.as_os_str()))
 }
 
@@ -893,7 +898,7 @@ pub fn cmd_service(
         Some("uninstall") => manager.uninstall(io)?,
         Some("status") => {
             let mut state = manager.status(io)?;
-            let path = show_path_in(&manager.definition_path(), &manager.home);
+            let path = show_path_in(&manager.definition_path(), &manager.home)?;
             if args.flag("json") {
                 state.set("definition", Value::string(path));
                 out.json(&state)?;
@@ -924,19 +929,19 @@ pub fn cmd_service(
     };
     let home = manager.home.to_str();
     for step in steps {
-        out.unicode_line(&redact_text(&show_paths_in(&step, home), home))?;
+        out.unicode_line(&redact_text(&show_paths_in(&step, home)?, home))?;
     }
     Ok(0)
 }
 
 // agiw/cli.py: def _show_paths_in(step, home=None)
-pub fn show_paths_in(step: &str, home: Option<&str>) -> PyStr {
+pub fn show_paths_in(step: &str, home: Option<&str>) -> Result<PyStr> {
     for prefix in ["wrote ", "removed "] {
         if let Some(path) = step.strip_prefix(prefix) {
-            return PyStr::from(prefix) + &show_path(Path::new(path), home);
+            return Ok(PyStr::from(prefix) + &show_path(Path::new(path), home)?);
         }
     }
-    step.into()
+    Ok(step.into())
 }
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
@@ -984,7 +989,14 @@ pub(crate) fn dispatch(
 pub fn main(argv: &[String], ctx: &Context<'_>, io: &mut impl Inputs) -> Output {
     let mut output = Output::default();
     let mut stderr = Vec::new();
-    let (code, message) = run(argv, ctx, io, &mut output, &mut stderr);
+    let (code, message) = match run(argv, ctx, io, &mut output, &mut stderr) {
+        Ok(result) => result,
+        Err(error) => {
+            output.code = error.exit;
+            output.exception = Some(error);
+            return output;
+        }
+    };
     output.code = code;
     output.stderr = match message {
         Some(error) => PyStr::from("agiw: ") + &error + "\n",
@@ -1025,14 +1037,14 @@ pub(crate) fn main_with_writers(
     io: &mut impl Inputs,
     mut out: impl Write,
     mut err: impl Write,
-) -> i32 {
-    let (code, message) = run(argv, ctx, io, &mut out, &mut err);
+) -> Result<i32> {
+    let (code, message) = run(argv, ctx, io, &mut out, &mut err)?;
     if let Some(error) = message {
         if writeln!(err, "agiw: {}", fs_text(&error, None)).is_err() {
-            return EXIT_FAILED;
+            return Ok(EXIT_FAILED);
         }
     }
-    code
+    Ok(code)
 }
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
@@ -1042,7 +1054,7 @@ fn run(
     io: &mut impl Inputs,
     out: &mut impl Printer,
     mut err: impl Write,
-) -> (i32, Option<PyStr>) {
+) -> Result<(i32, Option<PyStr>)> {
     let args = match build_parser().parse_args(argv, ctx.columns) {
         Parsed::Exit {
             code,
@@ -1059,13 +1071,14 @@ fn run(
             } else {
                 print_message(&mut err, &stderr);
             }
-            return (code.into(), None);
+            return Ok((code.into(), None));
         }
         Parsed::Namespace(values) => Args::new(values, ctx),
     };
     match dispatch(&args, ctx, out, io) {
-        Ok(code) => (code, None),
-        Err(e) if e.code == "KEYBOARDINTERRUPT" => (130, None),
+        Ok(code) => Ok((code, None)),
+        Err(e) if e.code == "KEYBOARDINTERRUPT" => Ok((130, None)),
+        Err(e) if e.code == "ATTRIBUTEERROR" => Err(e),
         Err(e) => {
             let (message, exit) = match e.code {
                 "CLIERROR" | "CONTROLUNREACHABLE" => (e.message, e.exit),
@@ -1075,7 +1088,7 @@ fn run(
                     None => (io.uncaught(exception_name(code), &e.message), EXIT_FAILED),
                 },
             };
-            (exit, Some(redact_text(&message, None)))
+            Ok((exit, Some(redact_text(&message, None))))
         }
     }
 }

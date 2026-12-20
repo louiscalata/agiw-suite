@@ -162,7 +162,7 @@ fn diagnostics() {
             BindOption::Default => "default",
         };
         let files = doctor::secret_files(&folder);
-        let (code, lines) = doctor::run(&folder, tcp, udp, options, probe, acl);
+        let (code, lines) = doctor::run(&folder, tcp, udp, options, probe, acl).unwrap();
         let actual = Value::Array(vec![
             Value::string(result),
             Value::string(opt),
@@ -175,7 +175,7 @@ fn diagnostics() {
                     .collect(),
             ),
             Value::integer(doctor::paired_count(&folder) as i128),
-            rows(doctor::check_state_dir(&folder, options, acl)),
+            rows(doctor::check_state_dir(&folder, options, acl).unwrap()),
             rows(doctor::check_ports(tcp, udp, probe)),
             Value::integer(code.into()),
             Value::Array(lines.into_iter().map(Value::string).collect()),

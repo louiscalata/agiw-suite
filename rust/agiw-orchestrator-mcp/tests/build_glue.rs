@@ -112,7 +112,7 @@ fn normalize_temp_error(reply: &mut Value, home: &Path) {
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
 fn check(block: &str, case: &str, args: &[&str], environment: &[(&str, &str)]) {
-    let temp = Cleanup(mkdtemp("agiw-build-glue-"));
+    let temp = Cleanup(mkdtemp("agiw-build-glue-").expect("mkdtemp"));
     let python = temp.0.join("python");
     let rust = temp.0.join("rust");
     fs::create_dir(&python).unwrap();

@@ -247,7 +247,7 @@ fn live_feed_parity() {
     let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x51A6_3321, |s| s.parse().unwrap());
     let count = std::env::var("AGIW_FUZZ_CASES").map_or(128_usize, |s| s.parse().unwrap());
     let mut rng = XorShift64Star::new(seed);
-    let temp = Temp(mkdtemp("live-feed-"));
+    let temp = Temp(mkdtemp("live-feed-").expect("mkdtemp"));
     let home = &temp.0;
     let router = home.join(".local/state/codemode-router");
     fs::create_dir_all(router.join("active")).unwrap();

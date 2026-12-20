@@ -26,7 +26,7 @@ struct Oracle {
 impl Oracle {
     // vendor-sync.py: def check(dest)
     fn new() -> Self {
-        let home = Cleanup(mkdtemp("vendor-check-"));
+        let home = Cleanup(mkdtemp("vendor-check-").expect("mkdtemp"));
         let pipe = oracle_io::Oracle::new(
             Command::new(oracle_io::python())
                 .args([

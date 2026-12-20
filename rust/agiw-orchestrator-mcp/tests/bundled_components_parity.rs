@@ -26,11 +26,54 @@ fn path_value(path: &Path) -> V {
     V::string(path.to_str().expect("path"))
 }
 
+// tempfile.py: def _resetperms(path)
+fn mode(path: &Path) -> V {
+    V::integer((fs::metadata(path).expect("stat").permissions().mode() & 0o777).into())
+}
+
+// tempfile.py: def _rmtree(cls, name, ignore_errors=False, repeated=False, dir_fd=None, fullname=None)
+fn lock(cwd: &Path, outside: &Path, case: &str) {
+    let child = cwd.join("locked");
+    fs::create_dir(&child).expect("locked");
+    let held = child.join("held");
+    if case == "lock" || case == "lock-nested" {
+        if case == "lock-nested" {
+            fs::create_dir(&held).expect("nested");
+            fs::write(held.join("inner"), b"x").expect("inner");
+        } else {
+            fs::write(&held, b"x").expect("held");
+        }
+        fs::set_permissions(&held, fs::Permissions::from_mode(0o0)).expect("held mode");
+    } else {
+        fs::create_dir(outside).expect("outside");
+        let target = outside.join("target");
+        fs::write(&target, b"outside").expect("target");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).expect("file mode");
+        fs::set_permissions(outside, fs::Permissions::from_mode(0o750)).expect("dir mode");
+        if case == "lock-order" {
+            fs::create_dir(child.join("nested")).expect("nested");
+        }
+        match case {
+            "lock-hardlink" | "lock-order" => fs::hard_link(target, held),
+            "lock-dir" => std::os::unix::fs::symlink(outside, held),
+            _ => std::os::unix::fs::symlink(target, held),
+        }
+        .expect("link");
+    }
+    let permissions = match case {
+        "lock-unlink" => 0o500,
+        "lock-order" => 0o400,
+        _ => 0o0,
+    };
+    fs::set_permissions(child, fs::Permissions::from_mode(permissions)).expect("lock");
+}
+
 // bundled_components.py: def _run_check(self)
 fn run(root: &Path, nodes: &[PathBuf], replies: &[&str]) -> V {
     let record = Arc::new(Mutex::new((Vec::new(), None::<PathBuf>)));
     let trace = record.clone();
     let responses: Vec<String> = replies.iter().map(|r| r.to_string()).collect();
+    let outside = root.join("outside");
     let owner = BundledComponents::new(
         root,
         nodes.to_vec(),
@@ -54,13 +97,24 @@ fn run(root: &Path, nodes: &[PathBuf], replies: &[&str]) -> V {
                 V::Array(argv.iter().cloned().map(V::string).collect()),
                 V::integer(timeout.as_secs().into()),
             ]));
-            match response.as_str() {
-                "timeout" => Outcome::TimedOut,
-                value => Outcome::Exited {
-                    code: Some(i32::from(value == "failed")),
-                    stdout: value.into(),
-                    stderr: String::new(),
-                },
+            let value = match response.as_str() {
+                "timeout" => return Outcome::TimedOut,
+                case if case == "lock" || case.starts_with("lock-") => {
+                    lock(cwd, &outside, case);
+                    RUNTIME
+                }
+                "cleanup-error" => {
+                    fs::remove_dir(cwd).expect("remove scratch");
+                    fs::write(cwd, "left").expect("replace scratch");
+                    fs::set_permissions(cwd, fs::Permissions::from_mode(0o600)).expect("mode");
+                    REPORT
+                }
+                value => value,
+            };
+            Outcome::Exited {
+                code: Some(i32::from(value == "failed")),
+                stdout: value.into(),
+                stderr: String::new(),
             }
         }),
     );
@@ -81,10 +135,27 @@ fn run(root: &Path, nodes: &[PathBuf], replies: &[&str]) -> V {
     owner.run_check();
     result.push(owner.status());
     let trace = record.lock().expect("trace");
+    result.push(V::Array(trace.0.clone()));
+    let outside = root.join("outside");
+    if outside.exists() {
+        let target = outside.join("target");
+        result.extend([
+            mode(&outside),
+            mode(&target),
+            V::string(fs::read_to_string(target).expect("target")),
+        ]);
+        fs::remove_dir_all(outside).expect("remove outside");
+    }
     if let Some(path) = &trace.1 {
+        if replies.contains(&"cleanup-error") {
+            result.extend([
+                mode(path),
+                V::string(fs::read_to_string(path).expect("left")),
+            ]);
+            fs::remove_file(path).expect("remove replacement");
+        }
         assert!(!path.exists());
     }
-    result.push(V::Array(trace.0.clone()));
     V::Array(result)
 }
 
@@ -151,6 +222,71 @@ fn check_parity() {
         ];
         let replies = std::array::from_fn(|_| *rng.choice(&options));
         add(&root, &nodes[..rng.below(5)], replies);
+    }
+    let output = l15::oracle(
+        include_str!("bundled_components.pyfragment"),
+        &json::dumps(&V::Array(cases), json::DUMPS_COMPACT),
+    );
+    assert_eq!(output.lines().count(), expected.len());
+    for (index, (line, row)) in output.lines().zip(expected).enumerate() {
+        assert_eq!(
+            json::loads(line, json::LOADS),
+            json::Parsed::Value(row),
+            "case {index}"
+        );
+    }
+}
+
+#[test]
+// bundled_components.py: def _run_check(self)
+fn deep_json_parity() {
+    let deep = "[".repeat(10_000) + &"]".repeat(10_000);
+    check_replies(&[[&deep, REPORT, ""], [RUNTIME, &deep, ""]]);
+}
+
+#[test]
+// bundled_components.py: def _run_check(self)
+fn locked_scratch_parity() {
+    check_replies(&[
+        ["lock", REPORT, ""],
+        ["lock-file", REPORT, ""],
+        ["lock-dir", REPORT, ""],
+        ["lock-nested", REPORT, ""],
+        ["lock-unlink", REPORT, ""],
+        ["lock-hardlink", REPORT, ""],
+        ["lock-order", REPORT, ""],
+        [RUNTIME, "cleanup-error", ""],
+    ]);
+}
+
+// bundled_components.py: def _run_check(self)
+fn check_replies(inputs: &[[&str; 3]]) {
+    let temp = l15::Temp::new();
+    let root = temp.0.canonicalize().expect("root");
+    fs::create_dir(root.join("vendor")).expect("vendor");
+    bundle_nisi::copy_bundle(
+        &root.join("vendor/nisi"),
+        &bundle_nisi::source(checkout::root()),
+    )
+    .expect("payload");
+    let nodes = ["absent", "not-executable", "first", "second"].map(|name| root.join(name));
+    for (i, path) in nodes.iter().enumerate().skip(1) {
+        fs::write(path, "fixture").expect("fixture");
+        fs::set_permissions(
+            path,
+            fs::Permissions::from_mode(if i == 1 { 0o600 } else { 0o700 }),
+        )
+        .expect("mode");
+    }
+    let mut cases = Vec::new();
+    let mut expected = Vec::new();
+    for replies in inputs {
+        cases.push(V::Array(vec![
+            path_value(&root),
+            V::Array(nodes.iter().map(|p| path_value(p)).collect()),
+            V::Array(replies.iter().map(V::string).collect()),
+        ]));
+        expected.push(run(&root, &nodes, replies));
     }
     let output = l15::oracle(
         include_str!("bundled_components.pyfragment"),

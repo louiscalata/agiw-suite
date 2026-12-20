@@ -92,8 +92,7 @@ fn parent(destination: &Path) -> &Path {
 
 // CPython 3.13, Lib/posixpath.py: def abspath(path)
 fn absolute(path: &Path) -> Result<PathBuf> {
-    let path = std::path::absolute(path).map_err(bare)?;
-    Ok(posix_path::absolute_path(&path))
+    posix_path::absolute_path(path).map_err(|(code, message)| exception(code, &message))
 }
 
 // CPython 3.13, Lib/tempfile.py: def _mkstemp_inner(dir, pre, suf, flags, output_type)

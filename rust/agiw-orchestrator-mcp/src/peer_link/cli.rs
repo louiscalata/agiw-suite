@@ -163,20 +163,6 @@ fn error(parser: &ArgumentParser, columns: i128, message: &str) -> Parsed {
     }
 }
 
-// peer_link.py: def _build_parser()
-fn parse(parser: &ArgumentParser, argv: &[String], columns: Option<&str>) -> Parsed {
-    if let [before @ .., command, dash] = argv {
-        if command == "accept" && dash == "--" {
-            if let parsed @ Parsed::Namespace(_) =
-                parser.parse_args(&argv[..before.len() + 1], columns)
-            {
-                return parsed;
-            }
-        }
-    }
-    parser.parse_args(argv, columns)
-}
-
 // peer_link.py: def _cmd_run(args, parser)
 fn cmd_run(
     args: &Namespace,
@@ -319,7 +305,7 @@ pub fn main(
     runtime: &mut impl Runtime,
 ) -> Result<Output, Error> {
     let parser = build_parser(defaults);
-    let args = match parse(&parser, argv, columns) {
+    let args = match parser.parse_args(argv, columns) {
         Parsed::Exit {
             code,
             stdout,

@@ -32,8 +32,8 @@ pub fn socket(tcp: bool, open: &TcpProbe) -> io::Result<Bind> {
 }
 
 // CPython 3.13, Lib/socket.py: def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0)
-fn resolve_service(port: i64) -> Result<u16, Error> {
-    u16::try_from(port).map_err(|_| {
+fn resolve_service(port: &crate::py_int::PyInt) -> Result<u16, Error> {
+    port.lexeme().parse().map_err(|_| {
         Error::new(
             "GAIERROR",
             "[Errno 8] nodename nor servname provided, or not known",

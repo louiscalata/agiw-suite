@@ -1,6 +1,7 @@
 use crate::json::{self, Parsed, Value};
 use crate::mem_guard_common::{
-    bytes_or_none, clean_text, int_in, number, number_in, read_small_json, schema_one, GIB,
+    bytes_or_none, checked_number_in, clean_text, int_in, number, read_small_json, schema_one,
+    Error, GIB,
 };
 use crate::mem_guard_consumers::{decorate_consumers, group_rows};
 use crate::process::Outcome;
@@ -301,22 +302,25 @@ pub fn level_record(state: &Value, now: f64, pid: i128) -> Option<Value> {
 }
 
 // mem_guard_probes.py: def read(self)
-pub fn read_level(raw: &Value, now: f64, max_age: f64) -> Option<Value> {
+pub fn read_level(raw: &Value, now: f64, max_age: f64) -> Result<Option<Value>, Error> {
     if !schema_one(raw.get("schemaVersion"))
         || !matches!(raw.get("source"), Some(Value::String(source)) if source == "sysctl")
     {
-        return None;
+        return Ok(None);
     }
-    let age = now - number_in(raw.get("writtenAt"), 0.0, (1_i64 << 40) as f64)?;
+    let Some(written) = checked_number_in(raw.get("writtenAt"), 0.0, (1_i64 << 40) as f64)? else {
+        return Ok(None);
+    };
+    let age = now - written;
     if !(-1.0..=max_age).contains(&age) {
-        return None;
+        return Ok(None);
     }
     let mut fields = level_fields(raw);
     if !has_level(&fields) {
-        return None;
+        return Ok(None);
     }
     fields.set("ageSeconds", Value::Float(age.max(0.0)));
-    Some(fields)
+    Ok(Some(fields))
 }
 
 // mem_guard_probes.py: def read(self)
@@ -328,11 +332,13 @@ pub fn parse_level_file(
     mode: u32,
     now: f64,
     max_age: f64,
-) -> Option<Value> {
+) -> Result<Option<Value>, Error> {
     if mode & 0o077 != 0 {
-        return None;
+        return Ok(None);
     }
-    let raw = read_small_json(data, LEVEL_FILE_MAX, regular, owner, uid)?;
+    let Some(raw) = read_small_json(data, LEVEL_FILE_MAX, regular, owner, uid) else {
+        return Ok(None);
+    };
     read_level(&raw, now, max_age)
 }
 
@@ -536,20 +542,28 @@ impl LevelFile {
     }
 
     // mem_guard_probes.py: def read(self)
-    pub fn read(&self) -> Option<Value> {
+    pub fn read(&self) -> Result<Option<Value>, Error> {
         use std::io::Read;
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        let file = std::fs::File::options()
+        let Ok(file) = std::fs::File::options()
             .read(true)
             .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
             .open(&self.path)
-            .ok()?;
-        let info = file.metadata().ok()?;
+        else {
+            return Ok(None);
+        };
+        let Ok(info) = file.metadata() else {
+            return Ok(None);
+        };
         let mut data = Vec::new();
-        if info.is_file() && info.size() <= LEVEL_FILE_MAX as u64 {
-            file.take(LEVEL_FILE_MAX as u64 + 1)
+        if info.is_file()
+            && info.size() <= LEVEL_FILE_MAX as u64
+            && file
+                .take(LEVEL_FILE_MAX as u64 + 1)
                 .read_to_end(&mut data)
-                .ok()?;
+                .is_err()
+        {
+            return Ok(None);
         }
         parse_level_file(
             &data,
@@ -926,9 +940,17 @@ impl Probes {
         let mut level = None;
         let mut percent = None;
         if pressure.is_none() && available.is_none() {
-            level = self.options.level_file.as_ref().and_then(LevelFile::read);
-            if level.is_none() && self.options.memory_pressure {
-                percent = self.memory_pressure_percent();
+            match self
+                .options
+                .level_file
+                .as_ref()
+                .map_or(Ok(None), LevelFile::read)
+            {
+                Ok(None) if self.options.memory_pressure => {
+                    percent = self.memory_pressure_percent()
+                }
+                Ok(value) => level = value,
+                Err(_) => {}
             }
         }
         let (at, vm) = self.vm_sample();

@@ -95,7 +95,7 @@ fn private_text_and_failures() {
         compare(&mut oracle, vec![V::string("purge")], result, vec![]);
     }
     write(&path, "fixture", 0o644);
-    let error = cli::peer_link_answers(&oracle.home, 0, &input).unwrap_err();
+    let error = cli::peer_link_answers(&oracle.home, &PyInt::from_i128(0), &input).unwrap_err();
     assert!(error.message.contains("(LooseSecret)"));
 }
 
@@ -223,7 +223,13 @@ fn control_repairs_before_resolution() {
             fs::remove_file(&path).unwrap();
         }
         let result = input
-            .control_request(&oracle.home, port, "GET", "/control/peers", None)
+            .control_request(
+                &oracle.home,
+                &PyInt::from_i128(port.into()),
+                "GET",
+                "/control/peers",
+                None,
+            )
             .map(|(_, doc)| doc);
         assert!(path.is_file());
         fs::remove_file(path).unwrap();
@@ -279,15 +285,21 @@ fn probe_socket_options() {
             compare(
                 &mut oracle,
                 vec![V::string("probe"), V::string(proto), V::integer(failure)],
-                input.probe(0, proto).map(V::string),
+                input.probe(&PyInt::from_i128(0), proto).map(V::string),
                 trace.take(),
             );
-            assert_eq!(input.probe(-1, proto).unwrap_err().code, "OVERFLOWERROR");
+            assert_eq!(
+                input.probe(&PyInt::from_i128(-1), proto).unwrap_err().code,
+                "OVERFLOWERROR"
+            );
             assert_eq!(trace.take(), vec![V::string("closed")]);
         }
     }
     assert_eq!(
-        inputs().probe(-1, "tcp").unwrap_err().code,
+        inputs()
+            .probe(&PyInt::from_i128(-1), "tcp")
+            .unwrap_err()
+            .code,
         "PERMISSIONERROR"
     );
 }

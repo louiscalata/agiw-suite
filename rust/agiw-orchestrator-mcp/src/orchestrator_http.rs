@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub trait Tools: Send + Sync + 'static {
+    // agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
+    fn configure_http(&mut self) {}
     // agiw/orchestrator_mcp.py: def tool_schemas(self)
     fn tool_schemas(&self) -> Value;
     // agiw/orchestrator_mcp.py: def call_tool(self, name, arguments)
@@ -17,6 +19,11 @@ pub trait Tools: Send + Sync + 'static {
 }
 
 impl Tools for Orchestrator {
+    // agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
+    fn configure_http(&mut self) {
+        self.queue_dump_depth = 983;
+    }
+
     // agiw/orchestrator_mcp.py: def tool_schemas(self)
     fn tool_schemas(&self) -> Value {
         orchestrator::tool_schemas()
@@ -67,7 +74,7 @@ pub fn startup_error(error: io::Error) -> String {
 pub fn make_http_server<T: Tools>(
     host: &str,
     port: u16,
-    settings: Settings<T>,
+    mut settings: Settings<T>,
 ) -> io::Result<HttpServer<T>> {
     if !http::is_loopback(host) {
         return Err(io::Error::new(
@@ -80,6 +87,7 @@ pub fn make_http_server<T: Tools>(
     }
     let listener = http::bind(host, port)?;
     agiw_posix_sys::server::set_backlog(&listener)?;
+    settings.orchestrator.configure_http();
     Ok(HttpServer {
         listener,
         settings: Arc::new(settings),

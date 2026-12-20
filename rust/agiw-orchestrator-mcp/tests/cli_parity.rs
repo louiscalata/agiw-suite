@@ -9,6 +9,7 @@ use agiw_orchestrator_mcp::__main__;
 use agiw_orchestrator_mcp::argparse::{Parsed, Value as Arg};
 use agiw_orchestrator_mcp::cli::{self, Args, Context, Output};
 use agiw_orchestrator_mcp::json::{self, Value as V};
+use agiw_orchestrator_mcp::py_int::PyInt;
 use agiw_orchestrator_mcp::state_lock::StateLock;
 use cli_fixture::{context, strings, Fixture};
 use cli_support::{fuzz, Oracle};
@@ -177,7 +178,7 @@ fn invoke(
         "control" => cli::control(
             io,
             &ctx.home.join("state"),
-            cli::STATUS_PORT,
+            &PyInt::from_i128(cli::STATUS_PORT.into()),
             &argv[0],
             "/control/status",
             None,
@@ -195,7 +196,7 @@ fn invoke(
         "bytes" => {
             let mut data = Vec::new();
             let mut err = Vec::new();
-            let code = __main__::main(argv, ctx, io, &mut data, &mut err);
+            let code = __main__::main(argv, ctx, io, &mut data, &mut err).unwrap();
             out.stderr = String::from_utf8(err).unwrap().into();
             V::Array(vec![
                 V::integer(code.into()),
@@ -213,12 +214,12 @@ fn invoke(
             };
             let mut other = Vec::new();
             let code = if mode == "writer" {
-                let code = __main__::main(argv, ctx, io, &mut writer, &mut other);
+                let code = __main__::main(argv, ctx, io, &mut writer, &mut other).unwrap();
                 out.stdout = writer.text.into();
                 out.stderr = String::from_utf8(other).unwrap().into();
                 code
             } else {
-                let code = __main__::main(argv, ctx, io, &mut other, &mut writer);
+                let code = __main__::main(argv, ctx, io, &mut other, &mut writer).unwrap();
                 out.stdout = String::from_utf8(other).unwrap().into();
                 out.stderr = writer.text.into();
                 code

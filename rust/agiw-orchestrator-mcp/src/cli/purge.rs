@@ -4,6 +4,7 @@ use super::{
 };
 use crate::doctor::uuid_matches;
 use crate::json::PyStr;
+use crate::py_int::PyInt;
 use crate::python_casefold::casefold;
 use crate::redact::{redact, redact_text, show_path};
 use crate::service::ServiceManager;
@@ -133,7 +134,7 @@ fn refuse(reason: String) -> CliError {
 }
 
 // agiw/cli.py: def peer_link_answers(state_dir, port, probe=None)
-pub fn peer_link_answers(state_dir: &Path, port: i64, io: &impl Inputs) -> Result<bool> {
+pub fn peer_link_answers(state_dir: &Path, port: &PyInt, io: &impl Inputs) -> Result<bool> {
     match state_dir.join("control-token").symlink_metadata() {
         Ok(_) => {
             purge_token(state_dir, io).map_err(|e| {
@@ -154,9 +155,11 @@ pub fn peer_link_answers(state_dir: &Path, port: i64, io: &impl Inputs) -> Resul
             )))
         }
     }
-    let ports = [(port, "tcp"), (STATUS_PORT, "tcp"), (BEACON_PORT, "udp")];
+    let status = PyInt::from_i128(STATUS_PORT.into());
+    let beacon = PyInt::from_i128(BEACON_PORT.into());
+    let ports = [(port, "tcp"), (&status, "tcp"), (&beacon, "udp")];
     for (i, (checked, proto)) in ports.into_iter().enumerate() {
-        if i == 1 && port == STATUS_PORT {
+        if i == 1 && port == &status {
             continue;
         }
         let state = io.probe(checked, proto).map_err(|e| {
@@ -187,7 +190,7 @@ pub fn cmd_uninstall(
     let home = manager.home.to_str();
     for step in &steps {
         out.unicode_line(
-            &(PyStr::from("login service: ") + &redact_text(&show_paths_in(step, home), home)),
+            &(PyStr::from("login service: ") + &redact_text(&show_paths_in(step, home)?, home)),
         )?;
     }
     if !args.flag("purge_keys") || !args.flag("yes") {
@@ -220,7 +223,7 @@ pub fn cmd_uninstall(
             if let Err(e) = lock.remove_if_state_gone() {
                 out.unicode_line(
                     &(PyStr::from("could not remove the state lock file: ")
-                        + &show_path(lock.path(), home)
+                        + &show_path(lock.path(), home)?
                         + format!(" ({}: {})", class(e.code), redact(&e.message, home)).as_str()),
                 )?;
                 return Ok(EXIT_FAILED);
@@ -245,19 +248,19 @@ fn uninstall(
     }
     let yes = args.flag("yes");
     if yes {
-        peer_link_answers(&args.state_path()?, args.port("status_port")?, io)?;
+        peer_link_answers(&args.state_path()?, args.port("status_port"), io)?;
     }
     let plan = purge_plan_with(&args.state_path()?, |path, info| io.is_reparse(path, info))?;
     let verb = if yes { "deleting" } else { "would delete" };
     for path in &plan.delete {
-        out.unicode_line(&(PyStr::from(verb) + ": " + &show_path(path, home)))?;
+        out.unicode_line(&(PyStr::from(verb) + ": " + &show_path(path, home)?))?;
     }
     if windows_registry {
         out.line(&format!(r"{verb}: this account's pairing generations under HKCU\Software\AGIW\PeerLink\TrustGenerations"))?;
     }
     for path in &plan.keep {
         out.unicode_line(
-            &(PyStr::from("left in place (not created by agiw): ") + &show_path(path, home)),
+            &(PyStr::from("left in place (not created by agiw): ") + &show_path(path, home)?),
         )?;
     }
     if !yes {
@@ -275,7 +278,7 @@ fn uninstall(
                 let err = Error::io(e, Some(path));
                 out.unicode_line(
                     &(PyStr::from("could not delete: ")
-                        + &show_path(path, home)
+                        + &show_path(path, home)?
                         + format!(" ({}: {})", class(err.code), redact(&err.message, home))
                             .as_str()),
                 )?;

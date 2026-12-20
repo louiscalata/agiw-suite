@@ -312,16 +312,17 @@ impl<'a> FreePoolLane<'a> {
         timeout: Duration,
         seconds: &str,
     ) -> Result<Value> {
-        let workdir = ["TMPDIR", "TEMP", "TMP"]
-            .iter()
-            .filter_map(|name| self.environment(name))
-            .filter_map(|v| std::path::absolute(fsencode(&v).ok()?).ok())
-            .chain(["/tmp", "/var/tmp", "/usr/tmp"].map(PathBuf::from))
-            .chain(std::env::current_dir().ok())
-            .find_map(|path| urandom::try_mkdtemp(&path, "agiw-pool-").ok())
-            .map(Workdir)
-            .ok_or(CALLER)?;
-        let prompt = lane::try_write_prompt(&workdir.0, &input.body).map_err(|_| CALLER)?;
+        let workdir = match self.host {
+            Some(host) => urandom::mkdtemp_with("agiw-pool-", |name| {
+                host.iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.clone())
+            }),
+            None => urandom::mkdtemp("agiw-pool-"),
+        }
+        .map(Workdir)
+        .map_err(|_| CALLER)?;
+        let prompt = lane::write_prompt(&workdir.0, &input.body).map_err(|_| CALLER)?;
         let route = &input.route;
         let mut command = self.command(script)?;
         command
@@ -396,7 +397,7 @@ impl<'a> FreePoolLane<'a> {
             return Err(invalid_timeout);
         }
         let timeout = Duration::try_from_secs_f64(timeout).map_err(|_| invalid_timeout)?;
-        let script = lane::resolve_with(self.free_pool_call.as_ref(), |key| self.environment(key))
+        let script = lane::resolve_with(self.free_pool_call.as_ref(), |key| self.environment(key))?
             .ok_or(CALLER)?;
         let route = &input.route;
         for (key, value) in [

@@ -251,7 +251,9 @@ fn execute(root: &Path, case: &Value) -> Value {
         answers.push(Value::Array(vec![
             block,
             source,
-            level().and_then(|f| f.read()).unwrap_or(Value::Null),
+            level()
+                .and_then(|f| f.read().expect("level read"))
+                .unwrap_or(Value::Null),
         ]));
         if step.contains_key("notice") {
             notices.push(delivered.recv_timeout(WAIT).expect("notification"));

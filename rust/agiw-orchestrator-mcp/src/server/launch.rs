@@ -80,7 +80,10 @@ pub trait Services: PeerFeed {
     // server.py: def shutdown(*_)
     fn close_guard(&self);
     // server.py: def main()
-    fn sampler(&self, context: SampleContext) -> impl FnOnce(&SnapshotStore) + Send + 'static;
+    fn sampler(
+        &self,
+        context: SampleContext,
+    ) -> impl FnOnce(&SnapshotStore) -> Outcome<()> + Send + 'static;
     // server.py: def fresh_route()
     fn route_read(&self) -> Outcome<Value>;
     // server.py: def router_unload_guard(*, lock_path=None, route_read=None, install_read=None)

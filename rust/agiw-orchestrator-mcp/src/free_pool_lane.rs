@@ -74,7 +74,7 @@ pub(crate) fn which_text(name: &str, search: &PyStr) -> Option<PyStr> {
 }
 
 // agiw-suite, agiw/free_pool_lane.py: def resolve_free_pool_call(configured=None, env=None)
-pub fn resolve_free_pool_call(configured: Option<&PyStr>) -> Option<PathBuf> {
+pub fn resolve_free_pool_call(configured: Option<&PyStr>) -> Result<Option<PathBuf>, PoolRefused> {
     resolve_with(configured, |name| {
         std::env::var_os(name).map(|v| fsdecode(&v))
     })
@@ -84,22 +84,21 @@ pub fn resolve_free_pool_call(configured: Option<&PyStr>) -> Option<PathBuf> {
 pub(crate) fn resolve_with(
     configured: Option<&PyStr>,
     environment: impl Fn(&str) -> Option<PyStr>,
-) -> Option<PathBuf> {
-    let absolute = |value: &PyStr| {
-        let path = std::path::absolute(fsencode(value).ok()?).ok()?;
-        Some(crate::posix_path::absolute_path(&path))
-    };
+) -> Result<Option<PathBuf>, PoolRefused> {
     let value = configured.cloned().or_else(|| environment(CALL_ENV));
-    if let Some(value) = value.map(|v| v.strip()).filter(|v| !v.is_empty()) {
-        let expanded =
-            crate::posix_path::try_expanduser_text(&value, environment("HOME").as_ref()).ok()?;
-        let path = absolute(&expanded)?;
-        return path.is_file().then_some(path);
-    }
-    let search = environment("PATH").unwrap_or_else(|| CS_PATH.into());
-    let script = which_text("free_pool_call.py", &search)
-        .or_else(|| which_text("free_pool_call", &search))?;
-    absolute(&script)
+    let explicit = value.map(|v| v.strip()).filter(|v| !v.is_empty());
+    let script = if let Some(value) = &explicit {
+        crate::posix_path::try_expanduser_text(value, environment("HOME").as_ref()).ok()
+    } else {
+        let search = environment("PATH").unwrap_or_else(|| CS_PATH.into());
+        which_text("free_pool_call.py", &search).or_else(|| which_text("free_pool_call", &search))
+    };
+    let Some(script) = script.and_then(|s| fsencode(&s).ok()) else {
+        return Ok(None);
+    };
+    let path = crate::posix_path::absolute_path(Path::new(&script))
+        .map_err(|(code, _)| PoolRefused(code))?;
+    Ok((explicit.is_none() || path.is_file()).then_some(path))
 }
 
 const CHILD_VARS: [&str; 5] = [
@@ -140,12 +139,7 @@ pub fn host_environment() -> Vec<(OsString, OsString)> {
 }
 
 // agiw-suite, agiw/free_pool_lane.py: def _write_prompt(workdir, text)
-pub fn write_prompt(workdir: &Path, text: &str) -> PathBuf {
-    try_write_prompt(workdir, text).expect("write prompt.txt")
-}
-
-// free_pool_lane.py: def _write_prompt(workdir, text)
-pub(crate) fn try_write_prompt(workdir: &Path, text: &str) -> std::io::Result<PathBuf> {
+pub fn write_prompt(workdir: &Path, text: &str) -> std::io::Result<PathBuf> {
     let path = workdir.join("prompt.txt");
     let mut handle = OpenOptions::new()
         .write(true)
@@ -153,6 +147,7 @@ pub(crate) fn try_write_prompt(workdir: &Path, text: &str) -> std::io::Result<Pa
         .mode(0o600)
         .open(&path)?;
     handle.write_all(text.as_bytes())?;
+    agiw_posix_sys::peer_feed::finish_write(handle)?;
     Ok(path)
 }
 

@@ -362,7 +362,10 @@ impl Services for Fixture {
     }
 
     // server.py: def sample(store, stop, feed=None, tick=0.15, full_interval=1.0, guard=None, auto_unloader=None, publisher=None, model_controller=None)
-    fn sampler(&self, context: SampleContext) -> impl FnOnce(&SnapshotStore) + Send + 'static {
+    fn sampler(
+        &self,
+        context: SampleContext,
+    ) -> impl FnOnce(&SnapshotStore) -> Observation<()> + Send + 'static {
         let fixture = self.clone();
         move |_| {
             assert!(context.auto.is_none() && context.publisher.is_some());
@@ -370,6 +373,7 @@ impl Services for Fixture {
             fixture.stop.set(context.stop).unwrap();
             fixture.event(s("sample"));
             let _ = fixture.sampled.send(());
+            Ok(())
         }
     }
 

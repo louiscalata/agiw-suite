@@ -24,7 +24,7 @@ enum Input {
 impl Home {
     // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
     fn new() -> Self {
-        Self(mkdtemp("mem-guard-live-"))
+        Self(mkdtemp("mem-guard-live-").expect("mkdtemp"))
     }
 
     // mem_guard.py: def main(argv=None, ctx=None)

@@ -2,6 +2,7 @@ use crate::cli::{CliError, Inputs, Result};
 use crate::doctor::{self, BindOption};
 use crate::json::{PyStr, Value};
 use crate::peer_link::{self, cli::LocalRuntime, storage};
+use crate::py_int::PyInt;
 use crate::python_str::strip;
 use crate::service::{CompletedProcess, ServiceError, ServiceIo};
 use crate::service_live::LiveServiceIo;
@@ -19,7 +20,7 @@ pub const CONTROL_LIMIT: usize = (peer_link::MAX_PEERS + 1) * peer_link::MAX_STA
 pub const CONTROL_DEADLINE: Duration = Duration::from_secs(20);
 
 pub type Prompt = Box<dyn FnMut(&str) -> PeerResult<String>>;
-pub type ResolveService = Box<dyn Fn(i64) -> PeerResult<u16>>;
+pub type ResolveService = Box<dyn Fn(&PyInt) -> PeerResult<u16>>;
 pub type Bind = Box<dyn FnOnce(&str, u16, BindOption) -> io::Result<()>>;
 pub type Socket = Box<dyn Fn(bool) -> io::Result<Bind>>;
 type PeerResult<T> = std::result::Result<T, peer_link::Error>;
@@ -97,13 +98,13 @@ impl Inputs for LiveInputs {
     fn control_request(
         &mut self,
         state_dir: &Path,
-        port: i64,
+        port: &PyInt,
         method: &str,
         path: &str,
         body: Option<Value>,
     ) -> Result<(i32, Value)> {
         let token = storage::load_control_token(state_dir).map_err(raised)?;
-        let resolved = match u16::try_from(port) {
+        let resolved = match port.lexeme().parse::<u16>() {
             Ok(valid) => valid,
             Err(_) => (self.resolve_service)(port).map_err(raised)?,
         };
@@ -118,7 +119,10 @@ impl Inputs for LiveInputs {
         );
         match response {
             Ok((status, value)) => Ok((i32::from(status), value)),
-            Err(error) if i64::from(resolved) != port && error.code == "PERMISSIONERROR" => {
+            Err(error)
+                if &PyInt::from_i128(resolved.into()) != port
+                    && error.code == "PERMISSIONERROR" =>
+            {
                 Err(CliError::raised(
                     error.code,
                     format!(
@@ -174,8 +178,11 @@ impl Inputs for LiveInputs {
     }
 
     // agiw/doctor.py: def probe_port(port, proto, *, address="0.0.0.0")
-    fn probe(&self, port: i64, proto: &str) -> Result<String> {
+    fn probe(&self, port: &PyInt, proto: &str) -> Result<String> {
         let bind = (self.socket)(proto == "tcp").map_err(io_cli)?;
+        let port = port.lexeme().parse::<i64>().map_err(|_| {
+            CliError::raised("OVERFLOWERROR", "Python int too large to convert to C long")
+        })?;
         let number = u16::try_from(port).map_err(|_| {
             let message = if port > i64::from(i32::MAX) {
                 "signed integer is greater than maximum"

@@ -1,4 +1,3 @@
-mod bridge;
 mod local;
 mod nisi;
 mod owner;
@@ -288,7 +287,6 @@ pub fn monitor_holds_router_owner() -> bool {
     ROUTER_HOLDS.load(Ordering::SeqCst) != 0
 }
 
-pub(crate) use crate::telemetry_windows_worker_live::reader_blocked as windows_worker_reader_blocked;
 pub use crate::telemetry_windows_worker_live::windows_worker_held;
 
 pub type Runner = dyn Fn(&[&str], Option<&[u8]>, f64) -> Result<CommandResult> + Send + Sync;
@@ -333,7 +331,15 @@ impl Options {
             stuck_readers: Arc::new(|| None),
             share: None,
             inference_probe: None,
-            bridge_probe: Arc::new(move |now| bridge::probe_nisi_v02_bridge(now, &bridge_home)),
+            bridge_probe: Arc::new(move |now| {
+                crate::nisi_v02::probe_nisi_v02_bridge(
+                    &Value::Float(now),
+                    &bridge_home,
+                    None,
+                    &Value::Float(2.0),
+                )
+                .map_err(|error| Error::new(error.code, error.message))
+            }),
             pc_llm: None,
             sleep: None,
             clock: Arc::new(wall_time),
@@ -672,7 +678,7 @@ impl OnlineCodeRepair {
 
     // telemetry.py: def _windows_worker_reader_blocked()
     fn windows_worker_reader_blocked(&self) -> bool {
-        windows_worker_reader_blocked((self.options.stuck_readers)())
+        crate::telemetry_windows_worker_live::reader_blocked((self.options.stuck_readers)())
     }
 
     // online_code_repair.py: def _runner(self, args, data, timeout)

@@ -134,6 +134,21 @@ fn files_and_refusals() {
 }
 
 #[test]
+// freeze_build_inputs.py: def freeze_inputs(source_fd, destination, inputs)
+fn trailing_slash_and_dot() {
+    let mut oracle = Oracle::new(include_str!("freeze_build_inputs.pyfragment"));
+    let root = oracle.home.join("src");
+    fs::create_dir_all(root.join("d/e")).unwrap();
+    fs::write(root.join("plain"), [0, 255, 3]).unwrap();
+    fs::write(root.join("d/e/run"), b"executable").unwrap();
+    fs::set_permissions(root.join("d/e/run"), fs::Permissions::from_mode(0o700)).unwrap();
+    check(&mut oracle, &["plain/"], false, false);
+    check(&mut oracle, &["plain/."], false, false);
+    check(&mut oracle, &["d/e/run/"], false, false);
+    check(&mut oracle, &["d/e/run/."], false, false);
+}
+
+#[test]
 // freeze_build_inputs.py: def open_input(name)
 fn manifest_and_descriptor_identity() {
     let mut oracle = Oracle::new(include_str!("freeze_build_inputs.pyfragment"));

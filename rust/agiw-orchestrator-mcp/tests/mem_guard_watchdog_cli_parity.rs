@@ -1,5 +1,6 @@
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
 use agiw_orchestrator_mcp::mem_guard_cli::{self as cli, Context, Inputs};
+use agiw_orchestrator_mcp::mem_guard_common::Error;
 use agiw_orchestrator_mcp::mem_guard_registry::{Registry, Tree};
 use agiw_orchestrator_mcp::process::ChildGuard;
 use agiw_orchestrator_mcp::urandom::token_hex;
@@ -142,13 +143,13 @@ struct Fixture {
 
 impl Inputs for Fixture {
     // mem_guard.py: def cfg(self)
-    fn cfg(&self) -> &Value {
-        &self.cfg
+    fn cfg(&self) -> Result<&Value, Error> {
+        Ok(&self.cfg)
     }
 
     // mem_guard_probes.py: def read(self, gpu_alloc_bytes=None)
-    fn read(&self, _: Option<&Value>) -> Value {
-        self.samples.borrow_mut().next().expect("sample")
+    fn read(&self, _: Option<&Value>) -> Result<Value, Error> {
+        Ok(self.samples.borrow_mut().next().expect("sample"))
     }
 
     // mem_guard_probes.py: def consumers(self, models=None, gpu_alloc_bytes=None)

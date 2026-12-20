@@ -211,7 +211,9 @@ fn peers_endpoint_and_bind_refusal() {
         };
         let store = Arc::new(SnapshotStore::with_clock(move || when));
         if publish {
-            store.publish(&Value::object(vec![("sampledAt", Float(when))]), false);
+            store
+                .publish(&Value::object(vec![("sampledAt", Float(when))]), false)
+                .unwrap();
         }
         let external = if prelock {
             let mut lock = StateLock::new(&state).expect("state lock");

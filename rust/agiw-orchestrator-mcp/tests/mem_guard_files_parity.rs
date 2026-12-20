@@ -156,8 +156,9 @@ fn setup(base: &Path, kind: &str) {
                 .expect("link");
         }
         "level-ok" | "level-open" | "level-stale" | "level-future" | "level-bom" | "level-big"
-        | "level-empty" | "level-schema" => {
+        | "level-empty" | "level-schema" | "level-overflow" => {
             let body = match kind {
+                "level-overflow" => format!(r#"{{"schemaVersion":1,"source":"sysctl","writtenAt":{},"pressure":2}}"#, "9".repeat(400)),
                 "level-stale" => r#"{"schemaVersion":1,"source":"sysctl","writtenAt":1765799990.0,"pid":7,"pressure":2,"availablePercent":40,"ramBytes":68719476736}"#.to_string(),
                 "level-future" => r#"{"schemaVersion":1,"source":"sysctl","writtenAt":1765800003.0,"pid":7,"pressure":2,"availablePercent":40,"ramBytes":68719476736}"#.to_string(),
                 "level-bom" => format!("\u{feff}{}", r#"{"schemaVersion":1,"source":"sysctl","writtenAt":1765800000.0,"pid":7,"pressure":2,"availablePercent":40,"ramBytes":68719476736}"#),
@@ -216,7 +217,7 @@ fn read_clock() -> f64 {
 // mem_guard_common.py: def _read_small_json(path, limit, uid, *, dir_fd=None, inode=None)
 fn private_files_and_journal_match_python() {
     python_version::require_python();
-    let scratch = agiw_orchestrator_mcp::urandom::mkdtemp("agiw-mg-files-");
+    let scratch = agiw_orchestrator_mcp::urandom::mkdtemp("agiw-mg-files-").expect("mkdtemp");
     let object = r#"{"b":1,"a":[true,null,"x"]}"#;
     let cases: Vec<(&str, &str, &str, String)> = vec![
         ("dir", "none", "a/b/t", "null".into()),
@@ -284,6 +285,7 @@ fn private_files_and_journal_match_python() {
         ("lwrite", "link-dir", "t/level.json", r#"{"levelSource":"sysctl","pressure":2,"availablePercent":40,"ramBytes":68719476736,"swapUsedBytes":1024,"swapTotalBytes":2048}"#.into()),
         ("lread", "level-ok", "level.json", "null".into()),
         ("lread", "level-open", "level.json", "null".into()),
+        ("lread", "level-overflow", "level.json", "null".into()),
         ("lread", "level-stale", "level.json", "null".into()),
         ("lread", "level-future", "level.json", "null".into()),
         ("lread", "level-bom", "level.json", "null".into()),
@@ -371,10 +373,13 @@ fn private_files_and_journal_match_python() {
             }
             "lread" => {
                 let level = LevelFile::new(target.clone(), 3.0, read_clock, uid);
-                string(&json::dumps(
-                    &level.read().unwrap_or(Value::Null),
-                    DUMPS_COMPACT_SORTED,
-                ))
+                match level.read() {
+                    Ok(value) => string(&json::dumps(
+                        &value.unwrap_or(Value::Null),
+                        DUMPS_COMPACT_SORTED,
+                    )),
+                    Err(error) => string(error.code()),
+                }
             }
             _ => {
                 let Value::Array(items) = &parsed else {

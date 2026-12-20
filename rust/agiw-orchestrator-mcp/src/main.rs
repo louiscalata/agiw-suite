@@ -123,18 +123,25 @@ fn run() -> Result<ExitCode, String> {
     } else {
         match read_token(&path("token_file")?) {
             Ok(token) => Some(token),
+            Err(message) if message == agiw_orchestrator_mcp::fleet::REFUSED => {
+                return Err(message)
+            }
             Err(message) => {
                 let _ = writeln!(std::io::stderr().lock(), "{message}");
                 return Ok(ExitCode::from(2));
             }
         }
     };
+    let root = path("root")?;
+    if stdio {
+        path("token_file")?;
+    }
     let config = Config {
-        root: path("root")?,
+        root,
         free_pool_call: arguments["free_pool_call"].as_pystr().cloned(),
         fleet_configs: arguments["fleet_config"]
             .as_strings()
-            .expect("fleet_config"),
+            .ok_or("TypeError: expected a list of fleet configurations")?,
         gh: encode(
             arguments["gh"]
                 .as_pystr()
@@ -158,7 +165,8 @@ fn run() -> Result<ExitCode, String> {
                 &orchestrator,
                 std::io::stdin().lock(),
                 std::io::stdout().lock(),
-            ),
+            )
+            .map_err(|error| error.to_string())?,
             Some(token) => {
                 let port = port
                     .parse()

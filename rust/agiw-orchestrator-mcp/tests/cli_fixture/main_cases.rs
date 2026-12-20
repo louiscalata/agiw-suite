@@ -39,6 +39,22 @@ fn parser_writer_errors() {
 
 #[test]
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+fn deleted_cwd_state_dir() {
+    compare_main(|_| {
+        vec![
+            ("doctor", "deleted_cwd", V::Null),
+            ("service install", "deleted_cwd", V::Null),
+            ("uninstall --purge-keys", "deleted_cwd", V::Null),
+            ("uninstall --purge-keys --yes", "deleted_cwd", V::Null),
+            ("serve", "deleted_cwd", V::Null),
+            ("doctor", "deleted_cwd_tilde", V::Null),
+            ("doctor", "deleted_cwd_absolute", V::Null),
+        ]
+    });
+}
+
+#[test]
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
 fn main_exception_classes() {
     compare_main(|_| {
         vec![
@@ -52,6 +68,36 @@ fn main_exception_classes() {
             ("service status", "windows_cli", V::Null),
             ("service status", "windows_unreachable", V::Null),
             ("peers", "control_subprocess", V::Null),
+        ]
+    });
+}
+
+#[test]
+// agiw/cli.py: def control(state_dir, port, method, path, body=None)
+fn large_status_port_reaches_control() {
+    compare_main(|_| {
+        vec![
+            (
+                "--status-port 9223372036854775808 status",
+                "denied",
+                V::Null,
+            ),
+            (
+                "--status-port -9223372036854775809 unpair peer",
+                "refused",
+                V::Null,
+            ),
+        ]
+    });
+}
+
+#[test]
+// agiw/cli.py: def cmd_doctor(args, out, manager)
+fn probes_keep_large_ports() {
+    compare_main(|_| {
+        vec![
+            ("--status-port 9223372036854775808 doctor --beacon-port -9223372036854775809", "", V::Null),
+            ("--status-port 10000000000000000000000000000000000000000 uninstall --purge-keys --yes", "occupied", V::Null),
         ]
     });
 }
@@ -76,6 +122,22 @@ fn peers_self_field() {
             ("peers --json", "", V::object(vec![("self", V::Null)])),
             ("peers", "", V::object(vec![])),
             ("peers", "", V::object(vec![("self", V::Array(vec![]))])),
+        ]
+    });
+}
+
+#[test]
+// agiw/cli.py: def cmd_peers(args, out)
+fn peers_nonobject_row() {
+    compare_main(|_| {
+        let mut doc = snapshot("peer", true, 0);
+        doc.set("peers", V::Array(vec![V::string("x")]));
+        let mut mixed = doc.clone();
+        mixed.set("peers", V::Array(vec![V::object(vec![]), V::Null]));
+        vec![
+            ("peers", "", doc.clone()),
+            ("peers --json", "", doc),
+            ("peers", "", mixed),
         ]
     });
 }
@@ -109,10 +171,12 @@ fn compare_main(cases: impl FnOnce(&str) -> Vec<(&'static str, &'static str, V)>
     let mut oracle = Oracle::new(include_str!("../cli.pyfragment"));
     let home = oracle.home.display().to_string();
     for (command, scenario, doc) in cases(&home) {
-        let mut argv = vec![
-            "--state-dir".into(),
-            oracle.home.join("state").display().to_string(),
-        ];
+        let state = match scenario {
+            "deleted_cwd" => "state".into(),
+            "deleted_cwd_tilde" => "~/state".into(),
+            _ => oracle.home.join("state").display().to_string(),
+        };
+        let mut argv = vec!["--state-dir".into(), state];
         argv.extend(words(command));
         let request = V::Array(vec![
             V::string("raises"),
@@ -129,7 +193,7 @@ fn compare_main(cases: impl FnOnce(&str) -> Vec<(&'static str, &'static str, V)>
         let V::Array(mut expected) = oracle.ask(&request) else {
             panic!("expected reply")
         };
-        let exception = matches!(expected[0], V::Array(_))
+        let exception = matches!(&expected[0], V::Array(e) if e[0] != V::string("AttributeError"))
             .then(|| std::mem::replace(&mut expected[0], V::Null));
         isolated::run(&oracle.home, &home, &request, exception.as_ref());
         let path = oracle.home.join("output.json");
@@ -154,6 +218,9 @@ struct MainTrace<'a> {
 impl Drop for MainTrace<'_> {
     // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
     fn drop(&mut self) {
+        if self.io.scenario.starts_with("deleted_cwd") {
+            std::env::set_current_dir(self.io.home).unwrap();
+        }
         let state = Path::new("state");
         let result = V::Array(vec![
             self.result.clone(),
@@ -203,12 +270,23 @@ fn run_main_fixture(case: V) {
         stderr: vec![],
         result: V::Null,
     };
-    let code = __main__::main(
+    if scenario.starts_with("deleted_cwd") {
+        let gone = home.join("gone");
+        fs::create_dir(&gone).unwrap();
+        std::env::set_current_dir(&gone).unwrap();
+        fs::remove_dir(gone).unwrap();
+    }
+    trace.result = match __main__::main(
         &argv,
         &ctx,
         &mut trace.io,
         &mut trace.stdout,
         &mut trace.stderr,
-    );
-    trace.result = V::integer(code.into());
+    ) {
+        Ok(code) => V::integer(code.into()),
+        Err(e) => {
+            assert_eq!(e.code, "ATTRIBUTEERROR");
+            V::Array(vec![V::string("AttributeError"), V::string(e.message)])
+        }
+    };
 }

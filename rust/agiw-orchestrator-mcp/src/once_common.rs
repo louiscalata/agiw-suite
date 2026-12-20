@@ -142,9 +142,8 @@ fn resolve(
         return Err(error("RUNTIMEERROR", "Could not determine home directory."));
     }
     let path = PathBuf::from(fsencode_with_message(&path).map_err(|(c, m)| error(c, m))?);
-    let absolute = std::path::absolute(path).map_err(|e| io_error(e, None))?;
-    let path = crate::machine_state::resolve(&absolute)
-        .map_err(|code| error(code, "embedded null byte"))?;
+    let path =
+        crate::machine_state::resolve(&path).map_err(|(code, message)| error(code, message))?;
     if !path.is_file() {
         return Err(error(fleet::REFUSED, missing));
     }

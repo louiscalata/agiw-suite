@@ -94,7 +94,8 @@ pub(super) fn guard(
         std::process::id().into(),
         wall_time,
     );
-    let config = load_config_file(&roots.home.join(".config/agiw/mem-guard.json"), roots.uid);
+    let config = load_config_file(&roots.home.join(".config/agiw/mem-guard.json"), roots.uid)
+        .map_err(|error| error.code())?;
     Guard::new(
         probes, registry, wall_time, config, level, notifier, watchdog,
     )
@@ -148,7 +149,9 @@ impl Services for LiveServices {
         if server::mac_online_code_controls_enabled() {
             let mut repair = (self.repair_options)(&self.root);
             let store = store.clone();
-            repair.snapshot_read = Some(Arc::new(move || store.read().unwrap_or(Value::Null)));
+            repair.snapshot_read = Some(Arc::new(move || {
+                store.read().ok().flatten().unwrap_or(Value::Null)
+            }));
             repair.clock = Arc::new(wall_time);
             repair.l2_open = l2_open;
             options.repair = Some(Arc::new(LiveRepair::new(OnlineCodeRepair::new(repair))));
@@ -202,7 +205,10 @@ impl Services for LiveServices {
     }
 
     // server.py: def main()
-    fn sampler(&self, context: SampleContext) -> impl FnOnce(&SnapshotStore) + Send + 'static {
+    fn sampler(
+        &self,
+        context: SampleContext,
+    ) -> impl FnOnce(&SnapshotStore) -> Outcome<()> + Send + 'static {
         let mut runtime = self.runtime(context);
         move |store| {
             server::sample(
