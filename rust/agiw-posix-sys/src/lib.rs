@@ -5,6 +5,7 @@ use std::os::unix::process::CommandExt;
 
 mod at;
 pub mod entropy;
+pub mod gap_signals;
 #[cfg(target_os = "macos")]
 pub mod libproc;
 pub mod listdir;
