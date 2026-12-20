@@ -129,23 +129,48 @@ fn label(value: &Value, fallback: &str) -> Value {
 }
 
 // suite_lanes_frontier.py: def _iso(value)
-pub fn iso(value: &Value) -> Option<i64> {
-    let micros = match value {
-        Text(text) => {
-            let (local, offset) = fromisoformat(&text.isoformat_text()?.replace('Z', "+00:00"))?;
-            local - offset.unwrap_or(0)
-        }
-        _ => {
-            let seconds = number(Some(value))?;
-            if !(-62135596801.0..253402300800.0).contains(&seconds) {
-                return None;
-            }
-            seconds as i64 * SECOND + (seconds.fract() * SECOND as f64).round_ties_even() as i64
-        }
+fn utc_micros(micros: i128) -> Result<i64, Failure> {
+    if (-62135596800000000..253402300800000000).contains(&micros) {
+        Ok(micros as i64)
+    } else {
+        Err(("OverflowError", "date value out of range".into()))
+    }
+}
+
+// suite_lanes_frontier.py: def _iso(value)
+fn checked_iso(value: &Value) -> Result<Option<i64>, Failure> {
+    if let Text(text) = value {
+        return text
+            .isoformat_text()
+            .and_then(|raw| fromisoformat(&raw.replace('Z', "+00:00")))
+            .map(|(local, offset)| utc_micros(i128::from(local - offset.unwrap_or(0))))
+            .transpose();
+    }
+    let Some(seconds) =
+        number(Some(value)).filter(|n| (-62135596801.0..253402300800.0).contains(n))
+    else {
+        return Ok(None);
     };
-    (-62135596800000000..253402300800000000)
-        .contains(&micros)
-        .then_some(micros)
+    let micros =
+        seconds as i64 * SECOND + (seconds.fract() * SECOND as f64).round_ties_even() as i64;
+    Ok(utc_micros(micros.into()).ok())
+}
+
+// suite_lanes_frontier.py: def _iso(value)
+fn row_time(row: &Value, fields: &[&str]) -> Result<Option<i64>, Failure> {
+    let mut value = &Null;
+    for field in fields {
+        value = get(row, field);
+        if value.truthy() {
+            break;
+        }
+    }
+    checked_iso(value)
+}
+
+// suite_lanes_frontier.py: def _iso(value)
+pub fn iso(value: &Value) -> Option<i64> {
+    checked_iso(value).ok().flatten()
 }
 
 // suite_lanes_frontier.py: def _stamp(value)
@@ -242,9 +267,13 @@ pub fn read_tail(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 // suite_lanes_frontier.py: def _records(path)
-fn rows(path: &Path, mut errors: Option<&mut Vec<Value>>, ledger: bool) -> Vec<Value> {
+fn rows(
+    path: &Path,
+    mut errors: Option<&mut Vec<Value>>,
+    ledger: bool,
+) -> Result<Vec<Value>, Failure> {
     let Ok(bytes) = read_tail(path) else {
-        return vec![];
+        return Ok(vec![]);
     };
     let mut rest = bytes.as_slice();
     let mut result = Vec::new();
@@ -259,7 +288,7 @@ fn rows(path: &Path, mut errors: Option<&mut Vec<Value>>, ledger: bool) -> Vec<V
             .or_else(|| tail.get(1..))
             .unwrap_or_default();
         if let Parsed::Value(row @ Object(_)) = json_bytes::loads(line, json::LOADS) {
-            if !ledger || iso(get(&row, "at")).is_some() {
+            if !ledger || checked_iso(get(&row, "at"))?.is_some() {
                 result.push(row);
                 continue;
             }
@@ -271,12 +300,12 @@ fn rows(path: &Path, mut errors: Option<&mut Vec<Value>>, ledger: bool) -> Vec<V
             ]));
         }
     }
-    result
+    Ok(result)
 }
 
 // suite_lanes_frontier.py: def _records(path)
 pub fn records(path: &Path) -> Vec<Value> {
-    rows(path, None, false)
+    rows(path, None, false).unwrap_or_default()
 }
 
 // suite_lanes_frontier.py: def _event_type(obj)
@@ -346,9 +375,9 @@ fn error(lane: &str, class: &str, message: &str) -> Value {
     } else {
         class
     };
-    let home = std::env::home_dir().expect("home");
-    let message = home
-        .to_str()
+    let message = std::env::home_dir()
+        .as_deref()
+        .and_then(Path::to_str)
         .map_or_else(|| message.to_string(), |p| message.replace(p, "~"));
     Value::object(vec![
         ("lane", s(lane)),
@@ -357,6 +386,24 @@ fn error(lane: &str, class: &str, message: &str) -> Value {
             label(&Value::string(format!("{class}: {message}")), class),
         ),
     ])
+}
+
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn reset_at(at: i64, seconds: i64) -> Result<i64, Failure> {
+    let days = seconds / 86_400;
+    if days > i64::from(i32::MAX) {
+        return Err((
+            "OverflowError",
+            "Python int too large to convert to C int".into(),
+        ));
+    }
+    if days > 999_999_999 {
+        return Err((
+            "OverflowError",
+            format!("days={days}; must have magnitude <= 999999999"),
+        ));
+    }
+    utc_micros(i128::from(at) + i128::from(seconds) * i128::from(SECOND))
 }
 
 // suite_lanes_frontier.py: def _codex(config, now, errors)
@@ -386,10 +433,14 @@ fn usage_rate(latest: Option<(i64, Value)>, usage: &mut Value, now: i64) -> Resu
                     used = percent.clone();
                 }
             }
-            if let Some(t) = iso(get(item, "resets_at")) {
+            if let Some(t) = checked_iso(get(item, "resets_at"))? {
                 reset = Some(reset.map_or(t, |old: i64| old.min(t)));
             }
-            if let Some(n) = numeric(get(item, "resets_in_seconds")) {
+            let delay = get(item, "resets_in_seconds");
+            if let Some(mut n) = numeric(delay) {
+                if matches!(delay, Value::Integer(_)) {
+                    n = n.clamp(f64::MIN, f64::MAX);
+                }
                 if seconds.is_none_or(|old| n < old) {
                     seconds = Some(n);
                 }
@@ -409,13 +460,7 @@ fn usage_rate(latest: Option<(i64, Value)>, usage: &mut Value, now: i64) -> Resu
             }
             let delay = n.max(0.) as i64;
             retry = Value::integer(delay as i128);
-            reset = Some(
-                delay
-                    .checked_mul(SECOND)
-                    .and_then(|d| at.checked_add(d))
-                    .filter(|&t| t < 253402300800000000)
-                    .ok_or_else(|| ("OverflowError", "date value out of range".to_owned()))?,
-            );
+            reset = Some(reset_at(at, delay)?);
         }
         if let Some(n) = numeric(&used) {
             limited = Bool(n >= 100. && reset.is_some_and(|t| t > now));
@@ -448,7 +493,7 @@ pub fn codex(
     let mut routes = Vec::new();
     let mut activity = Vec::new();
     let cutoff = now - DAY;
-    for source in sources.iter().take(500) {
+    'files: for source in sources.iter().take(500) {
         let mut start = None;
         let mut session_start = None;
         let mut task_starts = 0;
@@ -457,7 +502,13 @@ pub fn codex(
         let mut outcome_at = None;
         let mut cwd = Null;
         for obj in records(source) {
-            let timestamp = iso(first(&obj, &["timestamp", "time", "created_at"]));
+            let timestamp = match row_time(&obj, &["timestamp", "time", "created_at"]) {
+                Ok(timestamp) => timestamp,
+                Err((class, message)) => {
+                    errors.push(error("codex-cli", class, &message));
+                    continue 'files;
+                }
+            };
             let kind = event_type(&obj);
             let payload = get(&obj, "payload");
             if show && !cwd.truthy() {
@@ -549,16 +600,7 @@ pub fn codex(
     sort_recent(&mut activity, 10);
     let observed = stamp(latest.as_ref().map(|(t, _)| *t));
     let mut usage = Value::object(vec![("runs_started_24h", num(runs))]);
-    let rate = match usage_rate(latest, &mut usage, now) {
-        Ok(rate) => rate,
-        Err((class, msg)) => {
-            errors.push(error("codex-cli", class, &msg));
-            return Ok((
-                lane("codex-cli", "frontier", 2, "Codex CLI", "unknown", None),
-                Vec::new(),
-            ));
-        }
-    };
+    let rate = usage_rate(latest, &mut usage, now)?;
     let (state, reason) = if get(&rate, "limited") == &Bool(true) {
         ("rate_limited", "Rate limit observed")
     } else if activity
@@ -587,12 +629,12 @@ pub fn codex(
 }
 
 // suite_lanes_frontier.py: def _ledger_rows(path, errors=None)
-pub fn ledger_rows(path: &Path, errors: Option<&mut Vec<Value>>) -> Vec<Value> {
+pub fn ledger_rows(path: &Path, errors: Option<&mut Vec<Value>>) -> Result<Vec<Value>, Failure> {
     rows(path, errors, true)
 }
 
 // suite_lanes_frontier.py: def _rate_fields(row, now)
-pub fn rate_fields(row: &Value, _now: i64) -> (bool, Option<i64>, Option<i64>) {
+pub fn rate_fields(row: &Value, _now: i64) -> Result<(bool, Option<i64>, Option<i64>), Failure> {
     let limited = is_429(first(row, &["status", "http_status", "status_code"]))
         || get(row, "outcome") == &s("429");
     let delay = row
@@ -606,12 +648,9 @@ pub fn rate_fields(row: &Value, _now: i64) -> (bool, Option<i64>, Option<i64>) {
     .filter(|n| n.is_finite())
     .map(|n| n.max(0.) as i64)
     .filter(|&n| n <= 31_536_000);
-    let at = iso(row
-        .get("at")
-        .filter(|v| v.truthy())
-        .unwrap_or_else(|| get(row, "timestamp")));
-    let reset = at.zip(seconds).map(|(t, n)| t + n * SECOND);
-    (limited, seconds, reset)
+    let at = row_time(row, &["at", "timestamp"])?;
+    let reset = at.zip(seconds).map(|(t, n)| reset_at(t, n)).transpose()?;
+    Ok((limited, seconds, reset))
 }
 
 // suite_lanes_frontier.py: def _lane_ledger(config, lane_id)
@@ -632,31 +671,35 @@ pub struct LedgerState<'a> {
 }
 
 // suite_lanes_frontier.py: def _shared_ledger_state(rows, now)
-pub fn shared_ledger_state(rows: &[Value], now: i64) -> Option<LedgerState<'_>> {
-    let mut ordered: Vec<_> = rows
-        .iter()
-        .filter_map(|row| iso(get(row, "at")).map(|t| (t, row)))
-        .collect();
+pub fn shared_ledger_state(rows: &[Value], now: i64) -> Result<Option<LedgerState<'_>>, Failure> {
+    let mut ordered = Vec::new();
+    for row in rows {
+        if let Some(t) = checked_iso(get(row, "at"))? {
+            ordered.push((t, row));
+        }
+    }
     ordered.sort_by_key(|entry| entry.0);
-    let (_, mut latest) = *ordered.last()?;
+    let Some(&(_, mut latest)) = ordered.last() else {
+        return Ok(None);
+    };
     if let Some(&(at, row)) = ordered
         .iter()
         .rev()
         .find(|(_, row)| get(row, "outcome") == &s("429") || is_429(get(row, "http_status")))
     {
-        let (_, retry, reset) = rate_fields(row, now);
+        let (_, retry, reset) = rate_fields(row, now)?;
         let success = ordered.iter().rev().find(|(time, record)| {
             get(record, "outcome") == &s("ok") && *time >= reset.unwrap_or(at)
         });
         if let Some((_, recovered)) = success.filter(|_| reset.is_none_or(|t| t <= now)) {
             latest = recovered;
         } else {
-            return Some(LedgerState {
+            return Ok(Some(LedgerState {
                 state: "rate_limited",
                 latest,
                 retry,
                 reset,
-            });
+            }));
         }
     }
     let state = if get(latest, "outcome") == &s("ok") {
@@ -664,12 +707,12 @@ pub fn shared_ledger_state(rows: &[Value], now: i64) -> Option<LedgerState<'_>> 
     } else {
         "idle"
     };
-    Some(LedgerState {
+    Ok(Some(LedgerState {
         state,
         latest,
         retry: None,
         reset: None,
-    })
+    }))
 }
 
 // suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
@@ -756,8 +799,11 @@ pub fn collect_frontier_lanes(now: f64, config: &Value) -> Result<Collection, Fa
             .map_err(|(_, message)| ("TYPEERROR", message))?;
         let ledger = existing(&lane_ledger(config, id));
         let exists = ledger.is_some();
-        let rows = ledger.map_or_else(Vec::new, |file| ledger_rows(&file, Some(&mut errors)));
-        let Some(state) = shared_ledger_state(&rows, now) else {
+        let rows = ledger
+            .map(|file| ledger_rows(&file, Some(&mut errors)))
+            .transpose()?
+            .unwrap_or_default();
+        let Some(state) = shared_ledger_state(&rows, now)? else {
             let (state, reason) = if exists {
                 ("unknown", "no valid ledger rows")
             } else if pool && !get(config, "free_pool_caller").truthy() {
@@ -779,7 +825,7 @@ pub fn collect_frontier_lanes(now: f64, config: &Value) -> Result<Collection, Fa
         };
         let mut calls = 0;
         for row in &rows {
-            let at = iso(first(row, &["at", "timestamp"]));
+            let at = row_time(row, &["at", "timestamp"])?;
             let active = if pool {
                 at.is_some_and(|t| t >= now - DAY) && first(row, &["status", "outcome"]).truthy()
             } else {
@@ -865,11 +911,12 @@ pub fn claude(config: &Value, now: i64, errors: &mut Vec<Value>) -> Result<Value
         if iso(&Float(modified(&meta))).is_some_and(|t| t >= now - 600 * SECOND) {
             active += 1;
         }
-        if let Some(t) = records(path)
-            .first()
-            .and_then(|row| iso(first(row, &["timestamp", "created_at"])))
-        {
-            starts.push(t);
+        if let Some(row) = records(path).first() {
+            match row_time(row, &["timestamp", "created_at"]) {
+                Ok(Some(t)) => starts.push(t),
+                Ok(None) => {}
+                Err((class, message)) => errors.push(error("claude-code", class, &message)),
+            }
         }
     }
     let (state, reason) = if sources.is_empty() {
@@ -905,18 +952,23 @@ pub fn claude(config: &Value, now: i64, errors: &mut Vec<Value>) -> Result<Value
 }
 
 // suite_lanes_frontier.py: def _jev(config, now, errors)
-pub fn jev(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> (Value, Vec<Value>) {
+pub fn jev(
+    config: &Value,
+    _now: i64,
+    _errors: &mut Vec<Value>,
+) -> Result<(Value, Vec<Value>), Failure> {
     let source = path(config, "jev_ledger", ".local/state/agiw/lanes/jev.jsonl");
-    let rows = existing(&source).map_or_else(Vec::new, |file| ledger_rows(&file, None));
+    let rows = existing(&source)
+        .map(|file| ledger_rows(&file, None))
+        .transpose()?
+        .unwrap_or_default();
+    check_path(config, "jev_executable")?;
     let exists = existing(&path(config, "jev_executable", "bin/agiw-jev")).is_some();
     let mut activity = Vec::new();
     let mut routes = Vec::new();
     let mut tasks = Vec::new();
     for row in &rows {
-        let Some(t) = iso(first(row, &["at", "timestamp", "created_at"])) else {
-            continue;
-        };
-        let at = stamp(Some(t));
+        let at = stamp(row_time(row, &["at", "timestamp", "created_at"])?);
         let raw = py_unicode(Some(first(row, &["kind", "event", "phase", "verb"]))).to_lowercase();
         let kind = ["triage", "pre", "post"]
             .into_iter()
@@ -935,17 +987,19 @@ pub fn jev(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> (Value, Vec<V
             _ if get(row, "error").truthy() => s("error"),
             _ => s("unknown"),
         };
-        activity.push(recent(
-            at.clone(),
-            Value::string(format!("Jev {kind}")),
-            outcome.clone(),
-            Null,
-        ));
+        if at != Null {
+            activity.push(recent(
+                at.clone(),
+                Value::string(format!("Jev {kind}")),
+                outcome.clone(),
+                Null,
+            ));
+        }
         let target = safe(first(row, &["lane", "route"]), 160);
         if target.truthy() && kind == "triage" {
             routes.push(route(at.clone(), s("Jev routing"), target, 0, outcome));
         }
-        if raw.contains("pre") || raw.contains("post") {
+        if at != Null && (raw.contains("pre") || raw.contains("post")) {
             let outcome = if let (Some(flagged), Some(ok)) =
                 (number(row.get("flagged")), number(row.get("ok")))
             {
@@ -990,7 +1044,7 @@ pub fn jev(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> (Value, Vec<V
         ]),
     );
     result.set("recent", Array(activity));
-    (result, routes)
+    Ok((result, routes))
 }
 
 // suite_lanes_frontier.py: def _nisi(config, now, errors)
@@ -1027,7 +1081,7 @@ fn nisi_version(executable: &PyStr) -> Option<Value> {
 }
 
 // suite_lanes_frontier.py: def _nisi(config, now, errors)
-pub fn nisi(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> Value {
+pub fn nisi(config: &Value, _now: i64, errors: &mut Vec<Value>) -> Value {
     let search = match get(config, "path") {
         Text(p) => p.clone(),
         Null => std::env::var_os("PATH")
@@ -1046,13 +1100,15 @@ pub fn nisi(config: &Value, _now: i64, _errors: &mut Vec<Value>) -> Value {
         .filter(|p| p.is_file())
     {
         if let Some(row) = records(&report).first() {
-            if let Some(at) = iso(first(row, &["at", "timestamp", "created_at"])) {
-                activity.push(recent(
+            match row_time(row, &["at", "timestamp", "created_at"]) {
+                Ok(Some(at)) => activity.push(recent(
                     stamp(Some(at)),
                     s("Nisi run"),
                     ledger_outcome(row, "unknown", false),
                     Null,
-                ));
+                )),
+                Ok(None) => {}
+                Err((class, message)) => errors.push(error("nisi", class, &message)),
             }
         }
     }
@@ -1452,8 +1508,8 @@ pub fn collect_tool_lanes(root: &Path, now: f64, config: &Value) -> Collection {
         }
     };
     let (jev, routes) =
-        match check_path(config, "jev_ledger").and_then(|_| check_path(config, "jev_executable")) {
-            Ok(()) => jev(config, now, &mut errors),
+        match check_path(config, "jev_ledger").and_then(|_| jev(config, now, &mut errors)) {
+            Ok(result) => result,
             Err((class, message)) => {
                 errors.push(error("jev", class, &message));
                 (lane("jev", "tool", 0, "Jev", "unknown", None), Vec::new())

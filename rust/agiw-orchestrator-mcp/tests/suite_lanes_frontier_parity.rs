@@ -274,9 +274,10 @@ fn prepare(base: &Path, i: usize, rng: &mut XorShift64Star, sample: &Value) -> (
 fn evaluate(config: &Value, sample: &Value, timestamp: &Value, row: &Value, limit: usize) -> Value {
     let source = ledger_path(config, "gemini-neon");
     let mut errors = Vec::new();
-    let rows = lanes::ledger_rows(&source, Some(&mut errors));
-    let (limited, delay, reset) = lanes::rate_fields(row, MICROS);
-    let shared = lanes::shared_ledger_state(&rows, MICROS).map_or_else(
+    let rows = lanes::ledger_rows(&source, Some(&mut errors)).unwrap();
+    let (limited, delay, reset) = lanes::rate_fields(row, MICROS).unwrap();
+    let state = lanes::shared_ledger_state(&rows, MICROS).unwrap();
+    let shared = state.map_or_else(
         || Array(vec![Null; 4]),
         |state| {
             Array(vec![
@@ -321,7 +322,7 @@ fn evaluate(config: &Value, sample: &Value, timestamp: &Value, row: &Value, limi
     let mut errors = Vec::new();
     let (cli, routes) = lanes::codex(config, MICROS, &mut errors).unwrap();
     let claude = lanes::claude(config, MICROS, &mut errors).unwrap();
-    let (jev, tasks) = lanes::jev(config, MICROS, &mut errors);
+    let (jev, tasks) = lanes::jev(config, MICROS, &mut errors).unwrap();
     direct.extend([
         Array(vec![cli, Array(routes)]),
         claude,
@@ -484,6 +485,137 @@ fn metadata() {
         assert_eq!(actual, expected, "case {i} {case:?}");
         fs::remove_dir_all(&base).unwrap();
     }
+}
+
+// suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
+fn check_frontier(oracle: &mut Oracle, relative: &str, data: &str) {
+    let config = Value::object(vec![("home", filename(&oracle.home))]);
+    ledger(&oracle.home.join(relative), &[], data.as_bytes(), 1);
+    let answer = match lanes::collect_frontier_lanes(NOW, &config) {
+        Ok(result) => Array(vec![s("ok"), collection(result)]),
+        Err((class, msg)) => Array(vec![s(class.to_ascii_uppercase()), s(msg)]),
+    };
+    let case = Value::object(vec![("frontier", config)]);
+    assert_eq!(
+        Array(vec![answer, s(""), s("")]),
+        oracle.ask(&case),
+        "{data}"
+    );
+}
+
+#[test]
+// suite_lanes_frontier.py: def _ledger_rows(path, errors=None)
+fn ledger_utc_bounds() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let file = ".local/state/agiw/lanes/gemini-neon.jsonl";
+    for row in [
+        r#"{"at":"0001-01-01T00:00:00+05:00"}"#,
+        r#"{"at":"9999-12-31T23:59:59-05:00"}"#,
+        r#"{"at":"0001-01-01T05:00:00+05:00"}"#,
+        r#"{"at":"9999-12-31T18:59:59.999999-05:00"}"#,
+        r#"{"at":"0001-01-01T00:00:01+00:00:01.000001"}"#,
+        r#"{"at":0,"timestamp":"0001-01-01T00:00:00+01:00"}"#,
+        r#"{"at":253402300800}"#,
+        r#"{"at":-62135596801}"#,
+        r#"{"at":"0000-01-01"}"#,
+    ] {
+        check_frontier(&mut oracle, file, row);
+    }
+}
+
+#[test]
+// suite_lanes_frontier.py: def _rate_fields(row, now)
+fn ledger_reset_overflow() {
+    let mut oracle = Oracle::new(SCRIPT);
+    for seconds in [100, 1, 31_536_001] {
+        let row = format!(
+            r#"{{"at":"9999-12-31T23:59:58.999999Z","outcome":"429","retry_after_s":{seconds}}}"#
+        );
+        check_frontier(&mut oracle, ".local/state/agiw/lanes/astra.jsonl", &row);
+    }
+}
+
+#[test]
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn codex_file_timestamp_overflow() {
+    let mut oracle = Oracle::new(SCRIPT);
+    check_frontier(
+        &mut oracle,
+        ".codex/sessions/a.jsonl",
+        r#"{"timestamp":"2024-12-31T23:00:00Z","type":"session_meta","rate_limits":{"used_percent":42}}
+{"timestamp":"0001-01-01T00:00:00+05:00"}"#,
+    );
+}
+
+#[test]
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn codex_reset_overflow() {
+    let mut oracle = Oracle::new(SCRIPT);
+    for reset in [
+        r#""resets_in_seconds":1e15"#,
+        r#""resets_in_seconds":1e12"#,
+        r#""resets_in_seconds":1000000000000000000000000000000"#,
+        &format!(r#""resets_in_seconds":1{}"#, "0".repeat(400)),
+        r#""resets_in_seconds":86400000000000"#,
+        r#""resets_in_seconds":185542587187199"#,
+        r#""resets_in_seconds":185542587187200"#,
+        r#""resets_at":"9999-12-31T23:59:59-01:00""#,
+        r#""resets_at":"2025-01-01","resets_in_seconds":1e15"#,
+    ] {
+        let row = format!(r#"{{"timestamp":"2024-12-31T23:00:00Z","rate_limits":{{{reset}}}}}"#);
+        check_frontier(&mut oracle, ".codex/sessions/a.jsonl", &row);
+    }
+}
+
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn check_tools(oracle: &mut Oracle) {
+    let config = Value::object(vec![
+        ("home", filename(&oracle.home)),
+        ("path", s("/nonexistent")),
+    ]);
+    let tools = collection(lanes::collect_tool_lanes(checkout::root(), NOW, &config));
+    let actual = Array(vec![Array(vec![s("ok"), tools]), s(""), s("")]);
+    assert_eq!(actual, oracle.ask(&config));
+}
+
+#[test]
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn tool_timestamp_overflow() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let bad = s("0001-01-01T00:00:00+05:00");
+    for relative in [".claude/projects/a.jsonl", ".local/state/nisi/reports/a"] {
+        let row = Value::object(vec![("timestamp", bad.clone())]);
+        ledger(&oracle.home.join(relative), &[row], b"", 1);
+    }
+    let rows = [
+        Value::object(vec![("at", Float(NOW))]),
+        Value::object(vec![("at", bad)]),
+    ];
+    ledger(
+        &oracle.home.join(".local/state/agiw/lanes/jev.jsonl"),
+        &rows,
+        b"",
+        1,
+    );
+    check_tools(&mut oracle);
+}
+
+#[test]
+// suite_lanes_frontier.py: def _jev(config, now, errors)
+fn jev_zero_routing() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let data = br#"{"at":0,"kind":"triage","lane":"nisi"}
+{"at":0.0,"kind":"triage","route":"jev","timestamp":"2024-12-31T23:00:00Z"}
+{"at":"2024-12-31T23:00:00Z","kind":"Pre-TRIAGE","lane":"x","flagged":0,"ok":2}
+{"at":0,"kind":"post"}
+{"at":0,"kind":"triage","lane":"y","created_at":0}"#;
+    ledger(
+        &oracle.home.join(".local/state/agiw/lanes/jev.jsonl"),
+        &[],
+        data,
+        1,
+    );
+    check_tools(&mut oracle);
 }
 
 #[test]
