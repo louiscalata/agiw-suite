@@ -890,6 +890,51 @@ fn plan_child_environment_matches_python() {
 
 #[test]
 // agiw/orchestrator_mcp.py: def queue_task(self, arguments)
+fn queue_task_brief_depth_matches_python() {
+    python_version::require_python();
+    for (depth, leaf) in [
+        (990, ""),
+        (991, ""),
+        (1100, ""),
+        (3000, ""),
+        (989, r#"{"x":[]}"#),
+        (989, "[0,[]]"),
+        (990, "1.5"),
+    ] {
+        let value = "[".repeat(depth) + leaf + &"]".repeat(depth);
+        let input = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"queue_task","arguments":{"title":"T","project":"none","brief":{"k":VALUE}}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"task_result","arguments":{}}}
+"#.replace("VALUE", &value);
+        let root = FixtureDir::new("agiw-brief-depth-");
+        let [python, rust] = [python_server(), rust_server()].map(|server| {
+            let lines = run(server, &root.0, &input);
+            assert_eq!(lines.len(), 2);
+            let mut files = std::fs::read_dir(root.0.join("inbox")).unwrap();
+            let path = files.next().unwrap().unwrap().path();
+            assert!(files.next().is_none());
+            assert_eq!(path.extension().unwrap(), "json");
+            let id = path.file_stem().unwrap().to_str().unwrap();
+            let record = std::fs::read_to_string(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let created = record
+                .split_once(r#""created_at":""#)
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap();
+            (
+                lines.join("\n").replace(id, "<id>"),
+                record.replace(id, "<id>").replace(created, "<time>"),
+            )
+        });
+        assert_eq!(rust.0, python.0, "reply at depth {depth} with {leaf}");
+        assert_eq!(rust.1, python.1, "inbox at depth {depth} with {leaf}");
+    }
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def queue_task(self, arguments)
 fn queue_and_plan_with_byte_root() {
     use agiw_orchestrator_mcp::{orchestrator::is_task_id, python_str::fsdecode};
     python_version::require_python();

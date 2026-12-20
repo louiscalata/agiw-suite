@@ -60,6 +60,7 @@ pub struct Config {
 pub struct Orchestrator {
     checkout: Box<dyn AsRef<Path> + Send + Sync>,
     pub config: Config,
+    pub(crate) queue_dump_depth: usize,
     github_cache: Mutex<Option<(Instant, Value)>>,
 }
 
@@ -235,6 +236,39 @@ pub fn slug(title: impl Into<PyStr>) -> String {
     base.chars().take(40).collect()
 }
 
+// CPython 3.13, Lib/json/encoder.py: def _make_iterencode(...) _iterencode(o, _current_indent_level)
+fn dump_queue_value(value: &Value, remaining: usize, out: &mut String) -> Result<(), PoolRefused> {
+    match value {
+        Value::Array(_) | Value::Object(_) | Value::Float(_) if remaining == 0 => {
+            return Err(PoolRefused("RECURSIONERROR"));
+        }
+        Value::Array(items) if !items.is_empty() => {
+            for (index, item) in items.iter().enumerate() {
+                if remaining == 1 && matches!(item, Value::Float(_)) {
+                    return Err(PoolRefused("RECURSIONERROR"));
+                }
+                out.push(if index == 0 { '[' } else { ',' });
+                dump_queue_value(item, remaining - 1, out)?;
+            }
+            out.push(']');
+        }
+        Value::Object(pairs) => {
+            out.push('{');
+            for (index, (key, item)) in pairs.iter().enumerate() {
+                if index != 0 {
+                    out.push(',');
+                }
+                json::encode_basestring_ascii(key, out);
+                out.push(':');
+                dump_queue_value(item, remaining - 1, out)?;
+            }
+            out.push('}');
+        }
+        _ => out.push_str(&json::dumps(value, json::DUMPS_COMPACT)),
+    }
+    Ok(())
+}
+
 // agiw-suite, agiw/orchestrator_mcp.py: ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[a-z0-9-]{1,40}-[0-9a-f]{6}$")
 pub fn is_task_id(text: &(impl json::text::Text + ?Sized)) -> bool {
     let Ok(text) = json::text::utf8(text) else {
@@ -379,6 +413,7 @@ impl Orchestrator {
         Orchestrator {
             checkout: Box::new(root),
             config,
+            queue_dump_depth: 992,
             github_cache: Mutex::new(None),
         }
     }
@@ -1011,9 +1046,10 @@ Do not execute anything. Request:\n"
             }
             Err(error) => return Err(io_refused(error)),
         };
-        if let Err(error) = handle.write_all(json::dumps(&record, json::DUMPS_COMPACT).as_bytes()) {
-            return Err(io_refused(error));
-        }
+        let mut encoded = String::new();
+        let result = dump_queue_value(&record, self.queue_dump_depth, &mut encoded);
+        handle.write_all(encoded.as_bytes()).map_err(io_refused)?;
+        result?;
         Ok(Value::object(vec![
             ("id", Value::string(identifier)),
             (

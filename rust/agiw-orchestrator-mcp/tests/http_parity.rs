@@ -430,6 +430,30 @@ fn rust_http_matches_python_http() {
 }
 
 #[test]
+// agiw/orchestrator_mcp.py: def queue_task(self, arguments)
+fn http_queue_task_brief_depth_matches_python() {
+    python_version::require_python();
+    let home = &FixtureDir::new("agiw-http-brief-").0;
+    let auth = format!("Authorization: Bearer {TOKEN}\r\n");
+    let [python, rust] = [true, false].map(|python| {
+        let server = start(python, home);
+        let inbox = home.join(if python { "python" } else { "rust" }).join("root/inbox");
+        [981, 982, 1100].map(|depth| {
+            let value = "[".repeat(depth) + &"]".repeat(depth);
+            let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"queue_task","arguments":{"title":"T","project":"none","brief":{"k":VALUE}}}}"#.replace("VALUE", &value);
+            let (status, _, reply) = exchange(&server, &post(body.as_bytes(), &auth));
+            assert_eq!(status, 200);
+            let path = std::fs::read_dir(&inbox).unwrap().next().unwrap().unwrap().path();
+            let record = std::fs::read_to_string(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let brief = record.split_once(r#""brief":"#).unwrap().1.to_owned();
+            (reply.contains("RECURSIONERROR"), brief)
+        })
+    });
+    assert_eq!(rust, python);
+}
+
+#[test]
 // agiw/orchestrator_mcp.py: def _read_token(path)
 fn rust_token_file_refusals_match_python() {
     python_version::require_python();
