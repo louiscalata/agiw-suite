@@ -125,6 +125,7 @@ pub mod tool_services;
 pub mod unicode_15_1;
 pub mod urandom;
 pub mod url_split;
+pub mod vendor_sync;
 pub mod windows_probe;
 pub mod windows_worker;
 pub mod windows_worker_receipt_check;

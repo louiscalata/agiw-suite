@@ -16,7 +16,7 @@ manifest bytes that hash to it. The upstream repository is the ``owner/nisi``
 named by that manifest's ``source_url``. The CLI only sends GET requests for
 the public release manifest. It does not update the vendored copy.
 ";
-const ASSET_HOSTS: [&str; 3] = [
+pub(crate) const ASSET_HOSTS: [&str; 3] = [
     "github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
