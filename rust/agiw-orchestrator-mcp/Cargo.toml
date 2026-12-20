@@ -78,6 +78,10 @@ path = "src/eci_tuning_main.rs"
 name = "freeze-build-inputs"
 path = "src/freeze_build_inputs_main.rs"
 
+[[bin]]
+name = "agiw-build-glue"
+path = "src/build_glue_main.rs"
+
 [dependencies]
 agiw-posix-sys = { path = "../agiw-posix-sys" }
 

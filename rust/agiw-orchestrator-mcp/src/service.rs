@@ -225,7 +225,7 @@ fn escape(text: &str) -> String {
 }
 
 // CPython 3.13, Lib/plistlib.py: def simple_element(self, element, value=None)
-fn plist_element(text: impl Into<PyStr>) -> Outcome<String> {
+pub(crate) fn plist_element(text: impl Into<PyStr>) -> Outcome<String> {
     let text = text.into();
     if text
         .codepoints()

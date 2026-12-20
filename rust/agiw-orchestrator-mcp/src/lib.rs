@@ -10,6 +10,7 @@ pub mod agiw_program;
 pub mod agiw_status;
 pub mod argparse;
 pub mod auto_unload;
+pub mod build_glue;
 pub mod bundle_nisi;
 pub mod bundled_components;
 pub mod checkout;
