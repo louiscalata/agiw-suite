@@ -366,6 +366,24 @@ fn rust_http_matches_python_http() {
         ),
         post(b"{", &auth),
         post(b"null", &auth),
+        post(("[".repeat(10_000) + &"]".repeat(10_000)).as_bytes(), &auth),
+        post(
+            (r#"{"a":"#.repeat(10_000) + "1" + &"}".repeat(10_000)).as_bytes(),
+            &auth,
+        ),
+        post(
+            br#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":[]}}"#,
+            &auth,
+        ),
+        post(
+            br#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":{}}}"#,
+            &auth,
+        ),
+        post(
+            br#"{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":[]}}"#,
+            &auth,
+        ),
+        post(ping, &auth),
         post(b"\xff\xfe", &auth),
         post(b"\xef\xbb\xbf{}", &auth),
         format!("POST /mcp HTTP/1.1\r\n{auth}Content-Length: abc\r\n\r\n").into_bytes(),

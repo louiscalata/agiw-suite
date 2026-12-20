@@ -142,9 +142,9 @@ fn main() -> ExitCode {
     };
     let worker = std::thread::Builder::new().stack_size(http::THREAD_STACK);
     let (sender, receiver) = std::sync::mpsc::channel();
-    worker
+    if worker
         .spawn(move || {
-            match token {
+            let result = match token {
                 None => run_stdio(
                     &orchestrator,
                     std::io::stdin().lock(),
@@ -164,11 +164,21 @@ fn main() -> ExitCode {
                             allow_origins,
                         },
                     );
+                    Ok(())
                 }
-            }
-            sender.send(()).expect("main thread waits");
+            };
+            let _ = sender.send(result);
         })
-        .expect("spawn main worker");
-    receiver.recv().expect("worker finished");
-    ExitCode::SUCCESS
+        .is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+    match receiver.recv() {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(error)) => {
+            let _ = writeln!(std::io::stderr(), "{error}");
+            ExitCode::FAILURE
+        }
+        Err(_) => ExitCode::FAILURE,
+    }
 }

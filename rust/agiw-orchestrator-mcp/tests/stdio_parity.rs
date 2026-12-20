@@ -989,7 +989,7 @@ fn run_with_locale(
     root: &Path,
     input: &[u8],
     extra: Option<(&str, &str)>,
-) -> (bool, Vec<u8>) {
+) -> (Option<i32>, Vec<u8>) {
     if !command.get_args().any(|arg| arg == "--free-pool-call") {
         command.arg("--free-pool-call").arg(root.join("absent.py"));
     }
@@ -1020,7 +1020,33 @@ fn run_with_locale(
         let _ = stdin.write_all(input);
     }
     let output = child.wait_with_output().expect("wait");
-    (output.status.success(), output.stdout)
+    (output.status.code(), output.stdout)
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
+fn fatal_stdio_lines_preserve_earlier_replies_and_exit_one() {
+    python_version::require_python();
+    let home = &FixtureDir::new("agiw-fatal-stdio-").0;
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let lines = [
+        "[".repeat(200_000) + &"]".repeat(200_000),
+        r#"{"a":"#.repeat(200_000) + "1" + &"}".repeat(200_000),
+        r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":[]}}"#.into(),
+        r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":{}}}"#.into(),
+        r#"{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":[]}}"#.into(),
+    ];
+    let mut codes = Vec::new();
+    for line in lines {
+        let input = format!("{ping}\nnull\n{line}\n{ping}\n");
+        let [python, rust] = [python_server(), rust_server()]
+            .map(|server| run_with_locale(server, home, input.as_bytes(), None));
+        assert_eq!(python.0, Some(1));
+        assert_eq!(python.1.iter().filter(|&&b| b == b'\n').count(), 2);
+        assert_eq!(python.1, rust.1);
+        codes.push(rust.0);
+    }
+    assert_eq!(codes, [Some(1); 5]);
 }
 
 #[test]
@@ -1051,7 +1077,7 @@ fn undecodable_stdin_bytes_match_python() {
         let python = run_with_locale(python_server(), &python_root, &input, extra);
         let rust = run_with_locale(rust_server(), &rust_root, &input, extra);
         assert_eq!(python, rust);
-        assert!(python.0);
+        assert_eq!(python.0, Some(0));
         assert_eq!(
             python
                 .1
@@ -1072,8 +1098,8 @@ fn undecodable_stdin_bytes_match_python() {
         let rust_root = scratch("strict-rs");
         let python = run_with_locale(python_server(), &python_root, &input, extra);
         let rust = run_with_locale(rust_server(), &rust_root, &input, extra);
-        assert!(!python.0);
-        assert!(!rust.0);
+        assert_eq!(python.0, Some(1));
+        assert_eq!(rust.0, python.0);
         assert_eq!(python.1, rust.1);
         std::fs::remove_dir_all(python_root).expect("cleanup");
         std::fs::remove_dir_all(rust_root).expect("cleanup");
