@@ -11,6 +11,26 @@ name = "agiw_orchestrator_mcp"
 path = "src/lib.rs"
 
 [[bin]]
+name = "free-pool-call"
+path = "src/free_pool_call_main.rs"
+
+[[bin]]
+name = "fleet-local-pilot"
+path = "src/fleet_local_pilot_main.rs"
+
+[[bin]]
+name = "suite-monitor"
+path = "src/suite_monitor_main.rs"
+
+[[bin]]
+name = "pc-tunnel"
+path = "src/pc_tunnel_main.rs"
+
+[[bin]]
+name = "eci-fast-check-adapter"
+path = "src/eci_fast_check_adapter_main.rs"
+
+[[bin]]
 name = "agiw-orchestrator"
 path = "src/main.rs"
 

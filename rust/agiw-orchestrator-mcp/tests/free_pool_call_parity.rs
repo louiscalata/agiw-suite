@@ -1278,8 +1278,11 @@ fn private_file_open_does_not_follow_symlinks() {
     fs::write(&target, "fixture").unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
     symlink("regular", tmp.0.join("link")).unwrap();
+    let invalid = tmp.0.join("invalid-utf8");
+    fs::write(&invalid, b"fixture\xff").unwrap();
+    fs::set_permissions(&invalid, fs::Permissions::from_mode(0o600)).unwrap();
     let parent = fs::File::open(&tmp.0).unwrap();
-    let cases = ["regular", "link", "missing"].map(|name| {
+    let cases = ["regular", "link", "missing", "invalid-utf8"].map(|name| {
         Json::object(vec![
             ("op", s("private")),
             ("path", s(tmp.0.join(name).to_str().unwrap())),
@@ -1289,9 +1292,17 @@ fn private_file_open_does_not_follow_symlinks() {
         let name = Path::new(text(at(case, "path"))).file_name().unwrap();
         let mut storage = String::new();
         let file = f::PrivateFile::open_at(&parent, name, &mut storage);
-        Array(vec![result(
-            f::read_private_key_file(file, false).map(|v| Bool(!v.is_empty())),
-        )])
+        let read = f::read_private_key_file(file, false);
+        if name == "invalid-utf8" {
+            let error = read.as_ref().unwrap_err();
+            assert_eq!(error.code, "INPUT_UNAVAILABLE");
+            assert_eq!(error.exit_code, 2);
+            assert_eq!(
+                error.detail,
+                Json::object(vec![("error", s("UnicodeDecodeError"))])
+            );
+        }
+        Array(vec![result(read.map(|v| Bool(!v.is_empty())))])
     })
 }
 
