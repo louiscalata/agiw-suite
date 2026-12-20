@@ -167,10 +167,12 @@ fn request(home: &Path, args: &[Value]) -> Value {
     let mode = text(mode);
     let store = Arc::new(SnapshotStore::with_clock(|| 1000.));
     if mode == "observed" {
-        store.publish(
-            &super::decode(r#"{"sampledAt":999.5,"inference":{"nodes":[]}}"#),
-            false,
-        );
+        store
+            .publish(
+                &super::decode(r#"{"sampledAt":999.5,"inference":{"nodes":[]}}"#),
+                false,
+            )
+            .unwrap();
     }
     let handler = Handler::new(0, store, options(home, mode));
     if mode != "off" {
@@ -790,10 +792,12 @@ fn disabled_at_construction_stays_disabled() {
 // server.py: def publish(self, data, *, partial=False)
 fn nonfinite_snapshot() -> Arc<SnapshotStore> {
     let store = Arc::new(SnapshotStore::with_clock(|| 1000.0));
-    store.publish(
-        &super::decode(r#"{"sampledAt":999.5,"inference":{"value":NaN}}"#),
-        false,
-    );
+    store
+        .publish(
+            &super::decode(r#"{"sampledAt":999.5,"inference":{"value":NaN}}"#),
+            false,
+        )
+        .unwrap();
     store
 }
 
@@ -1140,4 +1144,73 @@ fn folded_request_headers_match_python() {
             python_status = Some(status.clone());
         }
     }
+}
+
+#[test]
+// server.py: def do_GET(self)
+fn malformed_snapshot_drops_only_dependent_requests() {
+    let temp = Temp::new();
+    let store = Arc::new(SnapshotStore::with_clock(|| 1000.));
+    let handler = Handler::new(0, store.clone(), options(&temp.0, "closed"));
+    store
+        .publish(&super::decode(r#"{"sampledAt":[1]}"#), false)
+        .unwrap();
+    for path in [
+        "/api/snapshot",
+        "/api/inference",
+        "/api/online-code-mode/readiness",
+    ] {
+        assert!(
+            raw_dispatch(&handler, &get("off", path)).is_none(),
+            "{path}"
+        );
+    }
+    let body = br#"{"reviewed":true,"scope":"local"}"#;
+    assert!(handler
+        .dispatch("POST", REPAIRS[2], &standard_headers(body.len()), |_| Some(
+            body.to_vec()
+        ))
+        .is_none());
+    assert_eq!(
+        raw_dispatch(&handler, &get("off", CONTROL)).unwrap().status,
+        200
+    );
+    store
+        .publish(&super::decode(r#"{"sampledAt":true}"#), false)
+        .unwrap();
+    assert_eq!(
+        raw_dispatch(&handler, &get("off", "/api/snapshot"))
+            .unwrap()
+            .status,
+        200
+    );
+}
+
+#[test]
+// server.py: def process_request_thread(self, request, client_address)
+fn monitor_survives_bad_snapshot_get_loopback() {
+    use std::io::Read;
+    let temp = Temp::new();
+    let store = Arc::new(SnapshotStore::with_clock(|| 1000.));
+    store
+        .publish(&super::decode(r#"{"sampledAt":[1]}"#), false)
+        .unwrap();
+    let server = MonitorServer::new(0, store.clone(), options(&temp.0, "off")).unwrap();
+    std::thread::scope(|scope| {
+        let _shutdown = Shutdown(server.clone());
+        scope.spawn(|| server.serve_forever());
+        let request = |path| {
+            let mut bytes = Vec::new();
+            send(server.port(), &get("off", path), Duration::from_secs(2))
+                .read_to_end(&mut bytes)
+                .unwrap();
+            bytes
+        };
+        assert!(request("/api/snapshot").is_empty());
+        assert!(request(CONTROL).starts_with(b"HTTP/1.0 200 "));
+        store
+            .publish(&super::decode(r#"{"sampledAt":true}"#), false)
+            .unwrap();
+        assert!(request("/api/snapshot").starts_with(b"HTTP/1.0 200 "));
+    });
 }

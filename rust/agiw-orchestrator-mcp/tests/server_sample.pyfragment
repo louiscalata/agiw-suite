@@ -18,6 +18,17 @@ def snapshot():
     data = {"sampledAt": sampled, "sources": [{"id": "lms-ps", "state": "live", "ageSeconds": 0.0}], "models": []}
     if failure == "timestamp":
         del data["sampledAt"]
+    if runtime.step > 0 and failure == "bad_count":
+        data["machines"] = [dict(host="mac", platform="mac", state="up", ageSeconds=0, modelsComplete=True, busyCount="1")]
+    if failure == "bad_id":
+        data["sources"] = [{"id": []}]
+    if failure == "scalar_id":
+        data["sources"] = [{"id": True}]
+    if failure == "bad_model":
+        data["models"] = [None]
+    if failure == "bad_transition":
+        data["models"] = [dict(host="mac", id="m", state=[], source="lms-ps", loaded=False, ageSeconds=0,
+                               representedByInstances=True)]
     return check("snapshot", data)
 
 def attach(data, host, *, rates, previous, **options):

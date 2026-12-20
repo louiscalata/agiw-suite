@@ -316,7 +316,7 @@ fn field<'a>(row: &'a Value, key: &str) -> &'a Value {
 }
 
 // machine_state.py: def observation_age(report, now)
-fn numeric(value: &Value) -> Outcome<f64> {
+pub(crate) fn numeric(value: &Value) -> Outcome<f64> {
     match value {
         Value::Bool(b) => Ok(f64::from(u8::from(*b))),
         Value::Integer(_) if !finite_number(value) => Err("OVERFLOWERROR"),
@@ -638,7 +638,7 @@ pub fn local_model_counts<'a>(
 }
 
 // machine_state.py: def local_summary(snapshot)
-fn observed_at(now: &Value, age: &Value) -> Outcome<Value> {
+pub(crate) fn observed_at(now: &Value, age: &Value) -> Outcome<Value> {
     let seconds = match (now, age) {
         (Value::Integer(_) | Value::Bool(_), Value::Integer(age)) => {
             let now = match now {
@@ -648,7 +648,8 @@ fn observed_at(now: &Value, age: &Value) -> Outcome<Value> {
                 Value::Bool(b) => PyInt::from_i128(i128::from(*b)),
                 _ => unreachable!("integer time"),
             };
-            Value::Integer(now.add(&PyInt::from_digits(true, age)).lexeme())
+            let age = PyInt::from_digits(age.starts_with('-'), age.trim_start_matches('-'));
+            Value::Integer(now.sub(&age).lexeme())
         }
         _ => Value::Float(numeric(now)? - numeric(age)?),
     };

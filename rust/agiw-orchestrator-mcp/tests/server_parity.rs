@@ -269,7 +269,7 @@ fn evidence(data: &Value, fail: bool, stderr: &mut String) -> Value {
     let models = array(get(data, "models"));
     let live = host_liveness(array(get(data, "machines")));
     let mut aged = data.clone();
-    expire_run_evidence(&mut aged, NOW);
+    expire_run_evidence(&mut aged, NOW).unwrap();
     let (pair, running) = memory_route_context(data);
     let guard = memory_guard(
         || if fail { Err("ValueError") } else { Ok(()) },
@@ -303,16 +303,16 @@ fn evidence(data: &Value, fail: bool, stderr: &mut String) -> Value {
     let observation = Value::object(vec![("observedAt", Float(NOW - 1.))]);
     Array(vec![
         read_only_diagnosis(Some("check"), data, NOW),
-        cached_readiness(data, NOW),
+        cached_readiness(data, NOW).unwrap(),
         Bool(mac_online_code_controls_enabled()),
-        Bool(inventory_is_known(models, &status)),
+        Bool(inventory_is_known(models, &status).unwrap()),
         Bool(observation_is_current(get(&models[0], "ageSeconds"), 3.)),
         live.clone(),
-        Bool(row_is_live(&models[0], &live)),
-        Bool(activity_is_known(models, &status, Some(&live))),
+        Bool(row_is_live(&models[0], &live).unwrap()),
+        Bool(activity_is_known(models, &status, Some(&live)).unwrap()),
         Bool(source_current(&array(get(data, "sources"))[0])),
         Bool(windows_telemetry_current(&sources)),
-        enforce_snapshot_evidence(data, NOW),
+        enforce_snapshot_evidence(data, NOW).unwrap(),
         router_run_inventory(data, &observation),
         aged,
         Array(vec![pair.unwrap_or(Null), Bool(running)]),
@@ -326,7 +326,7 @@ fn evidence(data: &Value, fail: bool, stderr: &mut String) -> Value {
 
 // server.py: def wait_for_change(self, last_sequence, timeout)
 fn wait(store: &SnapshotStore, last: u64) -> Value {
-    let (data, seq) = store.wait_for_change(last, Duration::ZERO);
+    let (data, seq) = store.wait_for_change(last, Duration::ZERO).unwrap();
     Array(vec![data.unwrap_or(Null), Value::integer(seq.into())])
 }
 
@@ -344,24 +344,26 @@ fn sequence(mut data: Value, count: usize, errors: usize) -> Value {
             data.set(key, Array(rows));
         }
         data.set("sampledAt", Float(NOW - count as f64 + i as f64));
-        store.publish(&data, i % 4 == 1);
+        store.publish(&data, i % 4 == 1).unwrap();
     }
     for i in 0..errors {
-        store.publish_error(
-            &format!("stage{}", i % 9),
-            [
-                "TYPEERROR",
-                "VALUEERROR",
-                "TIMEOUTERROR",
-                "KEYERROR",
-                "OSERROR",
-            ][i % 5],
-        );
+        store
+            .publish_error(
+                &format!("stage{}", i % 9),
+                [
+                    "TYPEERROR",
+                    "VALUEERROR",
+                    "TIMEOUTERROR",
+                    "KEYERROR",
+                    "OSERROR",
+                ][i % 5],
+            )
+            .unwrap();
     }
     Array(vec![
         before,
         store.diagnostics(),
-        store.read().unwrap_or(Null),
+        store.read().unwrap().unwrap_or(Null),
         wait(&store, 0),
         wait(&store, (count + errors) as u64),
     ])
@@ -411,7 +413,7 @@ fn surrogate_snapshot_identity() {
             Array(
                 array(&models)
                     .iter()
-                    .map(|m| Bool(row_is_live(m, &liveness)))
+                    .map(|m| Bool(row_is_live(m, &liveness).unwrap()))
                     .collect(),
             ),
         ]),
@@ -431,10 +433,10 @@ fn surrogate_snapshot_identity() {
     for (row, answer) in rows.iter().zip(output).skip(1) {
         let store = SnapshotStore::with_clock(|| NOW);
         for data in array(&array(row)[1]) {
-            store.publish(data, false);
+            store.publish(data, false).unwrap();
         }
         compare_rows(
-            &Array(vec![store.latest().unwrap(), s(""), s("")]),
+            &Array(vec![store.latest().unwrap().unwrap(), s(""), s("")]),
             &answer,
             "publish",
         );
@@ -510,4 +512,73 @@ fn snapshots() {
     for (i, (actual, expected)) in answers.iter().zip(output).enumerate() {
         compare_rows(actual, &expected, &format!("store {i}"));
     }
+}
+
+#[test]
+// server.py: def publish(self, data, *, partial=False)
+fn malformed_snapshot_parity() {
+    use agiw_orchestrator_mcp::server::handler::{Handler, Options};
+    use std::sync::Arc;
+    python_version::require_python();
+    let root = Temp::new();
+    let output = runner::run(include_str!("server/store.pyfragment"), &root.0, &[]);
+    let mut cases = 0;
+    for line in output.lines() {
+        let case = decode(line);
+        let [name, snapshots, trace] = array(&case) else {
+            panic!("store case")
+        };
+        let store = Arc::new(SnapshotStore::with_clock(|| NOW));
+        let mut options = Options::new(&root.0);
+        options.home = Some(root.0.clone());
+        options.clock = Arc::new(|| NOW);
+        let handler = Handler::new(0, store.clone(), options);
+        let error = |err: agiw_orchestrator_mcp::inference_collect::ProbeError| match err.code {
+            "KEYERROR" => Array(vec![s(err.code), s(err.message)]),
+            _ => s(err.code),
+        };
+        for (i, (data, expected)) in array(snapshots).iter().zip(array(trace)).enumerate() {
+            let published = store.publish(data, false).map_or_else(error, |()| Null);
+            let latest = store.latest().unwrap().unwrap_or(Null);
+            let read = store.read().map_or_else(error, |v| v.unwrap_or(Null));
+            let waited = store
+                .wait_for_change(0, Duration::ZERO)
+                .map_or_else(error, |(v, seq)| {
+                    Array(vec![v.unwrap_or(Null), Value::integer(seq.into())])
+                });
+            let mut replies = Object(vec![]);
+            let headers = [("Host".into(), "127.0.0.1:0".into())];
+            for path in [
+                "/api/snapshot",
+                "/api/inference",
+                "/api/online-code-mode/readiness",
+                "/api/models/control",
+            ] {
+                let reply = handler.dispatch("GET", path, &headers, |_| unreachable!());
+                replies.set(
+                    path,
+                    reply.map_or(Null, |r| {
+                        Array(vec![
+                            num(r.status.into()),
+                            decode(std::str::from_utf8(&r.payload).unwrap()),
+                        ])
+                    }),
+                );
+            }
+            compare_rows(
+                &Array(vec![
+                    published,
+                    latest,
+                    store.diagnostics(),
+                    read,
+                    waited,
+                    replies,
+                ]),
+                expected,
+                &format!("{name:?} step {i}"),
+            );
+        }
+        cases += 1;
+    }
+    assert_eq!(cases, 139);
 }

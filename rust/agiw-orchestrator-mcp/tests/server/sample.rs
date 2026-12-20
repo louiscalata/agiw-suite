@@ -103,6 +103,16 @@ impl Runtime for Sampler<'_> {
         }
         data.set("sources", Array(vec![row("lms-ps")]));
         data.set("models", Array(vec![]));
+        if self.step > 0 && self.failure == "bad_count" {
+            data.set("machines", super::decode(r#"[{"host":"mac","platform":"mac","state":"up","ageSeconds":0,"modelsComplete":true,"busyCount":"1"}]"#));
+        }
+        match self.failure {
+            "bad_id" => data.set("sources", super::decode(r#"[{"id":[]}]"#)),
+            "scalar_id" => data.set("sources", super::decode(r#"[{"id":true}]"#)),
+            "bad_model" => data.set("models", Array(vec![Null])),
+            "bad_transition" => data.set("models", super::decode(r#"[{"host":"mac","id":"m","state":[],"source":"lms-ps","loaded":false,"ageSeconds":0,"representedByInstances":true}]"#)),
+            _ => {}
+        }
         check(self.failure, "snapshot", data)
     }
     // server.py: def sample(store, stop, feed=None, ...)
@@ -275,10 +285,10 @@ fn run(home: &Path, request: &Value) -> Value {
         )
     });
     let store = SnapshotStore::with_clock(|| NOW);
-    sample(&store, &mut runtime, Some(&mut feed), *tick, *interval);
+    sample(&store, &mut runtime, Some(&mut feed), *tick, *interval).unwrap();
     Array(vec![
         Null,
-        store.latest().unwrap_or(Null),
+        store.latest().unwrap().unwrap_or(Null),
         store.diagnostics(),
         Array(runtime.sources.trace),
         s(""),
@@ -333,5 +343,37 @@ fn sampler() {
     let results = oracle(include_str!("../server_sample.pyfragment"), &root.0, &cases);
     for (index, (input, result)) in cases.iter().zip(results).enumerate() {
         assert_eq!(run(&root.0, input), result, "sample {index}: {input:?}");
+    }
+}
+
+#[test]
+// server.py: def sample(store, stop, feed=None, ...)
+fn sampler_snapshot_errors() {
+    let root = Temp::new();
+    let cases = [
+        ("bad_count", Float(NOW), 1.),
+        ("bad_id", Float(NOW), 1.),
+        ("bad_transition", Float(NOW), 4.),
+        ("bad_model", Float(NOW), 1.),
+        ("scalar_id", Float(NOW), 1.),
+        ("", Array(vec![]), 1.),
+        ("", Array(vec![]), 4.),
+        ("", Bool(true), 4.),
+    ]
+    .map(|(stage, sampled, interval)| {
+        Array(vec![
+            s(stage),
+            num(2),
+            Float(0.15),
+            Float(interval),
+            sampled,
+            Bool(false),
+            Bool(false),
+            Null,
+        ])
+    });
+    let results = oracle(include_str!("../server_sample.pyfragment"), &root.0, &cases);
+    for (input, result) in cases.iter().zip(results) {
+        assert_eq!(run(&root.0, input), result, "{input:?}");
     }
 }
