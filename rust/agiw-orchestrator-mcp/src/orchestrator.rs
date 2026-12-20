@@ -3,6 +3,7 @@ use crate::civil_time;
 use crate::fleet;
 use crate::free_pool_lane::{self as lane, PoolRefused};
 use crate::json::{self, Parsed, PyStr, Value};
+use crate::orchestrator_launch::PoolLaunch;
 use crate::posix_path;
 use crate::process::{self, Outcome};
 use crate::py_int::PyInt;
@@ -59,6 +60,7 @@ pub struct Config {
 
 pub struct Orchestrator {
     checkout: Box<dyn AsRef<Path> + Send + Sync>,
+    pool: PoolLaunch,
     pub config: Config,
     github_cache: Mutex<Option<(Instant, Value)>>,
 }
@@ -338,8 +340,25 @@ impl Orchestrator {
         root: impl AsRef<Path> + Send + Sync + 'static,
         config: Config,
     ) -> Orchestrator {
+        Self::with_launch(
+            root,
+            config,
+            PoolLaunch {
+                executable: std::env::current_exe().ok(),
+                run: process::run_os,
+            },
+        )
+    }
+
+    // agiw/orchestrator_mcp.py: def __init__(self, config)
+    pub fn with_launch(
+        root: impl AsRef<Path> + Send + Sync + 'static,
+        config: Config,
+        pool: PoolLaunch,
+    ) -> Orchestrator {
         Orchestrator {
             checkout: Box::new(root),
+            pool,
             config,
             github_cache: Mutex::new(None),
         }
@@ -539,16 +558,12 @@ impl Orchestrator {
     // agiw-suite, agiw/orchestrator_mcp.py: def _pool_today(self) -> dict[str, Any]
     fn pool_today(&self) -> Result<Value, PoolRefused> {
         let error = |code: &str| Ok(Value::object(vec![("error", Value::string(code))]));
-        let Some(script) = lane::resolve_free_pool_call(self.config.free_pool_call.as_ref()) else {
+        let Some(mut command) = self.pool.command(self.config.free_pool_call.as_ref()) else {
             return error("FREE_POOL_UNAVAILABLE");
         };
         let workdir = urandom::mkdtemp("agiw-orchestrator-");
         let prompt_path = lane::write_prompt(&workdir, "status");
-        let mut command = vec![
-            PYTHON.into(),
-            script.into_os_string(),
-            prompt_path.into_os_string(),
-        ];
+        command.push(prompt_path.into_os_string());
         command.extend(
             [
                 "--model",
@@ -568,7 +583,7 @@ impl Orchestrator {
                     .expect("Path.home"),
             ),
         ];
-        let outcome = process::run_os(
+        let outcome = (self.pool.run)(
             &command,
             Some(&workdir),
             &lane::child_env(Some(&workdir), &host),
@@ -673,7 +688,9 @@ impl Orchestrator {
             (
                 "free_pool_call_found",
                 Value::Bool(
-                    lane::resolve_free_pool_call(self.config.free_pool_call.as_ref()).is_some(),
+                    self.pool
+                        .command(self.config.free_pool_call.as_ref())
+                        .is_some(),
                 ),
             ),
         ]);
@@ -709,7 +726,7 @@ impl Orchestrator {
     fn plan_admission(
         &self,
         arguments: &Value,
-    ) -> Result<(String, String, &'static str, PathBuf), PoolRefused> {
+    ) -> Result<(String, String, &'static str, Vec<OsString>), PoolRefused> {
         let request = match arguments.get("request") {
             Some(Value::String(text))
                 if !text.is_empty() && json::text::codepoints(text).count() <= 4000 =>
@@ -744,11 +761,11 @@ impl Orchestrator {
         if self.paused_path().exists() {
             return Err(PoolRefused("PAYER_PAUSED"));
         }
-        let Some(script) = lane::resolve_free_pool_call(self.config.free_pool_call.as_ref()) else {
+        let Some(command) = self.pool.command(self.config.free_pool_call.as_ref()) else {
             return Err(PoolRefused("FREE_POOL_UNAVAILABLE"));
         };
         let request = request.into_string().map_err(PoolRefused)?;
-        Ok((request, project, model, script))
+        Ok((request, project, model, command))
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def plan(self, arguments: dict[str, Any]) -> dict[str, Any] try block
@@ -759,7 +776,7 @@ impl Orchestrator {
         fields: &mut Option<Value>,
     ) -> Result<Value, PoolRefused> {
         let host = lane::host_environment();
-        let stdout = match process::run_os(
+        let stdout = match (self.pool.run)(
             command,
             Some(workdir),
             &lane::child_env(Some(workdir), &host),
@@ -803,7 +820,7 @@ impl Orchestrator {
 
     // agiw-suite, agiw/orchestrator_mcp.py: def plan(self, arguments: dict[str, Any]) -> dict[str, Any]
     pub fn plan(&self, arguments: &Value) -> Result<Value, PoolRefused> {
-        let (request, project, model, script) = self.plan_admission(arguments)?;
+        let (request, project, model, mut command) = self.plan_admission(arguments)?;
         let prompt =
             "Draft a concise task brief as a JSON object. Keys: title, goal, steps (at most 8), \
 acceptance (at most 5), risks (at most 3), lane_hint \
@@ -813,11 +830,7 @@ Do not execute anything. Request:\n"
                 + &request;
         let workdir = urandom::mkdtemp("agiw-orchestrator-");
         let prompt_path = lane::write_prompt(&workdir, &prompt);
-        let mut command = vec![
-            PYTHON.into(),
-            script.into_os_string(),
-            prompt_path.into_os_string(),
-        ];
+        command.push(prompt_path.into_os_string());
         command.extend(
             [
                 "--model",
