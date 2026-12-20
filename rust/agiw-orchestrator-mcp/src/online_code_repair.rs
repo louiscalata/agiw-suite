@@ -266,17 +266,7 @@ pub trait Guard {}
 impl<T> Guard for T {}
 
 static ROUTER_HOLDS: AtomicUsize = AtomicUsize::new(0);
-static WINDOWS_HOLDS: AtomicUsize = AtomicUsize::new(0);
-static WINDOWS_TOLERANCE: AtomicUsize = AtomicUsize::new(0);
 pub static WINDOWS_WORKER_IO_LOCK: Mutex<()> = Mutex::new(());
-
-// telemetry.py: def _windows_worker_reader_blocked()
-pub(crate) fn windows_worker_reader_blocked(count: Option<usize>) -> bool {
-    let Some(count) = count else {
-        return true;
-    };
-    count > WINDOWS_TOLERANCE.fetch_min(count, Ordering::SeqCst)
-}
 
 struct Hold(&'static AtomicUsize);
 
@@ -298,10 +288,8 @@ pub fn monitor_holds_router_owner() -> bool {
     ROUTER_HOLDS.load(Ordering::SeqCst) != 0
 }
 
-// telemetry.py: def _windows_worker(now)
-pub fn windows_worker_held() -> bool {
-    WINDOWS_HOLDS.load(Ordering::SeqCst) != 0
-}
+pub(crate) use crate::telemetry_windows_worker_live::reader_blocked as windows_worker_reader_blocked;
+pub use crate::telemetry_windows_worker_live::windows_worker_held;
 
 pub type Runner = dyn Fn(&[&str], Option<&[u8]>, f64) -> Result<CommandResult> + Send + Sync;
 pub type Probe<T> = Arc<dyn Fn() -> Result<T> + Send + Sync>;
@@ -677,13 +665,9 @@ impl OnlineCodeRepair {
         if !self.options.guard_windows_reader && !force {
             return None;
         }
-        WINDOWS_HOLDS.fetch_add(1, Ordering::SeqCst);
-        Some(Box::new(Hold(&WINDOWS_HOLDS)))
-    }
-
-    // telemetry.py: def set_windows_worker_tolerance(count)
-    fn set_windows_worker_tolerance(&self, count: Option<usize>) {
-        WINDOWS_TOLERANCE.store(count.filter(|&n| n <= 10000).unwrap_or(0), Ordering::SeqCst);
+        Some(Box::new(
+            crate::telemetry_windows_worker_live::hold_windows_worker_probe(),
+        ))
     }
 
     // telemetry.py: def _windows_worker_reader_blocked()
