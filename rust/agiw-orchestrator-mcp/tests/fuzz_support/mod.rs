@@ -1,3 +1,18 @@
+use std::sync::OnceLock;
+
+#[allow(dead_code, reason = "Some test binaries only use the fixed generator")]
+// CPython 3.13, Lib/random.py: def seed(self, a=None, version=2)
+pub fn sweep_seed() -> Option<u64> {
+    static SEED: OnceLock<Option<u64>> = OnceLock::new();
+    *SEED.get_or_init(|| {
+        std::env::var_os("AGIW_FUZZ_SEED").map(|seed| {
+            seed.to_str()
+                .and_then(|text| text.parse().ok())
+                .expect("AGIW_FUZZ_SEED must be a u64")
+        })
+    })
+}
+
 pub struct XorShift64Star {
     state: u64,
 }

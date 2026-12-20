@@ -4,7 +4,7 @@ mod fuzz_support;
 
 use agiw_orchestrator_mcp::{json::Value, python_casefold::casefold};
 use eci_support::oracle;
-use fuzz_support::{soup, XorShift64Star};
+use fuzz_support::{soup, sweep_seed, XorShift64Star};
 
 #[test]
 // CPython 3.13, Objects/unicodeobject.c: str.casefold(self) on every Unicode scalar value
@@ -33,7 +33,13 @@ def check(limit):
 #[test]
 // CPython 3.13, Objects/unicodeobject.c: str.casefold(self) as used by eci_fast_check.py: def demonstrations_for(benchmark, source)
 fn mixed_strings() {
-    let mut rng = XorShift64Star::new(0x6b59_aa34_9cd0_a578);
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        check_mixed_strings(XorShift64Star::new(0x6b59_aa34_9cd0_a578 ^ sweep));
+    }
+}
+
+// CPython 3.13, Objects/unicodeobject.c: str.casefold(self) as used by eci_fast_check.py: def demonstrations_for(benchmark, source)
+fn check_mixed_strings(mut rng: XorShift64Star) {
     let cases = (0..1024)
         .map(|_| {
             let prefix = soup(&mut rng, 8);

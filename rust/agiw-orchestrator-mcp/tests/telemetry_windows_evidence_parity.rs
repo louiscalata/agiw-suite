@@ -9,7 +9,7 @@ use agiw_orchestrator_mcp::json::{
 use agiw_orchestrator_mcp::mem_guard_common::number;
 use agiw_orchestrator_mcp::python_str::repr;
 use agiw_orchestrator_mcp::telemetry_windows_evidence::{self as evidence, Classified};
-use suite_oracle::{corpus, soup, Oracle, XorShift64Star};
+use suite_oracle::{corpus, fuzz_support::sweep_seed, soup, Oracle, XorShift64Star};
 
 const NOW: f64 = 1024.125;
 
@@ -363,32 +363,36 @@ fn case(rng: &mut XorShift64Star, lines: Vec<Value>) -> Value {
 // telemetry_windows_evidence.py: def _windows_jobs_report(summary, source, read_complete, latest, now, classified)
 fn numeric_recent_clients() {
     let mut oracle = Oracle::new(include_str!("telemetry_windows_evidence.pyfragment"));
-    for clients in [
-        vec![num(5)],
-        vec![
-            Float(5.0),
-            num(5),
-            Bool(true),
-            num(1),
-            Float(1.0),
-            num(0),
-            Bool(false),
-            Null,
-        ],
-        vec![num(5), num(5), s("5")],
-        vec![Float(1e20), Value::integer(10_i128.pow(20)), Float(-2.25)],
-    ] {
-        let rows = clients
-            .into_iter()
-            .enumerate()
-            .map(|(age, client)| Value::object(vec![("ageSeconds", num(age)), ("client", client)]))
-            .collect();
-        let mut sample = case(&mut XorShift64Star::new(1), vec![]);
-        sample.set(
-            "classified",
-            Array(vec![Array(vec![]), Array(rows), Null, num(0)]),
-        );
-        compare(&mut oracle, &sample);
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        for clients in [
+            vec![num(5)],
+            vec![
+                Float(5.0),
+                num(5),
+                Bool(true),
+                num(1),
+                Float(1.0),
+                num(0),
+                Bool(false),
+                Null,
+            ],
+            vec![num(5), num(5), s("5")],
+            vec![Float(1e20), Value::integer(10_i128.pow(20)), Float(-2.25)],
+        ] {
+            let rows = clients
+                .into_iter()
+                .enumerate()
+                .map(|(age, client)| {
+                    Value::object(vec![("ageSeconds", num(age)), ("client", client)])
+                })
+                .collect();
+            let mut sample = case(&mut XorShift64Star::new(1 ^ sweep), vec![]);
+            sample.set(
+                "classified",
+                Array(vec![Array(vec![]), Array(rows), Null, num(0)]),
+            );
+            compare(&mut oracle, &sample);
+        }
     }
 }
 
@@ -401,9 +405,14 @@ fn windows_evidence_parity() {
     let mut flagged = result("success", 100.0);
     let lone = json::loads_with_message(r#""a\ud800b\udfff""#).unwrap();
     flagged.set("client", lone.clone());
-    let mut sample = case(&mut XorShift64Star::new(1), vec![serialized(&flagged)]);
-    sample.set("flags", lone);
-    compare(&mut oracle, &sample);
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        let mut sample = case(
+            &mut XorShift64Star::new(1 ^ sweep),
+            vec![serialized(&flagged)],
+        );
+        sample.set("flags", lone.clone());
+        compare(&mut oracle, &sample);
+    }
     let mut old = result("error", 99.0);
     old.set("client", s("old-client"));
     let mut enqueued = result("success", 50.0);

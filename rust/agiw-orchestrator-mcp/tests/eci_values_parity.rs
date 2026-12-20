@@ -2,12 +2,18 @@ mod eci_support;
 mod fuzz_support;
 
 use agiw_orchestrator_mcp::{eci_fast_check::values::*, json::Value};
-use fuzz_support::{soup, XorShift64Star};
+use fuzz_support::{soup, sweep_seed, XorShift64Star};
 
 #[test]
 // eci_fast_check.py: def validate_record(record, _seen=()) reading JSON numbers, keys and subsets
 fn record_values() {
-    let mut rng = XorShift64Star::new(0x1117_f596_e237_27d7);
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        check_record_values(XorShift64Star::new(0x1117_f596_e237_27d7 ^ sweep));
+    }
+}
+
+// eci_fast_check.py: def validate_record(record, _seen=()) reading JSON numbers, keys and subsets
+fn check_record_values(mut rng: XorShift64Star) {
     let cases = (0..512)
         .map(|i| {
             let id = s(soup(&mut rng, 8));

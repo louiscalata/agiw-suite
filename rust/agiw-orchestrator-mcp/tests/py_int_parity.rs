@@ -6,7 +6,7 @@ use agiw_orchestrator_mcp::json::float_repr;
 use agiw_orchestrator_mcp::json::{self as json_text, Value, DUMPS_COMPACT_SORTED};
 use agiw_orchestrator_mcp::py_int::PyInt;
 use agiw_orchestrator_mcp::python_str::int_digits;
-use fuzz_support::{soup, XorShift64Star};
+use fuzz_support::{soup, sweep_seed, XorShift64Star};
 use std::process::Command;
 
 const ORACLE: &str = r#"
@@ -66,7 +66,13 @@ fn py_int_arithmetic_matches_python() {
     python_version::require_python();
     let cases: usize =
         std::env::var("AGIW_FUZZ_CASES").map_or(20000, |text| text.parse().expect("cases"));
-    let mut rng = XorShift64Star::new(0x05EE_D1A7);
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        check_py_int_arithmetic(XorShift64Star::new(0x05EE_D1A7 ^ sweep), cases);
+    }
+}
+
+// CPython 3.13, Objects/longobject.c: static PyObject *long_true_divide(PyObject *v, PyObject *w)
+fn check_py_int_arithmetic(mut rng: XorShift64Star, cases: usize) {
     let corpus: Vec<[String; 5]> = (0..cases)
         .map(|_| {
             let n = rng.below(300);

@@ -10,7 +10,7 @@ use agiw_orchestrator_mcp::orchestrator::{ci_status, is_task_id, parse_plan_brie
 use agiw_orchestrator_mcp::python_str::{int_from_str, splitlines, strip};
 use agiw_orchestrator_mcp::secret_scan::{check_text, contains_secret, is_log_line, TextRefusal};
 use agiw_orchestrator_mcp::sha256::hexdigest;
-use fuzz_support::{soup, XorShift64Star};
+use fuzz_support::{soup, sweep_seed, XorShift64Star};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -79,6 +79,7 @@ for line in sys.stdin:
     print(json.dumps(run(case["kind"], case["text"]), sort_keys=True, separators=(",", ":")), flush=False)
 "#;
 
+// CPython 3.13, Lib/pathlib/_local.py: def resolve(self, strict=False)
 fn repository_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -114,10 +115,12 @@ fn oracle(cases: &[(&'static str, PyStr)]) -> Vec<String> {
     .collect()
 }
 
+// CPython 3.13, Lib/json/__init__.py: def dumps(obj, **kw) with sort_keys=True
 fn sorted(value: &Value) -> String {
     json::dumps(value, json::DUMPS_COMPACT_SORTED)
 }
 
+// CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
 fn parse(text: &str) -> Value {
     match json::loads(text, json::LOADS) {
         Parsed::Value(value) => value,
@@ -125,6 +128,7 @@ fn parse(text: &str) -> Value {
     }
 }
 
+// tests/parity.rs, Python oracle: def code(function, *args)
 fn outcome(result: Result<Value, PoolRefused>) -> Value {
     match result {
         Ok(value) => Value::object(vec![("ok", value)]),
@@ -260,10 +264,12 @@ fn random_json(rng: &mut XorShift64Star, depth: usize) -> String {
     format!("{}{}{}", ws(rng), body, ws(rng))
 }
 
+// CPython 3.13, Lib/json/encoder.py: def py_encode_basestring_ascii(s)
 fn encode(text: &str, out: &mut String) {
     json::encode_basestring_ascii(text, out);
 }
 
+// agiw/orchestrator_mcp.py: def _parse_plan_brief(output: str) -> dict[str, Any]
 fn plan_brief_candidate(rng: &mut XorShift64Star) -> String {
     let lanes = [
         "codex",
@@ -299,6 +305,7 @@ fn plan_brief_candidate(rng: &mut XorShift64Star) -> String {
     format!("{{{}}}", fields.join(","))
 }
 
+// agiw/free_pool_lane.py: def _script_fields(data)
 fn script_fields_candidate(rng: &mut XorShift64Star) -> String {
     let token = |rng: &mut XorShift64Star| {
         [
@@ -352,6 +359,7 @@ fn script_fields_candidate(rng: &mut XorShift64Star) -> String {
     format!("{{{}}}", fields.join(","))
 }
 
+// agiw/orchestrator_mcp.py: def _ci_status(rollup: Any) -> str
 fn ci_candidate(rng: &mut XorShift64Star) -> String {
     let words = [
         "\"SUCCESS\"",
@@ -396,6 +404,7 @@ fn ci_candidate(rng: &mut XorShift64Star) -> String {
     }
 }
 
+// agiw/orchestrator_mcp.py: ID_RE.fullmatch(text)
 fn task_id_candidate(rng: &mut XorShift64Star) -> String {
     let middle: String = (0..rng.below(44))
         .map(|_| *rng.choice(&['a', 'z', '0', '-', 'A', '_']))
@@ -566,6 +575,7 @@ fn rust_matches_python_on_fuzzed_inputs() {
 }
 
 #[test]
+// CPython 3.13, Objects/unicodeobject.c: str.isspace(), str.isalnum(), str.isdecimal(), str.isprintable()
 fn unicode_tables_match_python() {
     python_version::require_python();
     let script = "import sys\nfor c in range(sys.maxunicode + 1):\n    s = chr(c)\n    sys.stdout.write('%d%d%d%d\\n' % (s.isspace(), s.isalnum(), s.isdecimal(), s.isprintable()))\n";
@@ -591,6 +601,7 @@ fn unicode_tables_match_python() {
 }
 
 #[test]
+// CPython 3.13, Lib/urllib/parse.py: def _checknetloc(netloc)
 fn nfkc_netloc_separators_match_python() {
     python_version::require_python();
     let script = "import unicodedata\nprint(' '.join(str(c) for c in range(0x80, 0x110000) if not 0xd800 <= c < 0xe000 and any(x in unicodedata.normalize('NFKC', chr(c)) for x in '/?#@:')))";
@@ -617,7 +628,6 @@ fn ip_address_matches_python_ipaddress() {
         "1", "0", "00", "127", "255", "256", "ffff", "FFFF", "fffff", "a", "g", ":", "::", ".",
         "%", "%lo0", "/", "0.0.1", "7f00", "١", "", "1.2.3.4",
     ];
-    let mut rng = XorShift64Star::new(0x1BAD_DE55);
     let mut candidates: Vec<String> = [
         "127.0.0.1",
         "::1",
@@ -642,9 +652,12 @@ fn ip_address_matches_python_ipaddress() {
     .iter()
     .map(|text| text.to_string())
     .collect();
-    for _ in 0..20000 {
-        let count = 1 + rng.below(12);
-        candidates.push((0..count).map(|_| *rng.choice(&PARTS)).collect());
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        let mut rng = XorShift64Star::new(0x1BAD_DE55 ^ sweep);
+        for _ in 0..20000 {
+            let count = 1 + rng.below(12);
+            candidates.push((0..count).map(|_| *rng.choice(&PARTS)).collect());
+        }
     }
     let script = "import ipaddress, sys\nfor line in sys.stdin.read().split('\\n'):\n    try:\n        a = ipaddress.ip_address(line)\n        print(a.version, int(a.is_loopback))\n    except ValueError:\n        print('-')\n";
     let input = candidates.join("\n");
@@ -673,11 +686,17 @@ fn ip_address_matches_python_ipaddress() {
 // CPython 3.13, Lib/encodings/utf_8.py: def decode(input, errors="strict")
 fn utf8_decode_matches_python_unicode_decode_error() {
     python_version::require_python();
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        check_utf8_decode(XorShift64Star::new(0x00C0_DEC5 ^ sweep));
+    }
+}
+
+// CPython 3.13, Lib/encodings/utf_8.py: def decode(input, errors="strict")
+fn check_utf8_decode(mut rng: XorShift64Star) {
     const PIECES: [&[u8]; 16] = [
         b"a", b"\x80", b"\xbf", b"\xc0", b"\xc1", b"\xc2", b"\xdf", b"\xe0", b"\xed", b"\xef",
         b"\xf0", b"\xf4", b"\xf5", b"\xff", b"\xa0", b"\x9f",
     ];
-    let mut rng = XorShift64Star::new(0x00C0_DEC5);
     let mut candidates: Vec<Vec<u8>> = Vec::new();
     for _ in 0..20000 {
         let count = 1 + rng.below(6);
