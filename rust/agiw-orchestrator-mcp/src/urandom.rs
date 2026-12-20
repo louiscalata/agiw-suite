@@ -14,7 +14,14 @@ pub fn bytes(count: usize) -> Vec<u8> {
 
 // CPython 3.13, Lib/secrets.py: def token_hex(nbytes=None)
 pub fn token_hex(count: usize) -> String {
-    bytes(count).iter().map(|b| format!("{b:02x}")).collect()
+    try_token_hex(count).expect("os.urandom")
+}
+
+// CPython 3.13, Lib/secrets.py: def token_hex(nbytes=None)
+pub(crate) fn try_token_hex(count: usize) -> io::Result<String> {
+    let mut buffer = vec![0; count];
+    agiw_posix_sys::entropy::fill(&mut buffer)?;
+    Ok(buffer.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 const NAME_CHARACTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";

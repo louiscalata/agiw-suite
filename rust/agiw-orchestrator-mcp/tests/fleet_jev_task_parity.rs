@@ -506,30 +506,12 @@ fn analyzer_bytes() {
         &mut run,
     );
     let answer = adapter.pre("sample").unwrap();
-    let V::String(lone) = json::loads_with_message(r#""\ud800""#).unwrap() else {
-        unreachable!()
-    };
-    let failure = std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                let mut fail = |_: j::Invocation<'_>| panic!("invalid text reached runner");
-                j::make_analyzers(
-                    Some(&binary.into()),
-                    &V::Null,
-                    "python3",
-                    &env,
-                    false,
-                    &mut fail,
-                )
-                .pre(&lone)
-                .unwrap()
-            })
-            .join()
-    });
-    let raised = match failure {
-        Ok(value) => value,
-        Err(e) => V::string(e.downcast_ref::<String>().unwrap()),
-    };
+    let lone = json::loads_with_message(r#""\ud800""#).unwrap();
+    let error = adapter
+        .try_invoke("pre", lone.as_pystr().unwrap())
+        .unwrap_err();
+    assert_eq!(error.code, "UNICODEENCODEERROR");
+    let raised = V::string(format!("UnicodeEncodeError: {}", error.message));
     assert_eq!(
         oracle,
         [V::Array(vec![

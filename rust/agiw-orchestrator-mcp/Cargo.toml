@@ -27,6 +27,10 @@ name = "fleet-local-pilot"
 path = "src/fleet_local_pilot_main.rs"
 
 [[bin]]
+name = "fleet-worker"
+path = "src/fleet_worker_main.rs"
+
+[[bin]]
 name = "worker-service"
 path = "src/worker_service_main.rs"
 

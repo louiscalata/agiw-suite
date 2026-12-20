@@ -380,8 +380,9 @@ fn build(root: &Path, font: Option<&str>, run: &mut Run<'_>) -> Result<()> {
         })?;
     let ag = data.get("AG").ok_or("KeyError: 'AG'")?;
     let agiw = data.get("AGIW").ok_or("KeyError: 'AGIW'")?;
-    let parent = urandom::gettempdir();
-    let tmp = urandom::try_mkdtemp(&parent, "tmp").map_err(|e| error(&parent, e))?;
+    let parent = urandom::gettempdir().map_err(|e| e.to_string())?;
+    let tmp = urandom::mkdtemp_in("tmp", &parent)
+        .map_err(|(e, path)| error(path.as_deref().unwrap_or(&parent), e))?;
     let result = (|| {
         let ag = glyph(ag)?;
         masters(root, &ag, agiw)?;

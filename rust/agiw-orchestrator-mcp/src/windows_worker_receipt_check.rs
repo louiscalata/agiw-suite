@@ -1,6 +1,5 @@
 use crate::argparse::{self, ArgumentParser, Help, Kind, Parsed};
 use crate::json::{self, Value};
-use crate::mem_guard_common::{filename, os_error};
 use crate::py_int::PyInt;
 use crate::{fleet_jev, json_bytes, mem_guard_common, posix_path, sha256};
 use agiw_posix_sys::{O_NOFOLLOW, O_NONBLOCK};
@@ -30,11 +29,8 @@ fn invalid(message: &str) -> Error {
 
 // windows_worker_receipt_check.py: def read_regular(path, limit)
 pub(crate) fn path_error(error: std::io::Error, path: &Path) -> Error {
-    let error = os_error(&error, Some(filename(path)), None);
-    Error {
-        code: error.code(),
-        message: error.text(),
-    }
+    let (code, message) = mem_guard_common::io_error_parts(&error, Some(path));
+    Error { code, message }
 }
 
 // windows_worker_receipt_check.py: def valid_route(route, expected_worker, program=None)

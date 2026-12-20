@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+extern crate self as agiw_orchestrator_mcp;
+
 #[cfg(not(unix))]
 compile_error!("agiw-orchestrator-mcp targets Unix (macOS) hosts");
 
@@ -36,11 +39,13 @@ pub mod fleet_jev;
 pub mod fleet_jev_task;
 pub mod fleet_local_pilot;
 pub mod fleet_repo_patch;
+pub mod fleet_repo_patch_live;
 pub mod fleet_router_client;
 pub mod fleet_router_client_live;
 pub mod fleet_routing_plan;
 pub mod fleet_state;
 pub mod fleet_windows_admission;
+pub mod fleet_worker_live;
 pub mod fraction;
 pub mod free_pool_call;
 pub mod free_pool_lane;
@@ -108,6 +113,7 @@ pub mod server_repair_live;
 pub mod server_runtime_live;
 pub mod service;
 pub mod service_live;
+pub mod service_python;
 pub mod sha256;
 pub mod speculative_config;
 pub mod speculative_launch;

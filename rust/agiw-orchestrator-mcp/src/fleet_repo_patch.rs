@@ -3,12 +3,13 @@ use crate::fleet_state::{text, FleetError};
 use crate::json::{self, text::take, PyStr, Value as V};
 use crate::python_str::{fs_text, fsdecode, fsencode, fsencode_with_message, isspace, strip};
 use crate::sha256::hexdigest;
+use crate::tool_programs::io_error as job_error;
 use crate::{free_pool_lane, posix_path, process, python_casefold, urandom, url_split};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -298,12 +299,29 @@ pub type Analyzer<'a> = dyn FnMut(&PyStr) -> Result<V, &'static str> + 'a;
 
 // fleet_repo_patch.py: def _analyze(analyzer, text, phase, field)
 pub fn analyze(analyzer: Option<&mut Analyzer<'_>>, input: &PyStr, phase: &str, key: &str) -> V {
+    let Ok(bytes) = fsencode(input) else {
+        return V::object(vec![
+            ("status", V::string("unavailable")),
+            ("stage", V::string(phase)),
+            ("errorCode", V::string("JEV_ANALYZER_ERROR")),
+        ]);
+    };
+    analyze_encoded(analyzer, input, phase, key, bytes.as_bytes())
+}
+
+// fleet_repo_patch.py: def _analyze(analyzer, text, phase, field)
+fn analyze_encoded(
+    analyzer: Option<&mut Analyzer<'_>>,
+    input: &PyStr,
+    phase: &str,
+    key: &str,
+    bytes: &[u8],
+) -> V {
     let size = input.len();
-    let bytes = encode_bytes(input);
     let out = V::object(vec![
         ("truncated", V::Bool(size > 12000)),
         ("inputChars", number(size)),
-        ("inputSha256", V::string(hexdigest(&bytes))),
+        ("inputSha256", V::string(hexdigest(bytes))),
     ]);
     let unavailable = |code: PyStr, stage: PyStr| {
         let mut result = V::object(vec![
@@ -486,6 +504,12 @@ pub fn legacy_json_files(input: &V) -> Result<Option<V>, ReplyError> {
         Err(("JSONDECODEERROR" | "VALUEERROR", _)) => return Ok(None),
         Err((code, message)) => return Err(ReplyError::Exception(FleetError { code, message })),
     };
+    if !crate::eci_fast_check_adapter::within_depth(
+        fs_text(&clean, Some(char::REPLACEMENT_CHARACTER)).as_bytes(),
+        128,
+    ) {
+        return Ok(None);
+    }
     if let Some(files @ V::Object(_)) = data.get("files") {
         Ok(Some(files.clone()))
     } else {
@@ -1244,6 +1268,7 @@ pub enum ChatError {
     Http(usize),
     Timeout,
     Transport,
+    Protocol,
 }
 pub type Opener<'a> = dyn FnMut(&str, &[u8], usize) -> Result<Vec<u8>, ChatError> + 'a;
 
@@ -1273,13 +1298,14 @@ fn chat_reply(chat: &mut Chat<'_>, prompt: &V, last: &mut V) -> Result<(PyStr, V
                 ChatError::Http(status) => last.set("httpStatus", number(status)),
                 ChatError::Timeout => last.set("timeout", V::Bool(true)),
                 ChatError::Transport => {}
+                ChatError::Protocol => return Err("PATCH_FAILED"),
             }
             last.set("error", V::string("HTTP_ERROR"));
             return Err("PATCH_OUTPUT_INVALID");
         }
     };
     let decode = || {
-        if raw.len() > 1024 * 1024 {
+        if raw.len() > 1024 * 1024 || !crate::eci_fast_check_adapter::within_depth(&raw, 128) {
             return None;
         }
         let envelope = json::decode(std::str::from_utf8(&raw).ok()?, json::LOADS).ok()?;
@@ -1307,12 +1333,13 @@ fn attempt(
     last: &mut V,
     noop: &mut Vec<PyStr>,
 ) -> Result<V, ReplyError> {
-    if let Some(V::Object(items)) = legacy_json_files(content)? {
+    if let Some(V::Object(items)) = &legacy_json_files(content)? {
         let mut out = V::Object(vec![]);
-        for (path, value) in &items {
+        let null = V::Null;
+        for (path, value) in items {
             out.set(
                 path,
-                match_line_endings(files.get(path).unwrap_or(&V::Null), value),
+                match_line_endings(files.get(path).unwrap_or(&null), value),
             );
         }
         last.set("format", V::string("json-files"));
@@ -1606,6 +1633,7 @@ impl DiffRefused {
 
 #[derive(Debug)]
 enum Failure {
+    Raised(FleetError),
     Refused(&'static str),
     Git(&'static str, Vec<u8>),
     Io,
@@ -1616,6 +1644,13 @@ impl From<io::Error> for Failure {
     // fleet_repo_patch.py: def run(spec, patcher, *, allow_local_source=False, tmp_root=None, jev_pre=None, jev_post=None)
     fn from(_: io::Error) -> Self {
         Self::Io
+    }
+}
+
+impl From<(&'static str, String)> for Failure {
+    // fleet_repo_patch.py: def run(spec, patcher, **kwargs)
+    fn from((code, message): (&'static str, String)) -> Self {
+        Self::Raised(FleetError { code, message })
     }
 }
 
@@ -1756,10 +1791,7 @@ fn safe_target(workdir: &Path, rel: &PyStr) -> Result<PathBuf, Failure> {
         .filter(|part| !part.is_empty() && part != ".")
         .peekable();
     while let Some(part) = parts.next() {
-        path.push(
-            fsencode_with_message(&part)
-                .unwrap_or_else(|(_, message)| panic!("UnicodeEncodeError: {message}")),
-        );
+        path.push(fsencode_with_message(&part)?);
         if path.is_symlink() {
             return Err(Failure::Refused("PATH_ESCAPE"));
         }
@@ -1790,10 +1822,7 @@ fn read_files(workdir: &Path, allowlist: &[PyStr]) -> Result<Vec<(PyStr, Vec<u8>
         let mut path = workdir.to_owned();
         let mut meta = None;
         for part in rel.split('/').filter(|p| !p.is_empty() && p != ".") {
-            path.push(
-                fsencode_with_message(&part)
-                    .unwrap_or_else(|(_, message)| panic!("UnicodeEncodeError: {message}")),
-            );
+            path.push(fsencode_with_message(&part)?);
             meta = match path.symlink_metadata() {
                 Ok(st) if st.is_symlink() => return Err(Failure::Refused("PATH_ESCAPE")),
                 Ok(st) => Some(st),
@@ -1823,13 +1852,6 @@ fn read_files(workdir: &Path, allowlist: &[PyStr]) -> Result<Vec<(PyStr, Vec<u8>
 }
 
 // fleet_repo_patch.py: def _apply(workdir, allowlist, out)
-fn encode_bytes(content: &PyStr) -> Vec<u8> {
-    fsencode_with_message(content)
-        .unwrap_or_else(|(_, message)| panic!("UnicodeEncodeError: {message}"))
-        .into_vec()
-}
-
-// fleet_repo_patch.py: def _apply(workdir, allowlist, out)
 fn apply(workdir: &Path, allowlist: &[PyStr], out: &FileChanges) -> Result<(), Failure> {
     for (rel, content) in out {
         if !allowlist.contains(rel) {
@@ -1842,7 +1864,7 @@ fn apply(workdir: &Path, allowlist: &[PyStr], out: &FileChanges) -> Result<(), F
         };
         let target = safe_target(workdir, rel)?;
         if let Some(body) = body {
-            fs::write(target, encode_bytes(body))?;
+            fs::write(target, fsencode_with_message(body)?.as_bytes())?;
         } else if target.exists() || target.is_symlink() {
             fs::remove_file(target)?;
         }
@@ -1888,7 +1910,9 @@ fn clone_repo(spec: &V, tmp: &Path, runner: &mut Git<'_>) -> Result<PathBuf, Fai
         t,
     )?;
     let actual = git_out(runner, &["rev-parse", "HEAD"], &workdir, tmp, t)?;
-    if !strip(std::str::from_utf8(&actual).expect("commit hash")).eq_ignore_ascii_case(commit) {
+    let actual = crate::python_str::utf8_decode(&actual)
+        .map_err(|message| ("UNICODEDECODEERROR", message))?;
+    if !strip(&actual).eq_ignore_ascii_case(commit) {
         return Err(Failure::Refused("COMMIT_NOT_FOUND"));
     }
     for (name, value) in [
@@ -1973,7 +1997,11 @@ pub fn parse_diff_limits(
         if changed_lines > max {
             return Err(DiffRefused {
                 code: "DIFF_TOO_MANY_LINES",
-                diff_bytes: diff_bytes.unwrap_or_else(|| encode_bytes(diff).len()),
+                diff_bytes: diff_bytes.unwrap_or_else(|| {
+                    diff.codepoints()
+                        .map(|point| char::from_u32(point).map_or(1, char::len_utf8))
+                        .sum()
+                }),
                 changed_lines,
                 excerpt: diff_excerpt(diff),
             });
@@ -2057,9 +2085,7 @@ fn git_stderr(stderr: &[u8]) -> Option<String> {
         }
     }
     scrubbed.push_str(rest);
-    let mut cleaned = pilot::sanitize_text(scrubbed, 2048)?
-        .into_string()
-        .expect("UTF-8 input");
+    let mut cleaned = pilot::sanitize_text(scrubbed, 2048)?.into_string().ok()?;
     if cleaned.len() > 2048 {
         let mut at = 2048;
         while !cleaned.is_char_boundary(at) {
@@ -2071,10 +2097,16 @@ fn git_stderr(stderr: &[u8]) -> Option<String> {
 }
 
 // fleet_repo_patch.py: def _blocked(spec, code, analysis, stderr=None, patch=None)
-fn blocked(spec: &V, failure: Failure, analysis: &V, diagnostics: Diagnostics) -> V {
+fn blocked(
+    spec: &V,
+    failure: Failure,
+    analysis: &V,
+    diagnostics: Diagnostics,
+) -> Result<V, FleetError> {
     let mut patch = diagnostics.last_patch().cloned();
     let mut stderr = None;
     let code = match failure {
+        Failure::Raised(error) => return Err(error),
         Failure::Io => {
             patch = None;
             "IO_FAILED"
@@ -2112,7 +2144,7 @@ fn blocked(spec: &V, failure: Failure, analysis: &V, diagnostics: Diagnostics) -
     if let Some(patch) = patch {
         result.set("patch", patch);
     }
-    result
+    Ok(result)
 }
 
 // fleet_repo_patch.py: def _patch_field(patcher, *, no_change=False)
@@ -2160,7 +2192,14 @@ fn run_checkout(
             input.push_str(" ---\n");
             input.append(&body.map_utf8(|s| s.replace("\r\n", "\n")));
         }
-        let pre = analyze(execution.jev_pre.as_deref_mut(), &input, "pre", "plan");
+        let bytes = fsencode_with_message(&input)?;
+        let pre = analyze_encoded(
+            execution.jev_pre.as_deref_mut(),
+            &input,
+            "pre",
+            "plan",
+            bytes.as_bytes(),
+        );
         analysis.set("jevPre", pre);
     }
     let request = PatchRequest {
@@ -2241,46 +2280,59 @@ pub fn run(
         .map_err(|error| temp_error(error, Some(execution.tmp_root)))?;
     let tmp = urandom::mkdtemp_in("tmp", execution.tmp_root)
         .map_err(|(error, path)| temp_error(error, path.as_deref()))?;
-    let tmp = Checkout(
-        tmp.canonicalize()
-            .map_err(|error| temp_error(error, Some(&tmp)))?,
-    );
-    Ok(run_checkout(
+    let tmp = Checkout(tmp);
+    let path = tmp
+        .0
+        .canonicalize()
+        .map_err(|error| temp_error(error, Some(&tmp.0)))?;
+    match run_checkout(
         &spec,
         patcher,
         execution,
-        &tmp.0,
+        &path,
         &mut analysis,
         &mut diagnostics,
-    )
-    .unwrap_or_else(|failure| blocked(&spec, failure, &analysis, diagnostics)))
+    ) {
+        Ok(result) => Ok(result),
+        Err(failure) => blocked(&spec, failure, &analysis, diagnostics),
+    }
 }
 
 // fleet_repo_patch.py: def execute_job(payload, *, model_endpoint, model, **kwargs)
-fn run_id() -> String {
-    let mut bytes = urandom::bytes(16);
+fn run_id() -> io::Result<String> {
+    let mut bytes = [0; 16];
+    agiw_posix_sys::entropy::fill(&mut bytes)?;
     bytes[6] = (bytes[6] & 15) | 0x40;
     bytes[8] = (bytes[8] & 63) | 0x80;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!(
+    Ok(format!(
         "{}-{}-{}-{}-{}",
         &hex[..8],
         &hex[8..12],
         &hex[12..16],
         &hex[16..20],
         &hex[20..]
-    )
+    ))
 }
 
 // fleet_repo_patch.py: def execute_job(payload, *, model_endpoint, model, **kwargs)
-fn store_report(store: &Path, run_id: &str, data: &[u8]) -> io::Result<PathBuf> {
-    let temporary = store.join(format!("repo-patch-{}.json", urandom::token_hex(12)));
+fn store_report(store: &Path, run_id: &str, data: &[u8]) -> Result<PathBuf, FleetError> {
+    let (name, mut file) = urandom::temporary(store, "repo-patch-", 238_328, |name| {
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(name.with_extension("json"))
+    })
+    .map_err(|error| match error {
+        urandom::TempError::Entropy(e) => job_error(e, None),
+        urandom::TempError::Create(name, e) => job_error(e, Some(&name.with_extension("json"))),
+        urandom::TempError::Exhausted => {
+            job_error(io::ErrorKind::AlreadyExists.into(), Some(store))
+        }
+    })?;
+    let temporary = name.with_extension("json");
     let final_path = store.join(format!("repo-patch-{run_id}.json"));
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&temporary)?;
     let persist = || -> io::Result<()> {
         file.write_all(data)?;
         file.sync_all()?;
@@ -2290,7 +2342,7 @@ fn store_report(store: &Path, run_id: &str, data: &[u8]) -> io::Result<PathBuf> 
     };
     if let Err(error) = persist() {
         drop(fs::remove_file(&temporary));
-        return Err(error);
+        return Err(job_error(error, None));
     }
     Ok(final_path)
 }
@@ -2315,8 +2367,8 @@ pub fn execute_job(
             run(payload, &mut chat_patcher(chat)?, execution)?
         }
     };
-    let id = run_id();
-    let store = pilot::report_store_dir(report_store);
+    let id = run_id().map_err(|e| job_error(e, None))?;
+    let store = pilot::create_store(report_store)?;
     let get = |key: &str| field(&result, key).clone();
     let mut report = V::object(vec![("runId", V::string(&id))]);
     for key in [
@@ -2337,7 +2389,7 @@ pub fn execute_job(
         }
     }
     let data = json::dumps(&report, json::DUMPS_DEFAULT_SORTED) + "\n";
-    let path = store_report(&store, &id, data.as_bytes()).expect("store patch report");
+    let path = store_report(&store, &id, data.as_bytes())?;
     let summary = V::object(vec![
         ("outcome", get("outcome")),
         ("code", get("code")),

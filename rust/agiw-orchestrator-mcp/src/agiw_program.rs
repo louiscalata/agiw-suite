@@ -164,10 +164,11 @@ fn execute(
                 .and_then(crate::argparse::Value::as_str)
                 == Some("install")
         {
-            python = crate::free_pool_lane::which("python3", env::var("PATH").ok().as_deref())
-                .and_then(|p| std::path::absolute(p).ok())
-                .and_then(|p| p.into_os_string().into_string().ok())
-                .ok_or_else(|| CliError::new("python3 was not found on PATH", EXIT_FAILED))?;
+            python = crate::service_python::resolve(
+                &home,
+                env::current_exe().ok().as_deref(),
+                env::var("PATH").ok().as_deref(),
+            )?;
             if command == Some("doctor") {
                 version_info = version(&python)?;
             }

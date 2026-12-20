@@ -177,7 +177,9 @@ fn capture<T: Default>(
     inherit_env: bool,
     decode: impl Fn(&[u8]) -> Option<T>,
 ) -> Output<T> {
-    let deadline = Instant::now() + timeout;
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        return Output::NotStarted(ErrorKind::InvalidInput);
+    };
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let paths = executable_list(&command, inherit_env);
     let mut guard = match agiw_posix_sys::subprocess::spawn(command, &paths, inherit_env) {

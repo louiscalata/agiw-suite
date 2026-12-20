@@ -372,6 +372,16 @@ pub(crate) fn read_response(
     limit: usize,
     deadline: Option<std::time::Instant>,
 ) -> Result<Response, ErrorKind> {
+    read_response_if(stream, limit, deadline, |status, _| status == 200)
+}
+
+// fleet_repo_patch.py: def _chat_reply(opener, endpoint, prompt, timeout, last)
+pub(crate) fn read_response_if(
+    stream: TcpStream,
+    limit: usize,
+    deadline: Option<std::time::Instant>,
+    read_body: impl FnOnce(u16, &[(String, String)]) -> bool,
+) -> Result<Response, ErrorKind> {
     let mut reader = Reader {
         stream,
         failure: ErrorKind::InvalidData,
@@ -379,11 +389,15 @@ pub(crate) fn read_response(
         buffer: Vec::new(),
         closed: false,
     };
-    parse_response(&mut reader, limit).ok_or(reader.failure)
+    parse_response(&mut reader, limit, read_body).ok_or(reader.failure)
 }
 
 // telemetry.py: def _bounded_http(endpoint=None)
-fn parse_response(reader: &mut Reader, limit: usize) -> Option<Response> {
+fn parse_response(
+    reader: &mut Reader,
+    limit: usize,
+    read_body: impl FnOnce(u16, &[(String, String)]) -> bool,
+) -> Option<Response> {
     let (version, status) = loop {
         let (version, status) = read_status(reader)?;
         if status != 100 {
@@ -396,7 +410,7 @@ fn parse_response(reader: &mut Reader, limit: usize) -> Option<Response> {
     }
     let response_headers = parse_headers(&read_headers(reader)?);
     let status = u16::try_from(status).expect("status below 1000");
-    if status != 200 {
+    if !read_body(status, &response_headers) {
         return Some(Response {
             status,
             body: Vec::new(),
