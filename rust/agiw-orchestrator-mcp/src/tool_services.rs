@@ -1,11 +1,11 @@
 use crate::fleet_jev::{self, JevJudge};
 use crate::process::{executable_list, ChildGuard};
-use crate::service::{self, CompletedProcess, ServiceError, ServiceIo};
+use crate::service::{CompletedProcess, ServiceError, ServiceIo};
+use crate::service_live::LiveServiceIo;
 use crate::worker_service::{self, WorkerService};
 use crate::{fleet_router_client_live, free_pool_lane, json::Value, tool_programs};
 use std::collections::BTreeMap;
 use std::env;
-use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -49,28 +49,24 @@ impl ServiceIo for LaunchAgent {
         data: &[u8],
         atomic: bool,
     ) -> Result<(), ServiceError> {
-        service::write_definition(path, data, atomic)
+        LiveServiceIo.write_definition(path, data, atomic)
     }
 
     // service.py: def uninstall(self)
     fn remove_definition(&mut self, path: &Path) -> Result<bool, ServiceError> {
-        match fs::remove_file(path) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(ServiceError::from_io(&e, path)),
-        }
+        LiveServiceIo.remove_definition(path)
     }
 
     // worker_service.py: def install(worker_args, *, home=None, load=False, runner=subprocess.run, uid=None, **kw)
     fn mkdir(&mut self, path: &Path) -> Result<(), ServiceError> {
-        fs::create_dir_all(path).map_err(|e| ServiceError::from_io(&e, path))
+        LiveServiceIo.mkdir(path)
     }
 }
 
 // worker_service.py: def main(argv=None)
 pub fn worker(root: &Path, argv: &[String], columns: Option<&str>) -> ExitCode {
     let Some(home) = env::var_os("HOME").or_else(|| agiw_posix_sys::passwd_home(None)) else {
-        return ExitCode::FAILURE;
+        return tool_programs::failure("RuntimeError: Could not determine home directory.");
     };
     let env = ["AGIW_NODE", "AGIW_GIT", "PATH"]
         .into_iter()
@@ -79,15 +75,16 @@ pub fn worker(root: &Path, argv: &[String], columns: Option<&str>) -> ExitCode {
     let python = free_pool_lane::which("python3", env.get("PATH").map(String::as_str))
         .and_then(|path| std::path::absolute(path).ok())
         .unwrap_or_else(|| "/usr/bin/python3".into());
-    let Some(python) = python.to_str() else {
-        return ExitCode::FAILURE;
+    let python = match crate::python_str::utf8_decode(python.as_os_str().as_encoded_bytes()) {
+        Ok(path) => path,
+        Err(message) => return tool_programs::failure(&format!("UnicodeDecodeError: {message}")),
     };
     let home = if home.is_empty() {
         Path::new("/")
     } else {
         Path::new(&home)
     };
-    let service = WorkerService::new(root, home, python, env);
+    let service = WorkerService::new(root, home, &python, env);
     match worker_service::main(
         "worker_service.py",
         argv,

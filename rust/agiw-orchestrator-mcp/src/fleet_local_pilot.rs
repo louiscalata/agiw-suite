@@ -896,7 +896,10 @@ pub fn try_lock(handle: &File) -> Result<&'static str> {
         Err(fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::PermissionDenied => {
             Err(refused("PREVIEW_ALREADY_RUNNING"))
         }
-        Err(e) => panic!("preview lock: {e}"),
+        Err(fs::TryLockError::Error(e)) => Err(PilotError {
+            code: fleet::io_error_code(e.kind()).unwrap_or("OSERROR"),
+            message: e.to_string(),
+        }),
     }
 }
 
@@ -912,6 +915,11 @@ pub fn inside(directory: &Path, path: &Path) -> bool {
 
 // fleet_local_pilot.py: def _verify_stored(store, data)
 pub fn verify_stored(store: &Path, data: &Value) -> Option<&'static str> {
+    check_stored(store, data, require_dict)
+}
+
+// fleet_local_pilot.py: def _verify_stored(store, data)
+fn check_stored(store: &Path, data: &Value, validate: impl FnOnce(&Value)) -> Option<&'static str> {
     let Some(report @ Object(_)) = data.get("report") else {
         return Some("REPORT_MISSING");
     };
@@ -935,7 +943,10 @@ pub fn verify_stored(store: &Path, data: &Value) -> Option<&'static str> {
     let Ok(written) = read_config(path) else {
         return Some("REPORT_UNREADABLE");
     };
-    require_dict(&written);
+    validate(&written);
+    if !matches!(&written, Object(_)) {
+        return Some("REPORT_UNREADABLE");
+    }
     if ["runId", "outcome"]
         .iter()
         .any(|k| !equal(field(&written, k), field(report, k)))
@@ -1224,7 +1235,19 @@ pub fn execute(
     let evidence = if mode == "fixture" {
         ready((pilot.clock)())
     } else {
-        readiness(url, model, &mut pilot.getter, pilot.clock)?
+        readiness(
+            url,
+            model,
+            |uri| {
+                let reply = (pilot.getter)(uri)?;
+                if uri.ends_with("/slots") && items(&reply).iter().any(|v| !matches!(v, Object(_)))
+                {
+                    return Err(refused("IDLE_NOT_VERIFIED"));
+                }
+                Ok(reply)
+            },
+            pilot.clock,
+        )?
     };
     let local = route(
         root,
@@ -1318,7 +1341,7 @@ pub fn execute(
     if output.code != 0 && !output.stderr.is_empty() {
         data.set("childStderr", stderr().map_or(Null, Value::String))
     }
-    let failure = plan_failure.or_else(|| verify_stored(&store, &data));
+    let failure = plan_failure.or_else(|| check_stored(&store, &data, |_| {}));
     let mut report = match data.get("report") {
         Some(r @ Object(_)) => r.clone(),
         _ => Object(Vec::new()),

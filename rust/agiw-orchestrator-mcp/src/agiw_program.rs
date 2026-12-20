@@ -277,12 +277,8 @@ fn run(open: TcpProbe, stderr: &mut impl Write) -> io::Result<i32> {
         out.flush()
     };
     if let Err(error) = flush {
-        let class = crate::http::socket_class(&error);
-        let text = if error.raw_os_error().is_some() {
-            crate::mem_guard_common::os_error(&error, None, None).text()
-        } else {
-            error.to_string()
-        };
+        let (code, text) = crate::mem_guard_common::io_error_parts(&error, None);
+        let class = cli::class(code);
         writeln!(
             stderr,
             "Exception ignored on flushing sys.stdout:\n{class}: {text}"
@@ -295,6 +291,12 @@ fn run(open: TcpProbe, stderr: &mut impl Write) -> io::Result<i32> {
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
 pub fn main(open: TcpProbe) -> ExitCode {
     agiw_posix_sys::record_sigint();
-    let code = run(open, &mut io::stderr()).unwrap_or(EXIT_FAILED);
-    ExitCode::from(u8::try_from(code).unwrap_or(1))
+    let mut stderr = io::stderr();
+    let code = run(open, &mut stderr)
+        .or_else(|error| diagnostic(crate::cli_live::io_cli(error), &mut stderr))
+        .unwrap_or(EXIT_FAILED);
+    match u8::try_from(code) {
+        Ok(code) => ExitCode::from(code),
+        Err(_) => crate::tool_programs::failure(&format!("agiw: invalid exit code {code}")),
+    }
 }

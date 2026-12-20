@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 const MARKER: &str = "pyproject.toml";
 const MODULE: &str = "bundle_nisi.py";
 
-// Rust std, env.rs: pub fn current_exe() -> io::Result<PathBuf>
+// bundle_nisi.py: def main() -> int
 pub fn checkout_root(executable: std::io::Result<PathBuf>) -> PathBuf {
     let executable = executable
         .expect("cannot locate the running executable")
@@ -23,7 +23,7 @@ fn walk(start: &Path) -> &Path {
 
 // bundle_nisi.py: def main()
 pub(crate) fn require_root(start: &Path) -> std::io::Result<&Path> {
-    find_root(start).ok_or_else(|| {
+    find_checkout(start).ok_or_else(|| {
         std::io::Error::other(format!(
             "AGIW checkout not found: no matching {MARKER} and {MODULE} in {} or its ancestors",
             start.display()
@@ -31,8 +31,8 @@ pub(crate) fn require_root(start: &Path) -> std::io::Result<&Path> {
     })
 }
 
-// bundle_nisi.py: def main()
-pub fn find_root(start: &Path) -> Option<&Path> {
+// export-build-inputs.py: def main()
+pub fn find_checkout(start: &Path) -> Option<&Path> {
     start.ancestors().find(|dir| {
         let manifest = dir.join(MARKER);
         dir.join(MODULE).is_file()

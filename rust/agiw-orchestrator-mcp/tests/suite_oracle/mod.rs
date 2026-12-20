@@ -17,7 +17,7 @@ pub struct Oracle {
     _cleanup: Cleanup,
 }
 
-struct Cleanup(PathBuf);
+pub(crate) struct Cleanup(pub(crate) PathBuf);
 
 impl Drop for Cleanup {
     // CPython 3.13, Lib/tempfile.py: def cleanup(self)

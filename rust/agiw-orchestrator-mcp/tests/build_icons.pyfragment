@@ -1,0 +1,91 @@
+import importlib.util
+import json
+import random
+import signal
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+signal.alarm(60)
+home = Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location("build_icons", Path(sys.argv[1]) / "brand" / "build-icons.py")
+icons = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(icons)
+
+
+def drawings(case):
+    glyph, size = case["glyph"], case["size"]
+    path = icons.letters(glyph, *case["placement"], case["letter"])
+    return [
+        path,
+        icons.svg(size, path, case["title"]),
+        *[icons.square(glyph, size[0], case["ratio"], case["tile"], case["letter"], frame)
+          for frame in case["frames"]],
+    ]
+
+
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def png(width, height, colour, compressed, depth=8, interlace=0):
+    header = struct.pack(">IIBBBBB", width, height, depth, colour, 0, 0, interlace)
+    mid = len(compressed) // 2
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + (chunk(b"PLTE", b"\0\0\0") if colour == 3 else b"")
+        + chunk(b"tEXt", b"Title\0AGIW")
+        + chunk(b"IDAT", compressed[:mid])
+        + chunk(b"IDAT", compressed[mid:])
+        + chunk(b"IEND", b"")
+    )
+
+
+def bitmaps(case):
+    rng = random.Random(case["seed"])
+    paths, images = [], []
+    for i, (width, height, colour, first) in enumerate(case["images"]):
+        stride = width * (4 if colour == 6 else 3)
+        raw = b"".join(bytes([(first + y) % 5]) + rng.randbytes(stride) for y in range(height))
+        compressed = zlib.compress(raw)
+        path = home / f"image-{i}.png"
+        path.write_bytes(png(width, height, colour, compressed))
+        paths.append(path)
+        w, h, rows = icons.rgba(path)
+        images.append(dict(png=path.read_bytes().hex(), idat=compressed.hex(),
+                           raw=zlib.decompress(compressed).hex(),
+                           result=[w, h, [row.hex() for row in rows]]))
+    out = home / "images.ico"
+    icons.ico(paths, out)
+    return dict(images=images, ico=out.read_bytes().hex())
+
+
+def refused():
+    path = home / "refused.png"
+    results = []
+    for depth, colour, interlace, stride in [(16, 2, 0, 6), (8, 3, 0, 1), (8, 6, 1, 4)]:
+        path.write_bytes(png(1, 1, colour, zlib.compress(bytes(stride + 1)), depth, interlace))
+        try:
+            icons.rgba(path)
+        except SystemExit as error:
+            results.append(dict(png=path.read_bytes().hex(), error=str(error)))
+        else:
+            raise AssertionError("expected SystemExit")
+    return results
+
+
+for line in sys.stdin:
+    signal.alarm(60)
+    case = json.loads(line)
+    if "glyph" in case:
+        answer = drawings(case)
+    elif "images" in case:
+        answer = bitmaps(case)
+    elif "oversized" in case:
+        answer = [png(w, h, 6, zlib.compress(bytes(5))).hex()
+                  for w, h in [(0, 1), (1, 0), (2**32 - 1, 2**32 - 1), (4096, 4096)]]
+    else:
+        answer = refused()
+    print(json.dumps(answer, separators=(",", ":")), flush=True)

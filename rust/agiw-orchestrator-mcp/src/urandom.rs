@@ -1,7 +1,7 @@
 use std::fs::DirBuilder;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // CPython 3.13, Modules/posixmodule.c: os_urandom_impl
 pub fn bytes(count: usize) -> Vec<u8> {
@@ -39,15 +39,45 @@ pub fn gettempdir() -> PathBuf {
 
 // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
 pub fn mkdtemp(prefix: &str) -> PathBuf {
-    let parent = gettempdir();
-    loop {
-        let path = parent.join(format!("{prefix}{}", random_name(&bytes(8))));
-        match DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => return path,
+    try_mkdtemp(&gettempdir(), prefix).expect("mkdtemp")
+}
+
+// CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
+pub(crate) fn try_mkdtemp(parent: &Path, prefix: &str) -> io::Result<PathBuf> {
+    temporary(parent, prefix, 238_328, |path| {
+        DirBuilder::new().mode(0o700).create(path)
+    })
+    .map(|(path, ())| path)
+    .map_err(|error| match error {
+        TempError::Entropy(e) | TempError::Create(_, e) => e,
+        TempError::Exhausted => ErrorKind::AlreadyExists.into(),
+    })
+}
+
+pub(crate) enum TempError {
+    Entropy(io::Error),
+    Create(PathBuf, io::Error),
+    Exhausted,
+}
+
+// CPython 3.13, Lib/tempfile.py: def _mkstemp_inner(dir, pre, suf, flags, output_type)
+pub(crate) fn temporary<T>(
+    parent: &Path,
+    prefix: &str,
+    attempts: usize,
+    create: impl Fn(&Path) -> io::Result<T>,
+) -> Result<(PathBuf, T), TempError> {
+    for _ in 0..attempts {
+        let mut data = [0; 8];
+        agiw_posix_sys::entropy::fill(&mut data).map_err(TempError::Entropy)?;
+        let path = parent.join(format!("{prefix}{}", random_name(&data)));
+        match create(&path) {
+            Ok(value) => return Ok((path, value)),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(error) => panic!("mkdtemp {}: {error}", path.display()),
+            Err(error) => return Err(TempError::Create(path, error)),
         }
     }
+    Err(TempError::Exhausted)
 }
 
 #[cfg(test)]
@@ -55,6 +85,7 @@ mod tests {
     use super::*;
 
     #[test]
+    // CPython 3.13, Lib/secrets.py: def token_hex(nbytes=None)
     fn token_hex_shape() {
         let token = token_hex(3);
         assert_eq!(token.len(), 6);
@@ -64,6 +95,7 @@ mod tests {
     }
 
     #[test]
+    // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
     fn mkdtemp_is_private() {
         use std::os::unix::fs::PermissionsExt;
         let path = mkdtemp("agiw-test-");

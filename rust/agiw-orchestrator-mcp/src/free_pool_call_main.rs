@@ -1,4 +1,4 @@
-use agiw_orchestrator_mcp::{checkout, free_pool_call, tool_programs};
+use agiw_orchestrator_mcp::{free_pool_call, tool_programs};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -8,9 +8,12 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let columns = std::env::var("COLUMNS").ok();
-    let here = checkout::checkout_root(std::env::current_exe()).join("agiw");
+    let here = match tool_programs::checkout_root() {
+        Ok(root) => root.join("agiw"),
+        Err(exit) => return exit,
+    };
     let Some(home) = std::env::home_dir() else {
-        return ExitCode::FAILURE;
+        return tool_programs::failure("RuntimeError: Could not determine home directory.");
     };
     let path = |name, file: &str| {
         std::env::var_os(name)

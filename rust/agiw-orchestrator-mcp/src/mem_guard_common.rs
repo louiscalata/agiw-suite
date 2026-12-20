@@ -494,6 +494,21 @@ impl Error {
         }
     }
 
+    // CPython 3.13, Objects/exceptions.c: OSError_new(type, args, kwds)
+    pub(crate) fn os_error_class(&self) -> &'static str {
+        let code = match self {
+            Error::OSError { errno, .. } => match crate::peer_feed::errno_name(*errno) {
+                "ESRCH" => "PROCESSLOOKUPERROR",
+                "ECHILD" => "CHILDPROCESSERROR",
+                "EALREADY" | "EINPROGRESS" => "BLOCKINGIOERROR",
+                "ESHUTDOWN" => "BROKENPIPEERROR",
+                _ => self.code(),
+            },
+            _ => self.code(),
+        };
+        crate::service::os_error_class(code).unwrap_or("OSError")
+    }
+
     // CPython 3.13, Objects/exceptions.c: static PyObject * OSError_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
     pub fn code(&self) -> &'static str {
         match self {
@@ -518,6 +533,19 @@ pub fn os_error(
         strerror: agiw_posix_sys::strerror(errno),
         filename,
         filename2,
+    }
+}
+
+// CPython 3.13, Objects/exceptions.c: OSError_str(self)
+pub(crate) fn io_error_parts(
+    error: &std::io::Error,
+    path: Option<&std::path::Path>,
+) -> (&'static str, String) {
+    if error.raw_os_error().is_some() {
+        let err = os_error(error, path.map(filename), None);
+        (err.code(), err.text())
+    } else {
+        (crate::http::socket_code(error), error.to_string())
     }
 }
 

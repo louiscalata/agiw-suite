@@ -103,20 +103,13 @@ fn temporary<T>(
     kind: &str,
     create: impl Fn(&Path) -> io::Result<T>,
 ) -> Result<(PathBuf, T)> {
-    for _ in 0..20 {
-        let mut data = [0; 8];
-        agiw_posix_sys::entropy::fill(&mut data).map_err(bare)?;
-        let name = urandom::random_name(&data);
-        let path = directory.join(format!("{prefix}{name}"));
-        match create(&path) {
-            Ok(value) => return Ok((path, value)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(at(&path)(e)),
+    urandom::temporary(directory, prefix, 20, create).map_err(|error| match error {
+        urandom::TempError::Entropy(e) => bare(e),
+        urandom::TempError::Create(path, e) => at(&path)(e),
+        urandom::TempError::Exhausted => {
+            format!("FileExistsError: [Errno 17] No usable temporary {kind} name found")
         }
-    }
-    Err(format!(
-        "FileExistsError: [Errno 17] No usable temporary {kind} name found"
-    ))
+    })
 }
 
 // build.sh: PY, os.rename(src, dst)

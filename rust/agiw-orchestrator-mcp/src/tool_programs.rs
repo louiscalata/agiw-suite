@@ -1,8 +1,10 @@
 use crate::json::text::Text;
+use crate::mem_guard_common;
 use crate::process::{drain, ChildGuard};
-use crate::python_str::fsencode;
+use crate::python_str::fsencode_with_message;
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -29,41 +31,105 @@ fn emit(mut stream: impl Write, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
+// fleet_local_pilot.py: def emit(text, file=None)
+pub fn failure(message: &str) -> ExitCode {
+    let _ = emit(io::stderr().lock(), format!("{message}\n").as_bytes());
+    ExitCode::FAILURE
+}
+
+// once_common.py: def finish_run(tag, proc, log, record)
+pub(crate) fn io_error(e: io::Error, path: Option<&Path>) -> crate::fleet_local_pilot::PilotError {
+    let (code, message) = mem_guard_common::io_error_parts(&e, path);
+    crate::fleet_local_pilot::PilotError { code, message }
+}
+
+// fleet_local_pilot.py: def emit(text, file=None)
+pub fn io_failure(e: io::Error, path: Option<&Path>) -> ExitCode {
+    let err = io_error(e, path);
+    let class = crate::service::os_error_class(err.code).unwrap_or("OSError");
+    failure(&format!("{class}: {}", err.message))
+}
+
+// export-build-inputs.py: def main()
+pub fn checkout_root() -> Result<PathBuf, ExitCode> {
+    let exe = std::env::current_exe().map_err(|e| io_failure(e, None))?;
+    let resolved = exe.canonicalize().map_err(|e| io_failure(e, Some(&exe)))?;
+    resolved
+        .parent()
+        .and_then(crate::checkout::find_checkout)
+        .map(Path::to_owned)
+        .ok_or_else(|| failure("AGIW checkout not found"))
+}
+
+// fleet_local_pilot.py: def main()
+pub fn finish_pilot(result: crate::argparse::Parsed) -> ExitCode {
+    let crate::argparse::Parsed::Exit {
+        code,
+        stdout,
+        stderr,
+    } = result
+    else {
+        return failure("Unexpected argument namespace");
+    };
+    if code == 1 && stdout.is_empty() && stderr.is_empty() {
+        return failure("Pilot report outcome was not COMPLETED");
+    }
+    finish(code, &stdout, &stderr)
+}
+
 // eci_fast_check_adapter.py: def main(argv=None)
 pub fn finish(code: u8, stdout: &(impl Text + ?Sized), stderr: &str) -> ExitCode {
-    let Ok(bytes) = fsencode(stdout) else {
-        return ExitCode::FAILURE;
+    let bytes = match fsencode_with_message(stdout) {
+        Ok(bytes) => bytes,
+        Err((_, message)) => return failure(&format!("UnicodeEncodeError: {message}")),
     };
     let out = emit(io::stdout().lock(), bytes.as_encoded_bytes());
-    let err = emit(io::stderr().lock(), stderr.as_bytes());
-    if out.and(err).is_err() {
-        return ExitCode::FAILURE;
+    if let Err(e) = emit(io::stderr().lock(), stderr.as_bytes()) {
+        return io_failure(e, None);
+    }
+    if let Err(e) = out {
+        return io_failure(e, None);
     }
     ExitCode::from(code)
 }
 
 // fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
-fn communicate(command: &mut Command, input: String, timeout: Duration) -> io::Result<Output> {
+pub(crate) fn communicate(
+    command: &mut Command,
+    input: String,
+    timeout: Duration,
+) -> io::Result<Output> {
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or(io::ErrorKind::InvalidInput)?;
-    let remaining = || deadline.saturating_duration_since(Instant::now());
-    let mut child = ChildGuard(
+    let child = ChildGuard(
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?,
     );
-    let mut stdin = child.0.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    collect_output(child, Some(input), deadline)
+}
+
+// free_pool_lane.py: def _invoke(self, script, body, request, model)
+pub(crate) fn collect_output(
+    mut child: ChildGuard,
+    input: Option<String>,
+    deadline: Instant,
+) -> io::Result<Output> {
+    let remaining = || deadline.saturating_duration_since(Instant::now());
     let stdout = drain(child.0.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?)?;
     let stderr = drain(child.0.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?)?;
-    let (tx, rx) = mpsc::channel();
-    thread::Builder::new().spawn(move || {
-        let _ = tx.send(emit(&mut stdin, input.as_bytes()));
-    })?;
     let timeout_error = |_| io::ErrorKind::TimedOut;
-    rx.recv_timeout(remaining()).map_err(timeout_error)??;
+    if let Some(input) = input {
+        let mut stdin = child.0.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let (tx, rx) = mpsc::channel();
+        thread::Builder::new().spawn(move || {
+            let _ = tx.send(emit(&mut stdin, input.as_bytes()));
+        })?;
+        rx.recv_timeout(remaining()).map_err(timeout_error)??;
+    }
     let stdout = stdout.recv_timeout(remaining()).map_err(timeout_error)??;
     let stderr = stderr.recv_timeout(remaining()).map_err(timeout_error)??;
     loop {

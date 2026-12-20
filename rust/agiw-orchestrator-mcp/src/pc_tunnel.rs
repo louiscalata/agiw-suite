@@ -595,10 +595,10 @@ pub fn supervise_os_with<P: ForwardProcess>(
 }
 
 // pc_tunnel.py: def supervise(config, stop, spawn=subprocess.Popen, pause=2.0)
-fn try_supervise<P: ForwardProcess>(
+pub fn try_supervise<P: ForwardProcess>(
     config: &Value,
     stop: &Stop,
-    mut spawn: impl FnMut(&[OsString]) -> Outcome<P>,
+    mut spawn: impl FnMut(&[OsString]) -> std::io::Result<P>,
 ) -> Outcome<Value> {
     supervise_loop(
         config,
@@ -608,7 +608,7 @@ fn try_supervise<P: ForwardProcess>(
                 .iter()
                 .map(fsencode_with_message)
                 .collect::<Result<Vec<_>, _>>()?;
-            spawn(&args)
+            spawn(&args).map_err(|error| crate::pc_tunnel_spawn::exception(&args[0], &error))
         },
         Duration::from_secs(2),
     )
@@ -617,10 +617,10 @@ fn try_supervise<P: ForwardProcess>(
 // pc_tunnel.py: def supervise(config, stop, spawn=subprocess.Popen, pause=2.0)
 pub fn supervise(config: &Value, stop: &Stop) -> Outcome<Value> {
     try_supervise(config, stop, |argv| {
-        Command::new(&argv[0])
-            .args(&argv[1..])
-            .spawn()
-            .map_err(|e| ("OSError", e.to_string()))
+        let mut command = Command::new(&argv[0]);
+        command.args(&argv[1..]);
+        let paths = crate::process::executable_list(&command, true);
+        agiw_posix_sys::subprocess::spawn(command, &paths, true)
     })
 }
 

@@ -225,10 +225,7 @@ fn raised(error: peer_link::Error) -> CliError {
 }
 
 // agiw/cli.py: def cmd_serve(args, out)
-fn io_cli(error: io::Error) -> CliError {
-    if error.raw_os_error().is_none() {
-        return CliError::raised(crate::http::socket_code(&error), error.to_string());
-    }
-    let os = crate::mem_guard_common::os_error(&error, None, None);
-    CliError::raised(os.code(), os.text())
+pub(crate) fn io_cli(error: io::Error) -> CliError {
+    let (code, message) = crate::mem_guard_common::io_error_parts(&error, None);
+    CliError::raised(code, message)
 }

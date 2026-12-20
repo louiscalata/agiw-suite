@@ -137,7 +137,7 @@ fn program_exits_before_observation() {
 fn detached_monitor_reports_missing_checkout_before_binding() {
     let mut oracle = Oracle::new(ORACLE);
     let directory = oracle.home.canonicalize().unwrap();
-    assert!(agiw_orchestrator_mcp::checkout::find_root(&directory).is_none());
+    assert!(agiw_orchestrator_mcp::checkout::find_checkout(&directory).is_none());
     let detached = directory.join("agiw-monitor");
     fs::copy(env!("CARGO_BIN_EXE_agiw-monitor"), &detached).unwrap();
     compare_exit(&detached, &mut oracle, 80, &["--help"], 0);

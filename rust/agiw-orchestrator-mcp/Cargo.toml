@@ -19,6 +19,10 @@ name = "free-pool-call"
 path = "src/free_pool_call_main.rs"
 
 [[bin]]
+name = "free-pool-lane"
+path = "src/free_pool_lane_main.rs"
+
+[[bin]]
 name = "fleet-local-pilot"
 path = "src/fleet_local_pilot_main.rs"
 
@@ -81,6 +85,18 @@ path = "src/freeze_build_inputs_main.rs"
 [[bin]]
 name = "agiw-build-glue"
 path = "src/build_glue_main.rs"
+
+[[bin]]
+name = "make-sha256sums"
+path = "src/make_sha256sums_main.rs"
+
+[[bin]]
+name = "check-wrapper-archive"
+path = "src/check_wrapper_archive_main.rs"
+
+[[bin]]
+name = "export-build-inputs"
+path = "src/export_build_inputs_main.rs"
 
 [dependencies]
 agiw-posix-sys = { path = "../agiw-posix-sys" }

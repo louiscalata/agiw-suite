@@ -75,20 +75,31 @@ pub(crate) fn which_text(name: &str, search: &PyStr) -> Option<PyStr> {
 
 // agiw-suite, agiw/free_pool_lane.py: def resolve_free_pool_call(configured=None, env=None)
 pub fn resolve_free_pool_call(configured: Option<&PyStr>) -> Option<PathBuf> {
-    let environment = |name| std::env::var_os(name).map(|v| fsdecode(&v));
+    resolve_with(configured, |name| {
+        std::env::var_os(name).map(|v| fsdecode(&v))
+    })
+}
+
+// free_pool_lane.py: def resolve_free_pool_call(configured=None, env=None)
+pub(crate) fn resolve_with(
+    configured: Option<&PyStr>,
+    environment: impl Fn(&str) -> Option<PyStr>,
+) -> Option<PathBuf> {
+    let absolute = |value: &PyStr| {
+        let path = std::path::absolute(fsencode(value).ok()?).ok()?;
+        Some(crate::posix_path::absolute_path(&path))
+    };
     let value = configured.cloned().or_else(|| environment(CALL_ENV));
     if let Some(value) = value.map(|v| v.strip()).filter(|v| !v.is_empty()) {
         let expanded =
             crate::posix_path::try_expanduser_text(&value, environment("HOME").as_ref()).ok()?;
-        let path = crate::posix_path::absolute_path(Path::new(&fsencode(&expanded).ok()?));
+        let path = absolute(&expanded)?;
         return path.is_file().then_some(path);
     }
     let search = environment("PATH").unwrap_or_else(|| CS_PATH.into());
     let script = which_text("free_pool_call.py", &search)
         .or_else(|| which_text("free_pool_call", &search))?;
-    Some(crate::posix_path::absolute_path(Path::new(
-        &fsencode(&script).ok()?,
-    )))
+    absolute(&script)
 }
 
 const CHILD_VARS: [&str; 5] = [
@@ -130,15 +141,19 @@ pub fn host_environment() -> Vec<(OsString, OsString)> {
 
 // agiw-suite, agiw/free_pool_lane.py: def _write_prompt(workdir, text)
 pub fn write_prompt(workdir: &Path, text: &str) -> PathBuf {
+    try_write_prompt(workdir, text).expect("write prompt.txt")
+}
+
+// free_pool_lane.py: def _write_prompt(workdir, text)
+pub(crate) fn try_write_prompt(workdir: &Path, text: &str) -> std::io::Result<PathBuf> {
     let path = workdir.join("prompt.txt");
     let mut handle = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&path)
-        .expect("create prompt.txt");
-    handle.write_all(text.as_bytes()).expect("write prompt.txt");
-    path
+        .open(&path)?;
+    handle.write_all(text.as_bytes())?;
+    Ok(path)
 }
 
 #[cfg(target_os = "linux")]

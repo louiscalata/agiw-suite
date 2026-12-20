@@ -11,21 +11,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
-use suite_oracle::{corpus, oracle_io, python_version, XorShift64Star};
+use suite_oracle::{corpus, oracle_io, python_version, Cleanup, XorShift64Star};
 
 const WAIT: Duration = Duration::from_secs(10);
 const HOSTS: &str = "AGIW_SHARE_HOSTS";
 const USER: &str = "AGIW_SHARE_USERNAME";
 const DATA: &str = "AGIW_ECI_TUNING_DATASET_DIR";
-
-struct Temp(PathBuf);
-
-impl Drop for Temp {
-    // CPython 3.13, Lib/tempfile.py: def cleanup(self)
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[derive(Debug, PartialEq)]
 struct Entry {
@@ -121,7 +112,7 @@ fn normalize_temp_error(reply: &mut Value, home: &Path) {
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
 fn check(block: &str, case: &str, args: &[&str], environment: &[(&str, &str)]) {
-    let temp = Temp(mkdtemp("agiw-build-glue-"));
+    let temp = Cleanup(mkdtemp("agiw-build-glue-"));
     let python = temp.0.join("python");
     let rust = temp.0.join("rust");
     fs::create_dir(&python).unwrap();

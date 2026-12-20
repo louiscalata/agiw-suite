@@ -14,17 +14,9 @@ use std::sync::Arc;
 
 // server.py: def main()
 pub(crate) fn startup_error(error: &io::Error) -> String {
-    let line = if let Some(errno) = error.raw_os_error() {
+    let line = if error.raw_os_error().is_some() {
         let failure = crate::mem_guard_common::os_error(error, None, None);
-        let code = match crate::peer_feed::errno_name(errno) {
-            "ESRCH" => "PROCESSLOOKUPERROR",
-            "ECHILD" => "CHILDPROCESSERROR",
-            "EALREADY" | "EINPROGRESS" => "BLOCKINGIOERROR",
-            "ESHUTDOWN" => "BROKENPIPEERROR",
-            _ => failure.code(),
-        };
-        let class = crate::service::os_error_class(code).unwrap_or("OSError");
-        format!("{class}: {}", failure.text())
+        format!("{}: {}", failure.os_error_class(), failure.text())
     } else if let Some(class) =
         crate::fleet::io_error_code(error.kind()).and_then(crate::service::os_error_class)
     {
