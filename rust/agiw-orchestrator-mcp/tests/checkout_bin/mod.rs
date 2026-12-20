@@ -48,6 +48,7 @@ fn private_directory() -> PathBuf {
 pub fn binary(name: &str) -> Binary {
     let source = match name {
         "agiw-orchestrator" => env!("CARGO_BIN_EXE_agiw-orchestrator"),
+        "agiw-monitor" => env!("CARGO_BIN_EXE_agiw-monitor"),
         "mem-guard" => env!("CARGO_BIN_EXE_mem-guard"),
         _ => panic!("unknown test binary"),
     };

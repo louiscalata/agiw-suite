@@ -8,6 +8,7 @@ import signal
 import socket
 import sys
 import threading
+import traceback
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -30,6 +31,17 @@ def early():
         except SystemExit as exc:
             return [exc.code, out.getvalue(), err.getvalue()]
     raise AssertionError("expected early exit")
+
+def failed_start(number):
+    out, err = io.StringIO(), io.StringIO()
+    failure = OSError(number, os.strerror(number))
+    with patch.object(server, "SnapshotStore", side_effect=failure), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            server.main()
+        except OSError as exc:
+            return [1, out.getvalue(), err.getvalue() + "".join(traceback.format_exception_only(exc))]
+    raise AssertionError("expected startup failure")
 
 def serve(kind):
     gone = kind == "gone"
@@ -131,7 +143,10 @@ for line in sys.stdin:
     signal.alarm(12)
     kind, columns, args = json.loads(line)
     os.environ["COLUMNS"] = str(columns)
-    sys.argv = ["server.py", *args]
-    answer = early() if kind == "early" else serve(kind)
+    sys.argv = ["server.py"] if kind == "error" else ["server.py", *args]
+    if kind == "error":
+        answer = failed_start(*args)
+    else:
+        answer = early() if kind == "early" else serve(kind)
     print(json.dumps(answer), flush=True)
     signal.alarm(30)

@@ -12,6 +12,40 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+// server.py: def main()
+pub(crate) fn startup_error(error: &io::Error) -> String {
+    let line = if let Some(errno) = error.raw_os_error() {
+        let failure = crate::mem_guard_common::os_error(error, None, None);
+        let code = match crate::peer_feed::errno_name(errno) {
+            "ESRCH" => "PROCESSLOOKUPERROR",
+            "ECHILD" => "CHILDPROCESSERROR",
+            "EALREADY" | "EINPROGRESS" => "BLOCKINGIOERROR",
+            "ESHUTDOWN" => "BROKENPIPEERROR",
+            _ => failure.code(),
+        };
+        let class = crate::service::os_error_class(code).unwrap_or("OSError");
+        format!("{class}: {}", failure.text())
+    } else if let Some(class) =
+        crate::fleet::io_error_code(error.kind()).and_then(crate::service::os_error_class)
+    {
+        format!("{class}: {error}")
+    } else {
+        error.to_string()
+    };
+    line.replace('\r', "\\r").replace('\n', "\\n")
+}
+
+// server.py: def main()
+pub fn finish(result: io::Result<u8>, mut stderr: impl Write) -> u8 {
+    match result {
+        Ok(code) => code,
+        Err(error) => {
+            let _ = writeln!(stderr, "{}", startup_error(&error)).and_then(|()| stderr.flush());
+            1
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Stop(Arc<AtomicBool>);
 
@@ -108,8 +142,8 @@ pub fn main(executable: impl FnOnce() -> io::Result<PathBuf>) -> io::Result<u8> 
         .ok()
         .filter(|s| int_from_str(s).is_some_and(|n| n > 0))
         .or_else(|| agiw_posix_sys::terminal_columns(&io::stdout()).map(|n| n.to_string()));
-    let home =
-        std::env::home_dir().ok_or_else(|| io::Error::other("home directory unavailable"))?;
+    let home = std::env::home_dir()
+        .ok_or_else(|| io::Error::other("RuntimeError: Could not determine home directory."))?;
     let home = if home.as_os_str().is_empty() {
         PathBuf::from("/")
     } else {
@@ -125,10 +159,10 @@ pub fn main(executable: impl FnOnce() -> io::Result<PathBuf>) -> io::Result<u8> 
     }
     .run(&args, || {
         let exe = executable()?.canonicalize()?;
-        let root = exe
+        let start = exe
             .parent()
-            .and_then(crate::checkout::find_root)
-            .ok_or_else(|| io::Error::other("monitor checkout unavailable"))?;
+            .ok_or_else(|| io::Error::other("executable has no directory"))?;
+        let root = crate::checkout::require_root(start)?;
         live_services(root, &home)
     })
 }

@@ -18,11 +18,16 @@ pub fn checkout_root(executable: std::io::Result<PathBuf>) -> PathBuf {
 
 // bundle_nisi.py: def main() -> int, Path(__file__).resolve().parent
 fn walk(start: &Path) -> &Path {
-    find_root(start).unwrap_or_else(|| {
-        panic!(
+    require_root(start).unwrap_or_else(|error| panic!("{error}"))
+}
+
+// bundle_nisi.py: def main()
+pub(crate) fn require_root(start: &Path) -> std::io::Result<&Path> {
+    find_root(start).ok_or_else(|| {
+        std::io::Error::other(format!(
             "AGIW checkout not found: no matching {MARKER} and {MODULE} in {} or its ancestors",
             start.display()
-        )
+        ))
     })
 }
 

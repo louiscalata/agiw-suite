@@ -1,6 +1,7 @@
+mod checkout_bin;
 pub mod suite_oracle;
 
-use agiw_orchestrator_mcp::agiw_monitor::{Program, Stop};
+use agiw_orchestrator_mcp::agiw_monitor::{finish, Program, Stop};
 use agiw_orchestrator_mcp::eci_fast_check::values::{get, num, s};
 use agiw_orchestrator_mcp::inference_collect::Outcome as Observation;
 use agiw_orchestrator_mcp::json::{self, PyStr, Value};
@@ -26,25 +27,29 @@ const ORACLE: &str = include_str!("agiw_monitor_program.pyfragment");
 const WAIT: Duration = Duration::from_secs(6);
 
 // server.py: def main()
-fn compare_exit(oracle: &mut Oracle, columns: usize, args: &[&str], code: usize) {
+fn run_monitor(binary: &Path, home: &Path, columns: usize, args: &[&str]) -> process::Outcome {
+    let mut command = vec![binary.to_str().unwrap().to_owned()];
+    command.extend(args.iter().map(|arg| (*arg).to_owned()));
+    process::run(
+        &command,
+        Some(home),
+        &[
+            ("HOME".into(), home.to_str().unwrap().into()),
+            ("TMPDIR".into(), home.to_str().unwrap().into()),
+            ("COLUMNS".into(), columns.to_string()),
+        ],
+        WAIT,
+    )
+}
+
+// server.py: def main()
+fn compare_exit(binary: &Path, oracle: &mut Oracle, columns: usize, args: &[&str], code: usize) {
     let expected = oracle.ask(&Array(vec![
         s("early"),
         num(columns),
         Array(args.iter().copied().map(s).collect()),
     ]));
-    let home = oracle.home.to_str().unwrap();
-    let mut command = vec![env!("CARGO_BIN_EXE_agiw-monitor").to_owned()];
-    command.extend(args.iter().map(|arg| (*arg).to_owned()));
-    let result = process::run(
-        &command,
-        Some(&oracle.home),
-        &[
-            ("HOME".into(), home.into()),
-            ("TMPDIR".into(), home.into()),
-            ("COLUMNS".into(), columns.to_string()),
-        ],
-        WAIT,
-    );
+    let result = run_monitor(binary, &oracle.home, columns, args);
     let process::Output::Exited {
         code: Some(actual),
         stdout,
@@ -69,9 +74,13 @@ fn compare_exit(oracle: &mut Oracle, columns: usize, args: &[&str], code: usize)
 // server.py: def main()
 fn program_exits_before_observation() {
     let mut oracle = Oracle::new(ORACLE);
-    compare_exit(&mut oracle, 48, &["--help"], 0);
-    compare_exit(&mut oracle, 112, &["--help"], 0);
-    compare_exit(&mut oracle, 80, &["-h"], 0);
+    let binary = checkout_bin::binary("agiw-monitor");
+    let mut check = |columns, args: &[&str], code| {
+        compare_exit(binary.path(), &mut oracle, columns, args, code)
+    };
+    check(48, &["--help"], 0);
+    check(112, &["--help"], 0);
+    check(80, &["-h"], 0);
     for args in [
         &["--port"][..],
         &["--parent-pid"],
@@ -93,7 +102,7 @@ fn program_exits_before_observation() {
         &["--", "extra"],
         &["--config", "absent.json"],
     ] {
-        compare_exit(&mut oracle, 80, args, 2);
+        check(80, args, 2);
     }
     for bad in [
         "",
@@ -105,7 +114,7 @@ fn program_exits_before_observation() {
         "0xff",
         "999999999999999999999",
     ] {
-        compare_exit(&mut oracle, 80, &["--port", bad], 2);
+        check(80, &["--port", bad], 2);
     }
     let (mut rng, cases) = corpus(12);
     for _ in 0..cases {
@@ -116,11 +125,76 @@ fn program_exits_before_observation() {
             1 => format!("--port=-{value}"),
             _ => format!("--unknown-{value}"),
         };
-        compare_exit(&mut oracle, width, &[&arg], 2);
+        check(width, &[&arg], 2);
     }
     let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = held.local_addr().unwrap().port().to_string();
-    compare_exit(&mut oracle, 80, &["--port", &port], 1);
+    check(80, &["--port", &port], 1);
+}
+
+#[test]
+// server.py: def main()
+fn detached_monitor_reports_missing_checkout_before_binding() {
+    let mut oracle = Oracle::new(ORACLE);
+    let directory = oracle.home.canonicalize().unwrap();
+    assert!(agiw_orchestrator_mcp::checkout::find_root(&directory).is_none());
+    let detached = directory.join("agiw-monitor");
+    fs::copy(env!("CARGO_BIN_EXE_agiw-monitor"), &detached).unwrap();
+    compare_exit(&detached, &mut oracle, 80, &["--help"], 0);
+    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = held.local_addr().unwrap().port().to_string();
+    assert_eq!(
+        run_monitor(&detached, &directory, 80, &["--port", &port]),
+        process::Output::Exited {
+            code: Some(1),
+            stdout: String::new(),
+            stderr: format!("AGIW checkout not found: no matching pyproject.toml and bundle_nisi.py in {} or its ancestors\n", directory.display()),
+        }
+    );
+    assert!(!directory
+        .join(".local/state/inference-monitor/endpoint.json")
+        .try_exists()
+        .unwrap());
+}
+
+#[test]
+// server.py: def main()
+fn startup_io_errors_match_python() {
+    let mut oracle = Oracle::new(ORACLE);
+    let (mut rng, cases) = corpus(16);
+    let errors = [1, 2, 3, 4, 5, 9, 10, 13, 17, 20, 21, 22, 32];
+    for errno in errors
+        .into_iter()
+        .chain((0..cases).map(|_| 1 + rng.below(100)))
+    {
+        let expected = oracle.ask(&Array(vec![s("error"), num(80), Array(vec![num(errno)])]));
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let result = Program {
+            home: &oracle.home,
+            columns: Some("80"),
+            stdin: &mut io::empty(),
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+            stop: Some(Stop::default()),
+        }
+        .run::<Fixture>(&[], || Err(io::Error::from_raw_os_error(errno as i32)));
+        let code = finish(result, &mut stderr);
+        assert_eq!(
+            Array(vec![
+                num(code.into()),
+                s(String::from_utf8(stdout).unwrap()),
+                s(String::from_utf8(stderr).unwrap())
+            ]),
+            expected,
+            "errno {errno}"
+        );
+    }
+    let mut unwritable = io::Cursor::new(&mut [][..]);
+    assert_eq!(
+        finish(Err(io::Error::from_raw_os_error(32)), &mut unwritable),
+        1
+    );
 }
 
 #[derive(Clone)]
