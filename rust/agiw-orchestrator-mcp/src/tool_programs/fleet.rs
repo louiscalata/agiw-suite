@@ -1,6 +1,6 @@
 use crate::fleet_local_pilot::{self as pilot, Command, Output, PilotError};
 use crate::json::Value;
-use crate::process::{self, Outcome};
+use crate::process::{self, ChildGuard};
 use crate::python_str::{fsdecode, fsencode_with_message, universal_newlines, utf8_decode};
 use crate::windows_worker_receipt_check::path_error;
 use std::io;
@@ -76,34 +76,25 @@ pub fn run_pilot(spec: Command<'_>) -> Result<Output, PilotError> {
         code: "TIMEOUTEXPIRED",
         message: format!("Command timed out after {} seconds", spec.timeout_s),
     };
-    let Some(input) = spec.input else {
-        return match process::run_os(&argv, spec.cwd, &env, timeout) {
-            Outcome::Exited {
-                code,
-                stdout,
-                stderr,
-            } => Ok(Output {
-                code: code.unwrap_or(-1),
-                stdout,
-                stderr,
-            }),
-            Outcome::TimedOut => Err(timed_out()),
-            Outcome::NotStarted(kind) => Err(PilotError {
-                code: "OSERROR",
-                message: io::Error::from(kind).to_string(),
-            }),
-            Outcome::Undecodable => Err(PilotError {
-                code: "UNICODEDECODEERROR",
-                message: "invalid UTF-8".into(),
-            }),
-        };
-    };
     let mut command = std::process::Command::new(program);
     command.args(args).env_clear().envs(env);
     if let Some(dir) = spec.cwd {
         command.current_dir(dir);
     }
-    let output = super::communicate(&mut command, input, timeout).map_err(|e| {
+    let output = if let Some(input) = spec.input {
+        super::communicate(&mut command, input, timeout)
+    } else {
+        let deadline = std::time::Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(invalid)?;
+        command
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let paths = process::executable_list(&command, false);
+        agiw_posix_sys::subprocess::spawn(command, &paths, false)
+            .and_then(|child| super::collect_output(ChildGuard(child), None, deadline))
+    }
+    .map_err(|e| {
         if e.kind() == io::ErrorKind::TimedOut {
             timed_out()
         } else if e.raw_os_error().is_some() {

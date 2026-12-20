@@ -71,6 +71,7 @@ pub mod mem_guard_watchdog;
 pub mod model_control;
 pub mod nisi_release_pin;
 pub mod nisi_v02;
+pub mod once_common;
 pub mod online_code_repair;
 pub mod orchestrator;
 pub mod pair_status;

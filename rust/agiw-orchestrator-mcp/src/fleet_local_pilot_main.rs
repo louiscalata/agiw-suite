@@ -1,6 +1,4 @@
-use agiw_orchestrator_mcp::{
-    argparse::Parsed, checkout, fleet_local_pilot, free_pool_call::utc_now, tool_programs,
-};
+use agiw_orchestrator_mcp::{fleet_local_pilot, free_pool_call::utc_now, tool_programs};
 use std::process::ExitCode;
 
 // fleet_local_pilot.py: def main()
@@ -9,7 +7,10 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let columns = std::env::var("COLUMNS").ok();
-    let checkout = checkout::checkout_root(std::env::current_exe());
+    let checkout = match tool_programs::checkout_root() {
+        Ok(root) => root,
+        Err(exit) => return exit,
+    };
     let root = checkout.join("preview-pilot");
     let env = tool_programs::pilot_env();
     let mut pilot = fleet_local_pilot::Pilot {
@@ -23,17 +24,10 @@ fn main() -> ExitCode {
         time_ns: &|| utc_now().as_nanos(),
         node_versions: Default::default(),
     };
-    match fleet_local_pilot::main(
+    tool_programs::finish_pilot(fleet_local_pilot::main(
         &mut pilot,
         &argv,
         "fleet_local_pilot.py",
         columns.as_deref(),
-    ) {
-        Parsed::Exit {
-            code,
-            stdout,
-            stderr,
-        } => tool_programs::finish(code, &stdout, &stderr),
-        Parsed::Namespace(_) => ExitCode::FAILURE,
-    }
+    ))
 }
