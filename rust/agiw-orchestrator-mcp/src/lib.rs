@@ -108,6 +108,7 @@ pub mod telemetry_router_observation;
 pub mod telemetry_router_owners;
 pub mod telemetry_router_projection;
 pub mod telemetry_router_rows;
+pub mod telemetry_router_run_counts;
 pub mod telemetry_windows_evidence;
 pub mod telemetry_windows_headless;
 pub mod telemetry_windows_jobs;
