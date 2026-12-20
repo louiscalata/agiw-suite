@@ -150,6 +150,11 @@ fn python_port(ready: std::process::ChildStderr, mut log: std::fs::File) -> u16 
 
 // agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
 fn start(python: bool, home: &Path) -> Server<'_> {
+    start_with_temp(python, home, home)
+}
+
+// agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
+fn start_with_temp<'a>(python: bool, home: &'a Path, tmpdir: &Path) -> Server<'a> {
     let scratch = home.join(if python { "python" } else { "rust" });
     std::fs::create_dir(&scratch).expect("server directory");
     let token_file = scratch.join("token");
@@ -174,6 +179,9 @@ fn start(python: bool, home: &Path) -> Server<'_> {
             } else {
                 log.try_clone().expect("stderr").into()
             });
+        if tmpdir != home {
+            command.env("TMPDIR", tmpdir).env("TEMP", home);
+        }
         let mut child = ChildGuard(command.spawn().expect("spawn server"));
         let bound =
             python.then(|| python_port(child.0.stderr.take().expect("Python startup pipe"), log));
@@ -285,6 +293,37 @@ fn post(body: &[u8], headers: &str) -> Vec<u8> {
     .into_bytes();
     raw.extend_from_slice(body);
     raw
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def do_POST(self)
+fn unwritable_tmpdir_http_status_then_healthz() {
+    python_version::require_python();
+    let home = &FixtureDir::new("agiw-http-temp-").0;
+    let blocked = home.join("blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    std::os::unix::fs::symlink(python_version::python(), home.join("python3")).unwrap();
+    let request = post(
+        br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{"include_github":false}}}"#,
+        &format!("Authorization: Bearer {TOKEN}\r\n"),
+    );
+    let replies = [true, false].map(|python| {
+        let server = start_with_temp(python, home, &blocked);
+        let dir = home.join(if python { "python" } else { "rust" });
+        std::fs::write(
+            dir.join("absent-caller"),
+            r#"print('{"budget":{"developer_billed":7}}')"#,
+        )
+        .unwrap();
+        let (status, _, body) = exchange(&server, &request);
+        assert_eq!(status, 200);
+        assert_eq!(exchange(&server, b"GET /healthz HTTP/1.1\r\n\r\n").0, 200);
+        body
+    });
+    assert_eq!(replies[0], replies[1]);
+    assert!(replies[1].contains(r#""developer_billed":7"#));
+    assert!(replies[1].contains(r#""isError":false"#));
 }
 
 #[test]

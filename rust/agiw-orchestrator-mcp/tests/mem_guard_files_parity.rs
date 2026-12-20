@@ -216,7 +216,7 @@ fn read_clock() -> f64 {
 // mem_guard_common.py: def _read_small_json(path, limit, uid, *, dir_fd=None, inode=None)
 fn private_files_and_journal_match_python() {
     python_version::require_python();
-    let scratch = agiw_orchestrator_mcp::urandom::mkdtemp("agiw-mg-files-");
+    let scratch = agiw_orchestrator_mcp::urandom::mkdtemp("agiw-mg-files-").expect("mkdtemp");
     let object = r#"{"b":1,"a":[true,null,"x"]}"#;
     let cases: Vec<(&str, &str, &str, String)> = vec![
         ("dir", "none", "a/b/t", "null".into()),

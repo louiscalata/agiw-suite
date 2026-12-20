@@ -5,7 +5,7 @@ use std::sync::{Arc, Barrier, Mutex};
 #[test]
 // auto_unload.py: def _ensure_owner(self, reseed=True)
 fn concurrent_takeover_has_one_owner_and_callback() {
-    let home = Temp(urandom::mkdtemp("auto-owners-"));
+    let home = Temp(urandom::mkdtemp("auto-owners-").expect("mkdtemp"));
     if std::env::var_os("AGIW_TEST_TAKEOVER").is_none() {
         let root = home.0.to_str().unwrap().to_owned();
         let result = process::run(

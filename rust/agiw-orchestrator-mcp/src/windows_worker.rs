@@ -483,7 +483,7 @@ impl Worker {
                     let mut run =
                         |request: fleet_jev_task::Invocation<'_>| self.services.jev(request);
                     let mut analyzers = analysis.analyzers(&mut run);
-                    let mut analyze = |s: &PyStr| Ok(analyzers.post(s));
+                    let mut analyze = |s: &PyStr| analyzers.post(s);
                     let record = patch::analyze(Some(&mut analyze), &input, "post", "verdict");
                     pilot::apply_preview_post_verdict(&record, result)
                 }

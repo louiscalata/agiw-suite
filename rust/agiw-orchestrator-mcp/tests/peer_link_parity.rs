@@ -38,7 +38,7 @@ struct Temp(PathBuf);
 impl Temp {
     // peer_link.py: def default_state_dir()
     fn new() -> Self {
-        Self(urandom::mkdtemp("peer-link-"))
+        Self(urandom::mkdtemp("peer-link-").expect("mkdtemp"))
     }
 }
 impl Drop for Temp {

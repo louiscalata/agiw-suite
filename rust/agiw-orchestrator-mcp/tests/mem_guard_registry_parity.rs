@@ -254,7 +254,7 @@ fn python(home: &Path) -> Command {
 // mem_guard.py: def tree(self)
 fn spawn_tree() -> Rc<Tree> {
     python_version::require_python();
-    let home = Home(mkdtemp("agiw-registry-parity-"));
+    let home = Home(mkdtemp("agiw-registry-parity-").expect("mkdtemp"));
     let guard_process = sleep(&home.0);
     let guard = guard_process.0.id();
     assert_ne!(guard, 0, "guard never became sleep");

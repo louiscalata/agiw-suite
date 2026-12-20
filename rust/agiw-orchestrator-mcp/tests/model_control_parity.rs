@@ -16,7 +16,7 @@ struct Temp(PathBuf);
 impl Temp {
     // model_control.py: def _find_lms()
     fn new() -> Self {
-        Self(mkdtemp("model-control-"))
+        Self(mkdtemp("model-control-").expect("mkdtemp"))
     }
 }
 

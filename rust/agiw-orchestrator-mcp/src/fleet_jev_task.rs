@@ -225,23 +225,34 @@ pub fn make_analyzers<'a>(
 
 impl Analyzers<'_> {
     // fleet_jev_task.py: def pre(text)
-    pub fn pre(&mut self, value: &(impl json::text::Text + ?Sized)) -> Value {
+    pub fn pre(&mut self, value: &(impl json::text::Text + ?Sized)) -> Result<Value, &'static str> {
         let id = urandom::token_hex(6);
         self.pre_id = Some(id.clone());
         self.invoke("pre", value, &id)
     }
 
     // fleet_jev_task.py: def post(text)
-    pub fn post(&mut self, value: &(impl json::text::Text + ?Sized)) -> Value {
+    pub fn post(
+        &mut self,
+        value: &(impl json::text::Text + ?Sized),
+    ) -> Result<Value, &'static str> {
         self.invoke("post", value, &urandom::token_hex(6))
     }
 
     // fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None), PEP 383 surrogateescape
-    fn invoke(&mut self, phase: &str, value: &(impl json::text::Text + ?Sized), id: &str) -> Value {
+    fn invoke(
+        &mut self,
+        phase: &str,
+        value: &(impl json::text::Text + ?Sized),
+        id: &str,
+    ) -> Result<Value, &'static str> {
         let Some(bin) = &self.bin else {
-            return unavailable(UNAVAILABLE, "no_analyzer");
+            return Ok(unavailable(UNAVAILABLE, "no_analyzer"));
         };
-        let tmp = Workdir(urandom::mkdtemp("agiw-jev-"));
+        let tmp = Workdir(
+            urandom::mkdtemp("agiw-jev-")
+                .map_err(|error| crate::fleet::io_error_code(error.kind()).unwrap_or("OSERROR"))?,
+        );
         let bytes = fsencode_with_message(value)
             .unwrap_or_else(|(_, message)| panic!("UnicodeEncodeError: {message}"));
         let path = write_text(&tmp.0, bytes.as_encoded_bytes());
@@ -272,7 +283,7 @@ impl Analyzers<'_> {
             cwd: &tmp.0,
             timeout: self.seconds,
         };
-        match (self.run)(request) {
+        Ok(match (self.run)(request) {
             Outcome::TimedOut => unavailable("JEV_TIMEOUT", phase),
             Outcome::NotStarted(_) => unavailable(UNAVAILABLE, phase),
             Outcome::Undecodable => unavailable(INVALID, phase),
@@ -281,7 +292,7 @@ impl Analyzers<'_> {
                 stdout,
                 stderr,
             } => interpret(phase, code.unwrap_or(-1), &stdout, &stderr, &path),
-        }
+        })
     }
 }
 

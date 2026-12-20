@@ -29,7 +29,7 @@ pub fn compare(
     input: &[u8],
 ) {
     crate::python_version::require_python();
-    let home = Temp(mkdtemp("agiw-detached-"));
+    let home = Temp(mkdtemp("agiw-detached-").expect("mkdtemp"));
     let exe = match location {
         Location::Original => PathBuf::from(binary),
         Location::Detached => {

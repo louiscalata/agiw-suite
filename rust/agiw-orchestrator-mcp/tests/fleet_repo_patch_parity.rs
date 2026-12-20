@@ -587,7 +587,7 @@ fn choice(content: impl Into<PyStr>, finish: &str) -> V {
 // fleet_repo_patch.py: def execute_job(payload, *, model_endpoint, model, **kwargs)
 fn stored_reports_and_callbacks() {
     let (mut seed, count) = l18::fuzz();
-    let temp = l18::Temp(mkdtemp("patch-jobs-"));
+    let temp = l18::Temp(mkdtemp("patch-jobs-").expect("mkdtemp"));
     let tmp = temp.0.join("checkouts");
     let store = temp.0.join("reports");
     let mut cases = vec![];
@@ -804,9 +804,42 @@ fn stored_reports_and_callbacks() {
 }
 
 #[test]
+// fleet_repo_patch.py: def run(spec, patcher, *, allow_local_source=False, tmp_root=None, jev_pre=None, jev_post=None)
+fn unwritable_checkout_root_raises_before_git() {
+    let tmp = l18::Temp(mkdtemp("patch-root-").expect("mkdtemp"));
+    fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o500)).unwrap();
+    let payload = spec("test");
+    let mut execution = patch::Execution {
+        git: &mut |_| panic!("git should not run"),
+        tmp_root: &tmp.0,
+        allow_local_source: false,
+        jev_pre: None,
+        jev_post: None,
+    };
+    let error = patch::run(
+        &payload,
+        &mut |_, _| panic!("patcher should not run"),
+        &mut execution,
+    )
+    .unwrap_err();
+    let case = V::Array(vec![
+        V::string("temp_error"),
+        payload,
+        V::string(fsdecode(tmp.0.as_os_str())),
+    ]);
+    compare(
+        &[case],
+        vec![vec![
+            V::string(error.code),
+            V::string(error.message.rsplit_once('/').unwrap().0),
+        ]],
+    );
+}
+
+#[test]
 // fleet_repo_patch.py: def _is_git_repo(path)
 fn local_source() {
-    let temp = l18::Temp(mkdtemp("patch-repo-"));
+    let temp = l18::Temp(mkdtemp("patch-repo-").expect("mkdtemp"));
     let root = temp.0.canonicalize().expect("local root");
     let dir = root.join("fixture");
     let git = dir.join(".git");
@@ -839,7 +872,7 @@ fn byte_list(bytes: &[u8]) -> V {
 // fleet_repo_patch.py: def run(spec, patcher, *, allow_local_source=False, tmp_root=None, jev_pre=None, jev_post=None)
 fn raw_files_and_patcher_failures() {
     let (mut seed, count) = l18::fuzz();
-    let temp = l18::Temp(mkdtemp("patch-files-"));
+    let temp = l18::Temp(mkdtemp("patch-files-").expect("mkdtemp"));
     let mut payload = spec("append x");
     payload.set("jev_analysis", V::Bool(false));
     let mut cases = vec![];
@@ -1072,7 +1105,7 @@ fn byte_checkout(
 // fleet_repo_patch.py: def run(spec, patcher, *, allow_local_source=False, tmp_root=None, jev_pre=None, jev_post=None)
 fn surrogateescape_analysis_chat_and_receipt() {
     let (mut seed, count) = l18::fuzz();
-    let temp = l18::Temp(mkdtemp("patch-text-"));
+    let temp = l18::Temp(mkdtemp("patch-text-").expect("mkdtemp"));
     let mut payload = spec("update a");
     payload.set("jev_analysis", V::Bool(true));
     let fixed = [
@@ -1122,7 +1155,7 @@ fn surrogateescape_analysis_chat_and_receipt() {
 #[test]
 // fleet_repo_patch.py: def _chat_reply(opener, endpoint, prompt, timeout, last)
 fn echoed_surrogateescape_edits() {
-    let temp = l18::Temp(mkdtemp("patch-echo-"));
+    let temp = l18::Temp(mkdtemp("patch-echo-").expect("mkdtemp"));
     let mut payload = spec("edit lines");
     payload.set(
         "allowlist",
@@ -1157,7 +1190,7 @@ fn echoed_surrogateescape_edits() {
 // fleet_repo_patch.py: def _apply(workdir, allowlist, out)
 fn chat_applies_in_item_order() {
     let (mut seed, count) = l18::fuzz();
-    let temp = l18::Temp(mkdtemp("patch-order-"));
+    let temp = l18::Temp(mkdtemp("patch-order-").expect("mkdtemp"));
     let mut payload = spec("edit files");
     payload.set(
         "allowlist",

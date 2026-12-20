@@ -174,9 +174,17 @@ def local(directory):
     with patch.object(p, "_is_git_repo", side_effect=lambda path: (path / ".git/HEAD").is_file()):
         return [capture(p._normalize_repo, directory, True), capture(p._normalize_repo, directory, False)]
 
+def temp_error(payload, directory):
+    with patch.object(p, "_clone", side_effect=AssertionError):
+        try:
+            p.run(payload, None, tmp_root=directory)
+        except OSError as exc:
+            return [type(exc).__name__.upper(), str(exc).rsplit("/", 1)[0]]
+
 for raw in sys.stdin:
     name, *args = json.loads(raw)
     operations = {"replace": replacement, "chained": chained, "raw": raw_files, "local": local,
+                  "temp_error": temp_error,
                   "misdirected": lambda edits: [p._misdirected(edits, ["a"])],
                   "editing": editing, "planning": planning, "workflow": workflow}
     print(json.dumps(operations[name](*args)))

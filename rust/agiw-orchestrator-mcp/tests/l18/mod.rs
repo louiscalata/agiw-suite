@@ -44,7 +44,7 @@ pub fn oracle(source: &str, cases: &[Value]) -> Vec<Value> {
         .join("../..")
         .canonicalize()
         .expect("repository");
-    let tmp = Temp(urandom::mkdtemp("agiw-oracle-"));
+    let tmp = Temp(urandom::mkdtemp("agiw-oracle-").expect("mkdtemp"));
     let dir = &tmp.0;
     let input = dir.join("cases");
     let output = dir.join("out");

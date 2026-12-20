@@ -14,7 +14,7 @@ impl Drop for Home {
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
 pub fn compare(oracle: &str, cases: &[(Value, Value)]) {
-    let home = Home(mkdtemp("agiw-oracle-"));
+    let home = Home(mkdtemp("agiw-oracle-").expect("mkdtemp"));
     let output = runner::run(oracle, &home.0, cases.iter().map(|(case, _)| case));
     let mut lines = output.split_inclusive('\n');
     for (index, (case, answer)) in cases.iter().enumerate() {

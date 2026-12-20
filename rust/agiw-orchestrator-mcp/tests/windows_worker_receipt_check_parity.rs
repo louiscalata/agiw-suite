@@ -285,7 +285,7 @@ fn strict_decoder() {
 #[test]
 // windows_worker_receipt_check.py: def read_regular(path, limit)
 fn bounded_reads_and_cli() {
-    let temp = l18::Temp(urandom::mkdtemp("worker-check-"));
+    let temp = l18::Temp(urandom::mkdtemp("worker-check-").expect("mkdtemp"));
     let dir = temp.0.canonicalize().expect("temp");
     let path = |s: &str| dir.join(s).to_str().unwrap().to_owned();
     let json = |v: &J| json::dumps(v, json::DUMPS_COMPACT);

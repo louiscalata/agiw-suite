@@ -25,7 +25,7 @@ fn repository_root() -> PathBuf {
 
 // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
 fn scratch(name: &str) -> PathBuf {
-    agiw_orchestrator_mcp::urandom::mkdtemp(&format!("agiw-stdio-{name}-"))
+    agiw_orchestrator_mcp::urandom::mkdtemp(&format!("agiw-stdio-{name}-")).expect("mkdtemp")
 }
 
 // agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
@@ -75,7 +75,12 @@ fn fuzz_copy_refuses_escape_and_existing_files() {
 }
 
 // agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
-fn run(mut command: Command, root: &Path, input: &str) -> Vec<String> {
+fn run(command: Command, root: &Path, input: &str) -> Vec<String> {
+    run_with_temp(command, root, input, root)
+}
+
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
+fn run_with_temp(mut command: Command, root: &Path, input: &str, tmpdir: &Path) -> Vec<String> {
     if !command.get_args().any(|arg| arg == "--free-pool-call") {
         command.arg("--free-pool-call").arg(root.join("absent.py"));
     }
@@ -93,7 +98,10 @@ fn run(mut command: Command, root: &Path, input: &str) -> Vec<String> {
         .env_clear()
         .env("PATH", oracle_batch::python().parent().unwrap())
         .env("HOME", root)
-        .env("TMPDIR", root);
+        .env("TMPDIR", tmpdir);
+    if tmpdir != root {
+        command.env("TEMP", root);
+    }
     oracle_batch::run(&mut command, input)
         .lines()
         .map(str::to_string)
@@ -363,6 +371,29 @@ if mode == "stdout":
     sys.stdout.flush()
 print(json.dumps(answer))
 "#;
+
+#[test]
+// agiw/orchestrator_mcp.py: def run_stdio(orchestrator, input_stream, output_stream)
+fn unwritable_tmpdir_stdio_status_then_ping() {
+    python_version::require_python();
+    let root = &FixtureDir::new("agiw-stdio-temp-").0;
+    let blocked = root.join("blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let script = root.join("free_pool_call.py");
+    std::fs::write(&script, FAKE_FREE_POOL).unwrap();
+    let input = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{"include_github":false}}}
+{"jsonrpc":"2.0","id":2,"method":"ping"}
+"#;
+    let replies = [python_server(), rust_server()].map(|mut server| {
+        server.arg("--free-pool-call").arg(&script);
+        run_with_temp(server, root, input, &blocked)
+    });
+    assert_eq!(replies[0], replies[1]);
+    assert_eq!(replies[1].len(), 2);
+    assert!(replies[1][0].contains(r#""developer_billed":7"#));
+    assert!(replies[1][0].contains(r#""isError":false"#));
+}
 
 #[test]
 // agiw/orchestrator_mcp.py: def plan(self, arguments)

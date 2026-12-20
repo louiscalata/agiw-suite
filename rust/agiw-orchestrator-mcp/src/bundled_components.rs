@@ -206,8 +206,8 @@ impl BundledComponents {
                 "Install Node.js 22 or newer for Apple silicon, then run this check again.",
             ));
         }
-        let scratch = Scratch(urandom::mkdtemp("agiw-nisi-check-"));
-        let home = scratch.0.to_str().expect("scratch path");
+        let scratch = Scratch(urandom::mkdtemp("agiw-nisi-check-").ok()?);
+        let home = scratch.0.to_str()?;
         let env = [
             ("PATH".into(), "/usr/bin:/bin".into()),
             ("HOME".into(), home.into()),

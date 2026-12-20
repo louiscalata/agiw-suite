@@ -36,7 +36,7 @@ impl Suite {
     // pair_status.py: def read_pair_files(root=None)
     fn new() -> Self {
         Self {
-            home: urandom::mkdtemp("pair-status-"),
+            home: urandom::mkdtemp("pair-status-").expect("mkdtemp"),
             requests: String::new(),
             expected: Vec::new(),
         }

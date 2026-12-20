@@ -25,7 +25,7 @@ struct Temp(PathBuf);
 impl Temp {
     // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
     fn new() -> Self {
-        Self(mkdtemp("agiw-server-"))
+        Self(mkdtemp("agiw-server-").expect("mkdtemp"))
     }
 }
 

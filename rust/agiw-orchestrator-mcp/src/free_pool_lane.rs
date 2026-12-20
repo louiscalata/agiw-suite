@@ -129,16 +129,16 @@ pub fn host_environment() -> Vec<(OsString, OsString)> {
 }
 
 // agiw-suite, agiw/free_pool_lane.py: def _write_prompt(workdir, text)
-pub fn write_prompt(workdir: &Path, text: &str) -> PathBuf {
+pub fn write_prompt(workdir: &Path, text: &str) -> std::io::Result<PathBuf> {
     let path = workdir.join("prompt.txt");
     let mut handle = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&path)
-        .expect("create prompt.txt");
-    handle.write_all(text.as_bytes()).expect("write prompt.txt");
-    path
+        .open(&path)?;
+    handle.write_all(text.as_bytes())?;
+    agiw_posix_sys::peer_feed::finish_write(handle)?;
+    Ok(path)
 }
 
 #[cfg(target_os = "linux")]

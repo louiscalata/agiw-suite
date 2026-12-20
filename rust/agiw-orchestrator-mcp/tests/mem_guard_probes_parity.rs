@@ -324,7 +324,8 @@ impl Frame {
 #[test]
 // mem_guard_probes.py: def read(self, gpu_alloc_bytes=None)
 fn injected_probes_match_python_values_and_calls() {
-    let scratch = Scratch(agiw_orchestrator_mcp::urandom::mkdtemp("agiw-probes-"));
+    let scratch =
+        Scratch(agiw_orchestrator_mcp::urandom::mkdtemp("agiw-probes-").expect("mkdtemp"));
     let path = scratch.0.join("level.json");
     let uid = agiw_posix_sys::getuid();
     let level = LevelFile::new(path.clone(), 3.0, || 1000.0, uid);

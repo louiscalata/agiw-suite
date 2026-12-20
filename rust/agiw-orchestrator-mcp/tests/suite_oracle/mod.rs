@@ -39,7 +39,7 @@ impl Oracle {
     // CPython 3.13, Lib/subprocess.py: def __init__(self, args, ...)
     pub fn new(fragment: &str) -> Self {
         python_version::require_python();
-        let cleanup = Cleanup(mkdtemp("agiw-suite-"));
+        let cleanup = Cleanup(mkdtemp("agiw-suite-").expect("mkdtemp"));
         let home = cleanup.0.clone();
         let pipe = oracle_io::Oracle::new(
             Command::new(oracle_io::python())

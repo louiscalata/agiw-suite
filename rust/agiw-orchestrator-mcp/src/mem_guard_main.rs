@@ -227,7 +227,7 @@ mod tests {
 
     // mem_guard.py: def main(argv=None, ctx=None)
     fn compare(name: &str, oracle: &str) {
-        let root = Home(mkdtemp("mem-guard-"));
+        let root = Home(mkdtemp("mem-guard-").expect("mkdtemp"));
         let env = [
             ("PATH".into(), std::env::var("PATH").expect("PATH")),
             ("TMPDIR".into(), root.0.to_str().expect("temp").into()),
@@ -340,7 +340,7 @@ assert g.OsascriptNotifier(runner)("title", "body")
             assert!(agiw_posix_sys::interrupted());
             return;
         }
-        let root = Home(mkdtemp("mem-guard-"));
+        let root = Home(mkdtemp("mem-guard-").expect("mkdtemp"));
         let driver = r#"
 import os, pathlib, signal, subprocess, sys, time
 assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3,13,18)

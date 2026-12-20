@@ -542,8 +542,11 @@ impl Orchestrator {
         let Some(script) = lane::resolve_free_pool_call(self.config.free_pool_call.as_ref()) else {
             return error("FREE_POOL_UNAVAILABLE");
         };
-        let workdir = urandom::mkdtemp("agiw-orchestrator-");
-        let prompt_path = lane::write_prompt(&workdir, "status");
+        let workdir = urandom::mkdtemp("agiw-orchestrator-").map_err(io_refused)?;
+        let Ok(prompt_path) = lane::write_prompt(&workdir, "status") else {
+            lane::cleanup(&workdir)?;
+            return error("BUDGET_UNAVAILABLE");
+        };
         let mut command = vec![
             PYTHON.into(),
             script.into_os_string(),
@@ -811,8 +814,8 @@ acceptance (at most 5), risks (at most 3), lane_hint \
 Do not execute anything. Request:\n"
                 .to_string()
                 + &request;
-        let workdir = urandom::mkdtemp("agiw-orchestrator-");
-        let prompt_path = lane::write_prompt(&workdir, &prompt);
+        let workdir = urandom::mkdtemp("agiw-orchestrator-").map_err(io_refused)?;
+        let prompt_path = lane::write_prompt(&workdir, &prompt).map_err(io_refused)?;
         let mut command = vec![
             PYTHON.into(),
             script.into_os_string(),
@@ -1156,7 +1159,7 @@ mod tests {
 
     // agiw-suite, agiw/orchestrator_mcp.py: def __init__(self, config: Config)
     fn orchestrator() -> (Orchestrator, PathBuf) {
-        let root = urandom::mkdtemp("agiw-orchestrator-test-");
+        let root = urandom::mkdtemp("agiw-orchestrator-test-").expect("mkdtemp");
         let config = Config {
             root: root.clone(),
             free_pool_call: Some("/nonexistent/free_pool_call.py".into()),

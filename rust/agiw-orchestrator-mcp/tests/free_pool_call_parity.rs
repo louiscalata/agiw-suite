@@ -638,7 +638,7 @@ fn post_validates_headers_before_send() {
 #[test]
 // free_pool_call.py: def main(argv=None)
 fn command_and_receipts() {
-    let tmp = Temp(urandom::mkdtemp("pool-cli-"));
+    let tmp = Temp(urandom::mkdtemp("pool-cli-").expect("mkdtemp"));
     let args: &[&[&str]] = &[
         &["--help"],
         &["--budget-only"],
@@ -898,7 +898,7 @@ fn state(c: &Json) -> Json {
 #[test]
 // free_pool_call.py: def usage_today(cfg, machine, day=None)
 fn ledgers_and_configuration() {
-    let tmp = Temp(urandom::mkdtemp("pool-files-"));
+    let tmp = Temp(urandom::mkdtemp("pool-files-").expect("mkdtemp"));
     let mut cases = Vec::new();
     for (ix, routing) in [
         CONFIG,
@@ -951,7 +951,7 @@ fn ledgers_and_configuration() {
 #[test]
 // free_pool_call.py: def usage_today(cfg, machine, day=None)
 fn nan_reservation_ids_cancel() {
-    let tmp = Temp(urandom::mkdtemp("pool-nan-"));
+    let tmp = Temp(urandom::mkdtemp("pool-nan-").expect("mkdtemp"));
     let cfg = parse(CONFIG);
     let dir = s(tmp.0.to_str().unwrap());
     let case = Json::object(vec![
@@ -978,7 +978,7 @@ fn nan_reservation_ids_cancel() {
 #[test]
 // free_pool_call.py: def usage_today(cfg, machine, day=None)
 fn ledger_errors_follow_row_order() {
-    let tmp = Temp(urandom::mkdtemp("pool-order-"));
+    let tmp = Temp(urandom::mkdtemp("pool-order-").expect("mkdtemp"));
     let cfg = parse(CONFIG);
     let list = r#"{"utc_day":"2024-01-01","reservation_id":[1],"response_id":{"x":1}}"#;
     let dict = r#"{"utc_day":"2024-01-01","response_id":{"x":1}}"#;
@@ -1035,7 +1035,7 @@ fn ledger_errors_follow_row_order() {
 #[test]
 // free_pool_call.py: def usage_today(cfg, machine, day=None)
 fn numeric_and_text_response_ids_are_distinct() {
-    let tmp = Temp(urandom::mkdtemp("pool-ids-"));
+    let tmp = Temp(urandom::mkdtemp("pool-ids-").expect("mkdtemp"));
     let cfg = parse(CONFIG);
     let dir = s(tmp.0.to_str().unwrap());
     let case = Json::object(vec![
@@ -1196,7 +1196,7 @@ fn direct(c: &Json) -> Json {
 #[test]
 // free_pool_call.py: def call(cfg, machine, req)
 fn injected_calls() {
-    let tmp = Temp(urandom::mkdtemp("pool-call-"));
+    let tmp = Temp(urandom::mkdtemp("pool-call-").expect("mkdtemp"));
     let mut cases = Vec::new();
     for (ix, status) in [
         200, 200, 200, 200, 200, 400, 400, 429, 503, 200, 402, 307, 404, -1, -2, -3, 200, 200, 400,
@@ -1273,7 +1273,7 @@ fn injected_file_metadata() {
 // free_pool_call.py: def _read_private_key_file(path)
 fn private_file_open_does_not_follow_symlinks() {
     use std::os::unix::fs::{symlink, PermissionsExt};
-    let tmp = Temp(urandom::mkdtemp("pool-nofollow-"));
+    let tmp = Temp(urandom::mkdtemp("pool-nofollow-").expect("mkdtemp"));
     let target = tmp.0.join("regular");
     fs::write(&target, "fixture").unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1335,7 +1335,7 @@ fn surrogate_text_and_dates() {
 #[test]
 // free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
 fn deep_http_error_before_credit_check() {
-    let tmp = Temp(urandom::mkdtemp("pool-deep-"));
+    let tmp = Temp(urandom::mkdtemp("pool-deep-").expect("mkdtemp"));
     let mut cases = Vec::new();
     for status in [402, 200] {
         for body in recursion::documents() {
@@ -1438,7 +1438,7 @@ fn surrogate_fields(c: &Json) -> Json {
 #[test]
 // free_pool_call.py: def normalize_group(cfg, name)
 fn surrogate_groups_tags_and_model_ids() {
-    let tmp = Temp(urandom::mkdtemp("pool-fields-"));
+    let tmp = Temp(urandom::mkdtemp("pool-fields-").expect("mkdtemp"));
     let (mut seed, count) = l18::fuzz();
     let mut cases = Vec::new();
     for i in 0..count + 2 {

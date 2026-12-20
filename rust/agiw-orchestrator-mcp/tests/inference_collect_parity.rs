@@ -23,7 +23,7 @@ impl Drop for Home {
 
 // inference_collect.py: def collect_map(host, *, fetch=None, rates=None, now=None, **kwargs)
 fn oracle(program: &str, input: &str) -> String {
-    let home = Home(mkdtemp("inference-collect-"));
+    let home = Home(mkdtemp("inference-collect-").expect("mkdtemp"));
     let script = format!("import sys\nassert sys.implementation.name == 'cpython' and sys.version_info[:3] == (3, 13, 18)\n{program}");
     oracle_batch::run(
         Command::new(oracle_batch::python())

@@ -39,7 +39,10 @@ fn is_git_repo(path: &Path) -> bool {
     if !path.is_dir() {
         return false;
     }
-    let tmp = Checkout(urandom::mkdtemp("repo-check-"));
+    let Ok(tmp) = urandom::mkdtemp("repo-check-") else {
+        return false;
+    };
+    let tmp = Checkout(tmp);
     let args = [
         "git".into(),
         "-C".into(),
@@ -2153,18 +2156,30 @@ pub fn run(
         ("jevPost", pending_analysis(enabled, "post")),
     ]);
     let mut diagnostics = Diagnostics::default();
-    let mut dirs = DirBuilder::new();
-    dirs.mode(0o700)
+    let temp_error = |error: io::Error, path: Option<&Path>| FleetError {
+        code: crate::fleet::io_error_code(error.kind()).unwrap_or("OSERROR"),
+        message: match error.raw_os_error() {
+            Some(_) => crate::mem_guard_common::os_error(
+                &error,
+                path.map(crate::mem_guard_common::filename),
+                None,
+            )
+            .text(),
+            None if error.kind() == io::ErrorKind::AlreadyExists => format!("[Errno 17] {error}"),
+            None => error.to_string(),
+        },
+    };
+    DirBuilder::new()
+        .mode(0o700)
         .recursive(true)
         .create(execution.tmp_root)
-        .expect("temporary root");
-    let tmp = execution
-        .tmp_root
-        .join(format!("tmp{}", urandom::token_hex(12)));
-    dirs.recursive(false)
-        .create(&tmp)
-        .expect("temporary checkout");
-    let tmp = Checkout(tmp.canonicalize().expect("temporary checkout"));
+        .map_err(|error| temp_error(error, Some(execution.tmp_root)))?;
+    let tmp = urandom::mkdtemp_in("tmp", execution.tmp_root)
+        .map_err(|(error, path)| temp_error(error, path.as_deref()))?;
+    let tmp = Checkout(
+        tmp.canonicalize()
+            .map_err(|error| temp_error(error, Some(&tmp)))?,
+    );
     Ok(run_checkout(
         &spec,
         patcher,
