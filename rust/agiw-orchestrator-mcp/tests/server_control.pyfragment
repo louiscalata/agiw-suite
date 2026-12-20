@@ -1,4 +1,4 @@
-import contextlib, fcntl, io, json, pathlib, sys
+import contextlib, fcntl, io, json, os, pathlib, sys
 sys.path.insert(0, sys.argv[1])
 import server as m
 
@@ -53,4 +53,9 @@ for line in sys.stdin:
             block = stack.enter_context(path.open("r+b"))
             fcntl.flock(block, fcntl.LOCK_EX | fcntl.LOCK_NB)
         guarded = capture(guard)
+        if locked:
+            with os.fdopen(os.dup(block.fileno()), "r+b"):
+                block.close()
+                events.append(["duplicate", m.telemetry._monitor_holds_router_owner(), busy()])
+            events.append(["last-close", m.telemetry._monitor_holds_router_owner(), busy()])
     print(json.dumps([first, guarded, events, m.telemetry._monitor_holds_router_owner(), out.getvalue(), err.getvalue()]))
