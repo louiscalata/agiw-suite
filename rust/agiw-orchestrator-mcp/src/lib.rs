@@ -8,6 +8,7 @@ pub mod activity;
 pub mod agiw_status;
 pub mod argparse;
 pub mod auto_unload;
+pub mod build_icons;
 pub mod bundle_nisi;
 pub mod bundled_components;
 pub mod check_wrapper_archive;
