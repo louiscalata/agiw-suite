@@ -75,6 +75,7 @@ pub mod nisi_release_pin;
 pub mod nisi_v02;
 pub mod online_code_repair;
 pub mod orchestrator;
+pub mod orchestrator_launch;
 pub mod pair_status;
 pub mod pc_tunnel;
 pub mod peer_feed;
