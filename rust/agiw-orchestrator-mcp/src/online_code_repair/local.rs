@@ -1,8 +1,6 @@
 use super::*;
 use crate::telemetry_inventory as inventory;
 use crate::telemetry_live::{self as live, system_run, TelemetryRoots};
-use std::io::Write;
-use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::MetadataExt;
 
 pub trait LocalRuntime: Send + Sync {
@@ -124,26 +122,7 @@ pub(super) fn bounded_command(
 
 // telemetry.py: def _bounded_http(endpoint=None)
 fn bounded_http(port: u16) -> Option<Value> {
-    const LIMIT: usize = 2 * 1024 * 1024;
-    let timeout = Duration::from_secs(1);
-    let deadline = Instant::now() + timeout;
-    let mut stream =
-        TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), timeout).ok()?;
-    stream
-        .set_write_timeout(Some(deadline.checked_duration_since(Instant::now())?))
-        .ok()?;
-    let authority = if port == 80 {
-        inventory::API_HOST.to_owned()
-    } else {
-        format!("{}:{port}", inventory::API_HOST)
-    };
-    write!(stream, "GET /api/v1/models HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nAccept: application/json\r\n\r\n").ok()?;
-    let response = crate::http_client::read_response(stream, LIMIT + 1, Some(deadline))?;
-    if response.status != 200 {
-        return None;
-    }
-    let value = telemetry_records::json_object(&response.body, LIMIT).ok()?;
-    (Instant::now() < deadline).then_some(value)
+    crate::telemetry_collect::bounded_http(port).ok()
 }
 
 // online_code_repair.py: def _runtime_sources()

@@ -145,6 +145,17 @@ pub fn route_components(
     models_by_id: &Value,
     judgment: (Option<f64>, Option<String>),
 ) -> Result<Vec<Value>, ProjectionError> {
+    route_components_with(context, pipeline, nisi_v02, models_by_id, || judgment)
+}
+
+// telemetry.py: def _route_components(pipeline, nisi_v02, models_by_id, now, inventory_complete=False, *, models_complete=True)
+pub(crate) fn route_components_with(
+    context: &RouteContext<'_>,
+    pipeline: &Value,
+    nisi_v02: &Value,
+    models_by_id: &Value,
+    judgment: impl FnOnce() -> (Option<f64>, Option<String>),
+) -> Result<Vec<Value>, ProjectionError> {
     let loaded = loaded_pair(models_by_id)?;
     let nisi = nisi_component(
         pipeline,
@@ -159,7 +170,7 @@ pub fn route_components(
     } else {
         ("unavailable", "No private Jev opt-in file")
     };
-    let (age, model) = judgment;
+    let (age, model) = judgment();
     let mut detail = description.to_owned();
     if let Some(seconds) = age {
         if !seconds.is_finite() {

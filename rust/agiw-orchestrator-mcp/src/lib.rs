@@ -100,6 +100,7 @@ pub mod suite_lanes_local;
 pub mod suite_monitor;
 pub mod telemetry;
 pub mod telemetry_canary;
+pub mod telemetry_collect;
 pub mod telemetry_inventory;
 pub mod telemetry_inventory_collect;
 pub mod telemetry_jev;
