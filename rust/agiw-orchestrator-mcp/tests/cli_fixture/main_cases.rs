@@ -111,6 +111,22 @@ fn peers_self_field() {
 }
 
 #[test]
+// agiw/cli.py: def cmd_peers(args, out)
+fn peers_nonobject_row() {
+    compare_main(|_| {
+        let mut doc = snapshot("peer", true, 0);
+        doc.set("peers", V::Array(vec![V::string("x")]));
+        let mut mixed = doc.clone();
+        mixed.set("peers", V::Array(vec![V::object(vec![]), V::Null]));
+        vec![
+            ("peers", "", doc.clone()),
+            ("peers --json", "", doc),
+            ("peers", "", mixed),
+        ]
+    });
+}
+
+#[test]
 // agiw/cli.py: def cmd_status(args, out)
 fn process_home_redaction() {
     compare_main(|home| {
@@ -159,7 +175,7 @@ fn compare_main(cases: impl FnOnce(&str) -> Vec<(&'static str, &'static str, V)>
         let V::Array(mut expected) = oracle.ask(&request) else {
             panic!("expected reply")
         };
-        let exception = matches!(expected[0], V::Array(_))
+        let exception = matches!(&expected[0], V::Array(e) if e[0] != V::string("AttributeError"))
             .then(|| std::mem::replace(&mut expected[0], V::Null));
         isolated::run(&oracle.home, &home, &request, exception.as_ref());
         let path = oracle.home.join("output.json");
@@ -233,12 +249,17 @@ fn run_main_fixture(case: V) {
         stderr: vec![],
         result: V::Null,
     };
-    let code = __main__::main(
+    trace.result = match __main__::main(
         &argv,
         &ctx,
         &mut trace.io,
         &mut trace.stdout,
         &mut trace.stderr,
-    );
-    trace.result = V::integer(code.into());
+    ) {
+        Ok(code) => V::integer(code.into()),
+        Err(e) => {
+            assert_eq!(e.code, "ATTRIBUTEERROR");
+            V::Array(vec![V::string("AttributeError"), V::string(e.message)])
+        }
+    };
 }

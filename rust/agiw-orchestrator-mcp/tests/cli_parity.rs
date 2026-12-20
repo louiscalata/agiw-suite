@@ -196,7 +196,7 @@ fn invoke(
         "bytes" => {
             let mut data = Vec::new();
             let mut err = Vec::new();
-            let code = __main__::main(argv, ctx, io, &mut data, &mut err);
+            let code = __main__::main(argv, ctx, io, &mut data, &mut err).unwrap();
             out.stderr = String::from_utf8(err).unwrap().into();
             V::Array(vec![
                 V::integer(code.into()),
@@ -214,12 +214,12 @@ fn invoke(
             };
             let mut other = Vec::new();
             let code = if mode == "writer" {
-                let code = __main__::main(argv, ctx, io, &mut writer, &mut other);
+                let code = __main__::main(argv, ctx, io, &mut writer, &mut other).unwrap();
                 out.stdout = writer.text.into();
                 out.stderr = String::from_utf8(other).unwrap().into();
                 code
             } else {
-                let code = __main__::main(argv, ctx, io, &mut other, &mut writer);
+                let code = __main__::main(argv, ctx, io, &mut other, &mut writer).unwrap();
                 out.stdout = String::from_utf8(other).unwrap().into();
                 out.stderr = writer.text.into();
                 code

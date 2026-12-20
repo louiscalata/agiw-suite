@@ -188,6 +188,7 @@ pub struct Output {
     pub code: i32,
     pub stdout: PyStr,
     pub stderr: PyStr,
+    pub exception: Option<CliError>,
 }
 
 pub trait Printer {
@@ -610,6 +611,20 @@ fn cell(row: &Value, key: &str) -> PyStr {
 }
 
 // agiw/cli.py: def cmd_peers(args, out)
+fn peer_record(row: &Value) -> Result<()> {
+    if !matches!(row, Value::Object(_)) {
+        return Err(CliError::raised(
+            "ATTRIBUTEERROR",
+            format!(
+                "'{}' object has no attribute 'get'",
+                crate::inference_stats::type_name(row)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+// agiw/cli.py: def cmd_peers(args, out)
 pub fn cmd_peers(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> Result<i32> {
     let doc = args.request(io, "/control/peers", None)?;
     if args.flag("json") {
@@ -618,12 +633,7 @@ pub fn cmd_peers(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> R
     }
     let empty = Value::Object(Vec::new());
     let me = doc.get("self").unwrap_or(&empty);
-    if !matches!(me, Value::Object(_)) {
-        panic!(
-            "AttributeError: '{}' object has no attribute 'get'",
-            crate::inference_stats::type_name(me)
-        );
-    }
+    peer_record(me)?;
     out.unicode_line(
         &(PyStr::from("this machine: ")
             + &string_value(me.get("name"))
@@ -635,6 +645,7 @@ pub fn cmd_peers(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> R
         .map(PyStr::from)
         .to_vec()];
     for row in items(&doc, "peers") {
+        peer_record(row)?;
         let note = if row.get("inviteWaiting").is_some_and(Value::truthy) {
             "invite waiting: run `agiw accept`"
         } else {
@@ -958,7 +969,14 @@ fn dispatch(
 pub fn main(argv: &[String], ctx: &Context<'_>, io: &mut impl Inputs) -> Output {
     let mut output = Output::default();
     let mut stderr = Vec::new();
-    let (code, message) = run(argv, ctx, io, &mut output, &mut stderr);
+    let (code, message) = match run(argv, ctx, io, &mut output, &mut stderr) {
+        Ok(result) => result,
+        Err(error) => {
+            output.code = error.exit;
+            output.exception = Some(error);
+            return output;
+        }
+    };
     output.code = code;
     output.stderr = match message {
         Some(error) => PyStr::from("agiw: ") + &error + "\n",
@@ -983,7 +1001,6 @@ fn uncaught(error: CliError) -> ! {
         "TYPEERROR" => "TypeError",
         "RUNTIMEERROR" => "RuntimeError",
         "KEYERROR" => "KeyError",
-        "ATTRIBUTEERROR" => "AttributeError",
         "JSONDECODEERROR" => "JSONDecodeError",
         "UNICODEERROR" => "UnicodeError",
         "UNICODEENCODEERROR" => "UnicodeEncodeError",
@@ -1002,12 +1019,12 @@ pub(crate) fn main_with_writers(
     io: &mut impl Inputs,
     mut out: impl Write,
     mut err: impl Write,
-) -> i32 {
-    let (code, message) = run(argv, ctx, io, &mut out, &mut err);
+) -> Result<i32> {
+    let (code, message) = run(argv, ctx, io, &mut out, &mut err)?;
     if let Some(error) = message {
         writeln!(err, "agiw: {}", fs_text(&error, None)).expect("stderr");
     }
-    code
+    Ok(code)
 }
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
@@ -1017,7 +1034,7 @@ fn run(
     io: &mut impl Inputs,
     out: &mut impl Printer,
     mut err: impl Write,
-) -> (i32, Option<PyStr>) {
+) -> Result<(i32, Option<PyStr>)> {
     let args = match build_parser().parse_args(argv, ctx.columns) {
         Parsed::Exit {
             code,
@@ -1034,13 +1051,14 @@ fn run(
             } else {
                 print_message(&mut err, &stderr);
             }
-            return (code.into(), None);
+            return Ok((code.into(), None));
         }
         Parsed::Namespace(values) => Args::new(values, ctx),
     };
     match dispatch(&args, ctx, out, io) {
-        Ok(code) => (code, None),
-        Err(e) if e.code == "KEYBOARDINTERRUPT" => (130, None),
+        Ok(code) => Ok((code, None)),
+        Err(e) if e.code == "KEYBOARDINTERRUPT" => Ok((130, None)),
+        Err(e) if e.code == "ATTRIBUTEERROR" => Err(e),
         Err(e) => {
             let (message, exit) = match e.code {
                 "CLIERROR" | "CONTROLUNREACHABLE" => (e.message, e.exit),
@@ -1050,7 +1068,7 @@ fn run(
                     None => uncaught(e),
                 },
             };
-            (exit, Some(redact_text(&message, None)))
+            Ok((exit, Some(redact_text(&message, None))))
         }
     }
 }
