@@ -518,6 +518,49 @@ fn headless_switch() {
     oracle.finish();
 }
 
+// online_code_repair.py: def _headless(self, action)
+fn check_headless_timing(property: impl Fn(&str) -> String) {
+    let root = Temp::new();
+    let mut oracle = Oracle::new(SOURCE, &root.0);
+    let huge = format!("1{}", "0".repeat(400));
+    for (action, raw) in [
+        ("off", huge.as_str()),
+        ("on", "true"),
+        ("on", "-0.0"),
+        ("on", "3600"),
+        ("on", "3600.1"),
+        ("on", "1e400"),
+        ("on", &format!("{:.0}", f64::MAX)),
+        ("on", &huge),
+        ("on", &format!("-{huge}")),
+        ("on", &format!("2{}", "0".repeat(308))),
+    ] {
+        let output = format!(r#"{{"state":"{action}",{}}}"#, property(raw));
+        private_file(
+            &root.0.join("switch"),
+            format!("#!/bin/sh\nprintf '%s\\n' '{output}'\n").as_bytes(),
+            0o700,
+        );
+        oracle.check(
+            arr(vec![s("headless"), s(action)]),
+            Ok(headless_result(&root.0, action)),
+        );
+    }
+    oracle.finish();
+}
+
+#[test]
+// online_code_repair.py: def _headless(self, action)
+fn headless_expiry_overflow() {
+    check_headless_timing(|raw| format!(r#""expiresAtUnix":{raw}"#));
+}
+
+#[test]
+// online_code_repair.py: def _headless(self, action)
+fn headless_elapsed_overflow() {
+    check_headless_timing(|raw| format!(r#""probe":{{"elapsedSeconds":{raw}}}"#));
+}
+
 type Trace = Arc<Mutex<Vec<Value>>>;
 
 struct Feed {

@@ -341,6 +341,17 @@ pub fn pc_llm_message(value: &Value) -> String {
     }
 }
 
+// online_code_repair.py: def _headless(self, action)
+fn headless_time(value: &Value) -> Result<Option<f64>> {
+    match value {
+        Value::Integer(digits) => crate::python_sum::integer_float(digits)
+            .map(Some)
+            .map_err(|error| Error::new(error.code, error.message)),
+        Value::Float(n) if n.is_finite() => Ok(Some(*n)),
+        _ => Ok(None),
+    }
+}
+
 impl OnlineCodeRepair {
     // online_code_repair.py: def _local_server_stopped()
     fn stopped(&self) -> Result<bool> {
@@ -593,17 +604,16 @@ impl OnlineCodeRepair {
                 return Ok(("ready", "PC headless off.".into()));
             }
             let mut message = String::from("PC headless on");
-            let now = wall_time();
-            if let Some(expires) = number(field(&value, "expiresAtUnix"))
-                .filter(|&t| t > now && t <= now + 13.0 * 3600.0)
+            if let Some(expires) = headless_time(field(&value, "expiresAtUnix"))?
+                .filter(|&t| wall_time() < t && t <= wall_time() + 13.0 * 3600.0)
             {
                 let seconds = expires as i64;
-                let local = crate::civil_time::from_unix_seconds(
-                    seconds + agiw_posix_sys::utc_offset(seconds).expect("local time"),
-                );
+                let offset =
+                    agiw_posix_sys::utc_offset(seconds).ok_or_else(io::Error::last_os_error)?;
+                let local = crate::civil_time::from_unix_seconds(seconds + offset);
                 message.push_str(&format!(" until {:02}:{:02}", local.hour, local.minute));
             }
-            if let Some(elapsed) = number(field(field(&value, "probe"), "elapsedSeconds"))
+            if let Some(elapsed) = headless_time(field(field(&value, "probe"), "elapsedSeconds"))?
                 .filter(|t| (0.0..=3600.0).contains(t))
             {
                 message.push_str(&format!(" (probe answered in {elapsed:.1} s)"));
