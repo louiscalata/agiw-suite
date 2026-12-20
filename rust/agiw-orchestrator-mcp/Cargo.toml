@@ -34,6 +34,14 @@ path = "src/bundle_nisi_main.rs"
 name = "worker-receipt-check"
 path = "src/windows_worker_receipt_check_main.rs"
 
+[[bin]]
+name = "eci-tuning"
+path = "src/eci_tuning_main.rs"
+
+[[bin]]
+name = "freeze-build-inputs"
+path = "src/freeze_build_inputs_main.rs"
+
 [dependencies]
 agiw-posix-sys = { path = "../agiw-posix-sys" }
 
