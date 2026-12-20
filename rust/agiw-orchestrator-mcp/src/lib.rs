@@ -56,6 +56,7 @@ pub mod mem_guard;
 pub mod mem_guard_cli;
 pub mod mem_guard_common;
 pub mod mem_guard_consumers;
+pub mod mem_guard_embed;
 pub mod mem_guard_events;
 pub mod mem_guard_hooks;
 pub mod mem_guard_notify;
