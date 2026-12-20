@@ -17,6 +17,20 @@ if mode == "command":
     sys.tracebacklimit = 0
     sys.exit(cli.main(sys.argv[3:]))
 
+if mode == "doctor":
+    from functools import partial
+    from agiw import doctor
+
+    doctor.probe_port = partial(doctor.probe_port, address="127.0.0.1")
+    print(".".join(map(str, sys.version_info[:3])), flush=True)
+    for line in sys.stdin:
+        signal.alarm(8)
+        lines = []
+        code = cli.main(json.loads(line), kind="mac", out=lines.append)
+        assert code == 0
+        print(json.dumps("\n".join(lines) + "\n"), flush=True)
+    sys.exit(0)
+
 prompt = mode in ("accept", "eof", "interrupt")
 if prompt:
     master, slave = os.openpty()
