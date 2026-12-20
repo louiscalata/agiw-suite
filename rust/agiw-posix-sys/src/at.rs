@@ -93,6 +93,16 @@ pub fn unlink_at(directory: &File, name: &OsStr) -> io::Result<()> {
     status(unsafe { unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) })
 }
 
+// shutil.py: def _rmtree_safe_fd(stack, onexc)
+pub fn rmdir_at(directory: &File, name: &OsStr) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    const AT_REMOVEDIR: i32 = 0x80;
+    #[cfg(target_os = "linux")]
+    const AT_REMOVEDIR: i32 = 0x200;
+    let name = component(name)?;
+    status(unsafe { unlinkat(directory.as_raw_fd(), name.as_ptr(), AT_REMOVEDIR) })
+}
+
 // peer_link.py: def start(self)
 fn create_socket(domain: i32, kind: i32) -> io::Result<i32> {
     #[cfg(target_os = "linux")]
@@ -172,6 +182,15 @@ fn next_entry(dir: &mut Stream) -> *const c_char {
 
 // peer_feed.py: def _peer_names(directory)
 pub fn entries(directory: &File, limit: usize) -> io::Result<Vec<OsString>> {
+    read_entries(directory, limit, |name, _| name)
+}
+
+// shutil.py: def _rmtree_safe_fd(stack, onexc)
+pub(crate) fn read_entries<T>(
+    directory: &File,
+    limit: usize,
+    map: impl Fn(OsString, u8) -> T,
+) -> io::Result<Vec<T>> {
     #[cfg(target_os = "macos")]
     const NAME_OFFSET: usize = 21;
     #[cfg(target_os = "linux")]
@@ -189,7 +208,8 @@ pub fn entries(directory: &File, limit: usize) -> io::Result<Vec<OsString>> {
         }
         let name = unsafe { CStr::from_ptr(entry.wrapping_add(NAME_OFFSET)) }.to_bytes();
         if name != b"." && name != b".." {
-            names.push(OsString::from_vec(name.to_vec()));
+            let kind = unsafe { *entry.wrapping_add(NAME_OFFSET - 1) } as u8;
+            names.push(map(OsString::from_vec(name.to_vec()), kind));
         }
     }
     Ok(names)

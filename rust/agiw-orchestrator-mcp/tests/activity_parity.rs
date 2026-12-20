@@ -100,7 +100,7 @@ struct Oracle {
 impl Oracle {
     // activity.py: def collect_activity(now=None, *, current_evidence=None)
     fn new() -> Self {
-        let home = Home(mkdtemp("agiw-activity-"));
+        let home = Home(mkdtemp("agiw-activity-").expect("mkdtemp"));
         let pipe = oracle_io::Oracle::new(
             Command::new(oracle_io::python())
                 .args([

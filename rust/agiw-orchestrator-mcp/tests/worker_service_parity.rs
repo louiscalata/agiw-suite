@@ -139,7 +139,7 @@ impl Case<'_> {
 // agiw/worker_service.py: def main(argv=None)
 fn worker_service_parity() {
     if std::env::var_os("AGIW_WORKER_PARITY_CHILD").is_none() {
-        let home = mkdtemp("agiw-worker-");
+        let home = mkdtemp("agiw-worker-").expect("mkdtemp");
         let path = home.join(".local/bin/node");
         fs::create_dir_all(path.parent().expect("tool dir")).expect("mkdir");
         fs::write(&path, []).expect("empty tool");

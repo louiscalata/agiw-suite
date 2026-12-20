@@ -32,7 +32,7 @@ fn isolated_resolver(vary_home: bool) -> bool {
         );
         return true;
     }
-    let tmp = l18::Temp(urandom::mkdtemp("resolver-"));
+    let tmp = l18::Temp(urandom::mkdtemp("resolver-").expect("mkdtemp"));
     let home = tmp.0.to_str().unwrap();
     symlink(l18::interpreter::python(), tmp.0.join("python3")).unwrap();
     fs::create_dir(tmp.0.join("bin")).unwrap();
@@ -127,7 +127,7 @@ fn expanduser_parity() {
         return;
     }
     let (mut seed, n) = l18::fuzz();
-    let tmp = l18::Temp(urandom::mkdtemp("resolver-"));
+    let tmp = l18::Temp(urandom::mkdtemp("resolver-").expect("mkdtemp"));
     let home = tmp.0.to_str().unwrap();
     let env = V::object(vec![("HOME", V::string(home))]);
     let paths = [
@@ -250,7 +250,7 @@ fn keyword_parity() {
 // fleet_jev_task.py: def _interpret(phase, code, stdout, stderr, text_path)
 fn analyzers() {
     let (mut seed, n) = l18::fuzz();
-    let tmp = l18::Temp(urandom::mkdtemp("analyzer-"));
+    let tmp = l18::Temp(urandom::mkdtemp("analyzer-").expect("mkdtemp"));
     let bin = tmp.0.join("fake.PY");
     fs::write(&bin, "").unwrap();
     let binary = bin.to_str().unwrap();
@@ -391,7 +391,10 @@ fn analyzers() {
             false,
             &mut run,
         );
-        let results = V::Array(vec![pair.pre("projected"), pair.post("review")]);
+        let results = V::Array(vec![
+            pair.pre("projected").unwrap(),
+            pair.post("review").unwrap(),
+        ]);
         expected.push(V::Array(vec![
             j::resolve_jev_task_bin(Some(&binary.into()), &env)
                 .unwrap()
@@ -439,7 +442,7 @@ fn analyzers() {
 #[test]
 // fleet_jev_task.py: def _sibling_verdict(text_path)
 fn sibling_invalid_utf8() {
-    let tmp = l18::Temp(urandom::mkdtemp("sibling-"));
+    let tmp = l18::Temp(urandom::mkdtemp("sibling-").expect("mkdtemp"));
     let mut cases = vec![];
     let mut actual = vec![];
     for (i, bytes) in [
@@ -470,7 +473,7 @@ fn sibling_invalid_utf8() {
 // fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None)
 fn analyzer_bytes() {
     use agiw_orchestrator_mcp::python_str::fsdecode;
-    let tmp = l18::Temp(urandom::mkdtemp("analyzer-codec-"));
+    let tmp = l18::Temp(urandom::mkdtemp("analyzer-codec-").expect("mkdtemp"));
     let bin = tmp.0.join("fixture.py");
     fs::write(&bin, include_str!("fleet_analyzer_output.pyfragment")).unwrap();
     let env = json::loads_with_message(
@@ -502,7 +505,7 @@ fn analyzer_bytes() {
         false,
         &mut run,
     );
-    let answer = adapter.pre("sample");
+    let answer = adapter.pre("sample").unwrap();
     let V::String(lone) = json::loads_with_message(r#""\ud800""#).unwrap() else {
         unreachable!()
     };
@@ -519,6 +522,7 @@ fn analyzer_bytes() {
                     &mut fail,
                 )
                 .pre(&lone)
+                .unwrap()
             })
             .join()
     });

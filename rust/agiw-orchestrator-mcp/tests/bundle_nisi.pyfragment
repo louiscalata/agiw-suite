@@ -4,6 +4,12 @@ sys.path.insert(0, sys.argv[1])
 import bundle_nisi as b
 
 def run(op, args):
+    if op == "deleted_cwd":
+        gone = Path.cwd() / "gone"
+        gone.mkdir()
+        os.chdir(gone)
+        gone.rmdir()
+        op = "main"
     if op == "main":
         os.environ["COLUMNS"] = args[0]
         sys.argv = ["bundle_nisi.py", *args[1:]]

@@ -11,6 +11,12 @@ check.time.time = lambda: 1000.0
 
 def result(case):
     op, *args = case
+    if op == "deleted_cwd":
+        gone = os.path.abspath("gone")
+        os.mkdir(gone)
+        os.chdir(gone)
+        os.rmdir(gone)
+        op = "read"
     if op == "claims":
         receipt, heartbeat, now, actual, expected = args
         return [check.valid_route(receipt.get("route"), "unit", receipt.get("program")),

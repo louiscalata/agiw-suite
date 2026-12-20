@@ -42,7 +42,7 @@ impl Home {
 #[test]
 // mem_guard.py: def _sources_failed(self)
 fn registration_source_errors_match_python() {
-    let home = Home(mkdtemp("mem-guard-sources-"));
+    let home = Home(mkdtemp("mem-guard-sources-").expect("mkdtemp"));
     let expected = home.python(
         r#"
 r = g.Registry(pid=42, uid=501)
@@ -77,8 +77,8 @@ for tree in (None, {42: (50, 501), 99: (50, 501)}):
 #[test]
 // mem_guard.py: def _cmd_register(ctx, args)
 fn live_register_matches_python_without_ps() {
-    let python = Home(mkdtemp("mem-guard-python-"));
-    let rust = Home(mkdtemp("mem-guard-rust-"));
+    let python = Home(mkdtemp("mem-guard-python-").expect("mkdtemp"));
+    let rust = Home(mkdtemp("mem-guard-rust-").expect("mkdtemp"));
     let child = start_job(&rust);
     let pid = child.0.id().to_string();
     let args = ["register", "--pid", &pid, "--label", "job", "--json"];
@@ -149,7 +149,7 @@ print(procs.path(pid) or "")
 #[test]
 // mem_guard.py: def resume_overdue(self)
 fn live_recovery_matches_python_after_pauser_exit() {
-    let home = Home(mkdtemp("mem-guard-recovery-"));
+    let home = Home(mkdtemp("mem-guard-recovery-").expect("mkdtemp"));
     let child = start_job(&home);
     let pid = i32::try_from(child.0.id()).expect("job pid");
     let paused = home.0.join(".local/state/agiw/mem-guard/paused.json");
@@ -262,11 +262,11 @@ with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as c
 #[test]
 // mem_guard.py: def _cmd_watch(ctx, interval, ticks)
 fn watch_shutdown_continues_owned_member() {
-    let home = Home(mkdtemp("mem-guard-watch-"));
+    let home = Home(mkdtemp("mem-guard-watch-").expect("mkdtemp"));
     let job = start_job(&home);
     let pid = i32::try_from(job.0.id()).expect("job pid");
     let run = |python| {
-        let home = Home(mkdtemp("mem-guard-watch-"));
+        let home = Home(mkdtemp("mem-guard-watch-").expect("mkdtemp"));
         let output = watch_signal(&home, Some(&job), python);
         assert!(
             matches!(output, Outcome::Exited { code: Some(0), .. }),
@@ -283,7 +283,7 @@ fn watch_shutdown_continues_owned_member() {
 #[test]
 // mem_guard.py: def _cmd_watch(ctx, interval, ticks)
 fn watch_preserves_inherited_ignore() {
-    let home = Home(mkdtemp("mem-guard-ignore-"));
+    let home = Home(mkdtemp("mem-guard-ignore-").expect("mkdtemp"));
     let expected = watch_signal(&home, None, true);
     assert_eq!(
         expected,

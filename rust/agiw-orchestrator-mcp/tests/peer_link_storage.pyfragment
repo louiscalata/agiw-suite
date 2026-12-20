@@ -77,6 +77,11 @@ def trust(root, style, name):
 def probe(root, op, *args):
     if op == "identity":
         return identity(root, *args)
+    if op == "private":
+        path = root / "record"
+        path.write_text("fixture", encoding="utf-8")
+        path.chmod(args[0])
+        return pl._read_private(path)
     if op == "control":
         return control(root, *args)
     if op == "trust":

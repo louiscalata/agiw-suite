@@ -49,7 +49,7 @@ mod tests {
     #[test]
     // bundle_nisi.py: def main() -> int
     fn nearest_checkout_wins() {
-        let outer = crate::urandom::mkdtemp("agiw-checkout-");
+        let outer = crate::urandom::mkdtemp("agiw-checkout-").expect("mkdtemp");
         let inner = outer.join("nested");
         let start = inner.join("target/release");
         fs::create_dir_all(start.join(MARKER)).unwrap();

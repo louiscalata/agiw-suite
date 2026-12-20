@@ -580,6 +580,17 @@ fn repo_payload() -> J {
     ])
 }
 
+// windows_worker.py: def _validate_repo_patch_job(self, job)
+fn bracketed_repo_job() -> J {
+    let mut job = sample_job();
+    job.set("program", J::string("repo-patch"));
+    job.set(
+        "payload",
+        J::object(vec![("repo", J::string("https://[github.com]/o/n"))]),
+    );
+    job
+}
+
 // windows_worker.py: def _validated_route(route, worker_id, program)
 fn jev_route() -> J {
     let program = J::string(worker::PROGRAMS[0]);
@@ -616,7 +627,7 @@ fn jev_route() -> J {
 #[test]
 // windows_worker.py: def run_job(self, job)
 fn execution() {
-    let temp = l18::Temp(urandom::mkdtemp("worker-job-"));
+    let temp = l18::Temp(urandom::mkdtemp("worker-job-").expect("mkdtemp"));
     let dir = temp.0.join("receipts");
     let analyzer = temp.0.join("fixture");
     fs::write(&analyzer, b"").unwrap();
@@ -730,6 +741,9 @@ fn execution() {
     );
     boundary.set("job", job);
     cases.push(boundary);
+    let mut bracketed = fixture(&dir);
+    bracketed.set("job", bracketed_repo_job());
+    cases.push(bracketed);
     let mut lookup = fixture(&dir);
     lookup.set("lookup_error", J::Bool(true));
     cases.push(lookup);
@@ -748,7 +762,7 @@ fn execution() {
 #[test]
 // windows_worker.py: def do_POST(self)
 fn requests() {
-    let temp = l18::Temp(urandom::mkdtemp("worker-http-"));
+    let temp = l18::Temp(urandom::mkdtemp("worker-http-").expect("mkdtemp"));
     let mut cases = vec![];
     let (mut seed, count) = l18::fuzz();
     for i in 0..count + 16 {
@@ -817,22 +831,24 @@ fn post_cases(dir: &Path, buffered: bool) -> [J; 2] {
 #[test]
 // windows_worker.py: def do_POST(self)
 fn buffered_post_and_reject() {
-    let temp = l18::Temp(urandom::mkdtemp("worker-request-"));
+    let temp = l18::Temp(urandom::mkdtemp("worker-request-").expect("mkdtemp"));
     compare(&post_cases(&temp.0, true));
 }
 
 #[test]
 // windows_worker.py: def do_POST(self)
 fn receipt_failure_closes_only_the_request() {
-    let temp = l18::Temp(urandom::mkdtemp("worker-failure-"));
+    let temp = l18::Temp(urandom::mkdtemp("worker-failure-").expect("mkdtemp"));
     let blocked = temp.0.join("not-a-directory");
     fs::write(&blocked, b"").unwrap();
     let (mut seed, count) = l18::fuzz();
     let mut cases = vec![];
-    for i in 0..=count {
+    for i in 0..=count + 1 {
         let mut case = fixture(&blocked);
         let mut job = sample_job();
-        if i != 0 {
+        if i == count + 1 {
+            job = bracketed_repo_job();
+        } else if i != 0 {
             let value = l18::next(&mut seed);
             job.set("job_id", J::string(format!("job-{value}")));
             job.set("program", J::string(worker::PROGRAMS[value as usize % 3]));
@@ -859,7 +875,7 @@ fn receipt_failure_closes_only_the_request() {
 #[test]
 // windows_worker.py: def _reject(self, code, payload)
 fn rejection_times_out_reads_and_writes() {
-    let temp = l18::Temp(urandom::mkdtemp("worker-timeout-"));
+    let temp = l18::Temp(urandom::mkdtemp("worker-timeout-").expect("mkdtemp"));
     let mut case = fixture(&temp.0);
     case.set("op", J::string("http"));
     let mut requests = vec![
@@ -883,7 +899,7 @@ fn rejection_times_out_reads_and_writes() {
 #[test]
 // windows_worker.py: def do_POST(self)
 fn slow_body_and_rejected_drain() {
-    let temp = l18::Temp(urandom::mkdtemp("worker-loopback-"));
+    let temp = l18::Temp(urandom::mkdtemp("worker-loopback-").expect("mkdtemp"));
     compare(&post_cases(&temp.0, false));
 }
 
@@ -904,7 +920,7 @@ fn receipt_default_preserves_checkout_bytes() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
-    let temp = l18::Temp(urandom::mkdtemp("worker-default-"));
+    let temp = l18::Temp(urandom::mkdtemp("worker-default-").expect("mkdtemp"));
     let (mut seed, count) = l18::fuzz();
     let mut cases = Vec::new();
     for i in 0..count + 3 {
@@ -957,7 +973,7 @@ fn receipt_default_preserves_checkout_bytes() {
 #[test]
 // windows_worker.py: def main(argv=None)
 fn command() {
-    let temp = l18::Temp(urandom::mkdtemp("worker-cli-"));
+    let temp = l18::Temp(urandom::mkdtemp("worker-cli-").expect("mkdtemp"));
     let mut regular = REQUIRED.to_vec();
     regular.extend(["--receipt-dir", temp.0.to_str().unwrap()]);
     let mut cases = vec![];

@@ -6,7 +6,7 @@ pub struct FixtureDir(pub PathBuf);
 impl FixtureDir {
     // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
     pub fn new(prefix: &str) -> Self {
-        Self(mkdtemp(prefix))
+        Self(mkdtemp(prefix).expect("mkdtemp"))
     }
 }
 

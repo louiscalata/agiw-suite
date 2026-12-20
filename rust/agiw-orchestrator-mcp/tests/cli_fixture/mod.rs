@@ -1,5 +1,6 @@
 use agiw_orchestrator_mcp::cli::{CliError, Context, Inputs, Result};
 use agiw_orchestrator_mcp::json::{PyStr, Value};
+use agiw_orchestrator_mcp::py_int::PyInt;
 use agiw_orchestrator_mcp::service::{CompletedProcess, ServiceError, ServiceIo};
 use std::cell::RefCell;
 use std::path::Path;
@@ -114,7 +115,7 @@ impl Inputs for Fixture<'_> {
     fn control_request(
         &mut self,
         state_dir: &Path,
-        port: i64,
+        port: &PyInt,
         method: &str,
         path: &str,
         body: Option<Value>,
@@ -123,7 +124,7 @@ impl Inputs for Fixture<'_> {
             Value::string(agiw_orchestrator_mcp::python_str::fsdecode(
                 state_dir.as_os_str(),
             )),
-            Value::integer(port.into()),
+            Value::Integer(port.lexeme()),
             Value::string(method),
             Value::string(path),
             body.unwrap_or(Value::Null),
@@ -177,10 +178,10 @@ impl Inputs for Fixture<'_> {
         Ok("fixture".into())
     }
     // agiw/cli.py: def peer_link_answers(state_dir, port, probe=None)
-    fn probe(&self, port: i64, proto: &str) -> Result<String> {
+    fn probe(&self, port: &PyInt, proto: &str) -> Result<String> {
         self.call(vec![
             Value::string("probe"),
-            Value::integer(port.into()),
+            Value::Integer(port.lexeme()),
             Value::string(proto),
         ]);
         match self.scenario {

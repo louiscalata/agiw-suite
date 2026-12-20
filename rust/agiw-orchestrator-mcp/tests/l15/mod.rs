@@ -13,7 +13,7 @@ pub struct Temp(pub PathBuf);
 impl Temp {
     // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
     pub fn new() -> Self {
-        Self(mkdtemp("agiw-l15-"))
+        Self(mkdtemp("agiw-l15-").expect("mkdtemp"))
     }
 }
 

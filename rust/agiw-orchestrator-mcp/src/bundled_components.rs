@@ -3,7 +3,12 @@ use crate::json::{self, Value};
 use crate::orchestrator::NISI_REPO;
 use crate::process::{self, Outcome};
 use crate::{python_str, urandom};
+use agiw_posix_sys::tempfile;
+use std::fs::{File, Permissions};
+use std::io::{self, ErrorKind};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -56,10 +61,133 @@ fn state(name: &str, message: &str) -> Value {
 
 struct Scratch(PathBuf);
 
+enum Step {
+    Scan,
+    Unlink,
+    Rmdir,
+}
+
+#[derive(Clone)]
+enum Scope {
+    Child,
+    Root,
+    Repeated,
+}
+
+#[derive(Clone)]
+struct ScratchEntry {
+    path: PathBuf,
+    parent: Option<Rc<File>>,
+    scope: Scope,
+}
+
+impl ScratchEntry {
+    // shutil.py: def _rmtree_safe_fd(stack, onexc)
+    fn scan(&self, stack: &mut Vec<(Self, Step)>) -> io::Result<()> {
+        let dir = if let Some(parent) = &self.parent {
+            let name = self.path.file_name().ok_or(ErrorKind::InvalidInput)?;
+            agiw_posix_sys::openat_read(parent, name, true)
+        } else {
+            File::options()
+                .read(true)
+                .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_DIRECTORY)
+                .open(&self.path)
+        }?;
+        let entries = tempfile::scandir(&dir)?;
+        let dir = Rc::new(dir);
+        stack.push((self.clone(), Step::Rmdir));
+        let mut files = Vec::new();
+        for (name, directory) in entries {
+            let child = Self {
+                path: self.path.join(name),
+                parent: Some(dir.clone()),
+                scope: Scope::Child,
+            };
+            if directory {
+                stack.push((child, Step::Scan));
+            } else {
+                files.push((child, Step::Unlink));
+            }
+        }
+        stack.extend(files.into_iter().rev());
+        Ok(())
+    }
+
+    // shutil.py: def _rmtree_safe_fd(stack, onexc)
+    fn remove(&self, directory: bool) -> io::Result<()> {
+        if let Some(parent) = &self.parent {
+            let name = self.path.file_name().ok_or(ErrorKind::InvalidInput)?;
+            if directory {
+                tempfile::rmdir_at(parent, name)
+            } else {
+                tempfile::unlink_at(parent, name)
+            }
+        } else if directory {
+            std::fs::remove_dir(&self.path)
+        } else {
+            std::fs::remove_file(&self.path)
+        }
+    }
+
+    // tempfile.py: def onexc(func, path, exc, direntry=None, dir_fd=None)
+    fn retry(&mut self, error: io::Error) -> io::Result<bool> {
+        if !matches!(
+            error.kind(),
+            ErrorKind::PermissionDenied | ErrorKind::IsADirectory
+        ) || matches!(self.scope, Scope::Repeated)
+        {
+            return Err(error);
+        }
+        if let (Scope::Child, Some(parent)) = (&self.scope, &self.parent) {
+            #[cfg(target_os = "macos")]
+            tempfile::reset_flags(self.path.parent().ok_or(ErrorKind::InvalidInput)?)?;
+            parent.set_permissions(Permissions::from_mode(0o700))?;
+        }
+        tempfile::reset_perms_at(self.parent.as_deref(), &self.path)?;
+        match self.remove(false) {
+            Ok(()) => return Ok(false),
+            Err(e) if e.kind() == ErrorKind::IsADirectory => {}
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && self.path.is_dir() => {}
+            Err(e) => return Err(e),
+        }
+        self.scope = match self.scope {
+            Scope::Child => Scope::Root,
+            _ => Scope::Repeated,
+        };
+        Ok(true)
+    }
+}
+
+// tempfile.py: def _rmtree(cls, name, ignore_errors=False, repeated=False, dir_fd=None, fullname=None)
+fn remove_scratch(path: &Path) -> io::Result<()> {
+    let root = ScratchEntry {
+        path: path.to_owned(),
+        parent: None,
+        scope: Scope::Root,
+    };
+    let mut stack = vec![(root, Step::Scan)];
+    while let Some((mut entry, step)) = stack.pop() {
+        let result = match step {
+            Step::Unlink => entry.remove(false),
+            Step::Rmdir => entry.remove(true),
+            Step::Scan => entry.scan(&mut stack),
+        };
+        if let Err(error) = result {
+            match entry.retry(error) {
+                Ok(true) => stack.push((entry, Step::Scan)),
+                Ok(false) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Drop for Scratch {
     // bundled_components.py: def _run_check(self)
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).expect("remove demo directory")
+        let _ = remove_scratch(&self.0);
     }
 }
 
@@ -206,14 +334,19 @@ impl BundledComponents {
                 "Install Node.js 22 or newer for Apple silicon, then run this check again.",
             ));
         }
-        let scratch = Scratch(urandom::mkdtemp("agiw-nisi-check-"));
-        let home = scratch.0.to_str().expect("scratch path");
+        let scratch = Scratch(urandom::mkdtemp("agiw-nisi-check-").ok()?);
+        let home = scratch.0.to_str()?;
         let env = [
             ("PATH".into(), "/usr/bin:/bin".into()),
             ("HOME".into(), home.into()),
             ("TMPDIR".into(), home.into()),
             ("LANG".into(), "en_US.UTF-8".into()),
         ];
+        enum Read {
+            Value(Value),
+            Next,
+            Stop,
+        }
         let read = |argv: &[String], timeout: u64| {
             let Outcome::Exited {
                 code: Some(0),
@@ -221,12 +354,12 @@ impl BundledComponents {
                 ..
             } = (self.run)(argv, Some(&scratch.0), &env, Duration::from_secs(timeout))
             else {
-                return None;
+                return Read::Next;
             };
             match json::loads(&stdout, json::LOADS) {
-                json::Parsed::Value(value) => Some(value),
-                json::Parsed::Invalid => None,
-                json::Parsed::TooDeep => panic!("RecursionError"),
+                json::Parsed::Value(value) => Read::Value(value),
+                json::Parsed::Invalid => Read::Next,
+                json::Parsed::TooDeep => Read::Stop,
             }
         };
         for candidate in &self.nodes {
@@ -234,21 +367,26 @@ impl BundledComponents {
                 continue;
             }
             let path = candidate.to_str().expect("node path");
-            let Some(runtime) = read(&[path.into(), "-p".into(), PROBE.into()], 5) else {
-                continue;
+            let runtime = match read(&[path.into(), "-p".into(), PROBE.into()], 5) {
+                Read::Value(value) => value,
+                Read::Next => continue,
+                Read::Stop => return None,
             };
             let Some(version) = checked_version(&runtime) else {
                 continue;
             };
             let entry = payload_path(&self.root).join(ENTRY);
-            let report = read(
+            let report = match read(
                 &[
                     path.into(),
                     entry.to_str().expect("entry path").into(),
                     "demo".into(),
                 ],
                 20,
-            )?;
+            ) {
+                Read::Value(value) => value,
+                Read::Next | Read::Stop => return None,
+            };
             if report.get("outcome") != Some(&Value::string("COMPLETED"))
                 || report.get("reportStored") != Some(&Value::Bool(true))
                 || report.get("modelCalls") != Some(&Value::integer(0))

@@ -6,6 +6,13 @@ pub struct PyInt {
     magnitude: String,
 }
 
+impl std::fmt::Display for PyInt {
+    // CPython 3.13, Objects/longobject.c: static PyObject *long_to_decimal_string(PyObject *aa)
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.lexeme())
+    }
+}
+
 impl Ord for PyInt {
     // telemetry.py: def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]
     fn cmp(&self, other: &Self) -> Ordering {

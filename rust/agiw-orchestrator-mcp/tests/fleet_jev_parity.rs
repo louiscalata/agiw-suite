@@ -165,7 +165,7 @@ fn judgment() {
 #[test]
 // fleet_jev.py: def task_state(program)
 fn task_manifest_keys() {
-    let tmp = l18::Temp(agiw_orchestrator_mcp::urandom::mkdtemp("manifest-"));
+    let tmp = l18::Temp(agiw_orchestrator_mcp::urandom::mkdtemp("manifest-").expect("mkdtemp"));
     let path = tmp.0.join("fixture.json");
     let manifest = r#"{"schemaVersion":1,"tasks":{"\ud800":{"taskId":"\ud800","mode":"m","language":"t","allowedFiles":["a\udcff"],"acceptanceCriteria":["a"]},"\\ud800":{"taskId":"literal","mode":"m","language":"t","allowedFiles":["a"],"acceptanceCriteria":["a"]}}}"#;
     std::fs::write(&path, manifest).unwrap();

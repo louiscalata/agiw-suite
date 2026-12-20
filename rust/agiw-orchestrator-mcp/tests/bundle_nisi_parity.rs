@@ -1,5 +1,7 @@
 mod checkout;
 mod fuzz_support;
+#[path = "cli_support/isolated.rs"]
+mod isolated;
 mod l15;
 use agiw_orchestrator_mcp::{
     argparse::Parsed,
@@ -103,6 +105,32 @@ fn traversal_refusal_cannot_write_outside_fixture() {
     assert_eq!(error.code, "VALUEERROR");
     assert_eq!(error.message, "Traversal path refused");
     assert!(!target.try_exists().expect("destination absent"));
+}
+
+#[test]
+// bundle_nisi.py: def main()
+fn deleted_cwd_destination() {
+    if let Some(expected) = isolated::input() {
+        let gone = std::env::current_dir().unwrap().join("gone");
+        fs::create_dir(&gone).unwrap();
+        std::env::set_current_dir(&gone).unwrap();
+        fs::remove_dir(gone).unwrap();
+        bundle::verify(&bundle::source(checkout::root())).expect("absolute source");
+        let args = ["80", "--destination", "relative-out"].map(V::string);
+        let (code, out, err) = run("main", &args).unwrap();
+        assert_eq!(
+            V::Array(vec![code, V::Null, V::Null, V::string(out), V::string(err)]),
+            expected
+        );
+        return;
+    }
+    let output = l15::oracle(
+        include_str!("bundle_nisi.pyfragment"),
+        r#"[["deleted_cwd", ["80", "--destination", "relative-out"]]]"#,
+    );
+    let expected = json::loads_with_message(&output).unwrap();
+    let home = l15::Temp::new();
+    isolated::run(&home.0, home.0.to_str().unwrap(), &expected, None);
 }
 
 #[test]
