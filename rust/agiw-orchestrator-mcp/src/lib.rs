@@ -112,6 +112,7 @@ pub mod telemetry_windows_evidence;
 pub mod telemetry_windows_headless;
 pub mod telemetry_windows_jobs;
 pub mod telemetry_windows_probe;
+pub mod telemetry_windows_worker;
 pub mod textwrap;
 pub mod unicode_15_1;
 pub mod urandom;
