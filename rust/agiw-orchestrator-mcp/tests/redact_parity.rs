@@ -34,7 +34,7 @@ fn unset_home_matches_python() {
         let expected = oracle.ask(&Value::string(suffix));
         let actual = Value::Array(vec![
             Value::string(redact(&path, None)),
-            Value::string(show_path(Path::new(&path), None)),
+            Value::string(show_path(Path::new(&path), None).unwrap()),
         ]);
         assert!(actual == expected, "default home mismatch for {suffix:?}");
     }
@@ -51,7 +51,7 @@ fn process_home_matches_python() {
         let input = input.as_str().unwrap();
         let actual = match op.as_str().unwrap() {
             "redact" => redact(input, None).into(),
-            "show_path" => show_path(Path::new(input), None),
+            "show_path" => show_path(Path::new(input), None).unwrap(),
             _ => panic!("unexpected operation"),
         };
         assert_eq!(&Value::string(actual), expected);
@@ -162,7 +162,7 @@ fn path_and_text() {
         let actual = Value::Array(vec![
             Value::Array(variants.into_iter().map(Value::string).collect()),
             Value::string(redact(&text, Some(&home))),
-            Value::string(show_path(Path::new(&path), Some(&home))),
+            Value::string(show_path(Path::new(&path), Some(&home)).unwrap()),
         ]);
         assert_eq!(actual, expected, "case {i}, {text:?}");
     }
@@ -188,7 +188,7 @@ fn show_path_keeps_bytes() {
             ("input", Value::string(fsdecode(path.as_os_str()))),
         ]));
         assert_eq!(
-            Value::string(show_path(&path, oracle.home.to_str())),
+            Value::string(show_path(&path, oracle.home.to_str()).unwrap()),
             expected
         );
     }

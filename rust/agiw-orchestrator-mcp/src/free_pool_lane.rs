@@ -74,21 +74,22 @@ pub(crate) fn which_text(name: &str, search: &PyStr) -> Option<PyStr> {
 }
 
 // agiw-suite, agiw/free_pool_lane.py: def resolve_free_pool_call(configured=None, env=None)
-pub fn resolve_free_pool_call(configured: Option<&PyStr>) -> Option<PathBuf> {
+pub fn resolve_free_pool_call(configured: Option<&PyStr>) -> Result<Option<PathBuf>, PoolRefused> {
     let environment = |name| std::env::var_os(name).map(|v| fsdecode(&v));
     let value = configured.cloned().or_else(|| environment(CALL_ENV));
-    if let Some(value) = value.map(|v| v.strip()).filter(|v| !v.is_empty()) {
-        let expanded =
-            crate::posix_path::try_expanduser_text(&value, environment("HOME").as_ref()).ok()?;
-        let path = crate::posix_path::absolute_path(Path::new(&fsencode(&expanded).ok()?));
-        return path.is_file().then_some(path);
-    }
-    let search = environment("PATH").unwrap_or_else(|| CS_PATH.into());
-    let script = which_text("free_pool_call.py", &search)
-        .or_else(|| which_text("free_pool_call", &search))?;
-    Some(crate::posix_path::absolute_path(Path::new(
-        &fsencode(&script).ok()?,
-    )))
+    let explicit = value.map(|v| v.strip()).filter(|v| !v.is_empty());
+    let script = if let Some(value) = &explicit {
+        crate::posix_path::try_expanduser_text(value, environment("HOME").as_ref()).ok()
+    } else {
+        let search = environment("PATH").unwrap_or_else(|| CS_PATH.into());
+        which_text("free_pool_call.py", &search).or_else(|| which_text("free_pool_call", &search))
+    };
+    let Some(script) = script.and_then(|s| fsencode(&s).ok()) else {
+        return Ok(None);
+    };
+    let path = crate::posix_path::absolute_path(Path::new(&script))
+        .map_err(|(code, _)| PoolRefused(code))?;
+    Ok((explicit.is_none() || path.is_file()).then_some(path))
 }
 
 const CHILD_VARS: [&str; 5] = [

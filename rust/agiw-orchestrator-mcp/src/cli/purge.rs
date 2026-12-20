@@ -190,7 +190,7 @@ pub fn cmd_uninstall(
     let home = manager.home.to_str();
     for step in &steps {
         out.unicode_line(
-            &(PyStr::from("login service: ") + &redact_text(&show_paths_in(step, home), home)),
+            &(PyStr::from("login service: ") + &redact_text(&show_paths_in(step, home)?, home)),
         )?;
     }
     if !args.flag("purge_keys") || !args.flag("yes") {
@@ -221,7 +221,7 @@ pub fn cmd_uninstall(
     if let Err(e) = lock.remove_if_state_gone() {
         out.unicode_line(
             &(PyStr::from("could not remove the state lock file: ")
-                + &show_path(lock.path(), home)
+                + &show_path(lock.path(), home)?
                 + format!(" ({}: {})", class(e.code), redact(&e.message, home)).as_str()),
         )?;
         return Ok(EXIT_FAILED);
@@ -248,14 +248,14 @@ fn uninstall(
     let plan = purge_plan_with(&args.state_path()?, |path, info| io.is_reparse(path, info))?;
     let verb = if yes { "deleting" } else { "would delete" };
     for path in &plan.delete {
-        out.unicode_line(&(PyStr::from(verb) + ": " + &show_path(path, home)))?;
+        out.unicode_line(&(PyStr::from(verb) + ": " + &show_path(path, home)?))?;
     }
     if windows_registry {
         out.line(&format!(r"{verb}: this account's pairing generations under HKCU\Software\AGIW\PeerLink\TrustGenerations"))?;
     }
     for path in &plan.keep {
         out.unicode_line(
-            &(PyStr::from("left in place (not created by agiw): ") + &show_path(path, home)),
+            &(PyStr::from("left in place (not created by agiw): ") + &show_path(path, home)?),
         )?;
     }
     if !yes {
@@ -273,7 +273,7 @@ fn uninstall(
                 let err = Error::io(e, Some(path));
                 out.unicode_line(
                     &(PyStr::from("could not delete: ")
-                        + &show_path(path, home)
+                        + &show_path(path, home)?
                         + format!(" ({}: {})", class(err.code), redact(&err.message, home))
                             .as_str()),
                 )?;

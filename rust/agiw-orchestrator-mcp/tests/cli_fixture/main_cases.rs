@@ -39,6 +39,22 @@ fn parser_writer_errors() {
 
 #[test]
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+fn deleted_cwd_state_dir() {
+    compare_main(|_| {
+        vec![
+            ("doctor", "deleted_cwd", V::Null),
+            ("service install", "deleted_cwd", V::Null),
+            ("uninstall --purge-keys", "deleted_cwd", V::Null),
+            ("uninstall --purge-keys --yes", "deleted_cwd", V::Null),
+            ("serve", "deleted_cwd", V::Null),
+            ("doctor", "deleted_cwd_tilde", V::Null),
+            ("doctor", "deleted_cwd_absolute", V::Null),
+        ]
+    });
+}
+
+#[test]
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
 fn main_exception_classes() {
     compare_main(|_| {
         vec![
@@ -155,10 +171,12 @@ fn compare_main(cases: impl FnOnce(&str) -> Vec<(&'static str, &'static str, V)>
     let mut oracle = Oracle::new(include_str!("../cli.pyfragment"));
     let home = oracle.home.display().to_string();
     for (command, scenario, doc) in cases(&home) {
-        let mut argv = vec![
-            "--state-dir".into(),
-            oracle.home.join("state").display().to_string(),
-        ];
+        let state = match scenario {
+            "deleted_cwd" => "state".into(),
+            "deleted_cwd_tilde" => "~/state".into(),
+            _ => oracle.home.join("state").display().to_string(),
+        };
+        let mut argv = vec!["--state-dir".into(), state];
         argv.extend(words(command));
         let request = V::Array(vec![
             V::string("raises"),
@@ -200,6 +218,9 @@ struct MainTrace<'a> {
 impl Drop for MainTrace<'_> {
     // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
     fn drop(&mut self) {
+        if self.io.scenario.starts_with("deleted_cwd") {
+            std::env::set_current_dir(self.io.home).unwrap();
+        }
         let state = Path::new("state");
         let result = V::Array(vec![
             self.result.clone(),
@@ -249,6 +270,12 @@ fn run_main_fixture(case: V) {
         stderr: vec![],
         result: V::Null,
     };
+    if scenario.starts_with("deleted_cwd") {
+        let gone = home.join("gone");
+        fs::create_dir(&gone).unwrap();
+        std::env::set_current_dir(&gone).unwrap();
+        fs::remove_dir(gone).unwrap();
+    }
     trace.result = match __main__::main(
         &argv,
         &ctx,

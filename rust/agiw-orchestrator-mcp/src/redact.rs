@@ -1,5 +1,5 @@
 use crate::json::PyStr;
-use crate::posix_path::{absolute_path, pure_text, try_expanduser_text};
+use crate::posix_path::{absolute_path, pure_text, try_expanduser_text, PathResult};
 use crate::python_str::{decimal_value, fsdecode, fsencode, is_word, isspace};
 use std::path::Path;
 
@@ -226,24 +226,27 @@ pub fn redact_text(text: &PyStr, home: Option<&str>) -> PyStr {
 }
 
 // agiw/redact.py: def show_path(path, home=None)
-pub fn show_path(path: &Path, home: Option<&str>) -> PyStr {
-    let home = fsencode(&home_or_default(home)).expect("decoded HOME");
+pub fn show_path(path: &Path, home: Option<&str>) -> PathResult<PyStr> {
+    let home = crate::python_str::fsencode_with_message(&home_or_default(home))?;
     show_path_in(path, Path::new(&home))
 }
 
 // agiw/redact.py: def show_path(path, home=None)
-pub fn show_path_in(path: &Path, home: &Path) -> PyStr {
+pub fn show_path_in(path: &Path, home: &Path) -> PathResult<PyStr> {
     let double = |path: &Path| {
         let bytes = path.as_os_str().as_encoded_bytes();
         bytes.starts_with(b"//") && !bytes.starts_with(b"///")
     };
-    if double(home) == double(path) {
-        if let Ok(relative) = absolute_path(path).strip_prefix(absolute_path(home)) {
+    let same_root = double(home) == double(path);
+    let path = absolute_path(path)?;
+    let home = absolute_path(home)?;
+    if same_root {
+        if let Ok(relative) = path.strip_prefix(home) {
             if relative.as_os_str().is_empty() {
-                return "~".into();
+                return Ok("~".into());
             }
-            return PyStr::from("~/") + &fsdecode(relative.as_os_str());
+            return Ok(PyStr::from("~/") + &fsdecode(relative.as_os_str()));
         }
     }
-    HIDDEN_PATH.into()
+    Ok(HIDDEN_PATH.into())
 }

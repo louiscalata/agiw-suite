@@ -1,4 +1,5 @@
 use crate::json::PyStr;
+use crate::posix_path::PathResult;
 use crate::python_casefold::casefold;
 use crate::redact::{redact_text, show_path};
 use std::fmt::Display;
@@ -122,15 +123,15 @@ pub fn check_state_dir(
     state_dir: &Path,
     options: Options<'_>,
     mut acl: impl FnMut(&Path, bool) -> Result<(), &'static str>,
-) -> Vec<Row> {
-    let shown = PyStr::from("state folder ") + &show_path(state_dir, options.home);
+) -> PathResult<Vec<Row>> {
+    let shown = PyStr::from("state folder ") + &show_path(state_dir, options.home)?;
     let state = |tail: &str| shown.clone() + tail;
     let info = match state_dir.symlink_metadata() {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return vec![(
+            return Ok(vec![(
                 "info",
                 state(": not created yet (`agiw serve` creates it, private to you)"),
-            )];
+            )]);
         }
         Err(err) => {
             let class = match err.kind() {
@@ -138,13 +139,16 @@ pub fn check_state_dir(
                 std::io::ErrorKind::NotADirectory => "NotADirectoryError",
                 _ => "OSError",
             };
-            return vec![("fail", state(&format!(": cannot be read ({class})")))];
+            return Ok(vec![(
+                "fail",
+                state(&format!(": cannot be read ({class})")),
+            )]);
         }
         Ok(info) if !info.is_dir() => {
-            return vec![(
+            return Ok(vec![(
                 "fail",
                 state(": not a plain folder (a link or a file); the peer link refuses it"),
-            )];
+            )]);
         }
         Ok(info) => info,
     };
@@ -211,7 +215,7 @@ the control token and sets such pairings aside (pair those machines again)"
         "info",
         format!("{} paired machine(s) on record", paired_count(state_dir)).into(),
     ));
-    rows
+    Ok(rows)
 }
 
 // agiw/doctor.py: def check_ports(tcp, udp, probe)
@@ -256,7 +260,7 @@ pub fn run<P: Copy + Display>(
     options: Options<'_>,
     probe: impl FnMut(P, &str) -> String,
     acl: impl FnMut(&Path, bool) -> Result<(), &'static str>,
-) -> (i32, Vec<PyStr>) {
+) -> PathResult<(i32, Vec<PyStr>)> {
     let version = options
         .version
         .iter()
@@ -282,7 +286,7 @@ pub fn run<P: Copy + Display>(
             .into(),
         ),
     ];
-    rows.extend(check_state_dir(state_dir, options, acl));
+    rows.extend(check_state_dir(state_dir, options, acl)?);
     rows.extend(check_ports(tcp, udp, probe));
     rows.extend(firewall_hints(options.kind, tcp, udp));
     if let Some(installed) = options.service_installed {
@@ -307,5 +311,5 @@ pub fn run<P: Copy + Display>(
             redact_text(&(PyStr::from(label) + " " + &text), options.home)
         })
         .collect();
-    (code, output)
+    Ok((code, output))
 }

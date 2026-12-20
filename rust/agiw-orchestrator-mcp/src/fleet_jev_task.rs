@@ -213,7 +213,8 @@ pub fn make_analyzers<'a>(
         bin: bin_path
             .and_then(|s| fsencode(s).ok())
             .filter(|s| Path::new(s).is_file())
-            .map(|s| fsdecode(crate::posix_path::absolute_path(Path::new(&s)).as_os_str())),
+            .and_then(|s| crate::posix_path::absolute_path(Path::new(&s)).ok())
+            .map(|path| fsdecode(path.as_os_str())),
         seconds: timeout_seconds(timeout, env),
         pre_id: None,
         python,

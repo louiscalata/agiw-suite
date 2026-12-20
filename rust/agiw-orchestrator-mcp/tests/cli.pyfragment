@@ -116,6 +116,11 @@ def trial():
 
 for line in sys.stdin:
     mode, args, kind, scenario, doc, os.environ['COLUMNS'] = json.loads(line)
+    if scenario.startswith("deleted_cwd"):
+        gone = home / "gone"
+        gone.mkdir()
+        os.chdir(gone)
+        gone.rmdir()
     calls = []
     out = Writer() if mode == 'writer' else io.StringIO()
     if mode == 'bytes':

@@ -396,7 +396,7 @@ fn is_task_file(path: &Path) -> Result<bool, PoolRefused> {
 // CPython 3.13, Lib/pathlib/_local.py: def resolve(self, strict=False)
 fn resolve_task_path(path: &Path) -> Result<PathBuf, PoolRefused> {
     let absolute = std::path::absolute(path).map_err(io_refused)?;
-    crate::machine_state::resolve(&absolute).map_err(PoolRefused)
+    crate::machine_state::resolve(&absolute).map_err(|(code, _)| PoolRefused(code))
 }
 
 impl Orchestrator {
@@ -612,7 +612,8 @@ impl Orchestrator {
     // agiw-suite, agiw/orchestrator_mcp.py: def _pool_today(self) -> dict[str, Any]
     fn pool_today(&self) -> Result<Value, PoolRefused> {
         let error = |code: &str| Ok(Value::object(vec![("error", Value::string(code))]));
-        let Some(script) = lane::resolve_free_pool_call(self.config.free_pool_call.as_ref()) else {
+        let Some(script) = lane::resolve_free_pool_call(self.config.free_pool_call.as_ref())?
+        else {
             return error("FREE_POOL_UNAVAILABLE");
         };
         let workdir = urandom::mkdtemp("agiw-orchestrator-").map_err(io_refused)?;
@@ -749,7 +750,7 @@ impl Orchestrator {
             (
                 "free_pool_call_found",
                 Value::Bool(
-                    lane::resolve_free_pool_call(self.config.free_pool_call.as_ref()).is_some(),
+                    lane::resolve_free_pool_call(self.config.free_pool_call.as_ref())?.is_some(),
                 ),
             ),
         ]);
@@ -820,7 +821,8 @@ impl Orchestrator {
         if self.paused_path().exists() {
             return Err(PoolRefused("PAYER_PAUSED"));
         }
-        let Some(script) = lane::resolve_free_pool_call(self.config.free_pool_call.as_ref()) else {
+        let Some(script) = lane::resolve_free_pool_call(self.config.free_pool_call.as_ref())?
+        else {
             return Err(PoolRefused("FREE_POOL_UNAVAILABLE"));
         };
         let request = request.into_string().map_err(PoolRefused)?;

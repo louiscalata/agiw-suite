@@ -95,15 +95,15 @@ pub fn utc_iso_milliseconds(ts: &Value) -> Outcome<String> {
 }
 
 // machine_state.py: def find_jaryo_root(source_file: str | Path) -> Path
-pub(crate) fn resolve(source_file: &Path) -> Outcome<PathBuf> {
-    if source_file.as_os_str().as_encoded_bytes().contains(&0) {
-        return Err("VALUEERROR");
-    }
+pub(crate) fn resolve(source_file: &Path) -> crate::posix_path::PathResult<PathBuf> {
     let mut resolved = if source_file.is_absolute() {
         PathBuf::from("/")
     } else {
-        std::env::current_dir().expect("os.getcwd")
+        std::env::current_dir().map_err(crate::posix_path::cwd_error)?
     };
+    if source_file.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(("VALUEERROR", "embedded null byte".into()));
+    }
     let mut pending = vec![(source_file.to_path_buf(), None)];
     let mut active = HashSet::new();
     while let Some((path, link)) = pending.pop() {
@@ -154,7 +154,8 @@ pub fn jaryo_root_at(source: &Path, is_file: impl Fn(&Path) -> Outcome<bool>) ->
 pub fn find_jaryo_root(source_file: &Path) -> Outcome<PathBuf> {
     const ELOOP: i32 = if cfg!(target_os = "linux") { 40 } else { 62 };
     const EBADF: i32 = 9;
-    jaryo_root_at(&resolve(source_file)?, |path| match path.metadata() {
+    let source = resolve(source_file).map_err(|(code, _)| code)?;
+    jaryo_root_at(&source, |path| match path.metadata() {
         Ok(info) => Ok(info.is_file()),
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
         Err(e) if matches!(e.raw_os_error(), Some(ELOOP | EBADF)) => Ok(false),

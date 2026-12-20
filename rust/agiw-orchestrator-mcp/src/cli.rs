@@ -102,6 +102,13 @@ impl From<ServiceError> for CliError {
     }
 }
 
+impl From<(&'static str, String)> for CliError {
+    // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+    fn from((code, message): (&'static str, String)) -> Self {
+        Self::raised(code, message)
+    }
+}
+
 impl From<state_lock::Error> for CliError {
     // agiw/cli.py: def hold_state_lock(state_dir, *, busy_code=EXIT_FAILED)
     fn from(e: state_lock::Error) -> Self {
@@ -789,7 +796,7 @@ pub fn cmd_doctor(
             })
         },
         |path, directory| io.acl(path, directory),
-    );
+    )?;
     if let Some(e) = error {
         return Err(e);
     }
@@ -806,8 +813,7 @@ fn absolute(path: &PyStr, home: &Path) -> Result<PyStr> {
     );
     let expanded = crate::eci_tuning::expand(&path, Some(home))
         .map_err(|e| CliError::raised("RUNTIMEERROR", e.to_string()))?;
-    let resolved = crate::machine_state::resolve(&expanded)
-        .map_err(|code| CliError::raised(code, "embedded null byte"))?;
+    let resolved = crate::machine_state::resolve(&expanded)?;
     Ok(fsdecode(resolved.as_os_str()))
 }
 
@@ -878,7 +884,7 @@ pub fn cmd_service(
         Some("uninstall") => manager.uninstall(io)?,
         Some("status") => {
             let mut state = manager.status(io)?;
-            let path = show_path_in(&manager.definition_path(), &manager.home);
+            let path = show_path_in(&manager.definition_path(), &manager.home)?;
             if args.flag("json") {
                 state.set("definition", Value::string(path));
                 out.json(&state)?;
@@ -909,19 +915,19 @@ pub fn cmd_service(
     };
     let home = manager.home.to_str();
     for step in steps {
-        out.unicode_line(&redact_text(&show_paths_in(&step, home), home))?;
+        out.unicode_line(&redact_text(&show_paths_in(&step, home)?, home))?;
     }
     Ok(0)
 }
 
 // agiw/cli.py: def _show_paths_in(step, home=None)
-pub fn show_paths_in(step: &str, home: Option<&str>) -> PyStr {
+pub fn show_paths_in(step: &str, home: Option<&str>) -> Result<PyStr> {
     for prefix in ["wrote ", "removed "] {
         if let Some(path) = step.strip_prefix(prefix) {
-            return PyStr::from(prefix) + &show_path(Path::new(path), home);
+            return Ok(PyStr::from(prefix) + &show_path(Path::new(path), home)?);
         }
     }
-    step.into()
+    Ok(step.into())
 }
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)

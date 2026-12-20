@@ -9,7 +9,7 @@ use fixture_dir::FixtureDir;
 use fuzz_support::{soup, XorShift64Star};
 use std::ffi::OsStr;
 use std::fs::FileTimes;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -817,6 +817,43 @@ fn byte_home_and_argv_match_python() {
         assert_eq!(replies[0], replies[1]);
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+// agiw/free_pool_lane.py: def resolve_free_pool_call(configured=None, env=None)
+fn deleted_cwd_relative_caller() {
+    python_version::require_python();
+    let root = FixtureDir::new("agiw-stdio-cwd-");
+    let gone = root.0.join("gone");
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let status = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{"include_github":false}}}"#;
+    let plan = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"plan","arguments":{"request":"test","project":"nisi"}}}"#;
+    let replies = [python_server(), rust_server()].map(|mut server| {
+        std::fs::create_dir(&gone).unwrap();
+        let mut child = oracle_batch::child::Process::spawn(
+            server
+                .env_clear()
+                .current_dir(&gone)
+                .args(["--stdio", "--no-auth", "--free-pool-call", "relative.py"])
+                .arg("--root")
+                .arg(&root.0),
+        );
+        let mut input = child.child.0.stdin.take().unwrap();
+        let mut lines = BufReader::new(child.child.0.stdout.take().unwrap()).lines();
+        writeln!(input, "{ping}").unwrap();
+        let pong = lines.next().unwrap().unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        writeln!(input, "{status}\n{plan}\n{ping}").unwrap();
+        drop(input);
+        let result = lines.collect::<std::io::Result<Vec<_>>>().unwrap();
+        child.check();
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[2], pong);
+        result
+    });
+    assert!(replies[0][0].contains("FILENOTFOUNDERROR"));
+    assert!(replies[0][1].contains("FILENOTFOUNDERROR"));
+    assert_eq!(replies[0], replies[1]);
 }
 
 #[test]
