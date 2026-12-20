@@ -342,21 +342,120 @@ fn evaluate(config: &Value, sample: &Value, timestamp: &Value, row: &Value, limi
     Array(vec![Array(vec![s("ok"), result]), s(""), s("")])
 }
 
-#[test]
 // suite_lanes_frontier.py: def collect_tool_lanes(now, config)
-fn project_version_endings() {
+fn project_check() -> impl FnMut(&str) {
     let mut oracle = Oracle::new(SCRIPT);
     let config = Value::object(vec![
         ("home", filename(&oracle.home)),
         ("repo_dir", filename(&oracle.home)),
         ("path", filename(&oracle.home)),
     ]);
-    let mut check = |project: &str| {
+    move |project: &str| {
         fs::write(oracle.home.join("pyproject.toml"), project).unwrap();
         let tools = collection(lanes::collect_tool_lanes(checkout::root(), NOW, &config));
         let actual = Array(vec![Array(vec![s("ok"), tools]), s(""), s("")]);
         assert_eq!(actual, oracle.ask(&config), "{project:?}");
-    };
+    }
+}
+
+#[test]
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn project_toml_document() {
+    let mut check = project_check();
+    for project in [
+        "[[project]]\nversion = '2'",
+        "project = 1.2",
+        "project = 2024-02-29",
+        "project = 12:34:56",
+        "project = 1979-05-27t07:32:00.1234567z",
+        "project = false\nbad = ?",
+        "project . \"vers\\u0069on\" = '3'",
+        "'project.version' = '4'",
+        "project.version = [\"2\"]",
+        "project.version = { value = '2' }",
+        "project.version = ''",
+        "project = { x = [', version = 2'], 'version' = '5' }",
+        "project = { version = '6', version = 2 }",
+        "project = { version = {} }\n[project.other]",
+        "project.version = '7'\n[project]",
+        "[project.sub]\nversion = '8'\n[project]\nversion = '9'",
+        "[project]\nversion = \"a\\U0001F600\tb\"",
+        "[project]\nversion = \"\\q\"",
+        "[project]\nversion = \"\\/\"",
+        "[project]\nversion = \"\\uD800\"",
+        "[project]\nversion = \"\\U00110000\"",
+        "[project]\nversion = \"\\u00é0\"",
+        "[project]\nversion = \"\"\"a\\  \n  \n b\"\"c\"\"\"",
+        "[project]\nversion = \"a\u{7f}b\"",
+        "[project]\nversion = 'a\u{1}b'",
+        "# bad\u{1}\n[project]",
+        "[project]\nitems = [\n'v', # ]\n {x = [1, 2,]}, ]\nversion = '1'",
+        "[project]\nversion = '1'\n[project]",
+        "[project]\nversion = '1'\n[project.version]",
+        "[project]\nversion = '1'\n[[other]]\na.b=1\n[[other]]\na.b=2",
+        "[project]\nversion = '1'\nname = {a = 1\n}",
+    ] {
+        check(project);
+    }
+    for other in [
+        "x =",
+        "x = 01",
+        "x = 1__0",
+        "x = 2023-02-29",
+        "x = 24:00:00",
+        "x = [",
+        "x = [1, 2",
+        "x = {a=1,}",
+        "x = \"unterminated\n",
+        "x = '''unterminated",
+        "x = \"\\x00\"",
+        "x = 1\nx = 2",
+        "a.b = 1\na = 2",
+        "a = []\na.b = 1",
+        "= 1",
+        "[a]\n[a]",
+        "[a.]",
+        "[a]]",
+        "[[a]",
+        "[[a]]\n[a]",
+        "[a.b]\n[a]\nb.x = 1",
+    ] {
+        check(&format!("[project]\nversion = '1'\n[other]\n{other}"));
+    }
+}
+
+#[test]
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn project_toml_limits() {
+    let mut check = project_check();
+    for (open, value, close, limit) in [
+        ("[", "1", "]", 496),
+        ("[", "\"\\u00e9\"", "]", 494),
+        ("[", "\"\\q\"", "]", 494),
+        ("[", "{v=\"\"\"a\\\nb\"\"\"}", "]", 492),
+        ("{a=", "true", "}", 330),
+    ] {
+        for depth in [limit, limit + 1, 5000] {
+            check(&format!(
+                "x={}{value}{}",
+                open.repeat(depth),
+                close.repeat(depth)
+            ));
+        }
+    }
+    check(&format!("{}x=1", "a.".repeat(1000)));
+    check(&format!("x={}", "9".repeat(4301)));
+    let date = "1979-05-27T07:32:00+17:29";
+    let nested = format!("x={}{date}{}", "[".repeat(496), "]".repeat(496));
+    check(&nested);
+    check(&format!("x={date}"));
+    check(&nested);
+}
+
+#[test]
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+fn project_version_endings() {
+    let mut check = project_check();
     for project in [
         "[project]\nversion = \"1\" garbage",
         "[project]\nversion='1'garbage\n",
