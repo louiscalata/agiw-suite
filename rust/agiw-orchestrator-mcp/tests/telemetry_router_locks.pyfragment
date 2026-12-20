@@ -1,0 +1,32 @@
+import json, sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+home = Path(sys.argv[2])
+
+def run(case):
+    for key, value in case.get("paths", {}).items():
+        setattr(telemetry, key, home / value)
+    path = home / case["path"]
+    fn = case["fn"]
+    if fn == "probe_lock":
+        kwargs = {}
+        if case.get("bound_ino") is not None:
+            kwargs["bound_ino"] = case["bound_ino"]
+        if case.get("links") is not None:
+            kwargs["links"] = case["links"]
+        return telemetry._probe_lock(path, **kwargs)
+    if fn == "any_run_lock_live":
+        return telemetry._any_run_lock_live(path)
+    if fn == "router_drain_probe":
+        return telemetry._router_drain_probe(path)
+    raise ValueError(fn)
+
+for line in sys.stdin:
+    try:
+        answer = run(json.loads(line))
+    except Exception as exc:
+        answer = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps(answer), flush=True)

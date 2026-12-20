@@ -1,0 +1,19 @@
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import telemetry
+telemetry.time.sleep = lambda seconds: None
+home = Path(sys.argv[2])
+for line in sys.stdin:
+    case = json.loads(line)
+    try:
+        telemetry._ROUTER_SCRIPT = home / case["script"]
+        holds = case["holds"]
+        telemetry._monitor_holds_router_owner = lambda held=holds: held
+        root = Path(case["root"])
+        install = telemetry._router_install_state(root)
+        policy = telemetry._router_policy(root, case["install"] if "install" in case else install)
+        answer = [install, policy]
+    except Exception as e:
+        answer = [type(e).__name__.upper(), str(e)]
+    print(json.dumps(answer), flush=True)

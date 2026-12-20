@@ -1,0 +1,59 @@
+import json, pathlib, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+def fail(name):
+    if name == "TIMEOUTERROR":
+        raise TimeoutError(name)
+    if name == "FILENOTFOUNDERROR":
+        raise FileNotFoundError(name)
+    if name == "PERMISSIONERROR":
+        raise PermissionError(name)
+    if name == "OSERROR":
+        raise OSError(name)
+    if name == "VALUEERROR":
+        raise ValueError(name)
+    if name == "SUBPROCESSERROR":
+        raise subprocess.SubprocessError(name)
+    raise RuntimeError(name)
+
+def run(case):
+    root = pathlib.Path(case["root"])
+    telemetry._router_root = lambda: root
+    telemetry._windows_worker_reader_blocked = lambda: case["blocked"]
+    telemetry._monitor_holds_router_owner = lambda: case["monitor"]
+    telemetry._ACTIVE_PATH = pathlib.Path(case["active"])
+    telemetry._ROUTER_SCRIPT = case["script"]
+    replies = list(case["replies"])
+    saved = telemetry._bounded_command
+    def command(arguments, **kwargs):
+        if not replies:
+            raise RuntimeError("no scripted reply")
+        item = replies.pop(0)
+        if item["outcome"] != "ok":
+            fail(item["outcome"])
+        return item["output"]
+    telemetry._bounded_command = command
+    try:
+        kind = case["kind"]
+        if kind == "router_owner_process":
+            return telemetry._router_owner_process(case["started"])
+        if kind == "run_owners":
+            rows = case["rows"]
+            telemetry._run_owners(root, rows)
+            return rows
+        if kind == "legacy_liveness":
+            row = case["row"]
+            verdict, evidence = telemetry._legacy_liveness(row, root, case["install"], case["now"])
+            return [verdict, evidence, row]
+        raise RuntimeError(kind)
+    finally:
+        telemetry._bounded_command = saved
+
+for line in sys.stdin:
+    case = json.loads(line)
+    try:
+        answer = run(case)
+    except Exception as exc:
+        answer = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps(answer), flush=True)
