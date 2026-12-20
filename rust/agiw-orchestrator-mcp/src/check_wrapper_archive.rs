@@ -36,7 +36,7 @@ fn field(bytes: &[u8]) -> String {
 }
 
 // check-wrapper-archive.py: def names_of(archive)
-fn number(bytes: &[u8]) -> io::Result<usize> {
+pub(crate) fn number(bytes: &[u8]) -> io::Result<usize> {
     if let [0x80, digits @ ..] = bytes {
         return digits.iter().try_fold(0usize, |n, &b| {
             n.checked_mul(256)
@@ -51,6 +51,14 @@ fn number(bytes: &[u8]) -> io::Result<usize> {
     usize::from_str_radix(text.trim(), 8).map_err(|_| io::Error::other("invalid tar header"))
 }
 
+// tarfile.py: def calc_chksums(buf)
+pub(crate) fn checksums(header: &[u8; 512]) -> (usize, isize) {
+    let fields = header[..148].iter().chain(&header[156..]);
+    let unsigned = 256 + fields.clone().map(|&b| b as usize).sum::<usize>();
+    let signed = 256 + fields.map(|&b| b as i8 as isize).sum::<isize>();
+    (unsigned, signed)
+}
+
 #[derive(Clone, Default)]
 struct Overrides {
     path: Option<String>,
@@ -58,20 +66,24 @@ struct Overrides {
     size: Option<usize>,
 }
 
+// tarfile.py: def _proc_pax(self, tarfile)
+pub(crate) fn pax_record<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let space = bytes.iter().position(|&b| b == b' ')?;
+    let length = std::str::from_utf8(&bytes[..space])
+        .ok()?
+        .parse::<usize>()
+        .ok()?;
+    let record = bytes.get(space + 1..length)?.strip_suffix(b"\n")?;
+    *bytes = &bytes[length..];
+    Some(record)
+}
+
 impl Overrides {
     // check-wrapper-archive.py: def names_of(archive)
     fn apply(&mut self, mut bytes: &[u8]) -> io::Result<()> {
         let invalid = || io::Error::other("invalid PAX record");
         while !bytes.is_empty() {
-            let space = bytes.iter().position(|&b| b == b' ').ok_or_else(invalid)?;
-            let length = std::str::from_utf8(&bytes[..space])
-                .ok()
-                .and_then(|s| s.parse::<usize>().ok())
-                .ok_or_else(invalid)?;
-            let record = bytes
-                .get(space + 1..length)
-                .and_then(|s| s.strip_suffix(b"\n"))
-                .ok_or_else(invalid)?;
+            let record = pax_record(&mut bytes).ok_or_else(invalid)?;
             let record = String::from_utf8_lossy(record);
             let (key, value) = record.split_once('=').ok_or_else(invalid)?;
             match key {
@@ -83,7 +95,6 @@ impl Overrides {
                 }
                 _ => {}
             }
-            bytes = &bytes[length..];
         }
         Ok(())
     }
@@ -103,15 +114,13 @@ fn members(mut bytes: &[u8]) -> io::Result<Vec<Member<'_>>> {
     let mut pending = false;
     while !bytes.is_empty() {
         let (header, rest) = bytes
-            .split_at_checked(512)
+            .split_first_chunk::<512>()
             .ok_or_else(|| io::Error::other("truncated tar header"))?;
         if header.iter().all(|&b| b == 0) && !pending {
             return Ok(entries);
         }
         let sum = number(&header[148..156])?;
-        let fields = header[..148].iter().chain(&header[156..]);
-        let unsigned = 256 + fields.clone().map(|&b| b as usize).sum::<usize>();
-        let signed = 256 + fields.map(|&b| b as i8 as isize).sum::<isize>();
+        let (unsigned, signed) = checksums(header);
         if sum != unsigned && sum != signed as usize {
             return Err(io::Error::other("bad tar checksum"));
         }

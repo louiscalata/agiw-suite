@@ -17,9 +17,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-const MANIFEST: &str = "manifest.json";
+pub(crate) const MANIFEST: &str = "manifest.json";
 const CLI: &str = "bin/nisi.mjs";
-const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
@@ -41,7 +41,7 @@ pub struct VendorState {
 
 impl Error {
     // vendor-sync.py: def parse_manifest(data)
-    fn value(message: impl Into<String>) -> Self {
+    pub(crate) fn value(message: impl Into<String>) -> Self {
         Self {
             class: "ValueError",
             message: message.into(),
@@ -49,7 +49,7 @@ impl Error {
     }
 
     // vendor-sync.py: def mode(path)
-    fn io(error: io::Error, path: &Path) -> Self {
+    pub(crate) fn io(error: io::Error, path: &Path) -> Self {
         if error.raw_os_error().is_none() {
             if path.as_os_str().as_bytes().contains(&0) {
                 return Self::value("embedded null byte");
@@ -152,7 +152,7 @@ pub fn path_parts(name: &PyStr) -> Result<std::str::Split<'_, char>, Error> {
 }
 
 // vendor-sync.py: def parse_manifest(data)
-fn valid_version(version: &str) -> bool {
+pub(crate) fn valid_version(version: &str) -> bool {
     let (base, suffix) = match version.split_once('-') {
         Some((base, suffix)) => (base, Some(suffix)),
         None => (version, None),
@@ -197,7 +197,7 @@ fn valid_hash(value: &Value, length: usize) -> Result<bool, Error> {
 }
 
 // vendor-sync.py: def parse_manifest(data)
-fn files(manifest: &Value) -> Result<&[(PyStr, Value)], Error> {
+pub(crate) fn files(manifest: &Value) -> Result<&[(PyStr, Value)], Error> {
     match field(manifest, "files")? {
         Value::Object(pairs) if !pairs.is_empty() => Ok(pairs),
         _ => Err(Error::value("Expected package file hashes")),
@@ -266,7 +266,7 @@ fn mode(path: &Path) -> Result<Metadata, Error> {
     path.symlink_metadata().map_err(|e| Error::io(e, path))
 }
 
-struct Directory {
+pub(crate) struct Directory {
     path: PathBuf,
     handle: File,
     mode: u32,
@@ -328,13 +328,24 @@ impl Directory {
     // vendor-sync.py: def regular_bytes(path, limit=None)
     fn regular_bytes(&self, name: &str, limit: Option<u64>) -> Result<(u32, Vec<u8>), Error> {
         let path = pure_path(&self.path.join(name));
+        Self::read_regular(path, name, limit, |_| {
+            openat_read(&self.handle, OsStr::new(name), false)
+        })
+    }
+
+    // vendor-sync.py: def regular_bytes(path, limit=None)
+    pub(crate) fn read_regular(
+        path: PathBuf,
+        name: &str,
+        limit: Option<u64>,
+        open: impl FnOnce(&Path) -> io::Result<File>,
+    ) -> Result<(u32, Vec<u8>), Error> {
         let info = mode(&path)?;
         let invalid = || Error::value(format!("Expected a regular file: {name}"));
         if !info.is_file() {
             return Err(invalid());
         }
-        let file =
-            openat_read(&self.handle, OsStr::new(name), false).map_err(|e| Error::io(e, &path))?;
+        let file = open(&path).map_err(|e| Error::io(e, &path))?;
         let opened = file.metadata().map_err(|e| Error::io(e, &path))?;
         if !opened.is_file() {
             return Err(invalid());

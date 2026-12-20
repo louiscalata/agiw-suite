@@ -102,6 +102,10 @@ path = "src/export_build_inputs_main.rs"
 name = "build-icons"
 path = "src/build_icons_main.rs"
 
+[[bin]]
+name = "vendor-sync"
+path = "src/vendor_sync_main.rs"
+
 [dependencies]
 agiw-posix-sys = { path = "../agiw-posix-sys" }
 

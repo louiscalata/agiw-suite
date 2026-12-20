@@ -3,8 +3,12 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::Path;
 use std::ptr;
 
+#[cfg(test)]
+#[path = "../tests/rename_no_replace/parity.rs"]
+mod rename_tests;
 #[cfg(test)]
 #[path = "../tests/socket/parity.rs"]
 mod tests;
@@ -31,6 +35,12 @@ extern "C" {
     fn bind(fd: i32, address: *const SockAddrIn, length: u32) -> i32;
     // POSIX.1-2017, stdio.h: int renameat(int, const char *, int, const char *) as called by peer_feed.py: def write_presence(doc, share_root, require_mount=None)
     fn renameat(from: i32, old: *const c_char, to: i32, new: *const c_char) -> i32;
+    #[cfg(target_os = "macos")]
+    // scripts/vendor-sync.py: def rename_no_replace(source: pathlib.Path, target: pathlib.Path)
+    fn renamex_np(old: *const c_char, new: *const c_char, flags: u32) -> i32;
+    #[cfg(target_os = "linux")]
+    // scripts/vendor-sync.py: def rename_no_replace(source: pathlib.Path, target: pathlib.Path)
+    fn renameat2(from: i32, old: *const c_char, to: i32, new: *const c_char, flags: u32) -> i32;
     // POSIX.1-2017, unistd.h: int unlinkat(int, const char *, int) as called by peer_feed.py: def _sweep_own_temps(directory, host, now=None)
     fn unlinkat(fd: i32, name: *const c_char, flags: i32) -> i32;
     #[cfg_attr(
@@ -85,6 +95,33 @@ pub fn rename_at(directory: &File, old: &OsStr, new: &OsStr) -> io::Result<()> {
     let old = component(old)?;
     let new = component(new)?;
     status(unsafe { renameat(fd, old.as_ptr(), fd, new.as_ptr()) })
+}
+
+// scripts/vendor-sync.py: def rename_no_replace(source: pathlib.Path, target: pathlib.Path)
+pub fn rename_no_replace(source: &Path, target: &Path) -> io::Result<()> {
+    let old =
+        CString::new(source.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let new =
+        CString::new(target.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    status(unsafe {
+        #[cfg(target_os = "macos")]
+        {
+            const RENAME_EXCL: u32 = 4;
+            renamex_np(old.as_ptr(), new.as_ptr(), RENAME_EXCL)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            const AT_FDCWD: i32 = -100;
+            const RENAME_NOREPLACE: u32 = 1;
+            renameat2(
+                AT_FDCWD,
+                old.as_ptr(),
+                AT_FDCWD,
+                new.as_ptr(),
+                RENAME_NOREPLACE,
+            )
+        }
+    })
 }
 
 // peer_feed.py: def _sweep_own_temps(directory, host, now=None)

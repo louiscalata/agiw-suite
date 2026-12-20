@@ -1,3 +1,5 @@
+pub(crate) mod prefix;
+
 const LEN_BASE: [u16; 29] = [
     3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
     163, 195, 227, 258,
@@ -53,9 +55,15 @@ impl Bits<'_> {
         }
         let size = usize::from(len);
         output.advance(size)?;
-        let block = self.rest.split_off(..size).ok_or(SHORT)?;
+        let block = self
+            .rest
+            .split_off(..size.min(self.rest.len()))
+            .ok_or(SHORT)?;
         if let Some(bytes) = &mut output.bytes {
             bytes.extend_from_slice(block);
+        }
+        if block.len() != size {
+            return Err(SHORT);
         }
         Ok(())
     }
