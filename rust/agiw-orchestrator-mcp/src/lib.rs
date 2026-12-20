@@ -49,6 +49,7 @@ pub mod json;
 pub mod json_bytes;
 pub mod json_rpc;
 pub mod live_feed;
+pub mod live_feed_sources;
 pub mod local_callers;
 pub mod machine_links;
 pub mod machine_state;
