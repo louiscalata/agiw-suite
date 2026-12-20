@@ -17,8 +17,8 @@ fn main() -> ExitCode {
         }
         event.stop();
     });
-    if watcher.is_err() {
-        return ExitCode::FAILURE;
+    if let Err(e) = watcher {
+        return tool_programs::io_failure(e, None);
     }
     let result = pc_tunnel::main(&stop);
     stop.stop();
