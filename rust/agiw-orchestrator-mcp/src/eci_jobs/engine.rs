@@ -44,6 +44,7 @@ struct State {
     size: usize,
 }
 
+// eci_jobs.py: class Engine
 pub struct Engine {
     directory: PathBuf,
     options: EngineOptions,

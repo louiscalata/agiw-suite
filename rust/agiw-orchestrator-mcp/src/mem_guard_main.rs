@@ -152,7 +152,7 @@ fn home_dir(value: Option<std::ffi::OsString>) -> PathBuf {
     }
 }
 
-// mem_guard.py: def main(argv=None, ctx=None)
+// mem_guard.py: def main(argv=None, ctx=None), Context: def registry(self)
 fn run(argv: &[agiw_orchestrator_mcp::json::PyStr]) -> ExitCode {
     let home = home_dir(std::env::var_os("HOME"));
     let root = home.join(".local/state/agiw/mem-guard");

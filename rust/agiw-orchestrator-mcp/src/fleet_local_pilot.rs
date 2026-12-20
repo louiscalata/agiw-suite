@@ -346,7 +346,7 @@ pub fn max_tokens(root: &Path, worker: &str, value: Option<&Value>) -> Result<Va
     Ok(v)
 }
 
-// fleet_local_pilot.py: def response_format(worker_id, value=None)
+// fleet_local_pilot.py: def response_format(worker_id, value=None), fleet_router_client.py: def _response_format(name, value)
 pub fn response_format(root: &Path, worker: &str, value: Option<&Value>) -> Result<Value> {
     let v = chosen(root, worker, value, "response_format", Null)?;
     if v != Null {
@@ -356,7 +356,7 @@ pub fn response_format(root: &Path, worker: &str, value: Option<&Value>) -> Resu
     Ok(v)
 }
 
-// fleet_local_pilot.py: def request_mode(worker_id, value=None)
+// fleet_local_pilot.py: def request_mode(worker_id, value=None), fleet_router_client.py: def _request_mode(name, value)
 pub fn request_mode(root: &Path, worker: &str, value: Option<&Value>) -> Result<Value> {
     let v = chosen(root, worker, value, "request_mode", Null)?;
     if v == Null {

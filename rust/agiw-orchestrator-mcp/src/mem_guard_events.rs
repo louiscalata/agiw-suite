@@ -47,16 +47,17 @@ pub fn osascript_args(title: &Value, body: &Value) -> Vec<String> {
     args
 }
 
-// mem_guard_events.py: def write(self, event)
+// mem_guard_events.py: class Journal, def __init__(self, path, clock=None, max_bytes=JOURNAL_MAX), def write(self, event)
 pub fn journal_write(
     path: &std::path::Path,
     event: &Value,
     now: f64,
     max_bytes: usize,
 ) -> Result<bool, crate::mem_guard_common::Error> {
-    use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let parent = path.parent().expect("journal path has a parent");
+    let Some(parent) = path.parent() else {
+        return Ok(false);
+    };
     match crate::mem_guard_common::ensure_private_dir(parent, agiw_posix_sys::getuid()) {
         Err(error @ crate::mem_guard_common::Error::RegistryError(_)) => return Err(error),
         Err(_) => return Ok(false),
@@ -86,5 +87,5 @@ pub fn journal_write(
     else {
         return Ok(false);
     };
-    Ok(file.write_all(line.as_bytes()).is_ok())
+    Ok(crate::mem_guard_common::write_all(&mut file, line.as_bytes()).is_ok())
 }

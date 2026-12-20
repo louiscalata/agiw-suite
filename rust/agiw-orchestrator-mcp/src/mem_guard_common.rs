@@ -1,6 +1,9 @@
 use crate::json::{self, Parsed, Value};
 use std::path::Path;
 
+mod write;
+pub use write::write_all;
+
 pub const GIB: i128 = 1 << 30;
 pub const PID_MAX: i128 = (1 << 31) - 1;
 
@@ -403,7 +406,7 @@ pub fn write_file(
     obj: &Value,
     exclusive: bool,
 ) -> Result<(), Error> {
-    use std::io::{Read, Seek, Write as _};
+    use std::io::{Read, Seek};
     use std::os::unix::fs::OpenOptionsExt;
     let data = dumps(obj).map_err(Error::ValueError)?;
     let tmp = directory.join(format!(
@@ -422,7 +425,7 @@ pub fn write_file(
         .open(&tmp)
         .map_err(|error| os_error(&error, Some(filename(&tmp)), None))?;
     let mut install = || {
-        file.write_all(&data).map_err(bare)?;
+        write_all(&mut file, &data)?;
         file.sync_all().map_err(bare)?;
         file.rewind().map_err(bare)?;
         let mut back = Vec::new();

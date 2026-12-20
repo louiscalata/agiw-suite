@@ -13,6 +13,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod diagnostics;
+
 pub const PROGRAM: &str = "repo-patch";
 
 // fleet_repo_patch.py: def validate_spec(payload, allow_local_source=False)
@@ -367,7 +369,7 @@ impl EditRefused {
     }
 }
 
-// fleet_repo_patch.py: def _clean_edit_text(text)
+// fleet_repo_patch.py: def _clean_edit_text(text), def _first_non_blank(lines, start=0), def _last_non_blank(lines, stop=None)
 pub fn clean_edit_text(input: &V) -> Result<PyStr, EditRefused> {
     let rest = input
         .as_pystr()
@@ -1521,6 +1523,7 @@ pub struct Execution<'a> {
 }
 
 #[derive(Debug)]
+// fleet_repo_patch.py: class _DiffRefused(Refused), def __init__(self, code, diff_bytes, changed_lines, excerpt)
 pub struct DiffRefused {
     pub code: &'static str,
     pub diff_bytes: usize,
@@ -2000,7 +2003,7 @@ fn git_stderr(stderr: &[u8]) -> Option<String> {
 
 // fleet_repo_patch.py: def _blocked(spec, code, analysis, stderr=None, patch=None)
 fn blocked(spec: &V, failure: Failure, analysis: &V, diagnostics: Diagnostics) -> V {
-    let mut patch = diagnostics.last;
+    let mut patch = diagnostics.last_patch().cloned();
     let mut stderr = None;
     let code = match failure {
         Failure::Io => {
@@ -2037,7 +2040,7 @@ fn blocked(spec: &V, failure: Failure, analysis: &V, diagnostics: Diagnostics) -
     if let Some(stderr) = stderr {
         result.set("git_stderr", V::string(stderr));
     }
-    if let Some(patch @ V::Object(_)) = patch {
+    if let Some(patch) = patch {
         result.set("patch", patch);
     }
     result
@@ -2045,11 +2048,7 @@ fn blocked(spec: &V, failure: Failure, analysis: &V, diagnostics: Diagnostics) -
 
 // fleet_repo_patch.py: def _patch_field(patcher, *, no_change=False)
 fn patch_field(diagnostics: &Diagnostics, no_change: bool) -> Option<V> {
-    let mut patch = diagnostics
-        .last
-        .as_ref()
-        .filter(|v| v.truthy() && matches!(v, V::Object(_)))?
-        .clone();
+    let mut patch = diagnostics.last_patch().filter(|v| v.truthy())?.clone();
     if no_change {
         patch.set(
             "outputExcerpt",
