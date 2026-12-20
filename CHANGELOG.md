@@ -5,11 +5,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.2.0] - not yet published
+## [1.2.0] - 2026-12-19
 
-Mac app **1.2.0 (build 16)**. The CLI, Windows preview and Android monitor remain at **1.1.0**.
+Mac app **1.2.0 (build 16)** was published only on GitHub. It is Developer ID signed and notarized by Apple. The ticket is stapled to the DMG. The CLI, Windows preview and Android monitor remain at **1.1.0**.
 
-- The app contains the signed `agiw-orchestrator` MCP server at `Contents/MacOS/agiw-orchestrator`. [MCP server guide](docs/orchestrator-mcp.md)
+The app was built from `a35e455bb3a955b81e306336f52e9714db0e3f5d`. Tag `v1.2.0` points to merge commit `504a897e035b587fb408b5bda81adf3e66cde71c` (PR #381). Both commits contain identical files.
+
+- The app contains the signed `agiw-orchestrator` MCP server 0.1.0 at `Contents/MacOS/agiw-orchestrator`. [MCP server guide](docs/orchestrator-mcp.md)
 - The MCP server passes its free-pool child only the free-pool key, never `OPENAI_API_KEY`.
 - Bundled Nisi moves from 0.3.2 to 0.3.3.
 - Without developer tools, Apple's placeholder at `/usr/bin/python3` counts as missing and the app shows its Python message instead of retrying.

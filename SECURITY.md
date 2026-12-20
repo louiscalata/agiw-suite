@@ -24,9 +24,9 @@ network access and notarization validates the distribution, but neither
 prevents these local requests.
 
 If you run Build 7, quit the app and replace it with the published
-[1.1.1 (Build 15) download](README.md#install-the-mac-app). The 1.1.1 DMG
-includes the per-launch capability required for control POSTs, is Developer ID
-signed, and has no Apple notarization ticket. If you used Jev with Build 7 and
+[1.2.0 (Build 16) download](README.md#install-the-mac-app). The app requires
+a per-launch capability for control POSTs. It is Developer ID signed and
+notarized by Apple. If you used Jev with Build 7 and
 suspect unexpected checks, review your TypeSafe usage. The per-launch capability
 protects the local HTTP control boundary. A compromise of the app user's
 processes or native page is outside that boundary.
