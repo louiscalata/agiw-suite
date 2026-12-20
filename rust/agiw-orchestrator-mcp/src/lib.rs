@@ -5,6 +5,7 @@ compile_error!("agiw-orchestrator-mcp targets Unix (macOS) hosts");
 
 pub mod __main__;
 pub mod activity;
+pub mod agiw_program;
 pub mod agiw_status;
 pub mod argparse;
 pub mod auto_unload;

@@ -261,6 +261,9 @@ fn remaining(end: Instant) -> io::Result<Duration> {
 
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
 fn io_error(error: io::Error) -> Error {
+    if agiw_posix_sys::interrupted() {
+        return Error::new("KEYBOARDINTERRUPT", "");
+    }
     if matches!(
         error.kind(),
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
@@ -297,6 +300,9 @@ struct Timed<'a> {
 impl Read for Timed<'_> {
     // peer_link.py: def expire()
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if agiw_posix_sys::interrupted() {
+            return Err(io::Error::other("KeyboardInterrupt"));
+        }
         self.socket
             .set_read_timeout(Some(remaining(self.end)?))
             .map_err(|error| timeout_error(self.socket, error))?;

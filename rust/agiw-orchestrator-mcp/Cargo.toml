@@ -11,6 +11,10 @@ name = "agiw_orchestrator_mcp"
 path = "src/lib.rs"
 
 [[bin]]
+name = "agiw"
+path = "src/agiw_main.rs"
+
+[[bin]]
 name = "free-pool-call"
 path = "src/free_pool_call_main.rs"
 

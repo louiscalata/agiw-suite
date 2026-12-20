@@ -940,7 +940,7 @@ pub fn show_paths_in(step: &str, home: Option<&str>) -> PyStr {
 }
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
-fn dispatch(
+pub(crate) fn dispatch(
     args: &Args,
     ctx: &Context<'_>,
     out: &mut impl Printer,
@@ -1003,7 +1003,7 @@ fn print_message(writer: &mut impl Write, message: &str) {
 }
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
-fn exception_name(code: &'static str) -> &'static str {
+pub(crate) fn exception_name(code: &'static str) -> &'static str {
     match code {
         "ERROR" => "Error",
         "TYPEERROR" => "TypeError",
