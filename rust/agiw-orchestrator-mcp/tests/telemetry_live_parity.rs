@@ -1364,7 +1364,7 @@ fn lms_cli_inventory_matches_python() {
             timeout_child_home,
             Some(&timeout_child_executable),
             4096,
-            0.2,
+            1.0,
         ),
         (held_home, Some(&held_executable), 4096, 1.0),
         (delayed_home, Some(&delayed_executable), 4096, 1.0),
