@@ -13,7 +13,7 @@ use crate::python_str::{
     universal_newlines, utf8_decode,
 };
 use crate::secret_scan::{self, TextRefusal};
-use crate::{civil_time, json_bytes, posix_path, python_datetime, sha256};
+use crate::{civil_time, client_models::fromisoformat, json_bytes, posix_path, sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -680,58 +680,90 @@ fn iso(now: Duration) -> String {
 }
 
 // free_pool_call.py: def _row_day(row)
-fn date_time(stamp: &str) -> Option<i64> {
-    let mut raw = stamp.to_owned();
-    if raw.get(..8)?.bytes().all(|b| b.is_ascii_digit()) {
-        raw.insert(6, '-');
-        raw.insert(4, '-');
-    }
-    let (date, rest) = raw.split_at_checked(10)?;
-    if rest.is_empty() {
-        return python_datetime::fromisoformat(&format!("{date}T00:00:00Z"));
-    }
-    let (_, tail) = json::text::split_first(rest)?;
-    let (time, zone) = tail.split_at(tail.find(['+', '-', 'Z']).unwrap_or(tail.len()));
-    let zone = match zone {
-        "" | "Z" => "Z".into(),
-        z if z.len() == 3 => format!("{z}:00"),
-        z if z.len() == 5 && z.is_ascii() => format!("{}:{}", &z[..3], &z[3..]),
-        z => z.to_owned(),
+fn strptime_pair(field: char, value: &str) -> Option<u32> {
+    let mut chars = value.chars();
+    let first = chars.next()?;
+    let (tens, units) = match chars.next() {
+        None => ('0', first),
+        Some(c) if first == ' ' && matches!(field, 'd' | 'H') => ('0', c),
+        Some(c) if first.is_ascii_digit() => (first, c),
+        _ => return None,
     };
-    let (time, fraction) = time.split_at(time.find(['.', ',']).unwrap_or(time.len()));
-    let time = match time.len() {
-        2 => format!("{time}:00:00"),
-        4 if time.is_ascii() => format!("{}:{}:00", &time[..2], &time[2..]),
-        5 => format!("{time}:00"),
-        6 if time.is_ascii() => format!("{}:{}:{}", &time[..2], &time[2..4], &time[4..]),
-        _ => time.into(),
-    };
-    if !fraction.is_empty() && !fraction[1..].bytes().all(|b| b.is_ascii_digit()) {
+    let unicode_units = matches!(
+        (field, tens),
+        ('d', '1' | '2') | ('H', '0' | '1') | ('M' | 'S', '0'..='5')
+    );
+    if chars.next().is_some() || (!unicode_units && !units.is_ascii_digit()) {
         return None;
     }
-    python_datetime::fromisoformat(&format!(
-        "{date}T{time}{}{zone}",
-        fraction.replace(',', ".")
-    ))
+    Some(10 * decimal_value(tens)? + decimal_value(units)?)
 }
 
 // free_pool_call.py: def _row_day(row)
-pub fn row_day(row: &Json) -> Json {
-    if get(row, "utc_day").truthy() {
-        return at(row, "utc_day").clone();
+fn strptime_stamp(stamp: &str) -> Option<(i64, Option<i64>)> {
+    let (date, time) = stamp.split_once(['T', 't'])?;
+    let (year, rest) = date.split_once('-')?;
+    if year.chars().count() != 4 {
+        return None;
+    }
+    let (month, day) = rest.split_once('-')?;
+    let (hour, rest) = time.split_once(':')?;
+    let (minute, rest) = rest.split_once(':')?;
+    let (second, zone) = rest.split_at_checked(rest.find(['+', '-', 'Z'])?)?;
+    let month = strptime_pair('m', month)?;
+    let day = strptime_pair('d', day)?;
+    let hour = strptime_pair('H', hour)?;
+    let minute = strptime_pair('M', minute)?;
+    let second = strptime_pair('S', second)?;
+    if zone != "Z" {
+        let offset = zone.strip_prefix(['+', '-'])?;
+        let (hms, fraction) = offset.split_once('.').unwrap_or((offset, ""));
+        match hms.chars().take(9).collect::<Vec<_>>().as_slice() {
+            [_, _, '0'..='5', _] | [_, _, ':', '0'..='5', _] if hms == offset => {}
+            [_, _, '0'..='5', _, '0'..='5', _] | [_, _, ':', '0'..='5', _, ':', '0'..='5', _]
+                if hms == offset || (1..=6).contains(&fraction.chars().count()) => {}
+            _ => return None,
+        }
+    }
+    let normalized = format!("{year}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}{zone}");
+    let ascii: String = normalized
+        .chars()
+        .map(|c| match c {
+            'T' | 'Z' | '+' | '-' | ':' | '.' => Some(c),
+            _ => char::from_digit(decimal_value(c)?, 10),
+        })
+        .collect::<Option<_>>()?;
+    fromisoformat(&ascii)
+}
+
+// free_pool_call.py: def _row_day(row)
+pub fn row_day(row: &Json) -> Outcome<Json> {
+    let day = get(row, "utc_day");
+    if day.truthy() {
+        return Ok(day.clone());
     }
     let stamp = if get(row, "at").truthy() {
         get(row, "at")
     } else {
         get(row, "time")
     };
-    stamp
-        .as_pystr()
-        .and_then(PyStr::isoformat_text)
-        .and_then(|s| date_time(&s))
-        .map_or(Null, |t| {
-            Json::string(civil_time::from_unix_seconds(t.div_euclid(1_000_000)).day_text())
-        })
+    let Some((wall, offset)) = stamp.as_pystr().and_then(|stamp| {
+        stamp
+            .as_str()
+            .and_then(strptime_stamp)
+            .or_else(|| fromisoformat(&stamp.isoformat_text()?))
+    }) else {
+        return Ok(Null);
+    };
+    let utc = civil_time::from_unix_seconds((wall - offset.unwrap_or(0)).div_euclid(1_000_000));
+    if !(1..=9999).contains(&utc.year) {
+        return Err(Refused {
+            class: "OVERFLOWERROR",
+            message: "date value out of range".into(),
+            ..Refused::new("OVERFLOWERROR", 1)
+        });
+    }
+    Ok(s(utc.day_text()))
 }
 
 // free_pool_call.py: def _read_rows(path)
@@ -808,7 +840,7 @@ pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json
                 .map(|row| (Null, row)),
         );
         for (rid, row) in entries {
-            if row_day(row) != s(day) {
+            if row_day(row)? != s(day) {
                 continue;
             }
             let reserved = field(row, "kind") == "reservation";
@@ -2398,7 +2430,7 @@ pub fn run(mut args: Json, settings: &Settings<'_>, runtime: &mut impl Runtime) 
 }
 
 // free_pool_call.py: def main(argv=None)
-pub fn main(argv: &[String], settings: &Settings<'_>, runtime: &mut impl Runtime) -> Exit {
+pub fn main(argv: &[String], settings: &Settings<'_>, runtime: &mut impl Runtime) -> Outcome<Exit> {
     let args = match parse_args(
         argv,
         settings.prog,
@@ -2406,21 +2438,22 @@ pub fn main(argv: &[String], settings: &Settings<'_>, runtime: &mut impl Runtime
         &load_routing_kinds(settings.routing),
     ) {
         Ok(args) => args,
-        Err(exit) => return exit,
+        Err(exit) => return Ok(exit),
     };
     match run(args, settings, runtime) {
-        Ok(exit) => exit,
+        Ok(exit) => Ok(exit),
+        Err(e) if e.class == "OVERFLOWERROR" => Err(e),
         Err(e) => {
             let mut result = Json::object(vec![
                 ("refused", s(e.code)),
                 ("exit", Json::integer(e.exit_code.into())),
             ]);
             update(&mut result, &e.detail);
-            Exit {
+            Ok(Exit {
                 code: e.exit_code,
                 stdout: write(&result).into(),
                 stderr: String::new(),
-            }
+            })
         }
     }
 }
