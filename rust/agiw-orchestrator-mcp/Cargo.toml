@@ -98,6 +98,10 @@ path = "src/check_wrapper_archive_main.rs"
 name = "export-build-inputs"
 path = "src/export_build_inputs_main.rs"
 
+[[bin]]
+name = "vendor-sync"
+path = "src/vendor_sync_main.rs"
+
 [dependencies]
 agiw-posix-sys = { path = "../agiw-posix-sys" }
 
