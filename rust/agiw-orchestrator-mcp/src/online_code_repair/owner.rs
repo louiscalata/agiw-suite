@@ -934,6 +934,11 @@ pub fn probe_outcome(result: Result<CommandResult>) -> Result<Value> {
 
 // telemetry.py: def _windows_worker_stuck_readers()
 pub fn windows_worker_stuck_readers() -> Option<usize> {
+    windows_worker_stuck_readers_at(&home(), agiw_posix_sys::getuid())
+}
+
+// telemetry.py: def _windows_worker_stuck_readers()
+pub(crate) fn windows_worker_stuck_readers_at(root: &Path, uid: u32) -> Option<usize> {
     let command = vec![
         "/bin/ps".into(),
         "-axo".into(),
@@ -941,7 +946,7 @@ pub fn windows_worker_stuck_readers() -> Option<usize> {
         "-ww".into(),
     ];
     let listing = bounded_command(command, 512 * 1024, 1.0, &[0]).ok()?;
-    count_stuck_readers(&listing, &home(), agiw_posix_sys::getuid())
+    count_stuck_readers(&listing, root, uid)
 }
 
 // telemetry.py: def _windows_worker_stuck_readers()
