@@ -1,5 +1,5 @@
-use super::{canonical, lower_hex, text, Error, PREFIX, PROTOCOL};
-use crate::{json::Value, sha256, urandom};
+use super::{lower_hex, try_canonical, Error, PREFIX, PROTOCOL};
+use crate::{json::Value, sha256};
 use std::sync::LazyLock;
 
 const K: [u64; 80] = [
@@ -363,13 +363,13 @@ impl Number {
     }
 
     // peer_link.py: def __init__(self, role, pin, inviter, joiner, invite)
-    fn secret() -> Self {
+    fn secret() -> Result<Self, Error> {
         loop {
-            let mut bytes = urandom::bytes(8 * LIMBS);
+            let mut bytes = super::random_bytes::<{ 8 * LIMBS }>()?;
             bytes[0] &= 0x7f;
             let value = Self::from_bytes(&bytes);
             if value != Self::ZERO && value.subtract(&Q).1 == 1 {
-                return value;
+                return Ok(value);
             }
         }
     }
@@ -406,13 +406,17 @@ fn element(text: &Value) -> Result<Number, Error> {
 }
 
 // peer_link.py: def _lp(*parts)
-fn lp(parts: &[&[u8]]) -> Vec<u8> {
+fn lp(parts: &[&[u8]]) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     for part in parts {
-        out.extend_from_slice(&u32::try_from(part.len()).expect("length").to_be_bytes());
+        out.extend_from_slice(
+            &u32::try_from(part.len())
+                .map_err(|_| Error::new("OVERFLOWERROR", "int too big to convert"))?
+                .to_be_bytes(),
+        );
         out.extend_from_slice(part);
     }
-    out
+    Ok(out)
 }
 
 #[derive(Clone)]
@@ -420,8 +424,8 @@ fn lp(parts: &[&[u8]]) -> Vec<u8> {
 pub struct Spake {
     pub public: String,
     is_joiner: bool,
-    inviter: Vec<u8>,
-    joiner: Vec<u8>,
+    inviter: Value,
+    joiner: Value,
     invite: String,
     w: Number,
     secret: Number,
@@ -436,37 +440,42 @@ pub struct Keys {
 }
 
 // peer_link.py: def finish(self, other_hex)
-fn info(peer: &Value) -> Vec<u8> {
-    canonical(&Value::object(
-        ["node", "name", "host"]
-            .into_iter()
-            .map(|key| (key, peer.get(key).expect("peer field").clone()))
-            .collect(),
-    ))
+fn info(peer: &Value) -> Result<Vec<u8>, Error> {
+    let mut fields = Vec::new();
+    for key in ["node", "name", "host"] {
+        fields.push((key, super::required(peer, key)?.clone()));
+    }
+    try_canonical(&Value::object(fields))
 }
 
 impl Spake {
     // peer_link.py: def __init__(self, role, pin, inviter, joiner, invite)
-    pub fn new(role: &str, pin: &str, inviter: &Value, joiner: &Value, invite: &str) -> Self {
+    pub fn new(
+        role: &str,
+        pin: &str,
+        inviter: &Value,
+        joiner: &Value,
+        invite: &str,
+    ) -> Result<Self, Error> {
         let is_joiner = role == "joiner";
         let w = password_scalar(
             pin,
-            text(inviter, "node").expect("inviter node"),
-            text(joiner, "node").expect("joiner node"),
+            &crate::mem_guard_common::py_str(Some(super::required(inviter, "node")?)),
+            &crate::mem_guard_common::py_str(Some(super::required(joiner, "node")?)),
             invite,
         );
-        let secret = Number::secret();
+        let secret = Number::secret()?;
         let blind = if is_joiner { &M } else { &N };
         let public = Number::small(4).pow(&secret).mul(&blind.pow(&w)).hex();
-        Self {
+        Ok(Self {
             public,
             is_joiner,
-            inviter: info(inviter),
-            joiner: info(joiner),
+            inviter: inviter.clone(),
+            joiner: joiner.clone(),
             invite: invite.to_owned(),
             w,
             secret,
-        }
+        })
     }
 
     // peer_link.py: def finish(self, other_hex)
@@ -484,13 +493,13 @@ impl Spake {
         let transcript = lp(&[
             PROTOCOL.as_bytes(),
             self.invite.as_bytes(),
-            &self.joiner,
-            &self.inviter,
+            &info(&self.joiner)?,
+            &info(&self.inviter)?,
             x.as_bytes(),
             y.as_bytes(),
             k.hex().as_bytes(),
             &self.w.bytes(),
-        ]);
+        ])?;
         let digest = sha512(&transcript);
         let (ke, ka) = digest.split_at(32);
         let inviter = hmac(ka, b"ConfirmationKeys inviter", sha256::digest);

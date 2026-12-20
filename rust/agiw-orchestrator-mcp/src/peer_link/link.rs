@@ -2,21 +2,21 @@ use super::client::{self, Request, Response};
 use super::crypto::{control_token_id, Keys, Spake};
 use super::storage::{self, Pin, TrustStore};
 use super::{
-    canonical, field, hello_fields, iso, lan_source, lower_hex, project_status, read_hello,
-    strict_json, text, validate_status, Error, NonceCache, BEACON_PORT, CLOCK_WINDOW, HOST_KINDS,
+    field, hello_fields, iso, lan_source, lower_hex, project_status, read_hello, strict_json, text,
+    try_canonical, validate_status, Error, NonceCache, BEACON_PORT, CLOCK_WINDOW, HOST_KINDS,
     MAX_PEERS, PREFIX, PROTOCOL, STATUS_PORT,
 };
 use crate::eci_fast_check::values::s;
 use crate::http::compare_digest;
 use crate::json::{self, PyStr, Value};
-use crate::{python_str, urandom};
+use crate::python_str;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc, Arc, Condvar, Mutex, MutexGuard,
 };
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use Value::{Bool, Float, Null};
 
 pub const CONNECTED_WITHIN: f64 = 15.0;
@@ -73,12 +73,7 @@ impl Options {
             allow_loopback: false,
             allow_loopback_lan: false,
             clock: Arc::new(move || start.elapsed().as_secs_f64()),
-            wall: Arc::new(|| {
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .expect("wall clock")
-                    .as_secs_f64()
-            }),
+            wall: Arc::new(super::wall_time),
             transport: Arc::new(client::http),
             on_change: None,
         }
@@ -254,14 +249,14 @@ impl PeerLink {
     }
 
     // peer_link.py: def new_control_challenge(self, nc, token)
-    pub fn new_control_challenge(&self, nc: &str, token: &str) -> Option<String> {
+    pub fn new_control_challenge(&self, nc: &str, token: &str) -> Result<Option<String>, Error> {
         let now = (self.options.clock)();
         let mut state = self.lock();
         state.challenges.retain(|_, v| v.1 > now);
         if state.challenges.len() >= 64 {
-            return None;
+            return Ok(None);
         }
-        let ns = urandom::token_hex(16);
+        let ns = super::random_hex::<16>()?;
         state.challenges.insert(
             ns.clone(),
             (
@@ -270,7 +265,7 @@ impl PeerLink {
                 control_token_id(token),
             ),
         );
-        Some(ns)
+        Ok(Some(ns))
     }
 
     // peer_link.py: def take_control_challenge(self, ns)
@@ -414,6 +409,7 @@ impl PeerLink {
             let link = self.clone();
             let done = tx.clone();
             std::thread::Builder::new()
+                .stack_size(crate::http::THREAD_STACK)
                 .spawn(move || {
                     link.poll_peer(pin, seen);
                     drop(done)
@@ -423,7 +419,7 @@ impl PeerLink {
         drop(tx);
         let _ = rx.recv_timeout(Duration::from_secs(21));
         if let Some(change) = &self.options.on_change {
-            change(&self.snapshot(false))?
+            change(&self.snapshot(false)?)?
         }
         Ok(())
     }
@@ -524,9 +520,10 @@ impl PeerLink {
             let host = self.options.host.clone();
             let started = Instant::now();
             let worker = std::thread::Builder::new()
+                .stack_size(crate::http::THREAD_STACK)
                 .spawn(move || {
                     let answer = provider().and_then(|doc| {
-                        validate_status(&doc, &host, Some(wall())).map(project_status)
+                        validate_status(&doc, &host, Some(wall())).and_then(project_status)
                     });
                     drop(tx.send(answer));
                 })
@@ -548,14 +545,15 @@ impl PeerLink {
         }
         Ok(match result {
             Ok(Ok(doc)) => doc,
-            Ok(Err(_)) => error("local status unavailable or invalid", "unavailable"),
+            Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                error("local status unavailable or invalid", "unavailable")
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => timeout(),
-            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("provider thread failed"),
         })
     }
 
     // peer_link.py: def snapshot(self, *, include_self_status=False)
-    pub fn snapshot(&self, include_self_status: bool) -> Value {
+    pub fn snapshot(&self, include_self_status: bool) -> Result<Value, Error> {
         let now = (self.options.clock)();
         let mut state = self.lock();
         let pins = self.pins(&mut state);
@@ -624,7 +622,7 @@ impl PeerLink {
         let mut result = Value::object(vec![
             ("schemaVersion", Value::integer(1)),
             ("protocol", s(PROTOCOL)),
-            ("observedAt", Value::string(iso((self.options.wall)()))),
+            ("observedAt", Value::string(iso((self.options.wall)())?)),
             ("self", self.me()),
             ("peers", Value::Array(rows)),
             ("invitesShowingPin", Value::Array(outbound)),
@@ -641,19 +639,19 @@ impl PeerLink {
             ),
         ]);
         if include_self_status {
-            result.set("selfStatus", self.bounded_self_status())
+            result.set("selfStatus", self.try_bounded_self_status()?)
         }
-        result
+        Ok(result)
     }
 }
 
 // peer_link.py: def invite(self, peer)
-fn random_pin() -> String {
+fn random_pin() -> Result<String, Error> {
     loop {
-        let bytes = urandom::bytes(3);
+        let bytes = super::random_bytes::<3>()?;
         let n = u32::from_be_bytes([0, bytes[0] & 15, bytes[1], bytes[2]]);
         if n < 1_000_000 {
-            return format!("{n:06}");
+            return Ok(format!("{n:06}"));
         }
     }
 }
@@ -700,7 +698,7 @@ impl PeerLink {
             method: "POST".into(),
             path: format!("{PREFIX}/pair/{operation}"),
             headers: vec![("Content-Type".into(), "application/json".into())],
-            body: canonical(doc),
+            body: try_canonical(doc)?,
             limit,
         })
     }
@@ -712,8 +710,8 @@ impl PeerLink {
             self.pins(&mut state);
             let (peer, endpoint) = Self::resolve(&state, &peer.into())?;
             let name = peer.name.clone();
-            let pin = random_pin();
-            let id = urandom::token_hex(16);
+            let pin = random_pin()?;
+            let id = super::random_hex::<16>()?;
             state.outbound.retain(|v| v.peer.node != peer.node);
             state.outbound.push(Outbound {
                 id: id.clone(),
@@ -753,15 +751,15 @@ impl PeerLink {
         let Some(id) = invite_id(body)? else {
             return Ok(refused(404, "no such invite"));
         };
-        Ok(self.on_start_id(body, id))
+        self.on_start_id(body, id)
     }
 
     // peer_link.py: def on_start(self, body)
-    fn on_start_id(&self, body: &Value, id: &str) -> (u16, Value) {
+    fn on_start_id(&self, body: &Value, id: &str) -> Result<(u16, Value), Error> {
         let (attempt, spake) = {
             let mut state = self.lock();
             let Some(i) = state.outbound.iter().position(|v| v.id == id) else {
-                return refused(404, "no such invite");
+                return Ok(refused(404, "no such invite"));
             };
             let record = &mut state.outbound[i];
             let joiner = &record.peer;
@@ -770,23 +768,23 @@ impl PeerLink {
                 || text(body, "host") != Some(&joiner.host)
                 || text(body, "name") != Some(&joiner.name)
             {
-                return refused(404, "no such invite");
+                return Ok(refused(404, "no such invite"));
             }
             record.attempts += 1;
             if record.attempts > INVITE_ATTEMPTS {
                 state.outbound.remove(i);
-                return refused(410, "too many attempts; invite cancelled");
+                return Ok(refused(410, "too many attempts; invite cancelled"));
             }
-            let attempt = urandom::token_hex(16);
+            let attempt = super::random_hex::<16>()?;
             record.attempt = Some(attempt.clone());
             record.keys = None;
             (
                 attempt,
-                Spake::new("inviter", &record.pin, &self.me(), &joiner.doc(), id),
+                Spake::new("inviter", &record.pin, &self.me(), &joiner.doc(), id)?,
             )
         };
         let Ok(keys) = spake.finish(field(body, "x")) else {
-            return refused(400, "bad exchange");
+            return Ok(refused(400, "bad exchange"));
         };
         let mut state = self.lock();
         let Some(record) = state.outbound.iter_mut().find(|v| {
@@ -794,7 +792,10 @@ impl PeerLink {
                 && v.attempt.as_ref() == Some(&attempt)
                 && (self.options.clock)() <= v.expires
         }) else {
-            return refused(409, "invite was cancelled or superseded by a newer attempt");
+            return Ok(refused(
+                409,
+                "invite was cancelled or superseded by a newer attempt",
+            ));
         };
         let result = Value::object(vec![
             ("y", s(&spake.public)),
@@ -802,7 +803,7 @@ impl PeerLink {
             ("attempt", s(&attempt)),
         ]);
         record.keys = Some(keys);
-        (200, result)
+        Ok((200, result))
     }
 
     // peer_link.py: def _pairing_current(self, done)
@@ -818,7 +819,7 @@ impl PeerLink {
     }
 
     // peer_link.py: def _discard_revoked_save(self, node, key)
-    fn discard_revoked_save(&self, node: &str, key: &[u8]) {
+    fn discard_revoked_save(&self, node: &str, key: &[u8]) -> Result<(), Error> {
         let _writes = self.writes.lock().expect("trust save");
         if self
             .store
@@ -826,8 +827,9 @@ impl PeerLink {
             .get(node)
             .is_some_and(|p| compare_digest(&p.key, key))
         {
-            self.store.remove(node).expect("remove revoked record");
+            self.store.remove(node)?;
         }
+        Ok(())
     }
 
     // peer_link.py: def on_finish(self, body)
@@ -855,7 +857,7 @@ impl PeerLink {
             .is_none_or(|entry| !Arc::ptr_eq(entry, done))
             || done.revoked.load(Ordering::Acquire)
         {
-            self.discard_revoked_save(&peer.node, &done.keys.link);
+            self.discard_revoked_save(&peer.node, &done.keys.link)?;
             return Err(revoked());
         }
         Ok(())
@@ -1005,7 +1007,7 @@ impl PeerLink {
             &pending.peer.doc(),
             &self.me(),
             &pending.invite,
-        );
+        )?;
         let mut start = self.me();
         start.set("invite", s(&pending.invite));
         start.set("x", s(&spake.public));

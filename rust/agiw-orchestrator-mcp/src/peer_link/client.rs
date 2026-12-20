@@ -13,13 +13,13 @@ use crate::json::{
 };
 use crate::mem_guard_common::os_error;
 use crate::python_str::{int_from_str, repr};
-use crate::urandom;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub const FETCH_DEADLINE: Duration = Duration::from_secs(4);
+pub(crate) const TIMEOUT_OVERFLOW: &str = "timestamp out of range for C PyTime_t";
 
 type Headers = Vec<(String, String)>;
 
@@ -71,7 +71,7 @@ pub fn fetch_status(
     clock: &dyn Fn() -> f64,
 ) -> Result<Value, Error> {
     let keys = Subkeys::new(link_key);
-    let nonce = urandom::token_hex(16);
+    let nonce = super::random_hex::<16>()?;
     let ts = format!("{now:.3}");
     let path = format!("{PREFIX}/status");
     let (peer_node, peer_host) = peer;
@@ -125,7 +125,7 @@ pub fn control_request_with(
     limit: usize,
     mut send: impl FnMut(&Request, bool) -> Result<(Response, bool), Error>,
 ) -> Result<(u16, Value), Error> {
-    let nc = urandom::token_hex(16);
+    let nc = super::random_hex::<16>()?;
     let (response, reusable) = send(
         &Request {
             address: "127.0.0.1".into(),
@@ -210,7 +210,7 @@ pub fn control_request(
             } else {
                 deadline
             };
-            let end = Instant::now() + timeout;
+            let end = socket_deadline(timeout)?;
             if keep_alive {
                 stream = Some(connect(req, end)?);
             }
@@ -226,8 +226,16 @@ pub fn control_request(
 }
 
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
+pub fn socket_deadline(timeout: Duration) -> Result<Instant, Error> {
+    Instant::now()
+        .checked_add(timeout)
+        .filter(|_| timeout.as_secs_f64() * 1e9 < i64::MAX as f64)
+        .ok_or_else(|| Error::new("OVERFLOWERROR", TIMEOUT_OVERFLOW))
+}
+
+// peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
 pub fn http(req: &Request) -> Result<Response, Error> {
-    let end = Instant::now() + FETCH_DEADLINE;
+    let end = socket_deadline(FETCH_DEADLINE)?;
     exchange(req, &connect(req, end)?, end, false).map(|(response, _)| response)
 }
 

@@ -3,7 +3,7 @@ pub mod fuzz_support;
 #[path = "../oracle_io/mod.rs"]
 pub mod oracle_io;
 #[path = "../python_version/mod.rs"]
-mod python_version;
+pub mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
 use agiw_orchestrator_mcp::urandom::mkdtemp;

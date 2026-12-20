@@ -125,18 +125,20 @@ pub fn from_share_hosts(
     {
         if let Some(mut legacy) = legacy {
             if field(&legacy, "feed").truthy() {
-                rows.retain(|row| {
-                    if !field(row, "feed").truthy()
+                let mut retained = Vec::new();
+                for row in rows {
+                    if !field(&row, "feed").truthy()
                         && matches!(
-                            string(field(field(row, "source"), "platform")),
+                            string(field(field(&row, "source"), "platform")),
                             Some("windows" | "unknown")
                         )
                     {
-                        attach_diagnostic(&mut legacy, row, &[]);
-                        return false;
+                        attach_diagnostic(&mut legacy, &row, &[])?;
+                    } else {
+                        retained.push(row);
                     }
-                    true
-                });
+                }
+                rows = retained;
             }
             rows.push(legacy);
         }
@@ -176,27 +178,34 @@ impl Flight {
     // peer_feed.py: def read(self, now)
     fn run<T: Send + 'static>(
         &self,
+        start: ThreadStart,
         name: &str,
         timeout: Duration,
         read: impl FnOnce() -> FeedResult<T> + Send + 'static,
-    ) -> Option<FeedResult<T>> {
+    ) -> FeedResult<Option<FeedResult<T>>> {
         if self.0.swap(true, Ordering::AcqRel) {
-            return None;
+            return Ok(None);
         }
         let running = Arc::clone(&self.0);
         let (tx, rx) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
+        if let Err(error) = start(
+            name,
+            Box::new(move || {
                 let result = read();
                 running.store(false, Ordering::Release);
                 drop(tx.send(result));
-            })
-            .expect("start share reader");
+            }),
+        ) {
+            self.0.store(false, Ordering::Release);
+            return Err(start_error(error));
+        }
         match rx.recv_timeout(timeout) {
-            Ok(result) => Some(result),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("share reader failed"),
+            Ok(result) => Ok(Some(result)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.0.store(false, Ordering::Release);
+                Err(FeedError::new("RuntimeError", "share reader failed"))
+            }
         }
     }
 }
@@ -224,8 +233,19 @@ impl HostShareReader {
         timeout: Duration,
         read: impl FnOnce(f64) -> FeedResult<Vec<Value>> + Send + 'static,
     ) -> FeedResult<Vec<Value>> {
+        self.read_with_start(now, timeout, read, start_thread)
+    }
+
+    // peer_feed.py: def read(self, now)
+    pub fn read_with_start(
+        &self,
+        now: f64,
+        timeout: Duration,
+        read: impl FnOnce(f64) -> FeedResult<Vec<Value>> + Send + 'static,
+        start: ThreadStart,
+    ) -> FeedResult<Vec<Value>> {
         self.0
-            .run("agiw-host-share-feed", timeout, move || read(now))
+            .run(start, "agiw-host-share-feed", timeout, move || read(now))?
             .unwrap_or_else(|| Err(FeedError::unavailable("timeout")))
     }
 
@@ -249,24 +269,46 @@ impl ShareReader {
         now: f64,
         timeout: Duration,
         read: impl FnOnce(f64) -> FeedResult<Option<Value>> + Send + 'static,
-    ) -> ShareRead {
-        match self.0.run("agiw-share-feed", timeout, move || read(now)) {
-            None => ("stuck", None, None),
-            Some(Err(e)) => (
-                "error",
-                None,
-                (e.class == "ShareRefused").then_some(e.message),
-            ),
-            Some(Ok(feed)) => ("ok", feed, None),
-        }
+    ) -> FeedResult<ShareRead> {
+        self.read_with_start(now, timeout, read, start_thread)
     }
 
     // peer_feed.py: def read(self, now)
-    pub fn read(&self, now: f64) -> ShareRead {
+    pub fn read_with_start(
+        &self,
+        now: f64,
+        timeout: Duration,
+        read: impl FnOnce(f64) -> FeedResult<Option<Value>> + Send + 'static,
+        start: ThreadStart,
+    ) -> FeedResult<ShareRead> {
+        Ok(
+            match self
+                .0
+                .run(start, "agiw-share-feed", timeout, move || read(now))?
+            {
+                None => ("stuck", None, None),
+                Some(Err(e)) => (
+                    "error",
+                    None,
+                    (e.class == "ShareRefused").then_some(e.message),
+                ),
+                Some(Ok(feed)) => ("ok", feed, None),
+            },
+        )
+    }
+
+    // peer_feed.py: def read(self, now)
+    pub fn read(&self, now: f64) -> FeedResult<ShareRead> {
         self.read_with(now, Duration::from_secs_f64(SHARE_READ_DEADLINE), |now| {
             from_share(now, None, None)
         })
     }
+}
+
+// peer_link.py: def default_state_dir()
+fn peer_state_dir() -> FeedResult<std::path::PathBuf> {
+    crate::peer_link::storage::try_default_state_dir()
+        .map_err(|e| FeedError::new("RuntimeError", e.message))
 }
 
 static HOST_READER: LazyLock<HostShareReader> = LazyLock::new(HostShareReader::new);
@@ -278,25 +320,25 @@ pub fn peer_feeds_with(
     local_host: &str,
     peer_reader: impl FnOnce(f64) -> FeedResult<Vec<Value>>,
     share_reader: impl FnOnce(f64) -> FeedResult<Vec<Value>>,
-) -> Vec<Value> {
+) -> FeedResult<Vec<Value>> {
     merge_feeds(local_host, peer_reader(now), share_reader(now))
 }
 
 // peer_feed.py: def peer_feeds(now, *, peer_reader=None, share_reader=None)
-pub fn peer_feeds(now: f64) -> Vec<Value> {
+pub fn peer_feeds(now: f64) -> FeedResult<Vec<Value>> {
     peer_feeds_with(
         now,
-        &host_id(),
-        |now| from_peer_link_hosts(now, None, None),
+        &host_id()?,
+        |now| from_peer_link_hosts(now, Some(&peer_state_dir()?), None),
         |now| HOST_READER.read(now),
     )
 }
 
 // peer_feed.py: def windows_feed(now)
-pub fn windows_feed(now: f64) -> (Option<Value>, Value) {
+pub fn windows_feed(now: f64) -> FeedResult<(Option<Value>, Value)> {
     windows_feed_with(
         now,
-        |now| from_peer_link(now, None, None),
+        |now| from_peer_link(now, Some(&peer_state_dir()?), None),
         |now| SHARE_READER.read(now),
     )
 }
@@ -305,8 +347,8 @@ pub fn windows_feed(now: f64) -> (Option<Value>, Value) {
 pub fn windows_feed_with(
     now: f64,
     lan_reader: impl FnOnce(f64) -> FeedResult<Option<Value>>,
-    share_reader: impl FnOnce(f64) -> ShareRead,
-) -> (Option<Value>, Value) {
+    share_reader: impl FnOnce(f64) -> FeedResult<ShareRead>,
+) -> FeedResult<(Option<Value>, Value)> {
     let source = |state: &str, age: Value, detail: PyStr| {
         Value::object(vec![
             ("id", Value::string("windows-telemetry")),
@@ -322,13 +364,13 @@ pub fn windows_feed_with(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("the PC");
             let row = source("live",field(&feed,"ageSeconds").clone(), format!("Reported by {host} over the paired LAN link (signed by the paired peer; its own report of its state)").into());
-            return (Some(feed), row);
+            return Ok((Some(feed), row));
         }
         Err(e) if e.class == "LinkUnavailable" => e.message,
         Err(e) => e.class.into(),
         _ => PyStr::new(),
     };
-    let (outcome, feed, note) = share_reader(now);
+    let (outcome, feed, note) = share_reader(now)?;
     if let Some(feed) = feed.filter(Value::truthy) {
         let host = string(field(&feed, "host"))
             .filter(|s| !s.is_empty())
@@ -339,27 +381,29 @@ pub fn windows_feed_with(
             PyStr::from(": ") + &lan_note
         };
         let row = source("recorded",field(&feed,"ageSeconds").clone(),PyStr::from(format!("Unsigned report from {host} in SharedChami status files (not verified; LAN link not connected")) + &suffix + ")");
-        return (Some(feed), row);
+        return Ok((Some(feed), row));
     }
-    let why = note.filter(|n| !n.is_empty()).unwrap_or_else(|| {
+    let why = if let Some(note) = note.filter(|n| !n.is_empty()) {
+        note
+    } else {
         PyStr::from(match outcome {
             "stuck" => "share read did not finish (PC asleep or share dropped)",
             "error" => "share status unreadable",
             "ok" => "no fresh PC status on the share",
-            _ => panic!("unexpected share outcome"),
+            _ => return Err(FeedError::new("KeyError", crate::python_str::repr(outcome))),
         })
-    });
+    };
     let detail = if lan_note.is_empty() {
         PyStr::new()
     } else {
         PyStr::from(" (") + &lan_note + ")"
     };
-    (
+    Ok((
         None,
         source(
             "unavailable",
             Value::Null,
             PyStr::from("Not linked: peer link not connected") + &detail + "; " + &why,
         ),
-    )
+    ))
 }

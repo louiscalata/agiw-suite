@@ -4,14 +4,12 @@ use crate::json::{self, Value};
 use crate::mem_guard_common::{filename, os_error};
 use crate::python_casefold::casefold;
 use crate::python_str::{strip, universal_newlines, utf8_decode};
-use crate::urandom;
 use std::collections::BTreeMap;
 use std::fs::{self, File, Metadata, Permissions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const IDENTITY_FILE: &str = "identity.json";
 pub const IDENTITY_BACKUP: &str = "identity.backup.json";
@@ -28,12 +26,18 @@ pub(super) static STORAGE_LOCK: Mutex<()> = Mutex::new(());
 
 // peer_link.py: def default_state_dir()
 pub fn default_state_dir() -> PathBuf {
-    let home = std::env::home_dir().expect("home directory");
-    state_dir(
+    try_default_state_dir().expect("home directory")
+}
+
+// peer_link.py: def default_state_dir()
+pub fn try_default_state_dir() -> Result<PathBuf, Error> {
+    let home = std::env::home_dir()
+        .ok_or_else(|| Error::new("RUNTIMEERROR", "Could not determine home directory."))?;
+    Ok(state_dir(
         &home,
         std::env::consts::OS,
         std::env::var_os("XDG_STATE_HOME").as_deref().map(Path::new),
-    )
+    ))
 }
 
 // peer_link.py: def default_state_dir()
@@ -173,17 +177,18 @@ pub fn trust_folder_genuine(folder: &Path) -> Result<bool, Error> {
 // peer_link.py: def _quarantine_trust_record(path)
 pub(super) fn quarantine_trust_record(path: &Path) -> Result<(), Error> {
     let name = basename(path);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock")
-        .as_secs();
+    let now = super::wall_time() as i128;
     replace(
         path,
         &path.with_file_name(format!("{name}.quarantined-{now}")),
     )?;
     let mut folders = QUARANTINED.lock().expect("quarantine lock");
     let nodes = folders.entry(parent_dir(path).to_owned()).or_default();
-    nodes.push(name[..name.len() - 5].to_owned());
+    nodes.push(
+        name.chars()
+            .take(name.chars().count().saturating_sub(5))
+            .collect(),
+    );
     nodes.drain(..nodes.len().saturating_sub(16));
     Ok(())
 }
@@ -218,12 +223,28 @@ pub fn has_extended_acl(output: &str) -> bool {
 #[cfg(target_os = "macos")]
 // peer_link.py: def _only_me(path, is_dir)
 fn access_command(program: &str, arg: &str, path: &Path) -> Result<(Option<i32>, String), Error> {
-    use crate::process::{run_interruptible, Outcome};
-    use std::ffi::OsStr;
-    let args = [OsStr::new(program), OsStr::new(arg), path.as_os_str()];
-    match run_interruptible(&args, std::time::Duration::from_secs(10), None) {
-        Outcome::Exited { code, stdout, .. } => Ok((code, stdout)),
-        Outcome::TimedOut => Err(Error::new(
+    let mut command = std::process::Command::new(program);
+    command.arg(arg).arg(path);
+    let denied = || {
+        Error::new(
+            "PERMISSIONERROR",
+            format!("could not read the access list of {}", basename(path)),
+        )
+    };
+    match crate::jev_connection::capture_helper(
+        &mut command,
+        std::time::Duration::from_secs(10),
+        usize::MAX,
+        true,
+    ) {
+        Ok(Some(result)) => {
+            let stdout = std::str::from_utf8(&result.stdout).map_err(|_| denied())?;
+            Ok((
+                (result.returncode >= 0).then_some(result.returncode),
+                universal_newlines(stdout),
+            ))
+        }
+        Err("TIMEOUTEXPIRED") => Err(Error::new(
             "TIMEOUTEXPIRED",
             format!(
                 "Command '[{0}, {1}, {2}]' timed out after 10 seconds",
@@ -232,10 +253,7 @@ fn access_command(program: &str, arg: &str, path: &Path) -> Result<(Option<i32>,
                 filename(path)
             ),
         )),
-        Outcome::Undecodable | Outcome::NotStarted(_) => Err(Error::new(
-            "PERMISSIONERROR",
-            format!("could not read the access list of {}", basename(path)),
-        )),
+        _ => Err(denied()),
     }
 }
 
@@ -309,6 +327,9 @@ pub fn restrict_dir(directory: &Path) -> Result<(), Error> {
 // peer_link.py: def _write_private(path, text)
 fn replace(from: &Path, to: &Path) -> Result<(), Error> {
     fs::rename(from, to).map_err(|error| {
+        if error.raw_os_error().is_none() {
+            return Error::io(&error, to);
+        }
         let issue = os_error(&error, Some(filename(from)), Some(filename(to)));
         Error::new(issue.code(), issue.text())
     })
@@ -321,7 +342,7 @@ pub fn write_private(path: &Path, text: &str) -> Result<(), Error> {
         ".{}.{}.{}.tmp",
         basename(path),
         std::process::id(),
-        urandom::token_hex(4)
+        super::random_hex::<4>()?
     ));
     let mut file = File::options()
         .create_new(true)
@@ -458,25 +479,24 @@ fn identity_or_damaged(path: &Path) -> Result<Option<(String, String)>, Error> {
 }
 
 // peer_link.py: def load_identity(state_dir)
-fn uuid4() -> String {
-    let mut bytes = urandom::bytes(16);
+fn uuid4() -> Result<String, Error> {
+    let mut bytes = super::random_bytes::<16>()?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let raw = hex(&bytes);
-    format!(
+    Ok(format!(
         "{}-{}-{}-{}-{}",
         &raw[..8],
         &raw[8..12],
         &raw[12..16],
         &raw[16..20],
         &raw[20..]
-    )
+    ))
 }
 
 // peer_link.py: def load_identity(state_dir)
 fn milliseconds() -> Value {
-    let ts = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock");
-    Value::integer((ts.as_secs_f64() * 1000.) as i128)
+    Value::integer((super::wall_time() * 1000.) as i128)
 }
 
 // peer_link.py: def load_identity(state_dir)
@@ -498,7 +518,7 @@ pub fn load_identity(state_dir: &Path) -> Result<String, Error> {
         Some(pair) => pair,
         None if backup.is_some() => return Err(Error::new("IDENTITYDAMAGED", format!("{IDENTITY_FILE} is missing but {IDENTITY_BACKUP} exists; run `agiw restore-identity`"))),
         None => {
-            let node = uuid4();
+            let node = uuid4()?;
             let text = json::dumps(&Value::object(vec![("nodeUuid", Value::string(&node)), ("createdAt", milliseconds())]), DUMPS);
             write_private(&main, &text)?;
             (node, text)
@@ -563,7 +583,7 @@ pub fn load_control_token(state_dir: &Path) -> Result<String, Error> {
         }
         _ => {}
     }
-    let value = urandom::token_hex(32);
+    let value = super::random_hex::<32>()?;
     write_private(&path, &format!("{value}\n"))?;
     Ok(value)
 }

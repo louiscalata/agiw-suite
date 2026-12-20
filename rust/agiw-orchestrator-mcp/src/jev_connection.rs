@@ -113,7 +113,8 @@ pub fn default_helper(root: &Path) -> Option<PathBuf> {
     if !cfg!(target_os = "macos") {
         return None;
     }
-    let module = crate::machine_state::resolve(&root.join("jev_connection.py")).ok()?;
+    let path = std::path::absolute(root.join("jev_connection.py")).ok()?;
+    let module = crate::machine_state::resolve(&path).ok()?;
     bundled_helper(true, &module).filter(|path| path.is_file())
 }
 
@@ -125,7 +126,11 @@ pub struct HelperOutput {
 type HelperResult = Result<Option<HelperOutput>, &'static str>;
 
 // jev_connection.py: def _helper_command(self, command: str, *, timeout: float = 1.5) -> subprocess.CompletedProcess[bytes] | None
-fn drain(pipe: &mut Option<impl Read>, stdout: Option<&mut Vec<u8>>) -> io::Result<bool> {
+fn drain(
+    pipe: &mut Option<impl Read>,
+    stdout: Option<&mut Vec<u8>>,
+    limit: usize,
+) -> io::Result<bool> {
     let Some(reader) = pipe else {
         return Ok(false);
     };
@@ -134,7 +139,7 @@ fn drain(pipe: &mut Option<impl Read>, stdout: Option<&mut Vec<u8>>) -> io::Resu
         Ok(0) => *pipe = None,
         Ok(n) => {
             if let Some(bytes) = stdout {
-                let keep = n.min(MAX_STATUS + 1 - bytes.len());
+                let keep = n.min(limit - bytes.len());
                 bytes.extend_from_slice(&buf[..keep]);
             }
         }
@@ -151,11 +156,33 @@ fn helper_command(helper: Option<&Path>, command: &str, timeout: Duration) -> He
     let Some(path) = helper.filter(|path| path.is_absolute() && path.is_file()) else {
         return Ok(None);
     };
-    let Ok(child) = agiw_posix_sys::subprocess::spawn_closed(
+    capture_helper(
         Command::new(path)
             .arg(command)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", "/usr/bin:/bin"),
+        timeout,
+        MAX_STATUS + 1,
+        false,
+    )
+}
+
+// jev_connection.py: def _helper_command(self, command, *, timeout=1.5)
+pub(crate) fn capture_helper(
+    command: &mut Command,
+    timeout: Duration,
+    limit: usize,
+    interruptible: bool,
+) -> HelperResult {
+    let cancelled = || interruptible && agiw_posix_sys::interrupted();
+    if cancelled() {
+        return Ok(None);
+    }
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        return Err("TIMEOUTEXPIRED");
+    };
+    let Ok(child) = agiw_posix_sys::subprocess::spawn_closed(
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
@@ -164,7 +191,6 @@ fn helper_command(helper: Option<&Path>, command: &str, timeout: Duration) -> He
     };
     let mut guard = ChildGuard(child);
     let child = &mut guard.0;
-    let deadline = Instant::now() + timeout;
     let remaining = || deadline.saturating_duration_since(Instant::now());
     if agiw_posix_sys::set_nonblocking(child.stdout.as_ref().expect("piped stdout")).is_err()
         || agiw_posix_sys::set_nonblocking(child.stderr.as_ref().expect("piped stderr")).is_err()
@@ -172,20 +198,34 @@ fn helper_command(helper: Option<&Path>, command: &str, timeout: Duration) -> He
         return Ok(None);
     }
     let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
     while child.stdout.is_some() || child.stderr.is_some() {
+        if cancelled() {
+            return Ok(None);
+        }
         if remaining().is_zero() {
             return Err("TIMEOUTEXPIRED");
         }
         match (
-            drain(&mut child.stdout, Some(&mut stdout)),
-            drain(&mut child.stderr, None),
+            drain(&mut child.stdout, Some(&mut stdout), limit),
+            drain(
+                &mut child.stderr,
+                interruptible.then_some(&mut stderr),
+                limit,
+            ),
         ) {
             (Ok(false), Ok(false)) => thread::sleep(Duration::from_millis(5).min(remaining())),
             (Ok(_), Ok(_)) => {}
             _ => return Ok(None),
         }
     }
+    if std::str::from_utf8(&stderr).is_err() {
+        return Ok(None);
+    }
     loop {
+        if cancelled() {
+            return Ok(None);
+        }
         let status = match child.try_wait() {
             Ok(Some(status)) => status,
             Ok(None) if remaining().is_zero() => return Err("TIMEOUTEXPIRED"),

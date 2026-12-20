@@ -183,14 +183,72 @@ fn blocked(multiple: bool) -> Value {
         let now = trace.recv_timeout(WAIT).unwrap();
         let second = reader.read_with(2.0, WAIT, |_| Ok(None));
         (
-            outcome(Ok(share_value(first))),
-            outcome(Ok(share_value(second))),
+            outcome(first.map(share_value)),
+            outcome(second.map(share_value)),
             now,
         )
     };
     release.send(()).unwrap();
     finish.recv_timeout(WAIT).unwrap();
     Array(vec![first, second, Array(vec![Float(now)])])
+}
+
+#[test]
+// peer_feed.py: def read(self, now)
+fn thread_start_failure_and_retry() {
+    let mut oracle = suite_oracle::Oracle::new(include_str!("thread_start.pyfragment"));
+    let fail: ThreadStart = |_, _| Err(std::io::Error::other("fixture"));
+    let host = HostShareReader::new();
+    let single = ShareReader::new();
+    let hosts = |now| host.read_with_start(now, WAIT, |_| Ok(vec![]), fail);
+    let share = |now| single.read_with_start(now, WAIT, |_| Ok(None), fail);
+    let mut actual = Vec::new();
+    for _ in 0..2 {
+        actual.push(outcome(hosts(0.0).map(Array)));
+        actual.push(outcome(share(0.0).map(share_value)));
+    }
+    actual.push(outcome(
+        peer_feeds_with(0.0, "", |_| Ok(vec![]), hosts).map(Array),
+    ));
+    actual
+        .push(outcome(windows_feed_with(0.0, |_| Ok(None), share).map(
+            |(row, source)| Array(vec![row.unwrap_or(Null), source]),
+        )));
+    let mut options = PublisherOptions::new("example");
+    options.share_root = oracle.home.clone();
+    options.interval = 0.0;
+    let publisher = PresencePublisher::with_callbacks(options, || 0.0, |_, _| Ok(()));
+    for _ in 0..2 {
+        actual.push(outcome(
+            publisher
+                .offer_with_start(|| Ok(Some(Bool(true))), fail)
+                .map(Bool),
+        ));
+    }
+    actual.push(Bool(publisher.wait_idle(0.0)));
+    actual.push(Array(publisher.sources()));
+    assert_eq!(Array(actual), oracle.ask(&Null));
+}
+
+#[test]
+// peer_feed.py: def read(self, now)
+fn disconnected_share_reader_can_retry() {
+    let reader = ShareReader::new();
+    let result = reader.read_with_start(0.0, WAIT, |_| Ok(None), |_, _| Ok(()));
+    assert_eq!(
+        result,
+        Err(FeedError::new("RuntimeError", "share reader failed"))
+    );
+    let retry = reader.read_with_start(
+        0.0,
+        WAIT,
+        |_| Ok(None),
+        |_, run| {
+            run();
+            Ok(())
+        },
+    );
+    assert_eq!(retry, Ok(("ok", None, None)));
 }
 
 #[test]
@@ -215,11 +273,9 @@ fn reader_results_and_single_inflight_read() {
                     })
                     .map(Array)
             } else {
-                Ok(share_value(ShareReader::new().read_with(
-                    2.5,
-                    WAIT,
-                    move |now| reply(action, now),
-                )))
+                ShareReader::new()
+                    .read_with(2.5, WAIT, move |now| reply(action, now))
+                    .map(share_value)
             };
             answers.push(outcome(result));
         }
@@ -279,9 +335,10 @@ fn windows_lan_priority_and_share_fallbacks() {
                 trace
                     .borrow_mut()
                     .push(Array(vec![Value::string("share"), Float(now)]));
-                shared
+                Ok(shared)
             },
-        );
+        )
+        .expect("share reader");
         answers.push(outcome(Ok(Array(vec![
             Array(vec![feed.unwrap_or(Null), source]),
             Array(trace.into_inner()),
