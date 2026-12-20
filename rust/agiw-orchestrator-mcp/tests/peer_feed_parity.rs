@@ -3,15 +3,14 @@ mod checkout;
 mod control;
 #[path = "peer_feed/files.rs"]
 mod files;
-mod fuzz_support;
-#[path = "oracle_io/python.rs"]
-mod interpreter;
+use suite_oracle::{fuzz_support, oracle_io as interpreter};
 #[path = "peer_feed/presence.rs"]
 mod presence;
 #[path = "peer_feed/publisher.rs"]
 mod publisher;
 #[path = "peer_feed/readers.rs"]
 mod readers;
+pub mod suite_oracle;
 #[path = "peer_feed/summary.rs"]
 mod summary;
 

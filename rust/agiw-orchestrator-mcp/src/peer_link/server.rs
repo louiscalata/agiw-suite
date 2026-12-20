@@ -3,8 +3,8 @@ use super::crypto::{
     control_client_proof, control_server_proof, control_token_id, hmac_hex, reply_header, Subkeys,
 };
 use super::{
-    canonical, lan_source, lower_hex, make_hello, strict_json, try_canonical, PeerLink,
-    CLOCK_WINDOW, MAX_BODY, MAX_DATAGRAM, MAX_STATUS_BYTES, PREFIX,
+    lan_source, lower_hex, make_hello, strict_json, try_canonical, PeerLink, CLOCK_WINDOW,
+    MAX_BODY, MAX_DATAGRAM, MAX_STATUS_BYTES, PREFIX,
 };
 use crate::{
     civil_time,
@@ -38,12 +38,12 @@ fn empty(status: u16) -> Response {
 }
 
 // peer_link.py: def _json(self, code, obj)
-fn json((status, doc): (u16, Value)) -> Response {
-    Response {
+fn json((status, doc): (u16, Value)) -> Result<Response, super::Error> {
+    Ok(Response {
         status,
-        body: canonical(&doc),
+        body: try_canonical(&doc)?,
         headers: Vec::new(),
-    }
+    })
 }
 
 // CPython 3.13, Lib/http/server.py: def handle_one_request(self)
@@ -110,6 +110,7 @@ fn keep_alive(req: &Request, response: &Response) -> bool {
         && header(&req.headers, "Connection").is_some_and(|v| v.eq_ignore_ascii_case("keep-alive"))
 }
 
+// peer_link.py: class LinkHandler(BaseHTTPRequestHandler)
 impl PeerLink {
     // peer_link.py: def _local_control(self, body)
     fn local_control(&self, req: &Request, body: &[u8]) -> bool {
@@ -189,26 +190,23 @@ impl PeerLink {
             let Some(token) = self.current_control_token() else {
                 return Ok(empty(503));
             };
-            let Some(ns) = self.new_control_challenge(nc, &token) else {
+            let Some(ns) = self.new_control_challenge(nc, &token)? else {
                 return Ok(empty(429));
             };
             let proof = control_server_proof(&token, nc, &ns);
-            return Ok(json((
+            return json((
                 200,
                 Value::object(vec![
                     ("ns", Value::string(ns)),
                     ("proof", Value::string(proof)),
                 ]),
-            )));
+            ));
         }
         if matches!(req.path.as_str(), "/control/peers" | "/control/status")
             && self.local_control(req, b"")
         {
-            let mut snapshot = self.snapshot(false);
-            if req.path == "/control/status" {
-                snapshot.set("selfStatus", self.try_bounded_self_status()?);
-            }
-            return Ok(json((200, snapshot)));
+            let snapshot = self.snapshot(req.path == "/control/status")?;
+            return json((200, snapshot));
         }
         Ok(empty(404))
     }
@@ -227,7 +225,7 @@ impl PeerLink {
                 ))
             };
             let Some(doc) = object(raw) else {
-                return Ok(error(400, &"bad body".into()));
+                return error(400, &"bad body".into());
             };
             let arg = |name: &str| match doc.get(name) {
                 Some(Value::String(value)) => value.clone(),
@@ -241,10 +239,10 @@ impl PeerLink {
                 "/control/unpair" => self.unpair(peer),
                 _ => return Ok(empty(404)),
             };
-            return Ok(match result {
-                Ok(doc) => json((200, doc)),
+            return match result.and_then(|doc| json((200, doc))) {
+                Ok(response) => Ok(response),
                 Err(e) => error(409, &e.message),
-            });
+            };
         }
         if !lan_source(&req.address, self.options.allow_loopback) {
             return Ok(empty(404));
@@ -252,12 +250,12 @@ impl PeerLink {
         let Some(doc) = body.and_then(object) else {
             return Ok(empty(400));
         };
-        Ok(match req.path.strip_prefix(PREFIX) {
+        match req.path.strip_prefix(PREFIX) {
             Some("/pair/notify") => json(self.on_notify(&doc, &req.address)),
             Some("/pair/start") => json(self.on_start(&doc)?),
             Some("/pair/finish") => json(self.on_finish(&doc)?),
-            _ => empty(404),
-        })
+            _ => Ok(empty(404)),
+        }
     }
 
     // CPython 3.13, Lib/http/server.py: def handle_one_request(self)
@@ -278,6 +276,7 @@ impl PeerLink {
 }
 
 #[derive(Default)]
+// peer_link.py: class LinkServer(ThreadingHTTPServer)
 pub struct LinkServer {
     local: usize,
     lan: usize,
@@ -629,7 +628,9 @@ fn serve(link: &Arc<PeerLink>, stop: &Stop, listener: TcpListener) {
                 continue;
             }
         };
-        let end = Instant::now() + REQUEST_DEADLINE;
+        let Some(end) = Instant::now().checked_add(REQUEST_DEADLINE) else {
+            continue;
+        };
         if stream.set_nonblocking(false).is_err() {
             continue;
         }
@@ -694,14 +695,13 @@ fn serve(link: &Arc<PeerLink>, stop: &Stop, listener: TcpListener) {
 // peer_link.py: def _announce(self)
 fn announce(link: &PeerLink, stop: &Stop, udp: &UdpSocket) {
     let options = &link.options;
-    loop {
-        let data = make_hello(
-            &link.node,
-            &options.host,
-            &options.name,
-            options.status_port.into(),
-            (options.wall)(),
-        );
+    while let Ok(data) = make_hello(
+        &link.node,
+        &options.host,
+        &options.name,
+        options.status_port.into(),
+        (options.wall)(),
+    ) {
         for address in link.announce_targets() {
             let _ = udp.send_to(&data, (address.as_str(), options.beacon_port));
         }
@@ -783,37 +783,40 @@ impl PeerLink {
             .map_err(bind_error)?;
         options.beacon_port = udp.local_addr().map_err(bind_error)?.port();
         let outbound = udp.try_clone().map_err(bind_error)?;
-        let (tx, finished) = mpsc::channel();
+        let (sender, finished) = mpsc::channel();
         let running = Running {
             link: Arc::new(self),
             stop: Arc::default(),
             finished,
         };
+        let tx = sender;
         let launch = |name: &str, run: Worker| {
             let stop = running.stop.clone();
             let link = running.link.clone();
             let done = tx.clone();
             std::thread::Builder::new()
+                .stack_size(http::THREAD_STACK)
                 .name(format!("agiw-peer-{name}"))
                 .spawn(move || {
                     run(&link, &stop);
                     drop(done);
                 })
-                .expect("peer thread");
+                .map(drop)
+                .map_err(|_| super::Error::new("RUNTIMEERROR", "can't start new thread"))
         };
         launch(
             "serve_forever",
             Box::new(move |link, stop| serve(link, stop, listener)),
-        );
+        )?;
         launch(
             "_listen",
             Box::new(move |link, stop| listen(link, stop, &udp)),
-        );
+        )?;
         launch(
             "_announce",
             Box::new(move |link, stop| announce(link, stop, &outbound)),
-        );
-        launch("_poll", Box::new(poll));
+        )?;
+        launch("_poll", Box::new(poll))?;
         Ok(running)
     }
 }

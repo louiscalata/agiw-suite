@@ -47,6 +47,7 @@ pub const REASON_CODES: [&str; 16] = [
 ];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+// peer_feed.py: class InventoryUnknown(ValueError), peer_feed.py: class LinkUnavailable(Exception), peer_feed.py: class ShareRefused(ValueError), peer_feed.py: class FeedUnavailable(Exception)
 pub struct FeedError {
     pub class: &'static str,
     pub message: PyStr,
@@ -54,6 +55,21 @@ pub struct FeedError {
 }
 
 pub type FeedResult<T> = Result<T, FeedError>;
+pub type ThreadStart = fn(&str, Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
+
+// peer_feed.py: def read(self, now)
+fn start_thread(name: &str, run: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .stack_size(crate::http::THREAD_STACK)
+        .name(name.into())
+        .spawn(run)
+        .map(drop)
+}
+
+// peer_feed.py: def read(self, now)
+fn start_error(_: std::io::Error) -> FeedError {
+    FeedError::new("RuntimeError", "can't start new thread")
+}
 
 impl FeedError {
     // peer_feed.py: def __init__(self, reason_code)
@@ -86,6 +102,9 @@ impl FeedError {
         if error.raw_os_error().is_none() && error.kind() == std::io::ErrorKind::InvalidInput {
             return Self::new("ValueError", "embedded null byte");
         }
+        if error.raw_os_error().is_none() {
+            return Self::new(crate::http::socket_class(&error), error.to_string());
+        }
         let exception = os_error(&error, path.map(filename), None);
         let class = match exception.code() {
             "FILENOTFOUNDERROR" => "FileNotFoundError",
@@ -109,6 +128,13 @@ impl FeedError {
             errno: error.raw_os_error(),
         }
     }
+}
+
+// peer_feed.py: def write_presence(doc, share_root, require_mount=None)
+fn random_hex<const N: usize>() -> FeedResult<String> {
+    let mut bytes = [0; N];
+    agiw_posix_sys::entropy::fill(&mut bytes).map_err(|e| FeedError::io(e, None))?;
+    Ok(crate::peer_link::crypto::hex(&bytes))
 }
 
 // peer_feed.py: def failure_reason(exc)

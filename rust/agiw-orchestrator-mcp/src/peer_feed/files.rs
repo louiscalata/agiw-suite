@@ -1,5 +1,5 @@
 use super::*;
-use crate::{json, mem_guard_common, python_str, urandom};
+use crate::{json, mem_guard_common, python_str};
 #[cfg(target_os = "macos")]
 pub use agiw_posix_sys::peer_feed::fd_has_extended_acl;
 use agiw_posix_sys::{openat_read, peer_feed as sys, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK};
@@ -8,7 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 pub const PEER_DIR: [&str; 3] = ["llm-lab", "status", "agiw-peers"];
 pub const PEER_SCAN_LIMIT: usize = 256;
@@ -172,12 +172,7 @@ pub fn refused_folder(exc: &FeedError) -> bool {
 // peer_feed.py: def _sweep_own_temps(directory, host, now=None)
 pub fn sweep_own_temps(directory: &File, host: &str, now: Option<f64>) -> usize {
     let prefix = format!(".{host}.json.");
-    let cutoff = now.unwrap_or_else(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs_f64()
-    }) - TEMP_SWEEP_AGE;
+    let cutoff = now.unwrap_or_else(crate::peer_link::wall_time) - TEMP_SWEEP_AGE;
     let Ok(entries) = sys::entries(directory, TEMP_SWEEP_LIMIT) else {
         return 0;
     };
@@ -267,7 +262,7 @@ pub fn write_presence(
         _ => (),
     }
     sweep_own_temps(&directory, host, None);
-    let tmp = format!(".{name}.{}.tmp", urandom::token_hex(8));
+    let tmp = format!(".{name}.{}.tmp", random_hex::<8>()?);
     let temp = OsStr::new(&tmp);
     let mut file =
         sys::create_at(&directory, temp).map_err(|e| FeedError::io(e, Some(Path::new(&tmp))))?;
@@ -317,7 +312,9 @@ pub fn load_config(path: Option<&Path>) -> FeedResult<(Value, Option<Value>)> {
     match path {
         Some(path) => load_config_at(path, true),
         None => {
-            let home = std::env::home_dir().expect("home directory");
+            let home = std::env::home_dir().ok_or_else(|| {
+                FeedError::new("RuntimeError", "Could not determine home directory.")
+            })?;
             load_config_at(
                 &home.join("Library/Application Support/AGIW/config.json"),
                 false,

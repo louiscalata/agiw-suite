@@ -1,0 +1,31 @@
+import json, signal, sys
+from pathlib import Path
+from unittest.mock import patch
+signal.alarm(60)
+sys.path.insert(0, sys.argv[1])
+import peer_feed as feed
+
+def capture(call):
+    try:
+        return [call(), None, None]
+    except Exception as error:
+        return [None, type(error).__name__.upper(), str(error)]
+
+for line in sys.stdin:
+    hosts = feed._HostShareReader()
+    share = feed._ShareReader()
+    publisher = feed.PresencePublisher("example", share_root=Path(sys.argv[2]), interval=0, clock=lambda: 0)
+    trace = []
+    with patch.object(feed.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")), \
+         patch.object(feed, "host_id", return_value=""), patch.object(feed, "_share_reader", share), \
+         patch.object(feed, "from_peer_link", return_value=None):
+        for _ in range(2):
+            trace.append(capture(lambda: hosts.read(0)))
+            trace.append(capture(lambda: share.read(0)))
+        trace.append(capture(lambda: feed.peer_feeds(0, peer_reader=lambda now: [], share_reader=hosts.read)))
+        trace.append(capture(lambda: feed.windows_feed(0)))
+        for _ in range(2):
+            trace.append(capture(lambda: publisher.offer(lambda: True)))
+        trace.extend([publisher.wait_idle(0), publisher.sources()])
+        publisher.close()
+    print(json.dumps(trace), flush=True)

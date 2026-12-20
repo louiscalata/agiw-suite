@@ -28,6 +28,8 @@ pub mod fleet_jev;
 pub mod fleet_jev_task;
 pub mod fleet_local_pilot;
 pub mod fleet_repo_patch;
+pub mod fleet_router_client;
+pub mod fleet_router_client_live;
 pub mod fleet_routing_plan;
 pub mod fleet_state;
 pub mod fleet_windows_admission;

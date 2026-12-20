@@ -10,8 +10,10 @@ use crate::machine_state::{
     expire_machines, finite_number, machine_summary, observation_age, platform_name, TRUST_LEVELS,
 };
 use crate::mem_guard_common::{int_in, number, py_str, py_unicode};
+use crate::peer_link::wall_time;
 use crate::python_str::int_from_str;
-use crate::remote_machines::{home_dir, valid_id, wall_time};
+use crate::remote_machines::{home_dir, valid_id};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -31,9 +33,10 @@ pub const REQUIRED_PLATFORMS: [&str; 2] = ["mac", "windows"];
 const DESCRIPTION: &str = "Read the local monitor's Mac and PC summary without starting any observer.\n\nLinux is retired. A snapshot may still carry an optional Linux row, but a\nsummary of the Mac and the Windows PC is complete without one.\n";
 
 #[derive(Debug, PartialEq, Eq)]
+// agiw_status.py: class StatusUnavailable(ValueError)
 pub struct StatusUnavailable {
     pub code: &'static str,
-    pub message: &'static str,
+    pub message: Cow<'static, str>,
 }
 pub type Outcome<T> = Result<T, StatusUnavailable>;
 
@@ -41,7 +44,7 @@ pub type Outcome<T> = Result<T, StatusUnavailable>;
 const fn unavailable(message: &'static str) -> StatusUnavailable {
     StatusUnavailable {
         code: "STATUSUNAVAILABLE",
-        message,
+        message: Cow::Borrowed(message),
     }
 }
 
@@ -210,6 +213,7 @@ impl Socket for TcpStream {
     }
 }
 
+// agiw_status.py: class _DeadlineReader(io.RawIOBase), agiw_status.py: class _DeadlineSocket
 struct DeadlineReader<S> {
     raw: S,
     deadline: Instant,
@@ -283,7 +287,20 @@ pub fn snapshot_with<S: Socket>(
     if timeout <= 0.0 {
         return Err(unavailable("timeout"));
     }
-    let deadline = Instant::now() + Duration::from_secs_f64(timeout);
+    if timeout.is_nan() {
+        return Err(StatusUnavailable {
+            code: "VALUEERROR",
+            message: "Invalid value NaN (not a number)".into(),
+        });
+    }
+    let deadline = Duration::try_from_secs_f64(timeout)
+        .ok()
+        .filter(|_| timeout * 1e9 < i64::MAX as f64)
+        .and_then(|duration| Instant::now().checked_add(duration))
+        .ok_or(StatusUnavailable {
+            code: "OVERFLOWERROR",
+            message: crate::peer_link::client::TIMEOUT_OVERFLOW.into(),
+        })?;
     let mut raw = connect(port, remaining(deadline)?)?;
     raw.timeout(remaining(deadline)?)?;
     let suffix = if port == 80 {
@@ -500,7 +517,10 @@ pub fn summarize(data: &Value, now: f64) -> Outcome<Value> {
         let fleet = match data.get("fleetState") {
             Some(fleet) => fleet,
             None => {
-                built = build_fleet_state(data, &Null, &clock).expect("fleet state");
+                built = build_fleet_state(data, &Null, &clock).map_err(|e| StatusUnavailable {
+                    code: e.code,
+                    message: e.message.into(),
+                })?;
                 &built
             }
         };
@@ -530,7 +550,7 @@ pub fn summary_with(
     timeout: f64,
     now: Option<f64>,
     fetch: impl FnOnce(u16, f64) -> Outcome<Value>,
-) -> Value {
+) -> Outcome<Value> {
     summary_from(path, now, std::env::var_os("HOME"), |endpoint| {
         endpoint_port(endpoint).and_then(|port| fetch(port, timeout))
     })
@@ -542,23 +562,31 @@ pub fn summary_from(
     now: Option<f64>,
     home: Option<std::ffi::OsString>,
     read: impl FnOnce(&Path) -> Outcome<Value>,
-) -> Value {
+) -> Outcome<Value> {
     let default;
     let endpoint = match path {
         Some(path) => path,
         None => {
-            default = home_dir(home).join(ENDPOINT_PATH);
+            let home =
+                home.or_else(|| agiw_posix_sys::passwd_home(None))
+                    .ok_or(StatusUnavailable {
+                        code: "RUNTIMEERROR",
+                        message: "Could not determine home directory.".into(),
+                    })?;
+            default = home_dir(Some(home)).join(ENDPOINT_PATH);
             &default
         }
     };
     let data = read(endpoint);
     let now = now.unwrap_or_else(wall_time);
-    data.and_then(|data| summarize(&data, now))
-        .unwrap_or_else(|e| unknown(e.message, now))
+    match data.and_then(|data| summarize(&data, now)) {
+        Err(e) if e.code == "STATUSUNAVAILABLE" => Ok(unknown(&e.message, now)),
+        result => result,
+    }
 }
 
 // agiw_status.py: def summary(endpoint_path=None, timeout=TIMEOUT, now=None)
-pub fn summary(path: Option<&Path>, timeout: f64, now: Option<f64>) -> Value {
+pub fn summary(path: Option<&Path>, timeout: f64, now: Option<f64>) -> Outcome<Value> {
     summary_with(path, timeout, now, snapshot)
 }
 
@@ -640,6 +668,6 @@ pub fn main_with(
 // agiw_status.py: def main(argv=None)
 pub fn main(argv: &[String]) -> (u8, json::PyStr, String) {
     main_with(argv, std::env::var("COLUMNS").ok().as_deref(), |path| {
-        summary(path, TIMEOUT, None)
+        summary(path, TIMEOUT, None).unwrap_or_else(|_| unknown("unavailable", wall_time()))
     })
 }

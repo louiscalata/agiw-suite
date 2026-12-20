@@ -178,6 +178,63 @@ fn document(rng: &mut XorShift64Star) -> Value {
 
 #[test]
 // peer_link.py: def project_status(doc)
+fn malformed_projection_inputs() {
+    let mut cases = Cases::default();
+    let mut docs = vec![
+        parse("{}"),
+        parse(r#"{"models":[]}"#),
+        parse(r#"{"observedAt":null}"#),
+        Null,
+        Array(vec![]),
+    ];
+    let mut models = vec![
+        Null,
+        Bool(true),
+        Value::integer(7),
+        Float(1.25),
+        Value::string(""),
+        Value::string("x"),
+        parse("{}"),
+        Array(vec![]),
+        parse("[{}]"),
+        parse(r#"[{"id":"m"}]"#),
+        parse(r#"[{"id":0}]"#),
+        parse(r#"[{"id":[],"loadedState":null}]"#),
+        parse(r#"[{"id":{}}]"#),
+    ];
+    let (mut rng, count) = crate::suite_oracle::corpus(64);
+    for _ in 0..count {
+        let model = match rng.below(5) {
+            0 => parse("{}"),
+            1 => Value::string(crate::suite_oracle::soup(&mut rng, 6)),
+            2 => Array(vec![]),
+            3 => Bool(false),
+            _ => Null,
+        };
+        models.push(if rng.below(2) == 0 {
+            Array(vec![model])
+        } else {
+            model
+        });
+    }
+    for value in models {
+        for complete in [Null, Bool(false), Bool(true)] {
+            docs.push(Value::object(vec![
+                ("observedAt", Null),
+                ("models", value.clone()),
+                ("loadedListComplete", complete),
+            ]));
+        }
+    }
+    for doc in docs {
+        let result = project_status(&doc);
+        cases.add("project_status", vec![doc], result);
+    }
+    cases.check(&Temp::new().0);
+}
+
+#[test]
+// peer_link.py: def project_status(doc)
 fn projection_and_validation() {
     let home = Temp::new();
     let mut cases = Cases::default();
@@ -213,7 +270,7 @@ fn projection_and_validation() {
         )),
     );
     let projected = project_status(&boundary);
-    cases.add("project_status", vec![boundary], Ok(projected));
+    cases.add("project_status", vec![boundary], projected);
     let mut capped = base;
     capped.set(
         "models",
@@ -223,7 +280,7 @@ fn projection_and_validation() {
     capped.set("modelsTotal", Value::integer(65536));
     cases.validate(capped.clone(), "mac", None);
     let projected = project_status(&capped);
-    cases.add("project_status", vec![capped], Ok(projected));
+    cases.add("project_status", vec![capped], projected);
     for _ in 0..count {
         let mut doc = document(&mut rng);
         let hands = doc.get("handsOff").expect("handsOff");
@@ -233,7 +290,7 @@ fn projection_and_validation() {
             Ok(hands_off_flag(hands).map_or(Null, Bool)),
         );
         let projected = project_status(&doc);
-        cases.add("project_status", vec![doc.clone()], Ok(projected));
+        cases.add("project_status", vec![doc.clone()], projected);
         match rng.below(5) {
             0 => doc.set("observedAt", scalar(&mut rng)),
             1 => doc.set("schemaVersion", scalar(&mut rng)),
@@ -316,6 +373,9 @@ fn status_providers() {
     );
     cases.inventory(Some(r#"{"data":[{"id":"\ud800"}]}"#), None, 0.);
     cases.inventory(None, Some(r#"{"data":[{"id":"\udfff"},{"id":"ok"}]}"#), 0.);
+    for now in [-1e20, 1e20] {
+        cases.add("_iso", vec![Float(now)], iso(now).map(Value::string));
+    }
     let mut files = vec![
         (None, 0.0),
         (Some("{}".into()), 30.),
@@ -328,8 +388,8 @@ fn status_providers() {
     ];
     for _ in 0..count {
         let now = (rng.next_u64() as i32) as f64 / 16.;
-        cases.add("_iso", vec![Float(now)], Ok(Value::string(iso(now))));
-        let stamp = iso(now);
+        cases.add("_iso", vec![Float(now)], iso(now).map(Value::string));
+        let stamp = iso(now).expect("finite timestamp");
         cases.add(
             "_parse_iso",
             vec![Value::string(&stamp)],
@@ -345,7 +405,7 @@ fn status_providers() {
         cases.add(
             "minimal_status",
             vec![Value::string(kind), Value::string(name), Float(now)],
-            Ok(minimal_status(kind, name, now)),
+            minimal_status(kind, name, now),
         );
         let raw = soup(&mut rng, 18);
         files.push((
