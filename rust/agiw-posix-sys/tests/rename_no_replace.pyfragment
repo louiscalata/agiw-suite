@@ -1,0 +1,13 @@
+import runpy
+import sys
+from pathlib import Path
+
+rename_no_replace = runpy.run_path(sys.argv[1])["rename_no_replace"]
+for directory in Path.cwd().glob("*/python"):
+    try:
+        rename_no_replace(directory / "source", directory / "target")
+    except OSError as error:
+        code = error.errno
+    else:
+        code = 0
+    (directory.parent / "errno").write_text(str(code), encoding="ascii")
