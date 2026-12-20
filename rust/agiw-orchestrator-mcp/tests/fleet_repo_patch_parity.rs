@@ -95,6 +95,28 @@ fn compare(cases: &[V], actual: Vec<Vec<V>>) {
 
 #[test]
 // fleet_repo_patch.py: def parse_edits(text, allowlist=None)
+fn unicode_edit_markers() {
+    let mut cases = vec![];
+    let mut actual = vec![];
+    let allow = ["a".into()];
+    let files = V::object(vec![("a", V::string("x"))]);
+    for prefix in [
+        "<<<<<<< ſEARCH",
+        "Fıle: a\n<<<<<search",
+        "FİLE: a\n<<<<<",
+        "<thİnK>skip</thınK>a\n<<<<<Search",
+    ] {
+        let block = V::string(format!("{prefix}\nx\n=======\nſİıK\n>>>>>>> REPLACE"));
+        actual.push(vec![patch::parse_edits(&block, &allow)
+            .and_then(|edits| patch::apply_edits(&files, &edits, &allow))
+            .unwrap_or_else(edit_error)]);
+        cases.push(V::Array(vec![V::string("chained"), V::string("x"), block]));
+    }
+    compare(&cases, actual);
+}
+
+#[test]
+// fleet_repo_patch.py: def parse_edits(text, allowlist=None)
 fn edit_blocks_and_replacements() {
     let (mut seed, count) = l18::fuzz();
     let mut cases = Vec::new();
@@ -1424,9 +1446,13 @@ fn surrogate_edit_paths() {
     let (mut seed, count) = l18::fuzz();
     let mut cases = Vec::new();
     let mut actual = Vec::new();
-    for i in 0..count + 2 {
+    for i in 0..count + 3 {
         let code = 0xd800 + (l18::next(&mut seed) % 2048) as u32;
-        let mut path = PyStr::from(if i % 2 == 0 { "NOTES.MD" } else { "<path" });
+        let mut path = PyStr::from(match i {
+            2 => "<lİneſ",
+            _ if i % 2 == 0 => "NOTES.MD",
+            _ => "<path",
+        });
         path.push_codepoint(code);
         path.push('>');
         let edits = [(path.clone(), "old".into(), "new".into())];

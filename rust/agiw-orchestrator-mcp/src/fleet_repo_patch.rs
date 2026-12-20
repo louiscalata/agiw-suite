@@ -370,6 +370,16 @@ impl EditRefused {
     }
 }
 
+// fleet_repo_patch.py: def parse_edits(text, allowlist=None)
+fn edit_fold(c: char) -> char {
+    match c {
+        'İ' | 'ı' => 'i',
+        'ſ' => 's',
+        'K' => 'k',
+        _ => c.to_ascii_lowercase(),
+    }
+}
+
 // fleet_repo_patch.py: def _clean_edit_text(text)
 pub fn clean_edit_text(input: &V) -> Result<PyStr, EditRefused> {
     let rest = input
@@ -382,7 +392,7 @@ pub fn clean_edit_text(input: &V) -> Result<PyStr, EditRefused> {
         let start = from
             + points[from..].windows(word.len()).position(|part| {
                 part.iter().zip(word.bytes()).all(|(&point, b)| {
-                    u8::try_from(point).is_ok_and(|byte| byte.eq_ignore_ascii_case(&b))
+                    char::from_u32(point).is_some_and(|c| edit_fold(c) == char::from(b))
                 })
             })?;
         let end = start + points[start..].iter().position(|&c| c == u32::from('>'))? + 1;
@@ -455,7 +465,8 @@ pub fn edit_path(line: &str) -> Option<&str> {
     }
     path = strip(path.trim_start_matches('#'));
     if let Some((head, tail)) = path.split_once(':') {
-        if matches!(strip(head).to_ascii_lowercase().as_str(), "file" | "path") {
+        let prefix: String = strip(head).chars().map(edit_fold).collect();
+        if matches!(prefix.as_str(), "file" | "path") {
             path = tail.trim_start_matches(isspace);
         }
     }
@@ -468,15 +479,15 @@ fn mark(line: &PyStr) -> Option<char> {
     let line = line.as_str()?;
     let symbol = line.chars().next()?;
     let label = match symbol {
-        '<' => "SEARCH",
+        '<' => "search",
         '=' => "",
-        '>' => "REPLACE",
+        '>' => "replace",
         _ => return None,
     };
     let rest = line.trim_start_matches(symbol);
     let word = strip(rest);
     ((5..=9).contains(&(line.len() - rest.len()))
-        && (word.is_empty() || word.eq_ignore_ascii_case(label)))
+        && (word.is_empty() || word.chars().map(edit_fold).eq(label.chars())))
     .then_some(symbol)
 }
 
@@ -797,7 +808,7 @@ fn placeholder(value: &PyStr) -> bool {
         .skip(1)
         .any(|s| {
             s.split_once('>').is_some_and(|(body, _)| {
-                let body = body.to_ascii_lowercase();
+                let body: String = body.chars().map(edit_fold).collect();
                 !body.contains('\n')
                     && ["path", "lines", "exact", "change", "allowlist"]
                         .iter()
