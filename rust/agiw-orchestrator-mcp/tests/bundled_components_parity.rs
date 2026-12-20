@@ -239,6 +239,13 @@ fn check_parity() {
 
 #[test]
 // bundled_components.py: def _run_check(self)
+fn deep_json_parity() {
+    let deep = "[".repeat(10_000) + &"]".repeat(10_000);
+    check_replies(&[[&deep, REPORT, ""], [RUNTIME, &deep, ""]]);
+}
+
+#[test]
+// bundled_components.py: def _run_check(self)
 fn locked_scratch_parity() {
     check_replies(&[
         ["lock", REPORT, ""],

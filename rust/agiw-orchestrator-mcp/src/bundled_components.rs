@@ -342,6 +342,11 @@ impl BundledComponents {
             ("TMPDIR".into(), home.into()),
             ("LANG".into(), "en_US.UTF-8".into()),
         ];
+        enum Read {
+            Value(Value),
+            Next,
+            Stop,
+        }
         let read = |argv: &[String], timeout: u64| {
             let Outcome::Exited {
                 code: Some(0),
@@ -349,12 +354,12 @@ impl BundledComponents {
                 ..
             } = (self.run)(argv, Some(&scratch.0), &env, Duration::from_secs(timeout))
             else {
-                return None;
+                return Read::Next;
             };
             match json::loads(&stdout, json::LOADS) {
-                json::Parsed::Value(value) => Some(value),
-                json::Parsed::Invalid => None,
-                json::Parsed::TooDeep => panic!("RecursionError"),
+                json::Parsed::Value(value) => Read::Value(value),
+                json::Parsed::Invalid => Read::Next,
+                json::Parsed::TooDeep => Read::Stop,
             }
         };
         for candidate in &self.nodes {
@@ -362,21 +367,26 @@ impl BundledComponents {
                 continue;
             }
             let path = candidate.to_str().expect("node path");
-            let Some(runtime) = read(&[path.into(), "-p".into(), PROBE.into()], 5) else {
-                continue;
+            let runtime = match read(&[path.into(), "-p".into(), PROBE.into()], 5) {
+                Read::Value(value) => value,
+                Read::Next => continue,
+                Read::Stop => return None,
             };
             let Some(version) = checked_version(&runtime) else {
                 continue;
             };
             let entry = payload_path(&self.root).join(ENTRY);
-            let report = read(
+            let report = match read(
                 &[
                     path.into(),
                     entry.to_str().expect("entry path").into(),
                     "demo".into(),
                 ],
                 20,
-            )?;
+            ) {
+                Read::Value(value) => value,
+                Read::Next | Read::Stop => return None,
+            };
             if report.get("outcome") != Some(&Value::string("COMPLETED"))
                 || report.get("reportStored") != Some(&Value::Bool(true))
                 || report.get("modelCalls") != Some(&Value::integer(0))
