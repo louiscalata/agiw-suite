@@ -1,59 +1,25 @@
 #[path = "server/cli.rs"]
 mod cli;
-#[path = "server/control.rs"]
-mod control;
-mod fuzz_support;
+#[path = "server/fixtures.rs"]
+mod fixtures;
 #[path = "server/handler.rs"]
 mod handler;
 #[path = "server/launch.rs"]
 mod launch;
-pub mod oracle_io;
-use oracle_io::child as oracle_child;
-mod python_version;
-#[path = "observer_oracle/runner.rs"]
-mod runner;
+#[path = "server/control.rs"]
+mod owner_cases;
+#[path = "server/owner_lock_race.rs"]
+mod owner_lock_race;
 #[path = "server/sample.rs"]
 mod sample;
 mod socket_resets;
-
-use agiw_orchestrator_mcp::json::{self, Parsed, Value};
-use agiw_orchestrator_mcp::urandom::mkdtemp;
-use std::path::{Path, PathBuf};
-
-struct Temp(PathBuf);
-
-impl Temp {
-    // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
-    fn new() -> Self {
-        Self(mkdtemp("agiw-server-").expect("mkdtemp"))
-    }
-}
-
-impl Drop for Temp {
-    // CPython 3.13, Lib/tempfile.py: def cleanup(self)
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
-    }
-}
-
-// CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
-fn decode(line: &str) -> Value {
-    let Parsed::Value(value) = json::loads(line, json::LOADS) else {
-        panic!("oracle JSON")
-    };
-    value
-}
-
-// CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
-fn oracle(script: &str, root: &Path, inputs: &[Value]) -> Vec<Value> {
-    let output = runner::run(script, root, inputs);
-    let rows: Vec<_> = output.lines().map(decode).collect();
-    assert_eq!(rows.len(), inputs.len());
-    rows
-}
+pub mod suite_oracle;
+use suite_oracle::{fuzz_support, oracle_io, oracle_io::child as oracle_child, python_version};
 
 use agiw_orchestrator_mcp::eci_fast_check::values::{array, get, num, s};
+use agiw_orchestrator_mcp::json::{self, Value};
 use agiw_orchestrator_mcp::server::*;
+use fixtures::{decode, oracle, runner, Temp};
 use fuzz_support::{soup, XorShift64Star};
 use std::time::Duration;
 use Value::{Array, Bool, Float, Null, Object};

@@ -8,6 +8,29 @@ use std::io::{BufWriter, Write};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+// CPython 3.13, Lib/subprocess.py: def __init__(self, args, ...)
+pub fn command(oracle: &str, home: &Path) -> Command {
+    let mut command = Command::new(python());
+    command
+        .args([
+            "-I",
+            "-B",
+            "-c",
+            oracle,
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+        ])
+        .arg(home)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").expect("PATH"))
+        .env("HOME", home)
+        .env("TMPDIR", home)
+        .current_dir(home)
+        .stdin(File::open(home.join("input")).unwrap())
+        .stdout(File::create(home.join("output")).unwrap())
+        .stderr(File::create(home.join("errors")).unwrap());
+    command
+}
+
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
 pub fn run<'a>(oracle: &str, home: &Path, cases: impl IntoIterator<Item = &'a Value>) -> String {
     let input = home.join("input");
@@ -18,27 +41,7 @@ pub fn run<'a>(oracle: &str, home: &Path, cases: impl IntoIterator<Item = &'a Va
         writeln!(writer, "{}", json::dumps(case, json::DUMPS_COMPACT)).unwrap();
     }
     writer.flush().unwrap();
-    let mut child = ChildGuard(
-        Command::new(python())
-            .args([
-                "-I",
-                "-B",
-                "-c",
-                oracle,
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
-            ])
-            .arg(home)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").expect("PATH"))
-            .env("HOME", home)
-            .env("TMPDIR", home)
-            .current_dir(home)
-            .stdin(File::open(&input).unwrap())
-            .stdout(File::create(&output).unwrap())
-            .stderr(File::create(&errors).unwrap())
-            .spawn()
-            .expect("launch python3"),
-    );
+    let mut child = ChildGuard(command(oracle, home).spawn().expect("launch python3"));
     let start = Instant::now();
     let status = loop {
         if let Some(status) = child.0.try_wait().expect("poll oracle") {
