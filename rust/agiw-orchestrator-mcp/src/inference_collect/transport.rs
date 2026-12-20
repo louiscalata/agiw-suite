@@ -421,7 +421,7 @@ pub fn loopback_get_with<S: Read + Write>(
     if timeout.abs() >= (i64::MAX as f64) * 1e-9 {
         return Err(ProbeError {
             code: "OVERFLOWERROR",
-            message: "timestamp out of range for platform time_t".into(),
+            message: "timestamp out of range for C PyTime_t".into(),
         });
     }
     if timeout < 0.0 {

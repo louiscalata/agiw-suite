@@ -3,7 +3,7 @@ mod checkout;
 #[path = "../fixture_dir/mod.rs"]
 mod fixture_dir;
 
-use fixture_dir::FixtureDir;
+pub use fixture_dir::FixtureDir;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +25,10 @@ pub fn program(binary: &str, inputs: &[&str]) -> Program {
 
     let checkout = FixtureDir::new("agiw-tool-checkout-");
     for file in ["pyproject.toml", "bundle_nisi.py"].iter().chain(inputs) {
-        fs::copy(root.join(file), checkout.0.join(file)).expect("copy checkout input");
+        let target = checkout.0.join(file);
+        fs::create_dir_all(target.parent().expect("input directory"))
+            .expect("create input directory");
+        fs::copy(root.join(file), target).expect("copy checkout input");
     }
     let path = checkout
         .0

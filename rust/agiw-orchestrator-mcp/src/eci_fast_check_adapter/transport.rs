@@ -260,7 +260,7 @@ impl OpenAIAdapter<'_> {
         if timeout >= i64::MAX as f64 * 1e-9 {
             return Err(AdapterError::new(
                 "OverflowError",
-                "timestamp out of range for platform time_t",
+                "timestamp out of range for C PyTime_t",
             ));
         }
         let timeout = Duration::from_secs_f64(timeout);

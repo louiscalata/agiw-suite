@@ -1,0 +1,43 @@
+import signal
+import sys
+from pathlib import Path
+
+signal.alarm(8)
+sys.path.insert(0, sys.argv[1])
+module = sys.argv[2]
+
+if module == "timeout":
+    import http.client
+    import socket
+    import eci_fast_check_adapter as adapter
+    import inference_collect as collect
+
+    # inference_collect.py: def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False)
+    def unconnected(connection):
+        with socket.socket() as sock:
+            sock.settimeout(connection.timeout)
+        raise AssertionError("expected settimeout to overflow")
+
+    http.client.HTTPConnection.connect = unconnected
+    url = sys.argv[3]
+    timeout = float(sys.argv[4])
+    client = adapter.OpenAIAdapter(url, "fixture", timeout=timeout)
+    for request in (lambda: client.request("GET", "/"), lambda: collect.loopback_get(url, timeout)):
+        try:
+            request()
+        except OverflowError as exc:
+            print(type(exc).__name__.upper(), str(exc))
+        else:
+            raise AssertionError("missing overflow")
+    sys.exit(0)
+
+from agiw import fleet_local_pilot as pilot
+
+pilot.ROOT = Path(sys.argv[3])
+pilot.ROUTER_CONFIG = pilot.ROOT / "preview-pilot" / "fleet-workers.json"
+sys.argv = [module + ".py", *sys.argv[4:]]
+if module == "worker_service":
+    from agiw.worker_service import main
+else:
+    from agiw.fleet_router_client import main
+sys.exit(main())
