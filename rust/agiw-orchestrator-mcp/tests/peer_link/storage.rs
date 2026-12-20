@@ -73,6 +73,41 @@ fn identity_case(
 }
 
 #[test]
+// peer_link.py: def _read_private(path, secret=True)
+fn identity_utf8_read_ahead() {
+    let home = Temp::new();
+    let mut cases = Vec::new();
+    let backup = format!(r#"{{"nodeUuid":"{NODE}"}}"#);
+    for (count, offset, suffix) in [
+        (1, 65_537, b"\xff".as_slice()),
+        (1, 73_727, b"\xff"),
+        (1, 73_728, b"\xff"),
+        (0, 65_536, b"\xff"),
+        (0, 65_535, b"\r\n\xff"),
+        (0, 65_535, b"\r"),
+        (0, 65_534, b"\xc2"),
+        (8192, 74_897, b"\xff"),
+        (8192, 74_898, b"\xff"),
+        (1, 73_727, b"\xc2\xff"),
+        (1, 65_537, b"\xc2"),
+        (1, 65_537, b"\xed\xa0"),
+        (1, 65_537, b"\xed\xa0\x80"),
+    ] {
+        let mut raw =
+            format!(r#"{{"nodeUuid":"{NODE}","name":"{}"}}"#, "é".repeat(count)).into_bytes();
+        raw.resize(offset, b' ');
+        raw.extend_from_slice(suffix);
+        cases.push(identity_case(
+            &home.0.join(format!("r{}", cases.len())),
+            false,
+            Some(&raw),
+            Some(backup.as_bytes()),
+        ));
+    }
+    compare(&home.0, cases);
+}
+
+#[test]
 // peer_link.py: def restore_identity(state_dir)
 fn identity_damage_and_recovery() {
     let home = Temp::new();
