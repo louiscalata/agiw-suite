@@ -66,10 +66,45 @@ fn folded(code: u32) -> u32 {
     let Some(ch) = char::from_u32(code) else {
         return code;
     };
-    let lower = ch.to_lowercase().next().expect("lowercase");
-    let mut upper = lower.to_uppercase();
-    let first = upper.next().expect("uppercase");
-    u32::from(if upper.next().is_none() { first } else { lower })
+    let lower = u32::from(ch.to_lowercase().next().expect("lowercase"));
+    match lower {
+        0x0069 | 0x0131 => 0x0069,
+        0x0073 | 0x017f => 0x0073,
+        0x00b5 | 0x03bc => 0x00b5,
+        0x0345 | 0x03b9 | 0x1fbe => 0x0345,
+        0x0390 | 0x1fd3 => 0x0390,
+        0x03b0 | 0x1fe3 => 0x03b0,
+        0x03b2 | 0x03d0 => 0x03b2,
+        0x03b5 | 0x03f5 => 0x03b5,
+        0x03b8 | 0x03d1 => 0x03b8,
+        0x03ba | 0x03f0 => 0x03ba,
+        0x03c0 | 0x03d6 => 0x03c0,
+        0x03c1 | 0x03f1 => 0x03c1,
+        0x03c2 | 0x03c3 => 0x03c2,
+        0x03c6 | 0x03d5 => 0x03c6,
+        0x0432 | 0x1c80 => 0x0432,
+        0x0434 | 0x1c81 => 0x0434,
+        0x043e | 0x1c82 => 0x043e,
+        0x0441 | 0x1c83 => 0x0441,
+        0x0442 | 0x1c84 | 0x1c85 => 0x0442,
+        0x044a | 0x1c86 => 0x044a,
+        0x0463 | 0x1c87 => 0x0463,
+        0x1c88 | 0xa64b => 0x1c88,
+        0x1e61 | 0x1e9b => 0x1e61,
+        0xfb05 | 0xfb06 => 0xfb05,
+        other => {
+            let Some(lower_ch) = char::from_u32(other) else {
+                return other;
+            };
+            let mut upper = lower_ch.to_uppercase();
+            let first = upper.next().expect("uppercase");
+            u32::from(if upper.next().is_none() {
+                first
+            } else {
+                lower_ch
+            })
+        }
+    }
 }
 
 // agiw/redact.py: def redact(text, home=None)
