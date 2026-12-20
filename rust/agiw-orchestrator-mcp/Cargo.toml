@@ -18,6 +18,22 @@ path = "src/main.rs"
 name = "mem-guard"
 path = "src/mem_guard_main.rs"
 
+[[bin]]
+name = "agiw-status"
+path = "src/agiw_status_main.rs"
+
+[[bin]]
+name = "eci-fast-check"
+path = "src/eci_fast_check_main.rs"
+
+[[bin]]
+name = "bundle-nisi"
+path = "src/bundle_nisi_main.rs"
+
+[[bin]]
+name = "worker-receipt-check"
+path = "src/windows_worker_receipt_check_main.rs"
+
 [dependencies]
 agiw-posix-sys = { path = "../agiw-posix-sys" }
 
