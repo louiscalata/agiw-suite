@@ -263,6 +263,15 @@ pub struct Worker {
     busy: AtomicBool,
 }
 
+struct BusySlot<'a>(&'a AtomicBool);
+
+impl Drop for BusySlot<'_> {
+    // windows_worker.py: def run_job(self, job)
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 // windows_worker.py: def _validate_job(self, job)
 fn non_null<'a>(job: &'a Value, key: &str) -> Option<&'a Value> {
     job.get(key).filter(|v| **v != Value::Null)
@@ -445,6 +454,7 @@ impl Worker {
                 message: "BUSY".into(),
             });
         }
+        let _slot = BusySlot(&self.busy);
         let started = self.services.time();
         let timeout = pilot::model_timeout_s(
             &self.root,
@@ -580,7 +590,6 @@ impl Worker {
             }
         }
         write_receipt(&self.receipt_dir, &mut receipt, self.services.time_ns())?;
-        self.busy.store(false, Ordering::Release);
         Ok(receipt)
     }
 }

@@ -347,15 +347,17 @@ fn job(case: &J) -> Result<J, FleetError> {
     }
     let request = case.get("job").unwrap();
     if flag(case, "publication_error") {
-        return Ok(J::Array(vec![
-            raised(
-                worker
-                    .run_job(request)
-                    .expect_err("receipt publication must fail"),
-            ),
-            worker.ready(),
-            worker.run_job(request).unwrap_or_else(raised),
-        ]));
+        let first = worker
+            .run_job(request)
+            .expect_err("receipt publication must fail");
+        assert_eq!(first.code, "FILEEXISTSERROR");
+        let ready = worker.ready();
+        assert_eq!(ready.get("busy"), Some(&J::Bool(false)));
+        let second = worker
+            .run_job(request)
+            .expect_err("receipt path still blocked");
+        assert_eq!(second, first);
+        return Ok(J::Array(vec![raised(first), ready, raised(second)]));
     }
     let mut results = vec![
         worker.ready(),

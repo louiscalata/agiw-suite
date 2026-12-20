@@ -674,13 +674,39 @@ fn receipt_write_error() {
     let (mut oracle, py) = server(&home.0, false, endpoint, &extra);
     let (mut program, rs) = server(&home.0, true, endpoint, &extra);
     let [expected, actual] = [py, rs].map(|port| {
-        let mut stream = submit(port, &job());
-        reply(incoming(&model, "GET /health"), r#"{"status":"ok"}"#);
-        reply(incoming(&model, "GET /v1/models"), r#"{"data":[]}"#);
-        assert_eq!(stream.read(&mut [0]).unwrap(), 0);
-        let status = ready(port, &model, true);
-        [status, response(submit(port, &job()), 409)]
+        ["first", "second"].map(|id| {
+            let mut input = job();
+            input.set("job_id", Value::string(id));
+            let mut stream = submit(port, &input);
+            reply(incoming(&model, "GET /health"), r#"{"status":"ok"}"#);
+            reply(incoming(&model, "GET /v1/models"), r#"{"data":[]}"#);
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+            ready(port, &model, false)
+        })
     });
+    assert_eq!(actual, expected);
+    terminate(&mut oracle);
+    terminate(&mut program);
+}
+
+#[test]
+// windows_worker.py: def run_job(self, job)
+fn setup_error_releases_slot() {
+    let home = fixture();
+    let (model, endpoint) = model();
+    let (mut oracle, py) = server(&home.0, false, endpoint, &[]);
+    let (mut program, rs) = server(&home.0, true, endpoint, &[]);
+    let config = home.0.join(ROUTER_CONFIG);
+    let saved = fs::read(&config).unwrap();
+    let mut input = job();
+    input.set("model_timeout_s", Value::Null);
+    fs::remove_file(&config).unwrap();
+    for port in [py, rs] {
+        assert_eq!(submit(port, &input).read(&mut [0]).unwrap(), 0);
+    }
+    assert!(!home.0.join("preview-pilot/worker-receipts").exists());
+    fs::write(config, saved).unwrap();
+    let [expected, actual] = [py, rs].map(|port| run(port, &home.0, &model, "OK"));
     assert_eq!(actual, expected);
     terminate(&mut oracle);
     terminate(&mut program);

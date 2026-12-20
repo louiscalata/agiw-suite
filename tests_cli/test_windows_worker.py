@@ -258,6 +258,47 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(saved, receipt)
         self.assertTrue(validate_job_receipt(saved, expected_worker="m5-macbook-pro")["valid"])
 
+    def test_receipt_write_failure_releases_slot(self):
+        worker = self.worker(execute=self.fake_success(), probe=lambda: ([], "fixture"))
+        error = OSError("receipt write failed")
+
+        def fail_replace(src, dst):
+            self.assertTrue(worker.ready()["busy"])
+            with self.assertRaises(ww.Busy):
+                worker.run_job(self.job())
+            raise error
+
+        with patch.object(ww.os, "replace", side_effect=fail_replace), self.assertRaises(OSError) as caught:
+            worker.run_job(self.job())
+        self.assertIs(caught.exception, error)
+        self.assertFalse(worker.ready()["busy"])
+        self.assertEqual(list(self.receipt_dir.iterdir()), [])
+
+        receipt = worker.run_job(dict(self.job(), job_id="job-2"))
+        self.assertEqual(receipt["job_id"], "job-2")
+        self.assertEqual(receipt["outcome"], "COMPLETED")
+        self.assertEqual(json.loads(Path(receipt["receiptPath"]).read_text()), receipt)
+        self.assertFalse(worker.ready()["busy"])
+
+    def test_receipt_encoding_failure_releases_slot(self):
+        evidence = [object()]
+        worker = self.worker(execute=self.fake_success(authorEvidence=evidence))
+        with self.assertRaises(TypeError):
+            worker.run_job(self.job())
+        self.assertFalse(worker.busy)
+        self.assertEqual(list(self.receipt_dir.iterdir()), [])
+        evidence.clear()
+        self.assertEqual(worker.run_job(self.job())["outcome"], "COMPLETED")
+
+    def test_job_setup_failure_releases_slot(self):
+        worker = self.worker(execute=self.fake_success())
+        with patch.object(ww.pilot, "model_timeout_s", side_effect=ww.pilot.Refused("MODEL_TIMEOUT_INVALID")):
+            with self.assertRaises(ww.pilot.Refused):
+                worker.run_job(self.job())
+        self.assertFalse(worker.busy)
+        self.assertFalse(self.receipt_dir.exists())
+        self.assertEqual(worker.run_job(self.job())["outcome"], "COMPLETED")
+
     def test_receipt_copies_only_validated_route_fields_and_jev(self):
         job = self.judged_job()
         expected = self.judged_job()["route"]
