@@ -4,14 +4,11 @@ mod cli;
 mod client;
 #[path = "peer_link/crypto.rs"]
 mod crypto;
-mod fuzz_support;
-#[path = "oracle_io/python.rs"]
-mod interpreter;
+use suite_oracle::{fuzz_support, oracle_io as interpreter};
 #[path = "peer_link/link.rs"]
 mod link;
-#[path = "oracle_io/child.rs"]
-mod oracle_child;
-mod python_version;
+use suite_oracle::oracle_io::child as oracle_child;
+use suite_oracle::python_version;
 #[path = "peer_link/server.rs"]
 mod server;
 mod socket_resets;
@@ -19,6 +16,7 @@ mod socket_resets;
 mod status;
 #[path = "peer_link/storage.rs"]
 mod storage;
+pub mod suite_oracle;
 #[path = "peer_link/windows.rs"]
 mod windows;
 
@@ -127,11 +125,28 @@ fn wire_and_discovery() {
         cases.push(Array([vec![Value::string(op)], args].concat()));
         expected.push(outcome(result))
     };
+    for (label, value) in [
+        ("nan", f64::NAN),
+        ("inf", f64::INFINITY),
+        ("-inf", f64::NEG_INFINITY),
+    ] {
+        let doc = Value::object(vec![("peers", Array(vec![Float(value)]))]);
+        for (op, result) in [
+            ("nested", peer::try_canonical(&doc)),
+            ("beacon", peer::make_hello("", "mac", "", 0, value)),
+        ] {
+            add(
+                op,
+                vec![Value::string(label)],
+                result.map(|bytes| Value::string(String::from_utf8(bytes).unwrap())),
+            );
+        }
+    }
     let node = "00000000-0000-4000-8000-000000000001";
     let Value::String(name) = parse(&format!(r#""{}\ud800x""#, "a".repeat(63))) else {
         unreachable!()
     };
-    let hello = peer::make_hello(node, "mac", &name, 46000, 0.);
+    let hello = peer::make_hello(node, "mac", &name, 46000, 0.).expect("hello");
     let encoded = std::str::from_utf8(&hello).unwrap();
     add(
         "make_hello",
@@ -273,7 +288,7 @@ fn wire_and_discovery() {
         let port = *rng.choice(&[1023i64, 1024, 65535, 65536, 40000, 55555]);
         let now = (rng.next_u64() as i32) as f64 / 128.0;
         let host = *rng.choice(&["mac", "linux", "windows", "mac", "bad"]);
-        let hello = peer::make_hello(node, host, name, port, now);
+        let hello = peer::make_hello(node, host, name, port, now).expect("hello");
         let encoded = std::str::from_utf8(&hello).expect("hello");
         add(
             "make_hello",
@@ -296,7 +311,7 @@ fn wire_and_discovery() {
             "canonical",
             vec![obj.clone()],
             Ok(Value::string(
-                String::from_utf8(peer::canonical(&obj)).expect("ASCII"),
+                String::from_utf8(peer::try_canonical(&obj).expect("fixture")).expect("ASCII"),
             )),
         );
         add(

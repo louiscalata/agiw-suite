@@ -6,6 +6,10 @@ import peer_link as p
 def run(op, args):
     if op == "bytes":
         return p.strict_json(bytes.fromhex(args[0]))
+    if op == "nested":
+        return p.canonical({"peers": [float(args[0])]}).decode("ascii")
+    if op == "beacon":
+        return p.make_hello("", "mac", "", 0, float(args[0])).decode("ascii")
     if op == "canonical":
         return p.canonical(*args).decode("ascii")
     if op == "make_hello":

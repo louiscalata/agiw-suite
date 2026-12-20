@@ -609,8 +609,8 @@ fn diagnostic_slice_boundaries() {
             source = source_with(source, "diagnostics", value);
         }
         let args = vec![target.clone(), source.clone()];
-        attach_diagnostic(&mut target, &source, &[]);
-        fixtures.add("_attach_diagnostic", args, Ok(target));
+        let result = attach_diagnostic(&mut target, &source, &[]);
+        fixtures.add("_attach_diagnostic", args, result.map(|()| target));
     }
     fixtures.compare();
 }
@@ -630,14 +630,13 @@ fn diagnostic_error(value: Value, error: FeedError) {
     ]);
     let expected = oracle(include_str!("summary.pyfragment"), home.path(), &[input]);
     assert!(
-        expected == [outcome(Err(error))],
+        expected == [outcome(Err(error.clone()))],
         "unexpected Python result"
     );
-    attach_diagnostic(&mut target, &source, &[]);
+    assert_eq!(attach_diagnostic(&mut target, &source, &[]), Err(error));
 }
 
 #[test]
-#[should_panic(expected = "'int' object is not subscriptable")]
 // peer_feed.py: def _attach_diagnostic(target, observation, candidate_nodes=())
 fn non_sliceable_diagnostics() {
     diagnostic_error(
@@ -647,7 +646,6 @@ fn non_sliceable_diagnostics() {
 }
 
 #[test]
-#[should_panic(expected = "dictionary update sequence element #0 has length 1")]
 // peer_feed.py: def _attach_diagnostic(target, observation, candidate_nodes=())
 fn nonempty_string_diagnostics() {
     diagnostic_error(
@@ -693,8 +691,8 @@ fn bounded_diagnostics() {
             source.clone(),
             Array(nodes.iter().map(Value::string).collect()),
         ];
-        attach_diagnostic(&mut target, &source, &nodes);
-        fixtures.add("_attach_diagnostic", args, Ok(target));
+        let result = attach_diagnostic(&mut target, &source, &nodes);
+        fixtures.add("_attach_diagnostic", args, result.map(|()| target));
     }
     assert_eq!(fixtures.inputs.len(), 5 + cases());
     fixtures.compare();
@@ -740,7 +738,7 @@ fn merged_identities_and_legacy_fallback() {
         fixtures.add(
             "peer_feeds",
             vec![Value::string("local"), peers, shares],
-            Ok(Array(rows)),
+            rows.map(Array),
         );
     };
     let empty = Array(Vec::new());
