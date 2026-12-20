@@ -205,6 +205,43 @@ fn arguments_and_help() {
 }
 
 #[test]
+// peer_link.py: def _build_parser()
+fn end_of_options_for_peer_arguments() {
+    let mut suite = cases();
+    for (command, key) in [
+        ("unpair", "unpaired"),
+        ("accept", "peer"),
+        ("invite", "pin"),
+    ] {
+        for argv in [
+            vec![command, "--", "accept", "--"],
+            vec![command, "accept", "--"],
+            vec![command, "--", "--"],
+            vec![command, "--"],
+        ] {
+            let response = Value::object(vec![(key, s("node")), ("say", s("fixture"))]);
+            suite.add(Some(&argv), "80", "mac", 200, response);
+        }
+    }
+    suite.check();
+}
+
+#[test]
+// peer_link.py: def _build_parser()
+fn end_of_options_after_run_name() {
+    let mut suite = cases();
+    suite.add(
+        Some(&["run", "--name", "accept", "--"]),
+        "80",
+        "mac",
+        200,
+        Null,
+    );
+    suite.add(Some(&["run", "--name", "accept"]), "80", "mac", 200, Null);
+    suite.check();
+}
+
+#[test]
 // peer_link.py: def _cmd_run(args, parser)
 fn run_dispatch() {
     let mut suite = cases();

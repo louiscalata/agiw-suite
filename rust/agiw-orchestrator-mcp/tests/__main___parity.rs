@@ -52,7 +52,7 @@ fn module_exit() {
             calls: Default::default(),
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = __main__::main(&args, &ctx, &mut fixture, &mut out, &mut err);
+        let code = __main__::main(&args, &ctx, &mut fixture, &mut out, &mut err).unwrap();
         assert_eq!(
             Value::Array(vec![
                 Value::integer(code.into()),

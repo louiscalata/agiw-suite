@@ -42,7 +42,7 @@ fn compare(cases: &[V], expected: Vec<V>) {
 
 // fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
 fn router_paths(name: &str, read: impl Fn(&Path, Option<&Path>) -> V) {
-    let tmp = l18::Temp(urandom::mkdtemp("pilot-router-"));
+    let tmp = l18::Temp(urandom::mkdtemp("pilot-router-").expect("mkdtemp"));
     let default = tmp.0.join(ROUTER_CONFIG);
     fs::create_dir_all(default.parent().unwrap()).unwrap();
     let workers = V::Array(WORKERS.iter().rev().map(V::string).collect());
@@ -456,7 +456,7 @@ fn probes() {
 #[test]
 // fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
 fn execution() {
-    let tmp = l18::Temp(urandom::mkdtemp("pilot-fixture-"));
+    let tmp = l18::Temp(urandom::mkdtemp("pilot-fixture-").expect("mkdtemp"));
     let mut expected = vec![];
     let mut cases = vec![];
     let s = |value: &str| V::string(value);
@@ -655,7 +655,7 @@ fn assert_attribute_error(case: V, call: impl FnOnce() + Send) {
 #[test]
 // fleet_local_pilot.py: def _verify_stored(store, data)
 fn stored_list_has_no_get() {
-    let tmp = l18::Temp(urandom::mkdtemp("pilot-report-"));
+    let tmp = l18::Temp(urandom::mkdtemp("pilot-report-").expect("mkdtemp"));
     let store = tmp.0.canonicalize().unwrap();
     let path = store.join("report.json");
     fs::write(&path, "[]").unwrap();
@@ -705,7 +705,7 @@ fn null_slot_has_no_get() {
 #[test]
 // fleet_local_pilot.py: def _acceptance_criteria(program)
 fn deep_program_manifest() {
-    let dir = l18::Temp(urandom::mkdtemp("pilot-tasks-"));
+    let dir = l18::Temp(urandom::mkdtemp("pilot-tasks-").expect("mkdtemp"));
     let path = dir.0.join("program-tasks.json");
     for input in recursion::documents() {
         fs::write(&path, &input).unwrap();
@@ -729,7 +729,7 @@ fn deep_program_manifest() {
 #[test]
 // fleet_local_pilot.py: def clean_env()
 fn pilot_tools_and_paths() {
-    let dir = l18::Temp(urandom::mkdtemp("pilot-paths-"));
+    let dir = l18::Temp(urandom::mkdtemp("pilot-paths-").expect("mkdtemp"));
     let root = dir.0.to_str().unwrap();
     let path = agiw_orchestrator_mcp::python_str::fsdecode(dir.0.join("missing-").as_os_str());
     let mut cases = Vec::new();

@@ -1,5 +1,7 @@
 use crate::eci_fast_check::values::{get, num, s};
 use crate::fleet_state::text;
+use crate::inference_collect::{Outcome, ProbeError};
+use crate::inference_stats::{key as hash_key, record, records, required};
 use crate::json::{PyStr, Value};
 use crate::machine_state::{finite_number, platform_name, CLOCK_SKEW_SECONDS, FRESH_SECONDS};
 use crate::mem_guard::{list, unknown_block};
@@ -22,6 +24,14 @@ mod store;
 pub use store::SnapshotStore;
 
 pub const FULL_SAMPLE_MAX_AGE: f64 = 3.0;
+
+// server.py: def _read_locked(self)
+fn snapshot_error(code: &'static str) -> ProbeError {
+    ProbeError {
+        code,
+        message: PyStr::new(),
+    }
+}
 
 // server.py: def enforce_snapshot_evidence(data)
 fn field_mut<'a>(row: &'a mut Value, key: &str) -> Option<&'a mut Value> {
@@ -150,10 +160,13 @@ pub fn read_only_diagnosis(action: Option<&str>, snapshot: &Value, now: f64) -> 
 }
 
 // server.py: def cached_readiness(snapshot, now)
-pub fn cached_readiness(snapshot: &Value, now: f64) -> Value {
+pub fn cached_readiness(snapshot: &Value, now: f64) -> Outcome<Value> {
     let diagnosis = read_only_diagnosis(None, snapshot, now);
     let age = get(&diagnosis, "ageSeconds");
     let fresh = observation_is_current(age, FULL_SAMPLE_MAX_AGE);
+    if fresh {
+        hash_key(get(get(snapshot, "onlineCodeMode"), "setupState"))?;
+    }
     let setup = string(get(snapshot, "onlineCodeMode"), "setupState")
         .filter(|state| {
             fresh
@@ -172,12 +185,12 @@ pub fn cached_readiness(snapshot: &Value, now: f64) -> Value {
     } else {
         "stale"
     };
-    Value::object(vec![
+    Ok(Value::object(vec![
         ("action",s("readiness-status")),("readOnly",Bool(true)),("status",s(if fresh{"observed"}else{"unknown"})),
         ("reasonCode",s(code)),("sampledAt",get(&diagnosis,"sampledAt").clone()),("ageSeconds",age.clone()),
         ("setupState",s(setup)),("inferenceReadiness",s("unknown")),("machines",get(&diagnosis,"machines").clone()),
         ("message",s("Cached status only. No readiness command or model inference was run; no receipt was written."))
-    ])
+    ]))
 }
 
 // server.py: def mac_online_code_controls_enabled()
@@ -187,22 +200,39 @@ pub fn mac_online_code_controls_enabled() -> bool {
         && agiw_posix_sys::getuid() == agiw_posix_sys::server::effective_uid()
 }
 
+// server.py: def memory_sample(guard, data)
+fn source_states(sources: &[Value]) -> Outcome<Value> {
+    let mut states = Object(vec![]);
+    for source in sources {
+        let id = required(source, "id")?;
+        hash_key(id)?;
+        if let Some(id) = id.as_pystr() {
+            states.set(id, get(source, "state").clone());
+        }
+    }
+    Ok(states)
+}
+
 // server.py: def inventory_is_known(rows, source_status)
-pub fn inventory_is_known(rows: &[Value], source_status: &Value) -> bool {
-    ["lms-ps", "lmstudio-api"]
+pub fn inventory_is_known(rows: &[Value], source_status: &Value) -> Outcome<bool> {
+    if !["lms-ps", "lmstudio-api"]
         .iter()
         .any(|id| string(source_status, id) == Some("live"))
-        && rows
-            .iter()
-            .filter(|row| {
-                row.get("host").is_none_or(|h| text(h) == Some("mac"))
-                    && !get(row, "representedByInstances").truthy()
-            })
-            .all(|row| {
-                matches!(get(row, "loaded"), Bool(_))
-                    && get(row, "inventoryComplete") != &Bool(false)
-                    && observation_is_current(get(row, "ageSeconds"), 3.)
-            })
+    {
+        return Ok(false);
+    }
+    for row in rows {
+        record(row)?;
+        if row.get("host").is_none_or(|h| text(h) == Some("mac"))
+            && !get(row, "representedByInstances").truthy()
+            && (!matches!(get(row, "loaded"), Bool(_))
+                || get(row, "inventoryComplete") == &Bool(false)
+                || !observation_is_current(get(row, "ageSeconds"), 3.))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 // server.py: def observation_is_current(age, maximum=3)
@@ -228,11 +258,9 @@ pub fn host_liveness(machines: &[Value]) -> Value {
             continue;
         };
         let mut entry = select(machine, &["state", "reasonCode", "ageSeconds"]);
-        let limit = FRESH_SECONDS
-            .iter()
-            .find(|(p, _)| *p == platform)
-            .unwrap()
-            .1;
+        let Some((_, limit)) = FRESH_SECONDS.into_iter().find(|(p, _)| *p == platform) else {
+            continue;
+        };
         entry.set("freshForSeconds", Float(limit));
         table.set(PyStr::from(platform) + ":" + host, entry.clone());
         table.set(
@@ -277,7 +305,7 @@ pub fn host_liveness(machines: &[Value]) -> Value {
 }
 
 // server.py: def row_is_live(row, liveness)
-pub fn row_is_live(row: &Value, liveness: &Value) -> bool {
+pub fn row_is_live(row: &Value, liveness: &Value) -> Outcome<bool> {
     let entry = if get(row, "platform").truthy() {
         get(
             liveness,
@@ -286,19 +314,30 @@ pub fn row_is_live(row: &Value, liveness: &Value) -> bool {
     } else if let Some(host) = get(row, "host").as_pystr() {
         get(liveness, host)
     } else {
-        return false;
+        hash_key(get(row, "host"))?;
+        return Ok(false);
     };
-    string(entry, "inventoryScope") != Some("configured-lanes")
+    Ok(string(entry, "inventoryScope") != Some("configured-lanes")
         && number(entry.get("freshForSeconds")).is_some_and(|limit| {
             limit.is_finite() && observation_is_current(get(row, "ageSeconds"), limit)
         })
-        && entry.get("state").is_none_or(|v| text(v) == Some("up"))
+        && entry.get("state").is_none_or(|v| text(v) == Some("up")))
 }
 
 // server.py: def activity_is_known(rows, source_status, liveness=None)
-pub fn activity_is_known(rows: &[Value], source_status: &Value, liveness: Option<&Value>) -> bool {
-    if string(source_status, "lms-ps") != Some("live") || !inventory_is_known(rows, source_status) {
-        return false;
+pub fn activity_is_known(
+    rows: &[Value],
+    source_status: &Value,
+    liveness: Option<&Value>,
+) -> Outcome<bool> {
+    if string(source_status, "lms-ps") != Some("live") || !inventory_is_known(rows, source_status)?
+    {
+        return Ok(false);
+    }
+    for row in rows {
+        if !get(row, "representedByInstances").truthy() && !matches!(get(row, "loaded"), Bool(_)) {
+            return Ok(false);
+        }
     }
     let default;
     let liveness = match liveness {
@@ -308,22 +347,29 @@ pub fn activity_is_known(rows: &[Value], source_status: &Value, liveness: Option
             &default
         }
     };
-    rows.iter()
-        .filter(|r| !get(r, "representedByInstances").truthy())
-        .all(|row| match get(row, "loaded") {
-            Bool(false) => true,
-            Bool(true) => {
-                let source_known = match get(row, "host").as_pystr() {
-                    Some(host) if host == "mac" => string(row, "source") == Some("lms-ps"),
-                    Some(host) => string(get(liveness, host), "state") == Some("up"),
-                    None => false,
-                };
-                source_known
-                    && matches!(string(row, "state"), Some("generating" | "busy" | "idle"))
-                    && row_is_live(row, liveness)
-            }
-            _ => false,
-        })
+    for row in rows
+        .iter()
+        .filter(|r| get(r, "loaded") == &Bool(true) && !get(r, "representedByInstances").truthy())
+    {
+        let host = get(row, "host");
+        let known = if text(host) == Some("mac") {
+            string(row, "source") == Some("lms-ps")
+        } else {
+            hash_key(host)?;
+            host.as_pystr()
+                .is_some_and(|h| string(get(liveness, h), "state") == Some("up"))
+        };
+        if !known || !known_activity(get(row, "state"))? || !row_is_live(row, liveness)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+// server.py: def activity_is_known(rows, source_status, liveness=None)
+fn known_activity(state: &Value) -> Outcome<bool> {
+    hash_key(state)?;
+    Ok(matches!(text(state), Some("generating" | "busy" | "idle")))
 }
 
 // server.py: def source_current(source)
@@ -375,12 +421,19 @@ fn withdraw_model(row: &mut Value) {
 }
 
 // server.py: def enforce_snapshot_evidence(data)
-pub fn enforce_snapshot_evidence(data: &Value, now: f64) -> Value {
+pub fn enforce_snapshot_evidence(data: &Value, now: f64) -> Outcome<Value> {
+    record(data)?;
     let mut sources = Object(vec![]);
-    for row in list(data, "sources") {
-        if let Some(id) = get(row, "id").as_pystr() {
-            sources.set(id, row.clone());
+    for row in data.get("sources").map_or(Ok(&[][..]), records)? {
+        if let Some(id) = row.get("id") {
+            hash_key(id)?;
+            if let Some(id) = id.as_pystr() {
+                sources.set(id, row.clone());
+            }
         }
+    }
+    for row in data.get("models").map_or(Ok(&[][..]), records)? {
+        record(row)?;
     }
     let mut data = data.clone();
     let known = |id: &str| source_current(get(&sources, id));
@@ -451,11 +504,12 @@ pub fn enforce_snapshot_evidence(data: &Value, now: f64) -> Value {
         }
     }
     for row in rows_mut(&mut data, "sources") {
+        record(row)?;
         if string(row, "state") == Some("live") && !source_current(row) {
             row.set("state", s("unavailable"));
         }
     }
-    data
+    Ok(data)
 }
 
 // server.py: def router_run_inventory(data)
@@ -513,21 +567,23 @@ fn incomplete(current: &mut Value, reason: Value) {
 }
 
 // server.py: def expire_run_evidence(data, now)
-pub fn expire_run_evidence(data: &mut Value, now: f64) {
+pub fn expire_run_evidence(data: &mut Value, now: f64) -> Outcome<()> {
     let Some(activity @ Object(_)) = field_mut(data, "activity") else {
-        return;
+        return Ok(());
     };
-    let fresh = |v: &Value| {
-        finite_number(v)
-            && (-CLOCK_SKEW_SECONDS..=FULL_SAMPLE_MAX_AGE)
-                .contains(&(now - number(Some(v)).unwrap()))
+    let fresh = |v: &Value| -> Outcome<bool> {
+        if !matches!(v, Value::Integer(_) | Float(_)) {
+            return Ok(false);
+        }
+        let time = crate::machine_state::numeric(v).map_err(snapshot_error)?;
+        Ok(time.is_finite() && (-CLOCK_SKEW_SECONDS..=FULL_SAMPLE_MAX_AGE).contains(&(now - time)))
     };
     let mut current = match get(activity, "currentEvidence") {
         v @ Object(_) => v.clone(),
         _ => Object(vec![]),
     };
     let observed = get(&current, "observedAt");
-    if !fresh(observed) {
+    if !fresh(observed)? {
         let reason = if observed == &Null
             && get(&current, "complete") == &Bool(false)
             && get(&current, "reason").truthy()
@@ -539,13 +595,21 @@ pub fn expire_run_evidence(data: &mut Value, now: f64) {
         incomplete(&mut current, reason);
     }
     activity.set("currentEvidence", Null);
-    if !fresh(get(activity, "sampledAt")) {
+    if !fresh(get(activity, "sampledAt"))? {
         activity.set("complete", Bool(false));
+    }
+    for key in ["runs", "current"] {
+        if !matches!(
+            activity.get(key),
+            None | Some(Array(_) | Object(_) | Value::String(_))
+        ) {
+            return Err(snapshot_error("TYPEERROR"));
+        }
     }
     for key in ["runs", "current"] {
         for row in rows_mut(activity, key) {
             if matches!(string(row, "activity"), Some("running" | "queued"))
-                && !fresh(get(row, "livenessObservedAt"))
+                && !fresh(get(row, "livenessObservedAt"))?
             {
                 update(row, [("activity", s("unknown")), ("status", s("stale"))]);
                 incomplete(
@@ -556,4 +620,5 @@ pub fn expire_run_evidence(data: &mut Value, now: f64) {
         }
     }
     activity.set("currentEvidence", current);
+    Ok(())
 }

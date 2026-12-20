@@ -1,5 +1,6 @@
 use super::{
-    cached_readiness, mac_online_code_controls_enabled, read_only_diagnosis, SnapshotStore,
+    cached_readiness, mac_online_code_controls_enabled, read_only_diagnosis, store::control_error,
+    SnapshotStore,
 };
 use crate::auto_unload::{self, AutoUnloader};
 use crate::eci_fast_check::values::{get, s};
@@ -13,7 +14,7 @@ use std::io::{self, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -338,7 +339,12 @@ impl Handler {
         let config = home.join(".config/agiw/mem-guard.json");
         let cli = model_control::Cli::new(home, |path| std::process::Command::new(path));
         let mut control = model_control::Options::new(
-            move || Ok(snapshots.read().unwrap_or(Value::Null)),
+            move || {
+                Ok(snapshots
+                    .read()
+                    .map_err(control_error)?
+                    .unwrap_or(Value::Null))
+            },
             model_control::Runner::Cli(cli),
         );
         control.journal_path = options.journal_path.take();
@@ -395,16 +401,21 @@ impl Handler {
     }
 
     // server.py: def do_GET(self)
-    fn do_get(&self, target: &str, headers: &[(String, String)]) -> Option<Response> {
+    fn do_get(
+        &self,
+        target: &str,
+        headers: &[(String, String)],
+    ) -> model_control::Outcome<Response> {
         if !same_origin(self.port, headers, false) {
-            return Some(Response::reply(
+            return Ok(Response::reply(
                 403,
                 b"Invalid host or origin",
                 "text/plain",
             ));
         }
-        let split = url_split::urlsplit(target).ok()?;
-        Some(match split.path.as_str() {
+        let split = url_split::urlsplit(target)
+            .map_err(|_| ControlError::exception("ValueError", "invalid URL"))?;
+        Ok(match split.path.as_str() {
             "/api/eci-tuning" => (self.options.tuning)().filter(json_finite).map_or_else(
                 || Response::reply(503, UNKNOWN, JSON), |data| Response::json(200, &data)),
             path if check_jobs_path(path) => self.check_jobs(path, &split.query),
@@ -412,7 +423,7 @@ impl Handler {
             "/api/components/jev" => self.component(true, false),
             "/api/stream" => self.stream(),
             path @ ("/api/inference" | "/api/snapshot") => {
-                let data = self.store.read();
+                let data = self.store.read().map_err(control_error)?;
                 let data = if path == "/api/inference" {
                     data.as_ref().and_then(|row|row.get("inference")).filter(|v| matches!(v, Value::Object(_))).cloned().map(|mut view| {
                         view.set("suitePageAvailable", Value::Bool(true));
@@ -423,23 +434,27 @@ impl Handler {
                 };
                 match data {
                     Some(data) if json_finite(&data) => Response::json(200, &data),
-                    Some(_) => return None,
+                    Some(_) => return Err(ControlError::exception("ValueError", "non-finite JSON")),
                     None => Response::json(503, &Value::object(vec![("status",s("starting")),("collectorDiagnostics", self.store.diagnostics())])),
                 }
             }
             "/api/suite" => (self.options.suite)().filter(json_finite).map_or_else(
                 || Response::reply(503, br#"{"schema":"agiw-suite-monitor/1","lanes":[],"errors":[{"lane":"suite","error":"collector failed"}]}"#, JSON),
                 |data| Response::json(200, &data)),
-            "/api/online-code-mode/readiness" => Response::json(200, &cached_readiness(&self.store.read().unwrap_or(Value::Null), (self.options.clock)())),
+            "/api/online-code-mode/readiness" => {
+                let data = self.store.read().map_err(control_error)?.unwrap_or(Value::Null);
+                let readiness = cached_readiness(&data, (self.options.clock)()).map_err(control_error)?;
+                Response::json(200, &readiness)
+            }
             CONTROL => Response::json(200, &self.model_control.read()),
             AUTO_UNLOAD => self.auto_unloader.get().map_or_else(|| Response::control_error(501, APP_ONLY), |auto| Response::json(200, &auto.state())),
             path if owner_route(path).is_some() || path == "/api/online-code-mode/entry" => {
                 let Some(repair) = self.owner_repair() else {
-                    return Some(Response::control_error(501, OWNER_ONLY));
+                    return Ok(Response::control_error(501, OWNER_ONLY));
                 };
-                let action = self.action.lock().expect("owner action").clone();
+                let action = self.action.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let diagnosis = match action {
-                    Some(action) => self.diagnosis(&action),
+                    Some(action) => self.diagnosis(&action)?,
                     None => repair.read(),
                 };
                 Response::json(200,&diagnosis)
@@ -473,12 +488,16 @@ impl Handler {
     }
 
     // server.py: def owner_action(self, action, request)
-    fn diagnosis(&self, action: &str) -> Value {
-        read_only_diagnosis(
+    fn diagnosis(&self, action: &str) -> model_control::Outcome<Value> {
+        Ok(read_only_diagnosis(
             Some(action),
-            &self.store.read().unwrap_or(Value::Null),
+            &self
+                .store
+                .read()
+                .map_err(control_error)?
+                .unwrap_or(Value::Null),
             (self.options.clock)(),
-        )
+        ))
     }
 
     // server.py: def owner_action(self, action, request)
@@ -488,11 +507,11 @@ impl Handler {
         request: impl FnOnce() -> model_control::Outcome<Value>,
     ) -> model_control::Outcome<Value> {
         if !self.options.l2_open {
-            let diagnosis = self.diagnosis(&action);
-            *self.action.lock().expect("owner action") = Some(action);
+            let diagnosis = self.diagnosis(&action)?;
+            *self.action.lock().unwrap_or_else(PoisonError::into_inner) = Some(action);
             return Ok(diagnosis);
         }
-        *self.action.lock().expect("owner action") = None;
+        *self.action.lock().unwrap_or_else(PoisonError::into_inner) = None;
         request()
     }
 
@@ -502,11 +521,11 @@ impl Handler {
         path: &str,
         headers: &[(String, String)],
         read: impl FnOnce(usize) -> Option<Vec<u8>>,
-    ) -> Option<Response> {
-        let error = |status, message: &str| Some(Response::control_error(status, message));
+    ) -> model_control::Outcome<Response> {
+        let error = |status, message: &str| Ok(Response::control_error(status, message));
         let owner = owner_route(path);
         if owner.is_none() && !matches!(path, CONTROL | AUTO_UNLOAD | NISICHECK | JEVCHECK) {
-            return Some(Response::reply(
+            return Ok(Response::reply(
                 404,
                 br#"{"status":"error","message":"Not found."}"#,
                 JSON,
@@ -540,7 +559,9 @@ impl Handler {
         let lengths = all(headers, "Content-Length");
         let length = match lengths.as_slice() {
             [raw] if !raw.is_empty() && raw.chars().all(python_str::isdigit) => {
-                python_str::int_from_str(raw)?
+                python_str::int_from_str(raw).ok_or_else(|| {
+                    ControlError::exception("ValueError", "invalid Content-Length")
+                })?
             }
             _ => return error(411, "A valid Content-Length is required."),
         };
@@ -559,11 +580,11 @@ impl Handler {
         path: &str,
         owner: Option<(&str, &[&str], &dyn Repair)>,
         raw: &[u8],
-    ) -> Option<Response> {
+    ) -> model_control::Outcome<Response> {
         let parsed =
             std::str::from_utf8(raw).map(|text| json::loads(text, json::LOADS_UNIQUE_FINITE));
         let Ok(Parsed::Value(data)) = parsed else {
-            return Some(Response::control_error(400, INVALID_JSON));
+            return Ok(Response::control_error(400, INVALID_JSON));
         };
         if matches!(path, JEVCHECK | NISICHECK) {
             let jev = path == JEVCHECK;
@@ -573,12 +594,12 @@ impl Handler {
                 "self-check"
             };
             if data != Value::object(vec![("action", s(action))]) {
-                return Some(Response::control_error(
+                return Ok(Response::control_error(
                     400,
                     format!("Body must contain only action: {action}."),
                 ));
             }
-            return Some(self.component(jev, true));
+            return Ok(self.component(jev, true));
         }
         let fields = match &data {
             Value::Object(fields) => fields.len(),
@@ -591,7 +612,7 @@ impl Handler {
                     && get(&data, "reviewed") == &Value::Bool(true)
             });
             let Some(choice) = choice else {
-                return Some(Response::control_error(
+                return Ok(Response::control_error(
                     400,
                     format!(
                         "Body must contain only reviewed: true and {field}: {}.",
@@ -608,12 +629,12 @@ impl Handler {
             }
         } else if path == AUTO_UNLOAD {
             if fields != 1 || !matches!(get(&data, "enabled"), Value::Bool(_)) {
-                return Some(Response::control_error(
+                return Ok(Response::control_error(
                     400,
                     "Body must contain only enabled: true or false.",
                 ));
             }
-            return Some(
+            return Ok(
                 match self
                     .auto_unloader
                     .get()
@@ -631,7 +652,7 @@ impl Handler {
             );
         } else {
             if fields != 2 || !data.contains_key("action") || !data.contains_key("modelId") {
-                return Some(Response::control_error(
+                return Ok(Response::control_error(
                     400,
                     "Body must contain only action and modelId.",
                 ));
@@ -639,7 +660,7 @@ impl Handler {
             self.model_control
                 .request(get(&data, "action"), get(&data, "modelId"), None, None)
         };
-        Some(match accepted {
+        Ok(match accepted {
             Ok(data) => Response::json(
                 if get(&data, "reasonCode") == &s("l2_closed") {
                     423
@@ -661,12 +682,7 @@ impl Handler {
             {
                 Response::control_error(400, INVALID_JSON)
             }
-            Err(error)
-                if error.class == "RuntimeError" && error.message == "can't start new thread" =>
-            {
-                return None
-            }
-            Err(error) => panic!("{}", error.code()),
+            Err(error) => return Err(error),
         })
     }
 
@@ -678,10 +694,21 @@ impl Handler {
         headers: &[(String, String)],
         read: impl FnOnce(usize) -> Option<Vec<u8>>,
     ) -> Option<Response> {
+        self.try_dispatch(method, path, headers, read).ok()
+    }
+
+    // server.py: def process_request_thread(self, request, client_address)
+    fn try_dispatch(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        read: impl FnOnce(usize) -> Option<Vec<u8>>,
+    ) -> model_control::Outcome<Response> {
         match method {
             "GET" => self.do_get(path, headers),
             "POST" => self.do_post(path, headers, read),
-            _ => Some(Response::reply(501, b"", "text/plain")),
+            _ => Ok(Response::reply(501, b"", "text/plain")),
         }
     }
 
@@ -726,8 +753,12 @@ impl Slots {
     fn claim(self: &Arc<Self>, wait: Duration) -> Option<Permit> {
         let (mut free, _) = self
             .ready
-            .wait_timeout_while(self.free.lock().expect("slots"), wait, |free| *free == 0)
-            .expect("slots");
+            .wait_timeout_while(
+                self.free.lock().unwrap_or_else(PoisonError::into_inner),
+                wait,
+                |free| *free == 0,
+            )
+            .unwrap_or_else(PoisonError::into_inner);
         *free = free.checked_sub(1)?;
         Some(Permit(self.clone()))
     }
@@ -736,7 +767,7 @@ impl Slots {
 impl Drop for Permit {
     // server.py: def release_stream(self)
     fn drop(&mut self) {
-        *self.0.free.lock().expect("slots") += 1;
+        *self.0.free.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         self.0.ready.notify_one();
     }
 }
@@ -857,11 +888,12 @@ impl MonitorServer {
             log_context: None,
         };
         let response = match http::parse_request(&mut connection) {
-            Ok(request) => {
-                self.dispatch(&request.method, &request.path, &request.headers, |length| {
+            Ok(request) => Some(
+                self.try_dispatch(&request.method, &request.path, &request.headers, |length| {
                     connection.exact(length)
                 })
-            }
+                .map_err(|error| io::Error::other(error.code()))?,
+            ),
             Err(status) => status.map(|status| Response::reply(status, b"", "text/plain")),
         };
         if let Some(error) = connection.error.take() {
@@ -892,7 +924,10 @@ impl MonitorServer {
         if response.stream.is_some() {
             let mut last = 0;
             while !self.streams_stopped.load(Ordering::Acquire) {
-                let (data, sequence) = self.store.wait_for_change(last, Duration::from_secs(1));
+                let (data, sequence) = self
+                    .store
+                    .wait_for_change(last, Duration::from_secs(1))
+                    .map_err(|error| io::Error::other(error.code))?;
                 let Some(chunk) = stream_chunk(data.as_ref(), sequence) else {
                     break;
                 };

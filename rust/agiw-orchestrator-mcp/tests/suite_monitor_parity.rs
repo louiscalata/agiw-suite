@@ -198,6 +198,23 @@ fn retry_durations() {
 }
 
 #[test]
+// suite_monitor.py: def _format_retry(rate)
+fn used_percent_overflow() {
+    let mut oracle = Oracle::new(SOURCE);
+    let rate = Value::object(vec![(
+        "used_percent",
+        Value::Integer(format!("1{}", "0".repeat(400))),
+    )]);
+    check(
+        &mut oracle,
+        vec![s("retry"), rate.clone()],
+        suite::format_retry(&rate, NOW).map(Value::string),
+        "",
+        "",
+    );
+}
+
+#[test]
 #[should_panic(expected = "AttributeError: 'list' object has no attribute 'get'")]
 // suite_monitor.py: def _format_retry(rate)
 fn retry_requires_mapping() {

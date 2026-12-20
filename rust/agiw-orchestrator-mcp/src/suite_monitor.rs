@@ -688,7 +688,11 @@ pub fn format_retry(rate: &Value, now: f64) -> Outcome<String> {
     let percent = get(rate, "used_percent");
     let used = match percent {
         Bool(b) => f64::from(*b),
-        Float(_) | Integer(_) => number(Some(percent)).expect("numeric percentage"),
+        Float(_) => number(Some(percent)).expect("numeric percentage"),
+        Integer(digits) => crate::python_sum::integer_float(digits).map_err(|e| Exception {
+            class: "OverflowError",
+            message: e.message.into(),
+        })?,
         _ => return Ok("?".into()),
     };
     let mut label = format!("ok {}%", crate::agiw_status::general(used));

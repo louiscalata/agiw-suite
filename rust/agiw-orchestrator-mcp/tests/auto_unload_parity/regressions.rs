@@ -85,7 +85,7 @@ fn recovered_clocks_and_wide_refusals_match_python() {
 #[test]
 // auto_unload.py: def _strict_json(raw)
 fn strict_json_refuses_lossy_collisions() {
-    let home = Temp(urandom::mkdtemp("auto-escapes-"));
+    let home = Temp(urandom::mkdtemp("auto-escapes-").expect("mkdtemp"));
     let mut inputs: Vec<String> = [
         r#"{"\ud800":1,"\ud801":2}"#,
         r#"{"\udfff":1,"�":2}"#,
@@ -186,7 +186,7 @@ fn distinct_source_ids_are_not_live() {
 #[test]
 // auto_unload.py: def _seed_from_journal(self)
 fn ambiguous_journal_metadata_preserves_cooldown() {
-    let home = Temp(urandom::mkdtemp("auto-history-"));
+    let home = Temp(urandom::mkdtemp("auto-history-").expect("mkdtemp"));
     let mut options = Options::new(&home.0, |_| panic!("unexpected unload"));
     options.now = Box::new(|| Ok(1000.0));
     options.clock = Box::new(|| Ok(100.0));
@@ -211,7 +211,7 @@ fn ambiguous_journal_metadata_preserves_cooldown() {
 #[test]
 // auto_unload.py: def _seed_from_journal(self)
 fn distinct_journal_ids_do_not_collapse_across_rows() {
-    let home = Temp(urandom::mkdtemp("auto-ids-"));
+    let home = Temp(urandom::mkdtemp("auto-ids-").expect("mkdtemp"));
     let mut options = Options::new(&home.0, |_| panic!("unexpected unload"));
     options.now = Box::new(|| Ok(1000.0));
     options.journal_path = home.0.join("journal");
@@ -230,7 +230,7 @@ fn distinct_journal_ids_do_not_collapse_across_rows() {
 
 // auto_unload.py: def _private_dir(directory)
 fn nul_path(name: &str) {
-    let home = Temp(urandom::mkdtemp("auto-path-"));
+    let home = Temp(urandom::mkdtemp("auto-path-").expect("mkdtemp"));
     let mut cases: Vec<_> = ["bad\0name", "\0", "bad\0parent/child"]
         .iter()
         .map(|s| case(name, Value::string(home.0.join(s).to_str().unwrap())))

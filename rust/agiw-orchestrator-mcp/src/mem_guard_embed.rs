@@ -163,7 +163,7 @@ impl Guard {
             return Err(Error::ValueError("TYPEERROR"));
         }
         let config = Some(&self.config);
-        let consumers = if classify(&state, config, None).0 == "ok" {
+        let consumers = if classify(&state, config, None)?.0 == "ok" {
             Vec::new()
         } else {
             self.probes.consumers(models, state.get("gpuAllocBytes"))?
@@ -175,11 +175,11 @@ impl Guard {
             &state,
             config,
             &consumers,
-            &self.registry.paused(),
+            &self.registry.paused()?,
             models,
             route_pair,
             route_live,
-        );
+        )?;
         if let Some(watchdog) = &self.watchdog {
             let events = {
                 let mut live = watchdog.lock().unwrap_or_else(PoisonError::into_inner);
@@ -204,7 +204,7 @@ impl Guard {
                     Some("pause" | "resume")
                 )
             }) {
-                let paused = self.registry.paused();
+                let paused = self.registry.paused()?;
                 let tips = suggestions(&consumers, models, paused.len(), route_pair, route_live);
                 block.set("paused", Value::Array(paused));
                 block.set(

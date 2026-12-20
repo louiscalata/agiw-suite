@@ -324,7 +324,7 @@ impl Scratch {
     // telemetry_records.py: def _safe_file(path: Path, limit: int) -> dict[str, Any]
     fn new() -> Self {
         Self {
-            path: agiw_orchestrator_mcp::urandom::mkdtemp("agiw-telemetry-live-"),
+            path: agiw_orchestrator_mcp::urandom::mkdtemp("agiw-telemetry-live-").expect("mkdtemp"),
             descendants: Vec::new(),
         }
     }

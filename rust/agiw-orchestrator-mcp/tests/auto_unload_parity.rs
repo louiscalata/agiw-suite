@@ -262,7 +262,7 @@ fn raw_cases(cases: &mut Vec<Value>) {
 #[test]
 // auto_unload.py: def route_problem(snapshot)
 fn gates_config_and_outcomes_match_python() {
-    let home = Temp(urandom::mkdtemp("auto-pure-"));
+    let home = Temp(urandom::mkdtemp("auto-pure-").expect("mkdtemp"));
     let count = std::env::var("AGIW_FUZZ_CASES").map_or(128usize, |s| s.parse().unwrap());
     let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0xA070_101D, |s| s.parse().unwrap());
     let mut rng = XorShift64Star::new(seed);
@@ -343,7 +343,7 @@ fn gates_config_and_outcomes_match_python() {
 #[test]
 // auto_unload.py: def read_config(path)
 fn files_match_python() {
-    let home = Temp(urandom::mkdtemp("auto-files-"));
+    let home = Temp(urandom::mkdtemp("auto-files-").expect("mkdtemp"));
     let root = &home.0;
     let mut cases = Vec::new();
     for (index, raw) in [
@@ -399,7 +399,7 @@ fn ticks_match_python() {
 
 // auto_unload.py: def tick(self, snapshot)
 fn compare_ticks(cases: &[Value]) {
-    let home = Temp(urandom::mkdtemp("auto-ticks-"));
+    let home = Temp(urandom::mkdtemp("auto-ticks-").expect("mkdtemp"));
     for (index, (case, answer)) in cases.iter().zip(oracle(&home.0, cases)).enumerate() {
         let root = home.0.join(index.to_string()).join("rust");
         let rust = drive::run(&root, case);

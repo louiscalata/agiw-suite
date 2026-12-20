@@ -40,7 +40,7 @@ impl Drop for TempDir {
 
 // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
 fn temp() -> TempDir {
-    TempDir(mkdtemp("agiw-feed-"))
+    TempDir(mkdtemp("agiw-feed-").expect("mkdtemp"))
 }
 
 // peer_feed.py: def peer_feeds(now, *, peer_reader=None, share_reader=None)

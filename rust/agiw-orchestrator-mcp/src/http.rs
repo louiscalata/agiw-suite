@@ -486,7 +486,8 @@ pub fn bind(host: &str, port: u16) -> TcpListener {
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: class _HttpServer(ThreadingHTTPServer) def process_request(self, request, client_address)
-pub fn serve_forever(listener: TcpListener, settings: Settings) {
+pub fn serve_forever(listener: TcpListener, mut settings: Settings) {
+    settings.orchestrator.queue_dump_depth = 983;
     let settings = Arc::new(settings);
     let slots = Arc::new(AtomicUsize::new(0));
     loop {

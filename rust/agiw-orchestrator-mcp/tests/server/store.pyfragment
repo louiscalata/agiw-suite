@@ -1,0 +1,121 @@
+import json
+import sys
+from email.message import Message
+from types import SimpleNamespace
+
+sys.path.insert(0, sys.argv[1])
+import server as m
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+m.time.time = lambda: 1000.125
+
+def attempt(call, *args):
+    try:
+        return call(*args)
+    except KeyError as exc:
+        return ["KEYERROR", str(exc)]
+    except Exception as exc:
+        return type(exc).__name__.upper()
+
+def responses(store):
+    handler = m.Handler.__new__(m.Handler)
+    handler.headers = Message()
+    handler.headers["Host"] = "127.0.0.1:0"
+    handler.server = SimpleNamespace(store=store, server_address=("127.0.0.1", 0),
+                                     model_control=m.ModelControl(store, runner=lambda *args: sys.exit(1)))
+    handler.reply = lambda code, body, mime: [code, json.loads(body)]
+    replies = {}
+    for path in ("/api/snapshot", "/api/inference", "/api/online-code-mode/readiness", "/api/models/control"):
+        handler.path = path
+        try:
+            replies[path] = handler.do_GET()
+        except Exception:
+            replies[path] = None
+    return replies
+
+def check(name, *snapshots):
+    store = m.SnapshotStore()
+    trace = []
+    for data in snapshots:
+        result = attempt(store.publish, data)
+        trace.append([result, store.snapshot, store.diagnostics(), attempt(store.read),
+                      attempt(store.wait_for_change, 0, 0), responses(store)])
+    print(json.dumps([name, snapshots, trace], separators=(",", ":")))
+
+t = 1000.0
+mac = dict(host="mac", platform="mac", state="up", ageSeconds=0, modelsComplete=True, busyCount=1, loadedCount=2)
+sources = [dict(id=key, state="live", ageSeconds=0) for key in
+           ("lms-ps", "lmstudio-api", "pipeline-router", "mac-gpu", "mem-guard", "windows-worker",
+            "windows-jobs", "local-callers", "windows-telemetry")]
+model = dict(id="m", host="mac", modelKey="a", name="Test", loaded=True, source="lms-ps",
+             state="busy", ageSeconds=0, metadata={"loadedInstances": [1]})
+base = dict(sampledAt=t, machines=[mac], sources=sources, models=[model])
+check("minimal", dict(sampledAt=t))
+check("int_time", dict(sampledAt=1000))
+check("machines_basic", dict(sampledAt=t, machines=[
+    mac, dict(host="pc", platform="windows", state="up", ageSeconds=1.5),
+    dict(host="pc", platform="linux", state="up", ageSeconds=2),
+    dict(host="reg", observationSource="registry", state="up", ageSeconds=1, freshForSeconds=9, replaces="legacy-pc"),
+    dict(host=5, platform="mac"), dict(host="x", platform="beos"), dict(host="y")]))
+check("full", dict(base, fullSampledAt=t, models=[model, dict(model, id="n", state="idle")],
+    pipeline=dict(status="idle", ageSeconds=1), macGpu=dict(x=1), memory=dict(level="ok"),
+    windowsLive=dict(a=1), windowsWorker=dict(state="up"), localCallers=[], windowsJobs=dict(jobs=[]),
+    components=[dict(id="nisi", state="ready", authorModel="a", reviewerModel="b")],
+    onlineCodeMode=dict(setupState="fresh"), activity=dict(sampledAt=t,
+        currentEvidence=dict(observedAt=t, complete=True, count=1),
+        runs=[dict(activity="running", livenessObservedAt=t)], current=[dict(activity="queued")])))
+for name, v in [("float", 1.5), ("bool", True), ("false", False), ("str", "1"), ("neg", -1),
+                ("bigint", 10**30), ("hugeint", 10**400), ("negfloat", -0.0), ("null", None), ("list", [1])]:
+    check("busy_" + name, dict(base, machines=[dict(mac, busyCount=v)]))
+    check("loadedcount_" + name, dict(base, machines=[dict(mac, loadedCount=v)]))
+    check("age_" + name, dict(base, machines=[dict(mac, ageSeconds=v)], models=[dict(model, ageSeconds=v)]))
+    check("srcage_" + name, dict(base, sources=[dict(s, ageSeconds=v, observationAgeSeconds=v) for s in sources],
+        pipeline=dict(status="idle", ageSeconds=v), macGpu=1, memory=1, windowsLive=1, windowsWorker=1, windowsJobs={}))
+    check("complete_" + name, dict(base, machines=[dict(mac, modelsComplete=v)],
+        sources=[dict(s, modelsComplete=v, complete=v, truncated=v) for s in sources],
+        models=[dict(model, loaded=v, representedByInstances=v, inventoryComplete=v)],
+        pipeline=dict(status="running", runId=v, complete=v, pipelinesComplete=v, runsTruncated=v)))
+    check("evidence_" + name, dict(sampledAt=t, activity=dict(sampledAt=v,
+        currentEvidence=dict(observedAt=v, complete=False, reason=v), runs=[dict(activity="running", livenessObservedAt=v)])))
+    check("sampled_" + name, dict(sampledAt=v))
+    check("full_sampled_" + name, dict(sampledAt=t, fullSampledAt=v,
+        machines=[dict(host="mac", platform="mac", state="up", reasonCode=v, lastState=v)]))
+    check("srcid_" + name, dict(sampledAt=t, sources=[dict(id=v, state="live")]))
+    check("host_" + name, dict(sampledAt=t, machines=[dict(host=v, platform="mac", ageSeconds=0),
+        dict(host=v, observationSource="registry")], models=[dict(model, host=v, platform=v)]))
+
+prior = dict(base, models=[model, dict(model, id="n")], collectorDiagnostics=[dict(stage="prior")])
+changed = [dict(model, state="idle"), dict(model, id="n", state="idle")]
+missing = dict(changed[1])
+del missing["name"]
+late = dict(base, models=[changed[0], missing], collectorDiagnostics=[dict(stage="late")])
+check("failure_order", prior, dict(base, machines=[dict(mac, loadedCount=[])]), late, dict(base, models=changed))
+check("missing_timestamp", {})
+check("bad_root", [])
+check("bool_machine_time", dict(base, sampledAt=True))
+check("integer_machine_time", dict(base, sampledAt=1000, machines=[dict(mac, ageSeconds=-1)]))
+check("list_machine_time", dict(base, sampledAt=[]))
+check("source_key", dict(sampledAt=t, sources=[{}]))
+check("model_key", dict(base, models=[{}]))
+missing_id = dict(sampledAt=1, sources=[dict(id="lms-ps", state="live")],
+                  models=[dict(host="mac", name="A", state="idle", ageSeconds=0, loaded=True, source="lms-ps")])
+check("missing_model_id", missing_id)
+check("missing_model_id_after_success", prior, dict(missing_id, models=[changed[0], *missing_id["models"]]),
+      dict(base, models=changed))
+for key in ("host", "state", "name", "source"):
+    row = {k: v for k, v in model.items() if k != key}
+    check("missing_model_" + key, dict(base, models=[row]))
+check("withdrawn_model_without_state", dict(sampledAt=t, models=[dict(id="m", host="mac")]))
+check("null_model_id", dict(base, models=[dict(model, id=None)]))
+for key in ("busyCount", "loadedCount"):
+    check("missing_" + key, dict(base, machines=[{k: v for k, v in mac.items() if k != key}]))
+check("null_collector_diagnostics", dict(sampledAt=1, collectorDiagnostics=None),
+      dict(sampledAt=t, inference={}, collectorDiagnostics=None), dict(sampledAt=t, inference={}))
+check("bad_fleet", dict(base, machines=[dict(mac, freshForSeconds=10**30)]))
+check("bad_readiness", dict(sampledAt=t, onlineCodeMode=dict(setupState=[])))
+check("bad_map", dict(sampledAt=t, inference=dict(nodes=[None])))
+check("bad_projection", dict(sampledAt=t, inference=dict(nodes=[
+    dict(role="machine", observationSource="registry", machine="r", label="R")])))
+for key in ("sources", "models", "machines", "components"):
+    for value in (None, [1], "x"):
+        check(key + repr(value), {"sampledAt": t, key: value})

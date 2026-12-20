@@ -67,6 +67,15 @@ fn edit_error(error: patch::EditRefused) -> V {
     ])
 }
 
+// fleet_repo_patch.py: def _legacy_json_files(text)
+fn legacy(input: &V) -> V {
+    match patch::legacy_json_files(input) {
+        Ok(files) => files.unwrap_or(V::Null),
+        Err(patch::ReplyError::Refused(error)) => edit_error(error),
+        Err(patch::ReplyError::Exception(error)) => wire(error),
+    }
+}
+
 // fleet_repo_patch.py: def run(spec, patcher, *, allow_local_source=False, tmp_root=None, jev_pre=None, jev_post=None)
 fn compare(cases: &[V], actual: Vec<Vec<V>>) {
     for (i, (expected, observed)) in l18::oracle(ORACLE, cases)
@@ -82,6 +91,28 @@ fn compare(cases: &[V], actual: Vec<Vec<V>>) {
             assert_eq!(a, b, "case {i} function {index}");
         }
     }
+}
+
+#[test]
+// fleet_repo_patch.py: def parse_edits(text, allowlist=None)
+fn unicode_edit_markers() {
+    let mut cases = vec![];
+    let mut actual = vec![];
+    let allow = ["a".into()];
+    let files = V::object(vec![("a", V::string("x"))]);
+    for prefix in [
+        "<<<<<<< ſEARCH",
+        "Fıle: a\n<<<<<search",
+        "FİLE: a\n<<<<<",
+        "<thİnK>skip</thınK>a\n<<<<<Search",
+    ] {
+        let block = V::string(format!("{prefix}\nx\n=======\nſİıK\n>>>>>>> REPLACE"));
+        actual.push(vec![patch::parse_edits(&block, &allow)
+            .and_then(|edits| patch::apply_edits(&files, &edits, &allow))
+            .unwrap_or_else(edit_error)]);
+        cases.push(V::Array(vec![V::string("chained"), V::string("x"), block]));
+    }
+    compare(&cases, actual);
 }
 
 #[test]
@@ -198,9 +229,7 @@ fn edit_blocks_and_replacements() {
             patch::clean_edit_text(&input)
                 .map(V::string)
                 .unwrap_or_else(edit_error),
-            patch::legacy_json_files(&input)
-                .map(|v| v.unwrap_or(V::Null))
-                .unwrap_or_else(edit_error),
+            legacy(&input),
             patch::edit_path(&path).map_or(V::Null, V::string),
             parsed,
             patch::replace_once_unicode(&source, &search, &replacement)
@@ -227,6 +256,27 @@ fn edit_blocks_and_replacements() {
             V::string(path),
             strings(&allow),
         ]));
+    }
+    compare(&cases, actual);
+}
+
+#[test]
+// fleet_repo_patch.py: def _legacy_json_files(text)
+fn legacy_json_recursion() {
+    let array = format!("{}0{}", "[".repeat(20_000), "]".repeat(20_000));
+    let mut cases = vec![];
+    let mut actual = vec![];
+    for value in [
+        array.clone(),
+        format!(r#"{{"files":{{"a":{array}}}}}"#),
+        format!("{}0{}", r#"{"a":"#.repeat(20_000), "}".repeat(20_000)),
+        format!("not JSON {array}"),
+        "9".repeat(json::INT_MAX_STR_DIGITS + 1),
+        r#"{"files":{"a":"x"}}"#.to_owned(),
+    ] {
+        let input = V::string(value);
+        actual.push(vec![legacy(&input)]);
+        cases.push(V::Array(vec![V::string("legacy"), input]));
     }
     compare(&cases, actual);
 }
@@ -439,7 +489,7 @@ fn specs_advice_and_excerpts() {
         actual.push(vec![
             patch::normalize_repo(payload.get("repo").unwrap(), false)
                 .map(V::string)
-                .unwrap_or_else(refused),
+                .unwrap_or_else(wire),
             patch::validate_allowlist(payload.get("allowlist").unwrap())
                 .map(|p| strings(&p))
                 .unwrap_or_else(refused),
@@ -491,6 +541,35 @@ fn specs_advice_and_excerpts() {
             V::String(diff),
             V::Bool(active),
         ]));
+    }
+    compare(&cases, actual);
+}
+
+#[test]
+// fleet_repo_patch.py: def _normalize_repo(repo, allow_local_source=False)
+fn bracketed_repo_hosts() {
+    let mut cases = vec![];
+    let mut actual = vec![];
+    for authority in [
+        "[github.com]",
+        "[git\thub.com]",
+        "user@[O'ther]:443",
+        "[github.com",
+        "[github.com]bad",
+        "[::1]",
+        "[127.0.0.1]",
+        "[vbad]",
+    ] {
+        let repo = V::string(format!("https://{authority}/o/n"));
+        let mut payload = spec("edit a");
+        payload.set("repo", repo.clone());
+        actual.push(vec![
+            patch::normalize_repo(&repo, false)
+                .map(V::string)
+                .unwrap_or_else(wire),
+            patch::validate_spec_detailed(&payload, false).unwrap_or_else(wire),
+        ]);
+        cases.push(V::Array(vec![V::string("repo"), payload]));
     }
     compare(&cases, actual);
 }
@@ -587,7 +666,7 @@ fn choice(content: impl Into<PyStr>, finish: &str) -> V {
 // fleet_repo_patch.py: def execute_job(payload, *, model_endpoint, model, **kwargs)
 fn stored_reports_and_callbacks() {
     let (mut seed, count) = l18::fuzz();
-    let temp = l18::Temp(mkdtemp("patch-jobs-"));
+    let temp = l18::Temp(mkdtemp("patch-jobs-").expect("mkdtemp"));
     let tmp = temp.0.join("checkouts");
     let store = temp.0.join("reports");
     let mut cases = vec![];
@@ -804,9 +883,42 @@ fn stored_reports_and_callbacks() {
 }
 
 #[test]
+// fleet_repo_patch.py: def run(spec, patcher, *, allow_local_source=False, tmp_root=None, jev_pre=None, jev_post=None)
+fn unwritable_checkout_root_raises_before_git() {
+    let tmp = l18::Temp(mkdtemp("patch-root-").expect("mkdtemp"));
+    fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o500)).unwrap();
+    let payload = spec("test");
+    let mut execution = patch::Execution {
+        git: &mut |_| panic!("git should not run"),
+        tmp_root: &tmp.0,
+        allow_local_source: false,
+        jev_pre: None,
+        jev_post: None,
+    };
+    let error = patch::run(
+        &payload,
+        &mut |_, _| panic!("patcher should not run"),
+        &mut execution,
+    )
+    .unwrap_err();
+    let case = V::Array(vec![
+        V::string("temp_error"),
+        payload,
+        V::string(fsdecode(tmp.0.as_os_str())),
+    ]);
+    compare(
+        &[case],
+        vec![vec![
+            V::string(error.code),
+            V::string(error.message.rsplit_once('/').unwrap().0),
+        ]],
+    );
+}
+
+#[test]
 // fleet_repo_patch.py: def _is_git_repo(path)
 fn local_source() {
-    let temp = l18::Temp(mkdtemp("patch-repo-"));
+    let temp = l18::Temp(mkdtemp("patch-repo-").expect("mkdtemp"));
     let root = temp.0.canonicalize().expect("local root");
     let dir = root.join("fixture");
     let git = dir.join(".git");
@@ -823,8 +935,8 @@ fn local_source() {
         let denied = patch::normalize_repo(&repo, false);
         cases.push(V::Array(vec![V::string("local"), repo]));
         observed.push(vec![
-            allowed.map_or_else(refused, V::string),
-            denied.map_or_else(refused, V::string),
+            allowed.map_or_else(wire, V::string),
+            denied.map_or_else(wire, V::string),
         ]);
     }
     compare(&cases, observed);
@@ -839,7 +951,7 @@ fn byte_list(bytes: &[u8]) -> V {
 // fleet_repo_patch.py: def run(spec, patcher, *, allow_local_source=False, tmp_root=None, jev_pre=None, jev_post=None)
 fn raw_files_and_patcher_failures() {
     let (mut seed, count) = l18::fuzz();
-    let temp = l18::Temp(mkdtemp("patch-files-"));
+    let temp = l18::Temp(mkdtemp("patch-files-").expect("mkdtemp"));
     let mut payload = spec("append x");
     payload.set("jev_analysis", V::Bool(false));
     let mut cases = vec![];
@@ -1072,7 +1184,7 @@ fn byte_checkout(
 // fleet_repo_patch.py: def run(spec, patcher, *, allow_local_source=False, tmp_root=None, jev_pre=None, jev_post=None)
 fn surrogateescape_analysis_chat_and_receipt() {
     let (mut seed, count) = l18::fuzz();
-    let temp = l18::Temp(mkdtemp("patch-text-"));
+    let temp = l18::Temp(mkdtemp("patch-text-").expect("mkdtemp"));
     let mut payload = spec("update a");
     payload.set("jev_analysis", V::Bool(true));
     let fixed = [
@@ -1122,7 +1234,7 @@ fn surrogateescape_analysis_chat_and_receipt() {
 #[test]
 // fleet_repo_patch.py: def _chat_reply(opener, endpoint, prompt, timeout, last)
 fn echoed_surrogateescape_edits() {
-    let temp = l18::Temp(mkdtemp("patch-echo-"));
+    let temp = l18::Temp(mkdtemp("patch-echo-").expect("mkdtemp"));
     let mut payload = spec("edit lines");
     payload.set(
         "allowlist",
@@ -1154,10 +1266,19 @@ fn echoed_surrogateescape_edits() {
 }
 
 #[test]
+// fleet_repo_patch.py: def execute_job(payload, *, model_endpoint, model, **kwargs)
+fn legacy_json_recursion_stops_chat() {
+    let temp = l18::Temp(mkdtemp("patch-depth-").expect("mkdtemp"));
+    let reply = format!("{}0{}", "[".repeat(20_000), "]".repeat(20_000));
+    let (case, observed) = byte_checkout(&temp.0, spec("edit a"), b"old\n", reply, b"");
+    assert_eq!(l18::oracle(BYTE_ORACLE, &[case]), [observed]);
+}
+
+#[test]
 // fleet_repo_patch.py: def _apply(workdir, allowlist, out)
 fn chat_applies_in_item_order() {
     let (mut seed, count) = l18::fuzz();
-    let temp = l18::Temp(mkdtemp("patch-order-"));
+    let temp = l18::Temp(mkdtemp("patch-order-").expect("mkdtemp"));
     let mut payload = spec("edit files");
     payload.set(
         "allowlist",
@@ -1354,9 +1475,13 @@ fn surrogate_edit_paths() {
     let (mut seed, count) = l18::fuzz();
     let mut cases = Vec::new();
     let mut actual = Vec::new();
-    for i in 0..count + 2 {
+    for i in 0..count + 3 {
         let code = 0xd800 + (l18::next(&mut seed) % 2048) as u32;
-        let mut path = PyStr::from(if i % 2 == 0 { "NOTES.MD" } else { "<path" });
+        let mut path = PyStr::from(match i {
+            2 => "<lİneſ",
+            _ if i % 2 == 0 => "NOTES.MD",
+            _ => "<path",
+        });
         path.push_codepoint(code);
         path.push('>');
         let edits = [(path.clone(), "old".into(), "new".into())];

@@ -39,7 +39,10 @@ fn is_git_repo(path: &Path) -> bool {
     if !path.is_dir() {
         return false;
     }
-    let tmp = Checkout(urandom::mkdtemp("repo-check-"));
+    let Ok(tmp) = urandom::mkdtemp("repo-check-") else {
+        return false;
+    };
+    let tmp = Checkout(tmp);
     let args = [
         "git".into(),
         "-C".into(),
@@ -58,7 +61,7 @@ fn is_git_repo(path: &Path) -> bool {
 }
 
 // fleet_repo_patch.py: def _normalize_repo(repo, allow_local_source=False)
-pub fn normalize_repo(repo: &V, allow_local_source: bool) -> Result<PyStr, &'static str> {
+pub fn normalize_repo(repo: &V, allow_local_source: bool) -> Result<PyStr, FleetError> {
     normalize_repo_with(repo, allow_local_source, is_git_repo)
 }
 
@@ -67,19 +70,22 @@ pub fn normalize_repo_with(
     repo: &V,
     allow_local_source: bool,
     check: impl FnOnce(&Path) -> bool,
-) -> Result<PyStr, &'static str> {
-    let refused = "REPO_REFUSED";
-    let repo = repo.as_pystr().filter(|s| !s.is_empty()).ok_or(refused)?;
+) -> Result<PyStr, FleetError> {
+    let refused = || refusal("REPO_REFUSED");
+    let repo = repo
+        .as_pystr()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(refused)?;
     if allow_local_source && repo.starts_with("/") {
-        let name = fsencode(repo).map_err(|_| refused)?;
+        let name = fsencode(repo).map_err(|_| refused())?;
         let path = Path::new(&name);
         if !path.exists() || !check(path) {
-            return Err(refused);
+            return Err(refused());
         }
         return path
             .canonicalize()
             .map(|p| fsdecode(p.as_os_str()))
-            .map_err(|_| refused);
+            .map_err(|_| refused());
     }
     let mut cleaned = repo.strip();
     if cleaned.ends_with(")") {
@@ -106,7 +112,10 @@ pub fn normalize_repo_with(
     if cleaned.starts_with("github.com/") {
         cleaned = PyStr::from("https://") + &cleaned;
     }
-    let u = url_split::urlsplit_text(&cleaned)?;
+    let u = url_split::urlsplit_text(&cleaned).map_err(|code| FleetError {
+        code,
+        message: repo_url_error(&cleaned),
+    })?;
     let parts: Vec<_> = u.path.trim_matches('/').split('/').collect();
     if u.scheme != "https"
         || u.hostname().as_deref() != Some("github.com")
@@ -122,9 +131,44 @@ pub fn normalize_repo_with(
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         })
     {
-        return Err(refused);
+        return Err(refused());
     }
     Ok(format!("https://github.com/{}/{}", parts[0], parts[1]).into())
+}
+
+// fleet_repo_patch.py: def _normalize_repo(repo, allow_local_source=False)
+fn repo_url_error(url: &PyStr) -> String {
+    let normalized: PyStr = url
+        .codepoints()
+        .filter(|c| !matches!(c, 9 | 10 | 13))
+        .collect();
+    let host = normalized.split_once("//").and_then(|(_, rest)| {
+        let netloc: PyStr = rest
+            .codepoints()
+            .take_while(|c| !matches!(c, 47 | 63 | 35))
+            .collect();
+        let address = netloc.split('@').next_back()?;
+        let (prefix, rest) = address.split_once("[")?;
+        let (host, tail) = rest.split_once("]")?;
+        (prefix.is_empty() && (tail.is_empty() || tail.starts_with(":"))).then_some(host)
+    });
+    let Some(host) = host else {
+        return "Invalid IPv6 URL".into();
+    };
+    if host.starts_with("v") || host.starts_with("V") {
+        return "IPvFuture address is invalid".into();
+    }
+    if host
+        .as_str()
+        .and_then(crate::ip_address::ipv4_from_string)
+        .is_some()
+    {
+        return "An IPv4 address cannot be in brackets".into();
+    }
+    format!(
+        "{} does not appear to be an IPv4 or IPv6 address",
+        crate::python_str::repr(&host)
+    )
 }
 
 // fleet_repo_patch.py: def _validate_allowlist(items)
@@ -168,27 +212,20 @@ pub fn validate_allowlist(items: &V) -> Result<Vec<PyStr>, &'static str> {
 
 // fleet_repo_patch.py: def validate_spec(payload, allow_local_source=False)
 pub fn validate_spec_detailed(payload: &V, allow_local_source: bool) -> Result<V, FleetError> {
-    validate_spec(payload, allow_local_source).map_err(refusal)
+    let repo = normalize_repo(field(payload, "repo"), allow_local_source)?;
+    validate_spec(payload, repo).map_err(refusal)
 }
 
 // fleet_repo_patch.py: def _ref(code)
 pub fn refusal(message: &str) -> FleetError {
-    if message == "VALUEERROR" {
-        FleetError {
-            code: "VALUEERROR",
-            message: "Invalid IPv6 URL".to_owned(),
-        }
-    } else {
-        FleetError {
-            code: "REFUSED",
-            message: message.to_owned(),
-        }
+    FleetError {
+        code: "REFUSED",
+        message: message.to_owned(),
     }
 }
 
 // fleet_repo_patch.py: def validate_spec(payload, allow_local_source=False)
-pub(crate) fn validate_spec(payload: &V, allow_local_source: bool) -> Result<V, &'static str> {
-    let repo = normalize_repo(field(payload, "repo"), allow_local_source)?;
+fn validate_spec(payload: &V, repo: PyStr) -> Result<V, &'static str> {
     let commit = text(field(payload, "commit"))
         .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or("COMMIT_REFUSED")?;
@@ -367,6 +404,16 @@ impl EditRefused {
     }
 }
 
+// fleet_repo_patch.py: def parse_edits(text, allowlist=None)
+fn edit_fold(c: char) -> char {
+    match c {
+        'İ' | 'ı' => 'i',
+        'ſ' => 's',
+        'K' => 'k',
+        _ => c.to_ascii_lowercase(),
+    }
+}
+
 // fleet_repo_patch.py: def _clean_edit_text(text)
 pub fn clean_edit_text(input: &V) -> Result<PyStr, EditRefused> {
     let rest = input
@@ -379,7 +426,7 @@ pub fn clean_edit_text(input: &V) -> Result<PyStr, EditRefused> {
         let start = from
             + points[from..].windows(word.len()).position(|part| {
                 part.iter().zip(word.bytes()).all(|(&point, b)| {
-                    u8::try_from(point).is_ok_and(|byte| byte.eq_ignore_ascii_case(&b))
+                    char::from_u32(point).is_some_and(|c| edit_fold(c) == char::from(b))
                 })
             })?;
         let end = start + points[start..].iter().position(|&c| c == u32::from('>'))? + 1;
@@ -416,16 +463,31 @@ pub fn clean_edit_text(input: &V) -> Result<PyStr, EditRefused> {
     Ok(PyStr::join(&lines, "\n"))
 }
 
+#[derive(Debug)]
+pub enum ReplyError {
+    Refused(EditRefused),
+    Exception(FleetError),
+}
+
+impl From<EditRefused> for ReplyError {
+    // fleet_repo_patch.py: def attempt(messages)
+    fn from(error: EditRefused) -> Self {
+        Self::Refused(error)
+    }
+}
+
 // fleet_repo_patch.py: def _legacy_json_files(text)
-pub fn legacy_json_files(input: &V) -> Result<Option<V>, EditRefused> {
+pub fn legacy_json_files(input: &V) -> Result<Option<V>, ReplyError> {
     let clean = clean_edit_text(input)?;
-    let json::Parsed::Value(data) = json::loads_unicode(&clean, json::LOADS) else {
-        return Ok(None);
+    let data = match json::decode_with_message(&clean, json::LOADS, false) {
+        Ok(data) => data,
+        Err(("JSONDECODEERROR" | "VALUEERROR", _)) => return Ok(None),
+        Err((code, message)) => return Err(ReplyError::Exception(FleetError { code, message })),
     };
     if let Some(files @ V::Object(_)) = data.get("files") {
         Ok(Some(files.clone()))
     } else {
-        Err(EditRefused::invalid("INVALID_JSON"))
+        Err(EditRefused::invalid("INVALID_JSON").into())
     }
 }
 
@@ -437,7 +499,8 @@ pub fn edit_path(line: &str) -> Option<&str> {
     }
     path = strip(path.trim_start_matches('#'));
     if let Some((head, tail)) = path.split_once(':') {
-        if matches!(strip(head).to_ascii_lowercase().as_str(), "file" | "path") {
+        let prefix: String = strip(head).chars().map(edit_fold).collect();
+        if matches!(prefix.as_str(), "file" | "path") {
             path = tail.trim_start_matches(isspace);
         }
     }
@@ -450,15 +513,15 @@ fn mark(line: &PyStr) -> Option<char> {
     let line = line.as_str()?;
     let symbol = line.chars().next()?;
     let label = match symbol {
-        '<' => "SEARCH",
+        '<' => "search",
         '=' => "",
-        '>' => "REPLACE",
+        '>' => "replace",
         _ => return None,
     };
     let rest = line.trim_start_matches(symbol);
     let word = strip(rest);
     ((5..=9).contains(&(line.len() - rest.len()))
-        && (word.is_empty() || word.eq_ignore_ascii_case(label)))
+        && (word.is_empty() || word.chars().map(edit_fold).eq(label.chars())))
     .then_some(symbol)
 }
 
@@ -779,7 +842,7 @@ fn placeholder(value: &PyStr) -> bool {
         .skip(1)
         .any(|s| {
             s.split_once('>').is_some_and(|(body, _)| {
-                let body = body.to_ascii_lowercase();
+                let body: String = body.chars().map(edit_fold).collect();
                 !body.contains('\n')
                     && ["path", "lines", "exact", "change", "allowlist"]
                         .iter()
@@ -1168,6 +1231,7 @@ pub struct Diagnostics {
 pub enum PatchError {
     Refused(&'static str),
     Exception,
+    Python(FleetError),
 }
 
 pub type FileChanges = Vec<(PyStr, V)>;
@@ -1240,7 +1304,7 @@ fn attempt(
     content: &V,
     last: &mut V,
     noop: &mut Vec<PyStr>,
-) -> Result<V, EditRefused> {
+) -> Result<V, ReplyError> {
     if let Some(V::Object(items)) = legacy_json_files(content)? {
         let mut out = V::Object(vec![]);
         for (path, value) in &items {
@@ -1260,7 +1324,8 @@ fn attempt(
         return Err(EditRefused {
             code: "ALLOWLIST_VIOLATION",
             reason: Some(reason),
-        });
+        }
+        .into());
     }
     let out = apply_edits(files, &edits, allowlist)?;
     let count = noop_edit_count(files, &edits, &out);
@@ -1311,7 +1376,7 @@ pub fn chat_patcher<'a>(
     pilot::endpoint(chat.endpoint)?;
     Ok(
         move |request: PatchRequest<'_>, diagnostics: &mut Diagnostics| {
-            patch_chat(&mut chat, request, diagnostics).map_err(PatchError::Refused)
+            patch_chat(&mut chat, request, diagnostics)
         },
     )
 }
@@ -1321,7 +1386,7 @@ fn patch_chat(
     chat: &mut Chat<'_>,
     request: PatchRequest<'_>,
     diagnostics: &mut Diagnostics,
-) -> Result<FileChanges, &'static str> {
+) -> Result<FileChanges, PatchError> {
     let files = V::Object(
         request
             .files
@@ -1370,7 +1435,7 @@ fn patch_chat(
         message("user", &prompt.user),
     ];
     for retry in [false, true] {
-        let (content, finish) = ask(chat, &messages, tokens, last)?;
+        let (content, finish) = ask(chat, &messages, tokens, last).map_err(PatchError::Refused)?;
         let excerpt = pilot::sanitize_text(&content, 2048);
         diagnostics.last_output_excerpt = excerpt.clone();
         let chars = number(content.len());
@@ -1379,13 +1444,17 @@ fn patch_chat(
         last.set("outputExcerpt", V::Null);
         last.set("noopEdits", number(0));
         let mut noop = vec![];
-        let result = attempt(
+        let result = match attempt(
             &files,
             request.allowlist,
             &V::String(content),
             last,
             &mut noop,
-        );
+        ) {
+            Ok(out) => Ok(out),
+            Err(ReplyError::Refused(error)) => Err(error),
+            Err(ReplyError::Exception(error)) => return Err(PatchError::Python(error)),
+        };
         let excerpt = excerpt.map_or(V::Null, V::String);
         let waste = match &result {
             Err(error) => {
@@ -1421,8 +1490,8 @@ fn patch_chat(
             messages.push(message("user", &retry_note(waste, &paths, &noop)));
             continue;
         }
-        let V::Object(items) = result.map_err(|e| e.code)? else {
-            return Err("PATCH_OUTPUT_INVALID");
+        let V::Object(items) = result.map_err(|e| PatchError::Refused(e.code))? else {
+            return Err(PatchError::Refused("PATCH_OUTPUT_INVALID"));
         };
         return Ok(items);
     }
@@ -2104,7 +2173,7 @@ fn run_checkout(
     };
     let out = patcher(request, diagnostics).map_err(|error| match error {
         PatchError::Refused(code) => Failure::Refused(code),
-        PatchError::Exception => Failure::Refused("PATCH_FAILED"),
+        PatchError::Exception | PatchError::Python(_) => Failure::Refused("PATCH_FAILED"),
     })?;
     apply(&workdir, &allowlist, &out)?;
     let (changed, diff) = staged_diff(spec, &allowlist, &workdir, tmp, execution.git)?;
@@ -2153,18 +2222,30 @@ pub fn run(
         ("jevPost", pending_analysis(enabled, "post")),
     ]);
     let mut diagnostics = Diagnostics::default();
-    let mut dirs = DirBuilder::new();
-    dirs.mode(0o700)
+    let temp_error = |error: io::Error, path: Option<&Path>| FleetError {
+        code: crate::fleet::io_error_code(error.kind()).unwrap_or("OSERROR"),
+        message: match error.raw_os_error() {
+            Some(_) => crate::mem_guard_common::os_error(
+                &error,
+                path.map(crate::mem_guard_common::filename),
+                None,
+            )
+            .text(),
+            None if error.kind() == io::ErrorKind::AlreadyExists => format!("[Errno 17] {error}"),
+            None => error.to_string(),
+        },
+    };
+    DirBuilder::new()
+        .mode(0o700)
         .recursive(true)
         .create(execution.tmp_root)
-        .expect("temporary root");
-    let tmp = execution
-        .tmp_root
-        .join(format!("tmp{}", urandom::token_hex(12)));
-    dirs.recursive(false)
-        .create(&tmp)
-        .expect("temporary checkout");
-    let tmp = Checkout(tmp.canonicalize().expect("temporary checkout"));
+        .map_err(|error| temp_error(error, Some(execution.tmp_root)))?;
+    let tmp = urandom::mkdtemp_in("tmp", execution.tmp_root)
+        .map_err(|(error, path)| temp_error(error, path.as_deref()))?;
+    let tmp = Checkout(
+        tmp.canonicalize()
+            .map_err(|error| temp_error(error, Some(&tmp)))?,
+    );
     Ok(run_checkout(
         &spec,
         patcher,

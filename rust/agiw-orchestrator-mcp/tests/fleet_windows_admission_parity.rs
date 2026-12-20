@@ -57,7 +57,7 @@ fn unknown_evidence_keywords() {
         include_str!("fleet_windows_admission_bind.pyfragment"),
         &cases,
     );
-    let dir = l18::Temp(urandom::mkdtemp("agiw-binding-"));
+    let dir = l18::Temp(urandom::mkdtemp("agiw-binding-").expect("mkdtemp"));
     let runner = std::env::current_exe().expect("test binary");
     for (case, expected) in cases.iter().zip(oracle) {
         let V::String(message) = expected else {

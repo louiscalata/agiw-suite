@@ -1,4 +1,3 @@
-mod bridge;
 mod local;
 mod nisi;
 mod owner;
@@ -333,7 +332,15 @@ impl Options {
             stuck_readers: Arc::new(|| None),
             share: None,
             inference_probe: None,
-            bridge_probe: Arc::new(move |now| bridge::probe_nisi_v02_bridge(now, &bridge_home)),
+            bridge_probe: Arc::new(move |now| {
+                crate::nisi_v02::probe_nisi_v02_bridge(
+                    &Value::Float(now),
+                    &bridge_home,
+                    None,
+                    &Value::Float(2.0),
+                )
+                .map_err(|error| Error::new(error.code, error.message))
+            }),
             pc_llm: None,
             sleep: None,
             clock: Arc::new(wall_time),

@@ -102,8 +102,7 @@ pub struct StateLock {
 impl StateLock {
     // agiw/state_lock.py: def __init__(self, state_dir)
     pub fn new(state_dir: &Path) -> Result<Self, Error> {
-        let state_dir =
-            resolve(state_dir).map_err(|code| Error::new(code, "embedded null byte"))?;
+        let state_dir = resolve(state_dir).map_err(|(code, message)| Error { code, message })?;
         let mut name = state_dir
             .file_name()
             .ok_or_else(|| Error::new("VALUEERROR", "PosixPath('/') has an empty name"))?

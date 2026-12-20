@@ -224,7 +224,7 @@ fn run(mut cmd: Command, dir: &Path, args: &[&str], action: Action<'_>) -> (i32,
 impl Tool {
     // free_pool_call.py: def main(argv=None)
     fn compare(&self, args: &[&str], expected: i32, action: Action<'_>) {
-        let scratch = Scratch(mkdtemp("agiw-tools-"));
+        let scratch = Scratch(mkdtemp("agiw-tools-").expect("mkdtemp"));
         let dir = &scratch.0;
         match self.0 {
             "agiw.free_pool_call" => {

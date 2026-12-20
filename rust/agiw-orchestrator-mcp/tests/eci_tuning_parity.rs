@@ -103,7 +103,7 @@ impl Oracle {
     // eci_tuning.py: def main(argv=None)
     fn new() -> Self {
         let mut oracle = Self {
-            home: mkdtemp("eci-tuning-"),
+            home: mkdtemp("eci-tuning-").expect("mkdtemp"),
             interpreters: Vec::new(),
             counts: BTreeMap::new(),
         };

@@ -170,6 +170,9 @@ def surrogate_fields(c):
         result(f.load_machine, {"fleet":{"default_share":key}}, f.HERE/"machine.json"),
         result(f.worst_cost, bad_price, key, 2, 3), result(f.size_or_budget_reason, bad_ceiling, key, req, state)]
 
+def row_day(c):
+    return result(f._row_day, c)
+
 def usage(c):
     return result(f.usage_today, c["cfg"], {"receipts_dir": c["dir"]})
 
@@ -201,4 +204,4 @@ def credentials(c):
 for line in sys.stdin:
     c = json.loads(line)
     trace = []
-    print(json.dumps({"surrogate_fields":surrogate_fields,"text":text_cases,"usage":usage,"headers":headers,"logic":logic,"cli":cli,"call":cli,"private":private,"files":files,"credentials":credentials}[c["op"]](c),sort_keys=True))
+    print(json.dumps({"surrogate_fields":surrogate_fields,"text":text_cases,"row_day":row_day,"usage":usage,"headers":headers,"logic":logic,"cli":cli,"call":cli,"private":private,"files":files,"credentials":credentials}[c["op"]](c),sort_keys=True))

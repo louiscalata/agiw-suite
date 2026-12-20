@@ -115,22 +115,14 @@ pub fn memory_sample(
     {
         return fallback();
     }
-    let mut states = Object(vec![]);
-    for row in list(data, "sources") {
-        let Some(id) = get(row, "id").as_pystr() else {
-            return fallback();
-        };
-        states.set(id, get(row, "state").clone());
-    }
-    let models = list(data, "models");
-    if models.iter().any(|r| !matches!(r, Object(_)))
-        && ["lms-ps", "lmstudio-api"]
-            .iter()
-            .any(|k| string(&states, k) == Some("live"))
-    {
+    let Ok(states) = source_states(list(data, "sources")) else {
         return fallback();
-    }
-    let known = inventory_is_known(models, &states).then(|| {
+    };
+    let models = list(data, "models");
+    let Ok(inventory) = inventory_is_known(models, &states) else {
+        return fallback();
+    };
+    let known = inventory.then(|| {
         models
             .iter()
             .filter(|r| !get(r, "representedByInstances").truthy())

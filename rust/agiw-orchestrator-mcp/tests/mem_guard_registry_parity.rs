@@ -254,7 +254,7 @@ fn python(home: &Path) -> Command {
 // mem_guard.py: def tree(self)
 fn spawn_tree() -> Rc<Tree> {
     python_version::require_python();
-    let home = Home(mkdtemp("agiw-registry-parity-"));
+    let home = Home(mkdtemp("agiw-registry-parity-").expect("mkdtemp"));
     let guard_process = sleep(&home.0);
     let guard = guard_process.0.id();
     assert_ne!(guard, 0, "guard never became sleep");
@@ -387,17 +387,17 @@ fn rust_run(tree: &Tree) -> Vec<Value> {
     step(reg.register(&job, &Value::string("job")));
     step(reg.register(&job, &Value::string("again")));
     step(reg.register(&Value::integer(child), &Value::string("child")));
-    step(Ok(list(reg.list_pausable())));
+    step(reg.list_pausable().map(list));
     step(reg.pause_all(&[], None).map(list));
-    step(Ok(list(reg.paused())));
+    step(reg.paused().map(list));
     step(reg.pause_all(&[], None).map(list));
     step(reg.resume_overdue().map(list));
     CLOCK.store((clock() + 100_000.0).to_bits(), Ordering::SeqCst);
     step(reg.resume_overdue().map(list));
     step(reg.hold(&[(job.clone(), start(&reg))], 60.0).map(unit));
-    step(Ok(list(reg.list_pausable())));
+    step(reg.list_pausable().map(list));
     step(reg.pause_all(&[], None).map(list));
-    step(Ok(list(reg.paused_jobs())));
+    step(reg.paused_jobs().map(list));
     step(
         reg.resume(Some(&std::collections::BTreeSet::from([child])), 2.0)
             .map(list),
@@ -406,7 +406,7 @@ fn rust_run(tree: &Tree) -> Vec<Value> {
     step(reg.resume(None, 2.0).map(list));
     step(reg.unregister(&job).map(Value::Bool));
     step(reg.unregister(&job).map(Value::Bool));
-    step(Ok(list(reg.list_pausable())));
+    step(reg.list_pausable().map(list));
     step(Ok(Value::Bool(reg.has_entries())));
     reg.stop_pausing(2.0);
     step(Ok(Value::Null));

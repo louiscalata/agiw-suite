@@ -8,6 +8,6 @@ pub fn main(
     io: &mut impl Inputs,
     stdout: impl Write,
     stderr: impl Write,
-) -> i32 {
+) -> cli::Result<i32> {
     cli::main_with_writers(argv, ctx, io, stdout, stderr)
 }
