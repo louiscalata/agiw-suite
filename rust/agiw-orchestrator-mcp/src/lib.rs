@@ -75,6 +75,7 @@ pub mod online_code_repair;
 pub mod orchestrator;
 pub mod pair_status;
 pub mod pc_tunnel;
+pub mod pc_tunnel_spawn;
 pub mod peer_feed;
 pub mod peer_link;
 pub mod posix_path;
