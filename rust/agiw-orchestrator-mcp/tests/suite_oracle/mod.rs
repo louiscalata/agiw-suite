@@ -1,5 +1,4 @@
-#[path = "../fuzz_support/mod.rs"]
-pub mod fuzz_support;
+mod inputs;
 #[path = "../oracle_io/mod.rs"]
 pub mod oracle_io;
 #[path = "../python_version/mod.rs"]
@@ -7,18 +6,10 @@ pub mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
 use agiw_orchestrator_mcp::urandom::mkdtemp;
-pub use fuzz_support::{soup, XorShift64Star};
+pub use inputs::{corpus, fuzz_support, soup, XorShift64Star};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-
-// CPython 3.13, Lib/random.py: def seed(self, a=None, version=2)
-pub fn corpus(default_cases: usize) -> (XorShift64Star, usize) {
-    let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x5EED_A61F, |s| s.parse().expect("seed"));
-    let count =
-        std::env::var("AGIW_FUZZ_CASES").map_or(default_cases, |s| s.parse().expect("cases"));
-    (XorShift64Star::new(seed), count)
-}
 
 pub struct Oracle {
     pub home: PathBuf,

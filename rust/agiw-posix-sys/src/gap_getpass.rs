@@ -277,7 +277,7 @@ fn empty_termios() -> Termios {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs::File;
     use std::io::{Read, Seek, Write};
     use std::os::fd::{AsFd, AsRawFd, FromRawFd};
@@ -293,7 +293,7 @@ mod tests {
     const VEOF: usize = 4;
     const LIMIT: Duration = Duration::from_secs(2);
 
-    mod oracle_io {
+    pub(crate) mod oracle_io {
         use crate as agiw_posix_sys;
         include!("../../agiw-orchestrator-mcp/tests/oracle_io/python.rs");
     }
@@ -447,11 +447,11 @@ mod tests {
         assert_ne!(after.c_lflag & super::ECHO, 0);
     }
 
-    struct ChildGuard(Child);
+    pub(crate) struct ChildGuard(pub(crate) Child);
 
     impl ChildGuard {
         // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
-        fn wait_bounded(&mut self) -> std::io::Result<ExitStatus> {
+        pub(crate) fn wait_bounded(&mut self) -> std::io::Result<ExitStatus> {
             let deadline = Instant::now() + LIMIT;
             while Instant::now() < deadline {
                 if let Some(status) = self.0.try_wait()? {

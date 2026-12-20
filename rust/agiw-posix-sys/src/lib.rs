@@ -6,7 +6,9 @@ use std::os::unix::process::CommandExt;
 mod at;
 pub mod entropy;
 pub mod gap_getpass;
+pub mod gap_owner_names;
 pub mod gap_signals;
+pub mod gap_tcp_probe;
 #[cfg(target_os = "macos")]
 pub mod libproc;
 pub mod listdir;
