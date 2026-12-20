@@ -129,26 +129,28 @@ impl Retained {
     // freeze_build_inputs.py: def open_input(name)
     fn open_input(&mut self, root: &File, name: &OsStr) -> Outcome<()> {
         let path = Path::new(name);
-        if path
-            .components()
-            .any(|part| matches!(part, Component::ParentDir | Component::RootDir))
-        {
-            return Err(refusal("VALUEERROR", "Unsafe build input path"));
+        let mut parts = Vec::new();
+        for part in path.components() {
+            match part {
+                Component::ParentDir | Component::RootDir => {
+                    return Err(refusal("VALUEERROR", "Unsafe build input path"));
+                }
+                Component::Normal(part) => parts.push(part),
+                _ => {}
+            }
         }
-        let last = path
-            .file_name()
+        let last = parts
+            .pop()
             .ok_or_else(|| refusal("VALUEERROR", "Unsafe build input path"))?;
         let mut parent = root;
         let mut prefix = PathBuf::new();
-        for part in path.parent().expect("relative file").components() {
-            if let Component::Normal(part) = part {
-                prefix.push(part);
-                if !self.directories.contains_key(prefix.as_os_str()) {
-                    let dir = open(parent, part, true)?;
-                    self.directories.insert(prefix.as_os_str().to_owned(), dir);
-                }
-                parent = &self.directories[prefix.as_os_str()];
+        for part in parts {
+            prefix.push(part);
+            if !self.directories.contains_key(prefix.as_os_str()) {
+                let dir = open(parent, part, true)?;
+                self.directories.insert(prefix.as_os_str().to_owned(), dir);
             }
+            parent = &self.directories[prefix.as_os_str()];
         }
         let file = open(parent, last, false)?;
         let before = file.metadata().map_err(|e| file_error(e, None))?;
@@ -244,7 +246,12 @@ impl Retained {
             before,
         } in self.files
         {
-            let target = destination.join(&name);
+            let mut target = destination.to_path_buf();
+            for part in Path::new(&name).components() {
+                if let Component::Normal(part) = part {
+                    target.push(part);
+                }
+            }
             let parent = target.parent().expect("target parent");
             if !parent.is_dir() {
                 fs::create_dir_all(parent.parent().expect("ancestor"))
