@@ -12,6 +12,7 @@ pub mod argparse;
 pub mod auto_unload;
 pub mod build_glue;
 pub mod build_icons;
+pub mod build_icons_program;
 pub mod bundle_nisi;
 pub mod bundled_components;
 pub mod check_wrapper_archive;

@@ -279,7 +279,7 @@ impl WorkerService {
 }
 
 // CPython 3.13, Lib/subprocess.py: def __str__(self) in CalledProcessError
-fn called_process_error(cmd: &[String], code: i32) -> ServiceError {
+pub(crate) fn called_process_error(cmd: &[String], code: i32) -> ServiceError {
     #[cfg(target_os = "macos")]
     const SIGNALS: [&str; 31] = [
         "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "EMT", "FPE", "KILL", "BUS", "SEGV", "SYS",

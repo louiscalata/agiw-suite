@@ -83,7 +83,7 @@ pub fn square(
 
 type Image = (u32, u32, Vec<Vec<u8>>);
 type Inflate<'a> = dyn Fn(&[u8]) -> Result<Vec<u8>, String> + 'a;
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SIDE: u32 = 4096;
 
 // brand/build-icons.py: def rgba(png)
@@ -170,6 +170,15 @@ fn dimensions(width: u32, height: u32) -> Result<(), String> {
 
 // brand/build-icons.py: def rgba(png)
 pub fn rgba(data: &[u8], name: &str, inflate: &Inflate<'_>) -> Result<Image, String> {
+    rgba_limited(data, name, |idat, _| inflate(idat))
+}
+
+// brand/build-icons.py: def rgba(png)
+pub(crate) fn rgba_limited(
+    data: &[u8],
+    name: &str,
+    inflate: impl FnOnce(&[u8], usize) -> Result<Vec<u8>, String>,
+) -> Result<Image, String> {
     if data.len() > MAX_BYTES {
         return Err("oversized PNG".into());
     }
@@ -193,13 +202,18 @@ pub fn rgba(data: &[u8], name: &str, inflate: &Inflate<'_>) -> Result<Image, Str
     dimensions(width, height)?;
     let channels = if header[9] == 6 { 4 } else { 3 };
     let stride = width as usize * channels;
-    let mut raw = inflate(&image_data(data)?)?;
-    if raw.len() != (stride + 1) * height as usize {
+    let row_size = stride.checked_add(1).ok_or("oversized PNG stride")?;
+    let limit = row_size
+        .checked_mul(height as usize)
+        .filter(|&n| n <= MAX_BYTES + MAX_SIDE as usize)
+        .ok_or("oversized PNG scanlines")?;
+    let mut raw = inflate(&image_data(data)?, limit)?;
+    if raw.len() != limit {
         return Err("incorrect PNG scanline length".into());
     }
     let mut rows = Vec::with_capacity(height as usize);
     let mut prior: &[u8] = &[];
-    for scanline in raw.chunks_exact_mut(stride + 1) {
+    for scanline in raw.chunks_exact_mut(row_size) {
         let (filter, line) = scanline.split_first_mut().ok_or("missing PNG filter")?;
         for i in 0..line.len() {
             let left = if i >= channels { line[i - channels] } else { 0 };
