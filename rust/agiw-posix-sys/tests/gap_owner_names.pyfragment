@@ -1,0 +1,27 @@
+import grp
+import os
+import pwd
+import sys
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+
+
+# CPython 3.13, Lib/tarfile.py: def gettarinfo(self, name=None, arcname=None, fileobj=None)
+def name(lookup, number):
+    try:
+        return b"+" + os.fsencode(lookup(number)[0])
+    except KeyError:
+        return b"-"
+
+
+for missing in range(2_000_000_000, 2_000_000_016):
+    if name(pwd.getpwuid, missing) == name(grp.getgrgid, missing) == b"-":
+        break
+else:
+    raise AssertionError("no missing owner id")
+
+fields = [str(os.getgid()).encode(), str(missing).encode()]
+for uid, gid in ((os.getuid(), os.getgid()), (0, 0), (missing, missing)):
+    fields.append(name(pwd.getpwuid, uid))
+    fields.append(name(grp.getgrgid, gid))
+sys.stdout.buffer.write(b"\0".join(fields))

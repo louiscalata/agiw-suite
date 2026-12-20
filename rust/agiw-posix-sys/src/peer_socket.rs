@@ -4,7 +4,7 @@ use std::net::{SocketAddrV4, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::ptr;
 
-const AF_INET: i32 = 2;
+pub(crate) const AF_INET: i32 = 2;
 const SOCK_DGRAM: i32 = 2;
 #[cfg(target_os = "macos")]
 const SOL_SOCKET: i32 = 0xffff;
@@ -36,11 +36,11 @@ fn datagram() -> io::Result<UdpSocket> {
 }
 
 // peer_link.py: def start(self)
-fn reuse_address(udp: &UdpSocket) -> io::Result<()> {
+pub(crate) fn reuse_address(socket: &impl AsRawFd) -> io::Result<()> {
     let yes = 1i32;
     let status = unsafe {
         setsockopt(
-            udp.as_raw_fd(),
+            socket.as_raw_fd(),
             SOL_SOCKET,
             SO_REUSEADDR,
             ptr::from_ref(&yes).cast(),

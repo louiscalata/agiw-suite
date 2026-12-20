@@ -18,23 +18,25 @@ pub fn checkout_root(executable: std::io::Result<PathBuf>) -> PathBuf {
 
 // bundle_nisi.py: def main() -> int, Path(__file__).resolve().parent
 fn walk(start: &Path) -> &Path {
-    start
-        .ancestors()
-        .find(|dir| {
-            let manifest = dir.join(MARKER);
-            dir.join(MODULE).is_file()
-                && manifest.is_file()
-                && std::fs::read_to_string(manifest).is_ok_and(|text| {
-                    let name = project_field(&universal_newlines(&text), "name");
-                    matches!(name, Ok(Value::String(name)) if name == "agiw")
-                })
-        })
-        .unwrap_or_else(|| {
-            panic!(
-                "AGIW checkout not found: no matching {MARKER} and {MODULE} in {} or its ancestors",
-                start.display()
-            )
-        })
+    find_checkout(start).unwrap_or_else(|| {
+        panic!(
+            "AGIW checkout not found: no matching {MARKER} and {MODULE} in {} or its ancestors",
+            start.display()
+        )
+    })
+}
+
+// export-build-inputs.py: def main()
+pub fn find_checkout(start: &Path) -> Option<&Path> {
+    start.ancestors().find(|dir| {
+        let manifest = dir.join(MARKER);
+        dir.join(MODULE).is_file()
+            && manifest.is_file()
+            && std::fs::read_to_string(manifest).is_ok_and(|text| {
+                let name = project_field(&universal_newlines(&text), "name");
+                matches!(name, Ok(Value::String(name)) if name == "agiw")
+            })
+    })
 }
 
 #[cfg(test)]

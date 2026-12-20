@@ -53,7 +53,11 @@ fn drain(mut pipe: impl Read + Send + 'static) -> io::Result<mpsc::Receiver<io::
 }
 
 // fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
-fn communicate(command: &mut Command, input: String, timeout: Duration) -> io::Result<Output> {
+pub(crate) fn communicate(
+    command: &mut Command,
+    input: String,
+    timeout: Duration,
+) -> io::Result<Output> {
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or(io::ErrorKind::InvalidInput)?;
