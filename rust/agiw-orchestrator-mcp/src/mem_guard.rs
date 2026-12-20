@@ -1,5 +1,5 @@
 use crate::json::{self, Parsed, PyStr, Value};
-use crate::mem_guard_common::{gb, number, number_in, py_unicode};
+use crate::mem_guard_common::{checked_number_in, gb, number, py_unicode, Error};
 use crate::mem_guard_consumers::{describe_consumer, suggestions};
 use crate::mem_guard_hooks::{hook_match, hook_needs};
 use crate::mem_guard_policy::{admit, classify, Decision};
@@ -36,8 +36,8 @@ pub fn memory_block(
     models: Option<&[Value]>,
     route_pair: Option<&Value>,
     route_live: bool,
-) -> Value {
-    let (level, reasons) = classify(state, cfg, None);
+) -> Result<Value, Error> {
+    let (level, reasons) = classify(state, cfg, None)?;
     let mut block = Value::object(vec![
         ("level", Value::string(level)),
         (
@@ -59,7 +59,7 @@ pub fn memory_block(
         "sampledAt",
         state.get("sampledAt").cloned().unwrap_or(Value::Null),
     );
-    block
+    Ok(block)
 }
 
 // mem_guard.py: def unknown_block(now=None, reason="memory probes failed")
@@ -255,13 +255,13 @@ pub fn status_exit(level: &str) -> i32 {
 }
 
 // mem_guard.py: def _source_note(state)
-pub fn source_note(state: &Value) -> String {
-    match state.get("levelSource") {
+pub fn source_note(state: &Value) -> Result<String, Error> {
+    Ok(match state.get("levelSource") {
         Some(Value::String(s)) if s == "level-file" => {
-            let age = number_in(state.get("levelAgeSeconds"),0.0,86400.0).map(|v|format!(", {v:.0} s old")).unwrap_or_default();
+            let age = checked_number_in(state.get("levelAgeSeconds"), 0.0, 86400.0)?.map(|v|format!(", {v:.0} s old")).unwrap_or_default();
             format!(" [level from level.json{age}; the sysctls are refused here]")
         }
         Some(Value::String(s)) if s == "memory_pressure" => " [availability from memory_pressure -Q only; the sysctls are refused here and level.json is not fresh]".into(),
         _ => String::new(),
-    }
+    })
 }

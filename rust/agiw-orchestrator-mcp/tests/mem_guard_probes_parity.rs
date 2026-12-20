@@ -206,15 +206,18 @@ cases = {
     'level': [step(0,{ram:native[ram]}, {mp:label+'31%',cli+swap:'total = '+'9'*297+'T used = 0M'}),
               step(1,native,commands)],
     'stale': [step(0,{}, {mp:label+'31%'})],
+    'big-written': [step(0,{}, {mp:label+'31%'})],
 }
 out = {}
 for name, steps in cases.items():
     level = None
     if name in ('level','stale'):
         level = g.LevelFile(sys.argv[2],clock=lambda:1001.25,max_age=1 if name=='stale' else 3)
+    if name == 'big-written':
+        level = g.LevelFile(sys.argv[2]+".big",clock=lambda:1001.25)
     probes = g.Probes(runner=runner,sysctl=sysctl,statvfs=statvfs,vm_path='/fixture',
                       clock=lambda:frame['now'],wall=lambda:10000.0+frame['now'],
-                      level_file=level,memory_pressure=name in ('backoff','level','stale'))
+                      level_file=level,memory_pressure=name in ('backoff','level','stale','big-written'))
     for frame in steps:
         calls = []
         state = probes.read(frame['gpu'])
@@ -340,6 +343,16 @@ fn injected_probes_match_python_values_and_calls() {
         ])),
         Ok(true)
     );
+    let big = scratch.0.join("level.json.big");
+    std::fs::copy(&path, &big).expect("private level");
+    std::fs::write(
+        &big,
+        format!(
+            r#"{{"schemaVersion":1,"source":"sysctl","writtenAt":{}}}"#,
+            "9".repeat(400)
+        ),
+    )
+    .expect("overflowing level timestamp");
     let Value::Object(cases) = oracle(SCRIPTED, &path) else {
         panic!("scripted cases")
     };
@@ -357,6 +370,7 @@ fn injected_probes_match_python_values_and_calls() {
             frame.clone(),
         );
         let level_file = match name.as_str() {
+            "big-written" => Some(LevelFile::new(big.clone(), 3.0, || 1001.25, uid)),
             "level" | "stale" => Some(LevelFile::new(
                 path.clone(),
                 if name == "stale" { 1.0 } else { 3.0 },
@@ -375,7 +389,7 @@ fn injected_probes_match_python_values_and_calls() {
             wall: Box::new(move || 10000.0 + wall.lock().expect("wall").now()),
             vm_path: "/fixture".into(),
             background: false,
-            memory_pressure: matches!(name.as_str(), "backoff" | "level" | "stale"),
+            memory_pressure: matches!(name.as_str(), "backoff" | "level" | "stale" | "big-written"),
             level_file,
         });
         for (index, step) in array(&steps).iter().enumerate() {

@@ -8,7 +8,7 @@ mod python_version;
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
 use agiw_orchestrator_mcp::mem_guard::HOOK_MAX;
 use agiw_orchestrator_mcp::mem_guard_cli::{self as cli, Context, Inputs};
-use agiw_orchestrator_mcp::mem_guard_common::GIB;
+use agiw_orchestrator_mcp::mem_guard_common::{Error, GIB};
 use agiw_orchestrator_mcp::mem_guard_policy::{self as policy, CONFIG_MAX};
 use agiw_orchestrator_mcp::mem_guard_registry::Registry;
 use agiw_orchestrator_mcp::process::ChildGuard;
@@ -96,6 +96,10 @@ for line in sys.stdin:
             code = g.main(args, ctx)
         except SystemExit as e:
             code = e.code
+        except OverflowError as e:
+            code = 1
+            print("Traceback (most recent call last):", file=err)
+            print(f"{type(e).__name__}: {e}", file=err)
     print(json.dumps([code, out.getvalue(), err.getvalue(), trace]), flush=True)
 "#;
 
@@ -189,12 +193,12 @@ struct Fixture {
 
 impl Inputs for Fixture {
     // mem_guard.py: def cfg(self)
-    fn cfg(&self) -> &Value {
-        &self.cfg
+    fn cfg(&self) -> Result<&Value, Error> {
+        Ok(&self.cfg)
     }
 
     // mem_guard_probes.py: def read(self, gpu_alloc_bytes=None)
-    fn read(&self, gpu: Option<&Value>) -> Value {
+    fn read(&self, gpu: Option<&Value>) -> Result<Value, Error> {
         self.stage.set("read");
         let gpu = gpu.cloned().unwrap_or(Value::Null);
         trace(vec![Value::string("read"), gpu.clone()]);
@@ -202,7 +206,7 @@ impl Inputs for Fixture {
         self.index.set(i + 1);
         let mut state = self.states[i.min(self.states.len() - 1)].clone();
         state.set("gpuAllocBytes", gpu);
-        state
+        Ok(state)
     }
 
     // mem_guard_probes.py: def consumers(self, models=None, gpu_alloc_bytes=None)
@@ -307,7 +311,7 @@ fn prepare(root: &Path, registry: &str) {
         fs::create_dir(root.join(".lock")).expect("refuse locking");
     }
     let jobs = match registry {
-        "overdue" | "broken" => vec![900],
+        "overdue" | "broken" | "overflow" => vec![900],
         "paused" => vec![1100],
         "mixed" => vec![900, 950, 1100],
         "huge-pauser" => vec![99999999999],
@@ -337,6 +341,9 @@ fn prepare(root: &Path, registry: &str) {
                         ("startTime", Value::string("fixture")),
                     ]),
                 ));
+            }
+            if registry == "overflow" {
+                fields.push(("noRepauseUntil", Value::Integer("9".repeat(400))));
             }
             Value::object(fields)
         })
@@ -414,7 +421,7 @@ impl Suite {
         let expected = self.oracle(&json::dumps(&request, json::DUMPS_COMPACT));
         let actual = match error {
             Some(why) => policy::config_read_error(why),
-            None => policy::load_config_file(path, agiw_posix_sys::getuid()),
+            None => policy::load_config_file(path, agiw_posix_sys::getuid()).unwrap(),
         };
         assert_eq!(
             json::dumps(&actual, json::DUMPS_COMPACT_SORTED),
@@ -427,7 +434,7 @@ impl Suite {
     fn check(&mut self, mut case: Case) {
         let path = self.home.0.join("mem-guard.json");
         let config = if case.fixture.cfg == Value::Null {
-            case.fixture.cfg = policy::load_config_file(&path, agiw_posix_sys::getuid());
+            case.fixture.cfg = policy::load_config_file(&path, agiw_posix_sys::getuid()).unwrap();
             Value::Null
         } else {
             case.fixture.cfg = policy::cfg(Some(&case.fixture.cfg));
@@ -1394,4 +1401,84 @@ fn pauser_pid_beyond_machine_integers_matches_python() {
     assert_eq!(rust, python);
     assert_eq!(rust.code, 0);
     assert!(rust.stdout.contains("resumed 1"));
+}
+
+// mem_guard.py: def main(argv=None, ctx=None)
+fn compare_integer_overflow(scenario: &str) {
+    python_version::require_python();
+    let home = Temp::new();
+    let output = isolated("python3", &home.0)
+        .args(["-IB", "-c", include_str!("mem_guard_overflow.pyfragment")])
+        .arg(repository())
+        .arg(env!("CARGO_BIN_EXE_mem-guard"))
+        .arg(scenario)
+        .output()
+        .expect("overflow oracle");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+// mem_guard_policy.py: def load_config(path=None, *, uid=None)
+fn config_integer_overflow_matches_python() {
+    compare_integer_overflow("config");
+}
+
+#[test]
+// mem_guard.py: def _read_paused(self)
+fn paused_integer_overflow_matches_python() {
+    compare_integer_overflow("paused");
+}
+
+#[test]
+// mem_guard.py: def register(self, pid, label)
+fn registration_integer_overflow_matches_python() {
+    compare_integer_overflow("registration");
+}
+
+#[test]
+// mem_guard.py: def _resume_overdue(ctx, *, strict=False)
+fn commands_after_registry_overflow_match_python() {
+    let mut suite = Suite::new();
+    for args in [
+        &["admit", "--need-gb", "1"][..],
+        &["status"],
+        &["watch", "--ticks", "1"],
+        &["hook"],
+    ] {
+        let mut c = case(args);
+        c.input = br#"{"tool_name":"Agent"}"#.to_vec();
+        c.registry = "overflow";
+        suite.check(c);
+    }
+    suite.finish();
+}
+
+#[test]
+// mem_guard_policy.py: def classify(state, cfg=None, *, swap_evidence=None)
+fn probe_integer_overflow_matches_python() {
+    let mut suite = Suite::new();
+    for args in [
+        &["status"][..],
+        &["admit", "--need-gb", "0"],
+        &["admit", "--need-gb", "4"],
+        &["hook"],
+        &["watch", "--ticks", "1"],
+    ] {
+        for key in ["availablePercent", "levelAgeSeconds", "vmStatSampledAt"] {
+            let mut c = case(args);
+            c.input = br#"{"tool_name":"Agent"}"#.to_vec();
+            let mut state = swap(1000.0, 0);
+            if key == "levelAgeSeconds" {
+                state.set("levelSource", Value::string("level-file"));
+            }
+            state.set(key, Value::Integer("9".repeat(400)));
+            c.fixture.states = vec![state];
+            suite.check(c);
+        }
+    }
+    suite.finish();
 }

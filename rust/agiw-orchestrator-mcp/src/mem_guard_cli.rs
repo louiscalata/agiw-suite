@@ -70,6 +70,20 @@ pub fn resume_overdue<O: Write, E: Write>(
     Ok(resumed)
 }
 
+// mem_guard.py: def main(argv=None, ctx=None)
+fn uncaught(stderr: &mut impl Write, error: Error) -> i32 {
+    let _ = match error {
+        Error::OverflowError => writeln!(
+            stderr,
+            "Traceback (most recent call last):\nOverflowError: {}",
+            error.text()
+        ),
+        Error::ValueError(code) => writeln!(stderr, "{code}"),
+        _ => writeln!(stderr, "{}", error.text()),
+    };
+    1
+}
+
 // mem_guard.py: def _cmd_register(ctx, args)
 pub fn cmd_register<O: Write, E: Write>(
     ctx: &mut Context<O, E>,
@@ -79,7 +93,9 @@ pub fn cmd_register<O: Write, E: Write>(
 ) -> i32 {
     let entry = match ctx.registry.register(pid, label) {
         Ok(entry) => entry,
-        Err(error @ Error::ValueError(_)) => panic!("register raised {}", error.code()),
+        Err(error @ (Error::ValueError(_) | Error::OverflowError)) => {
+            return uncaught(&mut ctx.stderr, error)
+        }
         Err(error) => {
             let text = error.text();
             writeln!(ctx.stderr, "mem-guard: register failed: {text}").expect("stderr");
@@ -117,7 +133,9 @@ pub fn cmd_register<O: Write, E: Write>(
 pub fn cmd_unregister<O: Write, E: Write>(ctx: &mut Context<O, E>, pid: &Value) -> i32 {
     let shown = crate::mem_guard_common::py_str(Some(pid));
     match ctx.registry.unregister(pid) {
-        Err(error @ Error::ValueError(_)) => panic!("unregister raised {}", error.code()),
+        Err(error @ (Error::ValueError(_) | Error::OverflowError)) => {
+            uncaught(&mut ctx.stderr, error)
+        }
         Err(error) => {
             writeln!(ctx.stderr, "mem-guard: unregister failed: {}", error.text()).expect("stderr");
             1
@@ -137,7 +155,7 @@ pub fn cmd_unregister<O: Write, E: Write>(ctx: &mut Context<O, E>, pid: &Value) 
 pub fn cmd_resume_all<O: Write, E: Write>(ctx: &mut Context<O, E>) -> Result<i32, Error> {
     let resumed = match ctx.registry.resume(None, 2.0) {
         Ok(resumed) => resumed,
-        Err(error @ Error::ValueError(_)) => panic!("resume raised {}", error.code()),
+        Err(error @ (Error::ValueError(_) | Error::OverflowError)) => return Err(error),
         Err(error) => {
             writeln!(ctx.stderr, "mem-guard: resume failed: {}", error.text()).expect("stderr");
             return Ok(1);
@@ -233,10 +251,10 @@ pub fn parser() -> ArgumentParser {
 
 pub trait Inputs {
     // mem_guard.py: def cfg(self)
-    fn cfg(&self) -> &Value;
+    fn cfg(&self) -> Result<&Value, Error>;
 
     // mem_guard_probes.py: def read(self, gpu_alloc_bytes=None)
-    fn read(&self, gpu: Option<&Value>) -> Value;
+    fn read(&self, gpu: Option<&Value>) -> Result<Value, Error>;
 
     // mem_guard_probes.py: def consumers(self, models=None, gpu_alloc_bytes=None)
     fn consumers(&self, gpu: Option<&Value>) -> Vec<Value>;
@@ -292,7 +310,7 @@ fn read_and_publish(
     file: &LevelFile,
     gpu: Option<&Value>,
 ) -> Result<Value, Error> {
-    let state = inputs.read(gpu);
+    let state = inputs.read(gpu)?;
     file.write(&state)?;
     Ok(state)
 }
@@ -304,13 +322,13 @@ pub fn cmd_status<O: Write, E: Write>(
     as_json: bool,
 ) -> Result<i32, Error> {
     let gpu = inputs.gpu();
-    let cfg = inputs.cfg();
+    let cfg = inputs.cfg()?;
     let state = read_and_publish(
         inputs,
         &level_file(&ctx.state_root, ctx.clock, cfg),
         gpu.as_ref(),
     )?;
-    let (level, _) = classify(&state, Some(cfg), None);
+    let (level, _) = classify(&state, Some(cfg), None)?;
     let consumers = if level == "ok" {
         Vec::new()
     } else {
@@ -320,11 +338,11 @@ pub fn cmd_status<O: Write, E: Write>(
         &state,
         Some(cfg),
         &consumers,
-        &ctx.registry.paused(),
+        &ctx.registry.paused()?,
         None,
         None,
         false,
-    );
+    )?;
     let text = if as_json {
         if !crate::mem_guard_common::finite(&block) {
             return Err(Error::ValueError("VALUEERROR"));
@@ -358,12 +376,12 @@ pub fn cmd_admit<O: Write, E: Write>(
     }
     let need = Value::integer(bytes);
     let deadline = (ctx.clock)() + wait;
-    let cfg = policy::cfg(Some(inputs.cfg()));
+    let cfg = policy::cfg(Some(inputs.cfg()?));
     let file = level_file(&ctx.state_root, ctx.clock, &cfg);
     loop {
         let mut state = read_and_publish(inputs, &file, None)?;
         let mut decision = admit(&need, kind, &state, Some(&cfg), None);
-        if !decision.allowed && decision.kind == "heavy" && policy::swap_only_tight(&state, &cfg) {
+        if !decision.allowed && decision.kind == "heavy" && policy::swap_only_tight(&state, &cfg)? {
             let first = state;
             let first_at = (ctx.clock)();
             inputs.sleep(SWAP_CONFIRM_SECONDS);
@@ -381,7 +399,7 @@ pub fn cmd_admit<O: Write, E: Write>(
             ctx.out(&format!(
                 "admitted: {}{}",
                 decision.reason,
-                source_note(&state)
+                source_note(&state)?
             ));
             return Ok(0);
         }
@@ -391,7 +409,7 @@ pub fn cmd_admit<O: Write, E: Write>(
             ctx.out(&format!(
                 "refused: {}{}",
                 decision.reason,
-                source_note(&state)
+                source_note(&state)?
             ));
             return Ok(EXIT_REFUSED);
         }
@@ -416,19 +434,19 @@ pub fn cmd_watch<O: Write, E: Write>(
     interval: f64,
     ticks: u64,
 ) -> Result<i32, Error> {
-    let cfg = inputs.cfg();
+    let cfg = inputs.cfg()?;
     let file = level_file(&ctx.state_root, ctx.clock, cfg);
     let mut watchdog = LiveWatchdog::new(ctx.registry, Some(cfg), ctx.clock, inputs.notifier())?;
     show(&mut ctx.stdout, &watchdog.startup_events)?;
     let result = (|| {
         let mut count = 0;
         while !inputs.interrupted() {
-            let mut state = inputs.read(None);
+            let mut state = inputs.read(None)?;
             if inputs.interrupted() {
                 break;
             }
             file.write(&state)?;
-            let (level, _) = classify(&state, Some(cfg), None);
+            let (level, _) = classify(&state, Some(cfg), None)?;
             let consumers = if matches!(level, "tight" | "critical") {
                 let gpu = bytes_or_none(inputs.gpu().as_ref()).map(Value::integer);
                 if inputs.interrupted() {
@@ -443,11 +461,11 @@ pub fn cmd_watch<O: Write, E: Write>(
                 &state,
                 Some(cfg),
                 &consumers,
-                &watchdog.registry.paused(),
+                &watchdog.registry.paused()?,
                 None,
                 None,
                 false,
-            );
+            )?;
             if inputs.interrupted() {
                 break;
             }
@@ -505,8 +523,8 @@ fn check_hook<O: Write, E: Write>(
         return Ok(0);
     }
     resume_overdue(ctx, true).map_err(|error| error.code())?;
-    let cfg = inputs.cfg();
-    let state = inputs.read(None);
+    let cfg = inputs.cfg().map_err(|error| error.code())?;
+    let state = inputs.read(None).map_err(|error| error.code())?;
     if inputs.interrupted() {
         return Err("KEYBOARDINTERRUPT");
     }
@@ -591,7 +609,10 @@ pub fn main_unicode<O: Write, E: Write>(
         command,
         "status" | "admit" | "register" | "unregister" | "resume-overdue"
     ) {
-        let resumed = resume_overdue(&mut ctx, false).expect("resume overdue");
+        let resumed = match resume_overdue(&mut ctx, false) {
+            Ok(resumed) => resumed,
+            Err(error) => return uncaught(&mut ctx.stderr, error),
+        };
         if command == "resume-overdue" {
             let count = resumed.len();
             ctx.out(&format!(
@@ -603,8 +624,8 @@ pub fn main_unicode<O: Write, E: Write>(
     }
     let pid = || Value::Integer(args["pid"].as_int().lexeme());
     let label = || Value::string(args["label"].as_pystr().expect("label"));
-    match command {
-        "status" => cmd_status(&mut ctx, inputs, args["json"].as_bool()).expect("status"),
+    let result = match command {
+        "status" => cmd_status(&mut ctx, inputs, args["json"].as_bool()),
         "admit" => {
             let need = args["need_gb"].as_float();
             let wait = args["wait"].as_float();
@@ -624,11 +645,10 @@ pub fn main_unicode<O: Write, E: Write>(
                 wait,
                 &clean_text(Some(&label()), 80),
             )
-            .expect("admit")
         }
-        "register" => cmd_register(&mut ctx, &pid(), &label(), args["json"].as_bool()),
-        "unregister" => cmd_unregister(&mut ctx, &pid()),
-        "resume-all" => cmd_resume_all(&mut ctx).expect("resume all"),
+        "register" => return cmd_register(&mut ctx, &pid(), &label(), args["json"].as_bool()),
+        "unregister" => return cmd_unregister(&mut ctx, &pid()),
+        "resume-all" => cmd_resume_all(&mut ctx),
         "watch" => {
             let interval = args["interval"].as_float();
             let interval = if interval.is_nan() {
@@ -642,8 +662,16 @@ pub fn main_unicode<O: Write, E: Write>(
             } else {
                 ticks.lexeme().parse().unwrap_or(u64::MAX)
             };
-            cmd_watch(ctx, inputs, interval, ticks).expect("watch")
+            let watch = Context {
+                state_root: ctx.state_root,
+                clock: ctx.clock,
+                registry: ctx.registry,
+                stdout: ctx.stdout,
+                stderr: &mut ctx.stderr,
+            };
+            cmd_watch(watch, inputs, interval, ticks)
         }
-        _ => 2,
-    }
+        _ => return 2,
+    };
+    result.unwrap_or_else(|error| uncaught(&mut ctx.stderr, error))
 }

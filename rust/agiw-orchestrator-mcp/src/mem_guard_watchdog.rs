@@ -126,14 +126,19 @@ impl Watchdog {
     // mem_guard.py: def tick(self, state=None)
     pub fn tick(&mut self, now: f64, state: &Value) -> Vec<Value> {
         let mut events = Vec::new();
-        let sample = self.transition(state, &mut events);
-        self.advance(now, state, sample, &mut events, Vec::new);
+        if let Ok(sample) = self.transition(state, &mut events) {
+            self.advance(now, state, sample, &mut events, Vec::new);
+        }
         events
     }
 
     // mem_guard.py: def tick(self, state=None)
-    fn transition(&self, state: &Value, events: &mut Vec<Value>) -> (&'static str, Vec<PyStr>) {
-        let (level, reasons) = classify_with_config(state, &self.cfg, None);
+    fn transition(
+        &self,
+        state: &Value,
+        events: &mut Vec<Value>,
+    ) -> Result<(&'static str, Vec<PyStr>), crate::mem_guard_common::Error> {
+        let (level, reasons) = classify_with_config(state, &self.cfg, None)?;
         let previous = self.level;
         if previous != Some(level) {
             events.push(Value::object(vec![
@@ -146,7 +151,7 @@ impl Watchdog {
                 ),
             ]));
         }
-        (level, reasons)
+        Ok((level, reasons))
     }
 
     // mem_guard.py: def tick(self, state=None)
@@ -369,7 +374,7 @@ impl LiveWatchdog {
 
     // mem_guard.py: def _resume(self, why, pids=None, timeout=2.0)
     fn resumed(&self, pids: Option<&BTreeSet<i128>>, timeout: f64) -> Vec<Value> {
-        if self.registry.paused_jobs().is_empty() {
+        if self.registry.paused_jobs().unwrap_or_default().is_empty() {
             return Vec::new();
         }
         self.registry.resume(pids, timeout).unwrap_or_default()
@@ -428,7 +433,7 @@ impl LiveWatchdog {
         interrupted: impl Fn() -> bool,
     ) -> Result<(), crate::mem_guard_common::Error> {
         let now = (self.clock)();
-        let sample = self.core.transition(state, events);
+        let sample = self.core.transition(state, events)?;
         if let Some(event) = events.first() {
             self.log(event)?;
         }
@@ -470,7 +475,7 @@ impl LiveWatchdog {
                 self.log(&event)?;
             }
         }
-        let paused = self.registry.paused_jobs();
+        let paused = self.registry.paused_jobs()?;
         let Some(cause) = self.core.resume_due(now, &paused) else {
             return Ok(());
         };

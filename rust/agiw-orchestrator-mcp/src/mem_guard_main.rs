@@ -1,6 +1,6 @@
 use agiw_orchestrator_mcp::json::Value;
 use agiw_orchestrator_mcp::mem_guard_cli::{self as cli, Context, Inputs};
-use agiw_orchestrator_mcp::mem_guard_common::bytes_or_none;
+use agiw_orchestrator_mcp::mem_guard_common::{bytes_or_none, Error};
 use agiw_orchestrator_mcp::mem_guard_events::osascript_args;
 use agiw_orchestrator_mcp::mem_guard_policy::load_config_file;
 use agiw_orchestrator_mcp::mem_guard_probes::{ProbeOptions, Probes};
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 struct Live {
     root: PathBuf,
     config_path: PathBuf,
-    cfg: OnceCell<Value>,
+    cfg: OnceCell<Result<Value, Error>>,
     probes: OnceCell<Probes>,
 }
 
@@ -41,32 +41,38 @@ fn run_notification(args: &[String]) -> process::Outcome {
 
 impl Live {
     // mem_guard.py: def probes(self)
-    fn probes(&self) -> &Probes {
-        self.probes.get_or_init(|| {
+    fn probes(&self) -> Result<&Probes, Error> {
+        let cfg = self.cfg()?;
+        Ok(self.probes.get_or_init(|| {
             Probes::new(ProbeOptions {
-                level_file: Some(cli::level_file(&self.root, clock, self.cfg())),
+                level_file: Some(cli::level_file(&self.root, clock, cfg)),
                 memory_pressure: true,
                 ..ProbeOptions::default()
             })
-        })
+        }))
     }
 }
 
 impl Inputs for Live {
     // mem_guard.py: def cfg(self)
-    fn cfg(&self) -> &Value {
+    fn cfg(&self) -> Result<&Value, Error> {
         self.cfg
             .get_or_init(|| load_config_file(&self.config_path, agiw_posix_sys::getuid()))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     // mem_guard_probes.py: def read(self, gpu_alloc_bytes=None)
-    fn read(&self, gpu: Option<&Value>) -> Value {
-        self.probes().read(gpu)
+    fn read(&self, gpu: Option<&Value>) -> Result<Value, Error> {
+        Ok(self.probes()?.read(gpu))
     }
 
     // mem_guard_probes.py: def consumers(self, models=None, gpu_alloc_bytes=None)
     fn consumers(&self, gpu: Option<&Value>) -> Vec<Value> {
-        self.probes().consumers(None, gpu).unwrap_or_default()
+        self.probes()
+            .ok()
+            .and_then(|p| p.consumers(None, gpu))
+            .unwrap_or_default()
     }
 
     // mem_guard.py: def _default_gpu()
