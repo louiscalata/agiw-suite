@@ -61,8 +61,14 @@ pub(crate) fn pure_path(path: &Path) -> PathBuf {
 }
 
 // bundle_nisi.py: def verify(source=SOURCE)
-fn absolute(path: &Path) -> PathBuf {
-    std::path::absolute(pure_path(path)).expect("absolute path")
+fn absolute(path: &Path) -> Result<PathBuf, Error> {
+    std::path::absolute(pure_path(path)).map_err(|error| {
+        let error = os_error(&error, None, None);
+        Error {
+            code: error.code(),
+            message: error.text(),
+        }
+    })
 }
 
 // bundle_nisi.py: def _no_symlink_components(path)
@@ -138,7 +144,7 @@ fn walk(source: &Path, expected: &BTreeSet<PathBuf>) -> Result<BTreeSet<PathBuf>
 
 // bundle_nisi.py: def verify(source=SOURCE)
 pub fn verify(source: &Path) -> Result<Value, Error> {
-    let source = absolute(source);
+    let source = absolute(source)?;
     no_symlink_components(&source)?;
     if !source.is_dir() {
         return Err(Error::value("Nisi source directory missing"));
@@ -224,7 +230,7 @@ fn stage(parent: &Path) -> Result<Stage, Error> {
 // bundle_nisi.py: def copy_bundle(destination, source=SOURCE)
 pub fn copy_bundle(destination: &Path, source: &Path) -> Result<Value, Error> {
     let manifest = verify(source)?;
-    let destination = absolute(destination);
+    let destination = absolute(destination)?;
     no_symlink_components(&destination)?;
     if destination.symlink_metadata().is_ok() {
         return Err(Error::value("Destination must not exist"));
