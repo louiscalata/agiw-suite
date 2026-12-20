@@ -4,7 +4,9 @@ use agiw_orchestrator_mcp::{
     check_wrapper_archive as wrapper, export_build_inputs as export, json::Value as V,
     make_sha256sums as sums,
 };
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
@@ -330,7 +332,7 @@ fn fixture(root: &Path) {
 }
 
 // export-build-inputs.py: def git_text(*args)
-fn isolated_exporter(oracle: &mut Oracle) -> export::Exporter {
+fn isolated_git(oracle: &mut Oracle) -> Box<dyn Fn() -> Command> {
     let home = oracle.home.to_str().unwrap();
     let ceiling = oracle.home.canonicalize().unwrap();
     let config = oracle.home.join("gitconfig");
@@ -355,16 +357,13 @@ fn isolated_exporter(oracle: &mut Oracle) -> export::Exporter {
         oracle.ask(&V::Array(vec![V::string("environment"), settings])),
         V::Null
     );
-    export::Exporter::new(
-        Box::new(|_, _| ("fixture".into(), "group".into())),
-        Box::new(move || {
-            let mut git = Command::new("git");
-            git.env_clear()
-                .env("PATH", std::env::var_os("PATH").unwrap())
-                .envs(environment.iter().map(|(k, v)| (*k, v)));
-            git
-        }),
-    )
+    Box::new(move || {
+        let mut git = Command::new("git");
+        git.env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .envs(environment.iter().map(|(k, v)| (*k, v)));
+        git
+    })
 }
 
 // export-build-inputs.py: def main()
@@ -402,7 +401,6 @@ fn compare_export(oracle: &mut Oracle, exporter: &export::Exporter, swap: bool, 
         strings(&args),
         V::Bool(swap),
     ]));
-    assert_eq!(response(result), expected);
     if existing {
         assert_eq!(fs::read(dest.join("sentinel")).unwrap(), b"preserved");
     } else {
@@ -413,6 +411,7 @@ fn compare_export(oracle: &mut Oracle, exporter: &export::Exporter, swap: bool, 
             fs::remove_dir_all(&dest).unwrap();
         }
     }
+    assert_eq!(response(result), expected);
 }
 
 #[test]
@@ -421,7 +420,7 @@ fn export_plain_clean_dirty_and_seeded_payloads() {
     let mut oracle = Oracle::new(FRAGMENT);
     let root = oracle.home.join("repo");
     fixture(&root);
-    let exporter = isolated_exporter(&mut oracle);
+    let exporter = export::Exporter::with_system_owners(isolated_git(&mut oracle));
     compare_export(&mut oracle, &exporter, false, true);
     assert!(exporter
         .git_text(&root, &["rev-parse", "HEAD"])
@@ -449,11 +448,50 @@ fn export_plain_clean_dirty_and_seeded_payloads() {
 }
 
 #[test]
+// tarfile.py: def create_pax_header(self, info, encoding)
+fn export_owner_name_encoding() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    let root = oracle.home.join("repo");
+    let dest = oracle.home.join("actual");
+    fixture(&root);
+    let (mut rng, count) = corpus(4);
+    let mut cases = vec![
+        (vec![], vec![b'g'; 32]),
+        (vec![b'u'; 33], vec![]),
+        ("é".as_bytes().to_vec(), "雪".as_bytes().to_vec()),
+        ("雪".as_bytes().to_vec(), b"g\xff\xe2\x82".to_vec()),
+        (b"u\x80".to_vec(), "é".as_bytes().to_vec()),
+    ];
+    for _ in 0..count {
+        let mut bytes = || {
+            (0..rng.below(80))
+                .map(|_| (rng.below(255) + 1) as u8)
+                .collect()
+        };
+        cases.push((bytes(), bytes()));
+    }
+    for (user, group) in cases {
+        let raw = |bytes: &[u8]| V::Array(bytes.iter().map(|&b| V::integer(b.into())).collect());
+        let request = V::Array(vec![V::string("owner_header"), raw(&user), raw(&group)]);
+        let names = (OsString::from_vec(user), OsString::from_vec(group));
+        let exporter = export::Exporter::new(
+            Box::new(move |_, _| Ok(names.clone())),
+            isolated_git(&mut oracle),
+        );
+        exporter
+            .export(&root, &dest, |path| fs::read(path))
+            .unwrap();
+        assert_eq!(oracle.ask(&request), V::Bool(true), "{request:?}");
+        fs::remove_dir_all(&dest).unwrap();
+    }
+}
+
+#[test]
 // export-build-inputs.py: def main()
 fn export_preflight_partial_writes_and_symlink_refusals() {
     let mut oracle = Oracle::new(FRAGMENT);
     let root = oracle.home.join("repo");
-    let exporter = isolated_exporter(&mut oracle);
+    let exporter = export::Exporter::with_system_owners(isolated_git(&mut oracle));
     let dest = oracle.home.join("bundles/output with spaces");
     fs::create_dir_all(&dest).unwrap();
     fs::write(dest.join("sentinel"), b"preserved").unwrap();

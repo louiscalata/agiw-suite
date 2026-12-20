@@ -1,9 +1,11 @@
+mod owners;
 mod tar;
 
 use crate::mem_guard_common::{filename, os_error};
 use crate::python_str::{strip, universal_newlines, utf8_decode};
 use crate::{posix_path, sha256 as hash, tool_programs};
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -28,7 +30,7 @@ WiX is not installed by this export. A parent may install the free official tool
 The Windows review is not a pass. The Mac checks had no passing flags.
 ";
 
-pub type OwnerNames = Box<dyn Fn(u32, u32) -> (String, String)>;
+pub type OwnerNames = Box<dyn Fn(u32, u32) -> io::Result<(OsString, OsString)>>;
 
 pub struct Exporter {
     names: OwnerNames,

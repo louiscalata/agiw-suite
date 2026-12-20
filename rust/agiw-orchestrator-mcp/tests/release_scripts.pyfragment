@@ -106,10 +106,18 @@ def export(args, swap):
             path.unlink()
             path.symlink_to("page.html")
         return data
-    with patch.object(tarfile, "pwd", SimpleNamespace(getpwuid=lambda uid: ("fixture",))), \
-         patch.object(tarfile, "grp", SimpleNamespace(getgrgid=lambda gid: ("group",))), \
-         patch.object(tarfile.TarFile, "gettarinfo", info), patch.object(Path, "read_bytes", read_input):
+    with patch.object(tarfile.TarFile, "gettarinfo", info), patch.object(Path, "read_bytes", read_input):
         return invoke(exporter, args)
+
+def owner_header(user, group):
+    dest = home / "actual"
+    item = tarfile.TarInfo("PROVENANCE.txt")
+    meta = (dest / item.name).stat()
+    item.uid, item.gid = meta.st_uid, meta.st_gid
+    item.mode, item.size, item.mtime = meta.st_mode, meta.st_size, meta.st_mtime
+    item.uname = os.fsdecode(bytes(user))
+    item.gname = os.fsdecode(bytes(group))
+    return (dest / "agiw-build-inputs.tar").read_bytes().startswith(item.tobuf())
 
 def run(op, *args):
     if op == "sums":
@@ -136,6 +144,8 @@ def run(op, *args):
         return init_repo()
     if op == "export":
         return export(*args)
+    if op == "owner_header":
+        return owner_header(*args)
     if op == "parse":
         try:
             return getattr(exporter, args[0])(Path(args[1]))
