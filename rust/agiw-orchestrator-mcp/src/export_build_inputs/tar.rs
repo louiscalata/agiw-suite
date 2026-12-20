@@ -1,7 +1,10 @@
 use super::OwnerNames;
 use crate::json::float_repr;
+use crate::python_str::fsdecode;
+use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Seek, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -14,12 +17,12 @@ struct Header<'a> {
     gid: u32,
     size: u64,
     mtime: u64,
-    user: &'a str,
-    group: &'a str,
+    user: &'a [u8],
+    group: &'a [u8],
 }
 
 // tarfile.py: def _create_pax_generic_header(cls, pax_headers, type, encoding)
-fn record(pax: &mut String, key: &str, value: &str) {
+fn record(pax: &mut Vec<u8>, key: &str, value: &[u8]) {
     let base = key.len() + value.len() + 3;
     let mut length = base + 1;
     loop {
@@ -29,13 +32,16 @@ fn record(pax: &mut String, key: &str, value: &str) {
         }
         length = next;
     }
-    pax.push_str(&format!("{length} {key}={value}\n"));
+    pax.extend_from_slice(format!("{length} {key}=").as_bytes());
+    pax.extend_from_slice(value);
+    pax.push(b'\n');
 }
 
 // tarfile.py: def stn(s, length, encoding, errors)
-fn ascii(field: &mut [u8], value: &str) {
-    for (byte, c) in field.iter_mut().zip(value.chars()) {
-        *byte = if c.is_ascii() { c as u8 } else { b'?' };
+fn ascii(field: &mut [u8], value: &[u8]) {
+    let text = fsdecode(OsStr::from_bytes(value));
+    for (byte, code) in field.iter_mut().zip(text.codepoints()) {
+        *byte = if code < 128 { code as u8 } else { b'?' };
     }
 }
 
@@ -43,7 +49,7 @@ impl Header<'_> {
     // tarfile.py: def _create_header(info, format, encoding, errors)
     fn write(&self, file: &mut File) -> io::Result<()> {
         let mut block = [0u8; 512];
-        ascii(&mut block[..100], self.path);
+        ascii(&mut block[..100], self.path.as_bytes());
         write!(
             &mut block[100..148],
             "{:07o}\0{:07o}\0{:07o}\0{:011o}\0{:011o}\0",
@@ -65,9 +71,12 @@ impl Header<'_> {
 
     // tarfile.py: def create_pax_header(self, info, encoding)
     fn write_pax(mut self, file: &mut File, time: f64) -> io::Result<()> {
-        let mut pax = String::new();
+        let mut pax = Vec::new();
+        if std::str::from_utf8(self.user).is_err() || std::str::from_utf8(self.group).is_err() {
+            record(&mut pax, "hdrcharset", b"BINARY");
+        }
         for (key, value, length) in [
-            ("path", self.path, 100),
+            ("path", self.path.as_bytes(), 100),
             ("uname", self.user, 32),
             ("gname", self.group, 32),
         ] {
@@ -77,19 +86,19 @@ impl Header<'_> {
         }
         for (key, id) in [("uid", &mut self.uid), ("gid", &mut self.gid)] {
             if *id >= 1 << 21 {
-                record(&mut pax, key, &id.to_string());
+                record(&mut pax, key, id.to_string().as_bytes());
                 *id = 0;
             }
         }
         if self.size >= 1 << 33 {
-            record(&mut pax, "size", &self.size.to_string());
+            record(&mut pax, "size", self.size.to_string().as_bytes());
             self.size = 0;
         }
         let rounded = time.round_ties_even();
         if (0.0..(1u64 << 33) as f64).contains(&rounded) {
             self.mtime = rounded as u64;
         }
-        record(&mut pax, "mtime", &float_repr(time));
+        record(&mut pax, "mtime", float_repr(time).as_bytes());
         Header {
             path: "././@PaxHeader",
             kind: b'x',
@@ -97,7 +106,7 @@ impl Header<'_> {
             ..Header::default()
         }
         .write(file)?;
-        file.write_all(pax.as_bytes())?;
+        file.write_all(&pax)?;
         pad(file, 512)?;
         self.write(file)
     }
@@ -120,7 +129,7 @@ fn add(
     meta: &Metadata,
     names: &OwnerNames,
 ) -> io::Result<()> {
-    let (user, group) = names(meta.uid(), meta.gid());
+    let (user, group) = names(meta.uid(), meta.gid())?;
     let directory = meta.is_dir();
     let size = if directory { 0 } else { meta.len() };
     let time = meta.mtime() as f64 + meta.mtime_nsec() as f64 / 1e9;
@@ -132,8 +141,8 @@ fn add(
         gid: meta.gid(),
         size,
         mtime: 0,
-        user: &user,
-        group: &group,
+        user: user.as_bytes(),
+        group: group.as_bytes(),
     };
     header.write_pax(file, time)?;
     if !directory {

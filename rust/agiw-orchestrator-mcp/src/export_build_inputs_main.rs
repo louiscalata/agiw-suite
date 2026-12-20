@@ -13,10 +13,7 @@ fn main() -> ExitCode {
     let Some(root) = executable.parent().and_then(checkout::find_checkout) else {
         return tool_programs::finish(1, "", "AGIW checkout not found\n");
     };
-    let exporter = Exporter::new(
-        Box::new(|_, _| (String::new(), String::new())),
-        Box::new(|| std::process::Command::new("git")),
-    );
+    let exporter = Exporter::with_system_owners(Box::new(|| std::process::Command::new("git")));
     let (code, out, err) = exporter.main(&argv, root);
     tool_programs::finish(code, &out, &err)
 }
