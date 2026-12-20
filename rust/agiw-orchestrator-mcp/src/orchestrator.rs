@@ -327,6 +327,44 @@ pub fn tool_error(code: &str) -> Value {
     tool_result(Value::object(vec![("code", Value::string(code))]), true)
 }
 
+// CPython 3.13, Lib/pathlib/_abc.py: def _ignore_error(exception)
+fn path_check_error(error: std::io::Error) -> Result<bool, PoolRefused> {
+    const ELOOP: i32 = if cfg!(target_os = "linux") { 40 } else { 62 };
+    const EBADF: i32 = 9;
+    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+        || matches!(error.raw_os_error(), Some(ELOOP | EBADF))
+    {
+        Ok(false)
+    } else {
+        Err(io_refused(error))
+    }
+}
+
+// CPython 3.13, Lib/pathlib/_abc.py: def is_file(self, *, follow_symlinks=True)
+fn is_file(path: &Path) -> Result<bool, PoolRefused> {
+    path.metadata()
+        .map(|m| m.is_file())
+        .or_else(path_check_error)
+}
+
+// CPython 3.13, Lib/pathlib/_abc.py: def is_symlink(self)
+fn is_symlink(path: &Path) -> Result<bool, PoolRefused> {
+    path.symlink_metadata()
+        .map(|m| m.is_symlink())
+        .or_else(path_check_error)
+}
+
+// agiw-suite, agiw/orchestrator_mcp.py: def task_result(self, arguments: dict[str, Any]) -> dict[str, Any]
+fn is_task_file(path: &Path) -> Result<bool, PoolRefused> {
+    Ok(is_file(path)? && !is_symlink(path)?)
+}
+
+// CPython 3.13, Lib/pathlib/_local.py: def resolve(self, strict=False)
+fn resolve_task_path(path: &Path) -> Result<PathBuf, PoolRefused> {
+    let absolute = std::path::absolute(path).map_err(io_refused)?;
+    crate::machine_state::resolve(&absolute).map_err(PoolRefused)
+}
+
 impl Orchestrator {
     // agiw-suite, agiw/orchestrator_mcp.py: def __init__(self, config: Config)
     pub fn new(root: &Path, config: Config) -> Orchestrator {
@@ -986,41 +1024,58 @@ Do not execute anything. Request:\n"
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def _safe_result_path(self, identifier: str, suffix: str) -> Path | None
-    fn safe_result_path(&self, identifier: &PyStr, suffix: &str) -> Option<PathBuf> {
+    fn safe_result_path(
+        &self,
+        identifier: &PyStr,
+        suffix: &str,
+    ) -> Result<Option<PathBuf>, PoolRefused> {
         let results = self.results();
-        let mut filename = crate::python_str::fsencode(identifier).ok()?;
+        let base = resolve_task_path(&results)?;
+        let Ok(mut filename) = fsencode(identifier) else {
+            return Ok(None);
+        };
         filename.push(suffix);
         let path = results.join(filename);
-        if path.is_symlink() || !path.is_file() {
-            return None;
+        let Ok(resolved) = resolve_task_path(&path) else {
+            return Ok(None);
+        };
+        if !resolved.starts_with(&base) || is_symlink(&path)? || !is_file(&resolved)? {
+            return Ok(None);
         }
-        let resolved = std::fs::canonicalize(&path).expect("resolve result path");
-        let base = std::fs::canonicalize(&results).expect("resolve results directory");
-        resolved.starts_with(&base).then_some(resolved)
+        Ok(Some(resolved))
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def task_result(self, arguments: dict[str, Any]) -> dict[str, Any] listing branch
-    fn task_listing(&self) -> Value {
+    fn task_listing(&self) -> Result<Value, PoolRefused> {
         let mut entries: Vec<(f64, PyStr)> = Vec::new();
         for directory in [self.inbox(), self.results()] {
             let Ok(listing) = std::fs::read_dir(&directory) else {
                 continue;
             };
-            for entry in listing {
-                let path = entry.expect("directory entry").path();
+            let Ok(paths) = listing
+                .map(|entry| entry.map(|e| e.path()))
+                .collect::<std::io::Result<Vec<_>>>()
+            else {
+                continue;
+            };
+            for path in paths {
+                let Ok(task_file) = is_task_file(&path) else {
+                    break;
+                };
                 let suffix_ok = matches!(
                     path.extension().and_then(|e| e.to_str()),
                     Some("json" | "md")
                 );
-                if !(path.is_file() && !path.is_symlink() && suffix_ok) {
+                if !(task_file && suffix_ok) {
                     continue;
                 }
                 let Ok(meta) = path.metadata() else {
                     break;
                 };
                 let mtime = meta.mtime() as f64 + meta.mtime_nsec() as f64 * 1e-9;
-                let stem = crate::python_str::fsdecode(path.file_stem().expect("file with suffix"));
-                entries.push((mtime, stem));
+                if let Some(stem) = path.file_stem() {
+                    entries.push((mtime, crate::python_str::fsdecode(stem)));
+                }
             }
         }
         entries.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
@@ -1030,9 +1085,8 @@ Do not execute anything. Request:\n"
             if seen.contains(&item_id) {
                 continue;
             }
-            let exists = [".json", ".md"]
-                .iter()
-                .any(|suffix| self.safe_result_path(&item_id, suffix).is_some());
+            let exists = self.safe_result_path(&item_id, ".json")?.is_some()
+                || self.safe_result_path(&item_id, ".md")?.is_some();
             answer.push(Value::object(vec![
                 ("id", Value::String(item_id.clone())),
                 (
@@ -1045,18 +1099,18 @@ Do not execute anything. Request:\n"
                 break;
             }
         }
-        Value::object(vec![("tasks", Value::Array(answer))])
+        Ok(Value::object(vec![("tasks", Value::Array(answer))]))
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def task_result(self, arguments: dict[str, Any]) -> dict[str, Any]
     pub fn task_result(&self, arguments: &Value) -> Result<Value, PoolRefused> {
         let identifier = match arguments.get("id") {
-            None | Some(Value::Null) => return Ok(self.task_listing()),
+            None | Some(Value::Null) => return self.task_listing(),
             Some(Value::String(id)) if is_task_id(id) => id.clone(),
             Some(_) => return Err(PoolRefused("ID_INVALID")),
         };
         for suffix in [".json", ".md"] {
-            if let Some(path) = self.safe_result_path(&identifier, suffix) {
+            if let Some(path) = self.safe_result_path(&identifier, suffix)? {
                 let bytes = std::fs::read(&path).map_err(|_| PoolRefused("RESULT_UNREADABLE"))?;
                 let text =
                     String::from_utf8(bytes).map_err(|_| PoolRefused("UNICODEDECODEERROR"))?;
@@ -1070,9 +1124,9 @@ Do not execute anything. Request:\n"
         }
         let inbox_path = self.inbox().join(format!(
             "{}.json",
-            identifier.as_str().expect("validated task ID")
+            identifier.as_str().ok_or(PoolRefused("ID_INVALID"))?
         ));
-        let status = if inbox_path.is_file() && !inbox_path.is_symlink() {
+        let status = if is_task_file(&inbox_path)? {
             "queued"
         } else {
             "unknown"

@@ -600,6 +600,116 @@ fn rust_task_listing_orders_by_signed_mtime_like_python() {
 }
 
 #[test]
+// agiw/orchestrator_mcp.py: def task_result(self, arguments: dict[str, Any]) -> dict[str, Any]
+fn task_result_unsearchable_directories_match_python() {
+    python_version::require_python();
+    let root = FixtureDir::new("agiw-task-permissions-");
+    let id = "20261214T115211Z-task-0a1b2c";
+    let requests = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"task_result","arguments":{{"id":"{id}"}}}}}}
+{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"task_result","arguments":{{}}}}}}
+"#
+    );
+    let inbox = root.0.join("inbox");
+    let results = root.0.join("results");
+    std::fs::create_dir(&inbox).unwrap();
+    std::fs::create_dir(&results).unwrap();
+    std::fs::write(inbox.join(format!("{id}.json")), "{}").unwrap();
+    let done = results.join(format!("{id}.json"));
+    std::fs::write(&done, "done").unwrap();
+    for directory in [&results, &inbox] {
+        if directory == &inbox {
+            std::fs::remove_file(&done).unwrap();
+        }
+        for mode in [0o000, 0o600, 0o400] {
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode)).unwrap();
+            let expected = run(python_server(), &root.0, &requests);
+            let actual = run(rust_server(), &root.0, &requests);
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(actual, expected, "{directory:?} mode {mode:o}");
+        }
+    }
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def task_result(self, arguments: dict[str, Any]) -> dict[str, Any]
+fn task_listing_path_errors_match_python() {
+    python_version::require_python();
+    let root = FixtureDir::new("agiw-task-paths-");
+    let inbox = root.0.join("inbox");
+    let results = root.0.join("results");
+    let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"task_result\",\"arguments\":{}}}\n";
+    let check = || {
+        assert_eq!(
+            run(rust_server(), &root.0, request),
+            run(python_server(), &root.0, request)
+        );
+    };
+    std::fs::create_dir(&inbox).unwrap();
+    std::fs::write(inbox.join("task.json"), "{}").unwrap();
+    check();
+    std::fs::write(&results, "").unwrap();
+    check();
+    std::fs::remove_file(&results).unwrap();
+    std::os::unix::fs::symlink("results", &results).unwrap();
+    check();
+    std::fs::remove_file(&results).unwrap();
+    std::fs::create_dir(&results).unwrap();
+    std::fs::write(results.join("target"), "done").unwrap();
+    std::os::unix::fs::symlink("target", results.join("task.json")).unwrap();
+    check();
+    std::fs::write(inbox.join(format!("{}.md", "a".repeat(252))), "").unwrap();
+    check();
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def task_result(self, arguments: dict[str, Any]) -> dict[str, Any]
+fn task_result_survives_result_removal_like_python() {
+    use std::sync::mpsc::{self, TryRecvError};
+
+    const REQUESTS: usize = 2000;
+    python_version::require_python();
+    let root = FixtureDir::new("agiw-result-removal-");
+    let id = "20261219T000000Z-t-abcdef";
+    let request = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"task_result","arguments":{{"id":"{id}"}}}}}}
+"#
+    );
+    let ping = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n";
+    let results = root.0.join("results");
+    std::fs::create_dir(&results).unwrap();
+    let file = results.join(format!("{id}.json"));
+    std::fs::write(&file, "").unwrap();
+    let mut oracle = Command::new(oracle_batch::python());
+    let bootstrap = include_str!("task_result_removal.pyfragment");
+    oracle
+        .args(["-I", "-B", "-c", bootstrap])
+        .arg(repository_root());
+    let expected = run(oracle, &root.0, &(request.repeat(3) + ping));
+    assert!(expected[0].contains("\"status\":\"done\""));
+    assert!(expected[1].contains("RESULT_UNREADABLE"));
+    assert!(expected[2].contains("\"status\":\"unknown\""));
+    let input = request.repeat(REQUESTS) + ping;
+    let replies = std::thread::scope(|scope| {
+        let (stop, stopped) = mpsc::channel::<()>();
+        scope.spawn(move || {
+            while let Err(TryRecvError::Empty) = stopped.try_recv() {
+                std::fs::write(&file, "").unwrap();
+                std::fs::remove_file(&file).unwrap();
+            }
+        });
+        let replies = run(rust_server(), &root.0, &input);
+        drop(stop);
+        replies
+    });
+    assert_eq!(replies.len(), REQUESTS + 1);
+    assert_eq!(replies.last(), expected.last());
+    for reply in &replies[..REQUESTS] {
+        assert!(expected[..3].contains(reply), "{reply}");
+    }
+}
+
+#[test]
 // agiw/orchestrator_mcp.py: def main(argv=None)
 fn outside_checkout_matches_python() {
     check_lazy_commands(outside_checkout::Location::Detached);
