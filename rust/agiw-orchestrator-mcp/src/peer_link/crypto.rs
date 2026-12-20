@@ -416,6 +416,7 @@ fn lp(parts: &[&[u8]]) -> Vec<u8> {
 }
 
 #[derive(Clone)]
+// peer_link.py: class Spake
 pub struct Spake {
     pub public: String,
     is_joiner: bool,
@@ -503,6 +504,7 @@ impl Spake {
     }
 }
 
+// peer_link.py: class Subkeys
 pub struct Subkeys {
     pub request: [u8; 32],
     pub reply: [u8; 32],

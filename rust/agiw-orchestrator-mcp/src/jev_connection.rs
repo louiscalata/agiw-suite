@@ -41,6 +41,7 @@ const CHECK_STATES: &[(&str, &str)] = &[
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// jev_connection.py: class CredentialState(Enum)
 pub enum CredentialState {
     #[default]
     Unavailable,
@@ -49,6 +50,7 @@ pub enum CredentialState {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// jev_connection.py: class ProbeState(Enum)
 pub enum ProbeState {
     #[default]
     NotRun,
@@ -57,12 +59,14 @@ pub enum ProbeState {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+// jev_connection.py: class Credential
 pub struct Credential {
     pub state: CredentialState,
     pub revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+// jev_connection.py: class Probe
 pub struct Probe {
     pub state: ProbeState,
     pub revision: Option<String>,
@@ -387,6 +391,7 @@ struct Inner {
 type HelperCommand = dyn Fn(&str, Duration) -> HelperResult + Send + Sync;
 
 #[derive(Clone)]
+// jev_connection.py: class JevConnection
 pub struct JevConnection {
     helper_command: Arc<HelperCommand>,
     inner: Arc<Mutex<Inner>>,

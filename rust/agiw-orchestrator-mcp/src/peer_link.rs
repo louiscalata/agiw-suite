@@ -33,6 +33,7 @@ pub const STATUS_MAX_AGE: f64 = 60.0;
 pub const MAX_PEERS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+// peer_link.py: class LooseSecret(PermissionError), peer_link.py: class IdentityDamaged(RuntimeError)
 pub struct Error {
     pub code: &'static str,
     pub message: json::PyStr,
@@ -222,6 +223,7 @@ pub fn directed_broadcasts(addresses: impl IntoIterator<Item = std::net::Ipv4Add
     targets
 }
 
+// peer_link.py: class NonceCache
 pub struct NonceCache {
     ttl: f64,
     limit: usize,

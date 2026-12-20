@@ -202,9 +202,11 @@ impl Flight {
 }
 
 #[derive(Default)]
+// peer_feed.py: class _HostShareReader
 pub struct HostShareReader(Flight);
 
 #[derive(Default)]
+// peer_feed.py: class _ShareReader
 pub struct ShareReader(Flight);
 
 pub type ShareRead = (&'static str, Option<Value>, Option<PyStr>);

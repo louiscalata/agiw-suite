@@ -627,6 +627,7 @@ fn read_pin(path: &Path) -> Option<Pin> {
 }
 
 #[derive(Clone)]
+// peer_link.py: class TrustStore
 pub struct TrustStore {
     pub dir: PathBuf,
 }

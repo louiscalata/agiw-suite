@@ -31,6 +31,7 @@ pub const REQUIRED_PLATFORMS: [&str; 2] = ["mac", "windows"];
 const DESCRIPTION: &str = "Read the local monitor's Mac and PC summary without starting any observer.\n\nLinux is retired. A snapshot may still carry an optional Linux row, but a\nsummary of the Mac and the Windows PC is complete without one.\n";
 
 #[derive(Debug, PartialEq, Eq)]
+// agiw_status.py: class StatusUnavailable(ValueError)
 pub struct StatusUnavailable {
     pub code: &'static str,
     pub message: &'static str,
@@ -210,6 +211,7 @@ impl Socket for TcpStream {
     }
 }
 
+// agiw_status.py: class _DeadlineReader(io.RawIOBase), agiw_status.py: class _DeadlineSocket
 struct DeadlineReader<S> {
     raw: S,
     deadline: Instant,

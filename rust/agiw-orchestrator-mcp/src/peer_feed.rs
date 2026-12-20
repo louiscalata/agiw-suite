@@ -47,6 +47,7 @@ pub const REASON_CODES: [&str; 16] = [
 ];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+// peer_feed.py: class InventoryUnknown(ValueError), peer_feed.py: class LinkUnavailable(Exception), peer_feed.py: class ShareRefused(ValueError), peer_feed.py: class FeedUnavailable(Exception)
 pub struct FeedError {
     pub class: &'static str,
     pub message: PyStr,

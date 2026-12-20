@@ -110,6 +110,7 @@ fn keep_alive(req: &Request, response: &Response) -> bool {
         && header(&req.headers, "Connection").is_some_and(|v| v.eq_ignore_ascii_case("keep-alive"))
 }
 
+// peer_link.py: class LinkHandler(BaseHTTPRequestHandler)
 impl PeerLink {
     // peer_link.py: def _local_control(self, body)
     fn local_control(&self, req: &Request, body: &[u8]) -> bool {
@@ -278,6 +279,7 @@ impl PeerLink {
 }
 
 #[derive(Default)]
+// peer_link.py: class LinkServer(ThreadingHTTPServer)
 pub struct LinkServer {
     local: usize,
     lan: usize,

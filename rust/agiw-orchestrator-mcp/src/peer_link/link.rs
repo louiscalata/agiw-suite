@@ -160,6 +160,7 @@ struct State {
     poll_error: Option<PyStr>,
 }
 
+// peer_link.py: class PeerLink
 pub struct PeerLink {
     pub node: String,
     pub options: Options,

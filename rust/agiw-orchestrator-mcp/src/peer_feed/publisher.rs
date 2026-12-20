@@ -397,6 +397,7 @@ struct Worker {
     cond: Condvar,
 }
 
+// peer_feed.py: class PresencePublisher
 pub struct PresencePublisher(Arc<Worker>);
 
 impl Worker {
