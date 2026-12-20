@@ -281,6 +281,18 @@ impl<'a> LiveFeed<'a> {
                     .as_secs_f64(),
             )
         });
+        self.overlay_with_delta(snapshot, groups, now, readers)
+            .map(|(data, _)| data)
+    }
+
+    // live_feed.py: def overlay(self, snapshot, groups, now=None)
+    pub(crate) fn overlay_with_delta(
+        &self,
+        snapshot: &Value,
+        groups: &[String],
+        now: Value,
+        readers: &mut impl Sources,
+    ) -> Outcome<(Value, Value)> {
         let delta = arithmetic(&now, required(snapshot, "sampledAt")?, true)?;
         if matches!(&delta, Integer(n) if n.starts_with('-'))
             || matches!(delta, Float(n) if n < 0.0)
@@ -355,6 +367,6 @@ impl<'a> LiveFeed<'a> {
             "liveGroups",
             Array(groups.into_iter().map(Value::string).collect()),
         );
-        Ok(data)
+        Ok((data, delta))
     }
 }

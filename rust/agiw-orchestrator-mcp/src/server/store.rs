@@ -165,7 +165,7 @@ fn model_total(local: Option<&Value>, count: usize) -> Value {
         ),
         Some(Float(x)) => Float(x + count as f64),
         Some(Bool(x)) => num(count + usize::from(*x)),
-        _ => panic!("invalid model count"),
+        _ => Null,
     }
 }
 
@@ -404,11 +404,11 @@ impl SnapshotStore {
         let mut data = state.snapshot.clone()?;
         let now = (self.clock)();
         expire_run_evidence(&mut data, now);
-        let fleet = build_fleet_state(&data, &Null, &Float(now)).expect("fleet snapshot");
+        let fleet = build_fleet_state(&data, &Null, &Float(now)).ok()?;
         if let Some(inference) = field_mut(&mut data, "inference") {
-            expire_map(inference, &Float(now)).expect("inference inventory");
+            expire_map(inference, &Float(now)).ok()?;
             let nodes = list(inference, "nodes").to_vec();
-            project_snapshot(&mut data, &nodes).expect("registry projection");
+            project_snapshot(&mut data, &nodes).ok()?;
         }
         if let Some(machines @ Array(_)) = field_mut(&mut data, "machines") {
             let Array(rows) = &*machines else {
@@ -418,7 +418,7 @@ impl SnapshotStore {
                 .iter()
                 .map(|r| (get(r, "state").clone(), get(r, "reasonCode").clone()))
                 .collect();
-            expire_machines(machines, &Float(now)).expect("machine observations");
+            expire_machines(machines, &Float(now)).ok()?;
             let Array(rows) = machines else {
                 unreachable!()
             };
@@ -437,7 +437,7 @@ impl SnapshotStore {
             let liveness = host_liveness(rows);
             data.set("liveness", liveness);
         }
-        if now - number(data.get("sampledAt")).unwrap() > FULL_SAMPLE_MAX_AGE {
+        if now - number(data.get("sampledAt"))? > FULL_SAMPLE_MAX_AGE {
             data.set("activityKnown", Bool(false));
         }
         data.set("fleetState", fleet.clone());

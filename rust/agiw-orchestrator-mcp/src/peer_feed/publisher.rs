@@ -527,12 +527,17 @@ impl PresencePublisher {
         }
         state.pending = snapshot;
         if !state.started {
-            state.started = true;
             let worker = Arc::clone(worker);
-            std::thread::Builder::new()
+            if std::thread::Builder::new()
                 .name("agiw-presence".into())
                 .spawn(move || worker.run())
-                .expect("start publisher");
+                .is_err()
+            {
+                state.pending = None;
+                state.failure = Some(("unavailable", "publisher worker unavailable".into()));
+                return false;
+            }
+            state.started = true;
         }
         worker.cond.notify_all();
         true

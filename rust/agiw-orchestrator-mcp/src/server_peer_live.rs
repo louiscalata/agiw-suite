@@ -211,6 +211,20 @@ impl LivePresence {
 }
 
 impl Presence for LivePresence {
+    // peer_feed.py: def sources(self)
+    fn sources(&self) -> crate::inference_collect::Outcome<Vec<Value>> {
+        Ok(self.publisher.lock().expect("publisher lock").sources())
+    }
+
+    // peer_feed.py: def offer(self, read_snapshot)
+    fn offer(&self, store: &crate::server::SnapshotStore) -> crate::inference_collect::Outcome<()> {
+        self.publisher
+            .lock()
+            .expect("publisher lock")
+            .offer(|| Ok(store.read()));
+        Ok(())
+    }
+
     // peer_feed.py: def link_failed(self, exc)
     fn link_failed(&self, error: &ControlError) -> Outcome<()> {
         let exc = FeedError::new(error.class, error.message.clone());

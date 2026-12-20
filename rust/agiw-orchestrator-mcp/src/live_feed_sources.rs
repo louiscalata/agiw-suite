@@ -28,7 +28,7 @@ pub struct Probes {
 
 impl Probes {
     // live_feed.py: def overlay(self, snapshot, groups, now=None)
-    fn system(roots: &TelemetryRoots) -> Self {
+    pub(crate) fn system(roots: &TelemetryRoots) -> Self {
         let start = Instant::now();
         let home = roots.home.clone();
         let uid = roots.uid;
@@ -108,10 +108,45 @@ impl LiveFeedSources {
 }
 
 // live_feed.py: def overlay(self, snapshot, groups, now=None)
-fn seconds(now: &Value) -> Outcome<f64> {
+pub(crate) fn seconds(now: &Value) -> Outcome<f64> {
     finite_number(now, f64::MIN, f64::MAX).ok_or_else(|| ProbeError {
         code: "VALUEERROR",
         message: "expected a finite sample timestamp".into(),
+    })
+}
+
+type Runner<'a> = &'a mut dyn FnMut(&CommandSpec) -> CommandOutcome;
+
+// telemetry.py: def _router_observation(now)
+pub(crate) fn with_router<T>(
+    roots: &TelemetryRoots,
+    probes: &mut Probes,
+    cache: &mut RouterRecordCache,
+    last: &LastRouterObservation,
+    run: impl FnOnce(&mut ObservationContext<'_, Runner<'_>>) -> Outcome<T>,
+) -> Outcome<T> {
+    let root = &roots.router_root;
+    let script = roots.router_script.to_str().ok_or_else(|| ProbeError {
+        code: "UNICODEENCODEERROR",
+        message: "invalid router script path".into(),
+    })?;
+    let mut runner: Runner<'_> = &mut |request| probes.guarded_command(request);
+    run(&mut ObservationContext {
+        runner: &mut runner,
+        root,
+        router_script: script,
+        uid: roots.uid,
+        active_path: &root.join("active.json"),
+        reader_blocked: false,
+        monitor_holds: server::monitor_holds_router_owner()
+            || online_code_repair::monitor_holds_router_owner(),
+        cache,
+        sleeper: &mut |delay| {
+            if let Ok(duration) = Duration::try_from_secs_f64(delay) {
+                std::thread::sleep(duration);
+            }
+        },
+        last,
     })
 }
 
@@ -170,33 +205,13 @@ impl Sources for LiveFeedSources {
     // telemetry.py: def observe_router(now)
     fn observe_router(&mut self, now: &Value) -> Outcome<Value> {
         let now = seconds(now)?;
-        let root = &self.roots.router_root;
-        let script = self
-            .roots
-            .router_script
-            .to_str()
-            .ok_or_else(|| ProbeError {
-                code: "UNICODEENCODEERROR",
-                message: "invalid router script path".into(),
-            })?;
-        let mut context = ObservationContext {
-            runner: &mut |request: &CommandSpec| self.probes.guarded_command(request),
-            root,
-            router_script: script,
-            uid: self.roots.uid,
-            active_path: &root.join("active.json"),
-            reader_blocked: false,
-            monitor_holds: server::monitor_holds_router_owner()
-                || online_code_repair::monitor_holds_router_owner(),
-            cache: &mut self.records,
-            sleeper: &mut |delay| {
-                if let Ok(duration) = Duration::try_from_secs_f64(delay) {
-                    std::thread::sleep(duration);
-                }
-            },
-            last: &self.last,
-        };
-        Ok(observe_router(&mut context, now))
+        with_router(
+            &self.roots,
+            &mut self.probes,
+            &mut self.records,
+            &self.last,
+            |context| Ok(observe_router(context, now)),
+        )
     }
 
     // telemetry.py: def _pipeline(now, router=None)

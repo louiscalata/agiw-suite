@@ -9,7 +9,7 @@ use crate::fleet_state::text;
 use crate::inference_collect::{collector_diagnostic, vram_from_reading, Outcome, ProbeError};
 use crate::inference_stats::{records, required, type_name};
 use crate::json::Value::{self, Array, Bool, Float, Null, Object};
-use crate::live_feed::{LiveFeed, Sources};
+use crate::live_feed::{shift_ages, LiveFeed, Sources};
 use crate::local_callers::LocalCallers;
 use crate::mem_guard_common::number;
 use std::path::Path;
@@ -310,7 +310,14 @@ fn partial(
         })?;
     if runtime.time() - last <= FULL_SAMPLE_MAX_AGE {
         let now = Float(runtime.time());
-        let data = feed.overlay(&snapshot, &groups, Some(&now), runtime.sources())?;
+        let (mut data, delta) =
+            feed.overlay_with_delta(&snapshot, &groups, now, runtime.sources())?;
+        if let Some(shared_fleet) =
+            field_mut(&mut data, "inference").and_then(|doc| field_mut(doc, "fleetState"))
+        {
+            let twice_aged = shift_ages(shared_fleet, &delta)?.clone();
+            data.set("fleetState", twice_aged);
+        }
         store.publish(&data, true);
         feed.set_baseline(prints);
     }

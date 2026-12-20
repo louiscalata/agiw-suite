@@ -88,6 +88,7 @@ pub mod secret_scan;
 pub mod server;
 pub mod server_peer_live;
 pub mod server_repair_live;
+pub mod server_runtime_live;
 pub mod service;
 pub mod sha256;
 pub mod speculative_config;

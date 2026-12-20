@@ -35,10 +35,11 @@ pub type SurrogateOutcome = Output<PyStr>;
 // CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout) reader thread
 fn drain(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
     let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
+    let _ = std::thread::Builder::new().spawn(move || {
         let mut buffer = Vec::new();
-        pipe.read_to_end(&mut buffer).expect("read child pipe");
-        drop(sender.send(buffer));
+        if pipe.read_to_end(&mut buffer).is_ok() {
+            drop(sender.send(buffer));
+        }
     });
     receiver
 }
@@ -50,8 +51,8 @@ fn remaining(deadline: Instant) -> Duration {
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs) TimeoutExpired branch
 fn expire<T: Default>(child: &mut Child, interrupted: bool) -> Output<T> {
-    child.kill().expect("kill child");
-    child.wait().expect("reap child");
+    let _ = child.kill();
+    let _ = child.wait();
     if interrupted {
         Output::Exited {
             code: None,
@@ -190,20 +191,26 @@ fn capture<T: Default>(
             left
         };
         match pipe.recv_timeout(wait) {
-            Ok(bytes) => return Some(bytes),
-            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("child reader failed"),
-            Err(mpsc::RecvTimeoutError::Timeout) if cancelled() || wait == left => return None,
+            Ok(bytes) => return Ok(bytes),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Output::Undecodable),
+            Err(mpsc::RecvTimeoutError::Timeout) if cancelled() || wait == left => {
+                return Err(Output::TimedOut)
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     };
-    let Some(bytes) = receive(stdout) else {
-        return expire(child, cancelled());
-    };
-    let Some(errors) = receive(stderr) else {
-        return expire(child, cancelled());
-    };
+    let (bytes, errors) =
+        match receive(stdout).and_then(|out| receive(stderr).map(|err| (out, err))) {
+            Ok(pair) => pair,
+            Err(Output::TimedOut) => return expire(child, cancelled()),
+            Err(failure) => return failure,
+        };
     loop {
-        if let Some(status) = child.try_wait().expect("poll child") {
+        let status = match child.try_wait() {
+            Ok(status) => status,
+            Err(_) => return Output::Undecodable,
+        };
+        if let Some(status) = status {
             let (Some(stdout), Some(stderr)) = (decode(&bytes), decode(&errors)) else {
                 return Output::Undecodable;
             };

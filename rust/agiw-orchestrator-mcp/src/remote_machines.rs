@@ -784,8 +784,7 @@ pub fn nodes(
 pub(crate) fn wall_time() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .expect("wall clock")
-        .as_secs_f64()
+        .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64())
 }
 
 // remote_machines.py: def collect(config, *, fetch=None, now=None)
@@ -925,14 +924,22 @@ impl Scheduler {
                 observation.started = Some((self.clock)());
                 state.running += 1;
                 let scheduler = self.clone();
-                std::thread::Builder::new()
+                let worker_id = id.clone();
+                if std::thread::Builder::new()
                     .name("registry-probe".into())
                     .stack_size(crate::http::THREAD_STACK)
                     .spawn(move || {
                         let reading = probe(&target, &scheduler.fetch);
-                        scheduler.complete(reading, generation, id);
+                        scheduler.complete(reading, generation, worker_id);
                     })
-                    .expect("registry worker");
+                    .is_err()
+                {
+                    state.running -= 1;
+                    let failed = state.observations.entry(id).or_default();
+                    failed.running = false;
+                    failed.completed = Some((self.clock)());
+                    failed.reading = Some(Reading::failed("unavailable"));
+                }
             }
             state = self
                 .wake
@@ -996,12 +1003,11 @@ impl BackgroundProbes {
             return Ok(vec![]);
         }
         if !state.scheduled && !state.stopped {
-            state.scheduled = true;
             let scheduler = self.scheduler.clone();
             std::thread::Builder::new()
                 .name("registry-scheduler".into())
-                .spawn(move || scheduler.run())
-                .expect("registry scheduler");
+                .spawn(move || scheduler.run())?;
+            state.scheduled = true;
         }
         let observations = state.observations.clone();
         drop(state);

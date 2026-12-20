@@ -201,7 +201,9 @@ pub fn router_unload_guard(
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(path)
         .map_err(|_| refuse("Router admission lock is unavailable"))?;
-    let held = lock.metadata().expect("owner lock metadata");
+    let held = lock
+        .metadata()
+        .map_err(|_| refuse("Router admission lock is unavailable"))?;
     if !held.is_file() || held.uid() != uid || held.mode() & 0o077 != 0 || held.nlink() != 1 {
         return Err(refuse("Router admission lock is unsafe"));
     }

@@ -1,0 +1,137 @@
+import copy, json, pathlib, signal, socket, subprocess, sys, time, types
+from unittest.mock import patch
+signal.alarm(30)
+sys.path.insert(0, sys.argv[1])
+home = pathlib.Path(sys.argv[2])
+import client_models, inference_collect, live_feed, mem_guard, peer_feed, server, telemetry
+from online_code_repair import OnlineCodeRepair
+
+now = 1700000000.125
+time.time = lambda: now
+server.time = types.SimpleNamespace(time=time.time, monotonic=lambda: float(step))
+telemetry._windows_worker_reader_blocked = lambda: True
+telemetry._bounded_command = lambda *a, **kw: ""
+telemetry._pid_alive = lambda pid: False
+
+def forbidden(*args, **kwargs):
+    raise AssertionError("outside reader")
+
+subprocess.Popen = socket.create_connection = forbidden
+server.port_accepts = lambda port: False
+
+def fail(stage):
+    if stages[step] == stage:
+        raise ValueError("fixture")
+
+def snapshot():
+    fail("snapshot")
+    if stages[step] == "malformed":
+        return None
+    sampled = now - (len(stages) - step) * 0.125
+    router = telemetry.observe_router(now)
+    pipeline, source = telemetry._pipeline(now, router)
+    observed = inference_collect._iso(sampled)
+    mode = telemetry._online_code_mode(sampled, observed, router)
+    telemetry._mark_live_route(pipeline, source, mode)
+    return dict(sampledAt=sampled, observedAt=observed, models=[], sources=[source],
+                pipeline=pipeline, onlineCodeMode=mode)
+
+def gpu():
+    fail("gpu")
+    return (dict(allocatedBytes=allocated, unifiedMemoryCeilingBytes=8589934592),
+            dict(id="mac-gpu", state="live", ageSeconds=0.0))
+
+def remote():
+    fail("remote")
+    return None
+
+def clients():
+    fail("clients")
+    return client_models.collect_clients(now, roots={key: home / key for key in ("codex","claude","opencode","cursor")})
+
+def paths():
+    fail("feed")
+    return {"router": [home / "absent"] * (step + 1)}
+
+class Publisher(peer_feed.PresencePublisher):
+    def sources(self):
+        fail("presence")
+        return super().sources()
+    def offer(self, read_snapshot):
+        offered.append(read_snapshot()["sequence"])
+        fail("offer")
+        return super().offer(read_snapshot)
+
+class Probes:
+    def read(self, gpu_alloc_bytes):
+        readings.append(gpu_alloc_bytes)
+        return {"pressure":1, "gpuAllocBytes":gpu_alloc_bytes, "sampledAt":now, "levelSource":"sysctl"}
+    def consumers(self, **kwargs):
+        return []
+
+class Stop:
+    def is_set(self):
+        return step >= len(stages)
+    def wait(self, seconds):
+        global step
+        seen.append([seconds, copy.deepcopy(store.snapshot), store.diagnostics(), store.read()])
+        step += 1
+
+def services():
+    with patch.object(server.ThreadingHTTPServer, "__init__", lambda *a, **kw: None), \
+         patch.object(server, "OnlineCodeRepair", lambda **opts: OnlineCodeRepair(runner=forbidden, **opts)), \
+         patch.object(server, "JevConnection", lambda: object()):
+        monitor = server.MonitorServer(("127.0.0.1", 0), server.SnapshotStore(), l2_open=True)
+    options = [monitor.l2_open, monitor.online_code_repair is not None, monitor.bundled_components is not None]
+    state = monitor.model_control.read()
+    try:
+        monitor.model_control.reconcile("")
+    except server.ControlError as exc:
+        refused = type(exc).__name__.upper()
+    hosts = []
+    for name in ["missing", "broken", "jobs"]:
+        host = server.open_check_jobs(home / name)
+        try:
+            hosts.append([host.engine is not None, host.routes("/api/eci-jobs",""),
+                          host.routes("/api/eci-jobs/preview","bad")])
+        finally:
+            host.close()
+    server.cancel_windows_worker_probe()
+    stopped = server.stop_windows_worker_probe(timeout=0.45)
+    return [options, state, refused, hosts, server.fresh_route(),
+            telemetry._router_install_state(telemetry._ROUTER_ROOT),
+            telemetry._WINDOWS_WORKER_CANCEL.is_set(), stopped]
+
+server.mac_gpu = gpu
+server.note_suppressed = lambda where, error: None
+server.collect_snapshot = snapshot
+server.collect_clients = clients
+server.remote_machines.load_config = remote
+server.attach = lambda *a, **kw: inference_collect.attach(*a, fetch=forbidden, veritas_url="", **kw)
+
+for line in sys.stdin:
+    signal.alarm(30)
+    case = json.loads(line)
+    step = 0
+    if case == "services":
+        result = services()
+    else:
+        stages, allocated, watchdog = case
+        seen, readings, offered = [], [], []
+        registry = mem_guard.Registry(runner=forbidden, kill=forbidden)
+        guard = server.memory_guard(probes=Probes(), registry=registry, notifier=forbidden,
+                                    watchdog=watchdog, level_file=server.LevelFile() if watchdog else None)
+        assert guard is not None
+        store = server.SnapshotStore()
+        publisher = Publisher("", enabled=False, share_root=home, config_source={"id":"fixture"})
+        auto = server.AutoUnloader(unload_fn=forbidden, clock=lambda: float(step), now=time.time)
+        try:
+            server.sample(store, Stop(), feed=live_feed.LiveFeed(paths), full_interval=2.0,
+                          guard=guard, publisher=publisher, auto_unloader=auto)
+            result = [seen, auto.state(), readings, offered]
+        finally:
+            auto.close()
+            publisher.close()
+            guard.close()
+    sys.stdout.write(json.dumps(result, separators=(",", ":")) + "\n")
+    sys.stdout.flush()

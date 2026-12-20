@@ -13,7 +13,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, LazyLock, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const MAX_FILES: usize = 4;
 pub const MAX_TAIL: usize = 512 * 1024;
@@ -622,11 +622,11 @@ pub fn recent_files(root: &Path, codex: bool, deadline: Instant) -> Vec<PathBuf>
     }
     let mut directories = Vec::new();
     if codex {
-        let seconds = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("after epoch")
-            .as_secs() as i64;
-        let today = (seconds + local_offset(seconds)).div_euclid(86400);
+        let seconds = crate::remote_machines::wall_time().floor() as i64;
+        let Some(offset) = agiw_posix_sys::utc_offset(seconds) else {
+            return Vec::new();
+        };
+        let today = seconds.saturating_add(offset).div_euclid(86400);
         for i in 0..4 {
             let (y, m, d) = civil_from_days(today - i);
             directories.push(root.join(format!("{y:04}/{m:02}/{d:02}")));
@@ -972,7 +972,7 @@ pub fn opencode_observations(path: &Path, deadline: Instant) -> io::Result<Vec<O
     let mut output = BufReader::new(child.0.stdout.take().expect("sqlite stdout"));
     let (tx, rx) = mpsc::channel();
     let database = path.to_owned();
-    std::thread::spawn(move || {
+    std::thread::Builder::new().spawn(move || {
         let read = move || -> io::Result<String> {
             input.write_all(
                 b".timeout 100\nPRAGMA query_only=ON; PRAGMA trusted_schema=OFF; SELECT 1;\n",
@@ -989,19 +989,21 @@ pub fn opencode_observations(path: &Path, deadline: Instant) -> io::Result<Vec<O
             Ok(rows)
         };
         drop(tx.send(read()));
-    });
+    })?;
     let rows = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(result) => result,
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            child.0.kill().expect("stop timed-out sqlite reader");
+            child.0.kill()?;
             Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "OpenCode query deadline",
             ))
         }
-        Err(mpsc::RecvTimeoutError::Disconnected) => panic!("sqlite reader stopped"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            return Err(io::Error::other("sqlite reader stopped"))
+        }
     };
-    let status = child.0.wait().expect("reap sqlite reader");
+    let status = child.0.wait()?;
     let rows = rows?;
     if !status.success() {
         return Err(io::Error::other("OpenCode query failed"));
@@ -1153,12 +1155,7 @@ pub fn collect_clients(
     subagent_owner_session_id: Option<&str>,
     subagent_source_complete: bool,
 ) -> ClientRows {
-    let sampled = now.unwrap_or_else(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("after epoch")
-            .as_secs_f64()
-    });
+    let sampled = now.unwrap_or_else(crate::remote_machines::wall_time);
     let use_cache = paths.is_none() && subagent_feed_path.is_none();
     if use_cache {
         if let Some((at, rows)) = &*CACHE.lock().expect("client cache") {
