@@ -370,7 +370,7 @@ impl Orchestrator {
         self.receipts().join("orchestrator-lane.jsonl")
     }
 
-    // agiw-suite, agiw/orchestrator_mcp.py: def _receipt_rows(self) -> list[dict[str, Any]]
+    // agiw/orchestrator_mcp.py: def _receipt_rows(self), def _safe_json_loads(text)
     fn receipt_rows(&self) -> Result<Vec<Value>, PoolRefused> {
         let Ok(bytes) = std::fs::read(self.receipt_path()) else {
             return Ok(Vec::new());
@@ -450,7 +450,7 @@ impl Orchestrator {
         Value::Array(answer)
     }
 
-    // agiw-suite, agiw/orchestrator_mcp.py: def _github(self) -> dict[str, Any] one repository
+    // agiw/orchestrator_mcp.py: def _github(self), def _safe_json_loads(text)
     fn github_repo(&self, repo: &PyStr, environment: &[(OsString, OsString)]) -> Value {
         let Ok(name) = fsencode(repo) else {
             return Value::object(vec![("error", Value::string("UNICODEENCODEERROR"))]);

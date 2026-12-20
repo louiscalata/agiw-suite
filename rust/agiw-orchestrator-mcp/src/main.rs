@@ -1,12 +1,15 @@
 use agiw_orchestrator_mcp::argparse::Parsed;
 use agiw_orchestrator_mcp::checkout::checkout_root;
 use agiw_orchestrator_mcp::http::{self, Settings};
+use agiw_orchestrator_mcp::json::PyStr;
 use agiw_orchestrator_mcp::orchestrator::{parser, Config, Orchestrator, DEFAULT_REPOS};
+use agiw_orchestrator_mcp::orchestrator_http::{make_http_server, startup_error};
 use agiw_orchestrator_mcp::posix_path;
 use agiw_orchestrator_mcp::python_str::{
-    fsdecode, fsencode, strip, universal_newlines, utf8_decode,
+    fsdecode, fsencode_with_message, strip, universal_newlines, utf8_decode,
 };
 use agiw_orchestrator_mcp::stdio::run_stdio;
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -30,11 +33,8 @@ fn read_token(path: &Path) -> Result<String, String> {
         .as_bytes()
         .starts_with(agiw_orchestrator_mcp::fleet::KEYCHAIN_PREFIX.as_bytes())
     {
-        let text = path
-            .to_str()
-            .unwrap_or_else(|| panic!("{}", agiw_orchestrator_mcp::fleet::REFUSED));
-        let raw =
-            agiw_orchestrator_mcp::fleet::load_token(text).unwrap_or_else(|code| panic!("{code}"));
+        let text = path.to_str().ok_or(agiw_orchestrator_mcp::fleet::REFUSED)?;
+        let raw = agiw_orchestrator_mcp::fleet::load_token(text)?;
         return utf8_decode(&raw);
     }
     let required = || "token file is required".to_string();
@@ -51,12 +51,27 @@ fn read_token(path: &Path) -> Result<String, String> {
     Ok(token)
 }
 
-// agiw-suite, agiw/orchestrator_mcp.py: def main(argv: list[str] | None = None) -> int
+// agiw/orchestrator_mcp.py: def main(argv=None)
 fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(message) => {
+            let _ = writeln!(std::io::stderr().lock(), "{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+// agiw/orchestrator_mcp.py: def main(argv=None), class Config
+fn run() -> Result<ExitCode, String> {
+    const NO_HOME: &str = "RuntimeError: Could not determine home directory.";
     let home = std::env::var_os("HOME")
         .or_else(|| agiw_posix_sys::passwd_home(None))
-        .expect("Path.home");
+        .ok_or(NO_HOME)?;
     let home = fsdecode(&home);
+    if home.starts_with("~") {
+        return Err(NO_HOME.into());
+    }
     let argv: Vec<_> = std::env::args_os()
         .skip(1)
         .map(|arg| fsdecode(&arg))
@@ -69,46 +84,62 @@ fn main() -> ExitCode {
             stdout,
             stderr,
         } => {
-            print!("{stdout}");
-            eprint!("{stderr}");
-            return ExitCode::from(code);
+            let _ = std::io::stdout().lock().write_all(stdout.as_bytes());
+            let _ = std::io::stderr().lock().write_all(stderr.as_bytes());
+            return Ok(ExitCode::from(code));
         }
     };
     let stdio = arguments["stdio"].as_bool();
-    let host = arguments["host"].as_pystr().expect("host").clone();
+    let host = arguments["host"].as_str().unwrap_or_default().to_owned();
     let port = arguments["port"].as_int().lexeme();
     if arguments["no_auth"].as_bool() && !stdio {
-        eprintln!("--no-auth is allowed only with --stdio");
-        return ExitCode::from(2);
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "--no-auth is allowed only with --stdio"
+        );
+        return Ok(ExitCode::from(2));
     }
-    if !stdio && !host.as_str().is_some_and(http::is_loopback) {
-        eprintln!("host must be a loopback address");
-        return ExitCode::from(2);
+    if !stdio && !http::is_loopback(&host) {
+        let _ = writeln!(std::io::stderr().lock(), "host must be a loopback address");
+        return Ok(ExitCode::from(2));
     }
-    let path = |name: &str| {
-        let value = arguments[name].as_pystr().expect("path");
-        let expanded =
-            posix_path::try_expanduser_text(value, Some(&home)).expect("Path.expanduser");
-        PathBuf::from(fsencode(&posix_path::pure_text(&expanded)).expect("filesystem argument"))
+    let encode = |value: &PyStr| {
+        fsencode_with_message(value)
+            .map_err(|(_, message)| format!("UnicodeEncodeError: {message}"))
+    };
+    let path = |name: &str| -> Result<PathBuf, String> {
+        let value = arguments[name]
+            .as_pystr()
+            .ok_or("TypeError: expected str or os.PathLike object, not NoneType")?;
+        let expanded = posix_path::try_expanduser_text(&posix_path::pure_text(value), Some(&home))
+            .map_err(|message| format!("ValueError: {message}"))?;
+        if expanded.starts_with("~") {
+            return Err(NO_HOME.into());
+        }
+        encode(&posix_path::pure_text(&expanded)).map(PathBuf::from)
     };
     let token = if stdio {
         None
     } else {
-        match read_token(&path("token_file")) {
+        match read_token(&path("token_file")?) {
             Ok(token) => Some(token),
             Err(message) => {
-                eprintln!("{message}");
-                return ExitCode::from(2);
+                let _ = writeln!(std::io::stderr().lock(), "{message}");
+                return Ok(ExitCode::from(2));
             }
         }
     };
     let config = Config {
-        root: path("root"),
+        root: path("root")?,
         free_pool_call: arguments["free_pool_call"].as_pystr().cloned(),
         fleet_configs: arguments["fleet_config"]
             .as_strings()
             .expect("fleet_config"),
-        gh: fsencode(arguments["gh"].as_pystr().expect("gh")).expect("filesystem argument"),
+        gh: encode(
+            arguments["gh"]
+                .as_pystr()
+                .ok_or("TypeError: expected str, not NoneType")?,
+        )?,
         repos: match arguments["repos"].as_strings() {
             Some(repos) if !repos.is_empty() => repos,
             _ => DEFAULT_REPOS.iter().map(|r| r.into()).collect(),
@@ -121,33 +152,39 @@ fn main() -> ExitCode {
     };
     let worker = std::thread::Builder::new().stack_size(http::THREAD_STACK);
     let (sender, receiver) = std::sync::mpsc::channel();
+    let work = move || -> Result<ExitCode, String> {
+        match token {
+            None => run_stdio(
+                &orchestrator,
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+            ),
+            Some(token) => {
+                let port = port
+                    .parse()
+                    .map_err(|_| "OverflowError: bind(): port must be 0-65535.")?;
+                let server = make_http_server(
+                    &host,
+                    port,
+                    Settings {
+                        orchestrator,
+                        token,
+                        allow_origins,
+                    },
+                )
+                .map_err(startup_error)?;
+                agiw_posix_sys::exit_zero_on_sigint();
+                server.serve_forever();
+            }
+        }
+        Ok(ExitCode::SUCCESS)
+    };
     worker
         .spawn(move || {
-            match token {
-                None => run_stdio(
-                    &orchestrator,
-                    std::io::stdin().lock(),
-                    std::io::stdout().lock(),
-                ),
-                Some(token) => {
-                    let listener = http::bind(
-                        host.as_str().expect("loopback"),
-                        port.parse().expect("bind(): port must be 0-65535."),
-                    );
-                    agiw_posix_sys::exit_zero_on_sigint();
-                    http::serve_forever(
-                        listener,
-                        Settings {
-                            orchestrator,
-                            token,
-                            allow_origins,
-                        },
-                    );
-                }
-            }
-            sender.send(()).expect("main thread waits");
+            let _ = sender.send(work());
         })
-        .expect("spawn main worker");
-    receiver.recv().expect("worker finished");
-    ExitCode::SUCCESS
+        .map_err(|_| "RuntimeError: can't start new thread")?;
+    receiver
+        .recv()
+        .map_err(|_| "RuntimeError: worker exited without a result")?
 }

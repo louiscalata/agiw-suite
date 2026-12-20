@@ -1,5 +1,5 @@
 use crate::json::Value;
-use crate::orchestrator::{tool_schemas, Orchestrator};
+use crate::orchestrator_http::Tools;
 
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
@@ -67,7 +67,7 @@ fn initialize(params: &Value) -> Result<Value, &'static str> {
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def dispatch(orchestrator: Orchestrator, request: Any) -> dict[str, Any] | None
-pub fn dispatch(orchestrator: &Orchestrator, request: &Value) -> Reply {
+pub fn dispatch(orchestrator: &impl Tools, request: &Value) -> Reply {
     if !matches!(request, Value::Object(_)) {
         return Reply::Response(error(Value::Null, -32600, "Invalid Request"));
     }
@@ -90,7 +90,7 @@ pub fn dispatch(orchestrator: &Orchestrator, request: &Value) -> Reply {
             Err(exception) => return Reply::Raised(exception),
         },
         Some("ping") => Value::Object(Vec::new()),
-        Some("tools/list") => Value::object(vec![("tools", tool_schemas())]),
+        Some("tools/list") => Value::object(vec![("tools", orchestrator.tool_schemas())]),
         Some("tools/call") => match (params, params.get("name")) {
             (Value::Object(_), Some(Value::String(name))) => {
                 orchestrator.call_tool(name, params.get("arguments").unwrap_or(&empty))
@@ -113,7 +113,7 @@ pub fn dispatch(orchestrator: &Orchestrator, request: &Value) -> Reply {
 mod tests {
     use super::*;
     use crate::json::{self, Parsed};
-    use crate::orchestrator::Config;
+    use crate::orchestrator::{Config, Orchestrator};
 
     // agiw-suite, agiw/orchestrator_mcp.py: def __init__(self, config: Config)
     fn orchestrator() -> Orchestrator {
