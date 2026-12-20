@@ -302,6 +302,36 @@ fn socket_read_errors() {
 }
 
 #[test]
+// CPython 3.13, Lib/http/client.py: def _read_chunked(self, amt=None)
+fn negative_chunk_sizes() {
+    let home = temp();
+    let mut tests = Vec::new();
+    for size in [
+        "-2",
+        "-1",
+        "-0",
+        "-x",
+        "-8000000000000001",
+        "2\r\nok\r\n-2;ext",
+    ] {
+        let wire = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\nhi\r\n0\r\n\r\n"
+        );
+        let result = control_response(wire.as_bytes(), 1024).map(|(status, bytes)| {
+            Array(vec![
+                Value::integer(status.into()),
+                s(String::from_utf8(bytes).unwrap()),
+            ])
+        });
+        tests.push((
+            Array(vec![s("response"), s(wire), Value::integer(1024)]),
+            result,
+        ));
+    }
+    compare(home.path(), tests);
+}
+
+#[test]
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline=FETCH_DEADLINE, *, connection=None, keep_alive=False)
 fn framed_responses() {
     let home = temp();
