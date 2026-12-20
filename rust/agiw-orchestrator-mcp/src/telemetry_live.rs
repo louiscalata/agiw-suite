@@ -738,12 +738,11 @@ fn read_command(
         && request.ok_codes.contains(&code)
         && std::str::from_utf8(&output).is_ok()
     {
-        guard
-            .child
-            .take()
-            .expect("unreaped child")
-            .wait()
-            .expect("reap exited child");
+        if let Some(mut child) = guard.child.take() {
+            if let Err(error) = child.wait() {
+                return CommandOutcome::ReadFailed(error_code(&error));
+            }
+        }
     }
     CommandOutcome::Exited {
         code: Some(code),
@@ -1112,7 +1111,7 @@ where
         arguments.push(
             lock_dir
                 .to_str()
-                .expect("UTF-8 router lock directory")
+                .ok_or(TelemetryError("UNICODEENCODEERROR"))?
                 .to_string(),
         );
     }
@@ -1120,7 +1119,7 @@ where
     arguments.push(
         root.join("owner.lock")
             .to_str()
-            .expect("UTF-8 owner lock path")
+            .ok_or(TelemetryError("UNICODEENCODEERROR"))?
             .to_string(),
     );
     let request = CommandSpec {

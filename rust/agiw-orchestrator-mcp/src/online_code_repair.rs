@@ -270,6 +270,14 @@ static WINDOWS_HOLDS: AtomicUsize = AtomicUsize::new(0);
 static WINDOWS_TOLERANCE: AtomicUsize = AtomicUsize::new(0);
 pub static WINDOWS_WORKER_IO_LOCK: Mutex<()> = Mutex::new(());
 
+// telemetry.py: def _windows_worker_reader_blocked()
+pub(crate) fn windows_worker_reader_blocked(count: Option<usize>) -> bool {
+    let Some(count) = count else {
+        return true;
+    };
+    count > WINDOWS_TOLERANCE.fetch_min(count, Ordering::SeqCst)
+}
+
 struct Hold(&'static AtomicUsize);
 
 impl Drop for Hold {
@@ -680,10 +688,7 @@ impl OnlineCodeRepair {
 
     // telemetry.py: def _windows_worker_reader_blocked()
     fn windows_worker_reader_blocked(&self) -> bool {
-        let Some(count) = (self.options.stuck_readers)() else {
-            return true;
-        };
-        count > WINDOWS_TOLERANCE.fetch_min(count, Ordering::SeqCst)
+        windows_worker_reader_blocked((self.options.stuck_readers)())
     }
 
     // online_code_repair.py: def _runner(self, args, data, timeout)

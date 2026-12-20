@@ -1,0 +1,30 @@
+# oracle fragment for agiw_orchestrator_mcp::mem_guard_notify::BackgroundNotifier
+# mem_guard_events.py: def __call__(self, title: str, body: str) -> bool:
+
+MAX_IN_FLIGHT = 2
+FAILURE_BOUND_S = 5
+DEBUG_ON_ERR = ("notify-worker", "boom")
+
+
+def expect_two_in_flight_third_rejected(accepted, notifier_calls_while_blocked):
+    assert accepted == [True, True, False]
+    assert notifier_calls_while_blocked == 2
+    assert MAX_IN_FLIGHT == 2
+
+
+def expect_slots_released(polled_ok, later_ok):
+    assert polled_ok is True
+    assert later_ok is True
+
+
+def expect_payload(title, body, got):
+    assert got == (title, body)
+
+
+def expect_worker_error(debug_events, later_ok):
+    assert DEBUG_ON_ERR in debug_events
+    assert later_ok is True
+
+
+def expect_ok_silent(debug_events):
+    assert debug_events == []
