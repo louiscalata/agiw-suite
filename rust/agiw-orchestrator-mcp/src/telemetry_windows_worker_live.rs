@@ -121,8 +121,8 @@ impl WindowsWorker {
 
     // telemetry.py: def _windows_worker_probe_locked()
     pub fn production() -> io::Result<Arc<Self>> {
-        let home =
-            std::env::home_dir().ok_or_else(|| io::Error::other("home directory unavailable"))?;
+        let home = std::env::home_dir()
+            .ok_or_else(|| io::Error::other("RuntimeError: Could not determine home directory."))?;
         Ok(Arc::clone(PRODUCTION.get_or_init(|| {
             let start = Instant::now();
             let command = home.join("bin/chami-dispatch");

@@ -14,7 +14,7 @@ const INVENTORY_CAUSES: [&str; 5] = [
 ];
 
 // peer_feed.py: def _failure(exc)
-fn errno_name(number: i32) -> &'static str {
+pub(crate) fn errno_name(number: i32) -> &'static str {
     const UNKNOWN: &str = "I/O error";
     #[cfg(target_os = "macos")]
     const NAMES: &[&str] = &[

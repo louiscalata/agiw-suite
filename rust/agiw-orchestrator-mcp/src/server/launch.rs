@@ -261,10 +261,10 @@ pub fn main(
         stderr: &mut status,
         stop: None,
     };
-    launch(&mut program, ns, services).unwrap_or_else(|_| Parsed::Exit {
+    launch(&mut program, ns, services).unwrap_or_else(|error| Parsed::Exit {
         code: 1,
         stdout: String::new(),
-        stderr: String::new(),
+        stderr: format!("{}\n", crate::agiw_monitor::startup_error(&error)),
     })
 }
 
@@ -354,6 +354,7 @@ pub(crate) fn launch(
             .then(|| auto_unloader(home, &server, services.clone()));
     let slot = Arc::new(Mutex::new(LinkSlot::default()));
     let result = (|| -> io::Result<()> {
+        let thread_error = |_| io::Error::other("RuntimeError: can't start new thread");
         let sampler = services.sampler(SampleContext {
             stop: stop.clone(),
             server: Arc::downgrade(&server),
@@ -363,7 +364,8 @@ pub(crate) fn launch(
         let samples = store.clone();
         thread::Builder::new()
             .stack_size(crate::http::THREAD_STACK)
-            .spawn(move || sampler(&samples))?;
+            .spawn(move || sampler(&samples))
+            .map_err(thread_error)?;
         let manual = program.stop.clone();
         if manual.is_none() {
             agiw_posix_sys::server::record_shutdown()?;
@@ -371,26 +373,28 @@ pub(crate) fn launch(
         let weak = Arc::downgrade(&server);
         let watching = stop.clone();
         let owner = services.clone();
-        thread::Builder::new().spawn(move || {
-            let mut last = Instant::now();
-            while !watching.load(Ordering::Acquire) {
-                let elapsed = last.elapsed();
-                if manual.as_ref().map_or_else(
-                    agiw_posix_sys::interrupted,
-                    crate::agiw_monitor::Stop::requested,
-                ) || watch_parent(parent, elapsed, agiw_posix_sys::getppid)
-                {
-                    if let Some(server) = weak.upgrade() {
-                        shutdown(&server, owner.as_ref(), &watching, guard);
+        thread::Builder::new()
+            .spawn(move || {
+                let mut last = Instant::now();
+                while !watching.load(Ordering::Acquire) {
+                    let elapsed = last.elapsed();
+                    if manual.as_ref().map_or_else(
+                        agiw_posix_sys::interrupted,
+                        crate::agiw_monitor::Stop::requested,
+                    ) || watch_parent(parent, elapsed, agiw_posix_sys::getppid)
+                    {
+                        if let Some(server) = weak.upgrade() {
+                            shutdown(&server, owner.as_ref(), &watching, guard);
+                        }
+                        return;
                     }
-                    return;
+                    if elapsed >= Duration::from_secs(2) {
+                        last = Instant::now();
+                    }
+                    thread::sleep(Duration::from_millis(20));
                 }
-                if elapsed >= Duration::from_secs(2) {
-                    last = Instant::now();
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-        })?;
+            })
+            .map_err(thread_error)?;
         writeln!(
             program.stdout,
             "{{\"port\": {port}, \"pid\": {}}}",
@@ -406,7 +410,8 @@ pub(crate) fn launch(
             let (feed, publisher, slot) = (services.clone(), publisher.clone(), slot.clone());
             thread::Builder::new()
                 .name("agiw-peer-link-start".into())
-                .spawn(move || LinkSlot::bring_up(slot, feed, store, publisher))?;
+                .spawn(move || LinkSlot::bring_up(slot, feed, store, publisher))
+                .map_err(thread_error)?;
         }
         server.serve(Duration::from_millis(250))
     })();
@@ -433,7 +438,13 @@ pub(crate) fn launch(
         (host.close)();
     }
     result?;
-    joined.map_err(|err| io::Error::other(err.class))?;
+    joined.map_err(|err| {
+        io::Error::other(format!(
+            "{}: {}",
+            err.class,
+            crate::python_str::fs_text(&err.message, None)
+        ))
+    })?;
     Ok(Parsed::Exit {
         code: 0,
         stdout: String::new(),
