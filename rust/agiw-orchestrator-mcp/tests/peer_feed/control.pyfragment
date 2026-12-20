@@ -54,7 +54,7 @@ def run(case):
     if mode == "nonascii":
         hello["proof"] = "é"
     data = json.dumps(hello, separators=(",", ":")).encode()
-    if mode in ("", "null", "[]", "{", "NaN", '{"ns":1,"ns":2}'):
+    if mode in ("", "null", "[]", "NaN") or mode.startswith("{"):
         data = mode.encode()
     def get(host, port, method, path, headers, body, limit, deadline):
         assert (host, port, method, body) == ("127.0.0.1", 0, "GET", None)
