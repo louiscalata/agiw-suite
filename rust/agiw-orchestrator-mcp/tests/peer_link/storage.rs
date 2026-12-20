@@ -136,6 +136,23 @@ fn mode(path: &Path) -> Value {
     Value::integer((path.metadata().expect("mode").permissions().mode() & 0o777).into())
 }
 
+#[test]
+// peer_link.py: def _read_private(path, secret=True)
+fn secret_file_rejects_each_group_and_other_bit() {
+    let home = Temp::new();
+    let path = home.0.join("record");
+    fs::write(&path, "fixture").expect("private file");
+    let modes = [0o600, 0o640, 0o620, 0o610, 0o604, 0o602, 0o601];
+    let cases =
+        modes.map(|mode| Array(vec![Value::string("private"), Value::integer(mode.into())]));
+    for (mode, expected) in modes.into_iter().zip(oracle(ORACLE, &cases, &home.0)) {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("mode");
+        let actual = read_private(&path, true).map_or_else(refusal, Value::string);
+        assert_eq!(actual, expected, "mode {mode:04o}");
+        assert_eq!(actual == Value::string("fixture"), mode == 0o600);
+    }
+}
+
 // peer_link.py: def load_control_token(state_dir)
 fn control(root: &Path, style: &str) -> Value {
     fs::create_dir(root).expect("control directory");
