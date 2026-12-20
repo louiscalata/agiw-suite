@@ -561,6 +561,59 @@ impl r::LocalRuntime for Feed {
 
 #[test]
 // online_code_repair.py: def _fix_local_runtime(self)
+fn local_deleted_cwd() {
+    if std::env::var_os("AGIW_REPAIR_DELETED_CWD_CHILD").is_none() {
+        for installed in [false, true] {
+            let root = Temp::new();
+            std::os::unix::fs::symlink(oracle_io::python(), root.0.join("python3"))
+                .expect("isolated interpreter");
+            if installed {
+                let bin = root.0.join(".lmstudio/bin");
+                fs::create_dir_all(&bin).expect("CLI directory");
+                private_file(
+                    &bin.join("lms"),
+                    b"#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\nif [ \"$1\" = ps ]; then echo '[]'; else echo '{\"running\":true}'; fi\n",
+                    0o700,
+                );
+            }
+            let output = Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "local_deleted_cwd", "--nocapture"])
+                .env_clear()
+                .env("HOME", &root.0)
+                .env("TMPDIR", &root.0)
+                .env("PATH", &root.0)
+                .env("AGIW_REPAIR_DELETED_CWD_CHILD", "1")
+                .output()
+                .expect("isolated repair");
+            assert!(output.status.success(), "{output:?}");
+        }
+        return;
+    }
+    let root = std::env::temp_dir();
+    assert_eq!(std::env::home_dir().as_deref(), Some(root.as_path()));
+    let mut oracle = Oracle::new(SOURCE, &root);
+    let mut options = r::Options::production(&root);
+    options.l2_open = true;
+    let repair = r::OnlineCodeRepair::new(options);
+    fs::write(root.join("calls"), "").expect("calls");
+    let gone = root.join("gone");
+    fs::create_dir(&gone).expect("working directory");
+    std::env::set_current_dir(&gone).expect("chdir");
+    fs::remove_dir(&gone).expect("remove working directory");
+    assert!(std::env::current_dir().is_err());
+    let first = repair.request_fix("local").expect("local repair");
+    assert!(repair.join(5.0));
+    let calls = fs::read_to_string(root.join("calls")).expect("calls");
+    fs::write(root.join("calls"), "").expect("reset calls");
+    oracle.check(
+        arr(vec![s("deleted-cwd")]),
+        Ok(arr(vec![first, repair.read(), s(&calls)])),
+    );
+    oracle.finish();
+}
+
+#[test]
+// online_code_repair.py: def _fix_local_runtime(self)
 fn local_and_combined() {
     let root = Temp::new();
     let mut oracle = Oracle::new(SOURCE, &root.0);

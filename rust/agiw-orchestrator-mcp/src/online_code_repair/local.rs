@@ -35,7 +35,7 @@ pub type VerifiedEndpoint = (String, u16, Listener);
 fn roots() -> TelemetryRoots {
     let root = home();
     TelemetryRoots {
-        current_dir: std::env::current_dir().expect("current directory"),
+        current_dir: std::env::current_dir().unwrap_or_default(),
         default_search_path: agiw_posix_sys::default_search_path()
             .unwrap_or_else(|| "/bin:/usr/bin".into()),
         router_root: root.join(".local/state/codemode-router"),

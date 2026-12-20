@@ -43,6 +43,21 @@ def run(request):
         return [first,repair.read()]
     if op == "local":
         return local(*args)
+    if op == "deleted-cwd":
+        repair = m.OnlineCodeRepair(l2_open=True)
+        gone = root / "gone"
+        gone.mkdir()
+        os.chdir(gone)
+        gone.rmdir()
+        try:
+            os.getcwd()
+        except FileNotFoundError:
+            first = repair.request_fix("local")
+            assert repair.join(5)
+            return [first, repair.read(), (root / "calls").read_text()]
+        finally:
+            os.chdir(root)
+        raise AssertionError("getcwd succeeded")
     if op == "native":
         return native(*args)
     if op == "listing":
