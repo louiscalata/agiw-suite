@@ -1,0 +1,300 @@
+use crate::argparse::Parsed;
+use crate::cli::{self, Args, CliError, Context, EXIT_FAILED};
+use crate::cli_live::{Bind, LiveInputs};
+use crate::doctor::BindOption;
+use crate::json::{PyStr, Value};
+use crate::peer_link::{self, Error};
+use crate::python_str::{fs_text, fsdecode, int_from_str};
+use crate::redact::redact_text;
+use agiw_posix_sys::{gap_getpass, interrupted};
+use std::cell::Cell;
+use std::env;
+use std::io::{self, BufRead, BufWriter, IsTerminal, Write};
+use std::net::{SocketAddrV4, UdpSocket};
+use std::process::ExitCode;
+use std::rc::Rc;
+use std::time::Duration;
+
+pub type TcpProbe = Box<dyn Fn() -> io::Result<Box<dyn FnOnce(SocketAddrV4) -> io::Result<()>>>>;
+
+// agiw/doctor.py: def probe_port(port, proto, *, address="0.0.0.0")
+fn socket(tcp: bool, open: &TcpProbe) -> io::Result<Bind> {
+    let stream = tcp.then(open).transpose()?;
+    Ok(Box::new(move |address, port, option| {
+        let ip = address.parse().map_err(|_| io::ErrorKind::InvalidInput)?;
+        let addr = SocketAddrV4::new(ip, port);
+        match (stream, option) {
+            (Some(bind), BindOption::Reuse) => bind(addr),
+            (None, BindOption::Default) => UdpSocket::bind(addr).map(drop),
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }))
+}
+
+// CPython 3.13, Lib/socket.py: def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0)
+fn resolve_service(port: i64) -> Result<u16, Error> {
+    u16::try_from(port).map_err(|_| {
+        Error::new(
+            "GAIERROR",
+            "[Errno 8] nodename nor servname provided, or not known",
+        )
+    })
+}
+
+// CPython 3.13, Lib/getpass.py: def fallback_getpass(prompt="Password: ", stream=None)
+fn fallback(prompt: &str) -> io::Result<String> {
+    let mut err = io::stderr().lock();
+    write!(err, "Warning: Password input may be echoed.\n{prompt}")?;
+    err.flush()?;
+    let mut input = io::stdin().lock();
+    let mut line = Vec::new();
+    loop {
+        if interrupted() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if !agiw_posix_sys::pipe_ready(&input)? {
+            std::thread::sleep(Duration::from_millis(25));
+            continue;
+        }
+        let chunk = input.fill_buf()?;
+        if chunk.is_empty() {
+            break;
+        }
+        let newline = chunk.iter().position(|b| *b == b'\n');
+        let count = newline.map_or(chunk.len(), |n| n + 1);
+        line.extend_from_slice(&chunk[..count]);
+        input.consume(count);
+        if newline.is_some() {
+            break;
+        }
+    }
+    if line.is_empty() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    writeln!(err)?;
+    String::from_utf8(line).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+// agiw/cli.py: def cmd_accept(args, out, read_pin)
+fn prompt(text: &str) -> Result<String, Error> {
+    const ENOTTY: i32 = 25;
+    let result = match gap_getpass::getpass(text) {
+        Err(e) if e.raw_os_error() == Some(ENOTTY) && !io::stdin().is_terminal() => fallback(text),
+        result => result,
+    };
+    result.map_err(|e| {
+        if gap_getpass::is_keyboard_interrupt(&e) || interrupted() {
+            Error::new("KEYBOARDINTERRUPT", "")
+        } else if e.kind() == io::ErrorKind::UnexpectedEof {
+            Error::new("EOFERROR", "")
+        } else if e.raw_os_error().is_some() {
+            let os = crate::mem_guard_common::os_error(&e, None, None);
+            Error::new(os.code(), os.text())
+        } else {
+            Error::new("OSERROR", e.to_string())
+        }
+    })
+}
+
+// peer_link.py: def _cmd_run(args, parser)
+fn wait_for_interrupt(stopped: &Cell<bool>) {
+    if interrupted() {
+        return;
+    }
+    while !interrupted() {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    stopped.set(true);
+}
+
+// agiw/doctor.py: def run(state_dir, tcp, udp, *, kind, probe, service_installed, write, home, version)
+fn version(python: &str) -> cli::Result<Vec<i64>> {
+    let failure = || CliError::new("could not determine the Python version", EXIT_FAILED);
+    let crate::process::Output::Exited {
+        code: Some(0),
+        stdout,
+        ..
+    } = crate::process::run_interruptible(
+        &[python, "-I", "-S", "--version"],
+        Duration::from_secs(3),
+        None,
+    )
+    else {
+        return Err(failure());
+    };
+    stdout
+        .trim()
+        .strip_prefix("Python ")
+        .ok_or_else(failure)?
+        .split('.')
+        .take(3)
+        .map(|n| n.parse().map_err(|_| failure()))
+        .collect()
+}
+
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+fn execute(
+    values: crate::argparse::Namespace,
+    columns: Option<&str>,
+    out: &mut impl Write,
+    inputs: &mut LiveInputs,
+) -> cli::Result<i32> {
+    let detected = peer_link::detect_host_kind(None, None);
+    let home = env::home_dir()
+        .ok_or_else(|| CliError::raised("RUNTIMEERROR", "Could not determine home directory."))?;
+    let command = values
+        .get("command")
+        .and_then(crate::argparse::Value::as_str);
+    let mut python = String::new();
+    let mut version_info = Vec::new();
+    let mut hostname = String::new();
+    if detected == "mac" {
+        if command == Some("status") {
+            hostname = agiw_posix_sys::peer_socket::hostname().map_err(|e| {
+                if e.raw_os_error().is_some() {
+                    crate::state_lock::Error::io(e, None).into()
+                } else {
+                    CliError::raised("OSERROR", e.to_string())
+                }
+            })?;
+        }
+        if command == Some("doctor")
+            || values
+                .get("action")
+                .and_then(crate::argparse::Value::as_str)
+                == Some("install")
+        {
+            python = crate::free_pool_lane::which("python3", env::var("PATH").ok().as_deref())
+                .and_then(|p| std::path::absolute(p).ok())
+                .and_then(|p| p.into_os_string().into_string().ok())
+                .ok_or_else(|| CliError::new("python3 was not found on PATH", EXIT_FAILED))?;
+            if command == Some("doctor") {
+                version_info = version(&python)?;
+            }
+        }
+    }
+    let context = Context {
+        kind: "",
+        detected,
+        hostname: &hostname,
+        platform: if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            env::consts::OS
+        },
+        version: &version_info,
+        home: &home,
+        python: &python,
+        env: Default::default(),
+        now: Value::Float(peer_link::wall_time()),
+        columns,
+    };
+    cli::dispatch(&Args::new(values, &context), &context, out, inputs)
+}
+
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+fn diagnostic(e: CliError, stderr: &mut impl Write) -> io::Result<i32> {
+    let message = match e.code {
+        "KEYBOARDINTERRUPT" => return Ok(130),
+        "CLIERROR" | "CONTROLUNREACHABLE" | "SERVICEERROR" => e.message,
+        code if crate::service::os_error_class(code).is_some() || code == "LOOSESECRET" => {
+            PyStr::from(cli::class(code)) + ": " + &e.message
+        }
+        code => {
+            let name = match code {
+                "IDENTITYDAMAGED" => "peer_link.IdentityDamaged",
+                "JSONDECODEERROR" => "json.decoder.JSONDecodeError",
+                "ERROR" => "_csv.Error",
+                _ => cli::exception_name(code),
+            };
+            if e.message.is_empty() {
+                writeln!(stderr, "{name}")?;
+            } else {
+                writeln!(stderr, "{name}: {}", fs_text(&e.message, None))?;
+            }
+            return Ok(EXIT_FAILED);
+        }
+    };
+    writeln!(
+        stderr,
+        "agiw: {}",
+        fs_text(&redact_text(&message, None), None)
+    )?;
+    Ok(e.exit)
+}
+
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+fn run(open: TcpProbe, stderr: &mut impl Write) -> io::Result<i32> {
+    let argv = env::args_os()
+        .skip(1)
+        .map(|s| fsdecode(&s))
+        .collect::<Vec<_>>();
+    let columns = env::var("COLUMNS")
+        .ok()
+        .filter(|s| int_from_str(s).is_some_and(|n| n > 0))
+        .or_else(|| agiw_posix_sys::terminal_columns(&io::stdout()).map(|n| n.to_string()));
+    let mut out = BufWriter::new(io::stdout());
+    let stopped = Rc::new(Cell::new(false));
+    let mut serve_pipe = false;
+    let code = match cli::build_parser().parse_py_args(&argv, columns.as_deref()) {
+        Parsed::Exit {
+            code,
+            stdout,
+            stderr: text,
+        } => {
+            out.write_all(stdout.as_bytes())?;
+            stderr.write_all(text.as_bytes())?;
+            i32::from(code)
+        }
+        Parsed::Namespace(values) => {
+            let flag = Rc::clone(&stopped);
+            let mut inputs = LiveInputs::new(
+                Box::new(prompt),
+                Box::new(move || wait_for_interrupt(&flag)),
+                Box::new(move |tcp| socket(tcp, &open)),
+                Box::new(resolve_service),
+            );
+            let serving = values
+                .get("command")
+                .and_then(crate::argparse::Value::as_str)
+                == Some("serve");
+            let result = execute(values, columns.as_deref(), &mut out, &mut inputs);
+            if interrupted() && !stopped.get() {
+                return Ok(130);
+            }
+            match result {
+                Ok(code) => code,
+                Err(e) => {
+                    serve_pipe = serving && e.code == "BROKENPIPEERROR";
+                    diagnostic(e, stderr)?
+                }
+            }
+        }
+    };
+    let flush = if serve_pipe {
+        Err(io::Error::from_raw_os_error(32))
+    } else {
+        out.flush()
+    };
+    if let Err(error) = flush {
+        let class = crate::http::socket_class(&error);
+        let text = if error.raw_os_error().is_some() {
+            crate::mem_guard_common::os_error(&error, None, None).text()
+        } else {
+            error.to_string()
+        };
+        writeln!(
+            stderr,
+            "Exception ignored on flushing sys.stdout:\n{class}: {text}"
+        )?;
+        return Ok(120);
+    }
+    Ok(code)
+}
+
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+pub fn main(open: TcpProbe) -> ExitCode {
+    agiw_posix_sys::record_sigint();
+    let code = run(open, &mut io::stderr()).unwrap_or(EXIT_FAILED);
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
+}

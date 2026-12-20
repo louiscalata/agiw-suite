@@ -484,8 +484,14 @@ pub fn paired_hosts(
 }
 
 // peer_feed.py: def _attach_diagnostic(target, observation, candidate_nodes=())
-pub fn attach_diagnostic(target: &mut Value, observation: &Value, candidate_nodes: &[String]) {
-    let source = field(observation, "source");
+pub fn attach_diagnostic(
+    target: &mut Value,
+    observation: &Value,
+    candidate_nodes: &[String],
+) -> FeedResult<()> {
+    let source = observation
+        .get("source")
+        .ok_or_else(|| FeedError::new("KeyError", "'source'"))?;
     let mut diagnostic = Object(Vec::new());
     for key in [
         "host",
@@ -524,25 +530,32 @@ pub fn attach_diagnostic(target: &mut Value, observation: &Value, candidate_node
         diagnostic.set("observedAt", field(feed, "observedAt").clone());
         diagnostic.set("reportedHealth", field(feed, "health").clone());
     }
+    match target.get("source") {
+        None => return Err(FeedError::new("KeyError", "'source'")),
+        Some(Object(_)) => (),
+        Some(value) => {
+            return Err(FeedError::new(
+                "AttributeError",
+                format!(
+                    "'{}' object has no attribute 'setdefault'",
+                    crate::inference_stats::type_name(value)
+                ),
+            ))
+        }
+    }
     let target = mutable_field(target, "source");
     if !target.contains_key("diagnostics") {
         target.set("diagnostics", Array(Vec::new()));
     }
     let Array(diagnostics) = mutable_field(target, "diagnostics") else {
-        panic!("diagnostics must be a list")
+        return Err(FeedError::new("TypeError", "diagnostics must be a list"));
     };
     let previous: &[Value] = match source.get("diagnostics") {
         None => &[],
         Some(Array(rows)) => rows,
         Some(Value::String(s)) if s.is_empty() => &[],
         Some(text @ Value::String(_)) => std::slice::from_ref(text),
-        Some(value) => panic!(
-            "{}",
-            presence::slice_error(value, MAX_FEED_DIAGNOSTICS)
-                .message
-                .as_str()
-                .expect("slice error")
-        ),
+        Some(value) => return Err(presence::slice_error(value, MAX_FEED_DIAGNOSTICS)),
     };
     for item in std::iter::once(&diagnostic).chain(previous.iter().take(MAX_FEED_DIAGNOSTICS)) {
         if diagnostics.len() >= MAX_FEED_DIAGNOSTICS {
@@ -552,22 +565,25 @@ pub fn attach_diagnostic(target: &mut Value, observation: &Value, candidate_node
         diagnostics.push(match item {
             Value::String(s) if s.is_empty() => Object(Vec::new()),
             Value::String(_) => {
-                panic!("dictionary update sequence element #0 has length 1; 2 is required")
+                return Err(FeedError::new(
+                    "ValueError",
+                    "dictionary update sequence element #0 has length 1; 2 is required",
+                ))
             }
             _ => item.clone(),
         });
     }
+    Ok(())
 }
 
 // peer_feed.py: def peer_feeds(now, *, peer_reader=None, share_reader=None)
-fn prefer_feed(previous: &Value, row: &Value) -> bool {
+fn prefer_feed(previous: &Value, row: &Value) -> FeedResult<bool> {
     let new = field(row, "feed");
     let old = field(previous, "feed");
-    new.truthy()
+    Ok(new.truthy()
         && (!old.truthy()
             || (field(field(previous, "source"), "trust") == field(field(row, "source"), "trust")
-                && parse_iso(field(new, "observedAt")).expect("new observation")
-                    > parse_iso(field(old, "observedAt")).expect("previous observation")))
+                && parse_iso(field(new, "observedAt"))? > parse_iso(field(old, "observedAt"))?)))
 }
 
 // peer_feed.py: def peer_feeds(now, *, peer_reader=None, share_reader=None)
@@ -580,7 +596,7 @@ pub fn merge_feeds(
     local_host: &str,
     peer: FeedResult<Vec<Value>>,
     share: FeedResult<Vec<Value>>,
-) -> Vec<Value> {
+) -> FeedResult<Vec<Value>> {
     let mut merged = BTreeMap::new();
     let mut failures = Vec::new();
     let mut paired: HashMap<String, Vec<String>> = HashMap::new();
@@ -594,9 +610,13 @@ pub fn merge_feeds(
             }
         };
         for mut row in rows {
-            let source = field(&row, "source");
-            let platform = string(field(source, "platform")).expect("peer platform");
-            let host = string(field(source, "host")).expect("peer host");
+            let source = row
+                .get("source")
+                .ok_or_else(|| FeedError::new("KeyError", "'source'"))?;
+            let platform = string(field(source, "platform"))
+                .ok_or_else(|| FeedError::new("KeyError", "'platform'"))?;
+            let host = string(field(source, "host"))
+                .ok_or_else(|| FeedError::new("KeyError", "'host'"))?;
             if platform == "mac" && host == local_host {
                 continue;
             }
@@ -614,7 +634,7 @@ pub fn merge_feeds(
                         let target = merged
                             .get_mut(&(platform.to_owned(), candidate.clone()))
                             .expect("paired host");
-                        attach_diagnostic(target, &row, nodes);
+                        attach_diagnostic(target, &row, nodes)?;
                     }
                     continue;
                 }
@@ -622,7 +642,7 @@ pub fn merge_feeds(
                     if string(field(field(previous, "source"), "reasonCode"))
                         == Some("host_key_mismatch")
                     {
-                        attach_diagnostic(previous, &row, &[]);
+                        attach_diagnostic(previous, &row, &[])?;
                         continue;
                     }
                     if platform == "linux" {
@@ -635,7 +655,7 @@ pub fn merge_feeds(
                 }
             }
             if let Some(previous) = merged.get(&key) {
-                if !prefer_feed(previous, &row) {
+                if !prefer_feed(previous, &row)? {
                     continue;
                 }
             } else if key.0 == "unknown" {
@@ -673,5 +693,5 @@ pub fn merge_feeds(
         }
         merged.insert(("windows".to_owned(), "windows".to_owned()), missing);
     }
-    merged.into_values().collect()
+    Ok(merged.into_values().collect())
 }

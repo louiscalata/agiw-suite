@@ -7,9 +7,10 @@ use crate::mem_guard_policy::{classify, default_config};
 use crate::mem_guard_probes::{LevelFile, ProbeOptions, Probes};
 use crate::mem_guard_registry::Registry;
 use crate::mem_guard_watchdog::LiveWatchdog;
+use crate::remote_machines::wall_time;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 pub trait GuardProbes: Send + Sync {
     // mem_guard_probes.py: def read(self, gpu_alloc_bytes=None)
@@ -47,13 +48,6 @@ pub struct Guard {
     level_file: Option<LevelFile>,
     watchdog: Option<Mutex<LiveWatchdog>>,
     closed: AtomicBool,
-}
-
-// mem_guard.py: def unknown_block(now=None, reason="memory probes failed")
-fn wall_time() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64())
 }
 
 // mem_guard.py: def sample(self, gpu_alloc_bytes=None, models=None, *, route_pair=None, route_live=False)

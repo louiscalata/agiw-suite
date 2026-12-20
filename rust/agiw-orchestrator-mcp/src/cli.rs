@@ -16,7 +16,7 @@ use crate::redact::{redact_text, show_path, show_path_in};
 use crate::service::{os_error_class, ServiceError, ServiceIo, ServiceManager};
 use crate::state_lock::{self, StateLock};
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -42,14 +42,18 @@ pub struct CliError {
 pub type Result<T> = std::result::Result<T, CliError>;
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
-fn class(code: &str) -> &'static str {
+pub(crate) fn class(code: &'static str) -> &'static str {
     match code {
+        "LOOSESECRET" => "LooseSecret",
+        "IDENTITYDAMAGED" => "IdentityDamaged",
+        "OVERFLOWERROR" => "OverflowError",
+        "EOFERROR" => "EOFError",
         "VALUEERROR" => "ValueError",
         "UNICODEDECODEERROR" => "UnicodeDecodeError",
         "SUBPROCESSERROR" => "SubprocessError",
         "CALLEDPROCESSERROR" => "CalledProcessError",
         "TIMEOUTEXPIRED" => "TimeoutExpired",
-        _ => os_error_class(code).unwrap_or_else(|| panic!("unexpected exception {code}")),
+        _ => os_error_class(code).unwrap_or(code),
     }
 }
 
@@ -152,6 +156,10 @@ impl Context<'_> {
 }
 
 pub trait Inputs: ServiceIo {
+    // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+    fn uncaught(&self, name: &str, message: &PyStr) -> PyStr {
+        PyStr::from(name) + ": " + message
+    }
     // agiw/cli.py: def hold_state_lock(state_dir, *, busy_code=EXIT_FAILED)
     fn state_lock(&self, path: &Path) -> std::result::Result<StateLock, state_lock::Error> {
         StateLock::new(path)
@@ -255,11 +263,7 @@ impl<W: Write> Printer for W {
                 if e.raw_os_error().is_some() {
                     return state_lock::Error::io(e, None).into();
                 }
-                let code = match e.kind() {
-                    io::ErrorKind::Other | io::ErrorKind::WriteZero => "OSERROR",
-                    _ => crate::fleet::os_error_code(&e),
-                };
-                CliError::raised(code, e.to_string())
+                CliError::raised(crate::http::socket_code(&e), e.to_string())
             })
     }
 }
@@ -306,12 +310,10 @@ impl Args {
     }
 
     // agiw/cli.py: def build_parser()
-    fn port(&self, name: &str) -> i64 {
-        self.values[name]
-            .as_int()
-            .lexeme()
-            .parse()
-            .expect("port fits i64")
+    fn port(&self, name: &str) -> Result<i64> {
+        self.values[name].as_int().lexeme().parse().map_err(|_| {
+            CliError::raised("OVERFLOWERROR", "Python int too large to convert to C long")
+        })
     }
 
     // agiw/cli.py: def control(state_dir, port, method, path, body=None)
@@ -319,7 +321,7 @@ impl Args {
         control(
             io,
             &self.state_path()?,
-            self.port("status_port"),
+            self.port("status_port")?,
             if body.is_none() { "GET" } else { "POST" },
             path,
             body,
@@ -340,7 +342,7 @@ pub fn control(
     let (status, doc) = io
         .control_request(state_dir, port, method, path, body)
         .map_err(|e| match e.code {
-            "PERMISSIONERROR" => CliError::new(e.message, EXIT_FAILED),
+            "PERMISSIONERROR" | "LOOSESECRET" => CliError::new(e.message, EXIT_FAILED),
             "CONNECTIONREFUSEDERROR" | "FILENOTFOUNDERROR" => {
                 CliError::new(NOT_RUNNING, EXIT_NOT_RUNNING)
             }
@@ -388,7 +390,7 @@ pub fn machine_rows(
     now: &Value,
 ) -> std::result::Result<Vec<Value>, &'static str> {
     let doc = status_document(Some(snapshot), now, false, None, PROTOCOL, None)?;
-    Ok(items(&doc, "machines").to_vec())
+    Ok(items(&doc, "machines").map_err(|e| e.code)?.to_vec())
 }
 
 // agiw/cli.py: def _table(rows)
@@ -472,7 +474,7 @@ pub fn cmd_serve(args: &Args, detected: &str, io: &mut impl Inputs) -> Result<i3
             argv.extend([format!("--{}", key.replace('_', "-")).into(), value]);
         }
     }
-    let _lock = hold_state_lock(
+    let mut lock = hold_state_lock(
         io,
         &args.state_path()?,
         if args.flag("service") {
@@ -481,12 +483,14 @@ pub fn cmd_serve(args: &Args, detected: &str, io: &mut impl Inputs) -> Result<i3
             EXIT_TEMPFAIL
         },
     )?;
-    io.serve(&argv)
+    let result = io.serve(&argv);
+    lock.release()?;
+    result
 }
 
 // agiw/cli.py: def cmd_pair(args, out)
-fn invite_minutes(seconds: &Value) -> String {
-    match seconds {
+fn invite_minutes(seconds: &Value) -> Result<String> {
+    Ok(match seconds {
         Value::Integer(s) => PyInt::from_digits(s.starts_with('-'), s.trim_start_matches('-'))
             .divmod(&PyInt::from_i128(60))
             .0
@@ -508,17 +512,22 @@ fn invite_minutes(seconds: &Value) -> String {
             };
             py_str(Some(&Value::Float(minutes)))
         }
-        _ => panic!(
-            "TypeError: unsupported operand type(s) for //: '{}' and 'int'",
-            crate::inference_stats::type_name(seconds)
-        ),
-    }
+        _ => {
+            return Err(CliError::raised(
+                "TYPEERROR",
+                format!(
+                    "unsupported operand type(s) for //: '{}' and 'int'",
+                    crate::inference_stats::type_name(seconds)
+                ),
+            ))
+        }
+    })
 }
 
 // agiw/cli.py: def cmd_pair(args, out)
-fn field<'a>(doc: &'a Value, name: &str) -> &'a Value {
+fn field<'a>(doc: &'a Value, name: &str) -> Result<&'a Value> {
     doc.get(name)
-        .unwrap_or_else(|| panic!("KeyError: '{name}'"))
+        .ok_or_else(|| CliError::raised("KEYERROR", format!("'{name}'")))
 }
 
 // agiw/cli.py: def cmd_pair(args, out)
@@ -531,9 +540,9 @@ pub fn cmd_pair(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> Re
             Value::string(args.text("name")),
         )])),
     )?;
-    out.unicode_line(&(PyStr::from("PIN ") + &py_unicode(Some(field(&doc, "pin")))))?;
-    let peer = py_unicode(Some(field(&doc, "peer")));
-    let minutes = invite_minutes(field(&doc, "expiresInSeconds"));
+    out.unicode_line(&(PyStr::from("PIN ") + &py_unicode(Some(field(&doc, "pin")?))))?;
+    let peer = py_unicode(Some(field(&doc, "peer")?));
+    let minutes = invite_minutes(field(&doc, "expiresInSeconds")?)?;
     out.unicode_line(
         &(PyStr::from("On ")
             + &peer
@@ -553,7 +562,7 @@ pub fn cmd_accept(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> 
             ("pin", Value::string(strip(&pin))),
         ])),
     )?;
-    out.unicode_line(&(PyStr::from("paired with ") + &py_unicode(Some(field(&doc, "peer")))))?;
+    out.unicode_line(&(PyStr::from("paired with ") + &py_unicode(Some(field(&doc, "peer")?))))?;
     Ok(0)
 }
 
@@ -579,23 +588,28 @@ pub fn cmd_restore_identity(
     out: &mut impl Printer,
     io: &mut impl Inputs,
 ) -> Result<i32> {
-    let _lock = hold_state_lock(io, &args.state_path()?, EXIT_TEMPFAIL)?;
-    out.line(&format!(
-        "this machine keeps node {}; its pairings stay valid",
-        io.restore_identity(&args.state_path()?)?
-    ))?;
-    Ok(0)
+    let state = args.state_path()?;
+    let mut lock = hold_state_lock(io, &state, EXIT_TEMPFAIL)?;
+    let result = io.restore_identity(&state).and_then(|node| {
+        out.line(&format!(
+            "this machine keeps node {node}; its pairings stay valid"
+        ))
+    });
+    lock.release()?;
+    result.map(|()| 0)
 }
 
 // agiw/cli.py: def cmd_peers(args, out)
-fn items<'a>(doc: &'a Value, key: &str) -> &'a [Value] {
-    match doc.get(key) {
-        Some(Value::Array(items)) => items,
-        Some(Value::Object(fields)) if fields.is_empty() => &[],
-        Some(Value::String(text)) if text.is_empty() => &[],
-        None => &[],
-        _ => panic!("expected list for {key}"),
-    }
+fn items<'a>(doc: &'a Value, key: &str) -> Result<&'a [Value]> {
+    doc.get(key)
+        .map_or(Ok(&[][..]), crate::inference_stats::records)
+        .map_err(row_error)
+}
+
+// agiw/cli.py: def cmd_peers(args, out)
+fn row_error(error: crate::inference_stats::StatsError) -> CliError {
+    let error = contract::ContractError::from(error);
+    CliError::raised(error.code, error.message)
 }
 
 // CPython 3.13, Objects/object.c: PyObject_Str(v)
@@ -622,12 +636,7 @@ pub fn cmd_peers(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> R
     }
     let empty = Value::Object(Vec::new());
     let me = doc.get("self").unwrap_or(&empty);
-    if !matches!(me, Value::Object(_)) {
-        panic!(
-            "AttributeError: '{}' object has no attribute 'get'",
-            crate::inference_stats::type_name(me)
-        );
-    }
+    crate::inference_stats::record(me).map_err(row_error)?;
     out.unicode_line(
         &(PyStr::from("this machine: ")
             + &string_value(me.get("name"))
@@ -638,7 +647,8 @@ pub fn cmd_peers(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> R
     let mut rows = vec![["STATE", "NAME", "KIND", "PAIRED", "NOTE"]
         .map(PyStr::from)
         .to_vec()];
-    for row in items(&doc, "peers") {
+    for row in items(&doc, "peers")? {
+        crate::inference_stats::record(row).map_err(row_error)?;
         let note = if row.get("inviteWaiting").is_some_and(Value::truthy) {
             "invite waiting: run `agiw accept`"
         } else {
@@ -664,7 +674,8 @@ pub fn cmd_peers(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> R
             out.unicode_line(&line)?;
         }
     }
-    for invite in items(&doc, "invitesShowingPin") {
+    for invite in items(&doc, "invitesShowingPin")? {
+        crate::inference_stats::record(invite).map_err(row_error)?;
         out.unicode_line(&(PyStr::from("showing a PIN for ") + &string_value(invite.get("name"))))?;
     }
     let count = match doc.get("quarantined").filter(|v| v.truthy()) {
@@ -672,7 +683,15 @@ pub fn cmd_peers(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> R
         Some(Value::Array(items)) => items.len(),
         Some(Value::Object(fields)) => fields.len(),
         Some(Value::String(text)) => text.codepoints().count(),
-        Some(_) => panic!("expected sized value for quarantined"),
+        Some(value) => {
+            return Err(CliError::raised(
+                "TYPEERROR",
+                format!(
+                    "object of type '{}' has no len()",
+                    crate::inference_stats::type_name(value)
+                ),
+            ))
+        }
     };
     if count > 0 {
         out.line(&format!(
@@ -704,7 +723,7 @@ pub fn cmd_status(
         ),
         ("host", Value::string(ctx.detected)),
     ]);
-    let doc = status_document(
+    let doc = contract::status_document_checked(
         snapshot.as_ref(),
         &ctx.now,
         args.flag("full"),
@@ -712,7 +731,7 @@ pub fn cmd_status(
         PROTOCOL,
         reason,
     )
-    .expect("status document");
+    .map_err(|e| CliError::raised(e.code, e.message))?;
     if args.flag("json") {
         out.json(&doc)?;
         return Ok(0);
@@ -720,7 +739,7 @@ pub fn cmd_status(
     let mut rows = vec![["MACHINE", "PLATFORM", "STATE", "REASON", "AGE", "MODELS"]
         .map(PyStr::from)
         .to_vec()];
-    for row in items(&doc, "machines") {
+    for row in items(&doc, "machines")? {
         let age = number(row.get("ageSeconds")).map_or_else(|| "?".into(), |n| format!("{n:.1}s"));
         let count = match row.get("loadedCount") {
             None | Some(Value::Null) => "?".into(),
@@ -742,9 +761,12 @@ pub fn cmd_status(
     for line in table(&rows) {
         out.unicode_line(&crate::redact::redact_text(&line, None))?;
     }
-    if !items(&snapshot.expect("readable snapshot"), "peers")
-        .iter()
-        .any(|p| p.get("paired").is_some_and(Value::truthy))
+    if !items(
+        &snapshot.ok_or_else(|| CliError::unreachable("read_error", false))?,
+        "peers",
+    )?
+    .iter()
+    .any(|p| p.get("paired").is_some_and(Value::truthy))
     {
         out.line("no paired machines yet: `agiw peers`, then `agiw pair <name>`")?;
     }
@@ -769,8 +791,8 @@ pub fn cmd_doctor(
     };
     let (code, lines) = doctor::run(
         &args.state_path()?,
-        args.port("status_port"),
-        args.port("beacon_port"),
+        args.port("status_port")?,
+        args.port("beacon_port")?,
         options,
         |port, proto| {
             if error.is_some() {
@@ -918,7 +940,7 @@ pub fn show_paths_in(step: &str, home: Option<&str>) -> PyStr {
 }
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
-fn dispatch(
+pub(crate) fn dispatch(
     args: &Args,
     ctx: &Context<'_>,
     out: &mut impl Printer,
@@ -981,8 +1003,8 @@ fn print_message(writer: &mut impl Write, message: &str) {
 }
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
-fn uncaught(error: CliError) -> ! {
-    let name = match error.code {
+pub(crate) fn exception_name(code: &'static str) -> &'static str {
+    match code {
         "ERROR" => "Error",
         "TYPEERROR" => "TypeError",
         "RUNTIMEERROR" => "RuntimeError",
@@ -992,11 +1014,8 @@ fn uncaught(error: CliError) -> ! {
         "UNICODEERROR" => "UnicodeError",
         "UNICODEENCODEERROR" => "UnicodeEncodeError",
         "UNICODETRANSLATEERROR" => "UnicodeTranslateError",
-        "VALUEERROR" | "UNICODEDECODEERROR" | "SUBPROCESSERROR" | "CALLEDPROCESSERROR"
-        | "TIMEOUTEXPIRED" => class(error.code),
-        code => code,
-    };
-    panic!("{name}: {}", fs_text(&error.message, None))
+        code => class(code),
+    }
 }
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
@@ -1009,7 +1028,9 @@ pub(crate) fn main_with_writers(
 ) -> i32 {
     let (code, message) = run(argv, ctx, io, &mut out, &mut err);
     if let Some(error) = message {
-        writeln!(err, "agiw: {}", fs_text(&error, None)).expect("stderr");
+        if writeln!(err, "agiw: {}", fs_text(&error, None)).is_err() {
+            return EXIT_FAILED;
+        }
     }
     code
 }
@@ -1051,7 +1072,7 @@ fn run(
                 "SERVICEERROR" => (e.message, EXIT_FAILED),
                 code => match os_error_class(code) {
                     Some(name) => (PyStr::from(name) + ": " + &e.message, EXIT_FAILED),
-                    None => uncaught(e),
+                    None => (io.uncaught(exception_name(code), &e.message), EXIT_FAILED),
                 },
             };
             (exit, Some(redact_text(&message, None)))

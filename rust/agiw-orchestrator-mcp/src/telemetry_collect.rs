@@ -26,7 +26,7 @@ use std::io::{ErrorKind, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 type Row = (Value, Value);
 type FeedReader<T> = Box<dyn Fn(&mut LiveFeedSources, &Value) -> Outcome<T> + Send + Sync>;
@@ -123,11 +123,7 @@ impl Readers {
         let home = roots.home.clone();
         Self {
             roots,
-            wall: Box::new(|| {
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64())
-            }),
+            wall: Box::new(crate::remote_machines::wall_time),
             monotonic: Box::new(move || start.elapsed().as_secs_f64()),
             path: Box::new(|| std::env::var_os("PATH")),
             port_env: Box::new(|| {
@@ -138,7 +134,12 @@ impl Readers {
             http: Box::new(bounded_http),
             worker: Box::new(move |now| worker.windows_worker(now)),
             headless: Box::new(LiveFeedSources::windows_headless),
-            peers: Box::new(|now| Ok(crate::peer_feed::peer_feeds(now))),
+            peers: Box::new(|now| {
+                crate::peer_feed::peer_feeds(now).map_err(|error| ProbeError {
+                    code: error.class,
+                    message: error.message,
+                })
+            }),
             jobs: Box::new(LiveFeedSources::windows_jobs),
             nisi: Box::new(move |now| {
                 crate::nisi_v02::collect_nisi_v02(now, &home).map_err(|e| ProbeError {

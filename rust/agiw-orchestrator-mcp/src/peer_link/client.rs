@@ -13,13 +13,13 @@ use crate::json::{
 };
 use crate::mem_guard_common::os_error;
 use crate::python_str::{int_from_str, repr};
-use crate::urandom;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub const FETCH_DEADLINE: Duration = Duration::from_secs(4);
+pub(crate) const TIMEOUT_OVERFLOW: &str = "timestamp out of range for C PyTime_t";
 
 type Headers = Vec<(String, String)>;
 
@@ -71,7 +71,7 @@ pub fn fetch_status(
     clock: &dyn Fn() -> f64,
 ) -> Result<Value, Error> {
     let keys = Subkeys::new(link_key);
-    let nonce = urandom::token_hex(16);
+    let nonce = super::random_hex::<16>()?;
     let ts = format!("{now:.3}");
     let path = format!("{PREFIX}/status");
     let (peer_node, peer_host) = peer;
@@ -125,7 +125,7 @@ pub fn control_request_with(
     limit: usize,
     mut send: impl FnMut(&Request, bool) -> Result<(Response, bool), Error>,
 ) -> Result<(u16, Value), Error> {
-    let nc = urandom::token_hex(16);
+    let nc = super::random_hex::<16>()?;
     let (response, reusable) = send(
         &Request {
             address: "127.0.0.1".into(),
@@ -196,6 +196,19 @@ pub fn control_request(
     deadline: Duration,
 ) -> Result<(u16, Value), Error> {
     let token = load_control_token(state_dir)?;
+    control_request_loaded(token, port, method, path, body, limit, deadline)
+}
+
+// peer_link.py: def control_request(state_dir, port, method, path, body=None, limit=..., deadline=20.0)
+pub(crate) fn control_request_loaded(
+    token: String,
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    limit: usize,
+    deadline: Duration,
+) -> Result<(u16, Value), Error> {
     let mut stream = None;
     control_request_with(
         &token,
@@ -210,7 +223,7 @@ pub fn control_request(
             } else {
                 deadline
             };
-            let end = Instant::now() + timeout;
+            let end = socket_deadline(timeout)?;
             if keep_alive {
                 stream = Some(connect(req, end)?);
             }
@@ -226,8 +239,16 @@ pub fn control_request(
 }
 
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
+pub fn socket_deadline(timeout: Duration) -> Result<Instant, Error> {
+    Instant::now()
+        .checked_add(timeout)
+        .filter(|_| timeout.as_secs_f64() * 1e9 < i64::MAX as f64)
+        .ok_or_else(|| Error::new("OVERFLOWERROR", TIMEOUT_OVERFLOW))
+}
+
+// peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
 pub fn http(req: &Request) -> Result<Response, Error> {
-    let end = Instant::now() + FETCH_DEADLINE;
+    let end = socket_deadline(FETCH_DEADLINE)?;
     exchange(req, &connect(req, end)?, end, false).map(|(response, _)| response)
 }
 
@@ -240,6 +261,9 @@ fn remaining(end: Instant) -> io::Result<Duration> {
 
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
 fn io_error(error: io::Error) -> Error {
+    if agiw_posix_sys::interrupted() {
+        return Error::new("KEYBOARDINTERRUPT", "");
+    }
     if matches!(
         error.kind(),
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
@@ -276,6 +300,9 @@ struct Timed<'a> {
 impl Read for Timed<'_> {
     // peer_link.py: def expire()
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if agiw_posix_sys::interrupted() {
+            return Err(io::Error::other("KeyboardInterrupt"));
+        }
         self.socket
             .set_read_timeout(Some(remaining(self.end)?))
             .map_err(|error| timeout_error(self.socket, error))?;
@@ -479,7 +506,9 @@ fn headers(reader: &mut impl BufRead, trailers: bool) -> Result<Headers, Error> 
 }
 
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
-fn response_head(reader: &mut impl BufRead) -> Result<(String, u16, Headers), Error> {
+pub(crate) fn response_head(
+    reader: &mut impl BufRead,
+) -> Result<(String, u16, String, Headers), Error> {
     for _ in 0..100 {
         let bytes = line(reader, "status line")?;
         if bytes.is_empty() {
@@ -501,7 +530,18 @@ fn response_head(reader: &mut impl BufRead) -> Result<(String, u16, Headers), Er
         if version != "HTTP/0.9" && !version.starts_with("HTTP/1.") {
             return Err(Error::new("UNKNOWNPROTOCOL", version));
         }
-        return Ok((version, code as u16, headers(reader, false)?));
+        let status_line: String = bytes.iter().copied().map(char::from).collect();
+        let reason = status_line
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .and_then(|(_, tail)| tail.trim_start().split_once(char::is_whitespace))
+            .map_or("", |(_, reason)| reason.trim());
+        return Ok((
+            version,
+            code as u16,
+            reason.to_owned(),
+            headers(reader, false)?,
+        ));
     }
     Err(Error::new(
         "HTTPEXCEPTION",
@@ -576,7 +616,7 @@ pub fn http_with(
         .write_all(&request_bytes(req, keep_alive)?)
         .map_err(io_error)?;
     let mut reader = BufReader::new(stream);
-    let (version, status, raw) = response_head(&mut reader)?;
+    let (version, status, _, raw) = response_head(&mut reader)?;
     let chunked =
         header(&raw, "transfer-encoding").is_some_and(|s| s.eq_ignore_ascii_case("chunked"));
     let head = req.method == "HEAD";

@@ -591,6 +591,15 @@ pub fn supervise_os_with<P: ForwardProcess>(
     stop: &Stop,
     mut spawn: impl FnMut(&[OsString]) -> P,
 ) -> Outcome<Value> {
+    try_supervise(config, stop, |argv| Ok(spawn(argv)))
+}
+
+// pc_tunnel.py: def supervise(config, stop, spawn=subprocess.Popen, pause=2.0)
+fn try_supervise<P: ForwardProcess>(
+    config: &Value,
+    stop: &Stop,
+    mut spawn: impl FnMut(&[OsString]) -> Outcome<P>,
+) -> Outcome<Value> {
     supervise_loop(
         config,
         |duration| stop.wait(duration.unwrap_or_default()),
@@ -599,7 +608,7 @@ pub fn supervise_os_with<P: ForwardProcess>(
                 .iter()
                 .map(fsencode_with_message)
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(spawn(&args))
+            spawn(&args)
         },
         Duration::from_secs(2),
     )
@@ -607,11 +616,11 @@ pub fn supervise_os_with<P: ForwardProcess>(
 
 // pc_tunnel.py: def supervise(config, stop, spawn=subprocess.Popen, pause=2.0)
 pub fn supervise(config: &Value, stop: &Stop) -> Outcome<Value> {
-    supervise_os_with(config, stop, |argv| {
+    try_supervise(config, stop, |argv| {
         Command::new(&argv[0])
             .args(&argv[1..])
             .spawn()
-            .expect("spawn ssh")
+            .map_err(|e| ("OSError", e.to_string()))
     })
 }
 

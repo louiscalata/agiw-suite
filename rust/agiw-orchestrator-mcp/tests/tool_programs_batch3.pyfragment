@@ -1,0 +1,22 @@
+import os
+import runpy
+import signal
+import sys
+import time
+from pathlib import Path
+
+if sys.argv[1] == "-N":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        Path("started").touch()
+        time.sleep(12)
+    except SystemExit:
+        Path("terminated").touch()
+        raise
+    sys.exit(1)
+
+sys.path.insert(0, sys.argv[1])
+sys.argv = sys.argv[2:]
+if sys.argv[0] == "eci_fast_check_adapter" and "sample.pipe" in sys.argv:
+    os.mkfifo("sample.pipe")
+runpy.run_module(sys.argv[0], run_name="__main__", alter_sys=True)

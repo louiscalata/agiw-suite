@@ -397,6 +397,7 @@ struct Worker {
     cond: Condvar,
 }
 
+// peer_feed.py: class PresencePublisher
 pub struct PresencePublisher(Arc<Worker>);
 
 impl Worker {
@@ -499,10 +500,22 @@ impl PresencePublisher {
     }
 
     // peer_feed.py: def offer(self, read_snapshot)
-    pub fn offer(&self, read_snapshot: impl FnOnce() -> FeedResult<Option<Value>>) -> bool {
+    pub fn offer(
+        &self,
+        read_snapshot: impl FnOnce() -> FeedResult<Option<Value>>,
+    ) -> FeedResult<bool> {
+        self.offer_with_start(read_snapshot, start_thread)
+    }
+
+    // peer_feed.py: def offer(self, read_snapshot)
+    pub fn offer_with_start(
+        &self,
+        read_snapshot: impl FnOnce() -> FeedResult<Option<Value>>,
+        start: ThreadStart,
+    ) -> FeedResult<bool> {
         let worker = &self.0;
         if !worker.options.enabled {
-            return false;
+            return Ok(false);
         }
         let now = (worker.clock)();
         {
@@ -512,7 +525,7 @@ impl PresencePublisher {
                 || state.busy_since.is_some()
                 || state.pending.is_some()
             {
-                return false;
+                return Ok(false);
             }
             state.next_due = now + worker.options.interval;
         }
@@ -520,27 +533,27 @@ impl PresencePublisher {
         let mut state = worker.state.lock().expect("publisher lock");
         if snapshot.is_none() {
             state.failure = Some(("unavailable", "no published snapshot yet".into()));
-            return false;
+            return Ok(false);
         }
         if state.closed {
-            return false;
+            return Ok(false);
         }
         state.pending = snapshot;
         if !state.started {
             let worker = Arc::clone(worker);
-            if std::thread::Builder::new()
-                .name("agiw-presence".into())
-                .spawn(move || worker.run())
-                .is_err()
-            {
-                state.pending = None;
-                state.failure = Some(("unavailable", "publisher worker unavailable".into()));
-                return false;
-            }
+            start("agiw-presence", Box::new(move || worker.run())).map_err(start_error)?;
             state.started = true;
         }
         worker.cond.notify_all();
-        true
+        Ok(true)
+    }
+
+    // peer_feed.py: def offer(self, read_snapshot)
+    pub(crate) fn recover_start_failure(&self) {
+        let mut state = self.0.state.lock().expect("publisher lock");
+        state.pending = None;
+        state.failure = Some(("unavailable", "publisher worker unavailable".into()));
+        self.0.cond.notify_all();
     }
 
     // peer_feed.py: def wait_idle(self, timeout)
@@ -550,7 +563,10 @@ impl PresencePublisher {
             .cond
             .wait_timeout_while(
                 worker.state.lock().expect("publisher lock"),
-                Duration::from_secs_f64(timeout.max(0.0)),
+                Duration::try_from_secs_f64(timeout)
+                    .ok()
+                    .filter(|d| d.as_nanos() <= i64::MAX as u128)
+                    .unwrap_or_default(),
                 |s| s.pending.is_some() || s.busy_since.is_some(),
             )
             .expect("publisher wait");

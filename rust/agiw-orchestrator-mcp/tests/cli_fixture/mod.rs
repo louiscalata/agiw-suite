@@ -110,6 +110,11 @@ impl ServiceIo for Fixture<'_> {
 }
 
 impl Inputs for Fixture<'_> {
+    // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+    fn uncaught(&self, name: &str, message: &PyStr) -> PyStr {
+        panic!("{name}: {}", message.as_str().unwrap_or_default())
+    }
+
     // agiw/cli.py: def control(state_dir, port, method, path, body=None)
     fn control_request(
         &mut self,

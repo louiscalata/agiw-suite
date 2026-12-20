@@ -27,13 +27,20 @@ pub struct Loopback;
 impl Transport for Loopback {
     // eci_fast_check_adapter.py: def request(self, method, path, payload=None, *, optional=False, array=False)
     fn send(&self, port: u16, timeout: Duration, request: &[u8]) -> AdapterResult<Box<dyn Read>> {
-        assert!(!PROTECTED_PORTS.contains(&port) && port != 0);
-        let deadline = Instant::now() + timeout;
+        if agiw_posix_sys::interrupted() {
+            return Err(AdapterError::new("KeyboardInterrupt", ""));
+        }
+        if PROTECTED_PORTS.contains(&port) || port == 0 {
+            return Err(AdapterError::validation("protected server port"));
+        }
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(AdapterError::expired)?;
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let stream = TcpStream::connect_timeout(&address, timeout)?;
         let mut timed = TimedStream { stream, deadline };
         timed.write_all(request)?;
-        Ok(Box::new(timed))
+        Ok(Box::new(interrupt::Reader(timed)))
     }
 }
 
@@ -253,7 +260,7 @@ impl OpenAIAdapter<'_> {
         if timeout >= i64::MAX as f64 * 1e-9 {
             return Err(AdapterError::new(
                 "OverflowError",
-                "timestamp out of range for platform time_t",
+                "timestamp out of range for C PyTime_t",
             ));
         }
         let timeout = Duration::from_secs_f64(timeout);

@@ -6,7 +6,7 @@ use std::io::{self, ErrorKind, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -41,6 +41,7 @@ const CHECK_STATES: &[(&str, &str)] = &[
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// jev_connection.py: class CredentialState(Enum)
 pub enum CredentialState {
     #[default]
     Unavailable,
@@ -49,6 +50,7 @@ pub enum CredentialState {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// jev_connection.py: class ProbeState(Enum)
 pub enum ProbeState {
     #[default]
     NotRun,
@@ -57,12 +59,14 @@ pub enum ProbeState {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+// jev_connection.py: class Credential
 pub struct Credential {
     pub state: CredentialState,
     pub revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+// jev_connection.py: class Probe
 pub struct Probe {
     pub state: ProbeState,
     pub revision: Option<String>,
@@ -109,7 +113,8 @@ pub fn default_helper(root: &Path) -> Option<PathBuf> {
     if !cfg!(target_os = "macos") {
         return None;
     }
-    let module = crate::machine_state::resolve(&root.join("jev_connection.py")).ok()?;
+    let path = std::path::absolute(root.join("jev_connection.py")).ok()?;
+    let module = crate::machine_state::resolve(&path).ok()?;
     bundled_helper(true, &module).filter(|path| path.is_file())
 }
 
@@ -121,7 +126,7 @@ pub struct HelperOutput {
 type HelperResult = Result<Option<HelperOutput>, &'static str>;
 
 // jev_connection.py: def _helper_command(self, command: str, *, timeout: float = 1.5) -> subprocess.CompletedProcess[bytes] | None
-fn drain(pipe: &mut Option<impl Read>, stdout: Option<&mut Vec<u8>>) -> io::Result<bool> {
+fn drain(pipe: &mut Option<impl Read>, bytes: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
     let Some(reader) = pipe else {
         return Ok(false);
     };
@@ -129,10 +134,8 @@ fn drain(pipe: &mut Option<impl Read>, stdout: Option<&mut Vec<u8>>) -> io::Resu
     match reader.read(&mut buf) {
         Ok(0) => *pipe = None,
         Ok(n) => {
-            if let Some(bytes) = stdout {
-                let keep = n.min(MAX_STATUS + 1 - bytes.len());
-                bytes.extend_from_slice(&buf[..keep]);
-            }
+            let keep = n.min(limit.saturating_sub(bytes.len()));
+            bytes.extend_from_slice(&buf[..keep]);
         }
         Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
             return Ok(false)
@@ -158,45 +161,54 @@ fn helper_command(helper: Option<&Path>, command: &str, timeout: Duration) -> He
     ) else {
         return Ok(None);
     };
-    let mut guard = ChildGuard(child);
-    let child = &mut guard.0;
-    let deadline = Instant::now() + timeout;
-    let remaining = || deadline.saturating_duration_since(Instant::now());
-    if agiw_posix_sys::set_nonblocking(child.stdout.as_ref().expect("piped stdout")).is_err()
-        || agiw_posix_sys::set_nonblocking(child.stderr.as_ref().expect("piped stderr")).is_err()
-    {
-        return Ok(None);
+    match capture_helper(ChildGuard(child), timeout, MAX_STATUS + 1, 0) {
+        Ok(Some(Output { status, stdout, .. })) => Ok(status
+            .code()
+            .or_else(|| status.signal().map(|signal| -signal))
+            .map(|returncode| HelperOutput { returncode, stdout })),
+        Ok(None) => Err("TIMEOUTEXPIRED"),
+        Err(_) => Ok(None),
     }
+}
+
+// CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout)
+pub(crate) fn capture_helper(
+    mut guard: ChildGuard,
+    timeout: Duration,
+    stdout_limit: usize,
+    stderr_limit: usize,
+) -> io::Result<Option<Output>> {
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        return Ok(None);
+    };
+    let child = &mut guard.0;
+    let remaining = || deadline.saturating_duration_since(Instant::now());
+    agiw_posix_sys::set_nonblocking(child.stdout.as_ref().ok_or(ErrorKind::BrokenPipe)?)?;
+    agiw_posix_sys::set_nonblocking(child.stderr.as_ref().ok_or(ErrorKind::BrokenPipe)?)?;
     let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
     while child.stdout.is_some() || child.stderr.is_some() {
         if remaining().is_zero() {
-            return Err("TIMEOUTEXPIRED");
+            return Ok(None);
         }
-        match (
-            drain(&mut child.stdout, Some(&mut stdout)),
-            drain(&mut child.stderr, None),
-        ) {
-            (Ok(false), Ok(false)) => thread::sleep(Duration::from_millis(5).min(remaining())),
-            (Ok(_), Ok(_)) => {}
-            _ => return Ok(None),
+        let out = drain(&mut child.stdout, &mut stdout, stdout_limit)?;
+        let err = drain(&mut child.stderr, &mut stderr, stderr_limit)?;
+        if !out && !err {
+            thread::sleep(Duration::from_millis(5).min(remaining()));
         }
     }
     loop {
-        let status = match child.try_wait() {
-            Ok(Some(status)) => status,
-            Ok(None) if remaining().is_zero() => return Err("TIMEOUTEXPIRED"),
-            Ok(None) => {
-                thread::sleep(Duration::from_millis(5).min(remaining()));
-                continue;
-            }
-            Err(_) => return Ok(None),
-        };
-        return Ok(Some(HelperOutput {
-            returncode: status
-                .code()
-                .unwrap_or_else(|| -status.signal().expect("exit signal")),
-            stdout,
-        }));
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(Output {
+                status,
+                stdout,
+                stderr,
+            }));
+        }
+        if remaining().is_zero() {
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(5).min(remaining()));
     }
 }
 
@@ -387,6 +399,7 @@ struct Inner {
 type HelperCommand = dyn Fn(&str, Duration) -> HelperResult + Send + Sync;
 
 #[derive(Clone)]
+// jev_connection.py: class JevConnection
 pub struct JevConnection {
     helper_command: Arc<HelperCommand>,
     inner: Arc<Mutex<Inner>>,

@@ -37,7 +37,7 @@ fn options(root: &Path, number: usize, clock: &Arc<AtomicU64>) -> Options {
         path,
         host,
         name,
-        Arc::new(move || Ok(p::minimal_status(host, name, WALL))),
+        Arc::new(move || p::minimal_status(host, name, WALL)),
     );
     let now = clock.clone();
     options.clock = Arc::new(move || now.load(Ordering::SeqCst) as f64);
@@ -105,12 +105,13 @@ fn play(root: &Path, mode: &'static str) -> Value {
                 &y.options.name,
                 y.options.status_port.into(),
                 0.0,
-            ),
+            )
+            .expect("hello"),
             ADDRESS,
         )
     }
     let mut result = vec![
-        a.snapshot(true),
+        a.snapshot(true).expect("snapshot"),
         outcome(a.invite("missing")),
         outcome(b.accept("", "1")),
         outcome(b.accept("", "000000")),
@@ -130,7 +131,10 @@ fn play(root: &Path, mode: &'static str) -> Value {
                 ))),
         ),
     ]));
-    result.extend([a.snapshot(false), b.snapshot(false)]);
+    result.extend([
+        a.snapshot(false).expect("snapshot"),
+        b.snapshot(false).expect("snapshot"),
+    ]);
     match mode {
         "cancel" => result.extend([
             outcome(a.unpair("two")),
@@ -154,18 +158,24 @@ fn play(root: &Path, mode: &'static str) -> Value {
             }
             result.push(Array(finishes.lock().expect("finish calls").clone()));
             if matches!(mode, "ok" | "lost") {
-                result.extend([outcome(a.invite("two")), a.snapshot(false)]);
+                result.extend([
+                    outcome(a.invite("two")),
+                    a.snapshot(false).expect("snapshot"),
+                ]);
                 a.poll_once().expect("poll");
-                result.push(a.snapshot(false));
+                result.push(a.snapshot(false).expect("snapshot"));
                 clock.fetch_add(16, Ordering::SeqCst);
-                result.push(a.snapshot(false));
+                result.push(a.snapshot(false).expect("snapshot"));
                 clock.fetch_add(45, Ordering::SeqCst);
-                result.push(a.snapshot(false));
+                result.push(a.snapshot(false).expect("snapshot"));
                 result.extend([outcome(a.unpair("two")), outcome(b.unpair("one"))]);
             }
         }
     }
-    result.extend([a.snapshot(false), b.snapshot(false)]);
+    result.extend([
+        a.snapshot(false).expect("snapshot"),
+        b.snapshot(false).expect("snapshot"),
+    ]);
     Array(result)
 }
 
@@ -208,7 +218,8 @@ fn pairing_retries_revocation_and_discovery() {
         } else {
             *rng.choice(&[ADDRESS, "::1", "192.0.2.4", "8.8.8.8"])
         };
-        let raw = p::make_hello(&node, "windows", format!("sample-{n}"), 46000, 0.0);
+        let raw =
+            p::make_hello(&node, "windows", format!("sample-{n}"), 46000, 0.0).expect("hello");
         now.store(i as u64, Ordering::SeqCst);
         link.handle_datagram(&raw, address);
         events.push(Array(vec![
@@ -216,11 +227,11 @@ fn pairing_retries_revocation_and_discovery() {
             Value::string(address),
         ]));
     }
-    let before = link.snapshot(false);
+    let before = link.snapshot(false).expect("snapshot");
     now.fetch_add(61, Ordering::SeqCst);
     link.poll_once().expect("poll");
     cases.push(Array(vec![Value::string("discovery"), Array(events)]));
-    actual.push(Array(vec![before, link.snapshot(false)]));
+    actual.push(Array(vec![before, link.snapshot(false).expect("snapshot")]));
     let expected = oracle(
         include_str!("../peer_link_link.pyfragment"),
         &cases,
@@ -565,7 +576,11 @@ fn loopback_resets() {
             Value::integer(code.into()),
             doc,
         ]);
-        assert_eq!(p::canonical(&answer), p::canonical(&expected), "{name}");
+        assert_eq!(
+            p::try_canonical(&answer).expect("finite document"),
+            p::try_canonical(&expected).expect("finite document"),
+            "{name}"
+        );
     }
     drop(python.child.0.stdin.take());
     assert!(replies.next().is_none());

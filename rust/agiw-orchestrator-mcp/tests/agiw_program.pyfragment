@@ -1,0 +1,102 @@
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import sys
+import time
+from http.client import parse_headers
+
+signal.alarm(20)
+sys.path.insert(0, sys.argv[1])
+from agiw import cli
+import peer_link as pl
+
+mode = sys.argv[2]
+if mode == "command":
+    sys.tracebacklimit = 0
+    sys.exit(cli.main(sys.argv[3:]))
+
+prompt = mode in ("accept", "eof", "interrupt")
+if prompt:
+    master, slave = os.openpty()
+    terminal = os.ttyname(slave)
+else:
+    terminal = "-"
+for attempt in range(64):
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    if port > 40000:
+        break
+    listener.close()
+else:
+    raise AssertionError("no high ephemeral port")
+listener.settimeout(7)
+listener.listen(1)
+Path("address.tmp").write_text(f"{port}\n{terminal}")
+Path("address.tmp").rename("address")
+token = "a" * 64
+for side in ("python", "rust"):
+    if prompt:
+        stderr = Path(side + ".err")
+        until = time.monotonic() + 6
+        while not stderr.exists() or not stderr.read_bytes().endswith(b"PIN shown on the other machine: "):
+            assert time.monotonic() < until
+            time.sleep(0.005)
+        if mode == "accept":
+            os.write(master, b" 123456 \n")
+        elif mode == "eof":
+            os.write(master, b"\x04")
+        if mode != "accept":
+            until = time.monotonic() + 6
+            while not Path(side + ".done").exists():
+                assert time.monotonic() < until
+                time.sleep(0.005)
+            continue
+    conn, peer = listener.accept()
+    assert peer[0] == "127.0.0.1"
+    conn.settimeout(5)
+    with conn, conn.makefile("rb") as stream:
+        assert stream.readline(1024) == b"GET /control/hello HTTP/1.1\r\n"
+        nc = parse_headers(stream)["X-Agiw-Client-Nonce"]
+        ns = "1" * 32
+        hello = pl.canonical({"ns": ns, "proof": pl.control_server_proof(token, nc, ns)})
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(hello) + hello)
+        if mode == "wrong":
+            assert stream.read(1) == b""
+            continue
+        method, path, protocol = stream.readline(1024).decode().split()
+        action = {"pair": "invite", "missing": "invite", "cancel": "status", "bytes": "unpair"}.get(mode, mode)
+        assert path == "/control/" + action and protocol == "HTTP/1.1"
+        assert method == ("GET" if action in ("peers", "status") else "POST")
+        headers = parse_headers(stream)
+        size = int(headers.get("Content-Length", 0))
+        assert 0 <= size <= 4096
+        body = stream.read(size)
+        assert headers["X-Agiw-Control-Nonce"] == ns
+        assert headers["X-Agiw-Control-Proof"] == pl.control_client_proof(token, ns, nc, method, path, body)
+        if mode == "cancel":
+            Path(side + ".waiting").touch()
+            assert stream.read(1) == b""
+            continue
+        if action == "accept":
+            assert json.loads(body) == {"peer": "sample", "pin": "123456"}
+        if mode == "bytes":
+            assert json.loads(body)["peer"] == os.fsdecode(b"sample\xfe")
+        elif action in ("unpair", "invite"):
+            assert json.loads(body)["peer"] == "sample"
+        if action in ("peers", "status"):
+            reply = {"self": {"node": "self", "name": "local", "host": "mac"},
+                     "peers": [{"state": "connecting", "host": "windows", "paired": True,
+                                "name": "sample", "node": "other"}]}
+        elif mode == "missing":
+            reply = {}
+        else:
+            reply = {"peer": "sample", "pin": "123456", "expiresInSeconds": 300}
+        response = pl.canonical(reply)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(response) + response)
+listener.close()
+if prompt:
+    os.close(master)
+    os.close(slave)

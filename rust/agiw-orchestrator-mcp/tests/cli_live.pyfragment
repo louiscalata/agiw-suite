@@ -1,0 +1,126 @@
+import contextlib
+import errno
+import http.client
+import inspect
+import io
+import json
+from pathlib import Path
+import socket
+import sys
+import urllib.request
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+from agiw import cli, doctor
+import peer_link as pl
+
+home = Path(sys.argv[2])
+pl.default_state_dir = lambda: home
+pl.detect_host_kind = lambda: "mac"
+pl.directed_broadcasts = lambda: ()
+pl.socket.gethostname = lambda: "fixture"
+
+def refuse(address, *args, **kwargs):
+    assert address == ("127.0.0.1", port)
+    assert (home / "control-token").is_file()
+    raise socket.gaierror(8, "fixture resolution failed")
+
+class Probe:
+    def __init__(self, family, kind):
+        assert family == socket.AF_INET
+        self.tcp = kind == socket.SOCK_STREAM
+        self.reuse = False
+
+    def setsockopt(self, level, option, value):
+        assert (level, option, value) == (socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.reuse = True
+
+    def bind(self, address):
+        trace.extend([self.tcp, self.reuse, *address])
+        if failure:
+            raise OSError(failure, "fixture")
+
+    def close(self):
+        trace.append("closed")
+
+class Wire:
+    def makefile(self, mode):
+        return io.BytesIO(raw.encode())
+
+class Errors:
+    def error(self, protocol, request, *args):
+        return urllib.request.HTTPDefaultErrorHandler().http_error_default(request, *args)
+
+def open_models(url, timeout):
+    assert timeout == 2
+    trace.append(url)
+    response = http.client.HTTPResponse(Wire())
+    response.begin()
+    response.msg = response.reason
+    processor = urllib.request.HTTPErrorProcessor()
+    processor.parent = Errors()
+    request = urllib.request.Request("http://127.0.0.1" + url)
+    return processor.http_response(request, response)
+
+class Link:
+    def __init__(self, *args, **kwargs):
+        self.name, self.node = "fixture", "node"
+        self.status_port, self.beacon_port = 0, 0
+        self.stopped = False
+    def start(self):
+        pass
+    def trusted(self):
+        return []
+    def stop(self):
+        self.stopped = True
+
+def serve(argv):
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), patch.object(pl, "PeerLink", Link), patch.object(pl.time, "sleep", side_effect=KeyboardInterrupt):
+        try:
+            code = pl.main(argv)
+        except SystemExit as exc:
+            code = exc.code
+    return [code, stdout.getvalue(), stderr.getvalue()]
+
+def run():
+    if op == "private":
+        return pl._unseal(pl._read_private(home / args[0]).strip(), "fixture")
+    if op == "purge":
+        return cli._purge_token(home)
+    if op == "restore":
+        return pl.restore_identity(home)
+    if op == "restore_command":
+        return cli.main(["--state-dir", str(home / "state"), "restore-identity"], kind="mac", home=home, env={})
+    if op == "acl":
+        return pl._only_me(home / args[0], args[1])
+    if op == "control":
+        with patch.object(socket, "create_connection", refuse), patch.object(socket, "socket", side_effect=AssertionError):
+            return pl.control_request(home, port, "GET", "/control/peers")
+    if op == "limits":
+        parameters = inspect.signature(pl.control_request).parameters
+        return [parameters["limit"].default, parameters["deadline"].default]
+    if op == "probe":
+        with patch.object(socket, "socket", Probe):
+            return doctor.probe_port(0, args[0], address="127.0.0.1")
+    if op == "models":
+        with patch.object(urllib.request, "urlopen", open_models):
+            return pl.lmstudio_status("")()["models"]
+    if op == "serve":
+        return serve(args)
+    raise AssertionError(op)
+
+for line in sys.stdin:
+    op, *args = json.loads(line)
+    trace = []
+    if op == "probe":
+        failure = [0, errno.EADDRINUSE, errno.EACCES][args[1]]
+    if op == "control":
+        port = args[0]
+    if op == "models":
+        raw = args[0]
+    try:
+        result = ["ok", run()]
+    except Exception as exc:
+        result = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps([result, trace]), flush=True)

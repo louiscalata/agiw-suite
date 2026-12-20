@@ -3,10 +3,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crate::json::Value;
 use crate::online_code_repair::{count_stuck_readers, WINDOWS_WORKER_IO_LOCK};
+use crate::remote_machines::wall_time;
 use crate::telemetry_live::{bounded_command, system_run, CommandSpec};
 use crate::telemetry_windows_probe::{windows_worker_probe_locked, ProbeObserved, ProbeSignal};
 use crate::telemetry_windows_worker::{
@@ -75,14 +76,6 @@ pub(crate) fn set_windows_worker_tolerance(count: Option<usize>) {
 // telemetry.py: def _windows_worker_reader_blocked()
 pub(crate) fn reader_blocked(count: Option<usize>) -> bool {
     count.is_none_or(|count| count > WINDOWS_TOLERANCE.fetch_min(count, Ordering::SeqCst))
-}
-
-// telemetry.py: def _windows_worker_probe_locked()
-fn wall_time() -> f64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(elapsed) => elapsed.as_secs_f64(),
-        Err(before) => -before.duration().as_secs_f64(),
-    }
 }
 
 // telemetry.py: def _windows_worker(now)

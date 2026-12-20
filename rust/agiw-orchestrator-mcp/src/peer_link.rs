@@ -14,8 +14,10 @@ pub use status::*;
 use crate::eci_fast_check::values::get as field;
 use crate::ip_address::{ip_address, IpAddress};
 use crate::json::{self, Value};
+pub(crate) use crate::remote_machines::wall_time;
 use crate::{json_bytes, mem_guard_common, python_str};
 use std::collections::HashMap;
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -33,6 +35,7 @@ pub const STATUS_MAX_AGE: f64 = 60.0;
 pub const MAX_PEERS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+// peer_link.py: class LooseSecret(PermissionError), peer_link.py: class IdentityDamaged(RuntimeError)
 pub struct Error {
     pub code: &'static str,
     pub message: json::PyStr,
@@ -107,9 +110,20 @@ impl Error {
         if error.raw_os_error().is_none() && path.as_os_str().as_encoded_bytes().contains(&0) {
             return Self::value("embedded null byte");
         }
+        if error.raw_os_error().is_none() {
+            return Self::os_error(crate::http::socket_code(error), error.to_string());
+        }
         let err = mem_guard_common::os_error(error, Some(mem_guard_common::filename(path)), None);
         Self::os_error(err.code(), err.text())
     }
+}
+
+// peer_link.py: def project_status(doc)
+fn required<'a>(doc: &'a Value, key: &'static str) -> Result<&'a Value, Error> {
+    crate::inference_stats::required(doc, key).map_err(|error| match error {
+        crate::inference_stats::StatsError::TypeError(message) => Error::new("TYPEERROR", message),
+        _ => Error::new("KEYERROR", python_str::repr(key)),
+    })
 }
 
 // peer_link.py: def canonical(obj)
@@ -131,9 +145,22 @@ pub fn try_canonical(obj: &Value) -> Result<Vec<u8>, Error> {
     Ok(json::dumps(obj, json::DUMPS_COMPACT_SORTED).into_bytes())
 }
 
-// peer_link.py: def canonical(obj)
-pub fn canonical(obj: &Value) -> Vec<u8> {
-    try_canonical(obj).expect("finite peer document")
+// peer_link.py: def invite(self, peer)
+fn random_bytes<const N: usize>() -> Result<[u8; N], Error> {
+    let mut bytes = [0; N];
+    agiw_posix_sys::entropy::fill(&mut bytes).map_err(|e| {
+        if e.raw_os_error().is_none() {
+            return Error::os_error("OSERROR", e.to_string());
+        }
+        let error = mem_guard_common::os_error(&e, None, None);
+        Error::os_error(error.code(), error.text())
+    })?;
+    Ok(bytes)
+}
+
+// peer_link.py: def new_control_challenge(self, nc, token)
+fn random_hex<const N: usize>() -> Result<String, Error> {
+    Ok(crypto::hex(&random_bytes::<N>()?))
 }
 
 // peer_link.py: def strict_json(raw)
@@ -209,6 +236,17 @@ pub fn lan_source(address: &str, allow_loopback: bool) -> bool {
 }
 
 // peer_link.py: def directed_broadcasts()
+pub(crate) fn resolve_ipv4(host: &str) -> std::io::Result<Vec<Ipv4Addr>> {
+    let mut found = Vec::new();
+    for address in (host, 0u16).to_socket_addrs()? {
+        if let SocketAddr::V4(ip) = address {
+            found.push(*ip.ip());
+        }
+    }
+    Ok(found)
+}
+
+// peer_link.py: def directed_broadcasts()
 pub fn directed_broadcasts(addresses: impl IntoIterator<Item = std::net::Ipv4Addr>) -> Vec<String> {
     let mut targets = vec!["255.255.255.255".into()];
     for ip in addresses {
@@ -222,6 +260,7 @@ pub fn directed_broadcasts(addresses: impl IntoIterator<Item = std::net::Ipv4Add
     targets
 }
 
+// peer_link.py: class NonceCache
 pub struct NonceCache {
     ttl: f64,
     limit: usize,
@@ -293,8 +332,8 @@ pub fn make_hello(
     name: impl Into<json::PyStr>,
     port: i64,
     now: f64,
-) -> Vec<u8> {
-    canonical(&Value::object(vec![
+) -> Result<Vec<u8>, Error> {
+    try_canonical(&Value::object(vec![
         ("p", Value::string(PROTOCOL)),
         ("node", Value::string(node)),
         ("host", Value::string(host)),

@@ -38,7 +38,7 @@ fn both_roles_pair_with_python_and_refuse_invalid_elements() {
             _ => format!("{:06}", rng.below(1_000_000)),
         };
         let invite = soup(&mut rng, 5);
-        let exchange = Spake::new(role, &pin, &a, &b, &invite);
+        let exchange = Spake::new(role, &pin, &a, &b, &invite).expect("exchange");
         cases.push(Value::Array(vec![
             Value::string("exchange"),
             Value::string(role),

@@ -7,7 +7,7 @@ use crate::telemetry_collect::{Collector, Readers};
 use crate::telemetry_live::TelemetryRoots;
 use crate::telemetry_windows_worker_live::WindowsWorker;
 use std::io::{self, BufRead, Write};
-use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -70,13 +70,7 @@ impl Program<'_> {
 // peer_link.py: def directed_broadcasts()
 fn addresses() -> io::Result<Vec<Ipv4Addr>> {
     let host = agiw_posix_sys::peer_socket::hostname()?;
-    Ok((host.as_str(), 0)
-        .to_socket_addrs()?
-        .filter_map(|addr| match addr {
-            SocketAddr::V4(v4) => Some(*v4.ip()),
-            SocketAddr::V6(_) => None,
-        })
-        .collect())
+    crate::peer_link::resolve_ipv4(&host)
 }
 
 // server.py: def main()

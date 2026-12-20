@@ -114,7 +114,9 @@ fn challenge_limit_single_use_and_expiry() {
         ]));
         match index {
             None => {
-                let challenge = link.new_control_challenge(&issued.len().to_string(), "fixture");
+                let challenge = link
+                    .new_control_challenge(&issued.len().to_string(), "fixture")
+                    .expect("challenge");
                 actual.push(Bool(challenge.is_some()));
                 issued.push(challenge);
             }
