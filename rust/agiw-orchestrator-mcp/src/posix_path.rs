@@ -162,6 +162,11 @@ pub fn posix_join(directory: &str, name: &str) -> String {
 
 // CPython 3.13, Lib/posixpath.py: def abspath(path)
 pub fn absolute_path(path: &Path) -> PathResult<PathBuf> {
+    let path = if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    };
     let absolute = std::path::absolute(path).map_err(cwd_error)?;
     let mut normalized = PathBuf::new();
     for part in absolute.components() {

@@ -11,6 +11,9 @@ for line in sys.stdin:
         print(json.dumps([redact.redact(text), redact.show_path(Path(text))]))
         continue
     if isinstance(case, dict):
+        if case["op"] == "explicit":
+            print(json.dumps(redact.show_path(case["input"], case["home"])))
+            continue
         os.environ["HOME"] = case["home"]
         try:
             if case["op"] == "redact":

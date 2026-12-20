@@ -171,6 +171,30 @@ fn path_and_text() {
 
 #[test]
 // agiw/redact.py: def show_path(path, home=None)
+fn empty_path_or_home_matches_python() {
+    let mut oracle = Oracle::new(include_str!("redact.pyfragment"));
+    for (path, home) in [
+        ("", "/Users/x"),
+        ("x", ""),
+        ("", ""),
+        ("", "."),
+        ("a/../x", ""),
+    ] {
+        let expected = oracle.ask(&Value::object(vec![
+            ("op", Value::string("explicit")),
+            ("input", Value::string(path)),
+            ("home", Value::string(home)),
+        ]));
+        assert_eq!(
+            Value::string(show_path(Path::new(path), Some(home)).unwrap()),
+            expected
+        );
+    }
+    oracle.finish();
+}
+
+#[test]
+// agiw/redact.py: def show_path(path, home=None)
 fn show_path_keeps_bytes() {
     use agiw_orchestrator_mcp::python_str::fsdecode;
     use std::ffi::OsStr;
