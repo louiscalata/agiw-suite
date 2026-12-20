@@ -738,12 +738,9 @@ fn read_command(
         && request.ok_codes.contains(&code)
         && std::str::from_utf8(&output).is_ok()
     {
-        guard
-            .child
-            .take()
-            .expect("unreaped child")
-            .wait()
-            .expect("reap exited child");
+        if let Err(error) = guard.child.take().expect("unreaped child").wait() {
+            return CommandOutcome::ReadFailed(error_code(&error));
+        }
     }
     CommandOutcome::Exited {
         code: Some(code),

@@ -934,14 +934,11 @@ pub fn probe_outcome(result: Result<CommandResult>) -> Result<Value> {
 
 // telemetry.py: def _windows_worker_stuck_readers()
 pub fn windows_worker_stuck_readers() -> Option<usize> {
-    let command = vec![
-        "/bin/ps".into(),
-        "-axo".into(),
-        "uid=,state=,command=".into(),
-        "-ww".into(),
-    ];
-    let listing = bounded_command(command, 512 * 1024, 1.0, &[0]).ok()?;
-    count_stuck_readers(&listing, &home(), agiw_posix_sys::getuid())
+    crate::telemetry_windows_worker_live::stuck_readers(
+        &std::env::home_dir()?,
+        agiw_posix_sys::getuid(),
+        current_owner().map(|owner| owner.cancelled.clone()),
+    )
 }
 
 // telemetry.py: def _windows_worker_stuck_readers()
