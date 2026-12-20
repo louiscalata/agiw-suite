@@ -3,7 +3,7 @@ compile_error!("agiw-posix-sys targets Unix (macOS) hosts");
 
 use std::os::unix::process::CommandExt;
 
-mod at;
+pub mod at;
 pub mod entropy;
 pub mod gap_getpass;
 pub mod gap_owner_names;
