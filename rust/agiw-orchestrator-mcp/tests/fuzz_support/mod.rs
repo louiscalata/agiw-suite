@@ -3,9 +3,14 @@ pub struct XorShift64Star {
 }
 
 impl XorShift64Star {
-    // Sebastiano Vigna, An experimental exploration of Marsaglia's xorshift generators, scrambled (2016): xorshift64*
+    // CPython 3.13, Lib/random.py: def seed(self, a=None, version=2)
     pub fn new(seed: u64) -> XorShift64Star {
-        XorShift64Star { state: seed | 1 }
+        let z = (seed ^ (seed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let splitmix64 = z ^ (z >> 31);
+        XorShift64Star {
+            state: splitmix64.max(1),
+        }
     }
 
     // Sebastiano Vigna, An experimental exploration of Marsaglia's xorshift generators, scrambled (2016): uint64_t next(void)
