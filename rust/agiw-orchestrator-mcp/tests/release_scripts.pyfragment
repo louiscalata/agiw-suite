@@ -1,0 +1,150 @@
+import contextlib
+import functools
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+from types import SimpleNamespace
+from unittest.mock import patch
+
+scripts = Path(sys.argv[1]) / "scripts"
+home = Path(sys.argv[2])
+root = home / "repo"
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, scripts / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+sums = load("make_sha256sums")
+wrapper = load("check-wrapper-archive")
+exporter = load("export-build-inputs")
+exporter.ROOT = root
+exporter.subprocess = SimpleNamespace(run=functools.partial(subprocess.run, timeout=15))
+
+def invoke(module, args):
+    sys.argv = [Path(module.__file__).name, *args]
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = module.main() or 0
+        except SystemExit as exc:
+            if isinstance(exc.code, int):
+                code = exc.code
+            else:
+                print(exc.code, file=err)
+                code = 1
+        except Exception as exc:
+            print(f"{type(exc).__name__}: {exc}", file=err)
+            code = 1
+    return [code, out.getvalue(), err.getvalue()]
+
+def make_tar(path, style, prefix, missing, forbidden, body, kind):
+    script = "scripts/appstore-distribution.sh"
+    with tarfile.open(path, "w", format=getattr(tarfile, style + "_FORMAT")) as tar:
+        def add(name, data, entry=tarfile.REGTYPE, link=""):
+            info = tarfile.TarInfo(prefix + name)
+            info.size = len(data)
+            info.type = entry
+            info.linkname = link
+            tar.addfile(info, io.BytesIO(data))
+        add(".", b"", tarfile.DIRTYPE)
+        add("odd \u2603 'name", b"odd")
+        if kind == "hard":
+            add("target", body.encode())
+        for i, name in enumerate(wrapper.REQUIRED):
+            if i in missing:
+                continue
+            if name != script:
+                add(name, b"fixture\n")
+            elif kind == "dir":
+                add(name, b"", tarfile.DIRTYPE)
+            elif kind == "hard":
+                add(name, b"", tarfile.LNKTYPE, prefix + "target")
+            elif kind == "broken":
+                add(name, b"", tarfile.SYMTYPE, "../missing")
+            elif kind == "sym":
+                add(name, b"", tarfile.SYMTYPE, "../target")
+                add("target", body.encode())
+            elif kind == "invalid":
+                add(name, b"\xff")
+            else:
+                add(name, body.encode())
+                if kind == "duplicate":
+                    add(name, b"SKIP")
+        for i in forbidden:
+            add(wrapper.FORBIDDEN[i], b"runtime")
+
+def init_repo():
+    for args in [
+        ["init", "--template=", "--quiet"],
+        ["config", "--local", "commit.gpgSign", "false"],
+        ["config", "--local", "user.name", "fixture"],
+        ["config", "--local", "user.email", "fixture@invalid"],
+        ["add", "--all"],
+        ["commit", "--no-gpg-sign", "-qm", "fixture"],
+    ]:
+        subprocess.run(["git", "-C", str(root), *args], timeout=15, check=True, capture_output=True)
+
+def export(args, swap):
+    get_info = tarfile.TarFile.gettarinfo
+    read = Path.read_bytes
+    def info(tar, name=None, arcname=None, fileobj=None):
+        item = get_info(tar, name, arcname, fileobj)
+        item.mtime = (home / "actual" / arcname).stat().st_mtime
+        return item
+    def read_input(path):
+        data = read(path)
+        if swap and path == root / "web/app.js":
+            path.unlink()
+            path.symlink_to("page.html")
+        return data
+    with patch.object(tarfile, "pwd", SimpleNamespace(getpwuid=lambda uid: ("fixture",))), \
+         patch.object(tarfile, "grp", SimpleNamespace(getgrgid=lambda gid: ("group",))), \
+         patch.object(tarfile.TarFile, "gettarinfo", info), patch.object(Path, "read_bytes", read_input):
+        return invoke(exporter, args)
+
+def run(op, *args):
+    if op == "sums":
+        release = home / "release"
+        copy = home / "reference"
+        if copy.exists():
+            shutil.rmtree(copy)
+        shutil.copytree(release, copy, symlinks=True)
+        return invoke(sums, [str(copy) if arg == str(release) else arg for arg in args])
+    if op == "archive":
+        make_tar(*args)
+        return sorted(wrapper.names_of(Path(args[0])))
+    if op == "check":
+        return invoke(wrapper, args)
+    if op == "text":
+        try:
+            return wrapper.text_of(Path(args[0]), args[1])
+        except SystemExit as exc:
+            return str(exc.code)
+    if op == "environment":
+        os.environ.update(args[0])
+        return None
+    if op == "init":
+        return init_repo()
+    if op == "export":
+        return export(*args)
+    if op == "parse":
+        try:
+            return getattr(exporter, args[0])(Path(args[1]))
+        except SystemExit as exc:
+            return str(exc.code)
+    raise ValueError(op)
+
+for line in sys.stdin:
+    signal.alarm(120)
+    result = run(*json.loads(line))
+    print(json.dumps(result), flush=True)
+    signal.alarm(0)

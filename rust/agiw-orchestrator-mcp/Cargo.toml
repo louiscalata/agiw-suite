@@ -70,6 +70,18 @@ path = "src/eci_tuning_main.rs"
 name = "freeze-build-inputs"
 path = "src/freeze_build_inputs_main.rs"
 
+[[bin]]
+name = "make-sha256sums"
+path = "src/make_sha256sums_main.rs"
+
+[[bin]]
+name = "check-wrapper-archive"
+path = "src/check_wrapper_archive_main.rs"
+
+[[bin]]
+name = "export-build-inputs"
+path = "src/export_build_inputs_main.rs"
+
 [dependencies]
 agiw-posix-sys = { path = "../agiw-posix-sys" }
 
