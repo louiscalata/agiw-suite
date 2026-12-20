@@ -1,0 +1,22 @@
+import json, signal, sys
+from pathlib import Path
+
+signal.alarm(30)
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+telemetry._ROUTER_SCRIPT = Path.home() / "pipeline_router.py"
+telemetry._router_openers = lambda *args: None
+telemetry._process_table = lambda *args: {}
+
+for line in sys.stdin:
+    signal.alarm(30)
+    case = json.loads(line)
+    try:
+        delays = []
+        telemetry.time.sleep = delays.append
+        result = [*telemetry._pipeline(case["now"], case["router"]), delays]
+        answer = {"ok": result}
+    except Exception as exc:
+        answer = {"raised": type(exc).__name__.upper()}
+    print(json.dumps(answer), flush=True)

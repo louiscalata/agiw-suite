@@ -345,7 +345,7 @@ where
 }
 
 // telemetry.py: def _router_listing(directory: Path, suffix: str) -> tuple[list[str], bool, str]
-fn valid_run_id(candidate: &str) -> bool {
+pub(crate) fn valid_run_id(candidate: &str) -> bool {
     let bytes = candidate.as_bytes();
     (1..=80).contains(&bytes.len())
         && bytes[0].is_ascii_alphanumeric()
