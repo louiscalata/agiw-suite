@@ -1,0 +1,259 @@
+import inspect, json, pathlib, subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+class Script(str):
+    def with_name(self, name):
+        return str(pathlib.Path(self).with_name(name))
+
+def fail(name):
+    if name == "TIMEOUTERROR":
+        raise TimeoutError(name)
+    if name == "FILENOTFOUNDERROR":
+        raise FileNotFoundError(name)
+    if name == "PERMISSIONERROR":
+        raise PermissionError(name)
+    if name == "OSERROR":
+        raise OSError(name)
+    if name == "VALUEERROR":
+        raise ValueError(name)
+    if name == "SUBPROCESSERROR":
+        raise subprocess.SubprocessError(name)
+    raise RuntimeError(name)
+
+def expand(pattern):
+    out = []
+    i = 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < len(pattern):
+            nxt = pattern[i + 1]
+            out.append("0" if nxt in "dDwWsS" else nxt)
+            i += 2
+            continue
+        if ch == "[":
+            j = pattern.find("]", i + 1)
+            if j < 0:
+                break
+            body = pattern[i + 1:j]
+            if body.startswith("^"):
+                out.append("Z")
+            elif body.startswith("\\") and len(body) > 1:
+                out.append("0" if body[1] in "dDwW" else body[1])
+            else:
+                out.append(body[0])
+            i = j + 1
+            continue
+        if ch == "{":
+            j = pattern.find("}", i + 1)
+            i = len(pattern) if j < 0 else j + 1
+            continue
+        if ch in "()*+?^$":
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+def stamp_sample():
+    found = None
+    for cand in (expand(telemetry._ROUTER_STAMP.pattern), "2024-01-15T00:00:00Z", "20240115T000000Z", "2024-01-15T00:00:00+00:00", "1705276800", "2024-01-15 00:00:00"):
+        if cand and telemetry._ROUTER_STAMP.fullmatch(cand):
+            found = cand
+            break
+    return found
+
+def note_template():
+    keys = telemetry._ROUTER_NOTE_KEYS
+    note = {key: None for key in keys}
+    note["schemaVersion"] = 1
+    note["kind"] = telemetry._ROUTER_NOTE_KIND
+    note["runId"] = "RUN"
+    note["inputSha256"] = "SHA"
+    note["admission"] = "shared"
+    phases = [item for item in telemetry._ROUTER_NOTE_PHASES if "phase" not in telemetry._ROUTER_NOTE_ENUMS or item in telemetry._ROUTER_NOTE_ENUMS["phase"]]
+    note["phase"] = phases[0] if phases else "running"
+    resources = list(telemetry._ROUTER_NOTE_RESOURCES)
+    if "resource" in note and resources:
+        note["resource"] = resources[0]
+    if "sinceUnix" in note:
+        note["sinceUnix"] = 1.0
+    if "untilUnix" in note:
+        note["untilUnix"] = None
+    if "pid" in note:
+        note["pid"] = 7
+    for key, allowed in telemetry._ROUTER_NOTE_ENUMS.items():
+        if key in note and note[key] not in allowed:
+            picked = None
+            for item in allowed:
+                if item is not None:
+                    picked = item
+                    break
+            note[key] = picked if picked is not None else next(iter(allowed))
+    if "admission" in note and note["admission"] not in ("shared", "exclusive"):
+        note["admission"] = "shared"
+    return note
+
+def fence_template(stamp):
+    if not stamp or "installed" not in telemetry._ROUTER_FENCE_STATES:
+        return None
+    fence = {key: None for key in telemetry._ROUTER_FENCE_KEYS}
+    fence["schemaVersion"] = 1
+    fence["kind"] = telemetry._ROUTER_FENCE_KIND
+    fence["state"] = "installed"
+    fence["generation"] = "ab" * 32
+    fence["stamp"] = stamp
+    fence["sinceUnix"] = 1.0
+    if "ownerLock" in fence:
+        fence["ownerLock"] = None
+    return fence
+
+def policy_template(mode):
+    return {"schemaVersion": 1, "kind": telemetry._ROUTER_POLICY_KIND, "concurrency": mode}
+
+def schema():
+    stamp = stamp_sample()
+    return {
+        "fence": fence_template(stamp),
+        "policyMulti": policy_template("multi"),
+        "policySingle": policy_template("single"),
+        "note": note_template(),
+        "phases": sorted(telemetry._ROUTER_NOTE_PHASES),
+        "barrier": telemetry._ROUTER_BARRIER,
+        "fullReads": int(telemetry._ROUTER_FULL_READS),
+        "attributed": int(telemetry._ROUTER_ATTRIBUTED),
+    }
+
+def owner_sources():
+    out = {}
+    for name in ("_router_owner_process", "_process_table", "_parse_lsof", "_router_work_argv"):
+        try:
+            out[name] = inspect.getsource(getattr(telemetry, name))[:6000]
+        except Exception as exc:
+            out[name] = "unavailable: " + type(exc).__name__
+    return out
+
+def owner_calibration(case):
+    root = pathlib.Path(case["root"])
+    telemetry._router_root = lambda: root
+    telemetry._windows_worker_reader_blocked = lambda: False
+    telemetry._monitor_holds_router_owner = lambda: False
+    telemetry._ACTIVE_PATH = pathlib.Path(case["active"])
+    telemetry._ROUTER_SCRIPT = Script(case["script"])
+    started = float(case["started"])
+    window = float(getattr(telemetry, "_ROUTER_START_WINDOW", 660))
+    owner_path = str(root / "owner.lock")
+    script = case["script"]
+    stamps = []
+    for conv in (time.gmtime, time.localtime):
+        text = time.strftime("%a %b %d %H:%M:%S %Y", conv(started))
+        if text not in stamps:
+            stamps.append(text)
+    listings = [
+        "p41\nf1\tau\nn" + owner_path + "\n",
+        "p41\nf1\nau\nn" + owner_path + "\n",
+        "p41\nf1\nn" + owner_path + "\n",
+        "p41\nf1\taw\nn" + owner_path + "\n",
+        "p41\nf1\nau\nl \nn" + owner_path + "\n",
+    ]
+    commands = []
+    for mode in ("work", "route", "run"):
+        for prefix in ("/usr/bin/python3 -I -B ", "/usr/bin/python3 ", "python3 -I -B ", sys.executable + " -I -B ", "python3 "):
+            commands.append(prefix + script + " " + mode)
+    layouts = (" {pid} {stamp} {cmd}\n", "{pid} {stamp} {cmd}\n", "   {pid} {stamp} {cmd}\n")
+    saved = telemetry._bounded_command
+    try:
+        for stamp in stamps:
+            for listing in listings:
+                for cmd in commands:
+                    for layout in layouts:
+                        ps = layout.format(pid=41, stamp=stamp, cmd=cmd)
+                        calls = []
+                        def command(arguments, _listing=listing, _ps=ps, _calls=calls, **kwargs):
+                            if len(_calls) >= 8:
+                                raise RuntimeError("too many commands")
+                            first = arguments[0] if isinstance(arguments, (list, tuple)) and arguments else arguments
+                            out = _listing if "lsof" in str(first) else _ps
+                            _calls.append(out)
+                            return out
+                        telemetry._bounded_command = command
+                        try:
+                            owner = telemetry._router_owner_process(started)
+                        except Exception:
+                            owner = None
+                        if isinstance(owner, tuple) and len(owner) >= 2 and calls:
+                            try:
+                                delta = started - float(owner[1])
+                            except Exception:
+                                continue
+                            if 0 <= delta <= window:
+                                return {"replies": [{"outcome": "ok", "output": out} for out in calls]}
+    finally:
+        telemetry._bounded_command = saved
+    return {"replies": None, "stamps": stamps, "source": owner_sources()}
+
+def run_observe(case, clear):
+    root = pathlib.Path(case["root"])
+    telemetry._router_root = lambda: root
+    telemetry._windows_worker_reader_blocked = lambda: case["blocked"]
+    telemetry._monitor_holds_router_owner = lambda: case["monitor"]
+    telemetry._ACTIVE_PATH = pathlib.Path(case["active"])
+    telemetry._ROUTER_SCRIPT = Script(case["script"])
+    cache = getattr(telemetry, "_ROUTER_RECORD_CACHE", None)
+    if clear and isinstance(cache, dict):
+        cache.clear()
+    telemetry.time.sleep = lambda *args, **kwargs: None
+    replies = list(case["replies"])
+    saved = telemetry._bounded_command
+    flipped = {"done": False}
+    def command(arguments, **kwargs):
+        if case.get("flipActive") and not flipped["done"]:
+            flipped["done"] = True
+            active = pathlib.Path(case["active"])
+            active.write_bytes(b'{"changed":true}')
+            try:
+                active.chmod(0o600)
+            except OSError:
+                pass
+        if not replies:
+            raise RuntimeError("no scripted reply")
+        item = replies.pop(0)
+        if item["outcome"] != "ok":
+            fail(item["outcome"])
+        return item["output"]
+    telemetry._bounded_command = command
+    try:
+        return telemetry.observe_router(case["now"])
+    finally:
+        telemetry._bounded_command = saved
+
+def run(case):
+    if case.get("kind") == "schema":
+        return schema()
+    if case.get("kind") == "owner-replies":
+        return owner_calibration(case)
+    if case.get("kind") == "probe-lock":
+        bound = case.get("boundIno")
+        if bound is not None:
+            bound = int(bound)
+        return {"probe": telemetry._probe_lock(pathlib.Path(case["path"]), bound_ino=bound)}
+    if case.get("kind") == "cache-twice":
+        first = run_observe(case, True)
+        for path in case.get("delete", []):
+            pathlib.Path(path).unlink()
+        second = run_observe(case, False)
+        cache = getattr(telemetry, "_ROUTER_RECORD_CACHE", None)
+        return {
+            "first": first,
+            "second": second,
+            "cacheLen": len(cache) if isinstance(cache, dict) else None,
+        }
+    return run_observe(case, True)
+
+for line in sys.stdin:
+    case = json.loads(line)
+    try:
+        answer = run(case)
+    except Exception as exc:
+        answer = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps(answer), flush=True)

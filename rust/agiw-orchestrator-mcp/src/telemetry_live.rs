@@ -76,6 +76,23 @@ pub struct RouterRecordCache {
     entries: HashMap<String, (FileIdentity, Value)>,
 }
 
+impl RouterRecordCache {
+    // telemetry.py: def _router_observation(now: float) -> dict[str, Any]
+    pub fn retain_keys(&mut self, cached: &std::collections::HashSet<String>) {
+        self.entries.retain(|key, _| cached.contains(key));
+    }
+
+    // telemetry.py: def _router_observation(now: float) -> dict[str, Any]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    // telemetry.py: def _router_observation(now: float) -> dict[str, Any]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProcessInfo {
     pub started: f64,
@@ -328,7 +345,7 @@ where
 }
 
 // telemetry.py: def _router_listing(directory: Path, suffix: str) -> tuple[list[str], bool, str]
-fn valid_run_id(candidate: &str) -> bool {
+pub(crate) fn valid_run_id(candidate: &str) -> bool {
     let bytes = candidate.as_bytes();
     (1..=80).contains(&bytes.len())
         && bytes[0].is_ascii_alphanumeric()

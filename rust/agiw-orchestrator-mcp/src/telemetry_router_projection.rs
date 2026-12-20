@@ -61,7 +61,7 @@ impl From<StatsError> for ProjectionError {
 type Outcome<T> = Result<T, ProjectionError>;
 
 // telemetry_router_projection.py: def _record_host(record)
-fn hashable(value: &Value) -> Outcome<()> {
+pub(crate) fn hashable(value: &Value) -> Outcome<()> {
     if matches!(value, Array(_) | Object(_)) {
         return Err(
             StatsError::TypeError(format!("unhashable type: '{}'", type_name(value))).into(),
@@ -388,6 +388,12 @@ pub fn pipeline_marker(
     now: f64,
 ) -> Outcome<()> {
     pipeline.set("pendingMarkerObserved", Bool(true));
+    if owner(marker, now).is_some_and(|(_, started)| now - started == f64::INFINITY) {
+        return Err(ProjectionError {
+            code: "OVERFLOWERROR",
+            message: "cannot convert float infinity to integer".into(),
+        });
+    }
     let Object(facts) = pending_marker_facts(marker, now) else {
         unreachable!()
     };
