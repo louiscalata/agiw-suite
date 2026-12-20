@@ -1266,6 +1266,7 @@ pub enum PrivateFile<'a> {
     #[default]
     Missing,
     Unreadable,
+    UnicodeDecodeError(&'a str),
     NoFollowRefused,
     Present {
         regular: bool,
@@ -1300,8 +1301,13 @@ impl<'a> PrivateFile<'a> {
         if file.read_to_end(&mut bytes).is_err() {
             return Self::Unreadable;
         }
-        let contents =
-            utf8_decode(&bytes).unwrap_or_else(|message| panic!("UNICODEDECODEERROR: {message}"));
+        let contents = match utf8_decode(&bytes) {
+            Ok(contents) => contents,
+            Err(message) => {
+                *storage = message;
+                return Self::UnicodeDecodeError(storage);
+            }
+        };
         *storage = universal_newlines(&contents);
         present(storage)
     }
@@ -1328,6 +1334,9 @@ pub fn read_private_key_file(file: PrivateFile<'_>, windows: bool) -> Outcome<&s
     let refuse = |reason| Err(Refused::new("KEY_FILE_REFUSED", EXIT_USAGE).reason(reason));
     match file {
         PrivateFile::Missing => Ok(""),
+        PrivateFile::UnicodeDecodeError(message) => {
+            Err(Refused::input("UNICODEDECODEERROR", message))
+        }
         PrivateFile::Unreadable | PrivateFile::NoFollowRefused => {
             refuse("the free-pool key file cannot be read")
         }

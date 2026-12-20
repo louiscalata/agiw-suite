@@ -9,6 +9,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use Value::{Array, Bool, Float, Integer, Null, Object, String as Text};
 
+mod interrupt;
 mod scoring;
 mod transport;
 pub use scoring::*;
@@ -467,6 +468,9 @@ impl<'a> OpenAIAdapter<'a> {
         for attempts in 1..=2 {
             let start = self.transport.monotonic();
             let result = match self.request("POST", &path, Some(&payload), false, false) {
+                _ if agiw_posix_sys::interrupted() => {
+                    return Err(AdapterError::new("KeyboardInterrupt", ""))
+                }
                 Ok(reply) => {
                     let elapsed = self.transport.monotonic() - start;
                     let seconds = if elapsed > 0.0 {
@@ -652,7 +656,7 @@ pub fn output_lock(output: &Path) -> AdapterResult<File> {
 // eci_fast_check_adapter.py: def run(base_url, model_id, sample_files, output_dir, **options)
 fn load(path: &Path) -> AdapterResult<Value> {
     let path = pure_path(path);
-    let data = eci_tuning::read_text(&path, true)?;
+    let data = interrupt::read_text(&path)?;
     let value = eci_tuning::parse_json(&data, true)?;
     fast::json_value(&value)?;
     Ok(value)
@@ -1001,6 +1005,9 @@ pub fn run_with(
     if let Some(error) = interrupted {
         return Err(error);
     }
+    if agiw_posix_sys::interrupted() {
+        return Err(AdapterError::new("KeyboardInterrupt", ""));
+    }
     let record = record?;
     atomic_json(&output.join("result.json"), &record)?;
     Ok(record)
@@ -1113,7 +1120,7 @@ pub fn main_with(
     let record =
         match execute() {
             Ok(record) => record,
-            Err(e) if e.class == "KeyboardInterrupt" => return (
+            Err(e) if e.class == "KeyboardInterrupt" || agiw_posix_sys::interrupted() => return (
                 130,
                 json::PyStr::new(),
                 "Interrupted; durable checkpoint retained. Repeat the same command to resume.\n"
