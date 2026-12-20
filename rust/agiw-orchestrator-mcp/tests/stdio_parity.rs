@@ -742,6 +742,49 @@ fn check_lazy_commands(location: outside_checkout::Location) {
 
 #[test]
 // agiw/orchestrator_mcp.py: def main(argv=None)
+fn unresolved_user_paths_match_python() {
+    python_version::require_python();
+    let home = &FixtureDir::new("agiw-expanduser-").0;
+    let input = home.join("input");
+    std::fs::write(
+        &input,
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
+    )
+    .unwrap();
+    let missing = "~nosuchuser_zz/x";
+    let cases: &[(&[&str], i32)] = &[
+        (&["--stdio", "--no-auth", "--root", missing], 1),
+        (&["--token-file", missing], 1),
+        (&["--stdio", "--token-file", missing], 1),
+        (&["--stdio", "--root", "./~nosuchuser_zz/x"], 1),
+        (&["--root", missing, "--token-file", "absent"], 2),
+        (&["--stdio", "--root", "~/x", "--token-file", "absent"], 0),
+    ];
+    for &(args, expected) in cases {
+        let [python, rust] = [python_server(), rust_server()].map(|mut server| {
+            let output = server
+                .args(args)
+                .env_clear()
+                .env("HOME", home)
+                .current_dir(home)
+                .stdin(std::fs::File::open(&input).unwrap())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            (
+                output.status.code(),
+                output.stdout,
+                stderr.lines().last().map(str::to_owned),
+            )
+        });
+        assert_eq!(python.0, Some(expected), "{args:?}");
+        assert_eq!(python.1.is_empty(), expected != 0, "{args:?}");
+        assert_eq!(python, rust, "{args:?}");
+    }
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def main(argv=None)
 fn byte_home_and_argv_match_python() {
     python_version::require_python();
     let root = scratch("bytes");

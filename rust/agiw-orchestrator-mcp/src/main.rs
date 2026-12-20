@@ -7,6 +7,7 @@ use agiw_orchestrator_mcp::python_str::{
     fsdecode, fsencode, strip, universal_newlines, utf8_decode,
 };
 use agiw_orchestrator_mcp::stdio::run_stdio;
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -53,9 +54,16 @@ fn read_token(path: &Path) -> Result<String, String> {
 
 // agiw-suite, agiw/orchestrator_mcp.py: def main(argv: list[str] | None = None) -> int
 fn main() -> ExitCode {
-    let home = std::env::var_os("HOME")
-        .or_else(|| agiw_posix_sys::passwd_home(None))
-        .expect("Path.home");
+    let unknown_home = || {
+        let _ = writeln!(
+            std::io::stderr(),
+            "RuntimeError: Could not determine home directory."
+        );
+        ExitCode::FAILURE
+    };
+    let Some(home) = std::env::var_os("HOME").or_else(|| agiw_posix_sys::passwd_home(None)) else {
+        return unknown_home();
+    };
     let home = fsdecode(&home);
     let argv: Vec<_> = std::env::args_os()
         .skip(1)
@@ -86,15 +94,22 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let path = |name: &str| {
-        let value = arguments[name].as_pystr().expect("path");
-        let expanded =
-            posix_path::try_expanduser_text(value, Some(&home)).expect("Path.expanduser");
-        PathBuf::from(fsencode(&posix_path::pure_text(&expanded)).expect("filesystem argument"))
+        let value = posix_path::pure_text(arguments[name].as_pystr()?);
+        let expanded = posix_path::try_expanduser_text(&value, Some(&home)).ok()?;
+        if expanded.starts_with("~") {
+            return None;
+        }
+        fsencode(&posix_path::pure_text(&expanded))
+            .ok()
+            .map(PathBuf::from)
     };
     let token = if stdio {
         None
     } else {
-        match read_token(&path("token_file")) {
+        let Some(token_file) = path("token_file") else {
+            return unknown_home();
+        };
+        match read_token(&token_file) {
             Ok(token) => Some(token),
             Err(message) => {
                 eprintln!("{message}");
@@ -102,8 +117,14 @@ fn main() -> ExitCode {
             }
         }
     };
+    let Some(root) = path("root") else {
+        return unknown_home();
+    };
+    if path("token_file").is_none() {
+        return unknown_home();
+    }
     let config = Config {
-        root: path("root"),
+        root,
         free_pool_call: arguments["free_pool_call"].as_pystr().cloned(),
         fleet_configs: arguments["fleet_config"]
             .as_strings()
