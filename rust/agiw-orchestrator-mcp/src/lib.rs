@@ -50,6 +50,7 @@ pub mod http;
 pub mod http_client;
 pub mod inference_collect;
 pub mod inference_stats;
+pub mod inflate;
 pub mod invariant_dimensions;
 pub mod invariant_pipeline;
 pub mod invariant_two_sided;

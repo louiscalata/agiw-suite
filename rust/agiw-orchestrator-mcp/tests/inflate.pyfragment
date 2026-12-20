@@ -1,0 +1,124 @@
+import gzip
+import json
+import signal
+import struct
+import sys
+import zlib
+
+
+def compress(plain, case, wbits):
+    encoder = zlib.compressobj(case["level"], zlib.DEFLATED, wbits,
+                               case["mem"], getattr(zlib, case["strategy"]))
+    return encoder.compress(plain) + encoder.flush()
+
+
+def member(plain, raw, flags):
+    header = struct.pack("<BBBBIBB", 31, 139, 8, flags, 0, 0, 255)
+    if flags & 4:
+        header += b"\x05\x00\x01\x02\x00\xff\x03"
+    if flags & 8:
+        header += b"\xfficon.png\x00"
+    if flags & 16:
+        header += b"sample\x00"
+    if flags & 2:
+        header += struct.pack("<H", zlib.crc32(header) & 0xffff)
+    return header + raw + struct.pack("<II", zlib.crc32(plain), len(plain))
+
+
+def build(case):
+    plain = bytes.fromhex(case["plain"])
+    wbits = case["wbits"]
+    if case["kind"] == "zlib":
+        return compress(plain, case, wbits)
+    if case["pair"]:
+        first, last = plain[:len(plain) // 2], plain[len(plain) // 2:]
+        return (member(first, compress(first, case, -wbits), case["flags"])
+                + b"\0\0\0" + gzip.compress(last, compresslevel=case["level"], mtime=0)
+                + b"\0\0")
+    return member(plain, compress(plain, case, -wbits), case["flags"])
+
+
+def answer(kind, data):
+    try:
+        result = gzip.decompress(data) if kind == "gzip" else zlib.decompress(data)
+    except (gzip.BadGzipFile, EOFError, zlib.error):
+        return None
+    return result.hex()
+
+
+def packed(bits):
+    return int(bits[::-1], 2).to_bytes((len(bits) + 7) // 8, "little")
+
+
+def little(n, width):
+    return format(n, f"0{width}b")[::-1]
+
+
+def dynamic(a, b, end, match, distances, payload):
+    lengths = [0] * 258
+    lengths[65:67] = [a, b]
+    lengths[256:] = [end, match]
+    header = "101" + little(1, 5) + little(len(distances) - 1, 5) + little(14, 4)
+    order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1]
+    codes = "".join(little(2 if i < 4 else 0, 3) for i in order)
+    return packed(header + codes + "".join(f"{n:02b}" for n in lengths + distances) + payload)
+
+
+def wrapped(raw, plain=b"", cmf=0x78, flags=0):
+    flags += (-(cmf * 256 + flags)) % 31
+    return bytes([cmf, flags]) + raw + struct.pack(">I", zlib.adler32(plain))
+
+
+def fixtures():
+    end = "0000000"
+    match = "0000001"
+    fixed = "110"
+    literal = "01110001"
+    before_start = packed(fixed + match + "00000" + end)
+    previous = gzip.compress(b"A", mtime=0)
+    yield "member history", "gzip", previous + member(b"AAA", before_start, 0)
+    yield "before start", "zlib", wrapped(before_start, b"AAA")
+    for symbol in (286, 287):
+        yield f"literal {symbol}", "zlib", wrapped(packed(fixed + f"{symbol - 88:08b}" + end))
+    for symbol in (30, 31):
+        raw = packed(fixed + literal + match + f"{symbol:05b}" + end)
+        yield f"distance {symbol}", "zlib", wrapped(raw, b"AAAA")
+    for size, distance in [(257, "10000" + "0" * 7), (32768, "11101" + "1" * 13)]:
+        stored = struct.pack("<BHH", 0, size, size ^ 65535) + b"A" * size
+        raw = stored + packed(fixed + match + distance + end)
+        for cmf in (8, 0x78):
+            yield f"window {cmf} distance {size}", "zlib", wrapped(raw, b"A" * (size + 3), cmf)
+    empty = packed(fixed + end)
+    yield "window too large", "zlib", wrapped(empty, cmf=0x88)
+    yield "bad method", "zlib", wrapped(empty, cmf=0x77)
+    yield "dictionary", "zlib", wrapped(bytes(4) + empty, flags=32)
+    yield "stored complement", "zlib", wrapped(b"\x01\x01\x00\xff\xffA", b"A")
+    yield "reserved block", "zlib", wrapped(b"\x07")
+    for name, raw, plain in [
+        ("end only", dynamic(0, 0, 1, 0, [0], "0"), b""),
+        ("empty distances", dynamic(1, 0, 1, 0, [0], "01"), b"A"),
+        ("single distance", dynamic(1, 0, 2, 2, [1], "011010"), b"AAAA"),
+        ("unused distance bit", dynamic(1, 0, 2, 2, [1], "011110"), b"AAAA"),
+        ("missing distance", dynamic(1, 0, 2, 2, [0], "011010"), b"AAAA"),
+        ("incomplete distances", dynamic(1, 0, 1, 0, [2], "01"), b"A"),
+        ("excess distances", dynamic(1, 0, 1, 0, [1, 1, 1], "01"), b"A"),
+        ("incomplete literals", dynamic(2, 0, 2, 0, [1], "0001"), b"A"),
+        ("excess literals", dynamic(1, 1, 1, 0, [1], "01"), b"A"),
+        ("missing end", dynamic(1, 1, 0, 0, [1], "01"), b"A"),
+    ]:
+        yield name, "zlib", wrapped(raw, plain)
+
+
+signal.alarm(60)
+for line in sys.stdin:
+    signal.alarm(60)
+    case = json.loads(line)
+    if "fixtures" in case:
+        reply = [{"name": name, "kind": kind, "data": data.hex(), "out": answer(kind, data)}
+                 for name, kind, data in fixtures()]
+    elif "plain" in case:
+        data = build(case)
+        reply = {"data": data.hex(), "out": answer(case["kind"], data)}
+    else:
+        reply = answer(case["kind"], bytes.fromhex(case["data"]))
+    print(json.dumps(reply), flush=True)
