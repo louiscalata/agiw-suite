@@ -495,7 +495,6 @@ impl LevelFile {
 
     // mem_guard_probes.py: def write(self, state)
     pub fn write(&self, state: &Value) -> Result<bool, crate::mem_guard_common::Error> {
-        use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let pid = i128::from(std::process::id());
         let Some(record) = level_record(state, (self.clock)(), pid) else {
@@ -526,7 +525,7 @@ impl LevelFile {
             return Ok(false);
         };
         let written = crate::mem_guard_common::dumps(&record)
-            .is_ok_and(|bytes| file.write_all(&bytes).is_ok());
+            .is_ok_and(|bytes| crate::mem_guard_common::write_all(&mut file, &bytes).is_ok());
         drop(file);
         let replaced = written && std::fs::rename(&tmp, &self.path).is_ok();
         let cleaned = match std::fs::remove_file(&tmp) {
@@ -635,6 +634,7 @@ struct Cache {
 }
 
 #[derive(Clone, Default)]
+// mem_guard_probes.py: class Probes
 pub struct Probes {
     options: Arc<ProbeOptions>,
     cache: Arc<Mutex<Cache>>,

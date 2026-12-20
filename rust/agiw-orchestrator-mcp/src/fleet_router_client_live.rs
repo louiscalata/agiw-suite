@@ -390,7 +390,7 @@ impl Transport for LiveTransport<'_> {
     }
 }
 
-// agiw/fleet_router_client.py: def main(argv=None)
+// agiw/fleet_router_client.py: def main(argv=None), FleetRouterClient: def __init__(self, workers, opener=None, now_fn=None, *, judge=None, jev_preanalysis="required")
 pub fn main<N: std::fmt::Display>(
     argv: &[String],
     columns: Option<&str>,

@@ -753,7 +753,7 @@ impl Registry {
         }
     }
 
-    // mem_guard.py: def identities(self, pids)
+    // mem_guard.py: def identities(self, pids), def default_procs()
     pub fn identities(
         &self,
         pids: impl IntoIterator<Item = i128>,
@@ -786,7 +786,7 @@ impl Registry {
     }
 
     #[cfg(target_os = "macos")]
-    // mem_guard.py: def _identities_libproc(self, wanted)
+    // mem_guard.py: def _identities_libproc(self, wanted), mem_guard_probes.py: def path(self, pid)
     fn identities_libproc(&self, wanted: &[i128]) -> Option<BTreeMap<i128, Value>> {
         use agiw_posix_sys::libproc;
         let mut found = BTreeMap::new();
@@ -859,7 +859,7 @@ impl Registry {
         rows.contains_key(&self.pid).then_some(rows)
     }
 
-    // mem_guard.py: def tree(self)
+    // mem_guard.py: def tree(self), def default_procs()
     pub fn tree(&self) -> Option<Tree> {
         if let Some(processes) = &self.processes {
             return (processes.tree)();

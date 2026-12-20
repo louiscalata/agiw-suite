@@ -1,0 +1,94 @@
+import io
+import json
+import signal
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+signal.alarm(60)
+sys.path.insert(0, sys.argv[1])
+import agiw_status as status
+import mem_guard as guard
+from agiw import fleet_repo_patch as repo, fleet_router_client as router, free_pool_call
+
+home = Path(sys.argv[2])
+router.pilot.ROUTER_CONFIG = home / "preview-pilot" / "fleet-workers.json"
+
+def diagnostics(last, text, diff, maximum, size):
+    try:
+        repo._parse_diff_limits(diff, maximum, size)
+        refusal = None
+    except repo._DiffRefused as exc:
+        refusal = [str(exc), exc.diff_bytes, exc.changed_lines, exc.excerpt]
+    return [repo._last_patch(SimpleNamespace(last=last)), repo._clean_edit_text(text), refusal]
+
+def choice(select, value):
+    try:
+        return select("lane", value)
+    except router.Refused as exc:
+        return [type(exc).__name__.upper(), str(exc)]
+
+def writes(data, step, limit, fail):
+    saved = bytearray()
+    def write(fd, buf):
+        assert fd == -1
+        count = min(step, len(buf), limit - len(saved))
+        if not count and fail:
+            raise OSError(5, "I/O failure")
+        saved.extend(buf[:count])
+        return count
+    with patch.object(guard.os, "write", write):
+        try:
+            guard._write_all(-1, bytes(data))
+            error = None
+        except OSError as exc:
+            error = [exc.errno, exc.strerror if exc.errno == 28 else None]
+    return [list(saved), error]
+
+def journal(index, maximum, now, event):
+    if index is None:
+        return guard.Journal("", clock=lambda: now, max_bytes=maximum).write(event)
+    path = home / "python" / str(index) / "events.jsonl"
+    log = guard.Journal(path, clock=lambda: now, max_bytes=maximum)
+    results = [log.write({"first": True}), log.write(event)]
+    rotated = path.with_suffix(".jsonl.1")
+    return [results, path.read_text(), rotated.read_text() if rotated.exists() else None]
+
+def probes(pressure, percent):
+    def sysctl(name, size):
+        assert size == 8
+        value = {"kern.memorystatus_vm_pressure_level": pressure, "kern.memorystatus_level": percent}[name]
+        return value.to_bytes(4, sys.byteorder, signed=True)
+    probe = guard.Probes(sysctl=sysctl, runner=lambda *a, **kw: None)
+    return [probe.pressure(), probe.available_percent()]
+
+def snapshot(data):
+    raw = io.BytesIO(data.encode())
+    sock = SimpleNamespace(
+        setsockopt=lambda *args: None, settimeout=lambda value: None,
+        sendall=lambda request: None, close=lambda: None,
+        makefile=lambda mode, buffering: raw,
+    )
+    with patch.object(status.http.client.socket, "create_connection", return_value=sock):
+        try:
+            result = status._snapshot(0, 5.0)
+        except status.StatusUnavailable as exc:
+            result = str(exc)
+    return [result, raw.closed]
+
+operations = {
+    "patch": diagnostics,
+    "choices": lambda fmt, mode: [choice(router._response_format, fmt), choice(router._request_mode, mode)],
+    "log": free_pool_call._is_log_line,
+    "write": writes,
+    "journal": journal,
+    "probes": probes,
+    "snapshot": snapshot,
+}
+
+for line in sys.stdin:
+    signal.alarm(60)
+    op, *args = json.loads(line)
+    sys.stdout.write(json.dumps(operations[op](*args), allow_nan=False) + "\n")
+    sys.stdout.flush()

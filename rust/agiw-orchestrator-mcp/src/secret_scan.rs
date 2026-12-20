@@ -304,7 +304,7 @@ pub fn log_line_match(line: &(impl json::text::Text + ?Sized)) -> bool {
 
 const LOG_KEYS: [&str; 5] = ["level", "severity", "ts", "timestamp", "time"];
 
-// agiw-suite, agiw/free_pool_lane.py: def _is_log_line(line)
+// agiw/free_pool_lane.py: def _is_log_line(line), agiw/free_pool_call.py: def _is_log_line(line)
 pub fn is_log_line(line: impl Into<PyStr>) -> bool {
     let line = line.into();
     if log_line_match(&line) {

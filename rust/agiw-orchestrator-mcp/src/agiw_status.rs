@@ -278,7 +278,7 @@ fn response(reader: &mut impl BufRead, deadline: Instant) -> Outcome<Value> {
     parse_json(&raw)
 }
 
-// agiw_status.py: def _snapshot(port, timeout)
+// agiw_status.py: def _snapshot(port, timeout), _DeadlineSocket: def makefile(self, mode), _DeadlineReader: def __init__(self, raw, sock, deadline), def close(self)
 pub fn snapshot_with<S: Socket>(
     port: u16,
     timeout: f64,
