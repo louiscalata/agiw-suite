@@ -84,6 +84,7 @@ pub mod remote_machines;
 pub mod secret_scan;
 pub mod server;
 pub mod service;
+pub mod service_live;
 pub mod sha256;
 pub mod speculative_config;
 pub mod speculative_launch;
