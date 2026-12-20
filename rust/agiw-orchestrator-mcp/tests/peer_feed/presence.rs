@@ -208,7 +208,7 @@ fn inventory_fixtures() {
     let Array(rows) = get(&root, "cases") else {
         panic!("missing fixtures")
     };
-    let inputs: Vec<_> = rows
+    let mut inputs: Vec<_> = rows
         .iter()
         .filter(|case| !case.contains_key("fault"))
         .map(|case| {
@@ -220,6 +220,18 @@ fn inventory_fixtures() {
             )
         })
         .collect();
+    for sampled in [-1e20, 1e20] {
+        inputs.push(Value::object(vec![
+            ("host", Value::string("mac")),
+            (
+                "snapshot",
+                Value::object(vec![
+                    ("sampledAt", Float(sampled)),
+                    ("activityKnown", Bool(true)),
+                ]),
+            ),
+        ]));
+    }
     check("mac_presence", &inputs, |v| {
         mac_presence_values(
             get(v, "snapshot"),

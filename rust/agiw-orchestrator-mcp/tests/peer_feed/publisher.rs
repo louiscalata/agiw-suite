@@ -137,34 +137,40 @@ fn lifecycle(root: &Path, enabled: bool, interval: f64) -> Value {
         ("models", Array(vec![])),
     ]);
     let fail = || Err(FeedError::new("RuntimeError", "fixture"));
-    trace.push(Bool(publisher.offer(|| Ok(None))));
+    trace.push(Bool(publisher.offer(|| Ok(None)).expect("offer")));
     trace.push(Array(publisher.sources()));
     if enabled {
         *clock.lock().unwrap() = interval;
-        trace.push(Bool(publisher.offer(fail)));
+        trace.push(Bool(publisher.offer(fail).expect("offer")));
         trace.push(Array(publisher.sources()));
         *clock.lock().unwrap() = 3.0 * interval;
-        trace.push(Bool(publisher.offer(|| Ok(Some(snapshot.clone())))));
+        trace.push(Bool(
+            publisher
+                .offer(|| Ok(Some(snapshot.clone())))
+                .expect("offer"),
+        ));
         trace.push(Bool(publisher.wait_idle(10.0)));
-        trace.push(Bool(publisher.offer(fail)));
+        trace.push(Bool(publisher.offer(fail).expect("offer")));
         *clock.lock().unwrap() += interval / 2.0;
         trace.push(Array(publisher.sources()));
         trace.push(Value::string(
             fs::read_to_string(root.join("llm-lab/status/agiw-peers/example.json")).unwrap(),
         ));
         *clock.lock().unwrap() = 5.0 * interval;
-        trace.push(Bool(publisher.offer(|| {
-            Ok(Some(Value::object(vec![("sampledAt", Float(1000.0))])))
-        })));
+        trace.push(Bool(
+            publisher
+                .offer(|| Ok(Some(Value::object(vec![("sampledAt", Float(1000.0))]))))
+                .expect("offer"),
+        ));
         trace.push(Bool(publisher.wait_idle(10.0)));
         trace.push(Array(publisher.sources()));
         *clock.lock().unwrap() = 7.0 * interval;
         snapshot.set("wait", Bool(true));
-        trace.push(Bool(publisher.offer(|| Ok(Some(snapshot)))));
+        trace.push(Bool(publisher.offer(|| Ok(Some(snapshot))).expect("offer")));
         entered.recv_timeout(Duration::from_secs(10)).unwrap();
         *clock.lock().unwrap() += interval + 6.5;
         trace.push(Bool(publisher.wait_idle(0.0)));
-        trace.push(Bool(publisher.offer(fail)));
+        trace.push(Bool(publisher.offer(fail).expect("offer")));
         trace.push(Array(publisher.sources()));
         release.send(()).unwrap();
         trace.push(Bool(publisher.wait_idle(10.0)));
@@ -172,7 +178,7 @@ fn lifecycle(root: &Path, enabled: bool, interval: f64) -> Value {
     }
     publisher.close();
     *clock.lock().unwrap() += interval;
-    trace.push(Bool(publisher.offer(fail)));
+    trace.push(Bool(publisher.offer(fail).expect("offer")));
     Array(trace)
 }
 

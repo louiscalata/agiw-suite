@@ -1,0 +1,285 @@
+# agiw/fleet_router_client.py: class FleetRouterClient
+import copy, inspect, io, json, os, sys
+from pathlib import Path
+from urllib.error import HTTPError
+
+sys.path.insert(0, sys.argv[1])
+from agiw.fleet_router_client import FleetRouterClient, Refused
+from agiw import fleet_jev
+
+CANDIDATES = [
+    "jev-1",
+    "jev",
+    "jev-1.0",
+    "jev-mini",
+    "jev-1-mini",
+    "typesafe-jev",
+    "typesafe/jev",
+    "typesafe/jev-1",
+    "jev:latest",
+    "model-a",
+]
+
+HITS = {"1": False, "2": False, "3": False, "4": False, "5": False, "6": False}
+
+def inspect_modules():
+    info = {"model": "", "model_id": "", "source": "", "constants": ""}
+    try:
+        pattern = fleet_jev.MODEL_ID
+        info["model_id"] = str(getattr(pattern, "pattern", ""))[:200]
+        named = [v for k, v in vars(fleet_jev).items() if isinstance(v, str) and "MODEL" in k.upper()]
+        others = [v for k, v in vars(fleet_jev).items() if isinstance(v, str) and not k.startswith("__")]
+        for name in named + CANDIDATES + others:
+            if pattern.fullmatch(name):
+                info["model"] = name
+                break
+    except Exception as exc:
+        info["model_id"] = "error:" + type(exc).__name__
+    try:
+        from agiw import windows_worker_receipt_check as receipts
+        info["source"] = inspect.getsource(receipts.validate_job_receipt)[:3200]
+        rows = []
+        for key, value in vars(receipts).items():
+            if key.startswith("__") or key != key.upper() or callable(value) or inspect.ismodule(value):
+                continue
+            rows.append((key + "=" + repr(value))[:220])
+        info["constants"] = "\n".join(rows)[:1000]
+    except Exception as exc:
+        info["source"] = info["source"] or "error:" + type(exc).__name__
+    return info
+
+def prepare(root, tasks=None):
+    root = Path(root)
+    # agiw/fleet_jev.py: TASKS = Path(__file__).resolve().parent.parent / "preview-pilot" / "program-tasks.json"
+    fleet_jev.TASKS = Path(tasks) if tasks else root / "preview-pilot" / "program-tasks.json"
+    os.chdir(root)
+
+def subst(node, route, worker, job, program):
+    if isinstance(node, str):
+        if node == "$ROUTE":
+            return copy.deepcopy(route)
+        if node == "$WORKER":
+            return worker
+        if node == "$JOB":
+            return job
+        if node == "$PROGRAM":
+            return program
+        return node
+    if isinstance(node, list):
+        return [subst(item, route, worker, job, program) for item in node]
+    if isinstance(node, dict):
+        return {key: subst(value, route, worker, job, program) for key, value in node.items()}
+    return node
+
+def float_one(node):
+    if isinstance(node, bool):
+        return node
+    if isinstance(node, int) and node == 1:
+        return 1.0
+    if isinstance(node, list):
+        return [float_one(item) for item in node]
+    if isinstance(node, dict):
+        return {key: float_one(value) for key, value in node.items()}
+    return node
+
+def mutate(receipt, kind):
+    if not isinstance(receipt, dict):
+        return receipt
+    receipt = copy.deepcopy(receipt)
+    if kind == "wrong-worker":
+        receipt["worker_id"] = "not-the-worker"
+    elif kind == "wrong-model":
+        receipt["model"] = "other-model"
+    elif kind == "wrong-job":
+        receipt["job_id"] = "other-job"
+    elif kind == "stored-false":
+        receipt["reportStored"] = False
+    elif kind == "stored-missing":
+        receipt.pop("reportStored", None)
+    elif kind == "route-reason" and isinstance(receipt.get("route"), dict):
+        receipt["route"]["reason"] = "mutated-reason"
+    elif kind == "route-strict" and isinstance(receipt.get("route"), dict):
+        receipt["route"]["reason"] = "strict-local"
+    elif kind == "route-float" and "route" in receipt:
+        receipt["route"] = float_one(receipt["route"])
+    elif kind == "drop-outcome":
+        receipt.pop("outcome", None)
+    return receipt
+
+def dump_evidence(evidence):
+    dumped = {}
+    for name in sorted(evidence):
+        ev = evidence[name]
+        dumped[name] = {
+            "authenticated": bool(ev.authenticated),
+            "busy": bool(ev.busy),
+            "lease_available": bool(ev.lease_available),
+            "local_model_ready": bool(ev.local_model_ready),
+            "observed_at": ev.observed_at,
+        }
+    return dumped
+
+def present_names(case, answer):
+    result = answer.get("result") if isinstance(answer, dict) else None
+    if not isinstance(result, dict):
+        return set()
+    if case.get("op") == "probe":
+        workers = result.get("workers")
+        return set(workers) if isinstance(workers, dict) else set()
+    worker = result.get("worker")
+    return {worker} if isinstance(worker, str) else set()
+
+def mark(case, answer):
+    # agiw/fleet_router_client.py: def probe(self)
+    script = case.get("script") if isinstance(case.get("script"), dict) else {}
+    names = present_names(case, answer)
+    result = answer.get("result") if isinstance(answer, dict) else None
+    evidence = {}
+    if isinstance(result, dict) and isinstance(result.get("workers"), dict):
+        evidence = result["workers"]
+    blocked = isinstance(result, dict) and result.get("outcome") == "BLOCKED"
+    multi = isinstance(script, dict) and len(script) >= 2
+    calls = answer.get("calls") if isinstance(answer, dict) else None
+    for name, methods in script.items():
+        if not isinstance(methods, dict):
+            continue
+        get = methods.get("GET")
+        if isinstance(get, dict) and "raise" not in get:
+            status = get.get("status")
+            body = get.get("body")
+            if status not in (200, 500) and name not in names and multi:
+                HITS["1"] = True
+            if status == 200 and not isinstance(body, dict) and name not in names and multi:
+                HITS["2"] = True
+            if status == 200 and isinstance(body, dict):
+                if "busy" not in body or not isinstance(body.get("busy"), bool):
+                    if name not in names and multi:
+                        HITS["3"] = True
+                model = body.get("model_ready", None)
+                if model is not True:
+                    ev = evidence.get(name)
+                    if isinstance(ev, dict) and ev.get("local_model_ready") is False:
+                        HITS["4"] = True
+                    elif multi and name not in names and case.get("op") != "probe":
+                        HITS["4"] = True
+                    elif case.get("op") != "probe" and blocked and not multi:
+                        HITS["4"] = True
+                if body.get("busy") is True:
+                    ev = evidence.get(name)
+                    if isinstance(ev, dict) and ev.get("lease_available") is False and ev.get("busy") is True:
+                        HITS["5"] = True
+                    elif multi and name not in names:
+                        HITS["5"] = True
+                    elif case.get("op") != "probe" and blocked and not multi:
+                        HITS["5"] = True
+        post = methods.get("POST")
+        if not isinstance(post, dict) or "raise" in post:
+            continue
+        if post.get("status") in (200, 500, None):
+            continue
+        for call in calls or []:
+            if (
+                isinstance(call, list)
+                and len(call) >= 2
+                and call[0] == name
+                and call[1] == "POST"
+                and isinstance(result, dict)
+                and result.get("reason") == "DISPATCH_REFUSED"
+            ):
+                HITS["6"] = True
+    missing = [key for key in ("1", "2", "3", "4", "5", "6") if not HITS[key]]
+    return missing
+
+def coverage_answer():
+    missing = [key for key in ("1", "2", "3", "4", "5", "6") if not HITS[key]]
+    if missing:
+        return {"raised": "COVERAGE:" + ",".join(missing), "calls": []}
+    return {"result": {"coverage": "ok"}, "calls": []}
+
+def handle(case):
+    if case.get("inspect"):
+        return {"result": inspect_modules()}
+    if case.get("coverage"):
+        return coverage_answer()
+    prepare(case.get("root") or ".", case.get("tasks"))
+    calls = []
+    script = case.get("script") or {}
+    job_id = case.get("job_id") or "job"
+    kind = case.get("mutate") or "none"
+
+    def request(name, method, path, body=None):
+        calls.append([name, method, path, copy.deepcopy(body)])
+        spec = (script.get(name) or {}).get(method)
+        if not isinstance(spec, dict):
+            raise KeyError("x")
+        raised = spec.get("raise")
+        if raised == "http":
+            raise HTTPError("http://127.0.0.1/x", 500, "x", {}, io.BytesIO(b""))
+        if raised == "probe":
+            raise OSError("x")
+        if raised:
+            raise KeyError("x")
+        route = body.get("route") if isinstance(body, dict) else None
+        program = body.get("program") if isinstance(body, dict) else None
+        payload = subst(spec.get("body"), route, name, job_id, program)
+        if method == "POST":
+            payload = mutate(payload, kind)
+        return spec.get("status"), payload
+
+    times = list(case.get("now") or [0])
+    index = {"n": 0}
+
+    def clock():
+        value = times[min(index["n"], len(times) - 1)]
+        index["n"] += 1
+        return value
+
+    judge_spec = case.get("judge")
+
+    def judge(state, questions):
+        if isinstance(judge_spec, dict) and "raise" in judge_spec:
+            raise fleet_jev.JevError(judge_spec["raise"])
+        if isinstance(judge_spec, dict) and "return" in judge_spec:
+            return copy.deepcopy(judge_spec["return"])
+        return None
+
+    workers = {}
+    for name, row in (case.get("workers") or {}).items():
+        copied = dict(row)
+        token = copied.get("token")
+        copied["token"] = token.encode("utf-8") if isinstance(token, str) else token
+        workers[name] = copied
+    client = FleetRouterClient(
+        workers,
+        opener=object(),
+        now_fn=clock,
+        judge=None if judge_spec is None else judge,
+        jev_preanalysis=case.get("jev", "required"),
+    )
+    client.request = request
+    payload = case["payload"] if "payload" in case and case["payload"] is not None else None
+    try:
+        if case.get("op") == "probe":
+            evidence, now = client.probe()
+            answer = {"result": {"now": now, "workers": dump_evidence(evidence)}, "calls": calls}
+        else:
+            result = client.run(
+                case.get("job_id") or "job",
+                program=case.get("program") or "nisi-smoke.mjs",
+                workload=case.get("workload") or "routine",
+                payload=payload,
+            )
+            answer = {"result": result, "calls": calls}
+    except Refused as exc:
+        answer = {"refused": str(exc), "calls": calls}
+    except Exception as exc:
+        answer = {"raised": type(exc).__name__, "calls": calls}
+    mark(case, answer)
+    return answer
+
+for line in sys.stdin:
+    try:
+        answer = handle(json.loads(line))
+    except Exception as exc:
+        answer = {"raised": type(exc).__name__, "calls": []}
+    print(json.dumps(answer), flush=True)

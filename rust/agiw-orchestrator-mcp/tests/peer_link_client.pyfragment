@@ -36,6 +36,14 @@ def transport(method, path, name, value, body, limit, keep, raw):
         trace.append(wire.sent.hex())
         conn.close()
 
+def deadline(seconds):
+    def check_timeout(address, timeout, *args, **kwargs):
+        with p.socket.socket() as unused:
+            unused.settimeout(timeout)
+        raise AssertionError("expected invalid socket timeout")
+    with patch.object(p.socket, "create_connection", check_timeout), patch.object(p.threading, "Timer"):
+        return p._http("127.0.0.1", 0, "GET", "/", {}, None, 128, deadline=float(seconds))
+
 def failure(class_name, on_write):
     import builtins
     class FailedReader(io.BytesIO):
@@ -78,13 +86,14 @@ def record(address, port, method, path, headers, body, limit, keep):
     fields = [address, port, method, path, headers, (body or b"").hex(), limit, keep]
     trace.append(hashlib.sha256(p.canonical(fields)).hexdigest())
 
-def control(mode, nonce, payload, raw):
+def control(mode, nonce, payload, raw, seconds):
     class Fake:
         def __init__(self, *a, **kw):
             self.sock = self
 
         def settimeout(self, timeout):
-            pass
+            with p.socket.socket() as unused:
+                unused.settimeout(timeout)
 
         def close(self):
             pass
@@ -109,13 +118,13 @@ def control(mode, nonce, payload, raw):
             patch.object(p, "load_control_token", lambda root: "fixture"), \
             patch.object(p.http.client, "HTTPConnection", Fake):
         return p.control_request(sys.argv[2], 0, "POST" if payload is not None else "GET",
-                                 "/control/test", payload, 512)
+                                 "/control/test", payload, 512, deadline=float(seconds))
 
 for line in sys.stdin:
     trace = []
     command, *args = json.loads(line)
     try:
-        answer = ["ok", {"failure":failure, "transport":transport, "fetch":fetch, "control":control}[command](*args)]
+        answer = ["ok", {"failure":failure, "transport":transport, "fetch":fetch, "control":control, "deadline":deadline}[command](*args)]
     except Exception as error:
         answer = [type(error).__name__.upper(), str(error)]
     print(json.dumps([answer, trace]))

@@ -2,16 +2,17 @@ use super::{fuzz, oracle, outcome, Temp};
 use crate::fuzz_support::soup;
 use agiw_orchestrator_mcp::json::PyStr;
 use agiw_orchestrator_mcp::json::Value;
-use agiw_orchestrator_mcp::peer_link::canonical;
 use agiw_orchestrator_mcp::peer_link::client::{
-    control_request_with, fetch_status, http_with, Request, Response,
+    control_request_with, fetch_status, http_with, socket_deadline, Request, Response,
 };
 use agiw_orchestrator_mcp::peer_link::crypto::{
     control_server_proof, hex, hmac_hex, reply_header, Subkeys,
 };
+use agiw_orchestrator_mcp::peer_link::try_canonical;
 use agiw_orchestrator_mcp::sha256;
 use std::cell::RefCell;
 use std::io::{self, Read, Write};
+use std::time::Duration;
 use Value::{Array, Bool, Float, Null};
 
 const SCRIPT: &str = include_str!("../peer_link_client.pyfragment");
@@ -205,6 +206,19 @@ fn http_framing_and_wire_bytes() {
         };
         add(trial, &raw, rng.below(2) == 0);
     }
+    let (mut rng, count) = crate::suite_oracle::corpus(16);
+    let oversized = [9_223_372_037, 10_000_000_000, u64::MAX];
+    for seconds in oversized
+        .into_iter()
+        .chain((0..count).map(|_| rng.next_u64().max(oversized[0])))
+    {
+        cases.push(Array(vec![
+            Value::string("deadline"),
+            Value::integer(seconds.into()),
+        ]));
+        let result = socket_deadline(Duration::from_secs(seconds)).map(|_| Null);
+        actual.push(Array(vec![outcome(result), Array(vec![])]));
+    }
     compare(&cases, &actual);
 }
 
@@ -220,7 +234,9 @@ fn record(req: &Request, keep: bool) -> Value {
         Value::integer(req.limit as i128),
         Bool(keep),
     ]);
-    Value::string(sha256::hexdigest(&canonical(&record)))
+    Value::string(sha256::hexdigest(
+        &try_canonical(&record).expect("fixture record"),
+    ))
 }
 
 #[test]
@@ -321,6 +337,7 @@ fn authenticate_before_control() {
         "denied",
         "closed",
         "invalid",
+        "oversized",
     ];
     for i in 0..modes.len() + count {
         let mode = *modes.get(i).unwrap_or_else(|| rng.choice(&modes));
@@ -337,6 +354,11 @@ fn authenticate_before_control() {
         });
         let mut trace = Vec::new();
         let mut nc = String::new();
+        let deadline = if mode == "oversized" {
+            9_223_372_037
+        } else {
+            20
+        };
         let method = if payload.is_some() { "POST" } else { "GET" };
         let result = control_request_with(
             "fixture",
@@ -346,6 +368,9 @@ fn authenticate_before_control() {
             payload.as_ref(),
             512,
             |req, keep| {
+                if !keep {
+                    socket_deadline(Duration::from_secs(deadline))?;
+                }
                 trace.push(record(req, keep));
                 if req.path != "/control/hello" {
                     return Ok((
@@ -373,10 +398,10 @@ fn authenticate_before_control() {
                 let body = if mode == "malformed" {
                     b"{".to_vec()
                 } else {
-                    canonical(&Value::object(vec![
+                    try_canonical(&Value::object(vec![
                         ("ns", Value::string(ns)),
                         ("proof", Value::string(proof)),
-                    ]))
+                    ]))?
                 };
                 Ok((
                     Response {
@@ -395,6 +420,7 @@ fn authenticate_before_control() {
             Value::string(nc),
             payload.unwrap_or(Null),
             Value::string(body),
+            Value::integer(deadline.into()),
         ]));
         actual.push(Array(vec![outcome(result), Array(trace)]));
     }
