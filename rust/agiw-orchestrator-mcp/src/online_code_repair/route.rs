@@ -635,7 +635,7 @@ impl OnlineCodeRepair {
                 break;
             }
             if !SHARE_IO_FAULTS.contains(&share.dispatch_status()?.as_str()) {
-                self.set_windows_worker_tolerance(stuck);
+                crate::telemetry_windows_worker_live::set_windows_worker_tolerance(stuck);
                 self.step(
                     "share",
                     "healthy",
