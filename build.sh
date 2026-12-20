@@ -66,6 +66,22 @@ resources=(
     suite_monitor.py suite_lanes_local.py suite_lanes_frontier.py web/suite.html web/suite.mjs web/suite.css
     agiw/__init__.py agiw/state_lock.py
 )
+monitor_server="${MONITOR_SERVER:-python}"
+case "$monitor_server" in
+    python) ;;
+    rust)
+        resources+=(pyproject.toml)
+        rust_crate=rust/agiw-orchestrator-mcp
+        rust_programs=(agiw-monitor agiw-status)
+        rust_inputs=("$rust_crate/Cargo.toml" "$rust_crate/Cargo.lock" "$rust_crate/.cargo/config.toml"
+                     "$rust_crate/src" rust/agiw-posix-sys/Cargo.toml rust/agiw-posix-sys/src)
+        descriptor_limit="$(ulimit -Sn)"
+        if [[ "$descriptor_limit" != unlimited && "$descriptor_limit" -lt 512 ]]; then
+            ulimit -Sn 512
+        fi
+        ;;
+    *) echo "MONITOR_SERVER must be python or rust." >&2; exit 2 ;;
+esac
 for resource in "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift freeze_build_inputs.py; do
     if [[ ! -f "$project_dir/$resource" || -L "$project_dir/$resource" ]]; then
         echo "Missing or symlinked build input: $resource" >&2
@@ -77,8 +93,12 @@ stage_dir="$(mktemp -d "$applications_dir/.inference-monitor-build.XXXXXX")"
 stage_dir="$(cd -- "$stage_dir" && pwd -P)"
 trap 'rm -rf -- "$stage_dir"' EXIT
 input_dir="$stage_dir/inputs"
+build_inputs=("${resources[@]}" Info.plist Monitor.swift JevKeychain.swift vendor/nisi)
+if [[ "$monitor_server" == rust ]]; then
+    build_inputs+=("${rust_inputs[@]}")
+fi
 # Retain the root and the helper itself before reading executable source.
-"$python_path" - "$project_dir" "$input_dir" "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift vendor/nisi <<'PYFREEZE'
+"$python_path" - "$project_dir" "$input_dir" "${build_inputs[@]}" <<'PYFREEZE'
 import os
 import stat
 import sys
@@ -95,6 +115,33 @@ PYFREEZE
 stage_app="$stage_dir/Inference Monitor.app"
 mkdir -p "$stage_app/Contents/MacOS" "$stage_app/Contents/Resources/web"
 "$python_path" "$input_dir/bundle_nisi.py" --destination "$stage_app/Contents/Resources/nisi"
+if [[ "$monitor_server" == rust ]]; then
+    rust_target="$stage_dir/rust-target"
+    rust_bin="$stage_app/Contents/Resources/bin"
+    mkdir -p "$rust_bin"
+    bin_args=()
+    for program in "${rust_programs[@]}"; do
+        bin_args+=(--bin "$program")
+    done
+    (
+        cd "$input_dir/$rust_crate"
+        CARGO_BUILD_JOBS=2 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked --offline \
+            --target aarch64-apple-darwin --target-dir "$rust_target" "${bin_args[@]}"
+    )
+    for program in "${rust_programs[@]}"; do
+        binary="$rust_target/aarch64-apple-darwin/release/$program"
+        if [[ ! -f "$binary" || -L "$binary" || ! -x "$binary" ]]; then
+            echo "Missing, symlinked or non-executable Rust output: $program" >&2
+            exit 1
+        fi
+        cp "$binary" "$rust_bin/$program"
+        if [[ ! -x "$rust_bin/$program" || "$(lipo -archs "$rust_bin/$program")" != arm64 ]] ||
+           ! cmp -s "$binary" "$rust_bin/$program"; then
+            echo "Failed to stage the arm64 executable: $program" >&2
+            exit 1
+        fi
+    done
+fi
 
 xcrun swiftc -O -warnings-as-errors -target arm64-apple-macosx13.0 \
     -framework Cocoa -framework WebKit -framework Metal \
@@ -119,9 +166,17 @@ for mark in AppIcon.icns MenuBarMark.png MenuBarMark@2x.png; do
     cp "$input_dir/brand/macos/$mark" "$stage_app/Contents/Resources/$mark"
 done
 plutil -lint "$stage_app/Contents/Info.plist"
+signed_paths=("$stage_app/Contents/MacOS/JevKeychain")
+if [[ "$monitor_server" == rust ]]; then
+    for program in "${rust_programs[@]}"; do
+        codesign --force --sign "$sign_identity" --options runtime --timestamp=none "$rust_bin/$program"
+        codesign --verify --strict "$rust_bin/$program"
+        signed_paths+=("$rust_bin/$program")
+    done
+fi
 codesign --force --sign "$sign_identity" --identifier JevKeychain --options runtime --timestamp=none "$stage_app/Contents/MacOS/JevKeychain"
 codesign --force --sign "$sign_identity" --options runtime --timestamp=none "$stage_app"
-for signed in "$stage_app/Contents/MacOS/JevKeychain" "$stage_app"; do
+for signed in "${signed_paths[@]}" "$stage_app"; do
     team="$(codesign -d --verbose=2 "$signed" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
     if [[ ! "$team" =~ ^[A-Z0-9]{10}$ ]]; then
         echo "The signing identity has no Apple Team ID; the Keychain would tie the Jev key to this one build. Installation refused." >&2

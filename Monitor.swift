@@ -692,22 +692,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             failService("The application resources are missing. Rebuild Inference Monitor.")
             return
         }
-        let candidates = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
-        guard let python = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            failService("Python 3 is unavailable. Install Python 3, then reopen Inference Monitor.")
-            return
-        }
-        let script = resources.appendingPathComponent("server.py")
-        guard FileManager.default.fileExists(atPath: script.path) else {
-            failService("The bundled observer is missing. Rebuild Inference Monitor.")
-            return
-        }
         let process = Process()
+        let server = resources.appendingPathComponent("bin/agiw-monitor")
+        let arguments = ["--port", "0", "--parent-pid", String(getpid())]
+        if (try? server.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+           FileManager.default.isExecutableFile(atPath: server.path) {
+            process.executableURL = server
+            process.arguments = arguments
+        } else {
+            let candidates = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+            guard let python = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+                failService("Python 3 is unavailable. Install Python 3, then reopen Inference Monitor.")
+                return
+            }
+            let script = resources.appendingPathComponent("server.py")
+            guard FileManager.default.fileExists(atPath: script.path) else {
+                failService("The bundled observer is missing. Rebuild Inference Monitor.")
+                return
+            }
+            process.executableURL = URL(fileURLWithPath: python)
+            process.arguments = ["-I", "-B", "-u", script.path] + arguments
+        }
         let output = Pipe()
         let errors = Pipe()
         let controlInput = Pipe()
-        process.executableURL = URL(fileURLWithPath: python)
-        process.arguments = ["-I", "-B", "-u", script.path, "--port", "0", "--parent-pid", String(getpid())]
         process.currentDirectoryURL = resources
         var environment = ProcessInfo.processInfo.environment
         for key in environment.keys.filter({ $0.hasPrefix("PYTHON") }) {

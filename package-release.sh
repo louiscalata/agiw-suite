@@ -54,6 +54,22 @@ resources=(
     suite_monitor.py suite_lanes_local.py suite_lanes_frontier.py web/suite.html web/suite.mjs web/suite.css
     agiw/__init__.py agiw/state_lock.py
 )
+monitor_server="${MONITOR_SERVER:-python}"
+case "$monitor_server" in
+    python) ;;
+    rust)
+        resources+=(pyproject.toml)
+        rust_crate=rust/agiw-orchestrator-mcp
+        rust_programs=(agiw-monitor agiw-status)
+        rust_inputs=("$rust_crate/Cargo.toml" "$rust_crate/Cargo.lock" "$rust_crate/.cargo/config.toml"
+                     "$rust_crate/src" rust/agiw-posix-sys/Cargo.toml rust/agiw-posix-sys/src)
+        descriptor_limit="$(ulimit -Sn)"
+        if [[ "$descriptor_limit" != unlimited && "$descriptor_limit" -lt 512 ]]; then
+            ulimit -Sn 512
+        fi
+        ;;
+    *) echo "MONITOR_SERVER must be python or rust." >&2; exit 2 ;;
+esac
 legal_files=(LICENSE NOTICE)
 for legal_file in "${legal_files[@]}"; do
     if [[ ! -f "$project_dir/$legal_file" || -L "$project_dir/$legal_file" || ! -s "$project_dir/$legal_file" ]]; then
@@ -82,6 +98,9 @@ cleanup() {
 trap cleanup EXIT
 input_dir="$source_stage_dir/inputs"
 build_inputs=("${resources[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py vendor/nisi)
+if [[ "$monitor_server" == rust ]]; then
+    build_inputs+=("${rust_inputs[@]}")
+fi
 # Retain the root and the helper itself before reading executable source.
 /usr/bin/python3 - "$project_dir" "$input_dir" "${build_inputs[@]}" <<'PYFREEZE'
 import os
@@ -124,6 +143,12 @@ xcode_version="$(xcodebuild -version)"
 sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
 swiftc_path="$(xcrun --find swiftc)"
 swiftc_version="$(xcrun swiftc --version 2>/dev/null | head -n 1)"
+cargo_version=""
+rustc_version=""
+if [[ "$monitor_server" == rust ]]; then
+    cargo_version="$(cd "$input_dir/$rust_crate" && cargo --version)"
+    rustc_version="$(cd "$input_dir/$rust_crate" && rustc --version)"
+fi
 
 output_dir="${MONITOR_RELEASE_OUTPUT_DIR:-$project_dir/dist}"
 if [[ -L "$output_dir" ]]; then
@@ -150,6 +175,33 @@ stage_app="$payload_dir/Inference Monitor.app"
 stage_dmg="$stage_dir/$release_name.dmg"
 mkdir -p "$stage_app/Contents/MacOS" "$stage_app/Contents/Resources/web" "$stage_app/Contents/Resources/Legal" "$mount_dir"
 /usr/bin/python3 "$input_dir/bundle_nisi.py" --destination "$stage_app/Contents/Resources/nisi"
+if [[ "$monitor_server" == rust ]]; then
+    rust_target="$stage_dir/rust-target"
+    rust_bin="$stage_app/Contents/Resources/bin"
+    mkdir -p "$rust_bin"
+    bin_args=()
+    for program in "${rust_programs[@]}"; do
+        bin_args+=(--bin "$program")
+    done
+    (
+        cd "$input_dir/$rust_crate"
+        CARGO_BUILD_JOBS=2 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked --offline \
+            --target aarch64-apple-darwin --target-dir "$rust_target" "${bin_args[@]}"
+    )
+    for program in "${rust_programs[@]}"; do
+        binary="$rust_target/aarch64-apple-darwin/release/$program"
+        if [[ ! -f "$binary" || -L "$binary" || ! -x "$binary" ]]; then
+            echo "Missing, symlinked or non-executable Rust output: $program" >&2
+            exit 1
+        fi
+        cp "$binary" "$rust_bin/$program"
+        if [[ ! -x "$rust_bin/$program" || "$(lipo -archs "$rust_bin/$program")" != arm64 ]] ||
+           ! cmp -s "$binary" "$rust_bin/$program"; then
+            echo "Failed to stage the arm64 executable: $program" >&2
+            exit 1
+        fi
+    done
+fi
 
 xcrun swiftc -O -warnings-as-errors -target "$arch-apple-macosx13.0" \
     -framework Cocoa -framework WebKit -framework Metal \
@@ -171,6 +223,18 @@ for legal_file in "${legal_files[@]}"; do
 done
 plutil -lint "$stage_app/Contents/Info.plist"
 
+if [[ "$monitor_server" == rust ]]; then
+    for program in "${rust_programs[@]}"; do
+        codesign --force --sign "$sign_identity" --options runtime --timestamp "$rust_bin/$program"
+        codesign --verify --strict "$rust_bin/$program"
+        signature="$(codesign -dv --verbose=4 "$rust_bin/$program" 2>&1)"
+        if ! grep -q '^Timestamp=' <<< "$signature" ||
+           ! grep -q '^Authority=Developer ID Application:' <<< "$signature"; then
+            echo "$program lacks a secure Developer ID Application signature." >&2
+            exit 1
+        fi
+    done
+fi
 codesign --force --sign "$sign_identity" --options runtime --timestamp "$stage_app/Contents/MacOS/JevKeychain"
 codesign --force --sign "$sign_identity" --options runtime --timestamp "$stage_app"
 codesign --verify --deep --strict --verbose=2 "$stage_app"
@@ -246,6 +310,18 @@ if ! cmp -s "$input_dir/Info.plist" "$mounted_app/Contents/Info.plist"; then
     echo "Mounted app version metadata differs from the frozen input." >&2
     exit 1
 fi
+if [[ "$monitor_server" == rust ]]; then
+    for program in "${rust_programs[@]}"; do
+        mounted_binary="$mounted_app/Contents/Resources/bin/$program"
+        if [[ ! -f "$mounted_binary" || -L "$mounted_binary" || ! -x "$mounted_binary" ||
+              "$(lipo -archs "$mounted_binary")" != "$arch" ]] ||
+           ! cmp -s "$rust_bin/$program" "$mounted_binary"; then
+            echo "Mounted $program differs from the signed arm64 executable." >&2
+            exit 1
+        fi
+        codesign --verify --strict "$mounted_binary"
+    done
+fi
 for resource in "${resources[@]}"; do
     if ! cmp -s "$input_dir/$resource" "$mounted_app/Contents/Resources/$resource"; then
         echo "Mounted app resource differs from the frozen input: $resource" >&2
@@ -285,7 +361,16 @@ if [[ "$(git -C "$project_dir" rev-parse HEAD)" != "$source_commit" ]] ||
     echo "Source revision, release script, or selected toolchain changed during the build." >&2
     exit 1
 fi
-for resource in "${resources[@]}" "${nisi_inputs[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py; do
+if [[ "$monitor_server" == rust ]]; then
+    if ! diff -qr "$input_dir/rust" "$rechecked_dir/rust" >/dev/null ||
+       [[ "$(cd "$input_dir/$rust_crate" && cargo --version)" != "$cargo_version" ]] ||
+       [[ "$(cd "$input_dir/$rust_crate" && rustc --version)" != "$rustc_version" ]]; then
+        echo "Rust inputs or toolchain changed during the build." >&2
+        exit 1
+    fi
+fi
+manifest_inputs=("${resources[@]}" "${nisi_inputs[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py)
+for resource in "${manifest_inputs[@]}"; do
     if ! cmp -s "$rechecked_dir/$resource" "$input_dir/$resource"; then
         echo "Release input changed during the build: $resource" >&2
         exit 1
@@ -298,14 +383,21 @@ fi
 
 dmg_sha256="$(shasum -a 256 "$stage_dmg" | awk '{print $1}')"
 install_sha256="$(shasum -a 256 "$stage_dir/INSTALL.txt" | awk '{print $1}')"
-/usr/bin/python3 - "$stage_dir/manifest.json" "$input_dir" "$source_commit" "$source_dirty" "$script_sha256" "$version" "$build" "$bundle_id" "$arch" "$xcode_version" "$sdk_version" "$swiftc_version" "$dmg_sha256" "$install_sha256" "${resources[@]}" "${nisi_inputs[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py <<'PY'
+/usr/bin/python3 - "$stage_dir/manifest.json" "$input_dir" "$source_commit" "$source_dirty" "$script_sha256" \
+    "$version" "$build" "$bundle_id" "$arch" "$xcode_version" "$sdk_version" "$swiftc_version" \
+    "$dmg_sha256" "$install_sha256" "$monitor_server" "$stage_app" "$cargo_version" "$rustc_version" \
+    "${manifest_inputs[@]}" <<'PY'
 import hashlib
 import json
 import sys
 from pathlib import Path
 
-out, frozen, commit, dirty, script_hash, version, build, bundle_id, arch, xcode_version, sdk_version, swiftc_version, dmg_hash, install_hash, *inputs = sys.argv[1:]
+(out, frozen, commit, dirty, script_hash, version, build, bundle_id, arch,
+ xcode_version, sdk_version, swiftc_version, dmg_hash, install_hash,
+ monitor_server, app, cargo_version, rustc_version, *inputs) = sys.argv[1:]
 frozen = Path(frozen)
+if monitor_server == 'rust':
+    inputs.extend(str(path.relative_to(frozen)) for path in (frozen / 'rust').rglob('*') if path.is_file())
 # The manifest records exact relative inputs. The caller passes source files by
 # name so no owner's absolute path is written into the distributable metadata.
 record = {
@@ -317,6 +409,7 @@ record = {
     'build': build,
     'bundleId': bundle_id,
     'architecture': arch,
+    'monitorServer': monitor_server,
     'xcodeVersion': xcode_version,
     'macosSdkVersion': sdk_version,
     'swiftcVersion': swiftc_version,
@@ -332,6 +425,13 @@ record = {
         for name in inputs
     },
 }
+if monitor_server == 'rust':
+    record['cargoVersion'] = cargo_version
+    record['rustcVersion'] = rustc_version
+    record['rustBinarySha256'] = {
+        str(path.relative_to(app)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in (Path(app) / 'Contents/Resources/bin').iterdir()
+    }
 Path(out).write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
 PY
 mv "$stage_dmg" "$release_dmg"
