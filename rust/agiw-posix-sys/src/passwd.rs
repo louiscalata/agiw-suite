@@ -1,10 +1,12 @@
+use crate::gap_owner_names::lookup_field;
+#[cfg(test)]
+use crate::gap_owner_names::{ERANGE, MAX_BUFFER};
 use std::ffi::{c_char, CStr, CString, OsString};
-use std::os::unix::ffi::OsStringExt;
 
 #[repr(C)]
 #[derive(Default)]
-struct Passwd {
-    name: *mut c_char,
+pub(super) struct Passwd {
+    pub(super) name: *mut c_char,
     passwd: *mut c_char,
     uid: u32,
     gid: u32,
@@ -52,7 +54,12 @@ fn by_name(name: &CStr, entry: &mut Passwd, buf: &mut [u8], result: &mut *mut Pa
 }
 
 // CPython 3.13, Lib/posixpath.py: def expanduser(path)
-fn by_uid(uid: u32, entry: &mut Passwd, buf: &mut [u8], result: &mut *mut Passwd) -> i32 {
+pub(super) fn by_uid(
+    uid: u32,
+    entry: &mut Passwd,
+    buf: &mut [u8],
+    result: &mut *mut Passwd,
+) -> i32 {
     unsafe { getpwuid_r(uid, entry, buf.as_mut_ptr().cast(), buf.len(), result) }
 }
 
@@ -65,29 +72,11 @@ pub fn passwd_home(name: Option<&str>) -> Option<OsString> {
     })
 }
 
-const ERANGE: i32 = 34;
-const MAX_BUFFER: usize = 1024 * 1024;
-
 // CPython 3.13, Lib/posixpath.py: def expanduser(path)
 fn lookup_home(
-    mut lookup: impl FnMut(&mut Passwd, &mut [u8], &mut *mut Passwd) -> i32,
+    lookup: impl FnMut(&mut Passwd, &mut [u8], &mut *mut Passwd) -> i32,
 ) -> Option<OsString> {
-    let mut buf = vec![0; 1024];
-    loop {
-        let mut entry = Passwd::default();
-        let mut result = std::ptr::null_mut();
-        let code = lookup(&mut entry, &mut buf, &mut result);
-        if code == ERANGE && buf.len() < MAX_BUFFER {
-            buf.resize(buf.len() * 2, 0);
-            continue;
-        }
-        if code != 0 || result.is_null() {
-            return None;
-        }
-        let offset = entry.dir.addr().checked_sub(buf.as_ptr().addr())?;
-        let dir = CStr::from_bytes_until_nul(buf.get(offset..)?).ok()?;
-        return Some(OsString::from_vec(dir.to_bytes().to_vec()));
-    }
+    lookup_field(1024, lookup, |entry| entry.dir).ok().flatten()
 }
 
 #[test]
