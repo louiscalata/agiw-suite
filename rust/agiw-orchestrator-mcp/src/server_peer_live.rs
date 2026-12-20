@@ -123,6 +123,7 @@ impl LivePeerFeed {
         options: &Value,
         port: Option<u16>,
     ) -> Outcome<PublisherOptions> {
+        let host_id = crate::peer_feed::host_id().map_err(feed_error)?;
         let enabled = option(options, "presence")?.truthy();
         let enabled_by = option(options, "enabledBy")?;
         let enabled_by = enabled_by.as_str().unwrap_or("").to_string();
@@ -131,7 +132,7 @@ impl LivePeerFeed {
             Value::Null => None,
             other => Some(other),
         };
-        let mut configured = PublisherOptions::new(crate::peer_feed::host_id());
+        let mut configured = PublisherOptions::new(host_id);
         configured.enabled = enabled;
         configured.version = app_version(&self.here);
         configured.dashboard_port = port;
