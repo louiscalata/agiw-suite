@@ -39,6 +39,20 @@ def run(case):
             result = status.main(data)
             path = read.call_args.args[0]
             return [result, str(path) if path is not None else None]
+    if kind in ("deadline", "summary_deadline"):
+        import signal
+        signal.alarm(60)
+        timeout = float(data)
+        def check_timeout(address, timeout, *args, **kwargs):
+            with status.http.client.socket.socket() as unused:
+                unused.settimeout(timeout)
+            raise AssertionError("expected invalid socket timeout")
+        with patch.object(status.http.client.socket, "create_connection", check_timeout), \
+             patch.object(status.time, "monotonic", return_value=0.0), \
+             patch.object(status, "_endpoint_port", return_value=44000):
+            if kind == "deadline":
+                return status._snapshot(44000, timeout)
+            return status.summary(timeout=timeout, now=now)
     if kind == "http":
         class Socket:
             def setsockopt(self, *args):

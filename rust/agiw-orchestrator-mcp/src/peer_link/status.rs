@@ -1,5 +1,6 @@
 use super::{
-    field, rounded, strict_json, text, Error, MAX_MODELS, MAX_STATUS_BYTES, STATUS_MAX_AGE,
+    field, required, rounded, strict_json, text, Error, MAX_MODELS, MAX_STATUS_BYTES,
+    STATUS_MAX_AGE,
 };
 use crate::json::{self, Value};
 use crate::{machine_state, mem_guard_common, python_str};
@@ -8,8 +9,18 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 // peer_link.py: def _iso(ts)
-pub fn iso(ts: f64) -> String {
-    machine_state::utc_iso_milliseconds(&Value::Float(ts)).expect("representable wall time")
+pub fn iso(ts: f64) -> Result<String, Error> {
+    machine_state::utc_iso_milliseconds(&Value::Float(ts)).map_err(|code| match code {
+        "VALUEERROR" => Error::value("Invalid value NaN (not a number)"),
+        "OSERROR" => {
+            let errno = if cfg!(target_os = "macos") { 84 } else { 75 };
+            Error::os_error(
+                code,
+                format!("[Errno {errno}] {}", agiw_posix_sys::strerror(errno)),
+            )
+        }
+        _ => Error::new(code, "timestamp out of range for platform time_t"),
+    })
 }
 
 // peer_link.py: def _parse_iso(text)
@@ -193,9 +204,42 @@ fn numeric(doc: &Value, out: &mut Value, keys: &[&str], low: f64) {
 }
 
 // peer_link.py: def _project_models(doc, out)
-fn project_models(doc: &Value, out: &mut Value) {
-    let Value::Array(models) = field(doc, "models") else {
-        panic!("validated models")
+pub(crate) fn slice_error(value: &Value, end: usize) -> Error {
+    if matches!(value, Value::Object(_)) {
+        Error::new("KEYERROR", format!("slice(None, {end}, None)"))
+    } else {
+        Error::new(
+            "TYPEERROR",
+            format!(
+                "'{}' object is not subscriptable",
+                crate::inference_stats::type_name(value)
+            ),
+        )
+    }
+}
+
+// peer_link.py: def _project_models(doc, out)
+fn project_models(doc: &Value, out: &mut Value) -> Result<(), Error> {
+    let models: &[Value] = match required(doc, "models")? {
+        Value::Array(items) => items,
+        Value::String(s) if s.is_empty() => &[],
+        Value::String(_) => {
+            return Err(Error::new(
+                "TYPEERROR",
+                "string indices must be integers, not 'str'",
+            ))
+        }
+        value @ Value::Object(_) => return Err(slice_error(value, MAX_MODELS)),
+        value if field(doc, "loadedListComplete") == &Value::Bool(true) => {
+            return Err(Error::new(
+                "TYPEERROR",
+                format!(
+                    "object of type '{}' has no len()",
+                    crate::inference_stats::type_name(value)
+                ),
+            ))
+        }
+        value => return Err(slice_error(value, MAX_MODELS)),
     };
     if let Some(total) = mem_guard_common::int_in(doc.get("modelsTotal"), 0, 1 << 16) {
         out.set("modelsTotal", Value::integer(total));
@@ -208,15 +252,14 @@ fn project_models(doc: &Value, out: &mut Value) {
     }
     let mut rows = Vec::new();
     for model in models.iter().take(MAX_MODELS) {
+        let id = match required(model, "id")? {
+            Value::String(id) => Value::String(json::text::take(id, 256)),
+            Value::Array(ids) => Value::Array(ids.iter().take(256).cloned().collect()),
+            other => return Err(slice_error(other, 256)),
+        };
         let mut row = Value::object(vec![
-            (
-                "id",
-                Value::String(json::text::take(
-                    field(model, "id").as_pystr().expect("model id"),
-                    256,
-                )),
-            ),
-            ("loadedState", field(model, "loadedState").clone()),
+            ("id", id),
+            ("loadedState", required(model, "loadedState")?.clone()),
         ]);
         for key in ["host", "activity", "lane", "servedModel"] {
             if let Some(v) = string(model, key, 64) {
@@ -232,6 +275,7 @@ fn project_models(doc: &Value, out: &mut Value) {
         rows.push(row);
     }
     out.set("models", Value::Array(rows));
+    Ok(())
 }
 
 // peer_link.py: def _project_gpus(doc, out)
@@ -343,10 +387,10 @@ fn project_components(doc: &Value, out: &mut Value) {
 }
 
 // peer_link.py: def project_status(doc)
-pub fn project_status(doc: &Value) -> Value {
+pub fn project_status(doc: &Value) -> Result<Value, Error> {
     let mut out = Value::object(vec![
         ("schemaVersion", Value::integer(1)),
-        ("observedAt", field(doc, "observedAt").clone()),
+        ("observedAt", required(doc, "observedAt")?.clone()),
         ("models", Value::Array(vec![])),
     ]);
     for key in ["kind", "host", "platform", "edition", "health", "producer"] {
@@ -358,14 +402,14 @@ pub fn project_status(doc: &Value) -> Value {
     if let Some(flag) = hands_off_flag(field(doc, "handsOff")) {
         out.set("handsOff", Value::Bool(flag))
     }
-    project_models(doc, &mut out);
+    project_models(doc, &mut out)?;
     project_gpus(doc, &mut out);
     project_memory(doc, &mut out);
     if let Some(v) = string(doc, "version", 32) {
         out.set("version", v)
     }
     project_components(doc, &mut out);
-    out
+    Ok(out)
 }
 
 // peer_link.py: def detect_host_kind(os_name=None, platform=None)
@@ -413,7 +457,12 @@ pub fn file_status(path: &Path, max_age: f64, now: f64) -> Result<Value, Error> 
 }
 
 // peer_link.py: def minimal_status(host)
-fn presence(host: &str, hostname: &str, now: f64, models: Option<Vec<Value>>) -> Value {
+fn presence(
+    host: &str,
+    hostname: &str,
+    now: f64,
+    models: Option<Vec<Value>>,
+) -> Result<Value, Error> {
     let (health, producer) = if models.is_some() {
         ("ok", "agiw-peer-link lmstudio")
     } else {
@@ -437,7 +486,7 @@ fn presence(host: &str, hostname: &str, now: f64, models: Option<Vec<Value>>) ->
         ),
         ("platform", Value::string(host)),
         ("edition", Value::string("peer-link")),
-        ("observedAt", Value::string(iso(now))),
+        ("observedAt", Value::string(iso(now)?)),
         ("observedUnix", rounded(now)),
         ("health", Value::string(health)),
         ("producer", Value::string(producer)),
@@ -446,18 +495,18 @@ fn presence(host: &str, hostname: &str, now: f64, models: Option<Vec<Value>>) ->
     if health == "unknown" {
         doc.set("loadedListComplete", Value::Bool(false))
     }
-    doc
+    Ok(doc)
 }
 
 // peer_link.py: def minimal_status(host)
-pub fn minimal_status(host: &str, hostname: &str, now: f64) -> Value {
+pub fn minimal_status(host: &str, hostname: &str, now: f64) -> Result<Value, Error> {
     presence(host, hostname, now, None)
 }
 
 // peer_link.py: def linux_status(path=None)
 pub fn linux_status(path: &Path, hostname: &str, now: f64) -> Result<Value, Error> {
     match file_status(path, 30.0, now) {
-        Err(e) if e.code == "FILENOTFOUNDERROR" => Ok(minimal_status("linux", hostname, now)),
+        Err(e) if e.code == "FILENOTFOUNDERROR" => minimal_status("linux", hostname, now),
         result => result,
     }
 }
@@ -544,5 +593,5 @@ pub fn lmstudio_status(
             ("loadedState", Value::string(state)),
         ]));
     }
-    Ok(presence(host, hostname, now(), Some(models)))
+    presence(host, hostname, now(), Some(models))
 }

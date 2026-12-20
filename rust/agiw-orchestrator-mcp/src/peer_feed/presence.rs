@@ -1,7 +1,7 @@
 use super::*;
 use crate::fleet_state::equal;
 use crate::inference_stats::{self, type_name, StatsError};
-use crate::machine_state::{finite_number, utc_iso_milliseconds, PEER_FUTURE_SKEW};
+use crate::machine_state::{finite_number, PEER_FUTURE_SKEW};
 use crate::mem_guard_common::{int_in, schema_one};
 use crate::python_str::{float_from_str, fsdecode, repr, strip, text_isprintable};
 use crate::python_sum::integer_float;
@@ -183,10 +183,9 @@ pub fn host_id_from(hostname: &PyStr) -> String {
 }
 
 // peer_feed.py: def host_id()
-pub fn host_id() -> String {
-    host_id_from(&fsdecode(
-        &agiw_posix_sys::peer_feed::hostname().expect("gethostname"),
-    ))
+pub fn host_id() -> FeedResult<String> {
+    let name = agiw_posix_sys::peer_feed::hostname().map_err(|e| FeedError::io(e, None))?;
+    Ok(host_id_from(&fsdecode(&name)))
 }
 
 // peer_feed.py: def _mac_gpus(gpu)
@@ -596,20 +595,15 @@ fn direct_inventory(sources: &Value) -> FeedResult<bool> {
 
 // peer_feed.py: def mac_presence(snapshot, host_name, *, version=None, dashboard_port=None)
 fn snapshot_stamp(sampled: f64) -> FeedResult<String> {
-    utc_iso_milliseconds(&Float(sampled)).map_err(|code| match code {
-        "OVERFLOWERROR" => FeedError::new(
-            "OverflowError",
-            "timestamp out of range for platform time_t",
-        ),
-        "OSERROR" if cfg!(target_os = "macos") => FeedError::new(
-            "OSError",
-            "[Errno 84] Value too large to be stored in data type",
-        ),
-        "OSERROR" => FeedError::new(
-            "OSError",
-            "[Errno 75] Value too large for defined data type",
-        ),
-        _ => panic!("unexpected timestamp error"),
+    crate::peer_link::iso(sampled).map_err(|e| {
+        FeedError::new(
+            match e.code {
+                "OVERFLOWERROR" => "OverflowError",
+                "OSERROR" => "OSError",
+                _ => "ValueError",
+            },
+            e.message,
+        )
     })
 }
 
@@ -720,14 +714,17 @@ pub fn mac_presence(
 
 // peer_feed.py: def mac_presence(snapshot, host_name, *, version=None, dashboard_port=None)
 pub(super) fn slice_error(value: &Value, end: usize) -> FeedError {
-    if matches!(value, Object(_)) {
-        FeedError::new("KeyError", format!("slice(None, {end}, None)"))
+    projection_exception(crate::peer_link::slice_error(value, end))
+}
+
+// peer_feed.py: def _projection_keeps(doc)
+fn projection_exception(error: crate::peer_link::Error) -> FeedError {
+    let class = if error.code == "KEYERROR" {
+        "KeyError"
     } else {
-        FeedError::new(
-            "TypeError",
-            format!("'{}' object is not subscriptable", type_name(value)),
-        )
-    }
+        "TypeError"
+    };
+    FeedError::new(class, error.message)
 }
 
 // peer_feed.py: def _projection_keeps(doc)
@@ -783,30 +780,12 @@ fn same(row: &Value, place: &str, keys: &[&str]) -> FeedResult<()> {
 // peer_feed.py: def _projection_keeps(doc)
 pub fn projection_keeps(doc: &Value) -> FeedResult<()> {
     let required = |key| inference_stats::required(doc, key).map_err(row_error);
-    required("observedAt")?;
+    crate::peer_link::project_status(doc).map_err(projection_exception)?;
     let bad_rows = || FeedError::new("ValueError", "presence rows fail the link projection");
     let models: &[Value] = match required("models")? {
         Array(items) => items,
-        Value::String(s) if s.is_empty() => &[],
-        Value::String(_) => {
-            return Err(FeedError::new(
-                "TypeError",
-                "string indices must be integers, not 'str'",
-            ))
-        }
-        Object(_) => return Err(slice_error(field(doc, "models"), MAX_MODELS)),
-        value if field(doc, "loadedListComplete") == &Bool(true) => {
-            return Err(length_error(value))
-        }
-        value => return Err(slice_error(value, MAX_MODELS)),
+        _ => &[],
     };
-    for row in models.iter().take(MAX_MODELS) {
-        let id = inference_stats::required(row, "id").map_err(row_error)?;
-        if !matches!(id, Value::String(_) | Array(_)) {
-            return Err(slice_error(id, 256));
-        }
-        inference_stats::required(row, "loadedState").map_err(row_error)?;
-    }
     same(
         doc,
         "",
@@ -934,9 +913,6 @@ pub fn share_presence(
     version: Option<&str>,
     dashboard_port: Option<u16>,
 ) -> FeedResult<Value> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system time")
-        .as_secs_f64();
+    let now = crate::peer_link::wall_time();
     share_presence_at(snapshot, host, version, dashboard_port, now)
 }

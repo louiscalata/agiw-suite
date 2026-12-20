@@ -10,7 +10,6 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const IDENTITY_FILE: &str = "identity.json";
 pub const IDENTITY_BACKUP: &str = "identity.backup.json";
@@ -27,12 +26,18 @@ pub(super) static STORAGE_LOCK: Mutex<()> = Mutex::new(());
 
 // peer_link.py: def default_state_dir()
 pub fn default_state_dir() -> PathBuf {
-    let home = std::env::home_dir().expect("home directory");
-    state_dir(
+    try_default_state_dir().expect("home directory")
+}
+
+// peer_link.py: def default_state_dir()
+pub fn try_default_state_dir() -> Result<PathBuf, Error> {
+    let home = std::env::home_dir()
+        .ok_or_else(|| Error::new("RUNTIMEERROR", "Could not determine home directory."))?;
+    Ok(state_dir(
         &home,
         std::env::consts::OS,
         std::env::var_os("XDG_STATE_HOME").as_deref().map(Path::new),
-    )
+    ))
 }
 
 // peer_link.py: def default_state_dir()
@@ -172,17 +177,18 @@ pub fn trust_folder_genuine(folder: &Path) -> Result<bool, Error> {
 // peer_link.py: def _quarantine_trust_record(path)
 pub(super) fn quarantine_trust_record(path: &Path) -> Result<(), Error> {
     let name = basename(path);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock")
-        .as_secs();
+    let now = super::wall_time() as i128;
     replace(
         path,
         &path.with_file_name(format!("{name}.quarantined-{now}")),
     )?;
     let mut folders = QUARANTINED.lock().expect("quarantine lock");
     let nodes = folders.entry(parent_dir(path).to_owned()).or_default();
-    nodes.push(name[..name.len() - 5].to_owned());
+    nodes.push(
+        name.chars()
+            .take(name.chars().count().saturating_sub(5))
+            .collect(),
+    );
     nodes.drain(..nodes.len().saturating_sub(16));
     Ok(())
 }
@@ -217,26 +223,35 @@ pub fn has_extended_acl(output: &str) -> bool {
 #[cfg(target_os = "macos")]
 // peer_link.py: def _only_me(path, is_dir)
 fn access_command(program: &str, arg: &str, path: &Path) -> Result<(Option<i32>, String), Error> {
-    use crate::process::{run_inherited_bytes, Output};
-    use std::ffi::OsStr;
-    let args = [OsStr::new(program), OsStr::new(arg), path.as_os_str()];
-    match run_inherited_bytes(&args, std::time::Duration::from_secs(10)) {
-        Output::Exited {
-            code,
-            stdout,
-            stderr,
-        } => {
-            if program == "/bin/chmod" {
-                return Ok((code, String::new()));
-            }
-            let decode = |bytes: &[u8]| {
-                utf8_decode(bytes).map_err(|message| Error::new("UNICODEDECODEERROR", message))
-            };
-            let text = decode(&stdout)?;
-            decode(&stderr)?;
-            Ok((code, universal_newlines(&text)))
+    use std::process::{Command, Stdio};
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(Error::value("embedded null byte"));
+    }
+    let mut command = Command::new(program);
+    command
+        .arg(arg)
+        .arg(path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = agiw_posix_sys::subprocess::spawn(command, &[PathBuf::from(program)], true)
+        .map_err(|error| Error::io(&error, Path::new(program)))?;
+    let text = program == "/bin/ls";
+    let limit = if text { usize::MAX } else { 0 };
+    let output = crate::jev_connection::capture_helper(
+        crate::process::ChildGuard(child),
+        std::time::Duration::from_secs(10),
+        limit,
+        limit,
+    )
+    .map_err(|error| {
+        if error.raw_os_error().is_none() {
+            return Error::os_error(crate::http::socket_code(&error), error.to_string());
         }
-        Output::TimedOut => Err(Error::new(
+        let issue = os_error(&error, None, None);
+        Error::os_error(issue.code(), issue.text())
+    })?
+    .ok_or_else(|| {
+        Error::new(
             "TIMEOUTEXPIRED",
             format!(
                 "Command '[{0}, {1}, {2}]' timed out after 10 seconds",
@@ -244,16 +259,18 @@ fn access_command(program: &str, arg: &str, path: &Path) -> Result<(Option<i32>,
                 crate::python_str::repr(arg),
                 filename(path)
             ),
-        )),
-        Output::Undecodable => Err(Error::new(
-            "UNICODEDECODEERROR",
-            "invalid UTF-8 in access list",
-        )),
-        Output::NotStarted(kind) => Err(Error::new(
-            crate::fleet::io_error_code(kind).unwrap_or("OSERROR"),
-            std::io::Error::from(kind).to_string(),
-        )),
+        )
+    })?;
+    let code = output.status.code();
+    if !text {
+        return Ok((code, String::new()));
     }
+    let decode = |bytes: &[u8]| {
+        utf8_decode(bytes).map_err(|message| Error::new("UNICODEDECODEERROR", message))
+    };
+    let stdout = decode(&output.stdout)?;
+    decode(&output.stderr)?;
+    Ok((code, universal_newlines(&stdout)))
 }
 
 // peer_link.py: def _only_me(path, is_dir)
@@ -326,22 +343,12 @@ pub fn restrict_dir(directory: &Path) -> Result<(), Error> {
 // peer_link.py: def _write_private(path, text)
 fn replace(from: &Path, to: &Path) -> Result<(), Error> {
     fs::rename(from, to).map_err(|error| {
+        if error.raw_os_error().is_none() {
+            return Error::io(&error, to);
+        }
         let issue = os_error(&error, Some(filename(from)), Some(filename(to)));
         Error::new(issue.code(), issue.text())
     })
-}
-
-// CPython 3.13, Lib/secrets.py: def token_bytes(nbytes=None)
-pub(super) fn random_bytes<const N: usize>() -> Result<[u8; N], Error> {
-    let mut bytes = [0; N];
-    agiw_posix_sys::entropy::fill(&mut bytes).map_err(|error| {
-        if error.raw_os_error().is_none() {
-            return Error::new("OSERROR", error.to_string());
-        }
-        let os = os_error(&error, None, None);
-        Error::new(os.code(), os.text())
-    })?;
-    Ok(bytes)
 }
 
 // peer_link.py: def _write_private(path, text)
@@ -351,7 +358,7 @@ pub fn write_private(path: &Path, text: &str) -> Result<(), Error> {
         ".{}.{}.{}.tmp",
         basename(path),
         std::process::id(),
-        hex(&random_bytes::<4>()?)
+        super::random_hex::<4>()?
     ));
     let mut file = File::options()
         .create_new(true)
@@ -489,7 +496,7 @@ fn identity_or_damaged(path: &Path) -> Result<Option<(String, String)>, Error> {
 
 // peer_link.py: def load_identity(state_dir)
 fn uuid4() -> Result<String, Error> {
-    let mut bytes = random_bytes::<16>()?;
+    let mut bytes = super::random_bytes::<16>()?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let raw = hex(&bytes);
@@ -505,10 +512,7 @@ fn uuid4() -> Result<String, Error> {
 
 // peer_link.py: def load_identity(state_dir)
 fn milliseconds() -> Value {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or_else(|e| -e.duration().as_secs_f64(), |t| t.as_secs_f64());
-    Value::integer((ts * 1000.) as i128)
+    Value::integer((super::wall_time() * 1000.) as i128)
 }
 
 // peer_link.py: def load_identity(state_dir)
@@ -595,7 +599,7 @@ pub fn load_control_token(state_dir: &Path) -> Result<String, Error> {
         }
         _ => {}
     }
-    let value = hex(&random_bytes::<32>()?);
+    let value = super::random_hex::<32>()?;
     write_private(&path, &format!("{value}\n"))?;
     Ok(value)
 }
@@ -659,6 +663,7 @@ fn read_pin(path: &Path) -> Option<Pin> {
 }
 
 #[derive(Clone)]
+// peer_link.py: class TrustStore
 pub struct TrustStore {
     pub dir: PathBuf,
 }

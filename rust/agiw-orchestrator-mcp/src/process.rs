@@ -148,7 +148,7 @@ fn decode(bytes: &[u8]) -> Option<String> {
 }
 
 // CPython 3.13, Lib/subprocess.py: def _execute_child(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env, *args)
-fn executable_list(command: &Command, inherit_env: bool) -> Vec<PathBuf> {
+pub(crate) fn executable_list(command: &Command, inherit_env: bool) -> Vec<PathBuf> {
     let program = command.get_program();
     if program.as_bytes().contains(&b'/') {
         return vec![program.into()];

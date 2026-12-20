@@ -18,7 +18,7 @@ const NOW: f64 = 1000.5;
 fn answer(result: Outcome<Value>) -> Value {
     match result {
         Ok(value) => Array(vec![s("ok"), value]),
-        Err(e) => Array(vec![s(e.code), s(e.message)]),
+        Err(e) => Array(vec![s(e.code), s(&e.message)]),
     }
 }
 
@@ -262,7 +262,7 @@ fn default_endpoint_path() {
         compare(
             &mut oracle,
             vec![s("default_endpoint"), input, data],
-            Ok(Array(vec![result, selected])),
+            result.map(|result| Array(vec![result, selected])),
         );
     }
 }
@@ -321,10 +321,52 @@ fn endpoints() {
                 assert_eq!((port, timeout), (44000, 2.0));
                 Ok(snapshot.clone())
             });
+        compare(&mut oracle, vec![s("read"), name, snapshot.clone()], result);
+    }
+}
+
+#[test]
+// agiw_status.py: def _snapshot(port, timeout)
+fn invalid_deadlines() {
+    let mut oracle = Oracle::new(ORACLE);
+    let (mut rng, count) = corpus(32);
+    let mut timeouts = vec![
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+        f64::MAX,
+        9_223_372_037.0,
+        1e10,
+        1e19,
+        0.0,
+        -1.0,
+    ];
+    for _ in 0..count {
+        let magnitude = 10_f64.powi(11 + rng.below(296) as i32);
+        timeouts.push(if rng.below(2) == 0 {
+            magnitude
+        } else {
+            -magnitude
+        });
+    }
+    let path = oracle.home.join("endpoint.json");
+    fs::write(&path, r#"{"port":44000}"#).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    for timeout in timeouts {
+        let fetch = |port, timeout| {
+            status::snapshot_with::<Socket<'_>>(port, timeout, |_, _| {
+                Err(io::ErrorKind::Other.into())
+            })
+        };
         compare(
             &mut oracle,
-            vec![s("read"), name, snapshot.clone()],
-            Ok(result),
+            vec![s("deadline"), s(timeout.to_string())],
+            fetch(44000, timeout),
+        );
+        compare(
+            &mut oracle,
+            vec![s("summary_deadline"), s(timeout.to_string())],
+            status::summary_with(Some(&path), timeout, Some(NOW), fetch),
         );
     }
 }

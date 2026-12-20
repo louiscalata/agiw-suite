@@ -103,12 +103,12 @@ pub fn minimal_path(tools: &[&str]) -> String {
 fn known_workers(root: &Path) -> Outcome<Vec<String>> {
     let path = root.join(ROUTER_CONFIG);
     let config = std::fs::read_to_string(&path).map_err(|e| ServiceError::from_io(&e, &path))?;
-    let json::Parsed::Value(config) = json::loads(&config, json::LOADS) else {
-        panic!("invalid router JSON")
-    };
     let invalid = || ServiceError {
         code: "REFUSEDERROR",
         message: "ROUTER_CONFIG_INVALID".into(),
+    };
+    let json::Parsed::Value(config) = json::loads(&config, json::LOADS) else {
+        return Err(invalid());
     };
     let Some(Value::Array(workers)) = config.get("workers") else {
         return Err(invalid());
