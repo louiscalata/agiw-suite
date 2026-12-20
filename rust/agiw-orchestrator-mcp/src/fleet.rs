@@ -16,10 +16,10 @@ pub const TIMEOUT: Duration = Duration::from_secs(3);
 pub const READ_LIMIT: usize = 65537;
 pub const TOKEN_LIMIT: usize = 4096;
 pub const TOKEN_MINIMUM: usize = 32;
-pub const ROUTER_CONFIG: &str = concat!(
+pub const ROUTER_CONFIG: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../preview-pilot/fleet-workers.json"
-);
+));
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Worker {
@@ -114,9 +114,7 @@ pub fn worker_url(value: Option<&Value>, allow_lan: bool) -> Result<String, &'st
 
 // agiw-suite, agiw/fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
 pub fn lane_defaults(name: &str) -> Result<Value, &'static str> {
-    let raw = std::fs::read(ROUTER_CONFIG).map_err(|error| os_error_code(&error))?;
-    let text = String::from_utf8(raw).map_err(|_| "UNICODEDECODEERROR")?;
-    let config = match crate::json::loads(&text, LOADS) {
+    let config = match crate::json::loads(ROUTER_CONFIG, LOADS) {
         Parsed::Value(config) => config,
         Parsed::Invalid => return Err("JSONDECODEERROR"),
         Parsed::TooDeep => return Err("RECURSIONERROR"),

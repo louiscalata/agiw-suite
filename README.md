@@ -43,7 +43,7 @@ The 1.1.1 app requires a per-launch capability on its local control routes. The 
 
 Requirements (Apple silicon, macOS 13 or later):
 
-- Python 3.9+ at `/opt/homebrew/bin/python3`, `/usr/local/bin/python3` or `/usr/bin/python3`. The last needs the Xcode Command Line Tools.
+- Python 3.9+ at `/opt/homebrew/bin/python3`, `/usr/local/bin/python3` or `/usr/bin/python3`. The one at `/usr/bin` needs the Xcode Command Line Tools (`xcode-select --install`).
 - Optional: Apple-silicon (arm64) Node.js 22+ at `/opt/homebrew/bin/node` or `/usr/local/bin/node`, for the Nisi self-check. Nisi is the public workflow engine bundled with the app.
 - Model weights and services such as LM Studio are separate.
 

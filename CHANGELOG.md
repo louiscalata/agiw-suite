@@ -5,6 +5,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - not yet published
+
+Mac app **1.2.0 (build 16)**. The CLI, Windows preview and Android monitor remain at **1.1.0**.
+
+- The app contains the signed `agiw-orchestrator` MCP server at `Contents/MacOS/agiw-orchestrator`. [MCP server guide](docs/orchestrator-mcp.md)
+- The MCP server passes its free-pool child only the free-pool key, never `OPENAI_API_KEY`.
+- Bundled Nisi moves from 0.3.2 to 0.3.3.
+- Without developer tools, Apple's placeholder at `/usr/bin/python3` counts as missing and the app shows its Python message instead of retrying.
+- A saved Jev key stays readable across builds signed by the same developer team.
+
+- Jev: pin `jev-1.16.0`, TypeSafe's first long-term-support release, in the Mac connection check and the fleet route judge. A response that names any other served model is still refused.
+
 - AGIW Suite Monitor: validate and redact route writes, report malformed ledger rows and collector exceptions safely, humanize retry windows, and count Codex task runs started in the last 24 hours.
 
 - The Map shows Suite only after its inference feed advertises `suitePageAvailable`. The Mac observer advertises it in successful responses. Windows omits it and does not serve Suite. [Map navigation](docs/suite-monitor.md#map-navigation)

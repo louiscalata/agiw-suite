@@ -8,6 +8,8 @@ The published 1.1.1 (15) download is a
 Developer ID–signed DMG. It has no Apple notarization ticket. The notarization
 and quarantined clean-Mac first-install checks remain open.
 
+The next download is 1.2.0 (16). It is to be notarized with the ticket stapled to the DMG before it is published; its clean-Mac install is **NOT_RUN**.
+
 ## Before a notarized download is published
 
 - Record the exact source commit and its CI results.
