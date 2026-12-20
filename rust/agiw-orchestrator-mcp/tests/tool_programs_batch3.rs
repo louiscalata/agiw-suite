@@ -1,4 +1,5 @@
 pub mod suite_oracle;
+mod tool_checkout;
 
 use agiw_orchestrator_mcp::process::ChildGuard;
 use agiw_orchestrator_mcp::urandom::mkdtemp;
@@ -265,7 +266,15 @@ impl Tool {
         if matches!(action, Action::Request(_)) {
             fs::rename(dir.join("out"), dir.join("python-out")).unwrap();
         }
-        let result = run(Command::new(self.1), dir, args, action);
+        let program;
+        let binary = match self.0 {
+            "agiw.free_pool_call" | "agiw.fleet_local_pilot" | "suite_monitor" => {
+                program = tool_checkout::program(self.1, &[]);
+                &program.path
+            }
+            _ => Path::new(self.1),
+        };
+        let result = run(Command::new(binary), dir, args, action);
         assert_eq!(result, reference, "{} {args:?}", self.0);
     }
 

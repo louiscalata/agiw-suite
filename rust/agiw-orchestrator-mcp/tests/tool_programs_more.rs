@@ -1,5 +1,8 @@
 #![deny(warnings)]
 
+mod tool_checkout;
+
+use agiw_orchestrator_mcp::process::ChildGuard;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -94,9 +97,11 @@ fn run_cmd_in(
     if let Some(pythonpath) = pythonpath {
         command.env("PYTHONPATH", pythonpath);
     }
-    let mut child = command
+    let child = command
         .spawn()
         .unwrap_or_else(|err| panic!("spawn {}: {err}", program.to_string_lossy()));
+    let mut guard = ChildGuard(child);
+    let child = &mut guard.0;
     let stdout_rx = spawn_reader(child.stdout.take().expect("stdout"));
     let stderr_rx = spawn_reader(child.stderr.take().expect("stderr"));
     let started = Instant::now();
@@ -105,10 +110,7 @@ fn run_cmd_in(
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if started.elapsed() >= Duration::from_secs(20) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = stdout_rx.recv_timeout(Duration::from_secs(5));
-                    let _ = stderr_rx.recv_timeout(Duration::from_secs(5));
+                    drop(guard);
                     panic!("killed after 20s: {} {args:?}", program.to_string_lossy());
                 }
                 thread::sleep(Duration::from_millis(50));
@@ -117,11 +119,11 @@ fn run_cmd_in(
         }
     };
     let stdout = stdout_rx
-        .recv()
+        .recv_timeout(Duration::from_secs(5))
         .expect("stdout thread")
         .expect("read stdout");
     let stderr = stderr_rx
-        .recv()
+        .recv_timeout(Duration::from_secs(5))
         .expect("stderr thread")
         .expect("read stderr");
     let code = status
@@ -130,9 +132,9 @@ fn run_cmd_in(
     (code, stdout, stderr)
 }
 
-// agiw/windows_worker_receipt_check.py: def main(argv=None):
-fn assert_same(label: &str, rust_bin: &str, script: &Path, args: &[OsString], dir: &Path) -> i32 {
-    let (rust_code, rust_out, rust_err) = run_cmd(OsStr::new(rust_bin), args, dir);
+// bundle_nisi.py: def main() -> int:
+fn assert_same(label: &str, rust_bin: &OsStr, script: &Path, args: &[OsString], dir: &Path) -> i32 {
+    let (rust_code, rust_out, rust_err) = run_cmd(rust_bin, args, dir);
     let mut py_args = vec![OsString::from(script.as_os_str())];
     py_args.extend(args.iter().cloned());
     let (py_code, py_out, py_err) = run_cmd(OsStr::new("python3"), &py_args, dir);
@@ -144,9 +146,9 @@ fn assert_same(label: &str, rust_bin: &str, script: &Path, args: &[OsString], di
     py_code
 }
 
-// bundle_nisi.py: def main() -> int:
-fn assert_receipt_same(label: &str, rust_bin: &str, args: &[OsString], dir: &Path) -> i32 {
-    let (rust_code, rust_out, rust_err) = run_cmd(OsStr::new(rust_bin), args, dir);
+// agiw/windows_worker_receipt_check.py: def main(argv=None):
+fn assert_receipt_same(label: &str, rust_bin: &OsStr, args: &[OsString], dir: &Path) -> i32 {
+    let (rust_code, rust_out, rust_err) = run_cmd(rust_bin, args, dir);
     let launch = "import sys; from agiw import windows_worker_receipt_check as m; sys.argv[0]=\"windows_worker_receipt_check.py\"; raise SystemExit(m.main())";
     let mut py_args = vec![OsString::from("-c"), OsString::from(launch)];
     py_args.extend(args.iter().cloned());
@@ -173,10 +175,11 @@ fn require_both_exits(codes: &[i32]) {
     );
 }
 
-// bundle_nisi.py: def main() -> int:
 #[test]
+// bundle_nisi.py: def main() -> int:
 fn bundle_nisi_matches_python() {
-    let bin = env!("CARGO_BIN_EXE_bundle-nisi");
+    let program = tool_checkout::program(env!("CARGO_BIN_EXE_bundle-nisi"), &[]);
+    let bin = program.path.as_os_str();
     let script = checkout().join("bundle_nisi.py");
     let mut codes = Vec::new();
 
@@ -246,10 +249,11 @@ fn bundle_nisi_matches_python() {
     require_both_exits(&codes);
 }
 
-// agiw/windows_worker_receipt_check.py: def main(argv=None):
 #[test]
+// agiw/windows_worker_receipt_check.py: def main(argv=None):
 fn windows_worker_receipt_check_matches_python() {
-    let bin = env!("CARGO_BIN_EXE_worker-receipt-check");
+    let program = tool_checkout::program(env!("CARGO_BIN_EXE_worker-receipt-check"), &[]);
+    let bin = program.path.as_os_str();
     let mut codes = Vec::new();
 
     let scratch = Scratch::new();

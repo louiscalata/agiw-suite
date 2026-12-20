@@ -1,5 +1,8 @@
 #![deny(warnings)]
 
+mod tool_checkout;
+
+use agiw_orchestrator_mcp::process::ChildGuard;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -95,9 +98,11 @@ fn run_cmd_in(
     if let Some(pythonpath) = pythonpath {
         command.env("PYTHONPATH", pythonpath);
     }
-    let mut child = command
+    let child = command
         .spawn()
         .unwrap_or_else(|err| panic!("spawn {}: {err}", program.to_string_lossy()));
+    let mut guard = ChildGuard(child);
+    let child = &mut guard.0;
     let stdout_rx = spawn_reader(child.stdout.take().expect("stdout"));
     let stderr_rx = spawn_reader(child.stderr.take().expect("stderr"));
     let started = Instant::now();
@@ -106,10 +111,7 @@ fn run_cmd_in(
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if started.elapsed() >= Duration::from_secs(20) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = stdout_rx.recv_timeout(Duration::from_secs(5));
-                    let _ = stderr_rx.recv_timeout(Duration::from_secs(5));
+                    drop(guard);
                     panic!("killed after 20s: {} {args:?}", program.to_string_lossy());
                 }
                 thread::sleep(Duration::from_millis(50));
@@ -118,11 +120,11 @@ fn run_cmd_in(
         }
     };
     let stdout = stdout_rx
-        .recv()
+        .recv_timeout(Duration::from_secs(5))
         .expect("stdout thread")
         .expect("read stdout");
     let stderr = stderr_rx
-        .recv()
+        .recv_timeout(Duration::from_secs(5))
         .expect("stderr thread")
         .expect("read stderr");
     let code = status
@@ -137,8 +139,8 @@ fn compiled_bin<'a>(hyphenated: Option<&'a str>, underscored: Option<&'a str>) -
 }
 
 // eci_tuning.py: def main(argv=None)
-fn assert_eci_same(label: &str, rust_bin: &str, args: &[OsString], dir: &Path) -> i32 {
-    let (rust_code, rust_out, rust_err) = run_cmd(OsStr::new(rust_bin), args, dir);
+fn assert_eci_same(label: &str, rust_bin: &OsStr, args: &[OsString], dir: &Path) -> i32 {
+    let (rust_code, rust_out, rust_err) = run_cmd(rust_bin, args, dir);
     let launch = "import sys; sys.argv[0]=\"eci_tuning.py\"; import eci_tuning; raise SystemExit(eci_tuning.main())";
     let mut py_args = vec![OsString::from("-c"), OsString::from(launch)];
     py_args.extend(args.iter().cloned());
@@ -228,10 +230,11 @@ fn destination_tree(root: &Path) -> Vec<(String, u32, Option<Vec<u8>>)> {
 #[test]
 // eci_tuning.py: def main(argv=None)
 fn eci_tuning_matches_python() {
-    let bin = compiled_bin(
-        option_env!("CARGO_BIN_EXE_eci-tuning"),
-        option_env!("CARGO_BIN_EXE_eci_tuning"),
+    let program = tool_checkout::program(
+        env!("CARGO_BIN_EXE_eci-tuning"),
+        &["eci_tuning_catalog.json"],
     );
+    let bin = program.path.as_os_str();
     let mut codes = Vec::new();
 
     let scratch = Scratch::new();
