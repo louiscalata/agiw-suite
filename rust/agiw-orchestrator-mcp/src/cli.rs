@@ -160,7 +160,7 @@ pub trait Inputs: ServiceIo {
     fn control_request(
         &mut self,
         state_dir: &Path,
-        port: i64,
+        port: &PyInt,
         method: &str,
         path: &str,
         body: Option<Value>,
@@ -172,7 +172,7 @@ pub trait Inputs: ServiceIo {
     // agiw/cli.py: def cmd_restore_identity(args, out)
     fn restore_identity(&mut self, state_dir: &Path) -> Result<String>;
     // agiw/cli.py: def peer_link_answers(state_dir, port, probe=None)
-    fn probe(&self, port: i64, proto: &str) -> Result<String>;
+    fn probe(&self, port: &PyInt, proto: &str) -> Result<String>;
     // agiw/cli.py: def cmd_doctor(args, out, manager)
     fn acl(&self, path: &Path, directory: bool) -> std::result::Result<(), &'static str>;
     // agiw/cli.py: def _link_or_reparse(path, info)
@@ -306,12 +306,8 @@ impl Args {
     }
 
     // agiw/cli.py: def build_parser()
-    fn port(&self, name: &str) -> i64 {
-        self.values[name]
-            .as_int()
-            .lexeme()
-            .parse()
-            .expect("port fits i64")
+    fn port(&self, name: &str) -> &PyInt {
+        self.values[name].as_int()
     }
 
     // agiw/cli.py: def control(state_dir, port, method, path, body=None)
@@ -331,7 +327,7 @@ impl Args {
 pub fn control(
     io: &mut impl Inputs,
     state_dir: &Path,
-    port: i64,
+    port: &PyInt,
     method: &str,
     path: &str,
     body: Option<Value>,

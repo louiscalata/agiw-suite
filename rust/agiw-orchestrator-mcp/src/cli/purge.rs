@@ -4,6 +4,7 @@ use super::{
 };
 use crate::doctor::uuid_matches;
 use crate::json::PyStr;
+use crate::py_int::PyInt;
 use crate::python_casefold::casefold;
 use crate::redact::{redact, redact_text, show_path};
 use crate::service::ServiceManager;
@@ -133,7 +134,7 @@ fn refuse(reason: String) -> CliError {
 }
 
 // agiw/cli.py: def peer_link_answers(state_dir, port, probe=None)
-pub fn peer_link_answers(state_dir: &Path, port: i64, io: &impl Inputs) -> Result<bool> {
+pub fn peer_link_answers(state_dir: &Path, port: &PyInt, io: &impl Inputs) -> Result<bool> {
     match state_dir.join("control-token").symlink_metadata() {
         Ok(_) => {
             purge_token(state_dir, io).map_err(|e| {
@@ -154,9 +155,11 @@ pub fn peer_link_answers(state_dir: &Path, port: i64, io: &impl Inputs) -> Resul
             )))
         }
     }
-    let ports = [(port, "tcp"), (STATUS_PORT, "tcp"), (BEACON_PORT, "udp")];
+    let status = PyInt::from_i128(STATUS_PORT.into());
+    let beacon = PyInt::from_i128(BEACON_PORT.into());
+    let ports = [(port, "tcp"), (&status, "tcp"), (&beacon, "udp")];
     for (i, (checked, proto)) in ports.into_iter().enumerate() {
-        if i == 1 && port == STATUS_PORT {
+        if i == 1 && port == &status {
             continue;
         }
         let state = io.probe(checked, proto).map_err(|e| {

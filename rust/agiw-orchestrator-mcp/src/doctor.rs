@@ -1,6 +1,7 @@
 use crate::json::PyStr;
 use crate::python_casefold::casefold;
 use crate::redact::{redact_text, show_path};
+use std::fmt::Display;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -52,7 +53,7 @@ pub fn probe_port(
 }
 
 // agiw/doctor.py: def firewall_hints(kind, tcp, udp)
-pub fn firewall_hints(kind: &str, tcp: i64, udp: i64) -> Vec<Row> {
+pub fn firewall_hints(kind: &str, tcp: impl Display, udp: impl Display) -> Vec<Row> {
     let text = if kind == "mac" {
         format!("firewall (macOS): if the firewall is on, allow incoming connections for the Python that \
 runs agiw (System Settings > Network > Firewall > Options). Paired machines reach this \
@@ -214,7 +215,11 @@ the control token and sets such pairings aside (pair those machines again)"
 }
 
 // agiw/doctor.py: def check_ports(tcp, udp, probe)
-pub fn check_ports(tcp: i64, udp: i64, mut probe: impl FnMut(i64, &str) -> String) -> Vec<Row> {
+pub fn check_ports<P: Copy + Display>(
+    tcp: P,
+    udp: P,
+    mut probe: impl FnMut(P, &str) -> String,
+) -> Vec<Row> {
     let mut rows = vec![];
     for (port, proto) in [(tcp, "tcp"), (udp, "udp")] {
         let state = probe(port, proto);
@@ -244,12 +249,12 @@ pub fn check_ports(tcp: i64, udp: i64, mut probe: impl FnMut(i64, &str) -> Strin
 }
 
 // agiw/doctor.py: def run(state_dir, tcp, udp, *, kind, probe, service_installed, write, home, version)
-pub fn run(
+pub fn run<P: Copy + Display>(
     state_dir: &Path,
-    tcp: i64,
-    udp: i64,
+    tcp: P,
+    udp: P,
     options: Options<'_>,
-    probe: impl FnMut(i64, &str) -> String,
+    probe: impl FnMut(P, &str) -> String,
     acl: impl FnMut(&Path, bool) -> Result<(), &'static str>,
 ) -> (i32, Vec<PyStr>) {
     let version = options

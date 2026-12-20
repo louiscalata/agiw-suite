@@ -9,6 +9,7 @@ use agiw_orchestrator_mcp::__main__;
 use agiw_orchestrator_mcp::argparse::{Parsed, Value as Arg};
 use agiw_orchestrator_mcp::cli::{self, Args, Context, Output};
 use agiw_orchestrator_mcp::json::{self, Value as V};
+use agiw_orchestrator_mcp::py_int::PyInt;
 use agiw_orchestrator_mcp::state_lock::StateLock;
 use cli_fixture::{context, strings, Fixture};
 use cli_support::{fuzz, Oracle};
@@ -177,7 +178,7 @@ fn invoke(
         "control" => cli::control(
             io,
             &ctx.home.join("state"),
-            cli::STATUS_PORT,
+            &PyInt::from_i128(cli::STATUS_PORT.into()),
             &argv[0],
             "/control/status",
             None,

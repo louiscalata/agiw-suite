@@ -57,6 +57,36 @@ fn main_exception_classes() {
 }
 
 #[test]
+// agiw/cli.py: def control(state_dir, port, method, path, body=None)
+fn large_status_port_reaches_control() {
+    compare_main(|_| {
+        vec![
+            (
+                "--status-port 9223372036854775808 status",
+                "denied",
+                V::Null,
+            ),
+            (
+                "--status-port -9223372036854775809 unpair peer",
+                "refused",
+                V::Null,
+            ),
+        ]
+    });
+}
+
+#[test]
+// agiw/cli.py: def cmd_doctor(args, out, manager)
+fn probes_keep_large_ports() {
+    compare_main(|_| {
+        vec![
+            ("--status-port 9223372036854775808 doctor --beacon-port -9223372036854775809", "", V::Null),
+            ("--status-port 10000000000000000000000000000000000000000 uninstall --purge-keys --yes", "occupied", V::Null),
+        ]
+    });
+}
+
+#[test]
 // agiw/cli.py: def cmd_accept(args, out, read_pin)
 fn accept_peer_field() {
     compare_main(|_| {
