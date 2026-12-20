@@ -18,9 +18,8 @@ pub fn token_hex(count: usize) -> String {
 const NAME_CHARACTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
 
 // CPython 3.13, Lib/tempfile.py: class _RandomNameSequence.__next__(self)
-fn random_name() -> String {
-    bytes(8)
-        .iter()
+pub(crate) fn random_name(data: &[u8]) -> String {
+    data.iter()
         .map(|b| NAME_CHARACTERS[*b as usize % NAME_CHARACTERS.len()] as char)
         .collect()
 }
@@ -42,7 +41,7 @@ pub fn gettempdir() -> PathBuf {
 pub fn mkdtemp(prefix: &str) -> PathBuf {
     let parent = gettempdir();
     loop {
-        let path = parent.join(format!("{prefix}{}", random_name()));
+        let path = parent.join(format!("{prefix}{}", random_name(&bytes(8))));
         match DirBuilder::new().mode(0o700).create(&path) {
             Ok(()) => return path,
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
