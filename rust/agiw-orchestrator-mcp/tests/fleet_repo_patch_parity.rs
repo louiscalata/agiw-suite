@@ -67,6 +67,15 @@ fn edit_error(error: patch::EditRefused) -> V {
     ])
 }
 
+// fleet_repo_patch.py: def _legacy_json_files(text)
+fn legacy(input: &V) -> V {
+    match patch::legacy_json_files(input) {
+        Ok(files) => files.unwrap_or(V::Null),
+        Err(patch::ReplyError::Refused(error)) => edit_error(error),
+        Err(patch::ReplyError::Exception(error)) => wire(error),
+    }
+}
+
 // fleet_repo_patch.py: def run(spec, patcher, *, allow_local_source=False, tmp_root=None, jev_pre=None, jev_post=None)
 fn compare(cases: &[V], actual: Vec<Vec<V>>) {
     for (i, (expected, observed)) in l18::oracle(ORACLE, cases)
@@ -198,9 +207,7 @@ fn edit_blocks_and_replacements() {
             patch::clean_edit_text(&input)
                 .map(V::string)
                 .unwrap_or_else(edit_error),
-            patch::legacy_json_files(&input)
-                .map(|v| v.unwrap_or(V::Null))
-                .unwrap_or_else(edit_error),
+            legacy(&input),
             patch::edit_path(&path).map_or(V::Null, V::string),
             parsed,
             patch::replace_once_unicode(&source, &search, &replacement)
@@ -227,6 +234,27 @@ fn edit_blocks_and_replacements() {
             V::string(path),
             strings(&allow),
         ]));
+    }
+    compare(&cases, actual);
+}
+
+#[test]
+// fleet_repo_patch.py: def _legacy_json_files(text)
+fn legacy_json_recursion() {
+    let array = format!("{}0{}", "[".repeat(20_000), "]".repeat(20_000));
+    let mut cases = vec![];
+    let mut actual = vec![];
+    for value in [
+        array.clone(),
+        format!(r#"{{"files":{{"a":{array}}}}}"#),
+        format!("{}0{}", r#"{"a":"#.repeat(20_000), "}".repeat(20_000)),
+        format!("not JSON {array}"),
+        "9".repeat(json::INT_MAX_STR_DIGITS + 1),
+        r#"{"files":{"a":"x"}}"#.to_owned(),
+    ] {
+        let input = V::string(value);
+        actual.push(vec![legacy(&input)]);
+        cases.push(V::Array(vec![V::string("legacy"), input]));
     }
     compare(&cases, actual);
 }
@@ -1184,6 +1212,15 @@ fn echoed_surrogateescape_edits() {
         }
     }
     assert_eq!(l18::oracle(BYTE_ORACLE, &cases), observed);
+}
+
+#[test]
+// fleet_repo_patch.py: def execute_job(payload, *, model_endpoint, model, **kwargs)
+fn legacy_json_recursion_stops_chat() {
+    let temp = l18::Temp(mkdtemp("patch-depth-").expect("mkdtemp"));
+    let reply = format!("{}0{}", "[".repeat(20_000), "]".repeat(20_000));
+    let (case, observed) = byte_checkout(&temp.0, spec("edit a"), b"old\n", reply, b"");
+    assert_eq!(l18::oracle(BYTE_ORACLE, &[case]), [observed]);
 }
 
 #[test]

@@ -419,16 +419,31 @@ pub fn clean_edit_text(input: &V) -> Result<PyStr, EditRefused> {
     Ok(PyStr::join(&lines, "\n"))
 }
 
+#[derive(Debug)]
+pub enum ReplyError {
+    Refused(EditRefused),
+    Exception(FleetError),
+}
+
+impl From<EditRefused> for ReplyError {
+    // fleet_repo_patch.py: def attempt(messages)
+    fn from(error: EditRefused) -> Self {
+        Self::Refused(error)
+    }
+}
+
 // fleet_repo_patch.py: def _legacy_json_files(text)
-pub fn legacy_json_files(input: &V) -> Result<Option<V>, EditRefused> {
+pub fn legacy_json_files(input: &V) -> Result<Option<V>, ReplyError> {
     let clean = clean_edit_text(input)?;
-    let json::Parsed::Value(data) = json::loads_unicode(&clean, json::LOADS) else {
-        return Ok(None);
+    let data = match json::decode_with_message(&clean, json::LOADS, false) {
+        Ok(data) => data,
+        Err(("JSONDECODEERROR" | "VALUEERROR", _)) => return Ok(None),
+        Err((code, message)) => return Err(ReplyError::Exception(FleetError { code, message })),
     };
     if let Some(files @ V::Object(_)) = data.get("files") {
         Ok(Some(files.clone()))
     } else {
-        Err(EditRefused::invalid("INVALID_JSON"))
+        Err(EditRefused::invalid("INVALID_JSON").into())
     }
 }
 
@@ -1171,6 +1186,7 @@ pub struct Diagnostics {
 pub enum PatchError {
     Refused(&'static str),
     Exception,
+    Python(FleetError),
 }
 
 pub type FileChanges = Vec<(PyStr, V)>;
@@ -1243,7 +1259,7 @@ fn attempt(
     content: &V,
     last: &mut V,
     noop: &mut Vec<PyStr>,
-) -> Result<V, EditRefused> {
+) -> Result<V, ReplyError> {
     if let Some(V::Object(items)) = legacy_json_files(content)? {
         let mut out = V::Object(vec![]);
         for (path, value) in &items {
@@ -1263,7 +1279,8 @@ fn attempt(
         return Err(EditRefused {
             code: "ALLOWLIST_VIOLATION",
             reason: Some(reason),
-        });
+        }
+        .into());
     }
     let out = apply_edits(files, &edits, allowlist)?;
     let count = noop_edit_count(files, &edits, &out);
@@ -1314,7 +1331,7 @@ pub fn chat_patcher<'a>(
     pilot::endpoint(chat.endpoint)?;
     Ok(
         move |request: PatchRequest<'_>, diagnostics: &mut Diagnostics| {
-            patch_chat(&mut chat, request, diagnostics).map_err(PatchError::Refused)
+            patch_chat(&mut chat, request, diagnostics)
         },
     )
 }
@@ -1324,7 +1341,7 @@ fn patch_chat(
     chat: &mut Chat<'_>,
     request: PatchRequest<'_>,
     diagnostics: &mut Diagnostics,
-) -> Result<FileChanges, &'static str> {
+) -> Result<FileChanges, PatchError> {
     let files = V::Object(
         request
             .files
@@ -1373,7 +1390,7 @@ fn patch_chat(
         message("user", &prompt.user),
     ];
     for retry in [false, true] {
-        let (content, finish) = ask(chat, &messages, tokens, last)?;
+        let (content, finish) = ask(chat, &messages, tokens, last).map_err(PatchError::Refused)?;
         let excerpt = pilot::sanitize_text(&content, 2048);
         diagnostics.last_output_excerpt = excerpt.clone();
         let chars = number(content.len());
@@ -1382,13 +1399,17 @@ fn patch_chat(
         last.set("outputExcerpt", V::Null);
         last.set("noopEdits", number(0));
         let mut noop = vec![];
-        let result = attempt(
+        let result = match attempt(
             &files,
             request.allowlist,
             &V::String(content),
             last,
             &mut noop,
-        );
+        ) {
+            Ok(out) => Ok(out),
+            Err(ReplyError::Refused(error)) => Err(error),
+            Err(ReplyError::Exception(error)) => return Err(PatchError::Python(error)),
+        };
         let excerpt = excerpt.map_or(V::Null, V::String);
         let waste = match &result {
             Err(error) => {
@@ -1424,8 +1445,8 @@ fn patch_chat(
             messages.push(message("user", &retry_note(waste, &paths, &noop)));
             continue;
         }
-        let V::Object(items) = result.map_err(|e| e.code)? else {
-            return Err("PATCH_OUTPUT_INVALID");
+        let V::Object(items) = result.map_err(|e| PatchError::Refused(e.code))? else {
+            return Err(PatchError::Refused("PATCH_OUTPUT_INVALID"));
         };
         return Ok(items);
     }
@@ -2107,7 +2128,7 @@ fn run_checkout(
     };
     let out = patcher(request, diagnostics).map_err(|error| match error {
         PatchError::Refused(code) => Failure::Refused(code),
-        PatchError::Exception => Failure::Refused("PATCH_FAILED"),
+        PatchError::Exception | PatchError::Python(_) => Failure::Refused("PATCH_FAILED"),
     })?;
     apply(&workdir, &allowlist, &out)?;
     let (changed, diff) = staged_diff(spec, &allowlist, &workdir, tmp, execution.git)?;
