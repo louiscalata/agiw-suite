@@ -580,6 +580,17 @@ fn repo_payload() -> J {
     ])
 }
 
+// windows_worker.py: def _validate_repo_patch_job(self, job)
+fn bracketed_repo_job() -> J {
+    let mut job = sample_job();
+    job.set("program", J::string("repo-patch"));
+    job.set(
+        "payload",
+        J::object(vec![("repo", J::string("https://[github.com]/o/n"))]),
+    );
+    job
+}
+
 // windows_worker.py: def _validated_route(route, worker_id, program)
 fn jev_route() -> J {
     let program = J::string(worker::PROGRAMS[0]);
@@ -730,6 +741,9 @@ fn execution() {
     );
     boundary.set("job", job);
     cases.push(boundary);
+    let mut bracketed = fixture(&dir);
+    bracketed.set("job", bracketed_repo_job());
+    cases.push(bracketed);
     let mut lookup = fixture(&dir);
     lookup.set("lookup_error", J::Bool(true));
     cases.push(lookup);
@@ -829,10 +843,12 @@ fn receipt_failure_closes_only_the_request() {
     fs::write(&blocked, b"").unwrap();
     let (mut seed, count) = l18::fuzz();
     let mut cases = vec![];
-    for i in 0..=count {
+    for i in 0..=count + 1 {
         let mut case = fixture(&blocked);
         let mut job = sample_job();
-        if i != 0 {
+        if i == count + 1 {
+            job = bracketed_repo_job();
+        } else if i != 0 {
             let value = l18::next(&mut seed);
             job.set("job_id", J::string(format!("job-{value}")));
             job.set("program", J::string(worker::PROGRAMS[value as usize % 3]));

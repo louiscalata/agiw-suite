@@ -371,7 +371,13 @@ impl Worker {
             let Some(payload @ Value::Object(_)) = job.get("payload") else {
                 return Err(refused("PAYLOAD_REFUSED"));
             };
-            patch::validate_spec(payload, self.allow_local_source).map_err(refused)?;
+            patch::validate_spec_detailed(payload, self.allow_local_source).map_err(|error| {
+                if error.code == "REFUSED" {
+                    refused(&error.message)
+                } else {
+                    error
+                }
+            })?;
         }
         Ok(())
     }
@@ -702,10 +708,11 @@ impl Handler {
         let Ok(job) = receipt::parse_receipt(&raw) else {
             return Ok(error(400, "BODY_INVALID"));
         };
-        if let Err(e) = self.worker.validate_job(&job) {
-            return Ok(error(400, &e.message));
-        }
-        Ok(match self.worker.run_job(&job) {
+        let result = self
+            .worker
+            .validate_job(&job)
+            .and_then(|_| self.worker.run_job(&job));
+        Ok(match result {
             Ok(payload) => Response {
                 code: 200,
                 payload,

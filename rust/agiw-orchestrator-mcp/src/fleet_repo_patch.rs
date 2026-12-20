@@ -61,7 +61,7 @@ fn is_git_repo(path: &Path) -> bool {
 }
 
 // fleet_repo_patch.py: def _normalize_repo(repo, allow_local_source=False)
-pub fn normalize_repo(repo: &V, allow_local_source: bool) -> Result<PyStr, &'static str> {
+pub fn normalize_repo(repo: &V, allow_local_source: bool) -> Result<PyStr, FleetError> {
     normalize_repo_with(repo, allow_local_source, is_git_repo)
 }
 
@@ -70,19 +70,22 @@ pub fn normalize_repo_with(
     repo: &V,
     allow_local_source: bool,
     check: impl FnOnce(&Path) -> bool,
-) -> Result<PyStr, &'static str> {
-    let refused = "REPO_REFUSED";
-    let repo = repo.as_pystr().filter(|s| !s.is_empty()).ok_or(refused)?;
+) -> Result<PyStr, FleetError> {
+    let refused = || refusal("REPO_REFUSED");
+    let repo = repo
+        .as_pystr()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(refused)?;
     if allow_local_source && repo.starts_with("/") {
-        let name = fsencode(repo).map_err(|_| refused)?;
+        let name = fsencode(repo).map_err(|_| refused())?;
         let path = Path::new(&name);
         if !path.exists() || !check(path) {
-            return Err(refused);
+            return Err(refused());
         }
         return path
             .canonicalize()
             .map(|p| fsdecode(p.as_os_str()))
-            .map_err(|_| refused);
+            .map_err(|_| refused());
     }
     let mut cleaned = repo.strip();
     if cleaned.ends_with(")") {
@@ -109,7 +112,10 @@ pub fn normalize_repo_with(
     if cleaned.starts_with("github.com/") {
         cleaned = PyStr::from("https://") + &cleaned;
     }
-    let u = url_split::urlsplit_text(&cleaned)?;
+    let u = url_split::urlsplit_text(&cleaned).map_err(|code| FleetError {
+        code,
+        message: repo_url_error(&cleaned),
+    })?;
     let parts: Vec<_> = u.path.trim_matches('/').split('/').collect();
     if u.scheme != "https"
         || u.hostname().as_deref() != Some("github.com")
@@ -125,9 +131,44 @@ pub fn normalize_repo_with(
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         })
     {
-        return Err(refused);
+        return Err(refused());
     }
     Ok(format!("https://github.com/{}/{}", parts[0], parts[1]).into())
+}
+
+// fleet_repo_patch.py: def _normalize_repo(repo, allow_local_source=False)
+fn repo_url_error(url: &PyStr) -> String {
+    let normalized: PyStr = url
+        .codepoints()
+        .filter(|c| !matches!(c, 9 | 10 | 13))
+        .collect();
+    let host = normalized.split_once("//").and_then(|(_, rest)| {
+        let netloc: PyStr = rest
+            .codepoints()
+            .take_while(|c| !matches!(c, 47 | 63 | 35))
+            .collect();
+        let address = netloc.split('@').next_back()?;
+        let (prefix, rest) = address.split_once("[")?;
+        let (host, tail) = rest.split_once("]")?;
+        (prefix.is_empty() && (tail.is_empty() || tail.starts_with(":"))).then_some(host)
+    });
+    let Some(host) = host else {
+        return "Invalid IPv6 URL".into();
+    };
+    if host.starts_with("v") || host.starts_with("V") {
+        return "IPvFuture address is invalid".into();
+    }
+    if host
+        .as_str()
+        .and_then(crate::ip_address::ipv4_from_string)
+        .is_some()
+    {
+        return "An IPv4 address cannot be in brackets".into();
+    }
+    format!(
+        "{} does not appear to be an IPv4 or IPv6 address",
+        crate::python_str::repr(&host)
+    )
 }
 
 // fleet_repo_patch.py: def _validate_allowlist(items)
@@ -171,27 +212,20 @@ pub fn validate_allowlist(items: &V) -> Result<Vec<PyStr>, &'static str> {
 
 // fleet_repo_patch.py: def validate_spec(payload, allow_local_source=False)
 pub fn validate_spec_detailed(payload: &V, allow_local_source: bool) -> Result<V, FleetError> {
-    validate_spec(payload, allow_local_source).map_err(refusal)
+    let repo = normalize_repo(field(payload, "repo"), allow_local_source)?;
+    validate_spec(payload, repo).map_err(refusal)
 }
 
 // fleet_repo_patch.py: def _ref(code)
 pub fn refusal(message: &str) -> FleetError {
-    if message == "VALUEERROR" {
-        FleetError {
-            code: "VALUEERROR",
-            message: "Invalid IPv6 URL".to_owned(),
-        }
-    } else {
-        FleetError {
-            code: "REFUSED",
-            message: message.to_owned(),
-        }
+    FleetError {
+        code: "REFUSED",
+        message: message.to_owned(),
     }
 }
 
 // fleet_repo_patch.py: def validate_spec(payload, allow_local_source=False)
-pub(crate) fn validate_spec(payload: &V, allow_local_source: bool) -> Result<V, &'static str> {
-    let repo = normalize_repo(field(payload, "repo"), allow_local_source)?;
+fn validate_spec(payload: &V, repo: PyStr) -> Result<V, &'static str> {
     let commit = text(field(payload, "commit"))
         .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or("COMMIT_REFUSED")?;

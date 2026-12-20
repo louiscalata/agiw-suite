@@ -187,5 +187,6 @@ for raw in sys.stdin:
                   "temp_error": temp_error,
                   "legacy": lambda value: [capture(p._legacy_json_files, value)],
                   "misdirected": lambda edits: [p._misdirected(edits, ["a"])],
+                  "repo": lambda spec: [capture(p._normalize_repo, spec["repo"]), capture(p.validate_spec, spec)],
                   "editing": editing, "planning": planning, "workflow": workflow}
     print(json.dumps(operations[name](*args)))

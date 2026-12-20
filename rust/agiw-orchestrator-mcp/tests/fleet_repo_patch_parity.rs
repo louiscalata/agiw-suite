@@ -489,7 +489,7 @@ fn specs_advice_and_excerpts() {
         actual.push(vec![
             patch::normalize_repo(payload.get("repo").unwrap(), false)
                 .map(V::string)
-                .unwrap_or_else(refused),
+                .unwrap_or_else(wire),
             patch::validate_allowlist(payload.get("allowlist").unwrap())
                 .map(|p| strings(&p))
                 .unwrap_or_else(refused),
@@ -541,6 +541,35 @@ fn specs_advice_and_excerpts() {
             V::String(diff),
             V::Bool(active),
         ]));
+    }
+    compare(&cases, actual);
+}
+
+#[test]
+// fleet_repo_patch.py: def _normalize_repo(repo, allow_local_source=False)
+fn bracketed_repo_hosts() {
+    let mut cases = vec![];
+    let mut actual = vec![];
+    for authority in [
+        "[github.com]",
+        "[git\thub.com]",
+        "user@[O'ther]:443",
+        "[github.com",
+        "[github.com]bad",
+        "[::1]",
+        "[127.0.0.1]",
+        "[vbad]",
+    ] {
+        let repo = V::string(format!("https://{authority}/o/n"));
+        let mut payload = spec("edit a");
+        payload.set("repo", repo.clone());
+        actual.push(vec![
+            patch::normalize_repo(&repo, false)
+                .map(V::string)
+                .unwrap_or_else(wire),
+            patch::validate_spec_detailed(&payload, false).unwrap_or_else(wire),
+        ]);
+        cases.push(V::Array(vec![V::string("repo"), payload]));
     }
     compare(&cases, actual);
 }
@@ -906,8 +935,8 @@ fn local_source() {
         let denied = patch::normalize_repo(&repo, false);
         cases.push(V::Array(vec![V::string("local"), repo]));
         observed.push(vec![
-            allowed.map_or_else(refused, V::string),
-            denied.map_or_else(refused, V::string),
+            allowed.map_or_else(wire, V::string),
+            denied.map_or_else(wire, V::string),
         ]);
     }
     compare(&cases, observed);
