@@ -1,5 +1,5 @@
 use crate::inference_collect::{self as transport, ProbeError};
-use crate::json::{self, Parsed, PyStr, Value};
+use crate::json::{self, PyStr, Value};
 use crate::mem_guard_common::{number as numeric, py_str};
 use crate::python_str::{decimal_value, is_word, isspace, splitlines};
 use crate::{http_client, python_sum, url_split};
@@ -404,8 +404,10 @@ pub fn get_with<S: Read + Write>(
     let body = transport::read_body(&mut reader, status, &headers, LIMIT, false)
         .map_err(|e| read_error(reader.get_mut(), e))?;
     if let Ok(text) = std::str::from_utf8(&body) {
-        if let Parsed::Value(v) = json::loads(text, json::LOADS) {
-            return Ok((v, 200));
+        match json::decode_with_hooks(text, json::LOADS, None) {
+            Ok(value) => return Ok((value, 200)),
+            Err(("JSONDECODEERROR" | "VALUEERROR", _)) => {}
+            Err((code, message)) => return Err(refusal(code, &message)),
         }
     }
     Ok((

@@ -469,6 +469,7 @@ pub fn collect_suite_with(
             "LINETOOLONG" => "LineTooLong",
             "OVERFLOWERROR" => "OverflowError",
             "RUNTIMEERROR" => "RuntimeError",
+            "RECURSIONERROR" => "RecursionError",
             other => other,
         },
         message: e

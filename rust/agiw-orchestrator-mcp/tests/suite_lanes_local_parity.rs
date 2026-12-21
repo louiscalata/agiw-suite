@@ -515,3 +515,27 @@ fn collect_local_lanes_depth() {
         check_depth(target, &[3000, 9000, json::DEPTH_LIMIT]);
     }
 }
+
+#[test]
+// suite_lanes_local.py: def collect_local_lanes(now, config)
+fn collect_local_lanes_over_depth() {
+    for target in ["/stats", "18888/metrics", "/api/ps"] {
+        check_depth(target, &[json::DEPTH_LIMIT + 1, 20000]);
+    }
+}
+
+#[test]
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+fn get_depth() {
+    check_depth(
+        "get",
+        &[
+            9000,
+            json::DEPTH_LIMIT - 1,
+            json::DEPTH_LIMIT,
+            json::DEPTH_LIMIT + 1,
+            20000,
+            200000,
+        ],
+    );
+}
