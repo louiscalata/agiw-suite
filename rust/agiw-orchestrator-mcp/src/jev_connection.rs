@@ -6,7 +6,7 @@ use std::io::{self, ErrorKind, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -126,11 +126,7 @@ pub struct HelperOutput {
 type HelperResult = Result<Option<HelperOutput>, &'static str>;
 
 // jev_connection.py: def _helper_command(self, command: str, *, timeout: float = 1.5) -> subprocess.CompletedProcess[bytes] | None
-fn drain(
-    pipe: &mut Option<impl Read>,
-    stdout: Option<&mut Vec<u8>>,
-    limit: usize,
-) -> io::Result<bool> {
+fn drain(pipe: &mut Option<impl Read>, bytes: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
     let Some(reader) = pipe else {
         return Ok(false);
     };
@@ -138,10 +134,8 @@ fn drain(
     match reader.read(&mut buf) {
         Ok(0) => *pipe = None,
         Ok(n) => {
-            if let Some(bytes) = stdout {
-                let keep = n.min(limit - bytes.len());
-                bytes.extend_from_slice(&buf[..keep]);
-            }
+            let keep = n.min(limit.saturating_sub(bytes.len()));
+            bytes.extend_from_slice(&buf[..keep]);
         }
         Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
             return Ok(false)
@@ -156,91 +150,65 @@ fn helper_command(helper: Option<&Path>, command: &str, timeout: Duration) -> He
     let Some(path) = helper.filter(|path| path.is_absolute() && path.is_file()) else {
         return Ok(None);
     };
-    capture_helper(
+    let Ok(child) = agiw_posix_sys::subprocess::spawn_closed(
         Command::new(path)
             .arg(command)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin"),
-        timeout,
-        MAX_STATUS + 1,
-        false,
-    )
-}
-
-// jev_connection.py: def _helper_command(self, command, *, timeout=1.5)
-pub(crate) fn capture_helper(
-    command: &mut Command,
-    timeout: Duration,
-    limit: usize,
-    interruptible: bool,
-) -> HelperResult {
-    let cancelled = || interruptible && agiw_posix_sys::interrupted();
-    if cancelled() {
-        return Ok(None);
-    }
-    let Some(deadline) = Instant::now().checked_add(timeout) else {
-        return Err("TIMEOUTEXPIRED");
-    };
-    let Ok(child) = agiw_posix_sys::subprocess::spawn_closed(
-        command
+            .env("PATH", "/usr/bin:/bin")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
     ) else {
         return Ok(None);
     };
-    let mut guard = ChildGuard(child);
+    match capture_helper(ChildGuard(child), timeout, MAX_STATUS + 1, 0) {
+        Ok(Some(Output { status, stdout, .. })) => Ok(status
+            .code()
+            .or_else(|| status.signal().map(|signal| -signal))
+            .map(|returncode| HelperOutput { returncode, stdout })),
+        Ok(None) => Err("TIMEOUTEXPIRED"),
+        Err(_) => Ok(None),
+    }
+}
+
+// CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout)
+pub(crate) fn capture_helper(
+    mut guard: ChildGuard,
+    timeout: Duration,
+    stdout_limit: usize,
+    stderr_limit: usize,
+) -> io::Result<Option<Output>> {
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        return Ok(None);
+    };
     let child = &mut guard.0;
     let remaining = || deadline.saturating_duration_since(Instant::now());
-    if agiw_posix_sys::set_nonblocking(child.stdout.as_ref().expect("piped stdout")).is_err()
-        || agiw_posix_sys::set_nonblocking(child.stderr.as_ref().expect("piped stderr")).is_err()
-    {
-        return Ok(None);
-    }
+    agiw_posix_sys::set_nonblocking(child.stdout.as_ref().ok_or(ErrorKind::BrokenPipe)?)?;
+    agiw_posix_sys::set_nonblocking(child.stderr.as_ref().ok_or(ErrorKind::BrokenPipe)?)?;
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     while child.stdout.is_some() || child.stderr.is_some() {
-        if cancelled() {
+        if remaining().is_zero() {
             return Ok(None);
         }
-        if remaining().is_zero() {
-            return Err("TIMEOUTEXPIRED");
+        let out = drain(&mut child.stdout, &mut stdout, stdout_limit)?;
+        let err = drain(&mut child.stderr, &mut stderr, stderr_limit)?;
+        if !out && !err {
+            thread::sleep(Duration::from_millis(5).min(remaining()));
         }
-        match (
-            drain(&mut child.stdout, Some(&mut stdout), limit),
-            drain(
-                &mut child.stderr,
-                interruptible.then_some(&mut stderr),
-                limit,
-            ),
-        ) {
-            (Ok(false), Ok(false)) => thread::sleep(Duration::from_millis(5).min(remaining())),
-            (Ok(_), Ok(_)) => {}
-            _ => return Ok(None),
-        }
-    }
-    if std::str::from_utf8(&stderr).is_err() {
-        return Ok(None);
     }
     loop {
-        if cancelled() {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(Output {
+                status,
+                stdout,
+                stderr,
+            }));
+        }
+        if remaining().is_zero() {
             return Ok(None);
         }
-        let status = match child.try_wait() {
-            Ok(Some(status)) => status,
-            Ok(None) if remaining().is_zero() => return Err("TIMEOUTEXPIRED"),
-            Ok(None) => {
-                thread::sleep(Duration::from_millis(5).min(remaining()));
-                continue;
-            }
-            Err(_) => return Ok(None),
-        };
-        return Ok(Some(HelperOutput {
-            returncode: status
-                .code()
-                .unwrap_or_else(|| -status.signal().expect("exit signal")),
-            stdout,
-        }));
+        thread::sleep(Duration::from_millis(5).min(remaining()));
     }
 }
 

@@ -223,28 +223,35 @@ pub fn has_extended_acl(output: &str) -> bool {
 #[cfg(target_os = "macos")]
 // peer_link.py: def _only_me(path, is_dir)
 fn access_command(program: &str, arg: &str, path: &Path) -> Result<(Option<i32>, String), Error> {
-    let mut command = std::process::Command::new(program);
-    command.arg(arg).arg(path);
-    let denied = || {
-        Error::new(
-            "PERMISSIONERROR",
-            format!("could not read the access list of {}", basename(path)),
-        )
-    };
-    match crate::jev_connection::capture_helper(
-        &mut command,
+    use std::process::{Command, Stdio};
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(Error::value("embedded null byte"));
+    }
+    let mut command = Command::new(program);
+    command
+        .arg(arg)
+        .arg(path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = agiw_posix_sys::subprocess::spawn(command, &[PathBuf::from(program)], true)
+        .map_err(|error| Error::io(&error, Path::new(program)))?;
+    let text = program == "/bin/ls";
+    let limit = if text { usize::MAX } else { 0 };
+    let output = crate::jev_connection::capture_helper(
+        crate::process::ChildGuard(child),
         std::time::Duration::from_secs(10),
-        usize::MAX,
-        true,
-    ) {
-        Ok(Some(result)) => {
-            let stdout = std::str::from_utf8(&result.stdout).map_err(|_| denied())?;
-            Ok((
-                (result.returncode >= 0).then_some(result.returncode),
-                universal_newlines(stdout),
-            ))
+        limit,
+        limit,
+    )
+    .map_err(|error| {
+        if error.raw_os_error().is_none() {
+            return Error::os_error(crate::http::socket_code(&error), error.to_string());
         }
-        Err("TIMEOUTEXPIRED") => Err(Error::new(
+        let issue = os_error(&error, None, None);
+        Error::os_error(issue.code(), issue.text())
+    })?
+    .ok_or_else(|| {
+        Error::new(
             "TIMEOUTEXPIRED",
             format!(
                 "Command '[{0}, {1}, {2}]' timed out after 10 seconds",
@@ -252,13 +259,22 @@ fn access_command(program: &str, arg: &str, path: &Path) -> Result<(Option<i32>,
                 crate::python_str::repr(arg),
                 filename(path)
             ),
-        )),
-        _ => Err(denied()),
+        )
+    })?;
+    let code = output.status.code();
+    if !text {
+        return Ok((code, String::new()));
     }
+    let decode = |bytes: &[u8]| {
+        utf8_decode(bytes).map_err(|message| Error::new("UNICODEDECODEERROR", message))
+    };
+    let stdout = decode(&output.stdout)?;
+    decode(&output.stderr)?;
+    Ok((code, universal_newlines(&stdout)))
 }
 
 // peer_link.py: def _only_me(path, is_dir)
-fn only_me(path: &Path, is_dir: bool) -> Result<(), Error> {
+pub(crate) fn only_me(path: &Path, is_dir: bool) -> Result<(), Error> {
     #[cfg(target_os = "macos")]
     {
         let (code, output) = access_command("/bin/ls", if is_dir { "-led" } else { "-le" }, path)?;
@@ -397,26 +413,59 @@ pub fn read_private(path: &Path, secret: bool) -> Result<String, Error> {
             cache.insert(path.to_owned(), signature(&info));
         }
     }
+    read_private_text(file, path)
+}
+
+// CPython 3.13, Modules/_io/textio.c: textiowrapper_read_chunk(self, size_hint)
+fn read_private_text(mut file: File, path: &Path) -> Result<String, Error> {
     let mut bytes = Vec::new();
-    file.take((4 * MAX_STATUS_BYTES) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(io)?;
-    let text = match std::str::from_utf8(&bytes) {
-        Ok(valid) => universal_newlines(valid),
-        Err(error) => {
-            let valid = universal_newlines(
-                std::str::from_utf8(&bytes[..error.valid_up_to()]).expect("valid UTF-8 prefix"),
-            );
-            if valid.chars().count() < MAX_STATUS_BYTES {
-                return Err(Error::new(
-                    "UNICODEDECODEERROR",
-                    utf8_decode(&bytes).expect_err("invalid UTF-8"),
-                ));
+    let mut text = String::new();
+    let mut pending_cr = false;
+    let mut remaining = MAX_STATUS_BYTES;
+    let mut size_hint = remaining;
+    loop {
+        let pending = bytes.len();
+        bytes.resize(pending + size_hint.max(8192), 0);
+        let read = loop {
+            match file.read(&mut bytes[pending..]) {
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(Error::io(&error, path)),
+                Ok(n) => break n,
             }
-            valid
+        };
+        bytes.truncate(pending + read);
+        let mut end = bytes.len();
+        if read != 0 {
+            if let Err(error) = std::str::from_utf8(&bytes) {
+                let tail = &bytes[error.valid_up_to()..];
+                if error.error_len().is_none() || matches!(tail, [0xed, 0xa0..=0xbf]) {
+                    end = error.valid_up_to();
+                }
+            }
         }
-    };
-    Ok(text.chars().take(MAX_STATUS_BYTES).collect())
+        let mut chunk = utf8_decode(&bytes[..end])
+            .map_err(|message| Error::new("UNICODEDECODEERROR", message))?;
+        bytes.drain(..end);
+        if pending_cr {
+            chunk.insert(0, '\r');
+        }
+        pending_cr = read != 0 && chunk.ends_with('\r');
+        if pending_cr {
+            chunk.pop();
+        }
+        let chunk = universal_newlines(&chunk);
+        let count = chunk.chars().count();
+        text.extend(chunk.chars().take(remaining));
+        if read == 0 || count >= remaining {
+            return Ok(text);
+        }
+        remaining -= count;
+        size_hint = if count == 0 || count >= read {
+            remaining
+        } else {
+            (read as f64 / count as f64 * remaining as f64) as usize
+        };
+    }
 }
 
 // peer_link.py: def _read_identity(path)

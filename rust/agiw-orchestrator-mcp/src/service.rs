@@ -74,6 +74,12 @@ impl ServiceError {
     }
     // agiw/service.py: def install(self)
     pub fn from_io(e: &std::io::Error, path: &Path) -> Self {
+        if e.raw_os_error().is_none() {
+            return Self {
+                code: crate::http::socket_code(e),
+                message: e.to_string(),
+            };
+        }
         let error = os_error(e, Some(filename(path)), None);
         Self {
             code: error.code(),
@@ -219,7 +225,7 @@ fn escape(text: &str) -> String {
 }
 
 // CPython 3.13, Lib/plistlib.py: def simple_element(self, element, value=None)
-fn plist_element(text: impl Into<PyStr>) -> Outcome<String> {
+pub(crate) fn plist_element(text: impl Into<PyStr>) -> Outcome<String> {
     let text = text.into();
     if text
         .codepoints()

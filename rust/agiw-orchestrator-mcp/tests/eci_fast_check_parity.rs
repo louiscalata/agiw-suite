@@ -5,7 +5,7 @@ use agiw_orchestrator_mcp::eci_fast_check::{values::*, *};
 use agiw_orchestrator_mcp::fraction::Fraction;
 use agiw_orchestrator_mcp::json::{self, Value};
 use eci_support::oracle;
-use fuzz_support::{soup, XorShift64Star};
+use fuzz_support::{soup, sweep_seed, XorShift64Star};
 
 #[path = "eci_support/assessment.rs"]
 mod assessment;
@@ -88,7 +88,13 @@ fn random_json(rng: &mut XorShift64Star, depth: usize) -> Value {
 #[test]
 // eci_fast_check.py: def canonical(value)
 fn hashing_and_json_validation() {
-    let mut rng = XorShift64Star::new(0x600b_588c_0db4_14f1);
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        check_hashing_and_json(XorShift64Star::new(0x600b_588c_0db4_14f1 ^ sweep));
+    }
+}
+
+// eci_fast_check.py: def canonical(value)
+fn check_hashing_and_json(mut rng: XorShift64Star) {
     let mut cases: Vec<_> = (0..CASES)
         .map(|_| Value::Array(vec![random_json(&mut rng, 4)]))
         .collect();
@@ -119,7 +125,13 @@ fn hashing_and_json_validation() {
 #[test]
 // eci_fast_check.py: def fields(value, names)
 fn fields_and_scalars() {
-    let mut rng = XorShift64Star::new(0xf92a_582d_ebc7_6619);
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        check_fields_and_scalars(XorShift64Star::new(0xf92a_582d_ebc7_6619 ^ sweep));
+    }
+}
+
+// eci_fast_check.py: def fields(value, names)
+fn check_fields_and_scalars(mut rng: XorShift64Star) {
     let mut fields_cases = Vec::new();
     let mut strings = Vec::new();
     let mut numbers = Vec::new();
@@ -273,7 +285,13 @@ fn fields_and_scalars() {
 #[test]
 // eci_fast_check.py: def timestamp(value)
 fn timestamp_validation() {
-    let mut rng = XorShift64Star::new(0xfab3_9284_6acc_3b77);
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        check_timestamps(XorShift64Star::new(0xfab3_9284_6acc_3b77 ^ sweep));
+    }
+}
+
+// eci_fast_check.py: def timestamp(value)
+fn check_timestamps(mut rng: XorShift64Star) {
     let cases = (0..CASES)
         .map(|i| {
             let stamp = if i.is_multiple_of(7) {
@@ -332,7 +350,13 @@ fn temporary_folder(name: &str) -> InputPath {
 #[test]
 // eci_fast_check.py: def load(path)
 fn unique_keys_and_loading() {
-    let mut rng = XorShift64Star::new(0x9c98_b08b_d817_d861);
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        check_unique_keys_and_loading(XorShift64Star::new(0x9c98_b08b_d817_d861 ^ sweep));
+    }
+}
+
+// eci_fast_check.py: def load(path)
+fn check_unique_keys_and_loading(mut rng: XorShift64Star) {
     let mut unique = Vec::new();
     let mut files = Vec::new();
     for i in 0..CASES {
@@ -419,7 +443,13 @@ fn dataset_rows(rng: &mut XorShift64Star) -> Vec<Value> {
 #[test]
 // eci_fast_check.py: def demonstrations_for(benchmark, source)
 fn populations_and_demonstrations() {
-    let mut rng = XorShift64Star::new(0xe13f_f71a_7591_e3f4);
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        check_populations_and_demonstrations(XorShift64Star::new(0xe13f_f71a_7591_e3f4 ^ sweep));
+    }
+}
+
+// eci_fast_check.py: def demonstrations_for(benchmark, source)
+fn check_populations_and_demonstrations(mut rng: XorShift64Star) {
     let mut samples = Vec::new();
     let mut demos = Vec::new();
     for i in 0..CASES {
@@ -535,7 +565,13 @@ fn plan_arguments(rng: &mut XorShift64Star, i: usize) -> Value {
 #[test]
 // eci_fast_check.py: def make_plan(datasets, count=200, version=PLAN_VERSION, wall_budget_s=None)
 fn plans_and_priorities() {
-    let mut rng = XorShift64Star::new(0xb403_2be6_7c9b_554e);
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        check_plans_and_priorities(XorShift64Star::new(0xb403_2be6_7c9b_554e ^ sweep));
+    }
+}
+
+// eci_fast_check.py: def make_plan(datasets, count=200, version=PLAN_VERSION, wall_budget_s=None)
+fn check_plans_and_priorities(mut rng: XorShift64Star) {
     let mut inputs = Vec::new();
     for i in 0..CASES {
         let mut args = array(&plan_arguments(&mut rng, i)).to_vec();
@@ -571,7 +607,13 @@ fn plans_and_priorities() {
 #[test]
 // eci_fast_check.py: def validate_plan(plan)
 fn rehashed_plans() {
-    let mut rng = XorShift64Star::new(0x51bd_cdf5_7b9b_0cfb);
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        check_rehashed_plans(XorShift64Star::new(0x51bd_cdf5_7b9b_0cfb ^ sweep));
+    }
+}
+
+// eci_fast_check.py: def validate_plan(plan)
+fn check_rehashed_plans(mut rng: XorShift64Star) {
     let seeds = (0..CASES)
         .map(|i| Value::Array(vec![num(i), plan_arguments(&mut rng, i)]))
         .collect::<Vec<_>>();
@@ -623,7 +665,13 @@ def check(args):
 #[test]
 // eci_fast_check.py: def main(argv=None)
 fn main_parity() {
-    let mut rng = XorShift64Star::new(0x745c_2e90_312f_0182);
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        check_main(XorShift64Star::new(0x745c_2e90_312f_0182 ^ sweep));
+    }
+}
+
+// eci_fast_check.py: def main(argv=None)
+fn check_main(mut rng: XorShift64Star) {
     let record = oracle(
         r#"
 import test_eci_fast_check_run_check_golden as g

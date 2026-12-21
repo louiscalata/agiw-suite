@@ -3,8 +3,9 @@ use crate::mem_guard::list;
 use crate::mem_guard_common::{number, py_unicode};
 use crate::mem_guard_consumers::{describe_consumer, suggestions};
 use crate::mem_guard_policy::{cfg, classify_with_config, setting};
-use crate::mem_guard_registry::valid_pid;
+use crate::mem_guard_registry::{valid_pid, Registry};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resume {
@@ -126,14 +127,19 @@ impl Watchdog {
     // mem_guard.py: def tick(self, state=None)
     pub fn tick(&mut self, now: f64, state: &Value) -> Vec<Value> {
         let mut events = Vec::new();
-        let sample = self.transition(state, &mut events);
-        self.advance(now, state, sample, &mut events, Vec::new);
+        if let Ok(sample) = self.transition(state, &mut events) {
+            self.advance(now, state, sample, &mut events, Vec::new);
+        }
         events
     }
 
     // mem_guard.py: def tick(self, state=None)
-    fn transition(&self, state: &Value, events: &mut Vec<Value>) -> (&'static str, Vec<PyStr>) {
-        let (level, reasons) = classify_with_config(state, &self.cfg, None);
+    fn transition(
+        &self,
+        state: &Value,
+        events: &mut Vec<Value>,
+    ) -> Result<(&'static str, Vec<PyStr>), crate::mem_guard_common::Error> {
+        let (level, reasons) = classify_with_config(state, &self.cfg, None)?;
         let previous = self.level;
         if previous != Some(level) {
             events.push(Value::object(vec![
@@ -146,7 +152,7 @@ impl Watchdog {
                 ),
             ]));
         }
-        (level, reasons)
+        Ok((level, reasons))
     }
 
     // mem_guard.py: def tick(self, state=None)
@@ -313,12 +319,13 @@ impl Watchdog {
     }
 }
 
+type Notify = Box<dyn Fn(&str, &str) + Send + Sync>;
+
 pub struct LiveWatchdog {
     pub core: Watchdog,
-    pub registry: crate::mem_guard_registry::Registry,
-    journal: std::path::PathBuf,
+    pub registry: Arc<Registry>,
     clock: fn() -> f64,
-    notifier: Option<fn(&str, &str)>,
+    notifier: Option<Notify>,
     notifications: bool,
     max_pause_seconds: f64,
     pub startup_events: Vec<Value>,
@@ -327,15 +334,29 @@ pub struct LiveWatchdog {
 impl LiveWatchdog {
     // mem_guard.py: def __init__(self, clock=None, probes=None, notifier=None, registry=None, cfg=None, *, journal=None)
     pub fn new(
-        registry: crate::mem_guard_registry::Registry,
+        registry: Registry,
         config: Option<&Value>,
         clock: fn() -> f64,
         notifier: Option<fn(&str, &str)>,
     ) -> Result<Self, crate::mem_guard_common::Error> {
+        Self::with_notifier(
+            Arc::new(registry),
+            config,
+            clock,
+            notifier.map(|f| Box::new(f) as Notify),
+        )
+    }
+
+    // mem_guard.py: def __init__(self, clock=None, probes=None, notifier=None, registry=None, cfg=None, *, journal=None)
+    pub(crate) fn with_notifier(
+        registry: Arc<Registry>,
+        config: Option<&Value>,
+        clock: fn() -> f64,
+        notifier: Option<Notify>,
+    ) -> Result<Self, crate::mem_guard_common::Error> {
         let merged = cfg(config);
         let mut live = Self {
             core: Watchdog::new(config),
-            journal: registry.root.join("events.jsonl"),
             registry,
             clock,
             notifier,
@@ -343,16 +364,20 @@ impl LiveWatchdog {
             max_pause_seconds: setting(&merged, "max_pause_seconds"),
             startup_events: Vec::new(),
         };
-        live.startup_events = live.resume("startup", 2.0)?;
+        live.startup_events = Self::resume(&live.registry, clock, "startup", 2.0)?;
         Ok(live)
     }
 
     // mem_guard.py: def _log(self, event)
-    fn log(&self, event: &Value) -> Result<(), crate::mem_guard_common::Error> {
+    fn log(
+        registry: &Registry,
+        clock: fn() -> f64,
+        event: &Value,
+    ) -> Result<(), crate::mem_guard_common::Error> {
         crate::mem_guard_events::journal_write(
-            &self.journal,
+            &registry.root.join("events.jsonl"),
             event,
-            (self.clock)(),
+            clock(),
             crate::mem_guard_events::JOURNAL_MAX,
         )
         .map(drop)
@@ -361,27 +386,28 @@ impl LiveWatchdog {
     // mem_guard.py: def _notify(self, body)
     fn notify(&self, event: &Value) {
         if let (Some(notifier), true, Some(Value::String(body))) =
-            (self.notifier, self.notifications, event.get("body"))
+            (&self.notifier, self.notifications, event.get("body"))
         {
             notifier("AGIW memory", &crate::python_str::fs_text(body, Some(' ')));
         }
     }
 
     // mem_guard.py: def _resume(self, why, pids=None, timeout=2.0)
-    fn resumed(&self, pids: Option<&BTreeSet<i128>>, timeout: f64) -> Vec<Value> {
-        if self.registry.paused_jobs().is_empty() {
+    fn resumed(registry: &Registry, pids: Option<&BTreeSet<i128>>, timeout: f64) -> Vec<Value> {
+        if registry.paused_jobs().unwrap_or_default().is_empty() {
             return Vec::new();
         }
-        self.registry.resume(pids, timeout).unwrap_or_default()
+        registry.resume(pids, timeout).unwrap_or_default()
     }
 
     // mem_guard.py: def _resume(self, why, pids=None, timeout=2.0)
     fn resume(
-        &self,
+        registry: &Registry,
+        clock: fn() -> f64,
         why: &str,
         timeout: f64,
     ) -> Result<Vec<Value>, crate::mem_guard_common::Error> {
-        let resumed = self.resumed(None, timeout);
+        let resumed = Self::resumed(registry, None, timeout);
         if resumed.is_empty() {
             return Ok(Vec::new());
         }
@@ -393,13 +419,22 @@ impl LiveWatchdog {
                 Value::Array(resumed.iter().map(job_summary).collect()),
             ),
         ]);
-        self.log(&event)?;
+        Self::log(registry, clock, &event)?;
         Ok(vec![event])
     }
 
     // mem_guard.py: def close(self, timeout=2.0)
     pub fn close(&self, timeout: f64) -> Vec<Value> {
-        self.resume("shutdown", timeout).unwrap_or_default()
+        Self::close_registry(&self.registry, self.clock, timeout)
+    }
+
+    // mem_guard.py: def close(self, timeout=2.0)
+    pub(crate) fn close_registry(
+        registry: &Registry,
+        clock: fn() -> f64,
+        timeout: f64,
+    ) -> Vec<Value> {
+        Self::resume(registry, clock, "shutdown", timeout).unwrap_or_default()
     }
 
     // mem_guard.py: def tick(self, state=None)
@@ -428,9 +463,9 @@ impl LiveWatchdog {
         interrupted: impl Fn() -> bool,
     ) -> Result<(), crate::mem_guard_common::Error> {
         let now = (self.clock)();
-        let sample = self.core.transition(state, events);
+        let sample = self.core.transition(state, events)?;
         if let Some(event) = events.first() {
-            self.log(event)?;
+            Self::log(&self.registry, self.clock, event)?;
         }
         let notices = events.len();
         self.core.advance(now, state, sample, events, fallback);
@@ -467,10 +502,10 @@ impl LiveWatchdog {
                 .unwrap_or_default();
             if let Some(event) = self.core.pause_event(&jobs) {
                 events.push(event.clone());
-                self.log(&event)?;
+                Self::log(&self.registry, self.clock, &event)?;
             }
         }
-        let paused = self.registry.paused_jobs();
+        let paused = self.registry.paused_jobs().unwrap_or_default();
         let Some(cause) = self.core.resume_due(now, &paused) else {
             return Ok(());
         };
@@ -478,12 +513,12 @@ impl LiveWatchdog {
             Resume::Recovered => None,
             Resume::Limit(overdue) => Some(overdue),
         };
-        let resumed = self.resumed(pids, 2.0);
+        let resumed = Self::resumed(&self.registry, pids, 2.0);
         let fresh = self.core.resume_events(&cause, &paused, &resumed);
         let Some(first) = fresh.first() else {
             return Ok(());
         };
-        self.log(first)?;
+        Self::log(&self.registry, self.clock, first)?;
         if let Resume::Limit(overdue) = &cause {
             let held: Vec<(Value, Value)> = paused
                 .iter()

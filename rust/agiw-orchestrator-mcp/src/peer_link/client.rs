@@ -50,14 +50,25 @@ pub(super) fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<
 }
 
 // peer_link.py: def fetch_status(link_key, me, address, port, peer_node, peer_host, now)
-pub(super) fn verify(actual: &str, expected: &str) -> Result<bool, Error> {
-    if !actual.is_ascii() {
+pub(super) fn verify(actual: &(impl Text + ?Sized), expected: &str) -> Result<bool, Error> {
+    let Some(actual) = crate::json::text::utf8(actual)
+        .ok()
+        .filter(|value| value.is_ascii())
+    else {
         return Err(Error::new(
             "TYPEERROR",
             "comparing strings with non-ASCII characters is not supported",
         ));
-    }
+    };
     Ok(compare_digest(actual.as_bytes(), expected.as_bytes()))
+}
+
+// peer_link.py: def control_request(state_dir, port, method, path, body=None, limit=..., deadline=20.0)
+pub(crate) fn verify_control_proof(hello: &Value, expected: &str) -> Result<bool, Error> {
+    let provided = hello.get("proof").map_or_else(PyStr::new, |value| {
+        crate::mem_guard_common::py_unicode(Some(value))
+    });
+    verify(&provided, expected)
 }
 
 // peer_link.py: def fetch_status(link_key, me, address, port, peer_node, peer_host, now)
@@ -144,8 +155,7 @@ pub fn control_request_with(
         Value::Null
     };
     let ns = text(&hello, "ns").unwrap_or("");
-    let proof = text(&hello, "proof").unwrap_or("");
-    if !lower_hex(ns, 32) || !verify(proof, &control_server_proof(token, &nc, ns))? {
+    if !lower_hex(ns, 32) || !verify_control_proof(&hello, &control_server_proof(token, &nc, ns))? {
         return Err(Error::new(
             "PERMISSIONERROR",
             format!(
@@ -196,6 +206,19 @@ pub fn control_request(
     deadline: Duration,
 ) -> Result<(u16, Value), Error> {
     let token = load_control_token(state_dir)?;
+    control_request_loaded(token, port, method, path, body, limit, deadline)
+}
+
+// peer_link.py: def control_request(state_dir, port, method, path, body=None, limit=..., deadline=20.0)
+pub(crate) fn control_request_loaded(
+    token: String,
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    limit: usize,
+    deadline: Duration,
+) -> Result<(u16, Value), Error> {
     let mut stream = None;
     control_request_with(
         &token,
@@ -248,6 +271,9 @@ fn remaining(end: Instant) -> io::Result<Duration> {
 
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
 fn io_error(error: io::Error) -> Error {
+    if agiw_posix_sys::interrupted() {
+        return Error::new("KEYBOARDINTERRUPT", "");
+    }
     if matches!(
         error.kind(),
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
@@ -284,6 +310,9 @@ struct Timed<'a> {
 impl Read for Timed<'_> {
     // peer_link.py: def expire()
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if agiw_posix_sys::interrupted() {
+            return Err(io::Error::other("KeyboardInterrupt"));
+        }
         self.socket
             .set_read_timeout(Some(remaining(self.end)?))
             .map_err(|error| timeout_error(self.socket, error))?;
@@ -487,7 +516,9 @@ fn headers(reader: &mut impl BufRead, trailers: bool) -> Result<Headers, Error> 
 }
 
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
-fn response_head(reader: &mut impl BufRead) -> Result<(String, u16, Headers), Error> {
+pub(crate) fn response_head(
+    reader: &mut impl BufRead,
+) -> Result<(String, u16, String, Headers), Error> {
     for _ in 0..100 {
         let bytes = line(reader, "status line")?;
         if bytes.is_empty() {
@@ -509,7 +540,18 @@ fn response_head(reader: &mut impl BufRead) -> Result<(String, u16, Headers), Er
         if version != "HTTP/0.9" && !version.starts_with("HTTP/1.") {
             return Err(Error::new("UNKNOWNPROTOCOL", version));
         }
-        return Ok((version, code as u16, headers(reader, false)?));
+        let status_line: String = bytes.iter().copied().map(char::from).collect();
+        let reason = status_line
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .and_then(|(_, tail)| tail.trim_start().split_once(char::is_whitespace))
+            .map_or("", |(_, reason)| reason.trim());
+        return Ok((
+            version,
+            code as u16,
+            reason.to_owned(),
+            headers(reader, false)?,
+        ));
     }
     Err(Error::new(
         "HTTPEXCEPTION",
@@ -520,16 +562,12 @@ fn response_head(reader: &mut impl BufRead) -> Result<(String, u16, Headers), Er
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
 fn chunked_body(reader: &mut impl BufRead, limit: usize) -> Result<Vec<u8>, Error> {
     let mut body = Vec::new();
-    let incomplete = |n: usize| {
-        Error::new(
-            "INCOMPLETEREAD",
-            format!("IncompleteRead({} bytes read)", n % 8192),
-        )
-    };
+    let incomplete =
+        |n: usize| Error::new("INCOMPLETEREAD", format!("IncompleteRead({n} bytes read)"));
     loop {
         let raw = line(reader, "chunk size")?;
         let digits = raw.split(|c| *c == b';').next().expect("chunk size");
-        let mut size = int_from_hex_bytes(digits).ok_or_else(|| incomplete(body.len()))?;
+        let mut size = int_from_hex_bytes(digits).ok_or_else(|| incomplete(body.len() % 8192))?;
         if size == 0 {
             headers(reader, true)?;
             if body.len() > limit {
@@ -546,8 +584,10 @@ fn chunked_body(reader: &mut impl BufRead, limit: usize) -> Result<Vec<u8>, Erro
         if size < -1 {
             return Err(Error::value("read length must be non-negative or -1"));
         }
-        if size < 0 {
-            return Err(incomplete(body.len()));
+        if size == -1 {
+            let tail = io::copy(reader, &mut io::sink()).map_err(io_error)?;
+            let used = (body.len() % 8192).saturating_add(tail as usize);
+            return Err(incomplete(used));
         }
         while size > 0 {
             let before = body.len();
@@ -558,7 +598,7 @@ fn chunked_body(reader: &mut impl BufRead, limit: usize) -> Result<Vec<u8>, Erro
                 .map_err(io_error)?
                 != take as usize
             {
-                return Err(incomplete(before));
+                return Err(incomplete(before % 8192));
             }
             if body.len().is_multiple_of(8192) && body.len() > limit {
                 return Err(Error::value("peer reply too large"));
@@ -567,7 +607,7 @@ fn chunked_body(reader: &mut impl BufRead, limit: usize) -> Result<Vec<u8>, Erro
         }
         if let Err(e) = reader.read_exact(&mut [0; 2]) {
             if e.kind() == io::ErrorKind::UnexpectedEof {
-                return Err(incomplete(body.len()));
+                return Err(incomplete(body.len() % 8192));
             }
             return Err(io_error(e));
         }
@@ -584,7 +624,7 @@ pub fn http_with(
         .write_all(&request_bytes(req, keep_alive)?)
         .map_err(io_error)?;
     let mut reader = BufReader::new(stream);
-    let (version, status, raw) = response_head(&mut reader)?;
+    let (version, status, _, raw) = response_head(&mut reader)?;
     let chunked =
         header(&raw, "transfer-encoding").is_some_and(|s| s.eq_ignore_ascii_case("chunked"));
     let head = req.method == "HEAD";

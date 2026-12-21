@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 const MARKER: &str = "pyproject.toml";
 const MODULE: &str = "bundle_nisi.py";
 
-// Rust std, env.rs: pub fn current_exe() -> io::Result<PathBuf>
+// bundle_nisi.py: def main() -> int
 pub fn checkout_root(executable: std::io::Result<PathBuf>) -> PathBuf {
     let executable = executable
         .expect("cannot locate the running executable")
@@ -18,23 +18,30 @@ pub fn checkout_root(executable: std::io::Result<PathBuf>) -> PathBuf {
 
 // bundle_nisi.py: def main() -> int, Path(__file__).resolve().parent
 fn walk(start: &Path) -> &Path {
-    start
-        .ancestors()
-        .find(|dir| {
-            let manifest = dir.join(MARKER);
-            dir.join(MODULE).is_file()
-                && manifest.is_file()
-                && std::fs::read_to_string(manifest).is_ok_and(|text| {
-                    let name = project_field(&universal_newlines(&text), "name");
-                    matches!(name, Ok(Value::String(name)) if name == "agiw")
-                })
-        })
-        .unwrap_or_else(|| {
-            panic!(
-                "AGIW checkout not found: no matching {MARKER} and {MODULE} in {} or its ancestors",
-                start.display()
-            )
-        })
+    require_root(start).unwrap_or_else(|error| panic!("{error}"))
+}
+
+// bundle_nisi.py: def main()
+pub(crate) fn require_root(start: &Path) -> std::io::Result<&Path> {
+    find_checkout(start).ok_or_else(|| {
+        std::io::Error::other(format!(
+            "AGIW checkout not found: no matching {MARKER} and {MODULE} in {} or its ancestors",
+            start.display()
+        ))
+    })
+}
+
+// export-build-inputs.py: def main()
+pub fn find_checkout(start: &Path) -> Option<&Path> {
+    start.ancestors().find(|dir| {
+        let manifest = dir.join(MARKER);
+        dir.join(MODULE).is_file()
+            && manifest.is_file()
+            && std::fs::read_to_string(manifest).is_ok_and(|text| {
+                let name = project_field(&universal_newlines(&text), "name");
+                matches!(name, Ok(Value::String(name)) if name == "agiw")
+            })
+    })
 }
 
 #[cfg(test)]
@@ -49,7 +56,7 @@ mod tests {
     #[test]
     // bundle_nisi.py: def main() -> int
     fn nearest_checkout_wins() {
-        let outer = crate::urandom::mkdtemp("agiw-checkout-");
+        let outer = crate::urandom::mkdtemp("agiw-checkout-").expect("mkdtemp");
         let inner = outer.join("nested");
         let start = inner.join("target/release");
         fs::create_dir_all(start.join(MARKER)).unwrap();

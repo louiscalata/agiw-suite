@@ -14,8 +14,10 @@ pub use status::*;
 use crate::eci_fast_check::values::get as field;
 use crate::ip_address::{ip_address, IpAddress};
 use crate::json::{self, Value};
+pub(crate) use crate::remote_machines::wall_time;
 use crate::{json_bytes, mem_guard_common, python_str};
 use std::collections::HashMap;
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -161,13 +163,6 @@ fn random_hex<const N: usize>() -> Result<String, Error> {
     Ok(crypto::hex(&random_bytes::<N>()?))
 }
 
-// peer_link.py: def snapshot(self, *, include_self_status=False)
-pub(crate) fn wall_time() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64())
-}
-
 // peer_link.py: def strict_json(raw)
 fn json_error((code, message): (&'static str, String)) -> Error {
     match code {
@@ -238,6 +233,17 @@ pub fn lan_source(address: &str, allow_loopback: bool) -> bool {
                     ))
         }
     }
+}
+
+// peer_link.py: def directed_broadcasts()
+pub(crate) fn resolve_ipv4(host: &str) -> std::io::Result<Vec<Ipv4Addr>> {
+    let mut found = Vec::new();
+    for address in (host, 0u16).to_socket_addrs()? {
+        if let SocketAddr::V4(ip) = address {
+            found.push(*ip.ip());
+        }
+    }
+    Ok(found)
 }
 
 // peer_link.py: def directed_broadcasts()

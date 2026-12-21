@@ -115,22 +115,14 @@ pub fn memory_sample(
     {
         return fallback();
     }
-    let mut states = Object(vec![]);
-    for row in list(data, "sources") {
-        let Some(id) = get(row, "id").as_pystr() else {
-            return fallback();
-        };
-        states.set(id, get(row, "state").clone());
-    }
-    let models = list(data, "models");
-    if models.iter().any(|r| !matches!(r, Object(_)))
-        && ["lms-ps", "lmstudio-api"]
-            .iter()
-            .any(|k| string(&states, k) == Some("live"))
-    {
+    let Ok(states) = source_states(list(data, "sources")) else {
         return fallback();
-    }
-    let known = inventory_is_known(models, &states).then(|| {
+    };
+    let models = list(data, "models");
+    let Ok(inventory) = inventory_is_known(models, &states) else {
+        return fallback();
+    };
+    let known = inventory.then(|| {
         models
             .iter()
             .filter(|r| !get(r, "representedByInstances").truthy())
@@ -201,7 +193,9 @@ pub fn router_unload_guard(
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(path)
         .map_err(|_| refuse("Router admission lock is unavailable"))?;
-    let held = lock.metadata().expect("owner lock metadata");
+    let held = lock
+        .metadata()
+        .map_err(|_| refuse("Router admission lock is unavailable"))?;
     if !held.is_file() || held.uid() != uid || held.mode() & 0o077 != 0 || held.nlink() != 1 {
         return Err(refuse("Router admission lock is unsafe"));
     }

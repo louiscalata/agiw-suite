@@ -388,10 +388,12 @@ fn common_and_events_match_python() {
         r#"{"y":"hé","a":2}"#,
     ] {
         let v = parse(text);
-        let (kind, need) = policy::kind_and_need(&v, None);
+        let (kind, need) = policy::kind_and_need(&v, None).unwrap();
         let answer = Value::Array(vec![
             integer(common::int_in(Some(&v), -10, 10)),
-            common::number_in(Some(&v), -10.0, 10.0).map_or(Value::Null, Value::Float),
+            common::checked_number_in(Some(&v), -10.0, 10.0)
+                .unwrap()
+                .map_or(Value::Null, Value::Float),
             integer(common::bytes_or_none(Some(&v))),
             Value::string(common::gb(common::number(Some(&v)))),
             Value::Array(vec![Value::string(kind), Value::integer(need)]),
@@ -428,7 +430,7 @@ fn policy_case(
             },
         );
     let full = policy::cfg(Some(cfg));
-    let (level, reasons) = policy::classify(state, Some(cfg), evidence.as_ref());
+    let (level, reasons) = policy::classify(state, Some(cfg), evidence.as_ref()).unwrap();
     let decision = policy::admit(need, kind, state, Some(cfg), evidence.as_ref());
     let args = vec![
         state.clone(),
@@ -447,10 +449,10 @@ fn policy_case(
     let answer = Value::Array(vec![
         Value::Array(vec![Value::string(level), strings(reasons)]),
         decision.to_dict(),
-        Value::Bool(policy::swap_sample_eligible(state, &full)),
-        Value::Bool(policy::swap_only_tight(state, &full)),
-        Value::Bool(policy::quiet_swap_evidence(state, &full, evidence.as_ref())),
-        Value::string(guard::source_note(state)),
+        Value::Bool(policy::swap_sample_eligible(state, &full).unwrap()),
+        Value::Bool(policy::swap_only_tight(state, &full).unwrap()),
+        Value::Bool(policy::quiet_swap_evidence(state, &full, evidence.as_ref()).unwrap()),
+        Value::string(guard::source_note(state).unwrap()),
     ]);
     cases.add("policy", args, answer);
 }
@@ -468,9 +470,15 @@ fn policy_and_admission_match_python() {
         r#"{"notifications":0,"floor_gib":true,"extra":"x","max_pause_seconds":59.5,"watch_available_percent":101}"#,
         r#"{"notifications":false,"floor_gib":0,"max_pause_seconds":86400,"watch_available_percent":100,"floor_fraction":0.9,"notes":[2]}"#,
         r#"{"critical_swap_fraction":NaN,"critical_available_percent":Infinity,"pause_after_seconds":1}"#,
+        &format!(r#"{{"max_pause_seconds":{}}}"#, "9".repeat(400)),
+        &format!(r#"{{"notifications":{0},"unknown":{0}}}"#, "9".repeat(400)),
     ] {
         let raw = parse(raw);
-        cases.add("config", vec![raw.clone()], policy::load_config(Some(&raw)));
+        cases.add(
+            "config",
+            vec![raw.clone()],
+            outcome(policy::load_config(Some(&raw)).map_err(|e| e.code()), |v| v),
+        );
     }
     let custom = parse(
         r#"{"floor_fraction":0.25,"floor_gib":2,"tight_available_percent":30,"notes":["override",true,10]}"#,
@@ -795,6 +803,7 @@ fn level_validation_and_fallback_match_python() {
                     now,
                     3.0,
                 )
+                .unwrap()
             });
             cases.add(
                 "level",
@@ -933,7 +942,8 @@ fn grouping_routes_and_snapshots_match_python() {
                         models.as_deref(),
                         Some(&pair),
                         live,
-                    );
+                    )
+                    .unwrap();
                     let level = common::py_str(block.get("level"));
                     let decision = guard::check(
                         &Value::integer(4 * GIB),
@@ -1223,7 +1233,7 @@ fn registry_validation_and_recovery_match_python() {
             "entry",
             vec![obj.clone()],
             Value::Array(vec![
-                registry::valid_entry(&obj).unwrap_or(Value::Null),
+                registry::valid_entry(&obj).unwrap().unwrap_or(Value::Null),
                 registry::valid_member(&obj).unwrap_or(Value::Null),
             ]),
         );
@@ -1250,7 +1260,7 @@ fn registry_validation_and_recovery_match_python() {
             Value::Array(vec![entry.clone(), job, Value::Null, second]),
         ),
     ]);
-    let jobs = registry::read_paused(&data);
+    let jobs = registry::read_paused(&data).unwrap();
     for now in [5.0, 6.0, 1205.0] {
         for ids in [
             "null",
@@ -1553,7 +1563,8 @@ fn private_record_bounds_match_python() {
                         owner,
                         7,
                         size,
-                    ),
+                    )
+                    .unwrap(),
                 );
             }
             for text in ["[1]", r#"{"a":"😀"}"#, "{}", "{bad", "true"] {

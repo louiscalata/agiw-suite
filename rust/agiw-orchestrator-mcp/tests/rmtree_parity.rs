@@ -120,7 +120,7 @@ fn rust_cleanup_matches_python_cleanup() {
     let cases: u64 =
         std::env::var("AGIW_FUZZ_CASES").map_or(300, |text| text.parse().expect("cases"));
     let seed: u64 = std::env::var("AGIW_FUZZ_SEED").map_or(7, |text| text.parse().expect("seed"));
-    let scratch = agiw_orchestrator_mcp::urandom::mkdtemp("agiw-rmtree-parity-");
+    let scratch = agiw_orchestrator_mcp::urandom::mkdtemp("agiw-rmtree-parity-").expect("mkdtemp");
     let mut python_workdirs = Vec::new();
     for case in 0..cases {
         python_workdirs.push(build(seed + case, &scratch.join(format!("python-{case}"))));

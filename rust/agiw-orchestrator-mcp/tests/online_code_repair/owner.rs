@@ -496,6 +496,32 @@ fn bounded_commands() {
 
 #[test]
 // online_code_repair.py: def launcher_runner(args, data, timeout)
+fn launcher_exec_format_error() {
+    let temp = Temp::new();
+    let mut oracle = Oracle::new(SOURCE, &temp.0);
+    let launcher = temp.0.join("bin/initiate-online-code-mode");
+    fs::create_dir(temp.0.join("bin")).expect("bin");
+    for script in ["echo ran\n", "#!/bin/sh\nprintf '%s' \"$HOME\"\n"] {
+        private_file(&launcher, script.as_bytes(), 0o700);
+        oracle.check(
+            arr(vec![
+                s("fixture"),
+                arr(r::READINESS.iter().map(|arg| s(arg)).collect()),
+                s(""),
+            ]),
+            r::launcher_runner_in(&temp.0, r::READINESS, None, 5.0).map(|reply| {
+                arr(vec![
+                    i(i128::from(reply.returncode)),
+                    Value::string(String::from_utf8(reply.stdout).expect("fixture home")),
+                ])
+            }),
+        );
+    }
+    oracle.finish();
+}
+
+#[test]
+// online_code_repair.py: def launcher_runner(args, data, timeout)
 fn owner_fixtures() {
     let temp = Temp::new();
     let mut oracle = Oracle::new(SOURCE, &temp.0);

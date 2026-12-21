@@ -157,6 +157,7 @@ if [[ "$(lipo -archs "$stage_app/Contents/MacOS/JevKeychain")" != arm64 ]]; then
     exit 1
 fi
 cp "$input_dir/Info.plist" "$stage_app/Contents/Info.plist"
+plutil -insert AGIWMonitorServer -string "$monitor_server" "$stage_app/Contents/Info.plist"
 for resource in "${resources[@]}"; do
     mkdir -p "$stage_app/Contents/Resources/$(dirname "$resource")"
     cp "$input_dir/$resource" "$stage_app/Contents/Resources/$resource"

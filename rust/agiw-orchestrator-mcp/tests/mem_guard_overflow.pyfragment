@@ -1,0 +1,59 @@
+import json, os, subprocess, sys, tempfile
+from pathlib import Path
+
+python = [sys.executable, "-B", Path(sys.argv[1]) / "mem_guard.py"]
+big = 10**400
+job = dict(pid=42, startTime="fixture", comm="job", pausedAt=1, resumeBy=2, members=[])
+commands = ["status", "resume-all", "resume-overdue", "unregister --pid 42",
+            "register --pid 1 --label job --json", "watch --ticks 1", "hook", "hook unrelated"]
+
+def run(binary, command, config, jobs, registration):
+    with tempfile.TemporaryDirectory() as home:
+        root = Path(home) / ".local/state/agiw/mem-guard"
+        root.mkdir(parents=True, mode=0o700)
+        cfg = Path(home) / ".config/agiw/mem-guard.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(json.dumps(dict(notifications=False, **config)))
+        paused = root / "paused.json"
+        paused.write_text(json.dumps(dict(schemaVersion=1, jobs=jobs)))
+        entry = root / "pausable" / f"{registration.get('pid', 42)}.json"
+        entry.parent.mkdir(mode=0o700)
+        entry.write_text(json.dumps(registration))
+        tool = "Read" if command == "hook unrelated" else "Agent"
+        result = subprocess.run([*binary, *command.split()], cwd=home, env=dict(os.environ, HOME=home),
+                                input=json.dumps(dict(tool_name=tool)), text=True, capture_output=True, timeout=20)
+        err = result.stderr
+        if binary == python and err.startswith("Traceback (most recent call last):\n"):
+            err = err.splitlines()[0] + "\n" + err.splitlines()[-1] + "\n"
+        journal = root / "events.jsonl"
+        events = [json.loads(line) for line in journal.read_text().splitlines()] if journal.exists() else []
+        for event in events:
+            del event["at"]
+        return (result.returncode, result.stdout, err, paused.read_text() if paused.exists() else None,
+                entry.read_text() if entry.exists() else None, (root / ".lock").exists(), events)
+
+def compare(command, config, jobs, registration=None):
+    expected = run(python, command, config, jobs, registration or {})
+    actual = run([sys.argv[2]], command, config, jobs, registration or {})
+    assert actual == expected, (command, actual, expected)
+    return expected
+
+if sys.argv[3] == "config":
+    for command in commands + ["admit --need-gb 1", "admit --need-gb -1"]:
+        compare(command, dict(floor_gib=big), [job])
+    compare("admit --need-gb 0", dict(floor_fraction=-big), [])
+elif sys.argv[3] == "registration":
+    pid = os.getpid()
+    entry = dict(schemaVersion=1, pid=pid, startTime="fixture", comm="job", noRepauseUntil=big)
+    result = compare(f"register --pid {pid} --label job --json", {}, [], entry)
+    assert "OverflowError" in result[2], result
+else:
+    for key in ("pausedAt", "resumeBy", "noRepauseUntil"):
+        for command in commands:
+            compare(command, {}, [dict(job, pid=43), dict(job, **{key: -big if key == "resumeBy" else big})])
+    boundary = 2**1024 - 2**970
+    for extra in [dict(pausedAt=boundary - 1), dict(pausedAt=boundary),
+                  dict(pid=1, noRepauseUntil=big), dict(members=None, pausedAt=big),
+                  dict(pausedAt=None, resumeBy=big), dict(registeredAt=big), dict(resumeBy=float("inf")),
+                  dict(members=None, noRepauseUntil=big)]:
+        compare("resume-all", {}, [{**job, **extra}])

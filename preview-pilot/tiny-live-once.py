@@ -20,9 +20,9 @@ def main():
         c.emit(f"BLOCKED: {exc}")
         return 2
     record = {"startedUTC": c.started_utc(), "model": model, "inferenceAttempted": False}
-    port = c.free_port()
     proc, log = None, None
     try:
+        port = c.free_port()
         proc, log = c.start_server(server, model["path"], port, TAG)
         record["pid"] = proc.pid
         c.wait_health(port, proc, record, args.rss_cap_mb)
@@ -33,12 +33,8 @@ def main():
     except c.RUN_ERRORS as exc:
         record["error"] = type(exc).__name__ + ": " + str(exc)
     finally:
-        c.reap(proc, record)
-        if log is not None:
-            log.close()
-        record["finishedUTC"] = c.started_utc()
-        c.write_result(TAG, record)
-    return 0 if record.get("pilot", {}).get("report", {}).get("outcome") == "COMPLETED" else 1
+        status = c.finish_run(TAG, proc, log, record)
+    return status
 
 
 if __name__ == "__main__":

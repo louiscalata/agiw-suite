@@ -3,8 +3,12 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::Path;
 use std::ptr;
 
+#[cfg(test)]
+#[path = "../tests/rename_no_replace/parity.rs"]
+mod rename_tests;
 #[cfg(test)]
 #[path = "../tests/socket/parity.rs"]
 mod tests;
@@ -31,6 +35,12 @@ extern "C" {
     fn bind(fd: i32, address: *const SockAddrIn, length: u32) -> i32;
     // POSIX.1-2017, stdio.h: int renameat(int, const char *, int, const char *) as called by peer_feed.py: def write_presence(doc, share_root, require_mount=None)
     fn renameat(from: i32, old: *const c_char, to: i32, new: *const c_char) -> i32;
+    #[cfg(target_os = "macos")]
+    // scripts/vendor-sync.py: def rename_no_replace(source: pathlib.Path, target: pathlib.Path)
+    fn renamex_np(old: *const c_char, new: *const c_char, flags: u32) -> i32;
+    #[cfg(target_os = "linux")]
+    // scripts/vendor-sync.py: def rename_no_replace(source: pathlib.Path, target: pathlib.Path)
+    fn renameat2(from: i32, old: *const c_char, to: i32, new: *const c_char, flags: u32) -> i32;
     // POSIX.1-2017, unistd.h: int unlinkat(int, const char *, int) as called by peer_feed.py: def _sweep_own_temps(directory, host, now=None)
     fn unlinkat(fd: i32, name: *const c_char, flags: i32) -> i32;
     #[cfg_attr(
@@ -87,10 +97,47 @@ pub fn rename_at(directory: &File, old: &OsStr, new: &OsStr) -> io::Result<()> {
     status(unsafe { renameat(fd, old.as_ptr(), fd, new.as_ptr()) })
 }
 
+// scripts/vendor-sync.py: def rename_no_replace(source: pathlib.Path, target: pathlib.Path)
+pub fn rename_no_replace(source: &Path, target: &Path) -> io::Result<()> {
+    let old =
+        CString::new(source.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let new =
+        CString::new(target.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    status(unsafe {
+        #[cfg(target_os = "macos")]
+        {
+            const RENAME_EXCL: u32 = 4;
+            renamex_np(old.as_ptr(), new.as_ptr(), RENAME_EXCL)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            const AT_FDCWD: i32 = -100;
+            const RENAME_NOREPLACE: u32 = 1;
+            renameat2(
+                AT_FDCWD,
+                old.as_ptr(),
+                AT_FDCWD,
+                new.as_ptr(),
+                RENAME_NOREPLACE,
+            )
+        }
+    })
+}
+
 // peer_feed.py: def _sweep_own_temps(directory, host, now=None)
 pub fn unlink_at(directory: &File, name: &OsStr) -> io::Result<()> {
     let name = component(name)?;
     status(unsafe { unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) })
+}
+
+// shutil.py: def _rmtree_safe_fd(stack, onexc)
+pub fn rmdir_at(directory: &File, name: &OsStr) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    const AT_REMOVEDIR: i32 = 0x80;
+    #[cfg(target_os = "linux")]
+    const AT_REMOVEDIR: i32 = 0x200;
+    let name = component(name)?;
+    status(unsafe { unlinkat(directory.as_raw_fd(), name.as_ptr(), AT_REMOVEDIR) })
 }
 
 // peer_link.py: def start(self)
@@ -172,6 +219,15 @@ fn next_entry(dir: &mut Stream) -> *const c_char {
 
 // peer_feed.py: def _peer_names(directory)
 pub fn entries(directory: &File, limit: usize) -> io::Result<Vec<OsString>> {
+    read_entries(directory, limit, |name, _| name)
+}
+
+// shutil.py: def _rmtree_safe_fd(stack, onexc)
+pub(crate) fn read_entries<T>(
+    directory: &File,
+    limit: usize,
+    map: impl Fn(OsString, u8) -> T,
+) -> io::Result<Vec<T>> {
     #[cfg(target_os = "macos")]
     const NAME_OFFSET: usize = 21;
     #[cfg(target_os = "linux")]
@@ -189,7 +245,8 @@ pub fn entries(directory: &File, limit: usize) -> io::Result<Vec<OsString>> {
         }
         let name = unsafe { CStr::from_ptr(entry.wrapping_add(NAME_OFFSET)) }.to_bytes();
         if name != b"." && name != b".." {
-            names.push(OsString::from_vec(name.to_vec()));
+            let kind = unsafe { *entry.wrapping_add(NAME_OFFSET - 1) } as u8;
+            names.push(map(OsString::from_vec(name.to_vec()), kind));
         }
     }
     Ok(names)

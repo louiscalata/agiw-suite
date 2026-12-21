@@ -296,7 +296,7 @@ A **worker** is a program that runs a job on a machine. A **route** selects wher
 | [`bundled_components.rs`](src/bundled_components.rs) | Inspects the bundled files and runs the requested offline check. | [`bundled_components.py`](../../bundled_components.py) |
 | [`freeze_build_inputs.rs`](src/freeze_build_inputs.rs) | Copies checked build inputs without following symbolic links. | [`freeze_build_inputs.py`](../../freeze_build_inputs.py) |
 | [`nisi_release_pin.rs`](src/nisi_release_pin.rs) | Compares the bundled Nisi version and file fingerprint with the upstream release. | [`nisi_release_pin.py`](../../nisi_release_pin.py) |
-| [`nisi_v02.rs`](src/nisi_v02.rs) | Reports the installed Nisi model route and its latest saved result. | [`nisi_v02.py`](../../nisi_v02.py) |
+| [`nisi_v02.rs`](src/nisi_v02.rs) | Reports the installed Nisi model route and its latest saved result. Probes the bridge inventory when the repair tool requests it. | [`nisi_v02.py`](../../nisi_v02.py) |
 
 ### Online Code Mode checks and repairs
 
@@ -304,7 +304,6 @@ A **worker** is a program that runs a job on a machine. A **route** selects wher
 | --- | --- | --- |
 | [`jev_connection.rs`](src/jev_connection.rs) | Tracks the result of an explicitly requested Jev connection check. | [`jev_connection.py`](../../jev_connection.py) |
 | [`online_code_repair.rs`](src/online_code_repair.rs) | Diagnoses problems and manages requested repairs. | [`online_code_repair.py`](../../online_code_repair.py), [`telemetry.py`](../../telemetry.py) |
-| [`online_code_repair/bridge.rs`](src/online_code_repair/bridge.rs) | Checks the installed Nisi route for the repair tool. | [`nisi_v02.py`](../../nisi_v02.py) |
 | [`online_code_repair/local.rs`](src/online_code_repair/local.rs) | Verifies local model servers and handles requests to restore them. | [`online_code_repair.py`](../../online_code_repair.py), [`telemetry.py`](../../telemetry.py) |
 | [`online_code_repair/nisi.rs`](src/online_code_repair/nisi.rs) | Checks for active clients and loaded models before a Nisi repair. | [`online_code_repair.py`](../../online_code_repair.py) |
 | [`online_code_repair/owner.rs`](src/online_code_repair/owner.rs) | Tracks child processes and prevents overlapping repairs. | [`online_code_repair.py`](../../online_code_repair.py), [`telemetry.py`](../../telemetry.py), [`telemetry_windows_evidence.py`](../../telemetry_windows_evidence.py) |

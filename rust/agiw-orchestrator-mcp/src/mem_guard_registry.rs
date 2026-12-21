@@ -1,6 +1,8 @@
 use crate::civil_time::{from_unix_seconds, Civil};
 use crate::json::Value;
-use crate::mem_guard_common::{clean_text, dumps, int_in, number, schema_one, PID_MAX};
+use crate::mem_guard_common::{
+    clean_text, dumps, finite_number, int_in, number, schema_one, PID_MAX,
+};
 use crate::mem_guard_common::{filename, os_error, Error};
 use crate::mem_guard_policy::MAX_PAUSE_SECONDS;
 use crate::python_str::{decimal_value, int_from_str, isspace, lstrip, splitlines, strip};
@@ -11,6 +13,7 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 const MAX_ENTRIES: usize = 256;
+type Entry = (String, Option<Value>, Option<u64>);
 const PAUSED_MAX: usize = 256 << 10;
 pub const MEMBERS_MAX: usize = 512;
 pub type Tree = BTreeMap<i128, (i128, i128)>;
@@ -270,10 +273,14 @@ fn entry_label(label: Option<&Value>, pid: i128) -> String {
 }
 
 // mem_guard.py: def _valid_entry(obj)
-fn entry_fields(obj: &Value) -> Option<Value> {
-    let pid = valid_pid(obj.get("pid")?).ok()?;
-    let start = valid_text(obj.get("startTime"), 64)?;
-    let comm = valid_text(obj.get("comm"), 255)?;
+fn entry_fields(obj: &Value) -> Result<Option<Value>, Error> {
+    let (Some(pid), Some(start), Some(comm)) = (
+        obj.get("pid").and_then(|pid| valid_pid(pid).ok()),
+        valid_text(obj.get("startTime"), 64),
+        valid_text(obj.get("comm"), 255),
+    ) else {
+        return Ok(None);
+    };
     let label = entry_label(obj.get("label"), pid);
     let registered = obj
         .get("registeredAt")
@@ -288,19 +295,18 @@ fn entry_fields(obj: &Value) -> Option<Value> {
         ("label", Value::string(label)),
         ("registeredAt", registered),
     ]);
-    if let Some(hold) = obj
-        .get("noRepauseUntil")
-        .filter(|v| number(Some(v)).is_some_and(f64::is_finite))
-    {
-        entry.set("noRepauseUntil", hold.clone());
+    if let Some(hold) = obj.get("noRepauseUntil") {
+        if finite_number(Some(hold))?.is_some() {
+            entry.set("noRepauseUntil", hold.clone());
+        }
     }
-    Some(entry)
+    Ok(Some(entry))
 }
 
 // mem_guard.py: def _valid_entry(obj)
-pub fn valid_entry(obj: &Value) -> Option<Value> {
+pub fn valid_entry(obj: &Value) -> Result<Option<Value>, Error> {
     if !schema_one(obj.get("schemaVersion")) {
-        return None;
+        return Ok(None);
     }
     entry_fields(obj)
 }
@@ -331,24 +337,24 @@ fn valid_pauser(obj: &Value) -> Option<Value> {
 }
 
 // mem_guard.py: def _read_paused(self)
-fn paused_job(job: &Value) -> Option<Value> {
-    let entry = entry_fields(job)?;
-    let Value::Array(members) = job.get("members")? else {
-        return None;
+fn paused_job(job: &Value) -> Result<Option<Value>, Error> {
+    let (Some(entry), Some(Value::Array(members))) = (entry_fields(job)?, job.get("members"))
+    else {
+        return Ok(None);
     };
-    let paused_at = number(job.get("pausedAt")).filter(|v| v.is_finite())?;
-    let resume_by = number(job.get("resumeBy"))
-        .filter(|v| v.is_finite())
-        .unwrap_or(paused_at + MAX_PAUSE_SECONDS);
-    let pauser = job
-        .get("pauser")
-        .and_then(valid_pauser)
-        .unwrap_or(Value::Null);
+    let Some(paused_at) = finite_number(job.get("pausedAt"))? else {
+        return Ok(None);
+    };
     let members = members
         .iter()
         .take(MEMBERS_MAX)
         .filter_map(valid_member)
         .collect();
+    let resume_by = finite_number(job.get("resumeBy"))?.unwrap_or(paused_at + MAX_PAUSE_SECONDS);
+    let pauser = job
+        .get("pauser")
+        .and_then(valid_pauser)
+        .unwrap_or(Value::Null);
     let mut clean = Value::object(Vec::new());
     for key in ["pid", "startTime", "comm", "label"] {
         clean.set(key, entry.get(key).expect("validated entry").clone());
@@ -357,20 +363,20 @@ fn paused_job(job: &Value) -> Option<Value> {
     clean.set("resumeBy", Value::Float(resume_by));
     clean.set("pauser", pauser);
     clean.set("members", Value::Array(members));
-    Some(clean)
+    Ok(Some(clean))
 }
 
 // mem_guard.py: def _read_paused(self)
-pub fn read_paused(data: &Value) -> Vec<Value> {
+pub fn read_paused(data: &Value) -> Result<Vec<Value>, Error> {
     if !schema_one(data.get("schemaVersion")) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let Some(Value::Array(jobs)) = data.get("jobs") else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     jobs.iter()
         .take(MAX_ENTRIES)
-        .filter_map(paused_job)
+        .filter_map(|job| paused_job(job).transpose())
         .collect()
 }
 
@@ -753,7 +759,7 @@ impl Registry {
         }
     }
 
-    // mem_guard.py: def identities(self, pids)
+    // mem_guard.py: def identities(self, pids), def default_procs()
     pub fn identities(
         &self,
         pids: impl IntoIterator<Item = i128>,
@@ -786,7 +792,7 @@ impl Registry {
     }
 
     #[cfg(target_os = "macos")]
-    // mem_guard.py: def _identities_libproc(self, wanted)
+    // mem_guard.py: def _identities_libproc(self, wanted), mem_guard_probes.py: def path(self, pid)
     fn identities_libproc(&self, wanted: &[i128]) -> Option<BTreeMap<i128, Value>> {
         use agiw_posix_sys::libproc;
         let mut found = BTreeMap::new();
@@ -859,7 +865,7 @@ impl Registry {
         rows.contains_key(&self.pid).then_some(rows)
     }
 
-    // mem_guard.py: def tree(self)
+    // mem_guard.py: def tree(self), def default_procs()
     pub fn tree(&self) -> Option<Tree> {
         if let Some(processes) = &self.processes {
             return (processes.tree)();
@@ -932,9 +938,9 @@ impl Registry {
     }
 
     // mem_guard.py: def _entries(self, fd)
-    fn entries(&self) -> Vec<(String, Option<Value>, Option<u64>)> {
+    fn entries(&self) -> Result<Vec<Entry>, Error> {
         let Ok(listing) = std::fs::read_dir(self.pausable_dir()) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let mut names: Vec<String> = listing
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
@@ -952,14 +958,14 @@ impl Registry {
             );
             let entry = data
                 .as_ref()
-                .and_then(valid_entry)
+                .map_or(Ok(None), valid_entry)?
                 .filter(|entry| entry.get("pid") == Some(&Value::integer(pid)));
             found.push((name, entry, inode));
             if found.len() >= MAX_ENTRIES {
                 break;
             }
         }
-        found
+        Ok(found)
     }
 
     // mem_guard.py: def _unlink_if_same(fd, name, inode)
@@ -986,13 +992,13 @@ impl Registry {
     }
 
     // mem_guard.py: def _read_paused(self)
-    fn read_paused(&self) -> Vec<Value> {
+    fn read_paused(&self) -> Result<Vec<Value>, Error> {
         let (data, _) = crate::mem_guard_common::read_small_json_file(
             &self.paused_path(),
             PAUSED_MAX,
             self.uid,
         );
-        data.map_or_else(Vec::new, |data| read_paused(&data))
+        data.as_ref().map_or_else(|| Ok(Vec::new()), read_paused)
     }
 
     // mem_guard.py: def _write_paused(self, jobs)
@@ -1058,7 +1064,7 @@ impl Registry {
         if std::fs::symlink_metadata(&path).is_ok() {
             let (data, _) =
                 crate::mem_guard_common::read_small_json_file(&path, ENTRY_MAX, self.uid);
-            if let Some(existing) = data.as_ref().and_then(valid_entry) {
+            if let Some(existing) = data.as_ref().map_or(Ok(None), valid_entry)? {
                 if same_start_here(
                     existing.get("startTime").expect("validated"),
                     entry.get("startTime").expect("identity"),
@@ -1101,7 +1107,7 @@ impl Registry {
             }
         }
         if self
-            .read_paused()
+            .read_paused()?
             .iter()
             .any(|job| job.get("pid") == Some(&Value::integer(number)))
         {
@@ -1111,19 +1117,19 @@ impl Registry {
     }
 
     // mem_guard.py: def list_pausable(self)
-    pub fn list_pausable(&self) -> Vec<Value> {
+    pub fn list_pausable(&self) -> Result<Vec<Value>, Error> {
         if !self.pausable_ok() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let entries = self.entries();
+        let entries = self.entries()?;
         if entries.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let pids = entries
             .iter()
             .filter_map(|(_, entry, _)| int_in(entry.as_ref()?.get("pid"), 2, PID_MAX));
         let Some(ids) = self.identities(pids.collect::<Vec<i128>>()) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let mut valid = Vec::new();
         for (name, entry, inode) in entries {
@@ -1145,7 +1151,7 @@ impl Registry {
                 _ => self.unlink_if_same(&name, inode),
             }
         }
-        valid
+        Ok(valid)
     }
 
     // mem_guard.py: def hold(self, keys, seconds)
@@ -1157,7 +1163,7 @@ impl Registry {
         let _lock = self.lock(2.0)?;
         crate::mem_guard_common::ensure_private_dir(&self.pausable_dir(), self.uid)?;
         let entries = if self.pausable_ok() {
-            self.entries()
+            self.entries()?
         } else {
             Vec::new()
         };
@@ -1171,12 +1177,12 @@ impl Registry {
     }
 
     // mem_guard.py: def paused(self)
-    pub fn paused(&self) -> Vec<Value> {
-        paused(&self.read_paused())
+    pub fn paused(&self) -> Result<Vec<Value>, Error> {
+        Ok(paused(&self.read_paused()?))
     }
 
     // mem_guard.py: def paused_jobs(self)
-    pub fn paused_jobs(&self) -> Vec<Value> {
+    pub fn paused_jobs(&self) -> Result<Vec<Value>, Error> {
         self.read_paused()
     }
 
@@ -1191,9 +1197,9 @@ impl Registry {
         }
         let now = (self.clock)();
         let limit = max_pause_seconds.unwrap_or(MAX_PAUSE_SECONDS);
-        let already: Vec<(Value, Value)> = self.read_paused().iter().map(key).collect();
+        let already: Vec<(Value, Value)> = self.read_paused()?.iter().map(key).collect();
         let todo: Vec<Value> = self
-            .list_pausable()
+            .list_pausable()?
             .into_iter()
             .filter(|entry| {
                 !already.contains(&key(entry))
@@ -1218,7 +1224,7 @@ impl Registry {
         if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(Vec::new());
         }
-        let mut record = self.read_paused();
+        let mut record = self.read_paused()?;
         let keys: Vec<(Value, Value)> = record.iter().map(key).collect();
         let mut added = Vec::new();
         for job in jobs {
@@ -1381,7 +1387,7 @@ impl Registry {
     // mem_guard.py: def resume(self, pids=None, *, timeout=2.0)
     pub fn resume(&self, pids: Option<&BTreeSet<i128>>, timeout: f64) -> Result<Vec<Value>, Error> {
         let targets: Vec<Value> = self
-            .read_paused()
+            .read_paused()?
             .into_iter()
             .filter(|job| pids.is_none_or(|wanted| wanted.contains(&job_pid(job))))
             .collect();
@@ -1403,7 +1409,7 @@ impl Registry {
         mut ids: BTreeMap<i128, Value>,
         fetched: &BTreeSet<i128>,
     ) -> Result<Vec<Value>, Error> {
-        let jobs = self.read_paused();
+        let jobs = self.read_paused()?;
         let targeted = |job: &Value| pids.is_none_or(|wanted| wanted.contains(&job_pid(job)));
         if !jobs.iter().any(targeted) {
             return Ok(Vec::new());
@@ -1479,7 +1485,7 @@ impl Registry {
 
     // mem_guard.py: def resume_overdue(self)
     pub fn resume_overdue(&self) -> Result<Vec<Value>, Error> {
-        let jobs = self.read_paused();
+        let jobs = self.read_paused()?;
         if jobs.is_empty() {
             return Ok(Vec::new());
         }

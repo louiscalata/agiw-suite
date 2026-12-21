@@ -345,7 +345,7 @@ where
 }
 
 // telemetry.py: def _router_listing(directory: Path, suffix: str) -> tuple[list[str], bool, str]
-fn valid_run_id(candidate: &str) -> bool {
+pub(crate) fn valid_run_id(candidate: &str) -> bool {
     let bytes = candidate.as_bytes();
     (1..=80).contains(&bytes.len())
         && bytes[0].is_ascii_alphanumeric()
@@ -738,12 +738,11 @@ fn read_command(
         && request.ok_codes.contains(&code)
         && std::str::from_utf8(&output).is_ok()
     {
-        guard
-            .child
-            .take()
-            .expect("unreaped child")
-            .wait()
-            .expect("reap exited child");
+        if let Some(mut child) = guard.child.take() {
+            if let Err(error) = child.wait() {
+                return CommandOutcome::ReadFailed(error_code(&error));
+            }
+        }
     }
     CommandOutcome::Exited {
         code: Some(code),
@@ -1112,7 +1111,7 @@ where
         arguments.push(
             lock_dir
                 .to_str()
-                .expect("UTF-8 router lock directory")
+                .ok_or(TelemetryError("UNICODEENCODEERROR"))?
                 .to_string(),
         );
     }
@@ -1120,7 +1119,7 @@ where
     arguments.push(
         root.join("owner.lock")
             .to_str()
-            .expect("UTF-8 owner lock path")
+            .ok_or(TelemetryError("UNICODEENCODEERROR"))?
             .to_string(),
     );
     let request = CommandSpec {
@@ -1221,6 +1220,7 @@ where
     let listing = bounded_command(runner, &request).ok()?;
     let pid = listener_owner(&listing, port)?;
     let found = executable(pid.clone())?;
+    let path = found.to_str()?;
     let accepted = [
         roots
             .system_applications
@@ -1232,13 +1232,7 @@ where
     accepted
         .iter()
         .any(|path| path.as_os_str() == found.as_os_str())
-        .then(|| {
-            (
-                pid,
-                "lmstudio".to_string(),
-                found.to_str().expect("UTF-8 executable path").to_string(),
-            )
-        })
+        .then(|| (pid, "lmstudio".to_string(), path.to_string()))
 }
 
 // telemetry.py: def _find_lms() -> str | None
@@ -1287,7 +1281,7 @@ where
         .current_dir
         .join(executable)
         .to_str()
-        .expect("UTF-8 lms executable")
+        .ok_or(TelemetryError("UNICODEENCODEERROR"))?
         .to_string()];
     command.extend_from_slice(arguments);
     let request = CommandSpec {
@@ -1341,6 +1335,17 @@ where
     R: FnMut(&CommandSpec) -> CommandOutcome,
     C: FnMut() -> f64,
 {
+    lms_server_status_with_path(runner, clock, roots, || path.map(OsStr::to_owned), cache)
+}
+
+// telemetry.py: def _lms_server_status()
+pub(crate) fn lms_server_status_with_path(
+    runner: &mut impl FnMut(&CommandSpec) -> CommandOutcome,
+    clock: &mut impl FnMut() -> f64,
+    roots: &TelemetryRoots,
+    path: impl FnOnce() -> Option<OsString>,
+    cache: &mut LmsStatusCache,
+) -> Option<Value> {
     let now = clock();
     if now < cache.next_check {
         return cache.value.clone();
@@ -1348,7 +1353,7 @@ where
     let result = bounded_lms_json(
         runner,
         roots,
-        path,
+        path().as_deref(),
         &[
             "server".to_string(),
             "status".to_string(),
@@ -1398,11 +1403,11 @@ fn lms_failure(sources: &mut Value, state: &str, detail: &str, complete: Option<
         ("label", Value::string("LM Studio activity")),
         ("state", Value::string(state.to_string())),
         ("ageSeconds", Value::Null),
-        ("detail", Value::string(detail.to_string())),
     ]);
     if let Some(complete) = complete {
         source.set("modelsComplete", Value::Bool(complete));
     }
+    source.set("detail", Value::string(detail));
     push_source(sources, source);
 }
 

@@ -13,6 +13,7 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from typing import Optional, TextIO
 
 ROOT = Path(__file__).resolve().parents[1]
 PILOT = ROOT / "preview-pilot"
@@ -22,6 +23,7 @@ TINY_MARKER = "SmolLM2-135M"
 if str(ROOT) not in __import__("sys").path:
     __import__("sys").path.insert(0, str(ROOT))
 from agiw.fleet_local_pilot import clean_env, get  # noqa: E402
+from agiw.fleet_local_pilot import execute as execute  # noqa: E402 - re-export after adding the repository root
 
 
 class RefusedError(RuntimeError):
@@ -31,7 +33,7 @@ class RefusedError(RuntimeError):
 Refused = RefusedError  # established name used by callers and tests
 
 # What one live run can raise without it being a bug in this script.
-RUN_ERRORS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
+RUN_ERRORS = (OSError, ValueError, RuntimeError, http.client.HTTPException, subprocess.SubprocessError)
 
 
 def emit(text):
@@ -105,7 +107,6 @@ def timestamped_marker(stem, text):
 
 
 def start_server(exe, model, port, tag):
-    log = evidence_path(tag + "-server", "log").open("x")
     cmd = [
         exe,
         "-m",
@@ -137,9 +138,14 @@ def start_server(exe, model, port, tag):
         "--no-webui",
         "--no-context-shift",
     ]
-    proc = subprocess.Popen(
-        cmd, stdout=log, stderr=subprocess.STDOUT, env=clean_env(), cwd=str(PILOT), start_new_session=True
-    )
+    log = evidence_path(tag + "-server", "log").open("x", encoding="utf-8")
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=log, stderr=subprocess.STDOUT, env=clean_env(), cwd=str(PILOT), start_new_session=True
+        )
+    except RUN_ERRORS:
+        log.close()
+        raise
     return proc, log
 
 
@@ -148,12 +154,13 @@ def wait_health(port, proc, record, cap_mb):
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             raise RuntimeError("SERVER_EXIT_" + str(proc.returncode))
-        rss = int(subprocess.check_output(["/bin/ps", "-o", "rss=", "-p", str(proc.pid)], text=True).strip())
+        rss = int(subprocess.check_output(["/bin/ps", "-o", "rss=", "-p", str(proc.pid)], text=True, timeout=5).strip())
         record["peakSampledRssKB"] = max(record.get("peakSampledRssKB", 0), rss)
         if rss > cap_mb * 1024:
             raise RuntimeError("MEMORY_CAP")
         try:
-            if get(f"http://127.0.0.1:{port}/health").get("status") == "ok":
+            health = get(f"http://127.0.0.1:{port}/health")
+            if isinstance(health, dict) and health.get("status") == "ok":
                 return
         except (OSError, ValueError, http.client.HTTPException, RuntimeError):
             pass  # not up yet
@@ -184,3 +191,22 @@ def write_result(tag, record):
     path.write_text(__import__("json").dumps(record, indent=2) + "\n")
     emit(__import__("json").dumps(record, indent=2))
     return str(path)
+
+
+def finish_run(tag: str, proc: Optional[subprocess.Popen], log: Optional[TextIO], record: dict) -> int:
+    """Keep the run result even if stopping the server or closing its log fails."""
+    try:
+        reap(proc, record)
+    except RUN_ERRORS as exc:
+        record["ownedProcessReaped"] = False
+        record["reapError"] = f"{type(exc).__name__}: {exc}"
+    if log is not None:
+        try:
+            log.close()
+        except OSError as exc:
+            record["logError"] = f"{type(exc).__name__}: {exc}"
+    record["finishedUTC"] = started_utc()
+    write_result(tag, record)
+    if "reapError" in record or "logError" in record:
+        return 1
+    return 0 if record.get("pilot", {}).get("report", {}).get("outcome") == "COMPLETED" else 1

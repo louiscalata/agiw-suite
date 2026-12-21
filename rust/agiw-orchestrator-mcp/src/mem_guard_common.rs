@@ -1,6 +1,9 @@
 use crate::json::{self, Parsed, Value};
 use std::path::Path;
 
+mod write;
+pub use write::write_all;
+
 pub const GIB: i128 = 1 << 30;
 pub const PID_MAX: i128 = (1 << 31) - 1;
 
@@ -61,9 +64,23 @@ pub fn int_in(value: Option<&Value>, low: i128, high: i128) -> Option<i128> {
 pub fn number(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Float(n) => Some(*n),
-        Value::Integer(text) => Some(text.parse().expect("JSON integer")),
+        Value::Integer(text) => text.parse().ok(),
         _ => None,
     }
+}
+
+// mem_guard_common.py: def _number_in(value, low, high)
+pub fn finite_number(value: Option<&Value>) -> Result<Option<f64>, Error> {
+    let n = number(value);
+    if matches!(value, Some(Value::Integer(_))) && n.is_some_and(f64::is_infinite) {
+        return Err(Error::OverflowError);
+    }
+    Ok(n.filter(|v| v.is_finite()))
+}
+
+// mem_guard_common.py: def _number_in(value, low, high)
+pub fn checked_number_in(value: Option<&Value>, low: f64, high: f64) -> Result<Option<f64>, Error> {
+    Ok(finite_number(value)?.filter(|v| (low..=high).contains(v)))
 }
 
 // mem_guard_common.py: def _number_in(value, low, high)
@@ -403,7 +420,7 @@ pub fn write_file(
     obj: &Value,
     exclusive: bool,
 ) -> Result<(), Error> {
-    use std::io::{Read, Seek, Write as _};
+    use std::io::{Read, Seek};
     use std::os::unix::fs::OpenOptionsExt;
     let data = dumps(obj).map_err(Error::ValueError)?;
     let tmp = directory.join(format!(
@@ -422,7 +439,7 @@ pub fn write_file(
         .open(&tmp)
         .map_err(|error| os_error(&error, Some(filename(&tmp)), None))?;
     let mut install = || {
-        file.write_all(&data).map_err(bare)?;
+        write_all(&mut file, &data)?;
         file.sync_all().map_err(bare)?;
         file.rewind().map_err(bare)?;
         let mut back = Vec::new();
@@ -457,6 +474,7 @@ pub fn write_file(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    OverflowError,
     RegistryError(String),
     OSError {
         errno: i32,
@@ -471,6 +489,7 @@ impl Error {
     // CPython 3.13, Objects/exceptions.c: static PyObject * OSError_str(PyOSErrorObject *self)
     pub fn text(&self) -> String {
         match self {
+            Error::OverflowError => "int too large to convert to float".into(),
             Error::RegistryError(message) => message.clone(),
             Error::OSError {
                 errno,
@@ -491,9 +510,25 @@ impl Error {
         }
     }
 
+    // CPython 3.13, Objects/exceptions.c: OSError_new(type, args, kwds)
+    pub(crate) fn os_error_class(&self) -> &'static str {
+        let code = match self {
+            Error::OSError { errno, .. } => match crate::peer_feed::errno_name(*errno) {
+                "ESRCH" => "PROCESSLOOKUPERROR",
+                "ECHILD" => "CHILDPROCESSERROR",
+                "EALREADY" | "EINPROGRESS" => "BLOCKINGIOERROR",
+                "ESHUTDOWN" => "BROKENPIPEERROR",
+                _ => self.code(),
+            },
+            _ => self.code(),
+        };
+        crate::service::os_error_class(code).unwrap_or("OSError")
+    }
+
     // CPython 3.13, Objects/exceptions.c: static PyObject * OSError_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
     pub fn code(&self) -> &'static str {
         match self {
+            Error::OverflowError => "OVERFLOWERROR",
             Error::RegistryError(_) => "REGISTRYERROR",
             Error::OSError { errno, .. } => {
                 crate::fleet::os_error_code(&std::io::Error::from_raw_os_error(*errno))
@@ -515,6 +550,19 @@ pub fn os_error(
         strerror: agiw_posix_sys::strerror(errno),
         filename,
         filename2,
+    }
+}
+
+// CPython 3.13, Objects/exceptions.c: OSError_str(self)
+pub(crate) fn io_error_parts(
+    error: &std::io::Error,
+    path: Option<&std::path::Path>,
+) -> (&'static str, String) {
+    if error.raw_os_error().is_some() {
+        let err = os_error(error, path.map(filename), None);
+        (err.code(), err.text())
+    } else {
+        (crate::http::socket_code(error), error.to_string())
     }
 }
 

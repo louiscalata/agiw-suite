@@ -1,0 +1,102 @@
+import json, os, queue, struct, sys, threading, time
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, sys.argv[1])
+import mem_guard as g
+
+root = Path(sys.argv[2]) / "state"
+
+
+def run(case):
+    now = 1000.0
+    signals, calls, answers, notices = [], [], [], []
+    delivered = queue.Queue()
+    tree = {pid: (1, os.getuid()) for pid in (42, 999999)}
+    registry = g.Registry(root, pid=999999, clock=lambda: now, runner=lambda *a, **k: None,
+                          kill=lambda pid, sig: signals.append([pid, int(sig)]))
+    registry.tree = lambda: tree
+    registry.identities = lambda pids: {
+        pid: dict(uid=os.getuid(), ppid=1, comm="worker", startTime="fixture")
+        for pid in pids if pid in tree
+    }
+
+    def sysctl(name, size):
+        if name == "vm.swapusage":
+            return bytes(size)
+        value = {"kern.memorystatus_vm_pressure_level": step["pressure"],
+                 "kern.memorystatus_level": step["available"],
+                 "hw.memsize": 16 << 30, "hw.pagesize": 4096}[name]
+        return struct.pack("=Q", value)
+
+    def runner(args, **kwargs):
+        return SimpleNamespace(returncode=0, stdout=case["rows"] if args[0] == "/bin/ps" else "")
+
+    class Probes(g.Probes):
+        def read(self, gpu_alloc_bytes=None):
+            if step.get("fail") == "read":
+                raise OSError("probe unavailable")
+            return super().read(gpu_alloc_bytes)
+
+        def consumers(self, models=None, gpu_alloc_bytes=None):
+            calls.append([now, models, gpu_alloc_bytes])
+            if step.get("fail") == "consumers":
+                raise OSError("consumers unavailable")
+            if step.get("empty") and models is not None:
+                return []
+            return super().consumers(models, gpu_alloc_bytes)
+
+    probes = Probes(sysctl=sysctl, runner=runner, clock=lambda: now, wall=lambda: now,
+                    statvfs=lambda _: SimpleNamespace(f_bavail=32 << 30, f_frsize=1))
+    level = g.LevelFile(root / case["file"], clock=lambda: now) if case["file"] else None
+    guard = g.Guard(cfg=case["config"], probes=probes, registry=registry, clock=lambda: now,
+                    watchdog=case["watchdog"], level_file=level,
+                    notifier=lambda title, body: delivered.put([title, body, threading.current_thread().name]))
+
+    for index, step in enumerate(case["steps"]):
+        now = 1000.0 + index
+        if step.get("close"):
+            answers.append(guard.close(0.05))
+            assert registry.pause_all() == []
+            continue
+        if step.get("race"):
+            entered, release = threading.Event(), threading.Event()
+            finished = queue.Queue()
+
+            def slow_tree():
+                entered.set()
+                assert release.wait(5)
+                return tree
+
+            registry.tree = slow_tree
+            worker = threading.Thread(target=lambda: finished.put(guard.sample()), daemon=True)
+            worker.start()
+            assert entered.wait(5)
+            answers.append(guard.close(0.05))
+            release.set()
+            block, source = finished.get(timeout=5)
+            worker.join(timeout=5)
+            assert not worker.is_alive()
+        else:
+            before = time.time()
+            block, source = guard.sample(step.get("gpu"), step.get("models"),
+                                         route_pair=step.get("pair"), route_live=step.get("live", False))
+            if step.get("fail"):
+                assert before <= block["sampledAt"] <= time.time()
+                block["sampledAt"] = None
+        answers.append([block, source, level.read() if level else None])
+        if step.get("notice"):
+            notices.append(delivered.get(timeout=5))
+
+    assert delivered.empty()
+    journal = root / "events.jsonl"
+    events = [json.loads(line) for line in journal.read_text().splitlines()] if journal.exists() else []
+    return dict(answers=answers, signals=signals, consumers=calls, notices=notices, events=events)
+
+
+deadline = threading.Timer(90, os._exit, args=(1,))
+deadline.daemon = True
+deadline.start()
+for line in sys.stdin:
+    print(json.dumps(run(json.loads(line))), flush=True)
+deadline.cancel()

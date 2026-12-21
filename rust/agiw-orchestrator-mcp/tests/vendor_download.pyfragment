@@ -1,0 +1,109 @@
+import urllib.error
+import urllib.parse
+import urllib.request as http
+
+replies = []
+requests = []
+
+
+class Answers(http.BaseHandler):
+    def https_open(self, request):
+        if not replies:
+            raise urllib.error.URLError("offline")
+        index = len(requests)
+        status, body, location, mode, limit = replies[index]
+        requests.append((request, limit))
+        try:
+            resolved = urllib.parse.urljoin(request.full_url, location) if location else ""
+        except ValueError:
+            resolved = ""
+        trailer = f"\n{location}\n{resolved}\n{status:03}".encode()
+        data = body + trailer
+        code = 0
+        if mode in ("timeout", "read_timeout"):
+            code = 28
+        elif mode == "network":
+            code, data = 7, b""
+        elif mode == "broken":
+            data = b"bad"
+        elif mode == "size":
+            code, data = 63, trailer
+        (home / f"reply{index}").write_bytes(f"{code}\n".encode() + data)
+        if mode in ("network", "broken", "missing", "relative", "timeout"):
+            raise urllib.error.URLError(TimeoutError() if mode == "timeout" else "offline")
+        if mode == "read_timeout":
+            raise TimeoutError("timed out")
+        response = io.BytesIO(body)
+        response.code = response.status = status
+        response.msg = ""
+        response.info = lambda: {"location": location} if location else {}
+        return response
+
+
+def opener(*handlers):
+    director = http.OpenerDirector()
+    for handler in (Answers(), *handlers, http.HTTPDefaultErrorHandler(), http.HTTPErrorProcessor()):
+        director.add_handler(handler)
+    return director
+
+
+def verify():
+    calls = [json.loads(line) for line in (home / "calls").read_text().splitlines()]
+    assert len(requests) == len(replies)
+    if replies[0][3] in ("missing", "relative"):
+        return not calls
+    assert len(calls) == len(requests)
+    for (request, limit), (args, env, config) in zip(requests, calls):
+        assert set(env) <= {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
+        assert request.timeout == 30 and request.get_method() == "GET"
+        assert args == [
+            "-q", "--silent", "--globoff", "--proto", "=https", "--proto-redir", "=https",
+            "--noproxy", "*", "--connect-timeout", "30", "--max-time", "30",
+            "--max-filesize", str(limit + 1), "--request", "GET", "--write-out",
+            "\n%header{location}\n%{redirect_url}\n%{http_code}", "--config", "-",
+        ]
+        assert config.startswith("url = ") and json.loads(config[6:]) == request.full_url
+    return True
+
+
+def online(case):
+    data, manifest = release("1.2.3", "first", [])
+    pin_bytes = json.dumps(manifest).encode()
+    if case in ("first", "installed"):
+        replies.append((0, b"", "", "network", len(data) if case == "installed" else 65536))
+    elif case.startswith("manifest-"):
+        mode = case.removeprefix("manifest-")
+        size = {"extra": 65537, "size": 65538, "cap": 262144}[mode]
+        replies.append((200, b"x" * size, "", mode, 65536))
+    else:
+        replies.extend([
+            (302, b"", "https://objects.githubusercontent.com/manifest", "", 65536),
+            (200, pin_bytes, "", "", 65536),
+            (307, b"", "https://release-assets.githubusercontent.com/archive?sig=fixture", "", len(data)),
+        ])
+        if case == "archive-size":
+            replies.append((200, data + b"xx", "", "size", len(data)))
+        elif case == "archive-extra":
+            replies.append((200, data + b"x", "", "", len(data)))
+        else:
+            replies.append((200, data, "", "", len(data)))
+    return run("main", case, ["sync", "--tag", "v1.2.3", "--dest", "sub/bundle"])
+
+
+def transfer(op, case, args):
+    if op == "verify":
+        return verify()
+    requests.clear()
+    replies.clear()
+    (home / "calls").write_bytes(b"")
+    if op == "online":
+        return online(case)
+    limit, responses = args
+    for status, body, target, mode in responses:
+        raw = bytes(range(256)) if mode == "binary" else body.encode()
+        replies.append((status, raw, target, mode, limit))
+    try:
+        result = vendor.download(vendor.asset_url("v1.2.3", vendor.MANIFEST), limit)
+        return ["ok", vendor.digest(result)]
+    except (ValueError, OSError) as exc:
+        return [type(exc).__name__, str(exc)]

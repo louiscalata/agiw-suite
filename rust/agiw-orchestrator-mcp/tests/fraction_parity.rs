@@ -4,7 +4,7 @@ mod python_version;
 
 use agiw_orchestrator_mcp::fraction::{Fraction, FractionError};
 use agiw_orchestrator_mcp::json::{self, float_repr, Value, DUMPS_COMPACT_SORTED};
-use fuzz_support::{soup, XorShift64Star};
+use fuzz_support::{soup, sweep_seed, XorShift64Star};
 use std::process::Command;
 
 const ORACLE: &str = r#"
@@ -164,7 +164,13 @@ fn fraction_matches_python() {
     python_version::require_python();
     let cases: usize =
         std::env::var("AGIW_FUZZ_CASES").map_or(20000, |text| text.parse().expect("cases"));
-    let mut rng = XorShift64Star::new(0xF7AC_7104);
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        check_fractions(XorShift64Star::new(0xF7AC_7104 ^ sweep), cases);
+    }
+}
+
+// CPython 3.13, Lib/fractions.py: def __new__(cls, numerator=0, denominator=None)
+fn check_fractions(mut rng: XorShift64Star, cases: usize) {
     let corpus: Vec<(String, String, i64, f64)> = (0..cases)
         .map(|_| {
             let real = match rng.below(4) {

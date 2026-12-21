@@ -1,4 +1,4 @@
-import builtins, contextlib, io, json, sys, types
+import builtins, contextlib, errno, io, json, os, sys, types
 sys.path.insert(0, sys.argv[1])
 import windows_probe as probe
 
@@ -34,13 +34,29 @@ def load(name, *args, **kwargs):
     return original_import(name, *args, **kwargs)
 builtins.__import__ = load
 
+class Output(io.StringIO):
+    def write(self, text):
+        action = next(self.actions, None)
+        if action == "pipe":
+            raise BrokenPipeError("closed")
+        if action == "denied":
+            raise OSError(errno.EACCES, os.strerror(errno.EACCES))
+        if action == "partial":
+            super().write(text[:1])
+            raise OSError("short output")
+        count = super().write(text)
+        if action == "flush":
+            raise OSError("flush failed")
+        return count
+
 def capture(f, arg):
-    out, err = io.StringIO(), io.StringIO()
+    out, err = Output(), io.StringIO()
+    out.actions = iter(case.get("writes", []))
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             result = f(arg)
         except Exception as exc:
-            result = [type(exc).__name__.upper(), str(exc)]
+            result = [type(exc).__name__, str(exc)]
     return [result, out.getvalue(), err.getvalue()]
 
 for line in sys.stdin:

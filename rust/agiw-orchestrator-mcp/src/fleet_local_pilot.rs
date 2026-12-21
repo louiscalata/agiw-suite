@@ -346,7 +346,7 @@ pub fn max_tokens(root: &Path, worker: &str, value: Option<&Value>) -> Result<Va
     Ok(v)
 }
 
-// fleet_local_pilot.py: def response_format(worker_id, value=None)
+// fleet_local_pilot.py: def response_format(worker_id, value=None), fleet_router_client.py: def _response_format(name, value)
 pub fn response_format(root: &Path, worker: &str, value: Option<&Value>) -> Result<Value> {
     let v = chosen(root, worker, value, "response_format", Null)?;
     if v != Null {
@@ -356,7 +356,7 @@ pub fn response_format(root: &Path, worker: &str, value: Option<&Value>) -> Resu
     Ok(v)
 }
 
-// fleet_local_pilot.py: def request_mode(worker_id, value=None)
+// fleet_local_pilot.py: def request_mode(worker_id, value=None), fleet_router_client.py: def _request_mode(name, value)
 pub fn request_mode(root: &Path, worker: &str, value: Option<&Value>) -> Result<Value> {
     let v = chosen(root, worker, value, "request_mode", Null)?;
     if v == Null {
@@ -625,27 +625,38 @@ pub fn acceptance_criteria(root: &Path, program: &str) -> Vec<PyStr> {
 
 // fleet_local_pilot.py: def _acceptance_criteria(program)
 pub fn acceptance_criteria_at(program: &str, path: &Path) -> Vec<PyStr> {
+    match try_acceptance_criteria(program, path) {
+        Ok(criteria) => criteria,
+        Err(("RECURSIONERROR", message)) => panic!("RecursionError: {message}"),
+        Err((code, message)) => panic!("{code}: {message}"),
+    }
+}
+
+// fleet_local_pilot.py: def _acceptance_criteria(program)
+fn try_acceptance_criteria(
+    program: &str,
+    path: &Path,
+) -> std::result::Result<Vec<PyStr>, (&'static str, String)> {
     if program.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let Ok(bytes) = fs::read(path) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let manifest = match crate::json_bytes::decode_with_message(&bytes, json::LOADS) {
         Ok(value) => value,
-        Err(("RECURSIONERROR", message)) => panic!("RecursionError: {message}"),
-        Err(("VALUEERROR" | "JSONDECODEERROR" | "UNICODEDECODEERROR", _)) => return Vec::new(),
-        Err((code, message)) => panic!("{code}: {message}"),
+        Err(("VALUEERROR" | "JSONDECODEERROR" | "UNICODEDECODEERROR", _)) => return Ok(Vec::new()),
+        Err(error) => return Err(error),
     };
     let criteria = field(
         field(field(&manifest, "tasks"), program),
         "acceptanceCriteria",
     );
-    items(criteria)
+    Ok(items(criteria)
         .iter()
         .take(8)
         .filter_map(|v| sanitize_text(v.as_pystr()?, 200))
-        .collect()
+        .collect())
 }
 
 // fleet_local_pilot.py: def _count(value)
@@ -745,13 +756,23 @@ pub fn apply_preview_post_verdict(record: &Value, result: &Value) -> Value {
 
 // fleet_local_pilot.py: def preview_post_text(program, result)
 pub fn preview_post_text(root: &Path, program: &str, result: &Value) -> PyStr {
+    preview_lines(program, result, &acceptance_criteria(root, program))
+}
+
+// fleet_local_pilot.py: def preview_post_text(program, result)
+pub(crate) fn try_preview_post_text(root: &Path, program: &str, result: &Value) -> Result<PyStr> {
+    let criteria = try_acceptance_criteria(program, &root.join(TASKS))
+        .map_err(|(code, message)| PilotError { code, message })?;
+    let input = preview_lines(program, result, &criteria);
+    fsencode_with_message(&input).map_err(|(code, message)| PilotError { code, message })?;
+    Ok(input)
+}
+
+// fleet_local_pilot.py: def preview_post_text(program, result)
+fn preview_lines(program: &str, result: &Value, criteria: &[PyStr]) -> PyStr {
     let report = field(result, "report");
     let mut parts = vec![PyStr::from(format!("program: {program}"))];
-    parts.extend(
-        acceptance_criteria(root, program)
-            .iter()
-            .map(|s| PyStr::from("acceptance: ") + s),
-    );
+    parts.extend(criteria.iter().map(|s| PyStr::from("acceptance: ") + s));
     for key in ["outcome", "code"] {
         let line = if let Some(v) = field(report, key).as_pystr().filter(|s| !s.is_empty()) {
             PyStr::from(format!("{key}: "))
@@ -896,7 +917,10 @@ pub fn try_lock(handle: &File) -> Result<&'static str> {
         Err(fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::PermissionDenied => {
             Err(refused("PREVIEW_ALREADY_RUNNING"))
         }
-        Err(e) => panic!("preview lock: {e}"),
+        Err(fs::TryLockError::Error(e)) => Err(PilotError {
+            code: fleet::io_error_code(e.kind()).unwrap_or("OSERROR"),
+            message: e.to_string(),
+        }),
     }
 }
 
@@ -912,6 +936,11 @@ pub fn inside(directory: &Path, path: &Path) -> bool {
 
 // fleet_local_pilot.py: def _verify_stored(store, data)
 pub fn verify_stored(store: &Path, data: &Value) -> Option<&'static str> {
+    check_stored(store, data, require_dict)
+}
+
+// fleet_local_pilot.py: def _verify_stored(store, data)
+fn check_stored(store: &Path, data: &Value, validate: impl FnOnce(&Value)) -> Option<&'static str> {
     let Some(report @ Object(_)) = data.get("report") else {
         return Some("REPORT_MISSING");
     };
@@ -935,7 +964,10 @@ pub fn verify_stored(store: &Path, data: &Value) -> Option<&'static str> {
     let Ok(written) = read_config(path) else {
         return Some("REPORT_UNREADABLE");
     };
-    require_dict(&written);
+    validate(&written);
+    if !matches!(&written, Object(_)) {
+        return Some("REPORT_UNREADABLE");
+    }
     if ["runId", "outcome"]
         .iter()
         .any(|k| !equal(field(&written, k), field(report, k)))
@@ -1187,22 +1219,7 @@ pub fn execute(
     if !matches!(mode, "fixture" | "live") {
         return Err(refused("MODE_REFUSED"));
     }
-    let path = match options.get("report_store").filter(|v| v.truthy()) {
-        Some(raw) => {
-            let name = raw.as_pystr().ok_or_else(|| PilotError {
-                code: "TYPEERROR",
-                message: format!(
-                    "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
-                    crate::inference_stats::type_name(raw)
-                ),
-            })?;
-            PathBuf::from(
-                fsencode_with_message(&crate::posix_path::pure_text(name))
-                    .map_err(|(code, message)| PilotError { code, message })?,
-            )
-        }
-        None => pilot.root.join("report-store"),
-    };
+    let path = report_store_path(pilot.root, options)?;
     let store = create_store(&path)?;
     let binary = match options.get("node").filter(|v| v.truthy()) {
         Some(v) => v
@@ -1224,7 +1241,19 @@ pub fn execute(
     let evidence = if mode == "fixture" {
         ready((pilot.clock)())
     } else {
-        readiness(url, model, &mut pilot.getter, pilot.clock)?
+        readiness(
+            url,
+            model,
+            |uri| {
+                let reply = (pilot.getter)(uri)?;
+                if uri.ends_with("/slots") && items(&reply).iter().any(|v| !matches!(v, Object(_)))
+                {
+                    return Err(refused("IDLE_NOT_VERIFIED"));
+                }
+                Ok(reply)
+            },
+            pilot.clock,
+        )?
     };
     let local = route(
         root,
@@ -1318,7 +1347,7 @@ pub fn execute(
     if output.code != 0 && !output.stderr.is_empty() {
         data.set("childStderr", stderr().map_or(Null, Value::String))
     }
-    let failure = plan_failure.or_else(|| verify_stored(&store, &data));
+    let failure = plan_failure.or_else(|| check_stored(&store, &data, |_| {}));
     let mut report = match data.get("report") {
         Some(r @ Object(_)) => r.clone(),
         _ => Object(Vec::new()),
@@ -1340,13 +1369,30 @@ pub fn execute(
 }
 
 // fleet_local_pilot.py: def report_store_dir(path=None)
-fn create_store(path: &Path) -> Result<PathBuf> {
+pub(crate) fn report_store_path(root: &Path, options: &Value) -> Result<PathBuf> {
+    let Some(raw) = options.get("report_store").filter(|v| v.truthy()) else {
+        return Ok(root.join("report-store"));
+    };
+    let name = raw.as_pystr().ok_or_else(|| PilotError {
+        code: "TYPEERROR",
+        message: format!(
+            "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
+            crate::inference_stats::type_name(raw)
+        ),
+    })?;
+    fsencode_with_message(&crate::posix_path::pure_text(name))
+        .map(PathBuf::from)
+        .map_err(|(code, message)| PilotError { code, message })
+}
+
+// fleet_local_pilot.py: def report_store_dir(path=None)
+pub(crate) fn create_store(path: &Path) -> Result<PathBuf> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path)
         .and_then(|()| path.canonicalize())
-        .map_err(|e| path_error(e, path))
+        .map_err(|e| crate::tool_programs::io_error(e, Some(path)))
 }
 
 // fleet_local_pilot.py: def main()

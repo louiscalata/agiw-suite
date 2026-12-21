@@ -1,8 +1,6 @@
 use super::*;
 use crate::telemetry_inventory as inventory;
 use crate::telemetry_live::{self as live, system_run, TelemetryRoots};
-use std::io::Write;
-use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::MetadataExt;
 
 pub trait LocalRuntime: Send + Sync {
@@ -35,7 +33,7 @@ pub type VerifiedEndpoint = (String, u16, Listener);
 fn roots() -> TelemetryRoots {
     let root = home();
     TelemetryRoots {
-        current_dir: std::env::current_dir().expect("current directory"),
+        current_dir: std::env::current_dir().unwrap_or_default(),
         default_search_path: agiw_posix_sys::default_search_path()
             .unwrap_or_else(|| "/bin:/usr/bin".into()),
         router_root: root.join(".local/state/codemode-router"),
@@ -124,26 +122,7 @@ pub(super) fn bounded_command(
 
 // telemetry.py: def _bounded_http(endpoint=None)
 fn bounded_http(port: u16) -> Option<Value> {
-    const LIMIT: usize = 2 * 1024 * 1024;
-    let timeout = Duration::from_secs(1);
-    let deadline = Instant::now() + timeout;
-    let mut stream =
-        TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), timeout).ok()?;
-    stream
-        .set_write_timeout(Some(deadline.checked_duration_since(Instant::now())?))
-        .ok()?;
-    let authority = if port == 80 {
-        inventory::API_HOST.to_owned()
-    } else {
-        format!("{}:{port}", inventory::API_HOST)
-    };
-    write!(stream, "GET /api/v1/models HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nAccept: application/json\r\n\r\n").ok()?;
-    let response = crate::http_client::read_response(stream, LIMIT + 1, Some(deadline))?;
-    if response.status != 200 {
-        return None;
-    }
-    let value = telemetry_records::json_object(&response.body, LIMIT).ok()?;
-    (Instant::now() < deadline).then_some(value)
+    crate::telemetry_collect::bounded_http(port).ok()
 }
 
 // online_code_repair.py: def _runtime_sources()
@@ -338,6 +317,17 @@ pub fn pc_llm_message(value: &Value) -> String {
         "pc-llm reported an error; the switch was not changed.".into()
     } else {
         short.trim().into()
+    }
+}
+
+// online_code_repair.py: def _headless(self, action)
+fn headless_time(value: &Value) -> Result<Option<f64>> {
+    match value {
+        Value::Integer(digits) => crate::python_sum::integer_float(digits)
+            .map(Some)
+            .map_err(|error| Error::new(error.code, error.message)),
+        Value::Float(n) if n.is_finite() => Ok(Some(*n)),
+        _ => Ok(None),
     }
 }
 
@@ -593,17 +583,16 @@ impl OnlineCodeRepair {
                 return Ok(("ready", "PC headless off.".into()));
             }
             let mut message = String::from("PC headless on");
-            let now = wall_time();
-            if let Some(expires) = number(field(&value, "expiresAtUnix"))
-                .filter(|&t| t > now && t <= now + 13.0 * 3600.0)
+            if let Some(expires) = headless_time(field(&value, "expiresAtUnix"))?
+                .filter(|&t| wall_time() < t && t <= wall_time() + 13.0 * 3600.0)
             {
                 let seconds = expires as i64;
-                let local = crate::civil_time::from_unix_seconds(
-                    seconds + agiw_posix_sys::utc_offset(seconds).expect("local time"),
-                );
+                let offset =
+                    agiw_posix_sys::utc_offset(seconds).ok_or_else(io::Error::last_os_error)?;
+                let local = crate::civil_time::from_unix_seconds(seconds + offset);
                 message.push_str(&format!(" until {:02}:{:02}", local.hour, local.minute));
             }
-            if let Some(elapsed) = number(field(field(&value, "probe"), "elapsedSeconds"))
+            if let Some(elapsed) = headless_time(field(field(&value, "probe"), "elapsedSeconds"))?
                 .filter(|t| (0.0..=3600.0).contains(t))
             {
                 message.push_str(&format!(" (probe answered in {elapsed:.1} s)"));

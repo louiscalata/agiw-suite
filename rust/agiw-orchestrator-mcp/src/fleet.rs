@@ -76,26 +76,26 @@ fn service_valid(service: &str) -> bool {
 }
 
 // agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
-fn keychain_account() -> String {
+fn keychain_account() -> Result<String, &'static str> {
     if let Some(user) = std::env::var_os("USER") {
         match user.to_str() {
-            Some(text) if !text.is_empty() => return text.to_string(),
-            None if !user.is_empty() => panic!("USER is not Unicode"),
+            Some(text) if !text.is_empty() => return Ok(text.to_string()),
+            None if !user.is_empty() => return Err("UNICODEENCODEERROR"),
             _ => {}
         }
     }
     let home = std::env::var_os("HOME")
         .or_else(|| agiw_posix_sys::passwd_home(None))
-        .expect("Path.home");
-    let text = home.to_str().expect("Path.home");
+        .ok_or("RUNTIMEERROR")?;
+    let text = home.to_str().ok_or("UNICODEENCODEERROR")?;
     let trimmed = text.trim_end_matches('/');
     if trimmed.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
-    match trimmed.rfind('/') {
+    Ok(match trimmed.rfind('/') {
         Some(index) => trimmed[index + 1..].to_string(),
         None => trimmed.to_string(),
-    }
+    })
 }
 
 // agiw/orchestrator_mcp.py: def _error_code(exc: BaseException) -> str
@@ -132,6 +132,14 @@ fn bounded_token(raw: Vec<u8>) -> Result<Vec<u8>, &'static str> {
 // agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
 fn keychain_token(
     service: &str,
+    run: impl FnMut(&[String], Duration) -> crate::process::Output<Vec<u8>>,
+) -> Result<Vec<u8>, &'static str> {
+    bounded_token(find_generic_password(service, run)?)
+}
+
+// windows_worker.py: def find_generic_password(service)
+pub(crate) fn find_generic_password(
+    service: &str,
     mut run: impl FnMut(&[String], Duration) -> crate::process::Output<Vec<u8>>,
 ) -> Result<Vec<u8>, &'static str> {
     if !service_valid(service) {
@@ -141,7 +149,7 @@ fn keychain_token(
         "/usr/bin/security".to_string(),
         "find-generic-password".to_string(),
         "-a".to_string(),
-        keychain_account(),
+        keychain_account()?,
         "-s".to_string(),
         service.to_string(),
         "-w".to_string(),
@@ -155,9 +163,9 @@ fn keychain_token(
         crate::process::Output::Exited { .. } => return Err("CALLEDPROCESSERROR"),
         crate::process::Output::TimedOut => return Err("TIMEOUTEXPIRED"),
         crate::process::Output::NotStarted(kind) => return Err(process_error(kind)),
-        crate::process::Output::Undecodable => panic!("security stdout is raw bytes"),
+        crate::process::Output::Undecodable => return Err("UNICODEDECODEERROR"),
     };
-    bounded_token(raw)
+    Ok(raw)
 }
 
 // agiw-suite, agiw/windows_worker.py: def load_token(path)
@@ -177,12 +185,30 @@ pub fn load_token(path: impl Into<PyStr>) -> Result<Vec<u8>, &'static str> {
         return Err(VALUE_ERROR);
     }
     let path = crate::python_str::fsencode(&posix_path::pure_text(&path))?;
-    let info = std::fs::symlink_metadata(&path).map_err(|error| os_error_code(&error))?;
-    if !info.file_type().is_file() || info.permissions().mode() & 0o7777 != 0o600 {
-        return Err(REFUSED);
-    }
-    let raw = std::fs::read(&path).map_err(|error| os_error_code(&error))?;
-    bounded_token(raw)
+    load_token_file(Path::new(&path)).map_err(|e| e.code)
+}
+
+// windows_worker.py: def load_token(path)
+pub(crate) fn load_token_file(path: &Path) -> Result<Vec<u8>, crate::fleet_state::FleetError> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let error = |e| crate::windows_worker_receipt_check::path_error(e, path);
+    let check = |info: std::fs::Metadata| {
+        crate::windows_worker::validate_token_file(info.is_file(), Some(info.permissions().mode()))
+    };
+    check(std::fs::symlink_metadata(path).map_err(error)?)?;
+    let input = std::fs::File::options()
+        .read(true)
+        .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
+        .open(path)
+        .map_err(error)?;
+    check(input.metadata().map_err(error)?)?;
+    let mut bytes = Vec::new();
+    input
+        .take(TOKEN_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(error)?;
+    crate::windows_worker::load_token_bytes(true, None, &bytes).map(Vec::from)
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def worker_url(value, allow_lan=False)
@@ -458,7 +484,7 @@ mod tests {
                 "/usr/bin/security".to_string(),
                 "find-generic-password".to_string(),
                 "-a".to_string(),
-                keychain_account(),
+                keychain_account().expect("account"),
                 "-s".to_string(),
                 service.to_string(),
                 "-w".to_string(),

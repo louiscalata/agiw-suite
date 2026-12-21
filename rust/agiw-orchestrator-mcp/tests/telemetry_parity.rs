@@ -13,7 +13,7 @@ use agiw_orchestrator_mcp::telemetry_inventory::{
 use agiw_orchestrator_mcp::telemetry_records::{
     age, finite, finite_number, integer, json_object, metadata_label, text, TelemetryError,
 };
-use fuzz_support::{soup, XorShift64Star};
+use fuzz_support::{soup, sweep_seed, XorShift64Star};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -202,17 +202,20 @@ fn records_match_python() {
             ("now", Value::Float(now)),
         ]));
     }
-    let mut age_rng = XorShift64Star::new(0x4147_4552_4f55_4e44);
-    for _ in 0..256 {
-        let exponent = 970 + age_rng.below(101) as u64;
-        let fraction = age_rng.next_u64() & ((1u64 << 52) - 1);
-        let now = f64::from_bits((exponent << 52) | fraction);
-        cases.push(Value::object(vec![
-            ("kind", Value::string("age")),
-            ("value", Value::Float(0.0)),
-            ("now", Value::Float(now)),
-        ]));
-    }
+    let age_cases = |sweep: u64| {
+        let mut rng = XorShift64Star::new(0x4147_4552_4f55_4e44 ^ sweep);
+        (0..256).map(move |_| {
+            let exponent = 970 + rng.below(101) as u64;
+            let fraction = rng.next_u64() & ((1u64 << 52) - 1);
+            let now = f64::from_bits((exponent << 52) | fraction);
+            Value::object(vec![
+                ("kind", Value::string("age")),
+                ("value", Value::Float(0.0)),
+                ("now", Value::Float(now)),
+            ])
+        })
+    };
+    cases.extend(age_cases(0));
     let mut raw_cases: Vec<(Vec<u8>, usize)> = vec![
         (b"{}".to_vec(), 2),
         (b"{}".to_vec(), 1),
@@ -287,14 +290,17 @@ fn records_match_python() {
             ("maximum", Value::integer(maximum)),
         ]));
     }
-    let mut rng = XorShift64Star::new(0x5445_4c45_4d45_5452);
-    for _ in 0..96 {
-        cases.push(Value::object(vec![
-            ("kind", Value::string("metadata_label")),
-            ("value", Value::string(soup(&mut rng, 5))),
-            ("limit", Value::integer((rng.below(12) + 1) as i128)),
-        ]));
-    }
+    let label_cases = |sweep: u64| {
+        let mut rng = XorShift64Star::new(0x5445_4c45_4d45_5452 ^ sweep);
+        (0..96).map(move |_| {
+            Value::object(vec![
+                ("kind", Value::string("metadata_label")),
+                ("value", Value::string(soup(&mut rng, 5))),
+                ("limit", Value::integer((rng.below(12) + 1) as i128)),
+            ])
+        })
+    };
+    cases.extend(label_cases(0));
     for candidate in [
         Value::integer(0),
         Value::integer(100),
@@ -310,6 +316,10 @@ fn records_match_python() {
             ("minimum", Value::Float(0.0)),
             ("maximum", Value::Float(100.0)),
         ]));
+    }
+    if let Some(sweep) = sweep_seed() {
+        cases.extend(age_cases(sweep));
+        cases.extend(label_cases(sweep));
     }
     assert_parity!(cases, |case: &Value| {
         let kind = case.get("kind").and_then(Value::as_str).expect("case kind");
@@ -782,19 +792,21 @@ fn telemetry_logic_matches_python() {
             )),
         ),
     ]));
-    let mut rng = XorShift64Star::new(0x4c53_4f46_5041_5249);
-    for _ in 0..64 {
-        let listing = format!(
-            "{}\np{}\na{}\nn{}\n",
-            soup(&mut rng, 3),
-            rng.below(100_000),
-            soup(&mut rng, 2),
-            soup(&mut rng, 3)
-        );
-        cases.push(Value::object(vec![
-            ("kind", Value::string("parse_lsof")),
-            ("text", Value::string(listing)),
-        ]));
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        let mut rng = XorShift64Star::new(0x4c53_4f46_5041_5249 ^ sweep);
+        for _ in 0..64 {
+            let listing = format!(
+                "{}\np{}\na{}\nn{}\n",
+                soup(&mut rng, 3),
+                rng.below(100_000),
+                soup(&mut rng, 2),
+                soup(&mut rng, 3)
+            );
+            cases.push(Value::object(vec![
+                ("kind", Value::string("parse_lsof")),
+                ("text", Value::string(listing)),
+            ]));
+        }
     }
     assert_parity!(cases, |case: &Value| {
         let kind = case.get("kind").and_then(Value::as_str).expect("case kind");

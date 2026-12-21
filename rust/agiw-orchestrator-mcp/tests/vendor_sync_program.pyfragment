@@ -1,0 +1,250 @@
+import contextlib
+import gzip
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import sys
+import tarfile
+
+signal.alarm(60)
+spec = importlib.util.spec_from_file_location("vendor_sync", Path(sys.argv[1]) / "scripts/vendor-sync.py")
+vendor = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vendor)
+home = Path.home().resolve()
+py, rs = home / "python", home / "rust"
+dest = py / "sub/bundle"
+archive = py / "release.tgz"
+pin = py / vendor.MANIFEST
+native_rename = vendor.rename_no_replace
+vendor.urllib.request.build_opener = opener
+
+
+def rewrite_size(data, offset, size):
+    data[offset + 124:offset + 136] = size
+    data[offset + 148:offset + 156] = b" " * 8
+    checksum = sum(data[offset:offset + 512])
+    data[offset + 148:offset + 156] = b"%06o\0 " % checksum
+
+
+def release(version, case, mutation):
+    metadata = dict(name="nisi", version=version, license="MIT", engines={"node": ">=22"})
+    cli = b"command\n"
+    files = {"package.json": json.dumps(metadata).encode(), "bin/nisi.mjs": cli}
+    fmt = {"gnu": tarfile.GNU_FORMAT, "ustar": tarfile.USTAR_FORMAT}.get(case, tarfile.PAX_FORMAT)
+    if case in ("gnu", "ustar", "pax"):
+        files["dir" * 26 + "/" + "item" * 10] = b"long"
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w", format=fmt) as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo("package/" + name)
+            info.mode = 0o7101 if name.startswith("bin/") and case != "mode" else 0o600
+            info.size = len(data)
+            if name.startswith("bin/") and case == "pax-size":
+                info.pax_headers = {"size": str(len(data)), "path": info.name}
+                info.name = "unused"
+            if name.startswith("bin/") and case.startswith("sparse-"):
+                if case == "sparse-00":
+                    info.pax_headers = {"GNU.sparse.size": "12", "GNU.sparse.offset": "2",
+                                        "GNU.sparse.numbytes": "8"}
+                elif case == "sparse-01":
+                    info.pax_headers = {"GNU.sparse.size": "12", "GNU.sparse.map": "2,8"}
+                elif case == "sparse-10":
+                    info.pax_headers = {"GNU.sparse.major": "1", "GNU.sparse.minor": "0",
+                                        "GNU.sparse.realsize": "12", "GNU.sparse.name": info.name}
+                    info.name = "unused"
+                    data = b"1\n2\n8\n".ljust(512, b"\0") + data
+                    info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        extras = {
+            "absolute": "/package/x", "parent": "package/../x", "device": "package/LpT9.ini",
+            "unlisted": "package/extra", "outside": "other/item", "symlink": "package/link",
+            "hardlink": "package/hard", "fifo": "package/pipe", "duplicate": "package/package.json",
+            "unsafe-pax": "package/" + "a" * 110 + "/con", "directory": "package/bin/",
+            "bad-first": "package/../unsafe",
+        }
+        if case in extras:
+            extra = tarfile.TarInfo(extras[case])
+            extra.type = {"symlink": tarfile.SYMTYPE, "hardlink": tarfile.LNKTYPE,
+                          "directory": tarfile.DIRTYPE, "fifo": tarfile.FIFOTYPE}.get(case, tarfile.REGTYPE)
+            if extra.islnk() or extra.issym():
+                extra.linkname = "package/package.json"
+            tar.addfile(extra)
+    raw = bytearray(stream.getvalue())
+    if case.startswith("sparse-"):
+        files["bin/nisi.mjs"] = b"\0\0" + cli + b"\0\0"
+    if case == "sparse-gnu":
+        raw[1024 + 156] = ord("S")
+        raw[1024 + 386:1024 + 410] = b"00000000002\0" + b"00000000010\0"
+        raw[1024 + 483:1024 + 495] = b"00000000014\0"
+        rewrite_size(raw, 1024, raw[1024 + 124:1024 + 136])
+    if case in ("base256", "negative", "over", "cumulative"):
+        size = {"base256": len(cli), "over": vendor.MAX_EXTRACTED_BYTES + 1,
+                "cumulative": vendor.MAX_EXTRACTED_BYTES, "negative": -1}[case]
+        rewrite_size(raw, 1024, b"\xff" * 12 if size < 0 else b"\x80" + size.to_bytes(11, "big"))
+    elif case == "pax-size":
+        rewrite_size(raw, 2048, b"\0" * 12)
+    elif case == "global":
+        raw[1024:1124] = b"unused".ljust(100, b"\0")
+        rewrite_size(raw, 1024, b"00000000001\0")
+        global_header = tarfile.TarInfo.create_pax_global_header({"path": "package/bin/nisi.mjs", "size": str(len(cli))})
+        raw[1024:1024] = global_header
+    elif case in ("bad-checksum", "late-checksum"):
+        raw[0 if case == "bad-checksum" else 1024] ^= 1
+    elif case == "bad-first":
+        raw[2560] = 1
+    elif case in ("empty", "short-header", "short-file", "short-padding", "no-zero", "short-next"):
+        raw = raw[:{"empty": 0, "short-header": 23, "short-file": 1539, "short-padding": 1544,
+                    "no-zero": 2048, "short-next": 2050}[case]]
+    elif case == "zero":
+        raw = bytes(512)
+    elif case == "mutate":
+        index, bit, action = mutation
+        if action == 0:
+            raw = raw[:index]
+        else:
+            raw[index] ^= 1 << bit
+            if action == 1 and index % 1024 < 512:
+                pos = index - index % 1024
+                rewrite_size(raw, pos, raw[pos + 124:pos + 136])
+    data = gzip.compress(raw, mtime=0)
+    if case == "raw-empty":
+        data = b""
+    elif case == "short-gzip":
+        data = data[:12]
+    elif case == "short-trailer":
+        data = data[:-5]
+    elif case == "not-gzip":
+        data = b"invalid"
+    elif case == "concatenated":
+        data = gzip.compress(raw[:1024], mtime=0) + gzip.compress(raw[1024:], mtime=0)
+    elif case == "short-stored":
+        data = gzip.compress(raw, compresslevel=0, mtime=0)[:1600]
+    elif case in ("at-limit", "expanded-over"):
+        info = tarfile.TarInfo("package/payload")
+        info.size = vendor.MAX_EXTRACTED_BYTES - sum(map(len, files.values())) + (case == "expanded-over")
+        payload_hash = hashlib.sha256()
+        compressed = io.BytesIO()
+        with gzip.GzipFile(fileobj=compressed, mode="wb", mtime=0) as gz:
+            gz.write(raw[:2048])
+            gz.write(info.tobuf())
+            for start in range(0, info.size, 1024 * 1024):
+                chunk = bytes(min(info.size - start, 1024 * 1024))
+                gz.write(chunk)
+                payload_hash.update(chunk)
+            gz.write(bytes(-info.size % 512 + 1024))
+        data = compressed.getvalue()
+    elif case == "mutate" and mutation[2] == 3:
+        data = data[:mutation[0] % len(data) + 1]
+    tag = "v" + version
+    manifest = dict(schema=1, name="nisi", version=version, license="MIT", node_requirement=">=22",
+                    source_url=f"{vendor.RELEASES}/tag/{tag}", source_commit="a" * 40,
+                    archive_url=vendor.asset_url(tag, f"nisi-{version}.tgz"),
+                    archive_bytes=len(data) + (case == "wrong-size"),
+                    archive_sha256="0" * 64 if case == "wrong-hash" else vendor.digest(data),
+                    files={k: vendor.digest(v) for k, v in files.items()})
+    if case == "bad-file-hash":
+        manifest["files"]["package.json"] = "0" * 64
+    if case in ("at-limit", "expanded-over"):
+        manifest["files"]["payload"] = payload_hash.hexdigest()
+    return data, manifest
+
+
+def setup(op, case, mutation):
+    for root in py, rs:
+        if root.exists():
+            shutil.rmtree(root)
+    py.mkdir()
+    if op == "rename":
+        (py / "source").mkdir()
+        (py / "target").mkdir()
+        shutil.copytree(py, rs)
+        return
+    if case in ("upgrade", "changed", "extra", "rollback", "collision", "rollback-collision", "same", "installed", "edited"):
+        old, current = release("1.2.3" if case in ("same", "installed", "edited") else "1.2.2", "first", [])
+        dest.mkdir(parents=True)
+        vendor.unpack(old, dest, current)
+        (dest / vendor.MANIFEST).write_text(json.dumps(current, indent=2))
+        if case == "edited":
+            (dest / "package/bin/nisi.mjs").write_bytes(b"local edit\n")
+    if case == "empty-dir":
+        dest.mkdir(parents=True)
+    if case == "workspace":
+        previous = dest.with_suffix(".sync") / "previous"
+        previous.mkdir(parents=True)
+        (previous / "saved").write_bytes(b"retain")
+    elif case == "dest-link":
+        dest.parent.mkdir()
+        dest.symlink_to("absent")
+    elif case == "workspace-link":
+        dest.parent.mkdir()
+        dest.with_suffix(".sync").symlink_to("absent")
+    if op not in ("main", "no-archive"):
+        data, manifest = release("1.2.3", case, mutation)
+        archive.write_bytes(data)
+        if case != "same":
+            pin.write_text(json.dumps(manifest))
+        if case in ("archive-link", "pin-link"):
+            path = archive if case == "archive-link" else pin
+            path.rename(py / "target")
+            path.symlink_to("target")
+    if op == "unpack":
+        dest.mkdir(parents=True)
+    shutil.copytree(py, rs, symlinks=True)
+
+
+def run(op, case, args):
+    if op in ("download", "online", "verify"):
+        return transfer(op, case, args)
+    setup(op, case, args)
+    if op in ("local", "no-archive"):
+        return None
+
+    def rename(source, target):
+        if source == dest and case in ("changed", "extra"):
+            (source / ("package/bin/nisi.mjs" if case == "changed" else "package/bin/extra")).write_bytes(b"edit")
+        if source.name == "next":
+            if case in ("rollback", "rollback-collision"):
+                raise OSError("interrupted publication")
+            if case == "collision":
+                target.mkdir()
+            if case == "cleanup":
+                (source.parent / "other").touch()
+        if source.name == "previous" and case == "rollback-collision":
+            target.mkdir()
+        native_rename(source, target)
+
+    vendor.rename_no_replace = rename
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        if op == "main":
+            os.chdir(py)
+            sys.argv = ["vendor-sync.py", *args]
+            try:
+                status = vendor.main()
+            except SystemExit as exc:
+                status = exc.code
+            finally:
+                os.chdir(home)
+            return [status, stdout.getvalue(), stderr.getvalue().replace(str(py), str(rs))]
+        try:
+            if op == "rename":
+                result = native_rename(py / args[0], py / args[1])
+            elif op == "unpack":
+                result = vendor.unpack(archive.read_bytes(), dest, json.loads(pin.read_bytes()))
+            else:
+                tag = {"invalid": "bad", "mismatch": "v2.0.0"}.get(case, "v1.2.3")
+                result = vendor.sync(tag, dest, None if case == "download" else archive)
+            response = ["ok", result]
+        except (OSError, ValueError, EOFError, KeyError, TypeError, tarfile.TarError) as exc:
+            response = [type(exc).__name__, str(exc).replace(str(py), str(rs))]
+    return [*response, stderr.getvalue().replace(str(py), str(rs))]
+
+
+for line in sys.stdin:
+    signal.alarm(180)
+    print(json.dumps(run(*json.loads(line))), flush=True)

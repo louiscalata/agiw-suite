@@ -195,23 +195,9 @@ pub fn load_need_bytes(row: &Value) -> i128 {
 }
 
 // model_control.py: def _memory_config()
-fn overflows_float(value: &Value) -> bool {
-    matches!(value, Value::Integer(_)) && number(Some(value)).is_some_and(f64::is_infinite)
-}
-
-// model_control.py: def _memory_config()
 pub fn memory_config(path: &Path) -> Value {
-    mem_guard_policy::load_config_file_with(path, agiw_posix_sys::getuid(), |raw| {
-        if let Value::Object(fields) = raw {
-            let defaults = mem_guard_policy::default_config();
-            if fields.iter().any(|(key, value)| {
-                matches!(defaults.get(key), Some(Value::Float(_))) && overflows_float(value)
-            }) {
-                return defaults;
-            }
-        }
-        mem_guard_policy::load_config(Some(raw))
-    })
+    mem_guard_policy::load_config_file(path, agiw_posix_sys::getuid())
+        .unwrap_or_else(|_| mem_guard_policy::default_config())
 }
 
 // model_control.py: def _memory_gate(snapshot, row, config)
@@ -268,12 +254,10 @@ fn threshold_used(memory: &Value, cfg: &Value, key: &str) -> bool {
 // model_control.py: def _memory_gate(snapshot, row, config)
 fn memory_decision(memory: &Value, mut cfg: Value, need: Value) -> mem_guard_policy::Decision {
     let failed = || {
-        let (kind, bytes) = mem_guard_policy::kind_and_need(&need, Some("heavy"));
+        let (kind, bytes) = mem_guard_policy::kind_and_need(&need, Some("heavy"))
+            .unwrap_or(("heavy", mem_guard_policy::HEAVY_BYTES));
         mem_guard_policy::failed_admission(kind, bytes)
     };
-    if memory.get("availablePercent").is_some_and(overflows_float) {
-        return failed();
-    }
     if let Value::Object(fields) = &mut cfg {
         let mut invalid = Vec::new();
         for (key, value) in fields {

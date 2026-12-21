@@ -16,12 +16,12 @@ manifest bytes that hash to it. The upstream repository is the ``owner/nisi``
 named by that manifest's ``source_url``. The CLI only sends GET requests for
 the public release manifest. It does not update the vendored copy.
 ";
-const ASSET_HOSTS: [&str; 3] = [
+pub(crate) const ASSET_HOSTS: [&str; 3] = [
     "github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 ];
-const MAX_MANIFEST_BYTES: usize = 65_536;
+pub(crate) const MAX_MANIFEST_BYTES: usize = 65_536;
 const MAX_REDIRECTIONS: usize = 3;
 const MAX_REPEATS: usize = 4;
 
@@ -282,7 +282,7 @@ pub struct ReleaseRedirects {
 }
 
 // nisi_release_pin.py: def redirect_request(self, req, fp, code, msg, headers, newurl)
-fn split(url: &str) -> Result<SplitResult, Error> {
+pub(crate) fn split(url: &str) -> Result<SplitResult, Error> {
     url_split::urlsplit(url).map_err(|_| {
         let netloc = url.split_once("//").map_or("", |(_, tail)| {
             tail.split(['/', '?', '#']).next().expect("netloc")
@@ -339,6 +339,13 @@ impl ReleaseRedirects {
                 "Nisi release check only follows GET redirects",
             ));
         }
+        Self::validate_url(newurl)?;
+        self.urls.push(newurl.into());
+        Ok(newurl.replace(' ', "%20"))
+    }
+
+    // nisi_release_pin.py: def redirect_request(self, req, fp, code, msg, headers, newurl)
+    pub(crate) fn validate_url(newurl: &str) -> Result<(), Error> {
         let parts = split(newurl)?;
         let host = parts.hostname();
         let port_ok = || -> Result<bool, Error> {
@@ -367,8 +374,7 @@ impl ReleaseRedirects {
                 host.as_deref().map_or_else(|| "None".into(), repr)
             )));
         }
-        self.urls.push(newurl.into());
-        Ok(newurl.replace(' ', "%20"))
+        Ok(())
     }
 }
 
@@ -414,6 +420,8 @@ pub enum Response {
     Redirect { code: u16, url: String },
     HttpError(u16),
     UrlError,
+    ReadTimeout,
+    TooLarge,
     Body { status: u16, body: Vec<u8> },
 }
 
@@ -462,6 +470,14 @@ pub fn fetch_latest_release_pin(
                 *visited.entry(url).or_insert(0) += 1;
             }
             Response::HttpError(code) => return Err(http_error(code)),
+            Response::ReadTimeout => {
+                return Err(Error {
+                    code: "TIMEOUTERROR",
+                    message: "timed out".into(),
+                    relation: None,
+                })
+            }
+            Response::TooLarge => return Err(Error::value("Nisi release manifest is too large")),
             Response::UrlError => {
                 return Err(Error::value("Could not download the latest Nisi manifest"))
             }

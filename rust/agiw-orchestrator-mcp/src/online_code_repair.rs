@@ -1,4 +1,3 @@
-mod bridge;
 mod local;
 mod nisi;
 mod owner;
@@ -266,8 +265,6 @@ pub trait Guard {}
 impl<T> Guard for T {}
 
 static ROUTER_HOLDS: AtomicUsize = AtomicUsize::new(0);
-static WINDOWS_HOLDS: AtomicUsize = AtomicUsize::new(0);
-static WINDOWS_TOLERANCE: AtomicUsize = AtomicUsize::new(0);
 pub static WINDOWS_WORKER_IO_LOCK: Mutex<()> = Mutex::new(());
 
 struct Hold(&'static AtomicUsize);
@@ -290,10 +287,7 @@ pub fn monitor_holds_router_owner() -> bool {
     ROUTER_HOLDS.load(Ordering::SeqCst) != 0
 }
 
-// telemetry.py: def _windows_worker(now)
-pub fn windows_worker_held() -> bool {
-    WINDOWS_HOLDS.load(Ordering::SeqCst) != 0
-}
+pub use crate::telemetry_windows_worker_live::windows_worker_held;
 
 pub type Runner = dyn Fn(&[&str], Option<&[u8]>, f64) -> Result<CommandResult> + Send + Sync;
 pub type Probe<T> = Arc<dyn Fn() -> Result<T> + Send + Sync>;
@@ -337,7 +331,15 @@ impl Options {
             stuck_readers: Arc::new(|| None),
             share: None,
             inference_probe: None,
-            bridge_probe: Arc::new(move |now| bridge::probe_nisi_v02_bridge(now, &bridge_home)),
+            bridge_probe: Arc::new(move |now| {
+                crate::nisi_v02::probe_nisi_v02_bridge(
+                    &Value::Float(now),
+                    &bridge_home,
+                    None,
+                    &Value::Float(2.0),
+                )
+                .map_err(|error| Error::new(error.code, error.message))
+            }),
             pc_llm: None,
             sleep: None,
             clock: Arc::new(wall_time),
@@ -669,21 +671,14 @@ impl OnlineCodeRepair {
         if !self.options.guard_windows_reader && !force {
             return None;
         }
-        WINDOWS_HOLDS.fetch_add(1, Ordering::SeqCst);
-        Some(Box::new(Hold(&WINDOWS_HOLDS)))
-    }
-
-    // telemetry.py: def set_windows_worker_tolerance(count)
-    fn set_windows_worker_tolerance(&self, count: Option<usize>) {
-        WINDOWS_TOLERANCE.store(count.filter(|&n| n <= 10000).unwrap_or(0), Ordering::SeqCst);
+        Some(Box::new(
+            crate::telemetry_windows_worker_live::hold_windows_worker_probe(),
+        ))
     }
 
     // telemetry.py: def _windows_worker_reader_blocked()
     fn windows_worker_reader_blocked(&self) -> bool {
-        let Some(count) = (self.options.stuck_readers)() else {
-            return true;
-        };
-        count > WINDOWS_TOLERANCE.fetch_min(count, Ordering::SeqCst)
+        crate::telemetry_windows_worker_live::reader_blocked((self.options.stuck_readers)())
     }
 
     // online_code_repair.py: def _runner(self, args, data, timeout)

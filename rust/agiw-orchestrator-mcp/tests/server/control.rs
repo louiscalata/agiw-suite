@@ -1,4 +1,4 @@
-use super::{corpus, oracle, soup, Temp, XorShift64Star};
+use super::suite_oracle::{soup, XorShift64Star};
 use agiw_orchestrator_mcp::eci_fast_check::values::{array, num, s, text};
 use agiw_orchestrator_mcp::inference_collect::{Outcome, ProbeError};
 use agiw_orchestrator_mcp::json::{
@@ -67,7 +67,7 @@ fn prepare(dir: &Path, kind: usize) {
 }
 
 // server.py: def router_unload_guard(*, lock_path=None, route_read=None, install_read=None)
-fn request(rng: &mut XorShift64Star, index: usize, home: &Path) -> Value {
+pub(super) fn request(rng: &mut XorShift64Star, index: usize, home: &Path) -> Value {
     let kind = if index < 32 { index } else { rng.below(32) };
     let name = index.to_string();
     prepare(&home.join(&name), kind);
@@ -165,7 +165,7 @@ fn busy(path: &Path) -> Value {
 }
 
 // server.py: def router_unload_guard(*, lock_path=None, route_read=None, install_read=None)
-fn run(home: &Path, case: &Value) -> Value {
+pub(super) fn run(home: &Path, case: &Value, before_exit: impl FnOnce()) -> Value {
     let [name, locked, install, route, Float(now), failure] = array(case) else {
         panic!("request")
     };
@@ -202,7 +202,7 @@ fn run(home: &Path, case: &Value) -> Value {
         Ok(answer) => vec![answer],
         Err(err) => vec![s(err.code), Null, s(&err.message)],
     });
-    let _block = locked.truthy().then(|| {
+    let block = locked.truthy().then(|| {
         let file = File::options().read(true).write(true).open(&path).unwrap();
         file.try_lock().unwrap();
         file
@@ -232,6 +232,7 @@ fn run(home: &Path, case: &Value) -> Value {
             events
                 .borrow_mut()
                 .push(Array(vec![s("enter"), held(), busy(&path)]));
+            before_exit();
             exit().unwrap();
             events
                 .borrow_mut()
@@ -244,6 +245,17 @@ fn run(home: &Path, case: &Value) -> Value {
             s(&err.message),
         ],
     });
+    if let Some(file) = block {
+        let duplicate = file.try_clone().unwrap();
+        drop(file);
+        events
+            .borrow_mut()
+            .push(Array(vec![s("duplicate"), held(), busy(&path)]));
+        drop(duplicate);
+        events
+            .borrow_mut()
+            .push(Array(vec![s("last-close"), held(), busy(&path)]));
+    }
     Array(vec![
         first,
         guarded,
@@ -252,23 +264,4 @@ fn run(home: &Path, case: &Value) -> Value {
         s(""),
         s(""),
     ])
-}
-
-#[test]
-// server.py: def router_unload_guard(*, lock_path=None, route_read=None, install_read=None)
-fn route_and_owner_lock() {
-    super::python_version::require_python();
-    let (mut rng, n) = corpus();
-    let home = Temp::new();
-    let cases = (0..n + 32)
-        .map(|index| request(&mut rng, index, &home.0))
-        .collect::<Vec<_>>();
-    let expected = oracle(
-        include_str!("../server_control.pyfragment"),
-        &home.0,
-        &cases,
-    );
-    for (index, (case, result)) in cases.iter().zip(expected).enumerate() {
-        assert_eq!(run(&home.0, case), result, "case {index}: {case:?}");
-    }
 }

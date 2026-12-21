@@ -1,0 +1,69 @@
+import json
+import signal
+import socket
+import sys
+import time
+from pathlib import Path
+
+signal.alarm(30)
+sys.path.insert(0, sys.argv[1])
+from agiw import orchestrator_mcp as om
+
+socket.getfqdn = lambda host: host
+root = Path(sys.argv[2])
+
+
+class Fake:
+    def tool_schemas(self):
+        return [{"name": "echo"}]
+
+    def call_tool(self, name, arguments):
+        if name == "delay":
+            time.sleep(2.3)
+        return {"name": name, "arguments": arguments}
+
+
+def start():
+    config = om.Config(root=root, port=0, token="sample", allow_origins=["allowed"])
+    for _ in range(32):
+        server = om.make_http_server(config, Fake())
+        if server.server_port >= 40000:
+            return server
+        server.server_close()
+    raise RuntimeError("no suitable ephemeral port")
+
+
+with start() as server:
+    server.timeout = 3
+    server.RequestHandlerClass.log_message = lambda *args: None
+    failures = []
+    report_error = server.handle_error
+
+    def record_exception(request, address):
+        exc = sys.exception()
+        if isinstance(exc, (RecursionError, TypeError)):
+            failures.append(type(exc).__name__)
+        else:
+            report_error(request, address)
+
+    server.handle_error = record_exception
+    for line in sys.stdin:
+        signal.alarm(30)
+        command = json.loads(line)
+        if command == "port":
+            result = str(server.server_port)
+        elif command == "accept":
+            server.handle_request()
+            result = None
+        elif command == "exceptions":
+            result = failures[:]
+            failures.clear()
+        else:
+            config = om.Config(root=root, port=0, token=command, no_auth=True)
+            try:
+                with om.make_http_server(config, Fake()):
+                    result = None
+            except ValueError as exc:
+                result = str(exc)
+        print(json.dumps(result), flush=True)
+    assert not failures

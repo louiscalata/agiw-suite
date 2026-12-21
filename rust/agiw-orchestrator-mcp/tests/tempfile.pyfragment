@@ -1,0 +1,50 @@
+import errno
+import os
+import resource
+import sys
+import tempfile
+from pathlib import Path
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+if len(sys.argv) == 1:
+    print(tempfile.gettempdir())
+    sys.exit()
+
+sys.path.insert(0, sys.argv[1])
+from agiw import fleet_jev_task, fleet_repo_patch
+from agiw.orchestrator_mcp import Config, Orchestrator
+
+server = Orchestrator(Config(root=Path.cwd(), free_pool_call=str(Path.cwd() / "fixture.py")))
+calls = [("status", {"include_github": False}), ("plan", {"request": "test", "project": "nisi"})]
+tempfile.tempdir = None
+resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+files = []
+try:
+    while True:
+        files.append(os.open(os.devnull, os.O_RDONLY))
+except OSError as error:
+    assert error.errno == errno.EMFILE
+try:
+    tempfile.gettempdir()
+except FileNotFoundError as error:
+    assert error.errno == errno.ENOENT
+    print(error.strerror)
+for name, args in calls:
+    print(server.call_tool(name, args)["structuredContent"]["code"])
+for fd in files:
+    os.close(fd)
+
+print(tempfile.gettempdir())
+os.chmod("chosen", 0o500)
+try:
+    for name, args in calls:
+        print(server.call_tool(name, args)["structuredContent"]["code"])
+    pre, post = fleet_jev_task.make_analyzers("fixture.py")
+    try:
+        pre("sample")
+    except OSError as error:
+        print(type(error).__name__.upper())
+    print(fleet_repo_patch._analyze(post, "sample", "post", "verdict")["errorCode"])
+finally:
+    os.chmod("chosen", 0o700)
+assert not server.receipt_path.exists()

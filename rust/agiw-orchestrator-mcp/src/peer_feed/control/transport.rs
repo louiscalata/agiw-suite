@@ -93,10 +93,27 @@ fn chunked(input: &mut impl BufRead, limit: usize) -> FeedResult<Vec<u8>> {
                     input.read_exact(&mut [0; 2]).map_err(read_error)?;
                 }
                 let raw = line(input, "chunk size")?;
-                let size = raw.split(|b| *b == b';').next().expect("first field");
-                left = int_from_hex_bytes(size)
-                    .filter(|n| *n >= 0)
+                left = raw
+                    .split(|b| *b == b';')
+                    .next()
+                    .and_then(int_from_hex_bytes)
                     .ok_or_else(|| incomplete_read(used))?;
+                if left < isize::MIN as i128 {
+                    return Err(FeedError::new(
+                        "OverflowError",
+                        "cannot fit 'int' into an index-sized integer",
+                    ));
+                }
+                if left < -1 {
+                    return Err(FeedError::new(
+                        "ValueError",
+                        "read length must be non-negative or -1",
+                    ));
+                }
+                if left == -1 {
+                    let tail = io::copy(input, &mut io::sink()).map_err(network_error)?;
+                    return Err(incomplete_read(used.saturating_add(tail as usize)));
+                }
                 if left == 0 {
                     discard_trailer(input)?;
                     break;

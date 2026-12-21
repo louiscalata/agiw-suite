@@ -1,7 +1,7 @@
 use crate::inference_stats::{record, StatsError};
 use crate::json::{self, PyStr, Value};
 use crate::python_str::{int_from_str, is_word, isspace, lstrip};
-use std::io::{self, Write};
+use std::io::Write;
 
 pub const PROMPT: &str = "Reply with exactly the word READY and nothing else.";
 pub const PREFERRED: [&str; 1] = ["gpt-oss-20b"];
@@ -47,7 +47,7 @@ pub trait Owner {
     fn exit(&mut self) -> Result<(), Failure>;
 }
 
-type Output = (u8, String, String);
+pub type Output = Result<u8, (&'static str, String)>;
 
 enum Response {
     Emitted(Output),
@@ -55,20 +55,26 @@ enum Response {
 }
 
 // windows_probe.py: def _emit(value: dict) -> int
-pub fn emit(value: &Value) -> Output {
-    let out = json::dumps(value, json::DUMPS_COMPACT) + "\n";
+pub fn emit(value: &Value, stdout: &mut dyn Write) -> Output {
+    let out = json::dumps(value, json::DUMPS_COMPACT);
+    stdout
+        .write_all(out.as_bytes())
+        .and_then(|()| stdout.write_all(b"\n"))
+        .map_err(|error| {
+            if error.raw_os_error().is_some() {
+                let exc = crate::mem_guard_common::os_error(&error, None, None);
+                (exc.os_error_class(), exc.text())
+            } else {
+                (crate::http::socket_class(&error), error.to_string())
+            }
+        })?;
     if let Err(StatsError::AttributeError(message)) = record(value) {
-        let mut stdout = io::stdout().lock();
-        stdout.write_all(out.as_bytes()).expect("write result");
-        stdout.flush().expect("flush result");
-        panic!("AttributeError: {message}");
+        return Err(("AttributeError", message));
     }
-    let code = if value.get("status") == Some(&Value::string("success")) {
-        0
-    } else {
-        3
-    };
-    (code, out, String::new())
+    match value.get("status").and_then(Value::as_str) {
+        Some("success") => Ok(0),
+        _ => Ok(3),
+    }
 }
 
 // windows_probe.py: def probe_answered(output: object) -> bool
@@ -92,17 +98,18 @@ pub fn probe_answered(output: &Value) -> bool {
 }
 
 // windows_probe.py: def main(argv: list[str]) -> int
-fn not_run(code: &str) -> Output {
-    emit(&Value::object(vec![
+fn not_run(code: &str, stdout: &mut dyn Write) -> Output {
+    let value = Value::object(vec![
         ("status", Value::string("not-run")),
         ("code", Value::string(code)),
-    ]))
+    ]);
+    emit(&value, stdout)
 }
 
 // windows_probe.py: def main(argv: list[str]) -> int
-fn failed(error: &Failure, request: bool, job: Option<PyStr>) -> Output {
+fn failed(error: &Failure, request: bool, job: Option<PyStr>, stdout: &mut dyn Write) -> Output {
     if !request && !error.transport {
-        return not_run("PROBE_FAILED");
+        return not_run("PROBE_FAILED", stdout);
     }
     let code = error
         .code
@@ -113,7 +120,7 @@ fn failed(error: &Failure, request: bool, job: Option<PyStr>) -> Output {
         } else {
             "PROBE_FAILED"
         });
-    emit(&Value::object(vec![
+    let value = Value::object(vec![
         (
             "status",
             Value::string(if job.is_some() {
@@ -124,7 +131,8 @@ fn failed(error: &Failure, request: bool, job: Option<PyStr>) -> Output {
         ),
         ("code", Value::string(code)),
         ("jobId", job.map_or(Value::Null, Value::string)),
-    ]))
+    ]);
+    emit(&value, stdout)
 }
 
 // windows_probe.py: def main(argv: list[str]) -> int
@@ -145,9 +153,13 @@ fn ready_model(state: &Value) -> Option<&'static str> {
 }
 
 // windows_probe.py: def main(argv: list[str]) -> int
-fn request(owner: &mut impl Owner, seconds: u8) -> Result<Response, Failure> {
+fn request(
+    owner: &mut impl Owner,
+    seconds: u8,
+    stdout: &mut dyn Write,
+) -> Result<Response, Failure> {
     let Some(model) = ready_model(&owner.status()?) else {
-        return Ok(Response::Emitted(not_run("WORKER_NOT_READY")));
+        return Ok(Response::Emitted(not_run("WORKER_NOT_READY", stdout)));
     };
     match owner.request(PROMPT, model, seconds) {
         Ok(reply) => Ok(Response::Reply(reply)),
@@ -156,16 +168,16 @@ fn request(owner: &mut impl Owner, seconds: u8) -> Result<Response, Failure> {
                 let pending = owner.pending().ok()?;
                 pending.get("id")?.as_pystr().cloned()
             });
-            Ok(Response::Emitted(failed(&error, true, id)))
+            Ok(Response::Emitted(failed(&error, true, id, stdout)))
         }
     }
 }
 
 // windows_probe.py: def main(argv: list[str]) -> int
-pub fn main(argv: &[String], owner: &mut impl Owner) -> Output {
+pub fn main(argv: &[String], owner: &mut impl Owner, stdout: &mut dyn Write) -> Output {
     let seconds = argv.get(1).map_or(60, |arg| int_from_str(arg).unwrap_or(0));
     if !(10..=120).contains(&seconds) {
-        return not_run("INVALID_TIMEOUT");
+        return not_run("INVALID_TIMEOUT", stdout);
     }
     if let Err(error) = owner.load() {
         let code = error
@@ -180,32 +192,29 @@ pub fn main(argv: &[String], owner: &mut impl Owner) -> Output {
                 })
             })
             .unwrap_or("OWNER_UNAVAILABLE");
-        return not_run(code);
+        return not_run(code, stdout);
     }
     if let Err(err) = owner.enter() {
-        return failed(&err, false, None);
+        return failed(&err, false, None, stdout);
     }
-    let response = request(owner, seconds as u8);
+    let response = request(owner, seconds as u8, stdout);
     if let Err(err) = owner.exit() {
-        let (code, out, stderr) = failed(&err, false, None);
-        return match response {
-            Ok(Response::Emitted((_, prior, _))) => (code, prior + &out, stderr),
-            _ => (code, out, stderr),
-        };
+        return failed(&err, false, None, stdout);
     }
     let result = match response {
-        Err(err) => return failed(&err, false, None),
-        Ok(Response::Emitted(out)) => return out,
+        Err(err) => return failed(&err, false, None, stdout),
+        Ok(Response::Emitted(Err(_))) => return not_run("PROBE_FAILED", stdout),
+        Ok(Response::Emitted(Ok(code))) => return Ok(code),
         Ok(Response::Reply(value)) => value,
     };
     let Some(Value::String(status)) = result.get("status") else {
-        return not_run("RESULT_INVALID");
+        return not_run("RESULT_INVALID", stdout);
     };
     if !matches!(status.as_str(), Some("success") | Some("error")) {
-        return not_run("RESULT_INVALID");
+        return not_run("RESULT_INVALID", stdout);
     }
     let field = |key| result.get(key).cloned().unwrap_or(Value::Null);
-    emit(&Value::object(vec![
+    let value = Value::object(vec![
         ("status", Value::string(status)),
         ("jobId", field("id")),
         ("model", field("model")),
@@ -214,5 +223,6 @@ pub fn main(argv: &[String], owner: &mut impl Owner) -> Output {
             "answered",
             Value::Bool(status == "success" && result.get("output").is_some_and(probe_answered)),
         ),
-    ]))
+    ]);
+    emit(&value, stdout)
 }

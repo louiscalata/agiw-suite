@@ -54,18 +54,43 @@ fn compress(state: &mut [u32; 8], block: &[u8]) {
     }
 }
 
+const INITIAL: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+// once_common.py: def model_metadata(value, allow_tiny=False)
+pub(crate) fn hexdigest_reader(mut reader: impl std::io::Read) -> std::io::Result<String> {
+    let mut state = INITIAL;
+    let mut size = 0u64;
+    let mut buffer = Vec::with_capacity(1 << 20);
+    loop {
+        use std::io::Read;
+        buffer.clear();
+        let n = reader.by_ref().take(1 << 20).read_to_end(&mut buffer)?;
+        size = size.wrapping_add(n as u64);
+        if n < 1 << 20 {
+            let bytes = finish(state, &buffer, size);
+            return Ok(bytes.iter().map(|b| format!("{b:02x}")).collect());
+        }
+        for block in buffer.as_chunks::<64>().0 {
+            compress(&mut state, block);
+        }
+    }
+}
+
 // NIST FIPS 180-4, Section 5.1.1 and 6.2: SHA-256 padding and digest
 pub fn digest(message: &[u8]) -> [u8; 32] {
-    let mut state: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let mut padded = message.to_vec();
+    finish(INITIAL, message, message.len() as u64)
+}
+
+// once_common.py: def model_metadata(value, allow_tiny=False)
+fn finish(mut state: [u32; 8], tail: &[u8], size: u64) -> [u8; 32] {
+    let mut padded = tail.to_vec();
     padded.push(0x80);
     while padded.len() % 64 != 56 {
         padded.push(0);
     }
-    padded.extend_from_slice(&((message.len() as u64) * 8).to_be_bytes());
+    padded.extend_from_slice(&size.wrapping_mul(8).to_be_bytes());
     for block in padded.chunks(64) {
         compress(&mut state, block);
     }

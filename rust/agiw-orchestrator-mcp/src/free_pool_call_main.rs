@@ -1,4 +1,4 @@
-use agiw_orchestrator_mcp::{checkout, free_pool_call, tool_programs};
+use agiw_orchestrator_mcp::{free_pool_call, tool_programs};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -8,9 +8,12 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let columns = std::env::var("COLUMNS").ok();
-    let here = checkout::checkout_root(std::env::current_exe()).join("agiw");
+    let here = match tool_programs::checkout_root() {
+        Ok(root) => root.join("agiw"),
+        Err(exit) => return exit,
+    };
     let Some(home) = std::env::home_dir() else {
-        return ExitCode::FAILURE;
+        return tool_programs::failure("RuntimeError: Could not determine home directory.");
     };
     let path = |name, file: &str| {
         std::env::var_os(name)
@@ -26,6 +29,12 @@ fn main() -> ExitCode {
         machine: &path("AGIW_FREE_POOL_MACHINE", "free_pool_machine.json"),
     };
     let mut runtime = tool_programs::FreePool::new(settings.home);
-    let exit = free_pool_call::main(&argv, &settings, &mut runtime);
-    tool_programs::finish(exit.code, &exit.stdout, &exit.stderr)
+    match free_pool_call::main(&argv, &settings, &mut runtime) {
+        Ok(exit) => tool_programs::finish(exit.code, &exit.stdout, &exit.stderr),
+        Err(error) => {
+            let message = error.message.as_str().unwrap_or(error.code);
+            let stderr = format!("Traceback (most recent call last):\nOverflowError: {message}\n");
+            tool_programs::finish(error.exit_code, "", &stderr)
+        }
+    }
 }

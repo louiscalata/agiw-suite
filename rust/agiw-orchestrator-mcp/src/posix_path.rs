@@ -1,6 +1,17 @@
 use crate::json::PyStr;
 use std::path::{Path, PathBuf};
 
+pub type PathResult<T> = Result<T, (&'static str, String)>;
+
+// CPython 3.13, Modules/posixmodule.c: os_getcwd_impl
+pub(crate) fn cwd_error(error: std::io::Error) -> (&'static str, String) {
+    if error.raw_os_error().is_none() {
+        return ("OSERROR", error.to_string());
+    }
+    let error = crate::mem_guard_common::os_error(&error, None, None);
+    (error.code(), error.text())
+}
+
 // CPython 3.13, Lib/pathlib/_local.py: def _parse_path(cls, path) and PurePath.__str__
 pub fn pure(text: &str) -> String {
     let anchor = if text.starts_with("//") && !text.starts_with("///") {
@@ -150,8 +161,13 @@ pub fn posix_join(directory: &str, name: &str) -> String {
 }
 
 // CPython 3.13, Lib/posixpath.py: def abspath(path)
-pub fn absolute_path(path: &Path) -> PathBuf {
-    let absolute = std::path::absolute(path).expect("os.getcwd");
+pub fn absolute_path(path: &Path) -> PathResult<PathBuf> {
+    let path = if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    };
+    let absolute = std::path::absolute(path).map_err(cwd_error)?;
     let mut normalized = PathBuf::new();
     for part in absolute.components() {
         if part == std::path::Component::ParentDir {
@@ -160,16 +176,15 @@ pub fn absolute_path(path: &Path) -> PathBuf {
             normalized.push(part);
         }
     }
-    normalized
+    Ok(normalized)
 }
 
 // CPython 3.13, Lib/posixpath.py: def abspath(path)
-pub fn abspath(text: &str) -> String {
+pub fn abspath(text: &str) -> PathResult<PathBuf> {
     if text.starts_with('/') {
-        return normpath(text);
+        return Ok(normpath(text).into());
     }
-    let cwd = std::env::current_dir().expect("os.getcwd");
-    normpath(&posix_join(cwd.to_str().expect("cwd is UTF-8"), text))
+    absolute_path(Path::new(text))
 }
 
 // CPython 3.13, Lib/pathlib/_local.py: def joinpath(self, *pathsegments)

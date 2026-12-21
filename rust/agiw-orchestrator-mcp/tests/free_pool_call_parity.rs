@@ -157,7 +157,7 @@ fn logic(c: &Json) -> Json {
         ok(s(f::normalize_group(cfg, group))),
         ok(Array(vec![int(a), int(b)])),
         ok(s(f::utc_day(NOW))),
-        ok(f::row_day(row)),
+        result(f::row_day(row)),
         ok(int(f::row_tokens(row))),
         ok(Array(f::pools(cfg, group).into_iter().map(s).collect())),
         result(f::estimate_input(t, cfg).map(int)),
@@ -509,14 +509,14 @@ fn cli(c: &Json) -> Json {
         Ok(v) => ok(v),
         Err(exit) => stream(exit, false),
     };
-    let exit = f::main(&args, &settings, &mut rt);
-    let returned = !exit.stdout.starts_with("usage:") && exit.stderr.is_empty();
-    Array(vec![
-        parsed,
-        stream(exit, returned),
-        Array(rt.trace),
-        files_after(dir),
-    ])
+    let executed = match f::main(&args, &settings, &mut rt) {
+        Ok(exit) => {
+            let returned = !exit.stdout.starts_with("usage:") && exit.stderr.is_empty();
+            stream(exit, returned)
+        }
+        Err(e) => result(Err(e)),
+    };
+    Array(vec![parsed, executed, Array(rt.trace), files_after(dir)])
 }
 
 // free_pool_call.py: def run(argv=None)
@@ -638,7 +638,7 @@ fn post_validates_headers_before_send() {
 #[test]
 // free_pool_call.py: def main(argv=None)
 fn command_and_receipts() {
-    let tmp = Temp(urandom::mkdtemp("pool-cli-"));
+    let tmp = Temp(urandom::mkdtemp("pool-cli-").expect("mkdtemp"));
     let args: &[&[&str]] = &[
         &["--help"],
         &["--budget-only"],
@@ -895,10 +895,177 @@ fn state(c: &Json) -> Json {
     Array(out)
 }
 
+// free_pool_call.py: def _row_day(row)
+fn check_row_days(stamps: impl IntoIterator<Item = impl Into<json::PyStr>>) {
+    let rows: Vec<_> = stamps
+        .into_iter()
+        .map(|stamp| Json::object(vec![("op", s("row_day")), ("at", s(stamp))]))
+        .collect();
+    for (row, expected) in rows.iter().zip(oracle(SCRIPT, &rows)) {
+        assert_eq!(result(f::row_day(row)), expected, "{}", text(at(row, "at")));
+    }
+}
+
+#[test]
+// free_pool_call.py: def _row_day(row)
+fn row_day_date_spellings() {
+    check_row_days([
+        "2026-12-19",
+        "2026-12-19T10:11:12Z",
+        "2026-12-19T10:11:12+00:00",
+        "2026-12-19T10:11:12.5Z",
+        "2026-12-19 10:11",
+        "20261219T101112Z",
+        "2026-12-19T10",
+        "2026-12-19T1011",
+        "2026-W51-6",
+        "2026W516",
+        "2026-W51",
+        "2026-W51-6T10:11:12Z",
+        "20261219",
+        "2026-12-19T10:11:12+05:30:15",
+        "2026-12-19T10:11:12-23:59:59.5",
+        "2026-12-19T23:59:59-00:00:01",
+        "2026-12-19T10:11:12+0530",
+        "2026-12-19T10:11:12+05",
+        "2026-12-19T10:11:12+053015",
+        "2026-12-19T24:00:00Z",
+        "2026-12-19T24:00Z",
+        "2026-12-19T10:11:12.1234567Z",
+        "2026-12-19T10:11:12,5Z",
+        "2026-12-19T10:11:12.Z",
+        "2026-12-19T10:11:12z",
+        "2026-12-19T10:11:12.12٣456Z",
+        "٢٠٢٦-12-19T10:11:12Z",
+        "2026-12-19T10:11:1٣Z",
+        "2026-1-2T3:4:5Z",
+        "2026-12-9T10:11:12Z",
+        "2026-12-19T1:02:03+0000",
+        " 2026-12-19",
+        "2026-12-19 ",
+        "2026-12-19T10:11:12 +0000",
+        "2026-12-19T10:11:12 Z",
+        "2026-12-19t10:11:12Z",
+        "2026-12-19😀10:11:12Z",
+        "0001-01-01T00:00:00+01:00",
+        "9999-12-31T23:59:59-01:00",
+        "0001-01-01T00:00:00Z",
+        "9999-12-31T23:59:59Z",
+        "2026-12-19T10:11:60Z",
+        "2026-12-19T10:11:61Z",
+        "2026-02-29",
+        "2026-12-19T",
+        "2026-12-19T10:1112Z",
+        "2026-12-19T1011:12Z",
+        "202612-19",
+        "2026-1219",
+        "2026-12-19T10:11:12+24:00",
+        "2026-12-19T10:11:12-0000",
+        "2026-12-19T10:11:12+05:3",
+        "",
+        "x",
+    ]);
+}
+
+#[test]
+// free_pool_call.py: def _row_day(row)
+fn row_day_strptime_and_zone_boundaries() {
+    check_row_days([
+        "٢٠٢٤-1- 1t ٣:٤:٥+٠٥:3٠:0١.٢",
+        "2024-1-1T1:2:3+05",
+        "2024-1-1T1:2:3+00:60",
+        "2024-1-1T1:2:3+0530:00",
+        "2024-1-1T1:2:3+000000.1234567",
+        "2024-١-1T1:2:3Z",
+        "2024-01-01T00:00:00ZZ",
+        "2024-01-01T00:00:00Z+01",
+        "2024-W15-00012345 +02",
+        "2024-01-01T00012345678 Z",
+        "2024-01-01T000123456789 Z",
+        "2024-01-01T00:00:00:5+00:00:00:7",
+        "2024-01-01T00:00:00:123456 Z",
+        "2024-01-01T00:00:00:",
+        "2024-01-01T00:00:00\0",
+        "2024-01-01T00\0x+01",
+        "2024-01-01T00:00:00.5\0",
+        "2024-01-01T00:00:00.123456\0x",
+        "0001-01-01T00:00:00+00:00:00.000001",
+        "9999-12-31T23:59:59.999999-00:00:00.000001",
+    ]);
+}
+
+#[test]
+// free_pool_call.py: def _row_day(row)
+fn row_day_iso_fuzz() {
+    let (seed, count) = l18::fuzz();
+    let mut rng = l18::fuzz_support::XorShift64Star::new(seed);
+    check_row_days((0..count).map(|_| {
+        let year = rng.choice(&[1, 1900, 2000, 2020, 2024, 2026, 9999]);
+        let date = match rng.below(6) {
+            0 => format!("{year:04}-W{:02}-{}", rng.below(55), rng.below(9)),
+            1 => format!("{year:04}W{:02}", rng.below(55)),
+            2 => format!("{year:04}{:02}{:02}", rng.below(14), rng.below(33)),
+            3 => format!("{year:04}-{}-{}", rng.below(13), rng.below(32)),
+            _ => format!("{year:04}-{}", rng.choice(&["01-01", "02-29", "12-31"])),
+        };
+        if rng.below(8) == 0 {
+            return date;
+        }
+        let sep = rng.choice(&["T", "T", "t", " ", "😀", "_", "0"]);
+        let clock = rng.choice(&[
+            "00", "00:00:00", "23:59:59", "23:59", "0015", "012345", "24:00", "1:2:3",
+        ]);
+        let fraction = rng.choice(&["", "", ".9", ",1234567", ":5", " ", ".", "\0"]);
+        let zone = rng.choice(&[
+            "",
+            "Z",
+            "+02",
+            "-0530",
+            "+05:30:15",
+            "-235959.5",
+            "+00:00:00.1",
+            "+00:00:00:7",
+            "-24:00",
+        ]);
+        format!("{date}{sep}{clock}{fraction}{zone}")
+    }));
+}
+
+#[test]
+// free_pool_call.py: def usage_today(cfg, machine, day=None)
+fn row_day_overflow_precedes_next_ledger() {
+    let tmp = Temp(urandom::mkdtemp("pool-day-").expect("mkdtemp"));
+    let cfg = parse(CONFIG);
+    let dir = s(tmp.0.to_str().unwrap());
+    let case = Json::object(vec![
+        ("op", s("usage")),
+        ("cfg", cfg.clone()),
+        ("dir", dir.clone()),
+    ]);
+    let machine = Json::object(vec![("receipts_dir", dir)]);
+    fs::write(
+        tmp.0.join(f::LEDGER_NAME),
+        r#"{"at":"","time":"0001-01-01T00:00:00+01:00"}"#,
+    )
+    .unwrap();
+    fs::write(tmp.0.join(f::CREDIT_LEDGER_NAME), [0xff]).unwrap();
+    assert_eq!(oracle(SCRIPT, &[case]), [usage(&cfg, &machine)]);
+}
+
+#[test]
+// free_pool_call.py: def main(argv=None)
+fn row_day_overflow_budget() {
+    let tmp = Temp(urandom::mkdtemp("pool-day-exit-").expect("mkdtemp"));
+    let mut case = fixture(&tmp, 0, "cli", &["--budget-only"]);
+    let row = r#"{"at":"9999-12-31T23:59:59-01:00"}"#;
+    case.set("files", Json::object(vec![(f::LEDGER_NAME, s(row))]));
+    compare(vec![case], cli)
+}
+
 #[test]
 // free_pool_call.py: def usage_today(cfg, machine, day=None)
 fn ledgers_and_configuration() {
-    let tmp = Temp(urandom::mkdtemp("pool-files-"));
+    let tmp = Temp(urandom::mkdtemp("pool-files-").expect("mkdtemp"));
     let mut cases = Vec::new();
     for (ix, routing) in [
         CONFIG,
@@ -951,7 +1118,7 @@ fn ledgers_and_configuration() {
 #[test]
 // free_pool_call.py: def usage_today(cfg, machine, day=None)
 fn nan_reservation_ids_cancel() {
-    let tmp = Temp(urandom::mkdtemp("pool-nan-"));
+    let tmp = Temp(urandom::mkdtemp("pool-nan-").expect("mkdtemp"));
     let cfg = parse(CONFIG);
     let dir = s(tmp.0.to_str().unwrap());
     let case = Json::object(vec![
@@ -978,7 +1145,7 @@ fn nan_reservation_ids_cancel() {
 #[test]
 // free_pool_call.py: def usage_today(cfg, machine, day=None)
 fn ledger_errors_follow_row_order() {
-    let tmp = Temp(urandom::mkdtemp("pool-order-"));
+    let tmp = Temp(urandom::mkdtemp("pool-order-").expect("mkdtemp"));
     let cfg = parse(CONFIG);
     let list = r#"{"utc_day":"2024-01-01","reservation_id":[1],"response_id":{"x":1}}"#;
     let dict = r#"{"utc_day":"2024-01-01","response_id":{"x":1}}"#;
@@ -1035,7 +1202,7 @@ fn ledger_errors_follow_row_order() {
 #[test]
 // free_pool_call.py: def usage_today(cfg, machine, day=None)
 fn numeric_and_text_response_ids_are_distinct() {
-    let tmp = Temp(urandom::mkdtemp("pool-ids-"));
+    let tmp = Temp(urandom::mkdtemp("pool-ids-").expect("mkdtemp"));
     let cfg = parse(CONFIG);
     let dir = s(tmp.0.to_str().unwrap());
     let case = Json::object(vec![
@@ -1196,7 +1363,7 @@ fn direct(c: &Json) -> Json {
 #[test]
 // free_pool_call.py: def call(cfg, machine, req)
 fn injected_calls() {
-    let tmp = Temp(urandom::mkdtemp("pool-call-"));
+    let tmp = Temp(urandom::mkdtemp("pool-call-").expect("mkdtemp"));
     let mut cases = Vec::new();
     for (ix, status) in [
         200, 200, 200, 200, 200, 400, 400, 429, 503, 200, 402, 307, 404, -1, -2, -3, 200, 200, 400,
@@ -1273,7 +1440,7 @@ fn injected_file_metadata() {
 // free_pool_call.py: def _read_private_key_file(path)
 fn private_file_open_does_not_follow_symlinks() {
     use std::os::unix::fs::{symlink, PermissionsExt};
-    let tmp = Temp(urandom::mkdtemp("pool-nofollow-"));
+    let tmp = Temp(urandom::mkdtemp("pool-nofollow-").expect("mkdtemp"));
     let target = tmp.0.join("regular");
     fs::write(&target, "fixture").unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1338,7 +1505,7 @@ fn surrogate_text_and_dates() {
     compare(cases, |c| {
         Array(vec![
             done(f::check_text(at(c, "t").as_pystr().expect("string"))),
-            ok(f::row_day(at(c, "row"))),
+            result(f::row_day(at(c, "row"))),
         ])
     })
 }
@@ -1346,7 +1513,7 @@ fn surrogate_text_and_dates() {
 #[test]
 // free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
 fn deep_http_error_before_credit_check() {
-    let tmp = Temp(urandom::mkdtemp("pool-deep-"));
+    let tmp = Temp(urandom::mkdtemp("pool-deep-").expect("mkdtemp"));
     let mut cases = Vec::new();
     for status in [402, 200] {
         for body in recursion::documents() {
@@ -1449,7 +1616,7 @@ fn surrogate_fields(c: &Json) -> Json {
 #[test]
 // free_pool_call.py: def normalize_group(cfg, name)
 fn surrogate_groups_tags_and_model_ids() {
-    let tmp = Temp(urandom::mkdtemp("pool-fields-"));
+    let tmp = Temp(urandom::mkdtemp("pool-fields-").expect("mkdtemp"));
     let (mut seed, count) = l18::fuzz();
     let mut cases = Vec::new();
     for i in 0..count + 2 {

@@ -24,7 +24,7 @@ enum Input {
 impl Home {
     // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
     fn new() -> Self {
-        Self(mkdtemp("mem-guard-live-"))
+        Self(mkdtemp("mem-guard-live-").expect("mkdtemp"))
     }
 
     // mem_guard.py: def main(argv=None, ctx=None)
@@ -315,42 +315,13 @@ fn tty_width_matches_python() {
     let home = Home::new();
     let run = |python, width, columns: Option<&str>, args: &[&str]| {
         let mut cmd = home.command("python3");
-        cmd.args([
-            "-IB",
-            "-c",
-            r#"
-import errno, os, select, subprocess, sys, termios, time, tty
-master, slave = os.openpty()
-tty.setraw(slave)
-termios.tcsetwinsize(slave, (24,int(sys.argv[1])))
-with subprocess.Popen(sys.argv[2:], stdout=slave) as child:
-    os.close(slave)
-    try:
-        deadline = time.monotonic() + 5
-        while select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
-            try:
-                data = os.read(master, 4096)
-            except OSError as error:
-                if error.errno != errno.EIO:
-                    raise
-                break
-            if not data:
-                break
-            sys.stdout.buffer.write(data)
-        code = child.wait(timeout=1)
-    finally:
-        if child.poll() is None:
-            child.kill()
-            child.wait()
-sys.exit(code)
-"#,
-        ])
-        .arg(width);
+        cmd.args(["-IB", "-c", include_str!("mem_guard_tty.pyfragment")])
+            .arg(width);
         if let Some(value) = columns {
             cmd.env("COLUMNS", value);
         }
         if python {
-            cmd.arg("python3").arg(script());
+            cmd.arg(interpreter::python()).arg(script());
         } else {
             cmd.arg(env!("CARGO_BIN_EXE_mem-guard"));
         }

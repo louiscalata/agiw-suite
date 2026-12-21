@@ -1,0 +1,140 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, sys.argv[1])
+sys.argv = ["free_pool_lane.py"]
+from agiw import free_pool_lane as lane
+
+fake = r'''#!/usr/bin/env python3
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import time
+
+home = Path(__file__).resolve().parent
+mode = (home / "scenario").read_text()
+if mode == "timeout":
+    time.sleep(3)
+    sys.exit(1)
+prompt = Path(sys.argv[1])
+cwd = Path.cwd()
+if not (
+    prompt.is_absolute()
+    and prompt.name == "prompt.txt"
+    and prompt.parent.resolve() == cwd
+    and cwd.parent == home
+    and cwd.name.startswith("agiw-pool-")
+    and stat.S_IMODE(cwd.stat().st_mode) == 0o700
+    and stat.S_IMODE(prompt.stat().st_mode) == 0o600
+    and Path(os.environ["TMPDIR"]).resolve() == cwd
+    and Path(os.environ["HOME"]).resolve() == home
+    and Path(os.environ["PATH"]).resolve() == home
+    and "UNRELATED" not in os.environ
+    and os.path.samefile(0, os.devnull)
+):
+    sys.exit(3)
+body = prompt.read_bytes()
+with (home / "called").open("x") as stream:
+    json.dump([sys.argv[2:], hashlib.sha256(body).hexdigest(), os.environ.get("CODEX_API_FREE_POOL_ENV")], stream)
+if mode.startswith("exit"):
+    sys.stdout.write("discarded")
+    sys.exit(int(mode[4:]))
+data = {
+    "model": "fixture",
+    "id": "sample-1",
+    "billing": {"payer": "openai"},
+    "output_text": "Reviewed \u2705",
+    "usage": {"input_tokens": 4, "output_tokens": 2, "total_tokens": 6,
+              "input_tokens_details": {"cached_tokens": 1}, "output_tokens_details": {"reasoning_tokens": 0}},
+}
+if mode == "echo":
+    data["output_text"] = body.decode()
+    data["payer"] = "other"
+elif mode == "part":
+    data["output_text"] = body.decode().split("\n\n")[0]
+elif mode == "payer":
+    data["payer"] = "other"
+elif mode == "absent":
+    del data["billing"]
+elif mode == "invalid-payer":
+    data["payer"] = "!"
+elif mode == "blank":
+    data["output_text"] = " \t"
+elif mode == "bad-id":
+    data["id"] = "?"
+elif mode == "secret":
+    data["output_text"] = "xap" + "p-"
+elif mode == "surrogate":
+    data["output_text"] = "\ud800"
+elif mode == "usage":
+    data["usage"]["total_tokens"] = True
+elif mode == "detail":
+    data["usage"]["input_tokens_details"]["cached_tokens"] = -1
+elif mode == "alternate":
+    data["model_served"] = data.pop("model")
+    data["response_id"] = data.pop("id")
+    data["payer"] = "openai"
+answer = json.dumps(data)
+if mode == "malformed":
+    answer = "{"
+elif mode == "array":
+    answer = "[]"
+elif mode == "duplicate":
+    answer = '{"model":"first",' + answer[1:]
+elif mode == "nested":
+    answer = answer.replace('"input_tokens":', '"input_tokens":3,"input_tokens":')
+elif mode == "constant":
+    answer = '{"extra":NaN,' + answer[1:]
+elif mode == "last":
+    answer = "before\r\n" + answer
+elif mode == "first":
+    answer += "\rafter"
+if mode == "replace":
+    sys.stdout.buffer.write(answer.encode().replace(b"Reviewed", b"\xff"))
+else:
+    sys.stdout.write(answer)
+'''
+
+for name in ("answer.PY", "direct", "free_pool_call.py"):
+    target = Path(name)
+    target.write_text(fake, encoding="utf-8")
+    target.chmod(0o600 if name == "answer.PY" else 0o700)
+Path("no-shebang").write_text("exit 9\n")
+Path("no-shebang").chmod(0o700)
+
+results = []
+for case in json.loads(Path("cases").read_text()):
+    Path("scenario").write_text(case.get("mode", "good"))
+    if "args" in case:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            try:
+                code = lane.main(case["args"])
+            except SystemExit as exc:
+                code = exc.code
+        result = [code, output.getvalue()]
+        if case.get("mode") == "good" and "direct" in case["args"]:
+            assert code == 0 and json.loads(result[1])["outcome"] == "COMPLETED"
+    elif "content" in case:
+        try:
+            lane.check_content(case["content"])
+            result = "OK"
+        except lane.PoolRefused as exc:
+            result = exc.code
+    else:
+        runner = lane.FreePoolLane(timeout_s=case["timeout"], free_pool_call=str(Path("answer.PY").absolute()))
+        result = runner.run(case["request"], case["prompt"])
+        if case.get("mode") == "timeout":
+            assert result["code"] == "CLIENT_TIMEOUT"
+    called = Path("called")
+    call = json.loads(called.read_text()) if called.exists() else None
+    called.unlink(missing_ok=True)
+    assert not list(Path.cwd().glob("agiw-pool-*"))
+    results.append([result, call])
+Path("expected").write_text(json.dumps(results))

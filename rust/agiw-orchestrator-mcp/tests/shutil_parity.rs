@@ -8,7 +8,7 @@ use std::{fs, os::unix::fs::PermissionsExt};
 fn executable_access() {
     let (seed, count) = l18::fuzz();
     let mut rng = l18::fuzz_support::XorShift64Star::new(seed);
-    let tmp = l18::Temp(urandom::mkdtemp("which-"));
+    let tmp = l18::Temp(urandom::mkdtemp("which-").expect("mkdtemp"));
     let names = [
         "jev-task",
         "free_pool_call.py",

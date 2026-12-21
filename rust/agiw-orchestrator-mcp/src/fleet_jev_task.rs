@@ -57,7 +57,7 @@ use crate::json::{self, Parsed};
 use crate::python_str::{decimal_value, float_from_str, is_word, isspace, lstrip};
 use crate::{free_pool_lane, process::SurrogateOutcome as Outcome, urandom};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
@@ -138,24 +138,24 @@ pub fn child_env(workdir: Option<&PyStr>, windows: bool, env: &Value) -> Value {
 }
 
 // fleet_jev_task.py: def _write_text(workdir, text)
-fn write_text(dir: &Path, value: &[u8]) -> PathBuf {
+fn write_text(dir: &Path, value: &[u8]) -> io::Result<PathBuf> {
     let path = dir.join("input.txt");
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&path)
-        .expect("create input")
-        .write_all(value)
-        .expect("write input");
-    path
+        .open(&path)?
+        .write_all(value)?;
+    Ok(path)
 }
 
 struct Workdir(PathBuf);
 impl Drop for Workdir {
     // fleet_jev_task.py: def _cleanup(workdir)
     fn drop(&mut self) {
-        free_pool_lane::cleanup(&self.0).expect("remove analyzer directory")
+        if free_pool_lane::cleanup(&self.0).is_err() {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 }
 
@@ -169,24 +169,36 @@ pub struct Invocation<'a> {
 impl Invocation<'_> {
     // fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None)
     pub fn run(self) -> Outcome {
-        let encode = |s: &PyStr| {
-            fsencode_with_message(s)
-                .unwrap_or_else(|(_, message)| panic!("UnicodeEncodeError: {message}"))
-        };
-        let argv: Vec<_> = self.argv.iter().map(encode).collect();
-        let Value::Object(items) = self.env else {
-            panic!("environment")
-        };
-        let env: Vec<_> = items
+        self.try_run().unwrap_or_else(Outcome::NotStarted)
+    }
+
+    // fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None)
+    fn try_run(&self) -> Result<Outcome, io::ErrorKind> {
+        let invalid = io::ErrorKind::InvalidInput;
+        let argv = self
+            .argv
             .iter()
-            .map(|(k, v)| (encode(k), encode(v.as_pystr().expect("environment string"))))
-            .collect();
-        crate::process::run_surrogateescape(
+            .map(|s| fsencode(s).map_err(|_| invalid))
+            .collect::<Result<Vec<_>, _>>()?;
+        let Value::Object(items) = &self.env else {
+            return Err(invalid);
+        };
+        if argv.is_empty() {
+            return Err(invalid);
+        }
+        let mut env = Vec::new();
+        for (k, v) in items {
+            env.push((
+                fsencode(k).map_err(|_| invalid)?,
+                fsencode(v.as_pystr().ok_or(invalid)?).map_err(|_| invalid)?,
+            ));
+        }
+        Ok(crate::process::run_surrogateescape(
             &argv,
             Some(self.cwd),
             &env,
-            std::time::Duration::from_secs_f64(self.timeout),
-        )
+            std::time::Duration::try_from_secs_f64(self.timeout).map_err(|_| invalid)?,
+        ))
     }
 }
 
@@ -213,7 +225,8 @@ pub fn make_analyzers<'a>(
         bin: bin_path
             .and_then(|s| fsencode(s).ok())
             .filter(|s| Path::new(s).is_file())
-            .map(|s| fsdecode(crate::posix_path::absolute_path(Path::new(&s)).as_os_str())),
+            .and_then(|s| crate::posix_path::absolute_path(Path::new(&s)).ok())
+            .map(|path| fsdecode(path.as_os_str())),
         seconds: timeout_seconds(timeout, env),
         pre_id: None,
         python,
@@ -225,30 +238,43 @@ pub fn make_analyzers<'a>(
 
 impl Analyzers<'_> {
     // fleet_jev_task.py: def pre(text)
-    pub fn pre(&mut self, value: &(impl json::text::Text + ?Sized)) -> Value {
-        let id = urandom::token_hex(6);
-        self.pre_id = Some(id.clone());
-        self.invoke("pre", value, &id)
+    pub fn pre(&mut self, value: &(impl json::text::Text + ?Sized)) -> Result<Value, &'static str> {
+        self.try_invoke("pre", value).map_err(|e| e.code)
     }
 
     // fleet_jev_task.py: def post(text)
-    pub fn post(&mut self, value: &(impl json::text::Text + ?Sized)) -> Value {
-        self.invoke("post", value, &urandom::token_hex(6))
+    pub fn post(
+        &mut self,
+        value: &(impl json::text::Text + ?Sized),
+    ) -> Result<Value, &'static str> {
+        self.try_invoke("post", value).map_err(|e| e.code)
     }
 
     // fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None), PEP 383 surrogateescape
-    fn invoke(&mut self, phase: &str, value: &(impl json::text::Text + ?Sized), id: &str) -> Value {
+    pub fn try_invoke(
+        &mut self,
+        phase: &str,
+        value: &(impl json::text::Text + ?Sized),
+    ) -> Result<Value, FleetError> {
         let Some(bin) = &self.bin else {
-            return unavailable(UNAVAILABLE, "no_analyzer");
+            return Ok(unavailable(UNAVAILABLE, "no_analyzer"));
         };
-        let tmp = Workdir(urandom::mkdtemp("agiw-jev-"));
-        let bytes = fsencode_with_message(value)
-            .unwrap_or_else(|(_, message)| panic!("UnicodeEncodeError: {message}"));
-        let path = write_text(&tmp.0, bytes.as_encoded_bytes());
+        if !self.seconds.is_finite() || self.seconds > i64::MAX as f64 * 1e-9 {
+            return Ok(unavailable("JEV_ANALYZER_ERROR", phase));
+        }
+        let io_error = |e| crate::tool_programs::io_error(e, None);
+        let id = urandom::try_token_hex(6).map_err(io_error)?;
+        if phase == "pre" {
+            self.pre_id = Some(id.clone());
+        }
+        let tmp = Workdir(urandom::mkdtemp("agiw-jev-").map_err(io_error)?);
+        let bytes =
+            fsencode_with_message(value).map_err(|(code, message)| FleetError { code, message })?;
+        let path = write_text(&tmp.0, bytes.as_encoded_bytes()).map_err(io_error)?;
         let mut args = vec![
             phase.into(),
             "--id".into(),
-            id.into(),
+            id.as_str().into(),
             "--text".into(),
             fsdecode(path.as_os_str()),
             "--driver".into(),
@@ -263,7 +289,7 @@ impl Analyzers<'_> {
         if phase == "post" {
             args.extend([
                 "--pre-id".into(),
-                self.pre_id.as_deref().unwrap_or(id).into(),
+                self.pre_id.as_deref().unwrap_or(&id).into(),
             ])
         }
         let request = Invocation {
@@ -272,7 +298,7 @@ impl Analyzers<'_> {
             cwd: &tmp.0,
             timeout: self.seconds,
         };
-        match (self.run)(request) {
+        Ok(match (self.run)(request) {
             Outcome::TimedOut => unavailable("JEV_TIMEOUT", phase),
             Outcome::NotStarted(_) => unavailable(UNAVAILABLE, phase),
             Outcome::Undecodable => unavailable(INVALID, phase),
@@ -281,7 +307,7 @@ impl Analyzers<'_> {
                 stdout,
                 stderr,
             } => interpret(phase, code.unwrap_or(-1), &stdout, &stderr, &path),
-        }
+        })
     }
 }
 

@@ -13,7 +13,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, LazyLock, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const MAX_FILES: usize = 4;
 pub const MAX_TAIL: usize = 512 * 1024;
@@ -136,21 +136,32 @@ fn iso_date(s: &str) -> Option<(i64, &str)> {
     (civil_from_days(days) == (year, month as u32, day as u32)).then_some((days, &rest[2..]))
 }
 
+// CPython 3.13, Modules/_datetimemodule.c: parse_hh_mm_ss_ff
+fn iso_fraction(s: &str) -> Option<(&str, &str)> {
+    if s.len() >= 8 && s.bytes().take(7).all(|b| b.is_ascii_digit()) {
+        return s.split_at_checked(6);
+    }
+    if matches!(s.as_bytes(), [_, _, b':', _, _, b':', _, _, b':', _, ..]) {
+        return Some((s.get(..8)?, s.get(9..)?));
+    }
+    s.split_once(['.', ','])
+}
+
 // client_models.py: def _timestamp(value: Any) -> float | None
 fn iso_clock(s: &str, offset: bool) -> Option<i64> {
-    // CPython also accepts fractional digits immediately after compact HHMMSS.
-    let parts = s
-        .split_once(['.', ','])
-        .or_else(|| (s.len() >= 8 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.split_at(6)));
-    let (clock, fraction) = match parts {
+    let (clock, fraction) = match iso_fraction(s) {
         Some((clock, f)) => {
+            let f = match f.split_once('\0') {
+                Some((digits, _)) if digits.len() >= 6 => digits,
+                _ => f,
+            };
             if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             let n = f.len().min(6);
             (clock, digits(&f[..n])? * 10i64.pow(6 - n as u32))
         }
-        None => (s, 0),
+        None => (s.strip_suffix('\0').unwrap_or(s), 0),
     };
     let hour = digits(clock.get(..2)?)?;
     let (minute, second) = match clock.len() {
@@ -622,11 +633,11 @@ pub fn recent_files(root: &Path, codex: bool, deadline: Instant) -> Vec<PathBuf>
     }
     let mut directories = Vec::new();
     if codex {
-        let seconds = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("after epoch")
-            .as_secs() as i64;
-        let today = (seconds + local_offset(seconds)).div_euclid(86400);
+        let seconds = crate::remote_machines::wall_time().floor() as i64;
+        let Some(offset) = agiw_posix_sys::utc_offset(seconds) else {
+            return Vec::new();
+        };
+        let today = seconds.saturating_add(offset).div_euclid(86400);
         for i in 0..4 {
             let (y, m, d) = civil_from_days(today - i);
             directories.push(root.join(format!("{y:04}/{m:02}/{d:02}")));
@@ -972,7 +983,7 @@ pub fn opencode_observations(path: &Path, deadline: Instant) -> io::Result<Vec<O
     let mut output = BufReader::new(child.0.stdout.take().expect("sqlite stdout"));
     let (tx, rx) = mpsc::channel();
     let database = path.to_owned();
-    std::thread::spawn(move || {
+    std::thread::Builder::new().spawn(move || {
         let read = move || -> io::Result<String> {
             input.write_all(
                 b".timeout 100\nPRAGMA query_only=ON; PRAGMA trusted_schema=OFF; SELECT 1;\n",
@@ -989,19 +1000,21 @@ pub fn opencode_observations(path: &Path, deadline: Instant) -> io::Result<Vec<O
             Ok(rows)
         };
         drop(tx.send(read()));
-    });
+    })?;
     let rows = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(result) => result,
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            child.0.kill().expect("stop timed-out sqlite reader");
+            child.0.kill()?;
             Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "OpenCode query deadline",
             ))
         }
-        Err(mpsc::RecvTimeoutError::Disconnected) => panic!("sqlite reader stopped"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            return Err(io::Error::other("sqlite reader stopped"))
+        }
     };
-    let status = child.0.wait().expect("reap sqlite reader");
+    let status = child.0.wait()?;
     let rows = rows?;
     if !status.success() {
         return Err(io::Error::other("OpenCode query failed"));
@@ -1153,12 +1166,7 @@ pub fn collect_clients(
     subagent_owner_session_id: Option<&str>,
     subagent_source_complete: bool,
 ) -> ClientRows {
-    let sampled = now.unwrap_or_else(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("after epoch")
-            .as_secs_f64()
-    });
+    let sampled = now.unwrap_or_else(crate::remote_machines::wall_time);
     let use_cache = paths.is_none() && subagent_feed_path.is_none();
     if use_cache {
         if let Some((at, rows)) = &*CACHE.lock().expect("client cache") {
@@ -1230,24 +1238,26 @@ pub fn collect_clients(
 
 // CPython 3.13, Modules/_datetimemodule.c: static int parse_isoformat_time(const char *dtstr, size_t dtlen, int *hour, int *minute, int *second, int *microsecond, int *tzoffset, int *tzmicrosecond)
 fn clock_before_zone(clock: &str) -> Option<&str> {
+    if clock.contains('Z') {
+        return None;
+    }
     if iso_clock(clock, false).is_some() {
         return Some(clock);
     }
-    if let Some(i) = clock.find(['.', ',']) {
-        let fraction = &clock[i + 1..];
+    if let Some((_, fraction)) = iso_fraction(clock) {
         let leading = fraction
             .as_bytes()
             .iter()
             .take_while(|b| b.is_ascii_digit())
             .count();
         if leading >= 6 {
-            let shortened = &clock[..i + 1 + leading];
+            let shortened = clock.strip_suffix(&fraction[leading..])?;
             return iso_clock(shortened, false).map(|_| shortened);
         }
         return None;
     }
     let extra = clock.as_bytes().last().copied()?;
-    if !extra.is_ascii() || extra == b'.' || extra == b',' {
+    if !extra.is_ascii() || extra == b'.' || extra == b',' || clock.contains('\0') {
         return None;
     }
     let shortened = &clock[..clock.len() - 1];

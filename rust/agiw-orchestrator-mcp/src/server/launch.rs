@@ -1,5 +1,6 @@
 use super::handler::{self, MonitorServer};
 use super::*;
+use crate::agiw_monitor::Program;
 use crate::argparse::{self, Parsed};
 use crate::auto_unload::{self, AutoUnloader, CallbackError};
 use crate::inference_collect::Outcome;
@@ -21,7 +22,9 @@ const WAIT: Duration = Duration::from_millis(450);
 // server.py: def write_endpoint(port, path=None)
 pub fn write_endpoint(port: u16, path: &Path, now: f64) {
     let write = || -> io::Result<()> {
-        let parent = path.parent().unwrap();
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("missing endpoint directory"))?;
         DirBuilder::new()
             .mode(0o700)
             .recursive(true)
@@ -77,7 +80,10 @@ pub trait Services: PeerFeed {
     // server.py: def shutdown(*_)
     fn close_guard(&self);
     // server.py: def main()
-    fn runtime(&self, context: SampleContext) -> impl sample::Runtime + Send + 'static;
+    fn sampler(
+        &self,
+        context: SampleContext,
+    ) -> impl FnOnce(&SnapshotStore) -> Outcome<()> + Send + 'static;
     // server.py: def fresh_route()
     fn route_read(&self) -> Outcome<Value>;
     // server.py: def router_unload_guard(*, lock_path=None, route_read=None, install_read=None)
@@ -182,10 +188,7 @@ fn cancel(server: &MonitorServer) {
     if let Some(repair) = &server.repair {
         repair.cancel();
     }
-    server
-        .model_control
-        .cancel(None)
-        .expect("cancel current operation");
+    drop(server.model_control.cancel(None));
 }
 
 // server.py: def shutdown(*_)
@@ -244,7 +247,7 @@ pub fn main(
     args: &[String],
     columns: Option<&str>,
     home: &Path,
-    stream: impl BufRead,
+    mut stream: impl BufRead,
     mut startup: impl Write,
     mut status: impl Write,
     services: Arc<impl Services>,
@@ -253,17 +256,51 @@ pub fn main(
     let Parsed::Namespace(ns) = parsed else {
         return parsed;
     };
+    let mut program = Program {
+        home,
+        columns,
+        stdin: &mut stream,
+        stdout: &mut startup,
+        stderr: &mut status,
+        stop: None,
+    };
+    launch(&mut program, ns, services).unwrap_or_else(|error| Parsed::Exit {
+        code: 1,
+        stdout: String::new(),
+        stderr: format!("{}\n", crate::agiw_monitor::startup_error(&error)),
+    })
+}
+
+// server.py: def main()
+pub(crate) fn launch(
+    program: &mut Program<'_>,
+    ns: argparse::Namespace,
+    services: Arc<impl Services>,
+) -> io::Result<Parsed> {
+    let home = program.home;
+    let path = |key: &str| {
+        ns[key]
+            .as_pystr()
+            .map(crate::python_str::fsencode)
+            .transpose()
+            .map_err(io::Error::other)
+            .map(|name| name.map(PathBuf::from))
+    };
+    let config = path("config")?;
+    let jobs_config = path("check_jobs_config")?;
     let parent = match &ns["parent_pid"] {
         argparse::Value::None => 0,
         value => value.as_int().lexeme().parse().unwrap_or(-1),
     };
-    let port = ns["port"].as_int().lexeme().parse().unwrap();
+    let port = ns["port"]
+        .as_int()
+        .lexeme()
+        .parse()
+        .map_err(io::Error::other)?;
     let store = Arc::new(SnapshotStore::new());
     let l2_open = ns["l2_open"].as_bool();
-    let capability = cli::read_native_capability(parent, stream);
-    let jobs = handler::open_check_jobs(ns["check_jobs_config"].as_str().map(Path::new), |path| {
-        services.open_host(path)
-    });
+    let capability = cli::try_read_native_capability(parent, &mut *program.stdin)?;
+    let jobs = handler::open_check_jobs(jobs_config.as_deref(), |path| services.open_host(path));
     let options = launch_options(
         services.options(&store, l2_open),
         home,
@@ -278,7 +315,7 @@ pub fn main(
             if let Some(host) = jobs {
                 (host.close)();
             }
-            return bind_error(port, e);
+            return Ok(bind_error(port, e));
         }
     };
     let port = server.port();
@@ -286,89 +323,101 @@ pub fn main(
         services.as_ref(),
         ns["publish_status"].as_bool(),
         ns["peer_link"].as_bool(),
-        ns["config"].as_str().map(Path::new),
+        config.as_deref(),
         Some(port),
     ) else {
         drop(server);
         if let Some(host) = jobs {
             (host.close)();
         }
-        return cli::config_error(columns);
+        return Ok(cli::config_error(program.columns));
     };
     if let Some(host) = &jobs {
         let state = if host.available { "ok" } else { "error" };
-        writeln!(status, "{{\"checkJobs\": \"{state}\"}}").expect("check-job status");
-        status.flush().expect("check-job status");
+        if let Err(error) = writeln!(program.stderr, "{{\"checkJobs\": \"{state}\"}}")
+            .and_then(|()| program.stderr.flush())
+        {
+            drop(server);
+            if let Some(host) = jobs {
+                (host.close)();
+            }
+            return Err(error);
+        }
     }
     let stop = Arc::new(AtomicBool::new(false));
+    let null = Null;
     let level = level_file(
         &home.join(".local/state/agiw/mem-guard"),
         store::wall_time,
-        &Null,
+        &null,
     );
     let guard = memory_guard(|| services.guard(level), drop).is_some();
     let auto =
         (parent != 0 && parent == agiw_posix_sys::getppid() && mac_online_code_controls_enabled())
             .then(|| auto_unloader(home, &server, services.clone()));
-    let mut runtime = services.runtime(SampleContext {
-        stop: stop.clone(),
-        server: Arc::downgrade(&server),
-        auto: auto.clone(),
-        publisher: publisher.clone(),
-    });
-    let samples = store.clone();
-    thread::spawn(move || {
-        sample(
-            &samples,
-            &mut runtime,
-            None,
-            sample::TICK,
-            sample::FULL_INTERVAL,
-        )
-    });
-    agiw_posix_sys::server::record_shutdown();
-    let weak = Arc::downgrade(&server);
-    let watching = stop.clone();
-    let owner = services.clone();
-    thread::spawn(move || {
-        let mut last = Instant::now();
-        while !watching.load(Ordering::Acquire) {
-            let elapsed = last.elapsed();
-            if agiw_posix_sys::interrupted()
-                || watch_parent(parent, elapsed, agiw_posix_sys::getppid)
-            {
-                if let Some(server) = weak.upgrade() {
-                    shutdown(&server, owner.as_ref(), &watching, guard);
-                }
-                return;
-            }
-            if elapsed >= Duration::from_secs(2) {
-                last = Instant::now();
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-    });
-    writeln!(
-        startup,
-        "{{\"port\": {port}, \"pid\": {}}}",
-        std::process::id()
-    )
-    .expect("startup protocol");
-    startup.flush().expect("startup protocol");
-    write_endpoint(
-        port,
-        &home.join(".local/state/inference-monitor/endpoint.json"),
-        store::wall_time(),
-    );
     let slot = Arc::new(Mutex::new(LinkSlot::default()));
-    if get(&peers, "lanLink").truthy() {
-        let (feed, publisher, slot) = (services.clone(), publisher.clone(), slot.clone());
+    let result = (|| -> io::Result<()> {
+        let thread_error = |_| io::Error::other("RuntimeError: can't start new thread");
+        let sampler = services.sampler(SampleContext {
+            stop: stop.clone(),
+            server: Arc::downgrade(&server),
+            auto: auto.clone(),
+            publisher: publisher.clone(),
+        });
+        let samples = store.clone();
         thread::Builder::new()
-            .name("agiw-peer-link-start".into())
-            .spawn(move || LinkSlot::bring_up(slot, feed, store, publisher))
-            .expect("peer startup");
-    }
-    server.serve_forever();
+            .stack_size(crate::http::THREAD_STACK)
+            .spawn(move || sampler(&samples))
+            .map_err(thread_error)?;
+        let manual = program.stop.clone();
+        if manual.is_none() {
+            agiw_posix_sys::server::record_shutdown()?;
+        }
+        let weak = Arc::downgrade(&server);
+        let watching = stop.clone();
+        let owner = services.clone();
+        thread::Builder::new()
+            .spawn(move || {
+                let mut last = Instant::now();
+                while !watching.load(Ordering::Acquire) {
+                    let elapsed = last.elapsed();
+                    if manual.as_ref().map_or_else(
+                        agiw_posix_sys::interrupted,
+                        crate::agiw_monitor::Stop::requested,
+                    ) || watch_parent(parent, elapsed, agiw_posix_sys::getppid)
+                    {
+                        if let Some(server) = weak.upgrade() {
+                            shutdown(&server, owner.as_ref(), &watching, guard);
+                        }
+                        return;
+                    }
+                    if elapsed >= Duration::from_secs(2) {
+                        last = Instant::now();
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            })
+            .map_err(thread_error)?;
+        writeln!(
+            program.stdout,
+            "{{\"port\": {port}, \"pid\": {}}}",
+            std::process::id()
+        )?;
+        program.stdout.flush()?;
+        write_endpoint(
+            port,
+            &home.join(".local/state/inference-monitor/endpoint.json"),
+            store::wall_time(),
+        );
+        if get(&peers, "lanLink").truthy() {
+            let (feed, publisher, slot) = (services.clone(), publisher.clone(), slot.clone());
+            thread::Builder::new()
+                .name("agiw-peer-link-start".into())
+                .spawn(move || LinkSlot::bring_up(slot, feed, store, publisher))
+                .map_err(thread_error)?;
+        }
+        server.serve(Duration::from_millis(250))
+    })();
     stop.store(true, Ordering::Release);
     if let Some(auto) = auto {
         auto.close();
@@ -385,17 +434,23 @@ pub fn main(
     if let Some(repair) = &server.repair {
         repair.join(WAIT);
     }
-    server
-        .model_control
-        .join(&Float(0.45), None)
-        .expect("model cleanup");
+    let joined = server.model_control.join(&Float(0.45), None);
+    server.server_close();
     drop(server);
     if let Some(host) = jobs {
         (host.close)();
     }
-    Parsed::Exit {
+    result?;
+    joined.map_err(|err| {
+        io::Error::other(format!(
+            "{}: {}",
+            err.class,
+            crate::python_str::fs_text(&err.message, None)
+        ))
+    })?;
+    Ok(Parsed::Exit {
         code: 0,
         stdout: String::new(),
         stderr: String::new(),
-    }
+    })
 }

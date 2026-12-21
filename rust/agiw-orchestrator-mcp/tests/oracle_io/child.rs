@@ -25,7 +25,7 @@ pub struct Process {
 impl Process {
     // CPython 3.13, Lib/subprocess.py: def __init__(self, args, ...)
     pub fn spawn(command: &mut Command) -> Self {
-        let temp = Temp(mkdtemp("agiw-oracle-"));
+        let temp = Temp(mkdtemp("agiw-oracle-").expect("mkdtemp"));
         let path = temp.0.join("oracle.stderr");
         let writer = File::create_new(&path).expect("create oracle stderr");
         let stderr = File::open(&path).expect("open oracle stderr");

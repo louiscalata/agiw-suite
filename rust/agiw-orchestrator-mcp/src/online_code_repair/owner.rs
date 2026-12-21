@@ -434,13 +434,20 @@ struct OwnerGuard {
 
 impl OwnerGuard {
     // online_code_repair.py: def _run_bounded(command, data, timeout)
-    fn spawn(mut command: Command) -> Result<Self> {
+    fn spawn(mut command: Command, root: Option<&Path>) -> Result<Self> {
         let owner = current_owner();
         raise_if_cancelled(owner.as_deref())?;
-        agiw_posix_sys::start_new_session(&mut command)?;
-        let child = command
-            .spawn()
-            .map_err(|error| path_error(error, Path::new(command.get_program())))?;
+        if let Some(root) = root {
+            command
+                .env_clear()
+                .envs(std::env::vars_os())
+                .env("HOME", root);
+        }
+        let program = PathBuf::from(command.get_program());
+        let inherit_env = root.is_none();
+        let paths = crate::process::executable_list(&command, inherit_env);
+        let child = agiw_posix_sys::subprocess::spawn_in_new_session(command, &paths, inherit_env)
+            .map_err(|error| path_error(error, &program))?;
         let tracked = Self {
             owner,
             child: Arc::new(Mutex::new(OwnerChild {
@@ -582,9 +589,6 @@ fn run_bounded_in(
     let (reader, writer) = io::pipe()?;
     agiw_posix_sys::set_nonblocking(&reader)?;
     let mut process = Command::new(program);
-    if let Some(root) = root {
-        process.env("HOME", root);
-    }
     process
         .args(args)
         .stdin(if data.is_some() {
@@ -594,7 +598,7 @@ fn run_bounded_in(
         })
         .stdout(writer)
         .stderr(Stdio::null());
-    let mut guard = OwnerGuard::spawn(process)?;
+    let mut guard = OwnerGuard::spawn(process, root)?;
     let result = guard.collect(reader, data.unwrap_or_default(), command, timeout);
     if !guard.finish(true) {
         return Err(Error::new(
@@ -620,12 +624,11 @@ pub fn start_local_api_in(root: &Path) -> Result<bool> {
     })?;
     let mut command = Command::new(executable);
     command
-        .env("HOME", root)
         .args(["server", "start", "--port", "1234", "--bind", "127.0.0.1"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut guard = OwnerGuard::spawn(command)?;
+    let mut guard = OwnerGuard::spawn(command, Some(root))?;
     let Some(exit) = guard.wait(Instant::now() + Duration::from_secs(20))? else {
         return Err(Error::stop(
             "needs-action",
@@ -934,14 +937,16 @@ pub fn probe_outcome(result: Result<CommandResult>) -> Result<Value> {
 
 // telemetry.py: def _windows_worker_stuck_readers()
 pub fn windows_worker_stuck_readers() -> Option<usize> {
-    let command = vec![
-        "/bin/ps".into(),
-        "-axo".into(),
-        "uid=,state=,command=".into(),
-        "-ww".into(),
-    ];
-    let listing = bounded_command(command, 512 * 1024, 1.0, &[0]).ok()?;
-    count_stuck_readers(&listing, &home(), agiw_posix_sys::getuid())
+    windows_worker_stuck_readers_at(&std::env::home_dir()?, agiw_posix_sys::getuid())
+}
+
+// telemetry.py: def _windows_worker_stuck_readers()
+pub(crate) fn windows_worker_stuck_readers_at(root: &Path, uid: u32) -> Option<usize> {
+    crate::telemetry_windows_worker_live::stuck_readers(
+        root,
+        uid,
+        current_owner().map(|owner| owner.cancelled.clone()),
+    )
 }
 
 // telemetry.py: def _windows_worker_stuck_readers()

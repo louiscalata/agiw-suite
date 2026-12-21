@@ -1,0 +1,132 @@
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+def decode(value):
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key == "checkedMonotonic" and item == "-inf":
+                out[key] = float("-inf")
+            else:
+                out[key] = decode(item)
+        return out
+    if isinstance(value, list):
+        return [decode(item) for item in value]
+    return value
+
+def encode(value):
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key == "checkedMonotonic" and item == float("-inf"):
+                out[key] = "-inf"
+            else:
+                out[key] = encode(item)
+        return out
+    if isinstance(value, list):
+        return [encode(item) for item in value]
+    return value
+
+def do_refresh(case):
+    cache = decode(case["cache"])
+    outcome = case["outcome"]
+    def fake_probe():
+        kind = outcome["kind"]
+        if kind == "observed":
+            value = outcome["value"]
+            if value is None:
+                return None
+            row = list(value)
+            if len(row) < 5:
+                row.append(None)
+            return tuple(row)
+        if kind == "condition":
+            hardware = outcome["hardware"] if "hardware" in outcome else None
+            raise telemetry._WindowsWorkerCondition(
+                outcome["name"], outcome["age"], outcome["lanes"], hardware
+            )
+        if kind == "paused":
+            mode = outcome["mode"]
+            if mode == "none":
+                raise telemetry._WindowsWorkerPaused()
+            if mode == "null":
+                raise telemetry._WindowsWorkerPaused(None)
+            raise telemetry._WindowsWorkerPaused(outcome["reason"])
+        if kind == "busy":
+            raise telemetry._WindowsWorkerBusy()
+        raise RuntimeError("probe failed")
+    saved_probe = telemetry._windows_worker_probe
+    saved_mono = telemetry.time.monotonic
+    saved_time = telemetry.time.time
+    saved_thread = telemetry._WINDOWS_WORKER_THREAD
+    try:
+        telemetry._windows_worker_probe = fake_probe
+        telemetry.time.monotonic = lambda: case["monotonic"]
+        telemetry.time.time = lambda: case["wall"]
+        telemetry._WINDOWS_WORKER_THREAD = None
+        telemetry._windows_worker_refresh(cache)
+        return encode(cache)
+    finally:
+        telemetry._windows_worker_probe = saved_probe
+        telemetry.time.monotonic = saved_mono
+        telemetry.time.time = saved_time
+        telemetry._WINDOWS_WORKER_THREAD = saved_thread
+
+def do_worker(case):
+    cache = decode(case["cache"])
+    started = {"value": False}
+    fail = case["start"] == "fail"
+    class FakeThread:
+        def __init__(self, target=None, args=(), name=None, daemon=None):
+            self.target = target
+            self.args = args
+            self.name = name
+            self.daemon = daemon
+        def start(self):
+            started["value"] = True
+            if fail:
+                raise RuntimeError("start failed")
+    saved_cache = telemetry._WINDOWS_WORKER_CACHE
+    saved_thread_cls = telemetry.threading.Thread
+    saved_mono = telemetry.time.monotonic
+    try:
+        telemetry._WINDOWS_WORKER_CACHE = cache
+        telemetry._WINDOWS_WORKER_THREAD = None
+        if case["cancel"]:
+            telemetry._WINDOWS_WORKER_CANCEL.set()
+        else:
+            telemetry._WINDOWS_WORKER_CANCEL.clear()
+        if case["hold"]:
+            telemetry._WINDOWS_WORKER_HOLD.set()
+        else:
+            telemetry._WINDOWS_WORKER_HOLD.clear()
+        telemetry.time.monotonic = lambda: case["monotonic"]
+        telemetry.threading.Thread = FakeThread
+        worker, source = telemetry._windows_worker(case["now"])
+        return {
+            "worker": worker,
+            "source": source,
+            "cache": encode(cache),
+            "started": started["value"],
+        }
+    finally:
+        telemetry._WINDOWS_WORKER_CACHE = saved_cache
+        telemetry.threading.Thread = saved_thread_cls
+        telemetry.time.monotonic = saved_mono
+        telemetry._WINDOWS_WORKER_THREAD = None
+        telemetry._WINDOWS_WORKER_CANCEL.clear()
+        telemetry._WINDOWS_WORKER_HOLD.clear()
+
+for line in sys.stdin:
+    case = json.loads(line)
+    try:
+        if case["op"] == "refresh":
+            result = do_refresh(case)
+        elif case["op"] == "worker":
+            result = do_worker(case)
+        else:
+            result = {"error": "bad op", "message": case.get("op")}
+    except Exception as exc:
+        result = {"error": type(exc).__name__, "message": str(exc)}
+    print(json.dumps(result), flush=True)

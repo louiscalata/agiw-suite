@@ -169,13 +169,15 @@ pub fn control_get_with(
     let ns = string(field(&hello, "ns"))
         .filter(|s| lower_hex(s, 32))
         .ok_or_else(|| unavailable(UNPROVEN))?;
-    let provided = string(field(&hello, "proof")).unwrap_or_default();
-    if !provided.is_ascii() {
-        return Err(FeedError::new(
+    let provided = hello.get("proof").map_or_else(PyStr::new, |value| {
+        crate::mem_guard_common::py_unicode(Some(value))
+    });
+    let provided = provided.as_str().filter(|s| s.is_ascii()).ok_or_else(|| {
+        FeedError::new(
             "TypeError",
             "comparing strings with non-ASCII characters is not supported",
-        ));
-    }
+        )
+    })?;
     if !compare_digest(
         provided.as_bytes(),
         proof(secret, &format!("agiw-control server\n{nc}\n{ns}")).as_bytes(),

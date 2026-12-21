@@ -514,7 +514,7 @@ fn timeout_closes_inherited_pipes_like_python() {
     use std::os::unix::fs::PermissionsExt;
 
     python_version::require_python();
-    let dir = Scratch(agiw_orchestrator_mcp::urandom::mkdtemp("jev-pipes-"));
+    let dir = Scratch(agiw_orchestrator_mcp::urandom::mkdtemp("jev-pipes-").expect("mkdtemp"));
     let path = dir.0.join("helper");
     let python = leaf_oracle::run(
         Command::new(python_version::python()).args([
@@ -661,7 +661,7 @@ fn path_bytes(raw: &[u8]) -> Value {
 fn default_helper_resolves_module_directory() {
     use std::os::unix::fs::symlink;
 
-    let tmp = Scratch(agiw_orchestrator_mcp::urandom::mkdtemp("jev-bundle-"));
+    let tmp = Scratch(agiw_orchestrator_mcp::urandom::mkdtemp("jev-bundle-").expect("mkdtemp"));
     let contents = tmp.0.join("Example.app/Contents");
     let resources = contents.join("Resources");
     let module = resources.join("jev_connection.py");

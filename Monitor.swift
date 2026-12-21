@@ -693,13 +693,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             return
         }
         let process = Process()
-        let server = resources.appendingPathComponent("bin/agiw-monitor")
         let arguments = ["--port", "0", "--parent-pid", String(getpid())]
-        if (try? server.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-           FileManager.default.isExecutableFile(atPath: server.path) {
+        switch Bundle.main.infoDictionary?["AGIWMonitorServer"] as? String {
+        case "rust":
+            let server = resources.appendingPathComponent("bin/agiw-monitor")
+            guard let file = try? server.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  file.isRegularFile == true, file.isSymbolicLink == false,
+                  FileManager.default.isExecutableFile(atPath: server.path) else {
+                failService("The Rust observer (bin/agiw-monitor) is missing or is not a regular executable file. Rebuild Inference Monitor.")
+                return
+            }
             process.executableURL = server
             process.arguments = arguments
-        } else {
+        case "python":
             let candidates = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
             guard let python = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
                 failService("Python 3 is unavailable. Install Python 3, then reopen Inference Monitor.")
@@ -712,6 +718,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             }
             process.executableURL = URL(fileURLWithPath: python)
             process.arguments = ["-I", "-B", "-u", script.path] + arguments
+        default:
+            failService("The app’s AGIWMonitorServer setting is missing or invalid. Rebuild Inference Monitor.")
+            return
         }
         let output = Pipe()
         let errors = Pipe()

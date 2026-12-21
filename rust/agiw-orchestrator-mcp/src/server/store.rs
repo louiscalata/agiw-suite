@@ -1,12 +1,13 @@
 use super::*;
 use crate::eci_fast_check::values::int;
-use crate::fleet_state::build_fleet_state;
-use crate::inference_collect::{collector_diagnostic, project_snapshot, ProbeError};
+use crate::fleet_state::{build_fleet_state, equal};
+use crate::inference_collect::collector_diagnostic;
 use crate::inference_stats::expire_map;
-use crate::machine_state::{expire_machines, utc_iso};
+use crate::machine_state::{expire_machines, numeric, observed_at};
 use crate::py_int::PyInt;
+use crate::remote_machines::project_snapshot;
 use std::collections::HashMap;
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
@@ -16,19 +17,33 @@ struct State {
     events: Vec<Value>,
     previous: HashMap<PyStr, ModelState>,
     sequence: u64,
-    diagnostics: Vec<Value>,
+    diagnostics: Option<Value>,
 }
 
 struct ModelState {
     state: Value,
     source: Value,
-    activity: bool,
+    source_live: bool,
 }
 
 pub struct SnapshotStore {
     state: Mutex<State>,
     changed: Condvar,
     clock: Box<dyn Fn() -> f64 + Send + Sync>,
+}
+
+// server.py: def read(self)
+pub(super) fn control_error(error: ProbeError) -> crate::model_control::ControlError {
+    let class = match error.code {
+        "VALUEERROR" => "ValueError",
+        "TYPEERROR" => "TypeError",
+        "KEYERROR" => "KeyError",
+        "ATTRIBUTEERROR" => "AttributeError",
+        "OVERFLOWERROR" => "OverflowError",
+        "OSERROR" => "OSError",
+        code => code,
+    };
+    crate::model_control::ControlError::exception(class, error.message)
 }
 
 // server.py: def _read_locked(self)
@@ -39,27 +54,30 @@ pub(super) fn wall_time() -> f64 {
 }
 
 // server.py: def publish(self, data, *, partial=False)
-fn prepare_machines(data: &mut Value, now: &Value) {
-    if let Some(machines @ Array(_)) = field_mut(data, "machines") {
-        let Array(rows) = machines else {
-            unreachable!()
-        };
-        for machine in rows {
-            if get(machine, "observedAt") == &Null && finite_number(get(machine, "ageSeconds")) {
-                let t = number(Some(now)).unwrap() - number(machine.get("ageSeconds")).unwrap();
-                let iso = utc_iso(&Float(t))
-                    .unwrap_or_default()
-                    .replace('Z', "+00:00");
-                machine.set("observedAt", s(&iso));
+fn prepare_machines(data: &mut Value, now: &Value) -> Outcome<()> {
+    if let Some(machines) = field_mut(data, "machines") {
+        if let Array(rows) = machines {
+            for machine in rows {
+                record(machine)?;
+                let age = get(machine, "ageSeconds");
+                if get(machine, "observedAt") == &Null && finite_number(age) {
+                    let stamp = match observed_at(now, age) {
+                        Ok(stamp) => stamp,
+                        Err("VALUEERROR" | "OVERFLOWERROR" | "OSERROR") => s(""),
+                        Err(code) => return Err(snapshot_error(code)),
+                    };
+                    machine.set("observedAt", stamp);
+                }
             }
         }
-        expire_machines(machines, now).expect("machine observations");
+        expire_machines(machines, now).map_err(snapshot_error)?;
     }
     data.set("liveness", host_liveness(list(data, "machines")));
+    Ok(())
 }
 
 // server.py: def publish(self, data, *, partial=False)
-fn qualify_sources(data: &mut Value) -> Value {
+fn qualify_sources(data: &mut Value) -> Outcome<Value> {
     let mut status = Object(vec![]);
     for source in rows_mut(data, "sources") {
         if string(source, "state") == Some("live")
@@ -90,11 +108,13 @@ fn qualify_sources(data: &mut Value) -> Value {
         } else {
             s("incomplete")
         };
-        status.set(get(source, "id").as_pystr().expect("source id"), state);
+        if let Some(id) = required(source, "id")?.as_pystr() {
+            status.set(id, state);
+        }
     }
     let liveness = get(data, "liveness").clone();
     for row in rows_mut(data, "models") {
-        if !row_is_live(row, &liveness) {
+        if !row_is_live(row, &liveness)? {
             withdraw_model(row);
             if let Some(metadata @ Object(_)) = field_mut(row, "metadata") {
                 update(
@@ -108,7 +128,7 @@ fn qualify_sources(data: &mut Value) -> Value {
     if string(&status, "local-callers") != Some("live") {
         data.set("localCallers", Null);
     }
-    status
+    Ok(status)
 }
 
 // server.py: def publish(self, data, *, partial=False)
@@ -155,27 +175,30 @@ fn qualify_pipeline(data: &mut Value) {
 }
 
 // server.py: def publish(self, data, *, partial=False)
-fn model_total(local: Option<&Value>, count: usize) -> Value {
-    match local {
+fn model_total(local: Option<&Value>, count: usize) -> Outcome<Value> {
+    Ok(match local {
         None => num(count),
-        Some(Value::Integer(_)) => Value::Integer(
-            int(local.unwrap())
-                .add(&PyInt::from_i128(count as i128))
-                .lexeme(),
-        ),
+        Some(value @ Value::Integer(_)) => {
+            Value::Integer(int(value).add(&PyInt::from_i128(count as i128)).lexeme())
+        }
         Some(Float(x)) => Float(x + count as f64),
         Some(Bool(x)) => num(count + usize::from(*x)),
-        _ => panic!("invalid model count"),
-    }
+        _ => return Err(snapshot_error("TYPEERROR")),
+    })
 }
 
 // server.py: def publish(self, data, *, partial=False)
-fn counts(data: &mut Value, status: &Value) -> (Value, Value) {
+fn counts(data: &mut Value, status: &Value) -> Outcome<(Value, Value)> {
     let rows = list(data, "models");
+    for row in rows {
+        for key in ["host", "id", "state"] {
+            required(row, key)?;
+        }
+    }
     let liveness = get(data, "liveness");
-    let mut activity = activity_is_known(rows, status, Some(liveness));
+    let mut activity = activity_is_known(rows, status, Some(liveness))?;
     let mut inventory = (activity || string(status, "lmstudio-api") == Some("live"))
-        && inventory_is_known(rows, status);
+        && inventory_is_known(rows, status)?;
     let local = list(data, "machines")
         .iter()
         .find(|row| string(row, "host") == Some("mac") && string(row, "platform") == Some("mac"));
@@ -186,7 +209,7 @@ fn counts(data: &mut Value, status: &Value) -> (Value, Value) {
             .cloned()
             .collect();
         let complete = get(machine, "modelsComplete") == &Bool(true);
-        activity = activity_is_known(&others, status, Some(liveness))
+        activity = activity_is_known(&others, status, Some(liveness))?
             && string(machine, "state") == Some("up")
             && complete
             && get(machine, "busyCount") != &Null;
@@ -196,26 +219,33 @@ fn counts(data: &mut Value, status: &Value) -> (Value, Value) {
     let mut resident = 0;
     for row in rows {
         if (local.is_none() || string(row, "host") != Some("mac"))
-            && row_is_live(row, liveness)
+            && row_is_live(row, liveness)?
             && !get(row, "representedByInstances").truthy()
         {
             resident += usize::from(get(row, "loaded") == &Bool(true));
-            busy += usize::from(matches!(string(row, "state"), Some("busy" | "generating")));
+            if activity {
+                hash_key(get(row, "state"))?;
+                busy += usize::from(matches!(string(row, "state"), Some("busy" | "generating")));
+            }
         }
     }
-    let active = if activity {
-        model_total(local.map(|m| get(m, "busyCount")), busy)
+    let loaded = if inventory {
+        model_total(local.map(|m| get(m, "loadedCount")), resident)?
     } else {
         Null
     };
-    let loaded = if inventory {
-        model_total(local.map(|m| get(m, "loadedCount")), resident)
+    let active = if activity {
+        model_total(local.map(|m| get(m, "busyCount")), busy)?
     } else {
         Null
     };
     data.set("activityKnown", Bool(activity));
     if !inventory {
+        if let Some(components) = data.get("components") {
+            records(components)?;
+        }
         for component in rows_mut(data, "components") {
+            record(component)?;
             if string(component, "id") == Some("nisi")
                 && matches!(string(component, "state"), Some("ready" | "partial"))
             {
@@ -234,31 +264,37 @@ fn counts(data: &mut Value, status: &Value) -> (Value, Value) {
             }
         }
     }
-    (active, loaded)
+    Ok((active, loaded))
 }
 
 impl State {
     // server.py: def publish(self, data, *, partial=False)
-    fn transitions(&mut self, data: &Value, live: bool) {
+    fn transitions(&mut self, data: &Value, live: bool) -> Outcome<()> {
         let mut states = HashMap::new();
         for row in list(data, "models") {
             let key = py_unicode(row.get("host")) + ":" + &py_unicode(row.get("id"));
             let current = ModelState {
                 state: get(row, "state").clone(),
                 source: get(row, "source").clone(),
-                activity: live
-                    && string(row, "source") == Some("lms-ps")
-                    && matches!(string(row, "state"), Some("generating" | "busy" | "idle")),
+                source_live: live,
             };
             if let Some(before) = self.previous.get(&key) {
-                if before.state != current.state || before.source != current.source {
-                    let (kind, label) = if before.activity
-                        && !current.activity
+                let activity = |model: &ModelState| -> Outcome<bool> {
+                    Ok(model.source_live
+                        && text(&model.source) == Some("lms-ps")
+                        && known_activity(&model.state)?)
+                };
+                let prior_activity = activity(before)?;
+                let current_activity = activity(&current)?;
+                if !equal(&before.state, &current.state) || !equal(&before.source, &current.source)
+                {
+                    let (kind, label) = if prior_activity
+                        && !current_activity
                         && !(live && text(&current.state) == Some("unloaded"))
                     {
                         ("evidence-loss", "Activity visibility lost; inventory only")
-                    } else if !before.activity
-                        && current.activity
+                    } else if !prior_activity
+                        && current_activity
                         && !(live && text(&before.state) == Some("unloaded"))
                     {
                         ("evidence-recovered", "Runtime activity reporting resumed")
@@ -269,7 +305,7 @@ impl State {
                         0,
                         Value::object(vec![
                             ("at", get(data, "sampledAt").clone()),
-                            ("model", get(row, "name").clone()),
+                            ("model", required(row, "name")?.clone()),
                             ("host", get(row, "host").clone()),
                             ("before", before.state.clone()),
                             ("state", current.state.clone()),
@@ -279,12 +315,13 @@ impl State {
                             ("source", current.source.clone()),
                         ]),
                     );
-                    self.events.truncate(50);
                 }
             }
             states.insert(key, current);
         }
         self.previous = states;
+        self.events.truncate(50);
+        Ok(())
     }
 }
 
@@ -310,37 +347,50 @@ impl SnapshotStore {
         }
     }
 
+    // server.py: def read(self)
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     // server.py: def diagnostics(self)
     pub fn diagnostics(&self) -> Value {
-        Array(self.state.lock().unwrap().diagnostics.clone())
+        self.lock()
+            .diagnostics
+            .clone()
+            .unwrap_or_else(|| Array(vec![]))
     }
 
     // server.py: def publish_error(self, stage, error)
-    pub fn publish_error(&self, stage: &str, code: &'static str) {
-        let mut state = self.state.lock().unwrap();
+    pub fn publish_error(&self, stage: &str, code: &'static str) -> Outcome<()> {
+        let mut state = self.lock();
         let previous = state.snapshot.as_ref().unwrap_or(&Null);
         let success = previous
             .get("fullSampledAt")
             .unwrap_or_else(|| get(previous, "sampledAt"));
         let diagnostic = collector_diagnostic(
             &s(stage),
-            &ProbeError {
-                code,
-                message: PyStr::new(),
-            },
+            &snapshot_error(code),
             &Float((self.clock)()),
             success,
             wall_time,
         );
-        state
-            .diagnostics
-            .retain(|row| string(row, "stage") != Some(stage));
-        let drop_count = state.diagnostics.len().saturating_sub(7);
-        state.diagnostics.drain(..drop_count);
-        state.diagnostics.push(diagnostic);
+        let mut retained = Vec::new();
+        if let Some(rows) = &state.diagnostics {
+            if rows.truthy() && matches!(rows, Object(_) | Value::String(_)) {
+                return Err(snapshot_error("TYPEERROR"));
+            }
+            for row in records(rows)? {
+                if text(required(row, "stage")?) != Some(stage) {
+                    retained.push(row.clone());
+                }
+            }
+        }
+        retained.drain(..retained.len().saturating_sub(7));
+        retained.push(diagnostic);
+        let diagnostics = Array(retained);
+        state.diagnostics = Some(diagnostics.clone());
         state.sequence += 1;
         let sequence = Value::integer(state.sequence.into());
-        let diagnostics = Array(state.diagnostics.clone());
         if let Some(snapshot) = state.snapshot.as_mut() {
             update(
                 snapshot,
@@ -351,20 +401,25 @@ impl SnapshotStore {
             );
         }
         self.changed.notify_all();
+        Ok(())
     }
 
     // server.py: def publish(self, data, *, partial=False)
-    pub fn publish(&self, data: &Value, partial: bool) {
-        let mut data = enforce_snapshot_evidence(data, (self.clock)());
-        let now = data.get("sampledAt").expect("sample timestamp").clone();
-        prepare_machines(&mut data, &now);
-        let status = qualify_sources(&mut data);
+    pub fn publish(&self, data: &Value, partial: bool) -> Outcome<()> {
+        let mut data = enforce_snapshot_evidence(data, (self.clock)())?;
+        let now = required(&data, "sampledAt")?.clone();
+        prepare_machines(&mut data, &now)?;
+        let status = qualify_sources(&mut data)?;
         qualify_pipeline(&mut data);
-        let (active, loaded) = counts(&mut data, &status);
-        let mut state = self.state.lock().unwrap();
+        let (active, loaded) = counts(&mut data, &status)?;
+        let mut state = self.lock();
         state.sequence += 1;
-        state.diagnostics = list(&data, "collectorDiagnostics").to_vec();
-        state.transitions(&data, string(&status, "lms-ps") == Some("live"));
+        let diagnostics = data
+            .get("collectorDiagnostics")
+            .cloned()
+            .unwrap_or_else(|| Array(vec![]));
+        state.diagnostics = Some(diagnostics.clone());
+        state.transitions(&data, string(&status, "lms-ps") == Some("live"))?;
         if !partial {
             state.history.push(Value::object(vec![
                 ("at", now),
@@ -382,47 +437,50 @@ impl SnapshotStore {
                 ("history", Array(state.history.clone())),
                 ("events", Array(state.events.clone())),
                 ("intervalSeconds", num(1)),
-                ("collectorDiagnostics", Array(state.diagnostics.clone())),
+                ("collectorDiagnostics", diagnostics),
             ],
         );
         state.snapshot = Some(data);
         self.changed.notify_all();
+        Ok(())
     }
 
     // server.py: def provide()
-    pub fn latest(&self) -> Option<Value> {
-        self.state.lock().unwrap().snapshot.clone()
+    pub fn latest(&self) -> Outcome<Option<Value>> {
+        Ok(self.lock().snapshot.clone())
     }
 
     // server.py: def read(self)
-    pub fn read(&self) -> Option<Value> {
-        self.read_locked(&self.state.lock().unwrap())
+    pub fn read(&self) -> Outcome<Option<Value>> {
+        self.read_locked(&self.lock())
     }
 
     // server.py: def _read_locked(self)
-    fn read_locked(&self, state: &State) -> Option<Value> {
-        let mut data = state.snapshot.clone()?;
+    fn read_locked(&self, state: &State) -> Outcome<Option<Value>> {
+        let Some(mut data) = state.snapshot.clone() else {
+            return Ok(None);
+        };
         let now = (self.clock)();
-        expire_run_evidence(&mut data, now);
-        let fleet = build_fleet_state(&data, &Null, &Float(now)).expect("fleet snapshot");
+        expire_run_evidence(&mut data, now)?;
+        let fleet = build_fleet_state(&data, &Null, &Float(now)).map_err(|e| ProbeError {
+            code: e.code,
+            message: e.message.into(),
+        })?;
         if let Some(inference) = field_mut(&mut data, "inference") {
-            expire_map(inference, &Float(now)).expect("inference inventory");
-            let nodes = list(inference, "nodes").to_vec();
-            project_snapshot(&mut data, &nodes).expect("registry projection");
+            expire_map(inference, &Float(now))?;
+            project_snapshot(&mut data)?;
         }
+        let elapsed = now - numeric(required(&data, "sampledAt")?).map_err(snapshot_error)?;
         if let Some(machines @ Array(_)) = field_mut(&mut data, "machines") {
-            let Array(rows) = &*machines else {
-                unreachable!()
-            };
+            let rows = records(machines)?;
             let previous: Vec<_> = rows
                 .iter()
                 .map(|r| (get(r, "state").clone(), get(r, "reasonCode").clone()))
                 .collect();
-            expire_machines(machines, &Float(now)).expect("machine observations");
-            let Array(rows) = machines else {
-                unreachable!()
-            };
+            expire_machines(machines, &Float(now)).map_err(snapshot_error)?;
+            let rows = rows_mut(&mut data, "machines");
             for (row, (prior, reason)) in rows.iter_mut().zip(previous) {
+                hash_key(get(row, "reasonCode"))?;
                 if matches!(string(row, "reasonCode"), Some("stale" | "clock_skew"))
                     && (get(row, "state") != &prior || get(row, "reasonCode") != &reason)
                 {
@@ -437,7 +495,7 @@ impl SnapshotStore {
             let liveness = host_liveness(rows);
             data.set("liveness", liveness);
         }
-        if now - number(data.get("sampledAt")).unwrap() > FULL_SAMPLE_MAX_AGE {
+        if elapsed > FULL_SAMPLE_MAX_AGE {
             data.set("activityKnown", Bool(false));
         }
         data.set("fleetState", fleet.clone());
@@ -448,22 +506,26 @@ impl SnapshotStore {
                 [("fleetState", fleet), ("collectorDiagnostics", diagnostics)],
             );
         }
-        Some(data)
+        Ok(Some(data))
     }
 
     // server.py: def wait_for_change(self, last_sequence, timeout)
-    pub fn wait_for_change(&self, last_sequence: u64, timeout: Duration) -> (Option<Value>, u64) {
+    pub fn wait_for_change(
+        &self,
+        last_sequence: u64,
+        timeout: Duration,
+    ) -> Outcome<(Option<Value>, u64)> {
         let (state, _) = self
             .changed
-            .wait_timeout_while(self.state.lock().unwrap(), timeout, |s| {
+            .wait_timeout_while(self.lock(), timeout, |s| {
                 s.snapshot.is_none() || s.sequence == last_sequence
             })
-            .unwrap();
+            .unwrap_or_else(PoisonError::into_inner);
         if state.snapshot.as_ref().is_none_or(|snapshot| {
             state.sequence == last_sequence && !get(snapshot, "machines").truthy()
         }) {
-            return (None, last_sequence);
+            return Ok((None, last_sequence));
         }
-        (self.read_locked(&state), state.sequence)
+        Ok((self.read_locked(&state)?, state.sequence))
     }
 }

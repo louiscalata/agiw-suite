@@ -12,7 +12,7 @@ use crate::{
     http_client,
     json::Value,
     mem_guard_common::py_str,
-    python_str::{float_from_str, int_from_str, repr},
+    python_str::{float_from_str, int_from_str},
 };
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -48,31 +48,12 @@ fn json((status, doc): (u16, Value)) -> Result<Response, super::Error> {
 
 // CPython 3.13, Lib/http/server.py: def handle_one_request(self)
 fn unsupported_message(method: &str) -> String {
-    format!("Unsupported method ({})", repr(method))
+    crate::orchestrator_http::RequestError::unsupported(method).message
 }
 
 // CPython 3.13, Lib/http/server.py: def send_error(self, code, message=None, explain=None)
 fn unsupported_method(method: &str) -> Response {
-    let message = unsupported_message(method)
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    let body = format!(
-        r#"<!DOCTYPE HTML>
-<html lang="en">
-    <head>
-        <meta charset="utf-8">
-        <title>Error response</title>
-    </head>
-    <body>
-        <h1>Error response</h1>
-        <p>Error code: 501</p>
-        <p>Message: {message}.</p>
-        <p>Error code explanation: 501 - Server does not support this operation.</p>
-    </body>
-</html>
-"#
-    );
+    let body = crate::orchestrator_http::RequestError::unsupported(method).body();
     Response {
         status: 501,
         headers: vec![
@@ -783,17 +764,17 @@ impl PeerLink {
             .map_err(bind_error)?;
         options.beacon_port = udp.local_addr().map_err(bind_error)?.port();
         let outbound = udp.try_clone().map_err(bind_error)?;
-        let (sender, finished) = mpsc::channel();
+        let (tx, finished) = mpsc::channel();
         let running = Running {
             link: Arc::new(self),
             stop: Arc::default(),
             finished,
         };
-        let tx = sender;
+        let sender = tx;
         let launch = |name: &str, run: Worker| {
             let stop = running.stop.clone();
             let link = running.link.clone();
-            let done = tx.clone();
+            let done = sender.clone();
             std::thread::Builder::new()
                 .stack_size(http::THREAD_STACK)
                 .name(format!("agiw-peer-{name}"))

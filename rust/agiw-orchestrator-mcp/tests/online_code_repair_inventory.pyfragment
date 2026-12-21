@@ -1,0 +1,87 @@
+import fcntl
+import json
+import signal
+import sys
+from pathlib import Path
+
+signal.alarm(30)
+sys.path.insert(0, sys.argv[1])
+import nisi_v02 as nisi
+import online_code_repair as repair
+import test_nisi_v02 as fixtures
+
+nisi._bounded_process = retain_session_leader(nisi._bounded_process)
+root = Path(sys.argv[2])
+
+def prepare(home, mode, counts, generation):
+    home.mkdir(mode=0o700)
+    bridge = nisi._HOST_FILES["nisi_bridge.mjs"]
+    if mode != "missing":
+        install = fixtures.generation_fixture if generation else fixtures.fixture
+        runtime, _, _ = install(home)
+        if mode == "runtime-drift":
+            (runtime / "workflow/contracts.mjs").write_bytes(b"changed")
+        if mode == "bridge-drift":
+            (home / bridge).write_bytes(b"changed")
+    rows = []
+    for index, count in enumerate(counts):
+        name = f"runtime{index}"
+        models = [fixtures.listed_model(name, f"model{i}") for i in range(count)]
+        row = fixtures.runtime_row(name, models=models)
+        row["endpoint"] = "http://127.0.0.1/api/v1/models"
+        rows.append(row)
+    envelope = fixtures.bridge_envelope(rows)
+    envelope["recoveryRequired"] = mode == "recovery"
+    raw = json.dumps(envelope).encode()
+    if mode == "bad-json":
+        raw = b'{"kind":'
+    if mode in ("limit", "oversized"):
+        raw = raw.ljust(2 * 1024 * 1024 + int(mode == "oversized"))
+    (home / "reply").write_bytes(raw)
+    script = (
+        '#!/bin/sh\n'
+        'printf "%s\\n" "$#" "$1" "$2" >> "$HOME/invocations"\n'
+        f'[ "$#" = 2 ] && [ "$1" = "$HOME/{bridge}" ] && [ "$2" = status ] || exit 9\n'
+        '[ "$LANG" = C ] && [ "$LC_ALL" = C ] || exit 9\n'
+    )
+    command = 'exec /bin/cat "$HOME/reply"'
+    if mode == "nonzero":
+        command = 'IFS= read -r reply < "$HOME/reply"; printf "%s" "$reply"; exit 7'
+    if mode == "hang":
+        (home / "python").symlink_to(sys.executable)
+        command = """exec "$HOME/python" -IBS -c '
+import fcntl, os, sys, time
+assert os.getsid(0) == os.getpid()
+with open(sys.argv[1], "xb") as marker:
+    fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    time.sleep(8)
+' "$HOME/live" """
+    node = home / "node"
+    node.write_text(script + command + "\n")
+    node.chmod(0o722 if mode == "wrong-node" else 0o700)
+    return node
+
+def run(case):
+    home = root / case["folder"]
+    node = prepare(home, case["mode"], case["counts"], case["generation"])
+    result = nisi.probe_nisi_v02_bridge(case["now"], home=home, node_binary=node)
+    if case["mode"] == "hang":
+        assert result["status"] == "TIMED_OUT"
+        with (home / "live").open("rb") as live:
+            fcntl.flock(live, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        (home / "live").unlink()
+    monitor = repair.OnlineCodeRepair(runner=lambda *_: sys.exit(88), bridge_probe=lambda _: result)
+    try:
+        monitor._nisi_v02_bridge()
+    except repair._Stop as stop:
+        assert stop.status == "needs-action"
+    marker = home / "invocations"
+    ran = marker.exists()
+    if ran:
+        assert marker.read_text().splitlines() == ["2", str(home / nisi._HOST_FILES["nisi_bridge.mjs"]), "status"]
+        marker.unlink()
+    return [result, monitor.read()["steps"][-1], ran]
+
+for line in sys.stdin:
+    signal.alarm(30)
+    print(json.dumps(run(json.loads(line)), separators=(",", ":")), flush=True)

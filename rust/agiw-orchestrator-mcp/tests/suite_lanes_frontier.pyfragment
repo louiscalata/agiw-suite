@@ -5,6 +5,8 @@ import suite_lanes_frontier as lanes
 
 def run(case):
     now = dt.datetime.fromtimestamp(1735689600, dt.timezone.utc)
+    if isinstance(case, dict) and "frontier" in case:
+        return lanes.collect_frontier_lanes(now, case["frontier"])
     if isinstance(case, dict) and "project_names" in case:
         errors = []
         return lanes._codex(case["project_names"], now, errors), errors

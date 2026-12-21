@@ -1264,18 +1264,22 @@ pub fn collect_map(host: &str, options: &Value, collector: &Collector<'_>) -> Ou
     };
     let mut mac_reads = [None, None];
     let mut pc_reads = vec![None; targets.len()];
-    std::thread::scope(|scope| {
+    std::thread::scope(|scope| -> Outcome<()> {
         if mac {
             let [studio_read, veritas_read] = &mut mac_reads;
             if *studio == Null {
-                scope.spawn(|| *studio_read = Some(read_lmstudio(&fetch, &observed)));
+                std::thread::Builder::new().spawn_scoped(scope, || {
+                    *studio_read = Some(read_lmstudio(&fetch, &observed))
+                })?;
             } else {
                 *studio_read = Some(Ok(studio.clone()));
             }
-            scope.spawn(|| *veritas_read = Some(read_veritas(&fetch, &observed, &veritas)));
+            std::thread::Builder::new().spawn_scoped(scope, || {
+                *veritas_read = Some(read_veritas(&fetch, &observed, &veritas))
+            })?;
         }
         for (target, result) in targets.iter().zip(&mut pc_reads) {
-            scope.spawn(|| {
+            std::thread::Builder::new().spawn_scoped(scope, || {
                 *result = Some(read_pc(
                     target,
                     lanes,
@@ -1285,9 +1289,10 @@ pub fn collect_map(host: &str, options: &Value, collector: &Collector<'_>) -> Ou
                     &observed,
                     unconfigured,
                 ))
-            });
+            })?;
         }
-    });
+        Ok(())
+    })?;
     let take = |answer: Option<Outcome<Value>>| answer.expect("completed lane");
     let mac_children = if mac {
         mac_reads

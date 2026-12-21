@@ -14,7 +14,7 @@ impl Drop for Home {
 
 // auto_unload.py: def __init__(self, *, unload_fn, clock, now, config_path, journal_path, lock_path, status_fn, busy_fn, route_check_fn, journal_cap)
 fn fixture() -> (Home, AutoUnloader) {
-    let home = Home(urandom::mkdtemp("auto-race-"));
+    let home = Home(urandom::mkdtemp("auto-race-").expect("mkdtemp"));
     let mut options = Options::new(&home.0, |_| panic!("unexpected unload"));
     options.config_path = home.0.join("config");
     options.journal_path = home.0.join("journal");

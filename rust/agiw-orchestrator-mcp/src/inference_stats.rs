@@ -190,7 +190,7 @@ pub fn callers(value: &Value) -> Outcome<Value> {
 }
 
 // inference_stats.py: def edges_for(nodes)
-fn key(value: &Value) -> Outcome<Key<'_>> {
+pub(crate) fn key(value: &Value) -> Outcome<Key<'_>> {
     if matches!(value, Float(n) if n.is_nan()) {
         return Ok(Key::Float(f64::NAN.to_bits()));
     }

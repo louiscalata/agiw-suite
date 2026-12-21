@@ -73,6 +73,12 @@ pub fn seal(
         &super::client::encode(purpose, true)?,
     )?;
     let mut encoded = SEAL_PREFIX.to_owned();
+    append_base64(&mut encoded, &raw);
+    Ok(encoded)
+}
+
+// brand/build-icons.py: def main()
+pub(crate) fn append_base64(encoded: &mut String, raw: &[u8]) {
     for chunk in raw.chunks(3) {
         let mut bytes = [0; 4];
         bytes[1..=chunk.len()].copy_from_slice(chunk);
@@ -85,7 +91,6 @@ pub fn seal(
             });
         }
     }
-    Ok(encoded)
 }
 
 // peer_link.py: def _unseal(stored, purpose)

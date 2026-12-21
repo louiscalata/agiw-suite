@@ -118,7 +118,7 @@ pub fn validated_route(
     }
     let mut saved = Value::object(vec![]);
     for field in receipt::ROUTE_FIELDS {
-        saved.set(field, route.get(field).expect("validated field").clone());
+        saved.set(field, route.get(field).ok_or_else(bad)?.clone());
     }
     if let Some(jev) = route.get("jev") {
         let encoded = encode(jev, false).map_err(|_| bad())?;
@@ -137,7 +137,6 @@ pub fn write_receipt(directory: &Path, receipt: &mut Value, now_ns: u128) -> Res
         .mode(0o700)
         .create(directory)
         .map_err(|error| receipt::path_error(error, directory))?;
-    let tmp = directory.join(format!(".receipt-{}", urandom::token_hex(12)));
     let id = receipt.get("job_id").map_or_else(
         || "job".into(),
         |v| match v {
@@ -146,12 +145,20 @@ pub fn write_receipt(directory: &Path, receipt: &mut Value, now_ns: u128) -> Res
         },
     );
     let path = directory.join(format!("{id}-{now_ns}.json"));
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|error| receipt::path_error(error, &tmp))?;
+    let (tmp, mut file) = urandom::temporary(directory, ".receipt-", 238_328, |tmp| {
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(tmp)
+    })
+    .map_err(|error| match error {
+        urandom::TempError::Entropy(e) => receipt::path_error(e, directory),
+        urandom::TempError::Create(path, e) => receipt::path_error(e, &path),
+        urandom::TempError::Exhausted => {
+            receipt::path_error(io::ErrorKind::AlreadyExists.into(), directory)
+        }
+    })?;
     receipt.set(
         "receiptPath",
         Value::String(python_str::fsdecode(path.as_os_str())),
@@ -222,7 +229,7 @@ pub trait Services: Send + Sync {
     fn time_ns(&self) -> u128 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .expect("time")
+            .unwrap_or_default()
             .as_nanos()
     }
     // windows_worker.py: def run_job(self, job)
@@ -254,6 +261,15 @@ pub struct Worker {
     commit: Value,
     services: Arc<dyn Services>,
     busy: AtomicBool,
+}
+
+struct BusySlot<'a>(&'a AtomicBool);
+
+impl Drop for BusySlot<'_> {
+    // windows_worker.py: def run_job(self, job)
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 // windows_worker.py: def _validate_job(self, job)
@@ -371,7 +387,13 @@ impl Worker {
             let Some(payload @ Value::Object(_)) = job.get("payload") else {
                 return Err(refused("PAYLOAD_REFUSED"));
             };
-            patch::validate_spec(payload, self.allow_local_source).map_err(refused)?;
+            patch::validate_spec_detailed(payload, self.allow_local_source).map_err(|error| {
+                if error.code == "REFUSED" {
+                    refused(&error.message)
+                } else {
+                    error
+                }
+            })?;
         }
         Ok(())
     }
@@ -432,6 +454,7 @@ impl Worker {
                 message: "BUSY".into(),
             });
         }
+        let _slot = BusySlot(&self.busy);
         let started = self.services.time();
         let timeout = pilot::model_timeout_s(
             &self.root,
@@ -446,7 +469,7 @@ impl Worker {
         let tokens = chosen("max_tokens", &self.tokens);
         let format = chosen("response_format", &self.format);
         let mode = chosen("request_mode", &self.mode);
-        let program = text(job.get("program")).expect("validated program");
+        let program = text(job.get("program")).ok_or_else(|| refused("PROGRAM_REFUSED"))?;
         let repo = program == patch::PROGRAM;
         let mut kwargs = Value::object(vec![
             ("model_endpoint", Value::string(&self.endpoint)),
@@ -458,7 +481,8 @@ impl Worker {
             kwargs.set("allow_local_source", Value::Bool(self.allow_local_source));
             kwargs.set("max_tokens", tokens.clone());
             self.services.repo_patch(
-                job.get("payload").expect("validated payload"),
+                job.get("payload")
+                    .ok_or_else(|| refused("PAYLOAD_REFUSED"))?,
                 &kwargs,
                 self.analysis.as_ref(),
             )
@@ -473,33 +497,39 @@ impl Worker {
             kwargs.set("route", route.clone());
             self.services.execute(program, &kwargs)
         };
+        let mut post_error = None;
         let jev_post = self
             .analysis
             .as_ref()
             .filter(|_| !repo)
             .map(|analysis| match &reply {
                 Ok(result) => {
-                    let input = pilot::preview_post_text(&self.root, program, result);
+                    let input = match pilot::try_preview_post_text(&self.root, program, result) {
+                        Ok(input) => input,
+                        Err(error) => {
+                            post_error = Some(JobFailure::from(error));
+                            return patch::pending_analysis(true, "post");
+                        }
+                    };
                     let mut run =
                         |request: fleet_jev_task::Invocation<'_>| self.services.jev(request);
                     let mut analyzers = analysis.analyzers(&mut run);
-                    let mut analyze = |s: &PyStr| Ok(analyzers.post(s));
+                    let mut analyze = |s: &PyStr| analyzers.post(s);
                     let record = patch::analyze(Some(&mut analyze), &input, "post", "verdict");
                     pilot::apply_preview_post_verdict(&record, result)
                 }
-                Err(_) => Value::object(vec![
-                    ("status", Value::string("not_run")),
-                    ("reason", Value::string("job blocked before post-analysis")),
-                ]),
+                Err(_) => patch::pending_analysis(true, "post"),
             });
-        let (result, failure) = match reply {
-            Ok(result) => (result, Value::Null),
-            Err(e) => (
-                Value::Null,
-                clean(Some(&format!("{}: {}", e.class, e.message))),
-            ),
+        let (result, error) = match reply {
+            Ok(result) => (result, post_error),
+            Err(e) => (Value::Null, Some(e)),
         };
-        let report = result.get("report").unwrap_or(&Value::Null);
+        let null = Value::Null;
+        let report = result
+            .get("report")
+            .filter(|_| error.is_none())
+            .unwrap_or(&null);
+        let failure = clean(error.map(|e| format!("{}: {}", e.class, e.message)));
         let stored = report.get("reportStored") == Some(&Value::Bool(true));
         let outcome = text(report.get("outcome"))
             .filter(|s| {
@@ -560,19 +590,24 @@ impl Worker {
             }
         }
         write_receipt(&self.receipt_dir, &mut receipt, self.services.time_ns())?;
-        self.busy.store(false, Ordering::Release);
         Ok(receipt)
     }
 }
 
 // windows_worker.py: def load_token(path)
-pub fn load_token_bytes(regular: bool, posix_mode: Option<u32>, raw: &[u8]) -> Result<&[u8]> {
+pub(crate) fn validate_token_file(regular: bool, posix_mode: Option<u32>) -> Result<()> {
     if !regular {
         return Err(refused("TOKEN_FILE_UNSAFE"));
     }
     if posix_mode.is_some_and(|mode| mode & 0o7777 != 0o600) {
         return Err(refused("TOKEN_MODE_UNSAFE"));
     }
+    Ok(())
+}
+
+// windows_worker.py: def load_token(path)
+pub fn load_token_bytes(regular: bool, posix_mode: Option<u32>, raw: &[u8]) -> Result<&[u8]> {
+    validate_token_file(regular, posix_mode)?;
     if raw.len() > fleet::TOKEN_LIMIT {
         return Err(refused("TOKEN_TOO_LARGE"));
     }
@@ -628,7 +663,11 @@ impl Response {
         } else {
             http::reason(self.code)
         };
-        let date = civil_time::now().imf_fixdate();
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_secs();
+        let date = civil_time::from_unix_seconds(seconds as i64).imf_fixdate();
         let connection = if self.close {
             "Connection: close\r\n"
         } else {
@@ -702,10 +741,11 @@ impl Handler {
         let Ok(job) = receipt::parse_receipt(&raw) else {
             return Ok(error(400, "BODY_INVALID"));
         };
-        if let Err(e) = self.worker.validate_job(&job) {
-            return Ok(error(400, &e.message));
-        }
-        Ok(match self.worker.run_job(&job) {
+        let result = self
+            .worker
+            .validate_job(&job)
+            .and_then(|_| self.worker.run_job(&job));
+        Ok(match result {
             Ok(payload) => Response {
                 code: 200,
                 payload,
@@ -768,7 +808,9 @@ impl Handler {
             }) {
                 return request_error(&mut output, 400);
             }
-            let major = major.parse::<u64>().expect("digits");
+            let (Ok(major), Ok(minor)) = (major.parse::<u64>(), minor.parse::<u64>()) else {
+                return request_error(&mut output, 400);
+            };
             if major >= 2 {
                 return request_error(&mut output, 505);
             }
@@ -799,7 +841,7 @@ impl Handler {
                     .find(|(k, _)| k.eq_ignore_ascii_case(name))
                     .map(|(_, value)| value.as_str())
             };
-            let keep = major == 1 && minor.parse::<u64>().expect("digits") >= 1;
+            let keep = major == 1 && minor >= 1;
             if keep && get("Expect").is_some_and(|s| s.eq_ignore_ascii_case("100-continue")) {
                 output.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
                 output.flush()?;
@@ -857,29 +899,35 @@ pub trait Serve {
 
 pub struct Server {
     listener: TcpListener,
+    port: u16,
     handler: Arc<Handler>,
 }
 
 impl Server {
     // windows_worker.py: def create_server(worker, token, bind="127.0.0.1", port=0, allow_lan=False)
     pub fn listen(bind: &PyStr, port: u16, handler: Handler) -> Result<Self> {
-        let ip = if bind == "localhost" {
-            std::net::Ipv4Addr::LOCALHOST.into()
-        } else {
-            bind.as_str()
-                .ok_or_else(|| refused("BIND_REFUSED"))?
-                .parse::<std::net::IpAddr>()
-                .map_err(|_| refused("BIND_REFUSED"))?
-        };
-        let listener = TcpListener::bind((ip, port)).map_err(|error| {
-            let e = crate::mem_guard_common::os_error(&error, None, None);
+        let host = bind.as_str().ok_or_else(|| refused("BIND_REFUSED"))?;
+        if host.starts_with("127.") && !host.bytes().all(|b| b == b'.' || b.is_ascii_digit()) {
+            return Err(refused("BIND_REFUSED"));
+        }
+        let socket_error = |e| crate::tool_programs::io_error(e, None);
+        let listener = http::bind(host, port).map_err(|error| {
+            if error.raw_os_error().is_some() {
+                return socket_error(error);
+            }
+            let message = crate::orchestrator_http::startup_error(error);
             FleetError {
-                code: e.code(),
-                message: e.text(),
+                code: "GAIERROR",
+                message: message
+                    .strip_prefix("socket.gaierror: ")
+                    .unwrap_or(&message)
+                    .to_owned(),
             }
         })?;
+        let port = listener.local_addr().map_err(socket_error)?.port();
         Ok(Self {
             listener,
+            port,
             handler: Arc::new(handler),
         })
     }
@@ -893,11 +941,18 @@ impl Server {
 impl Serve for Server {
     // windows_worker.py: def main(argv=None)
     fn port(&self) -> u16 {
-        self.listener.local_addr().expect("bound server").port()
+        self.port
     }
     // CPython 3.13, Lib/socketserver.py: def serve_forever(self, poll_interval=0.5)
     fn serve_forever(self) {
-        for stream in self.listener.incoming().flatten() {
+        for stream in self.listener.incoming() {
+            let stream = match stream {
+                Ok(stream) => stream,
+                Err(error) => {
+                    http::accept_backoff(&error);
+                    continue;
+                }
+            };
             let handler = Arc::clone(&self.handler);
             let _ = std::thread::Builder::new()
                 .stack_size(http::THREAD_STACK)
@@ -982,19 +1037,25 @@ pub fn main<T: Serve>(
             stdout,
             stderr,
         } => {
-            ctx.stdout.write_all(stdout.as_bytes()).expect("stdout");
-            ctx.stderr.write_all(stderr.as_bytes()).expect("stderr");
+            if ctx.stdout.write_all(stdout.as_bytes()).is_err()
+                || ctx.stderr.write_all(stderr.as_bytes()).is_err()
+            {
+                return 1;
+            }
             return code;
         }
         Parsed::Namespace(args) => args,
     };
-    let required = |field: &str| args[field].as_str().expect("required");
-    let allow_lan = args["allow_lan"].as_bool();
-    let bind = Value::string(required("bind"));
-    let id = Value::string(required("worker_id"));
+    let required = |field: &str| match args.get(field) {
+        Some(argparse::Value::Str(s)) => s.as_str().ok_or_else(|| refused("invalid argument")),
+        _ => Err(refused("missing argument")),
+    };
+    let allow_lan = matches!(args.get("allow_lan"), Some(argparse::Value::Bool(true)));
     let start = || {
+        let bind = Value::string(required("bind")?);
+        let id = Value::string(required("worker_id")?);
         validate_bind(&bind, allow_lan)?;
-        let token = load(required("token_file"))?;
+        let token = load(required("token_file")?)?;
         let mut options = Value::object(vec![]);
         for key in [
             "model_timeout_s",
@@ -1005,17 +1066,19 @@ pub fn main<T: Serve>(
             "report_store",
             "jev_task",
         ] {
-            let value = match &args[key] {
+            let value = match args.get(key).ok_or_else(|| refused("missing argument"))? {
                 argparse::Value::None if key == "jev_task" => field(ctx.env, "AGIW_JEV_TASK"),
                 argparse::Value::None => Value::Null,
                 argparse::Value::Bool(v) => Value::Bool(*v),
                 argparse::Value::Int(n) => Value::Integer(n.lexeme()),
                 argparse::Value::Str(s) => Value::string(s),
-                _ => panic!("unexpected argument type"),
+                _ => return Err(refused("invalid argument")),
             };
             options.set(key, value);
         }
-        let directory = args["receipt_dir"].as_pystr().expect("required");
+        let Some(argparse::Value::Str(directory)) = args.get("receipt_dir") else {
+            return Err(refused("missing argument"));
+        };
         let receipt_dir = match directory.as_str() {
             Some(path) => posix_path::pure(path).into(),
             None => python_str::fsencode_with_message(directory)
@@ -1023,8 +1086,8 @@ pub fn main<T: Serve>(
         };
         let worker = Worker::new(
             &id,
-            required("model"),
-            required("model_endpoint"),
+            required("model")?,
+            required("model_endpoint")?,
             WorkerPaths {
                 root: ctx.root,
                 receipt_dir: Path::new(&receipt_dir),
@@ -1033,21 +1096,40 @@ pub fn main<T: Serve>(
             ctx.env,
             ctx.services,
         )?;
-        let port = args["port"]
-            .as_int()
-            .lexeme()
-            .parse::<u16>()
-            .expect("port in range");
-        create_server(worker, token, &bind, port, allow_lan, listen)
+        let Some(argparse::Value::Int(port)) = args.get("port") else {
+            return Err(refused("invalid argument"));
+        };
+        let port = port.lexeme().parse::<u16>().map_err(|_| FleetError {
+            code: "OVERFLOWERROR",
+            message: "bind(): port must be 0-65535.".into(),
+        })?;
+        let server = create_server(worker, token, &bind, port, allow_lan, listen)?;
+        Ok((server, id, bind))
     };
-    let server = match start() {
+    let (server, id, bind) = match start() {
         Ok(server) => server,
+        Err(error)
+            if matches!(
+                error.code,
+                "OVERFLOWERROR" | "CALLEDPROCESSERROR" | "TIMEOUTEXPIRED"
+            ) || error.message == "LOOPBACK_ENDPOINT_REQUIRED" =>
+        {
+            let class = if error.code == fleet::REFUSED {
+                "RefusedError"
+            } else {
+                crate::cli::class(error.code)
+            };
+            let _ = writeln!(ctx.stderr, "{class}: {}", error.message);
+            return 1;
+        }
         Err(error) => {
             let blocked = Value::object(vec![
                 ("outcome", Value::string("BLOCKED")),
                 ("reason", Value::string(error.message)),
             ]);
-            writeln!(ctx.stdout, "{}", json::dumps(&blocked, DUMPS)).expect("stdout");
+            if writeln!(ctx.stdout, "{}", json::dumps(&blocked, DUMPS)).is_err() {
+                return 1;
+            }
             return 2;
         }
     };
@@ -1056,8 +1138,12 @@ pub fn main<T: Serve>(
         ("bind", bind),
         ("port", Value::integer(server.port().into())),
     ]);
-    writeln!(ctx.stdout, "{}", json::dumps(&ready, DUMPS)).expect("stdout");
-    ctx.stdout.flush().expect("stdout");
+    if writeln!(ctx.stdout, "{}", json::dumps(&ready, DUMPS))
+        .and_then(|()| ctx.stdout.flush())
+        .is_err()
+    {
+        return 1;
+    }
     server.serve_forever();
     0
 }

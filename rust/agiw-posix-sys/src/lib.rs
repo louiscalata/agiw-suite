@@ -3,9 +3,12 @@ compile_error!("agiw-posix-sys targets Unix (macOS) hosts");
 
 use std::os::unix::process::CommandExt;
 
-mod at;
+pub mod at;
 pub mod entropy;
+pub mod gap_getpass;
+pub mod gap_owner_names;
 pub mod gap_signals;
+pub mod gap_tcp_probe;
 #[cfg(target_os = "macos")]
 pub mod libproc;
 pub mod listdir;
@@ -16,6 +19,7 @@ pub mod peer_feed;
 pub mod peer_socket;
 pub mod server;
 pub mod subprocess;
+pub mod tempfile;
 pub use passwd::passwd_home;
 
 pub const SIGINT: i32 = 2;
@@ -342,12 +346,17 @@ pub fn terminal_columns(output: &impl std::os::fd::AsFd) -> Option<u16> {
 // telemetry.py: def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any
 pub fn pipe_ready(pipe: &impl std::os::fd::AsFd) -> std::io::Result<bool> {
     use std::os::fd::AsRawFd;
+    poll_readable(pipe.as_fd().as_raw_fd(), 0)
+}
+
+// CPython 3.13, Lib/getpass.py: def _raw_input(prompt="", stream=None, input=None)
+fn poll_readable(fd: i32, timeout_ms: i32) -> std::io::Result<bool> {
     let mut fd = PollFd {
-        fd: pipe.as_fd().as_raw_fd(),
+        fd,
         events: POLLIN,
         revents: 0,
     };
-    let ready = unsafe { ffi::poll(&mut fd, 1, 0) };
+    let ready = unsafe { ffi::poll(&mut fd, 1, timeout_ms) };
     if ready < 0 {
         Err(std::io::Error::last_os_error())
     } else {
@@ -664,13 +673,24 @@ pub fn exit_zero_on_sigint() {
     assert_ne!(previous, usize::MAX, "signal(SIGINT) returned SIG_ERR");
 }
 
-// mem_guard.py: def _cmd_watch(ctx, interval, ticks)
-fn sigint_action(action: Option<&SigAction>) -> SigAction {
+const SIG_IGN: usize = 1;
+static SIGINT_SCOPE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+// CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
+fn try_sigint_action(action: Option<&SigAction>) -> std::io::Result<SigAction> {
     let mut old = SigAction::default();
     let action = action.map_or(std::ptr::null(), std::ptr::from_ref);
     let status = unsafe { ffi::sigaction(SIGINT, action, &mut old) };
-    assert_eq!(status, 0, "sigaction: {}", std::io::Error::last_os_error());
-    old
+    if status == 0 {
+        Ok(old)
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+// mem_guard.py: def _cmd_watch(ctx, interval, ticks)
+fn sigint_action(action: Option<&SigAction>) -> SigAction {
+    try_sigint_action(action).expect("sigaction")
 }
 
 static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -682,7 +702,6 @@ extern "C" fn record_interrupt(_sig: i32) {
 
 // mem_guard.py: def _cmd_watch(ctx, interval, ticks)
 pub fn record_sigint() {
-    const SIG_IGN: usize = 1;
     if sigint_action(None).handler != SIG_IGN {
         sigint_action(Some(&SigAction {
             handler: record_interrupt as *const () as usize,
@@ -771,6 +790,7 @@ mod tests {
     #[test]
     // mem_guard.py: def _cmd_watch(ctx, interval, ticks)
     fn sigint_does_not_restart_blocking_calls() {
+        let _scope = SIGINT_SCOPE.lock().expect("SIGINT scope");
         #[cfg(target_os = "macos")]
         const SA_RESTART: i32 = 2;
         #[cfg(target_os = "linux")]

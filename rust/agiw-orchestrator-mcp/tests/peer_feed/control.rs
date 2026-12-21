@@ -110,6 +110,9 @@ fn challenge_before_disclosure() {
         "nonce",
         "proof",
         "nonascii",
+        r#"{"ns":"22222222222222222222222222222222","proof":"\ud800"}"#,
+        r#"{"ns":"22222222222222222222222222222222","proof":["é"]}"#,
+        r#"{"ns":"bad","proof":"\ud800"}"#,
         "refuse",
         "",
         "null",
@@ -296,6 +299,36 @@ fn socket_read_errors() {
         ));
     }
     compare(home.path(), tests)
+}
+
+#[test]
+// CPython 3.13, Lib/http/client.py: def _read_chunked(self, amt=None)
+fn negative_chunk_sizes() {
+    let home = temp();
+    let mut tests = Vec::new();
+    for size in [
+        "-2",
+        "-1",
+        "-0",
+        "-x",
+        "-8000000000000001",
+        "2\r\nok\r\n-2;ext",
+    ] {
+        let wire = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\nhi\r\n0\r\n\r\n"
+        );
+        let result = control_response(wire.as_bytes(), 1024).map(|(status, bytes)| {
+            Array(vec![
+                Value::integer(status.into()),
+                s(String::from_utf8(bytes).unwrap()),
+            ])
+        });
+        tests.push((
+            Array(vec![s("response"), s(wire), Value::integer(1024)]),
+            result,
+        ));
+    }
+    compare(home.path(), tests);
 }
 
 #[test]

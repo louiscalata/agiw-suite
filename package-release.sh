@@ -209,6 +209,7 @@ xcrun swiftc -O -warnings-as-errors -target "$arch-apple-macosx13.0" \
 xcrun swiftc -O -warnings-as-errors -target "$arch-apple-macosx13.0" -framework Cocoa -framework Security \
     "$input_dir/JevKeychain.swift" -o "$stage_app/Contents/MacOS/JevKeychain"
 cp "$input_dir/Info.plist" "$stage_app/Contents/Info.plist"
+plutil -insert AGIWMonitorServer -string "$monitor_server" "$stage_app/Contents/Info.plist"
 for resource in "${resources[@]}"; do
     mkdir -p "$stage_app/Contents/Resources/$(dirname "$resource")"
     cp "$input_dir/$resource" "$stage_app/Contents/Resources/$resource"
@@ -306,8 +307,9 @@ if [[ "$(lipo -archs "$mounted_app/Contents/MacOS/InferenceMonitor")" != "$arch"
     echo "Mounted app architecture does not match the release label." >&2
     exit 1
 fi
-if ! cmp -s "$input_dir/Info.plist" "$mounted_app/Contents/Info.plist"; then
-    echo "Mounted app version metadata differs from the frozen input." >&2
+if ! cmp -s "$stage_app/Contents/Info.plist" "$mounted_app/Contents/Info.plist" ||
+   [[ "$(plutil -extract AGIWMonitorServer raw -expect string "$mounted_app/Contents/Info.plist")" != "$monitor_server" ]]; then
+    echo "Mounted app metadata differs from the staged app or selected server." >&2
     exit 1
 fi
 if [[ "$monitor_server" == rust ]]; then

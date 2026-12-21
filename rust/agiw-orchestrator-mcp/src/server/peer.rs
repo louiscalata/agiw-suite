@@ -9,6 +9,18 @@ pub type Link = Box<dyn FnOnce() -> Outcome<()> + Send>;
 pub type Publisher = Arc<dyn Presence>;
 
 pub trait Presence: Send + Sync {
+    // peer_feed.py: def sources(self)
+    fn sources(&self) -> crate::inference_collect::Outcome<Vec<Value>> {
+        Err(crate::inference_collect::ProbeError::new(
+            "publisher sources unavailable",
+        ))
+    }
+    // peer_feed.py: def offer(self, read_snapshot)
+    fn offer(&self, _store: &SnapshotStore) -> crate::inference_collect::Outcome<()> {
+        Err(crate::inference_collect::ProbeError::new(
+            "publisher unavailable",
+        ))
+    }
     // server.py: def start_peer_link(store, report=None)
     fn link_failed(&self, error: &ControlError) -> Outcome<()>;
     // server.py: def main()
@@ -75,7 +87,7 @@ impl LockedPeerLink {
     pub fn stop(self) -> Outcome<()> {
         let LockedPeerLink { link, mut lock } = self;
         let stopped = link();
-        lock.release().expect("unlock state");
+        lock.release().map_err(lock_failure)?;
         stopped
     }
 }
@@ -118,11 +130,13 @@ fn open_peer_link(feed: &Arc<impl PeerFeed>, store: Arc<SnapshotStore>) -> Outco
     match feed.start(
         "mac",
         name,
-        Box::new(move || provider.mac_presence(store.latest(), &lower)),
+        Box::new(move || {
+            provider.mac_presence(store.latest().map_err(store::control_error)?, &lower)
+        }),
     ) {
         Ok(link) => Ok(LockedPeerLink { link, lock }),
         Err(error) => {
-            lock.release().expect("unlock state");
+            lock.release().map_err(lock_failure)?;
             Err(error)
         }
     }

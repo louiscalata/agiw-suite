@@ -300,7 +300,14 @@ class Worker:
         job_id, route = self._validate_job(job)
         if not self._lock.acquire(False):
             raise Busy("BUSY")
-        self.busy = True
+        try:
+            self.busy = True
+            return self._run_job_locked(job, job_id, route)
+        finally:
+            self.busy = False
+            self._lock.release()
+
+    def _run_job_locked(self, job, job_id, route):
         started = time.time()
         outcome = "BLOCKED"
         timeout_s = pilot.model_timeout_s(self.worker_id, job.get("model_timeout_s", self.model_timeout_s))
@@ -403,8 +410,6 @@ class Worker:
                         if patch.get("maxTokens") is not None:
                             receipt["maxTokens"] = patch["maxTokens"]
             write_receipt(self.receipt_dir, receipt)
-            self.busy = False
-            self._lock.release()
         return receipt
 
 
