@@ -271,18 +271,13 @@ pub fn openat_read(
     name: &std::ffi::OsStr,
     directory: bool,
 ) -> std::io::Result<std::fs::File> {
-    use std::os::fd::FromRawFd;
     use std::os::unix::ffi::OsStrExt;
     if name.as_bytes().contains(&b'/') || name == ".." {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     let name = std::ffi::CString::new(name.as_bytes())
         .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-    let fd = read_descriptor_at(parent, &name, directory);
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+    peer_feed::opened_file(|| read_descriptor_at(parent, &name, directory))
 }
 
 // POSIX.1-2017, unistd.h: uid_t getuid(void)

@@ -46,6 +46,7 @@ fn headers(input: &mut impl BufRead) -> FeedResult<Vec<u8>> {
         }
         raw.extend_from_slice(&next);
     }
+    line(input, "header line")?;
     Err(FeedError::new(
         "HTTPException",
         format!("got more than {MAX_HEADERS} headers"),

@@ -71,7 +71,14 @@ extern "C" fn record_sigint(_sig: i32) {
     SIGINT_RECEIVED.store(true, Ordering::Relaxed);
 }
 
-struct RestoreSigint(crate::SigAction);
+pub struct RestoreSigint(crate::SigAction);
+
+impl RestoreSigint {
+    // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
+    pub fn received(&self) -> bool {
+        SIGINT_RECEIVED.load(Ordering::Relaxed)
+    }
+}
 
 impl Drop for RestoreSigint {
     // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
@@ -81,7 +88,7 @@ impl Drop for RestoreSigint {
 }
 
 // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
-fn capture_sigint() -> io::Result<Option<RestoreSigint>> {
+pub fn capture_sigint() -> io::Result<Option<RestoreSigint>> {
     SIGINT_RECEIVED.store(false, Ordering::Relaxed);
     if crate::try_sigint_action(None)?.handler == crate::SIG_IGN {
         return Ok(None);

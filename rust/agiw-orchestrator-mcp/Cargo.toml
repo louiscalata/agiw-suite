@@ -114,6 +114,10 @@ path = "src/build_icons_main.rs"
 name = "vendor-sync"
 path = "src/vendor_sync_main.rs"
 
+[[test]]
+name = "peer_open_eintr"
+harness = false
+
 [dependencies]
 agiw-posix-sys = { path = "../agiw-posix-sys" }
 

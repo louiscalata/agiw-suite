@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 // pair_status.py: def _open_directory(path, *, dir_fd=None)
 pub fn open_directory_at(parent: &File, path: &CStr) -> io::Result<File> {
     let flags = crate::O_DIRECTORY | crate::O_NOFOLLOW | crate::O_CLOEXEC;
-    opened_file(unsafe { crate::ffi::openat(parent.as_raw_fd(), path.as_ptr(), flags) })
+    opened_file(|| unsafe { crate::ffi::openat(parent.as_raw_fd(), path.as_ptr(), flags) })
 }
 
 // pair_status.py: def _open_directory(path, *, dir_fd=None)

@@ -103,7 +103,7 @@ fn addresses() -> io::Result<Vec<Ipv4Addr>> {
 pub fn live_services(root: &Path, home: &Path) -> io::Result<Arc<LiveServices>> {
     let roots = TelemetryRoots {
         home: home.to_owned(),
-        current_dir: std::env::current_dir()?,
+        current_dir: PathBuf::new(),
         default_search_path: agiw_posix_sys::default_search_path()
             .unwrap_or_else(|| "/bin:/usr/bin".into()),
         router_root: home.join(".local/state/codemode-router"),

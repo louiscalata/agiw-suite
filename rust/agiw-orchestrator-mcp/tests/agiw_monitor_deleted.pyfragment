@@ -1,0 +1,37 @@
+import contextlib
+import io
+import os
+from pathlib import Path
+import signal
+import sys
+from unittest.mock import Mock, patch
+
+signal.alarm(25)
+sys.path.insert(0, sys.argv[1])
+import server
+import telemetry
+
+cwd = Path(sys.argv[2]) / "python-cwd"
+cwd.mkdir()
+os.chdir(cwd)
+cwd.rmdir()
+try:
+    telemetry._real_root(Path("."))
+except FileNotFoundError:
+    pass
+else:
+    raise AssertionError("expected a missing directory")
+sys.stdin.readline()
+srv = Mock(server_address=("127.0.0.1", 0), online_code_repair=None, model_control=None)
+with patch.object(sys, "argv", ["server.py", "--port", "0"]), \
+        patch.object(os, "getcwd", side_effect=FileNotFoundError) as getcwd, \
+        patch.multiple(server, MonitorServer=Mock(return_value=srv), memory_guard=Mock(return_value=None),
+                       peer_options=Mock(return_value=({"lanLink": False}, None)),
+                       write_endpoint=Mock(), stop_windows_worker_probe=Mock()), \
+        patch.object(server.threading, "Thread"), patch.object(server.signal, "signal"), \
+        contextlib.redirect_stdout(io.StringIO()):
+    server.main()
+    srv.serve_forever.assert_called_once()
+    getcwd.assert_not_called()
+print('""', flush=True)
+

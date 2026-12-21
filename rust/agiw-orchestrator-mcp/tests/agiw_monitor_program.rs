@@ -1,4 +1,6 @@
 mod checkout_bin;
+#[path = "agiw_monitor_program/deleted.rs"]
+mod deleted;
 pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::agiw_monitor::{finish, Program, Stop};
@@ -520,7 +522,12 @@ fn lifecycle(home: &Path, gone: bool, signals: bool) -> Value {
             drop(done.send((code, stderr.bytes)));
         })
         .unwrap();
-    let port = bound.recv_timeout(WAIT).unwrap();
+    let port = bound.recv_timeout(WAIT).unwrap_or_else(|error| {
+        let status = result
+            .try_recv()
+            .map(|(code, bytes)| (code, String::from_utf8_lossy(&bytes).into_owned()));
+        panic!("monitor startup {error}: {status:?}")
+    });
     let response = http_client::get(
         "127.0.0.1",
         &format!("127.0.0.1:{port}"),
