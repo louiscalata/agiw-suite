@@ -4,8 +4,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static CLOSED: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
 static RECORDED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(target_os = "macos")]
+#[unsafe(link_section = "__DATA,__mod_init_func")]
+pub static STATUS_STDIO_INIT: extern "C" fn() = record;
+
+#[cfg(not(target_os = "macos"))]
 #[cfg_attr(target_os = "linux", used)]
-#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
 #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
 static STATUS_STDIO_INIT: extern "C" fn() = record;
 
@@ -22,6 +26,7 @@ extern "C" fn record() {
 
 // agiw_status.py: def main(argv=None)
 pub fn was_closed(fd: BorrowedFd<'_>) -> std::io::Result<bool> {
+    #[cfg(not(target_os = "macos"))]
     std::hint::black_box(&STATUS_STDIO_INIT);
     if !RECORDED.load(Ordering::Acquire) {
         return Err(std::io::Error::other(

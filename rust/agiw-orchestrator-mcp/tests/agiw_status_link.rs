@@ -1,3 +1,9 @@
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "agiw_status_link/packaged.rs"]
+mod packaged;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod suite_oracle;
+
 // agiw_status.py: def main(argv=None)
 fn word(bytes: &[u8], offset: usize) -> usize {
     u32::from_ne_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize
@@ -29,6 +35,7 @@ fn check(image: &[u8], expected: bool, path: &str) {
     let mut offset = 32;
     let mut table = None;
     let mut initializers = None;
+    let mut offsets = None;
     for _ in 0..word(image, 16) {
         let command = &image[offset..];
         match word(command, 0) {
@@ -41,6 +48,14 @@ fn check(image: &[u8], expected: bool, path: &str) {
                         let size = address(section, 40);
                         let file = word(section, 48);
                         initializers = Some((start, &image[file..file + size]));
+                    } else if section.starts_with(b"__init_offsets\0") {
+                        assert!(command[8..].starts_with(b"__TEXT\0"), "{path}");
+                        assert_eq!(word(section, 64) & 0xff, 0x16, "{path}");
+                        let file = word(section, 48);
+                        let size = address(section, 40);
+                        let (rows, tail) = image[file..file + size].as_chunks::<4>();
+                        assert!(tail.is_empty(), "{path}");
+                        offsets = Some((address(command, 24), rows));
                     }
                 }
             }
@@ -64,8 +79,16 @@ fn check(image: &[u8], expected: bool, path: &str) {
             record = Some(address(entry, 8));
         }
     }
-    assert_eq!(slot.is_some(), expected, "initializer in {path}");
     assert_eq!(record.is_some(), expected, "record in {path}");
+    if let Some((base, rows)) = offsets {
+        assert!(slot.is_none() && initializers.is_none(), "{path}");
+        if let Some(record) = record {
+            let matches = rows.iter().filter(|row| base + word(*row, 0) == record);
+            assert_eq!(matches.count(), 1, "initializer in {path}");
+        }
+        return;
+    }
+    assert_eq!(slot.is_some(), expected, "initializer in {path}");
     if let Some(slot) = slot {
         let (start, bytes) = initializers.expect("__mod_init_func");
         let offset = slot.checked_sub(start).expect("initializer address");
