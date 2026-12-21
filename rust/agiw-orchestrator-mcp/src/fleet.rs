@@ -276,9 +276,17 @@ pub fn job_timeout(
     name: &str,
     value: Option<&Value>,
 ) -> Result<(), &'static str> {
+    check_timeout(value, || lane_defaults(root.as_ref(), name))
+}
+
+// agiw/fleet_router_client.py: def job_timeout(name, value=None)
+fn check_timeout(
+    value: Option<&Value>,
+    defaults: impl FnOnce() -> Result<Value, &'static str>,
+) -> Result<(), &'static str> {
     let chosen = match value {
         None | Some(Value::Null) => {
-            let lane = lane_defaults(root.as_ref(), name)?;
+            let lane = defaults()?;
             if let Some(configured) = lane.get("job_timeout_s") {
                 configured.clone()
             } else if let Some(model) = lane.get("model_timeout_s") {
@@ -311,11 +319,18 @@ pub fn lane_choice(
     key: &str,
     allowed: &[&str],
 ) -> Result<(), &'static str> {
+    check_choice(value, key, allowed, || lane_defaults(root.as_ref(), name))
+}
+
+// agiw/fleet_local_pilot.py: def response_format(worker_id, value=None) and def request_mode(worker_id, value=None)
+fn check_choice(
+    value: Option<&Value>,
+    key: &str,
+    allowed: &[&str],
+    defaults: impl FnOnce() -> Result<Value, &'static str>,
+) -> Result<(), &'static str> {
     let chosen = match value {
-        None | Some(Value::Null) => lane_defaults(root.as_ref(), name)?
-            .get(key)
-            .cloned()
-            .unwrap_or(Value::Null),
+        None | Some(Value::Null) => defaults()?.get(key).cloned().unwrap_or(Value::Null),
         Some(value) => value.clone(),
     };
     match &chosen {
@@ -329,6 +344,14 @@ pub fn lane_choice(
 pub fn load_workers(
     root: impl AsRef<Path>,
     path: impl AsRef<Path>,
+) -> Result<Vec<Worker>, &'static str> {
+    load_workers_with(path, |name| lane_defaults(root.as_ref(), name))
+}
+
+// agiw/fleet_router_client.py: def load_workers(path)
+pub(crate) fn load_workers_with(
+    path: impl AsRef<Path>,
+    defaults: impl Fn(&str) -> Result<Value, &'static str>,
 ) -> Result<Vec<Worker>, &'static str> {
     let raw = std::fs::read(path).map_err(|error| os_error_code(&error))?;
     let config = match json_bytes::loads(&raw, LOADS_UNIQUE_FINITE) {
@@ -359,20 +382,19 @@ pub fn load_workers(
             row.get("url"),
             row.get("allow_lan") == Some(&Value::Bool(true)),
         )?;
-        job_timeout(&root, name, row.get("job_timeout_s"))?;
-        lane_choice(
-            &root,
-            name,
+        let lane = || defaults(name);
+        check_timeout(row.get("job_timeout_s"), lane)?;
+        check_choice(
             row.get("response_format"),
             "response_format",
             &RESPONSE_FORMATS,
+            lane,
         )?;
-        lane_choice(
-            &root,
-            name,
+        check_choice(
             row.get("request_mode"),
             "request_mode",
             &REQUEST_MODES,
+            lane,
         )?;
         workers.push(Worker {
             name: name.to_owned(),
@@ -448,6 +470,21 @@ mod tests {
         Result<Vec<u8>, &'static str>,
         Option<(Vec<String>, Duration)>,
     );
+
+    #[test]
+    // agiw/fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
+    fn bundled_defaults_match_every_checkout_lane() -> Result<(), &'static str> {
+        for name in super::WORKERS {
+            let bundled =
+                crate::fleet_local_pilot::bundled_lane_defaults(name).map_err(|e| e.code)?;
+            assert_eq!(
+                bundled,
+                super::lane_defaults(crate::checkout::fixture::root(), name)?,
+                "{name}"
+            );
+        }
+        Ok(())
+    }
 
     // agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
     fn run_case(service: &str, output: Output<Vec<u8>>) -> KeychainRun {

@@ -4,11 +4,12 @@ mod fuzz_support;
 mod oracle_batch;
 mod python_version;
 
-use agiw_orchestrator_mcp::fleet::worker_url;
+use agiw_orchestrator_mcp::fleet::{self, worker_url};
 use agiw_orchestrator_mcp::json::{self, Parsed, Value, LOADS};
 use agiw_orchestrator_mcp::machine_links::RESERVED_PORTS;
 use fixture_dir::FixtureDir;
 use fuzz_support::{soup, XorShift64Star};
+use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
@@ -646,6 +647,124 @@ fn worker_defaults_without_socket_match_python() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get("worker"), Some(&Value::string(NAMES[1])));
     assert_eq!(machines(rust, &scratch("rust").0, &configs), expected);
+}
+
+// agiw/orchestrator_mcp.py: def _machines(self)
+fn copied_server(root: &Path) -> std::io::Result<PathBuf> {
+    let bin = root.join("Contents/MacOS");
+    fs::create_dir_all(&bin)?;
+    let executable = bin.join("agiw-orchestrator");
+    fs::copy(env!("CARGO_BIN_EXE_agiw-orchestrator"), &executable)?;
+    Ok(executable)
+}
+
+// agiw/fleet_router_client.py: def load_workers(path)
+fn isolated_machines(executable: &Path, name: &str, mut settings: Value) -> std::io::Result<Value> {
+    let cwd = scratch("cwd");
+    let invalid_utf8 = cwd.0.join("invalid-utf8");
+    fs::write(&invalid_utf8, [0xff; fleet::TOKEN_MINIMUM])?;
+    fs::set_permissions(&invalid_utf8, fs::Permissions::from_mode(0o600))?;
+    settings.set("token_file", Value::string("invalid-utf8"));
+    settings.set("url", Value::string("http://127.0.0.1:49152"));
+    let config = Value::object(vec![("workers", Value::object(vec![(name, settings)]))]);
+    fs::write(
+        cwd.0.join("fleet.json"),
+        json::dumps(&config, json::DUMPS_COMPACT),
+    )?;
+    let mut server = Command::new(executable);
+    server.current_dir(&cwd.0);
+    Ok(machines(server, &scratch("home").0, &["fleet.json".into()]))
+}
+
+// agiw/orchestrator_mcp.py: def _machines(self)
+fn config_error(code: &str) -> Value {
+    Value::Array(vec![Value::object(vec![
+        ("config", Value::string("fleet.json")),
+        ("error", Value::string(code)),
+    ])])
+}
+
+#[test]
+// agiw-orchestrator-mcp f2f1a65, src/fleet.rs: pub fn lane_defaults(name: &str)
+fn detached_server_matches_compiled_lanes() -> std::io::Result<()> {
+    let root = scratch("detached");
+    let executable = copied_server(&root.0)?;
+    let config =
+        json::loads_with_message(include_str!("../../../preview-pilot/fleet-workers.json"))
+            .map_err(std::io::Error::other)?;
+    let lanes = config
+        .get("lanes")
+        .ok_or_else(|| std::io::Error::other("missing lanes"))?;
+    for name in fleet::WORKERS {
+        let empty = Value::Object(Vec::new());
+        let settings = lanes.get(name).unwrap_or(&empty);
+        let expected = isolated_machines(&executable, name, settings.clone())?;
+        assert_eq!(
+            expected,
+            Value::Array(vec![Value::object(vec![
+                ("worker", Value::string(name)),
+                ("reachable", Value::Bool(false)),
+                ("model_ready", Value::Bool(false)),
+                ("busy", Value::Bool(false)),
+            ])])
+        );
+        assert_eq!(isolated_machines(&executable, name, empty)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
+// agiw/fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
+fn copied_server_obeys_changed_checkout_defaults() -> std::io::Result<()> {
+    let root = scratch("changed");
+    let executable = copied_server(&root.0)?;
+    fs::write(
+        root.0.join("Contents/pyproject.toml"),
+        "[project]\nname = 'agiw'\n",
+    )?;
+    fs::write(root.0.join("pyproject.toml"), "[project]\nname = 'agiw'\n")?;
+    fs::write(root.0.join("bundle_nisi.py"), [])?;
+    fs::create_dir(root.0.join("preview-pilot"))?;
+    let name = "monterey-mac-pro";
+    for key in ["job_timeout_s", "response_format", "request_mode"] {
+        let lane = Value::object(vec![(key, Value::string("invalid"))]);
+        let config = Value::object(vec![("lanes", Value::object(vec![(name, lane)]))]);
+        fs::write(
+            root.0.join(fleet::ROUTER_CONFIG),
+            json::dumps(&config, json::DUMPS_COMPACT),
+        )?;
+        assert_eq!(
+            isolated_machines(&executable, name, Value::Object(Vec::new()))?,
+            config_error(fleet::REFUSED),
+            "{key}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+// agiw/fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
+fn broken_checkout_never_uses_bundled_lanes() -> std::io::Result<()> {
+    let root = scratch("broken");
+    let executable = copied_server(&root.0)?;
+    let status = || isolated_machines(&executable, "monterey-mac-pro", Value::Object(Vec::new()));
+    let manifest = root.0.join("pyproject.toml");
+    fs::write(&manifest, "[project]\nname = 'agiw'\n")?;
+    assert_eq!(status()?, config_error("FILENOTFOUNDERROR"));
+    fs::write(root.0.join("bundle_nisi.py"), [])?;
+    fs::create_dir(root.0.join("preview-pilot"))?;
+    assert_eq!(status()?, config_error("FILENOTFOUNDERROR"));
+    fs::write(root.0.join(fleet::ROUTER_CONFIG), "{")?;
+    assert_eq!(status()?, config_error("JSONDECODEERROR"));
+    fs::write(&manifest, "[project")?;
+    assert_eq!(status()?, config_error("VALUEERROR"));
+    fs::remove_file(&manifest)?;
+    assert_eq!(status()?, config_error("FILENOTFOUNDERROR"));
+    let module = root.0.join("bundle_nisi.py");
+    fs::remove_file(&module)?;
+    std::os::unix::fs::symlink("absent", module)?;
+    assert_eq!(status()?, config_error("FILENOTFOUNDERROR"));
+    Ok(())
 }
 
 #[test]

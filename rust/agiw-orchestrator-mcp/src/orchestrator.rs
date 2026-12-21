@@ -17,7 +17,7 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 pub const MODELS: [(&str, &str); 3] = [
@@ -58,8 +58,10 @@ pub struct Config {
     pub repos: Vec<PyStr>,
 }
 
+type LaneDefaults = dyn Fn(&str) -> Result<Value, &'static str> + Send + Sync;
+
 pub struct Orchestrator {
-    checkout: Box<dyn AsRef<Path> + Send + Sync>,
+    defaults: Box<LaneDefaults>,
     pool: PoolLaunch,
     pub config: Config,
     pub(crate) queue_dump_depth: usize,
@@ -402,6 +404,17 @@ fn resolve_task_path(path: &Path) -> Result<PathBuf, PoolRefused> {
 }
 
 impl Orchestrator {
+    // agiw/orchestrator_mcp.py: def _machines(self)
+    pub fn for_executable(config: Config) -> Self {
+        let checkout = LazyLock::new(crate::checkout::mcp_checkout);
+        let defaults = move |name: &str| match &*checkout {
+            Ok(Some(root)) => fleet::lane_defaults(root, name),
+            Ok(None) => crate::fleet_local_pilot::bundled_lane_defaults(name).map_err(|e| e.code),
+            Err(code) => Err(*code),
+        };
+        Self::with_defaults(Box::new(defaults), config, PoolLaunch::default())
+    }
+
     // agiw-suite, agiw/orchestrator_mcp.py: def __init__(self, config: Config)
     pub fn new(root: &Path, config: Config) -> Orchestrator {
         Self::with_checkout(root.to_path_buf(), config)
@@ -412,14 +425,7 @@ impl Orchestrator {
         root: impl AsRef<Path> + Send + Sync + 'static,
         config: Config,
     ) -> Orchestrator {
-        Self::with_launch(
-            root,
-            config,
-            PoolLaunch {
-                executable: std::env::current_exe().ok(),
-                run: process::run_os,
-            },
-        )
+        Self::with_launch(root, config, PoolLaunch::default())
     }
 
     // agiw/orchestrator_mcp.py: def __init__(self, config)
@@ -428,8 +434,14 @@ impl Orchestrator {
         config: Config,
         pool: PoolLaunch,
     ) -> Orchestrator {
+        let defaults = move |name: &str| fleet::lane_defaults(root.as_ref(), name);
+        Self::with_defaults(Box::new(defaults), config, pool)
+    }
+
+    // agiw/orchestrator_mcp.py: def __init__(self, config)
+    fn with_defaults(defaults: Box<LaneDefaults>, config: Config, pool: PoolLaunch) -> Self {
         Orchestrator {
-            checkout: Box::new(root),
+            defaults,
             pool,
             config,
             queue_dump_depth: 992,
@@ -512,8 +524,7 @@ impl Orchestrator {
     fn machines(&self) -> Value {
         let mut answer = Vec::new();
         for filename in &self.config.fleet_configs {
-            match fsencode(filename)
-                .and_then(|path| fleet::load_workers(self.checkout.as_ref(), path))
+            match fsencode(filename).and_then(|path| fleet::load_workers_with(path, &self.defaults))
             {
                 Err(code) => answer.push(Value::object(vec![
                     ("config", Value::string(path_name(filename))),
