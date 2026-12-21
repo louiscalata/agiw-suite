@@ -617,35 +617,50 @@ pub fn main_with(
     columns: Option<&str>,
     read: impl FnOnce(Option<&Path>) -> Value,
 ) -> (u8, json::PyStr, String) {
+    let argv = argv.iter().map(json::PyStr::from).collect::<Vec<_>>();
+    let mut output = json::PyStr::new();
+    let (code, help, error) = command(&argv, columns, read, |line| {
+        output.append(&line);
+        output.push('\n');
+    });
+    output.push_str(&help);
+    (code, output, error)
+}
+
+// agiw_status.py: def main(argv=None)
+pub(crate) fn command(
+    argv: &[json::PyStr],
+    columns: Option<&str>,
+    read: impl FnOnce(Option<&Path>) -> Value,
+    mut print: impl FnMut(json::PyStr),
+) -> (u8, String, String) {
     let mut parser = ArgumentParser::new("agiw_status.py", Some(DESCRIPTION));
     parser.add_argument(&["--json"], Kind::StoreTrue).help =
         Help::Text("print the Mac and PC summary as JSON".into());
     parser.add_argument(&["--endpoint"], Kind::Store).help =
         Help::Text("read a different local endpoint.json".into());
-    let args = match parser.parse_args(argv, columns) {
+    let args = match parser.parse_py_args(argv, columns) {
         Parsed::Exit {
             code,
             stdout,
             stderr,
-        } => return (code, stdout.into(), stderr),
+        } => return (code, stdout, stderr),
         Parsed::Namespace(args) => args,
     };
     let endpoint = args["endpoint"]
-        .as_str()
-        .map(crate::posix_path::pure)
+        .as_pystr()
+        .map(crate::posix_path::pure_text)
+        .and_then(|path| crate::python_str::fsencode(&path).ok())
         .map(PathBuf::from);
     let data = read(endpoint.as_deref());
-    let mut output = json::PyStr::new();
     if args["json"].as_bool() {
-        output.push_str(&json::dumps(&data, json::DUMPS_COMPACT));
-        output.push('\n');
+        print(json::dumps(&data, json::DUMPS_COMPACT).into());
     } else {
         if let Some(fleet) = data.get("fleetState") {
-            output.append(&py_unicode(fleet.get("summary")));
-            output.push('\n');
+            print(py_unicode(fleet.get("summary")));
         }
         for row in array(get(&data, "machines")) {
-            output.append(&py_unicode(row.get("host")));
+            let mut output = py_unicode(row.get("host"));
             output.push_str(": ");
             output.append(&py_unicode(row.get("state")));
             output.push_str(" (");
@@ -659,15 +674,18 @@ pub fn main_with(
                     output.push_str(&format!(" {} {label} tok/s", general(rate)));
                 }
             }
-            output.push('\n');
+            print(output);
         }
     }
-    (0, output, String::new())
+    (0, String::new(), String::new())
 }
 
 // agiw_status.py: def main(argv=None)
 pub fn main(argv: &[String]) -> (u8, json::PyStr, String) {
-    main_with(argv, std::env::var("COLUMNS").ok().as_deref(), |path| {
-        summary(path, TIMEOUT, None).unwrap_or_else(|_| unknown("unavailable", wall_time()))
-    })
+    main_with(argv, std::env::var("COLUMNS").ok().as_deref(), read_summary)
+}
+
+// agiw_status.py: def main(argv=None)
+pub fn read_summary(path: Option<&Path>) -> Value {
+    summary(path, TIMEOUT, None).unwrap_or_else(|_| unknown("unavailable", wall_time()))
 }

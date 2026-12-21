@@ -115,6 +115,10 @@ name = "vendor-sync"
 path = "src/vendor_sync_main.rs"
 
 [[test]]
+name = "agiw_status_output"
+harness = false
+
+[[test]]
 name = "peer_open_eintr"
 harness = false
 

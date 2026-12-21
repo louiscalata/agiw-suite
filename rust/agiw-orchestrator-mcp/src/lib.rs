@@ -11,6 +11,7 @@ pub mod activity;
 pub mod agiw_monitor;
 pub mod agiw_program;
 pub mod agiw_status;
+pub mod agiw_status_program;
 pub mod argparse;
 pub mod auto_unload;
 pub mod build_glue;

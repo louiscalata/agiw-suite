@@ -27,4 +27,3 @@ finally:
     signal.signal(signal.SIGINT, previous)
     os.close(directory)
 print(json.dumps("opened"), flush=True)
-

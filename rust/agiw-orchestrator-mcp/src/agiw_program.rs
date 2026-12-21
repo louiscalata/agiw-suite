@@ -278,15 +278,20 @@ fn run(open: TcpProbe, stderr: &mut impl Write) -> io::Result<i32> {
         out.flush()
     };
     if let Err(error) = flush {
-        let (code, text) = crate::mem_guard_common::io_error_parts(&error, None);
-        let class = cli::class(code);
-        writeln!(
-            stderr,
-            "Exception ignored on flushing sys.stdout:\n{class}: {text}"
-        )?;
-        return Ok(120);
+        return flush_error(&error, stderr).map(i32::from);
     }
     Ok(code)
+}
+
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+pub(crate) fn flush_error(error: &io::Error, stderr: &mut impl Write) -> io::Result<u8> {
+    let (code, text) = crate::mem_guard_common::io_error_parts(error, None);
+    let class = cli::class(code);
+    writeln!(
+        stderr,
+        "Exception ignored on flushing sys.stdout:\n{class}: {text}"
+    )?;
+    Ok(120)
 }
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)

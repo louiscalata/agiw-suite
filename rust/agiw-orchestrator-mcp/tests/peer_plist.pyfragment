@@ -98,4 +98,3 @@ for line in sys.stdin:
             info.write_bytes(rows[case-1])
         answer = peer_feed.app_version(root)
     print(json.dumps(answer), flush=True)
-

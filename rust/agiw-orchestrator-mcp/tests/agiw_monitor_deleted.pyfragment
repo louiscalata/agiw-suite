@@ -34,4 +34,3 @@ with patch.object(sys, "argv", ["server.py", "--port", "0"]), \
     srv.serve_forever.assert_called_once()
     getcwd.assert_not_called()
 print('""', flush=True)
-

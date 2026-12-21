@@ -28,4 +28,3 @@ for line in sys.stdin:
     except (http.client.HTTPException, TimeoutError) as exc:
         result = [type(exc).__name__, str(exc)]
     print(json.dumps(result), flush=True)
-
