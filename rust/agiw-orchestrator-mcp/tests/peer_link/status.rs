@@ -307,6 +307,30 @@ fn projection_and_validation() {
 }
 
 #[test]
+// peer_link.py: def _cmd_run(args, parser)
+fn cli_clock_before_epoch() {
+    let temp = Temp::new();
+    let mut cases = Cases::default();
+    let delta = Duration::from_millis(1250);
+    for (clock, seconds) in [
+        (UNIX_EPOCH - delta, -1.25),
+        (UNIX_EPOCH, 0.0),
+        (UNIX_EPOCH + delta, 1.25),
+    ] {
+        cases.add(
+            "minimal_status",
+            vec![
+                Value::string("linux"),
+                Value::string(FIXTURE),
+                Float(seconds),
+            ],
+            minimal_status("linux", FIXTURE, cli::unix_seconds(clock)),
+        );
+    }
+    cases.check(&temp.0);
+}
+
+#[test]
 // peer_link.py: def file_status(path, max_age=30.0)
 fn status_providers() {
     let temp = Temp::new();

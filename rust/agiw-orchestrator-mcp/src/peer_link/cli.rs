@@ -380,10 +380,13 @@ fn hostname() -> Result<String, Error> {
 
 // peer_link.py: def _cmd_run(args, parser)
 fn now() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock")
-        .as_secs_f64()
+    unix_seconds(SystemTime::now())
+}
+
+// peer_link.py: def _cmd_run(args, parser)
+pub fn unix_seconds(time: SystemTime) -> f64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64())
 }
 
 // peer_link.py: def _cmd_run(args, parser)
