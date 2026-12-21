@@ -445,7 +445,7 @@ pub fn mark_live_route(pipeline: &mut Value, source: &mut Value, mode: &Value) -
     }
     if get(mode, "state") != &s("processing")
         || !get(pipeline, "runId").truthy()
-        || get(mode, "routeId") != get(pipeline, "runId")
+        || !crate::fleet_state::equal(get(mode, "routeId"), get(pipeline, "runId"))
         || !matches!(pipeline.get("status"), Some(Value::String(name)) if matches!(name.as_str(), Some("recovery-required") | Some("unresolved")))
     {
         return Ok(());

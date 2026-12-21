@@ -38,6 +38,7 @@ struct Sampler<'a> {
     step: usize,
     iterations: usize,
     failure: &'a str,
+    patch: &'a Value,
     sampled: Value,
     replaces: Value,
     worker: Value,
@@ -103,6 +104,20 @@ impl Runtime for Sampler<'_> {
         }
         data.set("sources", Array(vec![row("lms-ps")]));
         data.set("models", Array(vec![]));
+        if let (1, Object(fields)) = (self.step, self.patch) {
+            for (key, value) in fields {
+                data.set(key, value.clone());
+            }
+        }
+        if self.failure == "pair" {
+            data.set(
+                "components",
+                super::decode(
+                    r#"[{"id":"nisi","state":"ready","authorModel":"a","reviewerModel":"b"}]"#,
+                ),
+            );
+            data.set("models", Array(vec![Null]));
+        }
         if self.step > 0 && self.failure == "bad_count" {
             data.set("machines", super::decode(r#"[{"host":"mac","platform":"mac","state":"up","ageSeconds":0,"modelsComplete":true,"busyCount":"1"}]"#));
         }
@@ -234,6 +249,16 @@ impl Runtime for Sampler<'_> {
     // server.py: def sample(store, stop, feed=None, ...)
     fn offer(&mut self, _store: &SnapshotStore) -> Outcome<()> {
         self.sources.trace.push(s("offer"));
+        if self.failure == "offer" {
+            return Err(ProbeError {
+                code: match self.step {
+                    0 => "RUNTIMEERROR",
+                    1 => "RuntimeError",
+                    _ => "ATTRIBUTEERROR",
+                },
+                message: "fixture".into(),
+            });
+        }
         Ok(())
     }
     // server.py: def sample(store, stop, feed=None, ...)
@@ -259,7 +284,8 @@ fn run(home: &Path, request: &Value) -> Value {
             Array(vec![Value::object(vec![("id", s("activity"))])]),
         ),
     ]);
-    let failure = text(failure);
+    let patch = failure;
+    let failure = failure.as_str().unwrap_or_default();
     let mut runtime = Sampler {
         home,
         sources: sources::Fixture {
@@ -270,6 +296,7 @@ fn run(home: &Path, request: &Value) -> Value {
         step: 0,
         iterations: count(iterations),
         failure,
+        patch,
         sampled: sampled.clone(),
         replaces: replaces.clone(),
         worker: worker.clone(),
@@ -294,6 +321,92 @@ fn run(home: &Path, request: &Value) -> Value {
         s(""),
         s(""),
     ])
+}
+
+#[test]
+// server.py: def sample(store, stop, feed=None, ...)
+fn null_pipeline_row() {
+    let root = Temp::new();
+    let cases = [2, 3].map(|steps| {
+        Array(vec![
+            super::decode(r#"{"pipeline":{"pipelines":[null]}}"#),
+            num(steps),
+            Float(0.15),
+            Float(1.),
+            Float(NOW),
+            Bool(false),
+            Bool(false),
+            Null,
+        ])
+    });
+    let results = oracle(include_str!("../server_sample.pyfragment"), &root.0, &cases);
+    for (input, result) in cases.iter().zip(results) {
+        assert_eq!(run(&root.0, input), result, "{input:?}");
+    }
+}
+
+#[test]
+// server.py: def note_suppressed(where, exc)
+fn suppressed_diagnostics() {
+    use std::process::Command;
+    const CHILD: &str = "AGIW_SUPPRESSED_CHILD";
+    let cases = ["offer", "pair"].map(|stage| {
+        Array(vec![
+            s(stage),
+            num(4),
+            Float(0.15),
+            Float(1.),
+            Float(NOW),
+            Bool(false),
+            Bool(false),
+            Null,
+        ])
+    });
+    if let Some(home) = std::env::var_os(CHILD) {
+        let home = Path::new(&home);
+        let results = Array(cases.iter().map(|case| run(home, case)).collect());
+        std::fs::write(
+            home.join("results"),
+            agiw_orchestrator_mcp::json::dumps(
+                &results,
+                agiw_orchestrator_mcp::json::DUMPS_COMPACT,
+            ),
+        )
+        .unwrap();
+        return;
+    }
+    let root = Temp::new();
+    let mut expected = oracle(include_str!("../server_sample.pyfragment"), &root.0, &cases);
+    let mut stderr = String::new();
+    for result in &mut expected {
+        let mut fields = array(result).to_vec();
+        stderr.push_str(text(&fields[5]));
+        fields[5] = s("");
+        *result = Array(fields);
+    }
+    for broken in [false, true] {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env(CHILD, &root.0);
+        if broken {
+            let (read, write) = std::io::pipe().unwrap();
+            drop(read);
+            child.stderr(write);
+        }
+        let output = child.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let saved = std::fs::read_to_string(root.0.join("results")).unwrap();
+        std::fs::remove_file(root.0.join("results")).unwrap();
+        assert_eq!(super::decode(&saved), Array(expected.clone()));
+        if !broken {
+            assert_eq!(String::from_utf8(output.stderr).unwrap(), stderr);
+        }
+    }
 }
 
 #[test]

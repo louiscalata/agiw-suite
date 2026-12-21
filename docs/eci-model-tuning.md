@@ -3,7 +3,7 @@
 Use recorded ECI evidence to inspect model results and explicit comparison barriers.
 Recommendations remain NOT_COMPUTED without a target profile and validated selection rule. The tool runs offline from a source checkout with Python 3.9+ and
 the standard library. The Overview's **Model tuning** link opens a read-only page
-at `/eci-tuning`. The 1.1.1 Mac download bundles the tuning tool.
+at `/eci-tuning`. The 1.2.0 Mac download bundles the tuning tool.
 The CLI examples below use a source checkout.
 
 ## Choose a dataset

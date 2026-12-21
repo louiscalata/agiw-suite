@@ -235,11 +235,12 @@ impl Runtime for LiveRuntime {
     fn collect_snapshot(&mut self) -> Outcome<Value> {
         let data = (self.snapshot)(&mut self.sources)?;
         seconds(required(&data, "sampledAt")?)?;
-        for key in ["machines", "models"] {
-            if let Some(rows) = data.get(key) {
-                for row in records(rows)? {
-                    record(row)?;
-                }
+        if let Some(machines) = data.get("machines") {
+            records(machines)?;
+        }
+        if let Some(rows) = data.get("models") {
+            for row in records(rows)? {
+                record(row)?;
             }
         }
         validate_sources(records(required(&data, "sources")?)?)?;
@@ -266,7 +267,7 @@ impl Runtime for LiveRuntime {
                         watchdog,
                     )
                 },
-                drop,
+                server::stderr_diagnostic,
             );
         }
     }

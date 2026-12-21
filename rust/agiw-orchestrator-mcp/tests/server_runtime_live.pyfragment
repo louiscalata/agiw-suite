@@ -33,8 +33,13 @@ def snapshot():
     observed = inference_collect._iso(sampled)
     mode = telemetry._online_code_mode(sampled, observed, router)
     telemetry._mark_live_route(pipeline, source, mode)
-    return dict(sampledAt=sampled, observedAt=observed, models=[], sources=[source],
+    data = dict(sampledAt=sampled, observedAt=observed, models=[], sources=[source],
                 pipeline=pipeline, onlineCodeMode=mode)
+    if stages[step] == "machine_row":
+        data["machines"] = [None]
+    if stages[step] == "pipeline_row":
+        pipeline["pipelines"] = [None]
+    return data
 
 def gpu():
     fail("gpu")

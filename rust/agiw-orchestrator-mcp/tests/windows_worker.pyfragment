@@ -36,6 +36,15 @@ def basic(c):
             w._safe_name(c["name"]), commit, w._resolve_commit(lambda: commit)]
 
 def http(worker, c):
+    if "raw" in c:
+        handler = w.Handler.__new__(w.Handler)
+        handler.worker = worker
+        handler.token = b"z"
+        handler.rfile = io.BytesIO(c["raw"].encode())
+        handler.wfile = io.BytesIO()
+        handler.date_time_string = lambda: "<date>"
+        handler.handle()
+        return handler.wfile.getvalue().decode()
     if "requests" in c:
         handler_type = type("BoundWorkerHandler", (w.Handler,), {"worker": worker, "token": b"z"})
         with w.ThreadingHTTPServer(("127.0.0.1", 0), handler_type, bind_and_activate=False) as server:
@@ -125,9 +134,13 @@ def job(c):
 def cli(c):
     out, err = io.StringIO(), io.StringIO()
     fixture = SimpleNamespace(server_address=("", 0), serve_forever=lambda: None, server_close=lambda: None)
+    def listen(address, handler):
+        if address == ("127.x", 0):
+            socket.getaddrinfo(*address, socket.AF_INET, socket.SOCK_STREAM, 0, socket.AI_NUMERICHOST)
+        return fixture
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
          patch.object(w, "_git_commit", return_value=None), patch.object(w, "load_token", return_value=b"z"), \
-         patch.object(w, "ThreadingHTTPServer", return_value=fixture):
+         patch.object(w, "ThreadingHTTPServer", side_effect=listen):
         try:
             code = w.main(c["args"])
         except SystemExit as e:

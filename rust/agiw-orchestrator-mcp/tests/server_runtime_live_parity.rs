@@ -84,14 +84,21 @@ impl Plan {
         let (mut pipeline, mut source) = sources.pipeline(&now, &router)?;
         let mut mode = sources.online_code_mode(&sampled, &observed, &router)?;
         sources.mark_live_route(&mut pipeline, &mut source, &mut mode)?;
-        Ok(Value::object(vec![
+        if self.stages.get(self.index()) == Some(&"pipeline_row") {
+            pipeline.set("pipelines", Array(vec![Null]));
+        }
+        let mut data = Value::object(vec![
             ("sampledAt", sampled),
             ("observedAt", observed),
             ("models", Array(vec![])),
             ("sources", Array(vec![source])),
             ("pipeline", pipeline),
             ("onlineCodeMode", mode),
-        ]))
+        ]);
+        if self.stages.get(self.index()) == Some(&"machine_row") {
+            data.set("machines", Array(vec![Null]));
+        }
+        Ok(data)
     }
 
     // server.py: def sample(store, stop, feed=None, ...)
@@ -321,6 +328,24 @@ fn run(home: &Path, plan: Plan, watchdog: bool) -> Value {
     let memory = std::mem::take(&mut *readings.lock().unwrap());
     let offers = std::mem::take(&mut *offered.lock().unwrap());
     Array(vec![Array(rows), state, Array(memory), Array(offers)])
+}
+
+#[test]
+// server.py: def sample(store, stop, feed=None, ...)
+fn malformed_rows_recover() {
+    let mut oracle = Oracle::new(ORACLE);
+    let stages = vec!["", "", "machine_row", "", "pipeline_row", "", ""];
+    let case = Array(vec![
+        Array(stages.iter().copied().map(s).collect()),
+        num(0),
+        Bool(false),
+    ]);
+    let expected = oracle.ask(&case);
+    let actual = run(&oracle.home, Plan::new(stages, 0), false);
+    assert_eq!(
+        json::dumps(&actual, json::DUMPS_COMPACT_SORTED),
+        json::dumps(&expected, json::DUMPS_COMPACT_SORTED)
+    );
 }
 
 #[test]

@@ -243,7 +243,7 @@ pub fn observation_is_current(age: &Value, maximum: f64) -> bool {
 }
 
 // server.py: def host_liveness(machines)
-pub fn host_liveness(machines: &[Value]) -> Value {
+pub fn host_liveness(machines: &[Value]) -> Outcome<Value> {
     let mut table = Object(vec![]);
     for (host, seconds) in FRESH_SECONDS {
         table.set(
@@ -253,6 +253,7 @@ pub fn host_liveness(machines: &[Value]) -> Value {
     }
     let mut seen = HashSet::new();
     for machine in machines {
+        record(machine)?;
         let (Some(platform), Some(host)) = (
             platform_name(get(machine, "platform")),
             get(machine, "host").as_pystr(),
@@ -303,7 +304,7 @@ pub fn host_liveness(machines: &[Value]) -> Value {
             table.set("pc", entry);
         }
     }
-    table
+    Ok(table)
 }
 
 // server.py: def row_is_live(row, liveness)
@@ -345,7 +346,7 @@ pub fn activity_is_known(
     let liveness = match liveness {
         Some(v) => v,
         None => {
-            default = host_liveness(&[]);
+            default = host_liveness(&[])?;
             &default
         }
     };
@@ -516,7 +517,7 @@ pub fn enforce_snapshot_evidence(data: &Value, now: f64) -> Outcome<Value> {
 }
 
 // server.py: def router_run_inventory(data)
-pub fn router_run_inventory(data: &Value, observation: &Value) -> Value {
+pub fn router_run_inventory(data: &Value, observation: &Value) -> Outcome<Value> {
     let pipeline = get(data, "pipeline");
     let source = list(data, "sources")
         .iter()
@@ -525,6 +526,7 @@ pub fn router_run_inventory(data: &Value, observation: &Value) -> Value {
     let mut queued = 0;
     let mut unresolved = 0;
     for row in list(pipeline, "pipelines") {
+        record(row)?;
         if get(row, "live") != &Bool(true) {
             unresolved += 1;
         } else {
@@ -535,7 +537,7 @@ pub fn router_run_inventory(data: &Value, observation: &Value) -> Value {
             }
         }
     }
-    Value::object(vec![
+    Ok(Value::object(vec![
         ("observedAt", get(observation, "observedAt").clone()),
         (
             "complete",
@@ -552,7 +554,7 @@ pub fn router_run_inventory(data: &Value, observation: &Value) -> Value {
                 ("unresolved", num(unresolved)),
             ]),
         ),
-    ])
+    ]))
 }
 
 // server.py: def expire_run_evidence(data, now)

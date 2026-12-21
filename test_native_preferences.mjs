@@ -134,7 +134,7 @@ test('the docs distinguish local builds and releases and describe native recover
   assert.match(status, /a frame that overlaps no screen is ignored and the window is centred/);
   assert.match(status, /a failed later navigation replaces the page the user was on with the waiting view/);
   assert.doesNotMatch(status, /A saved frame is moved onto an attached screen/);
-  assert.match(status, /\*\*Latest download:\*\* \[1\.1\.1 \(build 15\)\]/);
+  assert.match(status, /\*\*Latest download:\*\* \[1\.2\.0 \(build 16\)\]/);
   assert.match(status, /\*\*Older download:\*\* 1\.0\.0 \(build 7\)/);
   const plist = read('./Info.plist');
   const mac = plist.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/)[1];

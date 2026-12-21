@@ -582,8 +582,10 @@ fn prefer_feed(previous: &Value, row: &Value) -> FeedResult<bool> {
     let old = field(previous, "feed");
     Ok(new.truthy()
         && (!old.truthy()
-            || (field(field(previous, "source"), "trust") == field(field(row, "source"), "trust")
-                && parse_iso(field(new, "observedAt"))? > parse_iso(field(old, "observedAt"))?)))
+            || (crate::fleet_state::equal(
+                field(field(previous, "source"), "trust"),
+                field(field(row, "source"), "trust"),
+            ) && parse_iso(field(new, "observedAt"))? > parse_iso(field(old, "observedAt"))?)))
 }
 
 // peer_feed.py: def peer_feeds(now, *, peer_reader=None, share_reader=None)

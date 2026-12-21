@@ -4,7 +4,7 @@ Start with the [project README](../README.md). Each line says what the page cove
 
 ## Use the app
 
-- [Activate AGIW Suite](activation.md): after installing the 1.1.1 (15) download, to connect LM Studio, verify Nisi, set up Jev and start at login.
+- [Activate AGIW Suite](activation.md): after installing the 1.2.0 (16) download, to connect LM Studio, verify Nisi, set up Jev and start at login.
 - [Features and components](features.md): the monitor's controls and what Nisi and Jev do.
 - [ECI model tuning](eci-model-tuning.md): ingest and compare score records, run the CLI, and review requirements for applying a local policy.
 - [Model fast check](eci-fast-check.md): freeze paired samples, interpret uncertainty, and ingest separate screening records.
@@ -20,7 +20,7 @@ Start with the [project README](../README.md). Each line says what the page cove
 
 ## Status and evidence
 
-- [Status](status.md): what the 1.1.1 (15) download and current source each cover, the two-machine layout and the open checks.
+- [Status](status.md): the 1.2.0 (16) Mac release, the two-machine layout and the open checks.
 - [v1.1.0 release notes](release-notes/v1.1.0.md): what changed in the source release.
 - [Performance and measurement](performance.md): the comparison protocol, measurement boundaries, and unrun conditions.
 - [Release checklist](release-checklist.md): artifact verification, clean-Mac install and the receipt template.

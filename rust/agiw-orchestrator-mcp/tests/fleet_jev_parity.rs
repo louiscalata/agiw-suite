@@ -81,7 +81,9 @@ fn judgment() {
             _ => 200u16,
         };
         let timeout = if mode == 21 { 0.0 } else { 60.0 };
-        let judge = j::JevJudge::new(if mode == 1 { "" } else { "synthetic" }, model, timeout);
+        let fixture = if mode == 1 { "" } else { "synthetic" };
+        let judge = j::JevJudge::new(fixture, model, timeout);
+        let default_judge = j::JevJudge::new(fixture, j::JEV_MODEL, timeout);
         let mut trace = vec![];
         let mut open = |req: j::Request<'_>| {
             trace.push(V::Array(vec![
@@ -107,6 +109,7 @@ fn judgment() {
         };
         let decoded = result(judge.decode(raw.as_bytes()));
         let call = result(judge.call(&state, &questions, &mut open));
+        let default_call = result(default_judge.call(&state, &questions, &mut open));
         let mut run = |a: &V, b: &V| judge.call(a, b, &mut open);
         let pre = result(j::preanalyze(
             checkout::root(),
@@ -134,6 +137,7 @@ fn judgment() {
             V::Bool(j::probability(&number)),
             decoded,
             call,
+            default_call,
             pre,
             V::Bool(valid),
             V::Bool(j::valid_evidence(checkout::root(), &evidence, &program)),

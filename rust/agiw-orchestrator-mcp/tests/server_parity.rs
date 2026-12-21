@@ -26,6 +26,18 @@ use Value::{Array, Bool, Float, Null, Object};
 
 const NOW: f64 = 1000.125;
 
+#[test]
+// server.py: def host_liveness(machines)
+fn non_dict_machine() {
+    let root = Temp::new();
+    let machines = Array(vec![Null]);
+    let case = Array(vec![s("invalid_machine"), machines.clone()]);
+    let expected = oracle(include_str!("server.pyfragment"), &root.0, &[case]);
+    let actual = host_liveness(array(&machines))
+        .unwrap_or_else(|err| Array(vec![s(err.code), Value::string(err.message)]));
+    assert_eq!(Array(vec![actual, s(""), s("")]), expected[0]);
+}
+
 // server.py: def publish(self, data, *, partial=False)
 fn corpus() -> (XorShift64Star, usize) {
     let seed = std::env::var("AGIW_FUZZ_SEED").map_or(1729, |n| n.parse().unwrap());
@@ -233,7 +245,7 @@ fn evidence(data: &Value, fail: bool, stderr: &mut String) -> Value {
         status.set(id, get(row, "state").clone());
     }
     let models = array(get(data, "models"));
-    let live = host_liveness(array(get(data, "machines")));
+    let live = host_liveness(array(get(data, "machines"))).unwrap();
     let mut aged = data.clone();
     expire_run_evidence(&mut aged, NOW).unwrap();
     let (pair, running) = memory_route_context(data);
@@ -279,7 +291,7 @@ fn evidence(data: &Value, fail: bool, stderr: &mut String) -> Value {
         Bool(source_current(&array(get(data, "sources"))[0])),
         Bool(windows_telemetry_current(&sources)),
         enforce_snapshot_evidence(data, NOW).unwrap(),
-        router_run_inventory(data, &observation),
+        router_run_inventory(data, &observation).unwrap(),
         aged,
         Array(vec![pair.unwrap_or(Null), Bool(running)]),
         Bool(guard.is_some()),
@@ -368,7 +380,7 @@ fn surrogate_snapshot_identity() {
     let live = decode(
         r#"[{"host":"x\ud800","observationSource":"registry","replaces":"legacy-pc"},{"host":"y\ud800","platform":"windows","state":"up"}]"#,
     );
-    let liveness = host_liveness(array(&live));
+    let liveness = host_liveness(array(&live)).unwrap();
     let models = decode(
         r#"[{"host":"windows","ageSeconds":0},{"host":"y\ud800","platform":"windows","ageSeconds":0}]"#,
     );

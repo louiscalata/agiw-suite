@@ -7,6 +7,7 @@ use crate::python_casefold::casefold;
 use crate::telemetry_live::{observe_retry, private_dir, safe_file};
 use agiw_posix_sys::{getuid, O_NOFOLLOW, O_NONBLOCK};
 use std::fs::OpenOptions;
+use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,10 +18,25 @@ static HOLDS: AtomicUsize = AtomicUsize::new(0);
 
 // server.py: def note_suppressed(where, exc)
 pub fn note_suppressed(place: &str, class: &str) -> Option<Value> {
+    let class = match class {
+        "REGISTRYERROR" => "RegistryError",
+        other => crate::server_peer_live::exception_class(other),
+    };
     SEEN.lock()
-        .unwrap()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert((place.to_owned(), class.to_owned()))
         .then(|| Value::object(vec![("suppressed", s(place)), ("reason", s(class))]))
+}
+
+// server.py: def note_suppressed(where, exc)
+pub(super) fn write_diagnostic(output: &mut dyn Write, row: Value) {
+    let line = crate::json::dumps(&row, crate::fleet_jev::DUMPS);
+    let _ = writeln!(output, "{line}").and_then(|()| output.flush());
+}
+
+// server.py: def note_suppressed(where, exc)
+pub(crate) fn stderr_diagnostic(row: Value) {
+    write_diagnostic(&mut io::stderr().lock(), row);
 }
 
 // server.py: def memory_guard(**options)
@@ -64,7 +80,13 @@ pub fn memory_route_context(data: &Value) -> (Option<Value>, bool) {
     if (get(data, "models").truthy() && rows.is_empty())
         || rows.iter().any(|r| !matches!(r, Object(_)))
     {
-        note_suppressed("memory_route_context.pair", "AttributeError");
+        let class = match get(data, "models") {
+            Array(_) | Object(_) | Value::String(_) => "AttributeError",
+            _ => "TypeError",
+        };
+        if let Some(row) = note_suppressed("memory_route_context.pair", class) {
+            stderr_diagnostic(row);
+        }
         return (None, live);
     }
     let mut pair = Object(vec![
@@ -81,10 +103,9 @@ pub fn memory_route_context(data: &Value) -> (Option<Value>, bool) {
             .filter_map(|r| get(r, "id").as_pystr())
             .collect();
         if !aliases.is_empty() {
-            let Object(fields) = &mut pair else {
-                unreachable!()
-            };
-            fields.retain(|(name, _)| name != key);
+            if let Object(fields) = &mut pair {
+                fields.retain(|(name, _)| name != key);
+            }
             for alias in aliases {
                 pair.set(alias, s(role));
             }

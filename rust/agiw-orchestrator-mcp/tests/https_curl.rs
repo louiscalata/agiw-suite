@@ -16,7 +16,7 @@ use suite_oracle::{corpus, oracle_io::python, soup, Oracle};
 
 const SAMPLE: &str = "fixture-only\\\"end";
 const ANSWER: &str =
-    r#"{"model":"jev-1.14.0","answers":{"plan":{"choice":"direct"},"underspecified":{"noul":0}}}"#;
+    r#"{"model":"jev-1.16.0","answers":{"plan":{"choice":"direct"},"underspecified":{"noul":0}}}"#;
 const MANIFEST: &str =
     r#"{"version":"1.2.3","source_url":"https://github.com/example/nisi/releases/tag/v1.2.3"}"#;
 const TAG: &str = "https://github.com/example/nisi/releases/download/v1.2.3/manifest.json";
