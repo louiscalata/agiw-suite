@@ -15,7 +15,7 @@ const CHUNK: usize = 8192;
 // agiw_status.py: def main(argv=None)
 fn stream(fd: impl AsFd) -> io::Result<Option<File>> {
     let fd = fd.as_fd();
-    if agiw_posix_sys::status_stdio::was_closed(fd) {
+    if agiw_posix_sys::status_stdio::was_closed(fd)? {
         return Ok(None);
     }
     fd.try_clone_to_owned().map(File::from).map(Some)

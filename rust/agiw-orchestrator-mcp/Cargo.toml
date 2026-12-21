@@ -140,3 +140,9 @@ panic = "abort"
 
 [profile.release]
 panic = "abort"
+
+[profile.dev.package.agiw-posix-sys]
+codegen-units = 256
+
+[profile.release.package.agiw-posix-sys]
+codegen-units = 256

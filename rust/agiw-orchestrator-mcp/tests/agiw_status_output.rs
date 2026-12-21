@@ -6,8 +6,6 @@ use std::process::ExitCode;
 use suite_oracle::{corpus, Oracle};
 use Value::{Array, Bool, Null};
 
-agiw_posix_sys::record_status_stdio!();
-
 // agiw_status.py: def main(argv=None)
 fn main() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--fixture") {
@@ -33,6 +31,7 @@ fn main() -> ExitCode {
     let mut oracle = Oracle::new(include_str!("agiw_status_output.pyfragment"));
     let child = std::env::current_exe().unwrap();
     let mut failures = Vec::new();
+    let comparisons = std::cell::Cell::new(0);
     let mut compare = |args: &[&str], out: &str, err: &str, data: Value, close_stdin: bool| {
         let argv = args.iter().copied().map(Value::string).collect::<Vec<_>>();
         let binary = if data == Null {
@@ -49,6 +48,7 @@ fn main() -> ExitCode {
             data,
             Bool(close_stdin),
         ]));
+        comparisons.set(comparisons.get() + 1);
         if matches!(&result, Array(pair) if pair.first() == Some(&Bool(true))) {
             return;
         }
@@ -90,6 +90,7 @@ fn main() -> ExitCode {
             }
         }
     }
+    assert_eq!(comparisons.get(), 272);
     let mut check = |args: &[&str], out: &str, err: &str, data: Value| {
         compare(args, out, err, data, false);
     };
