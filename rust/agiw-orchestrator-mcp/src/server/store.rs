@@ -348,6 +348,12 @@ impl SnapshotStore {
         }
     }
 
+    // server.py: def _read_locked(self)
+    pub fn with_retained_snapshot(self, snapshot: Value) -> Self {
+        self.lock().snapshot = Some(snapshot);
+        self
+    }
+
     // server.py: def read(self)
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)

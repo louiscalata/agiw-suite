@@ -44,7 +44,11 @@ pub type Collector = Arc<dyn Fn() -> Option<Value> + Send + Sync>;
 
 pub trait Repair: Send + Sync {
     // server.py: def do_GET(self)
-    fn read(&self) -> Value;
+    fn read(&self) -> model_control::Outcome<Value>;
+    // server.py: def monitor_busy(server)
+    fn read_busy(&self) -> model_control::Outcome<Value> {
+        self.read()
+    }
     // server.py: def do_POST(self)
     fn request_fix(&self, scope: &str) -> model_control::Outcome<Value>;
     // server.py: def do_POST(self)
@@ -131,11 +135,16 @@ pub fn open_check_jobs<T>(path: Option<&Path>, open_host: impl FnOnce(&Path) -> 
 }
 
 // server.py: def monitor_busy(server)
-pub fn monitor_busy(server: &MonitorServer) -> Option<&'static str> {
-    busy_reason(
-        server.repair.as_ref().map(|repair| repair.read()).as_ref(),
+pub fn monitor_busy(server: &Handler) -> model_control::Outcome<Option<&'static str>> {
+    Ok(busy_reason(
+        server
+            .repair
+            .as_ref()
+            .map(|repair| repair.read_busy())
+            .transpose()?
+            .as_ref(),
         || server.model_control.read(),
-    )
+    ))
 }
 
 // server.py: def monitor_busy(server)
@@ -316,7 +325,7 @@ impl Response {
 pub struct Handler {
     pub model_control: ModelControl,
     pub repair: Option<Arc<dyn Repair>>,
-    store: Arc<SnapshotStore>,
+    pub(super) store: Arc<SnapshotStore>,
     port: u16,
     options: Options,
     auto_unloader: OnceLock<Arc<dyn Unload>>,
@@ -345,12 +354,7 @@ impl Handler {
         let config = home.join(".config/agiw/mem-guard.json");
         let cli = model_control::Cli::new(home, |path| std::process::Command::new(path));
         let mut control = model_control::Options::new(
-            move || {
-                Ok(snapshots
-                    .read()
-                    .map_err(control_error)?
-                    .unwrap_or(Value::Null))
-            },
+            move || snapshots.read_model(),
             model_control::Runner::Cli(cli),
         );
         control.journal_path = options.journal_path.take();
@@ -475,7 +479,7 @@ impl Handler {
                 let action = self.action.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let diagnosis = match action {
                     Some(action) => self.diagnosis(&action)?,
-                    None => repair.read(),
+                    None => repair.read()?,
                 };
                 Response::json(200,&diagnosis)
             }
@@ -511,7 +515,7 @@ impl Handler {
     fn request_snapshot(&self) -> model_control::Outcome<Value> {
         Ok(self
             .store
-            .read_with_limit(depth::HTTP_EDGES)
+            .read_http()
             .map_err(control_error)?
             .unwrap_or(Value::Null))
     }

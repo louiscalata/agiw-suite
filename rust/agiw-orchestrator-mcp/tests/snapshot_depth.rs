@@ -1,5 +1,8 @@
 pub mod suite_oracle;
 
+#[path = "snapshot_depth/background.rs"]
+mod background;
+
 #[path = "snapshot_depth/web.rs"]
 mod web;
 

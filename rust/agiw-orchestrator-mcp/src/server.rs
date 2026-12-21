@@ -10,6 +10,7 @@ use crate::telemetry_records::finite;
 use std::collections::HashSet;
 use Value::{Array, Bool, Float, Null, Object};
 
+mod background;
 mod control;
 pub use control::*;
 pub mod cli;

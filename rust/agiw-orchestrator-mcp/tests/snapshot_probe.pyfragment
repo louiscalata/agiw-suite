@@ -43,6 +43,9 @@ def request(path, body=None, later=None):
 
 for line in sys.stdin:
     candidate = json.loads(line)
+    if isinstance(candidate, list):
+        process_repair(*candidate)
+        continue
     prior = {"sampledAt": 2.0}
     store = server.SnapshotStore()
     with server.MonitorServer(("127.0.0.1", 0), store, control_capability="fixture") as monitor:

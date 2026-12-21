@@ -9,7 +9,7 @@ use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 // server.py: def __init__(self, address, store, *, durable_model_control=False, l2_open=False, control_capability=None, check_jobs=None)
-fn options(home: &Path) -> Options {
+pub(super) fn options(home: &Path) -> Options {
     let repair = RepairOptions::scripted(home, Arc::new(|_, _, _| unreachable!()));
     Options {
         home: Some(home.to_owned()),
@@ -95,7 +95,7 @@ pub(super) fn compare(oracle: &mut Oracle, shape: &str, depth: usize, field: &st
 }
 
 // server.py: def do_POST(self)
-fn dispatch(handler: &Handler, path: &str, body: &Value) -> Value {
+pub(super) fn dispatch(handler: &Handler, path: &str, body: &Value) -> Value {
     let method = if matches!(body, Null) { "GET" } else { "POST" };
     let data = json::dumps(body, json::DUMPS_COMPACT).into_bytes();
     let headers = vec![

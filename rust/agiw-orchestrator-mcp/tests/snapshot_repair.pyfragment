@@ -1,0 +1,12 @@
+def process_repair(candidate):
+    global monitor, store
+    store = server.SnapshotStore()
+    with server.MonitorServer(("127.0.0.1", 0), store, control_capability="fixture") as monitor:
+        monitor.handle_error = handle_error
+        store.publish({"sampledAt": 2.})
+        assert monitor.online_code_repair.request_fix("local")["reasonCode"] == "l2_closed"
+        store.publish(candidate)
+        result = [request(repair), request(control, {"action": "observe", "modelId": "m"})]
+        assert request(control)[0][0] == 200
+        print(json.dumps(result), flush=True)
+

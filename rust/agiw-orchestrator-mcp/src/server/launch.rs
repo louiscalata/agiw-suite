@@ -7,7 +7,6 @@ use crate::inference_collect::Outcome;
 use crate::json;
 use crate::mem_guard_cli::level_file;
 use crate::mem_guard_probes::LevelFile;
-use crate::py_int::PyInt;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -115,16 +114,7 @@ fn auto_unloader(
                 |root| owner.install_read(root),
             )
         });
-        server
-            .model_control
-            .request(&s("unload"), &s(instance), Some(guard), None)
-            .map_err(|e| match e.status {
-                Some(status) => CallbackError::Refused {
-                    status: PyInt::from_i128(status.into()),
-                    message: e.message,
-                },
-                None => CallbackError::Exception(e.class.into()),
-            })
+        server.request_auto_unload(instance, guard)
     });
     let status = Arc::downgrade(server);
     options.status_fn = Some(Box::new(move || {
@@ -133,7 +123,9 @@ fn auto_unloader(
     let busy = Arc::downgrade(server);
     options.busy_fn = Some(Box::new(move || {
         let server = busy.upgrade().ok_or_else(closed)?;
-        Ok(handler::monitor_busy(&server).map_or(Null, s))
+        handler::monitor_busy(&server)
+            .map(|reason| reason.map_or(Null, s))
+            .map_err(|error| CallbackError::Exception(error.class.into()))
     }));
     options.route_check_fn = Some(Box::new(move || {
         services

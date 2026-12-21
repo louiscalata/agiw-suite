@@ -35,8 +35,8 @@ struct Owner {
 
 impl Repair for Owner {
     // server.py: def do_GET(self)
-    fn read(&self) -> Value {
-        Value::object(vec![("status", s("idle"))])
+    fn read(&self) -> Outcome<Value> {
+        Ok(Value::object(vec![("status", s("idle"))]))
     }
     // server.py: def owner_action(self, action, request)
     fn request_fix(&self, scope: &str) -> Outcome<Value> {

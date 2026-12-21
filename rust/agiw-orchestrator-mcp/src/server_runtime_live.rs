@@ -360,18 +360,7 @@ impl Runtime for LiveRuntime {
             code: "CONTROLERROR",
             message: "model controller unavailable".into(),
         })?;
-        server
-            .model_control
-            .reconcile(operation)
-            .map(drop)
-            .map_err(|error| ProbeError {
-                code: if error.class == "ControlError" {
-                    "CONTROLERROR"
-                } else {
-                    error.class
-                },
-                message: error.message,
-            })
+        server.reconcile_model(operation)
     }
 
     // peer_feed.py: def offer(self, read_snapshot)

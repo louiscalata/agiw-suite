@@ -100,7 +100,7 @@ fn read_matches_inner_on_stable_fields() {
     let temp = Temp::new();
     let live = live_at(&temp.0);
     let other = inner_at(&temp.0);
-    assert_stable_read(&live.read(), &other.read());
+    assert_stable_read(&live.read().unwrap(), &other.read());
 }
 
 // server.py: def do_POST(self)
@@ -170,7 +170,7 @@ fn cancel_then_join_still_reads() {
     let live = live_at(&temp.0);
     live.cancel();
     live.join(Duration::from_millis(50));
-    assert!(live.read().get("status").is_some());
+    assert!(live.read().unwrap().get("status").is_some());
 }
 
 // server.py: def do_POST(self)

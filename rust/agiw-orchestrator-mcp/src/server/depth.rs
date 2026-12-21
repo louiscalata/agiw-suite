@@ -2,6 +2,10 @@ use super::{Array, Object, Outcome, ProbeError, Value};
 
 pub(super) const SAMPLE_EDGES: usize = 496;
 pub(super) const HTTP_EDGES: usize = 492;
+pub(super) const RECONCILE_EDGES: usize = 495;
+pub(super) const PRESENCE_EDGES: usize = 495;
+pub(super) const AUTO_UNLOAD_EDGES: usize = 493;
+pub(super) const MONITOR_BUSY_EDGES: usize = 493;
 
 // server.py: def enforce_snapshot_evidence(data)
 pub(super) fn check_copy_depth(root: &Value) -> Outcome<()> {

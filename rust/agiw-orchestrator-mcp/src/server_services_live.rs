@@ -148,13 +148,12 @@ impl Services for LiveServices {
         options.l2_open = l2_open;
         if server::mac_online_code_controls_enabled() {
             let mut repair = (self.repair_options)(&self.root);
-            let store = store.clone();
-            repair.snapshot_read = Some(Arc::new(move || {
-                store.read().ok().flatten().unwrap_or(Value::Null)
-            }));
             repair.clock = Arc::new(wall_time);
             repair.l2_open = l2_open;
-            options.repair = Some(Arc::new(LiveRepair::new(OnlineCodeRepair::new(repair))));
+            options.repair = Some(Arc::new(LiveRepair::with_store(
+                OnlineCodeRepair::new(repair),
+                store.clone(),
+            )));
         }
         let components = BundledComponents::with_defaults(&self.root);
         options.components = Some(Arc::new(move |check| {

@@ -223,7 +223,7 @@ impl Presence for LivePresence {
         publisher
             .offer(|| {
                 store
-                    .read()
+                    .read_presence()
                     .map_err(|error| FeedError::new(error.code, error.message))
             })
             .map(drop)
