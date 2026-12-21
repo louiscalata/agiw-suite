@@ -296,7 +296,17 @@ fn read_router_config(root: &Path, path: Option<&Path>) -> Result<Value> {
 
 // fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
 pub fn lane_defaults(root: &Path, worker: &str, path: Option<&Path>) -> Result<Value> {
-    let config = read_router_config(root, path)?;
+    lane_from_config(&read_router_config(root, path)?, worker)
+}
+
+// agiw-orchestrator-mcp f2f1a65, src/fleet.rs: pub fn lane_defaults(name: &str)
+pub(crate) fn bundled_lane_defaults(worker: &str) -> Result<Value> {
+    const ROUTER: &str = include_str!("../../../preview-pilot/fleet-workers.json");
+    lane_from_config(&parse_json(ROUTER)?, worker)
+}
+
+// fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
+fn lane_from_config(config: &Value, worker: &str) -> Result<Value> {
     let empty = Object(Vec::new());
     let lanes = config.get("lanes").unwrap_or(&empty);
     let lane = lanes.get(worker).unwrap_or(&empty);

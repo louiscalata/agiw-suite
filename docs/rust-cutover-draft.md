@@ -57,18 +57,17 @@ The original Python command remains at `Contents/Resources/agiw-status`.
 The Rust observer finds `bundle_nisi.py` and `pyproject.toml` with
 `name = "agiw"` under `[project]` one level above `bin`.
 
-The orchestrator in this checkout looks for those markers in its own
-directory or an ancestor. The sibling Resources directory is outside that
-search. Without an enclosing checkout, the first lookup of a worker lane
-default aborts the orchestrator. The released 1.2.0 server compiled its
-defaults into the executable.
+The MCP server looks for those markers in its own directory or an ancestor.
+In a checkout it reads lane defaults from `preview-pilot/fleet-workers.json`.
+Outside a checkout it uses the copy compiled into the executable. A damaged
+checkout produces a configuration error.
 
 ## Build inputs and manifest
 
 Both scripts freeze each crate’s `Cargo.toml`, `Cargo.lock` and full `src`
 tree, plus `agiw-orchestrator-mcp/.cargo/config.toml` and
-`preview-pilot/fleet-workers.json`. The lane file stays in the build
-inputs. Cargo builds the selected programs together, offline and locked.
+`preview-pilot/fleet-workers.json`. Both scripts always build the MCP server.
+Cargo builds the selected programs together, offline and locked.
 Each executable must be a regular, executable arm64 file. The scripts sign
 the helper and programs before the app. The release script compares the
 mounted programs and stamped plist to the staged copies and checks the

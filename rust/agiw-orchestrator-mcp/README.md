@@ -11,7 +11,7 @@ The [library](#modules) also covers monitoring, job routing and machine pairing.
 
 The [Mac app 1.2.0 (build 16)](../../docs/status.md#release-status) includes the `agiw-orchestrator` MCP server 0.1.0 at `Contents/MacOS/agiw-orchestrator`. That binary is signed with the app and is not a separate download. In that release, lane defaults are compiled into the binary from `preview-pilot/fleet-workers.json`.
 
-The Mac build scripts freeze both crates’ full source trees and always build the MCP server. This checkout reads lane defaults at runtime. In an app outside a checkout, the first request needing a worker default aborts the MCP server because the [checkout search](#checkout-root) starts in `Contents/MacOS` and never visits the sibling `Resources` directory.
+The Mac build scripts freeze both crates’ full source trees and always build the MCP server. The server reads lane defaults from its [checkout](#checkout-root) when present and uses the compiled-in copy outside a checkout. A damaged checkout produces a configuration error.
 
 The `agiw-orchestrator` command installed by [Python packaging](../../pyproject.toml) runs [the Python server](../../agiw/orchestrator_mcp.py). The Mac app launches [`server.py`](../../server.py) by default. Building with `MONITOR_SERVER=rust` adds `agiw-monitor` and `agiw-status` and selects the Rust observer. See the [build inputs and manifest](../../docs/rust-cutover-draft.md#build-inputs-and-manifest).
 
@@ -41,9 +41,13 @@ The orchestrator can also serve web requests over HTTP. It listens on a loopback
 
 The checkout root contains [`bundle_nisi.py`](../../bundle_nisi.py) and a [`pyproject.toml`](../../pyproject.toml) whose `[project]` name is `agiw`.
 
-1. `agiw-orchestrator` and `mem-guard` can show help outside a checkout. `mem-guard` needs no checkout. After parsing arguments, `agiw-orchestrator` resolves the checkout once, on the first request for a worker default.
-2. [`checkout_root`](src/checkout.rs) resolves symbolic links in the executable path. It walks up from the executable’s directory to the nearest directory matching both markers. It panics if it finds none.
-3. The orchestrator passes the root to the fleet library through `AsRef<Path>` for deferred lookup. The library reads [`preview-pilot/fleet-workers.json`](../../preview-pilot/fleet-workers.json) relative to that root each time it needs a lane default. A missing or malformed file returns an error.
+When `status` first needs a worker default from a `--fleet-config` entry, [`Orchestrator::for_executable`](src/orchestrator.rs) selects the source for the lifetime of the server. [Discovery](src/checkout.rs) walks upward from the resolved executable, independent of the working directory and `--root`.
+
+- The nearest directory with both markers wins. The server reads [`preview-pilot/fleet-workers.json`](../../preview-pilot/fleet-workers.json) there on every lookup. Missing or invalid data produces the same configuration error as in Python.
+- If discovery finds no valid checkout, a lone `bundle_nisi.py`, an invalid project manifest beside it, or an `agiw` manifest missing its companion module produces a configuration error.
+- With no AGIW checkout markers, the server reads the copy of the router file compiled into the executable. Tool schemas are already part of the executable. Explicit fleet configuration files still come from disk.
+
+Other programs retain their own checkout requirements. `mem-guard` needs no checkout.
 
 The `--root` option selects a separate directory for queued tasks, results and receipts. A receipt records what happened to a task.
 
