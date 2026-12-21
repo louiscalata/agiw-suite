@@ -857,7 +857,7 @@ fn grouping_routes_and_snapshots_match_python() {
     let ps = "1 200 /LM Studio\n2 250 /CoreSimulator/Chrome\n3 150 /lms\n4 333 Chrome\n5 10 /codex\n6 333 /a/other\n7 11 /a/last\n8 333 /b/another\n9 89 Claude\n10 1 /b/other";
     let rows = probes::parse_ps(ps);
     let pair = parse(r#"{"STRASSE":"author","B":"reviewer","D":"bogus"}"#);
-    let Value::String(lone) = parse(r#""\ud800""#) else {
+    let Value::String(lone) = &parse(r#""\ud800""#) else {
         unreachable!()
     };
     let sims = vec![

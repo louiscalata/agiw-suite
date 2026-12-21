@@ -668,10 +668,10 @@ pub fn load_datasets(sample_files: &[PathBuf]) -> AdapterResult<Value> {
     let invalid =
         || AdapterError::validation("sample files must have distinct benchmark descriptors");
     for path in sample_files {
-        let Object(entries) = load(path)? else {
+        let Object(entries) = &mut load(path)? else {
             return Err(invalid());
         };
-        for (key, value) in entries {
+        for (key, value) in entries.drain(..) {
             if datasets.contains_key(&key) {
                 return Err(invalid());
             }

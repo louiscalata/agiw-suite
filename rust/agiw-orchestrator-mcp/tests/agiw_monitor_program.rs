@@ -342,7 +342,7 @@ impl Services for Fixture {
                 }
                 routes.event(s("get"));
                 Some(match &host {
-                    Some(h) => h.routes(&s(path), &s(query)),
+                    Some(h) => h.routes(&s(path), &s(query)).ok()?,
                     None => (200, Value::object(vec![("gate", s("closed"))])),
                 })
             }),

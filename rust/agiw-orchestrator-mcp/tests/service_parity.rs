@@ -196,7 +196,7 @@ fn windows_task_unexpected_runner_exception() {
         domain: "test",
     };
     let mut oracle = Oracle::new(include_str!("service.pyfragment"));
-    let V::Array(reply) = oracle.ask(&case.request()) else {
+    let V::Array(reply) = &oracle.ask(&case.request()) else {
         panic!("expected service result");
     };
     assert_eq!(

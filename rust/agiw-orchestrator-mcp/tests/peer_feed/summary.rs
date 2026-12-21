@@ -699,10 +699,10 @@ fn bounded_diagnostics() {
 }
 
 // peer_feed.py: def peer_feeds(now, *, peer_reader=None, share_reader=None)
-fn reader(value: Value) -> FeedResult<Vec<Value>> {
-    match value {
-        Array(rows) => Ok(rows),
-        Value::String(reason) => Err(FeedError::new("FeedUnavailable", reason)),
+fn reader(mut value: Value) -> FeedResult<Vec<Value>> {
+    match &mut value {
+        Array(rows) => Ok(std::mem::take(rows)),
+        Value::String(reason) => Err(FeedError::new("FeedUnavailable", std::mem::take(reason))),
         _ => unreachable!(),
     }
 }

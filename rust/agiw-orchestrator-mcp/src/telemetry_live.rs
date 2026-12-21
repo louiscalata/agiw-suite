@@ -1069,10 +1069,10 @@ pub fn real_root(root: &Path) -> Result<PathBuf, TelemetryError> {
 
 // telemetry.py: def _router_openers(root: Path) -> list[tuple[int, str, str]] | None
 fn openers(value: Value) -> Vec<Opener> {
-    let Value::Array(rows) = value else {
+    let Value::Array(rows) = &value else {
         panic!("lsof rows are an array")
     };
-    rows.into_iter()
+    rows.iter()
         .map(|row| {
             let Value::Array(fields) = row else {
                 panic!("lsof row is an array")
@@ -1317,10 +1317,10 @@ where
         MAX_CLI,
         LMS_COMMAND_TIMEOUT,
     )?;
-    let Value::Array(models) = value else {
+    if !matches!(value, Value::Array(_)) {
         return Err(TelemetryError("VALUEERROR"));
-    };
-    Ok(Value::object(vec![("models", Value::Array(models))]))
+    }
+    Ok(Value::object(vec![("models", value)]))
 }
 
 // telemetry.py: def _lms_server_status() -> dict[str, Any] | None

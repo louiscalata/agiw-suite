@@ -399,7 +399,7 @@ fn exact_config_and_bad_shapes_match_python() {
 
 // eci_job_host.py: def __call__(self, path, query)
 fn route(host: &Host, path: &str, query: &Value) -> Value {
-    let (status, body) = host.routes(&s(path), query);
+    let (status, body) = host.routes(&s(path), query).unwrap();
     Array(vec![num(usize::from(status)), body])
 }
 

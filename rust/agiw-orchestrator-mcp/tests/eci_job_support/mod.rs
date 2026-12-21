@@ -55,9 +55,9 @@ pub fn oracle(script: &str, inputs: &[Value]) -> Vec<Value> {
     };
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(stderr, "");
-    let Parsed::Value(Value::Array(results)) = json::loads(&stdout, json::LOADS) else {
+    let Parsed::Value(Value::Array(results)) = &mut json::loads(&stdout, json::LOADS) else {
         panic!("unexpected oracle output")
     };
     assert_eq!(results.len(), inputs.len());
-    results
+    std::mem::take(results)
 }

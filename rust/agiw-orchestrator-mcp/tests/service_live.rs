@@ -28,7 +28,7 @@ fn live_runner_matches_python() {
         );
         let line = py_stdout.trim();
         let parsed = agiw_orchestrator_mcp::json::loads_with_message(line).expect("json");
-        let items = match parsed {
+        let items = match &parsed {
             Value::Array(items) => items,
             _ => panic!("expected json array"),
         };

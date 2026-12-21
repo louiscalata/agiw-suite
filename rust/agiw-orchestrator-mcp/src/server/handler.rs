@@ -13,6 +13,7 @@ use crate::jev_connection::JevConnection;
 use crate::json::{self, Parsed, PyStr, Value};
 use crate::model_control::{self, ControlError, ModelControl};
 use crate::orchestrator_http::RequestError;
+use crate::suite_lanes_local::ProbeContext;
 use crate::{civil_time, eci_tuning, machine_state, python_str, url_split};
 use std::fs;
 use std::io::{self, Write};
@@ -92,7 +93,8 @@ pub struct Options {
     pub repair: Option<Arc<dyn Repair>>,
     pub components: Option<Component>,
     pub jev: Option<Component>,
-    pub suite: Collector,
+    pub suite:
+        Arc<dyn Fn(ProbeContext) -> crate::suite_monitor::Outcome<Option<Value>> + Send + Sync>,
     pub tuning: Collector,
     pub root: PathBuf,
     pub home: Option<PathBuf>,
@@ -112,7 +114,7 @@ impl Options {
             repair: None,
             components: None,
             jev: None,
-            suite: Arc::new(|| None),
+            suite: Arc::new(|_| Ok(None)),
             tuning: Arc::new(move || eci_tuning::status(None, &tuning_root).ok()),
             root: root.to_owned(),
             home: None,
@@ -268,14 +270,64 @@ fn owner_route(path: &str) -> Option<(&'static str, &'static [&'static str])> {
     }
 }
 
-// server.py: def check_jobs(self, path)
-fn json_finite(data: &Value) -> bool {
-    match data {
-        Value::Float(value) => value.is_finite(),
-        Value::Array(items) => items.iter().all(json_finite),
-        Value::Object(fields) => fields.iter().all(|(_, value)| json_finite(value)),
-        _ => true,
+// server.py: def do_GET(self)
+fn suite_error_caught(error: &crate::suite_monitor::Exception) -> bool {
+    let code = error.code();
+    crate::service::os_error_class(&code).is_some()
+        || matches!(
+            code.as_str(),
+            "URLERROR"
+                | "TYPEERROR"
+                | "VALUEERROR"
+                | "UNICODEERROR"
+                | "UNICODEENCODEERROR"
+                | "UNICODEDECODEERROR"
+                | "UNICODETRANSLATEERROR"
+                | "JSONDECODEERROR"
+                | "TOMLDECODEERROR"
+        )
+}
+
+// server.py: def do_GET(self)
+fn check_json(data: &Value, allow_nan: bool) -> model_control::Outcome<()> {
+    const MAX_CONTAINERS: usize = 9996;
+    let mut pending = vec![(data, 0)];
+    while let Some((value, depth)) = pending.pop() {
+        match value {
+            Value::Array(_) | Value::Object(_) if depth == MAX_CONTAINERS => {
+                return Err(ControlError::exception(
+                    "RecursionError",
+                    "maximum recursion depth exceeded while encoding a JSON object",
+                ));
+            }
+            Value::Float(n) if !allow_nan && !n.is_finite() => {
+                if depth == MAX_CONTAINERS {
+                    return Err(ControlError::exception(
+                        "RecursionError",
+                        "maximum recursion depth exceeded while getting the repr of an object",
+                    ));
+                }
+                return Err(ControlError::exception("ValueError", "non-finite JSON"));
+            }
+            Value::Array(items) => pending.extend(items.iter().rev().map(|v| (v, depth + 1))),
+            Value::Object(fields) => {
+                pending.extend(fields.iter().rev().map(|(_, v)| (v, depth + 1)))
+            }
+            _ => {}
+        }
     }
+    Ok(())
+}
+
+// server.py: def do_GET(self)
+fn finite_collector(data: Option<Value>) -> model_control::Outcome<Option<Value>> {
+    if let Some(value) = &data {
+        match check_json(value, false) {
+            Err(error) if error.class == "ValueError" => return Ok(None),
+            result => result?,
+        }
+    }
+    Ok(data)
 }
 
 pub struct Response {
@@ -301,6 +353,12 @@ impl Response {
     // server.py: def reply(self, status, payload, mime)
     fn json(status: u16, value: &Value) -> Self {
         Self::reply(status, json::dumps(value, DUMPS), JSON)
+    }
+
+    // server.py: def do_GET(self)
+    fn default_json(status: u16, value: &Value) -> model_control::Outcome<Self> {
+        check_json(value, true)?;
+        Ok(Self::json(status, value))
     }
 
     // server.py: def control_error(self, status, message)
@@ -414,15 +472,15 @@ impl Handler {
     }
 
     // server.py: def do_GET(self)
-    fn component(&self, jev: bool, check: bool) -> Response {
+    fn component(&self, jev: bool, check: bool) -> model_control::Outcome<Response> {
         let data = if jev {
             (self.jev)(check)
         } else if let Some(callback) = &self.options.components {
             callback(check)
         } else {
-            return Response::reply(503, UNKNOWN, JSON);
+            return Ok(Response::reply(503, UNKNOWN, JSON));
         };
-        Response::json(if check { 202 } else { 200 }, &data)
+        Response::default_json(if check { 202 } else { 200 }, &data)
     }
 
     // server.py: def do_GET(self)
@@ -450,11 +508,11 @@ impl Handler {
         let split = url_split::urlsplit(target)
             .map_err(|_| ControlError::exception("ValueError", "invalid URL"))?;
         Ok(match split.path.as_str() {
-            "/api/eci-tuning" => (self.options.tuning)().filter(json_finite).map_or_else(
+            "/api/eci-tuning" => finite_collector((self.options.tuning)())?.map_or_else(
                 || Response::reply(503, UNKNOWN, JSON), |data| Response::json(200, &data)),
             path if check_jobs_path(path) => self.check_jobs(path, &split.query),
-            "/api/components" => self.component(false, false),
-            "/api/components/jev" => self.component(true, false),
+            "/api/components" => self.component(false, false)?,
+            "/api/components/jev" => self.component(true, false)?,
             "/api/stream" => self.stream(),
             path @ ("/api/inference" | "/api/snapshot") => {
                 let data = self.store.read_with_limit(depth::HTTP_EDGES).map_err(control_error)?;
@@ -467,8 +525,10 @@ impl Handler {
                     data
                 };
                 match data {
-                    Some(data) if json_finite(&data) => Response::json(200, &data),
-                    Some(_) => return Err(ControlError::exception("ValueError", "non-finite JSON")),
+                    Some(data) => {
+                        check_json(&data, false)?;
+                        Response::json(200, &data)
+                    }
                     None => {
                         let diagnostics = self.store.diagnostics();
                         depth::check_copy_depth_with_limit(&diagnostics, depth::HTTP_EDGES).map_err(control_error)?;
@@ -476,7 +536,11 @@ impl Handler {
                     }
                 }
             }
-            "/api/suite" => (self.options.suite)().filter(json_finite).map_or_else(
+            "/api/suite" => finite_collector(match (self.options.suite)(ProbeContext::suite_handler()) {
+                Ok(value) => value,
+                Err(e) if suite_error_caught(&e) => None,
+                Err(e) => return Err(ControlError::exception(e.class, e.message)),
+            })?.map_or_else(
                 || Response::reply(503, br#"{"schema":"agiw-suite-monitor/1","lanes":[],"errors":[{"lane":"suite","error":"collector failed"}]}"#, JSON),
                 |data| Response::json(200, &data)),
             "/api/online-code-mode/readiness" => {
@@ -484,8 +548,11 @@ impl Handler {
                 let readiness = cached_readiness(&data, (self.options.clock)()).map_err(control_error)?;
                 Response::json(200, &readiness)
             }
-            CONTROL => Response::json(200, &self.model_control.read()),
-            AUTO_UNLOAD => self.auto_unloader.get().map_or_else(|| Response::control_error(501, APP_ONLY), |auto| Response::json(200, &auto.state())),
+            CONTROL => Response::default_json(200, &self.model_control.read())?,
+            AUTO_UNLOAD => match self.auto_unloader.get() {
+                Some(auto) => Response::default_json(200, &auto.state())?,
+                None => Response::control_error(501, APP_ONLY),
+            },
             path if owner_route(path).is_some() || path == "/api/online-code-mode/entry" => {
                 let Some(repair) = self.owner_repair() else {
                     return Ok(Response::control_error(501, OWNER_ONLY));
@@ -495,7 +562,7 @@ impl Handler {
                     Some(action) => self.diagnosis(&action)?,
                     None => repair.read()?,
                 };
-                Response::json(200,&diagnosis)
+                Response::default_json(200, &diagnosis)?
             }
             path => asset(&self.options.root, path),
         })
@@ -518,7 +585,9 @@ impl Handler {
             return Response::json(200, &data);
         };
         match routes(path, query) {
-            Some((status @ 200..=599, data @ Value::Object(_))) if json_finite(&data) => {
+            Some((status @ 200..=599, data @ Value::Object(_)))
+                if check_json(&data, false).is_ok() =>
+            {
                 Response::json(status, &data)
             }
             _ => Response::reply(503, UNKNOWN, JSON),
@@ -642,7 +711,7 @@ impl Handler {
                     format!("Body must contain only action: {action}."),
                 ));
             }
-            return Ok(self.component(jev, true));
+            return self.component(jev, true);
         }
         let fields = match &data {
             Value::Object(fields) => fields.len(),
@@ -684,7 +753,7 @@ impl Handler {
                     .expect("auto-unload enabled")
                     .set_enabled(get(&data, "enabled"))
                 {
-                    Ok(state) => Response::json(200, &state),
+                    Ok(state) => Response::default_json(200, &state)?,
                     Err(error) if error.code == "VALUEERROR" => {
                         Response::control_error(409, &error.message)
                     }
@@ -709,14 +778,14 @@ impl Handler {
             )
         };
         Ok(match accepted {
-            Ok(data) => Response::json(
+            Ok(data) => Response::default_json(
                 if get(&data, "reasonCode") == &s("l2_closed") {
                     423
                 } else {
                     202
                 },
                 &data,
-            ),
+            )?,
             Err(ControlError {
                 status: Some(status),
                 message,
@@ -1054,7 +1123,7 @@ impl Deadline {
 pub fn stream_chunk(data: Option<&Value>, sequence: u64) -> Option<Vec<u8>> {
     match data {
         None => Some(b": alive\n\n".to_vec()),
-        Some(row) if json_finite(row) => Some(
+        Some(row) if check_json(row, false).is_ok() => Some(
             format!(
                 "id: {sequence}\nevent: snapshot\ndata: {}\n\n",
                 json::dumps(row, json::DUMPS_COMPACT)

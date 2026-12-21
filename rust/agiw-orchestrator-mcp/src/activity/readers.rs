@@ -3,7 +3,7 @@ use crate::json::{self, Value};
 use crate::mem_guard_common::{filename, os_error};
 use crate::telemetry::valid_active_route;
 use crate::telemetry_live::{observe_retry, private_dir, router_listing};
-use crate::telemetry_records::{json_object, TelemetryError};
+use crate::telemetry_records::{json_object_with_message, TelemetryError};
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -46,7 +46,7 @@ impl ActivityError {
     }
 
     // telemetry_records.py: def _json_object(raw: bytes, limit: int)
-    fn json(TelemetryError(code): TelemetryError, raw: &[u8]) -> Self {
+    fn json((TelemetryError(code), message): (TelemetryError, String), raw: &[u8]) -> Self {
         let message = match code {
             "VALUEERROR" if raw.len() > MAX_BYTES => "record too large".to_string(),
             "UNICODEDECODEERROR" => crate::python_str::utf8_decode(raw).expect_err("invalid UTF-8"),
@@ -60,7 +60,8 @@ impl ActivityError {
                     Err(other) => panic!("unexpected JSON refusal {other}"),
                 }
             }
-            "JSONDECODEERROR" | "RECURSIONERROR" => {
+            "RECURSIONERROR" => message,
+            "JSONDECODEERROR" => {
                 let text = std::str::from_utf8(raw).expect("decoded JSON");
                 json::loads_with_message(text).expect_err("invalid JSON")
             }
@@ -143,7 +144,7 @@ fn read_file(path: &Path, active: bool) -> Result<Value, ActivityError> {
             return Err(ActivityError::changed("record changed during observation"));
         }
     }
-    json_object(&data, MAX_BYTES).map_err(|error| ActivityError::json(error, &data))
+    json_object_with_message(&data, MAX_BYTES).map_err(|error| ActivityError::json(error, &data))
 }
 
 // activity.py: def _read_record(path: Path)

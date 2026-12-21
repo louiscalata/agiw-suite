@@ -136,7 +136,7 @@ fn hashable(value: &Value) -> Result<(), Error> {
 
 // auto_unload.py: def router_problem(pipeline, mode)
 fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
-    value.get(key).unwrap_or(&Value::Null)
+    value.get(key).unwrap_or(const { &Value::Null })
 }
 
 // auto_unload.py: def _clip(value, limit=MESSAGE_MAX)

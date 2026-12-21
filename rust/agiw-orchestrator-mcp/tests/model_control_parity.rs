@@ -262,9 +262,10 @@ fn fixture(action: &str, mode: &str, model: &str) -> Value {
     let mut during = before.clone();
     match mode {
         "identity" => {
-            let Value::Array(mut rows) = get(&during, "models").clone() else {
+            let Value::Array(rows) = get(&during, "models") else {
                 unreachable!()
             };
+            let mut rows = rows.clone();
             rows[0].set("modelKey", s("other"));
             during.set("models", Value::Array(rows));
         }

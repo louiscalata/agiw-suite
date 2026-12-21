@@ -290,8 +290,8 @@ pub fn job_timeout(
         Some(value) => value.clone(),
     };
     let valid = match chosen {
-        Value::Integer(lexeme) => {
-            (1..=1200).contains(&int_from_str(&lexeme).expect("JSON integer"))
+        Value::Integer(ref lexeme) => {
+            (1..=1200).contains(&int_from_str(lexeme).expect("JSON integer"))
         }
         Value::Float(number) => (1.0..=1200.0).contains(&number),
         _ => false,
@@ -318,7 +318,7 @@ pub fn lane_choice(
             .unwrap_or(Value::Null),
         Some(value) => value.clone(),
     };
-    match chosen {
+    match &chosen {
         Value::Null => Ok(()),
         Value::String(text) if text.as_str().is_some_and(|s| allowed.contains(&s)) => Ok(()),
         _ => Err(REFUSED),

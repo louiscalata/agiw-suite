@@ -59,6 +59,17 @@ for line in sys.stdin:
                 url, wire, failure = args
                 reply = wire.encode("ascii")
                 result = get(url, 1.0)
+            elif operation == "depth":
+                target, start, end, depth = args
+                reply = b"HTTP/1.0 200 OK\r\n\r\n" + (start * depth + "0" + end * depth).encode()
+                if target == "get":
+                    value, code = get("http://127.0.0.1:0/")
+                    result = [json.dumps(value, separators=(",", ":")), code]
+                else:
+                    def deep_get(url, suffix=target):
+                        return get(url) if url.endswith(suffix) else (None, 501)
+                    local._get = deep_get
+                    result = local.collect_local_lanes("now", {})
             elif operation == "get":
                 url, timeout, wire = args
                 reply = (wire.encode("latin1") if isinstance(wire, str)

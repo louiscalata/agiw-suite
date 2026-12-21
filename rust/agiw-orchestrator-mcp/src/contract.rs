@@ -13,7 +13,7 @@ const MAX_MODELS: usize = 32;
 
 // agiw/contract.py: def _text(value, fallback)
 fn field<'a>(doc: &'a Value, name: &str) -> &'a Value {
-    doc.get(name).unwrap_or(&Value::Null)
+    doc.get(name).unwrap_or(const { &Value::Null })
 }
 
 // agiw/contract.py: def _text(value, fallback)

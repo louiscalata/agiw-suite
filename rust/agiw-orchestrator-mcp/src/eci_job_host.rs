@@ -224,10 +224,10 @@ impl Host {
     }
 
     // eci_job_host.py: def __init__(self, routes, engine=None)
-    pub fn routes(&self, path: &Value, query: &Value) -> (u16, Value) {
+    pub fn routes(&self, path: &Value, query: &Value) -> Result<(u16, Value), JobError> {
         match self {
             Self::Available(routes) => routes.call(path, query),
-            Self::Unavailable(unavailable) => unavailable.call(path, query),
+            Self::Unavailable(unavailable) => Ok(unavailable.call(path, query)),
         }
     }
 

@@ -203,7 +203,8 @@ pub(super) fn get(request: ControlRequest<'_>) -> FeedResult<(u16, Vec<u8>)> {
     if timeout.is_zero() {
         return Err(network_error(ErrorKind::TimedOut.into()));
     }
-    let deadline = Instant::now() + timeout;
+    let deadline = crate::peer_link::client::socket_deadline(timeout)
+        .map_err(|e| FeedError::new("OverflowError", e.message))?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, request.port));
     let mut conn = TimedStream {
         stream: TcpStream::connect_timeout(&address, timeout).map_err(network_error)?,

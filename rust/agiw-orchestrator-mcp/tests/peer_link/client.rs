@@ -146,9 +146,10 @@ fn http_framing_and_wire_bytes() {
     ] {
         add(req.clone(), &raw, false);
     }
-    let Value::String(lone) = super::parse(r#""\ud800""#) else {
+    let Value::String(lone) = &mut super::parse(r#""\ud800""#) else {
         panic!("surrogate fixture")
     };
+    let lone = std::mem::take(lone);
     for (path, name, value) in [
         (lone.clone(), "X".into(), "fixture".into()),
         ("/".into(), lone.clone(), "fixture".into()),

@@ -567,7 +567,7 @@ pub fn hook_match(payload: &Value) -> Result<Option<HookMatch>, &'static str> {
     let Some(tool) = payload.get("tool_name").and_then(Value::as_str) else {
         return Ok(None);
     };
-    let input = payload.get("tool_input").unwrap_or(&Value::Null);
+    let input = payload.get("tool_input").unwrap_or(const { &Value::Null });
     match tool {
         "Bash" => {
             let Some(Value::String(command)) = input.get("command") else {

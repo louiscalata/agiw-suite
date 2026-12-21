@@ -192,7 +192,7 @@ pub fn first_reported<'a>(sources: &'a [Value], key: &str) -> &'a Value {
         .iter()
         .map(|source| get(source, key))
         .find(|v| **v != Value::Null)
-        .unwrap_or(&Value::Null)
+        .unwrap_or(const { &Value::Null })
 }
 
 // eci_fast_check_adapter.py: def reports_available_memory(*documents)
@@ -215,7 +215,7 @@ pub fn reports_available_memory(documents: &[&Value]) -> bool {
 
 // eci_fast_check_adapter.py: def quantization_name(value)
 pub fn quantization_name(value: &Value) -> Value {
-    let Value::String(value) = safe_text(value) else {
+    let Value::String(value) = &safe_text(value) else {
         return Value::Null;
     };
     let upper = value.as_str().expect("ASCII").to_ascii_uppercase();
@@ -674,12 +674,12 @@ pub fn reference(row: &Value, benchmark: &(impl PartialEq<str> + ?Sized)) -> Ada
             ));
         }
     } else if benchmark == "gsm8k" {
-        let Value::String(normalized) = number_answer(&answer) else {
+        let Value::String(normalized) = &mut number_answer(&answer) else {
             return Err(AdapterError::validation(
                 "GSM8K reference requires a numeric final answer",
             ));
         };
-        answer = normalized;
+        answer = std::mem::take(normalized);
     }
     if answer.len() > 128 || answer != answer.strip() || codepoints(&answer).any(|c| c < 32) {
         return Err(AdapterError::validation(
@@ -697,7 +697,7 @@ pub fn demonstrations_for(datasets: &Value) -> AdapterResult<Value> {
         let mut rendered = Vec::new();
         for demo in array(&demos) {
             let raw = at(demo, "answer").as_pystr().expect("validated answer");
-            let Value::String(answer) = number_answer(raw) else {
+            let Value::String(answer) = &number_answer(raw) else {
                 return Err(AdapterError::validation(
                     "GSM8K demonstration requires a numeric final answer",
                 ));
@@ -714,7 +714,7 @@ pub fn demonstrations_for(datasets: &Value) -> AdapterResult<Value> {
                 .into_iter()
                 .filter(|v| !v.is_empty())
                 .collect();
-            parts.push(PyStr::from("#### ") + &answer);
+            parts.push(PyStr::from("#### ") + answer);
             rendered.push(Value::object(vec![
                 ("question", at(demo, "question").clone()),
                 ("answer", Value::string(PyStr::join(&parts, "\n"))),
