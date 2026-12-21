@@ -1,0 +1,70 @@
+import encodings.aliases
+import faulthandler
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+
+root = Path(sys.argv[1]).resolve()
+assert Path.home() == Path(sys.argv[2])
+assert not Path("missing").exists()
+modules = {"ascii", "latin_1", "utf_8", "utf_8_sig", "utf_16", "utf_16_le",
+           "utf_16_be", "utf_32", "utf_32_le", "utf_32_be"}
+
+width = 2 * struct.calcsize("L")
+main_id = f"{threading.main_thread().ident:0{width}x}".encode()
+with tempfile.TemporaryFile() as trace:
+    faulthandler.dump_traceback(file=trace)
+    trace.seek(0)
+    assert trace.readline() == b"Current thread 0x" + main_id + b" (most recent call first):\n"
+
+def run(command, witness=None):
+    child = subprocess.run(command + args, input=b"", capture_output=True,
+                           env=env, timeout=5)
+    stderr = child.stderr
+    if stderr.startswith(b"Fatal Python error:"):
+        tail = re.search(rb"\n\nCurrent thread 0x([0-9a-f]+) \(most recent call first\):\n  <no Python frame>\n\Z", stderr)
+        assert tail and len(tail[1]) == width, stderr
+        if witness is not None:
+            ident = int(witness.read_bytes())
+            assert tail[1] == f"{ident:0{width}x}".encode(), stderr
+        if sys.platform == "darwin":
+            assert tail[1] == main_id, stderr
+        else:
+            assert int(tail[1], 16) > 0, stderr
+            stderr = stderr[:tail.start(1)] + main_id + stderr[tail.end(1):]
+    return [child.returncode, child.stdout.hex(), stderr.decode("latin1")]
+
+for line in sys.stdin:
+    signal.alarm(15)
+    request = json.loads(line)
+    if request == "aliases":
+        aliases = {k for k, v in encodings.aliases.aliases.items() if v in modules}
+        print(json.dumps(sorted(aliases | modules)), flush=True)
+        continue
+    binary, args, setting, *fixture = request
+    env = dict(os.environ, PYTHONIOENCODING=bytes(setting))
+    expected = run([sys.executable, "-B", "-s", root / "agiw_status.py"])
+    actual = run([binary])
+    if fixture and actual[2].startswith("Fatal Python error:"):
+        witness = Path("main-pthread")
+        witness.unlink(missing_ok=True)
+        Path("summary.json").write_bytes(b"null")
+        assert run([fixture[0], "--fixture"], witness) == actual
+    stderr = expected[2].encode("latin1")
+    if bytes(setting) == b"ascii:strict":
+        if args == ["--help"]:
+            assert expected[0] == 0 and bytes.fromhex(expected[1]).isascii() and not stderr
+        if args == ["--é🚀"]:
+            assert expected[:2] == [2, ""]
+            assert stderr.endswith(b"agiw_status.py: error: unrecognized arguments: --\\xe9\\U0001f680\n")
+        if args == ["--endpoint"]:
+            assert expected[:2] == [2, ""]
+            assert stderr.endswith(b"agiw_status.py: error: argument --endpoint: expected one argument\n")
+    print(json.dumps([expected, actual, main_id.decode()]), flush=True)

@@ -26,9 +26,21 @@ fn symbol<'a>(strings: &'a [u8], entry: &[u8]) -> &'a str {
         .unwrap()
 }
 
-#[cfg(target_os = "macos")]
 // agiw_status.py: def main(argv=None)
 fn check(image: &[u8], expected: bool, path: &str) {
+    const NAMES: &[u8] = b"SPACE|EXCLAMATION MARK|QUOTATION MARK|NUMBER SIGN|DOLLAR SIGN";
+    let status = std::path::Path::new(path).ends_with("agiw-status");
+    assert_eq!(
+        image.windows(NAMES.len()).any(|bytes| bytes == NAMES),
+        status,
+        "Unicode name table in {path}"
+    );
+    check_initializer(image, expected, path);
+}
+
+#[cfg(target_os = "macos")]
+// agiw_status.py: def main(argv=None)
+fn check_initializer(image: &[u8], expected: bool, path: &str) {
     const LC_SEGMENT_64: usize = 0x19;
     const LC_SYMTAB: usize = 2;
     assert_eq!(word(image, 0), 0xfeed_facf, "{path}");
@@ -99,7 +111,7 @@ fn check(image: &[u8], expected: bool, path: &str) {
 
 #[cfg(target_os = "linux")]
 // agiw_status.py: def main(argv=None)
-fn check(image: &[u8], expected: bool, path: &str) {
+fn check_initializer(image: &[u8], expected: bool, path: &str) {
     const SHT_SYMTAB: usize = 2;
     const SHT_INIT_ARRAY: usize = 14;
     assert!(image.starts_with(b"\x7fELF"), "{path}");

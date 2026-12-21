@@ -13,6 +13,7 @@ The Python column names the code that needs each Unix operation. Links point to 
 | File under `src/` | What it does | Python source |
 | --- | --- | --- |
 | [`lib.rs`](src/lib.rs) | Wraps Unix calls for child processes, signals, files, time and terminal size. | [`mem_guard.py`](../../mem_guard.py), [`telemetry.py`](../../telemetry.py), [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py), [`eci_tuning.py`](../../eci_tuning.py), [`eci_fast_check_adapter.py`](../../eci_fast_check_adapter.py) |
+| [`lib.rs`](src/lib.rs) | `pthread_self()` supplies the current thread identifier for fatal standard stream diagnostics. | [`agiw_status.py`](../../agiw_status.py) startup, CPython 3.13 `PyThread_get_thread_ident()` in `Python/thread_pthread.h` and `_Py_DumpTracebackThreads()` in `Python/traceback.c` |
 | [`libproc.rs`](src/libproc.rs) | Reads process identifiers and details on macOS. | [`mem_guard_probes.py`](../../mem_guard_probes.py) |
 | [`passwd.rs`](src/passwd.rs) | Looks up a user’s home directory when expanding a path. | `Lib/posixpath.py`, [`agiw/fleet_jev_task.py`](../../agiw/fleet_jev_task.py) |
 | [`status_stdio.rs`](src/status_stdio.rs) | Records which standard descriptors were closed at launch, before Rust can reopen them. | [`agiw_status.py`](../../agiw_status.py), [`server.py`](../../server.py) |

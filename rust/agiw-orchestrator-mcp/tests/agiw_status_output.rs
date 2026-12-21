@@ -1,3 +1,5 @@
+#[path = "agiw_status_output/codecs.rs"]
+mod codecs;
 pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::agiw_status_program;
@@ -13,6 +15,9 @@ fn main() -> ExitCode {
         let Parsed::Value(data) = json::loads(&raw, json::LOADS) else {
             panic!("invalid fixture")
         };
+        if data == Null {
+            std::fs::write("main-pthread", agiw_posix_sys::pthread_self().to_string()).unwrap();
+        }
         let args = std::env::args()
             .skip(2)
             .map(json::PyStr::from)
@@ -28,6 +33,7 @@ fn main() -> ExitCode {
         }
         return agiw_status_program::run(&args, |_| Ok(data));
     }
+    codecs::check();
     let mut oracle = Oracle::new(include_str!("agiw_status_output.pyfragment"));
     let child = std::env::current_exe().unwrap();
     let mut failures = Vec::new();
@@ -202,6 +208,66 @@ fn main() -> ExitCode {
         check(&[], "ok", "ok", data.clone());
         check(&[], "closed", "ok", data.clone());
         check(&["--json"], "ok", "ok", data);
+    }
+    let mut encoded = |setting: &str, summary: json::PyStr| {
+        let data = Value::object(vec![
+            ("machines", Array(vec![])),
+            (
+                "fleetState",
+                Value::object(vec![("summary", Value::string(summary))]),
+            ),
+        ]);
+        check(&[], &format!("encoding={setting}"), "ok", data);
+    };
+    for setting in [
+        "ascii:namereplace",
+        "latin-1:namereplace",
+        "cp367:namereplace",
+    ] {
+        encoded(setting, "café ☁🚀中가\u{80}\u{e000}\u{10ffff}".into());
+    }
+    for setting in [
+        "utf-8:surrogatepass",
+        "utf-8-sig:surrogatepass",
+        "utf-16:surrogatepass",
+        "utf-16-le:surrogatepass",
+        "utf-16-be:surrogatepass",
+        "utf-32:surrogatepass",
+        "utf-32-le:surrogatepass",
+        "utf-32-be:surrogatepass",
+        "ascii:surrogatepass",
+        "latin-1:surrogatepass",
+        "ascii:namereplace",
+        "utf-8:namereplace",
+        "utf-8-sig:namereplace",
+        "utf-16:namereplace",
+        "utf-32-be:namereplace",
+    ] {
+        encoded(
+            setting,
+            json::PyStr::from_iter([0xdc80, 0xd800, 0x78, 0xdfff]),
+        );
+    }
+    for setting in [
+        "utf-8-sig:surrogateescape",
+        "utf-8:",
+        ":strict",
+        ":",
+        "",
+        ":surrogatepass",
+        "utf-8:strict:ignore",
+        "utf-8:ignore:strict",
+        "utf-8::",
+        "ascii:strict:replace",
+    ] {
+        encoded(setting, json::PyStr::from_iter([0xdc80]));
+    }
+    for _ in 0..count {
+        let setting = rng.choice(&["ascii:namereplace", "latin-1:namereplace"]);
+        encoded(
+            setting,
+            json::PyStr::from_iter((0..32).map(|_| rng.below(0x110000) as u32)),
+        );
     }
     assert!(
         failures.is_empty(),

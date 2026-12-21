@@ -1,3 +1,4 @@
+use super::{lookup, namereplace};
 use crate::json::PyStr;
 use crate::python_str::fsencode_with_message;
 use std::fs::File;
@@ -31,24 +32,24 @@ fn escape(point: u32) -> String {
 impl Encoder {
     // agiw_status.py: def main(argv=None)
     pub(super) fn from_env() -> Result<Self, String> {
-        let setting = std::env::var("PYTHONIOENCODING").unwrap_or_default();
-        let (name, errors) = setting.split_once(':').unwrap_or((&setting, ""));
-        let normalized = name.to_ascii_lowercase().replace(['-', '_', ' '], "");
+        let setting = std::env::var_os("PYTHONIOENCODING").unwrap_or_default();
+        let (name, handler) = lookup::setting(&setting)?;
+        let normalized = lookup::search_function(if name.is_empty() { "utf_8" } else { name });
         let native = cfg!(target_endian = "big");
         let mut bom: &[u8] = &[];
         let codec = match normalized.as_str() {
-            "" | "utf8" | "utf" | "u8" | "cp65001" => Codec::Utf8,
-            "utf8sig" => {
+            "utf_8" => Codec::Utf8,
+            "utf_8_sig" => {
                 bom = b"\xef\xbb\xbf";
                 Codec::Utf8
             }
-            "utf16" | "u16" => {
+            "utf_16" => {
                 bom = if native { b"\xfe\xff" } else { b"\xff\xfe" };
                 Codec::Utf16 { big: native }
             }
-            "utf16le" => Codec::Utf16 { big: false },
-            "utf16be" => Codec::Utf16 { big: true },
-            "utf32" | "u32" => {
+            "utf_16_le" => Codec::Utf16 { big: false },
+            "utf_16_be" => Codec::Utf16 { big: true },
+            "utf_32" => {
                 bom = if native {
                     b"\0\0\xfe\xff"
                 } else {
@@ -56,21 +57,20 @@ impl Encoder {
                 };
                 Codec::Utf32 { big: native }
             }
-            "utf32le" => Codec::Utf32 { big: false },
-            "utf32be" => Codec::Utf32 { big: true },
-            "ascii" | "usascii" | "646" => Codec::Single { limit: 128 },
-            "latin1" | "latin" | "iso88591" | "8859" => Codec::Single { limit: 256 },
-            _ => return Err(format!("LookupError: unknown encoding: {name}")),
-        };
-        let errors = match (name, errors) {
-            ("", "") => "surrogateescape",
-            (_, "") => "strict",
-            (_, errors) => errors,
+            "utf_32_le" => Codec::Utf32 { big: false },
+            "utf_32_be" => Codec::Utf32 { big: true },
+            "ascii" => Codec::Single { limit: 128 },
+            "latin_1" => Codec::Single { limit: 256 },
+            _ => {
+                return Err(lookup::codec_error(&format!(
+                    "LookupError: unknown encoding: {name}"
+                )))
+            }
         };
         Ok(Self {
             codec,
             bom,
-            errors: errors.into(),
+            errors: lookup::errors(name, handler)?,
         })
     }
 
@@ -92,15 +92,17 @@ impl Encoder {
 
     // agiw_status.py: def main(argv=None)
     pub(super) fn encode(&mut self, text: &PyStr) -> Result<Vec<u8>, String> {
-        if matches!(self.codec, Codec::Utf8)
-            && self.errors == "surrogateescape"
-            && self.bom.is_empty()
-        {
-            return fsencode_with_message(text)
+        let mut bytes = std::mem::take(&mut self.bom).to_vec();
+        if matches!(self.codec, Codec::Utf8) && self.errors == "surrogateescape" {
+            let encoded = fsencode_with_message(text)
                 .map(OsStringExt::into_vec)
-                .map_err(|(_, message)| format!("UnicodeEncodeError: {message}"));
+                .map_err(|(_, message)| format!("UnicodeEncodeError: {message}"))?;
+            if bytes.is_empty() {
+                return Ok(encoded);
+            }
+            bytes.extend(encoded);
+            return Ok(bytes);
         }
-        let mut bytes = self.bom.to_vec();
         let mut points = text.codepoints().enumerate();
         while let Some((index, point)) = points.next() {
             let invalid = |p: u32| match self.codec {
@@ -114,11 +116,12 @@ impl Encoder {
             match self.errors.as_str() {
                 "ignore" => {}
                 "replace" => self.push(63, &mut bytes),
-                "backslashreplace" | "xmlcharrefreplace" => {
-                    let replacement = if self.errors == "backslashreplace" {
-                        escape(point)
-                    } else {
-                        format!("&#{point};")
+                "backslashreplace" | "xmlcharrefreplace" | "namereplace" => {
+                    let replacement = match self.errors.as_str() {
+                        "namereplace" => namereplace::name(point)
+                            .map_or_else(|| escape(point), |name| format!("\\N{{{name}}}")),
+                        "xmlcharrefreplace" => format!("&#{point};"),
+                        _ => escape(point),
                     };
                     for byte in replacement.bytes() {
                         self.push(byte.into(), &mut bytes);
@@ -130,7 +133,10 @@ impl Encoder {
                 {
                     bytes.push(point as u8)
                 }
-                "strict" | "surrogateescape" => {
+                "surrogatepass" if !matches!(self.codec, Codec::Single { .. }) => {
+                    self.push(point, &mut bytes);
+                }
+                "strict" | "surrogateescape" | "surrogatepass" => {
                     let (name, reason) = match self.codec {
                         Codec::Utf8 => ("utf-8", "surrogates not allowed"),
                         Codec::Utf16 { .. } => ("utf-16", "surrogates not allowed"),
@@ -151,7 +157,6 @@ impl Encoder {
                 other => return Err(format!("LookupError: unknown error handler name '{other}'")),
             }
         }
-        self.bom = &[];
         Ok(bytes)
     }
 
@@ -165,19 +170,28 @@ impl Encoder {
                 point.to_le_bytes()
             }),
             Codec::Utf16 { big } => {
-                if let Some(c) = char::from_u32(point) {
-                    for unit in c.encode_utf16(&mut [0; 2]) {
-                        bytes.extend(if big {
-                            unit.to_be_bytes()
-                        } else {
-                            unit.to_le_bytes()
-                        });
-                    }
+                let mut buffer = [point as u16, 0];
+                let units = match char::from_u32(point) {
+                    Some(c) => c.encode_utf16(&mut buffer),
+                    None => &mut buffer[..1],
+                };
+                for unit in units {
+                    bytes.extend(if big {
+                        unit.to_be_bytes()
+                    } else {
+                        unit.to_le_bytes()
+                    });
                 }
             }
             Codec::Utf8 => {
                 if let Some(c) = char::from_u32(point) {
                     bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                } else {
+                    bytes.extend([
+                        0xed,
+                        0x80 | ((point >> 6) & 63) as u8,
+                        0x80 | (point & 63) as u8,
+                    ]);
                 }
             }
         }

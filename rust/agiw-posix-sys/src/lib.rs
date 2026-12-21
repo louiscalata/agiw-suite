@@ -208,6 +208,11 @@ mod darwin {
     }
 }
 
+#[cfg(any(target_os = "macos", target_env = "musl"))]
+type Pthread = *mut std::ffi::c_void;
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
+type Pthread = std::ffi::c_ulong;
+
 mod ffi {
     extern "C" {
         // POSIX.1-2017, fcntl.h: int openat(int fd, const char *path, int oflag, ...) as called by eci_tuning.py: def _read_dataset(source, expected)
@@ -218,6 +223,8 @@ mod ffi {
         pub fn getuid() -> u32;
         // POSIX.1-2017, unistd.h: pid_t getppid(void)
         pub fn getppid() -> i32;
+        // POSIX.1-2017, pthread.h: pthread_t pthread_self(void)
+        pub fn pthread_self() -> super::Pthread;
         // POSIX.1-2017, signal.h: int kill(pid_t pid, int sig)
         pub fn kill(pid: i32, sig: i32) -> i32;
         // POSIX.1-2017, sys/wait.h: int waitid(idtype_t, id_t, siginfo_t *, int) as called for telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
@@ -296,6 +303,11 @@ pub fn gethostname() -> std::io::Result<String> {
 // POSIX.1-2017, unistd.h: pid_t getppid(void)
 pub fn getppid() -> i32 {
     unsafe { ffi::getppid() }
+}
+
+// POSIX.1-2017, pthread.h: pthread_t pthread_self(void)
+pub fn pthread_self() -> usize {
+    unsafe { ffi::pthread_self() as usize }
 }
 
 // POSIX.1-2017, signal.h: int kill(pid_t pid, int sig)

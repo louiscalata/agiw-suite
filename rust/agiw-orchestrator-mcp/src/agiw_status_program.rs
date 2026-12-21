@@ -11,6 +11,8 @@ use std::path::Path;
 use std::process::ExitCode;
 
 mod encoding;
+mod lookup;
+mod namereplace;
 
 const CHUNK: usize = 8192;
 
@@ -108,7 +110,9 @@ fn execute(argv: &[PyStr], read: impl FnOnce(Option<&Path>) -> Outcome<Value>) -
         Ok(encoder) => encoder,
         Err(error) => {
             if let Some(err) = &mut err {
-                writeln!(err, "{error}")?;
+                let id = agiw_posix_sys::pthread_self();
+                let width = size_of::<std::ffi::c_ulong>() * 2;
+                writeln!(err, "{error}\n\nCurrent thread 0x{id:0width$x} (most recent call first):\n  <no Python frame>")?;
             }
             return Ok(1);
         }
