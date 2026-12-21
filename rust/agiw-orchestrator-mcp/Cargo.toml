@@ -116,10 +116,12 @@ path = "src/vendor_sync_main.rs"
 
 [[test]]
 name = "agiw_status_output"
+path = "tests/agiw_status_output.rs"
 harness = false
 
 [[test]]
 name = "peer_open_eintr"
+path = "tests/peer_open_eintr.rs"
 harness = false
 
 [dependencies]
