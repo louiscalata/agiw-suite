@@ -1,5 +1,6 @@
 import time
 from contextlib import nullcontext
+from unittest.mock import patch
 
 def run(request):
     path = root / "readiness.json"
@@ -41,6 +42,10 @@ def run(request):
 
         def dispatch_status(self):
             calls.append("dispatch")
+            if "dispatch" in request:
+                reply = m.CommandResult(1, json.dumps(request["dispatch"]).encode())
+                with patch.object(m, "_run_bounded", return_value=reply):
+                    return m.ShareControl().dispatch_status()
             return "timeout" if share == "timeout" else "ok"
 
         def settle(self, seconds):
@@ -48,6 +53,8 @@ def run(request):
 
         def open_jobs(self):
             calls.append("jobs")
+            if share == "journal":
+                return m.ShareControl().open_jobs()
             return int(share == "pending")
 
         def hold_router(self):

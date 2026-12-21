@@ -483,13 +483,20 @@ pub fn loopback_api_sockets_with(
     Ok(output)
 }
 
-struct RouterHold {
-    _file: File,
+pub struct RouterHold {
+    lock: OwnerLock,
     _mark: Box<dyn Guard>,
 }
 
+impl AsRef<File> for RouterHold {
+    // online_code_repair.py: def _hold_router_owner(path)
+    fn as_ref(&self) -> &File {
+        self.lock.as_ref()
+    }
+}
+
 // online_code_repair.py: def _hold_router_owner(path)
-fn hold_router_owner(path: Option<&Path>) -> (&'static str, Option<RouterHold>) {
+pub fn hold_router_owner(path: Option<&Path>) -> (&'static str, Option<RouterHold>) {
     let Some(path) = path else {
         return ("not-configured", None);
     };
@@ -504,16 +511,10 @@ fn hold_router_owner(path: Option<&Path>) -> (&'static str, Option<RouterHold>) 
         Err(_) => return ("busy", None),
     };
     let mark = monitor_router_hold();
-    if file.try_lock().is_err() || !lock_matches_path(&file, path) {
+    let Some(lock) = OwnerLock::acquire(file, path) else {
         return ("busy", None);
-    }
-    (
-        "held",
-        Some(RouterHold {
-            _file: file,
-            _mark: mark,
-        }),
-    )
+    };
+    ("held", Some(RouterHold { lock, _mark: mark }))
 }
 
 // online_code_repair.py: def _write_all(fd, data)

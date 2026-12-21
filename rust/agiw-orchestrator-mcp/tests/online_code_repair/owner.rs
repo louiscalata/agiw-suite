@@ -96,6 +96,18 @@ fn shares_and_dispatch() {
         ],
     ]
     .concat();
+    for payload in [
+        parse(r#"{"ok":true,"reason":[]}"#),
+        parse(r#"{"ok":false,"reason":7}"#),
+        parse(r#"{"ok":false,"reason":null}"#),
+        parse(r#"{"ok":false,"reason":{}}"#),
+        parse(r#"{"ok":false,"reason":[]}"#),
+    ] {
+        oracle.check(
+            arr(vec![s("dispatch"), payload.clone()]),
+            r::dispatch_reason(&payload).map(Value::string),
+        );
+    }
     for index in 0..reasons.len() + cases {
         let reason = if index < reasons.len() {
             reasons[index].to_string()
@@ -115,7 +127,7 @@ fn shares_and_dispatch() {
         ]);
         oracle.check(
             arr(vec![s("dispatch"), payload.clone()]),
-            Ok(Value::string(r::dispatch_reason(&payload))),
+            r::dispatch_reason(&payload).map(Value::string),
         );
     }
     oracle.finish();
@@ -235,6 +247,45 @@ fn entry_and_locks() {
 }
 
 #[test]
+// online_code_repair.py: def _hold_lock(path)
+fn owner_unlock_with_duplicate() {
+    let temp = Temp::new();
+    let path = temp.0.join("owner.lock");
+    fs::write(&path, b"").unwrap();
+    check_unlock(&path, r::hold_lock(&path).expect("owner lock"));
+}
+
+#[test]
+// online_code_repair.py: def _hold_router_owner(path)
+fn nisi_router_unlock_with_duplicate() {
+    let temp = Temp::new();
+    let path = temp.0.join("owner.lock");
+    fs::write(&path, b"").unwrap();
+    let (status, guard) = r::hold_router_owner(Some(&path));
+    assert_eq!(status, "held");
+    check_unlock(&path, guard.unwrap());
+}
+
+// online_code_repair.py: def _hold_lock(path)
+fn check_unlock(path: &Path, guard: impl AsRef<fs::File>) {
+    let duplicate = guard.as_ref().try_clone().unwrap();
+    let open = || {
+        fs::File::options()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap()
+    };
+    assert!(matches!(
+        open().try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    drop(guard);
+    open().try_lock().expect("released with duplicate open");
+    drop(duplicate);
+}
+
+#[test]
 // online_code_repair.py: def hold_router(self)
 fn share_owner_locks() {
     let temp = Temp::new();
@@ -284,6 +335,7 @@ fn open_jobs_and_stuck_readers() {
     let cancelled = enqueue.replace("enqueued", "cancel-requested");
     let mixed = format!("{enqueue}\r{cancelled}");
     let too_many = "\n".repeat(2001);
+    let unhashable = r#"{"v":1,"id":"mac-abcdefghijkl","unix":1,"event":[]}"#;
     for data in [
         None,
         Some(""),
@@ -294,6 +346,13 @@ fn open_jobs_and_stuck_readers() {
         Some(&future),
         Some("bad"),
         Some(&too_many),
+        Some(r#"{"v":1,"id":"mac-abcdefghijkl","unix":1,"event":7}"#),
+        Some(r#"{"v":2,"id":"mac-abcdefghijkl","unix":1,"event":[]}"#),
+        Some(r#"{"v":1,"id":"mac-abcdefghijkl","unix":1,"event":{}}"#),
+        Some(unhashable),
+        Some(&format!("bad\n{unhashable}")),
+        Some(&format!("{unhashable}{too_many}")),
+        Some(&format!("{too_many}{unhashable}")),
     ] {
         if let Some(bytes) = data {
             fs::write(&path, bytes).expect("journal");
@@ -302,7 +361,7 @@ fn open_jobs_and_stuck_readers() {
         let actual = r::unsettled_jobs(&path, 800.0);
         oracle.check(
             arr(vec![s("jobs")]),
-            Ok(actual.map_or(Value::Null, |count| i(count as i128))),
+            actual.map(|jobs| jobs.map_or(Value::Null, |count| i(count as i128))),
         );
     }
     let (mut rng, cases) = fuzz();
@@ -329,7 +388,7 @@ fn open_jobs_and_stuck_readers() {
         let actual = r::unsettled_jobs(&path, 800.0);
         oracle.check(
             arr(vec![s("jobs")]),
-            Ok(actual.map_or(Value::Null, |count| i(count as i128))),
+            actual.map(|jobs| jobs.map_or(Value::Null, |count| i(count as i128))),
         );
     }
     let uid = agiw_posix_sys::getuid();

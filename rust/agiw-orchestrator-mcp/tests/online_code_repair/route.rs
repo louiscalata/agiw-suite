@@ -210,6 +210,8 @@ impl Calls {
 struct Share {
     mode: String,
     calls: Calls,
+    dispatch: Option<Value>,
+    control: r::ShareControl,
 }
 
 impl r::Share for Share {
@@ -232,6 +234,9 @@ impl r::Share for Share {
     // online_code_repair.py: def dispatch_status(self)
     fn dispatch_status(&self) -> r::Result<String> {
         self.calls.add(s("dispatch"));
+        if let Some(reply) = &self.dispatch {
+            return r::dispatch_reason(reply);
+        }
         Ok(if self.mode == "timeout" {
             "timeout"
         } else {
@@ -248,9 +253,12 @@ impl r::Share for Share {
     }
 
     // online_code_repair.py: def open_jobs(self)
-    fn open_jobs(&self) -> Option<usize> {
+    fn open_jobs(&self) -> r::Result<Option<usize>> {
         self.calls.add(s("jobs"));
-        Some(usize::from(self.mode == "pending"))
+        if self.mode == "journal" {
+            return self.control.open_jobs();
+        }
+        Ok(Some(usize::from(self.mode == "pending")))
     }
 
     // online_code_repair.py: def hold_router(self)
@@ -339,6 +347,8 @@ fn execute(root: &Path, oracle: &mut Oracle, request: &Value, replies: Replies) 
     options.share = Some(Arc::new(Share {
         mode: text(field(&request, "share")).to_owned(),
         calls: calls.clone(),
+        dispatch: request.get("dispatch").cloned(),
+        control: r::ShareControl::new(root, "fixture", "10.9.8.7"),
     }));
     let repair = r::OnlineCodeRepair::new(options);
     let initial = match text(field(&request, "op")) {
@@ -565,6 +575,38 @@ fn entry_outcomes() {
         ]);
         execute(&temp.0, &mut oracle, &input, vec![(code, value)]);
     }
+    oracle.finish();
+}
+
+#[test]
+// online_code_repair.py: def _recover_share(self)
+fn unhashable_dispatch_reason() {
+    let temp = Temp::new();
+    let mut oracle = Oracle::new(ORACLE, &temp.0);
+    let mut input = scenario("fix");
+    input.set("dispatch", parse(r#"{"ok":false,"reason":[]}"#));
+    let state = execute(&temp.0, &mut oracle, &input, healthy());
+    assert_eq!(field(&state, "status"), &s("error"));
+    oracle.finish();
+}
+
+#[test]
+// online_code_repair.py: def _prove_windows_inference(self)
+fn unhashable_journal_event() {
+    let temp = Temp::new();
+    let mut oracle = Oracle::new(ORACLE, &temp.0);
+    let path = temp.0.join(".local/state/chami-dispatch/jobs.jsonl");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        b"{\"v\":1,\"id\":\"mac-abcdefghijkl\",\"unix\":1,\"event\":[]}\n",
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut input = scenario("fix");
+    input.set("share", s("journal"));
+    let state = execute(&temp.0, &mut oracle, &input, healthy());
+    assert_eq!(field(&state, "status"), &s("error"));
     oracle.finish();
 }
 
