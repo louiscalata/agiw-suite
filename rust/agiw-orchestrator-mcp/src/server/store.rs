@@ -392,6 +392,7 @@ impl SnapshotStore {
         state.sequence += 1;
         let sequence = Value::integer(state.sequence.into());
         if let Some(snapshot) = state.snapshot.as_mut() {
+            depth::check_copy_depth(snapshot)?;
             update(
                 snapshot,
                 [
@@ -430,12 +431,16 @@ impl SnapshotStore {
                 state.history.remove(0);
             }
         }
+        let history = Array(state.history.clone());
+        depth::check_copy_depth(&history)?;
+        let events = Array(state.events.clone());
+        depth::check_copy_depth(&events)?;
         update(
             &mut data,
             [
                 ("sequence", Value::integer(state.sequence.into())),
-                ("history", Array(state.history.clone())),
-                ("events", Array(state.events.clone())),
+                ("history", history),
+                ("events", events),
                 ("intervalSeconds", num(1)),
                 ("collectorDiagnostics", diagnostics),
             ],
@@ -457,9 +462,11 @@ impl SnapshotStore {
 
     // server.py: def _read_locked(self)
     fn read_locked(&self, state: &State) -> Outcome<Option<Value>> {
-        let Some(mut data) = state.snapshot.clone() else {
+        let Some(snapshot) = state.snapshot.as_ref() else {
             return Ok(None);
         };
+        depth::check_copy_depth(snapshot)?;
+        let mut data = snapshot.clone();
         let now = (self.clock)();
         expire_run_evidence(&mut data, now)?;
         let fleet = build_fleet_state(&data, &Null, &Float(now)).map_err(|e| ProbeError {
