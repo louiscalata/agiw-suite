@@ -691,8 +691,16 @@ pub(crate) fn command(
 }
 
 // agiw_status.py: def main(argv=None)
+pub(crate) fn columns() -> Option<String> {
+    std::env::var("COLUMNS")
+        .ok()
+        .filter(|s| int_from_str(s).is_some_and(|n| n > 0))
+        .or_else(|| agiw_posix_sys::terminal_columns(&io::stdout()).map(|n| n.to_string()))
+}
+
+// agiw_status.py: def main(argv=None)
 pub fn main(argv: &[String]) -> (u8, json::PyStr, String) {
-    main_with(argv, std::env::var("COLUMNS").ok().as_deref(), read_summary)
+    main_with(argv, columns().as_deref(), read_summary)
 }
 
 // agiw_status.py: def main(argv=None)

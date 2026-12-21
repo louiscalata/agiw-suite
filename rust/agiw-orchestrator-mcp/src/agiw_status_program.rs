@@ -2,13 +2,15 @@ use crate::agiw_monitor::startup_error;
 use crate::agiw_program::flush_error;
 use crate::agiw_status::{self, Outcome};
 use crate::json::{PyStr, Value};
-use crate::python_str::fsencode_with_message;
+use encoding::Encoder;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::ExitCode;
+
+mod encoding;
 
 const CHUNK: usize = 8192;
 
@@ -22,17 +24,33 @@ fn stream(fd: impl AsFd) -> io::Result<Option<File>> {
 }
 
 struct Output {
+    encoder: Encoder,
     pending: Vec<u8>,
     binary: BufWriter<File>,
 }
 
 impl Output {
     // agiw_status.py: def main(argv=None)
-    fn new(file: File) -> Self {
+    fn new(file: File, encoder: Encoder) -> Self {
         let size = file.metadata().map_or(CHUNK, |m| m.blksize() as usize);
+        let unbuffered = std::env::var_os("PYTHONUNBUFFERED").is_some_and(|flag| {
+            !flag.is_empty()
+                && flag
+                    .to_str()
+                    .and_then(|s| s.trim_start().parse::<i32>().ok())
+                    != Some(0)
+        });
+        let capacity = if unbuffered {
+            0
+        } else if size > 1 {
+            size
+        } else {
+            CHUNK
+        };
         Self {
+            encoder: encoder.for_stream(&file, false),
             pending: Vec::new(),
-            binary: BufWriter::with_capacity(if size > 1 { size } else { CHUNK }, file),
+            binary: BufWriter::with_capacity(capacity, file),
         }
     }
 
@@ -45,6 +63,9 @@ impl Output {
 
     // agiw_status.py: def main(argv=None)
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.binary.capacity() == 0 {
+            return self.binary.write_all(bytes);
+        }
         if self.pending.len() + bytes.len() > CHUNK {
             self.drain()?;
         }
@@ -60,11 +81,17 @@ impl Output {
 
     // agiw_status.py: def main(argv=None)
     fn print(&mut self, line: &PyStr) -> Result<(), String> {
-        let bytes = fsencode_with_message(line)
-            .map_err(|(_, message)| format!("UnicodeEncodeError: {message}"))?;
-        self.write(bytes.as_encoded_bytes())
-            .and_then(|()| self.write(b"\n"))
-            .map_err(|error| startup_error(&error))
+        let bytes = self.encoder.encode(line)?;
+        self.write(&bytes).map_err(|error| startup_error(&error))?;
+        let newline = self.encoder.encode(&PyStr::from("\n"))?;
+        self.write(&newline).map_err(|error| startup_error(&error))
+    }
+
+    // agiw_status.py: def main(argv=None)
+    fn parser_message(&mut self, message: &str) {
+        if let Ok(bytes) = self.encoder.encode(&PyStr::from(message)) {
+            let _ = self.write(&bytes);
+        }
     }
 
     // agiw_status.py: def main(argv=None)
@@ -76,10 +103,26 @@ impl Output {
 
 // agiw_status.py: def main(argv=None)
 fn execute(argv: &[PyStr], read: impl FnOnce(Option<&Path>) -> Outcome<Value>) -> io::Result<u8> {
-    let mut out = stream(io::stdout())?.map(Output::new);
     let mut err = stream(io::stderr())?;
+    let encoder = match Encoder::from_env() {
+        Ok(encoder) => encoder,
+        Err(error) => {
+            if let Some(err) = &mut err {
+                writeln!(err, "{error}")?;
+            }
+            return Ok(1);
+        }
+    };
+    let mut out = stream(io::stdout())?.map(|file| Output::new(file, encoder.clone()));
+    let mut err = err.map(|file| (encoder.for_stream(&file, true), file));
+    let report = |(diagnostic, err): &mut (Encoder, File), text: &str| {
+        let bytes = diagnostic
+            .encode(&PyStr::from(text))
+            .map_err(io::Error::other)?;
+        err.write_all(&bytes)
+    };
     let mut failure = None;
-    let columns = std::env::var("COLUMNS").ok();
+    let columns = agiw_status::columns();
     let (mut code, help, message) = agiw_status::command(argv, columns.as_deref(), read, |line| {
         if let (Some(out), None) = (&mut out, &failure) {
             failure = out.print(&line).err();
@@ -87,30 +130,38 @@ fn execute(argv: &[PyStr], read: impl FnOnce(Option<&Path>) -> Outcome<Value>) -
     });
     if !help.is_empty() {
         if let Some(out) = &mut out {
-            out.write(help.as_bytes())?;
+            out.parser_message(&help);
         } else if let Some(err) = &mut err {
-            err.write_all(help.as_bytes())?;
+            report(err, &help)?;
         }
     }
     if !message.is_empty() {
         if let Some(err) = &mut err {
-            err.write_all(message.as_bytes())?;
+            report(err, &message)?;
         } else if let Some(out) = &mut out {
             if let Some((usage, _)) = message.split_once("agiw_status.py: error:") {
-                out.write(usage.as_bytes())?;
+                out.parser_message(usage);
             }
         }
     }
     if let Some(error) = failure {
         code = 1;
         if let Some(err) = &mut err {
-            writeln!(err, "Traceback (most recent call last):\n{error}")?;
+            report(
+                err,
+                &format!("Traceback (most recent call last):\n{error}\n"),
+            )?;
         }
     }
     if let Some(out) = &mut out {
         if let Err(error) = out.flush() {
             return match err {
-                Some(mut err) => flush_error(&error, &mut err),
+                Some(mut err) => {
+                    let mut text = Vec::new();
+                    let code = flush_error(&error, &mut text)?;
+                    report(&mut err, &String::from_utf8_lossy(&text))?;
+                    Ok(code)
+                }
                 None => Ok(120),
             };
         }

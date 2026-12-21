@@ -53,7 +53,10 @@ def run(command, modes, close_stdin):
 
     with tempfile.TemporaryFile() as limited:
         streams = [limited if m == "limit" else subprocess.PIPE for m in modes]
-        child = subprocess.run(command, input=b"", timeout=5,
+        env = dict(os.environ)
+        if modes[0].startswith("encoding="):
+            env["PYTHONIOENCODING"] = modes[0].split("=", 1)[1]
+        child = subprocess.run(command, input=b"", timeout=5, env=env,
                                stdout=streams[0], stderr=streams[1], preexec_fn=setup)
         limited.seek(0)
         stdout = limited.read() if child.stdout is None else child.stdout

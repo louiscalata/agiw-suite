@@ -1,0 +1,58 @@
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import termios
+
+root = Path(sys.argv[1]).resolve()
+assert Path.home() == Path(sys.argv[2])
+assert not Path("missing").exists()
+
+def run(command):
+    env = dict(os.environ)
+    env.pop("COLUMNS", None)
+    env.update(settings)
+    def setup():
+        if output == "pipe":
+            reader, writer = os.pipe()
+            os.close(reader)
+            os.dup2(writer, 1)
+            os.close(writer)
+    if output.isdigit():
+        master, slave = os.openpty()
+        try:
+            termios.tcsetwinsize(slave, (24, int(output)))
+            assert os.get_terminal_size(slave).columns == int(output)
+            child = subprocess.run(command + args, input=b"", stdout=slave, stderr=subprocess.PIPE,
+                                   env=env, timeout=5)
+            os.set_blocking(master, False)
+            data = bytearray()
+            while len(data) < 8192:
+                try:
+                    block = os.read(master, 8192)
+                except BlockingIOError:
+                    break
+                if not block:
+                    break
+                data.extend(block)
+            assert 0 < len(data) < 8192
+            return [child.returncode, data.decode(), child.stderr.hex()]
+        finally:
+            os.close(slave)
+            os.close(master)
+    child = subprocess.run(command + args, input=b"", capture_output=True, env=env,
+                           preexec_fn=setup, timeout=5)
+    stderr = child.stderr
+    if stderr.startswith(b"Traceback (most recent call last):\n"):
+        stderr = b"".join(line for line in stderr.splitlines(True)
+                          if not line.startswith((b'  File "', b"    ")))
+    return [child.returncode, child.stdout.hex(), stderr.decode("utf-8", "backslashreplace")]
+
+for line in sys.stdin:
+    signal.alarm(15)
+    binary, args, settings, output = json.loads(line)
+    expected = run([sys.executable, "-B", "-s", root / "agiw_status.py"])
+    actual = run([binary])
+    print(json.dumps([expected, actual]), flush=True)

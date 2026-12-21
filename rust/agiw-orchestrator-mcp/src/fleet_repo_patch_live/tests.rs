@@ -26,6 +26,10 @@ fn fixture_git(home: &Path, mode: &str, mut request: GitRequest<'_>) -> Result<V
             .position(|arg| arg == "https://github.com/example/fixture")
             .unwrap();
         request.argv[source] = fsdecode(home.join("source").as_os_str());
+        request.argv.insert(
+            source,
+            "--config=remote.origin.uploadpack=git upload-pack 2>/dev/null".into(),
+        );
         request.argv.insert(source, "--no-hardlinks".into());
         if mode == "git_timeout" {
             request.argv = vec![
@@ -39,6 +43,7 @@ fn fixture_git(home: &Path, mode: &str, mut request: GitRequest<'_>) -> Result<V
         }
     }
     if request.argv.iter().any(|v| v == "rev-parse") {
+        assert_ne!(mode, "revision");
         match mode {
             "encoding" => return Ok(vec![255]),
             "mismatch" => return Ok(vec![b'0'; 40]),
@@ -178,6 +183,13 @@ fn compare(oracle: &mut Oracle, mode: &str, reply: &str) {
         json::dumps(&expected, json::DUMPS_COMPACT_SORTED),
         "{mode}"
     );
+}
+
+#[test]
+// fleet_repo_patch.py: def _clone(spec, tmp)
+fn missing_revision() {
+    let mut oracle = Oracle::new(&format!("revision_only = True\n{FRAGMENT}"));
+    compare(&mut oracle, "revision", "");
 }
 
 #[test]

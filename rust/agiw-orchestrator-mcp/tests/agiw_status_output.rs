@@ -164,6 +164,30 @@ fn main() -> ExitCode {
             check(&[], mode, "ok", data.clone());
         }
     }
+    for encoding in [
+        "utf-8",
+        "utf-16-le",
+        "utf-16",
+        "utf-8-sig",
+        "utf-32",
+        "utf-32-be",
+        "ascii",
+        "ascii:ignore",
+        "ascii:replace",
+        "latin-1:backslashreplace",
+        "latin-1:xmlcharrefreplace",
+    ] {
+        let data = Value::object(vec![
+            ("machines", Array(vec![])),
+            (
+                "fleetState",
+                Value::object(vec![("summary", Value::string("café ☁🚀"))]),
+            ),
+        ]);
+        for args in [&[][..], &["--json"]] {
+            check(args, &format!("encoding={encoding}"), "ok", data.clone());
+        }
+    }
     for point in [0xd800, 0xdcff] {
         let data = Value::object(vec![
             ("machines", Array(vec![])),
