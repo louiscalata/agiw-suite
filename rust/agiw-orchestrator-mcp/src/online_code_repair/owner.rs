@@ -1,10 +1,10 @@
+use super::route::hashable_text;
 use super::*;
 use crate::mem_guard_common::{filename, os_error, py_str};
 use crate::python_str::{isspace, lstrip, splitlines, strip};
 use crate::telemetry_live::{read_pipe, PipeProgress};
-use crate::telemetry_records::{finite_number, integer, json_object};
+use crate::telemetry_windows_jobs::windows_jobs;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -672,29 +672,95 @@ pub fn lock_matches_path(file: &File, path: &Path) -> bool {
         && (opened.dev(), opened.ino()) == (current.dev(), current.ino())
 }
 
+#[must_use]
+pub struct OwnerLock {
+    file: Option<File>,
+    locked: bool,
+    nisi_mark: Option<Hold>,
+}
+
+impl OwnerLock {
+    // online_code_repair.py: def _hold_lock(path)
+    pub(super) fn acquire(file: File, path: &Path, nisi_mark: Option<Hold>) -> (bool, Self) {
+        let locked = file.try_lock().is_ok();
+        let held = locked && lock_matches_path(&file, path);
+        let guard = Self {
+            file: Some(file),
+            locked,
+            nisi_mark: nisi_mark.filter(|_| held),
+        };
+        (held, guard)
+    }
+
+    // online_code_repair.py: def _hold_lock(path)
+    fn unlock_and_close(&mut self) -> io::Result<()> {
+        let Some(file) = self.file.take() else {
+            return Ok(());
+        };
+        let unlocked = if self.locked { file.unlock() } else { Ok(()) };
+        drop(self.nisi_mark.take());
+        agiw_posix_sys::peer_feed::finish_write(file)?;
+        unlocked
+    }
+
+    // online_code_repair.py: def _hold_lock(path)
+    pub fn release(mut self) -> Result<()> {
+        self.unlock_and_close().map_err(Error::from)
+    }
+}
+
+impl AsRef<File> for OwnerLock {
+    // online_code_repair.py: def _hold_lock(path)
+    fn as_ref(&self) -> &File {
+        self.file.as_ref().expect("owner lock already released")
+    }
+}
+
+impl Drop for OwnerLock {
+    // online_code_repair.py: def _hold_lock(path)
+    fn drop(&mut self) {
+        if let Err(error) = self.unlock_and_close() {
+            eprintln!("OwnerLock: failed to unlock or close the owner file during drop: {error}");
+            std::process::abort();
+        }
+    }
+}
+
 // online_code_repair.py: def _hold_lock(path)
-pub fn hold_lock(path: &Path) -> Option<File> {
-    let file = File::options()
+pub fn hold_lock(path: &Path) -> (bool, Option<OwnerLock>) {
+    let Ok(file) = File::options()
         .read(true)
         .write(true)
         .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
         .open(path)
-        .ok()?;
-    file.try_lock().ok()?;
-    lock_matches_path(&file, path).then_some(file)
+    else {
+        return (false, None);
+    };
+    let (held, lock) = OwnerLock::acquire(file, path, None);
+    (held, Some(lock))
+}
+
+impl Guard for (OwnerLock, Option<Hold>) {
+    // online_code_repair.py: def hold_router(self)
+    fn release(self: Box<Self>) -> Result<()> {
+        let (lock, mark) = *self;
+        let result = lock.release();
+        drop(mark);
+        result
+    }
 }
 
 // online_code_repair.py: def dispatch_status(self)
-pub fn dispatch_reason(value: &Value) -> String {
+pub fn dispatch_reason(value: &Value) -> Result<String> {
     if field(value, "ok") == &Value::Bool(true) {
-        return "ok".into();
+        return Ok("ok".into());
     }
-    let Some(reason) = text(field(value, "reason")) else {
-        return "other".into();
+    let Some(reason) = hashable_text(field(value, "reason"))? else {
+        return Ok("other".into());
     };
     let content = |s: &str| PC_CONTENT_ERRORS.iter().any(|prefix| s.starts_with(prefix));
     if content(reason) {
-        return "pc-state".into();
+        return Ok("pc-state".into());
     }
     let reason = match reason.split_once(": ") {
         Some((prefix, rest))
@@ -707,13 +773,13 @@ pub fn dispatch_reason(value: &Value) -> String {
         }
         _ => reason,
     };
-    if content(reason) || PC_STATE_REASONS.contains(&reason) {
+    Ok(if content(reason) || PC_STATE_REASONS.contains(&reason) {
         "pc-state".into()
     } else if SHARE_IO_FAULTS.contains(&reason) {
         reason.into()
     } else {
         "other".into()
-    }
+    })
 }
 
 pub trait Share: Send + Sync {
@@ -730,12 +796,12 @@ pub trait Share: Send + Sync {
     // online_code_repair.py: def settle(self, seconds)
     fn settle(&self, seconds: f64) -> Result<()>;
     // online_code_repair.py: def hold_router(self)
-    fn hold_router(&self) -> Option<Box<dyn Guard>> {
-        None
+    fn hold_router(&self) -> (bool, Option<Box<dyn Guard>>) {
+        (false, None)
     }
     // online_code_repair.py: def open_jobs(self)
-    fn open_jobs(&self) -> Option<usize> {
-        None
+    fn open_jobs(&self) -> Result<Option<usize>> {
+        Ok(None)
     }
 }
 
@@ -793,7 +859,7 @@ impl Share for ShareControl {
             "--no-list".into(),
         ];
         match run_bounded(&command, None, 10.0).and_then(|reply| pipe_json(&reply, 65536)) {
-            Ok(value) => Ok(dispatch_reason(&value)),
+            Ok(value) => dispatch_reason(&value),
             Err(error) if error.code == "_CANCELLED" => Err(error),
             Err(error) if error.code == "TIMEOUTEXPIRED" => Ok("timeout".into()),
             Err(_) => Ok("other".into()),
@@ -801,14 +867,18 @@ impl Share for ShareControl {
     }
 
     // online_code_repair.py: def hold_router(self)
-    fn hold_router(&self) -> Option<Box<dyn Guard>> {
+    fn hold_router(&self) -> (bool, Option<Box<dyn Guard>>) {
         let mark = monitor_router_hold();
-        let file = hold_lock(&self.root.join(".local/state/codemode-router/owner.lock"))?;
-        Some(Box::new((file, mark)))
+        let (held, lock) = hold_lock(&self.root.join(".local/state/codemode-router/owner.lock"));
+        let mark = held.then_some(mark);
+        (
+            held,
+            lock.map(|lock| Box::new((lock, mark)) as Box<dyn Guard>),
+        )
     }
 
     // online_code_repair.py: def open_jobs(self)
-    fn open_jobs(&self) -> Option<usize> {
+    fn open_jobs(&self) -> Result<Option<usize>> {
         unsettled_jobs(
             &self.root.join(".local/state/chami-dispatch/jobs.jsonl"),
             wall_time(),
@@ -838,7 +908,7 @@ impl ShareControl {
     }
 
     // online_code_repair.py: def hold_owner(self)
-    pub fn hold_owner(&self) -> Option<File> {
+    pub fn hold_owner(&self) -> (bool, Option<OwnerLock>) {
         hold_lock(&self.root.join(".local/state/codemode-windows/owner.lock"))
     }
 
@@ -983,93 +1053,21 @@ pub fn count_stuck_readers(listing: &str, root: &Path, uid: u32) -> Option<usize
     parsed.then_some(count)
 }
 
-// telemetry.py: def _read_windows_journal()
-pub fn unsettled_jobs(path: &Path, now: f64) -> Option<usize> {
-    const LIMIT: u64 = 256 * 1024;
-    let before = path.symlink_metadata().ok()?;
-    if !before.is_file() {
-        return None;
-    }
-    let file = File::options()
-        .read(true)
-        .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
-        .open(path)
-        .ok()?;
-    let info = file.metadata().ok()?;
-    if !info.is_file()
-        || info.uid() != agiw_posix_sys::getuid()
-        || info.mode() & 0o077 != 0
-        || info.nlink() != 1
-        || (info.dev(), info.ino()) != (before.dev(), before.ino())
-        || info.size() > LIMIT
+// online_code_repair.py: def open_jobs(self)
+pub fn unsettled_jobs(path: &Path, now: f64) -> Result<Option<usize>> {
+    let skip_pid_probe = |_| false;
+    let (jobs, _) =
+        windows_jobs(path, agiw_posix_sys::getuid(), now, &skip_pid_probe).map_err(|error| {
+            let error = crate::telemetry_router_projection::ProjectionError::from(error);
+            Error::new(error.code, error.message)
+        })?;
+    if text(field(&jobs, "journal")) != Some("recorded")
+        || field(&jobs, "complete") != &Value::Bool(true)
     {
-        return None;
+        return Ok(None);
     }
-    let mut bytes = Vec::new();
-    (&file).take(LIMIT).read_to_end(&mut bytes).ok()?;
-    let after = file.metadata().ok()?;
-    if (info.size(), info.mtime(), info.mtime_nsec())
-        != (after.size(), after.mtime(), after.mtime_nsec())
-    {
-        return None;
-    }
-    fold_unsettled(&bytes, now)
-}
-
-// telemetry_windows_evidence.py: def _fold_windows_journal(lines, now)
-fn fold_unsettled(mut bytes: &[u8], now: f64) -> Option<usize> {
-    let mut jobs = HashMap::new();
-    let mut lines = 0;
-    while !bytes.is_empty() {
-        lines += 1;
-        if lines > 2000 {
-            return None;
-        }
-        let end = bytes
-            .iter()
-            .position(|b| matches!(*b, b'\r' | b'\n'))
-            .unwrap_or(bytes.len());
-        let line = &bytes[..end];
-        bytes = &bytes[end..];
-        if !bytes.is_empty() {
-            bytes = &bytes[if bytes.starts_with(b"\r\n") { 2 } else { 1 }..];
-        }
-        if crate::http_client::bytes_strip(line).is_empty() {
-            continue;
-        }
-        let record = json_object(line, 4096).ok()?;
-        let id = text(field(&record, "id"))?;
-        if !super::route::valid_job_id(id) || !crate::mem_guard_common::schema_one(record.get("v"))
-        {
-            return None;
-        }
-        let unix = finite_number(field(&record, "unix"), 0.0, now)?;
-        match text(field(&record, "event"))? {
-            "enqueued" => {
-                let timeout = integer(record.get("timeout"), 1, 600).unwrap_or(600);
-                let in_window = now - unix <= (timeout + 30) as f64;
-                jobs.entry(id.to_owned())
-                    .and_modify(|job: &mut Option<bool>| {
-                        if job.is_some() {
-                            *job = Some(in_window);
-                        }
-                    })
-                    .or_insert(Some(in_window));
-            }
-            "result"
-                if !matches!(
-                    text(field(&record, "status")),
-                    Some("success" | "error" | "cancelled")
-                ) =>
-            {
-                return None
-            }
-            "result" | "publish-uncertain" | "unresolved" | "invalid-result" => {
-                jobs.insert(id.to_owned(), None);
-            }
-            "cancel-requested" => (),
-            _ => return None,
-        }
-    }
-    Some(jobs.values().filter(|v| **v == Some(true)).count())
+    let Value::Integer(count) = field(&jobs, "unsettled") else {
+        return Ok(None);
+    };
+    Ok(count.parse().ok())
 }

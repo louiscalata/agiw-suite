@@ -96,6 +96,18 @@ fn shares_and_dispatch() {
         ],
     ]
     .concat();
+    for payload in [
+        parse(r#"{"ok":true,"reason":[]}"#),
+        parse(r#"{"ok":false,"reason":7}"#),
+        parse(r#"{"ok":false,"reason":null}"#),
+        parse(r#"{"ok":false,"reason":{}}"#),
+        parse(r#"{"ok":false,"reason":[]}"#),
+    ] {
+        oracle.check(
+            arr(vec![s("dispatch"), payload.clone()]),
+            r::dispatch_reason(&payload).map(Value::string),
+        );
+    }
     for index in 0..reasons.len() + cases {
         let reason = if index < reasons.len() {
             reasons[index].to_string()
@@ -115,7 +127,7 @@ fn shares_and_dispatch() {
         ]);
         oracle.check(
             arr(vec![s("dispatch"), payload.clone()]),
-            Ok(Value::string(r::dispatch_reason(&payload))),
+            r::dispatch_reason(&payload).map(Value::string),
         );
     }
     oracle.finish();
@@ -225,13 +237,63 @@ fn entry_and_locks() {
             _ => (),
         }
         let matched = r::lock_matches_path(&file, &target);
-        let held = r::hold_lock(&target).is_some();
+        let (held, lock) = r::hold_lock(&target);
+        let released = lock.map(r::OwnerLock::release).transpose();
         oracle.check(
             arr(vec![s("lock")]),
-            Ok(arr(vec![Value::Bool(matched), Value::Bool(held)])),
+            released.map(|_| arr(vec![Value::Bool(matched), Value::Bool(held)])),
         );
     }
     oracle.finish();
+}
+
+#[test]
+// online_code_repair.py: def _hold_lock(path)
+fn owner_unlock_with_duplicate() {
+    let temp = Temp::new();
+    let path = temp.0.join("owner.lock");
+    fs::write(&path, b"").unwrap();
+    for explicit in [false, true] {
+        let (held, guard) = r::hold_lock(&path);
+        assert!(held);
+        check_unlock(&path, guard.unwrap(), explicit);
+    }
+}
+
+#[test]
+// online_code_repair.py: def _hold_router_owner(path)
+fn nisi_router_unlock_with_duplicate() {
+    let temp = Temp::new();
+    let path = temp.0.join("owner.lock");
+    fs::write(&path, b"").unwrap();
+    for explicit in [false, true] {
+        let (status, guard) = r::hold_router_owner(Some(&path));
+        assert_eq!(status, "held");
+        check_unlock(&path, guard.unwrap(), explicit);
+    }
+}
+
+// online_code_repair.py: def _hold_lock(path)
+fn check_unlock(path: &Path, guard: r::OwnerLock, explicit: bool) {
+    let duplicate = guard.as_ref().try_clone().unwrap();
+    let open = || {
+        fs::File::options()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap()
+    };
+    assert!(matches!(
+        open().try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    if explicit {
+        guard.release().unwrap();
+    } else {
+        drop(guard);
+    }
+    open().try_lock().expect("released with duplicate open");
+    drop(duplicate);
 }
 
 #[test]
@@ -251,19 +313,29 @@ fn share_owner_locks() {
                     fs::create_dir_all(file.parent().expect("state")).expect("state");
                     fs::write(file, b"").expect("lock");
                 }
-                2 => held.push(r::hold_lock(file).expect("fixture lock")),
+                2 => {
+                    let (free, lock) = r::hold_lock(file);
+                    assert!(free);
+                    held.push(lock.expect("fixture lock"));
+                }
                 3 => {
-                    held.clear();
+                    for lock in held.drain(..) {
+                        lock.release().unwrap();
+                    }
                     fs::hard_link(file, file.with_extension("linked")).expect("link");
                 }
                 _ => (),
             }
         }
-        let router_held = share.hold_router().is_some();
-        let owner_held = share.hold_owner().is_some();
+        let (router_held, router_lock) = share.hold_router();
+        let (owner_held, owner_lock) = share.hold_owner();
+        let owner_result = owner_lock.map(r::OwnerLock::release).transpose();
+        let router_result = router_lock.map(|guard| guard.release()).transpose();
         oracle.check(
             arr(vec![s("owners")]),
-            Ok(arr(vec![Value::Bool(router_held), Value::Bool(owner_held)])),
+            router_result
+                .and(owner_result)
+                .map(|_| arr(vec![Value::Bool(router_held), Value::Bool(owner_held)])),
         );
     }
     oracle.finish();
@@ -284,6 +356,7 @@ fn open_jobs_and_stuck_readers() {
     let cancelled = enqueue.replace("enqueued", "cancel-requested");
     let mixed = format!("{enqueue}\r{cancelled}");
     let too_many = "\n".repeat(2001);
+    let unhashable = r#"{"v":1,"id":"mac-abcdefghijkl","unix":1,"event":[]}"#;
     for data in [
         None,
         Some(""),
@@ -294,6 +367,13 @@ fn open_jobs_and_stuck_readers() {
         Some(&future),
         Some("bad"),
         Some(&too_many),
+        Some(r#"{"v":1,"id":"mac-abcdefghijkl","unix":1,"event":7}"#),
+        Some(r#"{"v":2,"id":"mac-abcdefghijkl","unix":1,"event":[]}"#),
+        Some(r#"{"v":1,"id":"mac-abcdefghijkl","unix":1,"event":{}}"#),
+        Some(unhashable),
+        Some(&format!("bad\n{unhashable}")),
+        Some(&format!("{unhashable}{too_many}")),
+        Some(&format!("{too_many}{unhashable}")),
     ] {
         if let Some(bytes) = data {
             fs::write(&path, bytes).expect("journal");
@@ -302,7 +382,7 @@ fn open_jobs_and_stuck_readers() {
         let actual = r::unsettled_jobs(&path, 800.0);
         oracle.check(
             arr(vec![s("jobs")]),
-            Ok(actual.map_or(Value::Null, |count| i(count as i128))),
+            actual.map(|jobs| jobs.map_or(Value::Null, |count| i(count as i128))),
         );
     }
     let (mut rng, cases) = fuzz();
@@ -329,7 +409,7 @@ fn open_jobs_and_stuck_readers() {
         let actual = r::unsettled_jobs(&path, 800.0);
         oracle.check(
             arr(vec![s("jobs")]),
-            Ok(actual.map_or(Value::Null, |count| i(count as i128))),
+            actual.map(|jobs| jobs.map_or(Value::Null, |count| i(count as i128))),
         );
     }
     let uid = agiw_posix_sys::getuid();

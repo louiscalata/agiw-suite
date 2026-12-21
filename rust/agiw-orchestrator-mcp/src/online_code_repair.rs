@@ -261,8 +261,10 @@ pub fn read_only_diagnosis(action: Option<&str>, snapshot: &Value, now: f64) -> 
     ])
 }
 
-pub trait Guard {}
-impl<T> Guard for T {}
+pub trait Guard {
+    // online_code_repair.py: def hold_router(self)
+    fn release(self: Box<Self>) -> Result<()>;
+}
 
 static ROUTER_HOLDS: AtomicUsize = AtomicUsize::new(0);
 pub static WINDOWS_WORKER_IO_LOCK: Mutex<()> = Mutex::new(());
@@ -277,9 +279,9 @@ impl Drop for Hold {
 }
 
 // telemetry.py: def monitor_router_hold()
-fn monitor_router_hold() -> Box<dyn Guard> {
+fn monitor_router_hold() -> Hold {
     ROUTER_HOLDS.fetch_add(1, Ordering::SeqCst);
-    Box::new(Hold(&ROUTER_HOLDS))
+    Hold(&ROUTER_HOLDS)
 }
 
 // telemetry.py: def _monitor_holds_router_owner()
@@ -698,13 +700,14 @@ impl OnlineCodeRepair {
     }
 
     // telemetry.py: def hold_windows_worker_probe(timeout)
-    fn hold_windows_worker_probe(&self, force: bool) -> Option<Box<dyn Guard>> {
+    fn hold_windows_worker_probe(
+        &self,
+        force: bool,
+    ) -> Option<crate::telemetry_windows_worker_live::WindowsWorkerHold> {
         if !self.options.guard_windows_reader && !force {
             return None;
         }
-        Some(Box::new(
-            crate::telemetry_windows_worker_live::hold_windows_worker_probe(),
-        ))
+        Some(crate::telemetry_windows_worker_live::hold_windows_worker_probe())
     }
 
     // telemetry.py: def _windows_worker_reader_blocked()

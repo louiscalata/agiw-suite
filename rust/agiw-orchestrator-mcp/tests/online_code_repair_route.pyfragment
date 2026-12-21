@@ -1,5 +1,7 @@
+import errno
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from unittest.mock import patch
 
 def run(request):
     path = root / "readiness.json"
@@ -30,6 +32,21 @@ def run(request):
             path.chmod(0o600)
         return m.CommandResult(code, json.dumps(value).encode())
 
+    @contextmanager
+    def failed_unlock():
+        flock = m.fcntl.flock
+
+        def fail(fd, operation):
+            if operation == m.fcntl.LOCK_UN:
+                calls.append("unlock")
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            return flock(fd, operation)
+
+        lock = root / ".local/state/codemode-router/owner.lock"
+        with patch.object(m, "ROUTER_OWNER_LOCK", lock), patch.object(m.fcntl, "flock", fail):
+            with m.ShareControl().hold_router() as held:
+                yield held
+
     class Share:
         def mounted(self):
             calls.append("mounted")
@@ -41,6 +58,10 @@ def run(request):
 
         def dispatch_status(self):
             calls.append("dispatch")
+            if "dispatch" in request:
+                reply = m.CommandResult(1, json.dumps(request["dispatch"]).encode())
+                with patch.object(m, "_run_bounded", return_value=reply):
+                    return m.ShareControl().dispatch_status()
             return "timeout" if share == "timeout" else "ok"
 
         def settle(self, seconds):
@@ -48,14 +69,20 @@ def run(request):
 
         def open_jobs(self):
             calls.append("jobs")
+            if share == "journal":
+                return m.ShareControl().open_jobs()
             return int(share == "pending")
 
         def hold_router(self):
             calls.append("router")
+            if share == "unlock":
+                return failed_unlock()
             return nullcontext(share != "busy")
 
     def probe():
         calls.append("probe")
+        if "probeError" in request:
+            raise RuntimeError("probe failed")
         return request["probe"]
 
     def bridge(_):

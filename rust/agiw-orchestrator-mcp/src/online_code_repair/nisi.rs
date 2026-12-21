@@ -483,13 +483,10 @@ pub fn loopback_api_sockets_with(
     Ok(output)
 }
 
-struct RouterHold {
-    _file: File,
-    _mark: Box<dyn Guard>,
-}
+pub type RouterHold = OwnerLock;
 
 // online_code_repair.py: def _hold_router_owner(path)
-fn hold_router_owner(path: Option<&Path>) -> (&'static str, Option<RouterHold>) {
+pub fn hold_router_owner(path: Option<&Path>) -> (&'static str, Option<RouterHold>) {
     let Some(path) = path else {
         return ("not-configured", None);
     };
@@ -503,17 +500,9 @@ fn hold_router_owner(path: Option<&Path>) -> (&'static str, Option<RouterHold>) 
         Err(err) if err.kind() == io::ErrorKind::NotFound => return ("absent", None),
         Err(_) => return ("busy", None),
     };
-    let mark = monitor_router_hold();
-    if file.try_lock().is_err() || !lock_matches_path(&file, path) {
-        return ("busy", None);
-    }
-    (
-        "held",
-        Some(RouterHold {
-            _file: file,
-            _mark: mark,
-        }),
-    )
+    let (held, lock) = OwnerLock::acquire(file, path, Some(monitor_router_hold()));
+    let status = if held { "held" } else { "busy" };
+    (status, Some(lock))
 }
 
 // online_code_repair.py: def _write_all(fd, data)
@@ -656,29 +645,11 @@ impl OnlineCodeRepair {
             self.step("nisi-status", "recovery-required", &[]);
             let (marker, age) = self.fix_nisi_marker()?;
             let (router, hold) = hold_router_owner(self.options.router_lock_path.as_deref());
-            if router == "busy" {
-                self.step("owner-lock", "router-busy", &[]);
-                return Err(Error::stop(
-                    "needs-action",
-                    "A route task started (the router owner lock is held or could not be \
-                    checked); Nisi recovery was not attempted. Press Fix Nisi Inference \
-                    again when it finishes.",
-                ));
+            let recovery = self.fix_nisi_under_router(router, &marker);
+            if let Some(hold) = hold {
+                hold.release()?;
             }
-            if router == "absent" {
-                self.step("owner-lock", "router-absent", &[]);
-                return Err(Error::stop(
-                    "needs-action",
-                    "The router owner lock is missing, so it could not be held across the \
-                    recovery; Nisi recovery was not attempted. Check the router state with \
-                    --route status.",
-                ));
-            }
-            self.fix_nisi_route_idle()?;
-            self.fix_nisi_owner_lock(router)?;
-            self.fix_nisi_server_idle()?;
-            self.fix_nisi_recover(&marker)?;
-            drop(hold);
+            recovery?;
             format!(
                 "Recovered the Nisi marker through the launcher (age {}, owner {}, input {}).",
                 age,
@@ -711,6 +682,32 @@ impl OnlineCodeRepair {
                 ),
             ))
         }
+    }
+
+    // online_code_repair.py: def _fix_nisi(self)
+    fn fix_nisi_under_router(&self, router: &str, marker: &Marker) -> Result<()> {
+        if router == "busy" {
+            self.step("owner-lock", "router-busy", &[]);
+            return Err(Error::stop(
+                "needs-action",
+                "A route task started (the router owner lock is held or could not be \
+                checked); Nisi recovery was not attempted. Press Fix Nisi Inference \
+                again when it finishes.",
+            ));
+        }
+        if router == "absent" {
+            self.step("owner-lock", "router-absent", &[]);
+            return Err(Error::stop(
+                "needs-action",
+                "The router owner lock is missing, so it could not be held across the \
+                recovery; Nisi recovery was not attempted. Check the router state with \
+                --route status.",
+            ));
+        }
+        self.fix_nisi_route_idle()?;
+        self.fix_nisi_owner_lock(router)?;
+        self.fix_nisi_server_idle()?;
+        self.fix_nisi_recover(marker)
     }
 
     // online_code_repair.py: def _fix_nisi_route_idle(self)
