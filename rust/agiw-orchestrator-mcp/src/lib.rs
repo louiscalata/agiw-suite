@@ -54,6 +54,7 @@ pub mod freeze_build_inputs;
 pub mod gpu_probe;
 pub mod http;
 pub mod http_client;
+pub mod https_curl;
 pub mod inference_collect;
 pub mod inference_stats;
 pub mod inflate;

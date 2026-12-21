@@ -1,4 +1,4 @@
-use agiw_orchestrator_mcp::{tool_programs, tool_services};
+use agiw_orchestrator_mcp::{https_curl::Curl, tool_programs, tool_services};
 use std::process::ExitCode;
 
 // fleet_router_client.py: def main(argv=None)
@@ -11,5 +11,6 @@ fn main() -> ExitCode {
         Err(exit) => return exit,
     };
     let columns = std::env::var("COLUMNS").ok();
-    tool_services::router(&root, &argv, columns.as_deref(), None)
+    let opener = Curl::system().jev_opener();
+    tool_services::router(&root, &argv, columns.as_deref(), Some(opener))
 }

@@ -75,6 +75,10 @@ name = "bundle-nisi"
 path = "src/bundle_nisi_main.rs"
 
 [[bin]]
+name = "nisi-release-pin"
+path = "src/nisi_release_pin_main.rs"
+
+[[bin]]
 name = "worker-receipt-check"
 path = "src/windows_worker_receipt_check_main.rs"
 

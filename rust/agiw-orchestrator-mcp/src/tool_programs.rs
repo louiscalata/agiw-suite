@@ -3,7 +3,7 @@ use crate::mem_guard_common;
 use crate::process::{drain, ChildGuard};
 use crate::python_str::fsencode_with_message;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Output, Stdio};
 use std::sync::mpsc;
@@ -99,6 +99,16 @@ pub(crate) fn communicate(
     input: String,
     timeout: Duration,
 ) -> io::Result<Output> {
+    communicate_limited(command, input, timeout, u64::MAX)
+}
+
+// free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+pub(crate) fn communicate_limited(
+    command: &mut Command,
+    input: String,
+    timeout: Duration,
+    limit: u64,
+) -> io::Result<Output> {
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or(io::ErrorKind::InvalidInput)?;
@@ -109,18 +119,30 @@ pub(crate) fn communicate(
             .stderr(Stdio::piped())
             .spawn()?,
     );
-    collect_output(child, Some(input), deadline)
+    collect_limited(child, Some(input), deadline, limit)
 }
 
 // free_pool_lane.py: def _invoke(self, script, body, request, model)
 pub(crate) fn collect_output(
-    mut child: ChildGuard,
+    child: ChildGuard,
     input: Option<String>,
     deadline: Instant,
 ) -> io::Result<Output> {
+    collect_limited(child, input, deadline, u64::MAX)
+}
+
+// free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+fn collect_limited(
+    mut child: ChildGuard,
+    input: Option<String>,
+    deadline: Instant,
+    limit: u64,
+) -> io::Result<Output> {
     let remaining = || deadline.saturating_duration_since(Instant::now());
-    let stdout = drain(child.0.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?)?;
-    let stderr = drain(child.0.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?)?;
+    let out = child.0.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    let err = child.0.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    let stdout = drain(out.take(limit.saturating_add(1)))?;
+    let stderr = drain(err.take(limit))?;
     let timeout_error = |_| io::ErrorKind::TimedOut;
     if let Some(input) = input {
         let mut stdin = child.0.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
@@ -131,6 +153,9 @@ pub(crate) fn collect_output(
         rx.recv_timeout(remaining()).map_err(timeout_error)??;
     }
     let stdout = stdout.recv_timeout(remaining()).map_err(timeout_error)??;
+    if stdout.len() as u64 > limit {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
     let stderr = stderr.recv_timeout(remaining()).map_err(timeout_error)??;
     loop {
         if let Some(status) = child.0.try_wait()? {

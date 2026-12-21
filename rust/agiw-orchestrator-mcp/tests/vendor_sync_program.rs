@@ -1,3 +1,7 @@
+#[path = "vendor_sync_program/download.rs"]
+mod download;
+#[path = "vendor_sync_program/no_archive.rs"]
+mod no_archive;
 pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::{
@@ -32,7 +36,11 @@ impl Oracle {
                     "-I",
                     "-B",
                     "-c",
-                    include_str!("vendor_sync_program.pyfragment"),
+                    concat!(
+                        include_str!("vendor_download.pyfragment"),
+                        "\n",
+                        include_str!("vendor_sync_program.pyfragment")
+                    ),
                     concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
                 ])
                 .env_clear()
@@ -351,10 +359,8 @@ fn seeded_archive_mutations() {
     }
 }
 
-#[test]
 // vendor-sync.py: def main()
-fn local_archive_programs() {
-    let mut oracle = Oracle::new();
+fn local_archive_run(oracle: &Oracle, root: &Path, case: &str, run: usize) -> Value {
     let args = [
         "sync",
         "--archive",
@@ -371,6 +377,17 @@ fn local_archive_programs() {
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/vendor-sync.py").into(),
     ];
     let py = oracle.home.0.join("python");
+    let expected = oracle.invoke(&py, python, &args);
+    let actual = oracle.invoke(root, vec![env!("CARGO_BIN_EXE_vendor-sync").into()], &args);
+    assert_eq!(actual, expected, "{case} run {run}");
+    compare_tree(root, &py);
+    actual
+}
+
+#[test]
+// vendor-sync.py: def main()
+fn local_archive_programs() {
+    let mut oracle = Oracle::new();
     for case in [
         "first",
         "empty-dir",
@@ -382,11 +399,7 @@ fn local_archive_programs() {
         let (root, _) = oracle.prepare("local", case, vec![]);
         let runs = if case == "first" { 2 } else { 1 };
         for run in 1..=runs {
-            let expected = oracle.invoke(&py, python.clone(), &args);
-            let actual =
-                oracle.invoke(&root, vec![env!("CARGO_BIN_EXE_vendor-sync").into()], &args);
-            assert_eq!(actual, expected, "{case} run {run}");
-            compare_tree(&root, &py);
+            local_archive_run(&oracle, &root, case, run);
         }
     }
 }
@@ -409,6 +422,27 @@ fn command_line_results() {
     }
     oracle.program("installed", &["check", "--dest", "sub/bundle"]);
     for case in ["first", "installed"] {
-        oracle.program(case, &["sync", "--tag", "v1.2.3", "--dest", "sub/bundle"]);
+        let (root, _) = oracle.prepare("local", case, vec![]);
+        let actual = local_archive_run(&oracle, &root, case, 1);
+        let stderr = if case == "installed" {
+            let dest = root.join("sub/bundle");
+            let previous = root.join("sub/bundle.sync/previous");
+            format!(
+                "Published {}. Previous bundle retained at {} for manual cleanup.\n",
+                dest.display(),
+                previous.display()
+            )
+        } else {
+            String::new()
+        };
+        assert_eq!(
+            actual,
+            Value::Array(vec![
+                Value::integer(0),
+                Value::string("Nisi 1.2.3 sync passed (2 files)\n"),
+                Value::string(stderr),
+            ]),
+            "{case}"
+        );
     }
 }
