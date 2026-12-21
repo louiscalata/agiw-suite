@@ -428,6 +428,15 @@ impl ModelControl {
 
     // model_control.py: def reconcile(self, operation_id)
     pub fn reconcile(&self, operation_id: &Value) -> Outcome<Value> {
+        self.reconcile_with_store(operation_id, &self.options.store)
+    }
+
+    // model_control.py: def reconcile(self, operation_id)
+    pub(crate) fn reconcile_with_store(
+        &self,
+        operation_id: &Value,
+        read: impl FnOnce() -> Outcome<Value>,
+    ) -> Outcome<Value> {
         if !operation_id.as_pystr().is_some_and(|id| !id.is_empty()) {
             return Err(ControlError::new(
                 400,
@@ -456,7 +465,7 @@ impl ModelControl {
                 .ok_or_else(|| ControlError::new(409,"Model command cleanup was not confirmed; inspect its owner before retrying."))?;
             (op, state.status.clone())
         };
-        let snapshot = (self.options.store)()?;
+        let snapshot = read()?;
         let mut state = self.state.lock().expect("model control");
         if !state
             .selected(Some(operation_id))?
@@ -537,11 +546,23 @@ impl ModelControl {
         guard: Option<ActionGuard>,
         speculative: Option<Value>,
     ) -> Outcome<Value> {
+        self.request_with_store(action, model_id, guard, speculative, &self.options.store)
+    }
+
+    // model_control.py: def request(self, action, model_id, *, action_guard=None, speculative=None)
+    pub(crate) fn request_with_store(
+        &self,
+        action: &Value,
+        model_id: &Value,
+        guard: Option<ActionGuard>,
+        speculative: Option<Value>,
+        read: impl FnOnce() -> Outcome<Value>,
+    ) -> Outcome<Value> {
         self.state
             .lock()
             .expect("model control")
             .check_available()?;
-        let snapshot = (self.options.store)()?;
+        let snapshot = read()?;
         let selected = target(&snapshot, action, model_id, (self.options.now)())?;
         let action = text(action);
         let model_id = text(model_id);

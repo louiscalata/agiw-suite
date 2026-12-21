@@ -10,9 +10,11 @@ use crate::telemetry_records::finite;
 use std::collections::HashSet;
 use Value::{Array, Bool, Float, Null, Object};
 
+mod background;
 mod control;
 pub use control::*;
 pub mod cli;
+mod depth;
 pub mod handler;
 mod launch;
 pub use launch::*;
@@ -423,6 +425,7 @@ fn withdraw_model(row: &mut Value) {
 
 // server.py: def enforce_snapshot_evidence(data)
 pub fn enforce_snapshot_evidence(data: &Value, now: f64) -> Outcome<Value> {
+    depth::check_copy_depth(data)?;
     record(data)?;
     let mut sources = Object(vec![]);
     for row in data.get("sources").map_or(Ok(&[][..]), records)? {

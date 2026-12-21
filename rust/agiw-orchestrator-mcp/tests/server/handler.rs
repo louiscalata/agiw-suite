@@ -31,12 +31,13 @@ const OWNER: &str = "/api/online-code-mode/entry";
 
 struct Owner {
     fail_start: bool,
+    status: Value,
 }
 
 impl Repair for Owner {
     // server.py: def do_GET(self)
-    fn read(&self) -> Value {
-        Value::object(vec![("status", s("idle"))])
+    fn read(&self) -> Outcome<Value> {
+        Ok(self.status.clone())
     }
     // server.py: def owner_action(self, action, request)
     fn request_fix(&self, scope: &str) -> Outcome<Value> {
@@ -60,12 +61,14 @@ impl Repair for Owner {
     fn join(&self, _timeout: Duration) {}
 }
 
-struct Auto(bool);
+struct Auto(bool, Option<Value>);
 
 impl Unload for Auto {
     // server.py: def do_GET(self)
     fn state(&self) -> Value {
-        Value::object(vec![("enabled", Bool(false))])
+        self.1
+            .clone()
+            .unwrap_or_else(|| Value::object(vec![("enabled", Bool(false))]))
     }
 
     // server.py: def do_POST(self)
@@ -126,6 +129,7 @@ fn options(home: &Path, mode: &str) -> Options {
         } else {
             Some(Arc::new(Owner {
                 fail_start: mode == "thread",
+                status: Value::object(vec![("status", s("idle"))]),
             }))
         },
         components: Some(component("nisi")),
@@ -179,7 +183,7 @@ fn request(home: &Path, args: &[Value]) -> Value {
     }
     let handler = Handler::new(0, store, options(home, mode));
     if mode != "off" {
-        handler.set_auto_unloader(Arc::new(Auto(mode == "missing")));
+        handler.set_auto_unloader(Arc::new(Auto(mode == "missing", None)));
     }
     let headers = as_headers(headers);
     let held: Vec<_> = (0..if mode == "busy" { 3 } else { 0 })
@@ -692,9 +696,8 @@ fn suite_collector_errors() {
 #[test]
 // server.py: def do_GET(self)
 fn suite_dump_depth_on_handler_stack() {
-    python_version::require_python();
-    let temp = Temp::new();
-    let cases = [
+    let mut oracle = super::suite_oracle::Oracle::new(include_str!("../suite_depth.pyfragment"));
+    let mut cases = vec![
         ("/api/suite", 500_000, "null"),
         ("/api/suite", 9996, "null"),
         ("/api/suite", 9997, "null"),
@@ -702,16 +705,33 @@ fn suite_dump_depth_on_handler_stack() {
         ("/api/suite", 9996, "nan"),
         ("/api/suite", 9997, "nan-first"),
         ("/api/suite", 9997, "nan-last"),
+        ("/api/snapshot", 492, "null"),
+        ("/api/snapshot", 493, "null"),
         ("/api/snapshot", 500_000, "null"),
         ("/api/eci-tuning", 9997, "null"),
+        ("/api/eci-jobs", 9996, "null"),
         ("/api/eci-jobs", 9997, "null"),
+        ("/api/components", 9996, "nan"),
+        ("/api/components", 9997, "null"),
+        ("/api/components/jev", 9997, "nan-first"),
+        (OWNER, 9997, "null"),
+        (AUTO, 9997, "null"),
     ];
-    let inputs = cases.map(|(path, depth, leaf)| {
-        Array(vec![s("dump"), s(path), Array(vec![num(depth), s(leaf)])])
-    });
-    let expected = oracle(include_str!("../suite_depth.pyfragment"), &temp.0, &inputs);
+    let (mut rng, count) = super::suite_oracle::corpus(8);
+    for _ in 0..count {
+        cases.push((
+            *rng.choice(&["/api/components", "/api/components/jev", OWNER, AUTO]),
+            9994 + rng.below(6),
+            *rng.choice(&["null", "nan", "nan-first", "nan-last"]),
+        ));
+    }
     let run = || {
-        for ((path, depth, leaf), expected) in cases.into_iter().zip(expected) {
+        for (path, depth, leaf) in cases {
+            let expected = oracle.ask(&Array(vec![
+                s("dump"),
+                s(path),
+                Array(vec![num(depth), s(leaf)]),
+            ]));
             let mut data = if leaf == "nan" {
                 Value::Float(f64::NAN)
             } else {
@@ -725,17 +745,30 @@ fn suite_dump_depth_on_handler_stack() {
                 "nan-last" => Array(vec![data, Value::Float(f64::NAN)]),
                 _ => Value::object(vec![("sampledAt", num(0)), ("extra", data)]),
             };
-            let store = Arc::new(SnapshotStore::with_clock(|| 0.));
-            let mut opts = options(&temp.0, "on");
+            let mut store = SnapshotStore::with_clock(|| 0.);
+            let mut opts = options(&oracle.home, "on");
+            let mut auto = None;
             match path {
-                "/api/snapshot" => store.publish(&data, false).unwrap(),
+                OWNER => {
+                    opts.repair = Some(Arc::new(Owner {
+                        fail_start: false,
+                        status: data,
+                    }))
+                }
+                AUTO => auto = Some(Auto(false, Some(data))),
+                "/api/snapshot" => store = store.with_retained_snapshot(data),
+                "/api/components" => opts.components = Some(Arc::new(move |_| data.clone())),
+                "/api/components/jev" => opts.jev = Some(Arc::new(move |_| data.clone())),
                 "/api/eci-tuning" => opts.tuning = Arc::new(move || Some(data.clone())),
                 "/api/eci-jobs" => {
                     opts.check_jobs = Some(Arc::new(move |_, _| Some((200, data.clone()))))
                 }
                 _ => opts.suite = Arc::new(move |_| Ok(Some(data.clone()))),
             }
-            let handler = Handler::new(0, store, opts);
+            let handler = Handler::new(0, Arc::new(store), opts);
+            if let Some(auto) = auto {
+                handler.set_auto_unloader(Arc::new(auto));
+            }
             assert_eq!(
                 get_status(&handler, path),
                 expected,
@@ -1154,7 +1187,7 @@ fn monitor_survives_resets_loopback() {
         })
         .find(|server| !reserved.contains(&server.port()))
         .expect("unreserved monitor port");
-    server.set_auto_unloader(Arc::new(Auto(false)));
+    server.set_auto_unloader(Arc::new(Auto(false, None)));
     let mut python = oracle_io::Oracle::new(
         std::process::Command::new(oracle_io::python())
             .args([

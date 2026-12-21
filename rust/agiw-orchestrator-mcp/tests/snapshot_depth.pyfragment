@@ -1,0 +1,60 @@
+import json
+import sys
+import threading
+
+sys.path.insert(0, sys.argv[1])
+import server
+
+server.time.time = lambda: 2.0
+
+def sample():
+    frames = []
+
+    def measure(frame, event, arg):
+        if event == "call" and frame.f_code is server.copy.deepcopy.__code__:
+            sys.setprofile(None)
+            while frame:
+                frames.append(frame.f_code.co_name)
+                frame = frame.f_back
+
+    for line in sys.stdin:
+        prior, candidate, partial = json.loads(line)
+        store = server.SnapshotStore()
+        if not frames:
+            sys.setprofile(measure)
+        store.publish(prior)
+        stage = "stream_overlay" if partial else "snapshot_publish"
+        failure = RuntimeError()
+        try:
+            store.publish(candidate, partial=partial)
+            result = "accepted"
+        except Exception as exc:
+            failure = exc
+            result = type(exc).__name__.upper()
+        trace = [[result, store.snapshot, store.diagnostics()]]
+        try:
+            trace.append(store.read())
+        except Exception as exc:
+            trace.append(type(exc).__name__.upper())
+        try:
+            trace.append(store.wait_for_change(0, 0))
+        except Exception as exc:
+            trace.append(type(exc).__name__.upper())
+        try:
+            store.publish_error(stage, failure)
+            result = "accepted"
+        except Exception as exc:
+            result = type(exc).__name__.upper()
+        trace.append([result, store.snapshot, store.diagnostics()])
+        try:
+            store.publish(prior)
+            result = "accepted"
+        except Exception as exc:
+            result = type(exc).__name__.upper()
+        trace.append([result, store.snapshot, store.diagnostics()])
+        print(json.dumps([frames, sys.getrecursionlimit(), trace]), flush=True)
+
+thread = threading.Thread(target=sample, daemon=True)
+thread.start()
+thread.join(timeout=120)
+assert not thread.is_alive()

@@ -177,6 +177,7 @@ fn fresh_route(roots: &TelemetryRoots, probes: ProbeFactory) -> Outcome<Value> {
 pub struct LiveRuntime {
     roots: TelemetryRoots,
     context: SampleContext,
+    controller: Option<server::handler::SampleController>,
     snapshot: Snapshot,
     readers: Readers,
     sources: LiveFeedSources,
@@ -349,30 +350,18 @@ impl Runtime for LiveRuntime {
     // model_control.py: def read(self)
     fn model_state(&mut self) -> Outcome<Value> {
         Ok(self
-            .context
-            .server
-            .upgrade()
-            .map_or(Value::Null, |server| server.model_control.read()))
+            .controller
+            .as_ref()
+            .map_or(Value::Null, |controller| controller.model_control.read()))
     }
 
     // model_control.py: def reconcile(self, operation_id)
     fn reconcile(&mut self, operation: &Value) -> Outcome<()> {
-        let server = self.context.server.upgrade().ok_or_else(|| ProbeError {
+        let controller = self.controller.as_ref().ok_or_else(|| ProbeError {
             code: "CONTROLERROR",
             message: "model controller unavailable".into(),
         })?;
-        server
-            .model_control
-            .reconcile(operation)
-            .map(drop)
-            .map_err(|error| ProbeError {
-                code: if error.class == "ControlError" {
-                    "CONTROLERROR"
-                } else {
-                    error.class
-                },
-                message: error.message,
-            })
+        controller.reconcile_model(operation)
     }
 
     // peer_feed.py: def offer(self, read_snapshot)

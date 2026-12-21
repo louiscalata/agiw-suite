@@ -481,56 +481,87 @@ impl OnlineCodeRepair {
     }
 
     // online_code_repair.py: def read(self)
-    fn diagnosis(&self, action: Option<&str>) -> Value {
-        let snapshot = self
-            .options
+    fn snapshot(&self) -> Value {
+        self.options
             .snapshot_read
             .as_ref()
-            .map_or(Value::Null, |read| read());
-        read_only_diagnosis(action, &snapshot, (self.options.clock)())
+            .map_or(Value::Null, |read| read())
     }
 
     // online_code_repair.py: def read(self)
     pub fn read(&self) -> Value {
+        self.read_with(|| Ok::<_, std::convert::Infallible>(self.snapshot()))
+            .unwrap_or_else(|never| match never {})
+    }
+
+    // online_code_repair.py: def read(self)
+    pub(crate) fn read_with<E>(
+        &self,
+        read: impl FnOnce() -> std::result::Result<Value, E>,
+    ) -> std::result::Result<Value, E> {
         let state = self.state.lock().expect("repair state");
         if text(field(&state.payload, "reasonCode")) == Some("l2_closed") {
-            self.diagnosis(text(field(&state.payload, "action")))
+            Ok(read_only_diagnosis(
+                text(field(&state.payload, "action")),
+                &read()?,
+                (self.options.clock)(),
+            ))
         } else {
-            state.payload.clone()
+            Ok(state.payload.clone())
         }
     }
 
     // online_code_repair.py: def request(self)
     pub fn request(&self) -> Value {
-        self.request_action("check-and-repair")
+        self.request_action("check-and-repair", || Ok(self.snapshot()))
+            .unwrap_or_else(|_| self.read())
     }
 
     // online_code_repair.py: def request_entry(self)
     pub fn request_entry(&self) -> Value {
-        self.request_action("readiness")
+        self.request_action("readiness", || Ok(self.snapshot()))
+            .unwrap_or_else(|_| self.read())
     }
 
     // online_code_repair.py: def request_fix(self, scope)
     pub fn request_fix(&self, scope: &str) -> Result<Value> {
+        self.request_fix_with(scope, || Ok(self.snapshot()))
+    }
+
+    // online_code_repair.py: def request_fix(self, scope)
+    pub(crate) fn request_fix_with(
+        &self,
+        scope: &str,
+        read: impl FnOnce() -> Result<Value>,
+    ) -> Result<Value> {
         if !FIX_SCOPES.contains(&scope) {
             return Err(Error::new("VALUEERROR", "invalid inference repair scope"));
         }
-        Ok(self.request_action(&format!("fix-{scope}")))
+        self.request_action(&format!("fix-{scope}"), read)
     }
 
     // online_code_repair.py: def request_headless(self, action)
     pub fn request_headless(&self, action: &str) -> Result<Value> {
+        self.request_headless_with(action, || Ok(self.snapshot()))
+    }
+
+    // online_code_repair.py: def request_headless(self, action)
+    pub(crate) fn request_headless_with(
+        &self,
+        action: &str,
+        read: impl FnOnce() -> Result<Value>,
+    ) -> Result<Value> {
         if !matches!(action, "on" | "off") {
             return Err(Error::new("VALUEERROR", "invalid headless action"));
         }
-        Ok(self.request_action(&format!("headless-{action}")))
+        self.request_action(&format!("headless-{action}"), read)
     }
 
     // online_code_repair.py: def _request(self, action)
-    fn request_action(&self, action: &str) -> Value {
+    fn request_action(&self, action: &str, read: impl FnOnce() -> Result<Value>) -> Result<Value> {
         let mut state = self.state.lock().expect("repair state");
         if !self.options.l2_open {
-            state.payload = self.diagnosis(Some(action));
+            state.payload = read_only_diagnosis(Some(action), &read()?, (self.options.clock)());
         } else if matches!(
             state.worker_state(&self.owner_children),
             WorkerState::Idle | WorkerState::Finished
@@ -553,11 +584,11 @@ impl OnlineCodeRepair {
                         "error",
                         "Repair worker could not start; no maintenance action was run.",
                     );
-                    panic!("repair worker: {error}")
+                    return Err(Error::new("RUNTIMEERROR", error.to_string()));
                 }
             }
         }
-        state.payload.clone()
+        Ok(state.payload.clone())
     }
 
     // online_code_repair.py: def _transition_cancel_requested(self, groups_stopped)

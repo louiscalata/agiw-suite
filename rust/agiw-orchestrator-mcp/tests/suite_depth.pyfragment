@@ -83,6 +83,8 @@ for line in sys.stdin:
         print(json.dumps(result), flush=True)
         continue
     if handler == "dump":
+        import signal
+        signal.alarm(30)
         depth, leaf = raw
         data = float("nan") if leaf == "nan" else None
         for _ in range(depth - 1):
@@ -93,7 +95,12 @@ for line in sys.stdin:
             data = [data, float("nan")]
         else:
             data = {"sampledAt": 0, "extra": data}
-        suite.cached_suite = server.eci_tuning.status = srv.store.read = lambda: data
+        suite.cached_suite = server.eci_tuning.status = lambda: data
+        srv.store.snapshot = data
+        srv.bundled_components = srv.jev_connection = types.SimpleNamespace(status=lambda: data)
+        server.mac_online_code_controls_enabled = lambda: True
+        srv.online_code_repair = types.SimpleNamespace(read=lambda: data)
+        srv.auto_unloader = types.SimpleNamespace(state=lambda: data)
         srv.check_jobs = lambda *_: (200, data)
         result = request(target)
         print(json.dumps(None if result == "RECURSIONERROR" else result), flush=True)

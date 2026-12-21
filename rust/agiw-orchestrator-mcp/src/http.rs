@@ -283,15 +283,7 @@ pub fn is_loopback(host: &str) -> bool {
 }
 
 // CPython 3.13, Lib/http/server.py: def parse_request(self)
-pub(crate) fn parse_request(connection: &mut Connection) -> Result<Request, Option<u16>> {
-    parse_request_details(connection, false).map_err(|error| error.map(|e| e.status))
-}
-
-// CPython 3.13, Lib/http/server.py: def parse_request(self)
-fn parse_request_details(
-    connection: &mut Connection,
-    explicit_http09: bool,
-) -> Result<Request, Option<RequestError>> {
+pub(crate) fn parse_request(connection: &mut Connection) -> Result<Request, Option<RequestError>> {
     let request_line = match connection.line(MAX_LINE) {
         Line::Text(raw) => latin1(&raw).trim_end_matches(['\r', '\n']).to_string(),
         Line::TooLong => {
@@ -360,7 +352,7 @@ fn parse_request_details(
             crate::python_str::repr(&logged_path)
         );
     }
-    connection.http09 = words.len() == 2 || (explicit_http09 && words.get(2) == Some(&"HTTP/0.9"));
+    connection.http09 = words.len() == 2 || words.get(2) == Some(&"HTTP/0.9");
     if words.len() == 2 {
         return Ok(Request {
             method: words[0].to_string(),
@@ -493,7 +485,7 @@ pub(crate) fn handle(
     deadline: &mut Deadline,
 ) {
     connection.deadline = Some(Instant::now() + REQUEST_DEADLINE);
-    let request = match parse_request_details(connection, true) {
+    let request = match parse_request(connection) {
         Ok(request) => request,
         Err(None) => return,
         Err(Some(error)) => {

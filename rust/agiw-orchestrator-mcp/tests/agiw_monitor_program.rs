@@ -283,8 +283,8 @@ impl PeerFeed for Fixture {
 
 impl handler::Repair for Fixture {
     // server.py: def do_GET(self)
-    fn read(&self) -> Value {
-        Null
+    fn read(&self) -> Outcome<Value> {
+        Ok(Null)
     }
 
     // server.py: def do_POST(self)

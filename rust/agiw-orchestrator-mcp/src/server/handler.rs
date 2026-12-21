@@ -1,6 +1,10 @@
+mod controller;
+mod error;
+pub(crate) use controller::SampleController;
+
 use super::{
-    cached_readiness, mac_online_code_controls_enabled, read_only_diagnosis, store::control_error,
-    SnapshotStore,
+    cached_readiness, depth, mac_online_code_controls_enabled, read_only_diagnosis,
+    store::control_error, SnapshotStore,
 };
 use crate::auto_unload::{self, AutoUnloader};
 use crate::eci_fast_check::values::{get, s};
@@ -8,6 +12,7 @@ use crate::http::{self, Connection};
 use crate::jev_connection::JevConnection;
 use crate::json::{self, Parsed, PyStr, Value};
 use crate::model_control::{self, ControlError, ModelControl};
+use crate::orchestrator_http::RequestError;
 use crate::suite_lanes_local::ProbeContext;
 use crate::{civil_time, eci_tuning, machine_state, python_str, url_split};
 use std::fs;
@@ -45,7 +50,11 @@ pub type Collector = Arc<dyn Fn() -> Option<Value> + Send + Sync>;
 
 pub trait Repair: Send + Sync {
     // server.py: def do_GET(self)
-    fn read(&self) -> Value;
+    fn read(&self) -> model_control::Outcome<Value>;
+    // server.py: def monitor_busy(server)
+    fn read_busy(&self) -> model_control::Outcome<Value> {
+        self.read()
+    }
     // server.py: def do_POST(self)
     fn request_fix(&self, scope: &str) -> model_control::Outcome<Value>;
     // server.py: def do_POST(self)
@@ -133,11 +142,16 @@ pub fn open_check_jobs<T>(path: Option<&Path>, open_host: impl FnOnce(&Path) -> 
 }
 
 // server.py: def monitor_busy(server)
-pub fn monitor_busy(server: &MonitorServer) -> Option<&'static str> {
-    busy_reason(
-        server.repair.as_ref().map(|repair| repair.read()).as_ref(),
+pub fn monitor_busy(server: &Handler) -> model_control::Outcome<Option<&'static str>> {
+    Ok(busy_reason(
+        server
+            .repair
+            .as_ref()
+            .map(|repair| repair.read_busy())
+            .transpose()?
+            .as_ref(),
         || server.model_control.read(),
-    )
+    ))
 }
 
 // server.py: def monitor_busy(server)
@@ -275,7 +289,7 @@ fn suite_error_caught(error: &crate::suite_monitor::Exception) -> bool {
 }
 
 // server.py: def do_GET(self)
-fn json_finite(data: &Value) -> model_control::Outcome<bool> {
+fn check_json(data: &Value, allow_nan: bool) -> model_control::Outcome<()> {
     const MAX_CONTAINERS: usize = 9996;
     let mut pending = vec![(data, 0)];
     while let Some((value, depth)) = pending.pop() {
@@ -286,14 +300,14 @@ fn json_finite(data: &Value) -> model_control::Outcome<bool> {
                     "maximum recursion depth exceeded while encoding a JSON object",
                 ));
             }
-            Value::Float(n) if !n.is_finite() => {
+            Value::Float(n) if !allow_nan && !n.is_finite() => {
                 if depth == MAX_CONTAINERS {
                     return Err(ControlError::exception(
                         "RecursionError",
                         "maximum recursion depth exceeded while getting the repr of an object",
                     ));
                 }
-                return Ok(false);
+                return Err(ControlError::exception("ValueError", "non-finite JSON"));
             }
             Value::Array(items) => pending.extend(items.iter().rev().map(|v| (v, depth + 1))),
             Value::Object(fields) => {
@@ -302,15 +316,18 @@ fn json_finite(data: &Value) -> model_control::Outcome<bool> {
             _ => {}
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 // server.py: def do_GET(self)
 fn finite_collector(data: Option<Value>) -> model_control::Outcome<Option<Value>> {
-    Ok(match data {
-        Some(data) if json_finite(&data)? => Some(data),
-        _ => None,
-    })
+    if let Some(value) = &data {
+        match check_json(value, false) {
+            Err(error) if error.class == "ValueError" => return Ok(None),
+            result => result?,
+        }
+    }
+    Ok(data)
 }
 
 pub struct Response {
@@ -318,6 +335,7 @@ pub struct Response {
     pub mime: &'static str,
     pub payload: Vec<u8>,
     stream: Option<Permit>,
+    error: Option<(String, usize)>,
 }
 
 impl Response {
@@ -328,12 +346,19 @@ impl Response {
             mime,
             payload: payload.into(),
             stream: None,
+            error: None,
         }
     }
 
     // server.py: def reply(self, status, payload, mime)
     fn json(status: u16, value: &Value) -> Self {
         Self::reply(status, json::dumps(value, DUMPS), JSON)
+    }
+
+    // server.py: def do_GET(self)
+    fn default_json(status: u16, value: &Value) -> model_control::Outcome<Self> {
+        check_json(value, true)?;
+        Ok(Self::json(status, value))
     }
 
     // server.py: def control_error(self, status, message)
@@ -346,6 +371,13 @@ impl Response {
 
     // server.py: def reply(self, status, payload, mime)
     pub fn headers(&self) -> Headers {
+        if let Some((_, length)) = &self.error {
+            return vec![
+                ("Connection".into(), "close".into()),
+                ("Content-Type".into(), self.mime.into()),
+                ("Content-Length".into(), length.to_string()),
+            ];
+        }
         let mut fields = vec![("Content-Type".to_owned(), self.mime.to_owned())];
         if self.stream.is_none() {
             fields.push(("Content-Length".to_owned(), self.payload.len().to_string()));
@@ -365,7 +397,7 @@ impl Response {
 pub struct Handler {
     pub model_control: ModelControl,
     pub repair: Option<Arc<dyn Repair>>,
-    store: Arc<SnapshotStore>,
+    pub(super) store: Arc<SnapshotStore>,
     port: u16,
     options: Options,
     auto_unloader: OnceLock<Arc<dyn Unload>>,
@@ -394,12 +426,7 @@ impl Handler {
         let config = home.join(".config/agiw/mem-guard.json");
         let cli = model_control::Cli::new(home, |path| std::process::Command::new(path));
         let mut control = model_control::Options::new(
-            move || {
-                Ok(snapshots
-                    .read()
-                    .map_err(control_error)?
-                    .unwrap_or(Value::Null))
-            },
+            move || snapshots.read_model(),
             model_control::Runner::Cli(cli),
         );
         control.journal_path = options.journal_path.take();
@@ -445,15 +472,15 @@ impl Handler {
     }
 
     // server.py: def do_GET(self)
-    fn component(&self, jev: bool, check: bool) -> Response {
+    fn component(&self, jev: bool, check: bool) -> model_control::Outcome<Response> {
         let data = if jev {
             (self.jev)(check)
         } else if let Some(callback) = &self.options.components {
             callback(check)
         } else {
-            return Response::reply(503, UNKNOWN, JSON);
+            return Ok(Response::reply(503, UNKNOWN, JSON));
         };
-        Response::json(if check { 202 } else { 200 }, &data)
+        Response::default_json(if check { 202 } else { 200 }, &data)
     }
 
     // server.py: def do_GET(self)
@@ -484,11 +511,11 @@ impl Handler {
             "/api/eci-tuning" => finite_collector((self.options.tuning)())?.map_or_else(
                 || Response::reply(503, UNKNOWN, JSON), |data| Response::json(200, &data)),
             path if check_jobs_path(path) => self.check_jobs(path, &split.query),
-            "/api/components" => self.component(false, false),
-            "/api/components/jev" => self.component(true, false),
+            "/api/components" => self.component(false, false)?,
+            "/api/components/jev" => self.component(true, false)?,
             "/api/stream" => self.stream(),
             path @ ("/api/inference" | "/api/snapshot") => {
-                let data = self.store.read().map_err(control_error)?;
+                let data = self.store.read_with_limit(depth::HTTP_EDGES).map_err(control_error)?;
                 let data = if path == "/api/inference" {
                     data.as_ref().and_then(|row|row.get("inference")).filter(|v| matches!(v, Value::Object(_))).cloned().map(|mut view| {
                         view.set("suitePageAvailable", Value::Bool(true));
@@ -498,9 +525,15 @@ impl Handler {
                     data
                 };
                 match data {
-                    Some(data) if json_finite(&data)? => Response::json(200, &data),
-                    Some(_) => return Err(ControlError::exception("ValueError", "non-finite JSON")),
-                    None => Response::json(503, &Value::object(vec![("status",s("starting")),("collectorDiagnostics", self.store.diagnostics())])),
+                    Some(data) => {
+                        check_json(&data, false)?;
+                        Response::json(200, &data)
+                    }
+                    None => {
+                        let diagnostics = self.store.diagnostics();
+                        depth::check_copy_depth_with_limit(&diagnostics, depth::HTTP_EDGES).map_err(control_error)?;
+                        Response::json(503, &Value::object(vec![("status",s("starting")),("collectorDiagnostics", diagnostics)]))
+                    }
                 }
             }
             "/api/suite" => finite_collector(match (self.options.suite)(ProbeContext::suite_handler()) {
@@ -511,12 +544,15 @@ impl Handler {
                 || Response::reply(503, br#"{"schema":"agiw-suite-monitor/1","lanes":[],"errors":[{"lane":"suite","error":"collector failed"}]}"#, JSON),
                 |data| Response::json(200, &data)),
             "/api/online-code-mode/readiness" => {
-                let data = self.store.read().map_err(control_error)?.unwrap_or(Value::Null);
+                let data = self.request_snapshot()?;
                 let readiness = cached_readiness(&data, (self.options.clock)()).map_err(control_error)?;
                 Response::json(200, &readiness)
             }
-            CONTROL => Response::json(200, &self.model_control.read()),
-            AUTO_UNLOAD => self.auto_unloader.get().map_or_else(|| Response::control_error(501, APP_ONLY), |auto| Response::json(200, &auto.state())),
+            CONTROL => Response::default_json(200, &self.model_control.read())?,
+            AUTO_UNLOAD => match self.auto_unloader.get() {
+                Some(auto) => Response::default_json(200, &auto.state())?,
+                None => Response::control_error(501, APP_ONLY),
+            },
             path if owner_route(path).is_some() || path == "/api/online-code-mode/entry" => {
                 let Some(repair) = self.owner_repair() else {
                     return Ok(Response::control_error(501, OWNER_ONLY));
@@ -524,9 +560,9 @@ impl Handler {
                 let action = self.action.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let diagnosis = match action {
                     Some(action) => self.diagnosis(&action)?,
-                    None => repair.read(),
+                    None => repair.read()?,
                 };
-                Response::json(200,&diagnosis)
+                Response::default_json(200, &diagnosis)?
             }
             path => asset(&self.options.root, path),
         })
@@ -550,7 +586,7 @@ impl Handler {
         };
         match routes(path, query) {
             Some((status @ 200..=599, data @ Value::Object(_)))
-                if matches!(json_finite(&data), Ok(true)) =>
+                if check_json(&data, false).is_ok() =>
             {
                 Response::json(status, &data)
             }
@@ -558,15 +594,20 @@ impl Handler {
         }
     }
 
+    // server.py: def read(self)
+    fn request_snapshot(&self) -> model_control::Outcome<Value> {
+        Ok(self
+            .store
+            .read_http()
+            .map_err(control_error)?
+            .unwrap_or(Value::Null))
+    }
+
     // server.py: def owner_action(self, action, request)
     fn diagnosis(&self, action: &str) -> model_control::Outcome<Value> {
         Ok(read_only_diagnosis(
             Some(action),
-            &self
-                .store
-                .read()
-                .map_err(control_error)?
-                .unwrap_or(Value::Null),
+            &self.request_snapshot()?,
             (self.options.clock)(),
         ))
     }
@@ -670,7 +711,7 @@ impl Handler {
                     format!("Body must contain only action: {action}."),
                 ));
             }
-            return Ok(self.component(jev, true));
+            return self.component(jev, true);
         }
         let fields = match &data {
             Value::Object(fields) => fields.len(),
@@ -712,7 +753,7 @@ impl Handler {
                     .expect("auto-unload enabled")
                     .set_enabled(get(&data, "enabled"))
                 {
-                    Ok(state) => Response::json(200, &state),
+                    Ok(state) => Response::default_json(200, &state)?,
                     Err(error) if error.code == "VALUEERROR" => {
                         Response::control_error(409, &error.message)
                     }
@@ -728,18 +769,23 @@ impl Handler {
                     "Body must contain only action and modelId.",
                 ));
             }
-            self.model_control
-                .request(get(&data, "action"), get(&data, "modelId"), None, None)
+            self.model_control.request_with_store(
+                get(&data, "action"),
+                get(&data, "modelId"),
+                None,
+                None,
+                || self.request_snapshot(),
+            )
         };
         Ok(match accepted {
-            Ok(data) => Response::json(
+            Ok(data) => Response::default_json(
                 if get(&data, "reasonCode") == &s("l2_closed") {
                     423
                 } else {
                     202
                 },
                 &data,
-            ),
+            )?,
             Err(ControlError {
                 status: Some(status),
                 message,
@@ -779,7 +825,7 @@ impl Handler {
         match method {
             "GET" => self.do_get(path, headers),
             "POST" => self.do_post(path, headers, read),
-            _ => Ok(Response::reply(501, b"", "text/plain")),
+            _ => Ok(Response::send_error(RequestError::unsupported(method))),
         }
     }
 
@@ -1002,7 +1048,7 @@ impl MonitorServer {
                 })
                 .map_err(|error| io::Error::other(error.code()))?,
             ),
-            Err(status) => status.map(|status| Response::reply(status, b"", "text/plain")),
+            Err(error) => error.map(Response::send_error),
         };
         if let Some(error) = connection.error.take() {
             return Err(error);
@@ -1020,21 +1066,22 @@ impl MonitorServer {
             let mut headers = format!(
                 "HTTP/1.0 {} {}\r\nServer: agiw-monitor\r\nDate: {}\r\n",
                 response.status,
-                reason(response.status),
+                response.reason(),
                 civil_time::now().imf_fixdate()
             );
             for (key, value) in response.headers() {
                 headers.push_str(&format!("{key}: {value}\r\n"));
             }
             headers.push_str("\r\n");
-            connection.stream.write_all(headers.as_bytes())?;
+            let bytes: Vec<u8> = headers.chars().map(|c| c as u8).collect();
+            connection.stream.write_all(&bytes)?;
         }
         if response.stream.is_some() {
             let mut last = 0;
             while !self.streams_stopped.load(Ordering::Acquire) {
                 let (data, sequence) = self
                     .store
-                    .wait_for_change(last, Duration::from_secs(1))
+                    .wait_for_stream(last)
                     .map_err(|error| io::Error::other(error.code))?;
                 let Some(chunk) = stream_chunk(data.as_ref(), sequence) else {
                     break;
@@ -1076,7 +1123,7 @@ impl Deadline {
 pub fn stream_chunk(data: Option<&Value>, sequence: u64) -> Option<Vec<u8>> {
     match data {
         None => Some(b": alive\n\n".to_vec()),
-        Some(row) if matches!(json_finite(row), Ok(true)) => Some(
+        Some(row) if check_json(row, false).is_ok() => Some(
             format!(
                 "id: {sequence}\nevent: snapshot\ndata: {}\n\n",
                 json::dumps(row, json::DUMPS_COMPACT)

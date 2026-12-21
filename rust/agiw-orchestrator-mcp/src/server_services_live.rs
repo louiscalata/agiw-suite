@@ -148,13 +148,12 @@ impl Services for LiveServices {
         options.l2_open = l2_open;
         if server::mac_online_code_controls_enabled() {
             let mut repair = (self.repair_options)(&self.root);
-            let store = store.clone();
-            repair.snapshot_read = Some(Arc::new(move || {
-                store.read().ok().flatten().unwrap_or(Value::Null)
-            }));
             repair.clock = Arc::new(wall_time);
             repair.l2_open = l2_open;
-            options.repair = Some(Arc::new(LiveRepair::new(OnlineCodeRepair::new(repair))));
+            options.repair = Some(Arc::new(LiveRepair::with_store(
+                OnlineCodeRepair::new(repair),
+                store.clone(),
+            )));
         }
         let components = BundledComponents::with_defaults(&self.root);
         options.components = Some(Arc::new(move |check| {
@@ -248,10 +247,21 @@ impl Services for LiveServices {
 impl LiveServices {
     // server.py: def main()
     pub fn runtime(&self, context: SampleContext) -> impl Runtime + Send + 'static {
+        let server = context.server.upgrade();
+        self.runtime_for(context, server.as_deref().map(|server| &**server))
+    }
+
+    // server.py: def sample(store, stop, feed=None, **kwargs)
+    pub fn runtime_for(
+        &self,
+        context: SampleContext,
+        handler: Option<&handler::Handler>,
+    ) -> impl Runtime + Send + 'static {
         let (pipeline, mode) = projections(&self.roots, self.probes);
         LiveRuntime {
             roots: self.roots.clone(),
             context,
+            controller: handler.map(handler::SampleController::from),
             snapshot: self.snapshot.clone(),
             readers: (self.readers)(),
             sources: LiveFeedSources::with_probes(
