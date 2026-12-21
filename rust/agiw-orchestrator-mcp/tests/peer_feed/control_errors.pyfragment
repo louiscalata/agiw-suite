@@ -1,10 +1,15 @@
-import os, pwd, sys
+import os, pwd, socket, sys, threading
 from pathlib import Path
 from unittest.mock import patch
 
 assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
 sys.path.insert(0, sys.argv[1])
 import peer_feed as feed
+
+def check_timeout(address, timeout, *args, **kwargs):
+    with socket.socket() as sock:
+        sock.settimeout(timeout)
+    raise AssertionError("expected invalid timeout")
 
 case = sys.argv[2]
 try:
@@ -14,5 +19,8 @@ try:
     elif case == "entropy":
         with patch.object(feed.secrets, "token_hex", side_effect=OSError(5, os.strerror(5))):
             feed._control_get(Path.cwd(), 0, "/control/peers")
+    else:
+        with patch.object(socket, "create_connection", check_timeout), patch.object(threading, "Timer"):
+            feed.peer_link._http("127.0.0.1", 0, "GET", "/control/peers", {}, None, 1024, float(case))
 except (feed.LinkUnavailable, RuntimeError, OSError, ValueError, OverflowError) as exc:
     print(type(exc).__name__, str(exc))

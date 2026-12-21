@@ -83,3 +83,18 @@ fn nonce_entropy_failure() {
     compare(&home, "entropy", error);
     fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+// peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline=FETCH_DEADLINE, *, connection=None, keep_alive=False)
+fn control_deadline_overflow() {
+    for deadline in [1e19, 9_223_372_036.854_776, 1e10] {
+        let result = transport::get(ControlRequest {
+            port: 0,
+            path: LISTING,
+            headers: &[],
+            limit: 1024,
+            deadline,
+        });
+        compare(Path::new("."), &deadline.to_string(), result.unwrap_err());
+    }
+}
