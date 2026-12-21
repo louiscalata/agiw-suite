@@ -7,6 +7,9 @@ use crate::python_str::{int_digits_unbounded, repr};
 use std::io::BufRead;
 use std::path::Path;
 
+mod native;
+pub use native::native_capability_with_tail;
+
 // server.py: def read_native_capability(parent_pid, stream=None)
 pub fn read_native_capability(parent_pid: i32, stream: impl BufRead) -> Option<String> {
     try_read_native_capability(parent_pid, stream)
@@ -19,30 +22,7 @@ pub(super) fn try_read_native_capability(
     parent_pid: i32,
     stream: impl BufRead,
 ) -> std::io::Result<Option<String>> {
-    if parent_pid == 0 || parent_pid != agiw_posix_sys::getppid() {
-        return Ok(None);
-    }
-    let mut bytes = stream.bytes();
-    let mut line = String::with_capacity(64);
-    let mut valid = true;
-    for _ in 0..66 {
-        let Some(byte) = bytes.next().transpose()? else {
-            return Ok(None);
-        };
-        match byte {
-            b'\n' => return Ok((valid && line.len() == 64).then_some(line)),
-            b'0'..=b'9' | b'a'..=b'f' => line.push(char::from(byte)),
-            _ => {
-                valid = false;
-                for _ in 1..byte.leading_ones() {
-                    if bytes.next().transpose()?.is_none() {
-                        return Ok(None);
-                    }
-                }
-            }
-        }
-    }
-    Ok(None)
+    native_capability_with_tail(parent_pid, stream).map(|(value, _)| value)
 }
 
 // server.py: def parse_port(value)

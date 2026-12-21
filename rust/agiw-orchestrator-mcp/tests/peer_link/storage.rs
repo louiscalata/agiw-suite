@@ -273,7 +273,7 @@ fn trust(
         .expect("short record"),
         _ => {}
     }
-    let pin = store.load().remove(NODE).map_or(Null, |pin| {
+    let pin = store.load()?.remove(NODE).map_or(Null, |pin| {
         Array(vec![
             Value::string(pin.node),
             Value::string(pin.name),

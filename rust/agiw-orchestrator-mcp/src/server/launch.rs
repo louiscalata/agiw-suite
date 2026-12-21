@@ -1,5 +1,7 @@
 mod diagnostic;
+mod startup;
 pub use diagnostic::bring_up_link;
+pub use startup::announce_port;
 
 use super::handler::{self, MonitorServer};
 use super::*;
@@ -351,7 +353,7 @@ pub(crate) fn launch(
         (parent != 0 && parent == agiw_posix_sys::getppid() && mac_online_code_controls_enabled())
             .then(|| auto_unloader(home, &server, services.clone()));
     let slot = Arc::new(Mutex::new(LinkSlot::default()));
-    let result = (|| -> io::Result<()> {
+    let result = (|| -> io::Result<Option<Parsed>> {
         let thread_error = |_| io::Error::other("RuntimeError: can't start new thread");
         let sampler = services.sampler(SampleContext {
             stop: stop.clone(),
@@ -393,12 +395,9 @@ pub(crate) fn launch(
                 }
             })
             .map_err(thread_error)?;
-        writeln!(
-            program.stdout,
-            "{{\"port\": {port}, \"pid\": {}}}",
-            std::process::id()
-        )?;
-        program.stdout.flush()?;
+        if let Some(exit) = announce_port(&mut *program.stdout, port)? {
+            return Ok(Some(exit));
+        }
         write_endpoint(
             port,
             &home.join(".local/state/inference-monitor/endpoint.json"),
@@ -411,7 +410,7 @@ pub(crate) fn launch(
                 .spawn(move || LinkSlot::bring_up(slot, feed, store, publisher))
                 .map_err(thread_error)?;
         }
-        server.serve(Duration::from_millis(250))
+        server.serve(Duration::from_millis(250)).map(|()| None)
     })();
     stop.store(true, Ordering::Release);
     if let Some(auto) = auto {
@@ -435,7 +434,9 @@ pub(crate) fn launch(
     if let Some(host) = jobs {
         (host.close)();
     }
-    result?;
+    if let Some(exit) = result? {
+        return Ok(exit);
+    }
     joined.map_err(|err| {
         io::Error::other(format!(
             "{}: {}",

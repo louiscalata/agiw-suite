@@ -394,6 +394,33 @@ fn port_number(value: &PyInt) -> Result<u16, Error> {
         .map_err(|_| Error::new("OVERFLOWERROR", "bind(): port must be 0-65535."))
 }
 
+impl RunArgs {
+    // peer_link.py: def _cmd_run(args, parser)
+    pub fn prepare_with<T>(
+        &self,
+        mut options: super::Options,
+        bind_status: impl FnOnce(&str, u16) -> std::io::Result<T>,
+    ) -> Result<super::PeerLink, Error> {
+        options.status_port = port_number(&self.status_port)?;
+        let mut link = super::PeerLink::initialize(options)?;
+        link.options.beacon_port = match port_number(&self.beacon_port) {
+            Ok(port) => port,
+            Err(error) => {
+                let options = &link.options;
+                let _listener = bind_status(&options.bind, options.status_port).map_err(|e| {
+                    let (code, message) = crate::mem_guard_common::io_error_parts(&e, None);
+                    Error::new(code, message)
+                })?;
+                return Err(Error::new(
+                    crate::cli::exception_name(error.code),
+                    error.message,
+                ));
+            }
+        };
+        Ok(link)
+    }
+}
+
 impl LocalRuntime<'_> {
     // peer_link.py: def main(argv=None)
     pub fn execute(&mut self, argv: &[String], columns: Option<&str>) -> Result<Output, Error> {
@@ -445,20 +472,18 @@ impl Runtime for LocalRuntime<'_> {
             &args.name,
             self.provider(args),
         );
-        options.status_port = port_number(&args.status_port)?;
-        options.beacon_port = port_number(&args.beacon_port)?;
         options.broadcast =
             super::directed_broadcasts((self.resolve)(&hostname()?).unwrap_or_default());
         let path = args.state_dir.join("peers.json");
         options.on_change = Some(Arc::new(move |doc| storage::write_snapshot(&path, doc)));
-        let running = super::PeerLink::new(options)?.start()?;
+        let running = args.prepare_with(options, crate::http::bind)?.start()?;
         let link = &running.link;
         started(
             link.options.name.as_str().expect("UTF-8 command-line name"),
             &link.node,
             link.options.status_port,
             link.options.beacon_port,
-            link.trusted().len(),
+            link.try_trusted()?.len(),
         );
         (self.wait_for_interrupt)();
         drop(running);

@@ -122,7 +122,7 @@ impl PeerLink {
             get("X-Agiw-Nonce"),
             get("X-Agiw-Sig"),
         );
-        let pins = self.trusted();
+        let pins = self.try_trusted()?;
         let (Some(pin), Some(stamp)) = (pins.get(node), float_from_str(ts)) else {
             return Ok(empty(403));
         };
@@ -523,15 +523,16 @@ fn process_request(
         let response = match link.handle_request(&req) {
             Ok(response) => response,
             Err(error) => {
+                let class = match error.code {
+                    "TYPEERROR" => "TypeError",
+                    "RUNTIMEERROR" => "RuntimeError",
+                    code => crate::cli::class(code),
+                };
+                let message = error.message.as_str().unwrap_or(class);
                 if let Some(addr) = peer {
-                    let class = match error.code {
-                        "TYPEERROR" => "TypeError",
-                        "RUNTIMEERROR" => "RuntimeError",
-                        code => code,
-                    };
-                    http::handle_error(addr, class, error.message.as_str().unwrap_or(class));
+                    http::handle_error(addr, class, message);
                 } else if error.code != "TYPEERROR" {
-                    return Err(io::Error::other(format!("{error:?}")));
+                    return Err(io::Error::other(format!("{class}: {message}")));
                 }
                 return Ok(());
             }

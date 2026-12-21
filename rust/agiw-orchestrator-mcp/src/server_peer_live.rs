@@ -8,8 +8,9 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-const CLASSES: [(&str, &str); 38] = [
+const CLASSES: [(&str, &str); 39] = [
     ("ValueError", "VALUEERROR"),
+    ("LookupError", "LOOKUPERROR"),
     ("TypeError", "TYPEERROR"),
     ("KeyError", "KEYERROR"),
     ("IndexError", "INDEXERROR"),
@@ -75,7 +76,7 @@ pub fn link_error(error: &Error) -> ControlError {
     let class = CLASSES
         .iter()
         .find(|(_, known)| *known == code)
-        .map_or(code, |(class, _)| *class);
+        .map_or_else(|| crate::cli::class(code), |(class, _)| *class);
     ControlError::exception(class, error.message.clone())
 }
 

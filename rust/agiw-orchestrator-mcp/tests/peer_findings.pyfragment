@@ -1,0 +1,126 @@
+import json
+from pathlib import Path
+import sys
+import signal
+from unittest.mock import MagicMock, patch
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from functools import partial
+import traceback
+from types import SimpleNamespace
+
+signal.alarm(120)
+
+def offline(event, args):
+    if event in {"socket.bind", "socket.connect", "socket.getaddrinfo", "socket.sendto"}:
+        raise AssertionError("unexpected network operation")
+
+sys.addaudithook(offline)
+
+sys.path.insert(0, sys.argv[1])
+import peer_link as p
+import peer_feed as feed
+
+home = Path(sys.argv[2])
+state = home / "state"
+
+node = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+address = "127.0.0.1"
+
+def fixture():
+    return p.PeerLink(state, "mac", "fixture", dict, status_port=0, beacon_port=0,
+                      bind=address, broadcast=(), allow_loopback=True)
+
+def cli_case(index, port):
+    folder = home / f"py-{index}"
+    files = lambda: sorted(path.name for path in folder.iterdir()) if folder.exists() else []
+    events = []
+    def server(addr, peer):
+        events.append(["tcp", addr[1], files()])
+        return SimpleNamespace(server_address=(address, 0))
+    def bind(addr):
+        assert addr[1] == port
+        raise OverflowError("bind(): port must be 0-65535.")
+    udp = MagicMock()
+    udp.bind.side_effect = bind
+    argv = ["--state-dir", str(folder), "--status-port", "0", "run", "--host", "mac",
+            "--name", "fixture", "--beacon-port", str(port)]
+    out, err = StringIO(), StringIO()
+    with (patch.object(p, "PeerLink", partial(p.PeerLink, bind=address)),
+          patch.object(p, "directed_broadcasts", return_value=()),
+          patch.object(p, "LinkServer", server), patch.object(p.socket, "socket", return_value=udp),
+          patch.object(p.socket, "gethostname", return_value="fixture"),
+          redirect_stdout(out), redirect_stderr(err)):
+        try:
+            code = p.main(argv)
+        except OverflowError as exc:
+            code = 1
+            err.write("".join(traceback.format_exception_only(exc)))
+    udp.bind.assert_called_once()
+    return [code, out.getvalue(), err.getvalue(), files(), events]
+
+def check(op):
+    global link
+    if isinstance(op, list):
+        return cli_case(*op)
+    if op == "invite":
+        link = fixture()
+        link.store.pin(node, "Other", "mac", bytes(32))
+        link._invalidate()
+        check("hello")
+        def invite(peer):
+            try:
+                link.invite(peer)
+            except (LookupError, ValueError) as exc:
+                return [type(exc).__name__.upper(), str(exc)]
+            raise AssertionError("unexpected invite")
+        paired = invite(node)
+        link.unpair(node)
+        handler = p.LinkHandler.__new__(p.LinkHandler)
+        handler.server = SimpleNamespace(link=link)
+        handler.path = "/control/invite"
+        handler._raw_body = lambda: p.canonical({"peer": node})
+        handler._local_control = lambda raw: True
+        handler._json = lambda code, doc: [code, doc]
+        return [paired, invite(node), handler.do_POST(), invite("Other")]
+    if op == "observer":
+        try:
+            return len(feed._observer_token(state)) == 64
+        except feed.LinkUnavailable as exc:
+            return [type(exc).__name__, str(exc)]
+    if op == "prepare":
+        link = fixture()
+        return None
+    if op == "invalidate":
+        return link._invalidate()
+    if op == "announce":
+        stop = MagicMock()
+        stop.is_set.side_effect = [False, True]
+        with patch.object(link, "_stop", stop):
+            link._announce()
+        return link.poll_error
+    if op == "pin":
+        return link.store.pin(node, "Other", "mac", bytes(32))
+    if op == "trusted":
+        return node in link.trusted()
+    if op == "snapshot":
+        return link.snapshot()["peers"]
+    if op == "hello":
+        return link.handle_datagram(p.make_hello(node, "mac", "Other", 49152, 1000.), address)
+    if op == "unpair":
+        return link.unpair(node)
+    if op == "poll":
+        return link.poll_once()
+    if op == "missing":
+        return link.invite("missing")
+    if op == "load":
+        return len(p.TrustStore(state).load())
+    raise AssertionError(op)
+
+for line in sys.stdin:
+    try:
+        with patch.object(p, "_http", side_effect=AssertionError("unexpected request")):
+            result = check(json.loads(line))
+    except (OSError, LookupError, ValueError) as exc:
+        result = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps(result), flush=True)

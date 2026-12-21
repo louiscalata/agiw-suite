@@ -2,7 +2,7 @@ use super::*;
 use crate::http::compare_digest;
 use crate::inference_stats::type_name;
 use crate::python_casefold::casefold;
-use crate::python_str::{strip, universal_newlines};
+use crate::python_str::strip;
 use crate::{sha256, urandom};
 use agiw_posix_sys::{getuid, openat_read};
 use std::ffi::OsStr;
@@ -109,11 +109,8 @@ fn observer_token(state_dir: &Path) -> FeedResult<[u8; 64]> {
     if fd_has_extended_acl(&file).map_err(unreadable)? {
         return Err(unavailable(LOOSE));
     }
-    let mut stored = String::new();
-    file.take((4 * MAX_FILE) as u64)
-        .read_to_string(&mut stored)
-        .map_err(unreadable)?;
-    let stored: String = universal_newlines(&stored).chars().take(MAX_FILE).collect();
+    let stored = crate::peer_link::storage::read_private_text(file, &state_dir.join(CONTROL_TOKEN))
+        .map_err(|_| unavailable("control token unreadable"))?;
     let value = strip(&stored);
     if !lower_hex(value, 64) {
         return Err(unavailable(

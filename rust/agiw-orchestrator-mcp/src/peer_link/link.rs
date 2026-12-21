@@ -212,7 +212,23 @@ fn description(e: &Error) -> PyStr {
 
 impl PeerLink {
     // peer_link.py: def __init__(self, state_dir, host, name, status_provider, ...)
-    pub fn new(mut options: Options) -> Result<Self, Error> {
+    pub fn new(options: Options) -> Result<Self, Error> {
+        Self::initialize(options)
+    }
+
+    // peer_link.py: def __init__(self, state_dir, host, name, status_provider, ...)
+    pub fn offline(mut options: Options) -> Result<Self, Error> {
+        options.bind = "127.0.0.1".into();
+        options.broadcast.clear();
+        options.allow_loopback = true;
+        options.status_port = 0;
+        options.beacon_port = 0;
+        options.transport = Arc::new(|_| Err(Error::new("CONNECTIONERROR", "offline")));
+        Self::initialize(options)
+    }
+
+    // peer_link.py: def __init__(self, state_dir, host, name, status_provider, ...)
+    pub(super) fn initialize(mut options: Options) -> Result<Self, Error> {
         if !HOST_KINDS.contains(&options.host.as_str()) {
             return Err(Error::value(format!(
                 "host must be one of {}",
@@ -293,20 +309,20 @@ impl PeerLink {
     }
 
     // peer_link.py: def trusted(self)
-    fn pins(&self, state: &mut State) -> Pins {
+    fn pins(&self, state: &mut State) -> Result<Pins, Error> {
         if let Some((at, pins)) = &state.trusted {
             if at.elapsed() <= Duration::from_secs(1) {
-                return pins.clone();
+                return Ok(pins.clone());
             }
         }
         let at = Instant::now();
-        let pins = Arc::new(self.store.load());
+        let pins = Arc::new(self.store.load()?);
         state.trusted = Some((at, pins.clone()));
-        pins
+        Ok(pins)
     }
 
     // peer_link.py: def trusted(self)
-    pub fn trusted(&self) -> Pins {
+    pub fn try_trusted(&self) -> Result<Pins, Error> {
         self.pins(&mut self.lock())
     }
 
@@ -317,19 +333,24 @@ impl PeerLink {
 
     // peer_link.py: def handle_datagram(self, data, address)
     pub fn handle_datagram(&self, data: &[u8], address: &str) {
+        let _ = self.try_handle_datagram(data, address);
+    }
+
+    // peer_link.py: def handle_datagram(self, data, address)
+    pub fn try_handle_datagram(&self, data: &[u8], address: &str) -> Result<(), Error> {
         if !lan_source(address, self.options.allow_loopback) {
-            return;
+            return Ok(());
         }
         let Some(hello) = read_hello(data) else {
-            return;
+            return Ok(());
         };
         let (node, host, name, port) = hello_fields(&hello).expect("valid hello");
         if node == self.node {
-            return;
+            return Ok(());
         }
         let now = (self.options.clock)();
         let mut state = self.lock();
-        let pins = self.pins(&mut state);
+        let pins = self.pins(&mut state)?;
         let seen = &mut state.seen;
         let i = match seen.iter().position(|(n, _)| n == node) {
             Some(i) => i,
@@ -341,7 +362,7 @@ impl PeerLink {
                         .filter(|(_, (n, _))| !pins.contains_key(n))
                         .min_by(|(_, a), (_, b)| a.1.last_hello.total_cmp(&b.1.last_hello))
                     else {
-                        return;
+                        return Ok(());
                     };
                     seen.remove(i);
                 }
@@ -367,12 +388,23 @@ impl PeerLink {
             });
             seen.endpoint = Some(endpoint);
         }
+        Ok(())
     }
 
     // peer_link.py: def _announce(self)
     pub fn announce_targets(&self) -> Vec<String> {
         let mut state = self.lock();
-        let pins = self.pins(&mut state);
+        if state.seen.is_empty() {
+            return self.options.broadcast.clone();
+        }
+        let pins = match self.pins(&mut state) {
+            Ok(pins) => pins,
+            Err(error) => {
+                state.poll_error =
+                    Some(format!("announce: {}", crate::cli::exception_name(error.code)).into());
+                return self.options.broadcast.clone();
+            }
+        };
         let unicast = state
             .seen
             .iter()
@@ -392,7 +424,7 @@ impl PeerLink {
         let now = (self.options.clock)();
         let targets = {
             let mut state = self.lock();
-            let pins = self.pins(&mut state);
+            let pins = self.pins(&mut state)?;
             state.seen.retain(|(n, v)| {
                 pins.contains_key(n) || now - v.last_hello <= FORGET_AVAILABLE_AFTER
             });
@@ -411,7 +443,7 @@ impl PeerLink {
             std::thread::Builder::new()
                 .stack_size(crate::http::THREAD_STACK)
                 .spawn(move || {
-                    link.poll_peer(pin, seen);
+                    let _ = link.poll_peer(pin, seen);
                     drop(done)
                 })
                 .map_err(|_| Error::new("RUNTIMEERROR", "can't start new thread"))?;
@@ -430,7 +462,7 @@ impl PeerLink {
     }
 
     // peer_link.py: def _poll_peer(self, node, pin, seen)
-    fn poll_peer(&self, pin: Pin, seen: Seen) {
+    fn poll_peer(&self, pin: Pin, seen: Seen) -> Result<(), Error> {
         let mut tries = Vec::new();
         for endpoint in seen
             .endpoint
@@ -472,11 +504,11 @@ impl PeerLink {
         }
         let mut state = self.lock();
         if self
-            .pins(&mut state)
+            .pins(&mut state)?
             .get(&pin.node)
             .is_none_or(|p| !compare_digest(&p.key, &pin.key))
         {
-            return;
+            return Ok(());
         }
         if let (Some(ep), Some((_, seen))) =
             (adopted, state.seen.iter_mut().find(|(n, _)| *n == pin.node))
@@ -486,6 +518,7 @@ impl PeerLink {
             seen.authenticated = Some(ep);
         }
         state.live.insert(pin.node, live);
+        Ok(())
     }
 
     // peer_link.py: def _bounded_self_status(self)
@@ -556,7 +589,7 @@ impl PeerLink {
     pub fn snapshot(&self, include_self_status: bool) -> Result<Value, Error> {
         let now = (self.options.clock)();
         let mut state = self.lock();
-        let pins = self.pins(&mut state);
+        let pins = self.pins(&mut state)?;
         let nodes = state
             .seen
             .iter()
@@ -663,7 +696,7 @@ fn same(doc: &Value, key: &str, want: &str) -> bool {
 
 impl PeerLink {
     // peer_link.py: def _resolve(self, peer)
-    fn resolve(state: &State, peer: &PyStr) -> Result<(Identity, Endpoint), Error> {
+    fn resolve(&self, state: &mut State, peer: &PyStr) -> Result<(Identity, Endpoint), Error> {
         let mut found = state
             .seen
             .iter()
@@ -671,17 +704,12 @@ impl PeerLink {
         let Some((node, v)) = found.next().filter(|_| found.next().is_none()) else {
             return Err(lookup("discovered machine", peer));
         };
-        if state
-            .trusted
-            .as_ref()
-            .is_some_and(|(_, pins)| pins.contains_key(node))
-        {
+        let node = node.clone();
+        let resolved = v.identity.clone().zip(v.endpoint.clone());
+        if self.pins(state)?.contains_key(&node) {
             return Err(Error::value("already paired; unpair first to pair again"));
         }
-        v.identity
-            .clone()
-            .zip(v.endpoint.clone())
-            .ok_or_else(|| lookup("discovered machine", peer))
+        resolved.ok_or_else(|| Error::new("KEYERROR", "'name'"))
     }
 
     // peer_link.py: def invite(self, peer)
@@ -707,8 +735,7 @@ impl PeerLink {
     pub fn invite(&self, peer: impl Into<PyStr>) -> Result<Value, Error> {
         let (endpoint, name, id, pin) = {
             let mut state = self.lock();
-            self.pins(&mut state);
-            let (peer, endpoint) = Self::resolve(&state, &peer.into())?;
+            let (peer, endpoint) = self.resolve(&mut state, &peer.into())?;
             let name = peer.name.clone();
             let pin = random_pin()?;
             let id = super::random_hex::<16>()?;
@@ -807,15 +834,15 @@ impl PeerLink {
     }
 
     // peer_link.py: def _pairing_current(self, done)
-    fn pairing_current(&self, done: &Completion) -> bool {
+    fn pairing_current(&self, done: &Completion) -> Result<bool, Error> {
         let mut state = self.lock();
-        !done.revoked.load(Ordering::Acquire)
+        let pins = self.pins(&mut state)?;
+        Ok(!done.revoked.load(Ordering::Acquire)
             && (self.options.clock)() <= done.expires
             && *done.saved.lock().expect("save") == Some(true)
-            && self
-                .pins(&mut state)
+            && pins
                 .get(&done.peer.node)
-                .is_some_and(|p| compare_digest(&p.key, &done.keys.link))
+                .is_some_and(|p| compare_digest(&p.key, &done.keys.link)))
     }
 
     // peer_link.py: def _discard_revoked_save(self, node, key)
@@ -823,7 +850,7 @@ impl PeerLink {
         let _writes = self.writes.lock().expect("trust save");
         if self
             .store
-            .load()
+            .load()?
             .get(node)
             .is_some_and(|p| compare_digest(&p.key, key))
         {
@@ -868,11 +895,11 @@ impl PeerLink {
         let Some(id) = invite_id(body)? else {
             return Ok(refused(404, "no such invite"));
         };
-        Ok(self.on_finish_id(body, id))
+        self.on_finish_id(body, id)
     }
 
     // peer_link.py: def on_finish(self, body)
-    fn on_finish_id(&self, body: &Value, id: &str) -> (u16, Value) {
+    fn on_finish_id(&self, body: &Value, id: &str) -> Result<(u16, Value), Error> {
         let (done, retry) = {
             let mut state = self.lock();
             if let Some(done) = state.completed.get(id) {
@@ -884,11 +911,11 @@ impl PeerLink {
                         && (self.options.clock)() <= v.expires
                         && text(body, "attempt") == v.attempt.as_deref()
                 }) else {
-                    return refused(404, "no such invite");
+                    return Ok(refused(404, "no such invite"));
                 };
                 let keys = state.outbound[i].keys.take().expect("exchange keys");
                 if !same(body, "confirm", &keys.joiner_confirm) {
-                    return refused(403, "wrong PIN");
+                    return Ok(refused(403, "wrong PIN"));
                 }
                 let peer = state.outbound.remove(i).peer;
                 let now = (self.options.clock)();
@@ -907,7 +934,7 @@ impl PeerLink {
         };
         if retry {
             if !same(body, "confirm", &done.keys.joiner_confirm) {
-                return refused(403, "wrong PIN");
+                return Ok(refused(403, "wrong PIN"));
             }
             drop(
                 done.event
@@ -923,10 +950,13 @@ impl PeerLink {
             *done.saved.lock().expect("save") = Some(saved.is_ok());
             done.event.notify_all();
             if let Err(e) = saved {
-                return refused(409, &e.message);
+                if matches!(e.code, "PERMISSIONERROR" | "LOOSESECRET") {
+                    return Ok(refused(409, &e.message));
+                }
+                return Err(e);
             }
         }
-        if self.pairing_current(&done) {
+        Ok(if self.pairing_current(&done)? {
             (
                 200,
                 Value::object(vec![
@@ -936,7 +966,7 @@ impl PeerLink {
             )
         } else {
             refused(409, "pairing could not be saved on the inviting machine")
-        }
+        })
     }
 
     // peer_link.py: def on_notify(self, body, address)
@@ -1120,7 +1150,7 @@ impl PeerLink {
         let peer = peer.into();
         let mut state = self.lock();
         let mut nodes = self
-            .pins(&mut state)
+            .pins(&mut state)?
             .iter()
             .filter(|(n, v)| peer == **n || field(&v.record, "name").as_pystr() == Some(&peer))
             .map(|(n, _)| n.clone())

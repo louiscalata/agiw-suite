@@ -417,7 +417,7 @@ pub fn read_private(path: &Path, secret: bool) -> Result<String, Error> {
 }
 
 // CPython 3.13, Modules/_io/textio.c: textiowrapper_read_chunk(self, size_hint)
-fn read_private_text(mut file: File, path: &Path) -> Result<String, Error> {
+pub(crate) fn read_private_text(mut file: File, path: &Path) -> Result<String, Error> {
     let mut bytes = Vec::new();
     let mut text = String::new();
     let mut pending_cr = false;
@@ -720,26 +720,26 @@ impl TrustStore {
     }
 
     // peer_link.py: def load(self)
-    pub fn load(&self) -> BTreeMap<String, Pin> {
+    pub fn load(&self) -> Result<BTreeMap<String, Pin>, Error> {
         let _guard = STORAGE_LOCK.lock().expect("storage lock");
         self.load_locked()
     }
 
     // peer_link.py: def _load(self)
-    fn load_locked(&self) -> BTreeMap<String, Pin> {
+    fn load_locked(&self) -> Result<BTreeMap<String, Pin>, Error> {
         let mut pins = BTreeMap::new();
         if self.dir.symlink_metadata().is_err()
-            || !trust_folder_genuine(&self.dir).unwrap_or(false)
+            || !trust_folder_genuine(&self.dir)?
             || restrict_dir(&self.dir).is_err()
         {
-            return pins;
+            return Ok(pins);
         }
         let Ok(entries) = fs::read_dir(&self.dir) else {
-            return pins;
+            return Ok(pins);
         };
         let mut files = Vec::new();
         for entry in entries {
-            let Ok(entry) = entry else { return pins };
+            let Ok(entry) = entry else { return Ok(pins) };
             if entry
                 .file_name()
                 .to_str()
@@ -754,7 +754,7 @@ impl TrustStore {
                 pins.insert(pin.node.clone(), pin);
             }
         }
-        pins
+        Ok(pins)
     }
 
     // peer_link.py: def pin(self, node, name, host, key)
@@ -788,7 +788,7 @@ impl TrustStore {
         clear_case_variants(&self.dir, &basename(&path))?;
         if path.exists()
             && self
-                .load_locked()
+                .load_locked()?
                 .get(node)
                 .is_some_and(|old| !compare_digest(&old.key, key))
         {
