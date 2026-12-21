@@ -68,6 +68,11 @@ for line in sys.stdin:
             for data in args[0]:
                 store.publish(data)
             result = store.snapshot
+        elif op == 'invalid_machine':
+            try:
+                result = m.host_liveness(args[0])
+            except AttributeError as exc:
+                result = [type(exc).__name__.upper(), str(exc)]
         elif op == 'liveness':
             live = m.host_liveness(args[0])
             result = [live, [m.row_is_live(row, live) for row in args[1]]]

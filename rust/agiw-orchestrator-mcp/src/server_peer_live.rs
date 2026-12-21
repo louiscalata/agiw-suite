@@ -69,14 +69,17 @@ pub fn feed_error(error: FeedError) -> ControlError {
     ControlError::exception(error.class, error.message)
 }
 
-// server.py: def start_peer_link(store, report=None)
-pub fn link_error(error: &Error) -> ControlError {
-    let code = error.code;
-    let class = CLASSES
+// server.py: def note_suppressed(where, exc)
+pub(crate) fn exception_class(code: &str) -> &str {
+    CLASSES
         .iter()
         .find(|(_, known)| *known == code)
-        .map_or(code, |(class, _)| *class);
-    ControlError::exception(class, error.message.clone())
+        .map_or(code, |(class, _)| *class)
+}
+
+// server.py: def start_peer_link(store, report=None)
+pub fn link_error(error: &Error) -> ControlError {
+    ControlError::exception(exception_class(error.code), error.message.clone())
 }
 
 // server.py: def provide()
@@ -214,12 +217,19 @@ impl LivePresence {
 impl Presence for LivePresence {
     // peer_feed.py: def sources(self)
     fn sources(&self) -> crate::inference_collect::Outcome<Vec<Value>> {
-        Ok(self.publisher.lock().expect("publisher lock").sources())
+        Ok(self
+            .publisher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sources())
     }
 
     // peer_feed.py: def offer(self, read_snapshot)
     fn offer(&self, store: &crate::server::SnapshotStore) -> crate::inference_collect::Outcome<()> {
-        let publisher = self.publisher.lock().expect("publisher lock");
+        let publisher = self
+            .publisher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         publisher
             .offer(|| {
                 store

@@ -12,7 +12,6 @@ use crate::live_feed::{shift_ages, LiveFeed, Sources};
 use crate::local_callers::LocalCallers;
 use crate::machine_state::numeric;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const TICK: f64 = 0.15;
 pub const FULL_INTERVAL: f64 = 1.0;
@@ -28,10 +27,7 @@ pub trait Runtime {
     fn monotonic(&self) -> f64;
     // server.py: def sample(store, stop, feed=None, tick=0.15, full_interval=1.0, guard=None, auto_unloader=None, publisher=None, model_controller=None)
     fn time(&self) -> f64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock after epoch")
-            .as_secs_f64()
+        super::store::wall_time()
     }
     // server.py: def sample(store, stop, feed=None, tick=0.15, full_interval=1.0, guard=None, auto_unloader=None, publisher=None, model_controller=None)
     fn sources(&mut self) -> &mut impl Sources;
@@ -82,7 +78,7 @@ pub trait Runtime {
     }
     // server.py: def sample(store, stop, feed=None, tick=0.15, full_interval=1.0, guard=None, auto_unloader=None, publisher=None, model_controller=None)
     fn reconcile(&mut self, _operation: &Value) -> Outcome<()> {
-        panic!("a model controller must supply reconcile")
+        Err(super::snapshot_error("RUNTIMEERROR"))
     }
     // server.py: def sample(store, stop, feed=None, tick=0.15, full_interval=1.0, guard=None, auto_unloader=None, publisher=None, model_controller=None)
     fn offer(&mut self, _store: &SnapshotStore) -> Outcome<()> {
@@ -96,9 +92,13 @@ pub trait Runtime {
 
 // server.py: def sample(store, stop, feed=None, tick=0.15, full_interval=1.0, guard=None, auto_unloader=None, publisher=None, model_controller=None)
 fn diagnostic(stage: &str, error: &ProbeError, now: f64) -> Value {
-    collector_diagnostic(&s(stage), error, &Float(now), &Null, || {
-        panic!("invalid clock")
-    })
+    collector_diagnostic(
+        &s(stage),
+        error,
+        &Float(now),
+        &Null,
+        super::store::wall_time,
+    )
 }
 
 // server.py: def sample(store, stop, feed=None, tick=0.15, full_interval=1.0, guard=None, auto_unloader=None, publisher=None, model_controller=None)
@@ -170,7 +170,7 @@ fn unavailable(data: &mut Value, stage: &str, error: &ProbeError, now: f64) -> O
             "AGIW presence (share)",
             "Presence publisher state unreadable",
         ),
-        _ => panic!("unknown collector"),
+        _ => return Err(error.clone()),
     };
     let row = Value::object(vec![
         ("id", s(id)),
@@ -229,7 +229,7 @@ fn full(
     let previous = store.read()?.unwrap_or(Null);
     runtime.attach(&mut data, get(&previous, "inference"), &options)?;
     *stage = "activity";
-    let inventory = router_run_inventory(&data, &runtime.last_router_observation());
+    let inventory = router_run_inventory(&data, &runtime.last_router_observation())?;
     let activity = runtime.sources().collect_activity(Some(&inventory))?;
     data.set("activity", without(&activity, "sources"));
     extend(
@@ -268,7 +268,9 @@ fn full(
         }
     }
     if let Err(error) = runtime.offer(store) {
-        drop(note_suppressed("publisher.offer", error.code));
+        if let Some(row) = note_suppressed("publisher.offer", error.code) {
+            super::stderr_diagnostic(row);
+        }
     }
     if let Some(prints) = prints {
         *stage = "fingerprint_baseline";

@@ -1165,6 +1165,88 @@ fn note(flags: &mut (bool, bool), answer: &Value) {
 }
 
 #[test]
+// telemetry.py: def _legacy_liveness(row, root, install, now)
+fn reread_route_equality() {
+    let mut oracle = Oracle::new(include_str!("telemetry_router_owners.pyfragment"));
+    let root = prepare(&oracle.home, "reread");
+    let uid = fs::metadata(&root).unwrap().uid();
+    let _owner = hold(&root.join("owner.lock"));
+    let route = |value| {
+        let mut active = record(RUN_UUID, "started", T0, Some(T0));
+        let mut checkpoint = active.get("checkpoint").unwrap().clone();
+        checkpoint.set(
+            "evidence",
+            Value::object(vec![("items", Value::Array(vec![value]))]),
+        );
+        active.set("checkpoint", checkpoint);
+        active
+    };
+    let nested = |value| (0..512).fold(value, |item, _| Value::Array(vec![item]));
+    for (name, original, value, format, expected) in [
+        (
+            "order",
+            Value::integer(1),
+            Value::integer(1),
+            json::DUMPS_COMPACT_SORTED,
+            "processing",
+        ),
+        (
+            "boolean",
+            Value::integer(1),
+            Value::Bool(true),
+            json::DUMPS_COMPACT,
+            "processing",
+        ),
+        (
+            "float",
+            nested(Value::integer(1)),
+            nested(Value::Float(1.)),
+            json::DUMPS_COMPACT,
+            "processing",
+        ),
+        (
+            "rounded",
+            Value::integer(9_007_199_254_740_993),
+            Value::Float(9_007_199_254_740_992.0),
+            json::DUMPS_COMPACT,
+            "unknown",
+        ),
+        (
+            "different",
+            Value::integer(1),
+            Value::integer(2),
+            json::DUMPS_COMPACT,
+            "unknown",
+        ),
+        (
+            "array order",
+            Value::Array(vec![Value::integer(1), Value::integer(2)]),
+            Value::Array(vec![Value::integer(2), Value::integer(1)]),
+            json::DUMPS_COMPACT,
+            "unknown",
+        ),
+    ] {
+        write_private(
+            &root.join("active.json"),
+            json::dumps(&route(value), format).as_bytes(),
+        );
+        let answer = ask_legacy(
+            &mut oracle,
+            &root,
+            uid,
+            legacy_row(route(original)),
+            &install("installed", false),
+            T0,
+            false,
+            false,
+            owner_replies(&root, 2),
+            name,
+        );
+        assert!(verdict_is(&answer, expected));
+    }
+}
+
+#[test]
 // telemetry.py: def _legacy_liveness(row: dict[str, Any], root: Path, install: dict[str, Any], now: float) -> tuple[str, str]
 fn legacy_liveness_parity() {
     let mut oracle = Oracle::new(include_str!("telemetry_router_owners.pyfragment"));

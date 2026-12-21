@@ -72,7 +72,7 @@ fn prepare_machines(data: &mut Value, now: &Value) -> Outcome<()> {
         }
         expire_machines(machines, now).map_err(snapshot_error)?;
     }
-    data.set("liveness", host_liveness(list(data, "machines")));
+    data.set("liveness", host_liveness(list(data, "machines"))?);
     Ok(())
 }
 
@@ -492,7 +492,7 @@ impl SnapshotStore {
                     }
                 }
             }
-            let liveness = host_liveness(rows);
+            let liveness = host_liveness(rows)?;
             data.set("liveness", liveness);
         }
         if elapsed > FULL_SAMPLE_MAX_AGE {
