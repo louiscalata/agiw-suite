@@ -370,7 +370,7 @@ impl SnapshotStore {
     // server.py: def publish_error(self, stage, error)
     pub fn publish_error(&self, stage: &str, code: &'static str) -> Outcome<()> {
         let mut state = self.lock();
-        let previous = state.snapshot.as_ref().unwrap_or(&Null);
+        let previous = state.snapshot.as_ref().unwrap_or(const { &Null });
         let success = previous
             .get("fullSampledAt")
             .unwrap_or_else(|| get(previous, "sampledAt"));

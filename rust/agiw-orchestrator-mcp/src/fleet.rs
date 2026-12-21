@@ -4,6 +4,7 @@ use crate::json_bytes;
 use crate::posix_path;
 use crate::python_str::int_from_str;
 use crate::url_split::{urlsplit, VALUE_ERROR};
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -76,25 +77,17 @@ fn service_valid(service: &str) -> bool {
 }
 
 // agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
-fn keychain_account() -> Result<String, &'static str> {
-    if let Some(user) = std::env::var_os("USER") {
-        match user.to_str() {
-            Some(text) if !text.is_empty() => return Ok(text.to_string()),
-            None if !user.is_empty() => return Err("UNICODEENCODEERROR"),
-            _ => {}
-        }
+fn keychain_account() -> Result<OsString, &'static str> {
+    if let Some(user) = std::env::var_os("USER").filter(|user| !user.is_empty()) {
+        return Ok(user);
     }
     let home = std::env::var_os("HOME")
         .or_else(|| agiw_posix_sys::passwd_home(None))
         .ok_or("RUNTIMEERROR")?;
-    let text = home.to_str().ok_or("UNICODEENCODEERROR")?;
-    let trimmed = text.trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Ok(String::new());
-    }
-    Ok(match trimmed.rfind('/') {
-        Some(index) => trimmed[index + 1..].to_string(),
-        None => trimmed.to_string(),
+    Ok(match Path::new(&home).components().next_back() {
+        Some(std::path::Component::Normal(name)) => name.to_owned(),
+        Some(std::path::Component::ParentDir) => "..".into(),
+        _ => OsString::new(),
     })
 }
 
@@ -132,7 +125,7 @@ fn bounded_token(raw: Vec<u8>) -> Result<Vec<u8>, &'static str> {
 // agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
 fn keychain_token(
     service: &str,
-    run: impl FnMut(&[String], Duration) -> crate::process::Output<Vec<u8>>,
+    run: impl FnMut(&[OsString], Duration) -> crate::process::Output<Vec<u8>>,
 ) -> Result<Vec<u8>, &'static str> {
     bounded_token(find_generic_password(service, run)?)
 }
@@ -140,19 +133,19 @@ fn keychain_token(
 // windows_worker.py: def find_generic_password(service)
 pub(crate) fn find_generic_password(
     service: &str,
-    mut run: impl FnMut(&[String], Duration) -> crate::process::Output<Vec<u8>>,
+    mut run: impl FnMut(&[OsString], Duration) -> crate::process::Output<Vec<u8>>,
 ) -> Result<Vec<u8>, &'static str> {
     if !service_valid(service) {
         return Err(REFUSED);
     }
     let argv = vec![
-        "/usr/bin/security".to_string(),
-        "find-generic-password".to_string(),
-        "-a".to_string(),
+        "/usr/bin/security".into(),
+        "find-generic-password".into(),
+        "-a".into(),
         keychain_account()?,
-        "-s".to_string(),
-        service.to_string(),
-        "-w".to_string(),
+        "-s".into(),
+        service.into(),
+        "-w".into(),
     ];
     let raw = match run(&argv, Duration::from_secs(15)) {
         crate::process::Output::Exited {
@@ -290,8 +283,8 @@ pub fn job_timeout(
         Some(value) => value.clone(),
     };
     let valid = match chosen {
-        Value::Integer(lexeme) => {
-            (1..=1200).contains(&int_from_str(&lexeme).expect("JSON integer"))
+        Value::Integer(ref lexeme) => {
+            (1..=1200).contains(&int_from_str(lexeme).expect("JSON integer"))
         }
         Value::Float(number) => (1.0..=1200.0).contains(&number),
         _ => false,
@@ -318,7 +311,7 @@ pub fn lane_choice(
             .unwrap_or(Value::Null),
         Some(value) => value.clone(),
     };
-    match chosen {
+    match &chosen {
         Value::Null => Ok(()),
         Value::String(text) if text.as_str().is_some_and(|s| allowed.contains(&s)) => Ok(()),
         _ => Err(REFUSED),
@@ -439,14 +432,19 @@ pub fn probe(worker: &Worker) -> Option<Evidence> {
 }
 
 #[cfg(test)]
+#[path = "../tests/fleet_account/mod.rs"]
+mod fleet_account;
+
+#[cfg(test)]
 mod tests {
     use super::{keychain_account, keychain_token, load_token, KEYCHAIN_PREFIX, REFUSED};
     use crate::process::Output;
+    use std::ffi::OsString;
     use std::time::Duration;
 
     type KeychainRun = (
         Result<Vec<u8>, &'static str>,
-        Option<(Vec<String>, Duration)>,
+        Option<(Vec<OsString>, Duration)>,
     );
 
     // agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
@@ -457,6 +455,46 @@ mod tests {
             output.clone()
         });
         (result, seen)
+    }
+
+    #[test]
+    // agiw/windows_worker.py: def find_generic_password(service)
+    fn keychain_user_bytes() {
+        super::fleet_account::compare(
+            "USER",
+            &[
+                b"lo\xffu",
+                "élève".as_bytes(),
+                b"",
+                b"/",
+                b".",
+                b"..",
+                b"a/b/",
+            ],
+        );
+    }
+
+    #[test]
+    // agiw/windows_worker.py: def find_generic_password(service)
+    fn keychain_home_bytes() {
+        super::fleet_account::compare(
+            "HOME",
+            &[
+                b"/tmp/h\xffome",
+                "/tmp/hôme/".as_bytes(),
+                b"",
+                b"/",
+                b".",
+                b"..",
+                b"relative",
+                b"relative/dir///",
+                b"dir/./",
+                b"./dir/../",
+                b"../dir",
+                b"/tmp/\xff/last/",
+                b"//tmp//h\xffome///./",
+            ],
+        );
     }
 
     #[test]
@@ -481,13 +519,13 @@ mod tests {
         assert_eq!(
             argv,
             vec![
-                "/usr/bin/security".to_string(),
-                "find-generic-password".to_string(),
-                "-a".to_string(),
+                "/usr/bin/security".into(),
+                "find-generic-password".into(),
+                "-a".into(),
                 keychain_account().expect("account"),
-                "-s".to_string(),
-                service.to_string(),
-                "-w".to_string(),
+                "-s".into(),
+                service.into(),
+                "-w".into(),
             ]
         );
         let (result, seen) = run_case(

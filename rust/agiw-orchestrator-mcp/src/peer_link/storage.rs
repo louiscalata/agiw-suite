@@ -31,6 +31,10 @@ pub fn default_state_dir() -> PathBuf {
 
 // peer_link.py: def default_state_dir()
 pub fn try_default_state_dir() -> Result<PathBuf, Error> {
+    if cfg!(target_os = "linux") {
+        let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+        return Ok(linux_state_dir(state, std::env::home_dir)?.join("peer-link"));
+    }
     let home = std::env::home_dir()
         .ok_or_else(|| Error::new("RUNTIMEERROR", "Could not determine home directory."))?;
     Ok(state_dir(
@@ -38,6 +42,18 @@ pub fn try_default_state_dir() -> Result<PathBuf, Error> {
         std::env::consts::OS,
         std::env::var_os("XDG_STATE_HOME").as_deref().map(Path::new),
     ))
+}
+
+// peer_link.py: def linux_status_file()
+pub fn linux_state_dir(
+    state: Option<PathBuf>,
+    home: impl FnOnce() -> Option<PathBuf>,
+) -> Result<PathBuf, Error> {
+    let base = state
+        .filter(|path| path.is_absolute())
+        .or_else(|| home().map(|path| path.join(".local/state")))
+        .ok_or_else(|| Error::new("RUNTIMEERROR", "Could not determine home directory."))?;
+    Ok(base.join("agiw"))
 }
 
 // peer_link.py: def default_state_dir()

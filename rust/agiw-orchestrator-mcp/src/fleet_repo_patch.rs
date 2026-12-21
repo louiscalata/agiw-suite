@@ -34,7 +34,7 @@ fn number(n: usize) -> V {
 
 // fleet_repo_patch.py: def validate_spec(payload, allow_local_source=False)
 fn field<'a>(value: &'a V, key: &str) -> &'a V {
-    value.get(key).unwrap_or(&V::Null)
+    value.get(key).unwrap_or(const { &V::Null })
 }
 
 // fleet_repo_patch.py: def _is_git_repo(path)
@@ -253,7 +253,9 @@ fn validate_spec(payload: &V, repo: PyStr) -> Result<V, &'static str> {
         .map_or(Some(600), integer)
         .filter(|n| (1..=900).contains(n))
         .ok_or("TIMEOUT_REFUSED")?;
-    let jev = payload.get("jev_analysis").unwrap_or(&V::Bool(true));
+    let jev = payload
+        .get("jev_analysis")
+        .unwrap_or(const { &V::Bool(true) });
     if !matches!(jev, V::Bool(_)) {
         return Err("JEV_ANALYSIS_REFUSED");
     }
@@ -504,12 +506,6 @@ pub fn legacy_json_files(input: &V) -> Result<Option<V>, ReplyError> {
         Err(("JSONDECODEERROR" | "VALUEERROR", _)) => return Ok(None),
         Err((code, message)) => return Err(ReplyError::Exception(FleetError { code, message })),
     };
-    if !crate::eci_fast_check_adapter::within_depth(
-        fs_text(&clean, Some(char::REPLACEMENT_CHARACTER)).as_bytes(),
-        128,
-    ) {
-        return Ok(None);
-    }
     if let Some(files @ V::Object(_)) = data.get("files") {
         Ok(Some(files.clone()))
     } else {
@@ -1282,7 +1278,7 @@ pub struct Chat<'a> {
 }
 
 // fleet_repo_patch.py: def _chat_reply(opener, endpoint, prompt, timeout, last)
-fn chat_reply(chat: &mut Chat<'_>, prompt: &V, last: &mut V) -> Result<(PyStr, V), &'static str> {
+fn chat_reply(chat: &mut Chat<'_>, prompt: &V, last: &mut V) -> Result<(PyStr, V), PatchError> {
     let body = json::dumps(
         prompt,
         json::Dumps {
@@ -1298,17 +1294,28 @@ fn chat_reply(chat: &mut Chat<'_>, prompt: &V, last: &mut V) -> Result<(PyStr, V
                 ChatError::Http(status) => last.set("httpStatus", number(status)),
                 ChatError::Timeout => last.set("timeout", V::Bool(true)),
                 ChatError::Transport => {}
-                ChatError::Protocol => return Err("PATCH_FAILED"),
+                ChatError::Protocol => return Err(PatchError::Refused("PATCH_FAILED")),
             }
             last.set("error", V::string("HTTP_ERROR"));
-            return Err("PATCH_OUTPUT_INVALID");
+            return Err(PatchError::Refused("PATCH_OUTPUT_INVALID"));
         }
     };
-    let decode = || {
-        if raw.len() > 1024 * 1024 || !crate::eci_fast_check_adapter::within_depth(&raw, 128) {
-            return None;
+    let mut bad_envelope = || {
+        last.set("error", V::string("BAD_ENVELOPE"));
+        PatchError::Refused("PATCH_OUTPUT_INVALID")
+    };
+    if raw.len() > 1024 * 1024 {
+        return Err(bad_envelope());
+    }
+    let text = std::str::from_utf8(&raw).map_err(|_| bad_envelope())?;
+    let envelope = match json::decode_with_message(text, json::LOADS, false) {
+        Ok(value) => value,
+        Err((code @ "RECURSIONERROR", message)) => {
+            return Err(PatchError::Python(FleetError { code, message }));
         }
-        let envelope = json::decode(std::str::from_utf8(&raw).ok()?, json::LOADS).ok()?;
+        Err(_) => return Err(bad_envelope()),
+    };
+    let decode = || {
         let V::Array(choices) = envelope.get("choices")? else {
             return None;
         };
@@ -1319,10 +1326,7 @@ fn chat_reply(chat: &mut Chat<'_>, prompt: &V, last: &mut V) -> Result<(PyStr, V
             .map_or(V::Null, V::string);
         Some((content.to_owned(), finish))
     };
-    decode().ok_or_else(|| {
-        last.set("error", V::string("BAD_ENVELOPE"));
-        "PATCH_OUTPUT_INVALID"
-    })
+    decode().ok_or_else(bad_envelope)
 }
 
 // fleet_repo_patch.py: def attempt(messages)
@@ -1335,11 +1339,10 @@ fn attempt(
 ) -> Result<V, ReplyError> {
     if let Some(V::Object(items)) = &legacy_json_files(content)? {
         let mut out = V::Object(vec![]);
-        let null = V::Null;
         for (path, value) in items {
             out.set(
                 path,
-                match_line_endings(files.get(path).unwrap_or(&null), value),
+                match_line_endings(files.get(path).unwrap_or(const { &V::Null }), value),
             );
         }
         last.set("format", V::string("json-files"));
@@ -1377,7 +1380,7 @@ fn ask(
     messages: &[V],
     tokens: usize,
     last: &mut V,
-) -> Result<(PyStr, V), &'static str> {
+) -> Result<(PyStr, V), PatchError> {
     let mut prompt = V::object(vec![
         ("model", V::string(chat.model)),
         ("temperature", number(0)),
@@ -1464,7 +1467,7 @@ fn patch_chat(
         message("user", &prompt.user),
     ];
     for retry in [false, true] {
-        let (content, finish) = ask(chat, &messages, tokens, last).map_err(PatchError::Refused)?;
+        let (content, finish) = ask(chat, &messages, tokens, last)?;
         let excerpt = pilot::sanitize_text(&content, 2048);
         diagnostics.last_output_excerpt = excerpt.clone();
         let chars = number(content.len());
@@ -1519,10 +1522,10 @@ fn patch_chat(
             messages.push(message("user", &retry_note(waste, &paths, &noop)));
             continue;
         }
-        let V::Object(items) = result.map_err(|e| PatchError::Refused(e.code))? else {
+        let V::Object(items) = &mut result.map_err(|e| PatchError::Refused(e.code))? else {
             return Err(PatchError::Refused("PATCH_OUTPUT_INVALID"));
         };
-        return Ok(items);
+        return Ok(std::mem::take(items));
     }
     unreachable!()
 }

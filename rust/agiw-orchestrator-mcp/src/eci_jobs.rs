@@ -88,6 +88,7 @@ impl Refused {
     pub fn wire_code(&self) -> &'static str {
         match self.code {
             "interrupted" => "KEYBOARDINTERRUPT",
+            "recursion" => "RECURSIONERROR",
             _ => "REFUSED",
         }
     }
@@ -347,7 +348,9 @@ pub fn normalize_request(request: &Value, policy: &Policy) -> JobResult<Value> {
         1,
         MAX_REQUEST_TIMEOUT_S,
     )?;
-    let thinking = request.get("disable_thinking").unwrap_or(&Bool(false));
+    let thinking = request
+        .get("disable_thinking")
+        .unwrap_or(const { &Bool(false) });
     if !matches!(thinking, Bool(_)) {
         return Err(invalid("disable_thinking must be true or false."));
     }

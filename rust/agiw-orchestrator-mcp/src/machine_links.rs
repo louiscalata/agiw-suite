@@ -289,7 +289,10 @@ fn link(record: &Value) -> Outcome<(&str, Option<Link>)> {
         return Err(invalid("Invalid link kind"));
     }
     let labels = labels(record)?;
-    let Value::Bool(capped) = record.get("capped").unwrap_or(&Value::Bool(false)) else {
+    let Value::Bool(capped) = record
+        .get("capped")
+        .unwrap_or(const { &Value::Bool(false) })
+    else {
         return Err(invalid("Invalid link cap flag"));
     };
     let physical_mbps = record

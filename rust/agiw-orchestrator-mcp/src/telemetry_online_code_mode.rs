@@ -244,9 +244,9 @@ pub fn online_code_mode_state(
     let (readiness, elapsed) = launcher_readiness(home, uid, now);
     let mut mode = online_code_mode_initial(readiness, elapsed, observed_at)?;
     let initialized = || router_namespace_initialized(root, uid).unwrap_or(false);
-    let projection = router_projection(router, now, initialized())?;
-    if let Object(fields) = projection {
-        for (key, value) in fields {
+    let mut projection = router_projection(router, now, initialized())?;
+    if let Object(fields) = &mut projection {
+        for (key, value) in fields.drain(..) {
             mode.set(key, value);
         }
     }

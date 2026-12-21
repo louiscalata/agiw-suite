@@ -580,7 +580,8 @@ impl Orchestrator {
             Outcome::Undecodable => return error("UNICODEDECODEERROR"),
             Outcome::Exited { .. } => return error("RUNTIMEERROR"),
         };
-        let rows = match json::loads(&stdout, json::LOADS) {
+        let parsed = json::loads(&stdout, json::LOADS);
+        let rows = match &parsed {
             Parsed::Value(Value::Array(rows)) => rows,
             Parsed::TooDeep => return error("RECURSIONERROR"),
             _ => return error("RUNTIMEERROR"),

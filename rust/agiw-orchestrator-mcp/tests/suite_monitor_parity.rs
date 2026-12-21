@@ -87,7 +87,7 @@ fn helpers() {
         ]);
         let result = Array(vec![
             capture(suite::iso(&stamp).map(Value::string)),
-            suite::redact(&sample),
+            suite::redact(&sample).unwrap(),
             Value::string(suite::human_duration(seconds as i128)),
             capture(suite::format_retry(&rate, NOW).map(Value::string)),
             suite::collector_errors(
@@ -98,7 +98,7 @@ fn helpers() {
                 },
                 &oracle.home,
             ),
-            suite::load_config_at(&path),
+            suite::load_config_at(&path).unwrap(),
         ]);
         check(
             &mut oracle,

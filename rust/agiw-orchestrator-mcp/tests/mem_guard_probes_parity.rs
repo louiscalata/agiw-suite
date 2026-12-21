@@ -353,10 +353,10 @@ fn injected_probes_match_python_values_and_calls() {
         ),
     )
     .expect("overflowing level timestamp");
-    let Value::Object(cases) = oracle(SCRIPTED, &path) else {
+    let Value::Object(cases) = &mut oracle(SCRIPTED, &path) else {
         panic!("scripted cases")
     };
-    for (name, steps) in cases {
+    for (name, steps) in cases.drain(..) {
         let name = name.into_string().unwrap();
         let frame = Arc::new(Mutex::new(Frame {
             inputs: Value::Null,

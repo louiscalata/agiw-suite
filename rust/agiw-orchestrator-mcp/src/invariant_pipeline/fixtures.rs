@@ -265,7 +265,7 @@ pub fn router_fixture(root: &Path, mode: Option<&str>) -> ((Value, Value), Value
     let path = root.join(format!("router-{}", mode.unwrap_or("None")));
     let (records, locks) = router_records(&path, mode);
     let live = !locks.is_empty();
-    let primary = records.first().unwrap_or(&Null);
+    let primary = records.first().unwrap_or(const { &Null });
     let run = get(primary, "runId");
     let timed = run.truthy() && !live;
     let truncated = mode == Some("capped") || records.len() > 8;

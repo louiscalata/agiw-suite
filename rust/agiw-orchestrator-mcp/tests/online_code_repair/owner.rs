@@ -405,6 +405,38 @@ fn launcher_refusals() {
     oracle.finish();
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+// online_code_repair.py: def _kill_private_group(child)
+fn reaped_leader_with_zombie() {
+    let temp = Temp::new();
+    let mut oracle = Oracle::new(SOURCE, &temp.0);
+    let fixture = temp.0.join("command");
+    let group = PrivateGroup::new(&fixture);
+    let args = vec![
+        "/usr/bin/env".into(),
+        "-i".into(),
+        fixture.with_extension("python").display().to_string(),
+        "-IB".into(),
+        fixture.with_extension("py").display().to_string(),
+        "zombie".into(),
+    ];
+    let error = r::run_bounded(&args, None, 5.0).expect_err("unconfirmed group");
+    group._release.unlock().expect("allow reap");
+    group.assert_stopped();
+    assert_eq!(error.code, "OSERROR");
+    assert_eq!(
+        error.message,
+        "launcher process group could not be confirmed terminated"
+    );
+    group._release.lock().expect("hold fixture group");
+    let command = arr(args.iter().map(|arg| s(arg)).collect());
+    oracle.check(arr(vec![s("zombie"), command]), Err(error));
+    group._release.unlock().expect("allow reap");
+    group.assert_stopped();
+    oracle.finish();
+}
+
 #[test]
 // online_code_repair.py: def _run_bounded(command, data, timeout)
 fn bounded_commands() {

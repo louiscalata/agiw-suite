@@ -700,10 +700,10 @@ fn totals_and_local_rows_match_python() {
         r#"[{"machine":"pc","health":"down","reason":[]}]"#,
         r#"[{"machine":"pc","health":"ok","generationTokensPerSecond":3},{"machine":"pc","health":"not_measured","role":"llama","reason":"timeout"}]"#,
     ] {
-        let Array(nodes) = parse(raw) else {
+        let Array(nodes) = &parse(raw) else {
             panic!("array")
         };
-        rollup(&mut cases, "pc", &nodes, Null, Null, rows.clone());
+        rollup(&mut cases, "pc", nodes, Null, Null, rows.clone());
     }
     for extra in [Null, Float(0.5), Value::integer(1), Float(f64::MAX)] {
         let mut nodes = vec![lane("x", "pc", "llama"); 3];
@@ -1017,9 +1017,10 @@ fn expiry_and_rollups_match_python() {
         if rng.below(4) == 0 {
             doc.set("observedAt", reading(&mut rng));
         }
-        let Array(mut nodes) = doc.get("nodes").expect("nodes").clone() else {
+        let Array(nodes) = doc.get("nodes").expect("nodes") else {
             unreachable!()
         };
+        let mut nodes = nodes.clone();
         nodes[1].set("health", Value::string(rng.choice(&stats::HEALTH)));
         if rng.below(3) == 0 {
             nodes[1].set("modelId", Null);

@@ -238,7 +238,7 @@ pub fn _data_view(data: &Value, origin: &str) -> Result<Value> {
         }
     }
     let (shown, note) = rejected_view(data)?;
-    let rankings = rank(data)?;
+    let rankings = rank_at(data, RANK_FRAMES + 2)?;
     let recommendation = recommend(data)?;
     let mut pending = Vec::new();
     for row in runs.iter() {

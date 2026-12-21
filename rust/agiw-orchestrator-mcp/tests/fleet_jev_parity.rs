@@ -113,10 +113,10 @@ fn judgment() {
             &program,
             if mode == 2 { None } else { Some(&mut run) },
         ));
-        let mut evidence = match pre.clone() {
-            V::Object(mut fields) => {
+        let mut evidence = match &mut pre.clone() {
+            V::Object(fields) => {
                 fields.retain(|(k, _)| k != "status");
-                V::Object(fields)
+                V::Object(std::mem::take(fields))
             }
             _ => V::Object(vec![]),
         };
@@ -169,7 +169,7 @@ fn task_manifest_keys() {
     let path = tmp.0.join("fixture.json");
     let manifest = r#"{"schemaVersion":1,"tasks":{"\ud800":{"taskId":"\ud800","mode":"m","language":"t","allowedFiles":["a\udcff"],"acceptanceCriteria":["a"]},"\\ud800":{"taskId":"literal","mode":"m","language":"t","allowedFiles":["a"],"acceptanceCriteria":["a"]}}}"#;
     std::fs::write(&path, manifest).unwrap();
-    let V::Array(keys) = json::loads_with_message(r#"["\ud800","\\ud800"]"#).unwrap() else {
+    let V::Array(keys) = &json::loads_with_message(r#"["\ud800","\\ud800"]"#).unwrap() else {
         unreachable!()
     };
     let cases = keys

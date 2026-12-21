@@ -1246,7 +1246,7 @@ impl Registry {
         let mut pruned = false;
         for job in &mut added {
             let root = int_in(job.get("pid"), 2, PID_MAX).expect("planned job");
-            let Some(Value::Array(members)) = job.get("members").cloned() else {
+            let Some(Value::Array(members)) = job.get("members") else {
                 panic!("expected planned members")
             };
             let stopped: Vec<Value> = members

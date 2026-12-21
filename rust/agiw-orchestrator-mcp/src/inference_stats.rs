@@ -57,7 +57,7 @@ type Outcome<T> = Result<T, StatsError>;
 
 // inference_stats.py: def make_node(*, id, machine, role, label, health, ...)
 fn field<'a>(row: &'a Value, name: &str) -> &'a Value {
-    row.get(name).unwrap_or(&Null)
+    row.get(name).unwrap_or(const { &Null })
 }
 
 // inference_stats.py: def client_nodes(nodes)

@@ -44,7 +44,7 @@ pub fn memory_route_context(data: &Value) -> (Option<Value>, bool) {
     let nisi = list(data, "components")
         .iter()
         .find(|r| string(r, "id") == Some("nisi"))
-        .unwrap_or(&Null);
+        .unwrap_or(const { &Null });
     let live = string(nisi, "state") == Some("in-use")
         || string(get(data, "pipeline"), "status") == Some("running");
     let (Some(author), Some(reviewer)) = (
@@ -219,7 +219,7 @@ pub fn router_unload_guard(
                 &mut |path, limit| safe_file(path, limit, uid),
                 &mut std::thread::sleep,
             );
-            let bound = get(fence.as_ref().unwrap_or(&Null), "ownerLock");
+            let bound = get(fence.as_ref().unwrap_or(const { &Null }), "ownerLock");
             if get(&install, "ownerLockBound") != &Bool(true)
                 || !matches!(bound,Object(fields) if fields.len()==2)
                 || !crate::fleet_state::equal(get(bound, "dev"), &Value::integer(held.dev().into()))

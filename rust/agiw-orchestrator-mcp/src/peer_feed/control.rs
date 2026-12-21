@@ -1,9 +1,11 @@
 use super::*;
 use crate::http::compare_digest;
 use crate::inference_stats::type_name;
+#[cfg(not(test))]
+use crate::peer_link::storage::try_default_state_dir;
 use crate::python_casefold::casefold;
 use crate::python_str::strip;
-use crate::{sha256, urandom};
+use crate::sha256;
 use agiw_posix_sys::{getuid, openat_read};
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
@@ -11,7 +13,11 @@ use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 
+#[cfg(test)]
+mod tests;
 mod transport;
+#[cfg(test)]
+use tests::{random_hex, try_default_state_dir};
 pub use transport::control_response;
 
 pub const CONTROL_DEADLINE: f64 = 1.0;
@@ -26,18 +32,8 @@ const LOOSE: &str =
     "control token could have been read or written by another user (the peer link replaces it)";
 
 // peer_link.py: def default_state_dir()
-fn default_state_dir() -> PathBuf {
-    let home = std::env::home_dir().expect("home directory");
-    #[cfg(target_os = "linux")]
-    {
-        std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|base| base.is_absolute())
-            .unwrap_or_else(|| home.join(".local/state"))
-            .join("agiw/peer-link")
-    }
-    #[cfg(not(target_os = "linux"))]
-    home.join("Library/Application Support/AGIW/peer-link")
+fn default_state_dir() -> FeedResult<PathBuf> {
+    try_default_state_dir().map_err(|e| FeedError::new("RuntimeError", e.message))
 }
 
 // peer_feed.py: def _observer_token(state_dir)
@@ -218,7 +214,7 @@ pub fn control_get(
 ) -> FeedResult<(u16, Value)> {
     control_get_with(
         &observer_token(state_dir)?,
-        &urandom::token_hex(16),
+        &random_hex::<16>()?,
         port,
         path,
         deadline,
@@ -249,7 +245,9 @@ pub fn from_peer_link_hosts(
     state_dir: Option<&Path>,
     port: Option<u16>,
 ) -> FeedResult<Vec<Value>> {
-    let state = state_dir.map_or_else(default_state_dir, Path::to_owned);
+    let state = state_dir
+        .map(Path::to_owned)
+        .map_or_else(default_state_dir, Ok)?;
     match listing(&state, port, true)? {
         None => Ok(Vec::new()),
         Some((status, rows)) => paired_hosts(now, &state, status, &rows),
@@ -262,7 +260,9 @@ pub fn from_peer_link(
     state_dir: Option<&Path>,
     port: Option<u16>,
 ) -> FeedResult<Option<Value>> {
-    let state = state_dir.map_or_else(default_state_dir, Path::to_owned);
+    let state = state_dir
+        .map(Path::to_owned)
+        .map_or_else(default_state_dir, Ok)?;
     match listing(&state, port, false)? {
         None => Ok(None),
         Some((status, rows)) => windows_peer(now, status, &rows),
