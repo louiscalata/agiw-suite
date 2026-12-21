@@ -31,14 +31,42 @@ pub(crate) fn require_root(start: &Path) -> std::io::Result<&Path> {
     })
 }
 
+// server.py: ROOT = Path(__file__).resolve().parent / 'web'
+pub(crate) fn monitor_root(start: &Path) -> std::io::Result<&Path> {
+    if !start.ends_with("Contents/Resources/bin") {
+        return require_root(start);
+    }
+    let resources = start
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing Resources directory"))?;
+    check_markers(resources).map_err(|reason| {
+        std::io::Error::other(format!(
+            "Invalid monitor bundle in {}: {reason}",
+            resources.display()
+        ))
+    })?;
+    Ok(resources)
+}
+
+// export-build-inputs.py: def main()
+fn check_markers(dir: &Path) -> Result<(), &'static str> {
+    if !dir.join(MODULE).is_file() {
+        return Err("missing bundle_nisi.py");
+    }
+    let manifest = dir.join(MARKER);
+    if !manifest.is_file() {
+        return Err("missing pyproject.toml");
+    }
+    let text = std::fs::read_to_string(manifest).map_err(|_| "cannot read pyproject.toml")?;
+    if !agiw_project(&text) {
+        return Err("pyproject.toml does not identify the agiw project");
+    }
+    Ok(())
+}
+
 // export-build-inputs.py: def main()
 pub fn find_checkout(start: &Path) -> Option<&Path> {
-    start.ancestors().find(|dir| {
-        let manifest = dir.join(MARKER);
-        dir.join(MODULE).is_file()
-            && manifest.is_file()
-            && std::fs::read_to_string(manifest).is_ok_and(|text| agiw_project(&text))
-    })
+    start.ancestors().find(|dir| check_markers(dir).is_ok())
 }
 
 // export-build-inputs.py: def main()
@@ -55,6 +83,9 @@ pub(crate) fn mcp_checkout() -> Result<Option<PathBuf>, &'static str> {
         .and_then(|path| path.canonicalize())
         .map_err(io_code)?;
     let start = executable.parent().ok_or("OSERROR")?;
+    if let Some(contents) = crate::orchestrator_bundle::contents(start) {
+        return crate::orchestrator_bundle::router_root(contents);
+    }
     if let Some(root) = find_checkout(start) {
         return Ok(Some(root.to_path_buf()));
     }
@@ -81,6 +112,10 @@ pub(crate) fn mcp_checkout() -> Result<Option<PathBuf>, &'static str> {
 #[cfg(test)]
 #[path = "../tests/checkout/mod.rs"]
 pub(crate) mod fixture;
+
+#[cfg(test)]
+#[path = "../tests/checkout/bundle.rs"]
+mod bundle;
 
 #[cfg(test)]
 mod tests {

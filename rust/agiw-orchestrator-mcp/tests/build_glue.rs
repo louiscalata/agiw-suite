@@ -142,6 +142,8 @@ fn check(block: &str, case: &str, args: &[&str], environment: &[(&str, &str)]) {
                 "-B",
                 "-c",
                 concat!(
+                    include_str!("build_glue/limit.pyfragment"),
+                    "\n",
                     include_str!("build_glue/manifest.pyfragment"),
                     "\n",
                     include_str!("build_glue.pyfragment")
@@ -168,8 +170,26 @@ fn check(block: &str, case: &str, args: &[&str], environment: &[(&str, &str)]) {
     let previous = (case == "identical").then(|| rust.join(args[1]).metadata().unwrap().ino());
     let stdout = temp.0.join("stdout");
     let stderr = temp.0.join("stderr");
+    let denied = case
+        .starts_with("source/rust")
+        .then(|| manifest_cases::Restore::deny(rust.join(case)));
+    let binary = env!("CARGO_BIN_EXE_agiw-build-glue");
+    let mut command = if case == "short-write" {
+        let mut python = Command::new(oracle_io::python());
+        python.args([
+            "-I",
+            "-B",
+            "-c",
+            include_str!("build_glue/limit.pyfragment"),
+            case,
+            binary,
+        ]);
+        python
+    } else {
+        Command::new(binary)
+    };
     let mut child = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_agiw-build-glue"))
+        command
             .arg(block)
             .args(args)
             .env_clear()
@@ -182,6 +202,18 @@ fn check(block: &str, case: &str, args: &[&str], environment: &[(&str, &str)]) {
             .unwrap(),
     );
     let code = wait(&mut child).code().expect("normal exit");
+    if denied.is_some() {
+        drop(denied);
+        assert_eq!(code, 1, "unreadable {case} must prevent a manifest");
+        assert!(!rust.join(args[0]).try_exists().unwrap());
+        assert!(!python.join(args[0]).try_exists().unwrap());
+        let error = fs::read_to_string(&stderr).unwrap();
+        assert!(error.contains(&format!("'{case}'")), "{error}");
+    }
+    if case == "short-write" {
+        assert_eq!(code, 1);
+        assert_eq!(fs::metadata(rust.join(args[0])).unwrap().len(), 512);
+    }
     let mut got = Value::Array(vec![
         Value::integer(code.into()),
         Value::string(fs::read_to_string(stdout).unwrap()),

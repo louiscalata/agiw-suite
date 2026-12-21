@@ -113,7 +113,13 @@ if case == "busy":
 stdout = io.StringIO()
 stderr = io.StringIO()
 status = 0
-with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+with contextlib.ExitStack() as stack, contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+    if case.startswith("source/rust"):
+        folder = Path(case)
+        stack.callback(folder.chmod, folder.stat().st_mode)
+        folder.chmod(0)
+    if case == "short-write":
+        limit_manifest()
     try:
         exec(code, {"__name__": "__main__"})
         if block == "release-manifest" and case == "files":
@@ -129,6 +135,10 @@ with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             assert record["monitorServer"] == args[17]
             assert "rust/crate/src/lib.rs" in record["inputSha256"]
             assert "rust/crate/.cargo/config.toml" in record["inputSha256"]
+            hashes = record["inputSha256"]
+            assert hashes["rust/file-link"] == hashes["rust/crate/src/lib.rs"]
+            assert not any(name.startswith("rust/dir-link/") for name in hashes)
+            assert "rust/dangling" not in hashes and "rust/cycle" not in hashes
             if args[17] == "rust":
                 for name in ("agiw-monitor", "agiw-status"):
                     assert "Contents/Resources/bin/" + name in record["rustBinarySha256"]

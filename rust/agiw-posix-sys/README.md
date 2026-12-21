@@ -15,6 +15,21 @@ The Python column names the code that needs each Unix operation. Links point to 
 | [`lib.rs`](src/lib.rs) | Wraps Unix calls for child processes, signals, files, time and terminal size. | [`mem_guard.py`](../../mem_guard.py), [`telemetry.py`](../../telemetry.py), [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py), [`eci_tuning.py`](../../eci_tuning.py), [`eci_fast_check_adapter.py`](../../eci_fast_check_adapter.py) |
 | [`libproc.rs`](src/libproc.rs) | Reads process identifiers and details on macOS. | [`mem_guard_probes.py`](../../mem_guard_probes.py) |
 | [`passwd.rs`](src/passwd.rs) | Looks up a user’s home directory when expanding a path. | `Lib/posixpath.py`, [`agiw/fleet_jev_task.py`](../../agiw/fleet_jev_task.py) |
+| [`status_stdio.rs`](src/status_stdio.rs) | Records which standard descriptors were closed at launch, before Rust can reopen them. | [`agiw_status.py`](../../agiw_status.py) |
+
+Only `agiw-status` needs this initializer. On macOS the static is public so
+Rust emits it in the same archive member as `was_closed`. The caller pulls in
+that member by calling `was_closed`. The crate’s codegen settings keep it
+separate from the other programs’ dependencies. Marking the static `#[used]`
+on macOS also pulls it into unrelated programs.
+
+Never reference the macOS initializer slot by address. The linker can replace
+the eight-byte `__mod_init_func` pointer with a four-byte `__init_offsets`
+entry relative to the image base. Linux keeps its `.init_array` registration.
+The [link test](../agiw-orchestrator-mcp/tests/agiw_status_link.rs) checks both
+Mach-O layouts and the ELF registration. On Apple silicon it also builds the
+three Mac app programs from frozen sources using both scripts’ shared release
+settings and compares closed-descriptor behavior with Python.
 
 ### Files and network connections
 

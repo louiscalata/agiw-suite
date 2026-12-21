@@ -154,7 +154,7 @@ pub fn main(executable: impl FnOnce() -> io::Result<PathBuf>) -> io::Result<u8> 
         let start = exe
             .parent()
             .ok_or_else(|| io::Error::other("executable has no directory"))?;
-        let root = crate::checkout::require_root(start)?;
+        let root = crate::checkout::monitor_root(start)?;
         live_services(root, &home)
     })
 }

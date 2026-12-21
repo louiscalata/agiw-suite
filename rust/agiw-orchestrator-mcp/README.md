@@ -11,7 +11,7 @@ The [library](#modules) also covers monitoring, job routing and machine pairing.
 
 The [Mac app 1.2.0 (build 16)](../../docs/status.md#release-status) includes the `agiw-orchestrator` MCP server 0.1.0 at `Contents/MacOS/agiw-orchestrator`. That binary is signed with the app and is not a separate download. In that release, lane defaults are compiled into the binary from `preview-pilot/fleet-workers.json`.
 
-The Mac build scripts freeze both crates’ full source trees and always build the MCP server. The server reads lane defaults from its [checkout](#checkout-root) when present and uses the compiled-in copy outside a checkout. A damaged checkout produces a configuration error.
+The Mac build scripts freeze both crates’ full source trees and always build the MCP server. Both scripts compile the [lane defaults](#checkout-root) into the executable and leave the lane file out of the app’s resources. A checkout around the app cannot change those defaults.
 
 The `agiw-orchestrator` command installed by [Python packaging](../../pyproject.toml) runs [the Python server](../../agiw/orchestrator_mcp.py). The Mac app launches [`server.py`](../../server.py) by default. Building with `MONITOR_SERVER=rust` adds `agiw-monitor` and `agiw-status` and selects the Rust observer. See the [build inputs and manifest](../../docs/rust-cutover-draft.md#build-inputs-and-manifest).
 
@@ -39,9 +39,13 @@ The orchestrator can also serve web requests over HTTP. It listens on a loopback
 
 ## Checkout root
 
-The checkout root contains [`bundle_nisi.py`](../../bundle_nisi.py) and a [`pyproject.toml`](../../pyproject.toml) whose `[project]` name is `agiw`.
+When `status` first needs a worker default from a `--fleet-config` entry, [`Orchestrator::for_executable`](src/orchestrator.rs) selects the source for the lifetime of the server. [Discovery](src/checkout.rs) starts at the resolved executable, independent of the working directory and `--root`.
 
-When `status` first needs a worker default from a `--fleet-config` entry, [`Orchestrator::for_executable`](src/orchestrator.rs) selects the source for the lifetime of the server. [Discovery](src/checkout.rs) walks upward from the resolved executable, independent of the working directory and `--root`.
+The server treats `Contents/MacOS` as an app location when the enclosing directory ends in `.app` or `Contents` has `Resources` or `Info.plist`. This also applies when a symlink launches the app’s server.
+
+In an app, the server checks only `Contents/Resources/preview-pilot/fleet-workers.json`. No checkout markers are needed. A missing file selects the compiled copy. An unreadable or invalid file, a broken link or a link outside `Contents` produces a configuration error.
+
+Outside an app, the server walks upward looking for [`bundle_nisi.py`](../../bundle_nisi.py) and a [`pyproject.toml`](../../pyproject.toml) whose `[project]` name is `agiw`.
 
 - The nearest directory with both markers wins. The server reads [`preview-pilot/fleet-workers.json`](../../preview-pilot/fleet-workers.json) there on every lookup. Missing or invalid data produces the same configuration error as in Python.
 - If discovery finds no valid checkout, a lone `bundle_nisi.py`, an invalid project manifest beside it, or an `agiw` manifest missing its companion module produces a configuration error.
@@ -119,6 +123,7 @@ A **worker** is a program that runs a job on a machine. A **route** selects wher
 | [`checkout.rs`](src/checkout.rs) | Finds the checkout that contains the running program. | Rust equivalent of the module directory in [`bundle_nisi.py`](../../bundle_nisi.py) |
 | [`main.rs`](src/main.rs) | Starts the orchestrator over standard input and output or HTTP. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py) |
 | [`orchestrator.rs`](src/orchestrator.rs) | Plans and queues tasks, reports status and retrieves results. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py) |
+| [`orchestrator_bundle.rs`](src/orchestrator_bundle.rs) | Limits lane file discovery to the Mac app’s resources. | [`agiw/fleet_local_pilot.py`](../../agiw/fleet_local_pilot.py) |
 | [`orchestrator_launch.rs`](src/orchestrator_launch.rs) | Selects the free-pool caller. | [`agiw/free_pool_lane.py`](../../agiw/free_pool_lane.py) |
 | [`json_rpc.rs`](src/json_rpc.rs) | Routes JSON requests to tools and builds replies. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py) |
 | [`stdio.rs`](src/stdio.rs) | Reads one request per line and writes each reply to standard output. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py) |
