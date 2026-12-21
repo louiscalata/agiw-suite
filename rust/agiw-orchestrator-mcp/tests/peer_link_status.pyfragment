@@ -22,6 +22,14 @@ for cls in (p.LooseSecret, p.socket.gaierror, p.socket.herror, p.http.client.Rem
     errors[cls.__name__.upper()] = cls
 
 def probe(op, args):
+    if op == "linux_no_home":
+        with (
+            patch.dict(os.environ, {"XDG_STATE_HOME": args[0]}),
+            patch.object(sys, "platform", "linux"),
+            patch("pwd.getpwuid", side_effect=KeyError),
+        ):
+            os.environ.pop("HOME", None)
+            return [str(p.linux_status_file()), str(p.default_state_dir())]
     if op == "linux_status_file":
         with patch.dict(os.environ, {"XDG_STATE_HOME": args[0]}):
             return str(p.linux_status_file())

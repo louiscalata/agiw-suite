@@ -456,6 +456,27 @@ fn status_providers() {
 }
 
 #[test]
+// peer_link.py: def linux_status_file()
+fn linux_state_without_home() {
+    let temp = Temp::new();
+    let mut cases = Cases::default();
+    for base in ["", "relative", temp.0.to_str().expect("temp")] {
+        let result = storage::linux_state_dir(Some(base.into()), || None);
+        cases.add(
+            "linux_no_home",
+            vec![Value::string(base)],
+            result.map(|dir| {
+                Array(vec![
+                    Value::string(dir.join("linux-status.json").to_str().expect("path")),
+                    Value::string(dir.join("peer-link").to_str().expect("path")),
+                ])
+            }),
+        );
+    }
+    cases.check(&temp.0);
+}
+
+#[test]
 // peer_link.py: def lmstudio_status(base, host)
 fn injected_inventory() {
     let temp = Temp::new();
