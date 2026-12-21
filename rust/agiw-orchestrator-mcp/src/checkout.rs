@@ -83,6 +83,9 @@ pub(crate) fn mcp_checkout() -> Result<Option<PathBuf>, &'static str> {
         .and_then(|path| path.canonicalize())
         .map_err(io_code)?;
     let start = executable.parent().ok_or("OSERROR")?;
+    if let Some(contents) = crate::orchestrator_bundle::contents(start) {
+        return crate::orchestrator_bundle::router_root(contents);
+    }
     if let Some(root) = find_checkout(start) {
         return Ok(Some(root.to_path_buf()));
     }

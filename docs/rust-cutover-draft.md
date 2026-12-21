@@ -57,10 +57,17 @@ The original Python command remains at `Contents/Resources/agiw-status`.
 The Rust observer finds `bundle_nisi.py` and `pyproject.toml` with
 `name = "agiw"` under `[project]` one level above `bin`.
 
-The MCP server looks for those markers in its own directory or an ancestor.
-In a checkout it reads lane defaults from `preview-pilot/fleet-workers.json`.
-Outside a checkout it uses the copy compiled into the executable. A damaged
-checkout produces a configuration error.
+In either mode, the MCP server resolves launch symlinks and ignores any
+checkout around the app. It reads lane defaults from
+`Contents/Resources/preview-pilot/fleet-workers.json` if present. A damaged
+or unreadable file produces a configuration error. Both build scripts
+currently leave this file out of the resources, so the app uses the copy
+compiled into the executable.
+
+Outside an app, the MCP server searches upward from its executable for
+the two checkout markers. It reads `preview-pilot/fleet-workers.json` from
+the nearest checkout and uses the compiled copy when there is no checkout.
+A damaged checkout produces a configuration error.
 
 ## Build inputs and manifest
 

@@ -91,6 +91,7 @@ pub mod nisi_v02;
 pub mod once_common;
 pub mod online_code_repair;
 pub mod orchestrator;
+pub mod orchestrator_bundle;
 pub mod orchestrator_http;
 pub mod orchestrator_launch;
 pub mod pair_status;
