@@ -289,10 +289,7 @@ pub(crate) fn launch(
     };
     let config = path("config")?;
     let jobs_config = path("check_jobs_config")?;
-    let parent = match &ns["parent_pid"] {
-        argparse::Value::None => 0,
-        value => value.as_int().lexeme().parse().unwrap_or(-1),
-    };
+    let parent = cli::parent_pid(&ns);
     let port = ns["port"]
         .as_int()
         .lexeme()

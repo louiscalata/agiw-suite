@@ -10,10 +10,11 @@ fn check_programs(directory: &Path) {
         let path = directory.join(name);
         super::check(
             &std::fs::read(&path).unwrap(),
-            name == "agiw-status",
+            matches!(name, "agiw-status" | "agiw-monitor"),
             path.to_str().unwrap(),
         );
     }
+    check_monitor(&directory.join("agiw-monitor"));
     let binary = directory.join("agiw-status");
     let mut oracle = Oracle::new(include_str!("../agiw_status_output.pyfragment"));
     for fd in 0..=2 {
@@ -32,6 +33,24 @@ fn check_programs(directory: &Path) {
                 "{binary:?} {arg} fd {fd} closed: {result:?}"
             );
         }
+    }
+}
+
+// server.py: def main()
+fn check_monitor(binary: &Path) {
+    let mut oracle = Oracle::new(include_str!("../server_stdin.pyfragment"));
+    for (mode, args) in [
+        ("detached-stdin", &["--parent-pid", "parent"][..]),
+        ("stdout", &["--help"]),
+        ("stderr", &["--bad"]),
+    ] {
+        let result = oracle.ask(&Array(vec![
+            Value::string(binary.to_str().unwrap()),
+            Value::string(mode),
+            Array(args.iter().copied().map(Value::string).collect()),
+        ]));
+        let Array(pair) = &result else { unreachable!() };
+        assert_eq!(pair[0], pair[1], "{binary:?} {mode}: Python vs Rust");
     }
 }
 

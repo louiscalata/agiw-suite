@@ -1,4 +1,35 @@
+use crate::argparse::{Namespace, Parsed, Value};
 use std::io::{self, BufRead, Cursor, Read};
+use std::os::fd::AsFd;
+
+// server.py: def main()
+pub(crate) fn parent_pid(ns: &Namespace) -> i32 {
+    match &ns["parent_pid"] {
+        Value::None => 0,
+        value => value.as_int().lexeme().parse().unwrap_or(-1),
+    }
+}
+
+// server.py: def read_native_capability(parent_pid, stream=None)
+fn reads_capability(parent_pid: i32) -> bool {
+    parent_pid != 0 && parent_pid == agiw_posix_sys::getppid()
+}
+
+// server.py: def read_native_capability(parent_pid, stream=None)
+pub fn check_native_stdin(parent_pid: i32, stdin: impl AsFd) -> io::Result<Option<Parsed>> {
+    if agiw_posix_sys::status_stdio::was_closed(stdin.as_fd())? && reads_capability(parent_pid) {
+        return Ok(Some(Parsed::Exit {
+            code: 1,
+            stdout: String::new(),
+            stderr: concat!(
+                "Traceback (most recent call last):\n",
+                "AttributeError: 'NoneType' object has no attribute 'readline'\n"
+            )
+            .into(),
+        }));
+    }
+    Ok(None)
+}
 
 // server.py: def read_native_capability(parent_pid, stream=None)
 pub fn native_capability_with_tail(
@@ -6,10 +37,10 @@ pub fn native_capability_with_tail(
     mut stream: impl BufRead,
 ) -> io::Result<(Option<String>, impl BufRead)> {
     let mut pending = Vec::new();
-    let value = if parent_pid == 0 || parent_pid != agiw_posix_sys::getppid() {
-        None
-    } else {
+    let value = if reads_capability(parent_pid) {
         read_line(&mut stream, &mut pending)?
+    } else {
+        None
     };
     Ok((value, Cursor::new(pending).chain(stream)))
 }

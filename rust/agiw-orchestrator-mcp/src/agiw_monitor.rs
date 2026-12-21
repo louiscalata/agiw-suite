@@ -6,8 +6,10 @@ use crate::server_runtime_live::LiveServices;
 use crate::telemetry_collect::{Collector, Readers};
 use crate::telemetry_live::TelemetryRoots;
 use crate::telemetry_windows_worker_live::WindowsWorker;
+use agiw_posix_sys::status_stdio::was_closed;
 use std::io::{self, BufRead, Write};
 use std::net::Ipv4Addr;
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -69,7 +71,16 @@ impl Program<'_> {
         args: &[PyStr],
         services: impl FnOnce() -> io::Result<Arc<S>>,
     ) -> io::Result<u8> {
-        let result = match server::cli::parse_py_args(args, self.columns) {
+        self.run_parsed(server::cli::parse_py_args(args, self.columns), services)
+    }
+
+    // server.py: def main()
+    fn run_parsed<S: Services>(
+        &mut self,
+        parsed: Parsed,
+        services: impl FnOnce() -> io::Result<Arc<S>>,
+    ) -> io::Result<u8> {
+        let result = match parsed {
             Parsed::Namespace(ns) => server::launch(self, ns, services()?)?,
             exit => exit,
         };
@@ -141,15 +152,35 @@ pub fn main(executable: impl FnOnce() -> io::Result<PathBuf>) -> io::Result<u8> 
     } else {
         home
     };
+    let mut parsed = server::cli::parse_py_args(&args, columns.as_deref());
+    let mut stdin = io::stdin().lock();
+    match &mut parsed {
+        Parsed::Namespace(ns) => {
+            let parent = server::cli::parent_pid(ns);
+            if let Some(exit) = server::cli::check_native_stdin(parent, &stdin)? {
+                parsed = exit;
+            }
+        }
+        Parsed::Exit { stdout, stderr, .. } => {
+            if !stdout.is_empty() && was_closed(io::stdout().as_fd())? {
+                *stderr = std::mem::take(stdout);
+            } else if !stderr.is_empty() && was_closed(io::stderr().as_fd())? {
+                if let Some((usage, _)) = stderr.split_once("server.py: error:") {
+                    *stdout = usage.to_owned();
+                }
+                stderr.clear();
+            }
+        }
+    }
     Program {
         columns: columns.as_deref(),
         home: &home,
-        stdin: &mut io::stdin().lock(),
+        stdin: &mut stdin,
         stdout: &mut io::stdout(),
         stderr: &mut io::stderr(),
         stop: None,
     }
-    .run(&args, || {
+    .run_parsed(parsed, || {
         let exe = executable()?.canonicalize()?;
         let start = exe
             .parent()

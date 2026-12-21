@@ -416,6 +416,7 @@ The `tests` modules check examples. The `verification` modules use Kani, a tool 
 
 ## Differences from the Python server
 
+- `agiw-status` supports UTF-8, UTF-16, UTF-32, ASCII and Latin-1 for `PYTHONIOENCODING`. For any other encoding, including Python’s `cp1252`, it exits with code 1, writes `LookupError: unknown encoding: <name>` to stderr and leaves stdout empty.
 - Expected refusals keep their wire codes, including `INBOX_FULL` and `FILENOTFOUNDERROR`. A panic aborts the whole Rust program, even during a single HTTP request.
 - The HTTP server logs requests to standard error and identifies itself as `agiw-orchestrator Python/3.13.18`. The version in this header is fixed. Request parsing errors can include an HTML body.
 - For a worker on the local network, Rust uses the authority from `urlsplit` for the `Host` header and extracts the connection host and port from it. Python’s `urllib.request` parses the address again.

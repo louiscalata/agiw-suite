@@ -139,12 +139,42 @@ fn check(image: &[u8], expected: bool, path: &str) {
 
 #[test]
 // agiw_status.py: def main(argv=None)
-fn only_status_records_stdio_at_startup() {
-    for (path, expected) in [
-        (env!("CARGO_BIN_EXE_agiw-status"), true),
-        (env!("CARGO_BIN_EXE_agiw-monitor"), false),
-        (env!("CARGO_BIN_EXE_agiw-orchestrator"), false),
+fn only_status_and_monitor_record_stdio_at_startup() {
+    for path in [
+        env!("CARGO_BIN_EXE_agiw"),
+        env!("CARGO_BIN_EXE_agiw-build-glue"),
+        env!("CARGO_BIN_EXE_agiw-monitor"),
+        env!("CARGO_BIN_EXE_agiw-orchestrator"),
+        env!("CARGO_BIN_EXE_agiw-status"),
+        env!("CARGO_BIN_EXE_build-icons"),
+        env!("CARGO_BIN_EXE_bundle-nisi"),
+        env!("CARGO_BIN_EXE_check-wrapper-archive"),
+        env!("CARGO_BIN_EXE_eci-fast-check"),
+        env!("CARGO_BIN_EXE_eci-fast-check-adapter"),
+        env!("CARGO_BIN_EXE_eci-tuning"),
+        env!("CARGO_BIN_EXE_export-build-inputs"),
+        env!("CARGO_BIN_EXE_fleet-local-pilot"),
+        env!("CARGO_BIN_EXE_fleet-router-client"),
+        env!("CARGO_BIN_EXE_fleet-worker"),
+        env!("CARGO_BIN_EXE_free-pool-call"),
+        env!("CARGO_BIN_EXE_free-pool-lane"),
+        env!("CARGO_BIN_EXE_freeze-build-inputs"),
+        env!("CARGO_BIN_EXE_make-sha256sums"),
+        env!("CARGO_BIN_EXE_mem-guard"),
+        env!("CARGO_BIN_EXE_nisi-release-pin"),
+        env!("CARGO_BIN_EXE_pc-tunnel"),
+        env!("CARGO_BIN_EXE_suite-monitor"),
+        env!("CARGO_BIN_EXE_tiny-arithmetic-once"),
+        env!("CARGO_BIN_EXE_tiny-extraction-once"),
+        env!("CARGO_BIN_EXE_tiny-live-once"),
+        env!("CARGO_BIN_EXE_vendor-sync"),
+        env!("CARGO_BIN_EXE_worker-receipt-check"),
+        env!("CARGO_BIN_EXE_worker-service"),
     ] {
+        let expected = matches!(
+            path,
+            env!("CARGO_BIN_EXE_agiw-status") | env!("CARGO_BIN_EXE_agiw-monitor")
+        );
         check(&std::fs::read(path).unwrap(), expected, path);
     }
 }

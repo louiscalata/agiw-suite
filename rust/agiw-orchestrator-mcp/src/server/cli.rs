@@ -8,7 +8,8 @@ use std::io::BufRead;
 use std::path::Path;
 
 mod native;
-pub use native::native_capability_with_tail;
+pub(crate) use native::parent_pid;
+pub use native::{check_native_stdin, native_capability_with_tail};
 
 // server.py: def read_native_capability(parent_pid, stream=None)
 pub fn read_native_capability(parent_pid: i32, stream: impl BufRead) -> Option<String> {
