@@ -57,11 +57,12 @@ fn cases() -> usize {
 
 // CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
 fn surrogate(code: usize) -> PyStr {
-    let Parsed::Value(Value::String(s)) = json::loads(&format!(r#""\u{code:04x}""#), json::LOADS)
+    let Parsed::Value(Value::String(s)) =
+        &mut json::loads(&format!(r#""\u{code:04x}""#), json::LOADS)
     else {
         panic!("surrogate fixture")
     };
-    s
+    std::mem::take(s)
 }
 
 // peer_feed.py: def failure_reason(exc)
@@ -119,9 +120,9 @@ fn oracle(fragment: &str, home: &Path, cases: &[Value]) -> Vec<Value> {
     };
     assert_eq!(code, Some(0), "oracle stderr: {stderr}");
     assert_eq!(stderr, "");
-    let Parsed::Value(Value::Array(results)) = json::loads(&stdout, json::LOADS) else {
+    let Parsed::Value(Value::Array(results)) = &mut json::loads(&stdout, json::LOADS) else {
         panic!("unexpected oracle output")
     };
     assert_eq!(results.len(), cases.len());
-    results
+    std::mem::take(results)
 }

@@ -44,6 +44,42 @@ def journal(case):
     state["tail"] = list(state["tail"])
     return [state, caught(j._parse_entry, raw.split(b"\n")[0])]
 
+def deep_journal(case):
+    kind, depth, leaf, follow = case
+    job_id = j.job_id_for(NORMAL)
+    header = dict(v=1, kind="job", at=j._stamp(now), job_id=job_id, attempt=1)
+    first, queued = j._entry_line(dict(header, seq=1, prev=None, state="queued",
+        detail=dict(request=NORMAL, review_sha256=j.review_digest(job_id, 1, NORMAL))))
+    second, running = j._entry_line(dict(header, seq=2, prev=queued["sha256"], state="running",
+        detail=dict(cancel_requested=False)))
+    result = dict(record_id=None, post_decision=None, benchmarks=["marker"])
+    body = dict(header, seq=3, prev=running["sha256"], state="finished", detail=dict(result=result))
+    left, right = ("[", "]") if kind == "array" else ('{"x":', "}")
+    nested = left * (depth - 4) + leaf + right * (depth - 4)
+    canonical = j.fast.canonical(body).replace('"marker"', nested)
+    body["sha256"] = j.hashlib.sha256(canonical.encode()).hexdigest()
+    line = (j.fast.canonical(body).replace('"marker"', " " + nested) + "\n").encode()
+    raw = first + second + line
+    if follow == "repair":
+        raw += j._entry_line(dict(v=1, kind="repair", at=j._stamp(now), seq=3,
+            prev=running["sha256"], skipped_sha256=j.hashlib.sha256(line).hexdigest()))[0]
+    elif follow == "job":
+        del body["sha256"]
+        raw += j._entry_line(body)[0]
+    state = j.replay(raw)
+    job = state["jobs"].get(job_id, {})
+    return [raw.decode(), job.get("state"), state["seq"], state["prev"], state["tail"].decode(), state["problem"]]
+
+def deep_status(case):
+    raw = deep_journal(case)[0]
+    with TemporaryDirectory() as temp:
+        (Path(temp) / "jobs.jsonl").write_bytes(raw.encode())
+        try:
+            result = j.read_status(temp)["jobs"][0]["state"]
+        except RecursionError as error:
+            result = [type(error).__name__.upper(), str(error), None]
+    return [raw, j.job_id_for(NORMAL), result]
+
 def restore(case):
     with TemporaryDirectory() as temp:
         path = Path(temp) / "jobs.jsonl"

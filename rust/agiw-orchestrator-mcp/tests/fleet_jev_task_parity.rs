@@ -506,6 +506,8 @@ fn analyzer_bytes() {
         &mut run,
     );
     let answer = adapter.pre("sample").unwrap();
+    let mut fail = |_: j::Invocation<'_>| panic!("invalid text reached runner");
+    adapter.run = &mut fail;
     let lone = json::loads_with_message(r#""\ud800""#).unwrap();
     let error = adapter
         .try_invoke("pre", lone.as_pystr().unwrap())

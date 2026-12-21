@@ -10,7 +10,7 @@ use crate::py_int::PyInt;
 use crate::python_str::{fsencode_with_message, isspace, repr};
 use crate::remote_machines::wall_time;
 use crate::suite_lanes_frontier as frontier;
-use crate::suite_lanes_local::{clean, collect_local_lanes};
+use crate::suite_lanes_local::{clean, collect_local_lanes_for, ProbeContext};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -38,6 +38,8 @@ pub const DEFAULT_TIERS: [&str; 4] = [
     "Codex / free pool / Gemini Neon",
     "Mythos / Astra (only if needed)",
 ];
+const MODULE_FRAMES: usize = 1;
+const MAIN_FRAMES: usize = MODULE_FRAMES + 1;
 const TIMEOUT: Duration = Duration::from_millis(2500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,18 +77,38 @@ fn config_path(home: &Path) -> PathBuf {
 }
 
 // suite_monitor.py: def load_config()
-pub fn load_config_at(path: &Path) -> Value {
-    if let Ok(raw) = fs::read_to_string(path) {
-        if let json::Parsed::Value(data @ Object(_)) = json::loads(&raw, json::LOADS) {
-            return data;
-        }
-    }
-    Object(Vec::new())
+pub fn load_config_at(path: &Path) -> Outcome<Value> {
+    read_config(path, ProbeContext::DIRECT)
 }
 
 // suite_monitor.py: def load_config()
-pub fn load_config() -> Value {
-    load_config_at(&config_path(&std::env::home_dir().expect("home")))
+fn read_config(path: &Path, context: ProbeContext) -> Outcome<Value> {
+    if let Ok(raw) = fs::read_to_string(path) {
+        match json::decode_with_hooks(&raw, json::LOADS, context.json_frames()) {
+            Ok(data @ Object(_)) => return Ok(data),
+            Err(("RECURSIONERROR", message)) => {
+                return Err(Exception {
+                    class: "RecursionError",
+                    message,
+                })
+            }
+            _ => {}
+        }
+    }
+    Ok(Object(Vec::new()))
+}
+
+// suite_monitor.py: def load_config()
+fn home_dir() -> Outcome<PathBuf> {
+    std::env::home_dir().ok_or_else(|| Exception {
+        class: "RuntimeError",
+        message: "Could not determine home directory.".into(),
+    })
+}
+
+// suite_monitor.py: def load_config()
+pub fn load_config() -> Outcome<Value> {
+    load_config_at(&config_path(&home_dir()?))
 }
 
 // suite_monitor.py: def _iso(now)
@@ -237,13 +259,37 @@ pub fn iso(now: &Value) -> Outcome<String> {
 }
 
 // suite_monitor.py: def _redact(value)
-pub fn redact(value: &Value) -> Value {
-    match value {
-        Text(value) => Text(clean(value)),
-        Array(items) => Array(items.iter().map(redact).collect()),
-        Object(pairs) => Object(pairs.iter().map(|(k, v)| (k.clone(), redact(v))).collect()),
-        other => other.clone(),
+pub fn redact(value: &Value) -> Outcome<Value> {
+    redact_in(value.clone(), MODULE_FRAMES)
+}
+
+// suite_monitor.py: def _redact(value)
+fn check_frames(frames: usize) -> Outcome<()> {
+    if frames > 1000 {
+        return Err(Exception {
+            class: "RecursionError",
+            message: "maximum recursion depth exceeded".into(),
+        });
     }
+    Ok(())
+}
+
+// suite_monitor.py: def _redact(value)
+fn redact_in(mut value: Value, callers: usize) -> Outcome<Value> {
+    let mut pending = vec![(&mut value, callers + 1)];
+    while let Some((item, frames)) = pending.pop() {
+        check_frames(frames)?;
+        match item {
+            Text(text) => {
+                check_frames(frames + 1)?;
+                *text = clean(text);
+            }
+            Array(items) => pending.extend(items.iter_mut().rev().map(|v| (v, frames + 1))),
+            Object(pairs) => pending.extend(pairs.iter_mut().rev().map(|(_, v)| (v, frames + 1))),
+            _ => {}
+        }
+    }
+    Ok(value)
 }
 
 // suite_monitor.py: def _collector_errors(lane_id, exc)
@@ -452,6 +498,19 @@ pub fn collect_suite_with(
     collectors: [Collector; 2],
     timeout: Duration,
 ) -> Outcome<Value> {
+    collect_with_frames(now, config, home, local, collectors, timeout, MODULE_FRAMES)
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn collect_with_frames(
+    now: f64,
+    config: &Value,
+    home: &Path,
+    local: impl FnOnce(&str, &Value) -> Result<Vec<Value>, crate::inference_collect::ProbeError>,
+    collectors: [Collector; 2],
+    timeout: Duration,
+    callers: usize,
+) -> Outcome<Value> {
     let generated = iso(&Float(now))?;
     let empty = Object(vec![]);
     let local_config = if matches!(config, Object(_)) {
@@ -469,6 +528,7 @@ pub fn collect_suite_with(
             "LINETOOLONG" => "LineTooLong",
             "OVERFLOWERROR" => "OverflowError",
             "RUNTIMEERROR" => "RuntimeError",
+            "RECURSIONERROR" => "RecursionError",
             other => other,
         },
         message: e
@@ -562,31 +622,44 @@ pub fn collect_suite_with(
         ("tier_labels", tier_labels(config_pipeline)),
         ("routes", Array(routes)),
     ]);
-    Ok(redact(&Value::object(vec![
+    let data = Value::object(vec![
         ("schema", s("agiw-suite-monitor/1")),
         ("generated_at", Value::string(generated)),
         ("lanes", Array(lanes)),
         ("pipeline", pipeline),
         ("errors", Array(errors)),
-    ])))
+    ]);
+    redact_in(data, callers + 1)
 }
 
 // suite_monitor.py: def collect_suite(now=None, config=None)
 pub fn collect_suite(root: &Path, now: Option<f64>, config: Option<&Value>) -> Outcome<Value> {
+    collect_suite_in(root, now, config, ProbeContext::DIRECT, MODULE_FRAMES)
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn collect_suite_in(
+    root: &Path,
+    now: Option<f64>,
+    config: Option<&Value>,
+    router: ProbeContext,
+    callers: usize,
+) -> Outcome<Value> {
+    let home = home_dir()?;
     let root = root.to_path_buf();
     let loaded;
     let config = match config {
         Some(value) => value,
         None => {
-            loaded = load_config();
+            loaded = read_config(&config_path(&home), router)?;
             &loaded
         }
     };
-    collect_suite_with(
+    collect_with_frames(
         now.unwrap_or_else(wall_time),
         config,
-        &std::env::home_dir().expect("home"),
-        collect_local_lanes,
+        &home,
+        |now, config| collect_local_lanes_for(now, config, router),
         [
             Arc::new(move |now, cfg| Ok(frontier::collect_tool_lanes(&root, now, cfg))),
             Arc::new(|now, cfg| {
@@ -600,6 +673,7 @@ pub fn collect_suite(root: &Path, now: Option<f64>, config: Option<&Value>) -> O
             }),
         ],
         TIMEOUT,
+        callers,
     )
 }
 
@@ -614,23 +688,67 @@ impl Cache {
         clock: impl FnOnce() -> Instant,
         collect: impl FnOnce() -> Outcome<Value>,
     ) -> Outcome<Value> {
-        let mut state = self.0.lock().expect("cache");
+        self.cached_with_frames(root, clock, collect, MODULE_FRAMES + 1)
+    }
+
+    // suite_monitor.py: def cached_suite()
+    fn cached_with_frames(
+        &self,
+        root: &Path,
+        clock: impl FnOnce() -> Instant,
+        collect: impl FnOnce() -> Outcome<Value>,
+        frames: usize,
+    ) -> Outcome<Value> {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let now = clock();
         if let Some((cached_root, at, value)) = &*state {
             if cached_root == root && now.duration_since(*at) < Duration::from_secs(2) {
-                return Ok(value.clone());
+                return copy_cached(value, frames);
             }
         }
         let value = collect()?;
-        *state = Some((root.to_path_buf(), now, value.clone()));
-        Ok(value)
+        let (_, _, cached) = state.insert((root.to_path_buf(), now, value));
+        copy_cached(cached, frames)
     }
+}
+
+// suite_monitor.py: def cached_suite() using copy.deepcopy
+fn copy_cached(value: &Value, callers: usize) -> Outcome<Value> {
+    const DEEPCOPY_FRAMES: usize = 2;
+    let mut pending = vec![(value, callers)];
+    while let Some((item, frames)) = pending.pop() {
+        let frames = frames + DEEPCOPY_FRAMES;
+        check_frames(frames)?;
+        match item {
+            Array(items) => pending.extend(items.iter().map(|v| (v, frames))),
+            Object(pairs) => pending.extend(pairs.iter().map(|(_, v)| (v, frames))),
+            _ => {}
+        }
+    }
+    Ok(value.clone())
 }
 
 // suite_monitor.py: def cached_suite()
 pub fn cached_suite(root: &Path) -> Outcome<Value> {
+    cached_suite_in(root, ProbeContext::DIRECT)
+}
+
+// suite_monitor.py: def cached_suite()
+pub fn cached_suite_in(root: &Path, router: ProbeContext) -> Outcome<Value> {
     static CACHE: Cache = Cache(Mutex::new(None));
-    CACHE.cached_suite(root, Instant::now, || collect_suite(root, None, None))
+    const HANDLER_FRAMES: usize = 11;
+    let callers = if router == ProbeContext::DIRECT {
+        MODULE_FRAMES
+    } else {
+        HANDLER_FRAMES
+    };
+    let frames = callers + 1;
+    CACHE.cached_with_frames(
+        root,
+        Instant::now,
+        || collect_suite_in(root, None, None, router, frames),
+        frames,
+    )
 }
 
 // suite_monitor.py: def _human_duration(seconds)

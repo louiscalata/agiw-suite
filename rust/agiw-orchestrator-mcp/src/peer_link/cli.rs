@@ -380,10 +380,13 @@ fn hostname() -> Result<String, Error> {
 
 // peer_link.py: def _cmd_run(args, parser)
 fn now() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock")
-        .as_secs_f64()
+    unix_seconds(SystemTime::now())
+}
+
+// peer_link.py: def _cmd_run(args, parser)
+pub fn unix_seconds(time: SystemTime) -> f64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64())
 }
 
 // peer_link.py: def _cmd_run(args, parser)
@@ -402,16 +405,16 @@ impl LocalRuntime<'_> {
     }
 
     // peer_link.py: def _cmd_run(args, parser)
-    fn provider(&self, args: &RunArgs) -> super::StatusProvider {
-        match &args.provider {
+    fn provider(&self, args: &RunArgs) -> Result<super::StatusProvider, Error> {
+        Ok(match &args.provider {
             Provider::File(path) => {
                 let path = path.clone();
                 Arc::new(move || super::file_status(&path, 30.0, now()))
             }
             Provider::Linux => {
-                let home = std::env::home_dir().expect("Path.home");
                 let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
-                let path = super::linux_status_file(&home, state.as_deref());
+                let path =
+                    storage::linux_state_dir(state, std::env::home_dir)?.join("linux-status.json");
                 Arc::new(move || super::linux_status(&path, &hostname()?, now()))
             }
             Provider::LmStudio(base) => {
@@ -428,7 +431,7 @@ impl LocalRuntime<'_> {
                     })
                 })
             }
-        }
+        })
     }
 }
 
@@ -443,7 +446,7 @@ impl Runtime for LocalRuntime<'_> {
             args.state_dir.clone(),
             &args.host,
             &args.name,
-            self.provider(args),
+            self.provider(args)?,
         );
         options.status_port = port_number(&args.status_port)?;
         options.beacon_port = port_number(&args.beacon_port)?;

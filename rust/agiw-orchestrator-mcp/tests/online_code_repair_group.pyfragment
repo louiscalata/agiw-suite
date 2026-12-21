@@ -8,6 +8,19 @@ assert os.getsid(0) == os.getpgrp() and os.getpgrp() in (os.getpid(), os.getppid
 pending = script.with_suffix(".pending")
 with script.with_suffix(".release").open("rb") as release, pending.open("wb") as lifetime:
     fcntl.flock(lifetime, fcntl.LOCK_EX)
+    if sys.argv[1:] == ["zombie"]:
+        if os.fork():
+            os._exit(0)
+        child = os.fork()
+        if not child:
+            os._exit(0)
+        os.setpgid(0, 0)
+        os.waitid(os.P_PID, child, os.WEXITED | os.WNOWAIT)
+        pending.rename(script.with_suffix(".live"))
+        os.close(1)
+        fcntl.flock(release, fcntl.LOCK_SH)
+        os.waitpid(child, 0)
+        os._exit(0)
     if not os.fork():
         for fd in (0, 1, 2):
             os.close(fd)

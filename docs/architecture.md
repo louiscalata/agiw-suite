@@ -1,6 +1,6 @@
 # AGIW Suite architecture
 
-AGIW Suite's application is **Inference Monitor**: a Swift menu-bar shell, a local Python observer and bundled web views. In this source the dashboard window opens the Overview at `/`, and the compact menu-bar popover opens `/monitor`. Both views show observations from the local feed. Public **Nisi 0.3.3** is included; the hosted **Jev connection check** is optional.
+AGIW Suite's application is **Inference Monitor**: a Swift menu-bar shell, a local Python observer and bundled web views. The dashboard window opens the Overview at `/`, and the compact menu-bar popover opens `/monitor`. Both views show observations from the local feed. Public **Nisi 0.3.3** is included; the hosted **Jev connection check** is optional.
 
 The Mac app downloads are listed in [release status](status.md#release-status). Building this checkout creates a local build. Windows and Android are source previews.
 
@@ -313,9 +313,9 @@ Authenticated recovery and headless POSTs also require `--l2-open` after verifie
 
 | Surface | Current scope |
 | --- | --- |
-| GitHub downloadable app | 1.1.1 (build 15), Developer ID signed without Apple notarization. Apple silicon, macOS 13+, external Python and arm64 Node for the native Nisi self-check. |
+| GitHub downloadable app | 1.2.0 (build 16), Developer ID signed and notarized by Apple. The ticket is stapled to the DMG. Requires Apple silicon and macOS 13 or later. Readings require external Python 3.9 or later. The native Nisi self-check requires arm64 Node. |
 | Public source | Observer, native shell/helper, dashboard, adapters, tests, packaging and pinned Apache-2.0 public Nisi; no model weights or private router runtime |
-| Mac App Store | Separate sandboxed application, runtime packaging, consent, privacy, screenshots and exact-build acceptance; GitHub checks do not close its release gates |
+| Mac App Store | No release. Separate sandboxed application, runtime packaging, consent, privacy, screenshots and exact-build acceptance; GitHub checks do not close its release gates |
 | Intel Mac / Windows / Linux | The current Mac download targets Apple silicon. Windows has separate preview source and native acceptance requirements. Linux is retired as a product machine. |
 
 The release packager freezes its source/resource inputs, checks hashes and compiled identity, verifies legal/Nisi resources and validates staged/extracted artifacts. Developer ID signing, notarization, Gatekeeper, installation parity and native workflow acceptance are separate layers. Later documentation changes require no binary rebuild.

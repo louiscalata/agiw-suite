@@ -828,7 +828,7 @@ pub fn read_pair_status(
             ("historyAgeSeconds", age(history_mtime, now)),
         ]),
     );
-    if let Array(rows) = tail.discovery {
+    if let Array(rows) = &tail.discovery {
         let mut nodes = Vec::new();
         for row in rows
             .iter()

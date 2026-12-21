@@ -165,7 +165,8 @@ impl Services for LiveServices {
             }
         }));
         let root = self.root.clone();
-        options.suite = Arc::new(move || suite_monitor::cached_suite(&root).ok());
+        options.suite =
+            Arc::new(move |router| suite_monitor::cached_suite_in(&root, router).map(Some));
         options
     }
 
@@ -179,7 +180,9 @@ impl Services for LiveServices {
         JobHost {
             available: host.engine().is_some(),
             routes: Arc::new(move |path, query| {
-                Some(routes.routes(&Value::string(path), &Value::string(query)))
+                routes
+                    .routes(&Value::string(path), &Value::string(query))
+                    .ok()
             }),
             close: Box::new(move || host.close()),
         }

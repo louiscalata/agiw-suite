@@ -72,7 +72,7 @@ fn prepare_machines(data: &mut Value, now: &Value) -> Outcome<()> {
         }
         expire_machines(machines, now).map_err(snapshot_error)?;
     }
-    data.set("liveness", host_liveness(list(data, "machines")));
+    data.set("liveness", host_liveness(list(data, "machines"))?);
     Ok(())
 }
 
@@ -363,7 +363,7 @@ impl SnapshotStore {
     // server.py: def publish_error(self, stage, error)
     pub fn publish_error(&self, stage: &str, code: &'static str) -> Outcome<()> {
         let mut state = self.lock();
-        let previous = state.snapshot.as_ref().unwrap_or(&Null);
+        let previous = state.snapshot.as_ref().unwrap_or(const { &Null });
         let success = previous
             .get("fullSampledAt")
             .unwrap_or_else(|| get(previous, "sampledAt"));
@@ -492,7 +492,7 @@ impl SnapshotStore {
                     }
                 }
             }
-            let liveness = host_liveness(rows);
+            let liveness = host_liveness(rows)?;
             data.set("liveness", liveness);
         }
         if elapsed > FULL_SAMPLE_MAX_AGE {

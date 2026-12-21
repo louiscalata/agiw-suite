@@ -200,7 +200,7 @@ fn no_usable_tempdir_and_cached_mkdir_errors_match_python() {
         Some(&"fixture.py".into()),
         &Value::Null,
         "python3",
-        &Value::Null,
+        const { &Value::Null },
         false,
         &mut fail,
     );

@@ -21,7 +21,7 @@ fn positive_int(value: &Value) -> Option<&Value> {
 // eci_fast_check_adapter.py: def source_hardware(source)
 fn source_hardware(source: &Value) -> GateResult<&Value> {
     match source.get("hardware") {
-        None => Ok(&Value::Null),
+        None => Ok(const { &Value::Null }),
         Some(hardware @ Value::Object(_)) => Ok(hardware),
         _ => Err(response("invalid hardware metadata")),
     }
@@ -262,7 +262,7 @@ fn loaded_evidence(replay: &mut Replay<'_>, discovery: &Discovery) -> GateResult
 
 // eci_fast_check_adapter.py: def quantization_name(value)
 fn quantization_name(value: &Value) -> Value {
-    match fixture_text(value) {
+    match &fixture_text(value) {
         Value::String(v) => {
             Value::string(v.as_str().unwrap().to_ascii_uppercase().replace('-', "_"))
         }

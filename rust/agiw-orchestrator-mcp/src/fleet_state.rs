@@ -34,7 +34,7 @@ type Outcome<T> = Result<T, FleetError>;
 
 // fleet_state.py: def build_fleet_state(snapshot, inference=None, now=None)
 fn field<'a>(row: &'a Value, key: &str) -> &'a Value {
-    row.get(key).unwrap_or(&Null)
+    row.get(key).unwrap_or(const { &Null })
 }
 
 // fleet_state.py: def build_fleet_state(snapshot, inference=None, now=None)
@@ -83,20 +83,38 @@ fn hashable(value: &Value) -> Outcome<()> {
 
 // fleet_state.py: def _report_metadata(row, sources)
 pub(crate) fn equal(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Bool(flag), Value::Integer(n)) | (Value::Integer(n), Bool(flag)) => {
-            n == if *flag { "1" } else { "0" }
+    let mut pending = Vec::new();
+    let mut next = Some((a, b));
+    while let Some((a, b)) = next {
+        let matched = match (a, b) {
+            (Bool(flag), Value::Integer(n)) | (Value::Integer(n), Bool(flag)) => {
+                n == if *flag { "1" } else { "0" }
+            }
+            (Bool(flag), Float(n)) | (Float(n), Bool(flag)) => *n == f64::from(*flag),
+            (Float(n), Value::Integer(s)) | (Value::Integer(s), Float(n)) => {
+                n.fract() == 0.0 && PyInt::from_f64(*n).lexeme() == *s
+            }
+            (Array(x), Array(y)) if x.len() == y.len() => {
+                pending.extend(x.iter().zip(y));
+                true
+            }
+            (Object(x), Object(y)) if x.len() == y.len() => {
+                for (key, value) in x {
+                    let Some(other) = b.get(key) else {
+                        return false;
+                    };
+                    pending.push((value, other));
+                }
+                true
+            }
+            _ => a == b,
+        };
+        if !matched {
+            return false;
         }
-        (Bool(flag), Float(n)) | (Float(n), Bool(flag)) => *n == f64::from(*flag),
-        (Float(n), Value::Integer(s)) | (Value::Integer(s), Float(n)) => {
-            n.fract() == 0.0 && PyInt::from_f64(*n).lexeme() == *s
-        }
-        (Array(x), Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(u, v)| equal(u, v)),
-        (Object(x), Object(y)) => {
-            x.len() == y.len() && x.iter().all(|(k, v)| b.get(k).is_some_and(|w| equal(v, w)))
-        }
-        _ => a == b,
+        next = pending.pop();
     }
+    true
 }
 
 // fleet_state.py: def _stamp(value)
@@ -185,7 +203,7 @@ fn fact(
     now: f64,
     default: f64,
 ) -> Outcome<(Value, &'static str)> {
-    let (clock, freshness) = clock(row, now, default)?;
+    let (mut clock, freshness) = clock(row, now, default)?;
     let parent = if scope == "lane" {
         field(row, "machine").clone()
     } else {
@@ -198,10 +216,10 @@ fn fact(
         ("parentId", parent),
         ("source", Value::string(source)),
     ]);
-    let Object(fields) = clock else {
+    let Object(fields) = &mut clock else {
         unreachable!("clock object")
     };
-    for (key, value) in fields {
+    for (key, value) in fields.drain(..) {
         result.set(&key, value);
     }
     result.set("completeness", Value::string("unknown"));

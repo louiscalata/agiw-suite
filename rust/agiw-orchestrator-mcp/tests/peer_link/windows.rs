@@ -249,9 +249,10 @@ fn sealed_values() {
         ]));
         expected.push(outcome(result.map(Value::string)));
     }
-    let Value::String(lone) = super::parse(r#""\ud800""#) else {
+    let Value::String(lone) = &mut super::parse(r#""\ud800""#) else {
         panic!("surrogate fixture")
     };
+    let lone = std::mem::take(lone);
     let sample = Value::string("dpapi1:YWJj");
     expected.push(outcome(seal(&lone, "a", protect).map(Value::string)));
     cases.push(Array(vec![

@@ -16,6 +16,10 @@ def snapshot():
     if failure == "malformed":
         return None
     data = {"sampledAt": sampled, "sources": [{"id": "lms-ps", "state": "live", "ageSeconds": 0.0}], "models": []}
+    if runtime.step == 1 and isinstance(failure, dict):
+        data.update(failure)
+    if failure == "pair":
+        data.update(components=[dict(id="nisi", state="ready", authorModel="a", reviewerModel="b")], models=[None])
     if failure == "timestamp":
         del data["sampledAt"]
     if runtime.step > 0 and failure == "bad_count":
@@ -63,6 +67,8 @@ class Runtime:
         return check("reconcile", None)
     def offer(self, read):
         trace.append("offer")
+        if failure == "offer":
+            raise (RuntimeError, RuntimeError, AttributeError, AttributeError)[self.step]("fixture")
     def tick(self, data):
         trace.append(["tick",data["sampledAt"]])
         return check("tick",None)

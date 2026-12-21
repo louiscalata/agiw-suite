@@ -197,7 +197,7 @@ pub fn active_rows(
             .iter()
             .find(|o| &o.run_id == field(record, "runId") && &o.layout == layout)
             .map(|o| &o.row)
-            .unwrap_or(&Null);
+            .unwrap_or(const { &Null });
         let changing = !field(observed, "live").truthy()
             && string(field(observed, "state")) == Some("changing");
         let bound = if !field(record, "_unreadable").truthy()

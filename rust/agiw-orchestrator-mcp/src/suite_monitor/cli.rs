@@ -103,9 +103,9 @@ fn route_command(args: &Namespace, parser: &ArgumentParser, rt: &mut Runtime<'_>
             message: "2".into(),
         });
     }
-    let cfg = load_config_at(rt.config_path);
+    let cfg = load_config_at(rt.config_path)?;
     let path = route_path(&cfg, rt.home)?;
-    let record = redact(&Value::object(vec![
+    let record = Value::object(vec![
         ("at", Value::string(iso(&Float((rt.clock)()))?)),
         ("task", Text(clean(args["task"].as_str().expect("task")))),
         ("lane", s(lane)),
@@ -115,7 +115,8 @@ fn route_command(args: &Namespace, parser: &ArgumentParser, rt: &mut Runtime<'_>
             Text(clean(args["outcome"].as_str().expect("outcome"))),
         ),
         ("escalated_from", from.map_or(Null, s)),
-    ]));
+    ]);
+    let record = redact_in(record, MAIN_FRAMES)?;
     if let Err(e) = append(&path, &record) {
         if e.class == "ValueError" {
             return Err(e);
@@ -248,7 +249,7 @@ fn record_command(args: &Namespace, rt: &mut Runtime<'_>) -> Outcome<u8> {
     } else {
         "ok"
     };
-    let cfg = load_config_at(rt.config_path);
+    let cfg = load_config_at(rt.config_path)?;
     let path = match get(&cfg, "ledgers").get(lane) {
         Some(value) => rt.home.join(expanded(&path_value(value)?, rt.home)?),
         None => rt
@@ -346,7 +347,7 @@ pub fn main_with(argv: &[String], rt: &mut Runtime<'_>) -> Outcome<u8> {
 
 // suite_monitor.py: def main(argv=None)
 pub fn main(root: &Path, argv: &[String]) -> Outcome<u8> {
-    let home = std::env::home_dir().expect("home");
+    let home = home_dir()?;
     main_with(
         argv,
         &mut Runtime {
@@ -355,7 +356,7 @@ pub fn main(root: &Path, argv: &[String]) -> Outcome<u8> {
             prog: "suite_monitor.py",
             columns: std::env::var("COLUMNS").ok().as_deref(),
             clock: &wall_time,
-            collect: &mut || collect_suite(root, None, None),
+            collect: &mut || collect_suite_in(root, None, None, ProbeContext::DIRECT, MAIN_FRAMES),
             sleep: &mut |s| std::thread::sleep(Duration::from_secs_f64(s)),
             stdout: &mut io::stdout(),
             stderr: &mut io::stderr(),

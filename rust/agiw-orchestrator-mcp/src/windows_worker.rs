@@ -2,6 +2,7 @@ use crate::argparse::{self, ArgumentParser, Help, Kind, Parsed, Type};
 use crate::fleet_state::{equal, FleetError};
 use crate::json::{self, PyStr, Value};
 use crate::mem_guard_common::{encode, py_str};
+use crate::orchestrator_http::RequestError;
 use crate::windows_worker_receipt_check::{self as receipt, text};
 use crate::{
     civil_time, fleet, fleet_jev::DUMPS, fleet_jev_task, fleet_local_pilot as pilot,
@@ -355,8 +356,8 @@ impl Worker {
 
     // windows_worker.py: def ready(self)
     pub fn ready(&self) -> Value {
-        let models = match self.services.probe(&self.base_url) {
-            Some(Value::Array(v)) => v,
+        let models = match &mut self.services.probe(&self.base_url) {
+            Some(Value::Array(v)) => std::mem::take(v),
             _ => vec![],
         };
         let busy = self.busy.load(Ordering::Acquire);
@@ -524,11 +525,10 @@ impl Worker {
             Ok(result) => (result, post_error),
             Err(e) => (Value::Null, Some(e)),
         };
-        let null = Value::Null;
         let report = result
             .get("report")
             .filter(|_| error.is_none())
-            .unwrap_or(&null);
+            .unwrap_or(const { &Value::Null });
         let failure = clean(error.map(|e| format!("{}: {}", e.class, e.message)));
         let stored = report.get("reportStored") == Some(&Value::Bool(true));
         let outcome = text(report.get("outcome"))
@@ -654,6 +654,19 @@ fn reject(
     }
 }
 
+// CPython 3.13, Lib/http/server.py: def send_response(self, code, message=None)
+fn response_head(output: &mut impl Write, code: u16, reason: &str) -> io::Result<()> {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_secs();
+    let date = civil_time::from_unix_seconds(seconds as i64).imf_fixdate();
+    let head = format!(
+        "HTTP/1.1 {code} {reason}\r\nServer: BaseHTTP/0.6 Python/3.13.18\r\nDate: {date}\r\n"
+    );
+    output.write_all(&head.chars().map(|ch| ch as u8).collect::<Vec<_>>())
+}
+
 impl Response {
     // windows_worker.py: def _send(self, code, payload)
     pub fn send(&self, output: &mut impl Write) -> io::Result<()> {
@@ -663,17 +676,17 @@ impl Response {
         } else {
             http::reason(self.code)
         };
-        let seconds = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_secs();
-        let date = civil_time::from_unix_seconds(seconds as i64).imf_fixdate();
+        response_head(output, self.code, reason)?;
         let connection = if self.close {
             "Connection: close\r\n"
         } else {
             ""
         };
-        write!(output,"HTTP/1.1 {} {reason}\r\nServer: BaseHTTP/0.6\r\nDate: {date}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{connection}\r\n{body}",self.code,body.len())
+        write!(
+            output,
+            "Content-Type: application/json\r\nContent-Length: {}\r\n{connection}\r\n{body}",
+            body.len()
+        )
     }
 }
 
@@ -779,7 +792,16 @@ impl Handler {
                 return Ok(());
             }
             if size > http::MAX_LINE {
-                return request_error(&mut output, 414);
+                return request_error(
+                    &mut output,
+                    RequestError {
+                        status: 414,
+                        message: http::reason(414).into(),
+                        explain: "URI is too long",
+                        head: false,
+                    },
+                    false,
+                );
             }
             let raw: String = line.iter().copied().map(char::from).collect();
             let words: Vec<_> = raw
@@ -789,31 +811,31 @@ impl Handler {
             if words.is_empty() {
                 return Ok(());
             }
-            let [method, path, version] = words.as_slice() else {
-                if let ["GET", path] = words.as_slice() {
-                    return output.write_all(
-                        json::dumps(&self.do_get(path, None).payload, DUMPS).as_bytes(),
-                    );
+            let mut keep = false;
+            if let [_, _, .., version] = words.as_slice() {
+                match keep_alive(version) {
+                    Ok(value) => keep = value,
+                    Err(error) => return request_error(&mut output, error, false),
                 }
-                return request_error(&mut output, 400);
-            };
-            let Some((major, minor)) = version
-                .strip_prefix("HTTP/")
-                .and_then(|s| s.split_once('.'))
-            else {
-                return request_error(&mut output, 400);
-            };
-            if ![major, minor].iter().all(|part| {
-                !part.is_empty() && part.len() <= 10 && part.bytes().all(|b| b.is_ascii_digit())
-            }) {
-                return request_error(&mut output, 400);
             }
-            let (Ok(major), Ok(minor)) = (major.parse::<u64>(), minor.parse::<u64>()) else {
-                return request_error(&mut output, 400);
+            let [method, path, version] = words.as_slice() else {
+                let message = match words.as_slice() {
+                    ["GET", path] => {
+                        return output.write_all(
+                            json::dumps(&self.do_get(path, None).payload, DUMPS).as_bytes(),
+                        )
+                    }
+                    [method, _] => {
+                        format!("Bad HTTP/0.9 request type ({})", python_str::repr(*method))
+                    }
+                    _ => format!(
+                        "Bad request syntax ({})",
+                        python_str::repr(raw.trim_end_matches(['\r', '\n']))
+                    ),
+                };
+                return request_error(&mut output, RequestError::bad(message), false);
             };
-            if major >= 2 {
-                return request_error(&mut output, 505);
-            }
+            let http09 = *version == "HTTP/0.9";
             let path = if path.starts_with("//") {
                 format!("/{}", path.trim_start_matches('/'))
             } else {
@@ -827,7 +849,24 @@ impl Handler {
                     .take(http::MAX_LINE as u64 + 1)
                     .read_until(b'\n', &mut line)?;
                 if size > http::MAX_LINE || i > http::MAX_HEADERS {
-                    return request_error(&mut output, 431);
+                    let (message, explain) = if size > http::MAX_LINE {
+                        (
+                            "Line too long",
+                            "got more than 65536 bytes when reading header line",
+                        )
+                    } else {
+                        ("Too many headers", "got more than 100 headers")
+                    };
+                    return request_error(
+                        &mut output,
+                        RequestError {
+                            status: 431,
+                            message: message.into(),
+                            explain,
+                            head: *method == "HEAD",
+                        },
+                        http09,
+                    );
                 }
                 if matches!(line.as_slice(), b"" | b"\n" | b"\r\n") {
                     break;
@@ -841,7 +880,6 @@ impl Handler {
                     .find(|(k, _)| k.eq_ignore_ascii_case(name))
                     .map(|(_, value)| value.as_str())
             };
-            let keep = major == 1 && minor >= 1;
             if keep && get("Expect").is_some_and(|s| s.eq_ignore_ascii_case("100-continue")) {
                 output.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
                 output.flush()?;
@@ -852,9 +890,13 @@ impl Handler {
                 "POST" => {
                     self.post_with_stream(&path, header, get("Content-Length"), &mut input, stream)?
                 }
-                _ => return request_error(&mut output, 501),
+                _ => return request_error(&mut output, RequestError::unsupported(method), http09),
             };
-            response.send(&mut output)?;
+            if http09 {
+                output.write_all(json::dumps(&response.payload, DUMPS).as_bytes())?;
+            } else {
+                response.send(&mut output)?;
+            }
             output.flush()?;
             if response.close
                 || get("Connection").map_or(!keep, |v| {
@@ -868,13 +910,45 @@ impl Handler {
     }
 }
 
+// CPython 3.13, Lib/http/server.py: def parse_request(self)
+fn keep_alive(version: &str) -> std::result::Result<bool, RequestError> {
+    let bad = || {
+        RequestError::bad(format!(
+            "Bad request version ({})",
+            python_str::repr(version)
+        ))
+    };
+    let number = version.strip_prefix("HTTP/").ok_or_else(bad)?;
+    let (major, minor) = number.split_once('.').ok_or_else(bad)?;
+    let component = |part: &str| {
+        if part.len() > 10 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad());
+        }
+        part.parse::<u64>().map_err(|_| bad())
+    };
+    let version = (component(major)?, component(minor)?);
+    if version >= (2, 0) {
+        return Err(RequestError {
+            status: 505,
+            message: format!("Invalid HTTP version ({number})"),
+            explain: "Cannot fulfill request",
+            head: false,
+        });
+    }
+    Ok(version >= (1, 1))
+}
+
 // CPython 3.13, Lib/http/server.py: def send_error(self, code, message=None, explain=None)
-fn request_error(output: &mut impl Write, code: u16) -> io::Result<()> {
-    write!(
-        output,
-        "HTTP/1.1 {code} {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-        http::reason(code)
-    )
+fn request_error(output: &mut impl Write, error: RequestError, http09: bool) -> io::Result<()> {
+    let body = error.body();
+    if !http09 {
+        response_head(output, error.status, &error.message)?;
+        write!(output, "Connection: close\r\nContent-Type: text/html;charset=utf-8\r\nContent-Length: {}\r\n\r\n", body.len())?;
+    }
+    if !error.head {
+        output.write_all(body.as_bytes())?;
+    }
+    Ok(())
 }
 
 // windows_worker.py: def create_server(worker, token, bind="127.0.0.1", port=0, allow_lan=False)
@@ -907,23 +981,26 @@ impl Server {
     // windows_worker.py: def create_server(worker, token, bind="127.0.0.1", port=0, allow_lan=False)
     pub fn listen(bind: &PyStr, port: u16, handler: Handler) -> Result<Self> {
         let host = bind.as_str().ok_or_else(|| refused("BIND_REFUSED"))?;
-        if host.starts_with("127.") && !host.bytes().all(|b| b == b'.' || b.is_ascii_digit()) {
-            return Err(refused("BIND_REFUSED"));
-        }
         let socket_error = |e| crate::tool_programs::io_error(e, None);
-        let listener = http::bind(host, port).map_err(|error| {
-            if error.raw_os_error().is_some() {
-                return socket_error(error);
+        let listener =
+            if host.starts_with("127.") && !host.bytes().all(|b| b == b'.' || b.is_ascii_digit()) {
+                Err(io::Error::other("invalid numeric address"))
+            } else {
+                http::bind(host, port)
             }
-            let message = crate::orchestrator_http::startup_error(error);
-            FleetError {
-                code: "GAIERROR",
-                message: message
-                    .strip_prefix("socket.gaierror: ")
-                    .unwrap_or(&message)
-                    .to_owned(),
-            }
-        })?;
+            .map_err(|error| {
+                if error.raw_os_error().is_some() {
+                    return socket_error(error);
+                }
+                let message = crate::orchestrator_http::startup_error(error);
+                FleetError {
+                    code: "GAIERROR",
+                    message: message
+                        .strip_prefix("socket.gaierror: ")
+                        .unwrap_or(&message)
+                        .to_owned(),
+                }
+            })?;
         let port = listener.local_addr().map_err(socket_error)?.port();
         Ok(Self {
             listener,

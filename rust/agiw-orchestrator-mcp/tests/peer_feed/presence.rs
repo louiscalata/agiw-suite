@@ -21,7 +21,7 @@ fn check(name: &str, values: &[Value], actual: impl Fn(&Value) -> FeedResult<Val
 
 // peer_feed.py: def mac_presence(snapshot, host_name, *, version=None, dashboard_port=None)
 fn get<'a>(value: &'a Value, key: &str) -> &'a Value {
-    value.get(key).unwrap_or(&Null)
+    value.get(key).unwrap_or(const { &Null })
 }
 
 // peer_feed.py: def public_id(value)

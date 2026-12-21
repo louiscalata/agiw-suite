@@ -1,10 +1,10 @@
 use super::{check, corpus, manifest_args, odd};
 
 #[test]
-// package-release.sh: PY, monitor_server, app, cargo_version, rustc_version, *inputs) = sys.argv[1:]
+// package-release.sh: PY, monitor_server, app, *inputs) = sys.argv[1:]
 fn leading_arguments() {
     let args = manifest_args("0", "1.2.3", "rust");
-    for count in 14..=18 {
+    for count in 14..=19 {
         check("release-manifest", "arity", &args[..count], &[]);
     }
 }

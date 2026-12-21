@@ -178,7 +178,7 @@ fn labels_digests_and_call_coverage() {
             vec![Value::string(RUN), value.clone()],
             Ok(id),
         );
-        let row = run_row(if valid { &value } else { &Null }, index % 9);
+        let row = run_row(if valid { &value } else { const { &Null } }, index % 9);
         let result = activity::run_evidence(row.clone(), &value);
         oracle.check("_run_evidence", vec![row, value], result);
     }

@@ -32,7 +32,9 @@ On each launch or retry the app reads `AGIWMonitorServer` from its bundle.
 - `rust` starts only `Contents/Resources/bin/agiw-monitor`. A missing file,
   symbolic link, directory or file without execute permission triggers
   the “Observer unavailable” error. There is no Python fallback.
-- `python` uses the existing interpreter search order and runs
+- `python` uses `MonitorPythonPolicy` to select Homebrew, then
+  `/usr/local/bin/python3`, then `/usr/bin/python3`. The last path requires
+  a Python executable in the active developer directory. The app runs
   `python3 -I -B -u server.py`, even if a Rust executable is present.
 - A missing or invalid setting shows “Observer unavailable” and starts neither server.
 
@@ -44,29 +46,50 @@ and shutdown apply. A crash retries the selected server.
 
 ## What ships
 
-The Swift app and its Keychain helper stay in `Contents/MacOS`. Both builds
-keep the Python scripts, web pages, Jaryo assets and bundled Nisi. Python
-is still needed for packaging. Rust builds require both arm64 programs
-under `Contents/Resources/bin`. Only `agiw-monitor` starts with the
-app. `agiw-status` is the command-line companion. The original Python
-command remains at `Contents/Resources/agiw-status`.
+Both modes ship the Swift app, its Keychain helper and the signed
+`agiw-orchestrator` MCP server in `Contents/MacOS`. Both keep the Python
+scripts, web pages, Jaryo assets and bundled Nisi. Packaging needs Python
+and the Rust toolchain for `aarch64-apple-darwin`.
 
-Rust resolves its executable and walks up to the nearest folder containing
-both `bundle_nisi.py` and `pyproject.toml` with `name = "agiw"` under
-`[project]`. Both must sit directly in `Contents/Resources`, one level above
-`bin`. Missing markers can prevent startup.
+Rust mode adds `agiw-monitor` and `agiw-status` in `Contents/Resources/bin`.
+Only the monitor starts with the app. It needs no Python interpreter.
+The original Python command remains at `Contents/Resources/agiw-status`.
+The Rust observer finds `bundle_nisi.py` and `pyproject.toml` with
+`name = "agiw"` under `[project]` one level above `bin`.
 
-Cargo builds from frozen sources with the lockfile, offline, in release
-mode. Both Cargo targets are present. A failed build or a missing, symlinked
-or non-executable output for either program stops packaging. The scripts
-sign the programs and helper before the app. The release script signs the
-disk image, checks the mounted programs, compares the mounted plist with
-the stamped copy and verifies the server choice. The manifest records that
-choice, tool versions, source hashes and signed program hashes.
+The orchestrator in this checkout looks for those markers in its own
+directory or an ancestor. The sibling Resources directory is outside that
+search. Without an enclosing checkout, the first lookup of a worker lane
+default aborts the orchestrator. The released 1.2.0 server compiled its
+defaults into the executable.
+
+## Build inputs and manifest
+
+Both scripts freeze each crate’s `Cargo.toml`, `Cargo.lock` and full `src`
+tree, plus `agiw-orchestrator-mcp/.cargo/config.toml` and
+`preview-pilot/fleet-workers.json`. The lane file stays in the build
+inputs. Cargo builds the selected programs together, offline and locked.
+Each executable must be a regular, executable arm64 file. The scripts sign
+the helper and programs before the app. The release script compares the
+mounted programs and stamped plist to the staged copies and checks the
+server selection. It rechecks the inputs and toolchain before publication.
+
+The release script’s Python block and `agiw-build-glue release-manifest`
+take the same arguments in this order.
+
+```text
+OUT FROZEN COMMIT DIRTY SCRIPT_HASH VERSION BUILD BUNDLE_ID ARCH
+XCODE SDK SWIFTC CARGO_VERSION RUSTC_VERSION MCP_HASH DMG_HASH
+INSTALL_HASH MONITOR_SERVER APP [INPUT ...]
+```
+
+Both modes record `monitorServer`, `cargoVersion`, `rustcVersion`, the signed
+orchestrator’s path and SHA-256 in `mcpServer`, and the frozen files in
+`inputSha256`. Rust mode adds `rustBinarySha256` for the two signed programs
+under `Contents/Resources/bin`. The manifest uses app-relative paths.
 
 ## Still open
 
-A Rust build needs an installed Rust toolchain for `aarch64-apple-darwin`.
 The Rust trial failed at app signing when it built on a synced Desktop.
 Both build modes still need verification with the new staging location.
 Disk image checks, launch, control, restart, shutdown and rollback remain open.

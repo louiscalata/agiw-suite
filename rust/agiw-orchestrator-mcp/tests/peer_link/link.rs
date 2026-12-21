@@ -193,9 +193,10 @@ fn pairing_retries_revocation_and_discovery() {
     }
     let (mut rng, count) = fuzz();
     let now = Arc::new(AtomicU64::new(0));
-    let Value::String(name) = super::parse(&format!(r#""{}\ud800x""#, "a".repeat(63))) else {
+    let Value::String(name) = &mut super::parse(&format!(r#""{}\ud800x""#, "a".repeat(63))) else {
         unreachable!()
     };
+    let name = std::mem::take(name);
     let mut opts = options(&temp.0.join("lookup"), 1, &now);
     opts.name.clone_from(&name);
     let link = PeerLink::new(opts).unwrap();
@@ -343,7 +344,7 @@ fn lifecycle_and_loopback_control() {
             json::dumps(&reference[0], json::DUMPS_COMPACT_SORTED),
             "{bind}"
         );
-        let Array(values) = result else {
+        let Array(values) = &result else {
             unreachable!()
         };
         if bind == invalid {

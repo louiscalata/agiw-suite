@@ -3,7 +3,7 @@ pub mod l18;
 mod recursion;
 use agiw_orchestrator_mcp::{
     argparse::Parsed,
-    fleet::{ROUTER_CONFIG, WORKERS},
+    fleet::{self, ROUTER_CONFIG, WORKERS},
     fleet_local_pilot as p,
     json::{self, Value as V},
     urandom,
@@ -103,6 +103,32 @@ fn lane_defaults_empty_path_uses_router_config() {
 }
 
 #[test]
+// agiw/fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
+fn fleet_defaults_follow_checkout_edits() -> std::io::Result<()> {
+    let root = l18::Temp(urandom::mkdtemp("fleet-defaults-")?);
+    let path = root.0.join("preview-pilot/fleet-workers.json");
+    fs::create_dir(root.0.join("preview-pilot"))?;
+    let cases = [V::Array(vec![
+        V::string("router"),
+        V::string("lane_defaults"),
+        V::string(agiw_orchestrator_mcp::python_str::fsdecode(
+            path.as_os_str(),
+        )),
+        V::Null,
+    ])];
+    for data in [
+        r#"{"lanes":{"fixture":{"job_timeout_s":12}}}"#,
+        r#"{"lanes":{"fixture":{"job_timeout_s":45}}}"#,
+        r#"{"lanes":{}}"#,
+    ] {
+        fs::write(&path, data)?;
+        let lane = fleet::lane_defaults(&root.0, "fixture").map_err(std::io::Error::other)?;
+        compare(&cases, vec![lane]);
+    }
+    Ok(())
+}
+
+#[test]
 // fleet_local_pilot.py: def known_workers(path=None)
 fn known_workers_empty_path_uses_router_config() {
     router_paths("known_workers", |root, path| {
@@ -134,9 +160,10 @@ fn evidence() {
         "A23456789012345678901234",
         "safe",
     ];
-    let V::String(lone) = json::loads_with_message(r#""\ud800""#).unwrap() else {
+    let V::String(lone) = &mut json::loads_with_message(r#""\ud800""#).unwrap() else {
         panic!("string fixture")
     };
+    let lone = std::mem::take(lone);
     let boundaries = [
         lone.repeat(150),
         "ab\u{d7ff} \u{10f800}".into(),

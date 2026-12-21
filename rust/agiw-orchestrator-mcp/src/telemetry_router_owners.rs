@@ -342,7 +342,7 @@ where
         );
     }
     match safe_file(active_path, MAX_STATE, uid) {
-        Ok(current) if current == active => {}
+        Ok(current) if crate::fleet_state::equal(&current, &active) => {}
         _ => {
             return (
                 "unknown",

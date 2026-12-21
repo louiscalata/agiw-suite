@@ -1,0 +1,110 @@
+from contextlib import closing
+import http.client, json, socket, sys, types
+sys.path.insert(0, sys.argv[1])
+import server, suite_lanes_local as local, suite_monitor as suite
+
+class Connection:
+    def __init__(self, *args, **kwargs):
+        pass
+    def request(self, method, path, **kwargs):
+        self.path = path
+    def getresponse(self):
+        data = body if self.path == target else b"{}"
+        return types.SimpleNamespace(status=200, read=lambda n: data)
+    def close(self):
+        pass
+
+local.http = types.SimpleNamespace(client=types.SimpleNamespace(HTTPConnection=Connection))
+suite.collect_tool_lanes = suite.collect_frontier_lanes = lambda *args: ([], [], [])
+load_config = suite.load_config
+suite.load_config = lambda: {}
+server.MonitorServer.server_bind = server.MonitorServer.server_activate = lambda self: None
+errors = []
+server.MonitorServer.handle_error = lambda self, *_: errors.append(type(sys.exception()).__name__.upper())
+addr = ("127.0.0.1", 18950)
+srv = server.MonitorServer(addr, server.SnapshotStore(), control_capability="fixture")
+
+def request(path="/api/suite", reset=True):
+    if reset:
+        suite._CACHE.update(value=None, at=0)
+    errors.clear()
+    with closing(http.client.HTTPConnection(*addr)) as client:
+        client.sock, peer = socket.socketpair()
+        srv.process_request(peer, addr)
+        client.request("GET", path)
+        try:
+            response = client.getresponse()
+            response.read()
+            return response.status
+        except http.client.RemoteDisconnected:
+            return errors[0]
+
+target, body = "/stats", b"{}"
+assert request() == 200
+local.collect_local_lanes("now", {})
+
+def fail():
+    raise error
+
+for line in sys.stdin:
+    handler, target, raw = json.loads(line)
+    if handler == "labels":
+        import os, subprocess
+        from pathlib import Path
+        config = Path(sys.argv[2]) / "config"
+        os.environ["AGIW_SUITE_CONFIG"] = str(config)
+        if target == "GET":
+            suite.load_config = load_config
+            first = request()
+            config.write_text("{}")
+            result = [first, request(reset=False)]
+        else:
+            proc = subprocess.run([sys.executable, "-B", suite.__file__, *raw], capture_output=True, text=True, timeout=20)
+            stdout, stderr = proc.stdout, proc.stderr
+            if proc.returncode == 0 and "--json" in raw:
+                stdout = stdout.replace(json.loads(stdout)["generated_at"], "")
+            if stderr.startswith("Traceback (most recent call last):\n"):
+                stderr = stderr.splitlines(keepends=True)[-1]
+            ledger = config.with_name("ledger")
+            result = [proc.returncode, stdout, stderr, ledger.exists()]
+            ledger.unlink(missing_ok=True)
+        print(json.dumps(result), flush=True)
+        continue
+    if handler == "raise":
+        import builtins, inference_collect, io, tomllib, urllib.error
+        modules = (builtins, http.client, io, json, socket, tomllib, urllib.error, inference_collect)
+        cls = next(getattr(m, target) for m in modules if hasattr(m, target))
+        error = cls.__new__(cls)
+        suite.cached_suite = fail
+        result = request()
+        if isinstance(result, str):
+            assert result == target.upper()
+            result = None
+        print(json.dumps(result), flush=True)
+        continue
+    if handler == "dump":
+        depth, leaf = raw
+        data = float("nan") if leaf == "nan" else None
+        for _ in range(depth - 1):
+            data = [data]
+        if leaf == "nan-first":
+            data = [float("nan"), data]
+        elif leaf == "nan-last":
+            data = [data, float("nan")]
+        else:
+            data = {"sampledAt": 0, "extra": data}
+        suite.cached_suite = server.eci_tuning.status = srv.store.read = lambda: data
+        srv.check_jobs = lambda *_: (200, data)
+        result = request(target)
+        print(json.dumps(None if result == "RECURSIONERROR" else result), flush=True)
+        continue
+    body = raw.encode()
+    if handler:
+        result = request()
+    else:
+        try:
+            local.collect_local_lanes("now", {})
+            result = 200
+        except RecursionError:
+            result = "RECURSIONERROR"
+    print(json.dumps(result), flush=True)

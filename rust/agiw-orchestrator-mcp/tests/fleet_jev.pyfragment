@@ -28,15 +28,17 @@ for line in sys.stdin:
     trace = []
     fixture = "" if mode == 1 else "synthetic"
     judge = j.JevJudge(fixture, model, timeout, Opener())
+    default_judge = j.JevJudge(fixture, timeout_s=timeout, opener=Opener())
     questions = j.plan_questions()
     state = result(j.task_state, program)
     summary = result(j._summary, response)
     projection = result(j._evidence_response, summary) if isinstance(summary, dict) else None
     decoded = result(judge._decode, raw)
     call = result(judge, state, questions)
+    default_call = result(default_judge, state, questions)
     pre = result(j.preanalyze, program, None if mode == 2 else judge)
     evidence = {k:v for k,v in pre.items() if k != "status"} if isinstance(pre, dict) else {}
     changed = {**evidence, "plan":"bad"}
-    print(json.dumps([questions, state, summary, projection, j._probability(number), decoded, call, pre,
+    print(json.dumps([questions, state, summary, projection, j._probability(number), decoded, call, default_call, pre,
                       j.valid_evidence(evidence, program), j.valid_evidence(changed, program), trace,
                       result(j._unique, [("a",0),("a" if mode else "b",1)]), j._NoRedirect().redirect_request(None)]))

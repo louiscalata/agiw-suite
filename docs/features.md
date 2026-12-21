@@ -1,8 +1,8 @@
 # Features and components
 
-This guide describes the [1.1.1 Mac download (build 15)](status.md#release-status) and labels features that are available only in source. The released app authenticates local controls with a per-launch capability. See [release status](status.md) for distribution and native checks.
+This guide describes the [1.2.0 Mac download (build 16)](status.md#release-status). The released app authenticates local controls with a per-launch capability. See [release status](status.md) for distribution and native checks.
 
-- **Nisi**: the public workflow engine, journal and CLI that the app bundles (0.3.2 in the download, 0.3.3 in this checkout).
+- **Nisi**: the public workflow engine, journal and CLI bundled with the app (0.3.3).
 - **Jev**: the optional hosted connection to TypeSafe, used with your own TypeSafe API key.
 - **AGIW x ECI Model Tuning Tool**: compare recorded ECI and components by protocol, inspect pending scores and review requirements for applying a provisional PC routing policy. [Guide and CLI](eci-model-tuning.md).
 

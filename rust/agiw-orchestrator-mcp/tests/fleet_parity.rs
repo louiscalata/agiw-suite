@@ -751,13 +751,13 @@ fn worker_paths_and_ports() {
         .args(["-I", "-B", "-c", include_str!("fleet_paths.pyfragment")])
         .arg(&root);
     let oracle = oracle_batch::run(&mut command, &json::dumps(&urls, json::DUMPS_COMPACT));
-    let Value::Array(urls) = urls else {
+    let Value::Array(urls) = &urls else {
         unreachable!()
     };
     let mut cases = vec![Value::string(
         fleet::load_workers(&root, input.to_str().unwrap()).unwrap_err(),
     )];
-    for url in &urls {
+    for url in urls {
         cases.push(fleet::worker_url(Some(url), true).map_or_else(Value::string, Value::string));
     }
     assert_eq!(
@@ -900,12 +900,12 @@ fn worker_without_host_uses_localhost() {
         (python, rust)
     });
     assert_eq!(rust, python);
-    let Value::Array(rows) = python else {
+    let Value::Array(rows) = &python else {
         panic!("rows")
     };
     assert_eq!(
         rows,
-        vec![Value::object(vec![
+        &vec![Value::object(vec![
             ("worker", Value::string(NAMES[1])),
             ("reachable", Value::Bool(true)),
             ("model_ready", Value::Bool(true)),

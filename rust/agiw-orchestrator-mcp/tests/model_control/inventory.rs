@@ -121,7 +121,7 @@ fn inventory_and_admission() {
                 Some(Value::Array(values)) => values.as_slice(),
                 _ => &[],
             };
-            let selected = rows.first().unwrap_or(&Value::Null);
+            let selected = rows.first().unwrap_or(const { &Value::Null });
             let result = Value::Array(vec![
                 outcome(control::target(&snap, &s(action), &s(id), 1000.0).cloned()),
                 outcome(control::source_live(&snap, "lmstudio-api").map(Value::Bool)),

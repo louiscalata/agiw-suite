@@ -66,16 +66,8 @@ fn hashes<'a>(root: &Path, names: impl Iterator<Item = &'a OsString>) -> Result<
 }
 
 // package-release.sh: PY, inputs.extend(str(path.relative_to(frozen)) for path in (frozen / 'rust').rglob('*') if path.is_file())
-pub(crate) fn input_hashes(
-    frozen: &Path,
-    inputs: &[OsString],
-    rust: bool,
-) -> Result<Value, String> {
-    let extra = if rust {
-        rust_inputs(frozen)?
-    } else {
-        Vec::new()
-    };
+pub(crate) fn input_hashes(frozen: &Path, inputs: &[OsString]) -> Result<Value, String> {
+    let extra = rust_inputs(frozen)?;
     hashes(frozen, inputs.iter().chain(&extra))
 }
 

@@ -78,6 +78,9 @@ def run(case):
             return [config, again, [call.args[1] for call in warning.call_args_list]]
     if operation == "observe":
         return observe(data, args[0])
+    if operation == "project":
+        remote.project_snapshot(data)
+        return data
     if operation == "background":
         return background(data)
     if operation == "interval":

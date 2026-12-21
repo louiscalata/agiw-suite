@@ -354,6 +354,25 @@ fn observe(config: &Value, reply: &Value) -> Outcome<Value> {
 }
 
 #[test]
+// remote_machines.py: def project_snapshot(snapshot)
+fn projected_lane_identity() {
+    let mut oracle = Oracle::new(ORACLE);
+    let mut snapshot = json::loads_with_message(
+        r#"{"inference":{"nodes":[
+        {"role":"machine","observationSource":"registry","label":"Fixture","id":{"a":1,"b":[0]}},
+        {"role":"lane","health":"ok","modelId":"m","machine":{"b":[false],"a":1.0}}
+    ]}}"#,
+    )
+    .unwrap();
+    let request = vec![s("project"), snapshot.clone()];
+    compare(
+        &mut oracle,
+        request,
+        remote::project_snapshot(&mut snapshot).map(|()| snapshot),
+    );
+}
+
+#[test]
 // remote_machines.py: def collect(config, *, fetch=None, now=None)
 fn projections() {
     let mut oracle = Oracle::new(ORACLE);

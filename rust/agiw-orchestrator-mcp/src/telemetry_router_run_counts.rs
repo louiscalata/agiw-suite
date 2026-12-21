@@ -47,7 +47,7 @@ fn row_counts_ok(row: &Value, now: f64) -> Result<bool, ProjectionError> {
     if live.truthy() && evidence {
         return Ok(true);
     }
-    let recorded = row.get("recordedUnix").unwrap_or(&Null);
+    let recorded = row.get("recordedUnix").unwrap_or(const { &Null });
     if !finite(recorded) {
         return Ok(false);
     }
@@ -62,7 +62,7 @@ fn row_counts_ok(row: &Value, now: f64) -> Result<bool, ProjectionError> {
 
 // telemetry.py: def _router_projection(observation: dict[str, Any], now: float) -> dict[str, Any]
 fn run_id_collisions(observation: &Value) -> Result<Value, ProjectionError> {
-    let found = observation.get("collisions").unwrap_or(&Null);
+    let found = observation.get("collisions").unwrap_or(const { &Null });
     if !found.truthy() {
         return Ok(Array(Vec::new()));
     }
@@ -144,7 +144,7 @@ pub fn router_projection(
             } else {
                 &empty
             };
-            let until = note.get("untilUnix").unwrap_or(&Null);
+            let until = note.get("untilUnix").unwrap_or(const { &Null });
             queued.push(Value::object(vec![
                 ("runId", required(row, "runId")?.clone()),
                 ("phase", required(row, "state")?.clone()),

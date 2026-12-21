@@ -159,12 +159,14 @@ impl LinkSlot {
         store: Arc<SnapshotStore>,
         publisher: Option<Publisher>,
     ) {
-        let link = start_peer_link(feed, store, publisher.as_deref(), drop);
-        let mut guard = slot.lock().unwrap();
+        let link = start_peer_link(feed, store, publisher.as_deref(), stderr_diagnostic);
+        let mut guard = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.closed {
             drop(guard);
-            if let Some(link) = link {
-                drop(stop_peer_link(link));
+            if let Some(row) = link.and_then(stop_peer_link) {
+                stderr_diagnostic(row);
             }
         } else {
             guard.link = link;
@@ -173,12 +175,14 @@ impl LinkSlot {
 
     // server.py: def main()
     fn close(slot: &Mutex<Self>) {
-        let mut guard = slot.lock().unwrap();
+        let mut guard = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.closed = true;
         let link = guard.link.take();
         drop(guard);
-        if let Some(link) = link {
-            drop(stop_peer_link(link));
+        if let Some(row) = link.and_then(stop_peer_link) {
+            stderr_diagnostic(row);
         }
     }
 }
@@ -351,7 +355,11 @@ pub(crate) fn launch(
         store::wall_time,
         &null,
     );
-    let guard = memory_guard(|| services.guard(level), drop).is_some();
+    let guard = memory_guard(
+        || services.guard(level),
+        |row| write_diagnostic(program.stderr, row),
+    )
+    .is_some();
     let auto =
         (parent != 0 && parent == agiw_posix_sys::getppid() && mac_online_code_controls_enabled())
             .then(|| auto_unloader(home, &server, services.clone()));

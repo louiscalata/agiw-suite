@@ -193,7 +193,7 @@ fn check(block: &str, case: &str, args: &[&str], environment: &[(&str, &str)]) {
     }
     assert_eq!(got, expected, "{block} {case} {args:?} {environment:?}");
     if case == "arity" {
-        assert_eq!(code, i32::from(args.len() < 18));
+        assert_eq!(code, i32::from(args.len() < 19));
     }
     assert_eq!(tree(&rust), tree(&python), "{block} {case} {args:?}");
     if let Some(ino) = previous {
@@ -304,12 +304,13 @@ fn manifest_args<'a>(dirty: &'a str, version: &'a str, server: &'a str) -> Vec<&
         "Xcode\nBuild version \"test\"",
         "sdk",
         "swiftc",
+        "cargo \"test\"",
+        "rustc\nversion π",
+        "mcp-sha256",
         "dmg",
         "install",
         server,
         "./App & π.app//",
-        "cargo \"test\"",
-        "rustc\nversion π",
     ]
 }
 
@@ -344,6 +345,7 @@ fn release_manifest() {
         manifest("output-file", "1", "test", &["plain", name]);
     }
     check("release-manifest", "short", &["result", "source"], &[]);
+    check("release-manifest", "short", &["arg"; 16], &[]);
 }
 
 #[test]
