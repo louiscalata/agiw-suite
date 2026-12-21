@@ -10,6 +10,20 @@ pub const COMPARISON_IDS: [&str; 4] = [
     "settings_id",
 ];
 pub const PROTOCOL_FIELDS: [&str; 3] = ["protocol_id", "protocol", "kind"];
+const MAIN_FRAMES: usize = 2;
+pub(super) const INGEST_FRAMES: usize = MAIN_FRAMES + 1;
+pub(super) const RANK_FRAMES: usize = MAIN_FRAMES + 2;
+
+// eci_tuning.py: def validate_eci_provenance(value, inherited_protocol=None, dedicated_fast_checks=False)
+fn check_recursion(frames: usize) -> Result<()> {
+    if frames > 1000 {
+        return Err(Error::new(
+            "RecursionError",
+            "maximum recursion depth exceeded",
+        ));
+    }
+    Ok(())
+}
 
 // eci_tuning.py: def number(value, field, minimum=None, maximum=None)
 pub fn number(
@@ -149,7 +163,7 @@ pub fn reject_fast_marker(value: &Value) -> Result<()> {
 }
 
 // eci_tuning.py: def eci_protocol(row)
-fn protocol_alias(row: &Value) -> Result<Option<&json::PyStr>> {
+fn protocol_alias(row: &Value, frames: usize) -> Result<Option<&json::PyStr>> {
     if !matches!(row, Value::Object(_)) {
         return Err(Error::validation("ECI row must be an object"));
     }
@@ -160,6 +174,9 @@ fn protocol_alias(row: &Value) -> Result<Option<&json::PyStr>> {
         match value {
             Value::Null => {}
             Value::String(value) => {
+                if !value.is_empty() {
+                    check_recursion(frames + 2)?;
+                }
                 reject_marker_text(value)?;
                 if key != "kind" && !value.is_empty() {
                     conflict = protocol.is_some_and(|previous| previous != value);
@@ -177,7 +194,7 @@ fn protocol_alias(row: &Value) -> Result<Option<&json::PyStr>> {
 
 // eci_tuning.py: def eci_protocol(row)
 pub fn eci_protocol(row: &Value) -> Result<Value> {
-    Ok(protocol_alias(row)?.map_or(Value::Null, s))
+    Ok(protocol_alias(row, 0)?.map_or(Value::Null, s))
 }
 
 // eci_tuning.py: def validate_eci_provenance(value, inherited_protocol=None, dedicated_fast_checks=False)
@@ -186,9 +203,25 @@ pub fn validate_eci_provenance(
     inherited_protocol: Option<&str>,
     dedicated_fast_checks: bool,
 ) -> Result<()> {
+    validate_provenance_at(value, inherited_protocol, dedicated_fast_checks, 1)
+}
+
+// eci_tuning.py: def validate_eci_provenance(value, inherited_protocol=None, dedicated_fast_checks=False)
+pub(super) fn validate_provenance_at(
+    value: &Value,
+    inherited_protocol: Option<&str>,
+    dedicated_fast_checks: bool,
+    caller_frames: usize,
+) -> Result<()> {
     let inherited = inherited_protocol.map(json::PyStr::from);
-    let mut stack = vec![(None, value, inherited.as_ref(), dedicated_fast_checks)];
-    while let Some((key, value, inherited, dedicated)) = stack.pop() {
+    let mut stack = vec![(
+        None,
+        value,
+        inherited.as_ref(),
+        dedicated_fast_checks,
+        caller_frames + 1,
+    )];
+    while let Some((key, value, inherited, dedicated, frames)) = stack.pop() {
         if let Some(key) = key {
             reject_marker_text(key)?;
             if dedicated && key == "fast_checks" {
@@ -198,9 +231,15 @@ pub fn validate_eci_provenance(
                 continue;
             }
         }
+        let helper_frames = match value {
+            Value::Array(_) => 0,
+            Value::String(_) | Value::Object(_) => 2,
+            _ => 1,
+        };
+        check_recursion(frames + helper_frames)?;
         match value {
             Value::Object(entries) => {
-                let protocol = protocol_alias(value)?;
+                let protocol = protocol_alias(value, frames + 1)?;
                 if inherited.is_some() && protocol.is_some() && inherited != protocol {
                     return Err(Error::validation(
                         "conflicting parent/child protocol fields",
@@ -212,12 +251,18 @@ pub fn validate_eci_provenance(
                     && value.contains_key("runs")
                     && value.contains_key("items");
                 for (name, child) in entries.iter().rev() {
-                    stack.push((Some(name), child, protocol.or(inherited), collection));
+                    stack.push((
+                        Some(name),
+                        child,
+                        protocol.or(inherited),
+                        collection,
+                        frames + 1,
+                    ));
                 }
             }
             Value::Array(values) => {
                 for child in values.iter().rev() {
-                    stack.push((None, child, inherited, false));
+                    stack.push((None, child, inherited, false, frames + 1));
                 }
             }
             _ => reject_fast_marker(value)?,
@@ -454,7 +499,7 @@ fn components(row: &Value, run: &Value) -> Result<Value> {
 
 // eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
 pub fn normalize_run(row: &Value, hint: Option<&str>, run_id: Option<&str>) -> Result<Value> {
-    normalize_run_with_id(row, hint, run_id.map(json::PyStr::from))
+    normalize_run_with_id(row, hint, run_id.map(json::PyStr::from), INGEST_FRAMES)
 }
 
 // eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
@@ -462,11 +507,12 @@ pub(super) fn normalize_run_with_id(
     row: &Value,
     hint: Option<&str>,
     run_id: Option<json::PyStr>,
+    caller_frames: usize,
 ) -> Result<Value> {
     if !matches!(row, Value::Object(_)) {
         return Err(Error::validation("run must be an object"));
     }
-    validate_eci_provenance(row, None, false)?;
+    validate_provenance_at(row, None, false, caller_frames + 1)?;
     let protocol_id = eci_protocol(row)?;
     let id = row
         .get("run_id")
@@ -588,7 +634,7 @@ pub(super) fn normalize_run_with_id(
 }
 
 // eci_tuning.py: def normalize_item(row)
-fn item_run(row: &Value) -> Result<Value> {
+fn item_run(row: &Value, frames: usize) -> Result<Value> {
     let mut record = if matches!(row, Value::Object(_)) {
         row.clone()
     } else {
@@ -619,12 +665,17 @@ fn item_run(row: &Value) -> Result<Value> {
         record
     };
     record.set("status", s("NOT_COMPUTED"));
-    normalize_run(&record, None, None)
+    normalize_run_with_id(&record, None, None, frames)
 }
 
 // eci_tuning.py: def normalize_item(row)
 pub fn normalize_item(row: &Value) -> Result<Value> {
-    let run = item_run(row)?;
+    normalize_item_at(row, INGEST_FRAMES)
+}
+
+// eci_tuning.py: def normalize_item(row)
+pub(super) fn normalize_item_at(row: &Value, caller_frames: usize) -> Result<Value> {
+    let run = item_run(row, caller_frames + 1)?;
     let mut item = Value::object(
         ["run_id", "model", "comparability_class", "protocol_id"]
             .into_iter()

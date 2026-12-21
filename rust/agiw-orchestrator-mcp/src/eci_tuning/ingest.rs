@@ -96,7 +96,7 @@ impl Dataset<'_> {
 
     // eci_tuning.py: def add_run(row, run_id=None)
     fn add_run(&mut self, row: &Value, run_id: Option<json::PyStr>) -> Result<()> {
-        let run = normalize_run_with_id(row, self.hint, run_id)?;
+        let run = normalize_run_with_id(row, self.hint, run_id, INGEST_FRAMES + 1)?;
         let key = string(at(&run, "run_id"));
         if let Some(&i) = self.index.get(key) {
             if !equal(&self.runs[i], &run) {
@@ -129,7 +129,7 @@ impl Dataset<'_> {
                 "expected normalized dataset version 1 with collections",
             ));
         }
-        validate_eci_provenance(data, None, true)?;
+        validate_provenance_at(data, None, true, INGEST_FRAMES)?;
         if path.file_name().is_some_and(|n| n == "run_manifest.json") {
             return validate_manifest(data);
         }
@@ -146,7 +146,7 @@ impl Dataset<'_> {
                 self.add_run(row, None)?;
             }
             for row in iter(items)?.iter() {
-                self.items.push(normalize_item(row)?);
+                self.items.push(normalize_item_at(row, INGEST_FRAMES + 1)?);
             }
             if let Some(checks) = data.get("fast_checks") {
                 for row in array(checks) {

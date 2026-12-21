@@ -12,6 +12,7 @@ pub mod oracle_io;
 mod policy;
 #[path = "eci_tuning/ranking.rs"]
 mod ranking;
+mod tool_checkout;
 
 use agiw_orchestrator_mcp::eci_fast_check::values::{array, at, num, pairs, s, text, without};
 use agiw_orchestrator_mcp::eci_tuning as e;
@@ -25,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+const INPUTS: [&str; 2] = ["eci_tuning_catalog.json", "eci_tuning_routes.json"];
 
 // eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
 fn cases() -> usize {
@@ -87,6 +89,7 @@ impl Interpreter {
 
 struct Oracle {
     home: PathBuf,
+    program: Option<tool_checkout::Program>,
     interpreters: Vec<Interpreter>,
     counts: BTreeMap<&'static str, usize>,
 }
@@ -104,10 +107,11 @@ impl Oracle {
     fn new() -> Self {
         let mut oracle = Self {
             home: mkdtemp("eci-tuning-").expect("mkdtemp"),
+            program: None,
             interpreters: Vec::new(),
             counts: BTreeMap::new(),
         };
-        for name in ["eci_tuning_catalog.json", "eci_tuning_routes.json"] {
+        for name in INPUTS {
             oracle.copy(name);
         }
         for seed in SEEDS {
