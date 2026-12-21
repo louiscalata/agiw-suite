@@ -190,7 +190,7 @@ fn compare_main(cases: impl FnOnce(&str) -> Vec<(&'static str, &'static str, V)>
             doc,
             V::string("80"),
         ]);
-        let V::Array(mut expected) = oracle.ask(&request) else {
+        let V::Array(expected) = &mut oracle.ask(&request) else {
             panic!("expected reply")
         };
         let exception = matches!(&expected[0], V::Array(e) if e[0] != V::string("AttributeError"))
@@ -201,7 +201,10 @@ fn compare_main(cases: impl FnOnce(&str) -> Vec<(&'static str, &'static str, V)>
         fs::remove_file(path).unwrap();
         assert_eq!(
             actual,
-            json::dumps(&V::Array(expected), json::DUMPS_COMPACT_SORTED),
+            json::dumps(
+                &V::Array(std::mem::take(expected)),
+                json::DUMPS_COMPACT_SORTED
+            ),
             "{request:?}"
         );
     }
@@ -239,7 +242,7 @@ impl Drop for MainTrace<'_> {
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
 fn run_main_fixture(case: V) {
-    let V::Array(fields) = case else {
+    let V::Array(fields) = &case else {
         panic!("expected case")
     };
     let [_, V::Array(args), V::String(kind), V::String(scenario), doc, V::String(width)] =

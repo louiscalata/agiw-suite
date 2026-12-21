@@ -280,7 +280,7 @@ pub fn level_record(state: &Value, now: f64, pid: i128) -> Option<Value> {
     {
         return None;
     }
-    let fields = level_fields(state);
+    let mut fields = level_fields(state);
     if !has_level(&fields) {
         return None;
     }
@@ -293,8 +293,8 @@ pub fn level_record(state: &Value, now: f64, pid: i128) -> Option<Value> {
         ),
         ("pid", Value::integer(pid)),
     ]);
-    if let Value::Object(entries) = fields {
-        for (key, value) in entries {
+    if let Value::Object(entries) = &mut fields {
+        for (key, value) in entries.drain(..) {
             record.set(&key, value);
         }
     }

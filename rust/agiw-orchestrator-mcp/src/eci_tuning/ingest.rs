@@ -382,7 +382,7 @@ fn check_item(item: &Value, run: &Value) -> Result<()> {
 
 // eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
 pub(super) fn utc_now() -> Value {
-    let Value::String(iso) = fast::utc_now() else {
+    let Value::String(iso) = &fast::utc_now() else {
         unreachable!()
     };
     Value::string(iso.as_str().expect("timestamp").replace("+00:00", "Z"))

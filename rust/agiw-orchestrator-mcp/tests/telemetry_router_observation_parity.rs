@@ -325,13 +325,13 @@ fn align_object(python: &mut Value, rust: &mut Value) {
 // telemetry.py: def observe_router(now: float) -> dict[str, Any]
 fn align_field(python: &mut Value, rust: &mut Value, key: &str) {
     match (python.get(key).cloned(), rust.get(key).cloned()) {
-        (Some(Value::Array(mut left)), Some(Value::Array(mut right))) => {
+        (Some(Value::Array(ref mut left)), Some(Value::Array(ref mut right))) => {
             let count = left.len().min(right.len());
             for index in 0..count {
                 align_object(&mut left[index], &mut right[index]);
             }
-            python.set(key, Value::Array(left));
-            rust.set(key, Value::Array(right));
+            python.set(key, Value::Array(std::mem::take(left)));
+            rust.set(key, Value::Array(std::mem::take(right)));
         }
         (Some(mut left), Some(mut right)) => {
             align_object(&mut left, &mut right);
@@ -384,7 +384,7 @@ fn note_flags(obs: &Value, flags: &mut Flags) {
             if row.get("read") == Some(&Value::Bool(false)) {
                 flags.read_false = true;
             }
-            let state = text_of(row.get("state").unwrap_or(&Value::Null));
+            let state = text_of(row.get("state").unwrap_or(const { &Value::Null }));
             if !state.is_empty() {
                 flags.states.insert(state.to_string());
             }

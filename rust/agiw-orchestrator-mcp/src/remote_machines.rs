@@ -191,7 +191,7 @@ impl Location<'_> {
             ],
             "speculative",
         )?;
-        let enabled = spec.get("enabled").unwrap_or(&Bool(false));
+        let enabled = spec.get("enabled").unwrap_or(const { &Bool(false) });
         if !matches!(enabled, Bool(_)) {
             return Err(scope.invalid("enabled", enabled, "must be a boolean"));
         }
@@ -328,7 +328,7 @@ pub fn validate_config(document: &Value) -> Outcome<&Value> {
                     "port must be unique across the registry",
                 ));
             }
-            let timeout = lane.get("timeoutSeconds").unwrap_or(&Float(1.5));
+            let timeout = lane.get("timeoutSeconds").unwrap_or(const { &Float(1.5) });
             if !number(Some(timeout)).is_some_and(|n| n > 0.0 && n <= 6.0) {
                 return Err(scope.invalid(
                     "timeoutSeconds",
@@ -619,8 +619,8 @@ pub fn probe(target: &Value, fetch: &TimedFetch<'_>) -> Reading {
     let timeout = number(target.get("timeoutSeconds")).expect("validated timeout");
     match fetch(&url, timeout) {
         Ok((status, body, elapsed)) if status == num(200) => {
-            let mut reading = match body {
-                Text(body) => identity(&body).ok(),
+            let mut reading = match &body {
+                Text(body) => identity(body).ok(),
                 _ => None,
             }
             .map_or_else(
@@ -753,7 +753,7 @@ pub fn nodes(
             .iter()
             .map(|child| get(child, "observedAt"))
             .min_by_key(|v| crate::fleet_state::text(v))
-            .unwrap_or(&Null);
+            .unwrap_or(const { &Null });
         let mut root = machine_node(&id, get(machine, "label"), children, stamp, &Null, &Null)?;
         if children.iter().any(|c| get(c, "health") != &s("ok")) {
             root.set("health", s("not_measured"));

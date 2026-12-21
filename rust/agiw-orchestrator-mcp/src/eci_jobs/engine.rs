@@ -536,11 +536,11 @@ impl Engine {
 
     // eci_jobs.py: def _lane(self, request)
     fn lane(&self, request: &Value) -> Option<Value> {
-        let Array(lanes) = catch_exception((self.options.targets.as_ref()?)())? else {
+        let Array(lanes) = &mut catch_exception((self.options.targets.as_ref()?)())? else {
             return None;
         };
         let mut matches = lanes
-            .into_iter()
+            .drain(..)
             .filter(|lane| get(lane, "id") == at(request, "target"));
         let first = matches.next()?;
         matches.next().is_none().then_some(first)

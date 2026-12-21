@@ -33,7 +33,7 @@ fn compare(oracle: &mut Command, argv: &[&str], cwd: Option<&Path>, env: &[(&str
     ]);
     let input = json::dumps(&request, json::DUMPS_COMPACT);
     let response = oracle_batch::run(oracle, &format!("{input}\n"));
-    let Parsed::Value(Value::Array(reply)) = json::loads(&response, json::LOADS) else {
+    let Parsed::Value(Value::Array(reply)) = &json::loads(&response, json::LOADS) else {
         panic!("invalid oracle reply: {response}");
     };
     let expected = match reply.as_slice() {

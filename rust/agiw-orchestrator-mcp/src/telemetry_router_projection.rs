@@ -394,10 +394,10 @@ pub fn pipeline_marker(
             message: "cannot convert float infinity to integer".into(),
         });
     }
-    let Object(facts) = pending_marker_facts(marker, now) else {
+    let Object(facts) = &mut pending_marker_facts(marker, now) else {
         unreachable!()
     };
-    for (key, value) in facts {
+    for (key, value) in facts.drain(..) {
         pipeline.set(&key, value);
     }
     if let Some(id) = marker_attribution(marker, live_ids, now) {

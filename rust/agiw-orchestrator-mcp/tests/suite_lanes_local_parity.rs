@@ -442,3 +442,76 @@ fn rejected_inputs() {
     .unwrap_err();
     assert_eq!(failed(error), oracle.ask(&Array(vec![s("malformed")])));
 }
+
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+fn deep_reply(url: &str, wire: &[u8]) -> local::Reply {
+    let mut trace = Vec::new();
+    local::get_with(url, local::TIMEOUT, |_, _| {
+        Ok(Fixture {
+            trace: &mut trace,
+            wire: Cursor::new(wire.to_vec()),
+            failure: None,
+        })
+    })
+}
+
+// suite_lanes_local.py: def collect_local_lanes(now, config)
+fn check_depth(target: &'static str, depths: &[usize]) {
+    let mut oracle = Oracle::new(SCRIPT);
+    for (start, end) in [("[", "]"), (r#"{"a":"#, "}")] {
+        for &depth in depths {
+            let case = Array(vec![s("depth"), s(target), s(start), s(end), num(depth)]);
+            let expected = oracle.ask(&case);
+            let wire = format!(
+                "HTTP/1.0 200 OK\r\n\r\n{}0{}",
+                start.repeat(depth),
+                end.repeat(depth)
+            );
+            let result = std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(2 * 1024 * 1024)
+                    .spawn_scoped(scope, move || {
+                        if target == "get" {
+                            return deep_reply("http://127.0.0.1:0/", wire.as_bytes()).map(
+                                |(value, code)| {
+                                    Array(vec![
+                                        s(json::dumps(&value, json::DUMPS_COMPACT)),
+                                        num(code.into()),
+                                    ])
+                                },
+                            );
+                        }
+                        local::collect_local_lanes_with(
+                            "now",
+                            &Null,
+                            Arc::new(move |url| {
+                                let url = url.as_str().unwrap();
+                                if url.ends_with(target) {
+                                    deep_reply(url, wire.as_bytes())
+                                } else {
+                                    Ok((Null, 501))
+                                }
+                            }),
+                        )
+                        .map(Array)
+                    })
+                    .unwrap()
+                    .join()
+                    .unwrap()
+            });
+            let actual = match result {
+                Ok(value) => Array(vec![s("ok"), value]),
+                Err(e) => Array(vec![s(e.code), Value::string(e.message)]),
+            };
+            assert_eq!(actual, array(&expected)[0], "{case:?}");
+        }
+    }
+}
+
+#[test]
+// suite_lanes_local.py: def collect_local_lanes(now, config)
+fn collect_local_lanes_depth() {
+    for target in ["/stats", "18888/metrics", "/api/ps"] {
+        check_depth(target, &[3000, 9000, json::DEPTH_LIMIT]);
+    }
+}

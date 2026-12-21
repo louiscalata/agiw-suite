@@ -143,9 +143,10 @@ fn wire_and_discovery() {
         }
     }
     let node = "00000000-0000-4000-8000-000000000001";
-    let Value::String(name) = parse(&format!(r#""{}\ud800x""#, "a".repeat(63))) else {
+    let Value::String(name) = &mut parse(&format!(r#""{}\ud800x""#, "a".repeat(63))) else {
         unreachable!()
     };
+    let name = std::mem::take(name);
     let hello = peer::make_hello(node, "mac", &name, 46000, 0.).expect("hello");
     let encoded = std::str::from_utf8(&hello).unwrap();
     add(

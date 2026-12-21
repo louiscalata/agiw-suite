@@ -147,7 +147,9 @@ pub fn validate_speculative_fields<'a>(
     machine_id: &Value,
     lane_id: &Value,
 ) -> Outcome<(bool, &'a Value, &'a Value, &'a Value)> {
-    let enabled = mapping(spec)?.get("enabled").unwrap_or(&Bool(false));
+    let enabled = mapping(spec)?
+        .get("enabled")
+        .unwrap_or(const { &Bool(false) });
     let Bool(enabled) = enabled else {
         return Err(invalid_spec(
             machine_id,
@@ -318,9 +320,9 @@ fn as_dict(spec: &Value) -> Outcome<Value> {
     Ok(Object(
         entries
             .into_iter()
-            .map(|(key, value)| {
+            .map(|(mut key, value)| {
                 let name = match key {
-                    Value::String(text) => text,
+                    Value::String(ref mut text) => std::mem::take(text),
                     _ => json::dumps(&key, json::DUMPS_COMPACT).into(),
                 };
                 (name, value)

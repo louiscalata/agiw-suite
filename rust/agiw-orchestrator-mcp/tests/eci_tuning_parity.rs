@@ -348,15 +348,16 @@ fn golden_fixtures() {
         ),
     )
     .unwrap();
-    let Value::Array(mut records) = e::load(&items).unwrap() else {
+    let mut loaded = e::load(&items).unwrap();
+    let Value::Array(records) = &mut loaded else {
         unreachable!()
     };
-    for row in &mut records {
+    for row in records {
         row.set("run_id", s("analysis-run"));
         row.set("correct", num(usize::from(at(row, "correct").truthy())));
     }
     let analysis = oracle.home.join("analysis.json");
-    save(&analysis, &Value::Array(records));
+    save(&analysis, &loaded);
     golden(&mut oracle, &[runs, analysis]);
     let fast = oracle.fixture("fast");
     let mut doc = Value::object(vec![

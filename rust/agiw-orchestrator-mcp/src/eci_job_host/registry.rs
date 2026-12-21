@@ -200,7 +200,7 @@ impl Location {
         {
             return Err(self.spec_error(k, v, "field is not allowed"));
         }
-        let enabled = spec.get("enabled").unwrap_or(&Value::Bool(false));
+        let enabled = spec.get("enabled").unwrap_or(const { &Value::Bool(false) });
         if !matches!(enabled, Value::Bool(_)) {
             return Err(self.spec_error("enabled", enabled, "must be a boolean"));
         }
@@ -270,7 +270,9 @@ impl Location {
                 "port must be unique across the registry",
             ));
         }
-        let timeout = lane.get("timeoutSeconds").unwrap_or(&Value::Float(1.5));
+        let timeout = lane
+            .get("timeoutSeconds")
+            .unwrap_or(const { &Value::Float(1.5) });
         if !matches!(timeout, Value::Integer(_) | Value::Float(_))
             || !matches!(number(timeout), Ok(seconds) if seconds > 0.0 && seconds <= 6.0)
         {

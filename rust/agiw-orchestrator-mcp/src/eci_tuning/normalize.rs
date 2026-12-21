@@ -510,7 +510,7 @@ pub(super) fn normalize_run_with_id(
             )?,
         ),
     ]);
-    let partial = row.get("partial").unwrap_or(&Value::Bool(false));
+    let partial = row.get("partial").unwrap_or(const { &Value::Bool(false) });
     if !matches!(partial, Value::Bool(_)) {
         return Err(Error::validation("partial must be boolean"));
     }
@@ -538,7 +538,7 @@ pub(super) fn normalize_run_with_id(
         run.set(
             key,
             match value {
-                Value::String(v) if key == "machine" => Value::String(v.to_lowercase()),
+                Value::String(ref v) if key == "machine" => Value::String(v.to_lowercase()),
                 _ => value,
             },
         );

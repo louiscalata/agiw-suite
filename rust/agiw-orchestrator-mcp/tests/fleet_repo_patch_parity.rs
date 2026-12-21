@@ -14,10 +14,10 @@ const ORACLE: &str = include_str!("fleet_repo_patch.pyfragment");
 
 // CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
 fn surrogate() -> PyStr {
-    let V::String(s) = json::loads_with_message(r#""\udc80""#).unwrap() else {
+    let V::String(s) = &mut json::loads_with_message(r#""\udc80""#).unwrap() else {
         panic!("surrogate fixture")
     };
-    s
+    std::mem::take(s)
 }
 
 // fleet_repo_patch.py: def validate_spec(payload, allow_local_source=False)
@@ -83,7 +83,7 @@ fn compare(cases: &[V], actual: Vec<Vec<V>>) {
         .zip(actual)
         .enumerate()
     {
-        let V::Array(expected) = expected else {
+        let V::Array(expected) = &expected else {
             panic!("oracle tuple")
         };
         assert_eq!(expected.len(), observed.len());
@@ -1370,10 +1370,11 @@ fn literal_and_surrogate_replacements() {
             2 => 0xdc80,
             _ => 0xd800 + (l18::next(&mut seed) as u32 % 0x800),
         };
-        let V::String(lone) = json::loads_with_message(&format!(r#""\u{code:04x}""#)).unwrap()
+        let V::String(lone) = &mut json::loads_with_message(&format!(r#""\u{code:04x}""#)).unwrap()
         else {
             panic!("surrogate fixture")
         };
+        let lone = std::mem::take(lone);
         let raw = format!(
             "\u{d7ff}{}",
             char::from_u32(0x10f800 + code - 0xd800).unwrap()
@@ -1444,7 +1445,9 @@ fn mixed_surrogate_replacements() {
         let row = json::loads_with_message(&input).unwrap();
         let wire = json::dumps(&row, json::DUMPS_COMPACT);
         assert_eq!(json::loads_with_message(&wire).unwrap(), row);
-        let V::Array(values) = row else { panic!("row") };
+        let V::Array(values) = &row else {
+            panic!("row")
+        };
         let [V::String(content), V::String(emoji), V::String(raw)] = values.as_slice() else {
             panic!("replacement tuple")
         };

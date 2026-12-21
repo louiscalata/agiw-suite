@@ -387,11 +387,11 @@ fn get_cases() -> Vec<Value> {
     cases.push(get("on", "/usage-format.mjs.map"));
     cases.push(get("observed", "/api/inference"));
     cases.push(get("observed", "/api/snapshot"));
-    let Array(mut denied) = get("on", "/api/snapshot") else {
+    let Array(denied) = &mut get("on", "/api/snapshot") else {
         unreachable!()
     };
     denied[3] = Array(Vec::new());
-    cases.push(Array(denied));
+    cases.push(Array(std::mem::take(denied)));
     cases
 }
 
@@ -463,11 +463,11 @@ fn post_cases() -> Vec<Value> {
     ] {
         let mut headers = standard_headers(2);
         headers[index].1 = value.into();
-        let Array(mut case) = post("on", CONTROL, b"{}") else {
+        let Array(case) = &mut post("on", CONTROL, b"{}") else {
             unreachable!()
         };
         case[3] = pairs(headers);
-        cases.push(Array(case));
+        cases.push(Array(std::mem::take(case)));
     }
     for index in 0..5 {
         for duplicate in [false, true] {
@@ -477,20 +477,20 @@ fn post_cases() -> Vec<Value> {
             } else {
                 headers.remove(index);
             }
-            let Array(mut case) = post("on", CONTROL, b"{}") else {
+            let Array(case) = &mut post("on", CONTROL, b"{}") else {
                 unreachable!()
             };
             case[3] = pairs(headers);
-            cases.push(Array(case));
+            cases.push(Array(std::mem::take(case)));
         }
     }
     let mut headers = standard_headers(2);
     headers.push(("Transfer-Encoding".into(), "".into()));
-    let Array(mut case) = post("on", CONTROL, b"{}") else {
+    let Array(case) = &mut post("on", CONTROL, b"{}") else {
         unreachable!()
     };
     case[3] = pairs(headers);
-    cases.push(Array(case));
+    cases.push(Array(std::mem::take(case)));
     cases
 }
 
@@ -546,14 +546,14 @@ fn fuzz(rng: &mut XorShift64Star, cases: &mut Vec<Value>) {
         repair,
         Value::object(vec![(field, value)]),
     ]));
-    let Array(mut frame) = get("on", "/api/stream") else {
+    let Array(frame) = &mut get("on", "/api/stream") else {
         unreachable!()
     };
     frame[5] = Value::object(vec![
         ("text", s(soup(rng, 20))),
         ("sequence", num(rng.below(100))),
     ]);
-    cases.push(Array(frame));
+    cases.push(Array(std::mem::take(frame)));
     let query = soup(rng, 6);
     cases.push(get("on", &format!("/api/eci-jobs/jobs/id?{query}")));
     let route = rng.choice(&[CONTROL, NISI, JEV, AUTO, HEADLESS, REPAIRS[0]]);
@@ -803,13 +803,13 @@ fn nonfinite_snapshot() -> Arc<SnapshotStore> {
 
 // server.py: def do_POST(self)
 fn post_with_length(length: &str) -> Value {
-    let Array(mut case) = post("on", CONTROL, b"") else {
+    let Array(case) = &mut post("on", CONTROL, b"") else {
         unreachable!()
     };
     let mut headers = standard_headers(0);
     headers[4].1 = length.to_owned();
     case[3] = pairs(headers);
-    Array(case)
+    Array(std::mem::take(case))
 }
 
 #[test]
@@ -1106,11 +1106,11 @@ fn folded_request_headers_match_python() {
         for prefix in ["\r\n ", "\r\n\t "] {
             let mut folded = headers.clone();
             folded[i].1 = format!("{prefix}{}", folded[i].1);
-            let Array(mut case) = base.clone() else {
+            let Array(case) = &mut base.clone() else {
                 unreachable!()
             };
             case[3] = pairs(folded);
-            cases.push(Array(case));
+            cases.push(Array(std::mem::take(case)));
         }
     }
     let inputs: Vec<_> = cases

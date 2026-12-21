@@ -300,9 +300,9 @@ fn progress_dict(progress: &Value) -> Value {
         }
     }
     let mut result = Vec::with_capacity(entries.len());
-    for (key, value) in entries {
+    for (mut key, value) in entries {
         let name = match key {
-            Value::String(name) => name,
+            Value::String(ref mut name) => std::mem::take(name),
             _ => json::dumps(&key, json::DUMPS_COMPACT).into(),
         };
         result.push((name, value));

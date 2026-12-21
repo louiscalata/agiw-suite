@@ -148,10 +148,10 @@ fn pid_of(value: &Value) -> Outcome<Option<i32>> {
 
 // telemetry.py: def _classify_windows_jobs(jobs, now)
 fn with_evidence(mut row: Value, job: &Value) -> Outcome<Value> {
-    let Object(pairs) = windows_job_evidence(job)? else {
+    let Object(pairs) = &mut windows_job_evidence(job)? else {
         return Ok(row);
     };
-    for (key, value) in pairs {
+    for (key, value) in pairs.drain(..) {
         row.set(key, value);
     }
     Ok(row)

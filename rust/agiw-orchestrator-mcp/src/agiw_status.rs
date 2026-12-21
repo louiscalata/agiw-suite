@@ -492,10 +492,10 @@ pub fn summarize(data: &Value, now: f64) -> Outcome<Value> {
         windows |= platform == "windows";
         let mut rows = Array(vec![project_row(row, &clock, age)?]);
         expire_machines(&mut rows, &clock).expect("validated machine");
-        let Array(mut rows) = rows else {
+        let Array(rows) = &mut rows else {
             unreachable!()
         };
-        result.append(&mut rows);
+        result.append(rows);
     }
     if !windows || !seen.contains(&("mac", "mac")) {
         return Err(SCHEMA);

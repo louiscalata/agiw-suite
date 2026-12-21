@@ -314,7 +314,7 @@ fn first<'a>(obj: &'a Value, fields: &[&str]) -> &'a Value {
         .iter()
         .map(|name| get(obj, name))
         .find(|v| v.truthy())
-        .unwrap_or(&Null)
+        .unwrap_or(const { &Null })
 }
 
 // suite_lanes_frontier.py: def _event_type(obj)

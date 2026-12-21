@@ -85,7 +85,7 @@ fn oracle_journal(oracle: &mut Oracle, path: &str, now: f64) -> String {
         ("now", Float(now)),
         ("dead", Array(vec![])),
     ]);
-    let Array(items) = oracle.ask(&case) else {
+    let Array(items) = &oracle.ask(&case) else {
         panic!("jobs answer");
     };
     items[0]

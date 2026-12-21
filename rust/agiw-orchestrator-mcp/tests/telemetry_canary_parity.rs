@@ -434,8 +434,8 @@ fn py_digest(oracle: &mut Oracle, value: &Value) -> String {
         ("op", Value::string("digest")),
         ("value", value.clone()),
     ]);
-    match oracle.ask(&case) {
-        Value::String(text) => text.into_string().unwrap(),
+    match &oracle.ask(&case) {
+        Value::String(text) => text.as_str().unwrap().to_owned(),
         other => panic!("digest answer is not a string: {other:?}"),
     }
 }

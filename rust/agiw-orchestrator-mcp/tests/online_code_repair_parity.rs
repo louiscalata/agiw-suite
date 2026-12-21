@@ -72,7 +72,7 @@ fn parse(value: &str) -> Value {
 
 // online_code_repair.py: def _decode(raw)
 fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
-    value.get(key).unwrap_or(&Value::Null)
+    value.get(key).unwrap_or(const { &Value::Null })
 }
 
 // online_code_repair.py: def _decode(raw)

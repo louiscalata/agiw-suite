@@ -829,10 +829,10 @@ fn model_aliases_match_python() {
         r#"[{"loaded":true,"state":"idle","source":"lms-ps","loadedInstanceIds":[[]]}]"#,
         r#"[{"loaded":true,"state":"idle","source":"lms-ps","instanceId":{"x":1}}]"#,
     ] {
-        let Array(rows) = parse(raw) else {
+        let Array(rows) = &mut parse(raw) else {
             panic!("array")
         };
-        add(rows);
+        add(std::mem::take(rows));
     }
     for coverage in [r#"["a","b"]"#, r#"["a"]"#, r#"["a","a"]"#, "null", "[]"] {
         let mut api = parse(r#"{"id":"m","loaded":true,"source":"lmstudio-api"}"#);

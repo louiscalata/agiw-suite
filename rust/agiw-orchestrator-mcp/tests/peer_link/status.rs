@@ -363,9 +363,10 @@ fn status_providers() {
             parse_iso(stamp).map(Float),
         );
     }
-    let Value::String(stamp) = parse(r#""2024-01-01\ud80025:00:00Z""#) else {
+    let Value::String(stamp) = &mut parse(r#""2024-01-01\ud80025:00:00Z""#) else {
         unreachable!()
     };
+    let stamp = std::mem::take(stamp);
     cases.add(
         "_parse_iso",
         vec![Value::string(&stamp)],

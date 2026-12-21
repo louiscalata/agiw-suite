@@ -134,7 +134,7 @@ fn surrogate_binding_conflicts() {
         };
         let row = Value::object(vec![("bindings", Value::object(vec![(key, value)]))]);
         let raw = escaped(&Array(vec![row, Value::string(run), hash]), left, right);
-        let json::Parsed::Value(Array(args)) = json::loads(&raw, json::LOADS) else {
+        let json::Parsed::Value(Array(args)) = &json::loads(&raw, json::LOADS) else {
             unreachable!()
         };
         let conflict = activity::binding_conflict(&args[0], args[1].as_pystr().unwrap(), &args[2]);
@@ -176,10 +176,10 @@ fn surrogate_role_and_owner_identity() {
                 args
             };
             let raw = escaped(&Array(args), left, right);
-            let json::Parsed::Value(Array(args)) = json::loads(&raw, json::LOADS) else {
+            let json::Parsed::Value(Array(args)) = &json::loads(&raw, json::LOADS) else {
                 unreachable!()
             };
-            oracle.check_raw(name, &raw, projection(name, &args));
+            oracle.check_raw(name, &raw, projection(name, args));
         });
     }
 }
@@ -351,7 +351,7 @@ fn surrogate_observation_identity() {
             left,
             right,
         );
-        let json::Parsed::Value(Array(args)) = json::loads(&raw, json::LOADS) else {
+        let json::Parsed::Value(Array(args)) = &json::loads(&raw, json::LOADS) else {
             unreachable!()
         };
         let live =
@@ -389,13 +389,13 @@ fn surrogate_history_source_identity() {
         ];
         rows.swap(2 + case, 5);
         let raw = escaped(&Array(vec![Array(rows), Value::integer(6)]), left, right);
-        let json::Parsed::Value(Array(mut args)) = json::loads(&raw, json::LOADS) else {
+        let json::Parsed::Value(Array(args)) = &mut json::loads(&raw, json::LOADS) else {
             unreachable!()
         };
-        let Array(rows) = args.remove(0) else {
+        let Array(rows) = &mut args.remove(0) else {
             unreachable!()
         };
-        let result = activity::bounded_history(rows, 6)
+        let result = activity::bounded_history(std::mem::take(rows), 6)
             .map(|(kept, dropped)| Array(vec![Array(kept), Array(dropped)]));
         oracle.compare(name, &raw, result, true);
     });

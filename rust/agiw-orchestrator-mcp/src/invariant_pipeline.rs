@@ -330,14 +330,14 @@ fn inventory_source(input: Input, models: &mut Value) -> Value {
         ("route", s(&route)),
         ("via", Null),
     ]);
-    let parsed = match &input {
+    let mut parsed = match &input {
         Ok(v @ Object(_)) => inventory::parse_api(v, NOW),
         Ok(_) => Err(TelemetryError("VALUEERROR")),
         Err(code) => Err(TelemetryError(code)),
     };
     let detail = match parsed {
-        Ok(Array(items)) => {
-            for item in items {
+        Ok(Array(ref mut items)) => {
+            for item in items.drain(..) {
                 let id = text(get(&item, "id")).expect("parsed model id").to_owned();
                 models.set(&id, item);
             }
@@ -505,7 +505,7 @@ pub fn collect_inputs(api: Input, cli: Input, peers: Vec<Value>) -> Value {
     let mut sources = Array(sources);
     inventory::flag_oversized_inventory(&mut sources, &models);
     inventory::inventory_complete(&mut sources, &models);
-    let Object(models) = models else {
+    let Object(models) = &mut models else {
         unreachable!()
     };
     let peers = Array(peers);
@@ -521,7 +521,7 @@ pub fn collect_inputs(api: Input, cli: Input, peers: Vec<Value>) -> Value {
         ("sampledAt", Float(NOW)),
         (
             "models",
-            Array(models.into_iter().take(256).map(|(_, row)| row).collect()),
+            Array(models.drain(..).take(256).map(|(_, row)| row).collect()),
         ),
         ("localInstanceObservations", instances),
         ("afm", afm),

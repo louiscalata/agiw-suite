@@ -339,8 +339,8 @@ impl Worker {
 
     // windows_worker.py: def ready(self)
     pub fn ready(&self) -> Value {
-        let models = match self.services.probe(&self.base_url) {
-            Some(Value::Array(v)) => v,
+        let models = match &mut self.services.probe(&self.base_url) {
+            Some(Value::Array(v)) => std::mem::take(v),
             _ => vec![],
         };
         let busy = self.busy.load(Ordering::Acquire);
@@ -505,7 +505,7 @@ impl Worker {
                 clean(Some(&format!("{}: {}", e.class, e.message))),
             ),
         };
-        let report = result.get("report").unwrap_or(&Value::Null);
+        let report = result.get("report").unwrap_or(const { &Value::Null });
         let stored = report.get("reportStored") == Some(&Value::Bool(true));
         let outcome = text(report.get("outcome"))
             .filter(|s| {

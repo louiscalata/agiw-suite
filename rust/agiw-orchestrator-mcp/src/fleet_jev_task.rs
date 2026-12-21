@@ -174,7 +174,7 @@ impl Invocation<'_> {
                 .unwrap_or_else(|(_, message)| panic!("UnicodeEncodeError: {message}"))
         };
         let argv: Vec<_> = self.argv.iter().map(encode).collect();
-        let Value::Object(items) = self.env else {
+        let Value::Object(items) = &self.env else {
             panic!("environment")
         };
         let env: Vec<_> = items

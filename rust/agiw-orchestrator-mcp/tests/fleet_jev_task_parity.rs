@@ -506,9 +506,10 @@ fn analyzer_bytes() {
         &mut run,
     );
     let answer = adapter.pre("sample").unwrap();
-    let V::String(lone) = json::loads_with_message(r#""\ud800""#).unwrap() else {
+    let V::String(lone) = &mut json::loads_with_message(r#""\ud800""#).unwrap() else {
         unreachable!()
     };
+    let lone = std::mem::take(lone);
     let failure = std::thread::scope(|scope| {
         scope
             .spawn(|| {

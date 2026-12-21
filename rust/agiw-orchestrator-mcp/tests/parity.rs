@@ -420,9 +420,10 @@ fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, PyStr)> {
         ("plan_brief", r#"{"title":"\ud800","goal":"g","steps":["s"],"acceptance":["a"],"risks":[],"lane_hint":"human"}"#.to_owned()),
         ("json_object", r#"{"\ud800":1,"\ud801":2}"#.to_owned()),
     ];
-    let Value::String(lone) = parse(r#""\ud800""#) else {
+    let Value::String(lone) = &mut parse(r#""\ud800""#) else {
         panic!("string fixture")
     };
+    let lone = std::mem::take(lone);
     let mut mixed = vec![
         ("strip", PyStr::from(" ") + &lone + " "),
         ("splitlines", PyStr::from("\r\n") + &lone + "\u{2028}"),

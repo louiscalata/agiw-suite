@@ -476,7 +476,7 @@ pub fn make_plan(
         let chance = source
             .get("chance")
             .or(baseline.as_ref())
-            .unwrap_or(&Value::Null);
+            .unwrap_or(const { &Value::Null });
         let positive = if chance != &Value::Null {
             let exact = decimal(chance, "0", Some("1"), false)?;
             if exact.numerator() == exact.denominator() {
@@ -525,7 +525,7 @@ pub fn make_plan(
         for row in rows {
             let label = match &key {
                 Value::String(k) => get(row, k),
-                _ => &Value::Null,
+                _ => const { &Value::Null },
             };
             string(label, true)?;
             let id = at(row, "id");

@@ -33,7 +33,7 @@ fn number(n: usize) -> V {
 
 // fleet_repo_patch.py: def validate_spec(payload, allow_local_source=False)
 fn field<'a>(value: &'a V, key: &str) -> &'a V {
-    value.get(key).unwrap_or(&V::Null)
+    value.get(key).unwrap_or(const { &V::Null })
 }
 
 // fleet_repo_patch.py: def _is_git_repo(path)
@@ -252,7 +252,9 @@ fn validate_spec(payload: &V, repo: PyStr) -> Result<V, &'static str> {
         .map_or(Some(600), integer)
         .filter(|n| (1..=900).contains(n))
         .ok_or("TIMEOUT_REFUSED")?;
-    let jev = payload.get("jev_analysis").unwrap_or(&V::Bool(true));
+    let jev = payload
+        .get("jev_analysis")
+        .unwrap_or(const { &V::Bool(true) });
     if !matches!(jev, V::Bool(_)) {
         return Err("JEV_ANALYSIS_REFUSED");
     }
@@ -1307,9 +1309,9 @@ fn attempt(
     last: &mut V,
     noop: &mut Vec<PyStr>,
 ) -> Result<V, ReplyError> {
-    if let Some(V::Object(items)) = legacy_json_files(content)? {
+    if let Some(V::Object(items)) = &legacy_json_files(content)? {
         let mut out = V::Object(vec![]);
-        for (path, value) in &items {
+        for (path, value) in items {
             out.set(
                 path,
                 match_line_endings(files.get(path).unwrap_or(&V::Null), value),
@@ -1492,10 +1494,10 @@ fn patch_chat(
             messages.push(message("user", &retry_note(waste, &paths, &noop)));
             continue;
         }
-        let V::Object(items) = result.map_err(|e| PatchError::Refused(e.code))? else {
+        let V::Object(items) = &mut result.map_err(|e| PatchError::Refused(e.code))? else {
             return Err(PatchError::Refused("PATCH_OUTPUT_INVALID"));
         };
-        return Ok(items);
+        return Ok(std::mem::take(items));
     }
     unreachable!()
 }

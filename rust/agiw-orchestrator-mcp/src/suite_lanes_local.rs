@@ -670,9 +670,9 @@ pub fn llama(
         }
         metrics.set("slots_busy", busy);
         metrics.set("slots_total", total);
-        if let Value::String(raw) = raw {
+        if let Value::String(raw) = &raw {
             rates(
-                &crate::python_str::fs_text(&raw, Some(char::REPLACEMENT_CHARACTER)),
+                &crate::python_str::fs_text(raw, Some(char::REPLACEMENT_CHARACTER)),
                 &mut metrics,
             )?;
         }

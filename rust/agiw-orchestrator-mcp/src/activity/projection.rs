@@ -443,7 +443,7 @@ pub fn project_archive(record: &Value, now: f64) -> Result<Option<Value>, Activi
     ]
     .into_iter()
     .find(|value| matches!(value, Value::Object(_)))
-    .unwrap_or(&Value::Null);
+    .unwrap_or(const { &Value::Null });
     let route = field(intake, "route");
     let choice = label(field(route, "choice"));
     let decision = field(intake, "decision");
