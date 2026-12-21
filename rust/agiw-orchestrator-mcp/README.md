@@ -52,7 +52,7 @@ cargo test --release --locked
 ## Differences from the Python server
 
 - A worker with `allow_lan: true` and a non-loopback URL is probed at the `hostname` and `port` that `urlsplit` gives, with the netloc as the `Host` header. Python's `urllib.request` re-parses the raw URL; the two agree for plain `http://host:port` values, which is all the parity suite checks in LAN mode.
-- Lane defaults are read from `preview-pilot/fleet-workers.json` in the checkout the binary was built from.
+- Lane defaults are compiled into the binary from `preview-pilot/fleet-workers.json`.
 - Unix only. Windows builds stop with a `compile_error!`.
 - `free_pool_call.py` and a `.py` `--gh` run with `python3` from `PATH`, not the Python that runs the server.
 - Failures abort the process. Python's named wire codes are kept (every refusal code, `INBOX_FULL`, `RESULT_UNREADABLE`, `QUEUE_COLLISION`, `BUDGET_UNAVAILABLE`, `TIMEOUT`, and for `gh` `FILENOTFOUNDERROR`, `PERMISSIONERROR`, `TIMEOUTEXPIRED`, `RUNTIMEERROR`). Other failures that Python's catch-all turned into a code, such as an unexpected I/O error, abort instead. In HTTP mode one abort stops the whole server; Python's threaded server keeps serving.

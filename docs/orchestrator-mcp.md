@@ -16,8 +16,10 @@ briefs as files. It never runs code, pushes, merges or changes a machine.
 ## Model calls
 
 - `plan` is the only tool that calls a model, and only through `free_pool_call.py`, so the budget
-  ceiling, credit fail-closed and content gate always apply. Point the server at the script with
-  `--free-pool-call` or `AGIW_FREE_POOL_CALL`.
+  ceiling, credit fail-closed and content gate always apply. `lanes.*.free_pool_call_found` is true
+  when `--free-pool-call` names an existing file, or when that option is omitted and
+  `AGIW_FREE_POOL_CALL` names an existing file, or when neither is set and `free_pool_call.py` or
+  `free_pool_call` is on `PATH`.
 - Allowed models: `terra` (gpt-5.6-terra, the default), `luna` (gpt-5.6-luna) and `mini`
   (gpt-5.4-mini). The output cap is 600 tokens. Any other model is refused before a process starts.
 - Every attempt appends one line to `receipts/orchestrator-lane.jsonl` with `lane: dot-orchestrator`,
@@ -71,8 +73,10 @@ agiw-orchestrator --port 18795 --free-pool-call /path/to/free_pool_call.py \
 # MCP endpoint: http://127.0.0.1:18795/mcp  (POST, Authorization: Bearer <token file contents>)
 ```
 
-The free-pool script reads the private env file itself. The server passes only
-`OPENAI_FREE_POOL_API_KEY` and `CODEX_API_FREE_POOL_ENV` to that child process, never `OPENAI_API_KEY`.
+The free-pool script reads the private env file itself. Export the key as
+`OPENAI_FREE_POOL_API_KEY`. The server forwards `OPENAI_FREE_POOL_API_KEY` and
+`CODEX_API_FREE_POOL_ENV` to that child when they are non-empty, and never forwards
+`OPENAI_API_KEY`.
 
 ## ChatGPT
 

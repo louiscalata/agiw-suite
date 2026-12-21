@@ -83,7 +83,17 @@ class LegalReleaseInputTests(unittest.TestCase):
             tools = root / "tools"
             tools.mkdir()
             log = root / "unexpected-tools.log"
-            for name in ("xcrun", "xcodebuild", "xcode-select", "codesign", "hdiutil", "plutil", "lipo"):
+            for name in (
+                "xcrun",
+                "xcodebuild",
+                "xcode-select",
+                "codesign",
+                "hdiutil",
+                "plutil",
+                "lipo",
+                "cargo",
+                "rustc",
+            ):
                 shim = tools / name
                 shim.write_text('#!/bin/bash\nprintf "%s\\n" "$0" >> "$PACKAGE_TEST_TOOL_LOG"\nexit 97\n')
                 shim.chmod(0o700)

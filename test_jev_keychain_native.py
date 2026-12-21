@@ -13,7 +13,7 @@ MARKER = "let args = Array(CommandLine.arguments.dropFirst())"
 HARNESS = r"""
 let session = URLSession(configuration: .ephemeral)
 let task = session.dataTask(with: URL(string: "https://api.typesafe.ai/v1/systemone")!)
-let valid = #"{"model":"jev-1.14.0","answers":{"connection_check":{"type":"choice","choice":"probe","probabilities":{"probe":1}}}}"#
+let valid = #"{"model":"jev-1.16.0","answers":{"connection_check":{"type":"choice","choice":"probe","probabilities":{"probe":1}}}}"#
 func expect(_ condition: Bool, _ label: String) {
     if !condition { fputs("FAILED: \(label)\n", stderr); exit(1) }
 }
@@ -29,9 +29,9 @@ func exercise(_ text: String, status: Int = 200, mime: String = "application/jso
     return delegate.state
 }
 expect(exercise(valid) == "connected", "valid answer")
-expect(exercise(valid.replacingOccurrences(of:"jev-1.14.0", with:"jev-1.13.0")) == "invalid-response", "wrong served model")
-expect(exercise(valid.replacingOccurrences(of:"jev-1.14.0", with:"jev-latest")) == "invalid-response", "served alias refused")
-expect(exercise(valid.replacingOccurrences(of:"\"model\":\"jev-1.14.0\",", with:"")) == "invalid-response", "missing served model")
+expect(exercise(valid.replacingOccurrences(of:"jev-1.16.0", with:"jev-1.14.0")) == "invalid-response", "wrong served model")
+expect(exercise(valid.replacingOccurrences(of:"jev-1.16.0", with:"jev-latest")) == "invalid-response", "served alias refused")
+expect(exercise(valid.replacingOccurrences(of:"\"model\":\"jev-1.16.0\",", with:"")) == "invalid-response", "missing served model")
 expect(exercise(valid.replacingOccurrences(of:"\"probe\":1", with:"\"probe\":true")) == "invalid-response", "boolean probability")
 expect(exercise(valid.replacingOccurrences(of:"\"probe\":1", with:"\"probe\":2")) == "invalid-response", "probability range")
 expect(exercise("provider-private-error-text") == "invalid-response", "provider text never exported")
@@ -56,7 +56,7 @@ expect(redirect.state == "invalid-response", "redirect state retained")
 session.invalidateAndCancel()
 print("PASS: 19 native delegate checks; no Keychain or network calls")
 """
-PIN = "jev-1.14.0"
+PIN = "jev-1.16.0"
 
 
 class JevPinTests(unittest.TestCase):

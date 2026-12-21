@@ -4,9 +4,20 @@ Checks for a signed Mac download. See [release status](status.md#release-status)
 for current downloads and [Development](development.md#build-a-distribution-candidate)
 for candidate packaging.
 
-The published 1.1.1 (15) download is a
-Developer ID–signed DMG. It has no Apple notarization ticket. The notarization
-and quarantined clean-Mac first-install checks remain open.
+The published 1.2.0 (build 16) app is Developer ID signed and notarized by Apple.
+The ticket is stapled to the DMG. The older 1.1.1 (build 15) app was Developer ID signed without notarization.
+
+On 19 December 2026, a quarantined first open of 1.2.0 **PASSED** on a clean macOS 27.3 virtual machine without Python 3. Gatekeeper accepted the app as notarized. The app showed “Python 3 is unavailable”.
+
+The `stapler`, `codesign` and `spctl` checks passed only on the maintainer’s Mac. No completed receipt is stored, so the full clean-Mac install checklist for 1.2.0 stays **NOT_RUN**.
+
+The following checks remain **NOT_RUN** on that VM.
+
+- Unauthenticated control POST check
+- Running the app with Python 3 installed
+- Native rendering with live readings
+- Nisi self-check
+- Jev credential lifecycle
 
 ## Before a notarized download is published
 
@@ -21,7 +32,7 @@ and quarantined clean-Mac first-install checks remain open.
 
 Use a supported Mac without the app installed. Download the candidate DMG in
 a browser so macOS applies quarantine. These checks require a notarized
-candidate and are **NOT_RUN** for v1.1.1.
+candidate and are **NOT_RUN** for v1.1.1 and, as a full checklist, v1.2.0.
 
 1. Verify the DMG against its published SHA-256 file. Confirm the browser
    applied quarantine with `xattr -p com.apple.quarantine <download.dmg>`.

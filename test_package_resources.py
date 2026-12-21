@@ -14,6 +14,29 @@ def resources(script):
     return shlex.split(re.search(r"resources=\((.*?)\)", text, re.DOTALL).group(1))
 
 
+def rust_freeze_inputs(script):
+    """Static rust_inputs plus every flat source the packager glob freezes."""
+    text = (REPO / script).read_text()
+    match = re.search(r"rust_inputs=\((.*?)\)", text, re.DOTALL)
+    if match is None:
+        raise AssertionError(f"{script} has no rust_inputs array")
+    listed = shlex.split(match.group(1))
+    src_dir = REPO / "rust/agiw-orchestrator-mcp/src"
+    sources = sorted(path.relative_to(REPO).as_posix() for path in src_dir.glob("*.rs") if path.is_file())
+    extras = [
+        path.name
+        for path in src_dir.iterdir()
+        if path.is_file() and not path.name.startswith(".") and path.suffix != ".rs"
+    ]
+    if not sources or extras:
+        raise AssertionError("orchestrator src must be a flat directory of .rs files")
+    if '"$project_dir"/rust/agiw-orchestrator-mcp/src/*.rs' not in text:
+        raise AssertionError(f"{script} does not glob orchestrator sources")
+    if 'rust_inputs+=("${src#"$project_dir"/}")' not in text:
+        raise AssertionError(f"{script} does not append relative src files")
+    return listed + sources, text
+
+
 def windows_root_resources(text):
     """Read the explicit root copy inventory, not filenames quoted elsewhere.
 
@@ -108,6 +131,28 @@ class PackageResourceTests(unittest.TestCase):
         for script in ("build.sh", "package-release.sh"):
             missing = sorted(set(served_assets()) - set(resources(script)))
             self.assertEqual(missing, [], script)
+
+    def test_rust_mcp_inputs_are_frozen_outside_resources(self):
+        required = {
+            "rust/agiw-orchestrator-mcp/Cargo.toml",
+            "rust/agiw-orchestrator-mcp/Cargo.lock",
+            "rust/agiw-orchestrator-mcp/.cargo/config.toml",
+            "preview-pilot/fleet-workers.json",
+        }
+        for script in ("build.sh", "package-release.sh"):
+            frozen, text = rust_freeze_inputs(script)
+            packaged = set(resources(script))
+            self.assertTrue(required <= set(frozen), script)
+            sources = [name for name in frozen if name.startswith("rust/agiw-orchestrator-mcp/src/")]
+            self.assertTrue(sources, script)
+            self.assertIn("preview-pilot/fleet-workers.json", frozen)
+            self.assertEqual(set(frozen) & packaged, set(), script)
+            self.assertNotIn("preview-pilot/fleet-workers.json", packaged)
+            if script == "build.sh":
+                self.assertIn("\"${rust_inputs[@]}\" vendor/nisi <<'PYFREEZE'", text)
+            else:
+                self.assertIn('"${rust_inputs[@]}" vendor/nisi)', text.split("build_inputs=", 1)[1])
+                self.assertIn('"${build_inputs[@]}"', text)
 
 
 if __name__ == "__main__":

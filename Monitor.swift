@@ -146,6 +146,49 @@ struct MonitorPreferences: Equatable {
     }
 }
 
+// BEGIN MONITOR PYTHON POLICY
+enum MonitorPythonPolicy {
+    static func chosenPath(
+        _ candidates: [String],
+        isExecutable: (String) -> Bool,
+        developerDirectory: () -> String?
+    ) -> String? {
+        for candidate in candidates {
+            if candidate == "/usr/bin/python3" {
+                guard isExecutable(candidate) else { continue }
+                guard let directory = developerDirectory(), !directory.isEmpty else { continue }
+                let root = directory.hasSuffix("/") ? String(directory.dropLast()) : directory
+                guard isExecutable(root + "/usr/bin/python3") else { continue }
+                return candidate
+            }
+            if isExecutable(candidate) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    static func activeDeveloperDirectory() -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        process.arguments = ["-p"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+// END MONITOR PYTHON POLICY
+
 enum MonitorShellPolicy {
     static func landingPath(_ surface: MonitorSurface) -> String {
         switch surface {
@@ -693,7 +736,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             return
         }
         let candidates = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
-        guard let python = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+        guard let python = MonitorPythonPolicy.chosenPath(
+            candidates,
+            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
+            developerDirectory: { MonitorPythonPolicy.activeDeveloperDirectory() }
+        ) else {
             failService("Python 3 is unavailable. Install Python 3, then reopen Inference Monitor.")
             return
         }
