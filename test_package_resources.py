@@ -130,10 +130,27 @@ class PackageResourceTests(unittest.TestCase):
         self.assertEqual(
             shlex.split(command),
             [
-                "/usr/bin/python3", "-", "$stage_dir/manifest.json", "$input_dir", "$source_commit",
-                "$source_dirty", "$script_sha256", "$version", "$build", "$bundle_id", "$arch",
-                "$xcode_version", "$sdk_version", "$swiftc_version", "$cargo_version", "$rustc_version",
-                "$mcp_sha256", "$dmg_sha256", "$install_sha256", "$monitor_server", "$stage_app",
+                "/usr/bin/python3",
+                "-",
+                "$stage_dir/manifest.json",
+                "$input_dir",
+                "$source_commit",
+                "$source_dirty",
+                "$script_sha256",
+                "$version",
+                "$build",
+                "$bundle_id",
+                "$arch",
+                "$xcode_version",
+                "$sdk_version",
+                "$swiftc_version",
+                "$cargo_version",
+                "$rustc_version",
+                "$mcp_sha256",
+                "$dmg_sha256",
+                "$install_sha256",
+                "$monitor_server",
+                "$stage_app",
                 "${manifest_inputs[@]}",
             ],
         )
@@ -166,9 +183,11 @@ class PackageResourceTests(unittest.TestCase):
             self.assertEqual(set(frozen) & packaged, set(), script)
             self.assertNotIn("preview-pilot/fleet-workers.json", packaged)
             if script == "build.sh":
-                self.assertIn("\"${rust_sources[@]}\" \"${rust_inputs[@]}\" vendor/nisi <<'PYFREEZE'", text)
+                self.assertIn('"${rust_sources[@]}" "${rust_inputs[@]}" vendor/nisi <<\'PYFREEZE\'', text)
             else:
-                self.assertIn('"${rust_sources[@]}" "${rust_inputs[@]}" vendor/nisi)', text.split("build_inputs=", 1)[1])
+                self.assertIn(
+                    '"${rust_sources[@]}" "${rust_inputs[@]}" vendor/nisi)', text.split("build_inputs=", 1)[1]
+                )
                 self.assertIn('"${build_inputs[@]}"', text)
 
 
