@@ -256,14 +256,61 @@ fn owner_route(path: &str) -> Option<(&'static str, &'static [&'static str])> {
     }
 }
 
-// server.py: def check_jobs(self, path)
-fn json_finite(data: &Value) -> bool {
-    match data {
-        Value::Float(value) => value.is_finite(),
-        Value::Array(items) => items.iter().all(json_finite),
-        Value::Object(fields) => fields.iter().all(|(_, value)| json_finite(value)),
-        _ => true,
+// server.py: def do_GET(self)
+fn suite_error_caught(error: &crate::suite_monitor::Exception) -> bool {
+    let code = error.code();
+    crate::service::os_error_class(&code).is_some()
+        || matches!(
+            code.as_str(),
+            "URLERROR"
+                | "TYPEERROR"
+                | "VALUEERROR"
+                | "UNICODEERROR"
+                | "UNICODEENCODEERROR"
+                | "UNICODEDECODEERROR"
+                | "UNICODETRANSLATEERROR"
+                | "JSONDECODEERROR"
+                | "TOMLDECODEERROR"
+        )
+}
+
+// server.py: def do_GET(self)
+fn json_finite(data: &Value) -> model_control::Outcome<bool> {
+    const MAX_CONTAINERS: usize = 9996;
+    let mut pending = vec![(data, 0)];
+    while let Some((value, depth)) = pending.pop() {
+        match value {
+            Value::Array(_) | Value::Object(_) if depth == MAX_CONTAINERS => {
+                return Err(ControlError::exception(
+                    "RecursionError",
+                    "maximum recursion depth exceeded while encoding a JSON object",
+                ));
+            }
+            Value::Float(n) if !n.is_finite() => {
+                if depth == MAX_CONTAINERS {
+                    return Err(ControlError::exception(
+                        "RecursionError",
+                        "maximum recursion depth exceeded while getting the repr of an object",
+                    ));
+                }
+                return Ok(false);
+            }
+            Value::Array(items) => pending.extend(items.iter().rev().map(|v| (v, depth + 1))),
+            Value::Object(fields) => {
+                pending.extend(fields.iter().rev().map(|(_, v)| (v, depth + 1)))
+            }
+            _ => {}
+        }
     }
+    Ok(true)
+}
+
+// server.py: def do_GET(self)
+fn finite_collector(data: Option<Value>) -> model_control::Outcome<Option<Value>> {
+    Ok(match data {
+        Some(data) if json_finite(&data)? => Some(data),
+        _ => None,
+    })
 }
 
 pub struct Response {
@@ -434,7 +481,7 @@ impl Handler {
         let split = url_split::urlsplit(target)
             .map_err(|_| ControlError::exception("ValueError", "invalid URL"))?;
         Ok(match split.path.as_str() {
-            "/api/eci-tuning" => (self.options.tuning)().filter(json_finite).map_or_else(
+            "/api/eci-tuning" => finite_collector((self.options.tuning)())?.map_or_else(
                 || Response::reply(503, UNKNOWN, JSON), |data| Response::json(200, &data)),
             path if check_jobs_path(path) => self.check_jobs(path, &split.query),
             "/api/components" => self.component(false, false),
@@ -451,16 +498,16 @@ impl Handler {
                     data
                 };
                 match data {
-                    Some(data) if json_finite(&data) => Response::json(200, &data),
+                    Some(data) if json_finite(&data)? => Response::json(200, &data),
                     Some(_) => return Err(ControlError::exception("ValueError", "non-finite JSON")),
                     None => Response::json(503, &Value::object(vec![("status",s("starting")),("collectorDiagnostics", self.store.diagnostics())])),
                 }
             }
-            "/api/suite" => match (self.options.suite)(ProbeContext::suite_handler()) {
-                Err(e) if e.class == "RecursionError" => return Err(ControlError::exception(e.class, e.message)),
+            "/api/suite" => finite_collector(match (self.options.suite)(ProbeContext::suite_handler()) {
                 Ok(value) => value,
-                Err(_) => None,
-            }.filter(json_finite).map_or_else(
+                Err(e) if suite_error_caught(&e) => None,
+                Err(e) => return Err(ControlError::exception(e.class, e.message)),
+            })?.map_or_else(
                 || Response::reply(503, br#"{"schema":"agiw-suite-monitor/1","lanes":[],"errors":[{"lane":"suite","error":"collector failed"}]}"#, JSON),
                 |data| Response::json(200, &data)),
             "/api/online-code-mode/readiness" => {
@@ -502,7 +549,9 @@ impl Handler {
             return Response::json(200, &data);
         };
         match routes(path, query) {
-            Some((status @ 200..=599, data @ Value::Object(_))) if json_finite(&data) => {
+            Some((status @ 200..=599, data @ Value::Object(_)))
+                if matches!(json_finite(&data), Ok(true)) =>
+            {
                 Response::json(status, &data)
             }
             _ => Response::reply(503, UNKNOWN, JSON),
@@ -1027,7 +1076,7 @@ impl Deadline {
 pub fn stream_chunk(data: Option<&Value>, sequence: u64) -> Option<Vec<u8>> {
     match data {
         None => Some(b": alive\n\n".to_vec()),
-        Some(row) if json_finite(row) => Some(
+        Some(row) if matches!(json_finite(row), Ok(true)) => Some(
             format!(
                 "id: {sequence}\nevent: snapshot\ndata: {}\n\n",
                 json::dumps(row, json::DUMPS_COMPACT)

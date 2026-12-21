@@ -23,13 +23,13 @@ server.MonitorServer.handle_error = lambda self, *_: errors.append(type(sys.exce
 addr = ("127.0.0.1", 18950)
 srv = server.MonitorServer(addr, server.SnapshotStore(), control_capability="fixture")
 
-def request():
+def request(path="/api/suite"):
     suite._CACHE.update(value=None, at=0)
     errors.clear()
     with closing(http.client.HTTPConnection(*addr)) as client:
         client.sock, peer = socket.socketpair()
         srv.process_request(peer, addr)
-        client.request("GET", "/api/suite")
+        client.request("GET", path)
         try:
             response = client.getresponse()
             response.read()
@@ -40,8 +40,40 @@ def request():
 target, body = "/stats", b"{}"
 assert request() == 200
 local.collect_local_lanes("now", {})
+
+def fail():
+    raise error
+
 for line in sys.stdin:
     handler, target, raw = json.loads(line)
+    if handler == "raise":
+        import builtins, inference_collect, io, tomllib, urllib.error
+        modules = (builtins, http.client, io, json, socket, tomllib, urllib.error, inference_collect)
+        cls = next(getattr(m, target) for m in modules if hasattr(m, target))
+        error = cls.__new__(cls)
+        suite.cached_suite = fail
+        result = request()
+        if isinstance(result, str):
+            assert result == target.upper()
+            result = None
+        print(json.dumps(result), flush=True)
+        continue
+    if handler == "dump":
+        depth, leaf = raw
+        data = float("nan") if leaf == "nan" else None
+        for _ in range(depth - 1):
+            data = [data]
+        if leaf == "nan-first":
+            data = [float("nan"), data]
+        elif leaf == "nan-last":
+            data = [data, float("nan")]
+        else:
+            data = {"sampledAt": 0, "extra": data}
+        suite.cached_suite = server.eci_tuning.status = srv.store.read = lambda: data
+        srv.check_jobs = lambda *_: (200, data)
+        result = request(target)
+        print(json.dumps(None if result == "RECURSIONERROR" else result), flush=True)
+        continue
     body = raw.encode()
     if handler:
         result = request()
