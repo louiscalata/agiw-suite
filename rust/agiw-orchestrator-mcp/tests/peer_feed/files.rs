@@ -104,6 +104,16 @@ fn config_and_opt_ins() {
             link_options(publish, link, Some(&path)),
         ));
     }
+    for name in ["folder/..", "folder/../."] {
+        corpus.push((
+            Array(vec![s("config"), s(name)]),
+            load_config(Some(&home.join(name))).map(config_pair),
+        ));
+        corpus.push((
+            Array(vec![s("options"), s(name), Bool(false), Bool(false)]),
+            link_options(false, false, Some(&home.join(name))),
+        ));
+    }
     #[cfg(target_os = "macos")]
     for name in ["folder", "c-5"] {
         let file = File::open(home.join(name)).unwrap();

@@ -1,6 +1,6 @@
 use crate::agiw_monitor::startup_error;
 use crate::agiw_program::flush_error;
-use crate::agiw_status;
+use crate::agiw_status::{self, Outcome};
 use crate::json::{PyStr, Value};
 use crate::python_str::fsencode_with_message;
 use std::fs::File;
@@ -75,7 +75,7 @@ impl Output {
 }
 
 // agiw_status.py: def main(argv=None)
-fn execute(argv: &[PyStr], read: impl FnOnce(Option<&Path>) -> Value) -> io::Result<u8> {
+fn execute(argv: &[PyStr], read: impl FnOnce(Option<&Path>) -> Outcome<Value>) -> io::Result<u8> {
     let mut out = stream(io::stdout())?.map(Output::new);
     let mut err = stream(io::stderr())?;
     let mut failure = None;
@@ -119,6 +119,6 @@ fn execute(argv: &[PyStr], read: impl FnOnce(Option<&Path>) -> Value) -> io::Res
 }
 
 // agiw_status.py: def main(argv=None)
-pub fn run(argv: &[PyStr], read: impl FnOnce(Option<&Path>) -> Value) -> ExitCode {
+pub fn run(argv: &[PyStr], read: impl FnOnce(Option<&Path>) -> Outcome<Value>) -> ExitCode {
     ExitCode::from(execute(argv, read).unwrap_or(120))
 }

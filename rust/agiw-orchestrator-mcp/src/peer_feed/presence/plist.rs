@@ -183,21 +183,11 @@ fn xml_text(raw: &str) -> Option<String> {
 
 // CPython 3.13, Lib/plistlib.py: def parse(self, fileobj)
 fn xml_version(data: &[u8]) -> Option<String> {
-    use crate::json_bytes::{self, Encoding};
-    if !matches!(
-        json_bytes::detect_encoding(data),
-        Encoding::Utf8 | Encoding::Utf8Sig | Encoding::Utf16
-    ) {
+    let decoded = markup::decode(data)?;
+    let mut xml = decoded.as_ref();
+    if !xml.chars().all(|c| markup::character(&c)) {
         return None;
     }
-    let decoded = json_bytes::decode_unicode(data).ok()?;
-    let mut xml = crate::json::text::utf8(&decoded).ok()?;
-    if (!xml.starts_with("<?xml") && !xml.starts_with("<plist"))
-        || !xml.chars().all(|c| markup::character(&c))
-    {
-        return None;
-    }
-    xml = markup::declaration(xml)?;
     let mut stack = Vec::new();
     let mut parser = xml::Parser::default();
     let mut finished = false;

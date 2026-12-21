@@ -58,7 +58,8 @@ impl Parser {
                 match tag {
                     "string" => return self.add(Some(raw)),
                     "integer" if raw.starts_with("0x") || raw.starts_with("0X") => {
-                        http_client::int_from_hex_bytes(raw.as_bytes())?;
+                        let ascii = python_str::transform_decimal_and_space_to_ascii(&raw);
+                        http_client::int_from_hex_bytes(ascii.as_bytes())?;
                     }
                     "integer" => {
                         python_str::int_digits(&raw)?;

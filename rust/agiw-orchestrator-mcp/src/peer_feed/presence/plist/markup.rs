@@ -1,4 +1,6 @@
 use super::xml_text;
+use crate::json_bytes::{self, Encoding};
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 // CPython 3.13, Lib/plistlib.py: def handle_data(self, data)
@@ -46,18 +48,19 @@ fn attribute(text: &str) -> Option<(&str, &str, &str)> {
 }
 
 // CPython 3.13, Lib/plistlib.py: def parse(self, fileobj)
-pub(super) fn declaration(xml: &str) -> Option<&str> {
+fn declaration(xml: &str) -> Option<(&str, Option<&str>)> {
     let Some(mut rest) = xml
         .strip_prefix("<?xml")
         .filter(|s| s.starts_with(char::is_whitespace))
     else {
-        return Some(xml);
+        return Some((xml, None));
     };
     let mut stage = 0;
+    let mut encoding = None;
     loop {
         let trimmed = rest.trim_ascii_start();
         if let Some(tail) = trimmed.strip_prefix("?>") {
-            return (stage > 0).then_some(tail);
+            return (stage > 0).then_some((tail, encoding));
         }
         if trimmed == rest {
             return None;
@@ -71,18 +74,53 @@ pub(super) fn declaration(xml: &str) -> Option<&str> {
             {
                 1
             }
-            (1, "encoding")
-                if matches!(
-                    raw.to_ascii_lowercase().as_str(),
-                    "utf-8" | "utf-16" | "us-ascii"
-                ) =>
-            {
+            (1, "encoding") => {
+                encoding = Some(raw);
                 2
             }
             (1 | 2, "standalone") if matches!(raw, "yes" | "no") => 3,
             _ => return None,
         };
         rest = tail;
+    }
+}
+
+// CPython 3.13, Lib/plistlib.py: def parse(self, fileobj)
+pub(super) fn decode(data: &[u8]) -> Option<Cow<'_, str>> {
+    let bytes = match json_bytes::detect_encoding(data) {
+        Encoding::Utf8 => data,
+        Encoding::Utf8Sig => data.get(3..)?,
+        Encoding::Utf16 => {
+            let xml = json_bytes::decode_unicode(data).ok()?.into_string().ok()?;
+            if !xml.starts_with("<?xml") && !xml.starts_with("<plist") {
+                return None;
+            }
+            let (body, encoding) = declaration(&xml)?;
+            return encoding
+                .is_none_or(|s| s.eq_ignore_ascii_case("utf-16"))
+                .then(|| Cow::Owned(body.to_owned()));
+        }
+        _ => return None,
+    };
+    let (body, encoding) = if bytes.starts_with(b"<?xml") {
+        let end = bytes.windows(2).position(|pair| pair == b"?>")? + 2;
+        let (header, rest) = bytes.split_at_checked(end)?;
+        let header = std::str::from_utf8(header).ok()?;
+        if !header.chars().all(|c| character(&c)) {
+            return None;
+        }
+        let (tail, encoding) = declaration(header)?;
+        (if tail.is_empty() { rest } else { bytes }, encoding)
+    } else if bytes.starts_with(b"<plist") {
+        (bytes, None)
+    } else {
+        return None;
+    };
+    match encoding.map(str::to_ascii_lowercase).as_deref() {
+        Some("iso-8859-1") => Some(Cow::Owned(crate::http::latin1(body))),
+        Some("us-ascii") if !body.is_ascii() => None,
+        None | Some("utf-8" | "us-ascii") => Some(Cow::Borrowed(std::str::from_utf8(body).ok()?)),
+        _ => None,
     }
 }
 
@@ -99,17 +137,26 @@ pub(super) fn instruction(text: &str) -> Option<&str> {
 
 // CPython 3.13, Lib/plistlib.py: def handle_entity_decl(self, entity_name, is_parameter_entity, value, base, system_id, public_id, notation_name)
 pub(super) fn doctype(text: &str) -> Option<&str> {
-    let (_, rest) = name(text.strip_prefix("!DOCTYPE")?.trim_ascii_start())?;
+    let space = [' ', '\t', '\r', '\n'];
+    let root = text.strip_prefix("!DOCTYPE")?.strip_prefix(space)?;
+    let (_, rest) = name(root.trim_ascii_start())?;
     let rest = rest.trim_ascii_start();
     let tail = if let Some(public) = rest.strip_prefix("PUBLIC") {
-        let (_, system) = quoted(public.trim_ascii_start())?;
-        quoted(system.trim_ascii_start())?.1
+        let (_, system) = quoted(public.strip_prefix(space)?.trim_ascii_start())?;
+        quoted(system.strip_prefix(space)?.trim_ascii_start())?.1
     } else if let Some(system) = rest.strip_prefix("SYSTEM") {
-        quoted(system.trim_ascii_start())?.1
+        quoted(system.strip_prefix(space)?.trim_ascii_start())?.1
     } else {
         rest
     };
-    tail.trim_ascii_start().strip_prefix('>')
+    let mut tail = tail.trim_ascii_start();
+    if let Some(subset) = tail.strip_prefix('[') {
+        tail = subset
+            .trim_ascii_start()
+            .strip_prefix(']')?
+            .trim_ascii_start();
+    }
+    tail.strip_prefix('>')
 }
 
 // CPython 3.13, Lib/plistlib.py: def handle_begin_element(self, element, attrs)

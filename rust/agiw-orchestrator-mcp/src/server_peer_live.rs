@@ -213,6 +213,31 @@ impl LivePresence {
             publisher: Mutex::new(publisher),
         }
     }
+
+    // peer_feed.py: def offer(self, read_snapshot)
+    pub fn offer_with_start(
+        &self,
+        store: &crate::server::SnapshotStore,
+        start: crate::peer_feed::ThreadStart,
+    ) -> crate::inference_collect::Outcome<bool> {
+        let publisher = self
+            .publisher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        publisher
+            .offer_with_start(
+                || {
+                    store
+                        .read_presence()
+                        .map_err(|error| FeedError::new(error.code, error.message))
+                },
+                start,
+            )
+            .map_err(|error| crate::inference_collect::ProbeError {
+                code: error.class,
+                message: error.message,
+            })
+    }
 }
 
 impl Presence for LivePresence {
@@ -227,24 +252,8 @@ impl Presence for LivePresence {
 
     // peer_feed.py: def offer(self, read_snapshot)
     fn offer(&self, store: &crate::server::SnapshotStore) -> crate::inference_collect::Outcome<()> {
-        let publisher = self
-            .publisher
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        publisher
-            .offer(|| {
-                store
-                    .read_presence()
-                    .map_err(|error| FeedError::new(error.code, error.message))
-            })
+        self.offer_with_start(store, crate::peer_feed::start_thread)
             .map(drop)
-            .map_err(|error| {
-                publisher.recover_start_failure();
-                crate::inference_collect::ProbeError {
-                    code: error.class,
-                    message: error.message,
-                }
-            })
     }
 
     // peer_feed.py: def link_failed(self, exc)

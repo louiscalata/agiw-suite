@@ -58,7 +58,7 @@ pub type FeedResult<T> = Result<T, FeedError>;
 pub type ThreadStart = fn(&str, Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
 
 // peer_feed.py: def read(self, now)
-fn start_thread(name: &str, run: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+pub(crate) fn start_thread(name: &str, run: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
     std::thread::Builder::new()
         .stack_size(crate::http::THREAD_STACK)
         .name(name.into())

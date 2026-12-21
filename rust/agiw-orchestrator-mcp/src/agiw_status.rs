@@ -615,7 +615,7 @@ pub(crate) fn general(rate: f64) -> String {
 pub fn main_with(
     argv: &[String],
     columns: Option<&str>,
-    read: impl FnOnce(Option<&Path>) -> Value,
+    read: impl FnOnce(Option<&Path>) -> Outcome<Value>,
 ) -> (u8, json::PyStr, String) {
     let argv = argv.iter().map(json::PyStr::from).collect::<Vec<_>>();
     let mut output = json::PyStr::new();
@@ -631,7 +631,7 @@ pub fn main_with(
 pub(crate) fn command(
     argv: &[json::PyStr],
     columns: Option<&str>,
-    read: impl FnOnce(Option<&Path>) -> Value,
+    read: impl FnOnce(Option<&Path>) -> Outcome<Value>,
     mut print: impl FnMut(json::PyStr),
 ) -> (u8, String, String) {
     let mut parser = ArgumentParser::new("agiw_status.py", Some(DESCRIPTION));
@@ -652,7 +652,17 @@ pub(crate) fn command(
         .map(crate::posix_path::pure_text)
         .and_then(|path| crate::python_str::fsencode(&path).ok())
         .map(PathBuf::from);
-    let data = read(endpoint.as_deref());
+    let data = match read(endpoint.as_deref()) {
+        Ok(data) => data,
+        Err(error) => {
+            let class = crate::server_peer_live::exception_class(error.code);
+            let message = format!(
+                "Traceback (most recent call last):\n{class}: {}\n",
+                error.message
+            );
+            return (1, String::new(), message);
+        }
+    };
     if args["json"].as_bool() {
         print(json::dumps(&data, json::DUMPS_COMPACT).into());
     } else {
@@ -686,6 +696,6 @@ pub fn main(argv: &[String]) -> (u8, json::PyStr, String) {
 }
 
 // agiw_status.py: def main(argv=None)
-pub fn read_summary(path: Option<&Path>) -> Value {
-    summary(path, TIMEOUT, None).unwrap_or_else(|_| unknown("unavailable", wall_time()))
+pub fn read_summary(path: Option<&Path>) -> Outcome<Value> {
+    summary(path, TIMEOUT, None)
 }

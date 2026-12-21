@@ -1,0 +1,25 @@
+import contextlib
+import io
+import json
+import signal
+import sys
+import traceback
+from unittest.mock import patch
+
+signal.alarm(60)
+sys.path.insert(0, sys.argv[1])
+import agiw_status as status
+
+for line in sys.stdin:
+    args, data = json.loads(line)
+    out = io.StringIO()
+    error = ""
+    with patch.object(status, "_endpoint_port", return_value=1), \
+         patch.object(status, "_snapshot", return_value=status._json(json.dumps(data).encode())), \
+         patch.object(status.time, "time", return_value=100.0), contextlib.redirect_stdout(out):
+        try:
+            code = status.main(args)
+        except TypeError as exc:
+            code = 1
+            error = "".join(part for part in traceback.format_exception(exc) if not part.startswith("  File "))
+    print(json.dumps([code, out.getvalue(), error]), flush=True)

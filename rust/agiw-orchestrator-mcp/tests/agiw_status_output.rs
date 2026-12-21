@@ -19,14 +19,14 @@ fn main() -> ExitCode {
             .collect::<Vec<_>>();
         if let Some(Value::Integer(repeats)) = data.get("help_repetitions") {
             for _ in 0..repeats.parse::<usize>().unwrap() {
-                let code = agiw_status_program::run(&args, |_| Null);
+                let code = agiw_status_program::run(&args, |_| Ok(Null));
                 if code != ExitCode::SUCCESS {
                     return code;
                 }
             }
             return ExitCode::SUCCESS;
         }
-        return agiw_status_program::run(&args, |_| data);
+        return agiw_status_program::run(&args, |_| Ok(data));
     }
     let mut oracle = Oracle::new(include_str!("agiw_status_output.pyfragment"));
     let child = std::env::current_exe().unwrap();

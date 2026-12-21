@@ -241,7 +241,7 @@ enum Fill {
 }
 
 // CPython 3.13, Objects/unicodeobject.c: PyObject *PyUnicode_DecodeLatin1(const char *s, Py_ssize_t size, const char *errors)
-fn latin1(bytes: &[u8]) -> String {
+pub(crate) fn latin1(bytes: &[u8]) -> String {
     bytes.iter().map(|b| char::from(*b)).collect()
 }
 

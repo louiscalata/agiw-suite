@@ -329,7 +329,11 @@ pub fn load_config_at(path: &Path, explicit: bool) -> FeedResult<(Value, Option<
     let path = path.as_path();
     let off = Value::object(CONFIG_KEYS.map(|key| (key, Value::Bool(false))).to_vec());
     let bad = |why: &str| {
-        let name = python_str::fsdecode(path.file_name().unwrap_or_default());
+        let name = match path.components().next_back() {
+            Some(std::path::Component::ParentDir) => PyStr::from(".."),
+            Some(std::path::Component::Normal(name)) => python_str::fsdecode(name),
+            _ => PyStr::new(),
+        };
         let row = Value::object(vec![
             ("id", Value::string("agiw-config")),
             ("label", Value::string("AGIW config")),

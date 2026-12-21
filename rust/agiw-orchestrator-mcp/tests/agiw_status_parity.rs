@@ -519,7 +519,7 @@ fn command() {
         let path = RefCell::new(None);
         let (code, out, err) = status::main_with(&argv, Some("80"), |endpoint| {
             path.replace(Some(endpoint.map_or(Null, |p| s(p.to_str().unwrap()))));
-            data.clone()
+            Ok(data.clone())
         });
         let result = if let Some(name) = path.into_inner() {
             answer(Ok(Array(vec![num(usize::from(code)), name])))
