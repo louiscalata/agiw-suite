@@ -96,8 +96,9 @@ Python tests are unittest. JavaScript tests are `node --test`. Use `python3 -B` 
 
 - Do not copy or adapt code from `old-phone-os` into this Apache-2.0 repository. Code may flow from this repository to `old-phone-os` under its GPL-3.0-or-later terms.
 - NEVER edit `AGIW.md`.
-- This checkout identifies the Mac app as **1.1.1 (build 15)** and vendors Nisi **0.3.3**. The CLI, Windows preview and Android monitor each identify as **1.1.0**.
-- GitHub publishes the Mac app **1.1.1 (build 15)** as `AGIW-Inference-Monitor-1.1.1-arm64.dmg`. It was built from `54479a100a05c29cd7eec182dd7411eaf2ccc219`, bundles Nisi **0.3.2**, and is Developer ID signed without Apple notarization. The older **1.0.0 (build 7)** download remains affected by the local-control authentication issue. [Release status](docs/status.md#release-status)
+- The Mac app **1.2.0 (build 16)** bundles Nisi **0.3.3** and the `agiw-orchestrator` MCP server **0.1.0**. The CLI, Windows preview and Android monitor each identify as **1.1.0**.
+- GitHub is the only source for `AGIW-Inference-Monitor-1.2.0-arm64.dmg`. The app is Developer ID signed and notarized by Apple. The ticket is stapled to the DMG.
+- GitHub previously published **1.1.1 (build 15)** as `AGIW-Inference-Monitor-1.1.1-arm64.dmg`. It was built from `54479a100a05c29cd7eec182dd7411eaf2ccc219`, bundles Nisi **0.3.2**, and is Developer ID signed without Apple notarization. The older **1.0.0 (build 7)** download remains affected by the local-control authentication issue. [Release status](docs/status.md#release-status)
 - No device installs. A Galaxy Z Flip6 install needs Louis. Leave the debug APK off a phone.
 - No tags and no releases. Leave tags, GitHub releases, and publication alone. `package-release.sh` is not a release.
 - Honest NOT_RUN. A skip, an emulator, a Linux refusal, or a check that did not run stays NOT_RUN or a reported skip. It is not hardware acceptance.

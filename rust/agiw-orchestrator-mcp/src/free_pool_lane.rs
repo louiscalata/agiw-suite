@@ -500,4 +500,34 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    // agiw/free_pool_lane.py: def _child_env(workdir=None, env_file=None, environ=None)
+    fn child_env_forwards_free_pool_not_paid_key() {
+        let entry = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+        let host = vec![
+            entry("PATH", "/bin"),
+            entry("HOME", "/Users/me"),
+            entry("OPENAI_API_KEY", "sk-paid"),
+            entry("CODEX_API_FREE_POOL_ENV", "/tmp/free.env"),
+            entry("OPENAI_FREE_POOL_API_KEY", "sk-free"),
+            entry("SECRET", "x"),
+        ];
+        assert_eq!(
+            child_env(None, &host),
+            vec![
+                entry("PATH", "/bin"),
+                entry("HOME", "/Users/me"),
+                entry("CODEX_API_FREE_POOL_ENV", "/tmp/free.env"),
+                entry("OPENAI_FREE_POOL_API_KEY", "sk-free"),
+            ]
+        );
+        let empty = vec![
+            entry("PATH", "/bin"),
+            entry("OPENAI_API_KEY", "sk-paid"),
+            entry("CODEX_API_FREE_POOL_ENV", ""),
+            entry("OPENAI_FREE_POOL_API_KEY", ""),
+        ];
+        assert_eq!(child_env(None, &empty), vec![entry("PATH", "/bin")]);
+    }
 }

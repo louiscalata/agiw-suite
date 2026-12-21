@@ -295,6 +295,9 @@ fn manifest(case: &str, dirty: &str, version: &str, names: &[&str]) {
         "Xcode\nBuild version \"test\"",
         "sdk",
         "swiftc",
+        "cargo 1.89.0",
+        "rustc 1.89.0",
+        "mcp-sha256",
         "dmg",
         "install",
     ];
@@ -326,6 +329,7 @@ fn release_manifest() {
         manifest("output-file", "1", "test", &["plain", name]);
     }
     check("release-manifest", "short", &["result", "source"], &[]);
+    check("release-manifest", "short", &["arg"; 16], &[]);
 }
 
 #[test]

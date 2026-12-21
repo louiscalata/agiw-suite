@@ -1,13 +1,19 @@
 # agiw-orchestrator-mcp
 
-AGIW Suite monitors machines that run local models. This Rust package, or crate, builds two programs.
+AGIW Suite monitors machines that run local models. This Unix-only [crate](Cargo.toml) builds a library and several programs, including these two.
 
 - `agiw-orchestrator` lets a client plan work, queue tasks and read results. It uses the Model Context Protocol (MCP), a way for clients to call tools.
 - `mem-guard` checks whether the Mac has enough memory for a task. It can watch memory pressure and pause or resume registered jobs.
 
-The [library](#modules) also covers monitoring, job routing and machine pairing. The installed `agiw-orchestrator` command still uses [Python](../../pyproject.toml).
+The [library](#modules) also covers monitoring, job routing and machine pairing. The crate uses the Rust standard library and [agiw-posix-sys](../agiw-posix-sys/README.md). Only that second crate may use `unsafe` code to call the operating system directly.
 
-Both Rust programs require Unix. They use the Rust standard library and [agiw-posix-sys](../agiw-posix-sys/README.md). Only that second crate may use `unsafe` code to call the operating system directly.
+## Mac release and source checkout
+
+The [Mac app 1.2.0 (build 16)](../../docs/status.md#release-status) includes the `agiw-orchestrator` MCP server 0.1.0 at `Contents/MacOS/agiw-orchestrator`. That binary is signed with the app and is not a separate download. In that release, lane defaults are compiled into the binary from `preview-pilot/fleet-workers.json`.
+
+The Rust server built from this checkout reads lane defaults at runtime. The Mac build scripts still freeze only the top-level Rust sources and omit the sibling `agiw-posix-sys` crate. Use Cargo directly to build this version.
+
+The `agiw-orchestrator` command installed by [Python packaging](../../pyproject.toml) runs [the Python server](../../agiw/orchestrator_mcp.py). The Mac app launches [`server.py`](../../server.py) for its observer.
 
 For development, start with the [checkout root](#checkout-root), [parity tests](#parity-tests) and [commands for both crates](#run-the-checks).
 
@@ -35,11 +41,11 @@ The orchestrator can also serve web requests over HTTP. It listens on a loopback
 
 The checkout root contains [`bundle_nisi.py`](../../bundle_nisi.py) and a [`pyproject.toml`](../../pyproject.toml) whose `[project]` name is `agiw`.
 
-1. Both programs can show help outside a checkout. `mem-guard` needs no checkout. After parsing arguments, `agiw-orchestrator` resolves the checkout once, on the first request for a worker default.
+1. `agiw-orchestrator` and `mem-guard` can show help outside a checkout. `mem-guard` needs no checkout. After parsing arguments, `agiw-orchestrator` resolves the checkout once, on the first request for a worker default.
 2. [`checkout_root`](src/checkout.rs) resolves symbolic links in the executable path. It walks up from the executable’s directory to the nearest directory matching both markers. It panics if it finds none.
-3. Library functions receive the root from the caller, either as a path or through `AsRef<Path>` for deferred lookup. They never call `current_exe` or read `CARGO_MANIFEST_DIR`. Only code under `tests/` uses `CARGO_MANIFEST_DIR` to find test inputs.
+3. The orchestrator passes the root to the fleet library through `AsRef<Path>` for deferred lookup. The library reads [`preview-pilot/fleet-workers.json`](../../preview-pilot/fleet-workers.json) relative to that root each time it needs a lane default. A missing or malformed file returns an error.
 
-For example, the orchestrator reads worker defaults from `preview-pilot/fleet-workers.json` under the checkout root. The `--root` option selects a separate directory for queued tasks, results and receipts. A receipt records what happened to a task.
+The `--root` option selects a separate directory for queued tasks, results and receipts. A receipt records what happened to a task.
 
 ## Parity tests
 
@@ -109,6 +115,7 @@ A **worker** is a program that runs a job on a machine. A **route** selects wher
 | [`checkout.rs`](src/checkout.rs) | Finds the checkout that contains the running program. | Rust equivalent of the module directory in [`bundle_nisi.py`](../../bundle_nisi.py) |
 | [`main.rs`](src/main.rs) | Starts the orchestrator over standard input and output or HTTP. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py) |
 | [`orchestrator.rs`](src/orchestrator.rs) | Plans and queues tasks, reports status and retrieves results. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py) |
+| [`orchestrator_launch.rs`](src/orchestrator_launch.rs) | Selects the free-pool caller. | [`agiw/free_pool_lane.py`](../../agiw/free_pool_lane.py) |
 | [`json_rpc.rs`](src/json_rpc.rs) | Routes JSON requests to tools and builds replies. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py) |
 | [`stdio.rs`](src/stdio.rs) | Reads one request per line and writes each reply to standard output. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py) |
 | [`http.rs`](src/http.rs) | Serves local HTTP requests and checks who may send them. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py), `Lib/http/server.py` |
@@ -293,6 +300,7 @@ A **worker** is a program that runs a job on a machine. A **route** selects wher
 | File under `src/` | What it does | Python source |
 | --- | --- | --- |
 | [`bundle_nisi.rs`](src/bundle_nisi.rs) | Verifies and copies the selected Nisi release for the app. | [`bundle_nisi.py`](../../bundle_nisi.py) |
+| [`build_glue.rs`](src/build_glue.rs) | Ports the embedded Python for freezing inputs, replacing the app, writing the release manifest and configuring the login agent. | [`build.sh`](../../build.sh), [`package-release.sh`](../../package-release.sh), [`login-agent.sh`](../../login-agent.sh) |
 | [`bundled_components.rs`](src/bundled_components.rs) | Inspects the bundled files and runs the requested offline check. | [`bundled_components.py`](../../bundled_components.py) |
 | [`freeze_build_inputs.rs`](src/freeze_build_inputs.rs) | Copies checked build inputs without following symbolic links. | [`freeze_build_inputs.py`](../../freeze_build_inputs.py) |
 | [`nisi_release_pin.rs`](src/nisi_release_pin.rs) | Compares the bundled Nisi version and file fingerprint with the upstream release. | [`nisi_release_pin.py`](../../nisi_release_pin.py) |
@@ -399,12 +407,13 @@ The `tests` modules check examples. The `verification` modules use Kani, a tool 
 
 ## Differences from the Python server
 
-- Expected refusals keep the code sent back to the client. For a Python exception such as `FileNotFoundError`, the code is `FILENOTFOUNDERROR`. Named refusals such as `INBOX_FULL` keep their names. An unexpected failure aborts the whole Rust program, even when it happens during one HTTP request.
-- The HTTP server omits request logs and the Python version in the `Server` header. Errors while parsing the request line or headers have an empty body.
-- For a worker on the local network, Rust uses the host and port from `urlsplit`. Python parses the address again. The parity tests cover plain `http://host:port` addresses for these workers.
-- The orchestrator finds `python3` on `PATH` to run `free_pool_call.py` or a Python script supplied with `--gh`.
+- Expected refusals keep their wire codes, including `INBOX_FULL` and `FILENOTFOUNDERROR`. A panic aborts the whole Rust program, even during a single HTTP request.
+- The HTTP server logs requests to standard error and identifies itself as `agiw-orchestrator Python/3.13.18`. The version in this header is fixed. Request parsing errors can include an HTML body.
+- For a worker on the local network, Rust uses the authority from `urlsplit` for the `Host` header and extracts the connection host and port from it. Python’s `urllib.request` parses the address again.
+- With no caller configured, the orchestrator first looks for an executable `free-pool-call` beside itself. It uses `python3` on `PATH` for a free-pool script or a `.py` command supplied with `--gh`.
+- For `plan`, the free-pool child receives nonempty `CODEX_API_FREE_POOL_ENV` and `OPENAI_FREE_POOL_API_KEY` values when present. It never receives `OPENAI_API_KEY`. The budget check passes only `PATH`, `HOME` and `TMPDIR`.
 - Temporary directory cleanup uses paths. If another process replaces a directory with a symbolic link during cleanup, Rust lacks the protection of Python’s open directory handles.
-- The orchestrator wraps help text at `COLUMNS` or defaults to 80 columns. Python also checks the terminal width. Arguments that are invalid UTF-8 and out-of-range HTTP ports abort the Rust program.
+- The orchestrator wraps help text at `COLUMNS` or defaults to 80 columns. Python also checks the terminal width. Rust decodes Unix arguments with surrogateescape and reports an out-of-range HTTP port as an error.
 - The JSON parser accepts up to 9,998 nested levels. Python character tests use Unicode 15.1 tables. Lowercase conversion uses Rust’s Unicode version.
 
 ## JSON strings

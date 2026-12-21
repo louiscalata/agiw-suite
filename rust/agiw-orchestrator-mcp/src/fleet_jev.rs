@@ -4,7 +4,7 @@ use crate::mem_guard_common::{finite, number_in};
 use std::path::Path;
 
 pub const JEV_ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
-pub const JEV_MODEL: &str = "jev-1.14.0";
+pub const JEV_MODEL: &str = "jev-1.16.0";
 pub const KEY_ENV: &str = "TYPESAFE_API_KEY";
 pub const UNDERSPECIFIED_THRESHOLD: f64 = 0.5;
 pub const RESPONSE_LIMIT: usize = 1024 * 1024;

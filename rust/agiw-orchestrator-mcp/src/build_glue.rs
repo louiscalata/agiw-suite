@@ -207,11 +207,11 @@ fn install(args: &[OsString]) -> Result<PyStr> {
 
 // package-release.sh: PY, hashlib.sha256((frozen / name).read_bytes()).hexdigest()
 fn manifest(args: &[OsString]) -> Result<()> {
-    let [out, frozen, commit, dirty, script_hash, version, build, bundle_id, arch, xcode, sdk, swiftc, dmg, install, inputs @ ..] =
+    let [out, frozen, commit, dirty, script_hash, version, build, bundle_id, arch, xcode, sdk, swiftc, cargo, rustc, mcp_hash, dmg, install, inputs @ ..] =
         args
     else {
         return Err(format!(
-            "ValueError: not enough values to unpack (expected at least 14, got {})",
+            "ValueError: not enough values to unpack (expected at least 17, got {})",
             args.len()
         ));
     };
@@ -246,6 +246,18 @@ fn manifest(args: &[OsString]) -> Result<()> {
         ("xcodeVersion", string(xcode)),
         ("macosSdkVersion", string(sdk)),
         ("swiftcVersion", string(swiftc)),
+        ("cargoVersion", string(cargo)),
+        ("rustcVersion", string(rustc)),
+        (
+            "mcpServer",
+            Value::object(vec![
+                (
+                    "path",
+                    Value::string("Inference Monitor.app/Contents/MacOS/agiw-orchestrator"),
+                ),
+                ("sha256", string(mcp_hash)),
+            ]),
+        ),
         ("dmgSha256BeforeNotarization", string(dmg)),
         ("candidateStatus", Value::string("signed_unnotarized")),
         ("installationNoteSha256", string(install)),
@@ -386,7 +398,7 @@ pub fn main() -> ExitCode {
         ("build-freeze", "build.sh ROOT DESTINATION [INPUT ...]"),
         ("build-install", "build.sh STAGED_APP DESTINATION"),
         ("release-freeze", "package-release.sh ROOT DESTINATION [INPUT ...]"),
-        ("release-manifest", "package-release.sh OUT FROZEN COMMIT DIRTY SCRIPT_HASH VERSION BUILD BUNDLE_ID ARCH XCODE SDK SWIFTC DMG_HASH INSTALL_HASH [INPUT ...]"),
+        ("release-manifest", "package-release.sh OUT FROZEN COMMIT DIRTY SCRIPT_HASH VERSION BUILD BUNDLE_ID ARCH XCODE SDK SWIFTC CARGO_VERSION RUSTC_VERSION MCP_HASH DMG_HASH INSTALL_HASH [INPUT ...]"),
         ("login-agent", "login-agent.sh BINARY DESTINATION STATE"),
     ] {
         parser.add_parser(name, Some(usage));
