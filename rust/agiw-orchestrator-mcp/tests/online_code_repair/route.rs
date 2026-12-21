@@ -214,6 +214,18 @@ struct Share {
     control: r::ShareControl,
 }
 
+struct FailedUnlock(Box<dyn r::Guard>, Calls);
+
+impl r::Guard for FailedUnlock {
+    // online_code_repair.py: def _hold_lock(path)
+    fn release(self: Box<Self>) -> r::Result<()> {
+        const EIO: i32 = 5;
+        self.0.release()?;
+        self.1.add(s("unlock"));
+        Err(std::io::Error::from_raw_os_error(EIO).into())
+    }
+}
+
 impl r::Share for Share {
     // online_code_repair.py: def mounted(self)
     fn mounted(&self) -> Option<bool> {
@@ -262,13 +274,14 @@ impl r::Share for Share {
     }
 
     // online_code_repair.py: def hold_router(self)
-    fn hold_router(&self) -> Option<Box<dyn r::Guard>> {
+    fn hold_router(&self) -> (bool, Option<Box<dyn r::Guard>>) {
         self.calls.add(s("router"));
-        if self.mode == "busy" {
-            None
-        } else {
-            Some(Box::new(()))
+        if self.mode == "unlock" {
+            let (held, guard) = self.control.hold_router();
+            let failure = FailedUnlock(guard.expect("opened router"), self.calls.clone());
+            return (held, Some(Box::new(failure)));
         }
+        (self.mode != "busy", None)
     }
 }
 
@@ -328,9 +341,13 @@ fn execute(root: &Path, oracle: &mut Oracle, request: &Value, replies: Replies) 
         sleeps.add(arr(vec![s("sleep"), Value::Float(delay)]))
     }));
     let probe = field(&request, "probe").clone();
+    let probe_error = request.contains_key("probeError");
     let probes = calls.clone();
     options.inference_probe = Some(Arc::new(move || {
         probes.add(s("probe"));
+        if probe_error {
+            return Err(r::Error::new("RUNTIMEERROR", "probe failed"));
+        }
         Ok(probe.clone())
     }));
     let bridge = field(&request, "bridge").clone();
@@ -607,6 +624,32 @@ fn unhashable_journal_event() {
     input.set("share", s("journal"));
     let state = execute(&temp.0, &mut oracle, &input, healthy());
     assert_eq!(field(&state, "status"), &s("error"));
+    oracle.finish();
+}
+
+#[test]
+// online_code_repair.py: def _prove_windows_inference(self)
+fn router_unlock_error_overrides_probe_and_busy() {
+    let temp = Temp::new();
+    let mut oracle = Oracle::new(ORACLE, &temp.0);
+    let path = temp.0.join(".local/state/codemode-router/owner.lock");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"").unwrap();
+    for case in ["success", "probe-error", "busy"] {
+        let mut input = scenario("fix");
+        input.set("share", s("unlock"));
+        if case == "probe-error" {
+            input.set("probeError", Value::Bool(true));
+        } else if case == "busy" {
+            fs::hard_link(&path, path.with_extension("linked")).unwrap();
+        }
+        let state = execute(&temp.0, &mut oracle, &input, healthy());
+        assert_eq!(field(&state, "status"), &s("error"));
+        assert_eq!(
+            field(&state, "message"),
+            &s("A bounded launcher check failed; no further action was attempted.")
+        );
+    }
     oracle.finish();
 }
 

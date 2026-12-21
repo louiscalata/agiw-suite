@@ -672,40 +672,82 @@ pub fn lock_matches_path(file: &File, path: &Path) -> bool {
         && (opened.dev(), opened.ino()) == (current.dev(), current.ino())
 }
 
-pub struct OwnerLock(File);
+#[must_use]
+pub struct OwnerLock {
+    file: Option<File>,
+    locked: bool,
+    nisi_mark: Option<Hold>,
+}
 
 impl OwnerLock {
     // online_code_repair.py: def _hold_lock(path)
-    pub(super) fn acquire(file: File, path: &Path) -> Option<Self> {
-        file.try_lock().ok()?;
-        let guard = Self(file);
-        lock_matches_path(&guard.0, path).then_some(guard)
+    pub(super) fn acquire(file: File, path: &Path, nisi_mark: Option<Hold>) -> (bool, Self) {
+        let locked = file.try_lock().is_ok();
+        let held = locked && lock_matches_path(&file, path);
+        let guard = Self {
+            file: Some(file),
+            locked,
+            nisi_mark: nisi_mark.filter(|_| held),
+        };
+        (held, guard)
+    }
+
+    // online_code_repair.py: def _hold_lock(path)
+    fn unlock_and_close(&mut self) -> io::Result<()> {
+        let Some(file) = self.file.take() else {
+            return Ok(());
+        };
+        let unlocked = if self.locked { file.unlock() } else { Ok(()) };
+        drop(self.nisi_mark.take());
+        agiw_posix_sys::peer_feed::finish_write(file)?;
+        unlocked
+    }
+
+    // online_code_repair.py: def _hold_lock(path)
+    pub fn release(mut self) -> Result<()> {
+        self.unlock_and_close().map_err(Error::from)
     }
 }
 
 impl AsRef<File> for OwnerLock {
     // online_code_repair.py: def _hold_lock(path)
     fn as_ref(&self) -> &File {
-        &self.0
+        self.file.as_ref().expect("owner lock already released")
     }
 }
 
 impl Drop for OwnerLock {
     // online_code_repair.py: def _hold_lock(path)
     fn drop(&mut self) {
-        let _ = self.0.unlock();
+        if let Err(error) = self.unlock_and_close() {
+            eprintln!("OwnerLock: failed to unlock or close the owner file during drop: {error}");
+            std::process::abort();
+        }
     }
 }
 
 // online_code_repair.py: def _hold_lock(path)
-pub fn hold_lock(path: &Path) -> Option<OwnerLock> {
-    let file = File::options()
+pub fn hold_lock(path: &Path) -> (bool, Option<OwnerLock>) {
+    let Ok(file) = File::options()
         .read(true)
         .write(true)
         .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
         .open(path)
-        .ok()?;
-    OwnerLock::acquire(file, path)
+    else {
+        return (false, None);
+    };
+    let (held, lock) = OwnerLock::acquire(file, path, None);
+    (held, Some(lock))
+}
+
+impl Guard for (OwnerLock, Option<Hold>) {
+    // online_code_repair.py: def hold_router(self)
+    fn release(self: Box<Self>) -> Result<()> {
+        let (lock, mark) = *self;
+        let result = lock.release();
+        drop(mark);
+        result
+    }
 }
 
 // online_code_repair.py: def dispatch_status(self)
@@ -754,8 +796,8 @@ pub trait Share: Send + Sync {
     // online_code_repair.py: def settle(self, seconds)
     fn settle(&self, seconds: f64) -> Result<()>;
     // online_code_repair.py: def hold_router(self)
-    fn hold_router(&self) -> Option<Box<dyn Guard>> {
-        None
+    fn hold_router(&self) -> (bool, Option<Box<dyn Guard>>) {
+        (false, None)
     }
     // online_code_repair.py: def open_jobs(self)
     fn open_jobs(&self) -> Result<Option<usize>> {
@@ -825,10 +867,14 @@ impl Share for ShareControl {
     }
 
     // online_code_repair.py: def hold_router(self)
-    fn hold_router(&self) -> Option<Box<dyn Guard>> {
+    fn hold_router(&self) -> (bool, Option<Box<dyn Guard>>) {
         let mark = monitor_router_hold();
-        let file = hold_lock(&self.root.join(".local/state/codemode-router/owner.lock"))?;
-        Some(Box::new((file, mark)))
+        let (held, lock) = hold_lock(&self.root.join(".local/state/codemode-router/owner.lock"));
+        let mark = held.then_some(mark);
+        (
+            held,
+            lock.map(|lock| Box::new((lock, mark)) as Box<dyn Guard>),
+        )
     }
 
     // online_code_repair.py: def open_jobs(self)
@@ -862,7 +908,7 @@ impl ShareControl {
     }
 
     // online_code_repair.py: def hold_owner(self)
-    pub fn hold_owner(&self) -> Option<OwnerLock> {
+    pub fn hold_owner(&self) -> (bool, Option<OwnerLock>) {
         hold_lock(&self.root.join(".local/state/codemode-windows/owner.lock"))
     }
 

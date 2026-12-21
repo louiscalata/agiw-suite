@@ -237,10 +237,11 @@ fn entry_and_locks() {
             _ => (),
         }
         let matched = r::lock_matches_path(&file, &target);
-        let held = r::hold_lock(&target).is_some();
+        let (held, lock) = r::hold_lock(&target);
+        let released = lock.map(r::OwnerLock::release).transpose();
         oracle.check(
             arr(vec![s("lock")]),
-            Ok(arr(vec![Value::Bool(matched), Value::Bool(held)])),
+            released.map(|_| arr(vec![Value::Bool(matched), Value::Bool(held)])),
         );
     }
     oracle.finish();
@@ -252,7 +253,11 @@ fn owner_unlock_with_duplicate() {
     let temp = Temp::new();
     let path = temp.0.join("owner.lock");
     fs::write(&path, b"").unwrap();
-    check_unlock(&path, r::hold_lock(&path).expect("owner lock"));
+    for explicit in [false, true] {
+        let (held, guard) = r::hold_lock(&path);
+        assert!(held);
+        check_unlock(&path, guard.unwrap(), explicit);
+    }
 }
 
 #[test]
@@ -261,13 +266,15 @@ fn nisi_router_unlock_with_duplicate() {
     let temp = Temp::new();
     let path = temp.0.join("owner.lock");
     fs::write(&path, b"").unwrap();
-    let (status, guard) = r::hold_router_owner(Some(&path));
-    assert_eq!(status, "held");
-    check_unlock(&path, guard.unwrap());
+    for explicit in [false, true] {
+        let (status, guard) = r::hold_router_owner(Some(&path));
+        assert_eq!(status, "held");
+        check_unlock(&path, guard.unwrap(), explicit);
+    }
 }
 
 // online_code_repair.py: def _hold_lock(path)
-fn check_unlock(path: &Path, guard: impl AsRef<fs::File>) {
+fn check_unlock(path: &Path, guard: r::OwnerLock, explicit: bool) {
     let duplicate = guard.as_ref().try_clone().unwrap();
     let open = || {
         fs::File::options()
@@ -280,7 +287,11 @@ fn check_unlock(path: &Path, guard: impl AsRef<fs::File>) {
         open().try_lock(),
         Err(fs::TryLockError::WouldBlock)
     ));
-    drop(guard);
+    if explicit {
+        guard.release().unwrap();
+    } else {
+        drop(guard);
+    }
     open().try_lock().expect("released with duplicate open");
     drop(duplicate);
 }
@@ -302,19 +313,29 @@ fn share_owner_locks() {
                     fs::create_dir_all(file.parent().expect("state")).expect("state");
                     fs::write(file, b"").expect("lock");
                 }
-                2 => held.push(r::hold_lock(file).expect("fixture lock")),
+                2 => {
+                    let (free, lock) = r::hold_lock(file);
+                    assert!(free);
+                    held.push(lock.expect("fixture lock"));
+                }
                 3 => {
-                    held.clear();
+                    for lock in held.drain(..) {
+                        lock.release().unwrap();
+                    }
                     fs::hard_link(file, file.with_extension("linked")).expect("link");
                 }
                 _ => (),
             }
         }
-        let router_held = share.hold_router().is_some();
-        let owner_held = share.hold_owner().is_some();
+        let (router_held, router_lock) = share.hold_router();
+        let (owner_held, owner_lock) = share.hold_owner();
+        let owner_result = owner_lock.map(r::OwnerLock::release).transpose();
+        let router_result = router_lock.map(|guard| guard.release()).transpose();
         oracle.check(
             arr(vec![s("owners")]),
-            Ok(arr(vec![Value::Bool(router_held), Value::Bool(owner_held)])),
+            router_result
+                .and(owner_result)
+                .map(|_| arr(vec![Value::Bool(router_held), Value::Bool(owner_held)])),
         );
     }
     oracle.finish();
