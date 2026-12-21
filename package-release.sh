@@ -13,7 +13,7 @@ if [[ "$(uname -s)" != Darwin ]]; then
     echo "A macOS host is required to build the release candidate." >&2
     exit 2
 fi
-for required_cmd in xcrun xcodebuild xcode-select codesign hdiutil plutil shasum git cmp lipo /usr/bin/python3; do
+for required_cmd in xcrun xcodebuild xcode-select codesign hdiutil plutil shasum git cmp stat lipo /usr/bin/python3; do
     if ! command -v "$required_cmd" >/dev/null 2>&1; then
         echo "Missing required command: $required_cmd" >&2
         exit 2
@@ -83,20 +83,18 @@ for resource in "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift pac
         exit 2
     fi
 done
-source_stage_dir="$(mktemp -d "${TMPDIR:-/tmp}/inference-monitor-inputs.XXXXXX")"
-source_stage_dir="$(cd -- "$source_stage_dir" && pwd -P)"
-stage_dir=""
+stage_dir="$(mktemp -d "${TMPDIR:-/tmp}/.release-build.XXXXXX")"
+stage_dir="$(cd -- "$stage_dir" && pwd -P)"
 mounted=0
 mount_dir=""
 cleanup() {
     if [[ "$mounted" == 1 ]]; then
         hdiutil detach "$mount_dir" >/dev/null 2>&1 || true
     fi
-    if [[ -n "$stage_dir" ]]; then rm -rf -- "$stage_dir"; fi
-    rm -rf -- "$source_stage_dir"
+    rm -rf -- "$stage_dir"
 }
 trap cleanup EXIT
-input_dir="$source_stage_dir/inputs"
+input_dir="$stage_dir/inputs"
 build_inputs=("${resources[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py vendor/nisi)
 if [[ "$monitor_server" == rust ]]; then
     build_inputs+=("${rust_inputs[@]}")
@@ -151,12 +149,18 @@ if [[ "$monitor_server" == rust ]]; then
 fi
 
 output_dir="${MONITOR_RELEASE_OUTPUT_DIR:-$project_dir/dist}"
+while [[ "$output_dir" == */ && "$output_dir" != / ]]; do output_dir="${output_dir%/}"; done
 if [[ -L "$output_dir" ]]; then
     echo "Refusing a symlinked release output directory." >&2
     exit 2
 fi
-mkdir -p "$output_dir"
-output_dir="$(cd -- "$output_dir" && pwd -P)"
+mkdir -p -- "$output_dir"
+output_dir="$(cd -P -- "$output_dir" && pwd -P)"
+if [[ "$output_dir/" == "$stage_dir/"* || "$stage_dir/" == "${output_dir%/}/"* ]]; then
+    echo "Release output and temporary build directories must be separate." >&2
+    exit 2
+fi
+output_id="$(stat -f '%d:%i' "$output_dir")"
 release_name="AGIW-Inference-Monitor-${version}-${arch}"
 if [[ "$source_dirty" == 1 ]]; then
     release_name="$release_name-dirty"
@@ -168,7 +172,6 @@ if [[ -e "$release_dmg" || -L "$release_dmg" || -e "$release_manifest" || -L "$r
     exit 2
 fi
 
-stage_dir="$(mktemp -d "$output_dir/.release-build.XXXXXX")"
 mount_dir="$stage_dir/mounted"
 payload_dir="$stage_dir/payload"
 stage_app="$payload_dir/Inference Monitor.app"
@@ -436,8 +439,56 @@ if monitor_server == 'rust':
     }
 Path(out).write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
 PY
-mv "$stage_dmg" "$release_dmg"
-mv "$stage_dir/manifest.json" "$release_manifest"
+rollback_copy() {
+    if [[ -n "$2" && ! -e "$pending/$1" && "$(stat -f '%d:%i' "$1" 2>/dev/null)" == "$2" ]]; then
+        rm -f -- "$1"
+    fi
+}
+cleanup_output() {
+    rollback_copy "$dmg" "$dmg_id" || true
+    rollback_copy "$manifest" "$manifest_id" || true
+    rm -f -- "$pending/$dmg" "$pending/$manifest" || true
+    rmdir "$pending" || true
+    cleanup
+}
+publish_copy() {
+    if [[ -e "$1" || -L "$1" ]]; then
+        echo "Release output already exists: $1" >&2
+        return 1
+    fi
+    mv -n "$pending/$1" .
+    if [[ -e "$pending/$1" ]]; then
+        echo "Could not publish release output: $1" >&2
+        return 1
+    fi
+}
+cd -P -- "$output_dir"
+if [[ -L "$output_dir" || "$(stat -f '%d:%i' .)" != "$output_id" ]]; then
+    echo "Release output directory changed during the build." >&2
+    exit 2
+fi
+dmg="${release_dmg##*/}"
+manifest="${release_manifest##*/}"
+pending=".$release_name.pending"
+dmg_id=""
+manifest_id=""
+mkdir -m 700 "$pending"
+trap cleanup_output EXIT
+trap 'exit 1' HUP INT TERM
+cp "$stage_dmg" "$pending/$dmg"
+cp "$stage_dir/manifest.json" "$pending/$manifest"
+cmp "$stage_dmg" "$pending/$dmg"
+cmp "$stage_dir/manifest.json" "$pending/$manifest"
+dmg_id="$(stat -f '%d:%i' "$pending/$dmg")"
+manifest_id="$(stat -f '%d:%i' "$pending/$manifest")"
+publish_copy "$manifest"
+publish_copy "$dmg"
+if [[ "$(stat -f '%d:%i' "$manifest")" != "$manifest_id" || "$(stat -f '%d:%i' "$dmg")" != "$dmg_id" ]]; then
+    echo "Release output changed during publication." >&2
+    exit 1
+fi
+rmdir "$pending"
+trap cleanup EXIT
 echo "Built timestamped, signed release candidate: $release_dmg"
 echo "SHA-256 before notarization: $dmg_sha256"
 echo "Notarization, staple, clean-Mac assessment, and publication remain pending."

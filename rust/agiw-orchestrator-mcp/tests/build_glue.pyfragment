@@ -28,6 +28,8 @@ for directory in (Path(other), home):
     if tag == "PYFREEZE" or block == "release-manifest":
         root = Path("source")
         root.mkdir()
+        if block == "release-manifest" and len(args) >= 18:
+            manifest_files(root, Path(args[15]), case, args)
         helper = root / "freeze_build_inputs.py"
         if case == "helper-link":
             helper.symlink_to("plain")

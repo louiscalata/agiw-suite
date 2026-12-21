@@ -14,6 +14,11 @@ SHA-1 and run the following with a fresh output directory.
 MONITOR_SERVER=rust MONITOR_RELEASE_OUTPUT_DIR="$HOME/Desktop/AGIW-Rust-Trial" ./package-release.sh
 ```
 
+Desktop sync can add metadata that prevents app signing. Keep `TMPDIR` on
+local, unsynced storage. The script builds and signs there, then copies the
+verified disk image and manifest to the trial folder. It compares both copies
+byte for byte before renaming them there. Existing outputs stop the build.
+
 Quit the installed monitor before opening the copy on the disk image.
 To switch back, quit that copy, eject the image and reopen the installed app.
 `build.sh` replaces `~/Applications/Inference Monitor.app`. If you used it,
@@ -62,8 +67,9 @@ choice, tool versions, source hashes and signed program hashes.
 ## Still open
 
 A Rust build needs an installed Rust toolchain for `aarch64-apple-darwin`.
-Both builds, signing, disk image checks, launch, control, restart, shutdown
-and rollback remain untested.
+The Rust trial failed at app signing when it built on a synced Desktop.
+Both build modes still need verification with the new staging location.
+Disk image checks, launch, control, restart, shutdown and rollback remain open.
 
 The owner must confirm the companion command and bundle layout, approve
 the signing identity and any required entitlements, and decide when to

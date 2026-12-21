@@ -106,6 +106,7 @@ pub mod python_decimal;
 pub mod python_str;
 pub mod python_sum;
 pub mod redact;
+pub mod release_manifest;
 pub mod remote_machines;
 pub mod secret_scan;
 pub mod server;
