@@ -735,26 +735,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             failService("The application resources are missing. Rebuild Inference Monitor.")
             return
         }
-        let candidates = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
-        guard let python = MonitorPythonPolicy.chosenPath(
-            candidates,
-            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
-            developerDirectory: { MonitorPythonPolicy.activeDeveloperDirectory() }
-        ) else {
-            failService("Python 3 is unavailable. Install Python 3, then reopen Inference Monitor.")
-            return
-        }
-        let script = resources.appendingPathComponent("server.py")
-        guard FileManager.default.fileExists(atPath: script.path) else {
-            failService("The bundled observer is missing. Rebuild Inference Monitor.")
-            return
-        }
         let process = Process()
+        let arguments = ["--port", "0", "--parent-pid", String(getpid())]
+        switch Bundle.main.infoDictionary?["AGIWMonitorServer"] as? String {
+        case "rust":
+            let server = resources.appendingPathComponent("bin/agiw-monitor")
+            guard let file = try? server.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  file.isRegularFile == true, file.isSymbolicLink == false,
+                  FileManager.default.isExecutableFile(atPath: server.path) else {
+                failService("The Rust observer (bin/agiw-monitor) is missing or is not a regular executable file. Rebuild Inference Monitor.")
+                return
+            }
+            process.executableURL = server
+            process.arguments = arguments
+        case "python":
+            let candidates = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+            guard let python = MonitorPythonPolicy.chosenPath(
+                candidates,
+                isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
+                developerDirectory: { MonitorPythonPolicy.activeDeveloperDirectory() }
+            ) else {
+                failService("Python 3 is unavailable. Install Python 3, then reopen Inference Monitor.")
+                return
+            }
+            let script = resources.appendingPathComponent("server.py")
+            guard FileManager.default.fileExists(atPath: script.path) else {
+                failService("The bundled observer is missing. Rebuild Inference Monitor.")
+                return
+            }
+            process.executableURL = URL(fileURLWithPath: python)
+            process.arguments = ["-I", "-B", "-u", script.path] + arguments
+        default:
+            failService("The app’s AGIWMonitorServer setting is missing or invalid. Rebuild Inference Monitor.")
+            return
+        }
         let output = Pipe()
         let errors = Pipe()
         let controlInput = Pipe()
-        process.executableURL = URL(fileURLWithPath: python)
-        process.arguments = ["-I", "-B", "-u", script.path, "--port", "0", "--parent-pid", String(getpid())]
         process.currentDirectoryURL = resources
         var environment = ProcessInfo.processInfo.environment
         for key in environment.keys.filter({ $0.hasPrefix("PYTHON") }) {

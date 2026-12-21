@@ -1,0 +1,28 @@
+import contextlib
+import errno
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import sys
+
+signal.alarm(30)
+assert json.loads(sys.stdin.readline()) == "resources"
+resources = runpy.run_path(str(Path(sys.argv[1]) / "test_package_resources.py"))["resources"]
+print(json.dumps(resources("package-release.sh")), flush=True)
+port = json.loads(sys.stdin.readline())
+assert 0 < port <= 65535
+os.chdir(Path.home() / "Contents/Resources")
+sys.argv = ["server.py", "--port", str(port)]
+out, err = io.StringIO(), io.StringIO()
+try:
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        runpy.run_path("server.py", run_name="__main__")
+except SystemExit as exc:
+    assert exc.code == 1 and not out.getvalue()
+    assert f"cannot bind to 127.0.0.1:{port} ({os.strerror(errno.EADDRINUSE)})" in err.getvalue()
+    print(json.dumps([exc.code, out.getvalue(), err.getvalue()]), flush=True)
+else:
+    raise AssertionError("expected bind failure")

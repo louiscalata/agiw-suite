@@ -13,9 +13,16 @@ if [[ "$(uname -s)" != Darwin ]]; then
     echo "A macOS host is required to build the release candidate." >&2
     exit 2
 fi
-for required_cmd in xcrun xcodebuild xcode-select codesign hdiutil plutil shasum git cmp lipo cargo rustc /usr/bin/python3; do
+for required_cmd in xcrun xcodebuild xcode-select codesign hdiutil plutil shasum git cmp diff stat lipo cargo rustc /usr/bin/python3; do
     if ! command -v "$required_cmd" >/dev/null 2>&1; then
         echo "Missing required command: $required_cmd" >&2
+        exit 2
+    fi
+done
+legal_files=(LICENSE NOTICE)
+for legal_file in "${legal_files[@]}"; do
+    if [[ ! -f "$project_dir/$legal_file" || -L "$project_dir/$legal_file" || ! -s "$project_dir/$legal_file" ]]; then
+        echo "Missing, empty or symlinked legal release input: $legal_file" >&2
         exit 2
     fi
 done
@@ -54,21 +61,38 @@ resources=(
     suite_monitor.py suite_lanes_local.py suite_lanes_frontier.py web/suite.html web/suite.mjs web/suite.css
     agiw/__init__.py agiw/state_lock.py
 )
-legal_files=(LICENSE NOTICE)
-for legal_file in "${legal_files[@]}"; do
-    if [[ ! -f "$project_dir/$legal_file" || -L "$project_dir/$legal_file" || ! -s "$project_dir/$legal_file" ]]; then
-        echo "Missing, empty or symlinked legal release input: $legal_file" >&2
-        exit 2
-    fi
-done
+monitor_server="${MONITOR_SERVER:-python}"
+bin_args=(--bin agiw-orchestrator)
+case "$monitor_server" in
+    python) ;;
+    rust)
+        resources+=(pyproject.toml)
+        rust_programs=(agiw-monitor agiw-status)
+        for program in "${rust_programs[@]}"; do
+            bin_args+=(--bin "$program")
+        done
+        ;;
+    *) echo "MONITOR_SERVER must be python or rust." >&2; exit 2 ;;
+esac
+descriptor_limit="$(ulimit -Sn)"
+if [[ "$descriptor_limit" != unlimited && "$descriptor_limit" -lt 512 ]]; then
+    ulimit -Sn 512
+fi
+rust_crate=rust/agiw-orchestrator-mcp
 rust_inputs=(
     rust/agiw-orchestrator-mcp/Cargo.toml
     rust/agiw-orchestrator-mcp/Cargo.lock
     rust/agiw-orchestrator-mcp/.cargo/config.toml
+    rust/agiw-posix-sys/Cargo.toml
+    rust/agiw-posix-sys/Cargo.lock
     preview-pilot/fleet-workers.json
 )
-for src in "$project_dir"/rust/agiw-orchestrator-mcp/src/*.rs; do
-    rust_inputs+=("${src#"$project_dir"/}")
+rust_sources=(rust/agiw-orchestrator-mcp/src rust/agiw-posix-sys/src)
+for directory in "${rust_sources[@]}"; do
+    if [[ ! -d "$project_dir/$directory" || -L "$project_dir/$directory" ]]; then
+        echo "Missing or symlinked Rust source directory: $directory" >&2
+        exit 2
+    fi
 done
 for resource in "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift package-release.sh freeze_build_inputs.py "${rust_inputs[@]}"; do
     if [[ ! -f "$project_dir/$resource" || -L "$project_dir/$resource" ]]; then
@@ -76,21 +100,19 @@ for resource in "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift pac
         exit 2
     fi
 done
-source_stage_dir="$(mktemp -d "${TMPDIR:-/tmp}/inference-monitor-inputs.XXXXXX")"
-source_stage_dir="$(cd -- "$source_stage_dir" && pwd -P)"
-stage_dir=""
+stage_dir="$(mktemp -d "${TMPDIR:-/tmp}/.release-build.XXXXXX")"
+stage_dir="$(cd -- "$stage_dir" && pwd -P)"
 mounted=0
 mount_dir=""
 cleanup() {
     if [[ "$mounted" == 1 ]]; then
         hdiutil detach "$mount_dir" >/dev/null 2>&1 || true
     fi
-    if [[ -n "$stage_dir" ]]; then rm -rf -- "$stage_dir"; fi
-    rm -rf -- "$source_stage_dir"
+    rm -rf -- "$stage_dir"
 }
 trap cleanup EXIT
-input_dir="$source_stage_dir/inputs"
-build_inputs=("${resources[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py "${rust_inputs[@]}" vendor/nisi)
+input_dir="$stage_dir/inputs"
+build_inputs=("${resources[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py "${rust_sources[@]}" "${rust_inputs[@]}" vendor/nisi)
 # Retain the root and the helper itself before reading executable source.
 /usr/bin/python3 - "$project_dir" "$input_dir" "${build_inputs[@]}" <<'PYFREEZE'
 import os
@@ -134,17 +156,23 @@ sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
 swiftc_path="$(xcrun --find swiftc)"
 swiftc_version="$(xcrun swiftc --version 2>/dev/null | head -n 1)"
 cargo_path="$(command -v cargo)"
-cargo_version="$(cargo --version 2>/dev/null | head -n 1)"
+cargo_version="$(cd "$input_dir/$rust_crate" && cargo --version)"
 rustc_path="$(command -v rustc)"
-rustc_version="$(rustc --version 2>/dev/null | head -n 1)"
+rustc_version="$(cd "$input_dir/$rust_crate" && rustc --version)"
 
 output_dir="${MONITOR_RELEASE_OUTPUT_DIR:-$project_dir/dist}"
+while [[ "$output_dir" == */ && "$output_dir" != / ]]; do output_dir="${output_dir%/}"; done
 if [[ -L "$output_dir" ]]; then
     echo "Refusing a symlinked release output directory." >&2
     exit 2
 fi
-mkdir -p "$output_dir"
-output_dir="$(cd -- "$output_dir" && pwd -P)"
+mkdir -p -- "$output_dir"
+output_dir="$(cd -P -- "$output_dir" && pwd -P)"
+if [[ "$output_dir/" == "$stage_dir/"* || "$stage_dir/" == "${output_dir%/}/"* ]]; then
+    echo "Release output and temporary build directories must be separate." >&2
+    exit 2
+fi
+output_id="$(stat -f '%d:%i' "$output_dir")"
 release_name="AGIW-Inference-Monitor-${version}-${arch}"
 if [[ "$source_dirty" == 1 ]]; then
     release_name="$release_name-dirty"
@@ -156,32 +184,50 @@ if [[ -e "$release_dmg" || -L "$release_dmg" || -e "$release_manifest" || -L "$r
     exit 2
 fi
 
-stage_dir="$(mktemp -d "$output_dir/.release-build.XXXXXX")"
 mount_dir="$stage_dir/mounted"
 payload_dir="$stage_dir/payload"
 stage_app="$payload_dir/Inference Monitor.app"
 stage_dmg="$stage_dir/$release_name.dmg"
 mkdir -p "$stage_app/Contents/MacOS" "$stage_app/Contents/Resources/web" "$stage_app/Contents/Resources/Legal" "$mount_dir"
 /usr/bin/python3 "$input_dir/bundle_nisi.py" --destination "$stage_app/Contents/Resources/nisi"
-
 cargo_target_dir="$stage_dir/cargo-target"
 (
-    cd -- "$input_dir/rust/agiw-orchestrator-mcp"
-    CARGO_TARGET_DIR="$cargo_target_dir" \
+    cd -- "$input_dir/$rust_crate"
+    CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$cargo_target_dir" \
     MACOSX_DEPLOYMENT_TARGET=13.0 \
     RUSTFLAGS="--remap-path-prefix=${input_dir}=/frozen --remap-path-prefix=${stage_dir}=/stage --remap-path-prefix=${HOME}=/home" \
     cargo build --release --locked --offline --target aarch64-apple-darwin \
-        --manifest-path "$input_dir/rust/agiw-orchestrator-mcp/Cargo.toml" \
-        --bin agiw-orchestrator
+        --manifest-path "$input_dir/$rust_crate/Cargo.toml" "${bin_args[@]}"
 )
-cp "$cargo_target_dir/aarch64-apple-darwin/release/agiw-orchestrator" \
-    "$stage_app/Contents/MacOS/agiw-orchestrator"
+release_bin="$cargo_target_dir/aarch64-apple-darwin/release"
+stage_program() {
+    local binary="$release_bin/$1" destination="$2/$1"
+    if [[ ! -f "$binary" || -L "$binary" || ! -x "$binary" ]]; then
+        echo "Missing, symlinked or non-executable Rust output: $1" >&2
+        exit 1
+    fi
+    cp "$binary" "$destination"
+    if [[ ! -f "$destination" || -L "$destination" || ! -x "$destination" ||
+          "$(lipo -archs "$destination")" != arm64 ]] || ! cmp -s "$binary" "$destination"; then
+        echo "Staged $1 must contain only arm64 and match the compiled executable." >&2
+        exit 1
+    fi
+}
+stage_program agiw-orchestrator "$stage_app/Contents/MacOS"
+if [[ "$monitor_server" == rust ]]; then
+    rust_bin="$stage_app/Contents/Resources/bin"
+    mkdir -p "$rust_bin"
+    for program in "${rust_programs[@]}"; do
+        stage_program "$program" "$rust_bin"
+    done
+fi
 xcrun swiftc -O -warnings-as-errors -target "$arch-apple-macosx13.0" \
     -framework Cocoa -framework WebKit -framework Metal \
     "$input_dir/Monitor.swift" -o "$stage_app/Contents/MacOS/InferenceMonitor"
 xcrun swiftc -O -warnings-as-errors -target "$arch-apple-macosx13.0" -framework Cocoa -framework Security \
     "$input_dir/JevKeychain.swift" -o "$stage_app/Contents/MacOS/JevKeychain"
 cp "$input_dir/Info.plist" "$stage_app/Contents/Info.plist"
+plutil -insert AGIWMonitorServer -string "$monitor_server" "$stage_app/Contents/Info.plist"
 for resource in "${resources[@]}"; do
     mkdir -p "$stage_app/Contents/Resources/$(dirname "$resource")"
     cp "$input_dir/$resource" "$stage_app/Contents/Resources/$resource"
@@ -196,8 +242,23 @@ for legal_file in "${legal_files[@]}"; do
 done
 plutil -lint "$stage_app/Contents/Info.plist"
 
-codesign --force --sign "$sign_identity" --options runtime --timestamp "$stage_app/Contents/MacOS/JevKeychain"
-codesign --force --sign "$sign_identity" --options runtime --timestamp "$stage_app/Contents/MacOS/agiw-orchestrator"
+signed_paths=("$stage_app/Contents/MacOS/JevKeychain" "$stage_app/Contents/MacOS/agiw-orchestrator")
+if [[ "$monitor_server" == rust ]]; then
+    for program in "${rust_programs[@]}"; do
+        signed_paths+=("$rust_bin/$program")
+    done
+fi
+for signed in "${signed_paths[@]}"; do
+    codesign --force --sign "$sign_identity" --options runtime --timestamp "$signed"
+    codesign --verify --strict "$signed"
+    signature="$(codesign -dv --verbose=4 "$signed" 2>&1)"
+    if ! grep -q '^Timestamp=' <<< "$signature" ||
+       ! grep -Eq '^TeamIdentifier=[A-Z0-9]{10}$' <<< "$signature" ||
+       ! grep -q '^Authority=Developer ID Application:' <<< "$signature"; then
+        echo "${signed##*/} lacks a secure Developer ID Application signature." >&2
+        exit 1
+    fi
+done
 codesign --force --sign "$sign_identity" --options runtime --timestamp "$stage_app"
 codesign --verify --deep --strict --verbose=2 "$stage_app"
 app_signature="$(codesign -dv --verbose=4 "$stage_app" 2>&1)"
@@ -222,12 +283,20 @@ fi
 cat > "$stage_dir/INSTALL.txt" <<'EOF'
 AGIW Suite Inference Monitor: installation
 
-Requires an Apple silicon Mac with macOS 13 or later, plus
-Python 3.9 or later at /opt/homebrew/bin/python3, /usr/local/bin/python3,
+Requires an Apple silicon Mac with macOS 13 or later.
+EOF
+if [[ "$monitor_server" == rust ]]; then
+    echo "This build starts the Rust observer without Python." >> "$stage_dir/INSTALL.txt"
+else
+    cat >> "$stage_dir/INSTALL.txt" <<'EOF'
+This build requires Python 3.9 or later at /opt/homebrew/bin/python3, /usr/local/bin/python3,
 or /usr/bin/python3. The one at /usr/bin/python3 works only after Apple's
 Command Line Tools are installed (xcode-select --install). In Terminal, run
 the available path with --version (for example, /opt/homebrew/bin/python3
 --version) before opening the app.
+EOF
+fi
+cat >> "$stage_dir/INSTALL.txt" <<'EOF'
 
 Copy Inference Monitor.app to Applications, then open it. The app observes local
 inference on this Mac. Public Nisi 0.3.3 is included by default: its Apache-2.0
@@ -276,13 +345,30 @@ if [[ "$(lipo -archs "$mounted_app/Contents/MacOS/InferenceMonitor")" != "$arch"
     echo "Mounted app architecture does not match the release label." >&2
     exit 1
 fi
-if ! cmp -s "$stage_app/Contents/MacOS/agiw-orchestrator" "$mounted_app/Contents/MacOS/agiw-orchestrator"; then
+mounted_mcp="$mounted_app/Contents/MacOS/agiw-orchestrator"
+if [[ ! -f "$mounted_mcp" || -L "$mounted_mcp" || ! -x "$mounted_mcp" ||
+      "$(lipo -archs "$mounted_mcp")" != "$arch" ]] ||
+   ! cmp -s "$stage_app/Contents/MacOS/agiw-orchestrator" "$mounted_mcp"; then
     echo "Mounted orchestrator differs from the staged binary." >&2
     exit 1
 fi
-if ! cmp -s "$input_dir/Info.plist" "$mounted_app/Contents/Info.plist"; then
-    echo "Mounted app version metadata differs from the frozen input." >&2
+codesign --verify --strict "$mounted_mcp"
+if ! cmp -s "$stage_app/Contents/Info.plist" "$mounted_app/Contents/Info.plist" ||
+   [[ "$(plutil -extract AGIWMonitorServer raw -expect string "$mounted_app/Contents/Info.plist")" != "$monitor_server" ]]; then
+    echo "Mounted app metadata differs from the staged app or selected server." >&2
     exit 1
+fi
+if [[ "$monitor_server" == rust ]]; then
+    for program in "${rust_programs[@]}"; do
+        mounted_binary="$mounted_app/Contents/Resources/bin/$program"
+        if [[ ! -f "$mounted_binary" || -L "$mounted_binary" || ! -x "$mounted_binary" ||
+              "$(lipo -archs "$mounted_binary")" != "$arch" ]] ||
+           ! cmp -s "$rust_bin/$program" "$mounted_binary"; then
+            echo "Mounted $program differs from the signed arm64 executable." >&2
+            exit 1
+        fi
+        codesign --verify --strict "$mounted_binary"
+    done
 fi
 for resource in "${resources[@]}"; do
     if ! cmp -s "$input_dir/$resource" "$mounted_app/Contents/Resources/$resource"; then
@@ -321,13 +407,18 @@ if [[ "$(git -C "$project_dir" rev-parse HEAD)" != "$source_commit" ]] ||
    [[ "$(xcrun --find swiftc)" != "$swiftc_path" ]] ||
    [[ "$(xcrun swiftc --version 2>/dev/null | head -n 1)" != "$swiftc_version" ]] ||
    [[ "$(command -v cargo)" != "$cargo_path" ]] ||
-   [[ "$(cargo --version 2>/dev/null | head -n 1)" != "$cargo_version" ]] ||
+   [[ "$(cd "$input_dir/$rust_crate" && cargo --version)" != "$cargo_version" ]] ||
    [[ "$(command -v rustc)" != "$rustc_path" ]] ||
-   [[ "$(rustc --version 2>/dev/null | head -n 1)" != "$rustc_version" ]]; then
+   [[ "$(cd "$input_dir/$rust_crate" && rustc --version)" != "$rustc_version" ]]; then
     echo "Source revision, release script, or selected toolchain changed during the build." >&2
     exit 1
 fi
-for resource in "${resources[@]}" "${nisi_inputs[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py "${rust_inputs[@]}"; do
+if ! diff -qr "$input_dir/rust" "$rechecked_dir/rust" >/dev/null; then
+    echo "Rust inputs changed during the build." >&2
+    exit 1
+fi
+manifest_inputs=("${resources[@]}" "${nisi_inputs[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py preview-pilot/fleet-workers.json)
+for resource in "${manifest_inputs[@]}"; do
     if ! cmp -s "$rechecked_dir/$resource" "$input_dir/$resource"; then
         echo "Release input changed during the build: $resource" >&2
         exit 1
@@ -341,14 +432,20 @@ fi
 dmg_sha256="$(shasum -a 256 "$stage_dmg" | awk '{print $1}')"
 install_sha256="$(shasum -a 256 "$stage_dir/INSTALL.txt" | awk '{print $1}')"
 mcp_sha256="$(shasum -a 256 "$stage_app/Contents/MacOS/agiw-orchestrator" | awk '{print $1}')"
-/usr/bin/python3 - "$stage_dir/manifest.json" "$input_dir" "$source_commit" "$source_dirty" "$script_sha256" "$version" "$build" "$bundle_id" "$arch" "$xcode_version" "$sdk_version" "$swiftc_version" "$cargo_version" "$rustc_version" "$mcp_sha256" "$dmg_sha256" "$install_sha256" "${resources[@]}" "${nisi_inputs[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py "${rust_inputs[@]}" <<'PY'
+/usr/bin/python3 - "$stage_dir/manifest.json" "$input_dir" "$source_commit" "$source_dirty" "$script_sha256" \
+    "$version" "$build" "$bundle_id" "$arch" "$xcode_version" "$sdk_version" "$swiftc_version" \
+    "$cargo_version" "$rustc_version" "$mcp_sha256" "$dmg_sha256" "$install_sha256" "$monitor_server" "$stage_app" \
+    "${manifest_inputs[@]}" <<'PY'
 import hashlib
 import json
 import sys
 from pathlib import Path
 
-out, frozen, commit, dirty, script_hash, version, build, bundle_id, arch, xcode_version, sdk_version, swiftc_version, cargo_version, rustc_version, mcp_sha256, dmg_hash, install_hash, *inputs = sys.argv[1:]
+(out, frozen, commit, dirty, script_hash, version, build, bundle_id, arch,
+ xcode_version, sdk_version, swiftc_version, cargo_version, rustc_version,
+ mcp_sha256, dmg_hash, install_hash, monitor_server, app, *inputs) = sys.argv[1:]
 frozen = Path(frozen)
+inputs.extend(str(path.relative_to(frozen)) for path in (frozen / 'rust').rglob('*') if path.is_file())
 # The manifest records exact relative inputs. The caller passes source files by
 # name so no owner's absolute path is written into the distributable metadata.
 record = {
@@ -360,6 +457,7 @@ record = {
     'build': build,
     'bundleId': bundle_id,
     'architecture': arch,
+    'monitorServer': monitor_server,
     'xcodeVersion': xcode_version,
     'macosSdkVersion': sdk_version,
     'swiftcVersion': swiftc_version,
@@ -381,10 +479,63 @@ record = {
         for name in inputs
     },
 }
+if monitor_server == 'rust':
+    record['rustBinarySha256'] = {
+        str(path.relative_to(app)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in (Path(app) / 'Contents/Resources/bin').iterdir()
+    }
 Path(out).write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
 PY
-mv "$stage_dmg" "$release_dmg"
-mv "$stage_dir/manifest.json" "$release_manifest"
+rollback_copy() {
+    if [[ -n "$2" && ! -e "$pending/$1" && "$(stat -f '%d:%i' "$1" 2>/dev/null)" == "$2" ]]; then
+        rm -f -- "$1"
+    fi
+}
+cleanup_output() {
+    rollback_copy "$dmg" "$dmg_id" || true
+    rollback_copy "$manifest" "$manifest_id" || true
+    rm -f -- "$pending/$dmg" "$pending/$manifest" || true
+    rmdir "$pending" || true
+    cleanup
+}
+publish_copy() {
+    if [[ -e "$1" || -L "$1" ]]; then
+        echo "Release output already exists: $1" >&2
+        return 1
+    fi
+    mv -n "$pending/$1" .
+    if [[ -e "$pending/$1" ]]; then
+        echo "Could not publish release output: $1" >&2
+        return 1
+    fi
+}
+cd -P -- "$output_dir"
+if [[ -L "$output_dir" || "$(stat -f '%d:%i' .)" != "$output_id" ]]; then
+    echo "Release output directory changed during the build." >&2
+    exit 2
+fi
+dmg="${release_dmg##*/}"
+manifest="${release_manifest##*/}"
+pending=".$release_name.pending"
+dmg_id=""
+manifest_id=""
+mkdir -m 700 "$pending"
+trap cleanup_output EXIT
+trap 'exit 1' HUP INT TERM
+cp "$stage_dmg" "$pending/$dmg"
+cp "$stage_dir/manifest.json" "$pending/$manifest"
+cmp "$stage_dmg" "$pending/$dmg"
+cmp "$stage_dir/manifest.json" "$pending/$manifest"
+dmg_id="$(stat -f '%d:%i' "$pending/$dmg")"
+manifest_id="$(stat -f '%d:%i' "$pending/$manifest")"
+publish_copy "$manifest"
+publish_copy "$dmg"
+if [[ "$(stat -f '%d:%i' "$manifest")" != "$manifest_id" || "$(stat -f '%d:%i' "$dmg")" != "$dmg_id" ]]; then
+    echo "Release output changed during publication." >&2
+    exit 1
+fi
+rmdir "$pending"
+trap cleanup EXIT
 echo "Built timestamped, signed release candidate: $release_dmg"
 echo "SHA-256 before notarization: $dmg_sha256"
 echo "Notarization, staple, clean-Mac assessment, and publication remain pending."

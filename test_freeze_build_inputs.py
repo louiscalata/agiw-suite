@@ -154,20 +154,22 @@ class BuildInputTests(unittest.TestCase):
             re.search(r"resources=\((.*?)\)", (cls.repo / "package-release.sh").read_text(), re.DOTALL).group(1)
         )
         cls.nisi_inputs = [str(path.relative_to(cls.repo)) for path in bundle_nisi.resource_inputs()]
-        rust_sources = sorted((cls.repo / "rust/agiw-orchestrator-mcp/src").glob("*.rs"))
-        if not rust_sources:
-            raise OSError("missing rust orchestrator sources")
         cls.rust_inputs = [
-            "rust/agiw-orchestrator-mcp/Cargo.toml",
-            "rust/agiw-orchestrator-mcp/Cargo.lock",
             "rust/agiw-orchestrator-mcp/.cargo/config.toml",
             "preview-pilot/fleet-workers.json",
-        ] + [str(path.relative_to(cls.repo)) for path in rust_sources]
+        ]
+        for crate in ("rust/agiw-orchestrator-mcp", "rust/agiw-posix-sys"):
+            sources = sorted(path for path in (cls.repo / crate / "src").rglob("*") if path.is_file())
+            if not sources:
+                raise OSError(f"missing {crate} sources")
+            cls.rust_inputs.extend([f"{crate}/Cargo.toml", f"{crate}/Cargo.lock"])
+            cls.rust_inputs.extend(str(path.relative_to(cls.repo)) for path in sources)
         cls.names = (
             cls.resources
             + cls.nisi_inputs
             + cls.rust_inputs
             + [
+                "pyproject.toml",
                 "Info.plist",
                 "Monitor.swift",
                 "JevKeychain.swift",
@@ -180,7 +182,7 @@ class BuildInputTests(unittest.TestCase):
         )
         cls.inputs = {name: (cls.repo / name).read_bytes() for name in cls.names}
 
-    def run_script(self, script, linked_input=None, replacement=False):
+    def run_script(self, script, linked_input=None, replacement=False, server="python"):
         with tempfile.TemporaryDirectory(prefix="agiw-input-test-") as temporary:
             root = Path(temporary)
             source = root / "source"
@@ -246,6 +248,7 @@ esac
                     "PATH": str(tools) + ":/usr/bin:/bin:/usr/sbin:/sbin",
                     "HOME": str(root / "home"),
                     "PYTHONDONTWRITEBYTECODE": "1",
+                    "MONITOR_SERVER": server,
                     "MONITOR_SIGN_IDENTITY": "0" * 40,
                     "MONITOR_RELEASE_SIGN_IDENTITY": "0" * 40,
                     "MONITOR_RELEASE_ALLOW_DIRTY": "1",
@@ -292,6 +295,11 @@ esac
             for name in names:
                 with self.subTest(script=script, name=name):
                     self.run_script(script, linked_input=name)
+
+    def test_rust_build_refuses_linked_checkout_marker(self):
+        for script in ("build.sh", "package-release.sh"):
+            with self.subTest(script=script):
+                self.run_script(script, linked_input="pyproject.toml", server="rust")
 
     def test_source_replacement_after_preflight_cannot_redirect_copy(self):
         for script in ("build.sh", "package-release.sh"):

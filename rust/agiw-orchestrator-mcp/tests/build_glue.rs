@@ -1,3 +1,5 @@
+#[path = "build_glue/manifest.rs"]
+mod manifest_cases;
 pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
@@ -139,7 +141,11 @@ fn check(block: &str, case: &str, args: &[&str], environment: &[(&str, &str)]) {
                 "-I",
                 "-B",
                 "-c",
-                include_str!("build_glue.pyfragment"),
+                concat!(
+                    include_str!("build_glue/manifest.pyfragment"),
+                    "\n",
+                    include_str!("build_glue.pyfragment")
+                ),
                 concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
                 python_version::REQUIRED,
             ])
@@ -186,6 +192,9 @@ fn check(block: &str, case: &str, args: &[&str], environment: &[(&str, &str)]) {
         normalize_temp_error(&mut got, &rust);
     }
     assert_eq!(got, expected, "{block} {case} {args:?} {environment:?}");
+    if case == "arity" {
+        assert_eq!(code, i32::from(args.len() < 19));
+    }
     assert_eq!(tree(&rust), tree(&python), "{block} {case} {args:?}");
     if let Some(ino) = previous {
         assert_eq!(rust.join(args[1]).metadata().unwrap().ino(), ino);
@@ -281,8 +290,8 @@ fn locked_app_replacement() {
 }
 
 // package-release.sh: PY, json.dumps(record, indent=2, sort_keys=True)
-fn manifest(case: &str, dirty: &str, version: &str, names: &[&str]) {
-    let mut args = vec![
+fn manifest_args<'a>(dirty: &'a str, version: &'a str, server: &'a str) -> Vec<&'a str> {
+    vec![
         "result",
         "source",
         "revision",
@@ -295,12 +304,19 @@ fn manifest(case: &str, dirty: &str, version: &str, names: &[&str]) {
         "Xcode\nBuild version \"test\"",
         "sdk",
         "swiftc",
-        "cargo 1.89.0",
-        "rustc 1.89.0",
+        "cargo \"test\"",
+        "rustc\nversion π",
         "mcp-sha256",
         "dmg",
         "install",
-    ];
+        server,
+        "./App & π.app//",
+    ]
+}
+
+// package-release.sh: PY, json.dumps(record, indent=2, sort_keys=True)
+fn manifest(case: &str, dirty: &str, version: &str, names: &[&str]) {
+    let mut args = manifest_args(dirty, version, "python");
     args.extend_from_slice(names);
     check("release-manifest", case, &args, &[]);
 }

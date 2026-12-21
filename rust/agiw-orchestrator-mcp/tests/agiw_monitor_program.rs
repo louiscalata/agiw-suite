@@ -1,3 +1,5 @@
+#[path = "agiw_monitor_program/app_layout.rs"]
+mod app_layout;
 mod checkout_bin;
 #[path = "agiw_monitor_program/deleted.rs"]
 mod deleted;

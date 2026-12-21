@@ -30,6 +30,7 @@ class ArchitectureTests(unittest.TestCase):
         team=None,
         explicit_identity=None,
         expected_sign_calls=None,
+        server=None,
     ):
         repo = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory(prefix="agiw-architecture-test-") as temporary:
@@ -62,7 +63,7 @@ elif name == 'xcrun' and args[:2] == ['swiftc', '-O']:
         sys.exit(97)
     pathlib.Path(args[args.index('-o') + 1]).write_bytes(b'fixture only')
 elif name == 'lipo':
-    print(os.environ['ARCH_TEST_BINARY'])
+    print('arm64' if pathlib.Path(args[-1]).name.startswith('agiw-') else os.environ['ARCH_TEST_BINARY'])
 elif name == 'codesign' and os.environ.get('ARCH_TEST_TEAM'):
     if '--sign' in args:
         sys.exit(0)
@@ -72,7 +73,14 @@ elif name == 'codesign' and os.environ.get('ARCH_TEST_TEAM'):
     sys.exit(99)
 elif name == 'codesign' and os.environ.get('ARCH_TEST_RESOURCES'):
     app = next(path for path in pathlib.Path(args[-1]).parents if path.name.endswith('.app'))
+    import plistlib
     resources = app / 'Contents' / 'Resources'
+    selected = os.environ.get('MONITOR_SERVER') or 'python'
+    assert plistlib.loads((app / 'Contents/Info.plist').read_bytes())['AGIWMonitorServer'] == selected
+    assert (app / 'Contents/MacOS/agiw-orchestrator').is_file()
+    assert (resources / 'pyproject.toml').is_file() == (selected == 'rust')
+    for program in ('agiw-monitor', 'agiw-status'):
+        assert (resources / 'bin' / program).is_file() == (selected == 'rust')
     source = pathlib.Path(os.environ['ARCH_TEST_RESOURCES'])
     staged = []
     for filename in ('machine_state.py', 'agiw_status.py', 'agiw-status'):
@@ -90,9 +98,12 @@ elif name == 'cargo' and args[:1] == ['build']:
     if not target_dir or '--target' not in args:
         sys.exit(98)
     target = args[args.index('--target') + 1]
-    binary = pathlib.Path(target_dir) / target / 'release' / 'agiw-orchestrator'
-    binary.parent.mkdir(parents=True, exist_ok=True)
-    binary.write_bytes(b'fixture only')
+    for index, flag in enumerate(args):
+        if flag == '--bin':
+            binary = pathlib.Path(target_dir) / target / 'release' / args[index + 1]
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            binary.write_bytes(b'fixture only')
+            binary.chmod(0o755)
 else:
     sys.exit(98)
 """.format(python=sys.executable)
@@ -113,6 +124,9 @@ else:
                 tool.chmod(0o700)
             environment = dict(os.environ)
             environment.pop("MONITOR_SIGN_IDENTITY", None)
+            environment.pop("MONITOR_SERVER", None)
+            if server is not None:
+                environment["MONITOR_SERVER"] = server
             environment.update(
                 {
                     "PATH": str(tool_dir) + ":/usr/bin:/bin:/usr/sbin:/sbin",
@@ -167,6 +181,25 @@ else:
         manifest = cargo_call[cargo_call.index("--manifest-path") + 1]
         self.assertTrue(manifest.endswith("/inputs/rust/agiw-orchestrator-mcp/Cargo.toml"), manifest)
 
+    def test_both_modes_build_once_from_frozen_sources(self):
+        for script in ("build.sh", "package-release.sh"):
+            for server in (None, "python", "rust"):
+                with self.subTest(script=script, server=server):
+                    result, calls = self.run_script(script, server=server)
+                    self.assertEqual(result.returncode, 97, result.stderr)
+                    builds = [call for call in calls if call[:2] == ["cargo", "build"]]
+                    self.assertEqual(len(builds), 1)
+                    args = builds[0]
+                    expected = ["agiw-orchestrator"]
+                    if server == "rust":
+                        expected.extend(["agiw-monitor", "agiw-status"])
+                    self.assertEqual([args[i + 1] for i, flag in enumerate(args) if flag == "--bin"], expected)
+                    staged = [Path(call[-1]) for call in calls if call[:2] == ["lipo", "-archs"]]
+                    self.assertEqual([path.name for path in staged], expected)
+                    self.assertEqual(staged[0].parent.name, "MacOS")
+                    for path in staged[1:]:
+                        self.assertEqual(path.parts[-3:-1], ("Resources", "bin"))
+
     def test_installer_rejects_wrong_or_universal_executable_before_signing(self):
         for architecture in ("x86_64", "arm64 x86_64"):
             with self.subTest(architecture=architecture):
@@ -199,6 +232,15 @@ else:
                 self.assertEqual(
                     resources, [["machine_state.py", True], ["agiw_status.py", True], ["agiw-status", True]]
                 )
+
+    def test_rust_build_stamps_the_server_and_stages_the_checkout_marker(self):
+        for script in ("build.sh", "package-release.sh"):
+            with self.subTest(script=script):
+                result, calls = self.run_script(
+                    script, compiled_architecture="arm64", inspect_resources=True, server="rust"
+                )
+                self.assertEqual(result.returncode, 98, result.stderr)
+                self.assertTrue(any(call[0] == "staged-resources" for call in calls))
 
     def test_installer_refuses_without_exactly_one_team_identity_before_compiling(self):
         for listing in (

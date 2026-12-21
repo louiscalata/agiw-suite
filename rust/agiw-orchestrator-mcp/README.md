@@ -11,9 +11,9 @@ The [library](#modules) also covers monitoring, job routing and machine pairing.
 
 The [Mac app 1.2.0 (build 16)](../../docs/status.md#release-status) includes the `agiw-orchestrator` MCP server 0.1.0 at `Contents/MacOS/agiw-orchestrator`. That binary is signed with the app and is not a separate download. In that release, lane defaults are compiled into the binary from `preview-pilot/fleet-workers.json`.
 
-The current server reads lane defaults from its checkout when available and embeds the same file for standalone use. The Mac build scripts still freeze only the top-level Rust sources and omit the sibling `agiw-posix-sys` crate. Use Cargo directly to build this version.
+The Mac build scripts freeze both crates’ full source trees and always build the MCP server. The server reads lane defaults from its [checkout](#checkout-root) when present and uses the compiled-in copy outside a checkout. A damaged checkout produces a configuration error.
 
-The `agiw-orchestrator` command installed by [Python packaging](../../pyproject.toml) runs [the Python server](../../agiw/orchestrator_mcp.py). The Mac app launches [`server.py`](../../server.py) for its observer.
+The `agiw-orchestrator` command installed by [Python packaging](../../pyproject.toml) runs [the Python server](../../agiw/orchestrator_mcp.py). The Mac app launches [`server.py`](../../server.py) by default. Building with `MONITOR_SERVER=rust` adds `agiw-monitor` and `agiw-status` and selects the Rust observer. See the [build inputs and manifest](../../docs/rust-cutover-draft.md#build-inputs-and-manifest).
 
 For development, start with the [checkout root](#checkout-root), [parity tests](#parity-tests) and [commands for both crates](#run-the-checks).
 
