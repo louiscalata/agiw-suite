@@ -5,6 +5,22 @@ import suite_lanes_frontier as lanes
 
 def run(case):
     now = dt.datetime.fromtimestamp(1735689600, dt.timezone.utc)
+    if isinstance(case, dict) and "deep_suite" in case:
+        import suite_monitor as suite
+        from unittest.mock import patch
+        with patch.object(suite.suite_lanes_local, "collect_local_lanes", return_value=[]), \
+             patch.object(suite, "collect_frontier_lanes", return_value=([], [], [])):
+            return suite.collect_suite(now, case["deep_suite"])
+    if isinstance(case, dict) and "deep_value" in case:
+        import threading
+        result = []
+        def worker():
+            value = json.loads(case["deep_value"])
+            result.extend((str(value), lanes._event_type({"type": value})))
+        thread = threading.Thread(target=worker)
+        thread.start()
+        thread.join()
+        return result
     if isinstance(case, dict) and "frontier" in case:
         return lanes.collect_frontier_lanes(now, case["frontier"])
     if isinstance(case, dict) and "project_names" in case:

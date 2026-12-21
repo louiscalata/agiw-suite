@@ -159,10 +159,53 @@ pub fn dumps(obj: &Value) -> Result<Vec<u8>, &'static str> {
 
 // mem_guard_policy.py: def classify(state, cfg=None, *, swap_evidence=None)
 fn repr(value: &Value) -> String {
-    let Value::String(s) = value else {
-        return py_str(Some(value));
-    };
-    crate::python_str::repr(s)
+    let mut out = String::new();
+    let mut pending = Vec::new();
+    let mut next = Some((value, 0));
+    while let Some((item, index)) = next {
+        match item {
+            Value::Null => out.push_str("None"),
+            Value::Bool(true) => out.push_str("True"),
+            Value::Bool(false) => out.push_str("False"),
+            Value::Integer(s) => out.push_str(s),
+            Value::String(s) => out.push_str(&crate::python_str::repr(s)),
+            Value::Float(v) if v.is_nan() => out.push_str("nan"),
+            Value::Float(v) if v.is_infinite() => out.push_str(&v.to_string()),
+            Value::Float(v) => out.push_str(&json::float_repr(*v)),
+            Value::Array(items) => {
+                if index == 0 {
+                    out.push('[');
+                }
+                if let Some(child) = items.get(index) {
+                    if index > 0 {
+                        out.push_str(", ");
+                    }
+                    pending.push((item, index + 1));
+                    next = Some((child, 0));
+                    continue;
+                }
+                out.push(']');
+            }
+            Value::Object(pairs) => {
+                if index == 0 {
+                    out.push('{');
+                }
+                if let Some((key, child)) = pairs.get(index) {
+                    if index > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(&crate::python_str::repr(key));
+                    out.push_str(": ");
+                    pending.push((item, index + 1));
+                    next = Some((child, 0));
+                    continue;
+                }
+                out.push('}');
+            }
+        }
+        next = pending.pop();
+    }
+    out
 }
 
 // CPython 3.13, Objects/object.c: PyObject_Str(v)
@@ -176,25 +219,9 @@ pub(crate) fn py_unicode(value: Option<&Value>) -> json::PyStr {
 // mem_guard_policy.py: def classify(state, cfg=None, *, swap_evidence=None)
 pub fn py_str(value: Option<&Value>) -> String {
     match value {
-        None | Some(Value::Null) => "None".into(),
-        Some(Value::Bool(true)) => "True".into(),
-        Some(Value::Bool(false)) => "False".into(),
-        Some(Value::Integer(s)) => s.clone(),
+        None => "None".into(),
         Some(Value::String(s)) => crate::python_str::fs_text(s, None),
-        Some(Value::Float(v)) if v.is_nan() => "nan".into(),
-        Some(Value::Float(v)) if v.is_infinite() => v.to_string(),
-        Some(Value::Float(v)) => json::float_repr(*v),
-        Some(Value::Array(items)) => format!(
-            "[{}]",
-            items.iter().map(repr).collect::<Vec<_>>().join(", ")
-        ),
-        Some(Value::Object(pairs)) => {
-            let items = pairs
-                .iter()
-                .map(|(k, v)| format!("{}: {}", repr(&Value::string(k)), repr(v)))
-                .collect::<Vec<_>>();
-            format!("{{{}}}", items.join(", "))
-        }
+        Some(value) => repr(value),
     }
 }
 
