@@ -130,12 +130,16 @@ pub fn read_small_json(
 
 // mem_guard_common.py: def _dumps(obj)
 pub(crate) fn finite(obj: &Value) -> bool {
-    match obj {
-        Value::Float(v) => v.is_finite(),
-        Value::Array(items) => items.iter().all(finite),
-        Value::Object(pairs) => pairs.iter().all(|(_, v)| finite(v)),
-        _ => true,
+    let mut pending = vec![obj];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Float(v) if !v.is_finite() => return false,
+            Value::Array(items) => pending.extend(items.iter().rev()),
+            Value::Object(pairs) => pending.extend(pairs.iter().rev().map(|(_, v)| v)),
+            _ => {}
+        }
     }
+    true
 }
 
 // mem_guard_common.py: def _dumps(obj)
