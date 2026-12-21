@@ -1,0 +1,21 @@
+import json
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+home = Path(__file__).parent
+trace = home / "calls"
+index = len(trace.read_bytes().splitlines())
+with trace.open("a") as file:
+    json.dump([sys.argv[1:], dict(os.environ), sys.stdin.read()], file)
+    file.write("\n")
+exit_code, body = (home / f"reply{index}").read_bytes().split(b"\n", 1)
+if exit_code == b"killed":
+    signal.raise_signal(signal.SIGTERM)
+if exit_code == b"hang":
+    time.sleep(8)
+    sys.exit(1)
+sys.stdout.buffer.write(body)
+sys.exit(int(exit_code))
