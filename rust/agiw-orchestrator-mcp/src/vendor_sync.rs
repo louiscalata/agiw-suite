@@ -74,7 +74,10 @@ pub fn digest(data: &[u8]) -> String {
 
 // vendor-sync.py: def unique_keys(items)
 fn unique_keys(data: &[u8]) -> Result<Value, Error> {
-    let decode = || json_bytes::decode_with_message(data, json::LOADS_UNIQUE);
+    let decode = || {
+        let text = json_bytes::decode_unicode(data).map_err(|e| ("UNICODEDECODEERROR", e))?;
+        json::decode_with_pairs_hook(&text)
+    };
     let decoded = if data
         .iter()
         .filter(|&&b| matches!(b, b'[' | b'{'))

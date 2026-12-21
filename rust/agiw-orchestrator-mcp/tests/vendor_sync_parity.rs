@@ -606,3 +606,42 @@ fn seeded_tree_mutations() {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[test]
+// vendor-sync.py: def parse_manifest(data)
+fn manifest_object_pairs_depth() {
+    let mut oracle = Oracle::new();
+    for pattern in ["[", "{", "[{", "{["] {
+        for depth in 9996..=10000 {
+            let levels: String = pattern.chars().cycle().take(depth).collect();
+            let open = levels.replace('{', r#"{"a":"#);
+            let close: String = levels
+                .chars()
+                .rev()
+                .map(|c| if c == '[' { ']' } else { '}' })
+                .collect();
+            let data = format!("{open}0{close}");
+            let expected = oracle.ask("parse_manifest", &hex(data.as_bytes()));
+            let actual = response(vendor_sync::parse_manifest(data.as_bytes()));
+            assert_eq!(actual, expected, "{pattern} at {depth}");
+        }
+    }
+}
+
+#[test]
+// vendor-sync.py: def unique_keys(items)
+fn manifest_depth_error_precedence() {
+    let mut oracle = Oracle::new();
+    for leaf in [
+        r#"{"a":0,"a":1}"#,
+        r#"{"a":0,"a":1,}"#,
+        r#"{"x":{"a":0,"a":1},bad}"#,
+    ] {
+        for depth in 9993..=9997 {
+            let data = format!("{}{leaf}{}", "[".repeat(depth), "]".repeat(depth));
+            let expected = oracle.ask("parse_manifest", &hex(data.as_bytes()));
+            let actual = response(vendor_sync::parse_manifest(data.as_bytes()));
+            assert_eq!(actual, expected, "{leaf} inside {depth} arrays");
+        }
+    }
+}
