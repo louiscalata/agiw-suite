@@ -1,0 +1,14 @@
+import os, pwd, sys
+from unittest.mock import patch
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+sys.path.insert(0, sys.argv[1])
+import peer_feed as feed
+
+case = sys.argv[2]
+try:
+    if case in ("from_peer_link", "from_peer_link_hosts"):
+        with patch.dict(os.environ, {}, clear=True), patch.object(pwd, "getpwuid", side_effect=KeyError):
+            getattr(feed, case)(0)
+except (feed.LinkUnavailable, RuntimeError, OSError, ValueError, OverflowError) as exc:
+    print(type(exc).__name__, str(exc))
