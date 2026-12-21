@@ -34,7 +34,7 @@ type Outcome<T> = Result<T, FleetError>;
 
 // fleet_state.py: def build_fleet_state(snapshot, inference=None, now=None)
 fn field<'a>(row: &'a Value, key: &str) -> &'a Value {
-    row.get(key).unwrap_or(&Null)
+    row.get(key).unwrap_or(const { &Null })
 }
 
 // fleet_state.py: def build_fleet_state(snapshot, inference=None, now=None)
@@ -185,7 +185,7 @@ fn fact(
     now: f64,
     default: f64,
 ) -> Outcome<(Value, &'static str)> {
-    let (clock, freshness) = clock(row, now, default)?;
+    let (mut clock, freshness) = clock(row, now, default)?;
     let parent = if scope == "lane" {
         field(row, "machine").clone()
     } else {
@@ -198,10 +198,10 @@ fn fact(
         ("parentId", parent),
         ("source", Value::string(source)),
     ]);
-    let Object(fields) = clock else {
+    let Object(fields) = &mut clock else {
         unreachable!("clock object")
     };
-    for (key, value) in fields {
+    for (key, value) in fields.drain(..) {
         result.set(&key, value);
     }
     result.set("completeness", Value::string("unknown"));

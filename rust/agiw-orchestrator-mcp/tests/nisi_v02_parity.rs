@@ -508,11 +508,16 @@ fn python_activation_and_bridge() {
         ("process", Array(process_cases(&mut rng, n))),
         ("activation", Array(activation_cases(&mut rng, n))),
     ]);
-    let output = l15::oracle(ORACLE, &json::dumps(&data, json::DUMPS_COMPACT));
+    check_evidence(&root.0, &data, seed);
+}
+
+// nisi_v02.py: def collect_nisi_v02(now, *, home=None)
+fn check_evidence(root: &Path, data: &Value, seed: u64) {
+    let output = l15::oracle(ORACLE, &json::dumps(data, json::DUMPS_COMPACT));
     let mut expected = output.lines();
     for group in ["pure", "disk", "process", "activation"] {
-        for (i, input) in array(get(&data, group)).iter().enumerate() {
-            let result = compare(group, &root.0, i, array(input));
+        for (i, input) in array(get(data, group)).iter().enumerate() {
+            let result = compare(group, root, i, array(input));
             assert_eq!(
                 json::dumps(&result, json::DUMPS_COMPACT),
                 expected.next().expect("Python result"),
@@ -521,4 +526,59 @@ fn python_activation_and_bridge() {
         }
     }
     assert!(expected.next().is_none());
+}
+
+#[test]
+// nisi_v02.py: def _json_bytes(raw)
+fn json_bytes_depth() {
+    let root = l15::Temp::new();
+    let mut cases = vec![
+        format!(r#"{{"a":{}"#, "[".repeat(20000)),
+        r#"{"a":"#.repeat(20000),
+        format!(r#"{{"a":{}0{}}}"#, "[".repeat(8999), "]".repeat(8999)),
+        format!("{}0{}", r#"{"a":"#.repeat(9000), "}".repeat(9000)),
+    ];
+    for depth in [
+        json::DEPTH_LIMIT - 2,
+        json::DEPTH_LIMIT - 4,
+        json::DEPTH_LIMIT - 4,
+    ] {
+        cases.push("[".repeat(depth) + "NaN");
+    }
+    for depth in json::DEPTH_LIMIT - 5..=json::DEPTH_LIMIT {
+        for suffix in ["?", "NaN", "0,", "{}", r#"{"x":0,"x":0}"#] {
+            cases.push("[".repeat(depth) + suffix);
+        }
+    }
+    let pure = cases
+        .into_iter()
+        .map(|raw| Array(vec![s(raw), Null, Null, Null, s("file")]))
+        .collect();
+    let activation = [
+        "deep-receipt",
+        "deep-manifest",
+        "deep-package",
+        "deep-bridge",
+        "warm-bridge-constant",
+        "deep-bridge-constant",
+    ]
+    .into_iter()
+    .map(|mode| {
+        Array(vec![
+            s(mode),
+            Bool(mode != "deep-manifest"),
+            Null,
+            Float(NOW),
+            Float(3.0),
+        ])
+    })
+    .collect();
+    let data = Value::object(vec![
+        ("root", path_value(&root.0)),
+        ("pure", Array(pure)),
+        ("disk", Array(vec![])),
+        ("process", Array(vec![])),
+        ("activation", Array(activation)),
+    ]);
+    check_evidence(&root.0, &data, 0);
 }

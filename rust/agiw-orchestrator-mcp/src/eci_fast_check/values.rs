@@ -8,7 +8,7 @@ pub fn get<'a, K: ?Sized>(value: &'a Value, key: &K) -> &'a Value
 where
     json::PyStr: PartialEq<K>,
 {
-    value.get(key).unwrap_or(&Value::Null)
+    value.get(key).unwrap_or(const { &Value::Null })
 }
 
 // eci_fast_check.py: def population(rows) using row["id"]

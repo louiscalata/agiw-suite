@@ -273,7 +273,7 @@ pub fn preanalyze(root: &Path, program: &Value, judge: Option<&mut Judge<'_>>) -
             jev_error(UNAVAILABLE)
         }
     })?;
-    let summary = summary(&response)?;
+    let mut summary = summary(&response)?;
     if crate::mem_guard_common::number(summary.get("underspecified")).expect("validated")
         >= UNDERSPECIFIED_THRESHOLD
     {
@@ -281,10 +281,10 @@ pub fn preanalyze(root: &Path, program: &Value, judge: Option<&mut Judge<'_>>) -
     }
     let mut out = Value::object(vec![("status", Value::string("ok"))]);
     let projected = evidence_response(&summary);
-    let Value::Object(fields) = summary else {
+    let Value::Object(fields) = &mut summary else {
         unreachable!()
     };
-    for (k, v) in fields {
+    for (k, v) in fields.drain(..) {
         out.set(&k, v);
     }
     out.set(

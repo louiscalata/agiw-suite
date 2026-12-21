@@ -147,11 +147,12 @@ fn two_sided_matches_python() {
         let success = rng.below(2) == 1;
         let value = num(rng.below(1 << 16));
         let label = if i == n {
-            let Value::String(label) = json::loads_with_message(r#""\ud800verified""#).unwrap()
+            let Value::String(label) =
+                &mut json::loads_with_message(r#""\ud800verified""#).unwrap()
             else {
                 panic!("stage fixture")
             };
-            label
+            std::mem::take(label)
         } else {
             soup(&mut rng, 4).into()
         };

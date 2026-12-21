@@ -1,5 +1,17 @@
 // eci_tuning.py: def main(argv=None)
-fn main() -> std::process::ExitCode {
+fn main() -> std::io::Result<std::process::ExitCode> {
+    let mut status = std::process::ExitCode::FAILURE;
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(agiw_orchestrator_mcp::http::THREAD_STACK)
+            .spawn_scoped(scope, || status = run())
+            .map(drop)
+    })?;
+    Ok(status)
+}
+
+// eci_tuning.py: def main(argv=None)
+fn run() -> std::process::ExitCode {
     let argv: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|arg| arg.to_str().expect("utf-8 argv").to_string())

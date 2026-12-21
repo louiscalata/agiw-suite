@@ -40,7 +40,7 @@ fn refused(message: &str) -> PilotError {
 
 // fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
 fn field<'a>(v: &'a Value, k: &str) -> &'a Value {
-    v.get(k).unwrap_or(&Null)
+    v.get(k).unwrap_or(const { &Null })
 }
 
 // fleet_local_pilot.py: def _stage_lines(report)
@@ -700,7 +700,7 @@ pub fn stage_lines(report: &Value) -> Vec<PyStr> {
                     .iter()
                     .map(|k| field(first, k))
                     .find(|v| v.truthy())
-                    .unwrap_or(&Null)
+                    .unwrap_or(const { &Null })
             } else {
                 first
             };
@@ -1206,12 +1206,14 @@ pub fn execute(
     let tokens = max_tokens(root, worker, options.get("max_output_tokens"))?;
     let format = response_format(root, worker, options.get("response_format_mode"))?;
     let request = request_mode(root, worker, options.get("request_mode_value"))?;
-    let completion = if text(&request) != Some("chat") {
+    let mut completion = if text(&request) != Some("chat") {
         completion_settings(root, worker)?
     } else {
         Object(Vec::new())
     };
-    let disable = options.get("disable_thinking").unwrap_or(&Bool(false));
+    let disable = options
+        .get("disable_thinking")
+        .unwrap_or(const { &Bool(false) });
     if !equal(disable, &Bool(true)) && !equal(disable, &Bool(false)) {
         return Err(refused("DISABLE_THINKING_INVALID"));
     }
@@ -1288,8 +1290,8 @@ pub fn execute(
         cfg.set("responseFormat", format.clone())
     }
     cfg.set("requestMode", request.clone());
-    if let Object(pairs) = completion {
-        for (k, v) in pairs {
+    if let Object(pairs) = &mut completion {
+        for (k, v) in pairs.drain(..) {
             cfg.set(&k, v)
         }
     }

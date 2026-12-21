@@ -220,7 +220,9 @@ fn receipt(result: Option<&HelperOutput>, fields: usize) -> Option<Value> {
     }
     let text = python_str::utf8_decode(&result.stdout).ok()?;
     match json::loads(&text, json::LOADS) {
-        Parsed::Value(Value::Object(pairs)) if pairs.len() == fields => Some(Value::Object(pairs)),
+        Parsed::Value(value) if matches!(&value, Value::Object(pairs) if pairs.len() == fields) => {
+            Some(value)
+        }
         _ => None,
     }
 }

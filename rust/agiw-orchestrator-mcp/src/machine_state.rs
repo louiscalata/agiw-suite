@@ -313,7 +313,7 @@ pub(crate) fn observed_timestamp(stamp: &str) -> Option<f64> {
 
 // machine_state.py: def observation_age(report, now)
 fn field<'a>(row: &'a Value, key: &str) -> &'a Value {
-    row.get(key).unwrap_or(&Value::Null)
+    row.get(key).unwrap_or(const { &Value::Null })
 }
 
 // machine_state.py: def observation_age(report, now)

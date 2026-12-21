@@ -1,5 +1,5 @@
 use crate::inference_collect::{self as transport, ProbeError};
-use crate::json::{self, Parsed, PyStr, Value};
+use crate::json::{self, PyStr, Value};
 use crate::mem_guard_common::{number as numeric, py_str};
 use crate::python_str::{decimal_value, is_word, isspace, splitlines};
 use crate::{http_client, python_sum, url_split};
@@ -285,6 +285,19 @@ pub fn number(value: &Value) -> Value {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct ProbeContext(usize);
+
+impl ProbeContext {
+    pub const DIRECT: Self = Self(0);
+
+    // server.py: def do_GET(self) calling suite_monitor.cached_suite() and suite_lanes_local.collect_local_lanes(now, config)
+    pub(crate) fn suite_handler() -> Self {
+        const HANDLER_FRAMES: usize = 2;
+        Self(HANDLER_FRAMES)
+    }
+}
+
 pub type Reply = Result<(Value, u16), ProbeError>;
 
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
@@ -315,6 +328,16 @@ impl<R: Read> Read for ResponseReader<R> {
 pub fn get_with<S: Read + Write>(
     url: &str,
     timeout: f64,
+    connect: impl FnOnce(u16, Duration) -> io::Result<S>,
+) -> Reply {
+    get_with_context(url, timeout, ProbeContext::DIRECT, connect)
+}
+
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+pub fn get_with_context<S: Read + Write>(
+    url: &str,
+    timeout: f64,
+    context: ProbeContext,
     connect: impl FnOnce(u16, Duration) -> io::Result<S>,
 ) -> Reply {
     let invalid = || refusal("VALUEERROR", "refused_url");
@@ -404,8 +427,10 @@ pub fn get_with<S: Read + Write>(
     let body = transport::read_body(&mut reader, status, &headers, LIMIT, false)
         .map_err(|e| read_error(reader.get_mut(), e))?;
     if let Ok(text) = std::str::from_utf8(&body) {
-        if let Parsed::Value(v) = json::loads(text, json::LOADS) {
-            return Ok((v, 200));
+        match json::decode_with_hooks(text, json::LOADS, context.0) {
+            Ok(value) => return Ok((value, 200)),
+            Err(("JSONDECODEERROR" | "VALUEERROR", _)) => {}
+            Err((code, message)) => return Err(refusal(code, &message)),
         }
     }
     Ok((
@@ -446,7 +471,12 @@ fn read_error<R>(reader: &mut ResponseReader<R>, error: ProbeError) -> ProbeErro
 
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
 pub fn get(url: &str, timeout: f64) -> Reply {
-    get_with(url, timeout, |port, duration| {
+    get_in(url, timeout, ProbeContext::DIRECT)
+}
+
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+fn get_in(url: &str, timeout: f64, context: ProbeContext) -> Reply {
+    get_with_context(url, timeout, context, |port, duration| {
         let stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), duration)?;
         stream
             .set_read_timeout(Some(duration))
@@ -670,9 +700,9 @@ pub fn llama(
         }
         metrics.set("slots_busy", busy);
         metrics.set("slots_total", total);
-        if let Value::String(raw) = raw {
+        if let Value::String(raw) = &raw {
             rates(
-                &crate::python_str::fs_text(&raw, Some(char::REPLACEMENT_CHARACTER)),
+                &crate::python_str::fs_text(raw, Some(char::REPLACEMENT_CHARACTER)),
                 &mut metrics,
             )?;
         }
@@ -773,6 +803,17 @@ pub fn collect_local_lanes_with(
     config: &Value,
     fetch: Arc<Fetch>,
 ) -> Result<Vec<Value>, ProbeError> {
+    collect_local_lanes_in(now, config, ProbeContext::DIRECT, move |url, _| fetch(url))
+}
+
+// suite_lanes_local.py: def collect_local_lanes(now, config)
+pub fn collect_local_lanes_in(
+    now: &str,
+    config: &Value,
+    router: ProbeContext,
+    fetch: impl Fn(&PyStr, ProbeContext) -> Reply + Send + Sync + 'static,
+) -> Result<Vec<Value>, ProbeError> {
+    let fetch = Arc::new(fetch);
     let base = |item: &Local| match config.get("local_urls").and_then(|row| row.get(item.id)) {
         Some(Value::String(url)) => Ok(url.clone()),
         None => Ok(PyStr::from(item.base)),
@@ -795,18 +836,19 @@ pub fn collect_local_lanes_with(
         let fetch = Arc::clone(&fetch);
         std::thread::Builder::new()
             .spawn(move || {
+                let fetch = move |url: &PyStr| fetch(url, ProbeContext::DIRECT);
                 let row = url.and_then(|url| {
                     if item.id == "mini-ollama" {
-                        ollama(&url, &now, &*fetch)
+                        ollama(&url, &now, &fetch)
                     } else {
-                        llama(item.id, &url, &now, item.model, &*fetch)
+                        llama(item.id, &url, &now, item.model, &fetch)
                     }
                 });
                 let _ = send.send(row);
             })
             .map_err(|_| refusal("RUNTIMEERROR", "can't start new thread"))?;
     }
-    let router = fetch(&(base(&LANES[3])? + "/stats"));
+    let router = fetch(&(base(&LANES[3])? + "/stats"), router);
     if let Err(e) = &router {
         if !unavailable(e) {
             return Err(e.clone());
@@ -864,13 +906,18 @@ pub fn collect_local_lanes_with(
 
 // suite_lanes_local.py: def collect_local_lanes(now, config)
 pub fn collect_local_lanes(now: &str, config: &Value) -> Result<Vec<Value>, ProbeError> {
-    collect_local_lanes_with(
-        now,
-        config,
-        Arc::new(|url| {
-            let url = json::text::utf8_with_message(url)
-                .map_err(|(code, message)| refusal(code, &message))?;
-            get(url, TIMEOUT)
-        }),
-    )
+    collect_local_lanes_for(now, config, ProbeContext::DIRECT)
+}
+
+// suite_lanes_local.py: def collect_local_lanes(now, config)
+pub(crate) fn collect_local_lanes_for(
+    now: &str,
+    config: &Value,
+    router: ProbeContext,
+) -> Result<Vec<Value>, ProbeError> {
+    collect_local_lanes_in(now, config, router, |url, context| {
+        let url = json::text::utf8_with_message(url)
+            .map_err(|(code, message)| refusal(code, &message))?;
+        get_in(url, TIMEOUT, context)
+    })
 }

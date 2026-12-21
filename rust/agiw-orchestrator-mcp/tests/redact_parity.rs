@@ -44,7 +44,7 @@ fn unset_home_matches_python() {
 #[test]
 // CPython 3.13, Lib/pathlib/_local.py: def expanduser(self)
 fn process_home_matches_python() {
-    if let Some(Value::Array(case)) = isolated::input() {
+    if let Some(Value::Array(case)) = &isolated::input() {
         let [Value::String(op), Value::String(input), expected] = case.as_slice() else {
             panic!("expected home case")
         };
@@ -205,7 +205,7 @@ fn ignorecase_extra_pairs_match_python() {
         let home = format!("c:/Users/{left}");
         let text = format!("c:/users/{right}/Volumes/ /");
         let path = format!("{home}/file");
-        let Value::Array(expected) = oracle.ask(&Value::Array(vec![
+        let Value::Array(expected) = &oracle.ask(&Value::Array(vec![
             Value::string(&text),
             Value::string(&home),
             Value::string(&path),

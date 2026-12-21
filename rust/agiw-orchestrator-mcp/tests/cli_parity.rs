@@ -460,9 +460,10 @@ fn control_and_output() {
             );
         }
     }
-    let V::String(peer) = json::loads_with_message(r#""ab\ud800""#).unwrap() else {
+    let V::String(peer) = &mut json::loads_with_message(r#""ab\ud800""#).unwrap() else {
         unreachable!()
     };
+    let peer = std::mem::take(peer);
     for cmd in ["peers", "status"] {
         compare(
             &mut oracle,
@@ -646,7 +647,7 @@ fn main_raises(
 ) {
     let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
     let argv = words(command);
-    let V::Array(reply) = oracle.ask(&V::Array(vec![
+    let V::Array(reply) = &oracle.ask(&V::Array(vec![
         V::string("raises"),
         strings(&argv),
         V::string(kind),

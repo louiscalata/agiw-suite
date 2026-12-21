@@ -60,7 +60,7 @@ fn unknown_evidence_keywords() {
     let dir = l18::Temp(urandom::mkdtemp("agiw-binding-").expect("mkdtemp"));
     let runner = std::env::current_exe().expect("test binary");
     for (case, expected) in cases.iter().zip(oracle) {
-        let V::String(message) = expected else {
+        let V::String(message) = &expected else {
             panic!("Python accepted {case:?}")
         };
         let result = process::run(

@@ -170,7 +170,7 @@ for line in sys.stdin:
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
-                result = ["ok", invoke(name, args)]
+                result = ["ok", e.main(args) if name == "main_depth" else invoke(name, args)]
             except Exception as error:
                 result = [type(error).__name__, type(error).__name__.upper(), str(error)]
         result.extend([out.getvalue(), err.getvalue()])

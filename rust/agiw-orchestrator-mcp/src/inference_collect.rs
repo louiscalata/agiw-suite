@@ -287,7 +287,7 @@ fn decoded(input: &(impl json::text::Text + ?Sized)) -> Outcome<Value> {
 
 // inference_collect.py: def parse_slots(text)
 pub fn parse_slots(input: &(impl json::text::Text + ?Sized)) -> Outcome<Value> {
-    let Array(data) = decoded(input)? else {
+    let Array(data) = &decoded(input)? else {
         return Ok(Null);
     };
     let slots: Vec<_> = data.iter().filter(|v| matches!(v, Object(_))).collect();
@@ -301,8 +301,8 @@ pub fn parse_slots(input: &(impl json::text::Text + ?Sized)) -> Outcome<Value> {
     let max = |name| {
         slots
             .iter()
-            .filter_map(|slot| match whole(field(slot, name)) {
-                Integer(n) => Some(n),
+            .filter_map(|slot| match &mut whole(field(slot, name)) {
+                Integer(n) => Some(std::mem::take(n)),
                 _ => None,
             })
             .max_by(|a, b| (a.len(), a).cmp(&(b.len(), b)))
@@ -558,14 +558,14 @@ pub fn read_llama(
             {
                 return transport_failure(spec, endpoint, observed, &reason)
             }
-            Ok((status, Text(body), elapsed)) if status == Value::integer(200) => {
+            Ok((status, Text(ref body), elapsed)) if status == Value::integer(200) => {
                 if latency == Null {
                     latency = ms(&elapsed);
                 }
                 match path {
                     "/metrics" => metrics = parse_metrics(body),
-                    "/slots" => slots = parse_slots(&body)?,
-                    _ => props = parse_props(&body)?,
+                    "/slots" => slots = parse_slots(body)?,
+                    _ => props = parse_props(body)?,
                 }
             }
             _ => {}
@@ -774,12 +774,12 @@ pub fn read_lmstudio(fetch: &Fetch<'_, PyStr>, observed: &Value) -> Outcome<Valu
         Err(reason) if matches!(reason.as_str(), Some("refused" | "timeout")) => {
             return failure(&reason)
         }
-        Ok((status, Text(body), elapsed)) if status == Value::integer(200) => {
-            (lmstudio_loaded(&body)?, ms(&elapsed))
+        Ok((status, Text(ref body), elapsed)) if status == Value::integer(200) => {
+            (lmstudio_loaded(body)?, ms(&elapsed))
         }
         _ => (Null, Null),
     };
-    let Array(rows) = loaded else {
+    let Array(rows) = &loaded else {
         return match request(fetch, &PyStr::from(format!("http://{STUDIO}/v1/models")))? {
             Err(reason) => failure(&reason),
             Ok((status, _, elapsed)) if status == Value::integer(200) => node(

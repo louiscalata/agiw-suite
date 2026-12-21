@@ -307,6 +307,30 @@ fn projection_and_validation() {
 }
 
 #[test]
+// peer_link.py: def _cmd_run(args, parser)
+fn cli_clock_before_epoch() {
+    let temp = Temp::new();
+    let mut cases = Cases::default();
+    let delta = Duration::from_millis(1250);
+    for (clock, seconds) in [
+        (UNIX_EPOCH - delta, -1.25),
+        (UNIX_EPOCH, 0.0),
+        (UNIX_EPOCH + delta, 1.25),
+    ] {
+        cases.add(
+            "minimal_status",
+            vec![
+                Value::string("linux"),
+                Value::string(FIXTURE),
+                Float(seconds),
+            ],
+            minimal_status("linux", FIXTURE, cli::unix_seconds(clock)),
+        );
+    }
+    cases.check(&temp.0);
+}
+
+#[test]
 // peer_link.py: def file_status(path, max_age=30.0)
 fn status_providers() {
     let temp = Temp::new();
@@ -363,9 +387,10 @@ fn status_providers() {
             parse_iso(stamp).map(Float),
         );
     }
-    let Value::String(stamp) = parse(r#""2024-01-01\ud80025:00:00Z""#) else {
+    let Value::String(stamp) = &mut parse(r#""2024-01-01\ud80025:00:00Z""#) else {
         unreachable!()
     };
+    let stamp = std::mem::take(stamp);
     cases.add(
         "_parse_iso",
         vec![Value::string(&stamp)],
@@ -426,6 +451,27 @@ fn status_providers() {
         let args = vec![Value::string(&name), Float(now)];
         cases.add("file_status", args.clone(), file_status(&path, 30., now));
         cases.add("linux_status", args, linux_status(&path, FIXTURE, now));
+    }
+    cases.check(&temp.0);
+}
+
+#[test]
+// peer_link.py: def linux_status_file()
+fn linux_state_without_home() {
+    let temp = Temp::new();
+    let mut cases = Cases::default();
+    for base in ["", "relative", temp.0.to_str().expect("temp")] {
+        let result = storage::linux_state_dir(Some(base.into()), || None);
+        cases.add(
+            "linux_no_home",
+            vec![Value::string(base)],
+            result.map(|dir| {
+                Array(vec![
+                    Value::string(dir.join("linux-status.json").to_str().expect("path")),
+                    Value::string(dir.join("peer-link").to_str().expect("path")),
+                ])
+            }),
+        );
     }
     cases.check(&temp.0);
 }

@@ -134,9 +134,10 @@ fn evidence() {
         "A23456789012345678901234",
         "safe",
     ];
-    let V::String(lone) = json::loads_with_message(r#""\ud800""#).unwrap() else {
+    let V::String(lone) = &mut json::loads_with_message(r#""\ud800""#).unwrap() else {
         panic!("string fixture")
     };
+    let lone = std::mem::take(lone);
     let boundaries = [
         lone.repeat(150),
         "ab\u{d7ff} \u{10f800}".into(),

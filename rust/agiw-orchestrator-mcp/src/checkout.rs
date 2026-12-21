@@ -39,7 +39,7 @@ pub fn find_checkout(start: &Path) -> Option<&Path> {
             && manifest.is_file()
             && std::fs::read_to_string(manifest).is_ok_and(|text| {
                 let name = project_field(&universal_newlines(&text), "name");
-                matches!(name, Ok(Value::String(name)) if name == "agiw")
+                matches!(&name, Ok(Value::String(name)) if name == "agiw")
             })
     })
 }

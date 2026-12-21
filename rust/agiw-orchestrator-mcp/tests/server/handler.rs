@@ -130,7 +130,10 @@ fn options(home: &Path, mode: &str) -> Options {
         },
         components: Some(component("nisi")),
         jev: Some(component("jev")),
-        suite: collector(mode, "suite"),
+        suite: {
+            let collect = collector(mode, "suite");
+            Arc::new(move |_| Ok(collect()))
+        },
         tuning: collector(mode, "tuning"),
         home: Some(home.to_owned()),
         clock: Arc::new(|| 1000.0),
@@ -387,11 +390,11 @@ fn get_cases() -> Vec<Value> {
     cases.push(get("on", "/usage-format.mjs.map"));
     cases.push(get("observed", "/api/inference"));
     cases.push(get("observed", "/api/snapshot"));
-    let Array(mut denied) = get("on", "/api/snapshot") else {
+    let Array(denied) = &mut get("on", "/api/snapshot") else {
         unreachable!()
     };
     denied[3] = Array(Vec::new());
-    cases.push(Array(denied));
+    cases.push(Array(std::mem::take(denied)));
     cases
 }
 
@@ -463,11 +466,11 @@ fn post_cases() -> Vec<Value> {
     ] {
         let mut headers = standard_headers(2);
         headers[index].1 = value.into();
-        let Array(mut case) = post("on", CONTROL, b"{}") else {
+        let Array(case) = &mut post("on", CONTROL, b"{}") else {
             unreachable!()
         };
         case[3] = pairs(headers);
-        cases.push(Array(case));
+        cases.push(Array(std::mem::take(case)));
     }
     for index in 0..5 {
         for duplicate in [false, true] {
@@ -477,20 +480,20 @@ fn post_cases() -> Vec<Value> {
             } else {
                 headers.remove(index);
             }
-            let Array(mut case) = post("on", CONTROL, b"{}") else {
+            let Array(case) = &mut post("on", CONTROL, b"{}") else {
                 unreachable!()
             };
             case[3] = pairs(headers);
-            cases.push(Array(case));
+            cases.push(Array(std::mem::take(case)));
         }
     }
     let mut headers = standard_headers(2);
     headers.push(("Transfer-Encoding".into(), "".into()));
-    let Array(mut case) = post("on", CONTROL, b"{}") else {
+    let Array(case) = &mut post("on", CONTROL, b"{}") else {
         unreachable!()
     };
     case[3] = pairs(headers);
-    cases.push(Array(case));
+    cases.push(Array(std::mem::take(case)));
     cases
 }
 
@@ -546,14 +549,14 @@ fn fuzz(rng: &mut XorShift64Star, cases: &mut Vec<Value>) {
         repair,
         Value::object(vec![(field, value)]),
     ]));
-    let Array(mut frame) = get("on", "/api/stream") else {
+    let Array(frame) = &mut get("on", "/api/stream") else {
         unreachable!()
     };
     frame[5] = Value::object(vec![
         ("text", s(soup(rng, 20))),
         ("sequence", num(rng.below(100))),
     ]);
-    cases.push(Array(frame));
+    cases.push(Array(std::mem::take(frame)));
     let query = soup(rng, 6);
     cases.push(get("on", &format!("/api/eci-jobs/jobs/id?{query}")));
     let route = rng.choice(&[CONTROL, NISI, JEV, AUTO, HEADLESS, REPAIRS[0]]);
@@ -609,6 +612,143 @@ fn handler_matches_python() {
     for (case, answer) in cases.iter().zip(expected) {
         assert_eq!(rust(&temp.0, case), answer, "{case:?}");
     }
+}
+
+// server.py: def do_GET(self)
+fn get_status(handler: &Handler, path: &str) -> Value {
+    let headers = [("Host".into(), "127.0.0.1:0".into())];
+    handler
+        .dispatch("GET", path, &headers, |_| None)
+        .map_or(Null, |reply| num(reply.status.into()))
+}
+
+#[test]
+// server.py: def do_GET(self)
+fn suite_collector_errors() {
+    use agiw_orchestrator_mcp::suite_monitor::Exception;
+    python_version::require_python();
+    let temp = Temp::new();
+    let classes = [
+        "OSError",
+        "FileNotFoundError",
+        "PermissionError",
+        "IsADirectoryError",
+        "NotADirectoryError",
+        "FileExistsError",
+        "InterruptedError",
+        "BlockingIOError",
+        "TimeoutError",
+        "BrokenPipeError",
+        "ChildProcessError",
+        "ProcessLookupError",
+        "UnsupportedOperation",
+        "gaierror",
+        "herror",
+        "ConnectionError",
+        "ConnectionRefusedError",
+        "ConnectionAbortedError",
+        "ConnectionResetError",
+        "RemoteDisconnected",
+        "URLError",
+        "ValueError",
+        "UnicodeError",
+        "UnicodeEncodeError",
+        "UnicodeDecodeError",
+        "UnicodeTranslateError",
+        "JSONDecodeError",
+        "TOMLDecodeError",
+        "TypeError",
+        "RecursionError",
+        "OverflowError",
+        "RuntimeError",
+        "AttributeError",
+        "InvalidURL",
+        "BadStatusLine",
+        "UnknownProtocol",
+        "IncompleteRead",
+        "LineTooLong",
+        "ProbeError",
+    ];
+    let cases = classes.map(|class| Array(vec![s("raise"), s(class), Null]));
+    let expected = oracle(include_str!("../suite_depth.pyfragment"), &temp.0, &cases);
+    let mut differences = Vec::new();
+    for (class, expected) in classes.into_iter().zip(expected) {
+        let mut opts = options(&temp.0, "on");
+        opts.suite = Arc::new(move |_| {
+            Err(Exception {
+                class,
+                message: String::new(),
+            })
+        });
+        let handler = Handler::new(0, Arc::new(SnapshotStore::new()), opts);
+        let actual = get_status(&handler, "/api/suite");
+        if actual != expected {
+            differences.push((class, actual, expected));
+        }
+    }
+    assert!(differences.is_empty(), "{differences:?}");
+}
+
+#[test]
+// server.py: def do_GET(self)
+fn suite_dump_depth_on_handler_stack() {
+    python_version::require_python();
+    let temp = Temp::new();
+    let cases = [
+        ("/api/suite", 500_000, "null"),
+        ("/api/suite", 9996, "null"),
+        ("/api/suite", 9997, "null"),
+        ("/api/suite", 9995, "nan"),
+        ("/api/suite", 9996, "nan"),
+        ("/api/suite", 9997, "nan-first"),
+        ("/api/suite", 9997, "nan-last"),
+        ("/api/snapshot", 500_000, "null"),
+        ("/api/eci-tuning", 9997, "null"),
+        ("/api/eci-jobs", 9997, "null"),
+    ];
+    let inputs = cases.map(|(path, depth, leaf)| {
+        Array(vec![s("dump"), s(path), Array(vec![num(depth), s(leaf)])])
+    });
+    let expected = oracle(include_str!("../suite_depth.pyfragment"), &temp.0, &inputs);
+    let run = || {
+        for ((path, depth, leaf), expected) in cases.into_iter().zip(expected) {
+            let mut data = if leaf == "nan" {
+                Value::Float(f64::NAN)
+            } else {
+                Null
+            };
+            for _ in 1..depth {
+                data = Array(vec![data]);
+            }
+            let data = match leaf {
+                "nan-first" => Array(vec![Value::Float(f64::NAN), data]),
+                "nan-last" => Array(vec![data, Value::Float(f64::NAN)]),
+                _ => Value::object(vec![("sampledAt", num(0)), ("extra", data)]),
+            };
+            let store = Arc::new(SnapshotStore::with_clock(|| 0.));
+            let mut opts = options(&temp.0, "on");
+            match path {
+                "/api/snapshot" => store.publish(&data, false).unwrap(),
+                "/api/eci-tuning" => opts.tuning = Arc::new(move || Some(data.clone())),
+                "/api/eci-jobs" => {
+                    opts.check_jobs = Some(Arc::new(move |_, _| Some((200, data.clone()))))
+                }
+                _ => opts.suite = Arc::new(move |_| Ok(Some(data.clone()))),
+            }
+            let handler = Handler::new(0, store, opts);
+            assert_eq!(
+                get_status(&handler, path),
+                expected,
+                "{path} {depth} {leaf}"
+            );
+        }
+    };
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(agiw_orchestrator_mcp::http::THREAD_STACK)
+            .spawn_scoped(scope, run)
+            .unwrap();
+    });
 }
 
 struct Shutdown(Arc<MonitorServer>);
@@ -803,13 +943,13 @@ fn nonfinite_snapshot() -> Arc<SnapshotStore> {
 
 // server.py: def do_POST(self)
 fn post_with_length(length: &str) -> Value {
-    let Array(mut case) = post("on", CONTROL, b"") else {
+    let Array(case) = &mut post("on", CONTROL, b"") else {
         unreachable!()
     };
     let mut headers = standard_headers(0);
     headers[4].1 = length.to_owned();
     case[3] = pairs(headers);
-    Array(case)
+    Array(std::mem::take(case))
 }
 
 #[test]
@@ -1106,11 +1246,11 @@ fn folded_request_headers_match_python() {
         for prefix in ["\r\n ", "\r\n\t "] {
             let mut folded = headers.clone();
             folded[i].1 = format!("{prefix}{}", folded[i].1);
-            let Array(mut case) = base.clone() else {
+            let Array(case) = &mut base.clone() else {
                 unreachable!()
             };
             case[3] = pairs(folded);
-            cases.push(Array(case));
+            cases.push(Array(std::mem::take(case)));
         }
     }
     let inputs: Vec<_> = cases
