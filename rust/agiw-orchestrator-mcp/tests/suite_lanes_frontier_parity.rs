@@ -699,6 +699,110 @@ fn tool_timestamp_overflow() {
     check_tools(&mut oracle);
 }
 
+// suite_lanes_frontier.py: def _event_type(obj)
+fn nested_kind(shape: &str, depth: usize) -> String {
+    let mut raw = String::new();
+    let mut ends = Vec::new();
+    for i in 0..depth {
+        if shape == "array" || (shape == "mixed" && i % 2 == 0) {
+            raw.push('[');
+            ends.push(']');
+        } else {
+            raw.push_str(r#"{"Key":"#);
+            ends.push('}');
+        }
+    }
+    raw.push_str(r#""TRIAGE'\n\ud800""#);
+    for (i, end) in ends.into_iter().enumerate().rev() {
+        if i == 0 {
+            raw.push_str(if end == ']' {
+                ",null,true,false,-0.0,42,{},[]"
+            } else {
+                r#","a'b":[1.25,NaN,Infinity,-Infinity]"#
+            });
+        }
+        raw.push(end);
+    }
+    raw
+}
+
+#[test]
+// suite_lanes_frontier.py: def _event_type(obj)
+fn event_type_deep_repr() {
+    use agiw_orchestrator_mcp::mem_guard_common::py_str;
+
+    let mut oracle = Oracle::new(SCRIPT);
+    for shape in ["array", "object", "mixed"] {
+        for depth in [9989, 9990, json::DEPTH_LIMIT] {
+            let raw = nested_kind(shape, depth);
+            let json::Parsed::Value(value) = json::loads(&raw, json::LOADS) else {
+                panic!("{shape} {depth}");
+            };
+            let text = py_str(Some(&value));
+            let kind = lanes::event_type(&Value::object(vec![("type", value)]));
+            let actual = Array(vec![s(text), s(kind)]);
+            assert_eq!(
+                Array(vec![Array(vec![s("ok"), actual]), s(""), s("")]),
+                oracle.ask(&Value::object(vec![("deep_value", s(raw))])),
+                "{shape} {depth}"
+            );
+        }
+    }
+}
+
+#[test]
+// suite_lanes_frontier.py: def _jev(config, now, errors)
+fn jev_deep_kind_on_suite_lane() {
+    use agiw_orchestrator_mcp::suite_monitor;
+    use std::sync::Arc;
+
+    if std::env::var_os("RUST_MIN_STACK").is_some() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env_remove("RUST_MIN_STACK")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+    let mut oracle = Oracle::new(SCRIPT);
+    let mut rows = String::new();
+    for (shape, depth) in [
+        ("array", 9990),
+        ("mixed", 9989),
+        ("object", json::DEPTH_LIMIT - 1),
+    ] {
+        let kind = nested_kind(shape, depth);
+        rows.push_str(&format!("{{\"at\":1735689600,\"kind\":{kind}}}\n"));
+    }
+    ledger(
+        &oracle.home.join(".local/state/agiw/lanes/jev.jsonl"),
+        &[],
+        rows.as_bytes(),
+        1,
+    );
+    let config = Value::object(vec![
+        ("home", filename(&oracle.home)),
+        ("path", s("/nonexistent")),
+    ]);
+    let suite = suite_monitor::collect_suite_with(
+        NOW,
+        &config,
+        &oracle.home,
+        |_, _| Ok(vec![]),
+        [
+            Arc::new(|now, cfg| Ok(lanes::collect_tool_lanes(checkout::root(), now, cfg))),
+            Arc::new(|_, _| Ok(Default::default())),
+        ],
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(
+        Array(vec![Array(vec![s("ok"), suite]), s(""), s("")]),
+        oracle.ask(&Value::object(vec![("deep_suite", config)]))
+    );
+}
+
 #[test]
 // suite_lanes_frontier.py: def _jev(config, now, errors)
 fn jev_zero_routing() {

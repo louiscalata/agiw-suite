@@ -279,3 +279,96 @@ fn live_feed_parity() {
     }
     pipe.finish();
 }
+
+// live_feed.py: def overlay(self, snapshot, groups, now=None)
+fn check_depth(now: Option<f64>, first_error: usize) {
+    python_version::require_python();
+    let mut pipe = oracle_io::Oracle::new(
+        Command::new(oracle_io::python())
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                include_str!("live_feed_depth.pyfragment"),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+            ])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap()),
+    );
+    let feed = LiveFeed::new(|| Ok(vec![]));
+    let mut readers = sources::Fixture {
+        cached: Null,
+        activity: Null,
+        trace: vec![],
+    };
+    let mut mismatches = vec![];
+    for (shape, leaf, extra) in [
+        ("array", Null, 0),
+        ("object", Null, 0),
+        ("mixed", Null, 0),
+        ("rows", Null, 2),
+        ("empty list", Array(vec![]), 0),
+        ("empty dict", Object(vec![]), 0),
+        (
+            "age",
+            Value::object(vec![("ageSeconds", Float(3.0))]),
+            usize::from(now.is_some()),
+        ),
+        (
+            "boolean",
+            Value::object(vec![("ageSeconds", Bool(true))]),
+            1,
+        ),
+    ] {
+        let limit = first_error - extra;
+        for depth in [limit - 2, limit - 1, limit, limit + 1, 9990] {
+            let mut x = leaf.clone();
+            for i in 0..depth {
+                x = if shape == "object" || (shape == "mixed" && i % 2 == 0) {
+                    Value::object(vec![("x", x)])
+                } else {
+                    Array(vec![x])
+                };
+            }
+            if shape == "rows" {
+                x = Array(vec![Value::object(vec![("x", x)])]);
+            }
+            let mut snapshot = Value::object(vec![
+                ("sampledAt", Float(1.0)),
+                ("ageSeconds", Float(1.0)),
+                ("x", x),
+                ("expiresInSeconds", Value::integer(2)),
+            ]);
+            let request = Array(vec![now.map_or(Null, Float), snapshot.clone()]);
+            let expected = pipe.ask(&json::dumps(&request, json::DUMPS_COMPACT));
+            let result = match now {
+                Some(t) => feed.overlay(&snapshot, &[], Some(&Float(t)), &mut readers),
+                None => shift_ages(&mut snapshot, &Float(1.0)).cloned(),
+            };
+            let actual = Array(vec![capture(result), snapshot]);
+            if json::dumps(&actual, json::DUMPS_COMPACT) + "\n" != expected {
+                mismatches.push((shape, depth));
+            }
+        }
+    }
+    pipe.finish();
+    assert!(mismatches.is_empty(), "depth mismatches: {mismatches:?}");
+}
+
+#[test]
+// live_feed.py: def overlay(self, snapshot, groups, now=None)
+fn overlay_copy_depth() {
+    check_depth(Some(2.0), 496);
+}
+
+#[test]
+// live_feed.py: def overlay(self, snapshot, groups, now=None)
+fn overlay_copy_depth_before_future_check() {
+    check_depth(Some(0.0), 496);
+}
+
+#[test]
+// live_feed.py: def shift_ages(value, delta)
+fn shift_ages_depth() {
+    check_depth(None, 994);
+}

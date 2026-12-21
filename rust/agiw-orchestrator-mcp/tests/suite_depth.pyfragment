@@ -16,6 +16,7 @@ class Connection:
 
 local.http = types.SimpleNamespace(client=types.SimpleNamespace(HTTPConnection=Connection))
 suite.collect_tool_lanes = suite.collect_frontier_lanes = lambda *args: ([], [], [])
+load_config = suite.load_config
 suite.load_config = lambda: {}
 server.MonitorServer.server_bind = server.MonitorServer.server_activate = lambda self: None
 errors = []
@@ -23,8 +24,9 @@ server.MonitorServer.handle_error = lambda self, *_: errors.append(type(sys.exce
 addr = ("127.0.0.1", 18950)
 srv = server.MonitorServer(addr, server.SnapshotStore(), control_capability="fixture")
 
-def request(path="/api/suite"):
-    suite._CACHE.update(value=None, at=0)
+def request(path="/api/suite", reset=True):
+    if reset:
+        suite._CACHE.update(value=None, at=0)
     errors.clear()
     with closing(http.client.HTTPConnection(*addr)) as client:
         client.sock, peer = socket.socketpair()
@@ -46,6 +48,28 @@ def fail():
 
 for line in sys.stdin:
     handler, target, raw = json.loads(line)
+    if handler == "labels":
+        import os, subprocess
+        from pathlib import Path
+        config = Path(sys.argv[2]) / "config"
+        os.environ["AGIW_SUITE_CONFIG"] = str(config)
+        if target == "GET":
+            suite.load_config = load_config
+            first = request()
+            config.write_text("{}")
+            result = [first, request(reset=False)]
+        else:
+            proc = subprocess.run([sys.executable, "-B", suite.__file__, *raw], capture_output=True, text=True, timeout=20)
+            stdout, stderr = proc.stdout, proc.stderr
+            if proc.returncode == 0 and "--json" in raw:
+                stdout = stdout.replace(json.loads(stdout)["generated_at"], "")
+            if stderr.startswith("Traceback (most recent call last):\n"):
+                stderr = stderr.splitlines(keepends=True)[-1]
+            ledger = config.with_name("ledger")
+            result = [proc.returncode, stdout, stderr, ledger.exists()]
+            ledger.unlink(missing_ok=True)
+        print(json.dumps(result), flush=True)
+        continue
     if handler == "raise":
         import builtins, inference_collect, io, tomllib, urllib.error
         modules = (builtins, http.client, io, json, socket, tomllib, urllib.error, inference_collect)

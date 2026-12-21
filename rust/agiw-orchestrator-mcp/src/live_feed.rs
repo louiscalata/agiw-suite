@@ -2,6 +2,7 @@ use crate::eci_fast_check::values::{get, int, number};
 use crate::fleet_state::equal;
 use crate::inference_collect::{iso, Outcome, ProbeError};
 use crate::inference_stats::{record, records, required, type_name};
+use crate::json::PyStr;
 use crate::json::Value::{self, Array, Bool, Float, Integer, Null, Object};
 use crate::py_int::PyInt;
 use std::os::unix::fs::MetadataExt;
@@ -11,6 +12,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub type Paths = Vec<(String, Vec<PathBuf>)>;
 pub type Fingerprint = (i128, u64, u64);
 pub type Fingerprints = Vec<(String, Vec<Option<Fingerprint>>)>;
+
+const THREAD_FRAMES: usize = 3;
+const SAMPLE_FRAMES: usize = THREAD_FRAMES + 1;
+const OVERLAY_FRAMES: usize = SAMPLE_FRAMES + 1;
 
 // live_feed.py: def _paths()
 pub fn paths(home: &Path) -> Paths {
@@ -84,43 +89,73 @@ fn arithmetic(left: &Value, right: &Value, subtract: bool) -> Outcome<Value> {
     Ok(Float(if subtract { x - y } else { x + y }))
 }
 
+// live_feed.py: def overlay(self, snapshot, groups, now=None)
+fn check_recursion(frames: usize) -> Outcome<()> {
+    if frames > 1000 {
+        return Err(ProbeError {
+            code: "RECURSIONERROR",
+            message: "maximum recursion depth exceeded".into(),
+        });
+    }
+    Ok(())
+}
+
+// live_feed.py: def overlay(self, snapshot, groups, now=None)
+fn copy_snapshot(snapshot: &Value) -> Outcome<Value> {
+    const DEEPCOPY_FRAMES: usize = 2;
+    let mut pending = vec![(snapshot, OVERLAY_FRAMES)];
+    while let Some((value, caller_frames)) = pending.pop() {
+        let frames = caller_frames + DEEPCOPY_FRAMES;
+        check_recursion(frames)?;
+        match value {
+            Array(items) => pending.extend(items.iter().rev().map(|v| (v, frames))),
+            Object(fields) => pending.extend(fields.iter().rev().map(|(_, v)| (v, frames))),
+            _ => {}
+        }
+    }
+    Ok(snapshot.clone())
+}
+
 // live_feed.py: def shift_ages(value, delta)
 pub fn shift_ages<'a>(value: &'a mut Value, delta: &Value) -> Outcome<&'a mut Value> {
-    match value {
-        Object(fields) => {
-            for (name, item) in fields {
-                let expires = name == "expiresInSeconds";
-                if (expires || name == "ageSeconds" || name.ends_with("AgeSeconds"))
-                    && matches!(item, Integer(_) | Float(_))
-                {
-                    let mut result = arithmetic(item, delta, expires)?;
-                    if let (true, Integer(_), Float(n)) = (expires, &*item, &result) {
-                        if n.is_nan() {
-                            return Err(ProbeError {
-                                code: "VALUEERROR",
-                                message: "cannot convert float NaN to integer".into(),
-                            });
-                        }
-                        if n.is_infinite() {
-                            return Err(ProbeError {
-                                code: "OVERFLOWERROR",
-                                message: "cannot convert float infinity to integer".into(),
-                            });
-                        }
-                        result = Integer(PyInt::from_f64(*n).lexeme());
+    let mut pending = vec![(None::<&PyStr>, &mut *value, OVERLAY_FRAMES)];
+    while let Some((name, item, caller_frames)) = pending.pop() {
+        if let Some(name) = name {
+            let expires = name == "expiresInSeconds";
+            if (expires || name == "ageSeconds" || name.ends_with("AgeSeconds"))
+                && matches!(item, Integer(_) | Float(_))
+            {
+                let mut result = arithmetic(item, delta, expires)?;
+                if let (true, Integer(_), Float(n)) = (expires, &*item, &result) {
+                    if n.is_nan() {
+                        return Err(ProbeError {
+                            code: "VALUEERROR",
+                            message: "cannot convert float NaN to integer".into(),
+                        });
                     }
-                    *item = result;
-                } else {
-                    shift_ages(item, delta)?;
+                    if n.is_infinite() {
+                        return Err(ProbeError {
+                            code: "OVERFLOWERROR",
+                            message: "cannot convert float infinity to integer".into(),
+                        });
+                    }
+                    result = Integer(PyInt::from_f64(*n).lexeme());
+                }
+                *item = result;
+                continue;
+            }
+        }
+        let frames = caller_frames + 1;
+        check_recursion(frames)?;
+        match item {
+            Object(fields) => {
+                for (name, child) in fields.iter_mut().rev() {
+                    pending.push((Some(name), child, frames));
                 }
             }
+            Array(items) => pending.extend(items.iter_mut().rev().map(|v| (None, v, frames))),
+            _ => {}
         }
-        Array(items) => {
-            for item in items {
-                shift_ages(item, delta)?;
-            }
-        }
-        _ => {}
     }
     Ok(value)
 }
@@ -293,7 +328,8 @@ impl<'a> LiveFeed<'a> {
         now: Value,
         readers: &mut impl Sources,
     ) -> Outcome<(Value, Value)> {
-        let delta = arithmetic(&now, required(snapshot, "sampledAt")?, true)?;
+        let mut data = copy_snapshot(snapshot)?;
+        let delta = arithmetic(&now, required(&data, "sampledAt")?, true)?;
         if matches!(&delta, Integer(n) if n.starts_with('-'))
             || matches!(delta, Float(n) if n < 0.0)
         {
@@ -302,7 +338,6 @@ impl<'a> LiveFeed<'a> {
                 message: "snapshot is from the future".into(),
             });
         }
-        let mut data = snapshot.clone();
         shift_ages(&mut data, &delta)?;
         data.set("sampledAt", now.clone());
         data.set("observedAt", iso(&now)?);

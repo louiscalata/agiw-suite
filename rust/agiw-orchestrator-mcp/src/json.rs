@@ -736,7 +736,22 @@ pub(crate) fn decode_with_message(
     grammar: Grammar,
     bytes: bool,
 ) -> Result<Value, (&'static str, String)> {
-    scan(text, grammar, Hooks::ParseConstant).map_err(|(code, reason, at)| {
+    decode_detailed(text, grammar, bytes, Hooks::ParseConstant)
+}
+
+// vendor-sync.py: def unique_keys(items)
+pub(crate) fn decode_with_pairs_hook(text: &PyStr) -> Result<Value, (&'static str, String)> {
+    decode_detailed(text, LOADS_UNIQUE, true, Hooks::Python(0))
+}
+
+// CPython 3.13, Lib/json/decoder.py: def __init__(self, msg, doc, pos)
+fn decode_detailed(
+    text: &(impl Text + ?Sized),
+    grammar: Grammar,
+    bytes: bool,
+    hooks: Hooks,
+) -> Result<Value, (&'static str, String)> {
+    scan(text, grammar, hooks).map_err(|(code, reason, at)| {
         let prefix: Vec<_> = text::codepoints(text).take(at).collect();
         let message = match code {
             "OBJECT_PAIRS_HOOK" => String::new(),

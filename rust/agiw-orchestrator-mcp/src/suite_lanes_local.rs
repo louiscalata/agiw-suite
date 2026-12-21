@@ -285,11 +285,16 @@ pub fn number(value: &Value) -> Value {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ProbeContext(usize);
 
 impl ProbeContext {
     pub const DIRECT: Self = Self(0);
+
+    // server.py: def do_GET(self) calling suite_monitor.cached_suite()
+    pub(crate) fn json_frames(self) -> usize {
+        self.0
+    }
 
     // server.py: def do_GET(self) calling suite_monitor.cached_suite() and suite_lanes_local.collect_local_lanes(now, config)
     pub(crate) fn suite_handler() -> Self {
