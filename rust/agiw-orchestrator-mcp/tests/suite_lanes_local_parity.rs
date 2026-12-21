@@ -445,8 +445,13 @@ fn rejected_inputs() {
 
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
 fn deep_reply(url: &str, wire: &[u8]) -> local::Reply {
+    deep_reply_in(url, wire, local::ProbeContext::DIRECT)
+}
+
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+fn deep_reply_in(url: &str, wire: &[u8], context: local::ProbeContext) -> local::Reply {
     let mut trace = Vec::new();
-    local::get_with(url, local::TIMEOUT, |_, _| {
+    local::get_with_context(url, local::TIMEOUT, context, |_, _| {
         Ok(Fixture {
             trace: &mut trace,
             wire: Cursor::new(wire.to_vec()),
@@ -538,4 +543,75 @@ fn get_depth() {
             200000,
         ],
     );
+}
+
+#[test]
+// server.py: def do_GET(self)
+fn suite_depth_after_warmup_first_request_after_start_fails_from_9994() {
+    use agiw_orchestrator_mcp::server::{
+        handler::{Handler, Options},
+        SnapshotStore,
+    };
+    use agiw_orchestrator_mcp::suite_monitor as suite;
+    let mut oracle = Oracle::new(include_str!("suite_depth.pyfragment"));
+    for (handler, target, limit) in [
+        (false, "/stats", 9999),
+        (true, "/stats", 9997),
+        (true, "/health", 9999),
+        (true, "/props", 9999),
+        (true, "/slots", 9999),
+        (true, "/metrics", 9999),
+        (true, "/api/ps", 9999),
+        (true, "/api/version", 9999),
+    ] {
+        for (open, leaf, close, edge) in [
+            ("[", "0", "]", limit),
+            (r#"{"a":"#, "0", "}", limit),
+            ("[", "NaN", "]", limit - 1),
+        ] {
+            for depth in [9000, edge - 1, edge, edge + 1, 20000] {
+                let raw = format!("{}{leaf}{}", open.repeat(depth), close.repeat(depth));
+                let expected = oracle.ask(&Array(vec![Bool(handler), s(target), s(&raw)]));
+                let wire = format!("HTTP/1.0 200 OK\r\n\r\n{raw}");
+                let collect = move |router| {
+                    let wire = wire.clone();
+                    local::collect_local_lanes_in("now", &Null, router, move |url, context| {
+                        let url = url.as_str().unwrap();
+                        if url.ends_with(target) {
+                            deep_reply_in(url, wire.as_bytes(), context)
+                        } else {
+                            Ok((Null, 501))
+                        }
+                    })
+                };
+                let actual = if handler {
+                    let mut options = Options::new(&oracle.home);
+                    let home = oracle.home.clone();
+                    options.suite = Arc::new(move |router| {
+                        let empty: suite::Collector = Arc::new(|_, _| Ok(Default::default()));
+                        suite::collect_suite_with(
+                            0.,
+                            &Value::object(vec![]),
+                            &home,
+                            |_, _| collect(router),
+                            [empty.clone(), empty],
+                            std::time::Duration::from_secs(2),
+                        )
+                        .map(Some)
+                    });
+                    let server = Handler::new(18950, Arc::new(SnapshotStore::new()), options);
+                    let headers = [("Host".into(), "127.0.0.1:18950".into())];
+                    server
+                        .dispatch("GET", "/api/suite", &headers, |_| None)
+                        .map_or_else(
+                            || s("RECURSIONERROR"),
+                            |response| num(response.status.into()),
+                        )
+                } else {
+                    collect(local::ProbeContext::DIRECT).map_or_else(|e| s(e.code), |_| num(200))
+                };
+                assert_eq!(actual, expected, "{handler} {target} {open}{leaf} {depth}");
+            }
+        }
+    }
 }

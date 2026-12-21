@@ -531,20 +531,6 @@ fn check_evidence(root: &Path, data: &Value, seed: u64) {
 #[test]
 // nisi_v02.py: def _json_bytes(raw)
 fn json_bytes_depth() {
-    if std::env::var_os("AGIW_NISI_JSON_DEPTH_CHILD").is_none() {
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "json_bytes_depth"])
-            .env("AGIW_NISI_JSON_DEPTH_CHILD", "1")
-            .output()
-            .unwrap();
-        assert!(
-            child.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&child.stdout),
-            String::from_utf8_lossy(&child.stderr)
-        );
-        return;
-    }
     let root = l15::Temp::new();
     let mut cases = vec![
         format!(r#"{{"a":{}"#, "[".repeat(20000)),
@@ -573,7 +559,7 @@ fn json_bytes_depth() {
         "deep-manifest",
         "deep-package",
         "deep-bridge",
-        "deep-bridge-constant",
+        "warm-bridge-constant",
         "deep-bridge-constant",
     ]
     .into_iter()

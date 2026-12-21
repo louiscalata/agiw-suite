@@ -8,6 +8,7 @@ use crate::http::{self, Connection};
 use crate::jev_connection::JevConnection;
 use crate::json::{self, Parsed, PyStr, Value};
 use crate::model_control::{self, ControlError, ModelControl};
+use crate::suite_lanes_local::ProbeContext;
 use crate::{civil_time, eci_tuning, machine_state, python_str, url_split};
 use std::fs;
 use std::io::{self, Write};
@@ -83,7 +84,8 @@ pub struct Options {
     pub repair: Option<Arc<dyn Repair>>,
     pub components: Option<Component>,
     pub jev: Option<Component>,
-    pub suite: Collector,
+    pub suite:
+        Arc<dyn Fn(ProbeContext) -> crate::suite_monitor::Outcome<Option<Value>> + Send + Sync>,
     pub tuning: Collector,
     pub root: PathBuf,
     pub home: Option<PathBuf>,
@@ -103,7 +105,7 @@ impl Options {
             repair: None,
             components: None,
             jev: None,
-            suite: Arc::new(|| None),
+            suite: Arc::new(|_| Ok(None)),
             tuning: Arc::new(move || eci_tuning::status(None, &tuning_root).ok()),
             root: root.to_owned(),
             home: None,
@@ -454,7 +456,11 @@ impl Handler {
                     None => Response::json(503, &Value::object(vec![("status",s("starting")),("collectorDiagnostics", self.store.diagnostics())])),
                 }
             }
-            "/api/suite" => (self.options.suite)().filter(json_finite).map_or_else(
+            "/api/suite" => match (self.options.suite)(ProbeContext::suite_handler()) {
+                Err(e) if e.class == "RecursionError" => return Err(ControlError::exception(e.class, e.message)),
+                Ok(value) => value,
+                Err(_) => None,
+            }.filter(json_finite).map_or_else(
                 || Response::reply(503, br#"{"schema":"agiw-suite-monitor/1","lanes":[],"errors":[{"lane":"suite","error":"collector failed"}]}"#, JSON),
                 |data| Response::json(200, &data)),
             "/api/online-code-mode/readiness" => {

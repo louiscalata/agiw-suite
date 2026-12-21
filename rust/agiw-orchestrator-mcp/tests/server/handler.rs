@@ -130,7 +130,10 @@ fn options(home: &Path, mode: &str) -> Options {
         },
         components: Some(component("nisi")),
         jev: Some(component("jev")),
-        suite: collector(mode, "suite"),
+        suite: {
+            let collect = collector(mode, "suite");
+            Arc::new(move |_| Ok(collect()))
+        },
         tuning: collector(mode, "tuning"),
         home: Some(home.to_owned()),
         clock: Arc::new(|| 1000.0),

@@ -1,5 +1,4 @@
 use crate::json::{self, Value};
-use std::sync::atomic::AtomicBool;
 
 pub const MAX_EXACT_INT: i128 = (1i128 << 53) - 1;
 
@@ -61,17 +60,24 @@ pub fn age(value: &Value, now: f64) -> Option<f64> {
 
 // telemetry_records.py: def _json_object(raw: bytes, limit: int) -> dict[str, Any]
 pub fn json_object(raw: &[u8], limit: usize) -> Result<Value, TelemetryError> {
+    json_object_with_message(raw, limit).map_err(|(error, _)| error)
+}
+
+// telemetry_records.py: def _json_object(raw: bytes, limit: int) -> dict[str, Any]
+pub(crate) fn json_object_with_message(
+    raw: &[u8],
+    limit: usize,
+) -> Result<Value, (TelemetryError, String)> {
+    let invalid = || (TelemetryError("VALUEERROR"), String::new());
     if raw.len() > limit {
-        return Err(TelemetryError("VALUEERROR"));
+        return Err(invalid());
     }
-    let text = std::str::from_utf8(raw).map_err(|_| TelemetryError("UNICODEDECODEERROR"))?;
-    static CONSTANT_HOOK_USED: AtomicBool = AtomicBool::new(false);
-    match json::decode_with_hooks(text, json::LOADS_UNIQUE_FINITE, Some(&CONSTANT_HOOK_USED)) {
+    let text = std::str::from_utf8(raw)
+        .map_err(|_| (TelemetryError("UNICODEDECODEERROR"), String::new()))?;
+    match json::decode_with_hooks(text, json::LOADS_UNIQUE_FINITE, 0) {
         Ok(value @ Value::Object(_)) => Ok(value),
-        Ok(_) | Err(("OBJECT_PAIRS_HOOK" | "PARSE_CONSTANT", _)) => {
-            Err(TelemetryError("VALUEERROR"))
-        }
-        Err((code, _)) => Err(TelemetryError(code)),
+        Ok(_) | Err(("OBJECT_PAIRS_HOOK" | "PARSE_CONSTANT", _)) => Err(invalid()),
+        Err((code, message)) => Err((TelemetryError(code), message)),
     }
 }
 

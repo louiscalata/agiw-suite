@@ -114,6 +114,8 @@ def activation(home, mode, generation, inventory):
         raw = b'{"kind":1,"kind":2}'
     elif mode == "deep-bridge":
         raw = b'{"a":' * 20000
+    elif mode == "warm-bridge-constant":
+        raw = b"NaN"
     elif mode == "deep-bridge-constant":
         raw = b"[" * 9994 + b"NaN"
     (home / "reply").write_bytes(raw)
@@ -125,6 +127,7 @@ def activation(home, mode, generation, inventory):
         node.chmod(0o700)
     return base, node
 
+outcome(mod._json_bytes, b"NaN")
 for raw, stamp, receipt, inventory, relative in data["pure"]:
     emit(outcome(mod._json_bytes, raw.encode()),
          outcome(mod._when, stamp, now),

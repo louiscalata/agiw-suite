@@ -10,7 +10,7 @@ use crate::py_int::PyInt;
 use crate::python_str::{fsencode_with_message, isspace, repr};
 use crate::remote_machines::wall_time;
 use crate::suite_lanes_frontier as frontier;
-use crate::suite_lanes_local::{clean, collect_local_lanes};
+use crate::suite_lanes_local::{clean, collect_local_lanes_for, ProbeContext};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -574,6 +574,16 @@ pub fn collect_suite_with(
 
 // suite_monitor.py: def collect_suite(now=None, config=None)
 pub fn collect_suite(root: &Path, now: Option<f64>, config: Option<&Value>) -> Outcome<Value> {
+    collect_suite_in(root, now, config, ProbeContext::DIRECT)
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn collect_suite_in(
+    root: &Path,
+    now: Option<f64>,
+    config: Option<&Value>,
+    router: ProbeContext,
+) -> Outcome<Value> {
     let root = root.to_path_buf();
     let loaded;
     let config = match config {
@@ -587,7 +597,7 @@ pub fn collect_suite(root: &Path, now: Option<f64>, config: Option<&Value>) -> O
         now.unwrap_or_else(wall_time),
         config,
         &std::env::home_dir().expect("home"),
-        collect_local_lanes,
+        |now, config| collect_local_lanes_for(now, config, router),
         [
             Arc::new(move |now, cfg| Ok(frontier::collect_tool_lanes(&root, now, cfg))),
             Arc::new(|now, cfg| {
@@ -630,8 +640,15 @@ impl Cache {
 
 // suite_monitor.py: def cached_suite()
 pub fn cached_suite(root: &Path) -> Outcome<Value> {
+    cached_suite_in(root, ProbeContext::DIRECT)
+}
+
+// suite_monitor.py: def cached_suite()
+pub fn cached_suite_in(root: &Path, router: ProbeContext) -> Outcome<Value> {
     static CACHE: Cache = Cache(Mutex::new(None));
-    CACHE.cached_suite(root, Instant::now, || collect_suite(root, None, None))
+    CACHE.cached_suite(root, Instant::now, || {
+        collect_suite_in(root, None, None, router)
+    })
 }
 
 // suite_monitor.py: def _human_duration(seconds)

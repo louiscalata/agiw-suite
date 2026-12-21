@@ -1,5 +1,4 @@
 pub mod text;
-use std::sync::atomic::{AtomicBool, Ordering};
 pub use text::PyStr;
 use text::Text;
 
@@ -253,7 +252,7 @@ impl Value {
 enum Hooks {
     None,
     ParseConstant,
-    Python(Option<&'static AtomicBool>),
+    Python(usize),
 }
 
 struct Scanner<'a> {
@@ -303,10 +302,11 @@ impl Scanner<'_> {
         false
     }
 
-    // CPython 3.13, Modules/_json.c: static PyObject *_parse_object_unicode(...)
+    // nisi_v02.py: def _json_bytes(raw) and telemetry_records.py: def _json_object(raw, limit)
     fn pairs_hook(&mut self, duplicate: bool) -> Option<()> {
+        const PAIRS_HOOK_DEPTH: usize = DEPTH_LIMIT - 1;
         if self.grammar.unique_keys {
-            if matches!(self.hooks, Hooks::Python(_)) && self.depth >= DEPTH_LIMIT - 1 {
+            if matches!(self.hooks, Hooks::Python(_)) && self.depth >= PAIRS_HOOK_DEPTH {
                 self.refusal = "RECURSIONERROR";
                 self.reason = "";
                 return None;
@@ -319,16 +319,19 @@ impl Scanner<'_> {
         Some(())
     }
 
-    // CPython 3.13, Modules/_json.c: static PyObject *scan_once_unicode(...)
+    // nisi_v02.py: def _json_bytes(raw) and telemetry_records.py: def _json_object(raw, limit)
     fn failure(&self) -> (&'static str, &'static str, usize) {
+        const DUPLICATE_FRAMES: usize = 2;
+        const INVALID_CONSTANT_FRAMES: usize = 3;
         if matches!(self.hooks, Hooks::Python(_)) {
             let remaining = DEPTH_LIMIT - self.depth;
             let suffix = match (self.refusal, self.reason, remaining) {
-                ("PARSE_CONSTANT" | "OBJECT_PAIRS_HOOK", _, 2)
+                ("PARSE_CONSTANT" | "OBJECT_PAIRS_HOOK", _, DUPLICATE_FRAMES)
                 | ("JSONDECODEERROR" | "VALUEERROR", _, 0) => Some(CALLING_PYTHON),
                 ("JSONDECODEERROR", "Expecting value", _) => None,
                 ("JSONDECODEERROR", _, 3) => Some(CALLING_PYTHON),
-                ("PARSE_CONSTANT", _, 0 | 1 | 3) | ("JSONDECODEERROR", _, 1 | 2) => Some(""),
+                ("PARSE_CONSTANT", _, 0..=INVALID_CONSTANT_FRAMES)
+                | ("JSONDECODEERROR", _, 1 | 2) => Some(""),
                 _ => None,
             };
             if let Some(suffix) = suffix {
@@ -344,9 +347,13 @@ impl Scanner<'_> {
             Array(Vec<Value>),
             Object(Vec<(PyStr, Value)>, PyStr, bool),
         }
+        let frames = match self.hooks {
+            Hooks::Python(frames) => frames,
+            _ => 0,
+        };
         let mut stack = Vec::new();
         'scan: loop {
-            self.depth = stack.len();
+            self.depth = frames + stack.len();
             let current = self.at(self.index)?;
             let mut value = match current {
                 '[' | '{' => {
@@ -380,7 +387,7 @@ impl Scanner<'_> {
                 _ => self.scalar(current)?,
             };
             while let Some(frame) = stack.pop() {
-                self.depth = stack.len() + 1;
+                self.depth = frames + stack.len() + 1;
                 self.skip_whitespace();
                 match frame {
                     Frame::Array(mut items) => {
@@ -430,10 +437,11 @@ impl Scanner<'_> {
         }
     }
 
-    // durable_model_journal.py: def _invalid_constant(_value)
+    // CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
     fn constant(&mut self, value: f64) -> Option<Value> {
+        const DEFAULT_CONSTANT_DEPTH: usize = DEPTH_LIMIT;
         if self.grammar.constants {
-            if matches!(self.hooks, Hooks::Python(_)) && self.depth == DEPTH_LIMIT {
+            if self.depth >= DEFAULT_CONSTANT_DEPTH {
                 self.refusal = "RECURSIONERROR";
                 self.reason = CALLING_PYTHON;
                 return None;
@@ -441,14 +449,6 @@ impl Scanner<'_> {
             Some(Value::Float(value))
         } else {
             self.refusal = "PARSE_CONSTANT";
-            if let Hooks::Python(Some(used)) = self.hooks {
-                let remaining = DEPTH_LIMIT - self.depth;
-                let first_call = remaining >= 3 && !used.swap(true, Ordering::Relaxed);
-                if first_call && remaining == 4 {
-                    self.refusal = "RECURSIONERROR";
-                    self.reason = "";
-                }
-            }
             None
         }
     }
@@ -703,9 +703,9 @@ fn scan(
 pub(crate) fn decode_with_hooks(
     text: &str,
     grammar: Grammar,
-    constant_hook_used: Option<&'static AtomicBool>,
+    extra_frames: usize,
 ) -> Result<Value, (&'static str, String)> {
-    scan(text, grammar, Hooks::Python(constant_hook_used)).map_err(|(code, reason, _)| {
+    scan(text, grammar, Hooks::Python(extra_frames)).map_err(|(code, reason, _)| {
         let message = if code == "RECURSIONERROR" {
             recursion_message(reason)
         } else {

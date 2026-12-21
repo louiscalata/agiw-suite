@@ -165,7 +165,8 @@ impl Services for LiveServices {
             }
         }));
         let root = self.root.clone();
-        options.suite = Arc::new(move || suite_monitor::cached_suite(&root).ok());
+        options.suite =
+            Arc::new(move |router| suite_monitor::cached_suite_in(&root, router).map(Some));
         options
     }
 

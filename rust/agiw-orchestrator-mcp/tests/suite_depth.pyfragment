@@ -1,0 +1,54 @@
+from contextlib import closing
+import http.client, json, socket, sys, types
+sys.path.insert(0, sys.argv[1])
+import server, suite_lanes_local as local, suite_monitor as suite
+
+class Connection:
+    def __init__(self, *args, **kwargs):
+        pass
+    def request(self, method, path, **kwargs):
+        self.path = path
+    def getresponse(self):
+        data = body if self.path == target else b"{}"
+        return types.SimpleNamespace(status=200, read=lambda n: data)
+    def close(self):
+        pass
+
+local.http = types.SimpleNamespace(client=types.SimpleNamespace(HTTPConnection=Connection))
+suite.collect_tool_lanes = suite.collect_frontier_lanes = lambda *args: ([], [], [])
+suite.load_config = lambda: {}
+server.MonitorServer.server_bind = server.MonitorServer.server_activate = lambda self: None
+errors = []
+server.MonitorServer.handle_error = lambda self, *_: errors.append(type(sys.exception()).__name__.upper())
+addr = ("127.0.0.1", 18950)
+srv = server.MonitorServer(addr, server.SnapshotStore(), control_capability="fixture")
+
+def request():
+    suite._CACHE.update(value=None, at=0)
+    errors.clear()
+    with closing(http.client.HTTPConnection(*addr)) as client:
+        client.sock, peer = socket.socketpair()
+        srv.process_request(peer, addr)
+        client.request("GET", "/api/suite")
+        try:
+            response = client.getresponse()
+            response.read()
+            return response.status
+        except http.client.RemoteDisconnected:
+            return errors[0]
+
+target, body = "/stats", b"{}"
+assert request() == 200
+local.collect_local_lanes("now", {})
+for line in sys.stdin:
+    handler, target, raw = json.loads(line)
+    body = raw.encode()
+    if handler:
+        result = request()
+    else:
+        try:
+            local.collect_local_lanes("now", {})
+            result = 200
+        except RecursionError:
+            result = "RECURSIONERROR"
+    print(json.dumps(result), flush=True)

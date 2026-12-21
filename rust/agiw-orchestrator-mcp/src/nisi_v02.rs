@@ -19,7 +19,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use Value::{Array, Bool, Float, Integer, Null, Object};
 
@@ -140,14 +139,8 @@ pub fn json(path: &Path, limit: usize) -> Outcome<Value> {
 
 // nisi_v02.py: def _json_bytes(raw)
 pub fn json_bytes(raw: &[u8]) -> Outcome<Value> {
-    static CONSTANT_HOOK_USED: AtomicBool = AtomicBool::new(false);
-    decode_evidence(raw, &CONSTANT_HOOK_USED)
-}
-
-// nisi_v02.py: def _json_bytes(raw)
-fn decode_evidence(raw: &[u8], constant_hook_used: &'static AtomicBool) -> Outcome<Value> {
     let raw = std::str::from_utf8(raw).map_err(|_| invalid("INVALID_JSON"))?;
-    match json::decode_with_hooks(raw, json::LOADS_UNIQUE_FINITE, Some(constant_hook_used)) {
+    match json::decode_with_hooks(raw, json::LOADS_UNIQUE_FINITE, 0) {
         Ok(value @ Object(_)) => Ok(value),
         Err(("OBJECT_PAIRS_HOOK", _)) => Err(invalid("DUPLICATE_KEY")),
         Err(("PARSE_CONSTANT", _)) => Err(invalid("NONFINITE")),
@@ -910,8 +903,7 @@ fn bridge_status(
     if code != 0 || raw.len() > LIMIT {
         return Err(invalid("BRIDGE_RETURNED_ERROR"));
     }
-    static CONSTANT_HOOK_USED: AtomicBool = AtomicBool::new(false);
-    let envelope = decode_evidence(&raw, &CONSTANT_HOOK_USED)?;
+    let envelope = json_bytes(&raw)?;
     let recovery = get(&envelope, "recoveryRequired");
     if text(get(&envelope, "kind")) != Some("codemode.nisi.bridge.v1")
         || text(get(&envelope, "operation")) != Some("status")
