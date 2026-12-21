@@ -1,0 +1,41 @@
+import errno
+import getpass
+import os
+import signal
+import sys
+import termios
+import warnings
+from pathlib import Path
+from unittest.mock import patch
+
+assert sys.version_info[:3] == (3, 13, 18)
+signal.alarm(3)
+sys.path.insert(0, sys.argv[1])
+from agiw import cli
+
+fail = int(os.environ["AGIW_TEST_SETATTR"])
+original = termios.tcsetattr
+calls = 0
+
+def apply(fd, flags, values):
+    global calls
+    calls += 1
+    if calls == fail:
+        raise termios.error(errno.EIO, os.strerror(errno.EIO))
+    original(fd, flags, values)
+
+with (patch.object(getpass.os, "open", side_effect=OSError(errno.ENXIO, "no tty")),
+      patch.object(termios, "tcsetattr", apply),
+      patch.object(cli, "control", return_value={"peer": "fixture"}) as control,
+      warnings.catch_warnings(record=True) as seen):
+    warnings.simplefilter("always", getpass.GetPassWarning)
+    try:
+        code = cli.main(["--state-dir", str(Path.home()), "accept"], kind="mac", out=lambda _: None)
+    except termios.error as exc:
+        assert fail == 2 and not control.called and exc.args[0] == errno.EIO
+        code = exc.args[0]
+    else:
+        assert code == 0 and control.call_count == 1
+    assert calls == 2
+    assert [w.category for w in seen] == ([getpass.GetPassWarning] if fail == 1 else [])
+    raise SystemExit(code)

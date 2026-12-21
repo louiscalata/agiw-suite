@@ -4,6 +4,10 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod input;
+use input::read_line;
+pub use input::PasswordError;
+
 static SIGINT_RECEIVED: AtomicBool = AtomicBool::new(false);
 const KEYBOARD_INTERRUPT: &str = "KeyboardInterrupt";
 
@@ -104,24 +108,41 @@ struct Restore {
     fd: i32,
     saved: Termios,
     file_flags: i32,
+    active: bool,
+}
+
+impl Restore {
+    // getpass.py: def unix_getpass(prompt, stream)
+    fn restore(&mut self) -> io::Result<()> {
+        self.active = false;
+        let terminal = loop {
+            match tcsetattr(self.fd, SETATTR_FLAGS, &self.saved) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => break result,
+            }
+        };
+        terminal.and(crate::replace_file_status_flags(self.fd, self.file_flags))
+    }
 }
 
 impl Drop for Restore {
-    // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
+    // getpass.py: def unix_getpass(prompt, stream)
     fn drop(&mut self) {
-        while let Err(error) = tcsetattr(self.fd, SETATTR_FLAGS, &self.saved) {
-            if error.kind() != io::ErrorKind::Interrupted {
-                break;
-            }
+        if self.active {
+            let _ = self.restore();
         }
-        let _ = crate::replace_file_status_flags(self.fd, self.file_flags);
     }
 }
 
 // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
 pub fn getpass(prompt: &str) -> std::io::Result<String> {
+    getpass_checked(prompt).map_err(Into::into)
+}
+
+// getpass.py: def unix_getpass(prompt, stream)
+pub fn getpass_checked(prompt: &str) -> Result<String, PasswordError> {
     match open_tty() {
-        Ok(tty) => read_hidden(&tty, prompt),
+        Ok(tty) => read_password(&tty, &tty, prompt),
         Err(_) => read_from_stdio(prompt),
     }
 }
@@ -135,14 +156,15 @@ fn open_tty() -> io::Result<File> {
         .open("/dev/tty")
 }
 
-// CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
-fn read_from_stdio(prompt: &str) -> io::Result<String> {
+// getpass.py: def unix_getpass(prompt, stream)
+fn read_from_stdio(prompt: &str) -> Result<String, PasswordError> {
     read_password(io::stdin().lock(), io::stderr().lock(), prompt)
 }
 
-// CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
+#[cfg(test)]
+// getpass.py: def unix_getpass(prompt, stream)
 fn read_hidden(tty: &File, prompt: &str) -> io::Result<String> {
-    read_password(tty, tty, prompt)
+    read_password(tty, tty, prompt).map_err(Into::into)
 }
 
 // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
@@ -150,22 +172,29 @@ fn read_password(
     mut input: impl Read + AsFd,
     mut output: impl Write,
     prompt: &str,
-) -> io::Result<String> {
+) -> Result<String, PasswordError> {
     let _scope = crate::SIGINT_SCOPE
         .lock()
         .map_err(|_| io::Error::other("SIGINT lock poisoned"))?;
     let signal = capture_sigint()?;
     let fd = input.as_fd().as_raw_fd();
-    let result = echo_off(fd).and_then(|_terminal| {
+    let result = if let Some(mut terminal) = echo_off(fd)? {
+        let line = emit(&mut output, prompt.as_bytes())
+            .map_err(PasswordError::Io)
+            .and_then(|()| read_line(&mut input, fd));
+        terminal.restore().map_err(PasswordError::Restore)?;
+        line
+    } else {
+        drop(input);
+        emit(&mut output, b"Warning: Password input may be echoed.\n")?;
         emit(&mut output, prompt.as_bytes())?;
-        read_line(&mut input, fd)
-    });
+        let stdin = io::stdin().lock();
+        let fd = stdin.as_fd().as_raw_fd();
+        read_line(stdin, fd)
+    };
     drop(signal);
     if SIGINT_RECEIVED.load(Ordering::Relaxed) {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            KEYBOARD_INTERRUPT,
-        ));
+        return Err(io::Error::new(io::ErrorKind::Interrupted, KEYBOARD_INTERRUPT).into());
     }
     let line = result?;
     emit(&mut output, b"\n")?;
@@ -173,19 +202,23 @@ fn read_password(
 }
 
 // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
-fn echo_off(fd: i32) -> io::Result<Restore> {
+fn echo_off(fd: i32) -> io::Result<Option<Restore>> {
     let saved = tcgetattr(fd)?;
     let file_flags = crate::file_status_flags(fd)?;
     let mut hidden = saved;
     hidden.c_lflag &= !ECHO;
-    let guard = Restore {
+    let mut guard = Restore {
         fd,
         saved,
         file_flags,
+        active: true,
     };
-    tcsetattr(fd, SETATTR_FLAGS, &hidden)?;
+    if tcsetattr(fd, SETATTR_FLAGS, &hidden).is_err() {
+        guard.restore()?;
+        return Ok(None);
+    }
     crate::replace_file_status_flags(fd, file_flags | crate::O_NONBLOCK)?;
-    Ok(guard)
+    Ok(Some(guard))
 }
 
 // CPython 3.13, Lib/getpass.py: def _raw_input(prompt="", stream=None, input=None)
@@ -195,42 +228,6 @@ fn emit(mut output: impl Write, data: &[u8]) -> io::Result<()> {
     }
     output.write_all(data)?;
     output.flush()
-}
-
-// CPython 3.13, Lib/getpass.py: def _raw_input(prompt="", stream=None, input=None)
-fn read_line(mut input: impl Read, fd: i32) -> io::Result<String> {
-    let mut bytes = Vec::new();
-    let mut buf = [0_u8; 1];
-    loop {
-        if SIGINT_RECEIVED.load(Ordering::Relaxed) {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        let error = match input.read(&mut buf) {
-            Ok(0) if bytes.is_empty() => {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-            }
-            Ok(0) => break,
-            Ok(_) if buf[0] == b'\n' => break,
-            Ok(_) => {
-                bytes.push(buf[0]);
-                continue;
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                match crate::poll_readable(fd, 25) {
-                    Ok(_) => continue,
-                    Err(error) => error,
-                }
-            }
-            Err(error) => error,
-        };
-        if error.kind() != io::ErrorKind::Interrupted
-            || crate::interrupted()
-            || crate::gap_signals::stop_requested()
-        {
-            return Err(error);
-        }
-    }
-    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
@@ -246,6 +243,8 @@ fn tcgetattr(fd: i32) -> io::Result<Termios> {
 
 // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
 fn tcsetattr(fd: i32, flags: i32, termios: &Termios) -> io::Result<()> {
+    #[cfg(test)]
+    r6_restore::before_set()?;
     let status = unsafe { ffi::tcsetattr(fd, flags, termios) };
     if status == 0 {
         Ok(())
@@ -284,11 +283,13 @@ fn empty_termios() -> Termios {
 }
 
 #[cfg(test)]
+mod r6_restore;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use std::fs::File;
     use std::io::{Read, Seek, Write};
     use std::os::fd::{AsFd, AsRawFd, FromRawFd};
-    use std::os::unix::process::CommandExt;
     use std::process::{Child, Command, ExitStatus, Stdio};
     use std::sync::mpsc;
     use std::thread;
@@ -341,7 +342,7 @@ pub(crate) mod tests {
     }
 
     // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
-    fn open_pty_pair() -> std::io::Result<(File, File)> {
+    pub(super) fn open_pty_pair() -> std::io::Result<(File, File)> {
         let mut master = -1;
         let mut slave = -1;
         if open_pty(&mut master, &mut slave) != 0 {
@@ -351,7 +352,7 @@ pub(crate) mod tests {
     }
 
     // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
-    fn write_all(mut master: &File, data: &[u8]) -> std::io::Result<()> {
+    pub(super) fn write_all(mut master: &File, data: &[u8]) -> std::io::Result<()> {
         let deadline = Instant::now() + LIMIT;
         let mut offset = 0;
         while offset < data.len() {
@@ -499,7 +500,7 @@ pub(crate) mod tests {
             let tty = File::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap());
             super::read_hidden(&tty, "PIN: ")
         } else {
-            super::read_from_stdio("PIN: ")
+            super::read_from_stdio("PIN: ").map_err(std::io::Error::from)
         };
         assert_eq!(crate::try_sigint_action(None).unwrap().handler, handler);
         assert!(!crate::interrupted());
@@ -532,6 +533,7 @@ pub(crate) mod tests {
         assert_ne!(before.c_lflag & super::ECHO, 0);
         let flags = crate::file_status_flags(fd).unwrap();
         let temp = std::env::temp_dir();
+        crate::start_new_session(command).unwrap();
         let mut child = ChildGuard(
             command
                 .env_clear()
@@ -541,7 +543,6 @@ pub(crate) mod tests {
                 .env("XDG_STATE_HOME", &temp)
                 .env(CHILD_MODE, mode)
                 .current_dir(&temp)
-                .process_group(0)
                 .stdin(slave.try_clone().unwrap())
                 .stderr(slave.try_clone().unwrap())
                 .stdout(Stdio::null())

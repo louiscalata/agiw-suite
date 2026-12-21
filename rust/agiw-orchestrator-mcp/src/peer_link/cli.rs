@@ -367,6 +367,10 @@ pub struct LocalRuntime<'a> {
     pub resolve: &'a mut dyn FnMut(&str) -> std::io::Result<Vec<Ipv4Addr>>,
 }
 
+#[cfg(test)]
+#[path = "../../tests/r6_peer/mod.rs"]
+pub mod r6_peer;
+
 // peer_link.py: def _build_parser()
 fn hostname() -> Result<String, Error> {
     agiw_posix_sys::peer_socket::hostname().map_err(|e| {
@@ -433,23 +437,35 @@ impl LocalRuntime<'_> {
 
     // peer_link.py: def _cmd_run(args, parser)
     fn provider(&self, args: &RunArgs) -> Result<super::StatusProvider, Error> {
+        self.provider_with(args, hostname, now, || {
+            std::env::var_os("XDG_STATE_HOME").map(PathBuf::from)
+        })
+    }
+
+    // peer_link.py: def _cmd_run(args, parser)
+    fn provider_with(
+        &self,
+        args: &RunArgs,
+        hostname: fn() -> Result<String, Error>,
+        now: fn() -> f64,
+        state: impl FnOnce() -> Option<PathBuf>,
+    ) -> Result<super::StatusProvider, Error> {
         Ok(match &args.provider {
             Provider::File(path) => {
                 let path = path.clone();
                 Arc::new(move || super::file_status(&path, 30.0, now()))
             }
             Provider::Linux => {
-                let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
-                let path =
-                    storage::linux_state_dir(state, std::env::home_dir)?.join("linux-status.json");
-                Arc::new(move || super::linux_status(&path, &hostname()?, now()))
+                let path = storage::linux_state_dir(state(), std::env::home_dir)?
+                    .join("linux-status.json");
+                Arc::new(move || super::linux_status_with(&path, hostname, now))
             }
             Provider::LmStudio(base) => {
                 let get = self.get.clone();
                 let base = base.clone();
                 let host = args.host.clone();
                 Arc::new(move || {
-                    super::lmstudio_status(&host, &hostname()?, now, |path| {
+                    super::lmstudio_status_with(&host, hostname, now, |path| {
                         get(
                             &format!("{base}{path}"),
                             Duration::from_secs(2),

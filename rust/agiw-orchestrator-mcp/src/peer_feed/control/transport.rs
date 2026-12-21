@@ -140,6 +140,7 @@ fn chunked(input: &mut impl BufRead, limit: usize) -> FeedResult<Vec<u8>> {
 // CPython 3.13, Lib/http/client.py: def begin(self)
 pub fn control_response(stream: impl Read, limit: usize) -> FeedResult<(u16, Vec<u8>)> {
     let mut reader = BufReader::new(stream);
+    let mut interim = 0;
     let status = loop {
         let raw = line(&mut reader, "status line")?;
         if raw.is_empty() {
@@ -156,6 +157,13 @@ pub fn control_response(stream: impl Read, limit: usize) -> FeedResult<(u16, Vec
         })?;
         if status == 100 {
             headers(&mut reader)?;
+            interim += 1;
+            if interim == 100 {
+                return Err(FeedError::new(
+                    "HTTPException",
+                    "got more than 100 interim responses",
+                ));
+            }
             continue;
         }
         if version != "HTTP/0.9" && !version.starts_with("HTTP/1.") {

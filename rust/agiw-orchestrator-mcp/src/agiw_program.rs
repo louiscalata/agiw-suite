@@ -15,6 +15,10 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::Duration;
 
+#[cfg(test)]
+#[path = "../tests/r6_terminal/mod.rs"]
+pub mod r6_terminal;
+
 pub type TcpProbe = Box<dyn Fn() -> io::Result<Box<dyn FnOnce(SocketAddrV4) -> io::Result<()>>>>;
 
 // agiw/doctor.py: def probe_port(port, proto, *, address="0.0.0.0")
@@ -78,22 +82,48 @@ fn fallback(prompt: &str) -> io::Result<String> {
 // agiw/cli.py: def cmd_accept(args, out, read_pin)
 fn prompt(text: &str) -> Result<String, Error> {
     const ENOTTY: i32 = 25;
-    let result = match gap_getpass::getpass(text) {
-        Err(e) if e.raw_os_error() == Some(ENOTTY) && !io::stdin().is_terminal() => fallback(text),
-        result => result,
-    };
-    result.map_err(|e| {
-        if gap_getpass::is_keyboard_interrupt(&e) || interrupted() {
-            Error::new("KEYBOARDINTERRUPT", "")
-        } else if e.kind() == io::ErrorKind::UnexpectedEof {
-            Error::new("EOFERROR", "")
-        } else if e.raw_os_error().is_some() {
-            let os = crate::mem_guard_common::os_error(&e, None, None);
-            Error::new(os.code(), os.text())
-        } else {
-            Error::new("OSERROR", e.to_string())
+    match gap_getpass::getpass_checked(text) {
+        Err(gap_getpass::PasswordError::Io(e))
+            if e.raw_os_error() == Some(ENOTTY) && !io::stdin().is_terminal() =>
+        {
+            fallback(text).map_err(Into::into)
         }
-    })
+        result => result,
+    }
+    .map_err(prompt_error)
+}
+
+// agiw/cli.py: def cmd_accept(args, out, read_pin)
+fn prompt_error(error: gap_getpass::PasswordError) -> Error {
+    use gap_getpass::PasswordError;
+    match error {
+        PasswordError::Decode(error) => {
+            let message = crate::python_str::utf8_decode(error.as_bytes())
+                .err()
+                .unwrap_or_default();
+            Error::new("UNICODEDECODEERROR", message)
+        }
+        PasswordError::Restore(error) => {
+            let message = match error.raw_os_error() {
+                Some(errno) => format!(
+                    "({errno}, {})",
+                    crate::python_str::repr(&agiw_posix_sys::strerror(errno))
+                ),
+                None => error.to_string(),
+            };
+            Error::new("termios.error", message)
+        }
+        PasswordError::Io(e) if gap_getpass::is_keyboard_interrupt(&e) || interrupted() => {
+            Error::new("KEYBOARDINTERRUPT", "")
+        }
+        PasswordError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+            Error::new("EOFERROR", "")
+        }
+        PasswordError::Io(e) => {
+            let (code, message) = crate::mem_guard_common::io_error_parts(&e, None);
+            Error::new(code, message)
+        }
+    }
 }
 
 // peer_link.py: def _cmd_run(args, parser)

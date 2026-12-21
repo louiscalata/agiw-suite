@@ -505,8 +505,20 @@ pub fn minimal_status(host: &str, hostname: &str, now: f64) -> Result<Value, Err
 
 // peer_link.py: def linux_status(path=None)
 pub fn linux_status(path: &Path, hostname: &str, now: f64) -> Result<Value, Error> {
-    match file_status(path, 30.0, now) {
-        Err(e) if e.code == "FILENOTFOUNDERROR" => minimal_status("linux", hostname, now),
+    linux_status_with(path, || Ok(hostname.to_owned()), || now)
+}
+
+// peer_link.py: def linux_status(path=None)
+pub(super) fn linux_status_with(
+    path: &Path,
+    hostname: impl FnOnce() -> Result<String, Error>,
+    now: impl Fn() -> f64,
+) -> Result<Value, Error> {
+    match file_status(path, 30.0, now()) {
+        Err(e) if e.code == "FILENOTFOUNDERROR" => {
+            let stamp = now();
+            minimal_status("linux", &hostname()?, stamp)
+        }
         result => result,
     }
 }
@@ -532,6 +544,16 @@ fn model_list(payload: Value) -> Option<Vec<Value>> {
 pub fn lmstudio_status(
     host: &str,
     hostname: &str,
+    now: impl FnOnce() -> f64,
+    fetch: impl FnMut(&str) -> Result<Vec<u8>, Error>,
+) -> Result<Value, Error> {
+    lmstudio_status_with(host, || Ok(hostname.to_owned()), now, fetch)
+}
+
+// peer_link.py: def lmstudio_status(base, host)
+pub(super) fn lmstudio_status_with(
+    host: &str,
+    hostname: impl FnOnce() -> Result<String, Error>,
     now: impl FnOnce() -> f64,
     mut fetch: impl FnMut(&str) -> Result<Vec<u8>, Error>,
 ) -> Result<Value, Error> {
@@ -593,5 +615,6 @@ pub fn lmstudio_status(
             ("loadedState", Value::string(state)),
         ]));
     }
-    presence(host, hostname, now(), Some(models))
+    let stamp = now();
+    presence(host, &hostname()?, stamp, Some(models))
 }

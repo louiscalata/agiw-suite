@@ -369,6 +369,16 @@ fn replace(from: &Path, to: &Path) -> Result<(), Error> {
 
 // peer_link.py: def _write_private(path, text)
 pub fn write_private(path: &Path, text: &str) -> Result<(), Error> {
+    write_private_with(path, text, agiw_posix_sys::peer_feed::finish_write, only_me)
+}
+
+// peer_link.py: def _write_private(path, text)
+pub(super) fn write_private_with(
+    path: &Path,
+    text: &str,
+    close: impl FnOnce(File) -> std::io::Result<()>,
+    check: impl FnOnce(&Path, bool) -> Result<(), Error>,
+) -> Result<(), Error> {
     restrict_dir(parent_dir(path))?;
     let temp = path.with_file_name(format!(
         ".{}.{}.{}.tmp",
@@ -385,9 +395,13 @@ pub fn write_private(path: &Path, text: &str) -> Result<(), Error> {
     let written = file
         .write_all(text.as_bytes())
         .map_err(|error| Error::io(&error, &temp));
-    drop(file);
-    let installed = written
-        .and_then(|()| only_me(&temp, false))
+    let installed = close(file)
+        .map_err(|error| {
+            let (code, message) = crate::mem_guard_common::io_error_parts(&error, None);
+            Error::new(code, message)
+        })
+        .and(written)
+        .and_then(|()| check(&temp, false))
         .and_then(|()| replace(&temp, path));
     if installed.is_err() {
         let _ = fs::remove_file(temp);
