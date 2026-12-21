@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "dataset": {"status": "configured", "pending": false, "as_of": "2026-11-12", "ingested_at": null},
+  "rankings": {
+    "baseline_protocol": {
+      "eci": [{
+        "run_id": "source-run",
+        "model": "fixture",
+        "status": "COMPUTED",
+        "eci_posterior_mean": 100,
+        "eci_p05": 90,
+        "eci_p95": 110,
+        "cost_usd": null,
+        "latency_s": null
+      }],
+      "notes": ["No clean winner."]
+    },
+    "pipeline_configured": {"eci": [], "notes": []},
+    "published_reference": {"eci": [], "notes": []},
+    "unclassified": {"eci": [], "notes": []},
+    "fast_check": {
+      "hardware_views": [{
+        "hardware": {"machine_label": "fixture-machine"},
+        "plan_id": "fixture-plan",
+        "as_of": "2026-11-12",
+        "note": "Full ECI NOT_RUN.",
+        "rows": [{
+          "record_id": "a",
+          "created_at": "2026-11-12",
+          "model": "synthetic",
+          "normalized_score": 0.8,
+          "interval": [0.7, 0.9],
+          "interval_basis": "mean of component Wilson 95% endpoints; not a joint 95% interval",
+          "verdict": "INCONCLUSIVE",
+          "finalist": true,
+          "full_run": "NOT_RUN"
+        }],
+        "pending": [{
+          "record_id": "p",
+          "model": "fixture-pending",
+          "pre": "UNKNOWN",
+          "post": "REJECT",
+          "reason": "Missing evidence."
+        }]
+      }]
+    }
+  },
+  "pending": [{"model": "Pending", "status": "NOT_COMPUTED"}],
+  "recommendation": {
+    "routes": {"general": {"model": null, "run_id": null, "status": "NOT_COMPUTED"}}
+  },
+  "policy": {
+    "origin": "saved",
+    "routes": {
+      "general": {
+        "model": "fixture",
+        "run_id": "source-run",
+        "basis": "Fixture comparison evidence",
+        "status": "PROVISIONAL",
+        "confidence": "unknown"
+      }
+    }
+  },
+  "runtime_activation": {"status": "NOT_APPLIED", "source_run_id": null},
+  "cross_class_note": "Comparability classes are separate."
+}

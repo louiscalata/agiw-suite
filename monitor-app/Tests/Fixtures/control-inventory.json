@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "host": "mac",
+  "sampledAt": 100,
+  "fullSampledAt": 100,
+  "modelControl": {"supported": true},
+  "autoUnload": {"enabled": false, "configError": null},
+  "windowsWorker": {"state": "advertised", "ageSeconds": 4, "headless": {"state": "on", "expiresInSeconds": 7200}},
+  "sources": [
+    {"id": "windows-worker", "state": "recorded", "ageSeconds": 4},
+    {"id": "lmstudio-api", "state": "live", "modelsComplete": true, "ageSeconds": 0},
+    {"id": "lms-ps", "state": "live", "modelsComplete": true, "ageSeconds": 0}
+  ],
+  "models": [
+    {
+      "id": "publisher/model", "modelKey": "publisher/model", "host": "mac",
+      "source": "lmstudio-api", "state": "unloaded", "loaded": false, "ageSeconds": 0
+    },
+    {
+      "id": "vendor/model-q4", "modelKey": "vendor/model-q4", "host": "mac",
+      "source": "lmstudio-api", "state": "loaded", "loaded": true, "ageSeconds": 0,
+      "loadedInstanceIds": ["alias-1"], "representedByInstances": true
+    },
+    {
+      "id": "alias-1", "modelKey": "vendor/model-q4", "host": "mac",
+      "source": "lms-ps", "state": "idle", "loaded": true, "ageSeconds": 0,
+      "instanceId": "alias-1", "queued": 0
+    }
+  ]
+}

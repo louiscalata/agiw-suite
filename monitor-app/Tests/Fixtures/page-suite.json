@@ -1,0 +1,61 @@
+{
+  "schema": "agiw-suite-monitor/1",
+  "generated_at": "2026-11-30T20:00:00Z",
+  "lanes": [
+    {
+      "id": "agiw-suite",
+      "tier": 0,
+      "label": "AGIW Suite",
+      "state": "up",
+      "observed_at": "2026-11-30T20:00:00Z",
+      "model": "suite",
+      "metrics": {
+        "tok_s": 1,
+        "slots_busy": 0,
+        "slots_total": 1,
+        "queue": 0,
+        "requests": 1,
+        "errors": 0,
+        "p95_latency_s": 0.1
+      },
+      "rate_limit": {"limited": false, "retry_after_s": null, "resets_at": null},
+      "usage": {"calls_24h": 1},
+      "recent": []
+    },
+    {
+      "id": "nisi",
+      "tier": 0,
+      "label": "Nisi",
+      "state": "degraded",
+      "observed_at": "2026-11-30T20:00:00Z",
+      "metrics": null,
+      "model": null,
+      "rate_limit": null,
+      "usage": null,
+      "recent": []
+    },
+    {
+      "id": "fixture-lane",
+      "tier": 1,
+      "label": "Fixture",
+      "state": "rate_limited",
+      "observed_at": "2026-11-30T20:00:00Z",
+      "metrics": {"tok_s": 41.2, "slots_busy": 2, "slots_total": 4, "queue": null},
+      "rate_limit": {"limited": true, "retry_after_s": 60, "observed_at": "2026-11-30T20:00:00Z"},
+      "recent": [{"at": "2026-11-30T20:00:00Z", "task": "fixture call", "outcome": "ok", "duration_s": 2}]
+    }
+  ],
+  "pipeline": {
+    "order": [["agiw-suite", "nisi"], ["fixture-lane"]],
+    "tier_labels": ["AGIW Suite + Nisi", "Machine LLMs"],
+    "routes": [{
+      "at": "2026-11-30T20:00:00Z",
+      "task": "fixture task",
+      "lane": "fixture-lane",
+      "tier": 1,
+      "outcome": "ok",
+      "escalated_from": null
+    }]
+  },
+  "errors": [{"lane": "fixture-lane", "error": "fixture collector error"}]
+}
