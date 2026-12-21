@@ -85,6 +85,15 @@ def activation(home, mode, generation, inventory):
     path.write_bytes(json.dumps(record).encode())
     if mode == "duplicate":
         path.write_bytes(b'{"x":0,"x":1}')
+    elif mode == "deep-receipt":
+        path.write_bytes(b'{"a":' + b'[' * 20000)
+    elif mode == "deep-manifest":
+        manifest.write_bytes(b'[' * 10000)
+    elif mode == "deep-package":
+        body = json.loads(manifest.read_bytes())
+        body["files"]["package.json"] = fixtures.write(runtime / "package.json", b'[' * 10000)
+        record["manifestSha256"] = fixtures.write(manifest, json.dumps(body).encode())
+        path.write_bytes(json.dumps(record).encode())
     elif mode == "late":
         late = base / ("rollback-" + runtime.name[:8] + "-later") / "receipt.json"
         fixtures.write(late, b"{}")
@@ -103,6 +112,10 @@ def activation(home, mode, generation, inventory):
     raw = json.dumps(envelope).encode()
     if mode == "bad-json":
         raw = b'{"kind":1,"kind":2}'
+    elif mode == "deep-bridge":
+        raw = b'{"a":' * 20000
+    elif mode == "deep-bridge-constant":
+        raw = b"[" * 9994 + b"NaN"
     (home / "reply").write_bytes(raw)
     commands = {"timeout": "exec /bin/sleep 2", "nonzero": "exit 7"}
     command = commands.get(mode, 'exec /bin/cat "$HOME/reply"')
