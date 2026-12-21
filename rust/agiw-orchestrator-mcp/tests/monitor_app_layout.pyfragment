@@ -4,15 +4,44 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import runpy
+import shlex
 import signal
 import sys
 
 signal.alarm(30)
-assert json.loads(sys.stdin.readline()) == "resources"
-resources = runpy.run_path(str(Path(sys.argv[1]) / "test_package_resources.py"))["resources"]
-print(json.dumps(resources("package-release.sh")), flush=True)
-port = json.loads(sys.stdin.readline())
+repo = Path(sys.argv[1])
+resources = runpy.run_path(str(repo / "test_package_resources.py"))["resources"]
+
+
+# build.sh and package-release.sh: case "$monitor_server" in
+def layout(script):
+    text = (repo / script).read_text()
+    assert 'monitor_server="${MONITOR_SERVER:-python}"' in text
+    case = text.split('case "$monitor_server" in', 1)[1].split("esac", 1)[0]
+    rust = re.search(r"(?ms)^\s*rust\)(.*?);;", case).group(1)
+    files = resources(script)
+    for extra in re.findall(r"(?m)^\s*resources\+=\(([^)]*)\)", rust):
+        files.extend(shlex.split(extra))
+    programs = shlex.split(re.search(r"(?m)^\s*rust_programs=\(([^)]*)\)", rust).group(1))
+    staging = text.split('if [[ "$monitor_server" == rust ]]; then', 1)[1].split("\nfi", 1)[0]
+    folder = re.search(r'(?m)^\s*rust_bin="\$stage_app/([^"]+)"', staging).group(1)
+    assert 'for program in "${rust_programs[@]}"' in staging
+    assert 'stage_program "$program" "$rust_bin"' in staging
+    assert not Path(folder).is_absolute() and ".." not in Path(folder).parts
+    assert programs and all(re.fullmatch(r"[\w-]+", name) for name in programs)
+    return [files, programs, folder]
+
+
+for line in sys.stdin:
+    request = json.loads(line)
+    if isinstance(request, int):
+        port = request
+        break
+    print(json.dumps(layout(request)), flush=True)
+else:
+    sys.exit(0)
 assert 0 < port <= 65535
 os.chdir(Path.home() / "Contents/Resources")
 sys.argv = ["server.py", "--port", str(port)]

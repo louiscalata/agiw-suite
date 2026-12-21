@@ -205,7 +205,7 @@ fn install(args: &[OsString]) -> Result<PyStr> {
         + "\nThe app has not been launched.\n")
 }
 
-// package-release.sh: PY, hashlib.sha256((frozen / name).read_bytes()).hexdigest()
+// package-release.sh: PY, Path(out).write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
 fn manifest(args: &[OsString]) -> Result<()> {
     let [out, frozen, commit, dirty, script_hash, version, build, bundle_id, arch, xcode, sdk, swiftc, cargo, rustc, mcp_hash, dmg, install, monitor_server, app, inputs @ ..] =
         args
@@ -272,7 +272,10 @@ fn manifest(args: &[OsString]) -> Result<()> {
         sort_keys: true,
     };
     let out = pure_path(Path::new(out));
-    fs::write(&out, json::dumps(&record, options) + "\n").map_err(at(&out))
+    let text = json::dumps(&record, options) + "\n";
+    let mut file = File::create(&out).map_err(at(&out))?;
+    file.write_all(text.as_bytes()).map_err(bare)?;
+    agiw_posix_sys::peer_feed::finish_write(file).map_err(bare)
 }
 
 // login-agent.sh: PY, os.environ.get(key, default)

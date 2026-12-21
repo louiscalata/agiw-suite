@@ -25,30 +25,26 @@ fn is_file(path: &Path) -> Result<bool, String> {
     }
 }
 
-// package-release.sh: PY, (frozen / 'rust').rglob('*')
+// package-release.sh: PY, with os.scandir(pending.pop()) as entries
 fn rust_inputs(frozen: &Path) -> Result<Vec<OsString>, String> {
+    let mut candidates = Vec::new();
+    let mut pending = vec![PathBuf::from("rust")];
+    while let Some(directory) = pending.pop() {
+        let path = pure_path(&frozen.join(&directory));
+        for entry in fs::read_dir(&path).map_err(at(&path))? {
+            let entry = entry.map_err(at(&path))?;
+            let name = directory.join(entry.file_name());
+            if entry.file_type().map_err(at(&entry.path()))?.is_dir() {
+                pending.push(name);
+            } else {
+                candidates.push(name);
+            }
+        }
+    }
     let mut names = Vec::new();
-    let mut pending = vec![vec![PathBuf::from("rust")]];
-    while let Some(directories) = pending.pop() {
-        for directory in directories {
-            let path = pure_path(&frozen.join(&directory));
-            let Ok(entries) =
-                fs::read_dir(path).and_then(|entries| entries.collect::<io::Result<Vec<_>>>())
-            else {
-                continue;
-            };
-            let mut children = Vec::new();
-            for entry in entries {
-                let name = directory.join(entry.file_name());
-                if is_file(&entry.path())? {
-                    names.push(name.into_os_string());
-                } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    children.push(name);
-                }
-            }
-            if !children.is_empty() {
-                pending.push(children);
-            }
+    for name in candidates {
+        if is_file(&pure_path(&frozen.join(&name)))? {
+            names.push(name.into_os_string());
         }
     }
     Ok(names)
@@ -65,7 +61,7 @@ fn hashes<'a>(root: &Path, names: impl Iterator<Item = &'a OsString>) -> Result<
     Ok(hashes)
 }
 
-// package-release.sh: PY, inputs.extend(str(path.relative_to(frozen)) for path in (frozen / 'rust').rglob('*') if path.is_file())
+// package-release.sh: PY, inputs.extend(str(path.relative_to(frozen)) for path in candidates if path.is_file())
 pub(crate) fn input_hashes(frozen: &Path, inputs: &[OsString]) -> Result<Value, String> {
     let extra = rust_inputs(frozen)?;
     hashes(frozen, inputs.iter().chain(&extra))

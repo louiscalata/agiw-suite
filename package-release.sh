@@ -438,6 +438,7 @@ mcp_sha256="$(shasum -a 256 "$stage_app/Contents/MacOS/agiw-orchestrator" | awk 
     "${manifest_inputs[@]}" <<'PY'
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -445,7 +446,17 @@ from pathlib import Path
  xcode_version, sdk_version, swiftc_version, cargo_version, rustc_version,
  mcp_sha256, dmg_hash, install_hash, monitor_server, app, *inputs) = sys.argv[1:]
 frozen = Path(frozen)
-inputs.extend(str(path.relative_to(frozen)) for path in (frozen / 'rust').rglob('*') if path.is_file())
+pending = [frozen / 'rust']
+candidates = []
+while pending:
+    with os.scandir(pending.pop()) as entries:
+        for entry in entries:
+            path = Path(entry.path)
+            if entry.is_dir(follow_symlinks=False):
+                pending.append(path)
+            else:
+                candidates.append(path)
+inputs.extend(str(path.relative_to(frozen)) for path in candidates if path.is_file())
 # The manifest records exact relative inputs. The caller passes source files by
 # name so no owner's absolute path is written into the distributable metadata.
 record = {
