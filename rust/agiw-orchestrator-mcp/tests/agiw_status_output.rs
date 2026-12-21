@@ -6,10 +6,12 @@ use std::process::ExitCode;
 use suite_oracle::{corpus, Oracle};
 use Value::{Array, Bool, Null};
 
+agiw_posix_sys::record_status_stdio!();
+
 // agiw_status.py: def main(argv=None)
 fn main() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--fixture") {
-        let raw = std::io::read_to_string(std::io::stdin()).unwrap();
+        let raw = std::fs::read_to_string("summary.json").unwrap();
         let Parsed::Value(data) = json::loads(&raw, json::LOADS) else {
             panic!("invalid fixture")
         };
@@ -17,12 +19,21 @@ fn main() -> ExitCode {
             .skip(2)
             .map(json::PyStr::from)
             .collect::<Vec<_>>();
+        if let Some(Value::Integer(repeats)) = data.get("help_repetitions") {
+            for _ in 0..repeats.parse::<usize>().unwrap() {
+                let code = agiw_status_program::run(&args, |_| Null);
+                if code != ExitCode::SUCCESS {
+                    return code;
+                }
+            }
+            return ExitCode::SUCCESS;
+        }
         return agiw_status_program::run(&args, |_| data);
     }
     let mut oracle = Oracle::new(include_str!("agiw_status_output.pyfragment"));
     let child = std::env::current_exe().unwrap();
     let mut failures = Vec::new();
-    let mut check = |args: &[&str], out: &str, err: &str, data: Value| {
+    let mut compare = |args: &[&str], out: &str, err: &str, data: Value, close_stdin: bool| {
         let argv = args.iter().copied().map(Value::string).collect::<Vec<_>>();
         let binary = if data == Null {
             env!("CARGO_BIN_EXE_agiw-status")
@@ -36,6 +47,7 @@ fn main() -> ExitCode {
             Value::string(out),
             Value::string(err),
             data,
+            Bool(close_stdin),
         ]));
         if matches!(&result, Array(pair) if pair.first() == Some(&Bool(true))) {
             return;
@@ -46,9 +58,40 @@ fn main() -> ExitCode {
             args
         };
         failures.push(format!(
-            "{args:?} {size} {out}/{err} {}",
+            "{args:?} {size} {close_stdin} {out}/{err} {}",
             json::dumps(&result, json::DUMPS_COMPACT)
         ));
+    };
+    let modes = ["ok", "rw_null", "read_null", "null", "closed"];
+    let large = Value::object(vec![
+        ("machines", Array(vec![])),
+        (
+            "fleetState",
+            Value::object(vec![("summary", Value::string("x".repeat(65536)))]),
+        ),
+    ]);
+    let repeated_help = Value::object(vec![("help_repetitions", Value::integer(64))]);
+    let invalid = "x".repeat(65536);
+    for out in modes {
+        for err in modes {
+            for close_stdin in [false, true] {
+                if close_stdin && out != "closed" && err != "closed" {
+                    continue;
+                }
+                for args in [&[][..], &["--json"]] {
+                    compare(args, out, err, Null, close_stdin);
+                    compare(args, out, err, large.clone(), close_stdin);
+                }
+                compare(&["--help"], out, err, Null, close_stdin);
+                compare(&["--help"], out, err, repeated_help.clone(), close_stdin);
+                for args in [&["--bad"], &[invalid.as_str()]] {
+                    compare(args, out, err, Null, close_stdin);
+                }
+            }
+        }
+    }
+    let mut check = |args: &[&str], out: &str, err: &str, data: Value| {
+        compare(args, out, err, data, false);
     };
     for args in [
         &[][..],
@@ -137,7 +180,7 @@ fn main() -> ExitCode {
     }
     assert!(
         failures.is_empty(),
-        "args stdout/stderr [match, Python, Rust]\n{}",
+        "args size stdin_closed stdout/stderr [match, Python, Rust]\n{}",
         failures.join("\n")
     );
     ExitCode::SUCCESS

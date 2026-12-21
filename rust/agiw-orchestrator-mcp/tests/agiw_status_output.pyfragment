@@ -12,14 +12,24 @@ assert Path.home() == Path(sys.argv[2])
 python = [sys.executable, "-B", "-s"]
 fixture = """
 import json, sys
+from pathlib import Path
 sys.path.insert(0, sys.argv.pop(1))
 import agiw_status
-data = json.load(sys.stdin)
+sys.argv[0] = "agiw_status.py"
+data = json.loads(Path("summary.json").read_bytes())
 agiw_status.summary = lambda endpoint: data
+if "help_repetitions" in data:
+    for _ in range(data["help_repetitions"]):
+        try:
+            agiw_status.main()
+        except SystemExit as exc:
+            if exc.code:
+                raise
+    raise SystemExit(0)
 raise SystemExit(agiw_status.main())
 """
 
-def run(command, modes, data):
+def run(command, modes, close_stdin):
     def setup():
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         for fd, mode in enumerate(modes, 1):
@@ -30,17 +40,20 @@ def run(command, modes, data):
                 os.dup2(writer, fd)
                 os.close(reader)
                 os.close(writer)
-            elif mode in ("readonly", "null", "read_null"):
+            elif mode in ("readonly", "null", "read_null", "rw_null"):
                 target = "readonly" if mode == "readonly" else os.devnull
-                with open(target, "wb" if mode == "null" else "rb") as source:
+                access = {"null": "wb", "rw_null": "r+b"}.get(mode, "rb")
+                with open(target, access, buffering=0) as source:
                     os.dup2(source.fileno(), fd)
             elif mode == "limit":
                 signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
                 resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+        if close_stdin:
+            os.close(0)
 
     with tempfile.TemporaryFile() as limited:
         streams = [limited if m == "limit" else subprocess.PIPE for m in modes]
-        child = subprocess.run(command, input=json.dumps(data).encode(), timeout=5,
+        child = subprocess.run(command, input=b"", timeout=5,
                                stdout=streams[0], stderr=streams[1], preexec_fn=setup)
         limited.seek(0)
         stdout = limited.read() if child.stdout is None else child.stdout
@@ -53,17 +66,18 @@ def run(command, modes, data):
 def describe(result):
     code, out, err = result
     return [code if code >= 0 else None, -code if code < 0 else None,
-            len(out), err[:600].decode("utf8", "backslashreplace")]
+            len(out), len(err), err[:600].decode("utf8", "backslashreplace")]
 
 Path("readonly").touch()
 for line in sys.stdin:
     signal.alarm(15)
-    binary, args, out, err, data = json.loads(line)
+    binary, args, out, err, data, close_stdin = json.loads(line)
     script = [str(root / "agiw_status.py")]
     if data is not None:
+        Path("summary.json").write_bytes(json.dumps(data).encode())
         script = ["-c", fixture, str(root)]
     elif "missing" in args or "--endpoint=missing" in args:
         script = [str(root / "agiw-status")]
-    expected = run(python + script + args, (out, err), data)
-    actual = run([binary] + (["--fixture"] if data is not None else []) + args, (out, err), data)
+    expected = run(python + script + args, (out, err), close_stdin)
+    actual = run([binary] + (["--fixture"] if data is not None else []) + args, (out, err), close_stdin)
     print(json.dumps([expected == actual, describe(expected), describe(actual)]), flush=True)

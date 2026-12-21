@@ -3,10 +3,10 @@ use crate::agiw_program::flush_error;
 use crate::agiw_status;
 use crate::json::{PyStr, Value};
 use crate::python_str::fsencode_with_message;
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -14,20 +14,11 @@ const CHUNK: usize = 8192;
 
 // agiw_status.py: def main(argv=None)
 fn stream(fd: impl AsFd) -> io::Result<Option<File>> {
-    let mut file = match fd.as_fd().try_clone_to_owned() {
-        Ok(fd) => File::from(fd),
-        Err(error) if error.raw_os_error() == Some(9) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let info = file.metadata()?;
-    if info.file_type().is_char_device()
-        && fs::metadata("/dev/null").is_ok_and(|null| null.rdev() == info.rdev())
-        && matches!(file.read(&mut [0]), Ok(0))
-        && file.write(&[]).is_ok()
-    {
+    let fd = fd.as_fd();
+    if agiw_posix_sys::status_stdio::was_closed(fd) {
         return Ok(None);
     }
-    Ok(Some(file))
+    fd.try_clone_to_owned().map(File::from).map(Some)
 }
 
 struct Output {

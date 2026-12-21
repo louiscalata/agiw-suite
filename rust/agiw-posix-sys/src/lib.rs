@@ -18,6 +18,7 @@ mod passwd;
 pub mod peer_feed;
 pub mod peer_socket;
 pub mod server;
+pub mod status_stdio;
 pub mod subprocess;
 pub mod tempfile;
 pub use passwd::passwd_home;
