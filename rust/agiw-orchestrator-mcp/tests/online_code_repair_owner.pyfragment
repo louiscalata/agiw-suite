@@ -55,6 +55,13 @@ def run(request):
     if op == "start":
         with patch.object(m, "_find_lms", return_value=str(root / ".lmstudio/bin/lms")):
             return m._start_local_api()
+    if op == "zombie":
+        with patch.object(os, "killpg", side_effect=lambda pid, sig: os.kill(-pid, 0)) as signal_group:
+            try:
+                m._run_bounded(args[0], None, 5.0)
+            finally:
+                assert signal_group.call_count == 2
+        raise AssertionError("unconfirmed group")
     if op == "run":
         argv, data, timeout, cancel = args
         owner = m._OwnerChildren()
