@@ -88,6 +88,7 @@ impl Refused {
     pub fn wire_code(&self) -> &'static str {
         match self.code {
             "interrupted" => "KEYBOARDINTERRUPT",
+            "recursion" => "RECURSIONERROR",
             _ => "REFUSED",
         }
     }

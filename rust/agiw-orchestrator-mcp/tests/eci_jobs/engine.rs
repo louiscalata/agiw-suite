@@ -20,7 +20,7 @@ pub(super) fn compare_views(cases: &[Value]) {
     let script = format!("{SCRIPT}\n{ENGINE}");
     for (input, expected) in cases.iter().zip(oracle(&script, &inputs)) {
         let args = array(&array(input)[1]);
-        let actual = view(&args[0], Some(&args[1]));
+        let actual = view(&args[0], Some(&args[1])).unwrap();
         let wire = json::dumps(&actual, json::DUMPS_COMPACT);
         let [decoded, encoded] = array(&expected) else {
             unreachable!()

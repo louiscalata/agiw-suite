@@ -180,7 +180,9 @@ impl Services for LiveServices {
         JobHost {
             available: host.engine().is_some(),
             routes: Arc::new(move |path, query| {
-                Some(routes.routes(&Value::string(path), &Value::string(query)))
+                routes
+                    .routes(&Value::string(path), &Value::string(query))
+                    .ok()
             }),
             close: Box::new(move || host.close()),
         }

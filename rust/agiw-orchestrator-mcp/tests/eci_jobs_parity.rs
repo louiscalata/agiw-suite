@@ -232,9 +232,9 @@ fn journal(raw: &[u8]) -> Value {
     let parsed = parse_entry(first).unwrap_or_else(|| Array(vec![s("_CORRUPT"), s(""), Null]));
     Array(vec![
         Value::object(vec![
-            ("jobs", state.jobs),
+            ("jobs", state.jobs.clone()),
             ("seq", num(state.seq)),
-            ("prev", state.prev),
+            ("prev", state.prev.clone()),
             ("tail", bytes(&state.tail)),
             ("problem", state.problem.map_or(Null, s)),
         ]),
@@ -247,7 +247,7 @@ fn restore(raw: &[u8]) -> Value {
     let dir = Temp::new();
     let path = dir.0.join("jobs.jsonl");
     fs::write(&path, raw).unwrap();
-    let before = read_status(&dir.0);
+    let before = read_status(&dir.0).unwrap();
     let engine = Engine::new(
         &dir.0,
         EngineOptions {
@@ -258,8 +258,8 @@ fn restore(raw: &[u8]) -> Value {
     .unwrap();
     Array(vec![
         before,
-        engine.status(),
-        read_status(&dir.0),
+        engine.status().unwrap(),
+        read_status(&dir.0).unwrap(),
         bytes(&fs::read(&path).unwrap()),
     ])
 }
@@ -359,6 +359,121 @@ fn sequence_damage_and_crash_recovery() {
     });
 }
 
+// eci_jobs.py: def replay(raw)
+fn on_two_mib_stack(run: impl FnOnce() + Send) -> std::io::Result<()> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn_scoped(scope, run)
+            .map(|_| ())
+    })
+}
+
+#[test]
+// eci_jobs.py: def replay(raw)
+fn deep_finished_journal_on_two_mib_stack() -> std::io::Result<()> {
+    let cases = [
+        ("array", 1504, "1", ""),
+        ("array", 9998, "1", ""),
+        ("array", 9999, "1", ""),
+        ("object", 9996, "1", ""),
+        ("object", 9997, "1", ""),
+        ("object", 9996, "[[1]]", ""),
+        ("array", 9995, "{}", ""),
+        ("array", 9996, "{}", ""),
+        ("array", 9998, "1e999", ""),
+        ("object", 9996, "NaN", ""),
+        ("array", 20000, "1", ""),
+        ("array", 9999, "1", "repair"),
+        ("object", 9997, "1", "job"),
+    ];
+    let inputs: Vec<_> = cases
+        .iter()
+        .map(|&(kind, depth, leaf, follow)| {
+            case(
+                "deep_journal",
+                Array(vec![s(kind), num(depth), s(leaf), s(follow)]),
+            )
+        })
+        .collect();
+    let expected = oracle(SCRIPT, &inputs);
+    on_two_mib_stack(|| {
+        for (input, answer) in cases.iter().zip(&expected) {
+            let [raw, state, seq, prev, tail, problem] = array(answer) else {
+                unreachable!()
+            };
+            let raw = text(raw).as_bytes();
+            let replayed = replay(raw);
+            let null = Null;
+            let job = pairs(&replayed.jobs).first().map_or(&null, |(_, job)| job);
+            assert_eq!(get(job, "state"), state, "{input:?}");
+            assert_eq!(replayed.seq, count(seq), "{input:?}");
+            assert_eq!(&replayed.prev, prev, "{input:?}");
+            assert_eq!(replayed.tail, text(tail).as_bytes(), "{input:?}");
+            assert_eq!(replayed.problem, problem.as_str(), "{input:?}");
+            let line = raw.split(|b| *b == b'\n').nth(2).unwrap();
+            assert_eq!(
+                parse_entry(line).is_some(),
+                state == &s("finished"),
+                "{input:?}"
+            );
+            if state == &s("finished") {
+                let mut value = &array(at(at(job, "result"), "benchmarks"))[0];
+                for _ in 4..input.1 {
+                    value = match value {
+                        Array(items) => &items[0],
+                        _ => at(value, "x"),
+                    };
+                }
+                assert_eq!(fast::canonical(value), input.2, "{input:?}");
+            }
+        }
+    })
+}
+
+#[test]
+// eci_jobs.py: def read_status(state_dir)
+fn deep_finished_status_on_two_mib_stack() -> std::io::Result<()> {
+    use agiw_orchestrator_mcp::eci_job_routes::{ReadOnlyRoutes, STATUS_PATH};
+    let cases = [
+        ("array", 498),
+        ("array", 499),
+        ("object", 498),
+        ("object", 499),
+        ("object", 9996),
+        ("array", 9998),
+    ]
+    .map(|(kind, depth)| Array(vec![s(kind), num(depth), s("1"), s("")]));
+    let answers = oracle(&format!("{SCRIPT}\ncheck = deep_status"), &cases);
+    on_two_mib_stack(|| {
+        for answer in &answers {
+            let [raw, id, expected] = array(answer) else {
+                unreachable!()
+            };
+            let dir = Temp::new();
+            let path = dir.0.join("jobs.jsonl");
+            fs::write(&path, text(raw)).unwrap();
+            let state = |status: Value| at(&array(at(&status, "jobs"))[0], "state").clone();
+            assert_eq!(
+                read_status(&dir.0).map(state).unwrap_or_else(refused),
+                *expected
+            );
+            let gate = Arc::new(AtomicBool::new(false));
+            let called = gate.clone();
+            let mut options = EngineOptions::default();
+            options.policy.gate = Arc::new(move || Ok(called.swap(true, Ordering::SeqCst)));
+            let engine = Engine::new(&dir.0, options).unwrap();
+            let job = engine.job(text(id)).map(|job| at(&job, "state").clone());
+            assert_eq!(job.unwrap_or_else(refused), *expected);
+            let routes = ReadOnlyRoutes::new(engine).unwrap();
+            let status = routes.call(&s(STATUS_PATH), &s("")).map(|(_, v)| state(v));
+            assert_eq!(status.unwrap_or_else(failed), *expected);
+            assert_eq!(gate.load(Ordering::SeqCst), expected == &s("finished"));
+            assert_eq!(fs::read(&path).unwrap(), text(raw).as_bytes());
+        }
+    })
+}
+
 // eci_jobs.py: def _view(job, progress=None)
 fn view_case(state: impl Into<json::PyStr>, progress: Value) -> Value {
     let mut job = apply(None, &queued()).unwrap();
@@ -440,7 +555,7 @@ macro_rules! invalid_progress {
             let expected = oracle(SCRIPT, std::slice::from_ref(&input));
             assert!(expected == [s($exception)], "unexpected Python exception");
             let args = array(&array(&input)[1]);
-            view(&args[0], Some(&args[1]));
+            view(&args[0], Some(&args[1])).unwrap();
         }
     };
 }
@@ -596,7 +711,7 @@ fn registry_and_admission() {
         let result = engine
             .submit(&request(), &reviewed(&preview))
             .unwrap_or_else(refused);
-        Array(vec![preview, result, engine.status()])
+        Array(vec![preview, result, engine.status().unwrap()])
     });
 }
 
@@ -644,7 +759,7 @@ fn status_snapshots_jobs_before_reentrant_gate() {
             });
             engine
         });
-        Array(vec![engine.status(), engine.status()])
+        Array(vec![engine.status().unwrap(), engine.status().unwrap()])
     });
 }
 
@@ -877,7 +992,15 @@ impl Fixture {
                 runner.run(spec, stop, progress)
             })),
             sink: Some(Arc::new(move |candidate| {
-                sink.push(sink.engine.lock().unwrap().upgrade().unwrap().status());
+                sink.push(
+                    sink.engine
+                        .lock()
+                        .unwrap()
+                        .upgrade()
+                        .unwrap()
+                        .status()
+                        .unwrap(),
+                );
                 if sink.mode == "sink" {
                     return Err(());
                 }
@@ -912,7 +1035,7 @@ impl Fixture {
             &Array(vec![s(self.root.join("sample.json").to_str().unwrap())])
         );
         self.push(stop().map_or(Null, s));
-        self.push(engine.status());
+        self.push(engine.status().unwrap());
         self.push(engine.run_next().unwrap_or_else(refused));
         progress(&num(1), &num(4));
         progress(&num(9), &num(4));
@@ -961,7 +1084,7 @@ fn trace(mode: &str, record: &Value) -> Value {
     let id = text(at(&preview, "job_id")).to_owned();
     let review = reviewed(&preview);
     let push = |event| fixture.push(event);
-    push(engine.status());
+    push(engine.status().unwrap());
     push(engine.run_next().unwrap());
     push(preview);
     push(engine.job(&id).unwrap_or_else(refused));
@@ -973,7 +1096,7 @@ fn trace(mode: &str, record: &Value) -> Value {
     push(engine.submit(&req, &review).unwrap());
     push(engine.preview_resume(&id).unwrap_or_else(refused));
     let other = Engine::new(&state, EngineOptions::default()).unwrap();
-    push(other.status());
+    push(other.status().unwrap());
     push(other.job(&id).unwrap_or_else(refused));
     other.close();
     match mode {
@@ -995,9 +1118,9 @@ fn trace(mode: &str, record: &Value) -> Value {
     let engine = Arc::new(engine);
     *fixture.engine.lock().unwrap() = Arc::downgrade(&engine);
     push(engine.run_next().unwrap_or_else(refused));
-    push(engine.status());
+    push(engine.status().unwrap());
     push(engine.job(&id).unwrap());
-    push(read_status(&state));
+    push(read_status(&state).unwrap());
     push(engine.resume(&id, &review).unwrap_or_else(refused));
     if at(&engine.job(&id).unwrap(), "resumable").truthy() {
         let preview = engine.preview_resume(&id).unwrap();
@@ -1011,7 +1134,7 @@ fn trace(mode: &str, record: &Value) -> Value {
     }
     push(engine.cancel(&id).unwrap_or_else(refused));
     engine.close();
-    push(engine.status());
+    push(engine.status().unwrap());
     push(engine.job(&id).unwrap_or_else(refused));
     push(engine.preview(&req).unwrap_or_else(refused));
     push(Value::string(
@@ -1104,7 +1227,7 @@ fn queue_and_attempt_limits_and_unsafe_journals() {
             _ => {}
         }
         let engine = configured_engine(&root.0);
-        let mut events = vec![read_status(&root.0), engine.status()];
+        let mut events = vec![read_status(&root.0).unwrap(), engine.status().unwrap()];
         for i in 0..if mode == "full" { 9 } else { 1 } {
             let mut req = request();
             req.set("submission_id", s(format!("fixture-{i}")));
@@ -1124,7 +1247,7 @@ fn queue_and_attempt_limits_and_unsafe_journals() {
                 }
             }
         }
-        events.push(engine.status());
+        events.push(engine.status().unwrap());
         Array(events)
     });
 }

@@ -184,7 +184,7 @@ impl State {
         self.snapshot.prev = at(&entry, "sha256").clone();
         let result = view(&job, self.progress.as_ref());
         self.snapshot.jobs.set(id, job);
-        Ok(result)
+        result
     }
 
     // eci_jobs.py: def _append(self, job, state, detail, request=None, attempt=None)
@@ -348,26 +348,26 @@ impl Engine {
     }
 
     // eci_jobs.py: def status(self)
-    pub fn status(&self) -> Value {
+    pub fn status(&self) -> JobResult<Value> {
         let state = self.lock();
         let mut status = listing(
             &state.snapshot,
             state.progress.as_ref(),
             Some(state.owner.is_some()),
-        );
+        )?;
         if state.snapshot.problem.is_none()
             && self.callback(state, || self.options.policy.gate_open()).1
         {
             status.set("gate", s("open"));
         }
-        status
+        Ok(status)
     }
 
     // eci_jobs.py: def job(self, job_id)
     pub fn job(&self, id: &str) -> JobResult<Value> {
         let state = self.lock();
         state.usable()?;
-        Ok(view(state.known(id)?, state.progress.as_ref()))
+        view(state.known(id)?, state.progress.as_ref())
     }
 
     // eci_jobs.py: def preview(self, request)
@@ -633,7 +633,7 @@ impl Engine {
         let id = job_id_for(&normalized);
         Self::reviewed(review, &id, 1, &normalized)?;
         if let Some(job) = state.snapshot.jobs.get(&id) {
-            return Ok(view(job, state.progress.as_ref()));
+            return view(job, state.progress.as_ref());
         }
         let mut state = self.admit(state, &normalized)?;
         if pairs(&state.snapshot.jobs).len() >= MAX_JOBS {
@@ -671,7 +671,7 @@ impl Engine {
         }
         if attempt > 1 {
             Self::reviewed(review, id, attempt, request)?;
-            return Ok(view(job, state.progress.as_ref()));
+            return view(job, state.progress.as_ref());
         }
         Err(NOT_RESUMABLE)
     }
@@ -694,7 +694,7 @@ impl Engine {
                 "running",
                 Value::object(vec![("cancel_requested", Bool(true))]),
             ),
-            "running" | "cancelled" => Ok(view(job, state.progress.as_ref())),
+            "running" | "cancelled" => view(job, state.progress.as_ref()),
             _ => Err(Refused::new(
                 "not_cancellable",
                 "Only a queued or running job can be cancelled.",

@@ -131,9 +131,9 @@ impl ReadOnlyRoutes {
     }
 
     // eci_job_routes.py: def __call__(self, path, query)
-    pub fn call(&self, path: &Value, query: &Value) -> (u16, Value) {
+    pub fn call(&self, path: &Value, query: &Value) -> Result<(u16, Value), JobError> {
         let result = match path.as_str() {
-            Some(STATUS_PATH) => return (200, self.engine.status()),
+            Some(STATUS_PATH) => self.engine.status(),
             Some(PREVIEW_PATH) => {
                 request_from_query(query).and_then(|request| self.engine.preview(&request))
             }
@@ -146,7 +146,10 @@ impl ReadOnlyRoutes {
             },
         };
         match result {
-            Ok(body) => (200, body),
+            Ok(body) => Ok((200, body)),
+            Err(error) if error.code == "recursion" => {
+                Err(JobError::new("RecursionError", error.message))
+            }
             Err(refusal) => {
                 let status = match refusal.code {
                     "invalid_request" => 400,
@@ -154,14 +157,14 @@ impl ReadOnlyRoutes {
                     "not_owner" | "journal_unavailable" => 503,
                     _ => 409,
                 };
-                (
+                Ok((
                     status,
                     Value::object(vec![
                         ("status", s("refused")),
                         ("code", s(refusal.code)),
                         ("message", s(refusal.message)),
                     ]),
-                )
+                ))
             }
         }
     }

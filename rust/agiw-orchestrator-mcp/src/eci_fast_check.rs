@@ -83,17 +83,22 @@ impl std::error::Error for ValidationError {}
 
 pub type EciResult<T> = Result<T, ValidationError>;
 
-// eci_fast_check.py: def canonical(value)
-pub fn canonical(value: &Value) -> String {
-    // eci_fast_check.py: def canonical(value) using allow_nan=False
-    fn finite(value: &Value) -> bool {
+// eci_fast_check.py: def canonical(value) using allow_nan=False
+pub(crate) fn finite(value: &Value) -> bool {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
         match value {
-            Value::Float(n) => n.is_finite(),
-            Value::Array(items) => items.iter().all(finite),
-            Value::Object(entries) => entries.iter().all(|(_, v)| finite(v)),
-            _ => true,
+            Value::Float(n) if !n.is_finite() => return false,
+            Value::Array(items) => pending.extend(items),
+            Value::Object(entries) => pending.extend(entries.iter().map(|(_, v)| v)),
+            _ => {}
         }
     }
+    true
+}
+
+// eci_fast_check.py: def canonical(value)
+pub fn canonical(value: &Value) -> String {
     assert!(finite(value), "ValueError");
     json::dumps(value, json::DUMPS_COMPACT_SORTED)
 }
