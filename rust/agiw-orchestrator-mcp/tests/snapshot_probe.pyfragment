@@ -1,0 +1,68 @@
+import io
+import queue
+
+server.MonitorServer.server_bind = lambda self: None
+server.MonitorServer.server_activate = lambda self: None
+errors = []
+
+def request(path, body=None, later=None):
+    errors.clear()
+    data = json.dumps(body) if body else ""
+    raw = (f'{"POST" if body else "GET"} {path} HTTP/1.0\r\nHost: 127.0.0.1:0\r\n'
+           f'Origin: http://127.0.0.1:0\r\nX-AGIW-Control: fixture\r\nContent-Type: application/json\r\n'
+           f'Content-Length: {len(data)}\r\n\r\n{data}').encode()
+    events = queue.Queue()
+    sock = SimpleNamespace(makefile=lambda *_: io.BytesIO(raw), sendall=events.put_nowait,
+                           settimeout=lambda *_: None, shutdown=lambda *_: None,
+                           close=lambda: events.put_nowait(None))
+    monitor.process_request(sock, monitor.server_address)
+    headers = events.get(timeout=3)
+    if headers is None:
+        assert len(errors) == 1 and errors[0][0] == "RecursionError"
+        return None, errors[0]
+    status = int(headers.split()[1])
+    body = events.get(timeout=3)
+    if path != "/api/stream":
+        assert events.get(timeout=3) is None and not errors
+        return [status, json.loads(body)], None
+    assert status == 200 and b"text/event-stream" in headers
+    if later is not None:
+        assert body.startswith(b"id: ") and b"event: snapshot\n" in body
+        store.publish(later)
+        body = events.get(timeout=3)
+    if body is None:
+        assert len(errors) == 1 and errors[0][0] == "RecursionError"
+        return None, errors[0]
+    assert body.startswith(b"id: ") and b"event: snapshot\n" in body
+    monitor.stopping.set()
+    store.publish(prior)
+    if events.get(timeout=3) is not None:
+        assert events.get(timeout=3) is None
+    monitor.stopping.clear()
+    return status, None
+
+for line in sys.stdin:
+    candidate = json.loads(line)
+    prior = {"sampledAt": 2.0}
+    store = server.SnapshotStore()
+    with server.MonitorServer(("127.0.0.1", 0), store, control_capability="fixture") as monitor:
+        monitor.handle_error = handle_error
+        store.publish(prior)
+        prime, trace = request(repair, reviewed)
+        assert prime[0] == 423
+        requests = [[repair, reviewed, prime, trace]]
+        store.publish(candidate)
+        for path, body in routes():
+            expected, trace = request(path, body)
+            requests.append([path, body, expected, trace])
+            assert request(control)[0][0] == 200
+        first = request("/api/stream")
+        store.publish(prior)
+        assert request("/api/snapshot")[0][0] == 200
+        later = request("/api/stream", later=candidate)
+        store.publish(prior)
+        assert request("/api/snapshot")[0][0] == 200
+        assert all(monitor.claim_stream() for _ in range(monitor.max_streams))
+        for _ in range(monitor.max_streams):
+            monitor.release_stream()
+        print(json.dumps([requests, first, later]), flush=True)

@@ -537,11 +537,23 @@ impl ModelControl {
         guard: Option<ActionGuard>,
         speculative: Option<Value>,
     ) -> Outcome<Value> {
+        self.request_with_store(action, model_id, guard, speculative, &self.options.store)
+    }
+
+    // model_control.py: def request(self, action, model_id, *, action_guard=None, speculative=None)
+    pub(crate) fn request_with_store(
+        &self,
+        action: &Value,
+        model_id: &Value,
+        guard: Option<ActionGuard>,
+        speculative: Option<Value>,
+        read: impl FnOnce() -> Outcome<Value>,
+    ) -> Outcome<Value> {
         self.state
             .lock()
             .expect("model control")
             .check_available()?;
-        let snapshot = (self.options.store)()?;
+        let snapshot = read()?;
         let selected = target(&snapshot, action, model_id, (self.options.now)())?;
         let action = text(action);
         let model_id = text(model_id);

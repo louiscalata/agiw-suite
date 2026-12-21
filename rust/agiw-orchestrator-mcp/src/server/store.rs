@@ -35,6 +35,7 @@ pub struct SnapshotStore {
 // server.py: def read(self)
 pub(super) fn control_error(error: ProbeError) -> crate::model_control::ControlError {
     let class = match error.code {
+        "RECURSIONERROR" => "RecursionError",
         "VALUEERROR" => "ValueError",
         "TYPEERROR" => "TypeError",
         "KEYERROR" => "KeyError",
@@ -457,15 +458,20 @@ impl SnapshotStore {
 
     // server.py: def read(self)
     pub fn read(&self) -> Outcome<Option<Value>> {
-        self.read_locked(&self.lock())
+        self.read_with_limit(depth::SAMPLE_EDGES)
+    }
+
+    // server.py: def read(self)
+    pub(super) fn read_with_limit(&self, max_edges: usize) -> Outcome<Option<Value>> {
+        self.read_locked(&self.lock(), max_edges)
     }
 
     // server.py: def _read_locked(self)
-    fn read_locked(&self, state: &State) -> Outcome<Option<Value>> {
+    fn read_locked(&self, state: &State, max_edges: usize) -> Outcome<Option<Value>> {
         let Some(snapshot) = state.snapshot.as_ref() else {
             return Ok(None);
         };
-        depth::check_copy_depth(snapshot)?;
+        depth::check_copy_depth_with_limit(snapshot, max_edges)?;
         let mut data = snapshot.clone();
         let now = (self.clock)();
         expire_run_evidence(&mut data, now)?;
@@ -522,6 +528,21 @@ impl SnapshotStore {
         last_sequence: u64,
         timeout: Duration,
     ) -> Outcome<(Option<Value>, u64)> {
+        self.wait_for_change_with_limit(last_sequence, timeout, depth::SAMPLE_EDGES)
+    }
+
+    // server.py: def stream(self)
+    pub fn wait_for_stream(&self, last_sequence: u64) -> Outcome<(Option<Value>, u64)> {
+        self.wait_for_change_with_limit(last_sequence, Duration::from_secs(1), depth::HTTP_EDGES)
+    }
+
+    // server.py: def wait_for_change(self, last_sequence, timeout)
+    fn wait_for_change_with_limit(
+        &self,
+        last_sequence: u64,
+        timeout: Duration,
+        max_edges: usize,
+    ) -> Outcome<(Option<Value>, u64)> {
         let (state, _) = self
             .changed
             .wait_timeout_while(self.lock(), timeout, |s| {
@@ -533,6 +554,6 @@ impl SnapshotStore {
         }) {
             return Ok((None, last_sequence));
         }
-        Ok((self.read_locked(&state)?, state.sequence))
+        Ok((self.read_locked(&state, max_edges)?, state.sequence))
     }
 }

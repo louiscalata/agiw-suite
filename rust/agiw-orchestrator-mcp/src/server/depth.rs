@@ -1,11 +1,18 @@
 use super::{Array, Object, Outcome, ProbeError, Value};
 
+pub(super) const SAMPLE_EDGES: usize = 496;
+pub(super) const HTTP_EDGES: usize = 492;
+
 // server.py: def enforce_snapshot_evidence(data)
 pub(super) fn check_copy_depth(root: &Value) -> Outcome<()> {
-    const MAX_COPY_EDGES: usize = 496;
+    check_copy_depth_with_limit(root, SAMPLE_EDGES)
+}
+
+// server.py: def _read_locked(self)
+pub(super) fn check_copy_depth_with_limit(root: &Value, max_edges: usize) -> Outcome<()> {
     let mut pending = vec![(root, 0)];
     while let Some((value, depth)) = pending.pop() {
-        if depth > MAX_COPY_EDGES {
+        if depth > max_edges {
             return Err(ProbeError {
                 code: "RECURSIONERROR",
                 message: "maximum recursion depth exceeded".into(),

@@ -1,6 +1,6 @@
 use super::{
-    cached_readiness, mac_online_code_controls_enabled, read_only_diagnosis, store::control_error,
-    SnapshotStore,
+    cached_readiness, depth, mac_online_code_controls_enabled, read_only_diagnosis,
+    store::control_error, SnapshotStore,
 };
 use crate::auto_unload::{self, AutoUnloader};
 use crate::eci_fast_check::values::{get, s};
@@ -439,7 +439,7 @@ impl Handler {
             "/api/components/jev" => self.component(true, false),
             "/api/stream" => self.stream(),
             path @ ("/api/inference" | "/api/snapshot") => {
-                let data = self.store.read().map_err(control_error)?;
+                let data = self.store.read_with_limit(depth::HTTP_EDGES).map_err(control_error)?;
                 let data = if path == "/api/inference" {
                     data.as_ref().and_then(|row|row.get("inference")).filter(|v| matches!(v, Value::Object(_))).cloned().map(|mut view| {
                         view.set("suitePageAvailable", Value::Bool(true));
@@ -451,14 +451,18 @@ impl Handler {
                 match data {
                     Some(data) if json_finite(&data) => Response::json(200, &data),
                     Some(_) => return Err(ControlError::exception("ValueError", "non-finite JSON")),
-                    None => Response::json(503, &Value::object(vec![("status",s("starting")),("collectorDiagnostics", self.store.diagnostics())])),
+                    None => {
+                        let diagnostics = self.store.diagnostics();
+                        depth::check_copy_depth_with_limit(&diagnostics, depth::HTTP_EDGES).map_err(control_error)?;
+                        Response::json(503, &Value::object(vec![("status",s("starting")),("collectorDiagnostics", diagnostics)]))
+                    }
                 }
             }
             "/api/suite" => (self.options.suite)().filter(json_finite).map_or_else(
                 || Response::reply(503, br#"{"schema":"agiw-suite-monitor/1","lanes":[],"errors":[{"lane":"suite","error":"collector failed"}]}"#, JSON),
                 |data| Response::json(200, &data)),
             "/api/online-code-mode/readiness" => {
-                let data = self.store.read().map_err(control_error)?.unwrap_or(Value::Null);
+                let data = self.request_snapshot()?;
                 let readiness = cached_readiness(&data, (self.options.clock)()).map_err(control_error)?;
                 Response::json(200, &readiness)
             }
@@ -503,15 +507,20 @@ impl Handler {
         }
     }
 
+    // server.py: def read(self)
+    fn request_snapshot(&self) -> model_control::Outcome<Value> {
+        Ok(self
+            .store
+            .read_with_limit(depth::HTTP_EDGES)
+            .map_err(control_error)?
+            .unwrap_or(Value::Null))
+    }
+
     // server.py: def owner_action(self, action, request)
     fn diagnosis(&self, action: &str) -> model_control::Outcome<Value> {
         Ok(read_only_diagnosis(
             Some(action),
-            &self
-                .store
-                .read()
-                .map_err(control_error)?
-                .unwrap_or(Value::Null),
+            &self.request_snapshot()?,
             (self.options.clock)(),
         ))
     }
@@ -673,8 +682,13 @@ impl Handler {
                     "Body must contain only action and modelId.",
                 ));
             }
-            self.model_control
-                .request(get(&data, "action"), get(&data, "modelId"), None, None)
+            self.model_control.request_with_store(
+                get(&data, "action"),
+                get(&data, "modelId"),
+                None,
+                None,
+                || self.request_snapshot(),
+            )
         };
         Ok(match accepted {
             Ok(data) => Response::json(
@@ -979,7 +993,7 @@ impl MonitorServer {
             while !self.streams_stopped.load(Ordering::Acquire) {
                 let (data, sequence) = self
                     .store
-                    .wait_for_change(last, Duration::from_secs(1))
+                    .wait_for_stream(last)
                     .map_err(|error| io::Error::other(error.code))?;
                 let Some(chunk) = stream_chunk(data.as_ref(), sequence) else {
                     break;

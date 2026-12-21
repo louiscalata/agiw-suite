@@ -1,5 +1,8 @@
 pub mod suite_oracle;
 
+#[path = "snapshot_depth/web.rs"]
+mod web;
+
 use agiw_orchestrator_mcp::eci_fast_check::values::{array, num, s, text};
 use agiw_orchestrator_mcp::inference_collect::Outcome;
 use agiw_orchestrator_mcp::json::Value::{self, Array, Bool, Float, Null};
@@ -47,13 +50,7 @@ fn status(step: &Value) -> &str {
 }
 
 // server.py: def publish(self, data, *, partial=False)
-fn compare(
-    oracle: &mut Oracle,
-    shape: &str,
-    depth: usize,
-    field: &str,
-    partial: bool,
-) -> Vec<String> {
+fn nesting(shape: &str, depth: usize) -> Value {
     let mut nested = Null;
     for i in 0..depth {
         nested = if shape == "dict" || (shape == "mixed" && i % 2 == 0) {
@@ -62,6 +59,18 @@ fn compare(
             Array(vec![nested])
         };
     }
+    nested
+}
+
+// server.py: def publish(self, data, *, partial=False)
+fn compare(
+    oracle: &mut Oracle,
+    shape: &str,
+    depth: usize,
+    field: &str,
+    partial: bool,
+) -> Vec<String> {
+    let mut nested = nesting(shape, depth);
     let prior = snapshot("idle", 1.0);
     let mut candidate = snapshot("busy", 2.0);
     if field == "collectorDiagnostics" {
@@ -147,4 +156,45 @@ fn snapshot_depth() {
         ));
     }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+#[test]
+// server.py: def process_request_thread(self, request, client_address)
+fn web_depth() {
+    let mut oracle = Oracle::new(concat!(
+        include_str!("snapshot_requests.pyfragment"),
+        include_str!("snapshot_web.pyfragment")
+    ));
+    web_cases(&mut oracle, web::compare);
+}
+
+#[test]
+// server.py: def process_request_thread(self, request, client_address)
+fn dispatch_depth() {
+    let mut oracle = Oracle::new(concat!(
+        include_str!("snapshot_requests.pyfragment"),
+        include_str!("snapshot_probe.pyfragment")
+    ));
+    web_cases(&mut oracle, web::dispatch_case);
+}
+
+// server.py: def _read_locked(self)
+fn web_cases(oracle: &mut Oracle, check: fn(&mut Oracle, &str, usize, &str)) {
+    let shapes = ["list", "dict", "mixed"];
+    for shape in shapes {
+        for depth in 489..=495 {
+            check(oracle, shape, depth, "x");
+        }
+    }
+    for depth in [491, 492, 493] {
+        for field in ["inference", "collectorDiagnostics"] {
+            check(oracle, "mixed", depth, field);
+        }
+    }
+    let (mut rng, cases) = corpus(6);
+    for _ in 0..cases {
+        let shape = rng.choice(&shapes);
+        let field = rng.choice(&["x", "inference", "collectorDiagnostics"]);
+        check(oracle, shape, 489 + rng.below(7), field);
+    }
 }
