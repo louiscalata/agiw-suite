@@ -113,7 +113,7 @@ struct Restore {
 
 impl Restore {
     // getpass.py: def unix_getpass(prompt, stream)
-    fn restore(&mut self) -> io::Result<()> {
+    fn restore(&mut self) -> Result<(), PasswordError> {
         self.active = false;
         let terminal = loop {
             match tcsetattr(self.fd, SETATTR_FLAGS, &self.saved) {
@@ -121,7 +121,8 @@ impl Restore {
                 result => break result,
             }
         };
-        terminal.and(crate::replace_file_status_flags(self.fd, self.file_flags))
+        crate::replace_file_status_flags(self.fd, self.file_flags)?;
+        terminal.map_err(PasswordError::Restore)
     }
 }
 
@@ -142,7 +143,7 @@ pub fn getpass(prompt: &str) -> std::io::Result<String> {
 // getpass.py: def unix_getpass(prompt, stream)
 pub fn getpass_checked(prompt: &str) -> Result<String, PasswordError> {
     match open_tty() {
-        Ok(tty) => read_password(&tty, &tty, prompt),
+        Ok(tty) => read_password(&tty, &tty, prompt, true),
         Err(_) => read_from_stdio(prompt),
     }
 }
@@ -158,13 +159,13 @@ fn open_tty() -> io::Result<File> {
 
 // getpass.py: def unix_getpass(prompt, stream)
 fn read_from_stdio(prompt: &str) -> Result<String, PasswordError> {
-    read_password(io::stdin().lock(), io::stderr().lock(), prompt)
+    read_password(io::stdin().lock(), io::stderr().lock(), prompt, true)
 }
 
 #[cfg(test)]
 // getpass.py: def unix_getpass(prompt, stream)
 fn read_hidden(tty: &File, prompt: &str) -> io::Result<String> {
-    read_password(tty, tty, prompt).map_err(Into::into)
+    read_password(tty, tty, prompt, false).map_err(Into::into)
 }
 
 // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
@@ -172,18 +173,29 @@ fn read_password(
     mut input: impl Read + AsFd,
     mut output: impl Write,
     prompt: &str,
+    allow_fallback: bool,
 ) -> Result<String, PasswordError> {
     let _scope = crate::SIGINT_SCOPE
         .lock()
         .map_err(|_| io::Error::other("SIGINT lock poisoned"))?;
     let signal = capture_sigint()?;
     let fd = input.as_fd().as_raw_fd();
-    let result = if let Some(mut terminal) = echo_off(fd)? {
+    let hidden = if let Some(mut terminal) = echo_off(fd)? {
         let line = emit(&mut output, prompt.as_bytes())
             .map_err(PasswordError::Io)
             .and_then(|()| read_line(&mut input, fd));
-        terminal.restore().map_err(PasswordError::Restore)?;
+        match terminal.restore() {
+            Ok(()) => Some(line),
+            Err(PasswordError::Restore(_)) if line.is_err() => None,
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
+    let result = if let Some(line) = hidden {
         line
+    } else if !allow_fallback {
+        return Err(io::Error::from(io::ErrorKind::Unsupported).into());
     } else {
         drop(input);
         emit(&mut output, b"Warning: Password input may be echoed.\n")?;
@@ -202,8 +214,10 @@ fn read_password(
 }
 
 // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
-fn echo_off(fd: i32) -> io::Result<Option<Restore>> {
-    let saved = tcgetattr(fd)?;
+fn echo_off(fd: i32) -> Result<Option<Restore>, PasswordError> {
+    let Ok(saved) = tcgetattr(fd) else {
+        return Ok(None);
+    };
     let file_flags = crate::file_status_flags(fd)?;
     let mut hidden = saved;
     hidden.c_lflag &= !ECHO;
@@ -214,7 +228,9 @@ fn echo_off(fd: i32) -> io::Result<Option<Restore>> {
         active: true,
     };
     if tcsetattr(fd, SETATTR_FLAGS, &hidden).is_err() {
-        guard.restore()?;
+        if let Err(error @ PasswordError::Io(_)) = guard.restore() {
+            return Err(error);
+        }
         return Ok(None);
     }
     crate::replace_file_status_flags(fd, file_flags | crate::O_NONBLOCK)?;
@@ -232,6 +248,8 @@ fn emit(mut output: impl Write, data: &[u8]) -> io::Result<()> {
 
 // CPython 3.13, Lib/getpass.py: def unix_getpass(prompt='Password: ', stream=None)
 fn tcgetattr(fd: i32) -> io::Result<Termios> {
+    #[cfg(test)]
+    r6_restore::before_get()?;
     let mut termios = empty_termios();
     let status = unsafe { ffi::tcgetattr(fd, &mut termios) };
     if status == 0 {

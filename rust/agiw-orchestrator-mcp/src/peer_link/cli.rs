@@ -405,11 +405,11 @@ impl RunArgs {
     // peer_link.py: def _cmd_run(args, parser)
     pub fn prepare_with<T>(
         &self,
-        mut options: super::Options,
+        options: super::Options,
         bind_status: impl FnOnce(&str, u16) -> std::io::Result<T>,
     ) -> Result<super::PeerLink, Error> {
-        options.status_port = port_number(&self.status_port)?;
         let mut link = super::PeerLink::initialize(options)?;
+        link.options.status_port = port_number(&self.status_port)?;
         link.options.beacon_port = match port_number(&self.beacon_port) {
             Ok(port) => port,
             Err(error) => {
@@ -476,6 +476,29 @@ impl LocalRuntime<'_> {
             }
         })
     }
+
+    // peer_link.py: def _cmd_run(args, parser)
+    pub(super) fn prepare(
+        &mut self,
+        args: &RunArgs,
+        hostname: impl FnOnce() -> Result<String, Error>,
+    ) -> Result<super::PeerLink, Error> {
+        let mut options = super::Options::new(
+            args.state_dir.clone(),
+            &args.host,
+            &args.name,
+            self.provider(args)?,
+        );
+        let addresses = match hostname() {
+            Ok(host) => (self.resolve)(&host).unwrap_or_default(),
+            Err(error) if error.os_error => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        options.broadcast = super::directed_broadcasts(addresses);
+        let path = args.state_dir.join("peers.json");
+        options.on_change = Some(Arc::new(move |doc| storage::write_snapshot(&path, doc)));
+        args.prepare_with(options, crate::http::bind)
+    }
 }
 
 impl Runtime for LocalRuntime<'_> {
@@ -485,17 +508,7 @@ impl Runtime for LocalRuntime<'_> {
         args: &RunArgs,
         started: &mut dyn FnMut(&str, &str, u16, u16, usize),
     ) -> Result<(), Error> {
-        let mut options = super::Options::new(
-            args.state_dir.clone(),
-            &args.host,
-            &args.name,
-            self.provider(args)?,
-        );
-        options.broadcast =
-            super::directed_broadcasts((self.resolve)(&hostname()?).unwrap_or_default());
-        let path = args.state_dir.join("peers.json");
-        options.on_change = Some(Arc::new(move |doc| storage::write_snapshot(&path, doc)));
-        let running = args.prepare_with(options, crate::http::bind)?.start()?;
+        let running = self.prepare(args, hostname)?.start()?;
         let link = &running.link;
         started(
             link.options.name.as_str().expect("UTF-8 command-line name"),

@@ -1,4 +1,4 @@
-use super::{crypto::hex, is_uuid, strict_json_text, Error, HOST_KINDS, MAX_STATUS_BYTES};
+use super::{crypto::hex, is_uuid, Error, HOST_KINDS, MAX_STATUS_BYTES};
 use crate::http::compare_digest;
 use crate::json::{self, Value};
 use crate::mem_guard_common::{filename, os_error};
@@ -20,6 +20,7 @@ const DUMPS: json::Dumps = json::Dumps {
 };
 
 type Signature = (u64, i64, i64);
+static CHECKED_DIRS: Mutex<BTreeMap<PathBuf, Signature>> = Mutex::new(BTreeMap::new());
 static VERIFIED: Mutex<BTreeMap<PathBuf, Signature>> = Mutex::new(BTreeMap::new());
 static QUARANTINED: Mutex<BTreeMap<PathBuf, Vec<String>>> = Mutex::new(BTreeMap::new());
 pub(super) static STORAGE_LOCK: Mutex<()> = Mutex::new(());
@@ -240,6 +241,10 @@ pub fn has_extended_acl(output: &str) -> bool {
 // peer_link.py: def _only_me(path, is_dir)
 fn access_command(program: &str, arg: &str, path: &Path) -> Result<(Option<i32>, String), Error> {
     use std::process::{Command, Stdio};
+    #[cfg(test)]
+    if super::r6_b::DENY_LIST.get() == arg {
+        return Err(Error::new("PERMISSIONERROR", "fixture"));
+    }
     if path.as_os_str().as_encoded_bytes().contains(&0) {
         return Err(Error::value("embedded null byte"));
     }
@@ -318,6 +323,21 @@ pub(crate) fn only_me(path: &Path, is_dir: bool) -> Result<(), Error> {
 // peer_link.py: def _restrict_dir(directory)
 fn signature(info: &Metadata) -> Signature {
     (info.ino(), info.ctime(), info.ctime_nsec())
+}
+
+// peer_link.py: def _read_private(path, secret=True)
+pub(crate) fn verify_access(path: &Path, info: &Metadata) -> Result<(), Error> {
+    let cache = if info.is_dir() {
+        &CHECKED_DIRS
+    } else {
+        &VERIFIED
+    };
+    let mut cache = cache.lock().expect("verification lock");
+    if cache.get(path) != Some(&signature(info)) {
+        only_me(path, info.is_dir())?;
+        cache.insert(path.to_owned(), signature(info));
+    }
+    Ok(())
 }
 
 // peer_link.py: def _restrict_dir(directory)
@@ -437,17 +457,17 @@ pub fn read_private(path: &Path, secret: bool) -> Result<String, Error> {
                 format!("{} was readable by other users", basename(path)),
             ));
         }
-        let mut cache = VERIFIED.lock().expect("verification lock");
-        if cache.get(path) != Some(&signature(&info)) {
-            only_me(path, false)?;
-            cache.insert(path.to_owned(), signature(&info));
-        }
+        verify_access(path, &info)?;
     }
     read_private_text(file, path)
 }
 
 // CPython 3.13, Modules/_io/textio.c: textiowrapper_read_chunk(self, size_hint)
-pub(crate) fn read_private_text(mut file: File, path: &Path) -> Result<String, Error> {
+pub(crate) fn read_private_text(file: File, path: &Path) -> Result<String, Error> {
+    let mut file = file.try_clone().map_err(|e| {
+        let (code, message) = crate::mem_guard_common::io_error_parts(&e, None);
+        Error::os_error(code, message)
+    })?;
     let mut bytes = Vec::new();
     let mut text = String::new();
     let mut pending_cr = false;
@@ -498,6 +518,11 @@ pub(crate) fn read_private_text(mut file: File, path: &Path) -> Result<String, E
     }
 }
 
+// peer_link.py: def strict_json(raw)
+fn private_json(text: &str) -> Result<Value, Error> {
+    json::decode_with_hooks(text, json::LOADS_UNIQUE_FINITE, 0).map_err(super::json_error)
+}
+
 // peer_link.py: def _read_identity(path)
 fn read_identity(path: &Path) -> Result<(String, String), Error> {
     let damaged = |kind: &str| {
@@ -521,7 +546,7 @@ fn read_identity(path: &Path) -> Result<(String, String), Error> {
     if text.starts_with('\u{feff}') {
         return Err(damaged("JSONDecodeError"));
     }
-    let parsed = strict_json_text(&text).map_err(|error| match error.code {
+    let parsed = private_json(&text).map_err(|error| match error.code {
         "JSONDECODEERROR" => damaged("JSONDecodeError"),
         "VALUEERROR" => damaged("ValueError"),
         _ => error,
@@ -693,20 +718,29 @@ fn link_bytes(text: &str) -> Option<[u8; 32]> {
 }
 
 // peer_link.py: def _load(self)
-fn read_pin(path: &Path) -> Option<Pin> {
+fn read_pin(path: &Path) -> Result<Option<Pin>, Error> {
     let name = basename(path);
     if casefold(&name) != name && secret_kind(&name) == Some("trust") {
         let _ = quarantine_trust_record(path);
-        return None;
+        return Ok(None);
     }
     let text = match read_private(path, true) {
         Err(error) if error.code == "LOOSESECRET" => {
             let _ = quarantine_trust_record(path);
-            return None;
+            return Ok(None);
         }
-        result => result.ok()?,
+        Err(_) => return Ok(None),
+        Ok(text) => text,
     };
-    let record = strict_json_text(&text).ok()?;
+    match private_json(&text) {
+        Err(error) if matches!(error.code, "JSONDECODEERROR" | "VALUEERROR") => Ok(None),
+        Err(error) => Err(error),
+        Ok(record) => Ok(parse_pin(path, record)),
+    }
+}
+
+// peer_link.py: def _load(self)
+fn parse_pin(path: &Path, record: Value) -> Option<Pin> {
     let node = path.file_stem()?.to_str()?;
     if !is_uuid(node) || super::text(&record, "nodeUuid") != Some(node) {
         return None;
@@ -780,7 +814,7 @@ impl TrustStore {
         }
         files.sort_unstable();
         for path in files {
-            if let Some(pin) = read_pin(&path) {
+            if let Some(pin) = read_pin(&path)? {
                 pins.insert(pin.node.clone(), pin);
             }
         }

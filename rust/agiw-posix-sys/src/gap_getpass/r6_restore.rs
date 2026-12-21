@@ -11,10 +11,21 @@ thread_local! {
 }
 
 // getpass.py: def unix_getpass(prompt, stream)
+pub(super) fn before_get() -> io::Result<()> {
+    if FAILURE.get() == 4 {
+        return Err(io::Error::from_raw_os_error(5));
+    }
+    Ok(())
+}
+
+// getpass.py: def unix_getpass(prompt, stream)
 pub(super) fn before_set() -> io::Result<()> {
     if FAILURE.get() != 0 {
         CALLS.set(CALLS.get() + 1);
-        if CALLS.get() == FAILURE.get() {
+        if CALLS.get() == FAILURE.get()
+            || FAILURE.get() == 3
+            || (FAILURE.get() >= 5 && CALLS.get() == 2)
+        {
             return Err(io::Error::from_raw_os_error(5));
         }
     }
@@ -43,6 +54,7 @@ fn run(mut command: Command, fail: usize) -> (i32, String) {
     crate::set_nonblocking(&err).unwrap();
     let mut seen = Vec::new();
     let limit = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut prompts = 0;
     loop {
         assert!(std::time::Instant::now() < limit);
         let mut buf = [0; 128];
@@ -54,7 +66,18 @@ fn run(mut command: Command, fail: usize) -> (i32, String) {
             }
             Err(_) => panic!("prompt read"),
         }
-        if seen.ends_with(PROMPT.as_bytes()) {
+        if seen.ends_with(PROMPT.as_bytes())
+            && seen
+                .windows(PROMPT.len())
+                .filter(|s| *s == PROMPT.as_bytes())
+                .count()
+                > prompts
+        {
+            prompts += 1;
+            if prompts == 1 && fail >= 5 {
+                tests::write_all(&master, if fail == 5 { b"\x04" } else { b"\xff\n" }).unwrap();
+                continue;
+            }
             tests::write_all(&master, b"x\n").unwrap();
             break;
         }
@@ -83,7 +106,11 @@ fn compare(fail: usize, test: &str) {
             Err(PasswordError::Restore(error)) => error.raw_os_error().unwrap_or(1),
             Err(_) => 1,
         };
-        std::process::exit(if CALLS.get() == 2 { status } else { 3 });
+        std::process::exit(if CALLS.get() == if fail == 4 { 0 } else { 2 } {
+            status
+        } else {
+            3
+        });
     }
     let mut python = Command::new(tests::oracle_io::python());
     python.args([
@@ -94,7 +121,7 @@ fn compare(fail: usize, test: &str) {
         concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
     ]);
     let expected = run(python, fail);
-    assert_eq!(expected.0, if fail == 1 { 0 } else { 5 });
+    assert_eq!(expected.0, if fail == 2 { 5 } else { 0 });
     let mut rust = Command::new(std::env::current_exe().unwrap());
     rust.args(["--exact", &format!("gap_getpass::r6_restore::{test}")]);
     assert_eq!(run(rust, fail), expected);
@@ -110,4 +137,28 @@ fn restore_failure() {
 // getpass.py: def fallback_getpass(prompt, stream)
 fn echo_failure() {
     compare(1, "echo_failure");
+}
+
+#[test]
+// getpass.py: def unix_getpass(prompt, stream)
+fn both_changes_fail() {
+    compare(3, "both_changes_fail");
+}
+
+#[test]
+// getpass.py: def unix_getpass(prompt, stream)
+fn get_failure() {
+    compare(4, "get_failure");
+}
+
+#[test]
+// getpass.py: def unix_getpass(prompt, stream)
+fn restore_after_eof() {
+    compare(5, "restore_after_eof");
+}
+
+#[test]
+// getpass.py: def unix_getpass(prompt, stream)
+fn restore_after_decode() {
+    compare(6, "restore_after_decode");
 }

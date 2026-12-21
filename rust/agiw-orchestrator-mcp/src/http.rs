@@ -226,7 +226,7 @@ impl Connection {
     }
 }
 
-enum Line {
+pub(crate) enum Line {
     Text(Vec<u8>),
     TooLong,
     Closed,
@@ -284,7 +284,28 @@ pub fn is_loopback(host: &str) -> bool {
 
 // CPython 3.13, Lib/http/server.py: def parse_request(self)
 pub(crate) fn parse_request(connection: &mut Connection) -> Result<Request, Option<RequestError>> {
-    let request_line = match connection.line(MAX_LINE) {
+    let mut log_context = connection.log_context.take();
+    let mut version = RequestVersion::default();
+    let result = parse_request_with(|| connection.line(MAX_LINE), &mut log_context, &mut version);
+    connection.log_context = log_context;
+    connection.http09 = version.http09;
+    result
+}
+
+#[derive(Default)]
+pub(crate) struct RequestVersion {
+    pub http09: bool,
+    pub persistent: bool,
+    pub expect_continue: bool,
+}
+
+// CPython 3.13, Lib/http/server.py: def parse_request(self)
+pub(crate) fn parse_request_with(
+    mut line: impl FnMut() -> Line,
+    log_context: &mut Option<String>,
+    protocol: &mut RequestVersion,
+) -> Result<Request, Option<RequestError>> {
+    let request_line = match line() {
         Line::Text(raw) => latin1(&raw).trim_end_matches(['\r', '\n']).to_string(),
         Line::TooLong => {
             return Err(Some(RequestError {
@@ -318,7 +339,10 @@ pub(crate) fn parse_request(connection: &mut Connection) -> Result<Request, Opti
         {
             return Err(bad_version());
         }
-        if major.parse::<u64>().map_err(|_| bad_version())? >= 2 {
+        let major = major.parse::<u64>().map_err(|_| bad_version())?;
+        protocol.persistent = major == 1 && minor.bytes().any(|b| b != b'0');
+        protocol.expect_continue = *version >= "HTTP/1.1";
+        if major >= 2 {
             return Err(Some(RequestError {
                 status: 505,
                 message: format!("Invalid HTTP version ({number})"),
@@ -343,7 +367,7 @@ pub(crate) fn parse_request(connection: &mut Connection) -> Result<Request, Opti
     if path.starts_with("//") {
         path = format!("/{}", path.trim_start_matches('/'));
     }
-    if let Some(context) = &mut connection.log_context {
+    if let Some(context) = log_context {
         let method = words[0].chars().take(16).collect::<String>();
         let logged_path = path.chars().take(160).collect::<String>();
         *context = format!(
@@ -352,7 +376,7 @@ pub(crate) fn parse_request(connection: &mut Connection) -> Result<Request, Opti
             crate::python_str::repr(&logged_path)
         );
     }
-    connection.http09 = words.len() == 2 || words.get(2) == Some(&"HTTP/0.9");
+    protocol.http09 = words.len() == 2 || words.get(2) == Some(&"HTTP/0.9");
     if words.len() == 2 {
         return Ok(Request {
             method: words[0].to_string(),
@@ -363,7 +387,7 @@ pub(crate) fn parse_request(connection: &mut Connection) -> Result<Request, Opti
     let mut raw_headers = Vec::new();
     let mut count = 0usize;
     loop {
-        let line = match connection.line(MAX_LINE) {
+        let line = match line() {
             Line::Text(raw) => raw,
             Line::TooLong => {
                 return Err(Some(RequestError {

@@ -695,6 +695,24 @@ fn same(doc: &Value, key: &str, want: &str) -> bool {
 }
 
 impl PeerLink {
+    #[cfg(test)]
+    // peer_link.py: def _resolve(self, peer)
+    pub(super) fn fixture_peer(&self, name: &str) {
+        let identity = Identity {
+            node: name.into(),
+            name: name.into(),
+            host: "mac".into(),
+        };
+        self.lock().seen.push((
+            name.into(),
+            Seen {
+                identity: Some(identity),
+                endpoint: Some(("127.0.0.1".into(), 0)),
+                ..Seen::default()
+            },
+        ));
+    }
+
     // peer_link.py: def _resolve(self, peer)
     fn resolve(&self, state: &mut State, peer: &PyStr) -> Result<(Identity, Endpoint), Error> {
         let mut found = state

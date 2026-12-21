@@ -15,17 +15,25 @@ from agiw import cli
 
 fail = int(os.environ["AGIW_TEST_SETATTR"])
 original = termios.tcsetattr
+get = termios.tcgetattr
+sys.stdin.reconfigure(encoding="utf-8", errors="strict")
 calls = 0
+
+def snapshot(fd):
+    if fail == 4:
+        raise termios.error(errno.EIO, os.strerror(errno.EIO))
+    return get(fd)
 
 def apply(fd, flags, values):
     global calls
     calls += 1
-    if calls == fail:
+    if calls == fail or fail == 3 or (fail >= 5 and calls == 2):
         raise termios.error(errno.EIO, os.strerror(errno.EIO))
     original(fd, flags, values)
 
 with (patch.object(getpass.os, "open", side_effect=OSError(errno.ENXIO, "no tty")),
       patch.object(termios, "tcsetattr", apply),
+      patch.object(termios, "tcgetattr", snapshot),
       patch.object(cli, "control", return_value={"peer": "fixture"}) as control,
       warnings.catch_warnings(record=True) as seen):
     warnings.simplefilter("always", getpass.GetPassWarning)
@@ -36,6 +44,6 @@ with (patch.object(getpass.os, "open", side_effect=OSError(errno.ENXIO, "no tty"
         code = exc.args[0]
     else:
         assert code == 0 and control.call_count == 1
-    assert calls == 2
-    assert [w.category for w in seen] == ([getpass.GetPassWarning] if fail == 1 else [])
+    assert calls == (0 if fail == 4 else 2)
+    assert [w.category for w in seen] == ([] if fail == 2 else [getpass.GetPassWarning])
     raise SystemExit(code)

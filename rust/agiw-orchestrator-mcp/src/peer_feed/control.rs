@@ -79,7 +79,9 @@ fn observer_token(state_dir: &Path) -> FeedResult<[u8; 64]> {
         return Err(unavailable("peer-link folder unreadable"));
     }
     #[cfg(target_os = "macos")]
-    if fd_has_extended_acl(&directory).unwrap_or(true) {
+    if crate::peer_link::storage::verify_access(state_dir, &opened).is_err()
+        || fd_has_extended_acl(&directory).unwrap_or(true)
+    {
         return Err(unavailable(
             "peer-link folder access list is not owner-only (extended ACL)",
         ));
@@ -94,6 +96,7 @@ fn observer_token(state_dir: &Path) -> FeedResult<[u8; 64]> {
     }
     let unreadable = |_| unavailable("control token unreadable");
     let file = openat_read(&directory, OsStr::new(CONTROL_TOKEN), false).map_err(unreadable)?;
+    drop(directory);
     let metadata = file.metadata().map_err(unreadable)?;
     if !metadata.is_file() {
         return Err(unavailable("control token unreadable"));
@@ -105,7 +108,16 @@ fn observer_token(state_dir: &Path) -> FeedResult<[u8; 64]> {
     if fd_has_extended_acl(&file).map_err(unreadable)? {
         return Err(unavailable(LOOSE));
     }
-    let stored = crate::peer_link::storage::read_private_text(file, &state_dir.join(CONTROL_TOKEN))
+    let path = state_dir.join(CONTROL_TOKEN);
+    #[cfg(target_os = "macos")]
+    crate::peer_link::storage::verify_access(&path, &metadata).map_err(|error| {
+        unavailable(if error.code == "LOOSESECRET" {
+            LOOSE
+        } else {
+            "control token unreadable"
+        })
+    })?;
+    let stored = crate::peer_link::storage::read_private_text(file, &path)
         .map_err(|_| unavailable("control token unreadable"))?;
     let value = strip(&stored);
     if !lower_hex(value, 64) {
@@ -113,7 +125,10 @@ fn observer_token(state_dir: &Path) -> FeedResult<[u8; 64]> {
             "control token malformed (the peer link replaces it)",
         ));
     }
-    Ok(value.as_bytes().try_into().expect("fixed length"))
+    value
+        .as_bytes()
+        .try_into()
+        .map_err(|_| unavailable("control token unreadable"))
 }
 
 // peer_feed.py: def _observer_token(state_dir)

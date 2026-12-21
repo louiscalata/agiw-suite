@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline=FETCH_DEADLINE, *, connection=None, keep_alive=False)
 fn network_error(error: io::Error) -> FeedError {
     match error.kind() {
-        ErrorKind::WouldBlock | ErrorKind::TimedOut => {
-            FeedError::new("TimeoutError", "peer exceeded the deadline")
-        }
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => FeedError::new(
+            "TimeoutError",
+            crate::peer_link::client::timeout_message(&error),
+        ),
         ErrorKind::UnexpectedEof => incomplete_read(0),
         _ if error.raw_os_error().is_none() => {
             FeedError::new(crate::http::socket_class(&error), error.to_string())
@@ -188,11 +189,11 @@ pub fn control_response(stream: impl Read, limit: usize) -> FeedResult<(u16, Vec
     let amount = if matches!(status, 100..=199 | 204 | 304) {
         0
     } else {
-        length.min(limit.saturating_add(1))
+        crate::peer_link::client::body_amount(length, limit)
     };
     let mut body = Vec::new();
     reader
-        .take(amount as u64)
+        .take(amount)
         .read_to_end(&mut body)
         .map_err(network_error)?;
     if body.len() > limit {
