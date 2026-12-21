@@ -21,13 +21,7 @@ dest = py / "sub/bundle"
 archive = py / "release.tgz"
 pin = py / vendor.MANIFEST
 native_rename = vendor.rename_no_replace
-
-
-def download(url, limit):
-    raise ValueError(f"Could not download {url}")
-
-
-vendor.download = download
+vendor.urllib.request.build_opener = opener
 
 
 def rewrite_size(data, offset, size):
@@ -189,7 +183,7 @@ def setup(op, case, mutation):
     elif case == "workspace-link":
         dest.parent.mkdir()
         dest.with_suffix(".sync").symlink_to("absent")
-    if op != "main":
+    if op not in ("main", "no-archive"):
         data, manifest = release("1.2.3", case, mutation)
         archive.write_bytes(data)
         if case != "same":
@@ -204,8 +198,10 @@ def setup(op, case, mutation):
 
 
 def run(op, case, args):
+    if op in ("download", "online", "verify"):
+        return transfer(op, case, args)
     setup(op, case, args)
-    if op == "local":
+    if op in ("local", "no-archive"):
         return None
 
     def rename(source, target):

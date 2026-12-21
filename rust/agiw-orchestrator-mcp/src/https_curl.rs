@@ -1,3 +1,5 @@
+mod vendor;
+
 use crate::free_pool_call::{self as pool, Post, Reply};
 use crate::json::Value;
 use crate::nisi_release_pin::{self as pin, Response};
@@ -27,6 +29,11 @@ struct ResponseBytes {
     status: u16,
     location: String,
     body: Option<Vec<u8>>,
+}
+
+enum ReadMode {
+    Whole,
+    Prefix,
 }
 
 enum Failure {
@@ -92,7 +99,12 @@ impl Request<'_> {
     }
 
     // nisi_release_pin.py: def _fetch_latest_release_pin(upstream)
-    fn parse(&self, mut bytes: Vec<u8>, exit: Option<i32>) -> Result<ResponseBytes, Failure> {
+    fn parse(
+        &self,
+        mut bytes: Vec<u8>,
+        exit: Option<i32>,
+        mode: ReadMode,
+    ) -> Result<ResponseBytes, Failure> {
         let end = bytes.len().saturating_sub(3);
         let status = std::str::from_utf8(&bytes[end..])
             .ok()
@@ -100,6 +112,9 @@ impl Request<'_> {
             .filter(|code| (100..=999).contains(code));
         match exit {
             Some(28) if status == Some(200) => return Err(Failure::ReadTimeout),
+            Some(28) if matches!(mode, ReadMode::Prefix) && matches!(status, Some(201..=299)) => {
+                return Err(Failure::ReadTimeout)
+            }
             Some(28) => return Err(Failure::Timeout),
             Some(0 | 63) => {}
             _ => return Err(Failure::Network),
@@ -111,10 +126,17 @@ impl Request<'_> {
         } else {
             String::new()
         };
+        let body = match mode {
+            ReadMode::Whole => (exit == Some(0) && bytes.len() <= self.limit).then_some(bytes),
+            ReadMode::Prefix => {
+                bytes.truncate(self.limit);
+                (exit == Some(0) || bytes.len() == self.limit).then_some(bytes)
+            }
+        };
         Ok(ResponseBytes {
             status,
             location,
-            body: (exit == Some(0) && bytes.len() <= self.limit).then_some(bytes),
+            body,
         })
     }
 }
@@ -132,6 +154,11 @@ impl Curl {
 
     // free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
     fn send(&self, request: Request<'_>) -> Result<ResponseBytes, Failure> {
+        self.transfer(request, ReadMode::Whole)
+    }
+
+    // vendor-sync.py: def download(url, limit)
+    fn transfer(&self, request: Request<'_>, mode: ReadMode) -> Result<ResponseBytes, Failure> {
         let timeout = Duration::try_from_secs_f64(request.seconds).map_err(|_| Failure::Network)?;
         if !self.path.is_absolute() || timeout.is_zero() || request.limit == 0 {
             return Err(Failure::Network);
@@ -185,7 +212,7 @@ impl Curl {
                     ErrorKind::FileTooLarge => Failure::TooLarge,
                     _ => Failure::Network,
                 })?;
-        request.parse(output.stdout, output.status.code())
+        request.parse(output.stdout, output.status.code(), mode)
     }
 
     // free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)

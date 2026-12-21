@@ -282,7 +282,7 @@ pub struct ReleaseRedirects {
 }
 
 // nisi_release_pin.py: def redirect_request(self, req, fp, code, msg, headers, newurl)
-fn split(url: &str) -> Result<SplitResult, Error> {
+pub(crate) fn split(url: &str) -> Result<SplitResult, Error> {
     url_split::urlsplit(url).map_err(|_| {
         let netloc = url.split_once("//").map_or("", |(_, tail)| {
             tail.split(['/', '?', '#']).next().expect("netloc")
