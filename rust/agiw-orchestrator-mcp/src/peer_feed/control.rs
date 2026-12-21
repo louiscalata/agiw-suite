@@ -5,7 +5,7 @@ use crate::inference_stats::type_name;
 use crate::peer_link::storage::try_default_state_dir;
 use crate::python_casefold::casefold;
 use crate::python_str::{strip, universal_newlines};
-use crate::{sha256, urandom};
+use crate::sha256;
 use agiw_posix_sys::{getuid, openat_read};
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
@@ -17,7 +17,7 @@ use std::path::PathBuf;
 mod tests;
 mod transport;
 #[cfg(test)]
-use tests::try_default_state_dir;
+use tests::{random_hex, try_default_state_dir};
 pub use transport::control_response;
 
 pub const CONTROL_DEADLINE: f64 = 1.0;
@@ -217,7 +217,7 @@ pub fn control_get(
 ) -> FeedResult<(u16, Value)> {
     control_get_with(
         &observer_token(state_dir)?,
-        &urandom::token_hex(16),
+        &random_hex::<16>()?,
         port,
         path,
         deadline,
