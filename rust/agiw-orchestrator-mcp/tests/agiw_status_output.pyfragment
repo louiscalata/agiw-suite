@@ -83,4 +83,12 @@ for line in sys.stdin:
         script = [str(root / "agiw-status")]
     expected = run(python + script + args, (out, err), close_stdin)
     actual = run([binary] + (["--fixture"] if data is not None else []) + args, (out, err), close_stdin)
-    print(json.dumps([expected == actual, describe(expected), describe(actual)]), flush=True)
+    differences = {}
+    for stream, left, right in zip(("stdout", "stderr"), expected[1:], actual[1:]):
+        if left != right:
+            offset = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b),
+                          min(len(left), len(right)))
+            window = slice(max(0, offset - 12), offset + 32)
+            differences[stream] = {"offset": offset, "start": window.start,
+                                   "Python": left[window].hex(" "), "Rust": right[window].hex(" ")}
+    print(json.dumps([expected == actual, describe(expected), describe(actual), differences]), flush=True)

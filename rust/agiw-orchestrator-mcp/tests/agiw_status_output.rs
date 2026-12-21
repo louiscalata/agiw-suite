@@ -8,6 +8,28 @@ use std::process::ExitCode;
 use suite_oracle::{corpus, Oracle};
 use Value::{Array, Bool, Null};
 
+// CPython 3.13, codecs.py: def namereplace_errors(exc)
+fn namereplace_bytes(failures: &mut Vec<String>) {
+    let mut oracle = Oracle::new(include_str!("agiw_status_namereplace.pyfragment"));
+    let binary = std::env::current_exe().unwrap();
+    for encoding in ["ascii", "latin-1"] {
+        for start in (0..0x110000).step_by(0x8000) {
+            let result = oracle.ask(&Array(vec![
+                Value::string(binary.to_str().unwrap()),
+                Value::string(encoding),
+                Value::integer(start),
+                Value::integer(start + 0x8000),
+            ]));
+            if !matches!(&result, Array(rows) if rows.is_empty()) {
+                failures.push(format!(
+                    "{encoding} [point, Python hex, Rust hex] {}",
+                    json::dumps(&result, json::DUMPS_COMPACT)
+                ));
+            }
+        }
+    }
+}
+
 // agiw_status.py: def main(argv=None)
 fn main() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--fixture") {
@@ -225,6 +247,9 @@ fn main() -> ExitCode {
         "cp367:namereplace",
     ] {
         encoded(setting, "café ☁🚀中가\u{80}\u{e000}\u{10ffff}".into());
+        for point in [0xf0197, 0xf021c, 0xf0228] {
+            encoded(setting, json::PyStr::from_iter([point]));
+        }
     }
     for setting in [
         "utf-8:surrogatepass",
@@ -269,9 +294,10 @@ fn main() -> ExitCode {
             json::PyStr::from_iter((0..32).map(|_| rng.below(0x110000) as u32)),
         );
     }
+    namereplace_bytes(&mut failures);
     assert!(
         failures.is_empty(),
-        "args size stdin_closed stdout/stderr [match, Python, Rust]\n{}",
+        "args size stdin_closed stdout/stderr [match, Python, Rust, byte differences in hex]\n{}",
         failures.join("\n")
     );
     ExitCode::SUCCESS

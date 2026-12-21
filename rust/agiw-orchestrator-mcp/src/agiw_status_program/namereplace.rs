@@ -36,11 +36,14 @@ pub(super) fn name(point: u32) -> Option<String> {
         | 0x2ebf0..=0x2ee5d
         | 0x30000..=0x3134a
         | 0x31350..=0x323af => Some(format!("CJK UNIFIED IDEOGRAPH-{point:X}")),
-        _ => {
-            let end = NAMES.partition_point(|&(start, _, _)| start <= point);
-            let &(start, prefix, suffixes) = NAMES.get(end.checked_sub(1)?)?;
-            let suffix = suffixes.split('|').nth((point - start) as usize)?;
-            Some(format!("{prefix}{suffix}"))
-        }
+        _ => table_name(point, NAMES),
     }
+}
+
+// CPython 3.13, Modules/unicodedata.c: def name(chr, default=None)
+pub(super) fn table_name(point: u32, names: &[(u32, &str, &str)]) -> Option<String> {
+    let end = names.partition_point(|&(start, _, _)| start <= point);
+    let &(start, prefix, suffixes) = names.get(end.checked_sub(1)?)?;
+    let suffix = suffixes.split('|').nth((point - start) as usize)?;
+    Some(format!("{prefix}{suffix}"))
 }

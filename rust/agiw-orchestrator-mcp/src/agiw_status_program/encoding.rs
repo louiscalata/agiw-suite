@@ -1,4 +1,6 @@
-use super::{lookup, namereplace};
+mod codec_names;
+
+use super::lookup;
 use crate::json::PyStr;
 use crate::python_str::fsencode_with_message;
 use std::fs::File;
@@ -118,7 +120,7 @@ impl Encoder {
                 "replace" => self.push(63, &mut bytes),
                 "backslashreplace" | "xmlcharrefreplace" | "namereplace" => {
                     let replacement = match self.errors.as_str() {
-                        "namereplace" => namereplace::name(point)
+                        "namereplace" => codec_names::name(point)
                             .map_or_else(|| escape(point), |name| format!("\\N{{{name}}}")),
                         "xmlcharrefreplace" => format!("&#{point};"),
                         _ => escape(point),
