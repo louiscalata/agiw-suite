@@ -28,7 +28,7 @@ impl SnapshotStore {
     }
 }
 
-impl Handler {
+impl super::handler::SampleController {
     // model_control.py: def reconcile(self, operation_id)
     pub fn reconcile_model(&self, operation: &Value) -> Outcome<()> {
         self.model_control
@@ -49,7 +49,9 @@ impl Handler {
                 message: error.message,
             })
     }
+}
 
+impl Handler {
     // server.py: def main()
     pub fn request_auto_unload(&self, instance: &str, guard: ActionGuard) -> Reply {
         self.model_control

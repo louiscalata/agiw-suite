@@ -1,3 +1,6 @@
+mod diagnostic;
+pub use diagnostic::bring_up_link;
+
 use super::handler::{self, MonitorServer};
 use super::*;
 use crate::agiw_monitor::Program;
@@ -151,7 +154,7 @@ impl LinkSlot {
         store: Arc<SnapshotStore>,
         publisher: Option<Publisher>,
     ) {
-        let link = start_peer_link(feed, store, publisher.as_deref(), drop);
+        let link = bring_up_link(feed, store, publisher.as_deref(), io::stderr());
         let mut guard = slot.lock().unwrap();
         if guard.closed {
             drop(guard);

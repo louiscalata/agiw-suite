@@ -244,10 +244,21 @@ impl Services for LiveServices {
 impl LiveServices {
     // server.py: def main()
     pub fn runtime(&self, context: SampleContext) -> impl Runtime + Send + 'static {
+        let server = context.server.upgrade();
+        self.runtime_for(context, server.as_deref().map(|server| &**server))
+    }
+
+    // server.py: def sample(store, stop, feed=None, **kwargs)
+    pub fn runtime_for(
+        &self,
+        context: SampleContext,
+        handler: Option<&handler::Handler>,
+    ) -> impl Runtime + Send + 'static {
         let (pipeline, mode) = projections(&self.roots, self.probes);
         LiveRuntime {
             roots: self.roots.clone(),
             context,
+            controller: handler.map(handler::SampleController::from),
             snapshot: self.snapshot.clone(),
             readers: (self.readers)(),
             sources: LiveFeedSources::with_probes(

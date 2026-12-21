@@ -1,3 +1,7 @@
+mod controller;
+mod error;
+pub(crate) use controller::SampleController;
+
 use super::{
     cached_readiness, depth, mac_online_code_controls_enabled, read_only_diagnosis,
     store::control_error, SnapshotStore,
@@ -8,6 +12,7 @@ use crate::http::{self, Connection};
 use crate::jev_connection::JevConnection;
 use crate::json::{self, Parsed, PyStr, Value};
 use crate::model_control::{self, ControlError, ModelControl};
+use crate::orchestrator_http::RequestError;
 use crate::{civil_time, eci_tuning, machine_state, python_str, url_split};
 use std::fs;
 use std::io::{self, Write};
@@ -278,6 +283,7 @@ pub struct Response {
     pub mime: &'static str,
     pub payload: Vec<u8>,
     stream: Option<Permit>,
+    error: Option<(String, usize)>,
 }
 
 impl Response {
@@ -288,6 +294,7 @@ impl Response {
             mime,
             payload: payload.into(),
             stream: None,
+            error: None,
         }
     }
 
@@ -306,6 +313,13 @@ impl Response {
 
     // server.py: def reply(self, status, payload, mime)
     pub fn headers(&self) -> Headers {
+        if let Some((_, length)) = &self.error {
+            return vec![
+                ("Connection".into(), "close".into()),
+                ("Content-Type".into(), self.mime.into()),
+                ("Content-Length".into(), length.to_string()),
+            ];
+        }
         let mut fields = vec![("Content-Type".to_owned(), self.mime.to_owned())];
         if self.stream.is_none() {
             fields.push(("Content-Length".to_owned(), self.payload.len().to_string()));
@@ -742,7 +756,7 @@ impl Handler {
         match method {
             "GET" => self.do_get(path, headers),
             "POST" => self.do_post(path, headers, read),
-            _ => Ok(Response::reply(501, b"", "text/plain")),
+            _ => Ok(Response::send_error(RequestError::unsupported(method))),
         }
     }
 
@@ -965,7 +979,7 @@ impl MonitorServer {
                 })
                 .map_err(|error| io::Error::other(error.code()))?,
             ),
-            Err(status) => status.map(|status| Response::reply(status, b"", "text/plain")),
+            Err(error) => error.map(Response::send_error),
         };
         if let Some(error) = connection.error.take() {
             return Err(error);
@@ -983,14 +997,15 @@ impl MonitorServer {
             let mut headers = format!(
                 "HTTP/1.0 {} {}\r\nServer: agiw-monitor\r\nDate: {}\r\n",
                 response.status,
-                reason(response.status),
+                response.reason(),
                 civil_time::now().imf_fixdate()
             );
             for (key, value) in response.headers() {
                 headers.push_str(&format!("{key}: {value}\r\n"));
             }
             headers.push_str("\r\n");
-            connection.stream.write_all(headers.as_bytes())?;
+            let bytes: Vec<u8> = headers.chars().map(|c| c as u8).collect();
+            connection.stream.write_all(&bytes)?;
         }
         if response.stream.is_some() {
             let mut last = 0;
