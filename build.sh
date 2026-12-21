@@ -66,19 +66,32 @@ resources=(
     suite_monitor.py suite_lanes_local.py suite_lanes_frontier.py web/suite.html web/suite.mjs web/suite.css
     agiw/__init__.py agiw/state_lock.py
 )
-for resource in "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift freeze_build_inputs.py; do
+rust_inputs=(
+    rust/agiw-orchestrator-mcp/Cargo.toml
+    rust/agiw-orchestrator-mcp/Cargo.lock
+    rust/agiw-orchestrator-mcp/.cargo/config.toml
+    preview-pilot/fleet-workers.json
+)
+for src in "$project_dir"/rust/agiw-orchestrator-mcp/src/*.rs; do
+    rust_inputs+=("${src#"$project_dir"/}")
+done
+for resource in "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift freeze_build_inputs.py "${rust_inputs[@]}"; do
     if [[ ! -f "$project_dir/$resource" || -L "$project_dir/$resource" ]]; then
         echo "Missing or symlinked build input: $resource" >&2
         exit 1
     fi
 done
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "cargo is required to build the orchestrator MCP server. Installation refused." >&2
+    exit 1
+fi
 mkdir -p "$applications_dir"
 stage_dir="$(mktemp -d "$applications_dir/.inference-monitor-build.XXXXXX")"
 stage_dir="$(cd -- "$stage_dir" && pwd -P)"
 trap 'rm -rf -- "$stage_dir"' EXIT
 input_dir="$stage_dir/inputs"
 # Retain the root and the helper itself before reading executable source.
-"$python_path" - "$project_dir" "$input_dir" "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift vendor/nisi <<'PYFREEZE'
+"$python_path" - "$project_dir" "$input_dir" "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift "${rust_inputs[@]}" vendor/nisi <<'PYFREEZE'
 import os
 import stat
 import sys
@@ -96,6 +109,18 @@ stage_app="$stage_dir/Inference Monitor.app"
 mkdir -p "$stage_app/Contents/MacOS" "$stage_app/Contents/Resources/web"
 "$python_path" "$input_dir/bundle_nisi.py" --destination "$stage_app/Contents/Resources/nisi"
 
+cargo_target_dir="$stage_dir/cargo-target"
+(
+    cd -- "$input_dir/rust/agiw-orchestrator-mcp"
+    CARGO_TARGET_DIR="$cargo_target_dir" \
+    MACOSX_DEPLOYMENT_TARGET=13.0 \
+    RUSTFLAGS="--remap-path-prefix=${input_dir}=/frozen --remap-path-prefix=${stage_dir}=/stage --remap-path-prefix=${HOME}=/home" \
+    cargo build --release --locked --offline --target aarch64-apple-darwin \
+        --manifest-path "$input_dir/rust/agiw-orchestrator-mcp/Cargo.toml" \
+        --bin agiw-orchestrator
+)
+cp "$cargo_target_dir/aarch64-apple-darwin/release/agiw-orchestrator" \
+    "$stage_app/Contents/MacOS/agiw-orchestrator"
 xcrun swiftc -O -warnings-as-errors -target arm64-apple-macosx13.0 \
     -framework Cocoa -framework WebKit -framework Metal \
     "$input_dir/Monitor.swift" -o "$stage_app/Contents/MacOS/InferenceMonitor"
@@ -109,6 +134,10 @@ if [[ "$(lipo -archs "$stage_app/Contents/MacOS/JevKeychain")" != arm64 ]]; then
     echo "Jev helper must contain only arm64; installation refused." >&2
     exit 1
 fi
+if [[ "$(lipo -archs "$stage_app/Contents/MacOS/agiw-orchestrator")" != arm64 ]]; then
+    echo "Orchestrator must contain only arm64; installation refused." >&2
+    exit 1
+fi
 cp "$input_dir/Info.plist" "$stage_app/Contents/Info.plist"
 for resource in "${resources[@]}"; do
     mkdir -p "$stage_app/Contents/Resources/$(dirname "$resource")"
@@ -120,8 +149,9 @@ for mark in AppIcon.icns MenuBarMark.png MenuBarMark@2x.png; do
 done
 plutil -lint "$stage_app/Contents/Info.plist"
 codesign --force --sign "$sign_identity" --identifier JevKeychain --options runtime --timestamp=none "$stage_app/Contents/MacOS/JevKeychain"
+codesign --force --sign "$sign_identity" --identifier agiw-orchestrator --options runtime --timestamp=none "$stage_app/Contents/MacOS/agiw-orchestrator"
 codesign --force --sign "$sign_identity" --options runtime --timestamp=none "$stage_app"
-for signed in "$stage_app/Contents/MacOS/JevKeychain" "$stage_app"; do
+for signed in "$stage_app/Contents/MacOS/JevKeychain" "$stage_app/Contents/MacOS/agiw-orchestrator" "$stage_app"; do
     team="$(codesign -d --verbose=2 "$signed" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
     if [[ ! "$team" =~ ^[A-Z0-9]{10}$ ]]; then
         echo "The signing identity has no Apple Team ID; the Keychain would tie the Jev key to this one build. Installation refused." >&2

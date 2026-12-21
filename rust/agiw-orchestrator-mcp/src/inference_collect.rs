@@ -1121,7 +1121,7 @@ pub(crate) fn project_snapshot(snapshot: &mut Value, nodes: &[Value]) -> Outcome
         let lanes: Vec<_> = nodes
             .iter()
             .filter(|n| {
-                field(n, "machine") == id
+                crate::fleet_state::equal(field(n, "machine"), id)
                     && !matches!(text(field(n, "role")), Some("machine" | "client"))
             })
             .cloned()

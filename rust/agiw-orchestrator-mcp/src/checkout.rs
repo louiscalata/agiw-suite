@@ -37,11 +37,45 @@ pub fn find_checkout(start: &Path) -> Option<&Path> {
         let manifest = dir.join(MARKER);
         dir.join(MODULE).is_file()
             && manifest.is_file()
-            && std::fs::read_to_string(manifest).is_ok_and(|text| {
-                let name = project_field(&universal_newlines(&text), "name");
-                matches!(&name, Ok(Value::String(name)) if name == "agiw")
-            })
+            && std::fs::read_to_string(manifest).is_ok_and(|text| agiw_project(&text))
     })
+}
+
+// export-build-inputs.py: def main()
+fn agiw_project(text: &str) -> bool {
+    let name = project_field(&universal_newlines(text), "name");
+    matches!(&name, Ok(Value::String(name)) if name == "agiw")
+}
+
+// agiw/orchestrator_mcp.py: def _machines(self)
+pub(crate) fn mcp_checkout() -> Result<Option<PathBuf>, &'static str> {
+    let io_code =
+        |error: std::io::Error| crate::fleet::io_error_code(error.kind()).unwrap_or("OSERROR");
+    let executable = std::env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_err(io_code)?;
+    let start = executable.parent().ok_or("OSERROR")?;
+    if let Some(root) = find_checkout(start) {
+        return Ok(Some(root.to_path_buf()));
+    }
+    for dir in start.ancestors() {
+        let module = dir.join(MODULE);
+        let manifest = dir.join(MARKER);
+        match module.symlink_metadata() {
+            Ok(_) => {
+                module.metadata().map_err(io_code)?;
+                manifest.metadata().map_err(io_code)?;
+                return Err("VALUEERROR");
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_code(error)),
+        }
+        if manifest.is_file() && agiw_project(&std::fs::read_to_string(manifest).map_err(io_code)?)
+        {
+            return Err("FILENOTFOUNDERROR");
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

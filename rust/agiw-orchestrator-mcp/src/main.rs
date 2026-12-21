@@ -1,5 +1,4 @@
 use agiw_orchestrator_mcp::argparse::Parsed;
-use agiw_orchestrator_mcp::checkout::checkout_root;
 use agiw_orchestrator_mcp::http::{self, Settings};
 use agiw_orchestrator_mcp::json::PyStr;
 use agiw_orchestrator_mcp::orchestrator::{parser, Config, Orchestrator, DEFAULT_REPOS};
@@ -14,17 +13,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::LazyLock;
-
-struct Checkout;
-
-impl AsRef<Path> for Checkout {
-    // agiw/orchestrator_mcp.py: def _machines(self)
-    fn as_ref(&self) -> &Path {
-        static ROOT: LazyLock<PathBuf> = LazyLock::new(|| checkout_root(std::env::current_exe()));
-        &ROOT
-    }
-}
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _read_token(path: Path | str) -> str
 fn read_token(path: &Path) -> Result<String, String> {
@@ -152,7 +140,7 @@ fn run() -> Result<ExitCode, String> {
             _ => DEFAULT_REPOS.iter().map(|r| r.into()).collect(),
         },
     };
-    let orchestrator = Orchestrator::with_checkout(Checkout, config);
+    let orchestrator = Orchestrator::for_executable(config);
     let allow_origins = match arguments["allow_origins"].as_strings() {
         Some(origins) if !origins.is_empty() => origins,
         _ => vec!["https://chatgpt.com".into()],
