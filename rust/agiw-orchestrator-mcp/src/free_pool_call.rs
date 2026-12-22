@@ -1033,31 +1033,94 @@ pub fn load_disabled(machine: &Json, day: &str) -> Json {
     result
 }
 
+// free_pool_call.py: def _exclusive(path, wait_s=15.0)
+fn exclusive(path: &Path, wait: Duration) -> Result<fs::File, fs::TryLockError> {
+    let mut lock = path.as_os_str().to_owned();
+    lock.push(".lock");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(lock)
+        .map_err(fs::TryLockError::Error)?;
+    let deadline = Instant::now() + wait;
+    while let Err(error) = file.try_lock() {
+        if Instant::now() > deadline {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Closing the file releases the lock. Keep the inode for other waiters.
+    Ok(file)
+}
+
 // free_pool_call.py: def disable_for_day(machine, model_id, detail)
 pub fn disable_for_day(
     machine: &Json,
     model: impl Into<PyStr>,
     detail: &Json,
-    day: &str,
+    now: impl FnOnce() -> UnixNanos,
+) -> Outcome<()> {
+    disable_for_day_with(
+        machine,
+        model,
+        detail,
+        now,
+        Duration::from_secs(15),
+        |src, dst| fs::rename(src, dst),
+    )
+}
+
+// free_pool_call.py: def disable_for_day(machine, model_id, detail)
+pub fn disable_for_day_with(
+    machine: &Json,
+    model: impl Into<PyStr>,
+    detail: &Json,
+    now: impl FnOnce() -> UnixNanos,
+    wait: Duration,
+    replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> Outcome<()> {
     let path = &path_of(pytext(at(machine, "disabled_file")))?;
-    let mut raw = file_object(path);
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(Refused::input(
+            "VALUEERROR",
+            "open: embedded null character in path",
+        ));
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.{}.tmp", std::process::id(), utc_now()));
+    let tmp = PathBuf::from(tmp);
+    let payer = || Refused::new("PAYER_REFUSED", EXIT_PAYER);
+    let _lock = exclusive(path, wait).map_err(|_| payer())?;
+    // Only a missing file or invalid contents can start a new object.
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return Err(payer()),
+    };
+    let text = std::str::from_utf8(&bytes).unwrap_or_default();
+    let mut raw = match json::decode_with_message(text, json::LOADS, false) {
+        Ok(v @ Json::Object(_)) => v,
+        Err(("RECURSIONERROR", message)) => panic!("RecursionError: {message}"),
+        _ => Json::object(vec![]),
+    };
+    // Waiting for the lock can cross UTC midnight after the receipt was written.
     let mut row = Json::object(vec![
-        ("utc_day", s(day)),
+        ("utc_day", s(utc_day(now()))),
         ("reason", s("billing.payer was not openai")),
     ]);
     update(&mut row, detail);
     raw.set(model_base(model), row);
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
     let options = json::Dumps {
         indent: Some(2),
         sort_keys: true,
         separators: json::INDENTED,
     };
-    fs::write(&tmp, json::dumps(&raw, options)).map_err(|e| Refused::file(&tmp, e))?;
-    fs::rename(tmp, path).map_err(|e| Refused::file(path, e))
+    let result = fs::write(&tmp, json::dumps(&raw, options)).and_then(|_| replace(&tmp, path));
+    let _ = fs::remove_file(tmp);
+    result.map_err(|_| payer())
 }
 
 // free_pool_call.py: def credit_blocked(machine)
@@ -1543,7 +1606,12 @@ pub trait Runtime {
 }
 
 // CPython 3.13, Lib/http/client.py: def putheader(self, header, *values)
-fn check_header(value: &Json) -> Outcome<()> {
+fn check_header(name: &PyStr, value: &Json) -> Outcome<()> {
+    // Refused is visible to library callers, including through Debug.
+    let authorization = name
+        .as_str()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Authorization"));
+    const INVALID_AUTH: &str = "Invalid header value";
     let text = match value {
         Json::String(text) => text,
         Json::Integer(_) | Bool(_) => return Ok(()),
@@ -1556,6 +1624,9 @@ fn check_header(value: &Json) -> Outcome<()> {
     let mut chars = json::text::codepoints(text);
     while let Some(c) = chars.next() {
         let Ok(byte) = u8::try_from(c) else {
+            if authorization {
+                return Err(Refused::input("UNICODEENCODEERROR", INVALID_AUTH));
+            }
             let start = bytes.len();
             let end = start + chars.take_while(|ch| *ch > 0xff).count();
             let at = if end > start {
@@ -1573,6 +1644,9 @@ fn check_header(value: &Json) -> Outcome<()> {
         bytes.push(byte);
     }
     if illegal_header_value(&bytes) {
+        if authorization {
+            return Err(Refused::input("VALUEERROR", INVALID_AUTH));
+        }
         let mut message = String::from("Invalid header value b");
         for c in repr(text).chars() {
             if c.is_ascii() {
@@ -1624,8 +1698,8 @@ pub fn post(
         Err(("RECURSIONERROR", message)) => panic!("RecursionError: {message}"),
         result => result,
     };
-    for (_, value) in pairs(&headers) {
-        check_header(value)?;
+    for (name, value) in pairs(&headers) {
+        check_header(name, value)?;
     }
     match runtime.send(Post {
         endpoint: ENDPOINT,
@@ -1834,7 +1908,7 @@ pub fn call(
             Err(e)
         }
         Err(e) => Err(e),
-        Ok(data) => record_response(cfg, machine, req, reservation, &data, runtime.now()),
+        Ok(data) => record_response(cfg, machine, req, reservation, &data, || runtime.now()),
     }
 }
 
@@ -1845,7 +1919,7 @@ pub fn record_response(
     req: &Json,
     reservation: Reservation,
     data: &Json,
-    now: UnixNanos,
+    now: impl Fn() -> UnixNanos,
 ) -> Outcome<(u8, Json)> {
     let key = &reservation.key;
     let entry = at(at(cfg, "models"), key);
@@ -1872,7 +1946,7 @@ pub fn record_response(
         ("served_model_ok", Bool(served)),
         ("outcome", s("COMPLETED")),
     ]);
-    let row = finish(cfg, machine, req, &reservation, &fields, now)?;
+    let row = finish(cfg, machine, req, &reservation, &fields, now())?;
     let output = output_text(data);
     let mut result = Json::object(vec![
         ("status", s("ok")),
@@ -1908,7 +1982,7 @@ pub fn record_response(
             ("source", at(req, "source").clone()),
             ("lane", at(req, "lane").clone()),
         ]);
-        disable_for_day(machine, key, &detail, &utc_day(now))?;
+        disable_for_day(machine, key, &detail, now)?;
         result.set("status", s("payer_refused"));
         result.set(
             "guard",
@@ -2353,22 +2427,21 @@ pub fn request(
             s(value)
         }
     };
+    let repo_project = |name: &PyStr| {
+        let repo = name.strip();
+        let part = repo.split('/').next_back()?;
+        let component = part.split('\\').next_back()?;
+        component.as_str().and_then(canon_project)
+    };
+    let public = ["existing_public", "destined_public"]
+        .into_iter()
+        .find_map(|k| get(args, k).as_pystr().filter(|v| !v.is_empty()));
     let project = get(meta, "project")
         .as_str()
         .and_then(canon_project)
-        .or_else(|| {
-            let repo = field(args, "repo").strip();
-            let part = repo.split('/').next_back()?;
-            let component = part.split('\\').next_back()?;
-            component.as_str().and_then(canon_project)
-        })
-        .map(s)
-        .or_else(|| {
-            ["existing_public", "destined_public"]
-                .iter()
-                .find_map(|k| args.get(k).filter(|v| v.truthy()).cloned())
-        })
-        .unwrap_or(Null);
+        .or_else(|| get(args, "repo").as_pystr().and_then(repo_project))
+        .or_else(|| public.and_then(repo_project))
+        .map_or(Null, s);
     Ok(Json::object(vec![
         ("kind", get(args, "kind").clone()),
         ("model", get(args, "model").clone()),
