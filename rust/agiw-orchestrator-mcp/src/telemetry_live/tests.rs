@@ -162,8 +162,8 @@ except Exception as error:
 }
 
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
-fn command_fixture(lms: bool) -> (CommandSpec, ChildGuard, PipeReader, std::io::PipeWriter) {
-    let request = CommandSpec {
+fn command_request(lms: bool) -> CommandSpec {
+    CommandSpec {
         arguments: vec!["/usr/bin/true".into()],
         limit: 2,
         timeout: Duration::from_millis(50),
@@ -171,20 +171,20 @@ fn command_fixture(lms: bool) -> (CommandSpec, ChildGuard, PipeReader, std::io::
         ok_codes: vec![0],
         merge_stderr: false,
         return_on_exit: lms,
-        kill_process_group: !lms,
+        kill_process_group: true,
         env_remove: vec![],
         env_set: vec![],
-    };
+    }
+}
+
+fn command_fixture(lms: bool) -> (CommandSpec, ChildGuard, PipeReader, std::io::PipeWriter) {
+    let request = command_request(lms);
     let (reader, writer) = std::io::pipe().expect("pipe");
     agiw_posix_sys::set_nonblocking(&reader).expect("non-blocking");
     let mut command = Command::new(&request.arguments[0]);
     agiw_posix_sys::start_new_session(&mut command).expect("session");
     let child = command.stdout(Stdio::piped()).spawn().expect("true");
-    let mut guard = ChildGuard {
-        group: child.id() as i32,
-        child: Some(child),
-        kill_process_group: !lms,
-    };
+    let mut guard = ChildGuard::new(child, &request);
     let mut stdout = guard
         .child
         .as_mut()
@@ -193,6 +193,16 @@ fn command_fixture(lms: bool) -> (CommandSpec, ChildGuard, PipeReader, std::io::
         .take()
         .expect("stdout");
     assert_eq!(stdout.read(&mut [0]).expect("child EOF"), 0);
+    // EOF can precede waitable exit. Keep real scheduling out of the fake clock.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let child = guard.child.as_ref().expect("child");
+    while agiw_posix_sys::peek_exit_code(child)
+        .expect("waitid")
+        .is_none()
+    {
+        assert!(Instant::now() < deadline, "true did not exit");
+        std::thread::yield_now();
+    }
     (request, guard, reader, writer)
 }
 
@@ -251,7 +261,10 @@ fn command_preserves_leader_until_pipe_eof() {
     });
     assert!(seen.get());
     assert_eq!(outcome, CommandOutcome::TimedOut);
-    assert!(agiw_posix_sys::kill(leader, 0).is_err());
+    assert_eq!(
+        agiw_posix_sys::kill(leader, 0).unwrap_err().raw_os_error(),
+        Some(3)
+    ); // ESRCH
 }
 
 #[test]
@@ -381,4 +394,181 @@ for data in (
         results.push(format!("{} {result}", raw.position()));
     }
     assert_eq!(results.join("\n"), oracle);
+}
+
+// test_telemetry.py: test_bounded_lms_json_returns_when_sigkill_does_not_reap
+fn check_pending_lms(kill_error: Option<i32>, wait_error: Option<i32>) {
+    let expected = python(
+        r#"
+import telemetry, subprocess
+from subprocess import Popen
+kill_error, wait_error = map(int, sys.argv[1:])
+read, write = os.pipe()
+os.close(write)
+calls = []
+class Stuck:
+    pid = 424242
+    stdout = os.fdopen(read, "rb")
+    def poll(self):
+        return None
+    def wait(self, timeout=None):
+        assert timeout is not None
+        if calls:
+            calls.append(timeout)
+            if wait_error:
+                # Let CPython convert waitpid's ECHILD to a successful wait.
+                return Popen._try_wait(self, os.WNOHANG)[1]
+        raise subprocess.TimeoutExpired("lms", timeout)
+def waitpid(pid, flags):
+    assert pid == Stuck.pid and flags == os.WNOHANG
+    raise OSError(wait_error, "fixture")
+def killpg(pid, sig):
+    assert pid == Stuck.pid
+    calls.append(int(sig))
+    if kill_error:
+        raise OSError(kill_error, "fixture")
+telemetry._find_lms = lambda: "/nonexistent/lms"
+telemetry._require_lmstudio_running = lambda: None
+telemetry.subprocess.Popen = lambda *a, **kw: Stuck()
+telemetry.os.killpg = killpg
+os.waitpid = waitpid
+try:
+    telemetry._bounded_lms_json([], 2, timeout=0.05)
+except Exception as error:
+    budget = calls[1] if len(calls) == 2 and not wait_error else 0
+    print(type(error).__name__.upper(), calls[0], int(len(calls) == 2), round(budget * 1e9))
+"#,
+        &[
+            &kill_error.unwrap_or_default().to_string(),
+            &wait_error.unwrap_or_default().to_string(),
+        ],
+    );
+    let request = command_request(true);
+    let (reader, writer) = std::io::pipe().expect("pipe");
+    drop(writer); // EOF before the first wait, just like Stuck.stdout.
+
+    // Closing stdin releases this leader. The fallback bounds a broken
+    // implementation's blocking wait as in the Python test.
+    let mut command = Command::new("python3");
+    agiw_posix_sys::start_new_session(&mut command).expect("session");
+    let mut child = command
+        .args(["-IB", "-c", "import select; select.select([0], [], [], 3)"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("stand-in");
+    let mut release = child.stdin.take();
+    let output = child.stdout.take().unwrap();
+    let mut guard = ChildGuard::new(child, &request);
+    let pid = guard.group;
+    let mut signals = Vec::new();
+    let mut waited = false;
+    let start = Instant::now();
+    let clock = Cell::new(start);
+    let outcome = read_command_with_cleanup(
+        &request,
+        &mut guard,
+        reader,
+        || clock.get(),
+        |delay| {
+            assert!(!delay.is_zero() && clock.get() < start + Duration::from_secs(1));
+            clock.set(clock.get() + delay);
+        },
+        |group, signal| {
+            signals.push((group, signal));
+            kill_error.map_or(Ok(()), |code| Err(std::io::Error::from_raw_os_error(code)))
+        },
+        |child| {
+            assert_eq!(child.id() as i32, pid);
+            let first = !waited;
+            waited = true;
+            if wait_error == Some(ECHILD) {
+                drop(release.take());
+                child.wait().expect("reap outside the guard");
+                return Err(agiw_posix_sys::peek_exit_code(child).unwrap_err());
+            }
+            if let Some(code) = wait_error {
+                return Err(std::io::Error::from_raw_os_error(code));
+            }
+            if first {
+                // Force a fractional last sleep to catch a full-tick overshoot.
+                clock.set(clock.get() + Duration::from_micros(250));
+            }
+            Ok(None)
+        },
+    );
+    let kind = match outcome {
+        CommandOutcome::TimedOut => "TIMEOUTERROR",
+        CommandOutcome::ReadFailed(error) => error.0,
+        other => panic!("expected pending leader, got {other:?}"),
+    };
+    let cleanup = clock.get() - start - request.timeout;
+    let (expected_kind, trace) = expected.split_once(' ').expect("oracle exception");
+    let (events, nanos) = trace.rsplit_once(' ').expect("oracle budget");
+    assert_eq!(kind, expected_kind);
+    assert_eq!(cleanup, Duration::from_nanos(nanos.parse().unwrap()));
+    assert_eq!(signals, [(-pid, agiw_posix_sys::SIGKILL)]);
+    assert_eq!(format!("{} {}", signals[0].1, u8::from(waited)), events);
+    if wait_error == Some(ECHILD) {
+        assert!(
+            guard.child.is_none(),
+            "ECHILD must not enqueue a dead handle"
+        );
+        return;
+    }
+    let child = guard.child.as_ref().expect("pending leader");
+    assert_eq!(agiw_posix_sys::peek_exit_code(child).expect("waitid"), None);
+    drop(guard);
+
+    // A new sample must neither wait for nor signal a still-pending leader.
+    let mut next = request;
+    next.timeout = Duration::from_secs(2);
+    assert!(matches!(system_run(&next), CommandOutcome::Exited { .. }));
+    // Only this child holds the silent writer. Even a zombie would give EOF.
+    assert!(!agiw_posix_sys::pipe_ready(&output).expect("leader stdout"));
+    drop(release);
+
+    // After stdin closes, a later sample must reap the real child.
+    let deadline = Instant::now() + next.timeout;
+    loop {
+        assert!(matches!(system_run(&next), CommandOutcome::Exited { .. }));
+        match agiw_posix_sys::kill(pid, 0) {
+            Err(error) => {
+                assert_eq!(error.raw_os_error(), Some(3)); // ESRCH
+                break;
+            }
+            Ok(()) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "leader not reaped on later samples"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+#[test]
+// test_telemetry.py: test_bounded_lms_json_returns_when_sigkill_does_not_reap
+fn lms_pending_after_sigkill_matches_python() {
+    check_pending_lms(None, None);
+}
+
+#[test]
+// CPython subprocess.Popen._try_wait and telemetry.py: _bounded_lms_json finally
+fn lms_echild_matches_python() {
+    check_pending_lms(None, Some(ECHILD));
+}
+
+#[test]
+// telemetry.py: _bounded_lms_json finally
+fn lms_cleanup_errors_match_python() {
+    for errno in [22, 3, 1, 13] {
+        // EINVAL, ESRCH, EPERM, EACCES
+        check_pending_lms(Some(errno), None);
+    }
+    for errno in [5, 1, 3] {
+        // EIO, EPERM, ESRCH
+        check_pending_lms(None, Some(errno));
+    }
 }

@@ -1439,11 +1439,6 @@ fn lms_cli_inventory_matches_python() {
     let (zero_home, zero_executable) =
         scratch.script("lms-zero", "printf '{\"running\":true,\"port\":1235}'");
     let missing_home = scratch.mkdir("lms-missing", 0o700);
-    let descendants = [
-        &timeout_child_executable,
-        &held_executable,
-        &late_executable,
-    ];
     for (home, executable, limit, timeout) in [
         (ok_home, Some(&ok_executable), 4096, 1.0),
         (invalid_home, Some(&invalid_executable), 4096, 1.0),
@@ -1483,11 +1478,15 @@ fn lms_cli_inventory_matches_python() {
             ("limit", Value::integer(limit)),
             ("timeout", Value::Float(timeout)),
         ]);
-        let descendant = executable.filter(|path| descendants.contains(path));
+        let check_descendant = || match executable {
+            Some(path) if path == &timeout_child_executable => assert_descendant_gone(path),
+            Some(path) if path == &held_executable || path == &late_executable => {
+                scratch.release_lms(path);
+            }
+            _ => {}
+        };
         let python = oracle.ask(&case);
-        if let Some(executable) = descendant {
-            scratch.release_lms(executable);
-        }
+        check_descendant();
         let root_set = roots(home, scratch.path().join("router"));
         let mut runner = oracle.runner();
         let rust = wire_lms_result(bounded_lms_json(
@@ -1503,9 +1502,7 @@ fn lms_cli_inventory_matches_python() {
             Duration::from_secs_f64(timeout),
         ));
         assert_same(&case, &python, &rust);
-        if let Some(executable) = descendant {
-            scratch.release_lms(executable);
-        }
+        check_descendant();
     }
 
     let (path_home, path_executable) = scratch.script("path-bin", "exit 0");
@@ -1754,6 +1751,94 @@ mod lms;
 
 #[path = "telemetry_live_parity/parsing.rs"]
 mod parsing;
+
+// telemetry.py: def _bounded_lms_json(arguments, limit, *, timeout)
+fn lms_cleanup_probe(oracle: &mut Oracle, (home, exe): &(PathBuf, PathBuf), python: bool) -> Value {
+    let start = Instant::now();
+    let timeout = Duration::from_secs(1);
+    let args = ["server", "status", "--json"];
+    let result = if python {
+        oracle.ask(&Value::object(vec![
+            ("kind", Value::string("bounded_lms_json")),
+            (
+                "executable",
+                Value::string(exe.to_str().expect("fixture path")),
+            ),
+            ("arguments", Value::Array(args.map(Value::string).into())),
+            ("limit", Value::integer(4096)),
+            ("timeout", Value::Float(timeout.as_secs_f64())),
+        ]))
+    } else {
+        wire_lms_result(bounded_lms_json(
+            &mut oracle.runner(),
+            &roots(home.clone(), home.join("router")),
+            Some(OsStr::new("")),
+            &args.map(str::to_owned),
+            4096,
+            timeout,
+        ))
+    };
+    // The injected clock checks the exact budget. Beat the fixture's 5 s fallback.
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "LMS cleanup stalled"
+    );
+    let leader = exe.with_extension("leader.pid");
+    let pid: i32 = std::fs::read_to_string(&leader)
+        .expect("leader started")
+        .trim()
+        .parse()
+        .expect("leader PID");
+    std::fs::remove_file(leader).expect("clear leader marker");
+    assert!(pid > 1);
+    assert_eq!(
+        agiw_posix_sys::kill(pid, 0)
+            .expect_err("leader not reaped")
+            .raw_os_error(),
+        Some(3), // ESRCH
+    );
+    result
+}
+
+#[test]
+// telemetry.py: def _bounded_lms_json(arguments, limit, *, timeout)
+fn lms_stuck_leader_kills_group_matches_python() {
+    let mut scratch = Scratch::new();
+    let mut oracle = Oracle::new();
+    let stuck = scratch.with_descendant(
+        "stuck",
+        "held",
+        r#"trap '' TERM; echo $$ > "$0.leader.pid"; exec /bin/sleep 5"#,
+    );
+    let python = lms_cleanup_probe(&mut oracle, &stuck, true);
+    assert_descendant_gone(&stuck.1);
+    let rust = lms_cleanup_probe(&mut oracle, &stuck, false);
+    assert_eq!(rust, python);
+    assert_descendant_gone(&stuck.1);
+}
+
+#[test]
+// telemetry.py: def _bounded_lms_json(arguments, limit, *, timeout)
+fn lms_exited_leaders_descendant_survives_next_timeout_matches_python() {
+    let mut scratch = Scratch::new();
+    let mut oracle = Oracle::new();
+    // Even a failed CLI can leave a service holding its output pipe. A later
+    // timeout after EOF must clean up only the new session.
+    let exited = scratch.with_descendant("exited", "held", r#"echo $$ > "$0.leader.pid"; exit 7"#);
+    let closed = scratch.with_descendant(
+        "closed",
+        "silent",
+        r#"echo $$ > "$0.leader.pid"; exec 1>&-; exec /bin/sleep 5"#,
+    );
+    let mut run = |python| {
+        let first = lms_cleanup_probe(&mut oracle, &exited, python);
+        let second = lms_cleanup_probe(&mut oracle, &closed, python);
+        scratch.release_lms(&exited.1);
+        assert_descendant_gone(&closed.1);
+        [first, second]
+    };
+    assert_eq!(run(true), run(false));
+}
 
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 fn assert_descendant_gone(executable: &Path) {

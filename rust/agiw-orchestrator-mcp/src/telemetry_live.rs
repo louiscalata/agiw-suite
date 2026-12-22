@@ -15,7 +15,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, LazyLock, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 const ROUTER_READ_RETRIES: usize = 3;
@@ -196,17 +196,67 @@ enum RealPathPart {
     Marker(PathBuf),
 }
 
+#[derive(PartialEq, Eq)]
+enum Cleanup {
+    Child,
+    GroupOnFailure,
+    GroupIfRunning,
+}
+
 struct ChildGuard {
     child: Option<Child>,
     group: i32,
-    kill_process_group: bool,
+    cleanup: Cleanup,
+}
+
+// Unix errno values shared by Darwin and Linux.
+const ESRCH: i32 = 3;
+const ECHILD: i32 = 10;
+
+// CPython subprocess._active: sampling may move between threads. Sending a
+// still-owned child never waits for another sampler to finish reaping.
+struct PendingLms {
+    sender: mpsc::Sender<Child>,
+    receiver: Mutex<mpsc::Receiver<Child>>,
+}
+
+static PENDING_LMS: LazyLock<PendingLms> = LazyLock::new(|| {
+    let (sender, receiver) = mpsc::channel();
+    PendingLms {
+        sender,
+        receiver: Mutex::new(receiver),
+    }
+});
+
+// CPython subprocess._cleanup. Bound the work per spawn, never evict a live
+// leader. Take the batch before requeueing so each child is polled once.
+fn reap_pending_lms() {
+    let receiver = match PENDING_LMS.receiver.try_lock() {
+        Ok(receiver) => receiver,
+        Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(TryLockError::WouldBlock) => return,
+    };
+    let batch: Vec<_> = receiver.try_iter().take(16).collect();
+    drop(receiver);
+    for mut child in batch {
+        // _internal_poll(_deadstate=...) discards non-waitable handles.
+        if matches!(child.try_wait(), Ok(None)) {
+            PENDING_LMS.sender.send(child).expect("static LMS receiver");
+        }
+    }
 }
 
 impl Drop for ChildGuard {
-    // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+    // telemetry.py: _bounded_command and _bounded_lms_json finally blocks
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            if !self.kill_process_group {
+            if self.cleanup == Cleanup::GroupIfRunning {
+                // The explicit finally path already attempted cleanup. A timeout
+                // or error leaves the handle here for nonblocking reaping only.
+                PENDING_LMS.sender.send(child).expect("static LMS receiver");
+                return;
+            }
+            if self.cleanup == Cleanup::Child {
                 drop(child.kill());
                 drop(child.wait());
                 return;
@@ -656,21 +706,85 @@ impl<A> CommandSpec<A> {
 }
 
 impl ChildGuard {
+    // telemetry.py: _bounded_command and _bounded_lms_json
+    fn new<A>(child: Child, request: &CommandSpec<A>) -> Self {
+        let cleanup = match (request.kill_process_group, request.return_on_exit) {
+            (false, _) => Cleanup::Child,
+            (true, false) => Cleanup::GroupOnFailure,
+            (true, true) => Cleanup::GroupIfRunning,
+        };
+        Self {
+            group: child.id() as i32,
+            child: Some(child),
+            cleanup,
+        }
+    }
+
+    // telemetry.py: _bounded_lms_json finally
+    fn finish_lms(
+        &mut self,
+        clock: impl Fn() -> Instant,
+        mut sleep: impl FnMut(Duration),
+        kill: impl FnOnce(i32, i32) -> std::io::Result<()>,
+        mut wait: impl FnMut(&mut Child) -> std::io::Result<Option<std::process::ExitStatus>>,
+    ) -> std::io::Result<()> {
+        // poll() disarms the guard on exit, including a failed CLI that left
+        // a service holding the pipe. Only an unreaped leader pins the PGID.
+        if self.child.is_none() || self.poll()?.is_some() {
+            return Ok(());
+        }
+        if let Err(error) = kill(-self.group, agiw_posix_sys::SIGKILL) {
+            if error.raw_os_error() != Some(ESRCH) && error.kind() != ErrorKind::PermissionDenied {
+                return Err(error);
+            }
+        }
+        let deadline = clock() + Duration::from_millis(100);
+        loop {
+            if self.try_wait(&mut wait)?.is_some() {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(clock());
+            if remaining.is_zero() {
+                break;
+            }
+            sleep(remaining.min(Duration::from_millis(1)));
+        }
+        Ok(())
+    }
+
     // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
     fn poll(&mut self) -> std::io::Result<Option<i32>> {
+        match self.try_wait(Child::try_wait) {
+            // Popen._internal_poll leaves other OS errors pending.
+            Err(_) if self.cleanup == Cleanup::GroupIfRunning => Ok(None),
+            result => result,
+        }
+    }
+
+    fn try_wait(
+        &mut self,
+        wait: impl FnOnce(&mut Child) -> std::io::Result<Option<std::process::ExitStatus>>,
+    ) -> std::io::Result<Option<i32>> {
         let child = self.child.as_mut().expect("live child");
-        if self.kill_process_group {
+        if self.cleanup == Cleanup::GroupOnFailure {
             return agiw_posix_sys::peek_exit_code(child);
         }
-        let Some(status) = child.try_wait()? else {
-            return Ok(None);
-        };
-        self.child.take();
-        Ok(Some(
-            status
+        let code = match wait(child) {
+            Ok(None) => return Ok(None),
+            Ok(Some(status)) => status
                 .code()
                 .unwrap_or_else(|| -status.signal().expect("signal exit")),
-        ))
+            // CPython Popen._internal_poll and _try_wait: already reaped.
+            Err(error)
+                if self.cleanup == Cleanup::GroupIfRunning
+                    && error.raw_os_error() == Some(ECHILD) =>
+            {
+                0
+            }
+            Err(error) => return Err(error),
+        };
+        self.child.take();
+        Ok(Some(code))
     }
 }
 
@@ -718,16 +832,12 @@ pub(crate) fn system_run_os(request: &CommandSpec<impl AsRef<OsStr>>) -> Command
     if let Err(error) = agiw_posix_sys::start_new_session(&mut command) {
         return CommandOutcome::NotStarted(error_code(&error));
     }
+    reap_pending_lms();
     let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return CommandOutcome::NotStarted(error_code(&error)),
     };
-    let group = child.id() as i32;
-    let guard = ChildGuard {
-        child: Some(child),
-        group,
-        kill_process_group: request.kill_process_group,
-    };
+    let guard = ChildGuard::new(child, request);
     drop(command);
     read_command(
         request,
@@ -742,6 +852,48 @@ pub(crate) fn system_run_os(request: &CommandSpec<impl AsRef<OsStr>>) -> Command
 fn read_command<A>(
     request: &CommandSpec<A>,
     mut guard: ChildGuard,
+    output_reader: PipeReader,
+    clock: impl Fn() -> Instant,
+    sleep: impl FnMut(Duration),
+) -> CommandOutcome {
+    read_command_with_cleanup(
+        request,
+        &mut guard,
+        output_reader,
+        clock,
+        sleep,
+        agiw_posix_sys::kill,
+        Child::try_wait,
+    )
+}
+
+// telemetry.py: _bounded_lms_json closes stdout before its final poll. A
+// cleanup exception takes precedence over the result from the read loop.
+fn read_command_with_cleanup<A>(
+    request: &CommandSpec<A>,
+    guard: &mut ChildGuard,
+    output_reader: PipeReader,
+    clock: impl Fn() -> Instant,
+    mut sleep: impl FnMut(Duration),
+    kill: impl FnOnce(i32, i32) -> std::io::Result<()>,
+    wait: impl FnMut(&mut Child) -> std::io::Result<Option<std::process::ExitStatus>>,
+) -> CommandOutcome {
+    let result = read_output(request, guard, output_reader, &clock, &mut sleep);
+    if guard.cleanup == Cleanup::GroupIfRunning {
+        if let Err(error) = guard.finish_lms(clock, sleep, kill, wait) {
+            return CommandOutcome::ReadFailed(match error.raw_os_error() {
+                Some(ESRCH) => TelemetryError("PROCESSLOOKUPERROR"),
+                _ => error_code(&error),
+            });
+        }
+    }
+    result
+}
+
+// telemetry.py: _bounded_command and _bounded_lms_json
+fn read_output<A>(
+    request: &CommandSpec<A>,
+    guard: &mut ChildGuard,
     mut output_reader: PipeReader,
     clock: impl Fn() -> Instant,
     mut sleep: impl FnMut(Duration),
@@ -803,13 +955,13 @@ fn read_command<A>(
         if request.cancelled() || remaining.is_zero() {
             return CommandOutcome::TimedOut;
         }
-        match guard.poll() {
+        match guard.try_wait(Child::try_wait) {
             Ok(Some(status)) => break status,
             Ok(None) => sleep(tick.min(remaining)),
             Err(error) => return CommandOutcome::ReadFailed(error_code(&error)),
         }
     };
-    if guard.kill_process_group
+    if guard.cleanup == Cleanup::GroupOnFailure
         && request.ok_codes.contains(&code)
         && std::str::from_utf8(&output).is_ok()
     {
@@ -1503,7 +1655,7 @@ where
         ok_codes: vec![0],
         merge_stderr: false,
         return_on_exit: true,
-        kill_process_group: false,
+        kill_process_group: true,
         env_remove: Vec::new(),
         // If the process exits after the check, lms must only try to connect.
         env_set: lms_environment(&roots.home, &roots.current_dir, false)?,
