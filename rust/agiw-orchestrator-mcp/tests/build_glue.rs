@@ -266,6 +266,8 @@ fn freeze_blocks() {
         );
         freeze("good", &["freeze_build_inputs.py", "empty", "./sub//run"]);
         freeze("good", &[]);
+        freeze("helper-empty", &[]);
+        freeze("helper-comments", &["absent"]);
         for name in [
             "",
             ".",

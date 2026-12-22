@@ -37,6 +37,10 @@ for directory in (Path(other), home):
             helper.mkdir()
         elif case == "helper-pipe":
             os.mkfifo(helper)
+        elif case == "helper-empty":
+            helper.touch()
+        elif case == "helper-comments":
+            helper.write_bytes(b"  \n# def freeze_inputs(): ...\n")
         elif case != "helper-missing":
             shutil.copyfile(Path(repo) / helper.name, helper)
         (root / "plain").write_bytes(bytes(range(256)))

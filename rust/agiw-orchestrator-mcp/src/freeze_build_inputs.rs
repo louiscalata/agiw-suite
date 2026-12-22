@@ -123,6 +123,7 @@ pub struct Retained {
     directories: HashMap<OsString, File>,
     files: Vec<Input>,
     indices: HashMap<OsString, usize>,
+    replaced: Vec<File>,
 }
 
 impl Retained {
@@ -157,7 +158,9 @@ impl Retained {
         if before.is_dir() {
             let mut children = listdir(&file).map_err(|e| file_error(e, None))?;
             children.sort();
-            self.directories.insert(name.to_owned(), file);
+            if let Some(previous) = self.directories.insert(name.to_owned(), file) {
+                self.replaced.push(previous);
+            }
             for child in children {
                 let mut full = name.to_owned();
                 full.push("/");
@@ -171,7 +174,8 @@ impl Retained {
                 before,
             };
             if let Some(&i) = self.indices.get(name) {
-                self.files[i] = input;
+                self.replaced
+                    .push(std::mem::replace(&mut self.files[i], input).file);
             } else {
                 self.indices.insert(name.to_owned(), self.files.len());
                 self.files.push(input);
@@ -235,19 +239,21 @@ impl Retained {
 
     // freeze_build_inputs.py: def freeze_inputs(source_fd, destination, inputs)
     pub fn copy_to(self, destination: &Path) -> Outcome<()> {
+        self.copy_with(destination, agiw_posix_sys::peer_feed::finish_write)
+    }
+
+    // freeze_build_inputs.py: def freeze_inputs(source_fd, destination, inputs)
+    fn copy_with(self, destination: &Path, close: impl Fn(File) -> io::Result<()>) -> Outcome<()> {
+        let destination = crate::bundle_nisi::pure_path(destination);
         fs::DirBuilder::new()
             .mode(0o700)
-            .create(destination)
-            .map_err(|e| file_error(e, Some(destination)))?;
+            .create(&destination)
+            .map_err(|e| file_error(e, Some(&destination)))?;
         let mut buffer = vec![0; 1024 * 1024];
-        for Input {
-            name,
-            mut file,
-            before,
-        } in self.files
-        {
+        for Input { name, file, before } in &self.files {
+            let mut file = file;
             let mut target = destination.to_path_buf();
-            for part in Path::new(&name).components() {
+            for part in Path::new(name).components() {
                 if let Component::Normal(part) = part {
                     target.push(part);
                 }
@@ -271,7 +277,7 @@ impl Retained {
                     .write_all(&buffer[..n])
                     .map_err(|e| file_error(e, None))?;
             }
-            drop(output);
+            close(output).map_err(|e| file_error(e, None))?;
             let after = file.metadata().map_err(|e| file_error(e, None))?;
             let version = |m: &Metadata| {
                 (
@@ -282,12 +288,12 @@ impl Retained {
                     m.ctime_nsec(),
                 )
             };
-            if version(&before) != version(&after) {
+            if version(before) != version(&after) {
                 return Err(refusal(
                     "VALUEERROR",
                     format!(
                         "Build input changed while freezing: {}",
-                        crate::python_str::fs_text(&fsdecode(&name), None)
+                        crate::python_str::fs_text(&fsdecode(name), None)
                     ),
                 ));
             }
@@ -327,4 +333,41 @@ pub fn main(argv: &[impl AsRef<OsStr>]) -> Outcome<()> {
         .get(1)
         .ok_or_else(|| refusal("INDEXERROR", "list index out of range"))?;
     freeze_inputs(&source, Path::new(destination.as_ref()), &argv[2..])
+}
+
+#[test]
+// freeze_build_inputs.py: def freeze_inputs(source_fd, destination, inputs)
+fn output_close_precedes_chmod() {
+    let home = crate::urandom::mkdtemp("freeze-close-").unwrap();
+    fs::write(home.join("run"), "x").unwrap();
+    fs::set_permissions(home.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
+    let oracle = std::process::Command::new("python3")
+        .args([
+            "-IB",
+            "-c",
+            include_str!("../tests/freeze_close.pyfragment"),
+        ])
+        .arg(crate::checkout::fixture::root())
+        .current_dir(&home)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", &home)
+        .env("TMPDIR", &home)
+        .output()
+        .unwrap();
+    assert!(oracle.status.success(), "{oracle:?}");
+    let inputs = Retained::retain(&File::open(&home).unwrap(), &["run"]).unwrap();
+    let result = inputs.copy_with(&home.join("dest"), |file| {
+        drop(file);
+        Err(io::Error::from_raw_os_error(5))
+    });
+    let path = home.join("dest/run");
+    let mode = path.metadata().unwrap().mode() & 0o777;
+    let data = fs::read_to_string(path).unwrap();
+    fs::remove_dir_all(home).unwrap();
+    let error = result.unwrap_err();
+    assert_eq!(
+        format!("{} {} {mode} {data}\n", error.code, error.message),
+        String::from_utf8(oracle.stdout).unwrap()
+    );
 }
