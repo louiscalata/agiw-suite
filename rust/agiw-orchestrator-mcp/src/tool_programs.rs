@@ -77,6 +77,19 @@ pub fn finish_pilot(result: crate::argparse::Parsed) -> ExitCode {
     finish(code, &stdout, &stderr)
 }
 
+// agiw/windows_worker_receipt_check.py: def main(argv=None)
+pub fn finish_buffered(code: u8, stdout: &str, stderr: &str) -> ExitCode {
+    let mut err = io::stderr().lock();
+    let diagnostic = err.write_all(stderr.as_bytes()).and_then(|()| err.flush());
+    let mut out = io::stdout().lock();
+    if let Err(error) = out.write_all(stdout.as_bytes()).and_then(|()| out.flush()) {
+        let _ = crate::agiw_program::flush_error(&error, &mut err);
+    } else if diagnostic.is_ok() {
+        return ExitCode::from(code);
+    }
+    ExitCode::from(120)
+}
+
 // eci_fast_check_adapter.py: def main(argv=None)
 pub fn finish(code: u8, stdout: &(impl Text + ?Sized), stderr: &str) -> ExitCode {
     let bytes = match fsencode_with_message(stdout) {

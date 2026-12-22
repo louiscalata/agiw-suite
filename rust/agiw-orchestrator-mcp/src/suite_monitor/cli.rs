@@ -5,8 +5,7 @@ use crate::python_str::{is_word, lstrip};
 use std::io::{self, Read, Write};
 
 pub struct Runtime<'a> {
-    pub home: &'a Path,
-    pub config_path: &'a Path,
+    pub paths: &'a dyn Fn() -> Outcome<(PathBuf, PathBuf)>,
     pub prog: &'a str,
     pub columns: Option<&'a str>,
     pub clock: &'a dyn Fn() -> f64,
@@ -103,8 +102,9 @@ fn route_command(args: &Namespace, parser: &ArgumentParser, rt: &mut Runtime<'_>
             message: "2".into(),
         });
     }
-    let cfg = load_config_at(rt.config_path)?;
-    let path = route_path(&cfg, rt.home)?;
+    let (home, config) = (rt.paths)()?;
+    let cfg = load_config_at(&config)?;
+    let path = route_path(&cfg, &home)?;
     let record = Value::object(vec![
         ("at", Value::string(iso(&Float((rt.clock)()))?)),
         ("task", Text(clean(args["task"].as_str().expect("task")))),
@@ -121,7 +121,7 @@ fn route_command(args: &Namespace, parser: &ArgumentParser, rt: &mut Runtime<'_>
         if e.class == "ValueError" {
             return Err(e);
         }
-        let message = clean_message(&e.message, rt.home);
+        let message = clean_message(&e.message, &home);
         writeln!(
             rt.stderr,
             "suite_monitor: route write failed: {}: {message}",
@@ -249,12 +249,11 @@ fn record_command(args: &Namespace, rt: &mut Runtime<'_>) -> Outcome<u8> {
     } else {
         "ok"
     };
-    let cfg = load_config_at(rt.config_path)?;
+    let (home, config) = (rt.paths)()?;
+    let cfg = load_config_at(&config)?;
     let path = match get(&cfg, "ledgers").get(lane) {
-        Some(value) => rt.home.join(expanded(&path_value(value)?, rt.home)?),
-        None => rt
-            .home
-            .join(format!(".local/state/agiw/lanes/{lane}.jsonl")),
+        Some(value) => home.join(expanded(&path_value(value)?, &home)?),
+        None => home.join(format!(".local/state/agiw/lanes/{lane}.jsonl")),
     };
     let cleaned = |key: &str| {
         args[key]
@@ -338,7 +337,7 @@ pub fn main_with(argv: &[String], rt: &mut Runtime<'_>) -> Outcome<u8> {
         if seconds >= i64::MAX as f64 / 1e9 {
             return Err(Exception {
                 class: "OverflowError",
-                message: "timestamp out of range for platform time_t".into(),
+                message: "timestamp out of range for C PyTime_t".into(),
             });
         }
         (rt.sleep)(seconds);
@@ -347,12 +346,14 @@ pub fn main_with(argv: &[String], rt: &mut Runtime<'_>) -> Outcome<u8> {
 
 // suite_monitor.py: def main(argv=None)
 pub fn main(root: &Path, argv: &[String]) -> Outcome<u8> {
-    let home = home_dir()?;
     main_with(
         argv,
         &mut Runtime {
-            home: &home,
-            config_path: &config_path(&home),
+            paths: &|| {
+                let home = home_dir()?;
+                let config = config_path(&home);
+                Ok((home, config))
+            },
             prog: "suite_monitor.py",
             columns: std::env::var("COLUMNS").ok().as_deref(),
             clock: &wall_time,

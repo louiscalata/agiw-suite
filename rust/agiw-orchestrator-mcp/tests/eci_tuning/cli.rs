@@ -1,5 +1,35 @@
 use super::*;
 
+#[test]
+// eci_tuning.py: def main(argv=None)
+fn help_closed_pipe() {
+    let binary = checkout_bin::binary("eci-tuning");
+    let home = tool_checkout::FixtureDir::new("eci-pipe-");
+    for closed in [false, true] {
+        let run = |command: &mut Command| {
+            if closed {
+                let (reader, writer) = std::io::pipe().unwrap();
+                drop(reader);
+                command.stdout(writer);
+            }
+            command.arg("--help").env("COLUMNS", "80").output().unwrap()
+        };
+        let expected = run(python(&home.0, "0").args([
+            "-c",
+            include_str!("../non_utf8/oracle.pyfragment"),
+            ROOT,
+            "eci_tuning",
+        ]));
+        let actual = run(Command::new(binary.path())
+            .env_clear()
+            .env("HOME", &home.0)
+            .env("AGIW_ECI_TUNING_CONFIG", home.0.join("policy.json"))
+            .current_dir(&home.0));
+        assert_eq!(expected.status.code(), Some(if closed { 120 } else { 0 }));
+        assert_eq!(actual, expected);
+    }
+}
+
 // eci_tuning.py: def main(argv=None)
 fn depth_cli(oracle: &mut Oracle, command: &str, row: &str) {
     let source = oracle.home.join("row.json");

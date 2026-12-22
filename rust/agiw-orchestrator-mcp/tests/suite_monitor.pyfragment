@@ -48,6 +48,14 @@ def cached():
 
 def run(case):
     op, *args = case
+    if op == "no_home":
+        import pwd
+        with patch.dict(os.environ), patch.object(pwd, "getpwuid", side_effect=KeyError):
+            os.environ.pop("HOME", None)
+            return suite.main(args)
+    if op == "watch":
+        with patch.object(suite, "collect_suite", side_effect=ValueError("unavailable")):
+            return suite.main(args)
     if op == "surrogate_home":
         with patch.object(Path, "home", return_value=Path(args[0])):
             return [suite._collector_errors("nisi", ValueError("invalid")), capture(suite.main, args[1])]

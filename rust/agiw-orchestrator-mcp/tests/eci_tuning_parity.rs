@@ -1,3 +1,4 @@
+mod checkout_bin;
 #[path = "eci_tuning/cli.rs"]
 mod cli_tests;
 #[path = "eci_tuning/dataset.rs"]

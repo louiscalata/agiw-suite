@@ -440,12 +440,25 @@ fn emit(value: &Value, sort_keys: bool, code: u8) -> Parsed {
 }
 
 // windows_worker_receipt_check.py: def main(argv=None)
-pub fn main(
+pub fn main(root: &Path, argv: &[impl AsRef<OsStr>], prog: &str, columns: Option<&str>) -> Parsed {
+    main_with(
+        root,
+        argv,
+        prog,
+        columns,
+        read_regular,
+        crate::remote_machines::wall_time,
+    )
+}
+
+// agiw/windows_worker_receipt_check.py: def main(argv=None)
+pub fn main_with(
     root: &Path,
     argv: &[impl AsRef<OsStr>],
     prog: &str,
     columns: Option<&str>,
-    now: f64,
+    mut read: impl FnMut(&json::PyStr, u64) -> Result<Vec<u8>, Error>,
+    clock: impl FnOnce() -> f64,
 ) -> Parsed {
     let parser = parser(prog);
     let args: Vec<_> = argv
@@ -475,7 +488,7 @@ pub fn main(
     let receipt = args["receipt"]
         .as_pystr()
         .ok_or_else(|| invalid(UNREADABLE))
-        .and_then(|path| read_regular(path, LIMIT))
+        .and_then(|path| read(path, LIMIT))
         .and_then(|bytes| parse_receipt(&bytes));
     if job {
         let Ok(receipt) = receipt else {
@@ -508,9 +521,7 @@ pub fn main(
         .ok()
         .and_then(|_| args["worker_source"].as_pystr())
         .filter(|s| !s.is_empty())
-        .map(|path| {
-            read_regular(path, SOURCE_LIMIT).map(|raw| Value::string(sha256::hexdigest(&raw)))
-        })
+        .map(|path| read(path, SOURCE_LIMIT).map(|raw| Value::string(sha256::hexdigest(&raw))))
         .transpose();
     let (Ok(receipt), Ok(actual)) = (receipt, actual) else {
         return emit(
@@ -529,7 +540,7 @@ pub fn main(
         &evaluate(
             &receipt,
             &model.map_or(Value::Null, Value::string),
-            &Value::Float(now),
+            &Value::Float(clock()),
             actual.as_ref(),
             expected.as_ref(),
         ),

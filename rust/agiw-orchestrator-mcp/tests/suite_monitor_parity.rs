@@ -451,8 +451,7 @@ fn command(oracle: &mut Oracle, args: Vec<String>, fail: bool) {
     let result = suite::main_with(
         &args,
         &mut Runtime {
-            home: &oracle.home,
-            config_path: &cfg,
+            paths: &|| Ok((oracle.home.clone(), cfg.clone())),
             columns: Some("80"),
             prog: "suite_monitor.py",
             clock: &|| NOW,
@@ -497,6 +496,72 @@ fn command(oracle: &mut Oracle, args: Vec<String>, fail: bool) {
         Value::string(String::from_utf8(err).unwrap()),
     ]);
     assert_eq!(actual, expected, "{args:?}");
+}
+
+// suite_monitor.py: def main(argv=None)
+fn cli_error(oracle: &mut Oracle, op: &str, line: &str) {
+    let args: Vec<_> = line.split_whitespace().map(String::from).collect();
+    let (mut out, mut err) = (vec![], vec![]);
+    let result = suite::main_with(
+        &args,
+        &mut Runtime {
+            paths: &|| {
+                if op == "no_home" {
+                    Err(Exception {
+                        class: "RuntimeError",
+                        message: "Could not determine home directory.".into(),
+                    })
+                } else {
+                    Ok((oracle.home.clone(), oracle.home.join("config")))
+                }
+            },
+            columns: Some("80"),
+            prog: "suite_monitor.py",
+            clock: &|| NOW,
+            collect: &mut || {
+                Err(Exception {
+                    class: "ValueError",
+                    message: "unavailable".into(),
+                })
+            },
+            sleep: &mut |_| panic!("unexpected sleep"),
+            stdout: &mut out,
+            stderr: &mut err,
+        },
+    );
+    check(
+        oracle,
+        std::iter::once(s(op)).chain(args.iter().map(s)).collect(),
+        result.map(|n| num(n.into())),
+        std::str::from_utf8(&out).unwrap(),
+        std::str::from_utf8(&err).unwrap(),
+    );
+}
+
+#[test]
+// suite_monitor.py: def main(argv=None)
+fn missing_home_after_parsing() {
+    let mut oracle = Oracle::new(SOURCE);
+    command(&mut oracle, vec!["--help".into()], false);
+    for line in [
+        "--help",
+        "record --lane mythos",
+        "record --lane bad",
+        "record --lane mythos --stderr-file missing",
+        "route --task t --lane bad",
+        "route --task t --lane nisi",
+    ] {
+        cli_error(&mut oracle, "no_home", line);
+    }
+}
+
+#[test]
+// suite_monitor.py: def main(argv=None)
+fn watch_sleep_overflow() {
+    let mut oracle = Oracle::new(SOURCE);
+    for interval in ["0", "1e20", "inf"] {
+        cli_error(&mut oracle, "watch", &format!("--watch {interval}"));
+    }
 }
 
 #[test]
@@ -663,8 +728,7 @@ fn surrogate_home_on_route_failure() {
         let result = suite::main_with(
             &args,
             &mut Runtime {
-                home: &path,
-                config_path: &config,
+                paths: &|| Ok((path.clone(), config.clone())),
                 columns: Some("80"),
                 prog: "suite_monitor.py",
                 clock: &|| NOW,
