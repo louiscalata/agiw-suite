@@ -935,3 +935,41 @@ fn surrogate_project_names() {
         assert_eq!(actual, oracle.ask(&case), "case {i}");
     }
 }
+
+#[test]
+// suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
+fn mixed_ledger_times_are_newest_first() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let data = r#"{"at":"2026-12-22T01:00:00Z","task":"iso"}
+{"at":null,"task":"null"}
+{"task":"missing"}
+{"at":"junk","task":"junk"}
+{"at":"2026-12-22T02:00:00+02:00","task":"older"}
+{"at":1797901200,"task":"tie"}
+{"at":1797901201,"task":"newest"}
+{"at":"0001-01-01T00:00:00Z","task":"first"}"#;
+    check_frontier(
+        &mut oracle,
+        ".local/state/agiw/lanes/gemini-neon.jsonl",
+        data,
+    );
+    let rows: Vec<_> = data
+        .lines()
+        .map(|line| json::loads_with_message(line).unwrap())
+        .collect();
+    let recent = lanes::ledger_recent(&rows);
+    let Array(entries) = &recent else {
+        panic!("recent rows")
+    };
+    let tasks: Vec<_> = entries
+        .iter()
+        .map(|row| row.get("task").unwrap().as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tasks,
+        ["newest", "iso", "tie", "older", "first", "null", "missing", "junk"]
+    );
+    let case = Value::object(vec![("ledger_recent", Array(rows))]);
+    let actual = Array(vec![Array(vec![s("ok"), recent]), s(""), s("")]);
+    assert_eq!(actual, oracle.ask(&case));
+}

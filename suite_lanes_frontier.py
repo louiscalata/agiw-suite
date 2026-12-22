@@ -367,6 +367,11 @@ def _shared_ledger_state(rows: list[dict], now: dt.datetime):
     return ("up" if latest.get("outcome") == "ok" else "idle"), latest, None, None
 
 
+def _recent_ledger_key(row: dict) -> tuple[bool, dt.datetime | None]:
+    at = _iso(row.get("at"))
+    return at is not None, at
+
+
 def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, list]:
     errors, routes = [], []
     lanes = []
@@ -482,7 +487,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
                             "outcome": _safe(r.get("outcome") or r.get("status") or "unknown"),
                             "duration_s": None,
                         }
-                        for r in sorted(rows, key=lambda r: r.get("at", ""), reverse=True)[:10]
+                        for r in sorted(rows, key=_recent_ledger_key, reverse=True)[:10]
                     ],
                 )
             )

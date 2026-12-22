@@ -30,6 +30,11 @@ def run(case):
         thread.start()
         thread.join()
         return result
+    if isinstance(case, dict) and "ledger_recent" in case:
+        from unittest.mock import patch
+        with patch.object(lanes, "_ledger_rows", return_value=case["ledger_recent"]):
+            frontier, _, _ = lanes.collect_frontier_lanes(now, {"home": sys.argv[2]})
+        return next(lane["recent"] for lane in frontier if lane["id"] == "gemini-neon")
     if isinstance(case, dict) and "frontier" in case:
         return lanes.collect_frontier_lanes(now, case["frontier"])
     if isinstance(case, dict) and "project_names" in case:
