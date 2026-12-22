@@ -362,6 +362,22 @@ impl<'a> Archive<'a> {
                 name.append(&fsdecode(OsStr::from_bytes(path)));
                 name
             };
+            let sparse = local.sparse.or(self.global.sparse);
+            if let Some(Sparse::Map(map)) = sparse {
+                for field in map.split(|&b| b == b',') {
+                    if std::str::from_utf8(field)
+                        .ok()
+                        .and_then(int_from_str)
+                        .is_none()
+                    {
+                        let value = fsdecode(OsStr::from_bytes(field));
+                        return Err(Error::value(format!(
+                            "invalid literal for int() with base 10: {}",
+                            repr(&value)
+                        )));
+                    }
+                }
+            }
             return Ok(Some(Member {
                 name,
                 kind: h.kind,
@@ -373,7 +389,7 @@ impl<'a> Archive<'a> {
                     .or(self.global.size)
                     .unwrap_or(h.size),
                 stored: local.size.unwrap_or(h.size),
-                sparse: local.sparse.or(self.global.sparse),
+                sparse,
             }));
         }
     }

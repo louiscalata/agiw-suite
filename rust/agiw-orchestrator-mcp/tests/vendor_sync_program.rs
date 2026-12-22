@@ -303,6 +303,7 @@ fn archive_order_contents_and_modes() {
         "sparse-gnu",
         "sparse-00",
         "sparse-01",
+        "bad-map",
         "sparse-10",
         "bad-checksum",
         "late-checksum",

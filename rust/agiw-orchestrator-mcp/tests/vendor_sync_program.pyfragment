@@ -47,6 +47,8 @@ def release(version, case, mutation):
             if name.startswith("bin/") and case == "pax-size":
                 info.pax_headers = {"size": str(len(data)), "path": info.name}
                 info.name = "unused"
+            if name.startswith("bin/") and case == "bad-map":
+                info.pax_headers = {"GNU.sparse.map": "0,8,bad", "GNU.sparse.realsize": "8"}
             if name.startswith("bin/") and case.startswith("sparse-"):
                 if case == "sparse-00":
                     info.pax_headers = {"GNU.sparse.size": "12", "GNU.sparse.offset": "2",
