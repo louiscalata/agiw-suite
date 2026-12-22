@@ -4,7 +4,7 @@ mod python_version;
 #[path = "live_feed/sources.rs"]
 mod sources;
 
-use agiw_orchestrator_mcp::eci_fast_check::values::s;
+use agiw_orchestrator_mcp::eci_fast_check::values::{array, s};
 use agiw_orchestrator_mcp::inference_collect::Outcome;
 use agiw_orchestrator_mcp::json::{
     self,
@@ -240,20 +240,9 @@ fn check(
     (request, Array(vec![result, s(""), s("")]))
 }
 
-#[test]
 // live_feed.py: def overlay(self, snapshot, groups, now=None)
-fn live_feed_parity() {
-    python_version::require_python();
-    let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x51A6_3321, |s| s.parse().unwrap());
-    let count = std::env::var("AGIW_FUZZ_CASES").map_or(128_usize, |s| s.parse().unwrap());
-    let mut rng = XorShift64Star::new(seed);
-    let temp = Temp(mkdtemp("live-feed-").expect("mkdtemp"));
-    let home = &temp.0;
-    let router = home.join(".local/state/codemode-router");
-    fs::create_dir_all(router.join("active")).unwrap();
-    symlink("missing", router.join("policy.json")).unwrap();
-    let mut feed = LiveFeed::from_home(home);
-    let mut pipe = oracle_io::Oracle::new(
+fn oracle(home: &Path) -> oracle_io::Oracle {
+    oracle_io::Oracle::new(
         Command::new(oracle_io::python())
             .args(["-I", "-B", "-c", include_str!("live_feed.pyfragment")])
             .arg(
@@ -267,7 +256,67 @@ fn live_feed_parity() {
             .env("HOME", home)
             .env("TMPDIR", home)
             .current_dir(home),
-    );
+    )
+}
+
+#[test]
+// live_feed.py: def overlay(self, snapshot, groups, now=None)
+fn router_overlay_refreshes_inventory_and_preserves_activity() {
+    python_version::require_python();
+    let temp = Temp(mkdtemp("live-feed-router-").expect("mkdtemp"));
+    let mut pipe = oracle(&temp.0);
+    let base = Value::object(vec![
+        ("sampledAt", Float(1000.0)),
+        (
+            "sources",
+            Array(vec![Value::object(vec![
+                ("id", s("pipeline-router")),
+                ("state", s("stale")),
+                ("ageSeconds", Value::integer(40)),
+            ])]),
+        ),
+    ]);
+    let now = Float(1000.4);
+    let request = Value::object(vec![
+        ("base", base.clone()),
+        ("now", now.clone()),
+        ("wall", Float(1003.9)),
+    ]);
+    let line = pipe.ask(&json::dumps(&request, json::DUMPS_COMPACT));
+    pipe.finish();
+    let json::Parsed::Value(expected) = json::loads(&line, json::LOADS) else {
+        panic!("invalid overlay oracle reply: {line}");
+    };
+    // Inject the raw collector response, then compare both the published snapshot
+    // and the arguments Rust actually passed to the collector against Python.
+    let collected = &array(&array(&expected)[0])[0];
+    let mut readers = sources::Fixture {
+        cached: Null,
+        activity: collected.clone(),
+        trace: vec![],
+    };
+    let overlay = LiveFeed::from_home(&temp.0)
+        .overlay(&base, &["router".into()], Some(&now), &mut readers)
+        .unwrap();
+    let result = Array(vec![readers.activity, overlay, Array(readers.trace)]);
+    let actual = Array(vec![result, s(""), s("")]);
+    assert_eq!(json::dumps(&actual, json::DUMPS_COMPACT) + "\n", line);
+}
+
+#[test]
+// live_feed.py: def overlay(self, snapshot, groups, now=None)
+fn live_feed_parity() {
+    python_version::require_python();
+    let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x51A6_3321, |s| s.parse().unwrap());
+    let count = std::env::var("AGIW_FUZZ_CASES").map_or(128_usize, |s| s.parse().unwrap());
+    let mut rng = XorShift64Star::new(seed);
+    let temp = Temp(mkdtemp("live-feed-").expect("mkdtemp"));
+    let home = &temp.0;
+    let router = home.join(".local/state/codemode-router");
+    fs::create_dir_all(router.join("active")).unwrap();
+    symlink("missing", router.join("policy.json")).unwrap();
+    let mut feed = LiveFeed::from_home(home);
+    let mut pipe = oracle(home);
     for case in 0..16 + count {
         let (request, expected) = check(&mut feed, home, &mut rng, case);
         let line = pipe.ask(&json::dumps(&request, json::DUMPS_COMPACT));

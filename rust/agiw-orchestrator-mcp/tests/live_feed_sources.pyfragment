@@ -34,6 +34,26 @@ for line in sys.stdin:
         with (patch.object(telemetry, "_ACTIVE_PATH", path / ".local/state/codemode-router/active.json"),
               patch.object(telemetry, "_ROUTER_SCRIPT", path / ".codex/skills/local-llm-orchestrator/scripts/pipeline_router.py")):
             result = telemetry.observe_router(now)
+    elif "routerOverlay" in case:
+        from unittest.mock import patch
+
+        with (
+            patch.object(telemetry, "_pipeline", return_value=(case["pipeline"], case["source"])),
+            patch.object(telemetry, "_online_code_mode", return_value={}),
+        ):
+            result = feed.overlay(case["routerOverlay"], ["router"], now)
+    elif "inventoryData" in case:
+        from unittest.mock import Mock
+
+        from server import router_run_inventory
+
+        telemetry.observe_router(now)
+        clock = telemetry.time.time = Mock(return_value=case["wall"])
+        inventory = router_run_inventory(case["inventoryData"])
+        overlay = activity.collect_activity(now, current_evidence=inventory)
+        overlay_reads = clock.call_count
+        full = activity.collect_activity(current_evidence=inventory)
+        result = [inventory, overlay, overlay_reads, full, clock.call_count]
     elif "delay" in case:
         case.update(wall=now,clock=0)
         telemetry.observe_router(now)

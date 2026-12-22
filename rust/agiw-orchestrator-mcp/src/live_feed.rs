@@ -1,10 +1,12 @@
-use crate::eci_fast_check::values::{get, int, number};
+use crate::eci_fast_check::values::{get, int, number, without};
 use crate::fleet_state::equal;
 use crate::inference_collect::{iso, Outcome, ProbeError};
 use crate::inference_stats::{record, records, required, type_name};
 use crate::json::PyStr;
 use crate::json::Value::{self, Array, Bool, Float, Integer, Null, Object};
+use crate::live_feed_sources::OverlayActivity;
 use crate::py_int::PyInt;
+use crate::server::router_run_inventory;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -187,7 +189,7 @@ pub fn replace_sources(sources: &Value, fresh: &[Value]) -> Outcome<Value> {
     Ok(Array(rows))
 }
 
-pub trait Sources {
+pub trait Sources: OverlayActivity {
     // live_feed.py: def overlay(self, snapshot, groups, now=None)
     fn pair_snapshot(&mut self, now: &Value, refresh: bool) -> Outcome<Option<Value>>;
     // live_feed.py: def overlay(self, snapshot, groups, now=None)
@@ -210,7 +212,7 @@ pub trait Sources {
         source: &mut Value,
         mode: &mut Value,
     ) -> Outcome<()>;
-    // live_feed.py: def overlay(self, snapshot, groups, now=None)
+    // server.py: def sample(store, stop, feed=None, ...)
     fn collect_activity(&mut self, evidence: Option<&Value>) -> Outcome<Value>;
 }
 
@@ -379,21 +381,15 @@ impl<'a> LiveFeed<'a> {
             readers.mark_live_route(&mut pipeline, &mut row, &mut mode)?;
             data.set("pipeline", pipeline);
             data.set("onlineCodeMode", mode);
-            let activity = readers.collect_activity(None)?;
-            data.set(
-                "activity",
-                Value::object(vec![
-                    ("runs", required(&activity, "runs")?.clone()),
-                    ("historyBound", get(&activity, "historyBound").clone()),
-                    (
-                        "complete",
-                        activity.get("complete").cloned().unwrap_or(Bool(false)),
-                    ),
-                ]),
-            );
-            let mut fresh = vec![row];
-            fresh.extend_from_slice(records(required(&activity, "sources")?)?);
-            sources = replace_sources(&sources, &fresh)?;
+            // Inventory checks the marked pipeline against its refreshed router source.
+            data.set("sources", replace_sources(&sources, &[row])?);
+            let inventory = router_run_inventory(&data, &readers.last_router_observation())?;
+            let activity = readers.collect_overlay_activity(&now, &inventory)?;
+            data.set("activity", without(&activity, "sources"));
+            sources = replace_sources(
+                get(&data, "sources"),
+                records(required(&activity, "sources")?)?,
+            )?;
         }
         data.set("sources", sources);
         let mut groups = groups.to_vec();
