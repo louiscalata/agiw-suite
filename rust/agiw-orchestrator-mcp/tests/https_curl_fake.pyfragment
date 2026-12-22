@@ -17,5 +17,17 @@ if exit_code == b"killed":
 if exit_code == b"hang":
     time.sleep(8)
     sys.exit(1)
+if exit_code == b"oversize":
+    if "--max-filesize" in sys.argv:
+        body = body[-3:]
+        exit_code = b"63"
+    else:
+        exit_code = b"0"
+if "--include" in sys.argv and body[-3:].isdigit():
+    status, data = body[-3:], body[:-3]
+    body = b"HTTP/2 " + status + b"\r\nContent-Length: %d\r\n\r\n" % len(data) + data
+    if exit_code == b"continue":
+        body = b"HTTP/1.1 100 Continue\r\n\r\n" + body
+        exit_code = b"0"
 sys.stdout.buffer.write(body)
 sys.exit(int(exit_code))

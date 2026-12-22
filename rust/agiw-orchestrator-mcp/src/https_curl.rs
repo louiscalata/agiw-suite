@@ -5,10 +5,10 @@ use crate::json::Value;
 use crate::nisi_release_pin::{self as pin, Response};
 use crate::tool_services::JevOpener;
 use crate::{fleet_jev, tool_programs, url_split};
-use std::io::ErrorKind;
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::PathBuf;
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 const LOCATION_LIMIT: usize = 65_536;
 const POOL_LIMIT: usize = 8 * 1024 * 1024;
@@ -51,29 +51,131 @@ fn quote(value: &str) -> Result<String, Failure> {
     Ok(value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+// CPython 3.13, Lib/urllib/request.py: def http_error_302(self, req, fp, code, msg, headers)
+fn header_url(bytes: &[u8]) -> String {
+    let mut text = String::new();
+    for &byte in bytes {
+        if byte.is_ascii_graphic() {
+            text.push(char::from(byte));
+        } else if !matches!(byte, b'\r' | b'\n' | b'\t') {
+            text.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    text
+}
+
+// CPython 3.13, Lib/urllib/parse.py: def urljoin(base, url, allow_fragments=True)
+fn join_uri(base: &str, uri: &str) -> Result<String, Failure> {
+    let base = url_split::urlsplit(base).map_err(|_| Failure::Network)?;
+    if uri.starts_with("//") {
+        return Ok(format!("{}:{uri}", base.scheme));
+    }
+    let origin = format!("{}://{}", base.scheme, base.netloc);
+    let end = uri.find(['?', '#']).unwrap_or(uri.len());
+    let (path, suffix) = uri.split_at(end);
+    if path.is_empty() {
+        let query = if uri.starts_with('#') && !base.query.is_empty() {
+            format!("?{}", base.query)
+        } else {
+            String::new()
+        };
+        return Ok(format!("{origin}{}{query}{suffix}", base.path));
+    }
+    let mut parts = Vec::new();
+    if !path.starts_with('/') {
+        if let Some((directory, _)) = base.path.rsplit_once('/') {
+            parts.extend(directory.split('/').filter(|s| !s.is_empty()));
+        }
+    }
+    for part in path.split('/') {
+        match part {
+            ".." => {
+                parts.pop();
+            }
+            "." | "" => {}
+            _ => parts.push(part),
+        }
+    }
+    let slash = if !parts.is_empty() && matches!(path.rsplit('/').next(), Some("" | "." | "..")) {
+        "/"
+    } else {
+        ""
+    };
+    Ok(format!("{origin}/{}{slash}{suffix}", parts.join("/")))
+}
+
 // nisi_release_pin.py: def redirect_request(self, req, fp, code, msg, headers, newurl)
-fn location(bytes: &mut Vec<u8>) -> Result<String, Failure> {
-    let mut fields = bytes.rsplitn(4, |&b| b == b'\n');
+fn location(bytes: &mut Vec<u8>, base: &str) -> Result<String, Failure> {
+    let mut fields = bytes.rsplitn(5, |&b| b == b'\n');
     if fields.next() != Some(&[][..]) {
         return Err(Failure::Network);
     }
     let resolved = fields.next().ok_or(Failure::Network)?;
+    let uri = fields.next().ok_or(Failure::Network)?;
     let raw = fields.next().ok_or(Failure::Network)?;
     let size = fields.next().ok_or(Failure::Network)?.len();
-    if raw.len() > LOCATION_LIMIT || resolved.len() > LOCATION_LIMIT {
+    if [raw, uri, resolved]
+        .iter()
+        .any(|s| s.len() > LOCATION_LIMIT)
+    {
         return Err(Failure::Network);
     }
-    let raw = std::str::from_utf8(raw).map_err(|_| Failure::Network)?;
-    let target = match url_split::urlsplit(raw) {
-        Ok(parts) if parts.scheme.is_empty() => {
-            std::str::from_utf8(resolved).map_err(|_| Failure::Network)?
+    let target = header_url(if raw.is_empty() { uri } else { raw });
+    let url = match url_split::urlsplit(&target) {
+        Ok(parts) if parts.scheme.is_empty() && !target.is_empty() => {
+            if raw.is_empty() || resolved.is_empty() {
+                join_uri(base, &target)?
+            } else {
+                header_url(resolved)
+            }
         }
-        Ok(parts) if !matches!(parts.scheme.as_str(), "http" | "https" | "ftp") => "",
-        _ => raw,
+        Ok(parts) if !matches!(parts.scheme.as_str(), "http" | "https" | "ftp") => String::new(),
+        _ => target,
     };
-    let url = target.replace(' ', "%20");
     bytes.truncate(size);
     Ok(url)
+}
+
+// free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+fn pool_prefix(stream: impl Read) -> Option<(Reply, bool)> {
+    let mut reader = BufReader::new(stream);
+    let mut headers = reader.by_ref().take(LOCATION_LIMIT as u64);
+    let mut line = Vec::new();
+    let status = loop {
+        line.clear();
+        headers.read_until(b'\n', &mut line).ok()?;
+        let code = line
+            .strip_prefix(b"HTTP/")?
+            .split(|b| b.is_ascii_whitespace())
+            .nth(1)?;
+        let code = std::str::from_utf8(code).ok()?.parse::<u16>().ok()?;
+        if !(100..=999).contains(&code) {
+            return None;
+        }
+        loop {
+            line.clear();
+            if headers.read_until(b'\n', &mut line).ok()? == 0 {
+                return None;
+            }
+            if matches!(line.as_slice(), b"\r\n" | b"\n") {
+                break;
+            }
+        }
+        if code != 100 {
+            break code;
+        }
+    };
+    let ok = (200..=299).contains(&status);
+    let limit = if ok { POOL_LIMIT } else { 65_536 };
+    let mut body = Vec::new();
+    reader.take(limit as u64).read_to_end(&mut body).ok()?;
+    let full = body.len() == limit;
+    let reply = if ok {
+        Reply::Success(body)
+    } else {
+        Reply::Http(status, body)
+    };
+    Some((reply, full))
 }
 
 impl Request<'_> {
@@ -122,7 +224,7 @@ impl Request<'_> {
         let status = status.ok_or(Failure::Network)?;
         bytes.truncate(end);
         let location = if self.body.is_none() {
-            location(&mut bytes)?
+            location(&mut bytes, self.url)?
         } else {
             String::new()
         };
@@ -142,6 +244,80 @@ impl Request<'_> {
 }
 
 impl Curl {
+    // free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+    fn command(&self, seconds: &str) -> Command {
+        let mut command = Command::new(&self.path);
+        command.env_clear().args([
+            "-q",
+            "--silent",
+            "--globoff",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--noproxy",
+            "*",
+            "--connect-timeout",
+            seconds,
+            "--max-time",
+            seconds,
+        ]);
+        command
+    }
+
+    // free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+    fn pool_request(&self, request: Request<'_>) -> Result<Reply, Failure> {
+        if !self.path.is_absolute() {
+            return Err(Failure::Network);
+        }
+        let timeout = Duration::try_from_secs_f64(request.seconds).map_err(|_| Failure::Network)?;
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or(Failure::Network)?;
+        let config = request.config()?;
+        let mut child = crate::process::ChildGuard(
+            self.command(&request.seconds.to_string())
+                .args([
+                    "--include",
+                    "--no-buffer",
+                    "--request",
+                    "POST",
+                    "--config",
+                    "-",
+                    request.url,
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|_| Failure::Network)?,
+        );
+        let mut input = child.0.stdin.take().ok_or(Failure::Network)?;
+        let output = child.0.stdout.take().ok_or(Failure::Network)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .spawn(move || {
+                let written = input.write_all(config.as_bytes());
+                drop(input);
+                let _ = tx.send(written.ok().and_then(|()| pool_prefix(output)));
+            })
+            .map_err(|_| Failure::Network)?;
+        let remaining = || deadline.saturating_duration_since(Instant::now());
+        let reply = rx.recv_timeout(remaining()).map_err(|_| Failure::Timeout)?;
+        if let Some((reply, true)) = reply {
+            return Ok(reply);
+        }
+        match crate::once_common::wait(&mut child.0, remaining())
+            .map_err(|_| Failure::Network)?
+            .ok_or(Failure::Timeout)?
+            .code()
+        {
+            Some(0) => reply.map(|(reply, _)| reply).ok_or(Failure::Network),
+            Some(28) => Err(Failure::Timeout),
+            _ => Err(Failure::Network),
+        }
+    }
+
     // free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
@@ -169,8 +345,8 @@ impl Curl {
         } else {
             (
                 "GET",
-                "\n%header{location}\n%{redirect_url}\n%{http_code}",
-                2 * LOCATION_LIMIT + 6,
+                "\n%header{location}\n%header{uri}\n%{redirect_url}\n%{http_code}",
+                3 * LOCATION_LIMIT + 7,
             )
         };
         let limit = request
@@ -178,21 +354,8 @@ impl Curl {
             .checked_add(overhead)
             .ok_or(Failure::Network)?;
         let seconds = request.seconds.to_string();
-        let mut command = Command::new(&self.path);
-        command.env_clear().args([
-            "-q",
-            "--silent",
-            "--globoff",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--noproxy",
-            "*",
-            "--connect-timeout",
-            &seconds,
-            "--max-time",
-            &seconds,
+        let mut command = self.command(&seconds);
+        command.args([
             "--max-filesize",
             &request.limit.to_string(),
             "--request",
@@ -237,18 +400,14 @@ impl Curl {
         else {
             return Reply::Network;
         };
-        match self.send(Request {
+        match self.pool_request(Request {
             url: pool::ENDPOINT,
             headers: &headers,
             body: Some(request.body),
             seconds: request.timeout,
             limit: POOL_LIMIT,
         }) {
-            Ok(response) => match (response.status, response.body) {
-                (200..=299, Some(body)) => Reply::Success(body),
-                (code @ 300..=599, body) => Reply::Http(code, body.unwrap_or_default()),
-                _ => Reply::Network,
-            },
+            Ok(reply) => reply,
             Err(Failure::Timeout | Failure::ReadTimeout) => Reply::Timeout,
             Err(_) => Reply::Network,
         }

@@ -17,7 +17,9 @@ class Answers(http.BaseHandler):
             resolved = urllib.parse.urljoin(request.full_url, location) if location else ""
         except ValueError:
             resolved = ""
-        trailer = f"\n{location}\n{resolved}\n{status:03}".encode()
+        field = "uri" if mode == "uri" else "location"
+        raw = f"\n\n{location}\n" if field == "uri" else f"\n{location}\n\n{resolved}"
+        trailer = f"{raw}\n{status:03}".encode("latin-1")
         data = body + trailer
         code = 0
         if mode in ("timeout", "read_timeout"):
@@ -36,7 +38,7 @@ class Answers(http.BaseHandler):
         response = io.BytesIO(body)
         response.code = response.status = status
         response.msg = ""
-        response.info = lambda: {"location": location} if location else {}
+        response.info = lambda: {field: location} if location else {}
         return response
 
 
@@ -60,7 +62,7 @@ def verify():
             "-q", "--silent", "--globoff", "--proto", "=https", "--proto-redir", "=https",
             "--noproxy", "*", "--connect-timeout", "30", "--max-time", "30",
             "--max-filesize", str(limit + 1), "--request", "GET", "--write-out",
-            "\n%header{location}\n%{redirect_url}\n%{http_code}", "--config", "-",
+            "\n%header{location}\n%header{uri}\n%{redirect_url}\n%{http_code}", "--config", "-",
         ]
         assert config.startswith("url = ") and json.loads(config[6:]) == request.full_url
     return True

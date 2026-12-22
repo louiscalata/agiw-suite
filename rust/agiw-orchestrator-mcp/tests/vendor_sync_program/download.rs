@@ -175,3 +175,21 @@ fn seeded_response_prefixes() {
         oracle.download(limit as u64, &[(status, &body, "", "")]);
     }
 }
+
+#[test]
+// vendor-sync.py: def redirect_request(self, req, fp, code, msg, headers, newurl)
+fn redirect_header_bytes_and_uri_fallback() {
+    let mut oracle = Oracle::with_curl();
+    for (location, mode) in [
+        ("https://github.com/café", ""),
+        ("https://github.com/demo", "uri"),
+        ("../café", "uri"),
+        ("//example.invalid/path", "uri"),
+    ] {
+        let mut replies = vec![(302, "", location, mode)];
+        if !location.contains("invalid") {
+            replies.push(OK);
+        }
+        oracle.download(16, &replies);
+    }
+}

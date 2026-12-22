@@ -36,10 +36,14 @@ class Answers(http.BaseHandler):
             extra = {"limit": 0, "large": 1, "cap": 262144, "overflow": 1}[mode]
             raw = raw.ljust(limit + extra, b" ")
         target = urllib.parse.urljoin(request.full_url, location) if location else ""
-        trailer = (f"\n{location}\n{target}\n" if request.data is None else "") + f"{status:03}"
+        trailer = (f"\n{location}\n\n{target}\n" if request.data is None else "") + f"{status:03}"
         data = raw + trailer.encode()
         exit_code = "0"
-        if mode == "large":
+        if program == "pool" and mode == "large":
+            exit_code = "oversize"
+        elif program == "pool" and mode == "continue":
+            exit_code = "continue"
+        elif mode == "large":
             data = trailer.encode()
             exit_code = "63"
         elif mode in ("timeout", "read_timeout"):
@@ -96,7 +100,9 @@ def check():
         flags = ["-q", "--silent", "--globoff", "--proto", "=https", "--proto-redir", "=https",
                  "--noproxy", "*", "--connect-timeout", str(request.timeout), "--max-time", str(request.timeout),
                  "--max-filesize", str(limits[program]), "--request", request.get_method(), "--write-out",
-                 "%{http_code}" if request.data is not None else "\n%header{location}\n%{redirect_url}\n%{http_code}", "--config", "-"]
+                 "%{http_code}" if request.data is not None else "\n%header{location}\n%header{uri}\n%{redirect_url}\n%{http_code}", "--config", "-"]
+        if program == "pool":
+            flags[flags.index("--max-filesize"):] = ["--include", "--no-buffer", "--request", "POST", "--config", "-"]
         if request.data is not None:
             flags.append(request.full_url)
         assert args == flags

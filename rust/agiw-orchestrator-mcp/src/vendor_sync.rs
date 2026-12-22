@@ -276,6 +276,15 @@ pub(crate) struct Directory {
 }
 
 impl Directory {
+    // vendor-sync.py: def package_state(directory, files)
+    fn identity(&self) -> Result<(u64, u64), Error> {
+        let info = self
+            .handle
+            .metadata()
+            .map_err(|e| Error::io(e, &self.path))?;
+        Ok((info.dev(), info.ino()))
+    }
+
     // vendor-sync.py: def vendor_state(path)
     fn root(path: &Path, refusal: &str) -> Result<(Self, bool, bool), Error> {
         let path = pure_path(path);
@@ -372,7 +381,7 @@ impl Directory {
 }
 
 struct Frame<'a> {
-    directory: Option<Directory>,
+    identity: Option<(u64, u64)>,
     prefix: String,
     pending: std::vec::IntoIter<(&'a str, Vec<&'a str>)>,
 }
@@ -413,18 +422,33 @@ fn children<'a>(
 fn package_state(directory: &Directory, files: &[(PyStr, Value)]) -> Result<PackageState, Error> {
     let names = files.iter().filter_map(|(name, _)| name.as_str());
     let mut state = PackageState::new();
+    let mut current: Option<Directory> = None;
     let mut stack = vec![Frame {
-        directory: None,
+        identity: None,
         prefix: String::new(),
         pending: children(directory, names)?.into_iter(),
     }];
     while let Some(frame) = stack.last_mut() {
         let Some((name, tails)) = frame.pending.next() else {
             stack.pop();
+            current = None;
             continue;
         };
         let key = format!("{}{name}", frame.prefix);
-        let parent = frame.directory.as_ref().unwrap_or(directory);
+        if let (None, Some(identity)) = (&current, frame.identity) {
+            for part in frame.prefix.split_terminator('/') {
+                current = Some(current.as_ref().unwrap_or(directory).child(part)?);
+            }
+            let reopened = current
+                .as_ref()
+                .ok_or_else(|| Error::value("Missing package directory"))?;
+            if reopened.identity()? != identity {
+                return Err(Error::value(
+                    "Package directory changed during verification",
+                ));
+            }
+        }
+        let parent = current.as_ref().unwrap_or(directory);
         if tails.is_empty() {
             let (mode, bytes) = parent.regular_bytes(name, None)?;
             state.insert(key, (mode, Some(digest(&bytes))));
@@ -434,10 +458,11 @@ fn package_state(directory: &Directory, files: &[(PyStr, Value)]) -> Result<Pack
             let prefix = format!("{key}/");
             state.insert(key, (child.mode, None));
             stack.push(Frame {
-                directory: Some(child),
+                identity: Some(child.identity()?),
                 prefix,
                 pending,
             });
+            current = Some(child);
         }
     }
     Ok(state)

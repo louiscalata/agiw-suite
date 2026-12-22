@@ -645,3 +645,21 @@ fn manifest_depth_error_precedence() {
         }
     }
 }
+
+#[test]
+// vendor-sync.py: def package_state(directory, files)
+fn deep_package_with_descriptor_limit() {
+    let mut oracle = Oracle::new();
+    let (root, manifest) = oracle.fixture("deep", METADATA.as_bytes());
+    let mut text = String::from_utf8(encoded(&manifest)).unwrap();
+    let package = root.join("package");
+    let prefix = "a/".repeat(40);
+    fs::create_dir_all(package.join(&prefix)).unwrap();
+    fs::rename(package.join("lib"), package.join(&prefix).join("lib")).unwrap();
+    text = text.replace("lib/sub/data.bin", &format!("{prefix}lib/sub/data.bin"));
+    fs::write(root.join("manifest.json"), text).unwrap();
+    assert_eq!(
+        oracle.ask("limited", env!("CARGO_BIN_EXE_vendor-sync")),
+        V::Array(vec![V::string("ok"), V::Bool(true)])
+    );
+}
