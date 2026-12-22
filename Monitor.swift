@@ -532,7 +532,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var stdoutPipe: Pipe?
     private var stderrPipe: Pipe?
     private var startupBytes = Data()
-    private var errorBytes = Data()
     private var startupTimer: Timer?
     private var pollingTimer: Timer?
     private var restartTimer: Timer?
@@ -728,7 +727,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         pollFailures = 0
         observerHealthy = false
         startupBytes.removeAll()
-        errorBytes.removeAll()
         popoverDashboard?.showMessage("Connecting to the dashboard", detail: "Starting the local observer…", isError: false)
         windowDashboard?.showMessage("Connecting to the dashboard", detail: "Starting the local observer…", isError: false)
         guard let resources = Bundle.main.resourceURL else {
@@ -790,16 +788,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 DispatchQueue.main.async { self?.consumeStartup(data) }
             }
         }
-        errors.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        // Drain stderr. Leaving the pipe unread fills it and can stall the observer.
+        errors.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             if data.isEmpty {
                 handle.readabilityHandler = nil
-            } else {
-                DispatchQueue.main.async {
-                    guard let self = self else { return }
-                    self.errorBytes.append(data)
-                    if self.errorBytes.count > 2048 { self.errorBytes = self.errorBytes.suffix(2048) }
-                }
             }
         }
         process.terminationHandler = { [weak self] stopped in

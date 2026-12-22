@@ -133,7 +133,11 @@ public final class Board {
         return true;
     }
 
+    // Both lanes are read before a word is chosen. A healthy fast lane must not hide a deep mismatch.
     private static String lane(Map<?, ?> root) {
+        boolean mismatch = false;
+        boolean upWithoutServed = false;
+        boolean named = false;
         Object worker = root.get("windowsWorker");
         if (worker instanceof Map<?, ?> map) {
             Object lanes = map.get("lanes");
@@ -143,14 +147,17 @@ public final class Board {
                     if (!(lane instanceof Map<?, ?> one)) continue;
                     String expected = text(one.get("model"));
                     String served = text(one.get("servedModel"));
-                    if (expected != null && served != null && !expected.equals(served)) return "MISMATCH";
-                    if (Boolean.TRUE.equals(one.get("up")) && served == null) return "NOT READY";
-                    if (expected != null || served != null) return "INVENTORY";
+                    if (expected != null || served != null) named = true;
+                    if (expected != null && served != null && !expected.equals(served)) mismatch = true;
+                    if (Boolean.TRUE.equals(one.get("up")) && served == null) upWithoutServed = true;
                 }
             }
         }
         Object models = root.get("models");
-        if (models instanceof List<?> list && !list.isEmpty()) return "INVENTORY";
+        if (models instanceof List<?> list && !list.isEmpty()) named = true;
+        if (mismatch) return "MISMATCH";
+        if (upWithoutServed) return "NOT READY";
+        if (named) return "INVENTORY";
         return "NOT MEASURED";
     }
 

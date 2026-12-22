@@ -6,7 +6,6 @@ import datetime as dt
 import inspect
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
@@ -139,14 +138,12 @@ def mac_from_presence(
 ) -> dict[str, Any]:
     """snapshot.macPeer from the Mac's own presence only. This PC does not probe the Mac over the LAN.
 
-    The share link stands in for the configured Mac only: its hosts.json name must match the report's host (ignoring
-    case and any domain). Without a configured name, no report can be attributed. The shape keeps the dashboard's
-    macPeerView contract: "linked" with its share age, else "unknown" with a reason, never a guessed state."""
+    A name-matched macOS report is the configured Mac. mac-status.json is too: its host label is the fixed
+    word mac, not the hosts.json name. Without a configured name, no report is attributed. The shape keeps
+    the dashboard's macPeerView contract: "linked" with its share age, else "unknown" with a reason."""
     want = probes.short_host(name)
-    matching = (
-        [p for p in peers if p.get("platform") == "macos" and probes.short_host(p.get("host")) == want] if want else []
-    )
-    mac_link = next((p for p in matching if p.get("fresh") is True), None)
+    chosen = probes.chosen_mac_report(peers, want)
+    mac_link = chosen if chosen is not None and chosen.get("fresh") is True else None
     if mac_link:
         models = mac_link["models"]
         return {
@@ -188,10 +185,10 @@ def mac_from_presence(
             "unconfigured",
             "No Mac configured in llm-lab/mac-reach/hosts.json; Mac reports are not attributed",
         )
-    elif matching:
+    elif chosen is not None:
         reason, detail = (
             "stale",
-            (f"The configured Mac's last report is {matching[0]['ageSeconds']:.0f} s old; Mac state unknown"),
+            (f"The configured Mac's last report is {chosen['ageSeconds']:.0f} s old; Mac state unknown"),
         )
     elif peers_source and peers_source.get("reason") not in (None, "available", "no-report"):
         reason = peers_source.get("refusalHosts", {}).get(want) or peers_source["reason"]
@@ -283,7 +280,6 @@ class Collector:
         self.peer_link_reader = peer_link_reader is True
         # Optional evidence supplied by the embedding owner; never an active probe.
         self.mac_lan_observation: dict[str, Any] | None = None
-        self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="agiw-probe")
         self._gpu_cache: tuple[float, list, dict] | None = None
         self._adapters: list | None = None
         self._lock = threading.Lock()
@@ -446,7 +442,6 @@ class Collector:
         if self.gpu_counters is not None:
             self.gpu_counters.close()
             self.gpu_counters = None
-        self._pool.shutdown(wait=False, cancel_futures=True)
 
     def _adapter_load(self) -> list[dict[str, Any]]:
         """Every adapter's load and memory from Windows' GPU counters (PDH + DXGI); [] when unavailable."""

@@ -10,7 +10,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 probes = import_module("agiw_win.probes")
-Collector = import_module("agiw_win.collect").Collector
+collect = import_module("agiw_win.collect")
+Collector = collect.Collector
 sys.path.append(str(Path(__file__).resolve().parents[2]))  # the shared root modules, as the installed layout has them
 machine_state = import_module("machine_state")
 remote_machines = import_module("remote_machines")
@@ -168,6 +169,42 @@ class MachineRows(unittest.TestCase):
         unconfigured = rows([record("target-mac", "macos")], mac_name=None)[1]
         self.assertEqual((unconfigured["state"], unconfigured["reason"]), ("unknown", "unconfigured"))
         self.assertEqual(unconfigured["reasonCode"], "not_configured")  # not "never observed": nothing is set up
+
+    def test_mac_status_json_is_the_configured_mac(self):
+        fresh = record("mac", "macos", source="mac-status.json")
+        linked = collect.mac_from_presence([fresh], "studio.local")
+        self.assertEqual(linked["state"], "linked")
+        self.assertEqual(linked["linkSource"], "mac-status.json")
+        self.assertEqual(linked["configuredName"], "studio.local")
+        row = rows([fresh], mac_name="studio.local")[1]
+        self.assertEqual(row["source"], "mac-status.json")
+        self.assertNotEqual(row["reason"], "no-report")
+        self.assertEqual(
+            (row["id"], row["host"]), tuple(rows([], mac_name="studio.local")[1][k] for k in ("id", "host"))
+        )
+        stale = record("mac", "macos", age=90, source="mac-status.json")
+        self.assertEqual(collect.mac_from_presence([stale], "studio.local")["reason"], "stale")
+        self.assertEqual(rows([stale], mac_name="studio.local")[1]["reason"], "stale")
+        other = record("other-mac", "macos")
+        self.assertEqual(collect.mac_from_presence([other], "studio.local")["reason"], "no-report")
+        self.assertEqual(collect.mac_from_presence([fresh], None)["reason"], "unconfigured")
+        # A fresh legacy file still wins over a stale name match. A fresh name match stays first.
+        stale_named = record("studio", "macos", age=90)
+        self.assertEqual(
+            collect.mac_from_presence([stale_named, fresh], "studio.local")["linkSource"], "mac-status.json"
+        )
+        self.assertEqual(rows([stale_named, fresh], mac_name="studio.local")[1]["source"], "mac-status.json")
+        named = record("studio", "macos", age=4)
+        self.assertEqual(collect.mac_from_presence([fresh, named], "studio.local")["linkSource"], "agiw-peers")
+        self.assertEqual(rows([fresh, named], mac_name="studio.local")[1]["source"], "agiw-peers")
+        # Both stale: the newer legacy file is the last report for presence and the machine row.
+        legacy_stale = record("mac", "macos", age=40, source="mac-status.json")
+        presence = collect.mac_from_presence([stale_named, legacy_stale], "studio.local")
+        self.assertEqual(presence["reason"], "stale")
+        self.assertIn("40 s old", presence["detail"])
+        self.assertNotIn("90 s old", presence["detail"])
+        agreed = rows([stale_named, legacy_stale], mac_name="studio.local")[1]
+        self.assertEqual((agreed["source"], agreed["ageSeconds"]), ("mac-status.json", 40))
 
     def test_down_only_from_a_fresh_report_and_stale_is_not_observed_since(self):
         self.assertEqual(rows([record("target-mac", "macos", health="down")])[1][("state")], "down")

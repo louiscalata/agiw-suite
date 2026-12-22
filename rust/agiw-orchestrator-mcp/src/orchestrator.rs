@@ -932,9 +932,7 @@ Do not execute anything. Request:\n"
         if path.is_symlink() || !path.is_file() {
             return None;
         }
-        let resolved = std::fs::canonicalize(&path).expect("resolve result path");
-        let base = std::fs::canonicalize(&results).expect("resolve results directory");
-        resolved.starts_with(&base).then_some(resolved)
+        resolved_inside(&path, &results)
     }
 
     // agiw-suite, agiw/orchestrator_mcp.py: def task_result(self, arguments: dict[str, Any]) -> dict[str, Any] listing branch
@@ -1054,9 +1052,28 @@ Do not execute anything. Request:\n"
     }
 }
 
+/// The real path of a result file, or None when it left between the caller's check and now.
+fn resolved_inside(path: &Path, folder: &Path) -> Option<PathBuf> {
+    let resolved = std::fs::canonicalize(path).ok()?;
+    let base = std::fs::canonicalize(folder).ok()?;
+    resolved.starts_with(&base).then_some(resolved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_result_removed_before_it_is_resolved_is_absent() {
+        let results = urandom::mkdtemp("agiw-results-test-");
+        let path = results.join("task.md");
+        std::fs::write(&path, "done").unwrap();
+        assert!(resolved_inside(&path, &results).is_some());
+        assert!(resolved_inside(&path, &results.join("missing")).is_none());
+        std::fs::remove_file(&path).unwrap();
+        assert!(resolved_inside(&path, &results).is_none());
+        std::fs::remove_dir(&results).unwrap();
+    }
 
     fn parse(text: &str) -> Value {
         match json::loads(text, json::LOADS) {

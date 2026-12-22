@@ -1,9 +1,11 @@
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const MAX_LINE: usize = 65536;
 pub const MAX_HEADERS: usize = 100;
+// One interim reply is normal. A peer that keeps sending them never answers.
+const MAX_CONTINUE: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
@@ -333,10 +335,16 @@ pub fn get(
         buffer: Vec::new(),
         closed: false,
     };
+    let started = Instant::now();
+    let mut continues = 0;
     let (version, status) = loop {
         let (version, status) = read_status(&mut reader)?;
         if status != 100 {
             break (version, status);
+        }
+        continues += 1;
+        if continues > MAX_CONTINUE || started.elapsed() > timeout {
+            return None;
         }
         read_headers(&mut reader)?;
     };
@@ -420,6 +428,22 @@ mod tests {
             302
         );
         assert_eq!(fetch(b"garbage\r\n\r\n"), None);
+        assert_eq!(
+            fetch(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                .expect("continue")
+                .body,
+            b"{}"
+        );
+        let flood: &'static [u8] = Box::leak(
+            [
+                "HTTP/1.1 100 Continue\r\n\r\n".repeat(9),
+                "HTTP/1.1 200 OK\r\n\r\n".into(),
+            ]
+            .concat()
+            .into_bytes()
+            .into_boxed_slice(),
+        );
+        assert_eq!(fetch(flood), None);
     }
 
     #[test]

@@ -131,7 +131,10 @@ fn swap_bytes(digits: &str, unit: u64) -> Result<i128, &'static str> {
         })
         .collect();
     let scaled = ascii.parse::<f64>().map_err(|_| "VALUEERROR")? * unit as f64;
-    assert!(scaled.is_finite(), "float overflow in vm.swapusage");
+    // A long digit run becomes infinity. That is a bad reading, not a reason to abort.
+    if !scaled.is_finite() {
+        return Err("VALUEERROR");
+    }
     Ok(scaled.round_ties_even() as i128)
 }
 
@@ -431,4 +434,16 @@ pub fn read(probes: &Value, level: Option<&Value>, memory_pressure: Option<i128>
         bytes_or_none(probes.get("gpuAllocBytes")).map_or(Value::Null, Value::integer),
     );
     state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn huge_swapusage_digits_are_a_value_error() {
+        let text = format!("total = {} used = 0", "9".repeat(400));
+        assert_eq!(parse_swapusage_text(&text), Err("VALUEERROR"));
+        assert_eq!(swap(&[], &text), None);
+    }
 }
