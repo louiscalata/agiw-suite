@@ -2262,7 +2262,22 @@ pub fn budget_report(cfg: &Json, machine: &Json, day: &str) -> Outcome<Json> {
 pub fn record_external(cfg: &Json, machine: &Json, args: &Json, now: UnixNanos) -> Outcome<Json> {
     let record = array(at(args, "record"));
     let key = resolve_model(cfg, pytext(&record[0]))?;
-    let count = parsed_integer(&record[1])?;
+    let count = match &record[1] {
+        Json::String(text) => {
+            let (negative, digits) = text
+                .as_str()
+                .and_then(crate::python_str::int_digits)
+                .ok_or_else(|| {
+                    Refused::input(
+                        "VALUEERROR",
+                        format!("invalid literal for int() with base 10: {}", repr(text)),
+                    )
+                })?;
+            Json::Integer(PyInt::from_digits(negative, &digits).lexeme())
+        }
+        value @ Json::Integer(_) => value.clone(),
+        value => Json::integer(parsed_integer(value)?),
+    };
     let label = |k| {
         args.get(k)
             .filter(|v| v.truthy())
@@ -2277,17 +2292,14 @@ pub fn record_external(cfg: &Json, machine: &Json, args: &Json, now: UnixNanos) 
         ("machine_id", at(machine, "machine_id").clone()),
         ("model", s(&key)),
         ("group", at(at(at(cfg, "models"), &key), "group").clone()),
-        ("total_tokens", Json::integer(count)),
+        ("total_tokens", count.clone()),
         ("source", label("source")),
         ("lane", label("lane")),
         ("entry_id", s(&id[..16])),
         ("possibly_billed", Bool(true)),
     ]);
     append(&receipts(machine)?.join(LEDGER_NAME), &row)?;
-    Ok(Json::object(vec![
-        ("recorded", Json::integer(count)),
-        ("model", s(&key)),
-    ]))
+    Ok(Json::object(vec![("recorded", count), ("model", s(&key))]))
 }
 
 // free_pool_call.py: def _request(cfg, args, text, meta)
