@@ -3,7 +3,7 @@ pub mod l18;
 mod recursion;
 
 use agiw_orchestrator_mcp::{
-    eci_fast_check::values::{array, at, get, pairs, s, text},
+    eci_fast_check::values::{array, at, count, get, pairs, s, text},
     free_pool_call as f,
     https_curl::Curl,
     json::{
@@ -438,7 +438,10 @@ impl f::Runtime for Transport<'_> {
             get(&req.headers, "OpenAI-Project").clone(),
             get(&req.headers, "OpenAI-Organization").clone(),
         ]));
-        if let Some(Json::Integer(exit)) = self.c.get("curl_exit") {
+        let Json::Integer(status) = at(self.c, "status") else {
+            panic!("status")
+        };
+        if let Some(mode) = self.c.get("curl_mode").and_then(Json::as_str) {
             let tmp = Temp(urandom::mkdtemp("pool-curl-").unwrap());
             let script = tmp.0.join("curl-fixture");
             let python = l18::interpreter::python();
@@ -446,14 +449,16 @@ impl f::Runtime for Transport<'_> {
             fs::write(&script, format!("#!{} -IS\n{source}", python.display())).unwrap();
             fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
             fs::write(tmp.0.join("calls"), "").unwrap();
-            let stdout = text(at(self.c, "curl_stdout"));
-            fs::write(tmp.0.join("reply0"), format!("{exit}\n{stdout}")).unwrap();
+            let stdout = if status.starts_with('-') {
+                "000".to_owned()
+            } else {
+                let repeat = self.c.get("repeat").map_or(1, count);
+                text(at(self.c, "answer")).repeat(repeat) + status
+            };
+            fs::write(tmp.0.join("reply0"), format!("{mode}\n{stdout}")).unwrap();
             return Curl::new(script).pool(req);
         }
         let body = text(at(self.c, "answer")).as_bytes().to_vec();
-        let Json::Integer(status) = at(self.c, "status") else {
-            panic!("status")
-        };
         match status.as_str() {
             "-1" | "-3" => f::Reply::Timeout,
             "-2" => f::Reply::Network,
@@ -762,7 +767,7 @@ fn key_file_setting_types() {
 }
 
 // free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
-fn curl_case(tmp: &Temp, index: usize, args: &[&str], exit: i128, stdout: &str) -> Json {
+fn curl_case(tmp: &Temp, index: usize, args: &[&str], mode: &str) -> Json {
     let mut case = fixture(tmp, index, "cli", &[&CALL_TAGS[..], args].concat());
     case.set(
         "routing",
@@ -772,8 +777,7 @@ fn curl_case(tmp: &Temp, index: usize, args: &[&str], exit: i128, stdout: &str) 
         ),
     );
     case.set("machine", s(r#"{"receipts_dir":"."}"#));
-    case.set("curl_exit", int(exit));
-    case.set("curl_stdout", s(stdout));
+    case.set("curl_mode", s(mode));
     case
 }
 
@@ -783,8 +787,8 @@ fn oversized_payment_required() {
     let tmp = Temp(urandom::mkdtemp("pool-http-").unwrap());
     let args = ["--model=m", "--prompt=x", "--max-output=10"];
     let mut cases = vec![
-        curl_case(&tmp, 0, &args, 0, "a402"),
-        curl_case(&tmp, 1, &args, 63, "402"),
+        curl_case(&tmp, 0, &args, "0"),
+        curl_case(&tmp, 1, &args, "oversize"),
     ];
     for c in &mut cases {
         c.set("status", int(402));
@@ -807,7 +811,7 @@ fn subnanosecond_client_timeout() {
             "--timeout",
             timeout,
         ];
-        let mut c = curl_case(&tmp, cases.len(), &args, 28, "000");
+        let mut c = curl_case(&tmp, cases.len(), &args, "28");
         c.set("status", int(-1));
         cases.push(c);
     }

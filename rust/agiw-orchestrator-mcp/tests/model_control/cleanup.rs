@@ -7,6 +7,9 @@ use crate::fleet_repo_patch_live::suite_oracle;
 #[test]
 // model_control.py: def _run_cli(action, model_id, *, operation=None)
 fn cleanup_order() {
+    if crate::process::rerun_pipe_test_alone() {
+        return;
+    }
     let mut oracle = suite_oracle::Oracle::new(include_str!("cleanup.pyfragment"));
     let mut cases = Vec::new();
     for deny in [false, true] {
@@ -19,6 +22,11 @@ fn cleanup_order() {
         let mut child = Command::new("/usr/bin/true").spawn().unwrap();
         op.register(child.id());
         op.cancel();
+        let deadline = Instant::now() + UNLOAD_TIMEOUT;
+        while agiw_posix_sys::peek_exit_code(&child).unwrap().is_none() {
+            assert!(Instant::now() < deadline, "fixture child did not exit");
+            std::thread::yield_now();
+        }
         let (reader, mut writer) = io::pipe().unwrap();
         let open = Cell::new(false);
         let signal = |_, _| {

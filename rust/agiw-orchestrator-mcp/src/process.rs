@@ -289,6 +289,26 @@ fn capture_child<T: Default>(
 }
 
 #[cfg(test)]
+// CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+pub(crate) fn rerun_pipe_test_alone() -> bool {
+    let thread = std::thread::current();
+    let args = ["--exact", thread.name().unwrap()];
+    if std::env::args_os().skip(1).eq(args) {
+        return false;
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(args)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "{output:?}"
+    );
+    true
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -297,6 +317,9 @@ mod tests {
     fn timeout_closes_reader() {
         use std::io::Write;
         use std::os::fd::OwnedFd;
+        if rerun_pipe_test_alone() {
+            return;
+        }
         let expected = Command::new("python3")
             .args([
                 "-I",
