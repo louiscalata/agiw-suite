@@ -63,6 +63,8 @@ pub struct Operation {
     action: String,
     model_id: String,
     model_key: String,
+    automatic_unload: bool,
+    unload_refused: AtomicBool,
     cancelled: AtomicBool,
     process: AtomicU32,
     attempted: AtomicBool,
@@ -79,6 +81,8 @@ impl Operation {
             action: id.action.into(),
             model_id: id.model_id.into(),
             model_key: id.model_key.into(),
+            automatic_unload: false,
+            unload_refused: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             process: AtomicU32::new(0),
             attempted: AtomicBool::new(false),
@@ -138,6 +142,12 @@ pub type PlainRunner = dyn Fn(&str, &str) -> Outcome<()> + Send + Sync;
 pub type DraftRunner = dyn Fn(&str, &str, &Value) -> Outcome<()> + Send + Sync;
 pub type GuardExit = Box<dyn FnOnce() -> Outcome<()>>;
 pub type ActionGuard = Box<dyn FnOnce() -> Outcome<GuardExit> + Send>;
+
+// model_control.py: ModelControl.request(..., action_guard=None, automatic=False)
+pub(crate) enum RequestSource {
+    Explicit(Option<ActionGuard>),
+    AutoUnload(ActionGuard),
+}
 
 pub enum Runner {
     Cli(Cli),
@@ -549,15 +559,21 @@ impl ModelControl {
         guard: Option<ActionGuard>,
         speculative: Option<Value>,
     ) -> Outcome<Value> {
-        self.request_with_store(action, model_id, guard, speculative, &self.options.store)
+        self.request_with_store(
+            action,
+            model_id,
+            RequestSource::Explicit(guard),
+            speculative,
+            &self.options.store,
+        )
     }
 
-    // model_control.py: def request(self, action, model_id, *, action_guard=None, speculative=None)
+    // model_control.py: def request(self, action, model_id, *, action_guard=None, speculative=None, automatic=False)
     pub(crate) fn request_with_store(
         &self,
         action: &Value,
         model_id: &Value,
-        guard: Option<ActionGuard>,
+        source: RequestSource,
         speculative: Option<Value>,
         read: impl FnOnce() -> Outcome<Value>,
     ) -> Outcome<Value> {
@@ -576,12 +592,20 @@ impl ModelControl {
         let mut state = self.state.lock().expect("model control");
         state.check_available()?;
         let started = (self.options.now)();
-        let op = Arc::new(Operation::new(Identity {
+        let mut operation = Operation::new(Identity {
             operation_id: &operation_id()?,
             action,
             model_id,
             model_key: key,
-        }));
+        });
+        let guard = match source {
+            RequestSource::Explicit(guard) => guard,
+            RequestSource::AutoUnload(guard) => {
+                operation.automatic_unload = action == "unload";
+                Some(guard)
+            }
+        };
+        let op = Arc::new(operation);
         if let Some(journal) = &state.journal {
             match journal.begin(op.identity(), started) {
                 Ok(saved) => state.generation = Some(generation(&saved)),
@@ -790,6 +814,9 @@ impl ModelControl {
             message = ControlError::cancelled().message;
         }
         let attempted = op.attempted.load(Ordering::Acquire);
+        // model_control.py: ModelControl._work. Only the live worker has proof
+        // of this refusal. Recovery must still treat pending as a possible dispatch.
+        let mut refused = op.unload_refused.load(Ordering::Acquire) && !attempted;
         if let Some(journal) = &state.journal {
             let cleanup = attempted && op.clean() && matches!(self.options.runner, Runner::Cli(_));
             if observed_at.is_some() && !cleanup {
@@ -797,14 +824,19 @@ impl ModelControl {
                 message =
                     "Model result was observed but command owner cleanup was not confirmed.".into();
             }
-            if let Err(error) = journal.finish(
-                op.identity(),
-                state.generation.expect("admitted generation"),
-                (self.options.now)(),
-                cleanup,
-                observed_at,
-            ) {
+            let finished = (self.options.now)();
+            let saved = match state.generation {
+                Some(generation) if refused => {
+                    journal.refuse_unload(op.identity(), generation, finished)
+                }
+                Some(generation) => {
+                    journal.finish(op.identity(), generation, finished, cleanup, observed_at)
+                }
+                None => Err(JournalError("Missing admitted journal generation.")),
+            };
+            if let Err(error) = saved {
                 state.durable_fault = Some(error.to_string());
+                refused = false;
                 observed_at = None;
                 message =
                     "Durable model journal write failed; settlement remains unconfirmed.".into();
@@ -812,7 +844,7 @@ impl ModelControl {
         }
         let settlement = if observed_at.is_some() {
             "confirmed"
-        } else if state.journal.is_some() || attempted {
+        } else if attempted || (state.journal.is_some() && !refused) {
             message
                 .push_str(" LM Studio settlement is unconfirmed; no rollback or retry is claimed.");
             "unconfirmed"

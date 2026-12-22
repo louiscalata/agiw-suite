@@ -80,6 +80,34 @@ impl Drop for Record {
     }
 }
 
+thread_local! {
+    pub(super) static LMSTUDIO_PROBED: Cell<bool> = const { Cell::new(false) };
+}
+
+#[test]
+// online_code_repair.py: _start_local_api, telemetry.py: _require_lmstudio_running
+fn model_control_explicit_fix_skips_process_probe() -> std::io::Result<()> {
+    use std::fs;
+    let home = Record(crate::urandom::mkdtemp("fix-").map_err(|(_, e)| std::io::Error::other(e))?);
+    let root = home.0.join(".lmstudio");
+    let bin = root.join("bin");
+    let cli = bin.join("lms");
+    fs::create_dir_all(&bin)?;
+    fs::write(&cli, b"#!/bin/sh\nexit 0\n")?;
+    for path in [root, bin, cli] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+
+    // Prove the spy sees the shared check, independent of the model-control runner.
+    LMSTUDIO_PROBED.set(false);
+    assert!(require_lmstudio_running(&mut |_| CommandOutcome::TimedOut).is_err());
+    assert!(LMSTUDIO_PROBED.replace(false));
+    let started = crate::online_code_repair::start_local_api_in(&home.0);
+    assert!(!LMSTUDIO_PROBED.get());
+    assert!(matches!(started, Ok(true)), "{started:?}");
+    Ok(())
+}
+
 #[test]
 // telemetry_records.py: def _safe_file(path: Path, limit: int) -> dict[str, Any]
 fn record_changed_during_read_matches_python() {

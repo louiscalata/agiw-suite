@@ -1989,7 +1989,7 @@ def _require_lmstudio_running() -> None:
         raise _LMStudioNotRunningError("LM Studio is not running")
 
 
-def _lms_environment() -> dict[str, str]:
+def _lms_environment(*, automatic_unload: bool = False) -> dict[str, str]:
     """Environment in which `lms` only connects. Given this path it fails when LM Studio does not
     answer, where it would otherwise start the app: one that is quitting still has a process."""
     home = _HOME / ".lmstudio"
@@ -2000,7 +2000,12 @@ def _lms_environment() -> dict[str, str]:
             home = named
     except (OSError, ValueError):
         pass
-    return {"LMS_API_SERVER_INFO_PATH": str(home / ".internal/http-server.json"), **os.environ}
+    env = os.environ.copy()
+    name = "LMS_API_SERVER_INFO_PATH"
+    # The observer preserves explicit overrides, including an empty value.
+    if name not in env or (automatic_unload and not env[name]):
+        env[name] = str(home / ".internal/http-server.json")
+    return env
 
 
 def _bounded_lms() -> dict[str, Any]:

@@ -91,7 +91,7 @@ pub fn validate(record: &Value) -> Outcome<()> {
         Value::String(phase)
             if matches!(
                 phase.as_str(),
-                Some("ready") | Some("pending") | Some("confirmed")
+                Some("ready") | Some("pending") | Some("confirmed") | Some("not-started")
             ) =>
         {
             phase
@@ -146,6 +146,16 @@ pub fn validate(record: &Value) -> Outcome<()> {
         return Err(JournalError(
             "Confirmed journal lacks cleanup or observation evidence.",
         ));
+    }
+    if phase == "not-started"
+        && (generation == 0
+            || at(operation, "action").as_str() != Some("unload")
+            || finished == &Value::Null
+            || !time_order(finished, updated).is_eq()
+            || *cleanup
+            || observed != &Value::Null)
+    {
+        return Err(JournalError("Invalid not-started unload record."));
     }
     Ok(())
 }
@@ -374,6 +384,30 @@ impl DurableModelJournal {
         Ok(())
     }
 
+    // durable_model_journal.py: DurableModelJournal.refuse_unload
+    pub(super) fn refuse_unload(
+        &self,
+        id: Identity<'_>,
+        generation: u64,
+        finished_at: f64,
+    ) -> Outcome<Value> {
+        let _lock = self.locked(false)?;
+        let mut record = self.read_locked()?;
+        Self::match_operation(&record, id, generation)?;
+        let mut op = at(&record, "operation").clone();
+        if at(&op, "finishedAt") != &Value::Null
+            || !time_order(at(&op, "updatedAt"), at(&op, "startedAt")).is_eq()
+        {
+            return Err(JournalError("Pending operation was already updated."));
+        }
+        op.set("finishedAt", Value::Float(finished_at));
+        op.set("updatedAt", Value::Float(finished_at));
+        record.set("operation", op);
+        record.set("phase", Value::string("not-started"));
+        self.write_locked(&record)?;
+        Ok(record)
+    }
+
     // durable_model_journal.py: def finish(self, *, operation_id, action, model_id, model_key, generation, finished_at, cleanup_confirmed, observed_at=None)
     pub fn finish(
         &self,
@@ -483,4 +517,36 @@ impl DurableModelJournal {
         self.write_locked(&record)?;
         Ok(record)
     }
+}
+
+#[test]
+// durable_model_journal.py: DurableModelJournal.refuse_unload and _match
+fn refusal_requires_the_exact_untouched_admission() -> Result<(), Box<dyn std::error::Error>> {
+    let home = crate::urandom::mkdtemp("refusal-").map_err(|(_, e)| std::io::Error::other(e))?;
+    let journal = DurableModelJournal::new(home.join("journal"))?;
+    let id = Identity {
+        operation_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        action: "unload",
+        model_id: "publisher/model",
+        model_key: "publisher/model",
+    };
+    journal.provision_new()?;
+    journal.begin(id, 100.0)?;
+    let started = journal.read()?;
+    let other = Identity {
+        model_id: "other/model",
+        ..id
+    };
+    assert!(journal.refuse_unload(other, 1, 101.0).is_err());
+    assert!(journal.refuse_unload(id, 2, 101.0).is_err());
+    assert_eq!(journal.read()?, started);
+    journal.finish(id, 1, 101.0, true, None)?;
+    let pending = journal.read()?;
+    assert_eq!(
+        journal.refuse_unload(id, 1, 102.0),
+        Err(JournalError("Pending operation was already updated."))
+    );
+    assert_eq!(journal.read()?, pending);
+    fs::remove_dir_all(home)?;
+    Ok(())
 }

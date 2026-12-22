@@ -28,8 +28,8 @@ const LMS_STATUS_MAX: usize = 4096;
 const LMS_STATUS_RETRY: f64 = 60.0;
 const LMS_COMMAND_TIMEOUT: Duration = Duration::from_secs(1);
 const LMSTUDIO_PROCESS_MAX: usize = 1_048_576;
-const LMSTUDIO_NOT_RUNNING: TelemetryError = TelemetryError("_LMSTUDIONOTRUNNINGERROR");
-const LMSTUDIO_UNKNOWN: TelemetryError = TelemetryError("_LMSTUDIOUNKNOWNERROR");
+pub(crate) const LMSTUDIO_NOT_RUNNING: TelemetryError = TelemetryError("_LMSTUDIONOTRUNNINGERROR");
+pub(crate) const LMSTUDIO_UNKNOWN: TelemetryError = TelemetryError("_LMSTUDIOUNKNOWNERROR");
 
 // telemetry.py: _LMStudioNotRunningError, _LMStudioUnknownError and _require_lmstudio_running
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1349,9 +1349,11 @@ fn is_lmstudio_executable(path: &str) -> bool {
 }
 
 // telemetry.py: def _require_lmstudio_running() -> None
-fn require_lmstudio_running(
+pub(crate) fn require_lmstudio_running(
     runner: &mut impl FnMut(&CommandSpec) -> CommandOutcome,
 ) -> Result<(), LmsError> {
+    #[cfg(test)]
+    tests::LMSTUDIO_PROBED.set(true);
     let request = CommandSpec {
         arguments: vec![
             "/bin/ps".into(),
@@ -1393,7 +1395,7 @@ fn require_lmstudio_running(
     })
 }
 
-// telemetry.py: def _lms_environment() -> dict[str, str]
+// telemetry.py: def _lms_environment(*, automatic_unload=False)
 // CPython 3.13, Modules/_io/textio.c: _io_TextIOWrapper_read_impl, textiowrapper_read_chunk
 fn read_lms_pointer(mut file: impl Read) -> std::io::Result<String> {
     let mut remaining = 4096;
@@ -1448,22 +1450,23 @@ fn read_lms_pointer(mut file: impl Read) -> std::io::Result<String> {
     }
 }
 
-// telemetry.py: def _lms_environment() -> dict[str, str]
-fn lms_environment(roots: &TelemetryRoots) -> Result<Vec<(String, OsString)>, TelemetryError> {
+// telemetry.py: def _lms_environment(*, automatic_unload=False)
+pub(crate) fn lms_environment(
+    home: &Path,
+    current_dir: &Path,
+    automatic_unload: bool,
+) -> Result<Vec<(String, OsString)>, TelemetryError> {
     const INFO: &str = "LMS_API_SERVER_INFO_PATH";
-    let pointer = roots
-        .current_dir
-        .join(&roots.home)
-        .join(".lmstudio-home-pointer");
+    let pointer = current_dir.join(home).join(".lmstudio-home-pointer");
     let named = std::fs::File::open(pointer).and_then(read_lms_pointer);
     // Only open/read errors and strict decoding failures select the default.
-    // Snapshot the inherited value after the read, including an explicitly empty one.
-    let info = match std::env::var_os(INFO) {
+    // Only the observer honors an explicitly empty override.
+    let info = match std::env::var_os(INFO).filter(|v| !automatic_unload || !v.is_empty()) {
         Some(value) => value,
         None => {
             let home = match named.as_deref().map(strip).map(Path::new) {
                 Ok(path) if path.is_absolute() => pathlib_path(path)?,
-                _ => pathlib_path(&roots.home.join(".lmstudio"))?,
+                _ => pathlib_path(&home.join(".lmstudio"))?,
             };
             home.join(".internal/http-server.json").into_os_string()
         }
@@ -1503,7 +1506,7 @@ where
         kill_process_group: false,
         env_remove: Vec::new(),
         // If the process exits after the check, lms must only try to connect.
-        env_set: lms_environment(roots)?,
+        env_set: lms_environment(&roots.home, &roots.current_dir, false)?,
     };
     let raw = bounded_command(runner, &request)?;
     json::decode(&raw, json::LOADS).map_err(|code| TelemetryError(code).into())

@@ -55,13 +55,19 @@ impl Handler {
     // server.py: def main()
     pub fn request_auto_unload(&self, instance: &str, guard: ActionGuard) -> Reply {
         self.model_control
-            .request_with_store(&s("unload"), &s(instance), Some(guard), None, || {
-                Ok(self
-                    .store
-                    .read_with_limit(depth::AUTO_UNLOAD_EDGES)
-                    .map_err(control_error)?
-                    .unwrap_or(Value::Null))
-            })
+            .request_with_store(
+                &s("unload"),
+                &s(instance),
+                model_control::RequestSource::AutoUnload(guard),
+                None,
+                || {
+                    Ok(self
+                        .store
+                        .read_with_limit(depth::AUTO_UNLOAD_EDGES)
+                        .map_err(control_error)?
+                        .unwrap_or(Value::Null))
+                },
+            )
             .map_err(|e| match e.status {
                 Some(status) => CallbackError::Refused {
                     status: PyInt::from_i128(status.into()),

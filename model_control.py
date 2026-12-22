@@ -1,8 +1,7 @@
-"""Explicit, bounded LM Studio model actions for the loopback monitor.
+"""Bounded LM Studio model actions for the loopback monitor.
 
-The sampler remains passive. Only an explicit same-origin HTTP POST can
-reach request(); an accepted action is checked against fresh observed inventory
-again in its worker before invoking the local CLI.
+An explicit same-origin HTTP POST or the opt-in automatic unloader can
+reach request(). The worker rechecks fresh inventory before invoking the CLI.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ from typing import Callable
 
 import mem_guard
 import speculative_launch
+import telemetry
 from durable_model_journal import DurableModelJournal, JournalError
 
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,159}\Z")
@@ -49,8 +49,10 @@ class _Cancelled(ControlError):
 class _Operation:
     """One retained operation; cancellation also covers Popen/registration races."""
 
-    def __init__(self, identifier: str):
+    def __init__(self, identifier: str, *, automatic_unload: bool = False):
         self.identifier = identifier
+        self.automatic_unload = automatic_unload
+        self.unload_refused = False
         self.cancelled = threading.Event()
         self.lock = threading.Lock()
         self.process = None
@@ -227,6 +229,20 @@ def _run_cli(action: str, model_id: str, *, operation: _Operation | None = None)
     executable = _find_lms()
     command = [executable, "load", model_id, "--yes"] if action == "load" else [executable, "unload", model_id]
     timeout = LOAD_TIMEOUT if action == "load" else UNLOAD_TIMEOUT
+    env = None
+    if operation is not None and operation.automatic_unload:
+        try:
+            telemetry._require_lmstudio_running()
+        except telemetry._LMStudioNotRunningError as error:
+            operation.unload_refused = True
+            raise ControlError(503, "LM Studio is not running; automatic unload was not attempted.") from error
+        except telemetry._LMStudioUnknownError as error:
+            operation.unload_refused = True
+            raise ControlError(
+                503, "Could not tell whether LM Studio is running; automatic unload was not attempted."
+            ) from error
+        # LM Studio can quit between the process check and the CLI connecting.
+        env = telemetry._lms_environment(automatic_unload=True)
     if operation is not None:
         operation.check()
     process = subprocess.Popen(
@@ -236,6 +252,7 @@ def _run_cli(action: str, model_id: str, *, operation: _Operation | None = None)
         stderr=subprocess.STDOUT,
         close_fds=True,
         start_new_session=True,
+        env=env,
     )
     if operation is not None:
         operation.register(process)
@@ -685,9 +702,12 @@ class ModelControl:
             )
         return self.read()
 
-    def request(self, action: str, model_id: str, *, action_guard=None, speculative=None) -> dict:
+    def request(
+        self, action: str, model_id: str, *, action_guard=None, speculative=None, automatic: bool = False
+    ) -> dict:
         """Accept a model action; an optional internal guard spans the worker's action and
         confirmation. The guard is entered in the worker before its fresh target check.
+        Only the automatic unloader sets automatic. A guard alone does not imply it.
         When speculative is provided and action is 'load', the helper may use a DFlash runner."""
         with self.lock:
             self._check_available()
@@ -699,7 +719,7 @@ class ModelControl:
         with self.lock:
             self._check_available()
             started = time.time()
-            operation = _Operation(uuid.uuid4().hex)
+            operation = _Operation(uuid.uuid4().hex, automatic_unload=automatic and action == "unload")
             operation.model_key = model_key
             if self.journal is not None:
                 try:
@@ -855,27 +875,37 @@ class ModelControl:
             if confirmed and self.journal is not None and not owner_cleanup_confirmed:
                 confirmed = False
                 result = ("failed", "Model result was observed but command owner cleanup was not confirmed.")
+            # Only the live pre-spawn check can prove a refusal. A missing
+            # registration alone is never evidence of non-dispatch on restart.
+            refused = operation.unload_refused and not operation.attempted
             if self.journal is not None:
                 try:
-                    self.journal.finish(
+                    admission = dict(
                         operation_id=operation.identifier,
                         action=action,
                         model_id=model_id,
                         model_key=model_key,
                         generation=self._journal_generation,
                         finished_at=time.time(),
-                        cleanup_confirmed=owner_cleanup_confirmed,
-                        observed_at=observed_at if confirmed and owner_cleanup_confirmed else None,
                     )
+                    if refused:
+                        self.journal.refuse_unload(**admission)
+                    else:
+                        self.journal.finish(
+                            **admission,
+                            cleanup_confirmed=owner_cleanup_confirmed,
+                            observed_at=observed_at if confirmed and owner_cleanup_confirmed else None,
+                        )
                 except JournalError as error:
                     self._durable_fault = str(error)
+                    refused = False
                     confirmed = False
                     result = ("failed", "Durable model journal write failed; settlement remains unconfirmed.")
             settlement = (
                 "confirmed"
                 if confirmed
                 else "unconfirmed"
-                if self.journal is not None or operation.attempted
+                if operation.attempted or (self.journal is not None and not refused)
                 else "not-started"
             )
             message = result[1]

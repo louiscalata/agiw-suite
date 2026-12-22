@@ -112,7 +112,7 @@ fn chmod(path: &Path, mode: u32) {
 }
 
 // model_control.py: def _find_lms()
-fn install_mock(home: &Path, script: &str) -> PathBuf {
+pub(super) fn install_mock(home: &Path, script: &str) -> PathBuf {
     let root = home.join(".lmstudio");
     let bin = root.join("bin");
     let exe = bin.join("lms");
