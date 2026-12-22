@@ -2,8 +2,10 @@ use crate::bundle_nisi::{source, verify_payload};
 use crate::json::{self, Value};
 use crate::orchestrator::NISI_REPO;
 use crate::process::{self, Outcome};
-use crate::{python_str, urandom};
+use crate::python_str::{self, fsdecode};
+use crate::urandom;
 use agiw_posix_sys::tempfile;
+use std::ffi::OsString;
 use std::fs::{File, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -11,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+#[cfg(test)]
+mod tests;
 
 pub const NODE_PATHS: [&str; 2] = ["/opt/homebrew/bin/node", "/usr/local/bin/node"];
 const VERSION: &str = "0.3.3";
@@ -41,7 +46,7 @@ pub fn node_path(nodes: &[PathBuf]) -> Option<&Path> {
 }
 
 type Runner =
-    dyn Fn(&[String], Option<&Path>, &[(String, String)], Duration) -> Outcome + Send + Sync;
+    dyn Fn(&[OsString], Option<&Path>, &[(OsString, OsString)], Duration) -> Outcome + Send + Sync;
 
 #[derive(Clone)]
 pub struct BundledComponents {
@@ -213,7 +218,7 @@ impl BundledComponents {
         Self::new(
             root,
             NODE_PATHS.map(PathBuf::from).to_vec(),
-            Arc::new(process::run),
+            Arc::new(process::run_os),
         )
     }
 
@@ -236,9 +241,13 @@ impl BundledComponents {
         let mut node = node_path(&self.nodes);
         let check = self.check.lock().expect("check lock").clone();
         if check.get("state") == Some(&Value::string("passed")) {
-            if let Some(path) = check.get("nodePath").and_then(Value::as_str) {
-                let candidate = Path::new(path);
-                if self.nodes.iter().any(|p| p == candidate) && executable(candidate) {
+            if let Some(path) = check.get("nodePath").and_then(Value::as_pystr) {
+                if let Some(candidate) = self
+                    .nodes
+                    .iter()
+                    .find(|p| &fsdecode(p.as_os_str()) == path)
+                    .filter(|p| executable(p))
+                {
                     node = Some(candidate);
                 }
             }
@@ -253,12 +262,7 @@ impl BundledComponents {
             ("includedByDefault", Value::Bool(verified)),
             (
                 "entry",
-                Value::string(
-                    payload_path(&self.root)
-                        .join(ENTRY)
-                        .to_str()
-                        .expect("entry path"),
-                ),
+                Value::string(fsdecode(payload_path(&self.root).join(ENTRY).as_os_str())),
             ),
             (
                 "source",
@@ -272,7 +276,7 @@ impl BundledComponents {
             (
                 "path",
                 node.map_or(Value::Null, |path| {
-                    Value::string(path.to_str().expect("node path"))
+                    Value::string(fsdecode(path.as_os_str()))
                 }),
             ),
             (
@@ -335,11 +339,15 @@ impl BundledComponents {
             ));
         }
         let scratch = Scratch(urandom::mkdtemp("agiw-nisi-check-").ok()?);
-        let home = scratch.0.to_str()?;
+        self.demo_in(&scratch.0)
+    }
+
+    // bundled_components.py: def _run_check(self)
+    fn demo_in(&self, scratch: &Path) -> Option<Value> {
         let env = [
             ("PATH".into(), "/usr/bin:/bin".into()),
-            ("HOME".into(), home.into()),
-            ("TMPDIR".into(), home.into()),
+            ("HOME".into(), scratch.into()),
+            ("TMPDIR".into(), scratch.into()),
             ("LANG".into(), "en_US.UTF-8".into()),
         ];
         enum Read {
@@ -347,12 +355,12 @@ impl BundledComponents {
             Next,
             Stop,
         }
-        let read = |argv: &[String], timeout: u64| {
+        let read = |argv: &[OsString], timeout: u64| {
             let Outcome::Exited {
                 code: Some(0),
                 stdout,
                 ..
-            } = (self.run)(argv, Some(&scratch.0), &env, Duration::from_secs(timeout))
+            } = (self.run)(argv, Some(scratch), &env, Duration::from_secs(timeout))
             else {
                 return Read::Next;
             };
@@ -366,7 +374,7 @@ impl BundledComponents {
             if !executable(candidate) {
                 continue;
             }
-            let path = candidate.to_str().expect("node path");
+            let path = candidate.as_os_str();
             let runtime = match read(&[path.into(), "-p".into(), PROBE.into()], 5) {
                 Read::Value(value) => value,
                 Read::Next => continue,
@@ -376,14 +384,7 @@ impl BundledComponents {
                 continue;
             };
             let entry = payload_path(&self.root).join(ENTRY);
-            let report = match read(
-                &[
-                    path.into(),
-                    entry.to_str().expect("entry path").into(),
-                    "demo".into(),
-                ],
-                20,
-            ) {
+            let report = match read(&[path.into(), entry.into_os_string(), "demo".into()], 20) {
                 Read::Value(value) => value,
                 Read::Next | Read::Stop => return None,
             };
@@ -398,7 +399,7 @@ impl BundledComponents {
                 "Nisi 0.3.3 passed its fixed workflow self-check. No model was called.",
             );
             passed.set("nodeVersion", Value::string(version));
-            passed.set("nodePath", Value::string(path));
+            passed.set("nodePath", Value::string(fsdecode(path)));
             passed.set("modelCalls", Value::integer(0));
             return Some(passed);
         }
