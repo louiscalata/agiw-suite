@@ -782,7 +782,7 @@ impl Handler {
             self.model_control.request_with_store(
                 get(&data, "action"),
                 get(&data, "modelId"),
-                None,
+                model_control::RequestSource::Explicit(None),
                 None,
                 || self.request_snapshot(),
             )

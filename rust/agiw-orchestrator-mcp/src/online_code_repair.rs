@@ -13,6 +13,7 @@ pub use route::*;
 use crate::eci_fast_check::values::get as field;
 use crate::fleet_state::text;
 use crate::json::{self, Value};
+use crate::telemetry_live::{CommandOutcome, CommandSpec};
 use crate::{mem_guard_common, python_str, telemetry_records};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -365,6 +366,21 @@ impl Options {
 
     // online_code_repair.py: def __init__(self, runner, **options)
     pub fn production(root: &Path) -> Self {
+        Self::production_with_runtime(root, Arc::new(system_runtime()))
+    }
+
+    // online_code_repair.py: def _runtime_sources()
+    /// Supply a local telemetry runner with its own status cache. Explicit
+    /// owner actions still use the native CLI and its ownership checks.
+    pub fn production_with_local_runner(
+        root: &Path,
+        run: impl Fn(&CommandSpec) -> CommandOutcome + Send + Sync + 'static,
+    ) -> Self {
+        Self::production_with_runtime(root, Arc::new(NativeRuntime::injected(run)))
+    }
+
+    // online_code_repair.py: def __init__(self, runner, **options)
+    fn production_with_runtime(root: &Path, local: Arc<dyn LocalRuntime>) -> Self {
         let root = root.to_path_buf();
         let home = home();
         Self {
@@ -380,7 +396,7 @@ impl Options {
             verified_listener: Arc::new(|| {
                 verified_direct_endpoint().map(|(host, port, listener)| (host, port, listener.0))
             }),
-            local: Arc::new(NativeRuntime),
+            local,
             ..Self::scripted(&home, Arc::new(launcher_runner))
         }
     }

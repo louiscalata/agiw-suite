@@ -1450,7 +1450,7 @@ def main():
     if args.parent_pid and args.parent_pid == os.getppid() and mac_online_code_controls_enabled():
         auto = AutoUnloader(
             unload_fn=lambda instance: server.model_control.request(
-                'unload', instance, action_guard=router_unload_guard),
+                'unload', instance, action_guard=router_unload_guard, automatic=True),
             status_fn=server.model_control.read,
             busy_fn=lambda: monitor_busy(server),
             route_check_fn=fresh_route)

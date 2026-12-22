@@ -24,7 +24,34 @@ pub trait LocalRuntime: Send + Sync {
 
 pub(super) struct UnavailableRuntime;
 impl LocalRuntime for UnavailableRuntime {}
-pub(super) struct NativeRuntime;
+
+const EMPTY_STATUS: live::LmsStatusCache = live::LmsStatusCache {
+    next_check: 0.0,
+    value: None,
+};
+
+pub(super) struct NativeRuntime<R> {
+    run: R,
+    injected_cache: Option<Mutex<live::LmsStatusCache>>,
+}
+
+// online_code_repair.py: def _runtime_sources()
+pub(super) fn system_runtime() -> impl LocalRuntime {
+    NativeRuntime {
+        run: system_run,
+        injected_cache: None,
+    }
+}
+
+impl<R> NativeRuntime<R> {
+    // online_code_repair.py: def _runtime_sources()
+    pub(super) fn injected(run: R) -> Self {
+        Self {
+            run,
+            injected_cache: Some(Mutex::new(EMPTY_STATUS)),
+        }
+    }
+}
 
 pub type Listener = (u64, String, String);
 pub type VerifiedEndpoint = (String, u16, Listener);
@@ -46,34 +73,51 @@ fn roots() -> TelemetryRoots {
 
 // online_code_repair.py: def _verified_direct_endpoint()
 pub(super) fn inventory_listener(port: u16) -> Option<Listener> {
-    let (pid, owner, executable) = live::inventory_listener(
-        &mut system_run,
-        &mut live::listener_executable,
-        &roots(),
-        port,
-    )?;
+    inventory_listener_with(&system_run, port)
+}
+
+// online_code_repair.py: def _verified_direct_endpoint()
+fn inventory_listener_with(
+    mut run: &impl Fn(&CommandSpec) -> CommandOutcome,
+    port: u16,
+) -> Option<Listener> {
+    let (pid, owner, executable) =
+        live::inventory_listener(&mut run, &mut live::listener_executable, &roots(), port)?;
     Some((pid.lexeme().parse().ok()?, owner, executable))
 }
 
 // online_code_repair.py: def _verified_direct_endpoint()
 pub(super) fn verified_direct_endpoint() -> Option<VerifiedEndpoint> {
-    static CACHE: Mutex<live::LmsStatusCache> = Mutex::new(live::LmsStatusCache {
-        next_check: 0.0,
-        value: None,
-    });
+    verified_direct_endpoint_with(&system_run, None)
+}
+
+// online_code_repair.py: def _verified_direct_endpoint()
+fn verified_direct_endpoint_with(
+    mut run: &impl Fn(&CommandSpec) -> CommandOutcome,
+    injected_cache: Option<&Mutex<live::LmsStatusCache>>,
+) -> Option<VerifiedEndpoint> {
+    static SYSTEM_CACHE: Mutex<live::LmsStatusCache> = Mutex::new(EMPTY_STATUS);
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    let status = live::lms_server_status(
-        &mut system_run,
-        &mut || START.get_or_init(Instant::now).elapsed().as_secs_f64(),
-        &roots(),
-        std::env::var_os("PATH").as_deref(),
-        &mut CACHE.lock().expect("LMS cache"),
-    )?;
+    let status = {
+        let roots = roots();
+        let path = std::env::var_os("PATH");
+        let mut cache = match injected_cache {
+            Some(cache) => cache.lock().ok()?,
+            None => SYSTEM_CACHE.lock().expect("LMS cache"),
+        };
+        live::lms_server_status(
+            &mut run,
+            &mut || START.get_or_init(Instant::now).elapsed().as_secs_f64(),
+            &roots,
+            path.as_deref(),
+            &mut cache,
+        )?
+    };
     let port_env = std::env::var_os(inventory::API_PORT_ENV);
     verify_endpoint(
         &status,
         port_env.as_ref().map(|s| s.to_str().unwrap_or("")),
-        inventory_listener,
+        |port| inventory_listener_with(run, port),
     )
 }
 
@@ -156,16 +200,19 @@ pub fn loopback_port_free(bind: impl FnOnce(u16) -> io::Result<bool>) -> Result<
     Ok(bind(inventory::API_PORT as u16)?)
 }
 
-impl LocalRuntime for NativeRuntime {
+impl<R> LocalRuntime for NativeRuntime<R>
+where
+    R: Fn(&CommandSpec) -> CommandOutcome + Send + Sync,
+{
     // online_code_repair.py: def _runtime_sources()
     fn sources(&self) -> Result<(bool, bool)> {
         runtime_sources(
-            verified_direct_endpoint,
+            || verified_direct_endpoint_with(&self.run, self.injected_cache.as_ref()),
             bounded_http,
-            inventory_listener,
+            |port| inventory_listener_with(&self.run, port),
             || {
                 live::bounded_lms(
-                    &mut system_run,
+                    &mut &self.run,
                     &roots(),
                     std::env::var_os("PATH").as_deref(),
                 )

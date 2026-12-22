@@ -3,7 +3,10 @@ use super::{
 };
 use crate::mem_guard_common::{filename, os_error};
 use crate::python_str::isspace;
-use crate::telemetry_live::{read_pipe, PipeProgress};
+use crate::telemetry_live::{
+    lms_environment, read_pipe, require_lmstudio_running, system_run, CommandOutcome, CommandSpec,
+    PipeProgress, LMSTUDIO_NOT_RUNNING, LMSTUDIO_UNKNOWN,
+};
 use std::io::{self, PipeReader};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
@@ -79,6 +82,7 @@ pub fn clean_output(data: &[u8]) -> String {
 pub struct Cli {
     pub home: PathBuf,
     pub command: Arc<dyn Fn(&Path) -> Command + Send + Sync>,
+    pub process_table: Box<dyn Fn(&CommandSpec) -> CommandOutcome + Send + Sync>,
     pub load_timeout: Duration,
     pub unload_timeout: Duration,
 }
@@ -89,6 +93,7 @@ impl Cli {
         Self {
             home,
             command: Arc::new(command),
+            process_table: Box::new(system_run),
             load_timeout: LOAD_TIMEOUT,
             unload_timeout: UNLOAD_TIMEOUT,
         }
@@ -284,6 +289,26 @@ pub fn run_cli(
         .stderr(writer.try_clone().map_err(|e| failure(e, None))?)
         .stdout(writer);
     agiw_posix_sys::start_new_session(&mut command).map_err(|e| failure(e, None))?;
+    // model_control.py: _run_cli checks again after the worker's inventory check.
+    if let Some(op) = operation.filter(|op| op.automatic_unload) {
+        let mut probe = &cli.process_table;
+        require_lmstudio_running(&mut probe).map_err(|error| {
+            let message = match error.kind {
+                LMSTUDIO_NOT_RUNNING => "LM Studio is not running; automatic unload was not attempted.",
+                LMSTUDIO_UNKNOWN => "Could not tell whether LM Studio is running; automatic unload was not attempted.",
+                _ => return ControlError::exception(error.kind.0, error.to_string()),
+            };
+            op.unload_refused.store(true, Ordering::Release);
+            ControlError::new(503, message)
+        })?;
+        // A quitting app can still have a process. Never retry without this environment.
+        command.envs(
+            lms_environment(&cli.home, Path::new("."), true).map_err(|error| {
+                ControlError::exception(error.0, "Invalid LM Studio server info path")
+            })?,
+        );
+        op.check()?;
+    }
     let child = command.spawn().map_err(|e| failure(e, Some(&executable)))?;
     let mut leader = Leader {
         child,

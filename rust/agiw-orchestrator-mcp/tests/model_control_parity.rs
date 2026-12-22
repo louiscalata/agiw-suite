@@ -1,3 +1,5 @@
+#[path = "model_control/auto_unload.rs"]
+mod auto_unload;
 #[path = "model_control/cli.rs"]
 mod cli;
 mod fuzz_support;

@@ -901,6 +901,7 @@ class ShutdownTest(unittest.TestCase):
                 instances[-1].kwargs["unload_fn"]("publisher/model")
                 self.assertEqual(fake_server.model_control.calls[0][0], ("unload", "publisher/model"))
                 self.assertIs(fake_server.model_control.calls[0][1]["action_guard"], server.router_unload_guard)
+                self.assertIs(fake_server.model_control.calls[0][1]["automatic"], True)
 
     def test_sigterm_cancels_owner_children_before_bounded_worker_join(self):
         import server
