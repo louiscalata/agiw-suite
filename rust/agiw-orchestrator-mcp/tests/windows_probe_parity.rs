@@ -202,6 +202,55 @@ fn fuzz(rng: &mut XorShift64Star) -> Value {
 }
 
 #[test]
+// windows_probe.py: def probe_answered(output)
+fn standalone_ready_word() {
+    let mut oracle = Oracle::new(include_str!("windows_probe.pyfragment"));
+    for answer in [
+        "READY",
+        "ready",
+        " READY.",
+        "ALREADY",
+        "UNREADY",
+        "NOTREADY",
+        "READYMADE",
+        "READINESS",
+        "_READY",
+        "READY_",
+        "READY1",
+        "1READY",
+        "not  ready",
+        "éREADY",
+        "READYé",
+        "ÅREADY",
+        "READY٣",
+        "READY\u{301}",
+        "\u{200d}READY\u{200d}",
+        "\u{a0}READY\u{a0}",
+        "\u{2003}READY\u{3000}",
+        "\nREADY",
+        "ALREADY\nREADY",
+        "NOT READYMADE, READY",
+    ] {
+        compare(&mut oracle, case(s(answer)));
+    }
+}
+
+#[test]
+// windows_probe.py: def probe_answered(output)
+fn ready_boundaries_after_uppercase() {
+    let mut oracle = Oracle::new(include_str!("windows_probe.pyfragment"));
+    for answer in [
+        "ƛREADY",         // Uppercase U+A7DC postdates Python 3.13's Unicode tables.
+        "READY\u{1df95}", // Unassigned in Unicode 15.1.
+        "ƛNOT READY",
+        "ǰREADY",       // Uppercases to J followed by a combining caron.
+        "READY\u{345}", // Uppercases the combining mark to Greek iota.
+    ] {
+        compare(&mut oracle, case(s(answer)));
+    }
+}
+
+#[test]
 // windows_probe.py: def main(argv)
 fn windows_probe_parity() {
     let mut oracle = Oracle::new(include_str!("windows_probe.pyfragment"));
