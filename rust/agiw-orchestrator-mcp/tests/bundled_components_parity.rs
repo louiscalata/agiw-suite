@@ -121,7 +121,7 @@ fn run(root: &Path, nodes: &[PathBuf], replies: &[&str]) -> V {
     );
     let mut result = vec![
         path_value(&payload_path(root)),
-        node_path(nodes).map_or(V::Null, path_value),
+        node_path(nodes).unwrap().map_or(V::Null, path_value),
         owner.status(),
         owner.request_check_with(|_| false),
     ];
@@ -337,4 +337,42 @@ fn check_replies_in(root: &Path, inputs: &[[&str; 3]]) {
             "case {index}"
         );
     }
+}
+
+#[test]
+// bundled_components.py: def _run_check(self)
+fn node_stat_error() {
+    let temp = l15::Temp::new();
+    let root = temp.0.canonicalize().unwrap();
+    fs::create_dir(root.join("vendor")).unwrap();
+    bundle_nisi::copy_bundle(
+        &root.join("vendor/nisi"),
+        &bundle_nisi::source(checkout::root()),
+    )
+    .unwrap();
+    let blocked = root.join("locked");
+    fs::create_dir(&blocked).unwrap();
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+    let owner = BundledComponents::new(
+        &root,
+        vec![blocked.join("node"), root.join("absent")],
+        Arc::new(|_, _, _, _| unreachable!()),
+    );
+    let output = l15::oracle(
+        include_str!("bundled_components_stat.pyfragment"),
+        &json::dumps(&path_value(&root), json::DUMPS_COMPACT),
+    );
+    assert_eq!(
+        owner.try_status().unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    let status = owner.status();
+    owner.run_check();
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+    let after = owner.status();
+    let actual = V::Array(vec![
+        status.get("error").cloned().unwrap_or(V::Null),
+        after.get("check").unwrap().get("state").unwrap().clone(),
+    ]);
+    assert_eq!(json::loads_with_message(output.trim()).unwrap(), actual);
 }

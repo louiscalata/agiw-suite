@@ -98,7 +98,7 @@ fn venv_version(cfg: &Path, target: &str) -> Option<u32> {
 }
 
 // agiw/service.py: def _default_python(self)
-fn installed(site: &Path) -> bool {
+fn package_files(site: &Path) -> bool {
     [
         "agiw/__init__.py",
         "agiw/__main__.py",
@@ -121,6 +121,37 @@ fn installed(site: &Path) -> bool {
                 .open(path)
                 .and_then(|file| file.metadata())
                 .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+    })
+}
+
+// CPython 3.13, Lib/site.py: def addsitedir(sitedir, known_paths=None)
+fn installed(site: &Path) -> bool {
+    if package_files(site) {
+        return true;
+    }
+    let Ok(entries) = site.read_dir() else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        if !name.as_encoded_bytes().ends_with(b".pth") || name.as_encoded_bytes().starts_with(b".")
+        {
+            return false;
+        }
+        let Ok(data) = bytes(&entry.path(), 1024 * 1024) else {
+            return false;
+        };
+        let Ok(paths) = std::str::from_utf8(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data))
+        else {
+            return false;
+        };
+        paths.lines().map(str::trim_end).any(|line| {
+            !line.is_empty()
+                && !line.starts_with('#')
+                && !line.starts_with("import ")
+                && !line.starts_with("import\t")
+                && package_files(&site.join(line))
+        })
     })
 }
 
@@ -184,11 +215,10 @@ pub fn resolve(home: &Path, executable: Option<&Path>, path: Option<&str>) -> cl
             .map(Path::new)
             .filter(|p| p.is_absolute())
     };
-    recorded(home)
-        .into_iter()
-        .chain(nearby)
+    nearby
         .chain(dirs().filter_map(|dir| script_python(&dir.join("agiw"), CLI)))
         .chain(dirs().filter_map(|dir| which("python3", dir.to_str()).map(PathBuf::from)))
+        .chain(std::iter::once_with(|| recorded(home)).flatten())
         .find_map(|exe| usable(&exe, home))
         .ok_or_else(|| CliError::new(REFUSAL, EXIT_FAILED))
 }

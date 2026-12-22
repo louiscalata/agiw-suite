@@ -3,6 +3,14 @@ use std::path::{Path, PathBuf};
 
 pub type PathResult<T> = Result<T, (&'static str, String)>;
 
+// CPython 3.13, Lib/pathlib/_abc.py: def exists(self, *, follow_symlinks=True)
+pub(crate) fn predicate_stat(path: &Path) -> std::io::Result<Option<std::fs::Metadata>> {
+    match path_metadata(path) {
+        Err(_) if path.as_os_str().as_encoded_bytes().contains(&0) => Ok(None),
+        result => result,
+    }
+}
+
 // CPython 3.13, Modules/posixmodule.c: os_getcwd_impl
 pub(crate) fn cwd_error(error: std::io::Error) -> (&'static str, String) {
     if error.raw_os_error().is_none() {

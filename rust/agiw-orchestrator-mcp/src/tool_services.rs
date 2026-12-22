@@ -93,6 +93,8 @@ fn worker_with(
         Err(error) => {
             let class = match error.code {
                 "RUNTIMEERROR" => "RuntimeError",
+                "JSONDECODEERROR" => "json.decoder.JSONDecodeError",
+                "RECURSIONERROR" => "RecursionError",
                 "UNICODEDECODEERROR" => "UnicodeDecodeError",
                 _ => "ValueError",
             };

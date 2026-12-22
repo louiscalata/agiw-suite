@@ -49,7 +49,23 @@ impl Case<'_> {
             ("PATH".into(), String::new()),
         ]
         .into();
-        let mut service = WorkerService::new(checkout::root(), &home, "python", env);
+        let root = if self.op.starts_with("config_") {
+            let config = home.join(agiw_orchestrator_mcp::fleet::ROUTER_CONFIG);
+            fs::create_dir_all(config.parent().unwrap()).unwrap();
+            fs::write(
+                config,
+                if self.op == "config_json" {
+                    b"{"
+                } else {
+                    b"\xff"
+                },
+            )
+            .unwrap();
+            home.as_path()
+        } else {
+            checkout::root()
+        };
+        let mut service = WorkerService::new(root, &home, "python", env);
         service.uid = self.uid;
         service.repo_root = home.join("root");
         service.fallback_dirs.clear();
@@ -93,7 +109,7 @@ impl Case<'_> {
                     let (path, cmd) = service.install(args, self.load, &mut io)?;
                     V::Array(vec![V::string(path.display().to_string()), strings(&cmd)])
                 }
-                "main" => {
+                "main" | "config_utf8" | "config_json" => {
                     let exit = worker::main(
                         "worker_service.py",
                         args,
@@ -349,6 +365,34 @@ fn worker_service_parity() {
             rc: rng.below(3) as i32,
             load: rng.below(2) == 0,
             width: 40 + rng.below(70),
+        }
+        .run(&mut oracle);
+    }
+    oracle.finish();
+}
+
+#[test]
+// agiw/worker_service.py: def main(argv=None)
+fn config_decoding_errors() {
+    let mut oracle = Oracle::new(include_str!("worker_service.pyfragment"));
+    for op in ["config_json", "config_utf8"] {
+        Case {
+            op,
+            args: [
+                "render",
+                "--",
+                "--worker-id",
+                WORKERS[0],
+                "--token-file=fixture",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            node: "/bin/node",
+            git: "/bin/git",
+            uid: Some(42),
+            rc: 0,
+            load: false,
+            width: 80,
         }
         .run(&mut oracle);
     }

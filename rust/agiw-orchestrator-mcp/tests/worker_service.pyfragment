@@ -29,6 +29,10 @@ def trial(op,args,node,git,uid,rc,load,width,process_home):
             elif op=='install':
                 target,cmd=w.install(args,load=load)
                 result=[str(target),cmd]
+            elif op.startswith("config_"):
+                raw = b"{" if op == "config_json" else b"\xff"
+                with patch.object(w.Path, "read_text", side_effect=lambda:raw.decode()):
+                    result=w.main(args)
             elif op=='main': result=w.main(args)
             else: raise AssertionError(op)
         except (Exception,SystemExit) as e:

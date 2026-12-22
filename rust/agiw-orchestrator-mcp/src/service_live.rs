@@ -8,10 +8,32 @@ use std::time::{Duration, Instant};
 
 pub struct LiveServiceIo;
 
+// agiw/service.py: def real_runner(argv)
+fn preferred_decode(bytes: &[u8]) -> String {
+    let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|s| !s.is_empty()));
+    if matches!(locale.as_deref(), Some("C" | "POSIX"))
+        && std::env::var("PYTHONUTF8").as_deref() != Ok("1")
+    {
+        return bytes
+            .iter()
+            .map(|&b| {
+                if b.is_ascii() {
+                    char::from(b)
+                } else {
+                    char::REPLACEMENT_CHARACTER
+                }
+            })
+            .collect();
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 impl ServiceIo for LiveServiceIo {
     // agiw/service.py: def real_runner(argv)
     fn run(&mut self, argv: &[String]) -> Result<CompletedProcess, ServiceError> {
-        crate::service::real_runner(argv, |argv, timeout| {
+        let capture = |argv: &[String], timeout: Duration| {
             if argv.is_empty() {
                 return Err(ServiceError::new("argv is empty"));
             }
@@ -93,7 +115,8 @@ impl ServiceIo for LiveServiceIo {
                     }
                 }
             }
-        })
+        };
+        crate::service::real_runner_with_decoder(argv, capture, preferred_decode)
     }
 
     // agiw/service.py: def _write_definition(self)
