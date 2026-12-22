@@ -212,7 +212,7 @@ class Orchestrator:
                     "additionalProperties": False,
                 },
                 "annotations": {
-                    "readOnlyHint": True,
+                    "readOnlyHint": False,
                     "destructiveHint": False,
                     "openWorldHint": True,
                 },

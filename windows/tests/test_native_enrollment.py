@@ -69,13 +69,7 @@ Set-Acl -LiteralPath '{quoted}' -AclObject $acl
         import peer_link
 
         before = peer_link._win_owner_and_allow_sids(str(self.path))
-        try:
-            read = json.loads(winsys._read_local_enrollment(self.path))
-        except PermissionError as error:
-            self.assertIn("writable by another account", str(error))
-            self.assertEqual(winsys.local_lane_identities(self.path), {})
-            self.assertEqual(peer_link._win_owner_and_allow_sids(str(self.path)), before)
-            return
+        read = json.loads(winsys._read_local_enrollment(self.path))
         self.assertEqual(read, self.payload)
         self.assertEqual(winsys.local_lane_identities(self.path), self.payload["lanes"])
         self.assertEqual(peer_link._win_owner_and_allow_sids(str(self.path)), before)
@@ -94,12 +88,7 @@ Set-Acl -LiteralPath '{quoted}' -AclObject $acl
             return original(parent, name)
 
         with mock.patch.object(winsys, "_open_enrollment_relative", side_effect=attempt_swap):
-            try:
-                read = json.loads(winsys._read_local_enrollment(self.path))
-            except PermissionError as error:
-                self.assertIn("writable by another account", str(error))
-                self.assertEqual(winsys.local_lane_identities(self.path), {})
-                return
+            read = json.loads(winsys._read_local_enrollment(self.path))
             self.assertEqual(read, self.payload)
         self.assertEqual(attempted, [True])
         self.folder.rename(moved)

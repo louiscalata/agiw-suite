@@ -14,7 +14,8 @@ Pairing, keys, signatures and the trust store are unchanged.
 **What 1.1.0 does not do.** Status is **signed but not encrypted**: anyone capturing LAN traffic can read the
 model names and states your machines report. 1.1.0 **dispatches no jobs**: it discovers, pairs and reads
 status, and no route starts, loads or changes anything on another machine. IPv4 LAN only. **Linux is not
-supported:** on Linux every `agiw` command refuses with exit 2 and changes nothing.
+supported:** product commands such as `agiw serve` and `agiw status` exit 2 and change nothing.
+`agiw --help` and `agiw --version` still exit 0.
 
 ## Install
 
@@ -337,8 +338,9 @@ and verifies that non-elevated Windows and other platforms receive no owner patc
 The broader source checks documented in [Development](development.md#source-checks) are:
 
 ```sh
-MONITOR_ALLOW_ROUTER_FIXTURE_SKIP=1 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -p 'test_*.py' -q
-node --test test_*.mjs
+MONITOR_ALLOW_ROUTER_FIXTURE_SKIP=1 PYTHONDONTWRITEBYTECODE=1 PYTHONWARNINGS=error python3 -B -m unittest discover -p 'test_*.py' -q
+node --require ./test_support/warnings-as-errors.cjs --test test_*.mjs
+(cd windows && PYTHONDONTWRITEBYTECODE=1 PYTHONWARNINGS=error python3 -B -m unittest discover -s tests -p 'test_*.py' -q)
 ```
 
 The allowance permits the documented router fixture skips when the separate project's writers are absent;

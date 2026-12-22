@@ -28,7 +28,8 @@ class FeatureDocumentationTests(unittest.TestCase):
                     self.assertFalse(token in text, f"Private audit detail in {name}: {token}")
 
     def test_all_outgoing_files_have_no_private_owner_strings(self):
-        tracked = subprocess.check_output(["git", "diff", "--name-only", "-z"], cwd=REPO)
+        # Against HEAD, so staged files are scanned too.
+        tracked = subprocess.check_output(["git", "diff", "HEAD", "--name-only", "-z"], cwd=REPO)
         added = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=REPO)
         tokens = ("lo" + "uis", "11" + "236", "11" + "237", "18" + "080")
         for raw in sorted(set((tracked + added).split(b"\0")) - {b""}):

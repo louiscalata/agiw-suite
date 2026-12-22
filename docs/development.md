@@ -17,9 +17,9 @@ The server prints a JSON line containing its port and process ID, without a capa
 For an isolated source checkout, run the GitHub runner's test commands:
 
 ```sh
-MONITOR_ALLOW_ROUTER_FIXTURE_SKIP=1 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -p 'test_*.py' -q
+MONITOR_ALLOW_ROUTER_FIXTURE_SKIP=1 PYTHONDONTWRITEBYTECODE=1 PYTHONWARNINGS=error python3 -B -m unittest discover -p 'test_*.py' -q
 node --require ./test_support/warnings-as-errors.cjs --test test_*.mjs
-(cd windows && PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -q)
+(cd windows && PYTHONDONTWRITEBYTECODE=1 PYTHONWARNINGS=error python3 -B -m unittest discover -s tests -p 'test_*.py' -q)
 ```
 
 An Ubuntu job emulates `forced-colors: active` in Chromium for `/` and `/monitor`, in light and dark. It checks that the selected option and the focused control keep an outline or a border, and that laid-out text stays painted. That job is browser emulation. Windows High Contrast on hardware: NOT_RUN.
