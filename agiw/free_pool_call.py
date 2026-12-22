@@ -27,6 +27,7 @@ the UTC day), 8 content gate refused, 9 credit exhausted, 10 budget or size guar
 """
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -459,20 +460,55 @@ def load_disabled(machine, day=None):
     return {model_base(k): v for k, v in raw.items() if not isinstance(v, dict) or v.get("utc_day") in (None, day)}
 
 
-def disable_for_day(machine, model_id, detail):
-    path = machine["disabled_file"]
+@contextlib.contextmanager
+def _exclusive(path, wait_s=15.0):
+    """Hold an operating system lock on a file beside path. It is released when the process ends, so none go stale."""
+    fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        with open(path, encoding="utf-8") as handle:
-            raw = json.load(handle)
-    except (OSError, ValueError):
-        raw = {}
-    if not isinstance(raw, dict):
-        raw = {}
-    raw[model_base(model_id)] = {"utc_day": utc_day(), "reason": "billing.payer was not openai", **detail}
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(raw, handle, indent=2, sort_keys=True)
-    os.replace(tmp, path)
+        deadline = time.monotonic() + wait_s
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
+def disable_for_day(machine, model_id, detail):
+    """Record a payer refusal. The call was already billed, so any failure to record it is still a payer refusal."""
+    path = machine["disabled_file"]
+    tmp = f"{path}.{os.getpid()}.{time.time_ns()}.tmp"
+    try:
+        with _exclusive(path):
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    raw = json.load(handle)
+            except (FileNotFoundError, ValueError):
+                raw = {}
+            if not isinstance(raw, dict):
+                raw = {}
+            raw[model_base(model_id)] = {"utc_day": utc_day(), "reason": "billing.payer was not openai", **detail}
+            try:
+                with open(tmp, "w", encoding="utf-8") as handle:
+                    json.dump(raw, handle, indent=2, sort_keys=True)
+                os.replace(tmp, path)
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+    except OSError:
+        raise Refused("PAYER_REFUSED", EXIT_PAYER) from None
 
 
 def credit_blocked(machine):
@@ -997,6 +1033,7 @@ def _request(cfg, args, text, meta):
     if max_out <= 0 or max_out > int(limits.get("max_output_ceiling", 16000)):
         raise Refused("MAX_OUTPUT_REFUSED", EXIT_USAGE)
     est_in = estimate_input(text, cfg) if text else max(0, (args.est_tokens or 0) - max_out)
+    public = args.existing_public or args.destined_public or ""
     return {
         "kind": args.kind,
         "model": args.model,
@@ -1006,7 +1043,7 @@ def _request(cfg, args, text, meta):
         "lane": args.lane.strip() or None,
         "project": canon_project(meta.get("project"))
         or canon_project(re.split(r"[/\\]", args.repo.strip())[-1] if args.repo else "")
-        or (args.existing_public or args.destined_public or None),
+        or canon_project(re.split(r"[/\\]", public.strip())[-1] if public else ""),
         "prompt": text,
         "prompt_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
         "est_in": est_in,

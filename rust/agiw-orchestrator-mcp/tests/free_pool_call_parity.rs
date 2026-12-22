@@ -740,6 +740,242 @@ fn positional_filename_bytes() {
 const CALL_TAGS: [&str; 3] = ["--source=spec", "--lane=test", "--project=nisi"];
 
 #[test]
+// free_pool_call.py: def _request(cfg, args, text, meta)
+fn public_project_flags() {
+    let tmp = Temp(urandom::mkdtemp("pool-public-").unwrap());
+    let flags: &[&[&str]] = &[
+        &["--existing-public=louiscalata/NiSi"],
+        &["--destined-public=jaryo"],
+        &[r"--destined-public=  host/org\AGIW_Suite  "],
+        &["--repo=org/other", "--existing-public=org/old-phone-os"],
+        &["--existing-public=someone/other"],
+        &["--destined-public=someone/other"],
+        &["--existing-public=org/nisi/"],
+        &["--existing-public=other", "--destined-public=nisi"],
+        &["--existing-public=  ", "--destined-public=jaryo"],
+        &["--existing-public=", "--destined-public=org/nisi"],
+        &["--repo=org/opos", "--existing-public=org/nisi"],
+        &[
+            "--project=jaryo",
+            "--repo=org/opos",
+            "--destined-public=nisi",
+        ],
+    ];
+    let mut cases = Vec::new();
+    for extra in flags {
+        let mut args = vec!["--model=a", "--prompt=x", "--source=code", "--lane=test"];
+        args.extend_from_slice(extra);
+        cases.push(fixture(&tmp, cases.len(), "cli", &args));
+    }
+    compare(cases, cli);
+}
+
+#[test]
+// free_pool_call.py: def disable_for_day(machine, model_id, detail)
+fn payer_disable_files() {
+    let tmp = Temp(urandom::mkdtemp("pool-payer-").unwrap());
+    let mut args = CALL_TAGS.to_vec();
+    args.extend(["--model=a", "--prompt=x"]);
+    let mut cases = Vec::new();
+    for initial in [None, Some("{"), Some("[]"), Some(r#"{"b":true}"#)] {
+        let mut c = fixture(&tmp, cases.len(), "cli", &args);
+        c.set("answer", s(REPLIES[1]));
+        let mut files = at(&c, "files").clone();
+        files.set("free-pool-disabled.json.tmp", s("unrelated"));
+        if let Some(contents) = initial {
+            files.set("free-pool-disabled.json", s(contents));
+        }
+        c.set("files", files);
+        cases.push(c);
+    }
+    // The long name fits with ".lock" but not with the PID and timestamp suffix.
+    let long_name = "n".repeat(248);
+    for path in ["missing/disabled.json", long_name.as_str(), "bad\0path"] {
+        let mut c = fixture(&tmp, cases.len(), "cli", &args);
+        c.set("answer", s(REPLIES[1]));
+        let mut machine = parse(MACHINE);
+        machine.set("disabled_file", s(path));
+        c.set("machine", s(f::write(&machine)));
+        cases.push(c);
+    }
+    compare(cases, cli);
+}
+
+#[test]
+// free_pool_call.py: def _record_response(cfg, machine, req, key, reservation_id, route, data)
+fn payer_refusal_crosses_midnight_at_disable_lock() {
+    const BEFORE: i128 = 1_704_153_599; // 2024-01-01 23:59:59 UTC
+    const AFTER: i128 = BEFORE + 2;
+    const SECOND: f::UnixNanos = 1_000_000_000;
+    let req = parse(
+        r#"{
+        "source":"spec","lane":"test","kind":null,"project":"nisi",
+        "prompt_sha256":"fixture","est_in":1,"max_out":500
+    }"#,
+    );
+    let case = Json::object(vec![
+        ("before", int(BEFORE)),
+        ("after", int(AFTER)),
+        ("cfg", parse(CONFIG)),
+        ("req", req),
+        ("response", parse(REPLIES[1])),
+    ]);
+    let python = r#"
+import contextlib, datetime, json
+from pathlib import Path
+from agiw import free_pool_call as f
+
+c = json.loads(sys.stdin.readline())
+machine = {"machine_id": "fixture", "receipts_dir": ".", "disabled_file": "disabled.json"}
+now = c["before"]
+exclusive = f._exclusive
+
+@contextlib.contextmanager
+def cross_midnight(path):
+    global now
+    with exclusive(path):
+        now = c["after"]
+        yield
+
+f._exclusive = cross_midnight
+f.utc_now = lambda: datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
+reply = f._record_response(c["cfg"], machine, c["req"], "a", "sample", [], c["response"])
+print(json.dumps([reply, Path("disabled.json").read_text(), f.load_disabled(machine)]))
+"#;
+    let expected = oracle(python, std::slice::from_ref(&case));
+    let tmp = Temp(urandom::mkdtemp("pool-midnight-").unwrap());
+    let path = tmp.0.join("disabled.json");
+    let lock = tmp.0.join("disabled.json.lock");
+    let machine = Json::object(vec![
+        ("machine_id", s("fixture")),
+        ("receipts_dir", s(tmp.0.to_str().unwrap())),
+        ("disabled_file", s(path.to_str().unwrap())),
+    ]);
+    let reservation = f::Reservation {
+        key: "a".into(),
+        id: "sample".into(),
+        route: Array(vec![]),
+    };
+    // Advance only while a separate descriptor confirms the writer holds the lock.
+    let now = || {
+        if !lock.exists() {
+            return BEFORE * SECOND;
+        }
+        let probe = fs::File::open(&lock).unwrap();
+        assert!(matches!(
+            probe.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        AFTER * SECOND
+    };
+    let (code, reply) = f::record_response(
+        at(&case, "cfg"),
+        &machine,
+        at(&case, "req"),
+        reservation,
+        at(&case, "response"),
+        now,
+    )
+    .unwrap();
+    let active = f::load_disabled(&machine, &f::utc_day(AFTER * SECOND));
+    assert!(active.contains_key("a"));
+    let actual = Array(vec![
+        Array(vec![int(code.into()), reply]),
+        s(fs::read_to_string(path).unwrap()),
+        active,
+    ]);
+    assert_eq!(f::write(&actual), f::write(&expected[0]));
+}
+
+// free_pool_call.py: def disable_for_day(machine, model_id, detail)
+fn disable(c: &Json) -> Json {
+    let tmp = Temp(urandom::mkdtemp("pool-disable-").unwrap());
+    let root = &tmp.0;
+    let path = root.join("disabled.json");
+    let machine = Json::object(vec![
+        ("disabled_file", s(path.to_str().unwrap())),
+        ("receipts_dir", s(root.join("one").to_str().unwrap())),
+    ]);
+    let mut peer = machine.clone();
+    peer.set("receipts_dir", s(root.join("two").to_str().unwrap()));
+    let detail = at(c, "detail");
+    let mode = text(at(c, "mode"));
+    let now = || NOW;
+    let mut observed = Vec::new();
+    if mode == "unreadable" {
+        std::os::unix::fs::symlink("disabled.json", &path).unwrap();
+        observed.push(done(f::disable_for_day(&machine, "a", detail, now)));
+        observed.push(Bool(path.is_symlink()));
+        fs::remove_file(&path).unwrap();
+    } else if mode == "invalid-utf8" {
+        fs::write(&path, [0xff]).unwrap();
+        observed.push(done(f::disable_for_day(&machine, "a", detail, now)));
+    } else if mode == "replace" {
+        fs::write(&path, text(at(c, "before"))).unwrap();
+        let wait = Duration::from_millis(50);
+        let failed = f::disable_for_day_with(&machine, "a", detail, now, wait, |src, dst| {
+            let prefix = format!("{}.{}.", path.display(), std::process::id());
+            let stamp = src
+                .to_str()
+                .unwrap()
+                .strip_prefix(&prefix)
+                .and_then(|name| name.strip_suffix(".tmp"))
+                .and_then(|ns| ns.parse::<u128>().ok());
+            observed.push(Bool(stamp.is_some() && dst == path.as_path()));
+            observed.push(s(fs::read_to_string(src).unwrap()));
+            // A writer with a different receipts directory must still time out here.
+            observed.push(done(f::disable_for_day_with(
+                &peer,
+                "b",
+                detail,
+                now,
+                wait,
+                |a, b| fs::rename(a, b),
+            )));
+            Err(std::io::ErrorKind::NotFound.into())
+        });
+        observed.push(done(failed));
+        observed.push(files_after(root));
+        observed.push(done(f::disable_for_day(&peer, "b", detail, now)));
+    } else {
+        fs::write(&path, text(at(c, "before"))).unwrap();
+        let second = if mode == "same" { &machine } else { &peer };
+        let ready = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                ready.wait();
+                f::disable_for_day(&machine, "A-2024-01-01", detail, now).unwrap();
+            });
+            ready.wait();
+            f::disable_for_day(second, "B", detail, now).unwrap();
+        });
+    }
+    let lock = fs::metadata(root.join("disabled.json.lock")).unwrap();
+    Array(vec![
+        Array(observed),
+        int((lock.permissions().mode() & 0o7777).into()),
+        files_after(root),
+    ])
+}
+
+#[test]
+// free_pool_call.py: def _exclusive(path, wait_s=15.0)
+fn disabled_file_locking_and_failures() {
+    let cases = ["unreadable", "invalid-utf8", "replace", "same", "shared"]
+        .into_iter()
+        .map(|mode| {
+            Json::object(vec![
+                ("op", s("disable")),
+                ("mode", s(mode)),
+                ("before", s("{\"kept\":true}\n")),
+                ("detail", parse(r#"{"source":"code","lane":"test"}"#)),
+            ])
+        })
+        .collect();
+    compare(cases, disable);
+}
+
+#[test]
 // free_pool_call.py: def _free_pool_key(machine)
 fn key_file_setting_types() {
     let tmp = Temp(urandom::mkdtemp("pool-key-type-").unwrap());
@@ -814,6 +1050,8 @@ fn subnanosecond_client_timeout() {
     compare(cases, cli);
 }
 
+const INVALID_AUTH_SAMPLES: [&str; 5] = ["a\rb", "a\nb", "a\r\nb", "éπ", "a💡b"];
+
 #[test]
 // free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
 fn post_validates_headers_before_send() {
@@ -860,10 +1098,13 @@ fn post_validates_headers_before_send() {
     cases.push(fixture(s("one\r"), s("twoπ")));
     cases.push(fixture(s("oneπ"), s("two\r")));
     cases.push(fixture(int(5), Bool(true)));
-    for sample in ["a\rb", "a\nb", "a\r\nb", "éπ", "a💡b"] {
+    let mut auth_cases = Vec::new();
+    for sample in INVALID_AUTH_SAMPLES {
         let mut case = fixture(s("project\n"), s("orgπ"));
         case.set("sample", s(sample));
-        cases.push(case);
+        auth_cases.push(case);
+        // Keep comparing the full Python diagnostic for these bytes on an ordinary header.
+        cases.push(fixture(s(format!("Bearer {sample}")), s("orgπ")));
     }
     let (mut seed, count) = l18::fuzz();
     for _ in 0..count {
@@ -871,22 +1112,64 @@ fn post_validates_headers_before_send() {
         let project = format!("{}{}", random(), random());
         cases.push(fixture(s(&project), s(random())));
     }
-    compare(cases, |c| {
+    let post = |c: &Json| {
         let mut rt = Transport {
             c,
             trace: Vec::new(),
         };
-        let posted = result(f::post(
-            at(c, "machine"),
-            "a",
-            "sample",
-            500,
-            120.0,
-            &Null,
-            &mut rt,
-        ));
-        Array(vec![posted, Array(rt.trace)])
-    });
+        let posted = f::post(at(c, "machine"), "a", "sample", 500, 120.0, &Null, &mut rt);
+        if c.contains_key("sample") {
+            let err = posted.as_ref().unwrap_err();
+            assert!(!format!("{err:?}").contains("Bearer"));
+            assert!(rt.trace.is_empty());
+        }
+        Array(vec![result(posted), Array(rt.trace)])
+    };
+    compare(cases, post);
+
+    // Only the exception message is private. Check the class, streams and trace verbatim.
+    let expected = oracle(SCRIPT, &auth_cases);
+    for (c, reply) in auth_cases.iter().zip(expected) {
+        let [response, trace] = array(&reply) else {
+            panic!("post result")
+        };
+        let [error, out, err] = array(response) else {
+            panic!("streams")
+        };
+        let [class, _] = array(error) else {
+            panic!("exception")
+        };
+        let redacted = Array(vec![class.clone(), s("Invalid header value")]);
+        let response = Array(vec![redacted, out.clone(), err.clone()]);
+        assert_eq!(post(c), Array(vec![response, trace.clone()]));
+    }
+}
+
+#[test]
+// free_pool_call.py: def main(argv=None)
+fn invalid_authorization_cli_matches_python() {
+    let tmp = Temp(urandom::mkdtemp("pool-auth-").unwrap());
+    let mut args = CALL_TAGS.to_vec();
+    args.extend(["--model=a", "--prompt=x"]);
+    let mut commands = Vec::new();
+    for sample in INVALID_AUTH_SAMPLES {
+        let mut c = fixture(&tmp, commands.len(), "cli", &args);
+        c.set("sample", s(sample));
+        commands.push(c);
+    }
+    // The CLI fixture normally uses a valid fake. Inject the same malformed samples.
+    let inject = r#"
+from agiw import free_pool_call as f
+main = f.main
+def main_with_sample(argv):
+    with patch.object(f, "load_api_key", return_value=c["sample"]):
+        return main(argv)
+f.main = main_with_sample
+"#;
+    let expected = oracle(&format!("{inject}\n{SCRIPT}"), &commands);
+    for (c, reply) in commands.iter().zip(expected) {
+        assert_eq!(f::write(&cli(c)), f::write(&reply));
+    }
 }
 
 #[test]
@@ -1129,7 +1412,7 @@ fn state(c: &Json) -> Json {
             &machine,
             "b",
             &parse(r#"{"cause":"fixture"}"#),
-            DAY,
+            || NOW,
         )),
         done(f::mark_credit_exhausted(&machine, &int(402), NOW)),
         ok(Bool(f::credit_blocked(&machine))),
@@ -1587,7 +1870,7 @@ fn direct(c: &Json) -> Json {
     };
     let pair = |(code, data): (u8, Json)| Array(vec![int(code.into()), data]);
     let response = result(
-        f::record_response(&cfg, &machine, &req, reservation, at(c, "response"), NOW).map(pair),
+        f::record_response(&cfg, &machine, &req, reservation, at(c, "response"), || NOW).map(pair),
     );
     let send = invoke(c, || {
         f::post(&machine, "a", &prompt, 500, 120.0, &s("low"), &mut rt)
@@ -1895,7 +2178,7 @@ fn surrogate_groups_tags_and_model_ids() {
         );
         fs::write(dir.join(f::LEDGER_NAME), f::write(&row)).unwrap();
         let mut args = replace(
-            r#"{"source":"  labelLONE ","lane":"laneLONE","kind":"kindLONE","model":"idLONE","hard":false,"no_reroute":false,"max_output":null,"timeout":20,"repo":"ownerLONE/nisi","prompt_file":null,"prompt_path":null,"prompt":"directLONE","file":[]}"#,
+            r#"{"source":"  labelLONE ","lane":"laneLONE","kind":"kindLONE","model":"idLONE","hard":false,"no_reroute":false,"max_output":null,"timeout":20,"repo":"ownerLONE/nisi","existing_public":"","destined_public":"","prompt_file":null,"prompt_path":null,"prompt":"directLONE","file":[]}"#,
         );
         let mut file_args = args.clone();
         let mut file = json::PyStr::from(root) + "/missing";
