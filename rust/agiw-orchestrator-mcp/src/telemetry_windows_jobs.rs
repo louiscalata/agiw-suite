@@ -47,6 +47,17 @@ pub fn read_windows_journal(path: &Path, uid: u32) -> Result<Option<JournalTail>
         .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
         .open(path)
         .map_err(|_| TelemetryError("OSERROR"))?;
+    let result = journal_tail(&mut file, &before, uid);
+    crate::mem_guard_common::close_file(file).map_err(|_| TelemetryError("OSERROR"))?;
+    result
+}
+
+// telemetry.py: def _read_windows_journal()
+fn journal_tail(
+    file: &mut std::fs::File,
+    before: &std::fs::Metadata,
+    uid: u32,
+) -> Result<Option<JournalTail>, TelemetryError> {
     let info = file.metadata().map_err(|_| TelemetryError("OSERROR"))?;
     if !info.is_file()
         || info.uid() != uid
@@ -60,7 +71,7 @@ pub fn read_windows_journal(path: &Path, uid: u32) -> Result<Option<JournalTail>
     file.seek(SeekFrom::Start(start))
         .map_err(|_| TelemetryError("OSERROR"))?;
     let mut raw = Vec::new();
-    (&file)
+    file.by_ref()
         .take(WINDOWS_JOBS_MAX as u64)
         .read_to_end(&mut raw)
         .map_err(|_| TelemetryError("OSERROR"))?;
