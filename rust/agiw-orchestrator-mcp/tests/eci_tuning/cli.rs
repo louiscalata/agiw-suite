@@ -469,3 +469,56 @@ fn surrogate_policy_and_manifest() {
     }
     oracle.finish(&[("main", 3)]);
 }
+
+#[test]
+// eci_tuning.py: def main(argv=None)
+fn uncaught_input_errors() {
+    let home = tool_checkout::FixtureDir::new("eci-input-");
+    let binary = checkout_bin::binary("eci-tuning");
+    fs::write(home.0.join("input.csv"), "x".repeat(131073)).unwrap();
+    fs::write(home.0.join("input.json"), "[]").unwrap();
+    fs::write(
+        home.0.join("manifest.json"),
+        r#"{"status":"COMPUTED","sampling":1}"#,
+    )
+    .unwrap();
+    for args in [
+        &["validate", "input.csv"][..],
+        &["validate", "input.json", "--manifest", "manifest.json"],
+    ] {
+        let expected = python(&home.0, "0")
+            .args([
+                "-c",
+                include_str!("../non_utf8/oracle.pyfragment"),
+                ROOT,
+                "eci_tuning",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        let actual = Command::new(binary.path())
+            .args(args)
+            .env_clear()
+            .env("HOME", &home.0)
+            .current_dir(&home.0)
+            .output()
+            .unwrap();
+        assert_eq!(expected.status.code(), Some(1));
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+// eci_tuning.py: def add_fast(row)
+fn fast_record_copy_depth() {
+    let mut oracle = Oracle::new();
+    for depth in [496, 497, 550] {
+        for (open, close) in [("[", "]"), (r#"{"x":"#, "}")] {
+            let nested = open.repeat(depth) + "0" + &close.repeat(depth);
+            let row =
+                format!(r#"{{"schema_version":1,"runs":[],"items":[],"fast_checks":[{nested}]}}"#);
+            depth_cli(&mut oracle, "validate", &row);
+        }
+    }
+    oracle.finish(&[("main_depth", 6)]);
+}

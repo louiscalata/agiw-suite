@@ -206,8 +206,14 @@ pub fn main_with(
 ) -> (u8, String, String) {
     match try_main_with(argv, columns, now, policy, root) {
         Ok(output) => output,
-        Err(e) if e.class == "RuntimeError" => (1, String::new(), format!("{}: {e}\n", e.class)),
-        Err(e) => panic!("unexpected {}", e.class),
+        Err(e) => {
+            let class = if e.class == "Error" {
+                "_csv.Error"
+            } else {
+                e.class
+            };
+            (1, String::new(), format!("{class}: {e}\n"))
+        }
     }
 }
 
@@ -263,7 +269,7 @@ pub fn try_main_with(
                 ),
             )
         }
-        Err(e) => panic!("unexpected {}", e.class),
+        Err(e) => return Err(e),
     })
 }
 

@@ -318,7 +318,7 @@ fn progress_dict(progress: &Value) -> Value {
 }
 
 // eci_jobs.py: def _view(job, progress=None) using copy.deepcopy
-fn copyable(value: &Value, remaining: usize) -> bool {
+pub(crate) fn copyable(value: &Value, remaining: usize) -> bool {
     let mut pending = vec![(value, remaining)];
     while let Some((value, remaining)) = pending.pop() {
         if remaining == 0 {

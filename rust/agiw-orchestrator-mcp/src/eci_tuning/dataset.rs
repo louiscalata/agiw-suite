@@ -356,46 +356,57 @@ fn validate(job: Arc<DatasetJob>) {
 }
 
 // eci_tuning.py: def _configured_view(configured)
-pub fn _configured_view(configured: impl AsRef<Path>) -> View {
+pub fn _configured_view(configured: impl AsRef<Path>) -> Result<View> {
+    configured_view_with(configured.as_ref(), &DATASET_STATE, |worker| {
+        std::thread::Builder::new()
+            .name("eci-dataset-validation".to_string())
+            .stack_size(crate::http::THREAD_STACK)
+            .spawn(move || validate(worker))
+            .map(drop)
+    })
+}
+
+// eci_tuning.py: def _configured_view(configured)
+fn configured_view_with(
+    configured: &Path,
+    jobs: &Mutex<DatasetState>,
+    spawn: impl FnOnce(Arc<DatasetJob>) -> std::io::Result<()>,
+) -> Result<View> {
     let key = match _dataset_source(configured) {
         Ok(key) => key,
-        Err(error) => return (_dataset_failure(&error), BTreeSet::new()),
+        Err(error) => return Ok((_dataset_failure(&error), BTreeSet::new())),
     };
-    let mut state = DATASET_STATE.lock().unwrap();
+    let mut state = jobs.lock().unwrap();
     if let Some(cached) = state.cached.as_ref().filter(|job| job.key == key) {
-        return cached.completed.get().unwrap().clone();
+        return Ok(cached.completed.get().unwrap().clone());
     }
-    let job = state
-        .running
-        .get_or_insert_with(|| {
-            let job = Arc::new(DatasetJob {
-                key: key.clone(),
-                completed: OnceLock::new(),
-            });
-            let worker = Arc::clone(&job);
-            std::thread::Builder::new()
-                .name("eci-dataset-validation".to_string())
-                .stack_size(crate::http::THREAD_STACK)
-                .spawn(move || validate(worker))
-                .expect("spawn dataset validation thread");
-            job
-        })
-        .clone();
+    let job = if let Some(job) = &state.running {
+        Arc::clone(job)
+    } else {
+        let job = Arc::new(DatasetJob {
+            key: key.clone(),
+            completed: OnceLock::new(),
+        });
+        state.running = Some(Arc::clone(&job));
+        spawn(Arc::clone(&job))
+            .map_err(|_| Error::new("RuntimeError", "can't start new thread"))?;
+        job
+    };
     let (state, _) = READY
         .wait_timeout_while(state, DATASET_WAIT, |_| job.completed.get().is_none())
         .unwrap();
     if job.key == key {
         if let Some(result) = job.completed.get() {
-            return result.clone();
+            return Ok(result.clone());
         }
     }
     if let Some(cached) = state.cached.as_ref().filter(|job| job.key == key) {
-        return cached.completed.get().unwrap().clone();
+        return Ok(cached.completed.get().unwrap().clone());
     }
-    (
+    Ok((
         _unknown_dataset("Dataset validation is in progress; retry shortly.", true),
         BTreeSet::new(),
-    )
+    ))
 }
 
 // eci_tuning.py: def status(data=None)
@@ -478,7 +489,7 @@ pub(super) fn status_paths(
     let (mut result, run_ids) = match (data, configured) {
         (Some(data), _) => view_with_ids(data, "supplied", frames)?,
         (None, Some(directory)) => {
-            let (result, ids) = _configured_view(directory);
+            let (result, ids) = _configured_view(directory)?;
             if get(at(&result, "dataset"), "status") == &s("unknown") {
                 return Ok(result);
             }
@@ -536,4 +547,46 @@ pub(crate) fn status_in(data: Option<&Value>, root: &Path, callers: usize) -> Re
         root,
         callers + 1,
     )
+}
+
+#[test]
+// eci_tuning.py: def _configured_view(configured)
+fn worker_start_refusal() {
+    let home = crate::urandom::mkdtemp("eci-worker-")
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+    std::fs::write(
+        home.join("dataset.json"),
+        r#"{"schema_version":1,"runs":[],"items":[]}"#,
+    )
+    .unwrap();
+    let expected = std::process::Command::new("python3")
+        .args([
+            "-I",
+            "-B",
+            "-c",
+            include_str!("../../tests/eci_tuning/worker.pyfragment"),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+        ])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", &home)
+        .current_dir(&home)
+        .output()
+        .unwrap();
+    assert!(expected.status.success(), "{expected:?}");
+    let jobs = Mutex::new(DatasetState {
+        cached: None,
+        running: None,
+    });
+    let error = configured_view_with(&home, &jobs, |_| Err(std::io::ErrorKind::WouldBlock.into()))
+        .unwrap_err();
+    let (pending, _) = configured_view_with(&home, &jobs, |_| panic!("retried")).unwrap();
+    std::fs::remove_dir_all(home).unwrap();
+    let view = json::dumps(&pending, json::DUMPS_COMPACT);
+    assert_eq!(
+        format!("{} {error}\n{view}\n", error.class).as_bytes(),
+        expected.stdout
+    );
 }

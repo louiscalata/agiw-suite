@@ -178,7 +178,17 @@ impl State {
         body.set("state", s(state));
         body.set("detail", detail);
         let (line, entry) = entry_line(&body);
-        let job = apply(self.snapshot.jobs.get(id), &entry).expect("illegal job transition");
+        let before = self.snapshot.jobs.get(id);
+        const APPEND_COPY_DEPTH: usize = 497;
+        if before.is_some_and(|job| !copyable(job, APPEND_COPY_DEPTH))
+            || !copyable(&entry, APPEND_COPY_DEPTH)
+        {
+            return Err(Refused::new(
+                "recursion",
+                "maximum recursion depth exceeded",
+            ));
+        }
+        let job = apply(before, &entry).expect("illegal job transition");
         self.write(&line)?;
         self.snapshot.seq += 1;
         self.snapshot.prev = at(&entry, "sha256").clone();
@@ -293,7 +303,9 @@ impl Engine {
         let directory = crate::bundle_nisi::pure_path(dir);
         let mut state = State::default();
         if let Err(error) = state.open(&directory, &options.now) {
-            assert_eq!(error.code, "journal_unavailable");
+            if error.code != "journal_unavailable" {
+                return Err(JobError::new("RecursionError", error.message));
+            }
         }
         Ok(Self {
             directory,

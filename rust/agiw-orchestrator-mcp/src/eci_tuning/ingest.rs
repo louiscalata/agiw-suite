@@ -68,6 +68,13 @@ struct Dataset<'a> {
 impl Dataset<'_> {
     // eci_tuning.py: def add_fast(row)
     fn add_fast(&mut self, row: &Value) -> Result<()> {
+        let remaining = (1000 - self.frames) / 2;
+        if !crate::eci_jobs::copyable(row, remaining) {
+            return Err(Error::new(
+                "RecursionError",
+                "maximum recursion depth exceeded",
+            ));
+        }
         match fast::validate_record(row) {
             Ok(record) => {
                 if !self
