@@ -242,11 +242,14 @@ fn cache_and_fallback() {
     let mut results = vec![];
     let cache = suite::Cache::default();
     let start = Instant::now();
-    for ms in [0, 1999, 2000] {
+    // The first collection outlasts the TTL. Poll at completion, then
+    // 1.999 and 2 seconds later. Only misses consume a second clock tick.
+    let mut ticks = [10_000, 13_000, 13_000, 14_999, 15_000, 18_000].into_iter();
+    for _ in 0..4 {
         let mut current = cache
             .cached_suite(
                 &oracle.home,
-                || start + Duration::from_millis(ms),
+                || start + Duration::from_millis(ticks.next().unwrap()),
                 || {
                     counter += 1;
                     Ok(Value::object(vec![("n", num(counter))]))
@@ -256,6 +259,7 @@ fn cache_and_fallback() {
         results.push(current.clone());
         current.set("n", Null);
     }
+    assert_eq!(ticks.next(), None);
     check(&mut oracle, vec![s("cache")], Ok(Array(results)), "", "");
     let (a, b, c) = suite::missing(NOW, &Null).unwrap();
     check(
@@ -696,6 +700,40 @@ fn timeout() {
 }
 
 #[test]
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn occupied_collector_slots() {
+    for occupied in [Some(0), Some(1), None] {
+        let mut oracle = Oracle::new(SOURCE);
+        let mut case = vec![s("occupied")];
+        let empty: suite::Collector = Arc::new(|_, _| Ok((vec![], vec![], vec![])));
+        let collect = |collectors, timeout| {
+            suite::collect_suite_with(
+                NOW,
+                &Value::Object(vec![]),
+                &oracle.home,
+                |_, _| Ok(vec![]),
+                collectors,
+                timeout,
+            )
+        };
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        if let Some(index) = occupied {
+            case.push(num(index));
+            let wait = std::sync::Mutex::new(wait);
+            let mut first = [empty.clone(), empty.clone()];
+            first[index] = Arc::new(move |_, _| {
+                let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                Ok((vec![], vec![], vec![]))
+            });
+            collect(first, Duration::from_millis(250)).unwrap();
+        }
+        let result = collect([empty.clone(), empty], Duration::from_secs(2));
+        drop(release);
+        check(&mut oracle, case, result, "", "");
+    }
+}
+
+#[test]
 // suite_monitor.py: def main(argv=None)
 fn surrogate_home_on_route_failure() {
     use agiw_orchestrator_mcp::python_str::{fsdecode, fsencode};
@@ -853,6 +891,7 @@ fn repeated_timeouts_bound_workers() {
         )
         .unwrap();
         results.push(Array(vec![
+            report.get("lanes").unwrap().clone(),
             report.get("errors").unwrap().clone(),
             num(calls.load(SeqCst)),
         ]));

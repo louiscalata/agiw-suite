@@ -4,8 +4,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, sys.argv[1])
 sys.argv[0] = "suite_monitor.py"
+from suite_lanes_frontier import _lane
+# Exercise the import fallback, but keep the real timeout row constructor.
 sys.modules["suite_lanes_frontier"] = None
 import suite_monitor as suite
+suite._frontier_lane = _lane
 
 home = Path(sys.argv[2])
 cfg = home / "config"
@@ -39,8 +42,8 @@ def cached():
     results = []
     suite._CACHE.update(at=0.0, value=None)
     with patch.object(suite, "collect_suite", side_effect=[{"n":1},{"n":2}]), \
-         patch.object(suite, "time", types.SimpleNamespace(monotonic=iter([10,11.999,12]).__next__)):
-        for _ in range(3):
+         patch.object(suite, "time", types.SimpleNamespace(monotonic=iter([10, 13, 13, 14.999, 15, 18]).__next__)):
+        for _ in range(4):
             value = suite.cached_suite()
             results.append(value.copy())
             value["n"] = -1
@@ -73,6 +76,11 @@ def run(case):
         return suite._missing(now,{})
     if op == "cache":
         return cached()
+    if op == "occupied":
+        with contextlib.ExitStack() as stack:
+            for index in args:
+                stack.enter_context(suite._COLLECTING[index])
+            return collect({}, [], ([], [], []), ([], [], []), False)
     if op == "repeat_timeout":
         from threading import Event
         gate = Event()
@@ -82,8 +90,16 @@ def run(case):
             gate.wait(5)
             return [], [], []
         try:
-            with patch.object(suite, "_COLLECT_TIMEOUT_SECONDS", 0.1), patch.object(suite, "collect_tool_lanes", blocked), patch.object(suite, "collect_frontier_lanes", lambda *args: blocked()), patch.object(suite.suite_lanes_local, "collect_local_lanes", return_value=[]):
-                return [[suite.collect_suite(now, {})["errors"], len(calls)] for _ in range(3)]
+            # collect_suite appends placeholders to the local list in place.
+            with patch.object(suite, "_COLLECT_TIMEOUT_SECONDS", 0.1), \
+                 patch.object(suite, "collect_tool_lanes", blocked), \
+                 patch.object(suite, "collect_frontier_lanes", lambda *args: blocked()), \
+                 patch.object(suite.suite_lanes_local, "collect_local_lanes", side_effect=lambda *_: []):
+                results = []
+                for _ in range(3):
+                    report = suite.collect_suite(now, {})
+                    results.append([report["lanes"], report["errors"], len(calls)])
+                return results
         finally:
             gate.set()
     if op == "timeout":

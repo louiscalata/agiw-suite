@@ -10,7 +10,7 @@ use crate::py_int::PyInt;
 use crate::python_str::{fsencode_with_message, isspace, repr};
 use crate::remote_machines::wall_time;
 use crate::suite_lanes_frontier as frontier;
-use crate::suite_lanes_local::{clean, collect_local_lanes_for, ProbeContext};
+use crate::suite_lanes_local::{self, clean, collect_local_lanes_for, ProbeContext};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -41,6 +41,27 @@ pub const DEFAULT_TIERS: [&str; 4] = [
 const MODULE_FRAMES: usize = 1;
 const MAIN_FRAMES: usize = MODULE_FRAMES + 1;
 const TIMEOUT: Duration = Duration::from_millis(2500);
+const TOOL_TIMEOUT_LANES: &[(&str, &str, usize, &str)] = &[
+    ("nisi", "tool", 0, "Nisi"),
+    ("jev", "tool", 0, "Jev"),
+    ("claude-code", "agent", 2, "Claude Code"),
+    ("agiw-suite", "tool", 0, "AGIW Suite"),
+];
+const FRONTIER_TIMEOUT_LANES: &[(&str, &str, usize, &str)] = &[
+    ("codex-cli", "frontier", 2, "Codex CLI"),
+    ("codex-free-pool", "frontier", 2, "Codex Free Pool"),
+    ("gemini-neon", "frontier", 2, "Gemini Neon"),
+    ("mythos", "frontier", 3, "Mythos"),
+    ("astra", "frontier", 3, "Astra"),
+];
+
+// suite_monitor.py: def suite_request_deadline_seconds()
+pub(crate) fn suite_request_deadline() -> Duration {
+    Duration::from_secs_f64(suite_lanes_local::TIMEOUT)
+        + suite_lanes_local::PROBE_WAIT
+        + TIMEOUT
+        + Duration::from_secs(1)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exception {
@@ -571,12 +592,17 @@ fn collect_with_frames(
     let deadline = Instant::now() + timeout;
     let mut errors = Vec::new();
     let mut routes = Vec::new();
-    for (id, rx) in ["claude-code", "frontier"].into_iter().zip(receivers) {
-        let Some(rx) = rx else {
-            errors.push(error_row(id, "collector timed out"));
-            continue;
+    let groups = [
+        ("claude-code", TOOL_TIMEOUT_LANES),
+        ("frontier", FRONTIER_TIMEOUT_LANES),
+    ];
+    for ((id, group), rx) in groups.into_iter().zip(receivers) {
+        let result = match rx {
+            Some(rx) => rx.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+            // A previous collection still holds this group's worker slot.
+            None => Err(mpsc::RecvTimeoutError::Timeout),
         };
-        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        match result {
             Ok(Ok((extra, paths, failures))) => {
                 lanes.extend(extra);
                 routes.extend(paths);
@@ -584,7 +610,19 @@ fn collect_with_frames(
             }
             Ok(Err(e)) => errors.push(collector_errors(id, &e, home)),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                errors.push(error_row(id, "collector timed out"))
+                const REASON: &str = "collector timed out";
+                errors.push(error_row(id, REASON));
+                let reason = PyStr::from(REASON);
+                for &(lane, kind, tier, label) in group {
+                    lanes.push(frontier::lane(
+                        lane,
+                        kind,
+                        tier,
+                        label,
+                        "unknown",
+                        Some(&reason),
+                    ));
+                }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err(Exception {
@@ -720,7 +758,7 @@ impl Cache {
     pub fn cached_suite(
         &self,
         root: &Path,
-        clock: impl FnOnce() -> Instant,
+        clock: impl FnMut() -> Instant,
         collect: impl FnOnce() -> Outcome<Value>,
     ) -> Outcome<Value> {
         self.cached_with_frames(root, clock, collect, MODULE_FRAMES + 1)
@@ -730,7 +768,7 @@ impl Cache {
     fn cached_with_frames(
         &self,
         root: &Path,
-        clock: impl FnOnce() -> Instant,
+        mut clock: impl FnMut() -> Instant,
         collect: impl FnOnce() -> Outcome<Value>,
         frames: usize,
     ) -> Outcome<Value> {
@@ -742,7 +780,7 @@ impl Cache {
             }
         }
         let value = collect()?;
-        let (_, _, cached) = state.insert((root.to_path_buf(), now, value));
+        let (_, _, cached) = state.insert((root.to_path_buf(), clock(), value));
         copy_cached(cached, frames)
     }
 }
