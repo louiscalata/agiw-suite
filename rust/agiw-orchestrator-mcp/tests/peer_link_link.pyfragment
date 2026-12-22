@@ -56,6 +56,13 @@ def play(root, mode, events):
             if mode=="revoke":
                 b.unpair("one")
         return code,{},p.canonical(doc)
+    if mode=="notify":
+        for raw,body in events:
+            a.handle_datagram(raw.encode(),address)
+            code,reply=a.on_notify(body,address)
+            waiting=[peer["inviteWaiting"] for peer in a.snapshot()["peers"]]
+            result.append([code,reply,waiting])
+        return result
     if mode=="discovery":
         for i,(raw,addr) in enumerate(events):
             clock[0]=float(i)

@@ -179,6 +179,58 @@ fn play(root: &Path, mode: &'static str) -> Value {
     Array(result)
 }
 
+// peer_link.py: def on_notify(self, body, address)
+fn notifications(root: &Path) -> (Value, Value) {
+    let clock = Arc::new(AtomicU64::new(100));
+    let link = PeerLink::new(options(root, 1, &clock)).expect("link");
+    let mut events = vec![];
+    let mut replies = vec![];
+    let mut notify = |n: usize, name: &str, host: &str, port| {
+        let node = format!("00000000-0000-4000-8000-{n:012}");
+        let hello = p::make_hello(&node, "windows", "two", 46002, 0.0).expect("hello");
+        link.handle_datagram(&hello, ADDRESS);
+        let body = Value::object(vec![
+            ("node", Value::string(node)),
+            ("name", Value::string(name)),
+            ("host", Value::string(host)),
+            ("port", Value::integer(port)),
+            ("invite", Value::string(format!("{n:032x}"))),
+        ]);
+        let (status, reply) = link.on_notify(&body, ADDRESS);
+        let snapshot = link.snapshot(false).expect("snapshot");
+        let Some(Array(peers)) = snapshot.get("peers") else {
+            panic!("missing peers")
+        };
+        let waiting = peers
+            .iter()
+            .map(|peer| peer.get("inviteWaiting").expect("pending state").clone())
+            .collect();
+        replies.push(Array(vec![
+            Value::integer(status.into()),
+            reply,
+            Array(waiting),
+        ]));
+        events.push(Array(vec![
+            Value::string(String::from_utf8(hello).expect("hello")),
+            body,
+        ]));
+    };
+    notify(2, "two", "Windows", 46002);
+    notify(2, "two", "windows.", 46002);
+    notify(2, "Two", "windows", 46002);
+    notify(2, "two", "mac", 46002);
+    notify(2, "two", "windows", 46003);
+
+    // Fill the remaining slots, then try the same new peer with and without a mismatch.
+    let next = 2 + p::MAX_INBOUND_INVITES;
+    for n in 3..next {
+        notify(n, "two", "windows", 46002);
+    }
+    notify(next, "other", "windows", 46002);
+    notify(next, "two", "windows", 46002);
+    (Array(events), Array(replies))
+}
+
 #[test]
 // peer_link.py: def on_finish(self, body)
 fn pairing_retries_revocation_and_discovery() {
@@ -191,6 +243,9 @@ fn pairing_retries_revocation_and_discovery() {
         cases.push(Array(vec![Value::string(mode), Null]));
         actual.push(play(&temp.0.join(mode), mode));
     }
+    let (events, replies) = notifications(&temp.0.join("notify"));
+    cases.push(Array(vec![Value::string("notify"), events]));
+    actual.push(replies);
     let (mut rng, count) = fuzz();
     let now = Arc::new(AtomicU64::new(0));
     let Value::String(name) = &mut super::parse(&format!(r#""{}\ud800x""#, "a".repeat(63))) else {
