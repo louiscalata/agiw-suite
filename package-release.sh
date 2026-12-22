@@ -75,8 +75,8 @@ case "$monitor_server" in
     *) echo "MONITOR_SERVER must be python or rust." >&2; exit 2 ;;
 esac
 descriptor_limit="$(ulimit -Sn)"
-if [[ "$descriptor_limit" != unlimited && "$descriptor_limit" -lt 512 ]]; then
-    ulimit -Sn 512
+if [[ "$descriptor_limit" != unlimited && "$descriptor_limit" -lt 1024 ]]; then
+    ulimit -Sn 1024
 fi
 rust_crate=rust/agiw-orchestrator-mcp
 rust_inputs=(
@@ -88,13 +88,20 @@ rust_inputs=(
     preview-pilot/fleet-workers.json
 )
 rust_sources=(rust/agiw-orchestrator-mcp/src rust/agiw-posix-sys/src)
+swift_sources=(monitor-app/Core monitor-app/App monitor-app/Screens)
+for directory in "${swift_sources[@]}"; do
+    if [[ ! -d "$project_dir/$directory" || -L "$project_dir/$directory" ]]; then
+        echo "Missing or symlinked Swift source directory: $directory" >&2
+        exit 2
+    fi
+done
 for directory in "${rust_sources[@]}"; do
     if [[ ! -d "$project_dir/$directory" || -L "$project_dir/$directory" ]]; then
         echo "Missing or symlinked Rust source directory: $directory" >&2
         exit 2
     fi
 done
-for resource in "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift package-release.sh freeze_build_inputs.py "${rust_inputs[@]}"; do
+for resource in "${resources[@]}" Info.plist JevKeychain.swift package-release.sh freeze_build_inputs.py "${rust_inputs[@]}"; do
     if [[ ! -f "$project_dir/$resource" || -L "$project_dir/$resource" ]]; then
         echo "Missing or symlinked release input: $resource" >&2
         exit 2
@@ -112,7 +119,7 @@ cleanup() {
 }
 trap cleanup EXIT
 input_dir="$stage_dir/inputs"
-build_inputs=("${resources[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py "${rust_sources[@]}" "${rust_inputs[@]}" vendor/nisi)
+build_inputs=("${resources[@]}" Info.plist "${swift_sources[@]}" JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py "${rust_sources[@]}" "${rust_inputs[@]}" vendor/nisi)
 # Retain the root and the helper itself before reading executable source.
 /usr/bin/python3 - "$project_dir" "$input_dir" "${build_inputs[@]}" <<'PYFREEZE'
 import os
@@ -128,6 +135,17 @@ with os.fdopen(helper, 'rb') as source:
     exec(compile(source.read(), 'freeze_build_inputs.py', 'exec'), namespace)
 namespace['freeze_inputs'](root, sys.argv[2], sys.argv[3:])
 PYFREEZE
+swift_files=()
+for directory in "${swift_sources[@]}"; do
+    LC_ALL=C find -s "$input_dir/$directory" -type f -name '*.swift' -print0 > "$stage_dir/swift-files"
+    if [[ ! -s "$stage_dir/swift-files" ]]; then
+        echo "No frozen Swift sources in $directory" >&2
+        exit 2
+    fi
+    while IFS= read -r -d '' file; do
+        swift_files+=("$file")
+    done < "$stage_dir/swift-files"
+done
 nisi_inputs=()
 # Verify the pinned public release from the frozen tree before build/sign tools.
 nisi_input_list="$(/usr/bin/python3 "$input_dir/bundle_nisi.py" --list-inputs)"
@@ -222,8 +240,8 @@ if [[ "$monitor_server" == rust ]]; then
     done
 fi
 xcrun swiftc -O -warnings-as-errors -target "$arch-apple-macosx13.0" \
-    -framework Cocoa -framework WebKit -framework Metal \
-    "$input_dir/Monitor.swift" -o "$stage_app/Contents/MacOS/InferenceMonitor"
+    -framework SwiftUI -framework AppKit -framework Metal -framework Security -framework Combine \
+    "${swift_files[@]}" -o "$stage_app/Contents/MacOS/InferenceMonitor"
 xcrun swiftc -O -warnings-as-errors -target "$arch-apple-macosx13.0" -framework Cocoa -framework Security \
     "$input_dir/JevKeychain.swift" -o "$stage_app/Contents/MacOS/JevKeychain"
 cp "$input_dir/Info.plist" "$stage_app/Contents/Info.plist"
@@ -300,8 +318,8 @@ cat >> "$stage_dir/INSTALL.txt" <<'EOF'
 
 Copy Inference Monitor.app to Applications, then open it. The app observes local
 inference on this Mac. Public Nisi 0.3.3 is included by default: its Apache-2.0
-workflow library, journal and CLI. Open Browse > Nisi & optional components to
-inspect the package and run a fixed self-check without calling a model.
+workflow library, journal and CLI. Open Components to inspect the package.
+Choose "Run Nisi self-check" to check it without calling a model.
 Using Nisi requires Node.js 22 or newer for Apple silicon, installed separately.
 The public CLI offers a fixed demo and a fixed local-model example; the owner's
 private Nisi/Jev router is a separately installed integration. Model serving,
@@ -417,7 +435,11 @@ if ! diff -qr "$input_dir/rust" "$rechecked_dir/rust" >/dev/null; then
     echo "Rust inputs changed during the build." >&2
     exit 1
 fi
-manifest_inputs=("${resources[@]}" "${nisi_inputs[@]}" Info.plist Monitor.swift JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py preview-pilot/fleet-workers.json)
+if ! diff -qr "$input_dir/monitor-app" "$rechecked_dir/monitor-app" >/dev/null; then
+    echo "Swift inputs changed during the build." >&2
+    exit 1
+fi
+manifest_inputs=("${resources[@]}" "${nisi_inputs[@]}" Info.plist "${swift_files[@]#"$input_dir/"}" JevKeychain.swift "${legal_files[@]}" package-release.sh freeze_build_inputs.py preview-pilot/fleet-workers.json)
 for resource in "${manifest_inputs[@]}"; do
     if ! cmp -s "$rechecked_dir/$resource" "$input_dir/$resource"; then
         echo "Release input changed during the build: $resource" >&2

@@ -80,8 +80,8 @@ case "$monitor_server" in
     *) echo "MONITOR_SERVER must be python or rust." >&2; exit 2 ;;
 esac
 descriptor_limit="$(ulimit -Sn)"
-if [[ "$descriptor_limit" != unlimited && "$descriptor_limit" -lt 512 ]]; then
-    ulimit -Sn 512
+if [[ "$descriptor_limit" != unlimited && "$descriptor_limit" -lt 1024 ]]; then
+    ulimit -Sn 1024
 fi
 rust_crate=rust/agiw-orchestrator-mcp
 rust_inputs=(
@@ -93,13 +93,20 @@ rust_inputs=(
     preview-pilot/fleet-workers.json
 )
 rust_sources=(rust/agiw-orchestrator-mcp/src rust/agiw-posix-sys/src)
+swift_sources=(monitor-app/Core monitor-app/App monitor-app/Screens)
+for directory in "${swift_sources[@]}"; do
+    if [[ ! -d "$project_dir/$directory" || -L "$project_dir/$directory" ]]; then
+        echo "Missing or symlinked Swift source directory: $directory" >&2
+        exit 2
+    fi
+done
 for directory in "${rust_sources[@]}"; do
     if [[ ! -d "$project_dir/$directory" || -L "$project_dir/$directory" ]]; then
         echo "Missing or symlinked Rust source directory: $directory" >&2
         exit 2
     fi
 done
-for resource in "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift freeze_build_inputs.py "${rust_inputs[@]}"; do
+for resource in "${resources[@]}" Info.plist JevKeychain.swift freeze_build_inputs.py "${rust_inputs[@]}"; do
     if [[ ! -f "$project_dir/$resource" || -L "$project_dir/$resource" ]]; then
         echo "Missing or symlinked build input: $resource" >&2
         exit 1
@@ -115,7 +122,7 @@ stage_dir="$(cd -- "$stage_dir" && pwd -P)"
 trap 'rm -rf -- "$stage_dir"' EXIT
 input_dir="$stage_dir/inputs"
 # Retain the root and the helper itself before reading executable source.
-"$python_path" - "$project_dir" "$input_dir" "${resources[@]}" Info.plist Monitor.swift JevKeychain.swift "${rust_sources[@]}" "${rust_inputs[@]}" vendor/nisi <<'PYFREEZE'
+"$python_path" - "$project_dir" "$input_dir" "${resources[@]}" Info.plist "${swift_sources[@]}" JevKeychain.swift "${rust_sources[@]}" "${rust_inputs[@]}" vendor/nisi <<'PYFREEZE'
 import os
 import stat
 import sys
@@ -129,6 +136,17 @@ with os.fdopen(helper, 'rb') as source:
     exec(compile(source.read(), 'freeze_build_inputs.py', 'exec'), namespace)
 namespace['freeze_inputs'](root, sys.argv[2], sys.argv[3:])
 PYFREEZE
+swift_files=()
+for directory in "${swift_sources[@]}"; do
+    LC_ALL=C find -s "$input_dir/$directory" -type f -name '*.swift' -print0 > "$stage_dir/swift-files"
+    if [[ ! -s "$stage_dir/swift-files" ]]; then
+        echo "No frozen Swift sources in $directory" >&2
+        exit 2
+    fi
+    while IFS= read -r -d '' file; do
+        swift_files+=("$file")
+    done < "$stage_dir/swift-files"
+done
 stage_app="$stage_dir/Inference Monitor.app"
 mkdir -p "$stage_app/Contents/MacOS" "$stage_app/Contents/Resources/web"
 "$python_path" "$input_dir/bundle_nisi.py" --destination "$stage_app/Contents/Resources/nisi"
@@ -164,8 +182,8 @@ if [[ "$monitor_server" == rust ]]; then
     done
 fi
 xcrun swiftc -O -warnings-as-errors -target arm64-apple-macosx13.0 \
-    -framework Cocoa -framework WebKit -framework Metal \
-    "$input_dir/Monitor.swift" -o "$stage_app/Contents/MacOS/InferenceMonitor"
+    -framework SwiftUI -framework AppKit -framework Metal -framework Security -framework Combine \
+    "${swift_files[@]}" -o "$stage_app/Contents/MacOS/InferenceMonitor"
 xcrun swiftc -O -warnings-as-errors -target arm64-apple-macosx13.0 -framework Cocoa -framework Security \
     "$input_dir/JevKeychain.swift" -o "$stage_app/Contents/MacOS/JevKeychain"
 if [[ "$(lipo -archs "$stage_app/Contents/MacOS/InferenceMonitor")" != arm64 ]]; then

@@ -100,6 +100,13 @@ class PackageResourceTests(unittest.TestCase):
     def test_both_packagers_copy_the_same_resources(self):
         self.assertEqual(sorted(resources("build.sh")), sorted(resources("package-release.sh")))
 
+    def test_install_instructions_name_the_native_nisi_action(self):
+        script = (REPO / "package-release.sh").read_text()
+        instructions = script.split('cat > "$stage_dir/INSTALL.txt"', 1)[1].split('cp "$stage_dir/INSTALL.txt"', 1)[0]
+        self.assertIn("Open Components", instructions)
+        self.assertIn('"Run Nisi self-check"', instructions)
+        self.assertNotIn("Browse > Nisi", instructions)
+
     def test_mem_guard_siblings_are_packaged(self):
         expected = {
             "mem_guard.py",
@@ -156,6 +163,9 @@ class PackageResourceTests(unittest.TestCase):
         )
         inputs = re.search(r"manifest_inputs=\((.*?)\)", text, re.DOTALL).group(1)
         self.assertIn("preview-pilot/fleet-workers.json", shlex.split(inputs))
+        self.assertIn('"${swift_files[@]#"$input_dir/"}"', inputs)
+        self.assertIn("JevKeychain.swift", shlex.split(inputs))
+        self.assertIn('diff -qr "$input_dir/monitor-app" "$rechecked_dir/monitor-app"', text)
         self.assertIn('diff -qr "$input_dir/rust" "$rechecked_dir/rust"', text)
         self.assertIn('for resource in "${manifest_inputs[@]}"', text)
 

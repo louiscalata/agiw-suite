@@ -83,6 +83,27 @@ Paths are relative to `monitor-app/`. Each number is a newline count. Screen cou
 | `Tests/Fixtures` | `control-inventory.json 30`, `page-components.json 18`, `page-evaluation.json 66`, `page-jev.json 5`, `page-jobs.json 25`, `page-readiness.json 15`, `page-suite.json 61`, `snapshot.json 469` |
 | `.` | `DESIGN.md 19`, `INTERFACES.md 105`, `check.sh 19`, `PROGRESS.md 76` |
 
-## Remaining work
+## Foundation handoff
 
 Screen bodies belong to the screen workers. [Cutover](INTERFACES.md#cutover) remains separate. App launch, live HTTP, actual observer processes, Keychain operations, Ventura UI, accessibility, screenshot jury, signing, installation and CI are **NOT_RUN**. CPU, memory and live interface timing are **Not measured**. The local task cache could not access its disk, the shared board was unavailable and Jev could not write its ledger. This file records the lane update.
+
+## Native build checks
+
+| Date (PST) | Work by Codex (GPT-6) |
+| --- | --- |
+| 2026-12-22 | A. Both packagers freeze the three production Swift trees. The optimized compile caught a button callback that needed `@escaping` in `ModelsScreen.swift`. Both native check modes passed after the fix, each with one typecheck and eight test programs. |
+| 2026-12-22 | C. `check_app_link.py` linked the monitor and helper from each frozen inventory. All four standalone outputs reported arm64 and a macOS 13.0 minimum. The checker passed 13 unit tests. |
+| 2026-12-22 | B. The Mac job retains the old shell and helper typechecks, runs both native checks and calls the link checker. Local navigation tests passed 11 of 11 and the four requested Node files passed 33 of 33. |
+
+The two packaging scripts, tests that invoke them, loopback HTTP tests, GitHub Actions, packaged observers, signing, launch and installation were **NOT_RUN**. The local task cache could not access its disk. The shared board was unavailable and Jev requires network access.
+
+## Offline packaging review
+
+| Date (PST) | Work by Codex (GPT-6) |
+| --- | --- |
+| 2026-12-22 | Stubbed Git in the architecture fixture and restricted peer HTTP to each fixture's loopback port. The worktree index checksum stayed unchanged. |
+| 2026-12-22 | Updated INSTALL.txt to name Components and “Run Nisi self-check”. The link checker now requires a new output under a resolved temporary root outside the checkout. |
+| 2026-12-22 | Matched the checker's UTF-8 ordering to both packagers' C-locale traversal. The fake tools matched both extracted Swift commands for each script with the default, Python and Rust settings. |
+| 2026-12-22 | Python 3.13.18 ran 140 tests across the seven requested modules. 133 passed, 0 skipped and 7 hit loopback bind restrictions (15 errors including subtests). Those 7 passed separately with in-process socket pairs and mocked UDP. Bash 3.2.57 syntax and ShellCheck 0.11.0 passed both scripts. Ruff 0.17.4 lint and format checks passed all 7 changed Python files. |
+
+Real loopback exchanges, direct packaging runs, signing, installation and CI were **NOT_RUN** in this review. The task cache could not access its disk, the shared board was unavailable and Jev requires network access.

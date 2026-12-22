@@ -186,7 +186,7 @@ struct ModelsScreen: View {
         }
     }
 
-    @ViewBuilder private func namedAction(_ title: String, id: String, run: (String) -> Void) -> some View {
+    @ViewBuilder private func namedAction(_ title: String, id: String, run: @escaping (String) -> Void) -> some View {
         if enabled {
             Button(title) { run(id) }
                 .buttonStyle(PrimaryAction())
