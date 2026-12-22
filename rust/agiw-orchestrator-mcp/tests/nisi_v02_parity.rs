@@ -4,11 +4,14 @@ mod l15;
 use agiw_orchestrator_mcp::eci_fast_check::values::{array, count, get, num, number, s, text};
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
 use agiw_orchestrator_mcp::nisi_v02::{self as nisi, Outcome};
+use agiw_orchestrator_mcp::python_str::fsdecode;
 use fuzz_support::{soup, XorShift64Star};
 use std::ffi::OsString;
+use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use Value::{Array, Bool, Float, Null};
 
 const ORACLE: &str = concat!(
@@ -339,6 +342,146 @@ fn process_cases(rng: &mut XorShift64Star, n: usize) -> Vec<Value> {
     cases
 }
 
+// Use the probe's maximum five seconds for interpreter startup, fork and PID
+// publication. Allow twice that per handshake. The 60 s orphan backstop outlasts
+// the probe and all three waits (PID, reply, release), even under load.
+const PROBE_TIMEOUT: f64 = 5.0;
+const HANDSHAKE: Duration = Duration::from_secs(10);
+
+// Only the descendant holds the lock. Only the timeout case keeps stdout open
+// without writing to it.
+const SESSION: &str = r#"
+import fcntl, os, sys, time
+from pathlib import Path
+os.chdir(os.environ["HOME"])
+mode = sys.argv[1]
+leader = os.getpid()
+if os.fork():
+    deadline = time.monotonic() + 10
+    while not Path("pid").exists():
+        if time.monotonic() >= deadline:
+            os._exit(2)
+        time.sleep(.005)
+    if mode == "overflow":
+        os.write(1, b"xx")
+    os._exit(1)
+assert os.getpgrp() == leader
+if mode == "exit":
+    os.close(1)
+lock = open("lock", "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+Path("ready").write_text(str(os.getpid()))
+os.rename("ready", "pid")
+deadline = time.monotonic() + 60
+while time.monotonic() < deadline:
+    if Path("stop").exists() or not Path("pid").exists():
+        break
+    if Path("ping").exists() and not Path("pong").exists():
+        Path("pong").touch()
+    time.sleep(.005)
+else:
+    Path("expired").touch()
+"#;
+
+fn wait_for(event: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + HANDSHAKE;
+    while !ready() {
+        assert!(Instant::now() < deadline, "timed out waiting for {event}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+// A PID is only evidence of startup. Never signal it. Require a fresh reply
+// after the probe, then ask the survivor to exit and confirm lock release.
+fn descendant_alive(home: &Path) -> bool {
+    let published = home.join("pid");
+    wait_for("descendant PID", || published.is_file());
+    let pid: i32 = fs::read_to_string(published)
+        .expect("atomically published PID")
+        .parse()
+        .expect("numeric descendant PID");
+    assert!(pid > 1);
+    let lock = fs::File::open(home.join("lock")).expect("descendant lock");
+    let released = || match lock.try_lock() {
+        Ok(()) => true,
+        Err(fs::TryLockError::WouldBlock) => false,
+        Err(error) => panic!("descendant lock: {error}"),
+    };
+    let pong = home.join("pong");
+    fs::write(home.join("ping"), []).expect("request a fresh reply");
+    let mut exited = false;
+    wait_for("reply or lock release", || {
+        exited = released();
+        exited || pong.is_file()
+    });
+    if !exited {
+        assert!(pong.is_file(), "descendant held lock without replying");
+        fs::write(home.join("stop"), []).expect("request cooperative exit");
+        wait_for("cooperative exit", released);
+    }
+    assert!(!home.join("expired").exists(), "descendant lease expired");
+    !exited
+}
+
+#[test]
+// nisi_v02.py: def _bounded_process(argv, home, timeout, output_limit)
+fn status_group_cleanup_matches_python() {
+    // Use the real Popen.wait here. The batch oracle retains the leader with
+    // WNOWAIT, which leaves Popen.returncode unset even after a completed exit.
+    let oracle = r#"
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import nisi_v02
+home, script, mode, timeout = json.load(sys.stdin)
+argv = [sys.executable, "-I", "-B", "-c", script, mode]
+try:
+    code, data = nisi_v02._bounded_process(argv, Path(home), timeout, 1)
+    result = ["ok", [code, list(data)]]
+except nisi_v02._InvalidEvidence as exc:
+    result = [type(exc).__name__.upper(), str(exc)]
+print(json.dumps([argv, result]))
+"#;
+    for (mode, observation) in [
+        ("exit", Array(vec![num(1), Array(vec![])])),
+        ("overflow", s("PROBE_OUTPUT_LIMIT")),
+        ("timeout", s("PROBE_TIMEOUT")),
+    ] {
+        let python = l15::Temp::new();
+        let rust = l15::Temp::new();
+        let request = Array(vec![
+            path_value(&python.0),
+            s(SESSION),
+            s(mode),
+            Float(PROBE_TIMEOUT),
+        ]);
+        let reply = parse(&l15::oracle(
+            oracle,
+            &json::dumps(&request, json::DUMPS_COMPACT),
+        ));
+        let expected_alive = descendant_alive(&python.0);
+        let argv: Vec<_> = array(&array(&reply)[0])
+            .iter()
+            .map(|v| text(v).to_owned())
+            .collect();
+        let result = nisi::bounded_process(&argv, &rust.0, PROBE_TIMEOUT, 1);
+        let alive = descendant_alive(&rust.0);
+        let actual = outcome(
+            result.map(|(code, raw)| Array(vec![Value::integer(code.into()), octets(raw)])),
+        );
+        let expected = &array(&reply)[1];
+        // Two timeouts would agree without exercising the overflow branch.
+        assert_eq!(
+            array(expected)[1],
+            observation,
+            "Python observation: {mode}"
+        );
+        assert_eq!(&actual, expected, "{mode}");
+        assert_eq!(expected_alive, mode == "exit", "Python descendant: {mode}");
+        assert_eq!(alive, expected_alive, "Rust descendant: {mode}");
+    }
+}
+
 // nisi_v02.py: def collect_nisi_v02(now, *, home=None)
 fn activation_cases(rng: &mut XorShift64Star, n: usize) -> Vec<Value> {
     (0..MODES.len() + n)
@@ -394,7 +537,7 @@ fn outcome(result: Outcome<Value>) -> Value {
 
 // nisi_v02.py: def _latest_receipt(base)
 fn path_value(path: &Path) -> Value {
-    s(path.to_str().expect("fixture path"))
+    Value::string(fsdecode(path.as_os_str()))
 }
 
 // nisi_v02.py: def _bytes(path, limit)

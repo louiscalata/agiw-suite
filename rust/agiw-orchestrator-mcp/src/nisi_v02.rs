@@ -13,6 +13,7 @@ use crate::process::ChildGuard;
 use crate::sha256::hexdigest;
 use crate::telemetry_live::{read_pipe, PipeProgress};
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -608,6 +609,16 @@ pub fn bounded_process(
     timeout: f64,
     output_limit: usize,
 ) -> Outcome<(i32, Vec<u8>)> {
+    bounded_process_os(argv, home, timeout, output_limit)
+}
+
+// nisi_v02.py: def _bounded_process(argv, home, timeout, output_limit)
+fn bounded_process_os(
+    argv: &[impl AsRef<OsStr>],
+    home: &Path,
+    timeout: f64,
+    output_limit: usize,
+) -> Outcome<(i32, Vec<u8>)> {
     let Some(executable) = argv.first() else {
         return Err(Error {
             code: "INDEXERROR",
@@ -628,16 +639,14 @@ pub fn bounded_process(
         .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
         .env("LANG", "C")
         .env("LC_ALL", "C");
-    agiw_posix_sys::start_new_session(&mut command).map_err(failure)?;
+    // Match Popen's execve behavior. Command::spawn can retry ENOEXEC via a shell.
+    let paths = crate::process::executable_list(&command, false);
+    let child = agiw_posix_sys::subprocess::spawn_in_new_session(command, &paths, false)
+        .map_err(|e| process_error(e, Some(Path::new(executable))))?;
     let mut guard = StatusChild {
-        child: ChildGuard(
-            command
-                .spawn()
-                .map_err(|e| process_error(e, Some(Path::new(executable))))?,
-        ),
+        child: ChildGuard(child),
         completed: false,
     };
-    drop(command);
     let deadline = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
     let mut output = Vec::new();
     let mut chunk = vec![0; 65536];
@@ -657,13 +666,19 @@ pub fn bounded_process(
         }
         if eof {
             if let Some(code) = agiw_posix_sys::peek_exit_code(&guard.child.0).map_err(failure)? {
-                guard.completed = code == 0;
+                // EOF and a final status complete the observation even on failure.
+                // Only incomplete observations need process-group cleanup.
+                guard.completed = true;
                 return Ok((code, output));
             }
         }
         std::thread::sleep(remaining.min(Duration::from_millis(1)));
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/nisi_v02_parity/node.rs"]
+mod node_tests;
 
 // nisi_v02.py: def _node_binary(override)
 pub fn node_binary(candidate: Option<&Path>) -> Outcome<PathBuf> {
@@ -672,21 +687,56 @@ pub fn node_binary(candidate: Option<&Path>) -> Outcome<PathBuf> {
         Path::new("/opt/homebrew/bin/node"),
         Path::new("/usr/bin/node"),
     ];
+    node_binary_from(
+        candidate,
+        &defaults,
+        |_, info| info.uid(),
+        agiw_posix_sys::access_executable,
+    )
+}
+
+// nisi_v02.py: def _node_binary(override)
+fn node_binary_from(
+    candidate: Option<&Path>,
+    defaults: &[&Path],
+    owner: impl Fn(&Path, &Metadata) -> u32,
+    executable: impl Fn(&Path) -> bool,
+) -> Outcome<PathBuf> {
+    let trusted = |path: &Path, info: &Metadata| {
+        let uid = owner(path, info);
+        uid == 0 || uid == agiw_posix_sys::getuid()
+    };
+    let file_ok = |path: &Path, info: &Metadata| {
+        info.is_file()
+            && trusted(path, info)
+            && info.mode() & 0o022 == 0
+            && info.mode() & 0o111 != 0
+    };
     let candidates = if candidate.is_some() {
         candidate.as_slice()
     } else {
-        &defaults
+        defaults
     };
     for path in candidates {
         let path = pathlib(path)?;
-        if let Ok(info) = path.symlink_metadata() {
-            if info.is_file()
-                && (info.uid() == 0 || info.uid() == agiw_posix_sys::getuid())
-                && info.mode() & 0o022 == 0
-                && info.mode() & 0o111 != 0
-            {
-                return Ok(path);
-            }
+        let Ok(info) = path.symlink_metadata() else {
+            continue;
+        };
+        if file_ok(&path, &info) {
+            return Ok(path);
+        }
+        if candidate.is_some() || !info.is_symlink() || !trusted(&path, &info) {
+            continue;
+        }
+        let Ok(target) = path.canonicalize() else {
+            continue;
+        };
+        if target
+            .symlink_metadata()
+            .is_ok_and(|info| file_ok(&target, &info))
+            && executable(&target)
+        {
+            return Ok(target);
         }
     }
     Err(invalid("NODE_UNAVAILABLE"))
@@ -883,6 +933,19 @@ pub fn inventory_counts(inventory: &Value) -> Outcome<(usize, usize)> {
 }
 
 // nisi_v02.py: def probe_nisi_v02_bridge(now, *, home=None, node_binary=None, timeout=2.0)
+fn bridge_process(
+    node: &Path,
+    bridge: &Path,
+    home: &Path,
+    timeout: f64,
+) -> Outcome<(i32, Vec<u8>)> {
+    // POSIX subprocess re-encodes Python's surrogateescaped paths to these
+    // original bytes. Only error reporting needs fsdecode (via filename).
+    let argv = [node.as_os_str(), bridge.as_os_str(), OsStr::new("status")];
+    bounded_process_os(&argv, home, timeout, LIMIT)
+}
+
+// nisi_v02.py: def probe_nisi_v02_bridge(now, *, home=None, node_binary=None, timeout=2.0)
 fn bridge_status(
     home: &Path,
     node: Option<&Path>,
@@ -891,12 +954,7 @@ fn bridge_status(
 ) -> Outcome<()> {
     let node = node_binary(node)?;
     let bridge = relative_path(home, BRIDGE)?;
-    let argv = [
-        node.to_str().expect("node path").to_owned(),
-        bridge.to_str().expect("bridge path").to_owned(),
-        "status".into(),
-    ];
-    let (code, raw) = bounded_process(&argv, home, timeout, LIMIT)?;
+    let (code, raw) = bridge_process(&node, &bridge, home, timeout)?;
     if code != 0 || raw.len() > LIMIT {
         return Err(invalid("BRIDGE_RETURNED_ERROR"));
     }
