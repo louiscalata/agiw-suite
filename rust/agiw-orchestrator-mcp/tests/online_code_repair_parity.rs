@@ -12,6 +12,8 @@ mod route;
 use agiw_orchestrator_mcp::json::{self, Value};
 use agiw_orchestrator_mcp::online_code_repair as r;
 use agiw_orchestrator_mcp::process::ChildGuard;
+use agiw_orchestrator_mcp::telemetry_live as live;
+use agiw_orchestrator_mcp::telemetry_records::TelemetryError;
 use agiw_orchestrator_mcp::urandom::token_hex;
 use fuzz_support::{soup, XorShift64Star};
 use std::fs;
@@ -605,57 +607,189 @@ impl r::LocalRuntime for Feed {
     }
 }
 
+// telemetry.py: def _require_lmstudio_running()
+fn process_table_probe(spec: &live::CommandSpec) -> bool {
+    spec.arguments == ["/bin/ps", "-axo", "uid=,comm=", "-ww"]
+        && spec.limit == 1_048_576
+        && spec.timeout == Duration::from_secs(1)
+        && spec.cancel.is_none()
+        && spec.ok_codes == [0]
+        && !spec.merge_stderr
+        && !spec.return_on_exit
+        && spec.kill_process_group
+        && spec.env_remove.is_empty()
+        && spec.env_set.is_empty()
+}
+
+#[test]
+// online_code_repair.py: def _runtime_sources()
+fn local_status_cache_isolation() -> std::io::Result<()> {
+    let Some(root) = std::env::var_os("AGIW_REPAIR_CACHE_CHILD") else {
+        let root = Temp::new();
+        let output = Command::new(std::env::current_exe()?)
+            .args(["--exact", "local_status_cache_isolation", "--nocapture"])
+            .env_clear()
+            .env("HOME", &root.0)
+            .env("PATH", &root.0)
+            .env("AGIW_REPAIR_CACHE_CHILD", &root.0)
+            .output()?;
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{output:?}"
+        );
+        return Ok(());
+    };
+    let root = PathBuf::from(root);
+    assert_eq!(std::env::home_dir().as_ref(), Some(&root));
+    assert_eq!(std::env::var_os("PATH").as_deref(), Some(root.as_os_str()));
+    assert!(fs::read_dir(&root)?.next().is_none());
+
+    // Prime production's missing-CLI backoff before making a fixture discoverable.
+    assert_eq!((r::Options::production(&root).verified_listener)(), None);
+    let cli = root.join("lms");
+    private_file(&cli, b"#!/bin/sh\nexit 1\n", 0o700);
+    let program = cli
+        .to_str()
+        .ok_or_else(|| std::io::Error::other("non-UTF-8 fixture path"))?;
+    for _ in 0..2 {
+        let (calls, received) = std::sync::mpsc::channel();
+        let table = format!("{} /fixture/llmster\n", agiw_posix_sys::getuid()).into_bytes();
+        let options = r::Options::production_with_local_runner(&root, move |spec| {
+            if process_table_probe(spec) {
+                return live::CommandOutcome::Exited {
+                    code: Some(0),
+                    stdout: table.clone(),
+                };
+            }
+            let _ = calls.send(spec.arguments.clone());
+            live::CommandOutcome::NotStarted(TelemetryError("FILENOTFOUNDERROR"))
+        });
+        assert_eq!(options.local.sources(), Ok((false, false)));
+        assert_eq!(options.local.sources(), Ok((false, false)));
+        // Only this runtime's second status probe is suppressed. Activity is uncached.
+        assert_eq!(
+            received.try_iter().collect::<Vec<_>>(),
+            [
+                vec![program, "server", "status", "--json"],
+                vec![program, "ps", "--json"],
+                vec![program, "ps", "--json"],
+            ]
+        );
+    }
+    Ok(())
+}
+
 #[test]
 // online_code_repair.py: def _fix_local_runtime(self)
-fn local_deleted_cwd() {
-    if std::env::var_os("AGIW_REPAIR_DELETED_CWD_CHILD").is_none() {
-        for installed in [false, true] {
+fn local_deleted_cwd() -> std::io::Result<()> {
+    let Some(case) = std::env::var_os("AGIW_REPAIR_DELETED_CWD_CHILD") else {
+        for case in ["missing", "closed", "running"] {
             let root = Temp::new();
-            std::os::unix::fs::symlink(oracle_io::python(), root.0.join("python3"))
-                .expect("isolated interpreter");
-            if installed {
+            std::os::unix::fs::symlink(oracle_io::python(), root.0.join("python3"))?;
+            if case != "missing" {
                 let bin = root.0.join(".lmstudio/bin");
-                fs::create_dir_all(&bin).expect("CLI directory");
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&bin)?;
                 private_file(
                     &bin.join("lms"),
-                    b"#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\nif [ \"$1\" = ps ]; then echo '[]'; else echo '{\"running\":true}'; fi\n",
+                    // Both implementations run this script. Prefix each argv with
+                    // argc and terminate every field with NUL, including empty args.
+                    br#"#!/bin/sh
+printf '%s\000' "$#" "$@" >> "$HOME/calls"
+if [ "$1" = ps ]; then echo '[]'; else echo '{"running":true}'; fi
+"#,
                     0o700,
                 );
             }
-            let output = Command::new(std::env::current_exe().expect("test binary"))
+            let output = Command::new(std::env::current_exe()?)
                 .args(["--exact", "local_deleted_cwd", "--nocapture"])
                 .env_clear()
                 .env("HOME", &root.0)
                 .env("TMPDIR", &root.0)
                 .env("PATH", &root.0)
-                .env("AGIW_REPAIR_DELETED_CWD_CHILD", "1")
-                .output()
-                .expect("isolated repair");
-            assert!(output.status.success(), "{output:?}");
+                .env("AGIW_REPAIR_DELETED_CWD_CHILD", case)
+                .output()?;
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{case}: {output:?}"
+            );
         }
-        return;
-    }
+        return Ok(());
+    };
     let root = std::env::temp_dir();
     assert_eq!(std::env::home_dir().as_deref(), Some(root.as_path()));
     let mut oracle = Oracle::new(SOURCE, &root);
-    let mut options = r::Options::production(&root);
+    const STATUS: &str = "3\0server\0status\0--json\0";
+    const ACTIVITY: &str = "2\0ps\0--json\0";
+    let (listing, expected_calls): (_, &[&str]) = match case.to_str() {
+        Some("missing") => (String::new(), &[]),
+        Some("closed") => ("0 /sbin/launchd\n".to_owned(), &[STATUS]),
+        Some("running") => (
+            format!(
+                "{} /Applications/LM Studio.app/Contents/MacOS/LM Studio\n",
+                agiw_posix_sys::getuid()
+            ),
+            &[STATUS, ACTIVITY, STATUS],
+        ),
+        _ => return Err(std::io::Error::other("unknown deleted-cwd case")),
+    };
+    let (probes, received) = std::sync::mpsc::channel();
+    let cli = root.join(".lmstudio/bin/lms");
+    let running = case == "running";
+    let table = listing.as_bytes().to_vec();
+    let mut options = r::Options::production_with_local_runner(&root, move |spec| {
+        if let [program, args @ ..] = spec.arguments.as_slice() {
+            if running
+                && cli.as_os_str() == program.as_str()
+                && (args == ["server", "status", "--json"] || args == ["ps", "--json"])
+            {
+                return live::system_run(spec);
+            }
+        }
+        // Record even rejected commands (including listener lookups) before
+        // telemetry can convert their failures into unavailable readings.
+        if probes.send(spec.clone()).is_err() || !process_table_probe(spec) {
+            return live::CommandOutcome::NotStarted(TelemetryError("ASSERTIONERROR"));
+        }
+        live::CommandOutcome::Exited {
+            code: Some(0),
+            stdout: table.clone(),
+        }
+    });
     options.l2_open = true;
     let repair = r::OnlineCodeRepair::new(options);
-    fs::write(root.join("calls"), "").expect("calls");
+    fs::write(root.join("calls"), "")?;
     let gone = root.join("gone");
-    fs::create_dir(&gone).expect("working directory");
-    std::env::set_current_dir(&gone).expect("chdir");
-    fs::remove_dir(&gone).expect("remove working directory");
+    fs::create_dir(&gone)?;
+    std::env::set_current_dir(&gone)?;
+    fs::remove_dir(&gone)?;
     assert!(std::env::current_dir().is_err());
-    let first = repair.request_fix("local").expect("local repair");
+    let first = repair
+        .request_fix("local")
+        .map_err(|e| std::io::Error::other(e.message))?;
     assert!(repair.join(5.0));
-    let calls = fs::read_to_string(root.join("calls")).expect("calls");
-    fs::write(root.join("calls"), "").expect("reset calls");
+    let mut checks = 0;
+    for probe in received.try_iter() {
+        if !process_table_probe(&probe) {
+            return Err(std::io::Error::other(format!(
+                "unexpected probe: {probe:?}"
+            )));
+        }
+        checks += 1;
+    }
+    assert_eq!(checks, if case == "missing" { 0 } else { 2 });
+    let calls = fs::read_to_string(root.join("calls"))?;
+    assert_eq!(calls, expected_calls.concat());
+    fs::write(root.join("calls"), "")?;
     oracle.check(
-        arr(vec![s("deleted-cwd")]),
-        Ok(arr(vec![first, repair.read(), s(&calls)])),
+        arr(vec![s("deleted-cwd"), s(&listing)]),
+        Ok(arr(vec![first, repair.read(), s(&calls), i(checks)])),
     );
     oracle.finish();
+    Ok(())
 }
 
 #[test]

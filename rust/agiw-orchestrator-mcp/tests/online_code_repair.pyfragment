@@ -44,6 +44,30 @@ def run(request):
     if op == "local":
         return local(*args)
     if op == "deleted-cwd":
+        import telemetry
+
+        table, = args
+        cli = root / ".lmstudio/bin/lms"
+
+        # This oracle runs one deleted-cwd case in its own process. Narrow the
+        # shared audit hook's env and fixture-root exceptions to the CLI alone.
+        def only_fixture_cli(event, details):
+            if event == "subprocess.Popen" and (details[0] != str(cli) or not cli.is_file()):
+                blocked.append((event, details[0]))
+                raise AssertionError(blocked)
+
+        sys.addaudithook(only_fixture_cli)
+
+        # telemetry.py: _require_lmstudio_running. The explicit owner check
+        # uses m._bounded_command and must still execute the fixture CLI.
+        def processes(*arguments, **kwargs):
+            if (arguments != (["/bin/ps", "-axo", "uid=,comm=", "-ww"],)
+                    or kwargs != {"limit": 1_048_576, "timeout": 1.0}):
+                # _lms_server_status catches exceptions in the worker.
+                blocked.append((arguments, kwargs))
+                raise AssertionError(blocked)
+            return table
+
         repair = m.OnlineCodeRepair(l2_open=True)
         gone = root / "gone"
         gone.mkdir()
@@ -52,9 +76,11 @@ def run(request):
         try:
             os.getcwd()
         except FileNotFoundError:
-            first = repair.request_fix("local")
-            assert repair.join(5)
-            return [first, repair.read(), (root / "calls").read_text()]
+            with patch.object(telemetry, "_bounded_command", side_effect=processes) as probes:
+                first = repair.request_fix("local")
+                assert repair.join(5)
+            calls = (root / "calls").read_bytes().decode("utf-8")
+            return [first, repair.read(), calls, probes.call_count]
         finally:
             os.chdir(root)
         raise AssertionError("getcwd succeeded")
