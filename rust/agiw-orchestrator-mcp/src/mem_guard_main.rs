@@ -3,7 +3,7 @@ use agiw_orchestrator_mcp::mem_guard_cli::{self as cli, Context, Inputs};
 use agiw_orchestrator_mcp::mem_guard_common::{bytes_or_none, Error};
 use agiw_orchestrator_mcp::mem_guard_events::osascript_args;
 use agiw_orchestrator_mcp::mem_guard_policy::load_config_file;
-use agiw_orchestrator_mcp::mem_guard_probes::{ProbeOptions, Probes};
+use agiw_orchestrator_mcp::mem_guard_probes::{wall_seconds, ProbeOptions, Probes};
 use agiw_orchestrator_mcp::mem_guard_registry::Registry;
 use agiw_orchestrator_mcp::{gpu_probe, process};
 use std::cell::OnceCell;
@@ -11,7 +11,7 @@ use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 struct Live {
     root: PathBuf,
@@ -22,10 +22,7 @@ struct Live {
 
 // mem_guard.py: def __init__(self, *, state_root=None, config_path=None, cfg=None, probes=None, registry=None, notifier=None, clock=None, sleep=None, gpu=None, stdin=None, stdout=None, stderr=None)
 fn clock() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("wall clock")
-        .as_secs_f64()
+    wall_seconds(SystemTime::now())
 }
 
 // mem_guard_events.py: def __call__(self, title, body)
