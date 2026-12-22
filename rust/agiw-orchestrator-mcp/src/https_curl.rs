@@ -219,9 +219,13 @@ impl Curl {
     pub fn pool(&self, request: Post<'_>) -> Reply {
         if request.endpoint != pool::ENDPOINT
             || request.follow_redirects
+            || request.timeout <= 0.0
             || request.timeout >= 3600.0
         {
             return Reply::Network;
+        }
+        if Duration::try_from_secs_f64(request.timeout) == Ok(Duration::ZERO) {
+            return Reply::Timeout;
         }
         let Value::Object(pairs) = &request.headers else {
             return Reply::Network;
@@ -242,7 +246,7 @@ impl Curl {
         }) {
             Ok(response) => match (response.status, response.body) {
                 (200..=299, Some(body)) => Reply::Success(body),
-                (code @ 300..=599, Some(body)) => Reply::Http(code, body),
+                (code @ 300..=599, body) => Reply::Http(code, body.unwrap_or_default()),
                 _ => Reply::Network,
             },
             Err(Failure::Timeout | Failure::ReadTimeout) => Reply::Timeout,

@@ -5,6 +5,7 @@ mod recursion;
 use agiw_orchestrator_mcp::{
     eci_fast_check::values::{array, at, get, pairs, s, text},
     free_pool_call as f,
+    https_curl::Curl,
     json::{
         self, Value as Json,
         Value::{Array, Bool, Float, Null},
@@ -15,6 +16,7 @@ use agiw_orchestrator_mcp::{
 use l18::{oracle, Temp};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::{fs, path::Path, time::Duration};
 
 const SCRIPT: &str = include_str!("free_pool_call.pyfragment");
@@ -436,6 +438,18 @@ impl f::Runtime for Transport<'_> {
             get(&req.headers, "OpenAI-Project").clone(),
             get(&req.headers, "OpenAI-Organization").clone(),
         ]));
+        if let Some(Json::Integer(exit)) = self.c.get("curl_exit") {
+            let tmp = Temp(urandom::mkdtemp("pool-curl-").unwrap());
+            let script = tmp.0.join("curl-fixture");
+            let python = l18::interpreter::python();
+            let source = include_str!("https_curl_fake.pyfragment");
+            fs::write(&script, format!("#!{} -IS\n{source}", python.display())).unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(tmp.0.join("calls"), "").unwrap();
+            let stdout = text(at(self.c, "curl_stdout"));
+            fs::write(tmp.0.join("reply0"), format!("{exit}\n{stdout}")).unwrap();
+            return Curl::new(script).pool(req);
+        }
         let body = text(at(self.c, "answer")).as_bytes().to_vec();
         let Json::Integer(status) = at(self.c, "status") else {
             panic!("status")
@@ -716,7 +730,88 @@ fn default_path_preserves_home_bytes() {
 fn positional_filename_bytes() {
     for name in [OsStr::new("missing"), OsStr::from_bytes(b"\xff")] {
         check_program(&parse(CONFIG), Array(vec![s(fsdecode(name))]));
+        check_program(
+            &parse(CONFIG),
+            Array(vec![s("--prompt-file"), s(fsdecode(name))]),
+        );
     }
+}
+
+const CALL_TAGS: [&str; 3] = ["--source=spec", "--lane=test", "--project=nisi"];
+
+#[test]
+// free_pool_call.py: def _free_pool_key(machine)
+fn key_file_setting_types() {
+    let tmp = Temp(urandom::mkdtemp("pool-key-type-").unwrap());
+    let path = tmp.0.join("machine.json");
+    let args = [
+        "--machine-config",
+        path.to_str().unwrap(),
+        "--model=a",
+        "--prompt=x",
+    ];
+    for field in ["key_env_file", "key_file"] {
+        for value in [int(0), s("~/missing"), int(1), Bool(true), strings(&["x"])] {
+            let mut machine =
+                parse(r#"{"receipts_dir":"~/receipts","disabled_file":"~/disabled"}"#);
+            machine.set(field, value);
+            fs::write(&path, f::write(&machine)).unwrap();
+            check_program(&parse(CONFIG), strings(&[&CALL_TAGS[..], &args].concat()));
+        }
+    }
+}
+
+// free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+fn curl_case(tmp: &Temp, index: usize, args: &[&str], exit: i128, stdout: &str) -> Json {
+    let mut case = fixture(tmp, index, "cli", &[&CALL_TAGS[..], args].concat());
+    case.set(
+        "routing",
+        s(
+            r#"{"groups":{"g":{"fleet_ceiling":8000}},"routes":{},"models":{
+        "m":{"group":"g","enabled":true},"gpt-5.4-mini":{"group":"g","enabled":true}}}"#,
+        ),
+    );
+    case.set("machine", s(r#"{"receipts_dir":"."}"#));
+    case.set("curl_exit", int(exit));
+    case.set("curl_stdout", s(stdout));
+    case
+}
+
+#[test]
+// free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+fn oversized_payment_required() {
+    let tmp = Temp(urandom::mkdtemp("pool-http-").unwrap());
+    let args = ["--model=m", "--prompt=x", "--max-output=10"];
+    let mut cases = vec![
+        curl_case(&tmp, 0, &args, 0, "a402"),
+        curl_case(&tmp, 1, &args, 63, "402"),
+    ];
+    for c in &mut cases {
+        c.set("status", int(402));
+        c.set("answer", s("a"));
+    }
+    cases[1].set("repeat", int(9_000_000));
+    compare(cases, cli);
+}
+
+#[test]
+// free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+fn subnanosecond_client_timeout() {
+    let tmp = Temp(urandom::mkdtemp("pool-timeout-").unwrap());
+    let mut cases = Vec::new();
+    for timeout in ["0", "120", "1e-10"] {
+        let args = [
+            "--model=gpt-5.4-mini",
+            "--prompt=hi",
+            "--max-output=16",
+            "--timeout",
+            timeout,
+        ];
+        let mut c = curl_case(&tmp, cases.len(), &args, 28, "000");
+        c.set("status", int(-1));
+        cases.push(c);
+    }
+    compare(cases, cli);
 }
 
 #[test]

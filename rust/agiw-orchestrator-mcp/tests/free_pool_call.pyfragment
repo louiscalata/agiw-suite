@@ -63,7 +63,7 @@ def fake_send(request, timeout):
         conn.putheader(name, value)
     assert request.get_header("Authorization") == "Bearer fixture"
     trace.append([request.get_method(),request.full_url,request.data.decode(),timeout,request.get_header("Openai-project"),request.get_header("Openai-organization")])
-    payload = io.BytesIO(c["answer"].encode())
+    payload = io.BytesIO(c["answer"].encode() * c.get("repeat", 1))
     if c["status"] == -1:
         raise TimeoutError()
     if c["status"] == -2:
@@ -71,7 +71,8 @@ def fake_send(request, timeout):
     if c["status"] == -3:
         raise urllib.error.URLError(TimeoutError())
     if c["status"] != 200:
-        raise urllib.error.HTTPError("fixture", c["status"], "", {}, payload)
+        headers = {"Content-Length": str(len(payload.getbuffer()))}
+        raise urllib.error.HTTPError("fixture", c["status"], "", headers, payload)
     return payload
 
 def text_cases(c):

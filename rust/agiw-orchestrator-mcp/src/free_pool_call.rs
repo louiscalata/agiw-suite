@@ -1334,6 +1334,7 @@ pub enum PrivateFile<'a> {
     #[default]
     Missing,
     Unreadable,
+    InvalidPathType(&'static str),
     UnicodeDecodeError(&'a str),
     NoFollowRefused,
     Present {
@@ -1345,6 +1346,18 @@ pub enum PrivateFile<'a> {
 }
 
 impl<'a> PrivateFile<'a> {
+    // free_pool_call.py: def _free_pool_key(machine)
+    pub fn from_setting(
+        machine: &Json,
+        field: &str,
+        read: impl FnOnce(&str) -> Self,
+    ) -> Option<Self> {
+        match machine.get(field).filter(|v| v.truthy())? {
+            Json::String(name) => name.as_str().map(read),
+            value => Some(Self::InvalidPathType(type_name(value))),
+        }
+    }
+
     // free_pool_call.py: def _read_private_key_file(path)
     pub fn open_at(parent: &fs::File, name: &std::ffi::OsStr, storage: &'a mut String) -> Self {
         let mut file = match agiw_posix_sys::openat_read(parent, name, false) {
@@ -1402,6 +1415,10 @@ pub fn read_private_key_file(file: PrivateFile<'_>, windows: bool) -> Outcome<&s
     let refuse = |reason| Err(Refused::new("KEY_FILE_REFUSED", EXIT_USAGE).reason(reason));
     match file {
         PrivateFile::Missing => Ok(""),
+        PrivateFile::InvalidPathType(name) => Err(Refused::input(
+            "TYPEERROR",
+            format!("expected str, bytes or os.PathLike object, not {name}"),
+        )),
         PrivateFile::UnicodeDecodeError(message) => {
             Err(Refused::input("UNICODEDECODEERROR", message))
         }

@@ -57,6 +57,7 @@ impl<'a> FreePool<'a> {
                 contents: cell.get_or_init(|| storage),
             },
             PrivateFile::Missing => PrivateFile::Missing,
+            PrivateFile::InvalidPathType(name) => PrivateFile::InvalidPathType(name),
             PrivateFile::NoFollowRefused => PrivateFile::NoFollowRefused,
             PrivateFile::Unreadable => PrivateFile::Unreadable,
             PrivateFile::UnicodeDecodeError(_) => {
@@ -76,26 +77,19 @@ impl Runtime for FreePool<'_> {
             ..Credentials::default()
         };
         if crate::python_str::strip(input.free_key).is_empty() {
-            let override_path = std::env::var("CODEX_API_FREE_POOL_ENV").ok();
-            let path = override_path
+            let environment = |path: &str| self.private_file(path, &self.environment);
+            input.environment = std::env::var("CODEX_API_FREE_POOL_ENV")
+                .ok()
                 .as_deref()
                 .filter(|v| !v.is_empty())
-                .or_else(|| {
-                    machine
-                        .get("key_env_file")
-                        .and_then(Value::as_str)
-                        .filter(|v| !v.is_empty())
-                })
-                .unwrap_or(pool::DEFAULT_KEY_ENV_PATH);
-            input.environment = self.private_file(path, &self.environment);
+                .map(environment)
+                .or_else(|| PrivateFile::from_setting(machine, "key_env_file", environment))
+                .unwrap_or_else(|| environment(pool::DEFAULT_KEY_ENV_PATH));
             if matches!(pool::free_pool_key(&input), Ok(None)) {
-                if let Some(path) = machine
-                    .get("key_file")
-                    .and_then(Value::as_str)
-                    .filter(|v| !v.is_empty())
-                {
-                    input.configured = self.private_file(path, &self.configured);
-                }
+                input.configured = PrivateFile::from_setting(machine, "key_file", |path| {
+                    self.private_file(path, &self.configured)
+                })
+                .unwrap_or_default();
                 input.paid_present = matches!(pool::free_pool_key(&input), Ok(None))
                     && std::env::var("OPENAI_API_KEY")
                         .is_ok_and(|v| !crate::python_str::strip(&v).is_empty());
