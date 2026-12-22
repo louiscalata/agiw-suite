@@ -371,6 +371,19 @@ pub fn launcher_runner_in(
     data: Option<&[u8]>,
     timeout: f64,
 ) -> Result<CommandResult> {
+    launcher_runner_with(root, args, data, timeout, |command, input, timeout| {
+        run_bounded_in(command, input, timeout, Some(root))
+    })
+}
+
+// online_code_repair.py: def launcher_runner(args, data, timeout)
+pub(super) fn launcher_runner_with(
+    root: &Path,
+    args: &[&str],
+    data: Option<&[u8]>,
+    timeout: f64,
+    run: impl FnOnce(&[OsString], Option<&[u8]>, f64) -> Result<CommandResult>,
+) -> Result<CommandResult> {
     if ![
         ROUTE_STATUS,
         ROUTE_PREFLIGHT,
@@ -401,29 +414,26 @@ pub fn launcher_runner_in(
         source = entry_source(&root.join("bin/online-code-entry"))?;
         (
             vec![
-                "/usr/bin/python3".to_owned(),
-                "-I".to_owned(),
-                "-S".to_owned(),
-                "-c".to_owned(),
+                "/usr/bin/python3".into(),
+                "-I".into(),
+                "-S".into(),
+                "-c".into(),
                 "import sys;exec(compile(sys.stdin.buffer.read(),'<online-code-entry>','exec'))"
-                    .to_owned(),
+                    .into(),
             ],
             Some(source.as_slice()),
         )
     } else {
         (
-            vec![root
-                .join("bin/initiate-online-code-mode")
-                .to_string_lossy()
-                .into_owned()],
+            vec![root.join("bin/initiate-online-code-mode").into_os_string()],
             data,
         )
     };
     if input.is_some_and(|bytes| bytes.len() > if entry { MAX_ENTRY_SOURCE } else { 4096 }) {
         return Err(Error::new("VALUEERROR", "launcher input exceeded limit"));
     }
-    command.extend(args.iter().map(|arg| arg.to_string()));
-    run_bounded_in(&command, input, timeout, Some(root))
+    command.extend(args.iter().map(OsString::from));
+    run(&command, input, timeout)
 }
 
 struct OwnerGuard {
@@ -499,12 +509,17 @@ impl OwnerGuard {
         &self,
         mut pipe: io::PipeReader,
         mut data: &[u8],
-        command: &[String],
+        command: &[impl AsRef<OsStr>],
         timeout: f64,
     ) -> Result<CommandResult> {
         let deadline = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
         let expired = || {
-            let argv = Value::Array(command.iter().cloned().map(Value::string).collect());
+            let argv = Value::Array(
+                command
+                    .iter()
+                    .map(|arg| Value::string(python_str::fsdecode(arg.as_ref())))
+                    .collect(),
+            );
             Error::new(
                 "TIMEOUTEXPIRED",
                 format!(
@@ -576,8 +591,8 @@ pub fn run_bounded(command: &[String], data: Option<&[u8]>, timeout: f64) -> Res
 }
 
 // online_code_repair.py: def _run_bounded(command, data, timeout)
-fn run_bounded_in(
-    command: &[String],
+pub(super) fn run_bounded_in(
+    command: &[impl AsRef<OsStr>],
     data: Option<&[u8]>,
     timeout: f64,
     root: Option<&Path>,
@@ -830,7 +845,7 @@ impl Share for ShareControl {
     fn mounted(&self) -> Option<bool> {
         let config = self.config.as_ref()?;
         let listing = bounded_command(
-            vec!["/sbin/mount".into(), "-t".into(), "smbfs".into()],
+            vec!["/sbin/mount".to_owned(), "-t".into(), "smbfs".into()],
             65536,
             2.0,
             &[0],

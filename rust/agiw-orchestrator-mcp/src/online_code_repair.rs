@@ -2,6 +2,8 @@ mod local;
 mod nisi;
 mod owner;
 mod route;
+#[cfg(test)]
+mod tests;
 
 pub use local::*;
 pub use nisi::*;
@@ -12,6 +14,7 @@ use crate::eci_fast_check::values::get as field;
 use crate::fleet_state::text;
 use crate::json::{self, Value};
 use crate::{mem_guard_common, python_str, telemetry_records};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -125,10 +128,13 @@ fn home() -> PathBuf {
 
 // online_code_repair.py: def _work(self, operation_id, action)
 fn wall_time() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("wall clock")
-        .as_secs_f64()
+    wall_seconds(SystemTime::now())
+}
+
+// online_code_repair.py: def _work(self, operation_id, action)
+fn wall_seconds(now: SystemTime) -> f64 {
+    now.duration_since(UNIX_EPOCH)
+        .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64())
 }
 
 // online_code_repair.py: def _preflight_identity(active)

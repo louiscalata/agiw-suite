@@ -40,8 +40,8 @@ pub struct TelemetryRoots {
 }
 
 #[derive(Clone, Debug)]
-pub struct CommandSpec {
-    pub arguments: Vec<String>,
+pub struct CommandSpec<A = String> {
+    pub arguments: Vec<A>,
     pub limit: usize,
     pub timeout: Duration,
     pub cancel: Option<Arc<AtomicBool>>,
@@ -576,7 +576,7 @@ pub(crate) fn read_pipe(
     }
 }
 
-impl CommandSpec {
+impl<A> CommandSpec<A> {
     // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
     fn cancelled(&self) -> bool {
         self.cancel
@@ -606,6 +606,11 @@ impl ChildGuard {
 
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 pub fn system_run(request: &CommandSpec) -> CommandOutcome {
+    system_run_os(request)
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+pub(crate) fn system_run_os(request: &CommandSpec<impl AsRef<OsStr>>) -> CommandOutcome {
     if request.cancelled() {
         return CommandOutcome::TimedOut;
     }
@@ -664,8 +669,8 @@ pub fn system_run(request: &CommandSpec) -> CommandOutcome {
 }
 
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
-fn read_command(
-    request: &CommandSpec,
+fn read_command<A>(
+    request: &CommandSpec<A>,
     mut guard: ChildGuard,
     mut output_reader: PipeReader,
     clock: impl Fn() -> Instant,
@@ -751,9 +756,12 @@ fn read_command(
 }
 
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
-pub fn bounded_command<R>(runner: &mut R, request: &CommandSpec) -> Result<String, TelemetryError>
+pub fn bounded_command<R, A>(
+    runner: &mut R,
+    request: &CommandSpec<A>,
+) -> Result<String, TelemetryError>
 where
-    R: FnMut(&CommandSpec) -> CommandOutcome,
+    R: FnMut(&CommandSpec<A>) -> CommandOutcome,
 {
     if request.cancelled() {
         return Err(TelemetryError("TIMEOUTERROR"));
