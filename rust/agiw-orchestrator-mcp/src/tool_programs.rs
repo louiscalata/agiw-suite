@@ -176,12 +176,72 @@ pub fn finish_buffered(code: u8, stdout: &(impl Text + ?Sized), stderr: &str) ->
         };
         encoded.as_encoded_bytes()
     };
+    let mut out = io::stdout().lock();
+    let mut err = io::stderr().lock();
+    let mut out_file = out.as_fd().try_clone_to_owned().map(File::from);
+    let mut err_file = err.as_fd().try_clone_to_owned().map(File::from);
     ExitCode::from(finish_buffered_to(
         code,
         bytes,
         stderr.as_bytes(),
-        &mut io::stdout().lock(),
-        &mut io::stderr().lock(),
+        out_file.as_mut().map_or(&mut out as &mut dyn Write, |f| f),
+        err_file.as_mut().map_or(&mut err as &mut dyn Write, |f| f),
+    ))
+}
+
+// free_pool_call.py: def error(self, message)
+pub fn finish_pool_usage(message: &str) -> ExitCode {
+    use crate::free_pool_call::{write, EXIT_USAGE};
+    use crate::json::Value;
+    let Ok(mut file) = io::stderr().as_fd().try_clone_to_owned().map(File::from) else {
+        return finish_buffered(EXIT_USAGE, "", message);
+    };
+    let Err(error) = file.write_all(message.as_bytes()) else {
+        return ExitCode::from(EXIT_USAGE);
+    };
+    let capacity = file
+        .metadata()
+        .map_or(WatchOutput::<File>::CHUNK_SIZE, |m| m.blksize() as usize);
+    let code = if message.len() < capacity {
+        120
+    } else {
+        EXIT_USAGE
+    };
+    let line = write(&Value::object(vec![
+        ("error", Value::string(crate::http::socket_class(&error))),
+        ("exit", Value::integer(EXIT_USAGE.into())),
+        ("refused", Value::string("INPUT_UNAVAILABLE")),
+    ]));
+    finish_buffered(code, &line, "")
+}
+
+// free_pool_lane.py: def main(argv=None)
+pub fn finish_pool_output(
+    code: u8,
+    stdout: &(impl Text + ?Sized),
+    refusal: Option<&str>,
+) -> ExitCode {
+    let (text, points) = stdout.parts();
+    if !points.is_empty() || text.len() < WatchOutput::<File>::CHUNK_SIZE {
+        return finish_buffered(code, stdout, "");
+    }
+    let Ok(file) = io::stdout().as_fd().try_clone_to_owned().map(File::from) else {
+        return finish_buffered(code, stdout, "");
+    };
+    let mut out = WatchOutput::new(file);
+    if let Err(error) = out.write_all(text.as_bytes()) {
+        let line = crate::agiw_monitor::startup_error(&error);
+        let context = refusal.map_or_else(String::new, |reason| {
+            format!("Refused: {reason}\n\nDuring handling of the above exception, another exception occurred:\n\n")
+        });
+        return finish_buffered(1, "", &format!("{context}{line}\n"));
+    }
+    ExitCode::from(finish_buffered_to(
+        code,
+        b"",
+        b"",
+        &mut out,
+        &mut io::stderr(),
     ))
 }
 

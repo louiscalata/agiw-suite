@@ -15,6 +15,8 @@ fn buffered_output_matches_python() {
         "export-build-inputs",
         "fleet-local-pilot",
         "fleet-router-client",
+        "free-pool-call",
+        "free-pool-lane",
         "freeze-build-inputs",
         "make-sha256sums",
         "mem-guard",

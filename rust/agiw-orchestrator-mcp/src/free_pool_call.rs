@@ -2495,6 +2495,15 @@ pub fn main(
     settings: &Settings<'_>,
     runtime: &mut impl Runtime,
 ) -> Outcome<Exit> {
+    main_with_refusal(argv, settings, runtime).map(|(exit, _)| exit)
+}
+
+// free_pool_call.py: def main(argv=None)
+pub fn main_with_refusal(
+    argv: &[impl AsRef<OsStr>],
+    settings: &Settings<'_>,
+    runtime: &mut impl Runtime,
+) -> Outcome<(Exit, Option<&'static str>)> {
     let args = match parse_args(
         argv,
         settings.prog,
@@ -2502,10 +2511,10 @@ pub fn main(
         &load_routing_kinds(settings.routing),
     ) {
         Ok(args) => args,
-        Err(exit) => return Ok(exit),
+        Err(exit) => return Ok((exit, None)),
     };
     match run(args, settings, runtime) {
-        Ok(exit) => Ok(exit),
+        Ok(exit) => Ok((exit, None)),
         Err(e) if matches!(e.class, "OVERFLOWERROR" | "TYPEERROR") => Err(e),
         Err(e) => {
             let mut result = Json::object(vec![
@@ -2513,11 +2522,12 @@ pub fn main(
                 ("exit", Json::integer(e.exit_code.into())),
             ]);
             update(&mut result, &e.detail);
-            Ok(Exit {
+            let exit = Exit {
                 code: e.exit_code,
                 stdout: write(&result).into(),
                 stderr: String::new(),
-            })
+            };
+            Ok((exit, (e.class == "REFUSED").then_some(e.code)))
         }
     }
 }

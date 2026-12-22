@@ -1,4 +1,5 @@
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -16,9 +17,9 @@ programs = {p.name: p for p in map(Path, sys.argv[2:])}
 limit = 1024 * 1024
 
 # CPython 3.13, Modules/resource.c: resource_setrlimit_impl(module, resource, limits)
-def limit_file():
+def limit_file(size):
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
 
 # scripts/export-build-inputs.py: def main()
 def export_checkout(root):
@@ -42,20 +43,46 @@ def run(command, mode, diagnostic, payload=None):
         entry.write_text("{}")
     with contextlib.ExitStack() as stack:
         sink = subprocess.PIPE
+        setup = None
         if mode == "pipe":
             reader, sink = os.pipe()
             os.close(reader)
             stack.callback(os.close, sink)
-        elif mode == "file":
+        elif mode == "readonly":
+            sink = stack.enter_context((home / "empty.json").open("rb"))
+        elif mode in ("file", "zero"):
+            size = 0 if mode == "zero" else limit
             sink = stack.enter_context((home / "sink").open("wb"))
-            sink.seek(limit)
+            sink.seek(size)
+            setup = functools.partial(limit_file, size)
         result = subprocess.run(command, cwd=home, env=env, input=payload,
                                 stdin=subprocess.DEVNULL if payload is None else None,
                                 stdout=subprocess.PIPE if diagnostic else sink,
                                 stderr=sink if diagnostic else subprocess.PIPE,
-                                preexec_fn=limit_file if mode == "file" else None, timeout=10)
+                                preexec_fn=setup, timeout=10)
     out, err = result.stdout or b"", result.stderr or b""
     effects = {}
+    if name == "free-pool-call":
+        folder = home / "receipts"
+        if "--record" in command or "--prompt" in command:
+            ledger = folder / "free-pool-usage-utcday.jsonl"
+            assert list(folder.iterdir()) == [ledger]
+            rows = [json.loads(line) for line in ledger.read_bytes().splitlines()]
+            kinds = ["usage"] if "--record" in command else ["reservation", "usage"]
+            assert [row["kind"] for row in rows] == ([] if mode == "zero" else kinds)
+            effects["ledger"] = [{k: v for k, v in row.items()
+                                  if k not in ("at", "utc_day", "entry_id", "reservation_id")} for row in rows]
+            shutil.rmtree(folder)
+        else:
+            assert not folder.exists()
+    if name == "free-pool-lane":
+        assert not list(home.glob("agiw-pool-*"))
+        called = home / "called"
+        if "--free-pool-call" in command and mode != "zero":
+            assert called.read_bytes() == b"question"
+            called.unlink()
+        else:
+            assert not called.exists()
     if "unregister" in command:
         assert not entry.exists()
     if "--destination" in command or "install" in command:
@@ -82,9 +109,26 @@ with tempfile.TemporaryDirectory() as temp:
     interpreter.symlink_to(sys.executable)
     (home / "git").symlink_to("/usr/bin/false")
     (home / "empty.json").write_text("{}")
+    (home / "routing.json").write_text(json.dumps({
+        "groups": {"sample": {"fleet_ceiling": 100000}}, "routes": {"docs": ["fixture"]},
+        "models": {"fixture": {"group": "sample", "enabled": True}}}))
+    (home / "machine.json").write_text(json.dumps({
+        "receipts_dir": "~/receipts", "disabled_file": "~/disabled.json", "key_env_file": "~/absent"}))
+    (home / "query").write_text("question")
+    (home / "reply.py").write_text("""
+import json, sys
+from pathlib import Path
+(Path.home() / "called").write_bytes(Path(sys.argv[1]).read_bytes())
+answer = "answer" * (20000 if "long" in sys.argv else 1)
+print(json.dumps(dict(id="sample", model="fixture", payer="openai", output_text=answer,
+                      usage=dict(input_tokens=1, output_tokens=1, total_tokens=2))))
+""")
     lanes = ["linux-5080", "mbp-muse", "mini-ollama", "macpro-router", "winpc-gptoss"]
+    lane = ["--project", "nisi", "--tier", "mini", "--source", "spec",
+            "--prompt-file", "query", "--free-pool-call", "reply.py"]
     (home / "suite.json").write_text(json.dumps({"local_urls": dict.fromkeys(lanes, "refused")}))
     env = dict(HOME=str(home), TMPDIR=str(home), PATH=str(home), PYTHONPATH=str(repo), COLUMNS="80",
+               AGIW_FREE_POOL_ROUTING="routing.json", AGIW_FREE_POOL_MACHINE="machine.json",
                AGIW_NODE=str(home / "node"), AGIW_GIT=str(home / "git"),
                AGIW_PC_SSH_CONFIG=str(home / "empty.json"), AGIW_SUITE_CONFIG=str(home / "suite.json"))
     for name, binary in programs.items():
@@ -94,7 +138,7 @@ with tempfile.TemporaryDirectory() as temp:
             python = [repo / "scripts" / ("check-wrapper-archive.py" if name.startswith("check") else "make_sha256sums.py")]
         else:
             module = "server" if name == "agiw-monitor" else name.replace("-", "_")
-            if name in ("fleet-local-pilot", "fleet-router-client", "worker-service"):
+            if name in ("fleet-local-pilot", "fleet-router-client", "free-pool-call", "free-pool-lane", "worker-service"):
                 module = "agiw." + module
             python = ["-c", "import runpy,sys; sys.tracebacklimit=0; "
                       "runpy.run_module(sys.argv.pop(1),run_name='__main__',alter_sys=True)", module]
@@ -109,6 +153,7 @@ with tempfile.TemporaryDirectory() as temp:
         cases = {
             "check-wrapper-archive": [(["absent.tar"], 1, False), ([], 1, True)],
             "export-build-inputs": [(["export"], 0, False)],
+            "free-pool-lane": [(["--help"], 0, False), (["--bogus"], 2, False)],
             "freeze-build-inputs": [([], 1, True)],
             "pc-tunnel": [([], 1, False)],
         }.get(name, [(["--help"], 0, False), (["--bogus"], 2, True)])
@@ -116,6 +161,13 @@ with tempfile.TemporaryDirectory() as temp:
             "bundle-nisi": [(["--list-inputs"], 0, False), (["--destination", "bundle"], 0, False)],
             "fleet-local-pilot": [(["--mode", "live"], 2, False)],
             "fleet-router-client": [(["--config", "missing", "--job-id", "fake"], 2, False)],
+            "free-pool-call": [(["--dry-run", "--security"], 8, False),
+                               (["--dry-run", "--model", "x" * 20000], 6, False),
+                               (["--bogus" + "x" * 20000], 2, True),
+                               (["--record", "fixture", "3"], 0, False),
+                               (["--model", "fixture", "--prompt", "question", "--project", "nisi",
+                                 "--source", "spec", "--lane", "sample"], 2, False)],
+            "free-pool-lane": [(lane, 0, False), (lane + ["--lane", "long"], 0, False)],
             "mem-guard": [(["resume-overdue"], 0, False), (["unregister", "--pid", "42"], 0, False)],
             "worker-service": [(["install", "--", "--worker-id", "m5-macbook-pro", "--token-file=fixture"], 0, False)],
             "suite-monitor": [(["record", "--lane", "bad"], 1, True),
@@ -123,17 +175,23 @@ with tempfile.TemporaryDirectory() as temp:
                               (["--watch", "1e20"], 1, False),
                               (["--watch", ".1", "--json"], None, False)],
         }.get(name, [])
-        for args, code, diagnostic in cases:
-            for mode in (["pipe", "file"] if code is None else ["normal", "pipe", "file"]):
+        for args, code, writes_stderr in cases:
+            modes = ["pipe", "file"] if code is None else ["normal", "pipe", "file"]
+            streams = [(mode, writes_stderr) for mode in modes]
+            if name.startswith("free-pool-"):
+                streams = [("normal", writes_stderr)] + [
+                    (mode, err) for mode in ("pipe", "file", "zero", "readonly") for err in (False, True)]
+            for mode, diagnostic in streams:
                 expected = run([interpreter, "-B", "-P", *python, *args], mode, diagnostic)
                 actual = run([binary, *args], mode, diagnostic)
-                if code is not None:
-                    assert expected[0] == (code if mode == "normal" else 120), (name, args, mode, expected)
-                else:
+                if code is None:
                     assert expected[0] in (1, 120) and expected[2], expected
+                elif mode == "normal" or not name.startswith("free-pool-"):
+                    assert expected[0] == (code if mode == "normal" else 120), (name, args, mode, expected)
                 if mode == "normal":
                     assert expected[2 if diagnostic else 1], (name, args)
                 if actual != expected:
-                    failures.append(f"{name} {args} {mode}: Python {expected[:3]!r}, Rust {actual[:3]!r}, "
+                    failures.append(f"{name} {str(args)[:200]} {mode} stderr={diagnostic}: "
+                                    f"Python {expected[:3]!r}, Rust {actual[:3]!r}, "
                                     f"same files={actual[3] == expected[3]}")
 assert not failures, "\n" + "\n".join(failures)

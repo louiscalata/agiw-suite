@@ -12,11 +12,14 @@ fn main() -> ExitCode {
             let columns = std::env::var("COLUMNS").ok();
             let _ = send.send(free_pool_lane_live::main(&argv, columns.as_deref()));
         });
-    let (code, stdout) = match worker {
+    let (code, output) = match worker {
         Ok(_) => receive
             .recv_timeout(Duration::from_secs(330))
             .unwrap_or_else(|_| (2, "CLIENT_TIMEOUT\n".into())),
         Err(_) => (2, "CALLER_UNAVAILABLE\n".into()),
     };
-    tool_programs::finish(code, &stdout, "")
+    if code == 1 {
+        return tool_programs::finish_buffered(code, "", &output);
+    }
+    tool_programs::finish_pool_output(code, &output, None)
 }

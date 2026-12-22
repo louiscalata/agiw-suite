@@ -58,6 +58,7 @@ pub fn binary(name: &str) -> Binary {
         "fleet-local-pilot" => env!("CARGO_BIN_EXE_fleet-local-pilot"),
         "fleet-router-client" => env!("CARGO_BIN_EXE_fleet-router-client"),
         "free-pool-call" => env!("CARGO_BIN_EXE_free-pool-call"),
+        "free-pool-lane" => env!("CARGO_BIN_EXE_free-pool-lane"),
         "freeze-build-inputs" => env!("CARGO_BIN_EXE_freeze-build-inputs"),
         "make-sha256sums" => env!("CARGO_BIN_EXE_make-sha256sums"),
         "mem-guard" => env!("CARGO_BIN_EXE_mem-guard"),
