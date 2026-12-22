@@ -420,6 +420,8 @@ fn bounded_reads_and_cli() {
         ]));
     }
     let job = path("job");
+    let deep = path("deep");
+    fs::write(&deep, "[".repeat(12000) + "0" + &"]".repeat(12000)).unwrap();
     let hb = path("heartbeat");
     let source = path("source");
     let digest = sha256::hexdigest(b"hello");
@@ -427,6 +429,24 @@ fn bounded_reads_and_cli() {
         vec![],
         vec!["--help"],
         vec!["--mode", "bad"],
+        vec![
+            "--receipt",
+            &deep,
+            "--expected-model",
+            "m",
+            "--worker-source",
+            &source,
+        ],
+        vec![
+            "--mode",
+            "job",
+            "--receipt",
+            &deep,
+            "--expected-model",
+            "m",
+            "--expected-worker",
+            "unit",
+        ],
         vec!["--mode", "job", "--receipt", &job, "--expected-model", "m"],
         vec![
             "--mode",

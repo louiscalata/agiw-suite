@@ -277,14 +277,35 @@ pub fn timestamp(value: &Value) -> EciResult<i64> {
 
 // eci_fast_check.py: def json_value(value)
 pub fn json_value(value: &Value) -> EciResult<()> {
-    match value {
-        Value::Array(items) => items.iter().try_for_each(json_value),
-        Value::Object(entries) => entries.iter().try_for_each(|(_, v)| json_value(v)),
-        Value::Integer(_) | Value::Float(_) => {
-            numeric(value, &Value::Float(-f64::MAX), None, false, false)
+    json_value_at(value, 1)
+}
+
+// eci_fast_check.py: def json_value(value)
+pub(crate) fn json_value_at(value: &Value, callers: usize) -> EciResult<()> {
+    let mut pending = vec![(value, callers + 1)];
+    while let Some((value, frames)) = pending.pop() {
+        let helper = matches!(
+            value,
+            Value::Object(_) | Value::Integer(_) | Value::Float(_)
+        );
+        if frames + usize::from(helper) > 1000 {
+            return Err(ValidationError(
+                "maximum recursion depth exceeded".into(),
+                "RECURSIONERROR",
+            ));
         }
-        _ => Ok(()),
+        match value {
+            Value::Array(items) => pending.extend(items.iter().rev().map(|v| (v, frames + 1))),
+            Value::Object(entries) => {
+                pending.extend(entries.iter().rev().map(|(_, v)| (v, frames + 1)))
+            }
+            Value::Integer(_) | Value::Float(_) => {
+                numeric(value, &Value::Float(-f64::MAX), None, false, false)?
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 // eci_fast_check.py: def unique_object(pairs)
@@ -304,17 +325,20 @@ pub fn load(path: &Path) -> EciResult<Value> {
     let bytes = std::fs::read(&path).map_err(|e| ValidationError::io(e, &path))?;
     let data = python_str::utf8_decode(&bytes)
         .map_err(|message| ValidationError(message, "UNICODEDECODEERROR"))?;
-    load_text(&python_str::universal_newlines(&data)).expect("JSONDecodeError")
+    load_text(&python_str::universal_newlines(&data), 2)
 }
 
 // eci_fast_check.py: def load(path)
-fn load_text(data: &str) -> Option<EciResult<Value>> {
-    let value = match json::decode(data, json::LOADS_UNIQUE) {
-        Ok(value) => value,
-        Err("OBJECT_PAIRS_HOOK") => return Some(Err(ValidationError::new("duplicate JSON key"))),
-        Err(_) => return None,
-    };
-    Some(json_value(&value).map(|()| value))
+fn load_text(data: &str, frames: usize) -> EciResult<Value> {
+    let value =
+        json::decode_with_message(data, json::LOADS_UNIQUE, false).map_err(|(code, message)| {
+            match code {
+                "OBJECT_PAIRS_HOOK" => ValidationError::new("duplicate JSON key"),
+                _ => ValidationError(message, code),
+            }
+        })?;
+    json_value_at(&value, frames)?;
+    Ok(value)
 }
 
 // eci_fast_check.py: def population(rows)
@@ -1561,11 +1585,15 @@ pub fn main(argv: &[String], columns: Option<&str>) -> (u8, String, String) {
     };
     let planning = argument("command") == "plan";
     let input = argument(if planning { "datasets" } else { "record" });
-    let Some(Ok(value)) = std::fs::read_to_string(crate::posix_path::pure(input))
-        .ok()
-        .and_then(|data| load_text(&data))
-    else {
+    let Ok(data) = std::fs::read_to_string(crate::posix_path::pure(input)) else {
         return failure();
+    };
+    let value = match load_text(&data, 3) {
+        Ok(value) => value,
+        Err(error) if error.code() == "RECURSIONERROR" => {
+            return (1, String::new(), format!("RecursionError: {error}\n"));
+        }
+        Err(_) => return failure(),
     };
     if planning {
         let requested = Value::Integer(args["count"].as_int().lexeme());

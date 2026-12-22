@@ -1129,7 +1129,7 @@ pub fn main_with(
                 "Interrupted; durable checkpoint retained. Repeat the same command to resume.\n"
                     .into(),
             ),
-            Err(e) if e.class == "AttributeError" => {
+            Err(e) if matches!(e.class, "AttributeError" | "RecursionError") => {
                 return (
                     1,
                     json::PyStr::new(),

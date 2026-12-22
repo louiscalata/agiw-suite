@@ -124,10 +124,14 @@ pub fn checkpoint_open(
                 "incomplete checkpoint line; preserve file for recovery",
             ));
         }
-        let json::Parsed::Value(entry) = json::loads(&line, json::LOADS_UNIQUE) else {
-            return Err(ValidationError::new("invalid checkpoint JSON"));
-        };
-        json_value(&entry)?;
+        let entry =
+            json::decode_with_hooks(&line, json::LOADS_UNIQUE, 0).map_err(|(code, message)| {
+                match code {
+                    "RECURSIONERROR" => ValidationError(message, code),
+                    _ => ValidationError::new("invalid checkpoint JSON"),
+                }
+            })?;
+        json_value_at(&entry, 5)?;
         if !matches!(entry, Value::Object(_)) {
             return Err(ValidationError(
                 format!("'{}' object has no attribute 'items'", python_type(&entry)),

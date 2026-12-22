@@ -753,6 +753,19 @@ def check(i): return g.replay_case(json.loads(g.CORPUS.read_text())['cases'][i])
             Value::Bool(i % 32 == 22),
         ]));
     }
+    for (open, close, depth) in [
+        ("[", "]", 10001),
+        (r#"{"x":"#, "}", 10001),
+        ("[", "]", 2000),
+    ] {
+        let data = open.repeat(depth) + "0" + &close.repeat(depth);
+        cases.push(Value::Array(vec![
+            Value::Array(vec![s("validate"), s("INPUT")]),
+            s(data),
+            s("80"),
+            Value::Bool(false),
+        ]));
+    }
     let expected = oracle(
         r#"
 import contextlib, io, tempfile, os
@@ -773,6 +786,9 @@ def check(args):
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 try: code = e.main(list(map(str,argv)))
                 except SystemExit as exc: code = exc.code
+                except RecursionError as exc:
+                    code = 1
+                    print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         finally:
             os.chdir(before)
         return [code,stdout.getvalue(),stderr.getvalue(),out.read_text() if out.exists() else None]

@@ -323,8 +323,10 @@ impl Scanner<'_> {
     fn failure(&self) -> (&'static str, &'static str, usize) {
         const DUPLICATE_FRAMES: usize = 2;
         const INVALID_CONSTANT_FRAMES: usize = 3;
-        if matches!(self.hooks, Hooks::Python(_)) {
-            let remaining = DEPTH_LIMIT - self.depth;
+        if matches!(self.hooks, Hooks::Python(_))
+            || matches!(self.refusal, "JSONDECODEERROR" | "VALUEERROR")
+        {
+            let remaining = DEPTH_LIMIT.saturating_sub(self.depth);
             let suffix = match (self.refusal, self.reason, remaining) {
                 ("PARSE_CONSTANT" | "OBJECT_PAIRS_HOOK", _, DUPLICATE_FRAMES)
                 | ("JSONDECODEERROR" | "VALUEERROR", _, 0) => Some(CALLING_PYTHON),
