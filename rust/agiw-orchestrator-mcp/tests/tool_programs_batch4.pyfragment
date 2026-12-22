@@ -2,9 +2,67 @@ import signal
 import sys
 from pathlib import Path
 
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
 signal.alarm(8)
 sys.path.insert(0, sys.argv[1])
 module = sys.argv[2]
+
+if module in ("no_home", "connect", "health"):
+    import errno
+    import os
+    import pwd
+    from unittest.mock import patch
+
+    if module == "no_home":
+        from agiw import worker_service
+        sys.argv = ["worker_service.py", *sys.argv[3:]]
+        with patch.object(pwd, "getpwuid", side_effect=KeyError):
+            try:
+                sys.exit(worker_service.main())
+            except RuntimeError as exc:
+                sys.exit(f"{type(exc).__name__}: {exc}")
+    from agiw.fleet_local_pilot import get
+    if module == "health":
+        import io
+        import json
+        from dataclasses import asdict
+        from agiw.fleet_local_pilot import readiness
+
+        base = "http://127.0.0.1:1"
+        replies = json.loads(sys.argv[3])
+        trace = []
+
+        # fleet_local_pilot.py: def get(url)
+        def getter(url):
+            path = url.removeprefix(base)
+            reply = replies[path]
+            with patch("socket.create_connection") as connect:
+                if reply is None:
+                    connect.side_effect = OSError(errno.ECONNREFUSED, os.strerror(errno.ECONNREFUSED))
+                else:
+                    connect.return_value.makefile.return_value = io.BytesIO(reply.encode())
+                try:
+                    value = get(url)
+                except (OSError, RuntimeError) as exc:
+                    trace.append([path, [type(exc).__name__.upper(), str(exc)]])
+                    raise
+                trace.append([path, value])
+                return value
+
+        with patch("time.time", return_value=88.0):
+            ready = readiness(base + "/v1/chat/completions", "demo", getter)
+        print(json.dumps([trace, asdict(ready)]))
+        sys.exit(0)
+
+    number = getattr(errno, sys.argv[3])
+    with patch("socket.create_connection", side_effect=OSError(number, os.strerror(number))) as connect:
+        try:
+            get("http://127.0.0.1:1/health")
+        except OSError as exc:
+            connect.assert_called_once_with(("127.0.0.1", 1), 2, None)
+            print(type(exc).__name__.upper(), str(exc))
+            sys.exit(0)
+    raise AssertionError("expected connection failure")
 
 if module == "timeout":
     import http.client

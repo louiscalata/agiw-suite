@@ -436,16 +436,12 @@ pub fn lms_ps_listing() -> Result<Value> {
 // online_code_repair.py: def lms_ps_listing()
 pub fn lms_ps_listing_with(
     find: impl FnOnce() -> Result<PathBuf>,
-    command: impl FnOnce(Vec<String>, usize, f64, &[i32]) -> Result<String>,
+    command: impl FnOnce(Vec<OsString>, usize, f64, &[i32]) -> Result<String>,
 ) -> Result<Value> {
     raise_if_cancelled(current_owner().as_deref())?;
     let lms = find()?;
     let output = command(
-        vec![
-            lms.into_os_string().into_string().expect("UTF-8 LMS path"),
-            "ps".into(),
-            "--json".into(),
-        ],
+        vec![lms.into_os_string(), "ps".into(), "--json".into()],
         524288,
         5.0,
         &[0],

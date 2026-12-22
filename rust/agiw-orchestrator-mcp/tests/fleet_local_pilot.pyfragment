@@ -100,6 +100,10 @@ def slots(url, replies):
     base = p.endpoint(url)
     return result(lambda: asdict(p.readiness(url, "demo", lambda uri: replies[uri[len(base):]])))
 
+# agiw/fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
+def spawn(program, cwd, data):
+    return result(lambda: subprocess.run([program], cwd=cwd, env={}, input=data, text=True, capture_output=True, timeout=10))
+
 for line in sys.stdin:
     name,*args = json.loads(line)
-    print(json.dumps({"router":router,"criteria":criteria,"stored":stored,"slots":slots,"logic":logic,"probe":probe,"execute":execute}[name](*args)))
+    print(json.dumps({"spawn":spawn,"router":router,"criteria":criteria,"stored":stored,"slots":slots,"logic":logic,"probe":probe,"execute":execute}[name](*args)))

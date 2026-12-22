@@ -1116,7 +1116,7 @@ fn cancellable_listings() {
             5 => r#"{"ok":1,"ok":2}"#.into(),
             _ => soup(&mut rng, 6),
         };
-        let command = |args: Vec<String>, limit: usize, timeout: f64, codes: &[i32]| {
+        let command = |args: Vec<std::ffi::OsString>, limit: usize, timeout: f64, codes: &[i32]| {
             assert_eq!(timeout, 5.0);
             if mode == "lms" {
                 assert_eq!(args, ["fixture", "ps", "--json"]);
@@ -1146,7 +1146,14 @@ fn cancellable_listings() {
         } else {
             r::loopback_api_sockets_with(
                 || (mode != "absent").then(|| ("127.0.0.1".into(), 54102, listener())),
-                command,
+                |args, limit, timeout, codes| {
+                    command(
+                        args.into_iter().map(Into::into).collect(),
+                        limit,
+                        timeout,
+                        codes,
+                    )
+                },
                 |_| (mode != "changed").then(listener),
             )
             .map(Value::string)

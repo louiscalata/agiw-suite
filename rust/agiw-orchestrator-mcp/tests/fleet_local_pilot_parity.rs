@@ -795,3 +795,37 @@ fn pilot_tools_and_paths() {
         l18::oracle(include_str!("fleet_pilot_tools.pyfragment"), &cases)
     );
 }
+
+#[test]
+// agiw/fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
+fn pilot_spawn_error_path() {
+    let root = l18::Temp(urandom::mkdtemp("pilot-spawn-").unwrap());
+    let missing = root.0.join("missing");
+    let mut cases = vec![];
+    let mut expected = vec![];
+    for (cwd, program) in [
+        (&root.0, "missing-program"),
+        (&missing, "/bin/true"),
+        (&missing, "/usr/bin/true"),
+    ] {
+        for input in [None, Some("{}".to_string())] {
+            cases.push(V::Array(vec![
+                V::string("spawn"),
+                V::string(program),
+                V::string(cwd.to_str().unwrap()),
+                input.as_deref().map_or(V::Null, V::string),
+            ]));
+            let err = agiw_orchestrator_mcp::tool_programs::run_pilot(p::Command {
+                argv: vec![program.into()],
+                env: V::Object(vec![]),
+                cwd: Some(cwd),
+                timeout_s: 10,
+                input,
+            })
+            .err()
+            .expect("spawn error");
+            expected.push(V::Array(vec![V::string(err.code), V::string(err.message)]));
+        }
+    }
+    compare(&cases, expected);
+}

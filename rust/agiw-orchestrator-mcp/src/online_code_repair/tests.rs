@@ -180,3 +180,28 @@ fn launcher_executable_bytes() {
         assert_eq!(Array(trace), expected);
     }
 }
+
+#[test]
+// online_code_repair.py: def lms_ps_listing()
+fn lms_listing_executable_bytes() {
+    for path in [
+        b"/tmp/control".as_slice(),
+        b"/tmp/lms\xff",
+        b"/tmp/c\xff/.lmstudio/bin/lms",
+    ] {
+        let path = OsStr::from_bytes(path);
+        let expected = oracle("listing", path);
+        let mut trace = vec![];
+        let value = lms_ps_listing_with(
+            || Ok(path.into()),
+            |args, limit, timeout, codes| {
+                assert_eq!(codes, [0]);
+                trace.extend([argv(&args), Value::integer(limit as i128), Float(timeout)]);
+                Ok("[]".into())
+            },
+        )
+        .unwrap();
+        trace.push(value);
+        assert_eq!(Array(trace), expected);
+    }
+}

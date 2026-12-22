@@ -330,6 +330,17 @@ pub fn main(
     service: &WorkerService,
     io: &mut impl ServiceIo,
 ) -> Outcome<WorkerExit> {
+    main_with(prog, argv, columns, || Ok(service), io)
+}
+
+// agiw/worker_service.py: def main(argv=None)
+pub(crate) fn main_with<S: std::borrow::Borrow<WorkerService>>(
+    prog: &str,
+    argv: &[String],
+    columns: Option<&str>,
+    service: impl FnOnce() -> Outcome<S>,
+    io: &mut impl ServiceIo,
+) -> Outcome<WorkerExit> {
     let mut p = ArgumentParser::new(prog, Some(DESCRIPTION));
     p.add_argument(&["action"], Kind::Store).choices =
         Some(vec!["render".into(), "install".into()]);
@@ -374,6 +385,8 @@ pub fn main(
             args = &args[1..];
         }
     }
+    let service = service()?;
+    let service = service.borrow();
     let load = ns["load"].as_bool();
     let output = if ns["action"].as_str() == Some("render") {
         service

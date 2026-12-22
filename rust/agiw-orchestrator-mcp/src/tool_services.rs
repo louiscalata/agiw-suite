@@ -65,52 +65,76 @@ impl ServiceIo for LaunchAgent {
 
 // worker_service.py: def main(argv=None)
 pub fn worker(root: &Path, argv: &[String], columns: Option<&str>) -> ExitCode {
-    let Some(home) = env::var_os("HOME").or_else(|| agiw_posix_sys::passwd_home(None)) else {
-        return tool_programs::finish_buffered(
-            1,
-            "",
-            "RuntimeError: Could not determine home directory.\n",
-        );
-    };
-    let env = ["AGIW_NODE", "AGIW_GIT", "PATH"]
+    let (code, out, err) = worker_with(root, argv, columns, || {
+        env::var_os("HOME").or_else(|| agiw_posix_sys::passwd_home(None))
+    });
+    tool_programs::finish_buffered(code, &out, &err)
+}
+
+// worker_service.py: def main(argv=None)
+fn worker_with(
+    root: &Path,
+    argv: &[String],
+    columns: Option<&str>,
+    home: impl FnOnce() -> Option<std::ffi::OsString>,
+) -> (u8, String, String) {
+    match worker_service::main_with(
+        "worker_service.py",
+        argv,
+        columns,
+        || worker_config(root, home()),
+        &mut LaunchAgent,
+    ) {
+        Ok(exit) => (
+            u8::try_from(exit.code).unwrap_or(1),
+            exit.stdout,
+            exit.stderr,
+        ),
+        Err(error) => {
+            let class = match error.code {
+                "RUNTIMEERROR" => "RuntimeError",
+                "UNICODEDECODEERROR" => "UnicodeDecodeError",
+                _ => "ValueError",
+            };
+            (1, String::new(), format!("{class}: {}\n", error.message))
+        }
+    }
+}
+
+// worker_service.py: def render_plist(worker_args, *, home=None, python=None, env=None, which=shutil.which, repo_root=None)
+fn worker_config(
+    root: &Path,
+    home: Option<std::ffi::OsString>,
+) -> Result<WorkerService, ServiceError> {
+    let home = home.ok_or_else(|| ServiceError {
+        code: "RUNTIMEERROR",
+        message: "Could not determine home directory.".into(),
+    })?;
+    let mut env = ["AGIW_NODE", "AGIW_GIT"]
         .into_iter()
         .filter_map(|key| env::var(key).ok().map(|value| (key.to_owned(), value)))
         .collect::<BTreeMap<_, _>>();
+    if let Some(path) = env::var_os("PATH") {
+        let dirs = env::split_paths(&path)
+            .filter_map(|dir| dir.into_os_string().into_string().ok())
+            .collect::<Vec<_>>();
+        env.insert("PATH".into(), dirs.join(":"));
+    }
     let python = free_pool_lane::which("python3", env.get("PATH").map(String::as_str))
         .and_then(|path| std::path::absolute(path).ok())
         .unwrap_or_else(|| "/usr/bin/python3".into());
-    let python = match crate::python_str::utf8_decode(python.as_os_str().as_encoded_bytes()) {
-        Ok(path) => path,
-        Err(message) => {
-            return tool_programs::finish_buffered(
-                1,
-                "",
-                &format!("UnicodeDecodeError: {message}\n"),
-            )
-        }
-    };
+    let python = crate::python_str::utf8_decode(python.as_os_str().as_encoded_bytes()).map_err(
+        |message| ServiceError {
+            code: "UNICODEDECODEERROR",
+            message,
+        },
+    )?;
     let home = if home.is_empty() {
         Path::new("/")
     } else {
         Path::new(&home)
     };
-    let service = WorkerService::new(root, home, &python, env);
-    match worker_service::main(
-        "worker_service.py",
-        argv,
-        columns,
-        &service,
-        &mut LaunchAgent,
-    ) {
-        Ok(exit) => tool_programs::finish_buffered(
-            u8::try_from(exit.code).unwrap_or(1),
-            &exit.stdout,
-            &exit.stderr,
-        ),
-        Err(error) => {
-            tool_programs::finish_buffered(1, "", &format!("ValueError: {}\n", error.message))
-        }
-    }
+    Ok(WorkerService::new(root, home, &python, env))
 }
 
 pub type JevOpener = Box<dyn FnMut(fleet_jev::Request<'_>) -> Option<(u16, Vec<u8>)>>;
@@ -142,4 +166,48 @@ pub fn router(
         },
     );
     tool_programs::finish_buffered(code, &out, &err)
+}
+
+#[test]
+// worker_service.py: def main(argv=None)
+fn worker_help_without_home() {
+    let root = crate::checkout::fixture::root();
+    for args in [
+        &[
+            "render",
+            "--",
+            "--worker-id",
+            "m5-macbook-pro",
+            "--token-file=fixture",
+        ][..],
+        &["--help"],
+        &["bad"],
+    ] {
+        let expected = Command::new("python3")
+            .env_clear()
+            .env("PATH", env::var_os("PATH").unwrap())
+            .env("AGIW_GIT", "/usr/bin/git")
+            .env("AGIW_NODE", "/usr/bin/true")
+            .env("COLUMNS", "80")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                include_str!("../tests/tool_programs_batch4.pyfragment"),
+            ])
+            .arg(root)
+            .arg("no_home")
+            .args(args)
+            .output()
+            .unwrap();
+        let argv = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (code, out, err) = worker_with(root, &argv, Some("80"), || None);
+        assert_eq!(
+            expected.status.code(),
+            Some(i32::from(code)),
+            "{args:?} {expected:?}"
+        );
+        assert_eq!(expected.stdout, out.as_bytes());
+        assert_eq!(expected.stderr, err.as_bytes());
+    }
 }

@@ -19,6 +19,11 @@ if case == "clock":
     with patch.object(time, "time", return_value=float(arg)):
         result = [time.time(), m.read_only_diagnosis(None, {}, now=time.time())["status"],
                   m.OnlineCodeRepair(runner=lambda *a: None).read()["status"]]
+elif case == "listing":
+    with (patch.object(m, "_find_lms", return_value=arg),
+          patch.object(m, "_bounded_command", return_value="[]") as run):
+        listing = m.lms_ps_listing()
+    result = [run.call_args.args[0], run.call_args.kwargs["limit"], run.call_args.kwargs["timeout"], listing]
 elif case == "lms":
     with (patch.object(m, "_find_lms", return_value=str(root / ".lmstudio/bin/lms")),
           patch.object(m, "_bounded_command", return_value='{"running":false}') as run):
