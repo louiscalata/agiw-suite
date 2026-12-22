@@ -14,7 +14,7 @@ and leaves the link hidden. It does not serve the Suite page, assets, or API.
 
 The schema identifier is `agiw-suite-monitor/1`. A response contains `generated_at`, `lanes`, `pipeline`, and `errors`. Each lane has a stable `id`, `kind` (`local`, `frontier`, `agent`, or `tool`), `tier`, generic `machine`, optional `model`, `state`, `reason`, `observed_at`, `age_s`, `metrics`, `rate_limit`, `usage`, and `recent` records. State is `up`, `degraded`, `down`, `rate_limited`, `idle`, `unavailable`, or `unknown`. Missing readings remain null or unknown. `unavailable` means no caller is configured on this machine and is distinct from measured `down`.
 
-Metrics and rate limit details are null when not observed. Usage contains non-secret counters such as `runs_started_24h` for Codex CLI. Recent records contain a timestamp, short task label, outcome, and duration. Errors are objects with `lane` and a bounded error string. Strings are bounded and redacted before output.
+Metrics and rate limit details are null when not observed. Usage contains non-secret counters such as `runs_started_24h` for Codex CLI. The 24-hour counters are null when the last 256 KiB of a file does not reach back a full day. Recent records contain a timestamp, short task label, outcome, and duration. Errors are objects with `lane` and a bounded error string. Strings are bounded and redacted before output.
 
 ## Lanes and tiers
 
@@ -38,7 +38,7 @@ The configured pipeline order is returned in `pipeline.order`; route records inc
 | `codex-cli` | Codex session JSONL metadata, completion and rate limit snapshots. `runs_started_24h` counts `task_started` events, with a session start fallback for files without task events. |
 | `codex-free-pool` | Free pool ledger status, retry metadata, timestamps and lane choice. |
 | `gemini-neon` | Configured lane ledger. |
-| `claude-code` | Claude Code project JSONL modification times and first-record timestamps. Project paths are not emitted. |
+| `claude-code` | Claude Code project JSONL modification times. `observed_at` is the first record timestamp in the tail; recent activity uses the newest timestamp in that tail. Project paths are not emitted. |
 | `mythos`, `astra` | Configured lane ledgers. |
 
 The local lane URLs and ledger paths can be overridden in `~/.config/agiw/suite-monitor.json`. Use the lane IDs from `GET /api/suite` as keys in `local_urls` or `ledgers`. The starting shape is [suite-monitor.example.json](suite-monitor.example.json).

@@ -226,6 +226,63 @@ class OverlayTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             live_feed.LiveFeed(lambda: {}).overlay(snapshot(2000.0), [], now=1999.0)
 
+    def test_router_overlay_keeps_the_activity_observation(self):
+        now = 1000.4
+        pipeline = {
+            "pipelinesComplete": True,
+            "pipelines": [
+                {"live": True, "status": "running"},
+                {"live": True, "status": "waiting"},
+                {"live": False, "status": "unresolved"},
+            ],
+        }
+        router_source = {
+            "id": "pipeline-router",
+            "state": "live",
+            "observationAgeSeconds": 0,
+            "complete": True,
+        }
+        activity = {
+            "schemaVersion": 1,
+            "runs": [{"runId": "r"}],
+            "currentKeys": ["router-active:r:legacy"],
+            "historyKeys": [],
+            "currentEvidence": {"complete": True, "count": 1, "observedAt": now},
+            "maxAgeSeconds": 30,
+            "historyBound": {"truncated": False},
+            "sampledAt": now,
+            "complete": True,
+            "sources": [{"id": "router-active", "state": "live"}],
+        }
+        seen = {}
+
+        def collect(clock=None, *, current_evidence=None):
+            seen["clock"] = clock
+            seen["evidence"] = current_evidence
+            return activity
+
+        base = snapshot(1000.0)
+        base["sources"].append({"id": "pipeline-router", "state": "stale", "ageSeconds": 40})
+        with (
+            mock.patch.object(live_feed.telemetry, "observe_router", return_value={"rows": []}),
+            mock.patch.object(live_feed.telemetry, "_pipeline", return_value=(pipeline, router_source)),
+            mock.patch.object(live_feed.telemetry, "_online_code_mode", return_value={"state": "inactive"}),
+            mock.patch.object(live_feed.telemetry, "_mark_live_route"),
+            mock.patch.object(live_feed.telemetry, "last_router_observation", return_value={"observedAt": now}),
+            mock.patch.object(live_feed, "collect_activity", side_effect=collect),
+        ):
+            out = live_feed.LiveFeed(lambda: {}).overlay(base, ["router"], now=now)
+        self.assertEqual(seen["clock"], now)
+        self.assertEqual(seen["evidence"]["observedAt"], now)
+        self.assertIs(seen["evidence"]["complete"], True)
+        self.assertEqual(seen["evidence"]["counts"], {"running": 1, "queued": 1, "unresolved": 1})
+        self.assertEqual(out["activity"]["sampledAt"], now)
+        self.assertEqual(out["activity"]["currentEvidence"], activity["currentEvidence"])
+        self.assertEqual(out["activity"]["currentKeys"], activity["currentKeys"])
+        self.assertNotIn("sources", out["activity"])
+        self.assertEqual([row["id"] for row in out["sources"] if row["id"] == "pipeline-router"], ["pipeline-router"])
+        self.assertEqual(out["sources"][-1]["id"], "router-active")
+
 
 class StoreTests(unittest.TestCase):
     def test_wait_for_change_wakes_on_publish_and_times_out_otherwise(self):

@@ -120,18 +120,50 @@ def _read_tail(path: Path) -> bytes:
         return f.read(_TAIL)
 
 
+def _tail_covers(path: Path, times: list[dt.datetime], cutoff: dt.datetime) -> bool:
+    """True when the tail holds the whole period since cutoff.
+
+    These ledgers are append-only, so older records come first. A tail that mixes them proves nothing.
+    """
+    try:
+        stat = path.stat()
+    except OSError:
+        return False
+    if stat.st_size == 0:
+        return True
+    # A restored file can carry an old date and still hold today's records.
+    if stat.st_mtime < cutoff.timestamp() and all(at < cutoff for at in times):
+        return True
+    older = [at < cutoff for at in times]
+    # No readable time in a file that changed today: it could hold anything.
+    return bool(older) and (stat.st_size <= _TAIL or (older[0] and older == sorted(older, reverse=True)))
+
+
+def _parsed(lines):
+    """Yield the JSON objects among these lines, skipping anything else."""
+    for line in lines:
+        try:
+            obj = json.loads(line)
+        except (UnicodeError, ValueError):
+            continue
+        if isinstance(obj, dict):
+            yield obj
+
+
+def _tail_lines(path: Path) -> list[bytes]:
+    try:
+        return _read_tail(path).splitlines()
+    except OSError:
+        return []
+
+
 def _records(path: Path):
     """Yield parsed JSON objects; callers inspect only known metadata keys."""
-    try:
-        for line in _read_tail(path).splitlines():
-            try:
-                obj = json.loads(line)
-            except (UnicodeError, ValueError):
-                continue
-            if isinstance(obj, dict):
-                yield obj
-    except OSError:
-        return
+    yield from _parsed(_tail_lines(path))
+
+
+def _record_time(obj: dict) -> dt.datetime | None:
+    return _iso(obj.get("timestamp") or obj.get("created_at"))
 
 
 def _event_type(obj: dict) -> str:
@@ -143,12 +175,20 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
     show_project_names = config.get("codex_show_project_names") is True
     files = _files(root / "sessions", "**/*.jsonl")
     if not files:
-        files += _files(root / "logs", "**/*")
+        files += [path for path in _files(root / "logs", "**/*") if path.is_file()]
     runs_started = 0
+    counts_complete = True
+    session_seen = False
     latest_rl = None
     routes = []
     recent = []
     cutoff = now - dt.timedelta(hours=24)
+    # Newest first, so only a file past the cap that changed today can hold missed runs.
+    if len(files) > 500:
+        try:
+            counts_complete = files[500].stat().st_mtime < cutoff.timestamp()
+        except OSError:
+            counts_complete = False
     for path in files[:500]:
         try:
             records = list(_records(path))
@@ -159,10 +199,12 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
             outcome = "unknown"
             outcome_at = None
             cwd = None
+            times = []
             for obj in records:
                 timestamp = _iso(obj.get("timestamp") or obj.get("time") or obj.get("created_at"))
                 typ = _event_type(obj)
                 if timestamp:
+                    times.append(timestamp)
                     last = timestamp
                     if start is None:
                         start = timestamp
@@ -202,6 +244,8 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                     if timestamp and (outcome_at is None or timestamp >= outcome_at):
                         outcome = "ok"
                         outcome_at = timestamp
+            counts_complete = counts_complete and _tail_covers(path, times, cutoff)
+            session_seen = session_seen or any(at >= cutoff for at in times)
             if start:
                 runs_started += (
                     task_starts if task_starts else int(session_start is not None and session_start >= cutoff)
@@ -229,6 +273,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                         }
                     )
         except Exception as exc:  # noqa: BLE001 - per-file collector boundary
+            counts_complete = False
             errors.append(
                 {
                     "lane": "codex-cli",
@@ -238,7 +283,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
             )
     recent = sorted(recent, key=lambda row: row["at"] or "", reverse=True)[:10]
     resets_at, retry, limited, used = None, None, None, None
-    usage = {"runs_started_24h": runs_started}
+    usage = {"runs_started_24h": runs_started if counts_complete else None}
     if latest_rl:
         at, rl = latest_rl
         primary = rl.get("primary") if isinstance(rl.get("primary"), dict) else rl
@@ -268,7 +313,6 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
             retry = max(0, int(min(secs)))
             resets_at = _stamp(at + dt.timedelta(seconds=retry)) if at else None
         limited = bool(used >= 100 and resets_at is not None and _iso(resets_at) > now) if used is not None else None
-    session_seen = any(_iso(row.get("at")) and _iso(row.get("at")) >= cutoff for row in recent)
     state = "rate_limited" if limited else "up" if session_seen else "idle" if files else "unknown"
     if used is not None:
         usage["used_percent"] = used
@@ -296,6 +340,21 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
         usage=usage,
         recent=recent,
     ), routes
+
+
+def _calls_24h(path: Path, rows: list[dict], now: dt.datetime, *, require_status: bool = False) -> int | None:
+    """Count the last day's rows, or None when the tail does not hold the whole day."""
+    cutoff = now - dt.timedelta(hours=24)
+    times = [at for row in rows if (at := _iso(row.get("at")))]
+    if not _tail_covers(path, times, cutoff):
+        return None
+    return sum(
+        1
+        for row in rows
+        if (at := _iso(row.get("at")))
+        and at >= cutoff
+        and (not require_status or row.get("status") or row.get("outcome"))
+    )
 
 
 def _ledger_rows(path: Path, errors: list | None = None):
@@ -387,11 +446,8 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
     rows = _ledger_rows(pool_path, errors) if pool_path.exists() else []
     if rows:
         state, latest, retry, resets = _shared_ledger_state(rows, now)
-        used_rows = []
         for row in rows:
             at = _iso(row.get("at") or row.get("timestamp"))
-            if at and at >= now - dt.timedelta(hours=24) and (row.get("status") or row.get("outcome")):
-                used_rows.append(row)
             routes.append(
                 {
                     "at": _stamp(at),
@@ -417,7 +473,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
                     "resets_at": resets,
                     "source": "free-pool ledger",
                 },
-                usage={"calls_24h": len(used_rows)},
+                usage={"calls_24h": _calls_24h(pool_path, rows, now, require_status=True)},
                 recent=[],
             )
         )
@@ -467,14 +523,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
                         "resets_at": reset,
                         "source": "configured ledger",
                     },
-                    usage={
-                        "calls_24h": sum(
-                            1
-                            for r in rows
-                            if (_iso(r.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc))
-                            >= now - dt.timedelta(hours=24)
-                        )
-                    },
+                    usage={"calls_24h": _calls_24h(ledger, rows, now)},
                     recent=[
                         {
                             "at": _stamp(_iso(r.get("at"))),
@@ -503,17 +552,24 @@ def _claude(config: dict, now: dt.datetime, errors: list) -> dict:
     files = _files(base, "**/*.jsonl")
     cutoff = now - dt.timedelta(minutes=10)
     active = 0
+    checked = 0
     starts = []
+    recent_at = []
     for path in files[:1000]:
         try:
             mtime = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc)
+            checked += 1
             if mtime >= cutoff:
                 active += 1
-            records = _records(path)
-            first = next(records, None)
-            timestamp = _iso(first.get("timestamp") or first.get("created_at")) if first else None
-            if timestamp:
-                starts.append(timestamp)
+            # Lane time is the first record's own timestamp, not a later one. Recent activity is
+            # the last one: transcripts are append-only, so reading from the end finds it at once.
+            lines = _tail_lines(path)
+            first = _record_time(next(_parsed(lines), {}))
+            newest = next(filter(None, map(_record_time, _parsed(reversed(lines)))), None)
+            if first is not None:
+                starts.append(first)
+            if newest is not None:
+                recent_at.append(newest)
         except Exception as exc:  # noqa: BLE001 - per-file collector boundary
             errors.append(
                 {
@@ -522,18 +578,27 @@ def _claude(config: dict, now: dt.datetime, errors: list) -> dict:
                     or type(exc).__name__,
                 }
             )
+    if not files:
+        state, reason = "unknown", "no session ledger found"
+    elif not checked:
+        state, reason = "unknown", "no session ledger could be read"
+    elif active:
+        state, reason = "up", "active session files observed"
+    else:
+        # Same 10-minute window as active_sessions: an old transcript is not a live session.
+        state, reason = "idle", "No recent session activity"
     return _lane(
         "claude-code",
         "agent",
         2,
         "Claude Code",
-        "up" if files else "unknown",
-        "active session files observed" if files else "no session ledger found",
+        state,
+        reason,
         _stamp(max(starts)) if starts else None,
         usage={"active_sessions": active},
         recent=[
             {"at": _stamp(t), "task": "Claude session", "outcome": "unknown", "duration_s": None}
-            for t in sorted(starts, reverse=True)[:8]
+            for t in sorted(recent_at, reverse=True)[:8]
         ],
     )
 
