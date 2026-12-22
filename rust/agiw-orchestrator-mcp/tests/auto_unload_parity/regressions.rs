@@ -185,6 +185,19 @@ fn distinct_source_ids_are_not_live() {
 
 #[test]
 // auto_unload.py: def _seed_from_journal(self)
+fn journal_recursion_stops_before_later_attempts() {
+    let cases = [9993, 9998].map(|depth| {
+        let mut case = case_steps(vec![json(r#"{"action":"state"}"#)]);
+        let row = r#"{"ts":1699999999,"attemptTs":1699999999,"model":"m","instanceId":"m","idleSeconds":300,"reason":"idle","memoryLevel":"ok","result":"requested","message":null,"operationId":null}"#;
+        let seed = format!("{}{}\n{row}\n", "[".repeat(depth), "]".repeat(depth));
+        case.set("seed", Value::string(seed));
+        case
+    });
+    compare_ticks(&cases);
+}
+
+#[test]
+// auto_unload.py: def _seed_from_journal(self)
 fn ambiguous_journal_metadata_preserves_cooldown() {
     let home = Temp(urandom::mkdtemp("auto-history-").expect("mkdtemp"));
     let mut options = Options::new(&home.0, |_| panic!("unexpected unload"));
