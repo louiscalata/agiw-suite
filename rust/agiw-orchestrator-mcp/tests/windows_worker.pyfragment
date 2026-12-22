@@ -133,6 +133,10 @@ def job(c):
 
 def cli(c):
     out, err = io.StringIO(), io.StringIO()
+    failure = {
+        "exit": w.subprocess.CalledProcessError(44, ["fixture"]),
+        "timeout": w.subprocess.TimeoutExpired(["fixture"], 15),
+    }.get(c.get("load_error"))
     fixture = SimpleNamespace(server_address=("", 0), serve_forever=lambda: None, server_close=lambda: None)
     family = w.ThreadingHTTPServer.address_family
     def listen(address, handler):
@@ -142,7 +146,8 @@ def cli(c):
             socket.getaddrinfo(*address, family, socket.SOCK_STREAM)
         return fixture
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
-         patch.object(w, "_git_commit", return_value=None), patch.object(w, "load_token", return_value=b"z"), \
+         patch.object(w, "_git_commit", return_value=None), \
+         patch.object(w, "load_token", return_value=b"z", side_effect=failure), \
          patch.object(w, "ThreadingHTTPServer", side_effect=listen):
         try:
             code = w.main(c["args"])

@@ -16,6 +16,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
+// A staged diff can expand to twelve bytes per character under JSON escaping.
+const RECEIPT_BODY_LIMIT: usize = 262_144 * 12 + 256 * 1024;
+
 const DESCRIPTION: &str =
     "Probe forwarded workers, pre-analyze the fixed program task, dispatch one local job.
 
@@ -286,7 +289,7 @@ fn line(reader: &mut impl BufRead) -> Option<Vec<u8>> {
 }
 
 // agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
-fn chunked(reader: &mut impl BufRead) -> Option<Vec<u8>> {
+fn chunked(reader: &mut impl BufRead, limit: usize) -> Option<Vec<u8>> {
     let mut body = Vec::new();
     loop {
         let raw = line(reader)?;
@@ -299,7 +302,7 @@ fn chunked(reader: &mut impl BufRead) -> Option<Vec<u8>> {
             }
             return None;
         }
-        let remaining = fleet::READ_LIMIT - body.len();
+        let remaining = limit - body.len();
         let take = usize::try_from(size.min(remaining as i128)).ok()?;
         if reader.take(take as u64).read_to_end(&mut body).ok()? != take {
             return None;
@@ -312,7 +315,7 @@ fn chunked(reader: &mut impl BufRead) -> Option<Vec<u8>> {
 }
 
 // agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
-fn response(mut reader: impl BufRead) -> Result<(i64, Value), FleetError> {
+fn response(mut reader: impl BufRead, method: &str) -> Result<(i64, Value), FleetError> {
     let invalid = || raised("HTTPEXCEPTION");
     let mut remaining = http_client::MAX_INTERIM_RESPONSES;
     let (status, headers) = loop {
@@ -347,19 +350,61 @@ fn response(mut reader: impl BufRead) -> Result<(i64, Value), FleetError> {
     if !(200..300).contains(&status) {
         return Err(raised("HTTPERROR"));
     }
-    let raw = if header("transfer-encoding").is_some_and(|s| s.eq_ignore_ascii_case("chunked")) {
-        chunked(&mut reader).ok_or_else(invalid)?
+    // agiw/fleet_router_client.py: def _read_capped(response, limit=RECEIPT_BODY_LIMIT)
+    // Only a POST reads one extra byte. A ready probe still parses its original prefix.
+    let post = method == "POST";
+    let limit = if post {
+        RECEIPT_BODY_LIMIT + 1
     } else {
-        inference_collect::read_body(
-            &mut reader.take(fleet::READ_LIMIT as u64),
-            status,
-            &headers,
-            fleet::READ_LIMIT,
-            false,
-        )
-        .map_err(|_| invalid())?
+        fleet::READ_LIMIT
     };
-    Ok((i64::from(status), parse_receipt(&raw)?))
+    let unread = || {
+        if post {
+            raised("RECEIPT_INCOMPLETE")
+        } else {
+            invalid()
+        }
+    };
+    let is_chunked = header("transfer-encoding").is_some_and(|s| s.eq_ignore_ascii_case("chunked"));
+    let length = if is_chunked {
+        None
+    } else if status == 204 {
+        Some(0)
+    } else {
+        header("content-length")
+            .and_then(python_str::int_from_str)
+            .filter(|n| *n >= 0)
+    };
+    let raw = if is_chunked {
+        chunked(&mut reader, limit).ok_or_else(unread)?
+    } else {
+        let amount = length.unwrap_or(limit as i128).min(limit as i128);
+        let mut body = Vec::new();
+        reader
+            .take(amount as u64)
+            .read_to_end(&mut body)
+            .map_err(|_| unread())?;
+        body
+    };
+    if post && raw.len() > RECEIPT_BODY_LIMIT {
+        return Err(raised("RECEIPT_TOO_LARGE"));
+    }
+    if post && length.is_some_and(|size| size > raw.len() as i128) {
+        return Err(unread());
+    }
+    let value = parse_receipt(&raw).map_err(|error| {
+        // Without a length, broken JSON or text may be the only evidence of a cut-off receipt.
+        if post
+            && status == 200
+            && length.is_none()
+            && matches!(error.code, "JSONDECODEERROR" | "UNICODEDECODEERROR")
+        {
+            unread()
+        } else {
+            error
+        }
+    })?;
+    Ok((i64::from(status), value))
 }
 
 impl Transport for LiveTransport<'_> {
@@ -405,8 +450,9 @@ impl Transport for LiveTransport<'_> {
         stream.set_read_timeout(Some(timeout)).map_err(network)?;
         stream.set_write_timeout(Some(timeout)).map_err(network)?;
         stream.write_all(&raw).map_err(network)?;
-        response(BufReader::new(stream)).map_err(|error| match error.code {
+        response(BufReader::new(stream), method).map_err(|error| match error.code {
             "HTTPERROR" => RequestError::Http,
+            "RECEIPT_INCOMPLETE" | "RECEIPT_TOO_LARGE" => RequestError::ReceiptUnread(error.code),
             _ => RequestError::Probe,
         })
     }
@@ -473,13 +519,16 @@ pub fn main<N: std::fmt::Display>(
 
 // agiw/fleet_router_client.py: def main(argv=None)
 fn finish(result: Result<Value, FleetError>, job_id: &str) -> (u8, String, String) {
+    // The router lets subprocess exceptions escape. Keep the exit status, never the command or account.
     if let Err(error) = &result {
         if matches!(error.code, "CALLEDPROCESSERROR" | "TIMEOUTEXPIRED") {
-            return (
-                1,
-                String::new(),
-                format!("{}{}\n", crate::cli::class(error.code), error.message),
-            );
+            let class = crate::cli::class(error.code);
+            let stderr = if error.message.is_empty() {
+                format!("subprocess.{class}: Keychain lookup failed\n")
+            } else {
+                format!("{class}{}\n", error.message)
+            };
+            return (1, String::new(), stderr);
         }
     }
     let result = result.unwrap_or_else(|error| {
@@ -567,7 +616,7 @@ mod tests {
             drop(writer);
             let probe =
                 http_client::read_response(OwnedFd::from(reader).into(), fleet::READ_LIMIT, None);
-            let live = response(wire.as_bytes());
+            let live = response(wire.as_bytes(), "GET");
             assert_eq!(
                 [Value::Bool(probe.is_ok()), Value::Bool(live.is_ok())],
                 [expected.clone(), expected]
@@ -592,5 +641,18 @@ mod tests {
                 + &"X: y\r\n".repeat(n)
                 + "\r\n"
         }));
+    }
+}
+
+#[test]
+// agiw/fleet_router_client.py: def main(argv=None)
+fn router_keychain_subprocess_failures() {
+    for (code, class) in [
+        ("CALLEDPROCESSERROR", "CalledProcessError"),
+        ("TIMEOUTEXPIRED", "TimeoutExpired"),
+    ] {
+        let (exit, out, err) = finish(Err(raised(code)), "job");
+        assert_eq!((exit, out.as_str()), (1, ""));
+        assert_eq!(err, format!("subprocess.{class}: Keychain lookup failed\n"));
     }
 }

@@ -677,11 +677,22 @@ fn receipt_write_error() {
         ["first", "second"].map(|id| {
             let mut input = job();
             input.set("job_id", Value::string(id));
-            let mut stream = submit(port, &input);
+            let stream = submit(port, &input);
             reply(incoming(&model, "GET /health"), r#"{"status":"ok"}"#);
             reply(incoming(&model, "GET /v1/models"), r#"{"data":[]}"#);
-            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
-            ready(port, &model, false)
+            let mut blocked = response(stream, 200);
+            assert_eq!(blocked.get("job_id"), input.get("job_id"));
+            assert_eq!(blocked.get("outcome"), Some(&Value::string("BLOCKED")));
+            assert_eq!(
+                blocked.get("reason"),
+                Some(&Value::string("RECEIPT_WRITE_FAILED"))
+            );
+            assert!(!blocked.contains_key("receiptPath"));
+            for key in ["started_unix", "finished_unix"] {
+                assert!(matches!(blocked.get(key), Some(Value::Float(_))));
+                blocked.set(key, Value::Null);
+            }
+            (blocked, ready(port, &model, false))
         })
     });
     assert_eq!(actual, expected);

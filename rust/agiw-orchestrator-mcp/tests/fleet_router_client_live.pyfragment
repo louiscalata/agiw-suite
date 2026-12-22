@@ -95,6 +95,8 @@ def request(workers, case):
     except router.Refused as exc:
         assert str(exc) == "REDIRECT_REFUSED"
         return "probe"
+    except router._ReceiptUnreadError as exc:
+        return str(exc)
     except router.pilot.PROBE_ERRORS:
         return "probe"
 

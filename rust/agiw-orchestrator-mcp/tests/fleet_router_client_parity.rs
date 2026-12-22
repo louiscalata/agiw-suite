@@ -1492,6 +1492,55 @@ fn inspected(inspect: &Value, key: &str) -> String {
 
 #[test]
 // agiw/fleet_router_client.py: def run(self, job_id, program="nisi-smoke.mjs", workload="routine", payload=None)
+fn receipt_write_failure_preserves_validated_report_fields() {
+    let mut oracle = Oracle::new(include_str!("fleet_router_client.pyfragment"));
+    let root = prepare(&oracle.home);
+    let failure = "RECEIPT_WRITE_FAILED";
+    for (outcome, reason, mutation, expected) in [
+        ("BLOCKED", failure, "", Some(failure)),
+        ("COMPLETED", failure, "", Some(failure)),
+        ("BLOCKED", "unrelated", "", None),
+        (
+            "BLOCKED",
+            failure,
+            "stored-false",
+            Some("RECEIPT_INVALID:report-not-stored"),
+        ),
+    ] {
+        let mut receipt = receipt_template();
+        receipt.set("outcome", s(outcome));
+        receipt.set("reason", s(reason));
+        if outcome == "BLOCKED" {
+            drop_key(&mut receipt, "receiptPath");
+        }
+        let sample = case(
+            &["m5-macbook-pro"],
+            vec![],
+            (ready_named(false), Some(status_body(200, receipt))),
+            ("nisi-smoke.mjs", "routine", "off"),
+            Value::Null,
+            None,
+            mutation,
+        );
+        let answer = compare(&mut oracle, &root, &sample);
+        let result = answer.get("result").unwrap();
+        assert_eq!(result.get("outcome"), Some(&s(outcome)));
+        assert_eq!(result.get("reason").and_then(Value::as_str), expected);
+        if mutation.is_empty() {
+            let expected_path = if outcome == "BLOCKED" {
+                Value::Null
+            } else {
+                s("receipt.json")
+            };
+            assert_eq!(result.get("receipt_path"), Some(&expected_path));
+            assert_eq!(result.get("report_path"), Some(&s("report.txt")));
+            assert_eq!(result.get("reportStored"), Some(&Value::Bool(true)));
+        }
+    }
+}
+
+#[test]
+// agiw/fleet_router_client.py: def run(self, job_id, program="nisi-smoke.mjs", workload="routine", payload=None)
 fn fleet_router_client_parity() {
     let mut oracle = Oracle::new(include_str!("fleet_router_client.pyfragment"));
     let root = prepare(&oracle.home);
