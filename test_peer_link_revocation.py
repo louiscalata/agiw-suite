@@ -75,7 +75,7 @@ class PendingRevocationTests(unittest.TestCase):
         return {"invite": invite, "attempt": "f" * 32, "confirm": KEYS["joinerConfirm"]}
 
     def notify(self, node=REMOTE, invite=INVITE):
-        self.link._seen.setdefault(node, {"address": "192.0.2.1", "lastHello": 100.0})
+        self.link._seen.setdefault(node, {"address": "192.0.2.1", "lastHello": 100.0, "name": "pc", "host": "windows"})
         result = self.link.on_notify(
             {"node": node, "host": "windows", "name": "pc", "invite": invite, "port": 8768}, "192.0.2.1"
         )
@@ -264,7 +264,7 @@ class PendingRevocationTests(unittest.TestCase):
             node = f"{index + 3:08x}-3333-4333-8333-333333333333"
             pending[node] = self.notify(node, f"{index + 1:032x}")
         extra = "99999999-3333-4333-8333-333333333333"
-        self.link._seen[extra] = {"address": "192.0.2.1", "lastHello": 100.0}
+        self.link._seen[extra] = {"address": "192.0.2.1", "lastHello": 100.0, "name": "pc", "host": "windows"}
         body = {"node": extra, "name": "pc", "host": "windows", "invite": "a" * 32, "port": 8768}
         self.assertEqual(self.link.on_notify(body, "192.0.2.1")[0], 429)
         self.link.unpair(REMOTE)

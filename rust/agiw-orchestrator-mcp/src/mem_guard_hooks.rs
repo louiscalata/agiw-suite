@@ -413,10 +413,10 @@ fn match_simple(mut tokens: &[&str], depth: usize) -> Result<Option<HookMatch>, 
         }
         let wrapper = word.rsplit('/').next().expect("word basename");
         let values = match wrapper {
-            "sudo" => "-u -g -h -p -C -D -r -t -T -U",
+            "sudo" => "-u -g -h -p -C -D -r -t -T -U --user",
             "env" => "-u -C -P -S",
-            "nice" => "-n",
-            "timeout" | "gtimeout" => "-s -k",
+            "nice" => "-n --adjustment",
+            "timeout" | "gtimeout" => "-s -k --signal --kill-after",
             "caffeinate" => "-t -w",
             "stdbuf" => "-i -o -e",
             "exec" => "-a",

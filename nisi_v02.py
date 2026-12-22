@@ -440,7 +440,8 @@ def _bounded_process(argv: list[str], home: Path, timeout: float, output_limit: 
         selector.close()
         # A leader may exit while a descendant keeps the inherited stdout
         # pipe open. Kill the entire session on every incomplete observation.
-        if not completed:
+        # Once the leader is reaped its pid can belong to another process, so do not signal it.
+        if not completed and process.returncode is None:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except OSError:
@@ -454,23 +455,39 @@ def _bounded_process(argv: list[str], home: Path, timeout: float, output_limit: 
             process.stdout.close()
 
 
-def _node_binary(override: Path | None) -> Path:
-    candidates = (
-        (Path(override),)
-        if override is not None
-        else (Path("/usr/local/bin/node"), Path("/opt/homebrew/bin/node"), Path("/usr/bin/node"))
+_NODE_CANDIDATES = (Path("/usr/local/bin/node"), Path("/opt/homebrew/bin/node"), Path("/usr/bin/node"))
+
+
+def _node_file_ok(info: os.stat_result) -> bool:
+    return bool(
+        stat.S_ISREG(info.st_mode)
+        and info.st_uid in (0, os.getuid())
+        and not info.st_mode & 0o022
+        and info.st_mode & 0o111
     )
+
+
+def _node_binary(override: Path | None) -> Path:
+    candidates = (Path(override),) if override is not None else _NODE_CANDIDATES
     for candidate in candidates:
         try:
             info = candidate.lstat()
-            if (
-                stat.S_ISREG(info.st_mode)
-                and info.st_uid in (0, os.getuid())
-                and not info.st_mode & 0o022
-                and info.st_mode & 0o111
-            ):
-                return candidate
         except OSError:
+            continue
+        if _node_file_ok(info):
+            return candidate
+        # These bin directories publish Node as a symlink (Homebrew, the official
+        # installer). Follow only a root- or user-owned link, and require the
+        # regular file that will actually be executed to pass the same checks.
+        if override is not None or candidate not in _NODE_CANDIDATES or not stat.S_ISLNK(info.st_mode):
+            continue
+        if info.st_uid not in (0, os.getuid()):
+            continue
+        try:
+            target = candidate.resolve(strict=True)
+            if _node_file_ok(target.lstat()) and os.access(target, os.X_OK):
+                return target
+        except (OSError, RuntimeError):  # RuntimeError: a link loop before Python 3.13
             continue
     raise _InvalidEvidence("NODE_UNAVAILABLE")
 
