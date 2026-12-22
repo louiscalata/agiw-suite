@@ -400,6 +400,8 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
             ("reportStored", Value::Bool(true)),
         ]);
         if receipt.get("reason").and_then(Value::as_str) == Some("RECEIPT_WRITE_FAILED") {
+            result.set("outcome", Value::string("BLOCKED"));
+            result.set("receipt_path", Value::Null);
             result.set("reason", Value::string("RECEIPT_WRITE_FAILED"));
         }
         Ok(result)

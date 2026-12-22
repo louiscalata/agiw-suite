@@ -149,8 +149,9 @@ def write_receipt(directory, receipt):
             json.dump(receipt, handle, sort_keys=True)
             handle.write("\n")
             handle.flush()
+            if os.name == "posix":
+                os.fchmod(handle.fileno(), 0o600)
             os.fsync(handle.fileno())
-        os.chmod(tmp, 0o600)
         os.replace(tmp, final)
     except BaseException:
         # fsync or replace failed, so this path was never published.

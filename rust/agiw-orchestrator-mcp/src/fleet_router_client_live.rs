@@ -519,18 +519,6 @@ pub fn main<N: std::fmt::Display>(
 
 // agiw/fleet_router_client.py: def main(argv=None)
 fn finish(result: Result<Value, FleetError>, job_id: &str) -> (u8, String, String) {
-    // The router lets subprocess exceptions escape. Keep the exit status, never the command or account.
-    if let Err(error) = &result {
-        if matches!(error.code, "CALLEDPROCESSERROR" | "TIMEOUTEXPIRED") {
-            let class = crate::cli::class(error.code);
-            let stderr = if error.message.is_empty() {
-                format!("subprocess.{class}: Keychain lookup failed\n")
-            } else {
-                format!("{class}{}\n", error.message)
-            };
-            return (1, String::new(), stderr);
-        }
-    }
     let result = result.unwrap_or_else(|error| {
         let reason = if error.code == fleet::REFUSED {
             error.message.as_str()
@@ -647,12 +635,9 @@ mod tests {
 #[test]
 // agiw/fleet_router_client.py: def main(argv=None)
 fn router_keychain_subprocess_failures() {
-    for (code, class) in [
-        ("CALLEDPROCESSERROR", "CalledProcessError"),
-        ("TIMEOUTEXPIRED", "TimeoutExpired"),
-    ] {
+    for code in ["CALLEDPROCESSERROR", "TIMEOUTEXPIRED"] {
         let (exit, out, err) = finish(Err(raised(code)), "job");
-        assert_eq!((exit, out.as_str()), (1, ""));
-        assert_eq!(err, format!("subprocess.{class}: Keychain lookup failed\n"));
+        assert_eq!((exit, err.as_str()), (2, ""));
+        assert_eq!(out, "{\"job_id\": \"job\", \"outcome\": \"BLOCKED\", \"reason\": \"ROUTER_INPUT_INVALID\"}\n");
     }
 }

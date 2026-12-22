@@ -448,7 +448,10 @@ class WorkerTests(unittest.TestCase):
 
     def test_receipt_path_cleared_when_persist_fails(self):
         worker = self.worker(execute=self.fake_success())
-        for name in ("fsync", "replace"):
+        steps = ["fsync", "replace"]
+        if os.name == "posix":
+            steps.append("fchmod")
+        for name in steps:
             with self.subTest(name=name):
                 with patch.object(ww.os, name, side_effect=OSError("disk full")):
                     receipt = worker.run_job(self.job())

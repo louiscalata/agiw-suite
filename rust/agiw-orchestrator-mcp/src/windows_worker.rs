@@ -167,9 +167,9 @@ pub fn write_receipt(directory: &Path, receipt: &mut Value, now_ns: i128) -> Res
     let install = || -> io::Result<()> {
         writeln!(file, "{}", json::dumps(receipt, json::DUMPS_DEFAULT_SORTED))?;
         file.flush()?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
         file.sync_all()?;
         drop(file);
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
         fs::rename(&tmp, &path)
     };
     if let Err(error) = install() {
