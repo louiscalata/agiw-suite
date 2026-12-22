@@ -1,6 +1,8 @@
 // Reviewed App Store replacements for f88ae22 statements whose shared-source bodies gained
-// private-edition UI. These are copied from the previously tested public edition and
-// pinned to the exact upstream statement hashes so any later source change stops the sync.
+// private-edition UI. These are copied from the previously tested public edition.
+// Keys that also appear in jaryo-adapt.mjs PINS are checked against those pins: the adapter
+// replaces the sha256 below before the sync check. A key that appears only in this file still
+// supplies the hash that stops the sync when its upstream statement changes.
 // Keep only statements whose entire shared body needs a public-edition rewrite.
 export const overrides = {
   "function:activityPresentation": { sha256: "2fbecaed1542a98205838807ef7fa6462603a75db05b4818c22685e5fa5979d7", text: "function activityPresentation(){return workflowTelemetryView(snapshot?.workflowTelemetry,{live:liveNow(),now:Date.now()/1000});}"},

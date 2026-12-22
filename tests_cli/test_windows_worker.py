@@ -1,5 +1,6 @@
 """Loopback-only worker tests. All 'execution' is an injected fake; no inference runs."""
 
+import io
 import json
 import os
 import stat
@@ -9,6 +10,7 @@ import threading
 import time
 import unittest
 import uuid
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
@@ -268,9 +270,12 @@ class WorkerTests(unittest.TestCase):
                 worker.run_job(self.job())
             raise error
 
-        with patch.object(ww.os, "replace", side_effect=fail_replace), self.assertRaises(OSError) as caught:
-            worker.run_job(self.job())
-        self.assertIs(caught.exception, error)
+        with patch.object(ww.os, "replace", side_effect=fail_replace) as replace:
+            blocked = worker.run_job(self.job())
+        replace.assert_called_once()
+        self.assertEqual((blocked["outcome"], blocked["reason"]), ("BLOCKED", "RECEIPT_WRITE_FAILED"))
+        self.assertNotIn("receiptPath", blocked)
+        self.assertIs(blocked["reportStored"], True)
         self.assertFalse(worker.ready()["busy"])
         self.assertEqual(list(self.receipt_dir.iterdir()), [])
 
@@ -381,6 +386,75 @@ class WorkerTests(unittest.TestCase):
                 self.assertRaises(subprocess.CalledProcessError),
             ):
                 ww.load_token("keychain:agiw.m5-worker")
+
+    def test_keychain_startup_failure_is_blocked_json(self):
+        argv = [
+            "--worker-id",
+            "m5-macbook-pro",
+            "--token-file",
+            "keychain:agiw.m5-worker",
+            "--model-endpoint",
+            ENDPOINT,
+            "--model",
+            "fixture-model",
+            "--receipt-dir",
+            str(self.receipt_dir),
+        ]
+        failures = (
+            subprocess.CalledProcessError(44, ["/usr/bin/security"]),
+            subprocess.TimeoutExpired(["/usr/bin/security"], 15),
+        )
+        for exc in failures:
+            with self.subTest(exc=type(exc).__name__):
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(ww.sys, "platform", "darwin"),
+                    patch.object(ww.subprocess, "run", side_effect=exc),
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                ):
+                    code = ww.main(argv)
+                self.assertEqual(code, 2)
+                self.assertEqual(json.loads(out.getvalue()), {"outcome": "BLOCKED", "reason": "KEYCHAIN_READ_FAILED"})
+                self.assertNotIn("Traceback", err.getvalue())
+
+    def test_receipt_write_failure_releases_the_slot(self):
+        worker = self.worker(execute=self.fake_success())
+        base = self.start_server(worker)
+        real = ww.write_receipt
+        state = {"n": 0}
+
+        def fail_once(directory, receipt):
+            state["n"] += 1
+            if state["n"] == 1:
+                raise OSError("disk full")
+            return real(directory, receipt)
+
+        with patch.object(ww, "write_receipt", side_effect=fail_once):
+            status, body = self.call(base, "/v1/jobs", self.job(), token=TOKEN.decode())
+        self.assertEqual((status, body["outcome"], body["reason"]), (200, "BLOCKED", "RECEIPT_WRITE_FAILED"))
+        checked = validate_job_receipt(
+            body,
+            expected_worker="m5-macbook-pro",
+            expected_model="fixture-model",
+            job_id="job-1",
+            now=body["finished_unix"],
+        )
+        self.assertTrue(checked["valid"], checked)
+        self.assertFalse(worker.busy)
+        self.assertFalse(worker._lock.locked())
+        status, body = self.call(base, "/v1/jobs", self.job(), token=TOKEN.decode())
+        self.assertEqual((status, body["outcome"]), (200, "COMPLETED"))
+
+    def test_receipt_path_cleared_when_persist_fails(self):
+        worker = self.worker(execute=self.fake_success())
+        for name in ("fsync", "replace"):
+            with self.subTest(name=name):
+                with patch.object(ww.os, name, side_effect=OSError("disk full")):
+                    receipt = worker.run_job(self.job())
+                self.assertEqual((receipt["outcome"], receipt.get("reason")), ("BLOCKED", "RECEIPT_WRITE_FAILED"))
+                self.assertNotIn("receiptPath", receipt)
+                self.assertEqual(list(self.receipt_dir.glob("*.json")), [])
 
     def test_authorized_uses_constant_time_compare(self):
         self.assertTrue(ww.authorized("Bearer " + TOKEN.decode(), TOKEN))

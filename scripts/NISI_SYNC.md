@@ -1,11 +1,11 @@
 # Sync Nisi
 
-`scripts/vendor-sync.py` is copied byte for byte from Nisi PR #133 at `scripts/vendor-sync.py` (Git blob `3ab6f9671dd2760994e3d2ed9dd5df475fb3e1cc`, SHA-256 `012f80e37f15416c0a9150b1ef2daf8636234947dc61089f767998586ea361b7`). The [previous committed script](https://github.com/louiscalata/nisi/blob/99b428525a1dbe141dbcc447621a3cdff64a7700/scripts/vendor-sync.py) matches the consumer copies before the latest review fixes. The updated Nisi guide at `docs/consuming.md` has Git blob `8227d0a90e1fee3c404e38b0e3868861eec061fd`. Once the updated Nisi commit is published, verify these hashes against that revision and link to the script and guide here.
+`scripts/vendor-sync.py` is the script in this tree (Git blob `474a46cbccb87e10e781710a532e7243b1b2d63b`, SHA-256 `12e0739a1d74263c76ca52321b8b160a0176f86b82e3e6ce51beb55899c905e4`). The [previous committed script](https://github.com/louiscalata/nisi/blob/99b428525a1dbe141dbcc447621a3cdff64a7700/scripts/vendor-sync.py) matches the consumer copies before the latest review fixes. The updated Nisi guide at `docs/consuming.md` has Git blob `8227d0a90e1fee3c404e38b0e3868861eec061fd`. Once the updated Nisi commit is published, verify these hashes against that revision and link to the script and guide here.
 
 Run from the repository root. Restore the committed `vendor/nisi/manifest.json` before retrying a v0.3.2 sync if the manifest is missing or corrupt. That release shipped without a manifest asset. To bump, pass the new release tag and update `MANIFEST_SHA256` in `bundle_nisi.py` and any metadata and assertions tied to the old pin.
 
 ```sh
-python3 scripts/vendor-sync.py sync --tag v0.3.2 --dest vendor/nisi
+python3 scripts/vendor-sync.py sync --tag v0.3.3 --dest vendor/nisi
 python3 scripts/vendor-sync.py check --dest vendor/nisi
 python3 -B bundle_nisi.py --verify
 ```
