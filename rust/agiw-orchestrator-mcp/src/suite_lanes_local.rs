@@ -4,11 +4,14 @@ use crate::mem_guard_common::py_str;
 use crate::python_str::{decimal_value, is_word, isspace, splitlines};
 use crate::{http_client, python_sum, url_split};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 pub const TIMEOUT: f64 = 1.5;
+// Shared wait for the concurrent probes, starting after the inline router request.
+pub const PROBE_WAIT: Duration = Duration::from_millis(2100);
 const LIMIT: usize = 1024 * 1024;
 const FAILED: &str = "probe failed or timed out";
 
@@ -341,6 +344,22 @@ pub fn get_with_context<S: Read + Write>(
     context: ProbeContext,
     connect: impl FnOnce(u16, Duration) -> io::Result<S>,
 ) -> Reply {
+    // Plain Read + Write fixtures have no shutdown handle.
+    get_with_timer(url, timeout, context, connect, |_, duration, _| {
+        let deadline = Instant::now() + duration;
+        Ok(move || Instant::now() >= deadline)
+    })
+}
+
+/// Arm one timer on the connected stream. Its cancellation callback reports whether it fired.
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+pub fn get_with_timer<S: Read + Write, Cancel: FnOnce() -> bool>(
+    url: &str,
+    timeout: f64,
+    context: ProbeContext,
+    connect: impl FnOnce(u16, Duration) -> io::Result<S>,
+    arm: impl FnOnce(&mut S, Duration, Shutdown) -> Result<Cancel, ProbeError>,
+) -> Reply {
     let invalid = || refusal("VALUEERROR", "refused_url");
     let (port, path) = match transport::loopback_port(url, true)? {
         Some((1234, _)) => return Err(invalid()),
@@ -359,95 +378,29 @@ pub fn get_with_context<S: Read + Write>(
             (80, parts.path)
         }
     };
-    if let Some(c) = path.chars().find(|&c| c <= ' ' || c == '\x7f') {
-        return Err(refusal(
-            "INVALIDURL",
-            &format!(
-                "URL can't contain control characters. {} (found at least {})",
-                crate::python_str::repr(&path),
-                crate::python_str::repr(&c.to_string())
-            ),
-        ));
-    }
-    let request = transport::request_text(port, &path)?;
     if timeout.is_nan() {
         return Err(refusal("VALUEERROR", "Invalid value NaN (not a number)"));
     }
     if timeout < 0. {
         return Err(refusal("VALUEERROR", "Timeout value out of range"));
     }
-    let mut stream =
-        connect(port, Duration::from_secs_f64(timeout.min(2.))).map_err(|e| socket_error(&e))?;
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|e| socket_error(&e))?;
+    let duration = Duration::from_secs_f64(timeout.min(2.));
+    let mut stream = connect(port, duration).map_err(|e| socket_error(&e))?;
+    let cancel = arm(&mut stream, duration, Shutdown::Both)?;
     let mut reader = BufReader::new(ResponseReader {
         stream,
         failure: None,
     });
-    let mut read_line = |kind| {
-        let mut line = Vec::new();
-        reader
-            .by_ref()
-            .take(http_client::MAX_LINE as u64 + 1)
-            .read_until(b'\n', &mut line)
-            .map_err(|e| socket_error(&e))?;
-        if line.len() > http_client::MAX_LINE {
-            return Err(refusal(
-                "LINETOOLONG",
-                &format!("got more than 65536 bytes when reading {kind} line"),
-            ));
-        }
-        Ok(line)
+    // Cancel even on a failed request or 501. Python checks expiry only after a bounded read.
+    let response = request(&mut reader, port, &path);
+    let expired = cancel();
+    let Some(body) = response.map_err(|e| read_error(reader.get_mut(), e, expired))? else {
+        return Ok((Value::Null, 501));
     };
-    let mut remaining = http_client::MAX_INTERIM_RESPONSES;
-    let (status, headers) = loop {
-        let line = read_line("status")?;
-        if line.is_empty() {
-            return Err(refusal(
-                "REMOTEDISCONNECTED",
-                "Remote end closed connection without response",
-            ));
-        }
-        let (version, status) = http_client::parse_status(&line).ok_or_else(|| {
-            refusal(
-                "BADSTATUSLINE",
-                &line.iter().copied().map(char::from).collect::<String>(),
-            )
-        })?;
-        let mut headers = Vec::new();
-        for index in 0..=http_client::MAX_HEADERS {
-            let raw = read_line("header")?;
-            if index == http_client::MAX_HEADERS {
-                return Err(refusal("HTTPEXCEPTION", "got more than 100 headers"));
-            }
-            if matches!(raw.as_slice(), b"\r\n" | b"\n" | b"") {
-                break;
-            }
-            headers.extend(raw);
-        }
-        if status == 100 {
-            remaining -= 1;
-            if remaining == 0 {
-                return Err(refusal(
-                    "HTTPEXCEPTION",
-                    "got more than 100 interim responses",
-                ));
-            }
-            continue;
-        }
-        if version != "HTTP/0.9" && !version.starts_with("HTTP/1.") {
-            return Err(refusal("UNKNOWNPROTOCOL", &version));
-        }
-        break (status as i32, http_client::parse_headers(&headers));
-    };
-    match status {
-        501 => return Ok((Value::Null, 501)),
-        200..=299 => {}
-        _ => return Err(refusal("OSERROR", "http_error")),
+    drop(reader);
+    if expired {
+        return Err(refusal("TIMEOUTERROR", "probe_timeout"));
     }
-    let body = transport::read_body(&mut reader, status, &headers, LIMIT, false)
-        .map_err(|e| read_error(reader.get_mut(), e))?;
     if let Ok(text) = std::str::from_utf8(&body) {
         match json::decode_with_hooks(text, json::LOADS, context.0) {
             Ok(value) => return Ok((value, 200)),
@@ -459,6 +412,67 @@ pub fn get_with_context<S: Read + Write>(
         Value::string(String::from_utf8_lossy(&body).into_owned()),
         200,
     ))
+}
+
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+fn bad_response() -> ProbeError {
+    refusal("OSERROR", "bad_response")
+}
+
+// CPython 3.13, Lib/http/client.py: def _read_status(self) and def _read_headers(fp)
+fn response_line(reader: &mut impl BufRead) -> Result<Vec<u8>, ProbeError> {
+    let mut line = Vec::new();
+    reader
+        .take(http_client::MAX_LINE as u64 + 1)
+        .read_until(b'\n', &mut line)?;
+    if line.len() > http_client::MAX_LINE {
+        return Err(bad_response());
+    }
+    Ok(line)
+}
+
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+fn request<S: Read + Write>(
+    reader: &mut BufReader<ResponseReader<S>>,
+    port: u16,
+    path: &str,
+) -> Result<Option<Vec<u8>>, ProbeError> {
+    let request = transport::request_text(port, path)?;
+    reader
+        .get_mut()
+        .stream
+        .write_all(request.as_bytes())
+        .map_err(|e| socket_error(&e))?;
+    for _ in 0..http_client::MAX_INTERIM_RESPONSES {
+        let line = response_line(reader)?;
+        let (version, status) = http_client::parse_status(&line).ok_or_else(bad_response)?;
+        if status != 100 && version != "HTTP/0.9" && !version.starts_with("HTTP/1.") {
+            return Err(bad_response());
+        }
+        let mut headers = Vec::new();
+        for index in 0..=http_client::MAX_HEADERS {
+            // Read the next line before enforcing the limit so a socket error still wins.
+            let raw = response_line(reader)?;
+            if index == http_client::MAX_HEADERS {
+                return Err(bad_response());
+            }
+            if matches!(raw.as_slice(), b"\r\n" | b"\n" | b"") {
+                break;
+            }
+            headers.extend(raw);
+        }
+        match status {
+            100 => continue,
+            501 => return Ok(None),
+            200..=299 => {
+                let headers = http_client::parse_headers(&headers);
+                return transport::read_body(reader, status as i32, &headers, LIMIT, false)
+                    .map(Some);
+            }
+            _ => return Err(refusal("OSERROR", "http_error")),
+        }
+    }
+    Err(bad_response())
 }
 
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
@@ -478,15 +492,19 @@ fn socket_error(error: &io::Error) -> ProbeError {
 }
 
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
-fn read_error<R>(reader: &mut ResponseReader<R>, error: ProbeError) -> ProbeError {
+fn read_error<R>(reader: &mut ResponseReader<R>, error: ProbeError, expired: bool) -> ProbeError {
     if let Some(failure) = reader.failure.take() {
         return failure;
     }
+    if error.code != "PROBEERROR" {
+        return error;
+    }
     match error.message.as_str() {
+        // The transport reports oversize after successfully reading LIMIT + 1 bytes.
+        Some("oversize") if expired => refusal("TIMEOUTERROR", "probe_timeout"),
         Some("oversize") => refusal("VALUEERROR", "response_too_large"),
         Some("timeout") => refusal("TIMEOUTERROR", "timed out"),
-        Some("incomplete_body") => refusal("INCOMPLETEREAD", "IncompleteRead(0 bytes read)"),
-        Some("unavailable") => refusal("OSERROR", "http_error"),
+        Some("incomplete_body" | "unavailable") => bad_response(),
         _ => error,
     }
 }
@@ -498,15 +516,45 @@ pub fn get(url: &str, timeout: f64) -> Reply {
 
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
 fn get_in(url: &str, timeout: f64, context: ProbeContext) -> Reply {
-    get_with_context(url, timeout, context, |port, duration| {
-        let stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), duration)?;
-        stream
-            .set_read_timeout(Some(duration))
-            .map_err(|e| crate::http::timeout_error(&stream, e))?;
-        stream
-            .set_write_timeout(Some(duration))
-            .map_err(|e| crate::http::timeout_error(&stream, e))?;
-        Ok(stream)
+    get_with_timer(url, timeout, context, connect, arm_shutdown)
+}
+
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+fn connect(port: u16, duration: Duration) -> io::Result<TcpStream> {
+    let stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), duration)?;
+    stream
+        .set_read_timeout(Some(duration))
+        .map_err(|e| crate::http::timeout_error(&stream, e))?;
+    stream
+        .set_write_timeout(Some(duration))
+        .map_err(|e| crate::http::timeout_error(&stream, e))?;
+    Ok(stream)
+}
+
+// suite_lanes_local.py: def expire(sock)
+fn arm_shutdown(
+    stream: &mut TcpStream,
+    duration: Duration,
+    how: Shutdown,
+) -> Result<impl FnOnce() -> bool, ProbeError> {
+    let deadline = Instant::now() + duration;
+    let socket = stream.try_clone().map_err(|e| socket_error(&e))?;
+    let (cancel, timer) = mpsc::channel::<()>();
+    let expired = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&expired);
+    std::thread::Builder::new()
+        .spawn(move || {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            if timer.recv_timeout(wait) == Err(mpsc::RecvTimeoutError::Timeout) {
+                flag.store(true, Ordering::Release);
+                let _ = socket.shutdown(how);
+            }
+        })
+        .map_err(|_| refusal("RUNTIMEERROR", "can't start new thread"))?;
+    Ok(move || {
+        drop(cancel);
+        // The timer thread may not have run yet, even after the deadline.
+        expired.load(Ordering::Acquire) || Instant::now() >= deadline
     })
 }
 
@@ -927,7 +975,7 @@ pub fn collect_local_lanes_in(
         LANES[4].model.map(PyStr::from),
         win,
     );
-    let deadline = Instant::now() + Duration::from_millis(2100);
+    let deadline = Instant::now() + PROBE_WAIT;
     let mut result = Vec::with_capacity(5);
     for (item, receive) in LANES.iter().zip(pending) {
         result.push(
@@ -962,4 +1010,32 @@ pub(crate) fn collect_local_lanes_for(
             .map_err(|(code, message)| refusal(code, &message))?;
         get_in(url, TIMEOUT, context)
     })
+}
+
+#[test]
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+fn get_with_expired_deadline() {
+    use crate::eci_fast_check::values::{array, s};
+    use crate::fleet_repo_patch_live::suite_oracle::Oracle;
+    use std::collections::VecDeque;
+    use Value::{Array, Float, Null};
+
+    let mut oracle = Oracle::new(include_str!("../tests/suite_lanes_local.pyfragment"));
+    let url = "http://127.0.0.1/stats";
+    let wire = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+    let expected = oracle.ask(&Array(vec![
+        s("timed"),
+        s(url),
+        Float(0.),
+        s(wire),
+        s("body"),
+        Null,
+    ]));
+    // A zero deadline needs no sleep. Content-Length excludes the request appended to the queue.
+    let stream: VecDeque<u8> = wire.bytes().collect();
+    let error = get_with(url, 0., |_, _| Ok(stream)).unwrap_err();
+    assert_eq!(
+        Array(vec![s(error.code), s(error.message)]),
+        array(&expected)[0]
+    );
 }

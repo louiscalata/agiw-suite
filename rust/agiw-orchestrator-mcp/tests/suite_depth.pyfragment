@@ -5,7 +5,9 @@ import server, suite_lanes_local as local, suite_monitor as suite
 
 class Connection:
     def __init__(self, *args, **kwargs):
-        pass
+        self.sock = None
+    def connect(self):
+        self.sock = types.SimpleNamespace(shutdown=lambda how: None)
     def request(self, method, path, **kwargs):
         self.path = path
     def getresponse(self):
@@ -14,7 +16,9 @@ class Connection:
     def close(self):
         pass
 
-local.http = types.SimpleNamespace(client=types.SimpleNamespace(HTTPConnection=Connection))
+local.http = types.SimpleNamespace(client=types.SimpleNamespace(
+    HTTPConnection=Connection, HTTPException=http.client.HTTPException,
+))
 suite.collect_tool_lanes = suite.collect_frontier_lanes = lambda *args: ([], [], [])
 load_config = suite.load_config
 suite.load_config = lambda: {}

@@ -1,6 +1,26 @@
-import contextlib, io, json, os, sys
+import contextlib, io, json, os, sys, types
 sys.path.insert(0, sys.argv[1])
 import suite_lanes_local as local
+
+class Timer:
+    def __init__(self, timeout, expire, args):
+        self.timeout = timeout
+        self.sock, = args
+        self.expire = lambda: expire(*args)
+    def start(self):
+        self.sock.expire = self.expire
+        if operation == "timed":
+            trace.extend(["arm", self.timeout])
+    def cancel(self):
+        self.sock.expire = None
+        if operation == "timed":
+            trace.append("cancel")
+
+class ExpiringBody(io.BytesIO):
+    def read(self, n):
+        first = super().read(1)
+        self.expire()
+        return first + super().read(n - 1)
 
 class FailingRead(io.BytesIO):
     def readinto(self, buffer):
@@ -15,15 +35,27 @@ class Socket:
     def sendall(self, data):
         trace.append(data.decode("ascii"))
     def makefile(self, mode):
-        if operation == "read_error":
+        if fire == "response":
+            self.expire()
+        if failure:
             return io.BufferedReader(FailingRead(reply))
+        if fire == "body":
+            body = ExpiringBody(reply)
+            body.expire = self.expire
+            return body
         return io.BytesIO(reply)
+    def shutdown(self, how):
+        trace.extend(["shutdown", how])
     def close(self):
         pass
 
 def connect(self):
     assert self.host == "127.0.0.1"
     trace.extend([self.port, self.timeout])
+    if failure == "refused":
+        raise ConnectionRefusedError("fixture refused")
+    if failure == "timeout":
+        raise TimeoutError("timed out")
     self.sock = Socket()
 
 def fake_get(url):
@@ -34,11 +66,13 @@ def fake_get(url):
     return row
 
 local.http.client.HTTPConnection.connect = connect
+local.threading = types.SimpleNamespace(Event=local.threading.Event, Timer=Timer)
 get = local._get
 local._get = fake_get
 for line in sys.stdin:
     operation, *args = json.loads(line)
     trace = []
+    fire = failure = None
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
@@ -62,6 +96,20 @@ for line in sys.stdin:
                     return None, 501
                 local._get = bad_request
                 result = local._llama("mbp-muse", "fixture", "now", None)
+            elif operation == "broken_lanes":
+                reply = b"broken\r\n"
+                local._get = get
+                result = local.collect_local_lanes("now", {})
+            elif operation == "broken_metrics":
+                reply = b"broken\r\n"
+                def fetch(url):
+                    if url.endswith("/metrics"):
+                        return get(url)
+                    if url.endswith("/slots"):
+                        return [dict(is_processing=True, n_decoded=120, t_token_generation=6.0)], 200
+                    return {}, 200
+                local._get = fetch
+                result = local._llama("linux-5080", "http://127.0.0.1", "now", None)
             elif operation == "read_error":
                 url, wire, failure = args
                 reply = wire.encode("ascii")
@@ -77,8 +125,10 @@ for line in sys.stdin:
                         return get(url) if url.endswith(suffix) else (None, 501)
                     local._get = deep_get
                     result = local.collect_local_lanes("now", {})
-            elif operation == "get":
-                url, timeout, wire = args
+            elif operation in ("get", "timed"):
+                url, timeout, wire = args[:3]
+                if operation == "timed":
+                    fire, failure = args[3:]
                 reply = (wire.encode("latin1") if isinstance(wire, str)
                          else b"HTTP/1.0 200 OK\r\n\r\n" + b"x" * (1024 * 1024 + 1))
                 result = get(url, timeout)

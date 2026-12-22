@@ -4,7 +4,9 @@ use agiw_orchestrator_mcp::eci_fast_check::values::{array, num, s};
 use agiw_orchestrator_mcp::inference_collect::ProbeError;
 use agiw_orchestrator_mcp::json::{self, Value};
 use agiw_orchestrator_mcp::suite_lanes_local as local;
+use std::cell::{Cell, RefCell};
 use std::io::{self, Cursor, Read, Write};
+use std::net::Shutdown;
 use std::sync::{Arc, Mutex};
 use suite_oracle::{corpus, soup, Oracle};
 use Value::{Array, Bool, Float, Null, String as Text};
@@ -13,14 +15,28 @@ const SCRIPT: &str = include_str!("suite_lanes_local.pyfragment");
 
 struct Fixture<'a> {
     wire: Cursor<Vec<u8>>,
-    trace: &'a mut Vec<Value>,
+    trace: &'a RefCell<Vec<Value>>,
     failure: Option<io::Error>,
+    expire: Option<(usize, Shutdown, &'a Cell<bool>)>,
 }
 
 impl Read for Fixture<'_> {
     // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let count = self.wire.read(buf)?;
+        // Split the read at the chosen byte, even when BufReader asks for the whole reply.
+        let mut end = buf.len();
+        if let Some((offset, how, fired)) = self.expire {
+            let remaining = offset - self.wire.position() as usize;
+            if remaining == 0 {
+                assert_eq!(how, Shutdown::Both);
+                self.trace.borrow_mut().extend([s("shutdown"), num(2)]);
+                fired.set(true);
+                self.expire = None;
+            } else {
+                end = end.min(remaining);
+            }
+        }
+        let count = self.wire.read(&mut buf[..end])?;
         if count == 0 && !buf.is_empty() {
             if let Some(error) = self.failure.take() {
                 return Err(error);
@@ -33,7 +49,9 @@ impl Read for Fixture<'_> {
 impl Write for Fixture<'_> {
     // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.trace.push(s(std::str::from_utf8(buf).unwrap()));
+        self.trace
+            .borrow_mut()
+            .push(s(std::str::from_utf8(buf).unwrap()));
         Ok(buf.len())
     }
     // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
@@ -123,25 +141,61 @@ fn slot_division() {
 fn suite_response_limits() {
     let mut oracle = Oracle::new(SCRIPT);
     let url = "http://127.0.0.1:0/stats";
-    for (interim, headers) in [(99, 99), (100, 0), (0, 100)] {
-        let wire = "HTTP/1.1 100 Continue\r\n\r\n".repeat(interim)
-            + "HTTP/1.1 200 OK\r\n"
-            + &"X: y\r\n".repeat(headers)
-            + "\r\n{}";
+    let mut check = |wire: String| {
         let expected = oracle.ask(&Array(vec![s("get"), s(url), Float(1.), s(&wire)]));
-        let mut trace = Vec::new();
+        let trace = RefCell::new(Vec::new());
         let reply = local::get_with(url, 1., |_, _| {
             Ok(Fixture {
                 wire: Cursor::new(wire.into_bytes()),
-                trace: &mut trace,
+                trace: &trace,
                 failure: None,
+                expire: None,
             })
         });
-        let actual = match reply {
-            Ok((value, code)) => Array(vec![s("ok"), Array(vec![value, num(code as usize)])]),
-            Err(e) => Array(vec![s(e.code), Value::string(e.message)]),
-        };
-        assert_eq!(actual, array(&expected)[0]);
+        assert_eq!(encoded(reply), array(&expected)[0]);
+    };
+    for (interim, headers) in [(99, 99), (100, 0), (0, 100)] {
+        check(
+            "HTTP/1.1 100 Continue\r\n\r\n".repeat(interim)
+                + "HTTP/1.1 200 OK\r\n"
+                + &"X: y\r\n".repeat(headers)
+                + "\r\n{}",
+        );
+    }
+    let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    check("HTTP/1.1 099 Bad\r\n\r\n".into());
+    check("HTTP/2.0 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\n{}".into());
+    check(format!("{chunked}?\r\n"));
+    check(format!("{chunked}2\r\n{{}}"));
+    for count in [100, 101] {
+        check(format!(
+            "{chunked}2\r\n{{}}\r\n0\r\n{}\r\n",
+            "X: y\r\n".repeat(count)
+        ));
+    }
+    let long = "x".repeat(65536);
+    check(format!("HTTP/1.1 200 OK{long}\r\n\r\n"));
+    check(format!("HTTP/1.1 200 OK\r\nX: {long}\r\n\r\n"));
+    check(format!("{chunked}1;{long}\r\nx\r\n0\r\n\r\n"));
+    check(format!("{chunked}0\r\nX: {long}\r\n\r\n"));
+}
+
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+fn encoded(reply: local::Reply) -> Value {
+    match reply {
+        Ok((value, code)) => Array(vec![s("ok"), Array(vec![value, num(code as usize)])]),
+        Err(e) => Array(vec![s(e.code), Value::string(e.message)]),
+    }
+}
+
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+fn wire_bytes(wire: &Value) -> Vec<u8> {
+    if let Text(raw) = wire {
+        raw.codepoints().map(|c| c as u8).collect()
+    } else {
+        let mut buf = b"HTTP/1.0 200 OK\r\n\r\n".to_vec();
+        buf.extend(std::iter::repeat_n(b'x', 1024 * 1024 + 1));
+        buf
     }
 }
 
@@ -194,29 +248,161 @@ fn get() {
         } else {
             s(rng.choice(&replies))
         };
-        let bytes = if let Text(raw) = &wire {
-            raw.codepoints().map(|c| c as u8).collect()
-        } else {
-            let mut buf = b"HTTP/1.0 200 OK\r\n\r\n".to_vec();
-            buf.extend(std::iter::repeat_n(b'x', 1024 * 1024 + 1));
-            buf
-        };
-        let mut trace = Vec::new();
+        let trace = RefCell::new(Vec::new());
         let reply = local::get_with(url, timeout, |port, duration| {
-            trace.extend([num(port as usize), Float(duration.as_secs_f64())]);
+            trace
+                .borrow_mut()
+                .extend([num(port as usize), Float(duration.as_secs_f64())]);
             Ok(Fixture {
-                trace: &mut trace,
-                wire: Cursor::new(bytes),
+                trace: &trace,
+                wire: Cursor::new(wire_bytes(&wire)),
                 failure: None,
+                expire: None,
             })
         });
-        let result = match reply {
-            Ok((value, code)) => Array(vec![s("ok"), Array(vec![value, num(code as usize)])]),
-            Err(e) => Array(vec![s(e.code), Value::string(e.message)]),
-        };
         let case = Array(vec![s("get"), s(url), Float(timeout), wire]);
         assert_eq!(
-            Array(vec![result, Array(trace), s(""), s("")]),
+            Array(vec![
+                encoded(reply),
+                Array(trace.into_inner()),
+                s(""),
+                s("")
+            ]),
+            oracle.ask(&case),
+            "{case:?}"
+        );
+    }
+}
+
+#[test]
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+fn probe_deadline_and_error_precedence() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let ok = "HTTP/1.1 200 OK\r\n\r\n{}";
+    let short = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntr";
+    let incomplete = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntr";
+    let headers = format!("HTTP/1.1 200 OK\r\n{}", "X: y\r\n".repeat(100));
+    let oversized_chunk = format!(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n100001\r\n{}",
+        "x".repeat(1024 * 1024 + 1)
+    );
+    let deep = format!(
+        "HTTP/1.1 200 OK\r\n\r\n{}0{}",
+        "[".repeat(20000),
+        "]".repeat(20000)
+    );
+    for (path, wire, fire, reset) in [
+        ("/stats", s(ok), "body", false),
+        ("/stats", s(ok), "response", false),
+        ("/stats", s("HTTP/1.1 204 OK\r\n\r\n"), "response", false),
+        ("/stats", s("HTTP/1.1 200 OK\r\n\r\n\u{ff}"), "body", false),
+        ("/stats", Null, "body", false),
+        ("/stats", s(oversized_chunk), "response", false),
+        ("/stats", Null, "never", false),
+        ("/stats", s(ok.replace("200", "501")), "response", false),
+        ("/stats", s(ok.replace("200", "503")), "response", false),
+        ("/stats", s(""), "response", false),
+        ("/stats", s("broken\r\n"), "response", false),
+        ("/stats", s(incomplete), "response", false),
+        ("/stats", s(incomplete), "response", true),
+        ("/stats", s(incomplete), "never", false),
+        ("/stats", s("HTTP/2.0 200 OK\r\n"), "never", true),
+        ("/stats", s(headers), "never", true),
+        ("/stats", s("HTTP/1.1 501 OK\r\n"), "response", true),
+        ("/stats", s(short), "body", false),
+        ("/stats", s(short), "never", false),
+        ("/stats", s(deep), "body", false),
+        ("/stats", s(ok), "never", false),
+        ("/x x", s(ok), "never", false),
+        ("/é", s(ok), "never", false),
+        ("/x?y", s(ok), "never", false),
+    ] {
+        let url = format!("http://127.0.0.1{path}");
+        let trace = RefCell::new(Vec::new());
+        let expired = Cell::new(false);
+        let reply = local::get_with_timer(
+            &url,
+            5.,
+            local::ProbeContext::DIRECT,
+            |port, duration| {
+                trace
+                    .borrow_mut()
+                    .extend([num(port as usize), Float(duration.as_secs_f64())]);
+                Ok(Fixture {
+                    trace: &trace,
+                    wire: Cursor::new(wire_bytes(&wire)),
+                    failure: reset
+                        .then(|| io::Error::new(io::ErrorKind::ConnectionReset, "fixture reset")),
+                    expire: None,
+                })
+            },
+            |stream, duration, how| {
+                trace
+                    .borrow_mut()
+                    .extend([s("arm"), Float(duration.as_secs_f64())]);
+                let offset = match fire {
+                    "response" => Some(0),
+                    "body" => {
+                        let bytes = stream.wire.get_ref();
+                        Some(bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 5)
+                    }
+                    _ => None,
+                };
+                stream.expire = offset.map(|at| (at, how, &expired));
+                Ok(|| {
+                    trace.borrow_mut().push(s("cancel"));
+                    expired.get()
+                })
+            },
+        );
+        let case = Array(vec![
+            s("timed"),
+            s(url),
+            Float(5.),
+            wire,
+            s(fire),
+            if reset { s("reset") } else { Null },
+        ]);
+        assert_eq!(
+            Array(vec![
+                encoded(reply),
+                Array(trace.into_inner()),
+                s(""),
+                s("")
+            ]),
+            oracle.ask(&case),
+            "{case:?}"
+        );
+    }
+}
+
+#[test]
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+fn socket_connect_errors() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let url = "http://127.0.0.1/stats";
+    for (kind, error) in [
+        (
+            "refused",
+            io::Error::new(io::ErrorKind::ConnectionRefused, "fixture refused"),
+        ),
+        ("timeout", io::ErrorKind::TimedOut.into()),
+    ] {
+        let mut trace = Vec::new();
+        let reply = local::get_with::<Cursor<Vec<u8>>>(url, 5., |port, duration| {
+            trace.extend([num(port as usize), Float(duration.as_secs_f64())]);
+            Err(error)
+        });
+        let case = Array(vec![
+            s("timed"),
+            s(url),
+            Float(5.),
+            s(""),
+            s("never"),
+            s(kind),
+        ]);
+        assert_eq!(
+            Array(vec![encoded(reply), Array(trace), s(""), s("")]),
             oracle.ask(&case),
             "{case:?}"
         );
@@ -244,20 +430,23 @@ fn socket_read_errors() {
         } else {
             ("io", io::Error::from_raw_os_error(5))
         };
-        let mut trace = Vec::new();
+        let trace = RefCell::new(Vec::new());
         let error = local::get_with(url, 1., |port, duration| {
-            trace.extend([num(port as usize), Float(duration.as_secs_f64())]);
+            trace
+                .borrow_mut()
+                .extend([num(port as usize), Float(duration.as_secs_f64())]);
             Ok(Fixture {
-                trace: &mut trace,
+                trace: &trace,
                 wire: Cursor::new(wire.as_bytes().to_vec()),
                 failure: Some(failure),
+                expire: None,
             })
         })
         .unwrap_err();
         let case = Array(vec![s("read_error"), s(url), s(wire), s(kind)]);
         let result = Array(vec![s(error.code), Value::string(error.message)]);
         assert_eq!(
-            Array(vec![result, Array(trace), s(""), s("")]),
+            Array(vec![result, Array(trace.into_inner()), s(""), s("")]),
             oracle.ask(&case),
             "{case:?}"
         );
@@ -454,6 +643,40 @@ fn observations() {
 
 #[test]
 // suite_lanes_local.py: def collect_local_lanes(now, config)
+fn malformed_probe_lanes() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let lanes = local::collect_local_lanes_with(
+        "now",
+        &Null,
+        Arc::new(|url| deep_reply(url.as_str().unwrap(), b"broken\r\n")),
+    )
+    .unwrap();
+    let expected = oracle.ask(&Array(vec![s("broken_lanes")]));
+    assert_eq!(Array(vec![s("ok"), Array(lanes)]), array(&expected)[0]);
+
+    let lane = local::llama("linux-5080", "http://127.0.0.1", "now", None, &|url| {
+        if url.ends_with("/metrics") {
+            return deep_reply(url.as_str().unwrap(), b"broken\r\n");
+        }
+        if url.ends_with("/slots") {
+            return Ok((
+                Array(vec![Value::object(vec![
+                    ("is_processing", Bool(true)),
+                    ("n_decoded", num(120)),
+                    ("t_token_generation", Float(6.)),
+                ])]),
+                200,
+            ));
+        }
+        Ok((Value::object(vec![]), 200))
+    })
+    .unwrap();
+    let expected = oracle.ask(&Array(vec![s("broken_metrics")]));
+    assert_eq!(Array(vec![s("ok"), lane]), array(&expected)[0]);
+}
+
+#[test]
+// suite_lanes_local.py: def collect_local_lanes(now, config)
 fn rejected_inputs() {
     let mut oracle = Oracle::new(SCRIPT);
     let failed = |e: ProbeError| {
@@ -509,12 +732,13 @@ fn deep_reply(url: &str, wire: &[u8]) -> local::Reply {
 
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
 fn deep_reply_in(url: &str, wire: &[u8], context: local::ProbeContext) -> local::Reply {
-    let mut trace = Vec::new();
+    let trace = RefCell::new(Vec::new());
     local::get_with_context(url, local::TIMEOUT, context, |_, _| {
         Ok(Fixture {
-            trace: &mut trace,
+            trace: &trace,
             wire: Cursor::new(wire.to_vec()),
             failure: None,
+            expire: None,
         })
     })
 }
