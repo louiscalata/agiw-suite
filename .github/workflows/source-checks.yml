@@ -73,9 +73,13 @@ jobs:
           plutil -lint Info.plist
           xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-macosx13.0 -framework Cocoa -framework WebKit Monitor.swift
           xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-macosx13.0 -framework Cocoa -framework Security JevKeychain.swift
+          ./monitor-app/check.sh
+          ./monitor-app/check.sh -swift-version 5 -strict-concurrency=complete
           python3 -B bundle_nisi.py --verify
           node --check web/components.js
           node --check web/monitor.mjs
+      - name: Link frozen Mac executables
+        run: python3 -B check_app_link.py "$GITHUB_WORKSPACE" "$RUNNER_TEMP/monitor-link-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.python }}"
 
   # Chromium emulation of forced-colors: active. Not a Windows High Contrast
   # hardware pass. Linux only: the observer requires POSIX fcntl.
