@@ -89,7 +89,11 @@ fn run() -> Result<ExitCode, String> {
         }
     };
     let stdio = arguments["stdio"].as_bool();
-    let host = arguments["host"].as_str().unwrap_or_default().to_owned();
+    let host = arguments["host"].as_pystr().cloned().unwrap_or_default();
+    let address: String = host
+        .codepoints()
+        .map(|c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
     let port = arguments["port"].as_int().lexeme();
     if arguments["no_auth"].as_bool() && !stdio {
         let _ = writeln!(
@@ -98,7 +102,7 @@ fn run() -> Result<ExitCode, String> {
         );
         return Ok(ExitCode::from(2));
     }
-    if !stdio && !http::is_loopback(&host) {
+    if !stdio && !http::is_loopback(&address) {
         let _ = writeln!(std::io::stderr().lock(), "host must be a loopback address");
         return Ok(ExitCode::from(2));
     }
@@ -169,8 +173,15 @@ fn run() -> Result<ExitCode, String> {
                 let port = port
                     .parse()
                     .map_err(|_| "OverflowError: bind(): port must be 0-65535.")?;
+                if let Some((index, code)) = host
+                    .codepoints()
+                    .enumerate()
+                    .find(|(_, c)| char::from_u32(*c).is_none())
+                {
+                    return Err(format!("UnicodeEncodeError: 'idna' codec can't encode character '\\u{code:04x}' in position {index}: Invalid character '\\u{code:04x}'"));
+                }
                 let server = make_http_server(
-                    &host,
+                    &address,
                     port,
                     Settings {
                         orchestrator,
