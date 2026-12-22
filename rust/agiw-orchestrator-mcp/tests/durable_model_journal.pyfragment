@@ -33,6 +33,23 @@ def run(op, arg):
         return journal.confirm_recovered(**identity, generation=g, observed_at=observed, recovery_started_at=start)
     if op == "match":
         return journal._match(arg[0], **identity, generation=arg[1])
+    if op == "startup":
+        from model_control import ModelControl
+        path.write_text(arg)
+        ModelControl(None, journal_path=path)
+        return None
+    if op == "append":
+        from unittest.mock import patch
+        journal.provision_new()
+        path.write_text(arg)
+        read = os.read
+        def grow(fd, n):
+            data = read(fd, n)
+            with path.open("a") as f:
+                f.write("!")
+            return data
+        with patch.object(os, "read", grow):
+            return journal.read()
     if op == "read":
         return journal.read()
     raise AssertionError(op)

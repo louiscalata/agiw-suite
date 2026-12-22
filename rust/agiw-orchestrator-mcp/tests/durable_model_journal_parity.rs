@@ -22,7 +22,7 @@ fn run(j: &DurableModelJournal, op: &str, arg: &Value) -> Result<Value, JournalE
     let args = || array(arg);
     let generation = || count(&args()[0]) as u64;
     match op {
-        "finite" => Ok(Bool(journal::finite_time(arg))),
+        "finite" => journal::finite_time(arg).map(Bool),
         "pairs" => journal::unique_pairs(
             args()
                 .iter()
@@ -88,20 +88,46 @@ fn root_has_no_lock_name() {
 }
 
 #[test]
-#[should_panic(expected = "OVERFLOWERROR: int too large to convert to float")]
 // durable_model_journal.py: def _finite_time(value)
 fn overflowing_time() {
+    use agiw_orchestrator_mcp::model_control::{ModelControl, Options, Runner};
     let mut oracle = Oracle::new(include_str!("durable_model_journal.pyfragment"));
-    let huge = Value::Integer(format!("1{}", "0".repeat(309)));
+    check(&mut oracle, "provision", Null);
+    let huge = Value::Integer(format!("1{}", "0".repeat(400)));
+    check(&mut oracle, "begin", huge.clone());
+    check(&mut oracle, "begin", Value::integer(1));
+    let path = oracle.home.join("rust");
+    let mut record = DurableModelJournal::new(&path).unwrap().read().unwrap();
+    let mut operation = record.get("operation").unwrap().clone();
+    operation.set("startedAt", huge);
+    record.set("operation", operation);
+    let raw = json::dumps(&record, json::DUMPS_COMPACT);
+    fs::write(&path, &raw).unwrap();
+    let expected = oracle.ask(&Array(vec![s("startup"), s(raw)]));
+    let mut options = Options::new(|| Ok(Null), Runner::Injected(Box::new(|_, _| Ok(()))));
+    options.journal_path = Some(path);
+    let actual = match ModelControl::new(options) {
+        Ok(_) => Array(vec![s("ok"), Null]),
+        Err(e) => Array(vec![s(e.code()), s(e.0)]),
+    };
+    assert_eq!(actual, expected);
+}
+
+#[test]
+// durable_model_journal.py: def _read_locked(self)
+fn single_journal_read() {
+    use std::io::Read;
+    let mut oracle = Oracle::new(include_str!("durable_model_journal.pyfragment"));
+    let record = br#"{"schema":1,"generation":0,"phase":"ready","operation":null}"#;
+    let reader = record.as_slice().chain(b"!".as_slice());
+    let expected = oracle.ask(&Array(vec![
+        s("append"),
+        s(std::str::from_utf8(record).unwrap()),
+    ]));
     assert_eq!(
-        oracle.ask(&Array(vec![s("finite"), huge.clone()])),
-        Array(vec![
-            s("OVERFLOWERROR"),
-            s("int too large to convert to float")
-        ])
+        DurableModelJournal::read_record(reader).map(|v| Array(vec![s("ok"), v])),
+        Ok(expected)
     );
-    drop(oracle);
-    journal::finite_time(&huge);
 }
 
 #[test]
