@@ -628,6 +628,7 @@ fn quoted_routing_numbers() {
 // free_pool_call.py: def worst_cost(cfg, key, est_in, max_out)
 fn unpack_price_pair() {
     check_prices(&[
+        ("null", "1000000", 1),
         ("[1.0,2.0]", "1000000", 1000000),
         ("[1.0]", "1000000", 1),
         ("[1.0,2.0,9.0]", "1000000", 1000000),

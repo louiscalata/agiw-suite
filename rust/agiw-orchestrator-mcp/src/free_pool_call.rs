@@ -1094,9 +1094,15 @@ pub fn estimate_input(t: &(impl json::text::Text + ?Sized), cfg: &Json) -> Outco
 
 // free_pool_call.py: def worst_cost(cfg, key, est_in, max_out)
 pub fn worst_cost(cfg: &Json, key: impl Into<PyStr>, est_in: i128, max_out: i128) -> Outcome<f64> {
-    let price = at(at(cfg, "models"), &key.into())
-        .get("price_usd_per_1m")
-        .map(array);
+    let price = match at(at(cfg, "models"), &key.into()).get("price_usd_per_1m") {
+        Some(value @ (Null | Bool(_) | Json::Integer(_) | Float(_))) => {
+            return Err(Refused::input(
+                "TYPEERROR",
+                format!("cannot unpack non-iterable {} object", type_name(value)),
+            ));
+        }
+        other => other.map(array),
+    };
     let unit_cost = |value: &Json| {
         if matches!(value, Json::String(_)) {
             return Err(Refused::input(
