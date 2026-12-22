@@ -138,7 +138,10 @@ fn options(home: &Path, mode: &str) -> Options {
             let collect = collector(mode, "suite");
             Arc::new(move |_| Ok(collect()))
         },
-        tuning: collector(mode, "tuning"),
+        tuning: {
+            let collect = collector(mode, "tuning");
+            Arc::new(move || Ok(collect()))
+        },
         home: Some(home.to_owned()),
         clock: Arc::new(|| 1000.0),
         ..Options::new(&home.join(if mode == "missing" { "empty" } else { "assets" }))
@@ -759,7 +762,7 @@ fn suite_dump_depth_on_handler_stack() {
                 "/api/snapshot" => store = store.with_retained_snapshot(data),
                 "/api/components" => opts.components = Some(Arc::new(move |_| data.clone())),
                 "/api/components/jev" => opts.jev = Some(Arc::new(move |_| data.clone())),
-                "/api/eci-tuning" => opts.tuning = Arc::new(move || Some(data.clone())),
+                "/api/eci-tuning" => opts.tuning = Arc::new(move || Ok(Some(data.clone()))),
                 "/api/eci-jobs" => {
                     opts.check_jobs = Some(Arc::new(move |_, _| Some((200, data.clone()))))
                 }

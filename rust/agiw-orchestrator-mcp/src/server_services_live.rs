@@ -143,7 +143,8 @@ impl PeerFeed for LiveServices {
 impl Services for LiveServices {
     // server.py: def main()
     fn options(&self, store: &Arc<SnapshotStore>, l2_open: bool) -> handler::Options {
-        let mut options = handler::Options::new(&self.root);
+        const HANDLER_FRAMES: usize = 11;
+        let mut options = handler::Options::with_tuning_frames(&self.root, HANDLER_FRAMES);
         options.home = Some(self.roots.home.clone());
         options.l2_open = l2_open;
         if server::mac_online_code_controls_enabled() {

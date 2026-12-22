@@ -217,5 +217,7 @@ pub fn apply_policy_with(
 
 // eci_tuning.py: def apply_policy(data, target, write=False)
 pub fn apply_policy(data: &Value, target: &Path, write: bool) -> Result<String> {
-    apply_policy_with(data, target, write, recommend)
+    apply_policy_with(data, target, write, |data| {
+        recommend_at(data, MODULE_FRAMES + 2)
+    })
 }

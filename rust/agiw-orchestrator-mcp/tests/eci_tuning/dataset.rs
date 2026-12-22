@@ -167,6 +167,111 @@ fn check_status(oracle: &mut Oracle, data: Option<&Value>, directory: Option<&st
     panic!("status did not settle");
 }
 
+// eci_tuning.py: def normalize_item(row)
+fn normalized_item(gold: &str) -> String {
+    let row = format!(
+        r#"{{"run_id":"r","model":"m","item_id":"i","benchmark":"b","scorer_id":"strict_choice","gold":{gold}}}"#
+    );
+    format!(r#"{{"schema_version":1,"runs":[],"items":[{row}],"ingested_at":"then"}}"#)
+}
+
+#[test]
+// eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
+fn direct_provenance_recursion() {
+    let mut oracle = Oracle::new();
+    let path = oracle.home.join("dataset.json");
+    let policy = oracle.home.join("policy.json");
+    for (operation, limits) in [
+        ("ingest", [994, 992, 993]),
+        ("_read_dataset", [993, 991, 991]),
+        ("rank", [995, 993, 993]),
+        ("recommend", [995, 993, 993]),
+        ("apply_policy", [994, 992, 993]),
+        ("status", [993, 991, 991]),
+    ] {
+        for gold in cli_tests::nested_values(limits) {
+            fs::write(&path, normalized_item(&gold)).unwrap();
+            let data = e::load(&path).unwrap();
+            let result = match operation {
+                "ingest" => e::ingest(std::slice::from_ref(&path), None, false),
+                "_read_dataset" => e::_dataset_source(&oracle.home)
+                    .and_then(|(source, id)| e::_read_dataset(&source, id)),
+                "rank" => e::rank(&data),
+                "recommend" => e::recommend(&data),
+                "apply_policy" => e::apply_policy(&data, &policy, false).map(s),
+                "status" => e::status_from(Some(&data), None, Some(&policy), &oracle.home),
+                _ => unreachable!(),
+            };
+            oracle.check(
+                "direct_depth",
+                vec![s(operation), path_value(&path)],
+                result.map(|_| Value::Null),
+            );
+        }
+    }
+    let sink = agiw_orchestrator_mcp::eci_jobs::DatasetSink::new(&oracle.home).unwrap();
+    let records = oracle.fixture("fast");
+    let record = &array(&records)[0];
+    for gold in cli_tests::nested_values([993, 991, 991]) {
+        let document = normalized_item(&gold);
+        fs::write(&path, &document).unwrap();
+        let result = sink.ingest(record).map(s);
+        if result.is_err() {
+            assert_eq!(fs::read_to_string(&path).unwrap(), document);
+        }
+        oracle.check("sink_depth", vec![s(document), record.clone()], result);
+    }
+    oracle.finish(&[("direct_depth", 54), ("sink_depth", 9)]);
+}
+
+#[test]
+// server.py: def do_GET(self)
+fn monitor_provenance_recursion() {
+    use agiw_orchestrator_mcp::agiw_monitor::live_services;
+    use agiw_orchestrator_mcp::server::{handler::Handler, Services, SnapshotStore};
+    let mut oracle = Oracle::new();
+    let dir = oracle.home.canonicalize().unwrap();
+    let live = live_services(&dir, &dir).unwrap();
+    for (configured, limits) in [(true, [990, 988, 989]), (false, [983, 981, 981])] {
+        let store = SnapshotStore::new().into();
+        let mut options = live.options(&store, false);
+        let path = if configured {
+            let root = dir.clone();
+            options.tuning = std::sync::Arc::new(move || {
+                e::status_from(None, root.to_str(), None, &root).map(Some)
+            });
+            dir.join("dataset.json")
+        } else {
+            e::catalog(&dir)
+        };
+        let handler = Handler::new(0, store, options);
+        for gold in cli_tests::nested_values(limits) {
+            fs::write(&path, normalized_item(&gold)).unwrap();
+            let reply = (0..100)
+                .find_map(|_| {
+                    let Some(reply) = handler.dispatch(
+                        "GET",
+                        "/api/eci-tuning",
+                        &[("Host".into(), "127.0.0.1:0".into())],
+                        |_| None,
+                    ) else {
+                        return Some(Value::Null);
+                    };
+                    let body = parse(std::str::from_utf8(&reply.payload).unwrap());
+                    let dataset = at(&body, "dataset");
+                    (!at(dataset, "pending").truthy())
+                        .then(|| Value::Array(vec![num(reply.status.into()), dataset.clone()]))
+                })
+                .expect("configured view did not settle");
+            oracle.check("_http_status", vec![Value::Bool(configured)], Ok(reply));
+            if configured {
+                check_status(&mut oracle, None, dir.to_str());
+            }
+        }
+    }
+    oracle.finish(&[("status", 9), ("_http_status", 18)]);
+}
+
 #[test]
 // eci_tuning.py: def status(data=None)
 fn status_preserves_dataset_directory_bytes() {

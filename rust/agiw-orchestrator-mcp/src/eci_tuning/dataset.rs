@@ -137,6 +137,11 @@ fn check_comparison_limits(data: &Value) -> Result<()> {
 
 // eci_tuning.py: def _read_dataset(source, expected)
 pub fn _read_dataset(source: &Path, expected: Fingerprint) -> Result<Value> {
+    read_dataset_at(source, expected, MODULE_FRAMES + 1)
+}
+
+// eci_tuning.py: def _read_dataset(source, expected)
+fn read_dataset_at(source: &Path, expected: Fingerprint, frames: usize) -> Result<Value> {
     let file = open_dataset(source)?;
     let metadata = || file.metadata().map_err(|e| Error::io(e, source));
     let info = metadata()?;
@@ -162,7 +167,7 @@ pub fn _read_dataset(source: &Path, expected: Fingerprint) -> Result<Value> {
         utf8_decode(&payload).map_err(|message| Error::new("UnicodeDecodeError", message))?;
     let data = parse_json(&text, true)?;
     check_comparison_limits(&data)?;
-    ingest_documents(&[(source, &data)], None, true)
+    ingest_documents_at(&[(source, &data)], None, true, frames + 1)
 }
 
 // eci_tuning.py: def _data_view(data, origin)
@@ -203,6 +208,11 @@ fn rejected_view(data: &Value) -> Result<(Value, Value)> {
 
 // eci_tuning.py: def _data_view(data, origin)
 pub fn _data_view(data: &Value, origin: &str) -> Result<Value> {
+    data_view_at(data, origin, MODULE_FRAMES + 1)
+}
+
+// eci_tuning.py: def _data_view(data, origin)
+fn data_view_at(data: &Value, origin: &str, frames: usize) -> Result<Value> {
     let runs = iter(required(mapping(data)?, "runs")?)?;
     let dataset = Value::object(vec![
         ("status", s(origin)),
@@ -238,8 +248,8 @@ pub fn _data_view(data: &Value, origin: &str) -> Result<Value> {
         }
     }
     let (shown, note) = rejected_view(data)?;
-    let rankings = rank_at(data, RANK_FRAMES + 2)?;
-    let recommendation = recommend(data)?;
+    let rankings = rank_at(data, frames + 1)?;
+    let recommendation = recommend_at(data, frames + 1)?;
     let mut pending = Vec::new();
     for row in runs.iter() {
         if required(row, "status")? != &s("COMPUTED")
@@ -301,8 +311,8 @@ static DATASET_STATE: Mutex<DatasetState> = Mutex::new(DatasetState {
 static READY: Condvar = Condvar::new();
 
 // eci_tuning.py: def status(data=None)
-fn view_with_ids(data: &Value, origin: &str) -> Result<View> {
-    let view = _data_view(data, origin)?;
+fn view_with_ids(data: &Value, origin: &str, frames: usize) -> Result<View> {
+    let view = data_view_at(data, origin, frames + 1)?;
     let mut ids = BTreeSet::new();
     for row in iter(required(data, "runs")?)?.iter() {
         let id = required(row, "run_id")?;
@@ -319,8 +329,9 @@ fn view_with_ids(data: &Value, origin: &str) -> Result<View> {
 
 // eci_tuning.py: def _configured_view(configured)
 fn validated_view(source: &Path, identity: Fingerprint) -> Result<View> {
-    let data = _read_dataset(source, identity)?;
-    let result = view_with_ids(&data, "configured")?;
+    const VALIDATE_FRAMES: usize = 4;
+    let data = read_dataset_at(source, identity, VALIDATE_FRAMES + 1)?;
+    let result = view_with_ids(&data, "configured", VALIDATE_FRAMES)?;
     ensure_finite(&result.0)?;
     if json::dumps(&result.0, json::DUMPS_DEFAULT_SORTED).len() > MAX_DATASET_VIEW_BYTES {
         return Err(Error::validation(VIEW_TOO_LARGE));
@@ -447,18 +458,25 @@ pub fn status_from(
     policy: Option<&Path>,
     root: &Path,
 ) -> Result<Value> {
-    status_paths(data, configured.map(Path::new), policy, root)
+    status_paths(
+        data,
+        configured.map(Path::new),
+        policy,
+        root,
+        MODULE_FRAMES + 1,
+    )
 }
 
 // eci_tuning.py: def status(data=None)
-fn status_paths(
+pub(super) fn status_paths(
     data: Option<&Value>,
     configured: Option<&Path>,
     policy: Option<&Path>,
     root: &Path,
+    frames: usize,
 ) -> Result<Value> {
     let (mut result, run_ids) = match (data, configured) {
-        (Some(data), _) => view_with_ids(data, "supplied")?,
+        (Some(data), _) => view_with_ids(data, "supplied", frames)?,
         (None, Some(directory)) => {
             let (result, ids) = _configured_view(directory);
             if get(at(&result, "dataset"), "status") == &s("unknown") {
@@ -466,7 +484,11 @@ fn status_paths(
             }
             (result, ids)
         }
-        (None, None) => view_with_ids(&ingest(&[catalog(root)], None, false)?, "bundled")?,
+        (None, None) => view_with_ids(
+            &ingest_at(&[catalog(root)], None, false, utc_now, frames + 1)?,
+            "bundled",
+            frames,
+        )?,
     };
     let (origin, reason, routes) = match project_policy(policy, &run_ids, root) {
         Ok((origin, routes)) => (origin, Value::Null, routes),
@@ -501,6 +523,17 @@ fn status_paths(
 
 // eci_tuning.py: def status(data=None)
 pub fn status(data: Option<&Value>, root: &Path) -> Result<Value> {
+    status_in(data, root, MODULE_FRAMES)
+}
+
+// eci_tuning.py: def status(data=None)
+pub(crate) fn status_in(data: Option<&Value>, root: &Path, callers: usize) -> Result<Value> {
     let configured = std::env::var_os("AGIW_ECI_TUNING_DATASET_DIR");
-    status_paths(data, configured.as_deref().map(Path::new), None, root)
+    status_paths(
+        data,
+        configured.as_deref().map(Path::new),
+        None,
+        root,
+        callers + 1,
+    )
 }

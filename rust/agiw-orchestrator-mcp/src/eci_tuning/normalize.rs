@@ -10,9 +10,7 @@ pub const COMPARISON_IDS: [&str; 4] = [
     "settings_id",
 ];
 pub const PROTOCOL_FIELDS: [&str; 3] = ["protocol_id", "protocol", "kind"];
-const MAIN_FRAMES: usize = 2;
-pub(super) const INGEST_FRAMES: usize = MAIN_FRAMES + 1;
-pub(super) const RANK_FRAMES: usize = MAIN_FRAMES + 2;
+pub(super) const MODULE_FRAMES: usize = 1;
 
 // eci_tuning.py: def validate_eci_provenance(value, inherited_protocol=None, dedicated_fast_checks=False)
 fn check_recursion(frames: usize) -> Result<()> {
@@ -499,7 +497,7 @@ fn components(row: &Value, run: &Value) -> Result<Value> {
 
 // eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
 pub fn normalize_run(row: &Value, hint: Option<&str>, run_id: Option<&str>) -> Result<Value> {
-    normalize_run_with_id(row, hint, run_id.map(json::PyStr::from), INGEST_FRAMES)
+    normalize_run_with_id(row, hint, run_id.map(json::PyStr::from), MODULE_FRAMES)
 }
 
 // eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
@@ -670,7 +668,7 @@ fn item_run(row: &Value, frames: usize) -> Result<Value> {
 
 // eci_tuning.py: def normalize_item(row)
 pub fn normalize_item(row: &Value) -> Result<Value> {
-    normalize_item_at(row, INGEST_FRAMES)
+    normalize_item_at(row, MODULE_FRAMES)
 }
 
 // eci_tuning.py: def normalize_item(row)

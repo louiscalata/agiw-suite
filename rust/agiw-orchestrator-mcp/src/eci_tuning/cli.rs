@@ -139,7 +139,14 @@ fn execute(
     } else {
         inputs.as_slice()
     };
-    let mut data = ingest_with_clock(paths, args["comparability"].as_str(), false, now)?;
+    const MAIN_FRAMES: usize = 4;
+    let mut data = ingest_at(
+        paths,
+        args["comparability"].as_str(),
+        false,
+        now,
+        MAIN_FRAMES + 1,
+    )?;
     if let Some(manifest) = path("manifest")? {
         attach_manifest(&mut data, &inputs, &manifest)?;
     }
@@ -156,13 +163,15 @@ fn execute(
                 at(&data, "rejected_fast_checks").clone(),
             ),
         ]),
-        "rank" => rank(&data)?,
-        "recommend" => recommend(&data)?,
-        "status" => status_from(Some(&data), None, Some(policy), root)?,
+        "rank" => rank_at(&data, MAIN_FRAMES + 2)?,
+        "recommend" => recommend_at(&data, MAIN_FRAMES + 2)?,
+        "status" => status_paths(Some(&data), None, Some(policy), root, MAIN_FRAMES + 2)?,
         "apply" => {
             let target = path("config")?.unwrap();
             let write = args["write"].as_bool();
-            let diff = apply_policy(&data, &target, write)?;
+            let diff = apply_policy_with(&data, &target, write, |data| {
+                recommend_at(data, MAIN_FRAMES + 2)
+            })?;
             let change = if diff.is_empty() {
                 "No policy changes."
             } else {

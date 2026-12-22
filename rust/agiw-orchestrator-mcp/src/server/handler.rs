@@ -95,7 +95,7 @@ pub struct Options {
     pub jev: Option<Component>,
     pub suite:
         Arc<dyn Fn(ProbeContext) -> crate::suite_monitor::Outcome<Option<Value>> + Send + Sync>,
-    pub tuning: Collector,
+    pub tuning: Arc<dyn Fn() -> eci_tuning::Result<Option<Value>> + Send + Sync>,
     pub root: PathBuf,
     pub home: Option<PathBuf>,
     pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
@@ -104,6 +104,12 @@ pub struct Options {
 impl Options {
     // server.py: def __init__(self, address, store, *, durable_model_control=False, l2_open=False, control_capability=None, check_jobs=None)
     pub fn new(root: &Path) -> Self {
+        const HANDLER_FRAMES: usize = 3;
+        Self::with_tuning_frames(root, HANDLER_FRAMES)
+    }
+
+    // server.py: def do_GET(self)
+    pub(crate) fn with_tuning_frames(root: &Path, callers: usize) -> Self {
         let tuning_root = root.to_owned();
         Self {
             control_capability: None,
@@ -115,7 +121,7 @@ impl Options {
             components: None,
             jev: None,
             suite: Arc::new(|_| Ok(None)),
-            tuning: Arc::new(move || eci_tuning::status(None, &tuning_root).ok()),
+            tuning: Arc::new(move || eci_tuning::status_in(None, &tuning_root, callers).map(Some)),
             root: root.to_owned(),
             home: None,
             clock: Arc::new(super::store::wall_time),
@@ -508,7 +514,11 @@ impl Handler {
         let split = url_split::urlsplit(target)
             .map_err(|_| ControlError::exception("ValueError", "invalid URL"))?;
         Ok(match split.path.as_str() {
-            "/api/eci-tuning" => finite_collector((self.options.tuning)())?.map_or_else(
+            "/api/eci-tuning" => finite_collector(match (self.options.tuning)() {
+                Ok(value) => value,
+                Err(e) if e.class == "RecursionError" => return Err(ControlError::exception(e.class, e.message)),
+                Err(_) => None,
+            })?.map_or_else(
                 || Response::reply(503, UNKNOWN, JSON), |data| Response::json(200, &data)),
             path if check_jobs_path(path) => self.check_jobs(path, &split.query),
             "/api/components" => self.component(false, false)?,

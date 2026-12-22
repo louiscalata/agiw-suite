@@ -28,21 +28,42 @@ fn depth_cli(oracle: &mut Oracle, command: &str, row: &str) {
     );
 }
 
+// eci_tuning.py: def validate_eci_provenance(value, inherited_protocol=None, dedicated_fast_checks=False)
+pub(super) fn nested_values(limits: [usize; 3]) -> impl Iterator<Item = String> {
+    limits.into_iter().enumerate().flat_map(|(kind, last)| {
+        (last - 1..=last + 1).map(move |depth| {
+            let object = |i| kind == 1 || (kind == 2 && i % 2 == 1);
+            let mut nested = String::new();
+            for i in 0..depth {
+                nested.push_str(if !object(i) {
+                    "["
+                } else if i + 1 == depth {
+                    "{"
+                } else {
+                    r#"{"x":"#
+                });
+            }
+            for i in (0..depth).rev() {
+                nested.push(if object(i) { '}' } else { ']' });
+            }
+            nested
+        })
+    })
+}
+
 #[test]
 // eci_tuning.py: def validate_eci_provenance(value, inherited_protocol=None, dedicated_fast_checks=False)
 fn provenance_recursion_boundaries() {
     let mut oracle = Oracle::new();
     let commands = ["validate", "ingest", "rank", "recommend", "apply", "status"];
-    for (open, leaf, close, last) in [("[", "[]", "]", 994), (r#"{"x":"#, "{}", "}", 992)] {
-        for depth in [last, last + 1, 2000] {
-            let nested = open.repeat(depth - 1) + leaf + &close.repeat(depth - 1);
-            let row = format!(r#"{{"run_id":"r","model":"m","ingested_at":"then","x":{nested}}}"#);
-            for command in commands {
-                depth_cli(&mut oracle, command, &row);
-            }
+    let deep = [994, 2000].map(|depth| "[".repeat(depth) + &"]".repeat(depth));
+    for nested in nested_values([992, 990, 991]).chain(deep) {
+        let row = format!(r#"{{"run_id":"r","model":"m","ingested_at":"then","x":{nested}}}"#);
+        for command in commands {
+            depth_cli(&mut oracle, command, &row);
         }
     }
-    oracle.finish(&[("main_depth", 36)]);
+    oracle.finish(&[("main_depth", 66)]);
 }
 
 #[test]
@@ -50,18 +71,18 @@ fn provenance_recursion_boundaries() {
 fn provenance_recursion_leaves_and_order() {
     let mut oracle = Oracle::new();
     for (leaf, last) in [
-        ("0", 992),
-        (r#""text""#, 991),
-        ("{}", 991),
-        (r#"{"protocol":"p"}"#, 990),
+        ("0", 990),
+        (r#""text""#, 989),
+        ("{}", 989),
+        (r#"{"protocol":"p"}"#, 988),
     ] {
-        for depth in [last, last + 1] {
+        for depth in [last - 1, last, last + 1] {
             let nested = "[".repeat(depth) + leaf + &"]".repeat(depth);
             let row = format!(r#"{{"run_id":"r","model":"m","x":{nested}}}"#);
             depth_cli(&mut oracle, "validate", &row);
         }
     }
-    for depth in [996, 997] {
+    for depth in [993, 994, 995] {
         let nested = "[".repeat(depth) + &"]".repeat(depth);
         let data = format!(r#"{{"schema_version":1,"runs":[],"items":[],"x":{nested}}}"#);
         depth_cli(&mut oracle, "validate", &data);
@@ -73,33 +94,36 @@ fn provenance_recursion_leaves_and_order() {
     ] {
         depth_cli(&mut oracle, "validate", &row);
     }
-    oracle.finish(&[("main_depth", 12)]);
+    oracle.finish(&[("main_depth", 17)]);
 }
 
 #[test]
 // eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
 fn provenance_recursion_after_normalization() {
     let mut oracle = Oracle::new();
-    for (command, normalized, last) in [
-        ("validate", false, 994),
-        ("validate", true, 993),
-        ("rank", false, 993),
-        ("recommend", false, 993),
-        ("apply", false, 993),
-        ("status", false, 991),
+    for (command, normalized, limits) in [
+        ("validate", false, [992, 990, 991]),
+        ("ingest", false, [992, 990, 991]),
+        ("validate", true, [991, 989, 989]),
+        ("ingest", true, [991, 989, 989]),
+        ("rank", false, [991, 989, 989]),
+        ("recommend", false, [991, 989, 989]),
+        ("apply", false, [991, 989, 989]),
+        ("status", false, [989, 987, 987]),
     ] {
-        for depth in [last, last + 1] {
-            let gold = "[".repeat(depth) + &"]".repeat(depth);
+        for gold in nested_values(limits) {
             let mut row = format!(
                 r#"{{"run_id":"r","model":"m","ingested_at":"then","item_id":"i","benchmark":"b","scorer_id":"strict_choice","gold":{gold}}}"#
             );
             if normalized {
-                row = format!(r#"{{"schema_version":1,"runs":[],"items":[{row}]}}"#);
+                row = format!(
+                    r#"{{"schema_version":1,"runs":[],"items":[{row}],"ingested_at":"then"}}"#
+                );
             }
             depth_cli(&mut oracle, command, &row);
         }
     }
-    oracle.finish(&[("main_depth", 12)]);
+    oracle.finish(&[("main_depth", 72)]);
 }
 
 #[test]
