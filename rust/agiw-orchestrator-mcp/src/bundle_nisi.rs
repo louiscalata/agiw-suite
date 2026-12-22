@@ -4,6 +4,10 @@ use crate::mem_guard_common::{filename, os_error};
 use crate::{json_bytes, sha256, urandom};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
+#[cfg(test)]
+#[path = "../tests/bundle_nisi/faults.rs"]
+mod fs;
+#[cfg(not(test))]
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -29,11 +33,8 @@ impl Error {
 
     // bundle_nisi.py: def copy_bundle(destination, source=SOURCE)
     fn io(error: std::io::Error, path: &Path) -> Self {
-        let error = os_error(&error, Some(filename(path)), None);
-        Self {
-            code: error.code(),
-            message: error.text(),
-        }
+        let (code, message) = crate::mem_guard_common::io_error_parts(&error, Some(path));
+        Self { code, message }
     }
 }
 
@@ -145,6 +146,8 @@ fn walk(source: &Path, expected: &BTreeSet<PathBuf>) -> Result<BTreeSet<PathBuf>
 
 // bundle_nisi.py: def verify(source=SOURCE)
 pub fn verify(source: &Path) -> Result<Value, Error> {
+    #[cfg(test)]
+    fs::before_verify(source)?;
     let source = absolute(source)?;
     no_symlink_components(&source)?;
     if !source.is_dir() {
@@ -207,17 +210,69 @@ pub fn resource_inputs(root: &Path) -> Result<Vec<PathBuf>, Error> {
     Ok(paths)
 }
 
-struct Stage(PathBuf);
+// bundle_nisi.py: def copy_bundle(destination, source=SOURCE)
+fn remove_tree(path: &Path) -> Result<(), Error> {
+    fs::remove_dir_all(path).map_err(|error| {
+        if error.raw_os_error().is_none() {
+            return Error::io(error, path);
+        }
+        let error = os_error(&error, Some(format!("PosixPath({})", filename(path))), None);
+        Error {
+            code: error.code(),
+            message: error.text(),
+        }
+    })
+}
 
-impl Drop for Stage {
-    // bundle_nisi.py: def copy_bundle(destination, source=SOURCE)
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).expect("remove temporary bundle");
+// CPython 3.13, Lib/shutil.py: def move(src, dst, copy_function=copy2)
+fn copy_staged(path: &Path, target: &Path) -> Result<(), Error> {
+    let info = path.symlink_metadata().map_err(|e| Error::io(e, path))?;
+    let at_target = |e| Error::io(e, target);
+    let output = if info.is_dir() {
+        fs::create_dir(target).map_err(at_target)?;
+        for entry in path.read_dir().map_err(|e| Error::io(e, path))? {
+            let entry = entry.map_err(|e| Error::io(e, path))?;
+            copy_staged(&entry.path(), &target.join(entry.file_name()))?;
+        }
+        fs::File::open(target).map_err(at_target)?
+    } else if info.is_file() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut input = fs::File::options()
+            .read(true)
+            .custom_flags(agiw_posix_sys::O_NOFOLLOW)
+            .open(path)
+            .map_err(|e| Error::io(e, path))?;
+        let mut output = fs::File::create_new(target).map_err(at_target)?;
+        std::io::copy(&mut input, &mut output).map_err(at_target)?;
+        output
+    } else {
+        return Err(Error::value("Nonregular payload file"));
+    };
+    let times = fs::FileTimes::new()
+        .set_accessed(info.accessed().map_err(|e| Error::io(e, path))?)
+        .set_modified(info.modified().map_err(|e| Error::io(e, path))?);
+    output.set_times(times).map_err(at_target)?;
+    output
+        .set_permissions(info.permissions())
+        .map_err(at_target)?;
+    agiw_posix_sys::peer_feed::finish_write(output).map_err(at_target)
+}
+
+// CPython 3.13, Lib/shutil.py: def move(src, dst, copy_function=copy2)
+fn move_staged(path: &Path, target: &Path) -> Result<(), Error> {
+    if fs::rename(path, target).is_err() {
+        copy_staged(path, target)?;
+        if path.is_dir() {
+            remove_tree(path)?;
+        } else {
+            fs::remove_file(path).map_err(|e| Error::io(e, path))?;
+        }
     }
+    Ok(())
 }
 
 // bundle_nisi.py: def copy_bundle(destination, source=SOURCE)
-fn stage(parent: &Path) -> Result<Stage, Error> {
+fn stage(parent: &Path) -> Result<PathBuf, Error> {
     loop {
         let suffix = urandom::token_hex(8).map_err(|error| {
             let (code, message) = crate::mem_guard_common::io_error_parts(&error, None);
@@ -225,7 +280,7 @@ fn stage(parent: &Path) -> Result<Stage, Error> {
         })?;
         let path = parent.join(format!(".nisi-stage-{suffix}"));
         match fs::DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => return Ok(Stage(path)),
+            Ok(()) => return Ok(path),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(Error::io(error, &path)),
         }
@@ -244,49 +299,66 @@ pub fn copy_bundle(destination: &Path, source: &Path) -> Result<Value, Error> {
         return Err(Error::value("Destination parent must exist"));
     };
     let temporary = stage(parent)?;
-    let names = files(&manifest)
+    let installed = install_bundle(&temporary, &destination, source, &manifest);
+    remove_tree(&temporary)?;
+    installed?;
+    let mut result = report(&manifest, &manifest);
+    result.set(
+        "destination",
+        Value::String(crate::python_str::fsdecode(destination.as_os_str())),
+    );
+    Ok(result)
+}
+
+// bundle_nisi.py: def copy_bundle(destination, source=SOURCE)
+fn install_bundle(
+    temporary: &Path,
+    destination: &Path,
+    source: &Path,
+    manifest: &Value,
+) -> Result<(), Error> {
+    let names = files(manifest)
         .iter()
         .map(|(name, _)| Path::new("package").join(name.as_str().expect("pinned name")))
         .chain([PathBuf::from("manifest.json")]);
     for name in names {
-        let target = temporary.0.join(&name);
+        let target = temporary.join(&name);
         let parent = target.parent().expect("stage parent");
         fs::create_dir_all(parent).map_err(|error| Error::io(error, parent))?;
         fs::write(&target, read(&source.join(name))?).map_err(|error| Error::io(error, &target))?;
         fs::set_permissions(&target, fs::Permissions::from_mode(0o644))
             .map_err(|error| Error::io(error, &target))?;
     }
-    verify(&temporary.0)?;
-    fs::create_dir(&destination).map_err(|error| Error::io(error, &destination))?;
+    verify(temporary)?;
+    fs::create_dir(destination).map_err(|error| Error::io(error, destination))?;
     let install = || -> Result<(), Error> {
-        for name in ["package", "manifest.json"] {
-            let path = temporary.0.join(name);
-            fs::rename(&path, destination.join(name)).map_err(|error| Error::io(error, &path))?;
+        let entries = temporary
+            .read_dir()
+            .map_err(|e| Error::io(e, temporary))?
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(|e| Error::io(e, temporary))?;
+        for entry in entries {
+            move_staged(&entry.path(), &destination.join(entry.file_name()))?;
         }
-        verify(&destination)?;
+        verify(destination)?;
         Ok(())
     };
     if let Err(error) = install() {
-        fs::remove_dir_all(&destination).expect("remove failed bundle");
+        remove_tree(destination)?;
         return Err(error);
     }
-    let mut result = report(&manifest);
-    result.set(
-        "destination",
-        Value::string(destination.to_str().expect("UTF-8 destination")),
-    );
-    Ok(result)
+    Ok(())
 }
 
 // bundle_nisi.py: def main()
-fn report(manifest: &Value) -> Value {
+fn report(manifest: &Value, payload: &Value) -> Value {
     Value::object(vec![
         ("status", Value::string("PASS")),
         (
             "version",
             manifest.get("version").expect("pinned version").clone(),
         ),
-        ("files", Value::integer(files(manifest).len() as i128)),
+        ("files", Value::integer(files(payload).len() as i128)),
     ])
 }
 
@@ -321,7 +393,8 @@ pub fn main(argv: &[impl AsRef<OsStr>], columns: Option<&str>, root: &Path) -> P
                 .map_err(|(code, message)| Error { code, message })
                 .and_then(|path| copy_bundle(Path::new(&path), &source))
         } else if args["verify"].as_bool() {
-            verify(&source).map(|manifest| report(&manifest))
+            verify(&source)
+                .and_then(|manifest| verify(&source).map(|payload| report(&manifest, &payload)))
         } else {
             let usage = parser.format_usage(argparse::terminal_columns(columns));
             return Parsed::Exit {
