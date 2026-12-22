@@ -1500,13 +1500,14 @@ _WRAPPERS = {
     "timeout",
     "gtimeout",
 }
-# Wrapper options that take a separate value (`nice -n 10 xcodebuild`): the value is skipped too.
+# Wrapper options that take a separate value (`nice -n 10`, `sudo --user name`):
+# the value is skipped too. Long forms take that value the same way as the short ones.
 _WRAPPER_VALUE_OPTIONS = {
-    "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-T", "-U"},
+    "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-T", "-U", "--user"},
     "env": {"-u", "-C", "-P", "-S"},
-    "nice": {"-n"},
-    "timeout": {"-s", "-k"},
-    "gtimeout": {"-s", "-k"},
+    "nice": {"-n", "--adjustment"},
+    "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "gtimeout": {"-s", "-k", "--signal", "--kill-after"},
     "caffeinate": {"-t", "-w"},
     "stdbuf": {"-i", "-o", "-e"},
     "exec": {"-a"},

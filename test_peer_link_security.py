@@ -382,6 +382,29 @@ class PairingRevocationSecurity(unittest.TestCase):
         self.assertEqual(code, 400)
         self.assertEqual(self.link._inbound, {})
 
+    def test_notify_name_and_host_must_match_the_discovered_hello(self):
+        node = "77777777-7777-4777-8777-777777777777"
+        self.link._seen[node] = {
+            "address": "192.168.1.20",
+            "host": "windows",
+            "name": "Office-PC",
+            "port": 8768,
+            "lastHello": self.link.clock(),
+            "candidates": [],
+        }
+        code, _reply = self.link.on_notify(
+            {"node": node, "host": "mac", "name": "Laptop", "invite": "a" * 32, "port": 9000},
+            "192.168.1.20",
+        )
+        self.assertEqual(code, 403)
+        self.assertEqual(self.link._inbound, {})
+        code, _reply = self.link.on_notify(
+            {"node": node, "host": "windows", "name": "Office-PC", "invite": "b" * 32, "port": 9000},
+            "192.168.1.20",
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(self.link._inbound[node]["peer"], {"node": node, "name": "Office-PC", "host": "windows"})
+
 
 TOKEN = "a" * 64
 CLIENT_NONCE = "b" * 32

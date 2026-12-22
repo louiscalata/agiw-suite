@@ -2449,6 +2449,9 @@ class PeerLink:
             seen = self._seen.get(node)
             if not seen or seen.get("address") != address or now - seen.get("lastHello", -1e9) > FORGET_AVAILABLE_AFTER:
                 return 403, {"error": "invite from a machine this one has not discovered"}
+            # The user accepts the name and kind that discovery showed, so the invite must carry the same ones.
+            if (body["name"], body["host"]) != (seen.get("name"), seen.get("host")):
+                return 403, {"error": "invite does not match the machine this one discovered"}
             if node not in self._inbound and len(self._inbound) >= MAX_INBOUND_INVITES:
                 return 429, {"error": "too many pending invites"}
             self._inbound[node] = {
