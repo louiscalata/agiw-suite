@@ -49,7 +49,10 @@ pub fn binary(name: &str) -> Binary {
     let source = match name {
         "agiw-orchestrator" => env!("CARGO_BIN_EXE_agiw-orchestrator"),
         "agiw-monitor" => env!("CARGO_BIN_EXE_agiw-monitor"),
+        "bundle-nisi" => env!("CARGO_BIN_EXE_bundle-nisi"),
+        "eci-tuning" => env!("CARGO_BIN_EXE_eci-tuning"),
         "mem-guard" => env!("CARGO_BIN_EXE_mem-guard"),
+        "worker-receipt-check" => env!("CARGO_BIN_EXE_worker-receipt-check"),
         _ => panic!("unknown test binary"),
     };
     let directory = private_directory();

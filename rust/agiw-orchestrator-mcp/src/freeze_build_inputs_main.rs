@@ -1,9 +1,6 @@
 // freeze_build_inputs.py: def freeze_inputs(source_fd, destination, inputs)
 fn main() -> std::process::ExitCode {
-    let argv: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|arg| arg.to_str().expect("utf-8 argv").to_string())
-        .collect();
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
     match agiw_orchestrator_mcp::freeze_build_inputs::main(&argv) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {

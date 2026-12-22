@@ -12,10 +12,7 @@ fn main() -> std::io::Result<std::process::ExitCode> {
 
 // eci_tuning.py: def main(argv=None)
 fn run() -> std::process::ExitCode {
-    let argv: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|arg| arg.to_str().expect("utf-8 argv").to_string())
-        .collect();
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
     let columns = std::env::var("COLUMNS").ok();
     let root = agiw_orchestrator_mcp::checkout::checkout_root(std::env::current_exe());
     let (code, stdout, stderr) =

@@ -3,6 +3,7 @@ use crate::json::{self, Value};
 use crate::py_int::PyInt;
 use crate::{fleet_jev, json_bytes, mem_guard_common, posix_path, sha256};
 use agiw_posix_sys::{O_NOFOLLOW, O_NONBLOCK};
+use std::ffi::OsStr;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -95,8 +96,11 @@ pub fn identity(s: &Metadata, windows: bool) -> Vec<i128> {
 }
 
 // windows_worker_receipt_check.py: def read_regular(path, limit)
-pub fn read_regular(path: &str, limit: u64) -> Result<Vec<u8>, Error> {
-    let path = posix_path::abspath(path).map_err(|(code, message)| Error { code, message })?;
+pub fn read_regular(path: &(impl json::text::Text + ?Sized), limit: u64) -> Result<Vec<u8>, Error> {
+    let path = crate::python_str::fsencode_with_message(path)
+        .map_err(|(code, message)| Error { code, message })?;
+    let path = posix_path::absolute_path(Path::new(&path))
+        .map_err(|(code, message)| Error { code, message })?;
     let stat = |p: &Path| fs::symlink_metadata(p).map_err(|error| path_error(error, p));
     let mut current = PathBuf::new();
     for component in path.components() {
@@ -258,28 +262,32 @@ pub fn evaluate(
 }
 
 // windows_worker_receipt_check.py: def _job_identity_problem(receipt, expected_worker, expected_model, job_id)
-pub fn job_identity_problem(
+pub fn job_identity_problem<T: Into<json::PyStr>>(
     receipt: &Value,
-    expected_worker: &str,
-    expected_model: Option<&str>,
-    job_id: Option<&str>,
+    expected_worker: T,
+    expected_model: Option<T>,
+    job_id: Option<T>,
 ) -> Option<&'static str> {
+    let expected_worker = expected_worker.into();
     let model = receipt.get("model");
     let rid = receipt.get("job_id");
     if text(receipt.get("kind")) != Some(JOB_KIND)
         || receipt.get("schema_version") != Some(&Value::integer(JOB_SCHEMA_VERSION))
     {
         Some("SCHEMA_INVALID")
-    } else if expected_worker.is_empty() || text(receipt.get("worker_id")) != Some(expected_worker)
+    } else if expected_worker.is_empty()
+        || receipt.get("worker_id").and_then(Value::as_pystr) != Some(&expected_worker)
     {
         Some("worker-mismatch")
     } else if !bounded(rid, 200) {
         Some("job-invalid")
-    } else if job_id.is_some() && text(rid) != job_id {
+    } else if job_id.is_some_and(|id| rid.and_then(Value::as_pystr) != Some(&id.into())) {
         Some("job-mismatch")
     } else if !bounded(model, 200) {
         Some("model-invalid")
-    } else if expected_model.is_some() && text(model) != expected_model {
+    } else if expected_model
+        .is_some_and(|name| model.and_then(Value::as_pystr) != Some(&name.into()))
+    {
         Some("model-mismatch")
     } else if !text(receipt.get("outcome")).is_some_and(|s| OUTCOMES.contains(&s)) {
         Some("outcome-invalid")
@@ -292,7 +300,7 @@ pub fn job_identity_problem(
 pub fn job_provenance_problem(
     root: &Path,
     receipt: &Value,
-    expected_worker: &str,
+    expected_worker: impl Into<json::PyStr>,
 ) -> Option<&'static str> {
     let Some(route) = receipt.get("route") else {
         return Some("ROUTE_MISSING");
@@ -341,12 +349,12 @@ pub fn job_evidence_problem(receipt: &Value, now: Option<&Value>) -> Option<&'st
 }
 
 // windows_worker_receipt_check.py: def validate_job_receipt(receipt, *, expected_worker, expected_model=None, job_id=None, now=None)
-pub fn validate_job_receipt(
+pub fn validate_job_receipt<T: Copy + Into<json::PyStr>>(
     root: &Path,
     receipt: &Value,
-    expected_worker: &str,
-    expected_model: Option<&str>,
-    job_id: Option<&str>,
+    expected_worker: T,
+    expected_model: Option<T>,
+    job_id: Option<T>,
     now: Option<&Value>,
 ) -> Value {
     let reason = if matches!(receipt, Value::Object(_)) {
@@ -432,14 +440,27 @@ fn emit(value: &Value, sort_keys: bool, code: u8) -> Parsed {
 }
 
 // windows_worker_receipt_check.py: def main(argv=None)
-pub fn main(root: &Path, argv: &[String], prog: &str, columns: Option<&str>, now: f64) -> Parsed {
+pub fn main(
+    root: &Path,
+    argv: &[impl AsRef<OsStr>],
+    prog: &str,
+    columns: Option<&str>,
+    now: f64,
+) -> Parsed {
     let parser = parser(prog);
-    let parsed = parser.parse_args(argv, columns);
+    let args: Vec<_> = argv
+        .iter()
+        .map(|arg| crate::python_str::fsdecode(arg.as_ref()))
+        .collect();
+    let parsed = parser.parse_py_args(&args, columns);
     let Parsed::Namespace(args) = parsed else {
         return parsed;
     };
     let job = args["mode"].as_str() == Some("job");
-    let worker = args["expected_worker"].as_str().unwrap_or("");
+    let worker = args["expected_worker"]
+        .as_pystr()
+        .cloned()
+        .unwrap_or_default();
     if job && worker.is_empty() {
         return Parsed::Exit {
             code: 2,
@@ -450,8 +471,11 @@ pub fn main(root: &Path, argv: &[String], prog: &str, columns: Option<&str>, now
             ),
         };
     }
-    let model = args["expected_model"].as_str().expect("required");
-    let receipt = read_regular(args["receipt"].as_str().expect("required"), LIMIT)
+    let model = args["expected_model"].as_pystr();
+    let receipt = args["receipt"]
+        .as_pystr()
+        .ok_or_else(|| invalid(UNREADABLE))
+        .and_then(|path| read_regular(path, LIMIT))
         .and_then(|bytes| parse_receipt(&bytes));
     if job {
         let Ok(receipt) = receipt else {
@@ -468,9 +492,9 @@ pub fn main(root: &Path, argv: &[String], prog: &str, columns: Option<&str>, now
         let result = validate_job_receipt(
             root,
             &receipt,
-            worker,
-            Some(model),
-            args["job_id"].as_str(),
+            &worker,
+            model,
+            args["job_id"].as_pystr(),
             None,
         );
         return emit(
@@ -482,7 +506,7 @@ pub fn main(root: &Path, argv: &[String], prog: &str, columns: Option<&str>, now
     let actual = receipt
         .as_ref()
         .ok()
-        .and_then(|_| args["worker_source"].as_str())
+        .and_then(|_| args["worker_source"].as_pystr())
         .filter(|s| !s.is_empty())
         .map(|path| {
             read_regular(path, SOURCE_LIMIT).map(|raw| Value::string(sha256::hexdigest(&raw)))
@@ -500,11 +524,11 @@ pub fn main(root: &Path, argv: &[String], prog: &str, columns: Option<&str>, now
             2,
         );
     };
-    let expected = args["expected_sha256"].as_str().map(Value::string);
+    let expected = args["expected_sha256"].as_pystr().map(Value::string);
     emit(
         &evaluate(
             &receipt,
-            &Value::string(model),
+            &model.map_or(Value::Null, Value::string),
             &Value::Float(now),
             actual.as_ref(),
             expected.as_ref(),

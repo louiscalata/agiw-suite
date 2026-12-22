@@ -313,11 +313,11 @@ pub fn freeze_inputs(
 }
 
 // freeze_build_inputs.py: def freeze_inputs(source_fd, destination, inputs)
-pub fn main(argv: &[String]) -> Outcome<()> {
+pub fn main(argv: &[impl AsRef<OsStr>]) -> Outcome<()> {
     if argv.is_empty() {
         return Err(refusal("INDEXERROR", "list index out of range"));
     }
-    let root = Path::new(&argv[0]);
+    let root = Path::new(argv[0].as_ref());
     let source = File::options()
         .read(true)
         .custom_flags(O_DIRECTORY | O_NOFOLLOW)
@@ -326,5 +326,5 @@ pub fn main(argv: &[String]) -> Outcome<()> {
     let destination = argv
         .get(1)
         .ok_or_else(|| refusal("INDEXERROR", "list index out of range"))?;
-    freeze_inputs(&source, Path::new(destination), &argv[2..])
+    freeze_inputs(&source, Path::new(destination.as_ref()), &argv[2..])
 }

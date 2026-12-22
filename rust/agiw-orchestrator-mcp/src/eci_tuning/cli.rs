@@ -1,5 +1,6 @@
 use super::*;
 use crate::argparse::{ArgumentParser, Help, Kind, Namespace, Parsed};
+use std::ffi::OsStr;
 
 // eci_tuning.py: def main(argv=None)
 fn parser(policy: &Path) -> ArgumentParser {
@@ -188,7 +189,7 @@ fn execute(
 
 // eci_tuning.py: def main(argv=None)
 pub fn main_with(
-    argv: &[String],
+    argv: &[impl AsRef<OsStr>],
     columns: Option<&str>,
     now: impl FnOnce() -> Value,
     policy: Option<&Path>,
@@ -203,7 +204,7 @@ pub fn main_with(
 
 // eci_tuning.py: def main(argv=None)
 pub fn try_main_with(
-    argv: &[String],
+    argv: &[impl AsRef<OsStr>],
     columns: Option<&str>,
     now: impl FnOnce() -> Value,
     policy: Option<&Path>,
@@ -213,7 +214,11 @@ pub fn try_main_with(
         Some(path) => expanduser(path)?,
         None => policy_path()?,
     };
-    let args = match parser(&policy).parse_args(argv, columns) {
+    let args: Vec<_> = argv
+        .iter()
+        .map(|arg| python_str::fsdecode(arg.as_ref()))
+        .collect();
+    let args = match parser(&policy).parse_py_args(&args, columns) {
         Parsed::Exit {
             code,
             stdout,
@@ -254,6 +259,10 @@ pub fn try_main_with(
 }
 
 // eci_tuning.py: def main(argv=None)
-pub fn main(argv: &[String], columns: Option<&str>, root: &Path) -> (u8, String, String) {
+pub fn main(
+    argv: &[impl AsRef<OsStr>],
+    columns: Option<&str>,
+    root: &Path,
+) -> (u8, String, String) {
     main_with(argv, columns, utc_now, None, root)
 }

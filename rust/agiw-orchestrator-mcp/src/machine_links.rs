@@ -1,3 +1,4 @@
+use crate::bundle_nisi::pure_path;
 use crate::fraction::Fraction;
 use crate::ip_address::ipv4_from_string;
 use crate::json::{self, Value};
@@ -70,17 +71,21 @@ pub fn machine_links_path() -> Outcome<PathBuf> {
             code: "RUNTIMEERROR",
             message: "Could not determine home directory.".into(),
         })?;
-    machine_links_path_with(platform, home.to_str().expect("UTF-8 home"), |name| {
-        std::env::var(name).ok()
-    })
+    machine_links_path_with(platform, home, |name| std::env::var(name).ok())
 }
 
 // agiw/machine_links.py: def machine_links_path()
 pub fn machine_links_path_with(
     platform: &str,
-    home: &str,
+    home: impl AsRef<Path>,
     env: impl Fn(&str) -> Option<String>,
 ) -> Outcome<PathBuf> {
+    let home = home.as_ref();
+    let home = if home.as_os_str().is_empty() {
+        Path::new("/")
+    } else {
+        home
+    };
     let var = |key: &str| env(key).filter(|s| !s.is_empty());
     if let Some(path) = var("AGIW_MACHINE_LINKS") {
         let path = pure(&path);
@@ -88,21 +93,29 @@ pub fn machine_links_path_with(
             return Ok(path.into());
         }
         let (head, tail) = path.split_once('/').unwrap_or((&path, ""));
-        let expanded = expanduser(head, Some(home));
-        if expanded.starts_with('~') {
+        let expanded = if head == "~" {
+            home.to_owned()
+        } else {
+            PathBuf::from(expanduser(head, None))
+        };
+        if expanded.as_os_str().as_encoded_bytes().starts_with(b"~") {
             return Err(Error {
                 code: "RUNTIMEERROR",
                 message: "Could not determine home directory.".into(),
             });
         }
-        return Ok(crate::posix_path::join(&expanded, tail));
+        return Ok(pure_path(&expanded.join(tail)));
     }
     let base = match platform {
-        "darwin" => format!("{home}/Library/Application Support"),
-        "win32" => var("LOCALAPPDATA").unwrap_or_else(|| format!("{home}/AppData/Local")),
-        _ => var("XDG_CONFIG_HOME").unwrap_or_else(|| format!("{home}/.config")),
+        "darwin" => home.join("Library/Application Support"),
+        "win32" => var("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData/Local")),
+        _ => var("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config")),
     };
-    Ok(Path::new(&pure(&base)).join("AGIW/fleet/machine-links.json"))
+    Ok(pure_path(&base.join("AGIW/fleet/machine-links.json")))
 }
 
 // agiw/machine_links.py: def _fields(record, required, optional=frozenset())

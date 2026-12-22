@@ -3,6 +3,7 @@ use crate::json::{self, Value};
 use crate::mem_guard_common::{filename, os_error};
 use crate::{json_bytes, sha256, urandom};
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -286,7 +287,7 @@ fn report(manifest: &Value) -> Value {
 }
 
 // bundle_nisi.py: def main()
-pub fn main(argv: &[String], columns: Option<&str>, root: &Path) -> Parsed {
+pub fn main(argv: &[impl AsRef<OsStr>], columns: Option<&str>, root: &Path) -> Parsed {
     let mut parser = ArgumentParser::new(
         "bundle_nisi.py",
         Some("Verify and copy the exact public Nisi 0.3.3 release, entirely offline."),
@@ -294,7 +295,11 @@ pub fn main(argv: &[String], columns: Option<&str>, root: &Path) -> Parsed {
     parser.add_argument(&["--verify"], Kind::StoreTrue);
     parser.add_argument(&["--destination"], Kind::Store);
     parser.add_argument(&["--list-inputs"], Kind::StoreTrue);
-    let args = match parser.parse_args(argv, columns) {
+    let args: Vec<_> = argv
+        .iter()
+        .map(|arg| crate::python_str::fsdecode(arg.as_ref()))
+        .collect();
+    let args = match parser.parse_py_args(&args, columns) {
         Parsed::Namespace(args) => args,
         exit => return exit,
     };
@@ -307,8 +312,10 @@ pub fn main(argv: &[String], columns: Option<&str>, root: &Path) -> Parsed {
         })
     } else {
         let source = source(root);
-        let report = if let Some(destination) = args["destination"].as_str() {
-            copy_bundle(Path::new(destination), &source)
+        let report = if let Some(destination) = args["destination"].as_pystr() {
+            crate::python_str::fsencode_with_message(destination)
+                .map_err(|(code, message)| Error { code, message })
+                .and_then(|path| copy_bundle(Path::new(&path), &source))
         } else if args["verify"].as_bool() {
             verify(&source).map(|manifest| report(&manifest))
         } else {

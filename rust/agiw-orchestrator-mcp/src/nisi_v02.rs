@@ -175,7 +175,7 @@ fn relative_path(root: &Path, name: &str) -> Outcome<PathBuf> {
     let mut candidate = root.to_path_buf();
     let mut parts = name.split('/').peekable();
     while let Some(part) = parts.next() {
-        candidate = posix_path::join(candidate.to_str().expect("UTF-8 evidence root"), part);
+        candidate = pure_path(&candidate.join(part));
         if parts.peek().is_some() {
             owned(&candidate, true)?;
         }
@@ -627,7 +627,7 @@ pub fn bounded_process(
         .stdout(Stdio::from(writer))
         .stderr(Stdio::null())
         .env_clear()
-        .env("HOME", posix_path::pure(home.to_str().expect("UTF-8 home")))
+        .env("HOME", pure_path(home))
         .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
         .env("LANG", "C")
         .env("LC_ALL", "C");
