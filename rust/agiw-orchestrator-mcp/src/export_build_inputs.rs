@@ -3,7 +3,7 @@ mod tar;
 
 use crate::mem_guard_common::{filename, os_error};
 use crate::python_str::{strip, universal_newlines, utf8_decode};
-use crate::{posix_path, sha256 as hash, tool_programs};
+use crate::{posix_path, sha256 as hash};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
@@ -11,7 +11,6 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
 
 const DEFAULT_DESTINATION: &str = "/opt/cursor/artifacts/build-inputs";
 const NOTES: &str = r"mac-sync: candidate web and jaryo files from build.sh resources.
@@ -117,7 +116,25 @@ pub fn ps_quoted_lists(path: &Path) -> io::Result<Vec<Vec<String>>> {
 
 // export-build-inputs.py: def regular_file(path)
 pub fn regular_file(root: &Path, path: &Path) -> io::Result<()> {
-    if path.is_symlink() || !path.is_file() {
+    let inspect = |result: io::Result<fs::Metadata>| match result {
+        Ok(info) => Ok(Some(info)),
+        Err(e)
+            if matches!(
+                e.raw_os_error().map(crate::peer_feed::errno_name),
+                Some("ENOENT" | "ENOTDIR" | "EBADF" | "ELOOP")
+            ) || e.kind() == io::ErrorKind::InvalidInput =>
+        {
+            Ok(None)
+        }
+        Err(e) => {
+            let (code, message) = crate::mem_guard_common::io_error_parts(&e, Some(path));
+            let class = crate::service::os_error_class(code).unwrap_or("OSError");
+            Err(io::Error::other(format!("{class}: {message}")))
+        }
+    };
+    if inspect(path.symlink_metadata())?.is_some_and(|m| m.is_symlink())
+        || !inspect(path.metadata())?.is_some_and(|m| m.is_file())
+    {
         let relative = path.strip_prefix(root).unwrap_or(path);
         return Err(io::Error::other(format!(
             "Missing or non-regular input: {}",
@@ -143,7 +160,7 @@ fn windows_paths(root: &Path, folder: &str, recursive: bool) -> io::Result<Vec<S
         for entry in entries.flatten() {
             let path = entry.path();
             if recursive {
-                if path.is_symlink() || entry.file_name() == "__pycache__" {
+                if path.is_symlink() || path.iter().any(|part| part == "__pycache__") {
                     continue;
                 }
                 if path.is_dir() {
@@ -257,8 +274,7 @@ impl Exporter {
     pub fn git_text(&self, root: &Path, args: &[&str]) -> io::Result<String> {
         let mut command = (self.git)();
         command.arg("-C").arg(root).args(args);
-        let result =
-            tool_programs::communicate(&mut command, String::new(), Duration::from_secs(30))?;
+        let result = command.output()?;
         let stdout = utf8_decode(&result.stdout).map_err(io::Error::other)?;
         utf8_decode(&result.stderr).map_err(io::Error::other)?;
         if !result.status.success() {

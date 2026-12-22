@@ -202,7 +202,16 @@ def run(op, *args):
         return None
     if op == "init":
         return init_repo()
+    if op == "slow_git":
+        def slow(argv, **kwargs):
+            if kwargs.get("timeout", 32) < 31:
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return subprocess.CompletedProcess(argv, 0, " M web/example.js\n", "")
+        with patch.object(exporter.subprocess, "run", slow):
+            return exporter.git_text("status")
     if op == "export":
+        if (home / "__pycache__").exists():
+            exporter.ROOT = home / "__pycache__/repo"
         return export(*args)
     if op == "owner_header":
         return owner_header(*args)
