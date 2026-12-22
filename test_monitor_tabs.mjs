@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
 import {resolveTheme} from './jaryo/theme.mjs';
 import {
   DEMO_BANNER, analysisSlots, createMonitorDesk, demoSnapshot, deriveMonitors,
@@ -607,9 +608,28 @@ test('missing canonical inventory never infers machine membership from platform 
 });
 
 test('the map node word checks measured health, then stale, then not configured, before disconnected', () => {
-  const map = read('./web/monitor.mjs');
-  assert.ok(map.indexOf("node.reason === 'not_configured') return 'NOT CONFIGURED'") > map.indexOf("node.reason === 'stale') return 'STALE'"));
-  assert.ok(map.indexOf("node.reason === 'not_configured') return 'NOT CONFIGURED'") < map.indexOf("node.reason === 'feed_unavailable'"));
+  // A node can carry a measured health and a reason together. Health is the word;
+  // the reason applies only when that health was not measured.
+  const cases = [
+    [{health: 'ok', reason: 'stale'}, 'OK'],
+    [{health: 'ok', reason: 'not_configured'}, 'OK'],
+    [{health: 'ok', reason: 'feed_unavailable'}, 'OK'],
+    [{health: 'degraded', reason: 'stale'}, 'DEGRADED'],
+    [{health: 'degraded', reason: 'not_configured'}, 'DEGRADED'],
+    [{health: 'degraded', reason: 'feed_unavailable'}, 'DEGRADED'],
+    [{health: 'down', reason: 'stale'}, 'DOWN'],
+    [{health: 'down', reason: 'not_configured'}, 'DOWN'],
+    [{health: 'down', reason: 'feed_unavailable'}, 'DOWN'],
+    [{health: 'down'}, 'DOWN'],
+    [{health: 'degraded'}, 'DEGRADED'],
+    [{reason: 'stale'}, 'STALE'],
+    [{reason: 'not_configured'}, 'NOT CONFIGURED'],
+    [{reason: 'feed_unavailable'}, 'DISCONNECTED'],
+  ];
+  const source = read('./web/monitor.mjs').replace(/^import .*;\r?\n/gm, '').replace(/export /g, '');
+  const words = vm.runInContext(`${source}\n__statusWordCases.map(([node]) => statusWord(node));`, vm.createContext({__statusWordCases: cases}));
+  assert.deepEqual(words, cases.map(([, expected]) => expected));
+  assert.deepEqual([...new Set(words)], ['OK', 'DEGRADED', 'DOWN', 'STALE', 'NOT CONFIGURED', 'DISCONNECTED']);
 });
 
 
