@@ -427,7 +427,14 @@ def compare_hands(base, randomizer, index):
     )
 
 
-def compare_timestamp(randomizer, index):
+def _legacy_peer(module, stamp, now):
+    """Read one legacy timestamp through that module's own parser."""
+    report = {"schemaVersion": 1, "host": "mac", "health": "ok", "observedAt": stamp, "models": []}
+    with mock.patch.object(module, "read_json", return_value=report):
+        return module._legacy_mac_status(Path("unused-share"), now)
+
+
+def compare_timestamp(base, randomizer, index):
     observed = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc) + dt.timedelta(seconds=randomizer.randrange(31_536_000))
     offset = randomizer.choice((None, -8, 0, 5))
     stamp = (
@@ -436,7 +443,10 @@ def compare_timestamp(randomizer, index):
         else observed.astimezone(dt.timezone(dt.timedelta(hours=offset))).isoformat()
     )
     age = randomizer.choice((-10, -2, 0, 10, 31, 40000))
-    peer = regressions.LegacyTimestampRegressions.read_legacy(stamp, observed.timestamp() + age)
+    now = observed.timestamp() + age
+    previous = _legacy_peer(base, stamp, now)
+    peer = _legacy_peer(probes, stamp, now)
+    compare(previous, peer, "legacy-timestamps", index)
     if age < -probes.PEER_FUTURE_SKEW:
         compare(None, peer, "timestamp-future", index)
     else:
@@ -585,36 +595,43 @@ def compare_peer_scan(base, randomizer, index):
     compare(results[0], results[1], "peer-file-scan", index)
 
 
-def compare_processes(randomizer, index):
-    succeeds = randomizer.choice((True, False))
+def _process_outcome(module, succeeds, bound):
+    """Enumerate and read memory through one module. Patches must not overlap across modules."""
     api = mock.Mock(psapi=mock.Mock(EnumProcesses=mock.Mock(return_value=succeeds)), kernel32=mock.Mock())
-    bound = randomizer.randrange(-2, 65540)
-    with mock.patch.object(probes, "IS_WINDOWS", True), mock.patch.object(probes.ctypes, "windll", api, create=True):
+    listed = None
+    failed = False
+    with mock.patch.object(module, "IS_WINDOWS", True), mock.patch.object(module.ctypes, "windll", api, create=True):
         if succeeds:
-            compare([], probes.top_processes(max_pids=bound), "process-enumeration", index)
+            listed = module.top_processes(max_pids=bound)
         else:
             try:
-                probes.top_processes(max_pids=bound)
+                module.top_processes(max_pids=bound)
             except OSError as error:
-                if "EnumProcesses" not in str(error):
+                failed = "EnumProcesses" in str(error)
+                if not failed:
                     raise
             else:
-                raise AssertionError(("process-enumeration", index, "failure became empty"))
-        block, source = probes.memory_block(status_fn=regressions.ProcessEnumerationRegressions.memory_status)
-    compare(succeeds, block["consumersKnown"], "process-consumer-coverage", index)
-    compare("live", source["state"], "process-memory-independent", index)
+                failed = False
+        block, source = module.memory_block(status_fn=regressions.ProcessEnumerationRegressions.memory_status)
+    return {"listed": listed, "failed": failed, "consumersKnown": block["consumersKnown"], "state": source["state"]}
 
 
-def compare_deadline(randomizer, index):
-    timeout = randomizer.uniform(0.001, 0.5)
-    closing = randomizer.choice((True, False))
-    headers = (
-        randomizer.choice(
-            (b"HTTP/1.0 200 OK\r\n\r\n", b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n")
-        )
-        if closing
-        else b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n"
-    )
+def compare_processes(base, randomizer, index):
+    succeeds = randomizer.choice((True, False))
+    bound = randomizer.randrange(-2, 65540)
+    previous = _process_outcome(base, succeeds, bound)
+    current = _process_outcome(probes, succeeds, bound)
+    compare(previous, current, "process-enumeration", index)
+    if succeeds:
+        compare([], current["listed"], "process-enumeration", index)
+    elif not current["failed"]:
+        raise AssertionError(("process-enumeration", index, "failure became empty"))
+    compare(succeeds, current["consumersKnown"], "process-consumer-coverage", index)
+    compare("live", current["state"], "process-memory-independent", index)
+
+
+def _deadline_observation(module, timeout, headers):
+    """One mocked deadline read. The socket is never connected."""
     timer, sock = mock.Mock(), mock.Mock()
     connection = http.client.HTTPConnection("127.0.0.1", timeout=timeout)
     connection._create_connection = mock.Mock(return_value=sock)
@@ -635,26 +652,51 @@ def compare_deadline(randomizer, index):
 
     stream = DeadlineStream(headers + b"{}")
     sock.makefile.return_value = stream
+    intervals = []
 
     def make_timer(interval, callback):
-        compare(2 * timeout, interval, "deadline-budget", index)
+        intervals.append(interval)
         timer.callback = callback
         return timer
 
+    expired = False
     with (
-        mock.patch.object(probes.http.client, "HTTPConnection", return_value=connection),
-        mock.patch.object(probes.threading, "Timer", side_effect=make_timer),
+        mock.patch.object(module.http.client, "HTTPConnection", return_value=connection),
+        mock.patch.object(module.threading, "Timer", side_effect=make_timer),
     ):
         try:
-            probes.http_get_json("http://127.0.0.1/status", timeout=timeout)
+            module.http_get_json("http://127.0.0.1/status", timeout=timeout)
         except TimeoutError:
-            pass
-        else:
-            raise AssertionError(("deadline", index, "body escaped expiry"))
-    compare([closing], detached, "deadline-detachment", index)
-    sock.shutdown.assert_called_once_with(socket.SHUT_RDWR)
-    timer.cancel.assert_called_once_with()
-    compare(True, stream.closed, "deadline-response-close", index)
+            expired = True
+    return {
+        "expired": expired,
+        "detached": detached,
+        "intervals": intervals,
+        "shutdown": sock.shutdown.call_args_list,
+        "cancelled": timer.cancel.call_args_list,
+        "closed": stream.closed,
+    }
+
+
+def compare_deadline(base, randomizer, index):
+    timeout = randomizer.uniform(0.001, 0.5)
+    closing = randomizer.choice((True, False))
+    headers = (
+        randomizer.choice(
+            (b"HTTP/1.0 200 OK\r\n\r\n", b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n")
+        )
+        if closing
+        else b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n"
+    )
+    previous = _deadline_observation(base, timeout, headers)
+    current = _deadline_observation(probes, timeout, headers)
+    compare(previous, current, "http-deadlines", index)
+    compare(True, current["expired"], "deadline", index)
+    compare(2 * timeout, current["intervals"][0], "deadline-budget", index)
+    compare([closing], current["detached"], "deadline-detachment", index)
+    compare([mock.call(socket.SHUT_RDWR)], current["shutdown"], "deadline-shutdown", index)
+    compare([mock.call()], current["cancelled"], "deadline-cancel", index)
+    compare(True, current["closed"], "deadline-response-close", index)
 
 
 def compare_publication(base, cases):
@@ -691,14 +733,14 @@ def differential(base):
         compare_snapshot(base, randomizer, index)
         compare_lane(base, randomizer, index)
         compare_hands(base, randomizer, index)
-        compare_timestamp(randomizer, index)
+        compare_timestamp(base, randomizer, index)
         compare_share(base, randomizer, index)
         compare_peer_link(base, randomizer, index)
         compare_queue(base, randomizer, index)
         compare_runs(base, randomizer, index)
         compare_peer_scan(base, randomizer, index)
-        compare_processes(randomizer, index)
-        compare_deadline(randomizer, index)
+        compare_processes(base, randomizer, index)
+        compare_deadline(base, randomizer, index)
         for category in categories:
             if category != "descriptor-publication":
                 categories[category] += 1

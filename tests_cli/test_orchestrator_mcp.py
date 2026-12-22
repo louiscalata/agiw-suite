@@ -112,6 +112,10 @@ class OrchestratorMcpTestCase(unittest.TestCase):
         self.assertEqual(responses[1]["result"]["tools"][0]["name"], "status")
         self.assertEqual(len(responses[1]["result"]["tools"]), 4)
 
+    def test_plan_annotation_is_not_read_only(self) -> None:
+        schemas = {tool["name"]: tool["annotations"] for tool in om.Orchestrator(self.config()).tool_schemas()}
+        self.assertFalse(schemas["plan"]["readOnlyHint"])
+
     def test_plan_invokes_free_pool_and_writes_private_receipt(self) -> None:
         script = self.write_free_pool_script()
         orchestrator = om.Orchestrator(self.config(free_pool_call=str(script)))

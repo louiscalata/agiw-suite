@@ -390,28 +390,6 @@ def mutation_results():
     return results
 
 
-def differential_results(before_guard_source, before_repair_source):
-    """Compare the focused behavioral assertions against two supplied earlier sources."""
-    results = {}
-    for label, target, case, source in (
-        ("guard", mem_guard, DockerHelpRoleTests, before_guard_source),
-        ("repair", repair, ReceiptUncertaintyTests, before_repair_source),
-    ):
-        row = {}
-        for revision, candidate in (("before", source), ("after", Path(target.__file__).read_text())):
-            with source_variant(candidate, target):
-                suite = unittest.defaultTestLoader.loadTestsFromTestCase(case)
-                result = unittest.TextTestRunner(stream=io.StringIO()).run(suite)
-            row[revision] = {
-                "tests": result.testsRun,
-                "failures": len(result.failures),
-                "errors": len(result.errors),
-                "skips": len(result.skipped),
-            }
-        results[label] = row
-    return results
-
-
 class RepairedBranchControlTests(unittest.TestCase):
     def test_negative_source_controls_fail_assertions_without_errors(self):
         for row in mutation_results():

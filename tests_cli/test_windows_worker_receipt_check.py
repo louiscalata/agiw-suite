@@ -37,9 +37,18 @@ class ReceiptCheckTests(unittest.TestCase):
         self.assertEqual(r["workerDeployment"], "UNVERIFIED")
 
     def test_observer_badge_is_not_worker(self):
-        for update in ({"scope": "local-observer"}, {"workerVersion": "win-1.1.0"}):
-            self.r.update(update)
-            self.assertEqual(self.check()["heartbeatClaim"], "OBSERVER_NOT_WORKER_PROOF")
+        for label, update in (
+            ("scope", {"scope": "local-observer"}),
+            ("workerVersion", {"workerVersion": "win-1.1.0"}),
+        ):
+            with self.subTest(label=label):
+                receipt = dict(self.r)
+                receipt.pop("scope", None)
+                receipt.update(update)
+                self.assertEqual(
+                    evaluate(receipt, expected_model="fixture-model", now=100)["heartbeatClaim"],
+                    "OBSERVER_NOT_WORKER_PROOF",
+                )
 
     def test_stale_future_and_bad_timestamp(self):
         for value in (0, 101, None, True, float("nan"), 10**400):

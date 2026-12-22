@@ -879,21 +879,28 @@ class RateLimitTests(Base):
         self.assertEqual(self.control.calls, [OTHER, OTHER])
 
     def test_cooldown_covers_every_instance_of_the_model_key(self):
+        # Embeddings may use a distinct instance id. The resident pair stays certain,
+        # so unloading one instance has to cool down every other instance of that key.
         unloader = self.make()
+        sibling = f"{EMBED}:2"
 
         def make():
             return snapshot(
                 self.clock,
                 self.live(
-                    row(OTHER, loadedInstanceIds=[OTHER, f"{OTHER}:2"]),
-                    row(OTHER, instance=f"{OTHER}:2", confirm=False),
+                    row(EMBED, loadedInstanceIds=[EMBED, sibling]),
+                    row(EMBED, instance=sibling, confirm=False),
                 ),
             )
 
-        state = self.drive(unloader, 21 * MINUTE, make)
-        self.assertEqual(self.control.calls, [])
-        self.assertEqual(state["blocked"], "Nisi resident model pair is uncertain")
-        self.assertEqual(state["candidates"], [])
+        self.until_call(unloader, make, 21 * MINUTE)
+        self.assertEqual(self.control.calls, [sibling])
+        state = self.drive(unloader, 5, make)
+        self.assertEqual(self.control.calls, [sibling])
+        self.assertEqual(
+            [(item["instanceId"], item["blocked"]) for item in state["candidates"]],
+            [(EMBED, "auto-unloaded less than 2 min ago")],
+        )
 
     def test_hourly_limit(self):
         models = [row(f"lab/model-{index}") for index in range(8)]

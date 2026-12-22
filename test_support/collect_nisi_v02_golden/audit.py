@@ -238,17 +238,19 @@ def make_trace(original, executed, exceptions, exception_branches, case_outer_ex
             return None
         if event == "line":
             executed.add(frame.f_lineno)
-            if frame.f_lineno == 375:
+            # settrace reports the exception on the raising line and a line event on the except line.
+            # The host-file read is the try body; the except line is only the handler.
+            if frame.f_lineno == 374:
                 exception_branches["inner_try_attempts"] += 1
         elif event == "exception":
             exceptions[(frame.f_lineno, argument[0].__name__)] += 1
             matched = issubclass(argument[0], original._InvalidEvidence)
-            if frame.f_lineno == 375:
+            if frame.f_lineno == 374:
                 exception_branches["inner_try_matched_exception" if matched else "inner_try_unmatched_exception"] += 1
                 if not matched:
                     exception_branches["outer_try_unmatched_exception"] += 1
                     case_outer_exceptions.append("unmatched")
-            elif 266 <= frame.f_lineno <= 392:
+            elif 265 <= frame.f_lineno <= 392:
                 exception_branches["outer_try_matched_exception" if matched else "outer_try_unmatched_exception"] += 1
                 case_outer_exceptions.append("matched" if matched else "unmatched")
         return trace
@@ -321,6 +323,7 @@ def main():
             if comparable(expected, actual) != actual:
                 raise AssertionError(f"Original corpus mismatch: {case['mode']}:{case['name']}")
             original_matches += 1
+            # A caught outer fault is appended above, so this counts only when that handler did not run.
             if not case_outer_exceptions and any(event[0] == "_owned" for event in actual["events"]):
                 exception_branches["outer_try_normal_completion_or_early_return"] += 1
             if not args.differential_only:
