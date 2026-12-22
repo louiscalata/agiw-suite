@@ -348,6 +348,62 @@ fn live_route_identity() {
     compare(&mut oracle, &sample);
 }
 
+// telemetry_router_projection.py: def _anonymous_legacy_marker(marker, now)
+fn check_legacy_markers(oracle: &mut Oracle, mut sample: Value) {
+    const BELOW_EXACT_RANGE: i128 = -(1_i128 << 53);
+    let anonymous = get(&sample, "marker").clone();
+    for (key, value) in [
+        ("extra", num(1)),
+        ("kind", s("other")),
+        ("input_sha256", s("B".repeat(64))),
+        ("input_sha256", s("a".repeat(63))),
+        ("input_sha256", s("g".repeat(64))),
+        ("input_sha256", num(0)),
+        ("input_sha256", Null),
+        ("input_sha256", s("0123456789abcdef".repeat(4))),
+        ("started_unix", Float(NOW + 5.0)),
+        ("started_unix", Float(NOW + 5.01)),
+        ("started_unix", Bool(true)),
+        ("started_unix", Float(f64::NAN)),
+        ("started_unix", Value::integer(BELOW_EXACT_RANGE)),
+        ("started_unix", Value::integer(BELOW_EXACT_RANGE + 1)),
+        ("started_unix", Float(BELOW_EXACT_RANGE as f64)),
+    ] {
+        let mut pending = anonymous.clone();
+        pending.set(key, value);
+        sample.set("marker", pending);
+        compare(oracle, &sample);
+    }
+    for (key, value) in [
+        ("extra", num(1)),
+        ("runId", s("other.draft")),
+        ("input_sha256", s("B".repeat(64))),
+        ("operation", s("invalid")),
+    ] {
+        let mut pending = marker("root.jev.draft");
+        pending.set(key, value);
+        sample.set("marker", pending);
+        compare(oracle, &sample);
+    }
+    sample.set("marker", Object(vec![]));
+    compare(oracle, &sample);
+
+    // Only a valid anonymous marker requires a non-null primary's layout.
+    sample.set("pipeline", projection::pipeline_initial().0);
+    sample.set("live", Array(vec![]));
+    let per_run = Value::object(vec![("layout", s("per-run"))]);
+    for (primary, pending) in [
+        (Null, anonymous.clone()),
+        (per_run, anonymous.clone()),
+        (Object(vec![]), Object(vec![])),
+        (Object(vec![]), anonymous),
+    ] {
+        sample.set("primary", primary);
+        sample.set("marker", pending);
+        compare(oracle, &sample);
+    }
+}
+
 #[test]
 // telemetry_router_projection.py: def _pipeline_marker(pipeline, source, primary, marker, live_ids, now)
 fn router_projection_parity() {
@@ -414,6 +470,9 @@ fn router_projection_parity() {
                 );
                 sample.set("primary", Value::object(vec![("layout", s(layout))]));
                 compare(&mut oracle, &sample);
+                if layout == "legacy" && !unreadable && kind == "anonymous" {
+                    check_legacy_markers(&mut oracle, sample);
+                }
             }
         }
     }

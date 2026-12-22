@@ -7,7 +7,8 @@ use agiw_orchestrator_mcp::json::{
     Value::{self, Array, Bool, Float, Null},
 };
 use agiw_orchestrator_mcp::live_feed::{LiveFeed, Sources};
-use agiw_orchestrator_mcp::live_feed_sources::{LiveFeedSources, Probes};
+use agiw_orchestrator_mcp::live_feed_sources::{LiveFeedSources, OverlayActivity, Probes};
+use agiw_orchestrator_mcp::server::router_run_inventory;
 use agiw_orchestrator_mcp::telemetry_live::{CommandOutcome, TelemetryRoots};
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -318,6 +319,110 @@ fn all_sources_and_overlay_share_one_home() {
     )
     .unwrap();
     check(&mut oracle, NOW, NOW);
+}
+
+#[test]
+// activity.py: def collect_activity(now=None, *, current_evidence=None)
+fn overlay_and_full_activity_use_distinct_clocks() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    let home = oracle.home.clone();
+    let _lock = journal(&home);
+    let receipts = home.join(".local/state/inference-monitor/receipts");
+    fs::create_dir_all(&receipts).unwrap();
+    fs::set_permissions(receipts, Permissions::from_mode(0o700)).unwrap();
+    let now = Float(NOW);
+    let snapshot = Value::object(vec![
+        ("sampledAt", Float(NOW - 0.4)),
+        (
+            "sources",
+            Array(vec![Value::object(vec![
+                ("id", s("pipeline-router")),
+                ("state", s("stale")),
+                ("ageSeconds", Value::integer(40)),
+            ])]),
+        ),
+    ]);
+    let mut check = |offset: f64, state: &str, rows: Vec<Value>| {
+        let wall = NOW + offset;
+        let pipeline = Value::object(vec![
+            ("pipelinesComplete", Bool(true)),
+            ("pipelines", Array(rows)),
+        ]);
+        let source = Value::object(vec![
+            ("id", s("pipeline-router")),
+            ("state", s(state)),
+            ("observationAgeSeconds", Float(0.0)),
+        ]);
+        let data = Value::object(vec![
+            ("pipeline", pipeline.clone()),
+            ("sources", Array(vec![source.clone()])),
+        ]);
+        let expected = oracle.ask(&Value::object(vec![
+            ("now", now.clone()),
+            ("wall", Float(wall)),
+            ("blocked", Bool(true)),
+            ("inventoryData", data.clone()),
+        ]));
+        // Both cache lookups read the wall. Only the full sample should read it for sampledAt.
+        let calls = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&calls);
+        let mut clock = probes(wall);
+        clock.wall = Box::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            wall
+        });
+        let mut readers = LiveFeedSources::with_probes(
+            roots(&home),
+            clock,
+            Box::new(|_, _| Err(ProbeError::new("unexpected pipeline"))),
+            Box::new(|_, _, _| Err(ProbeError::new("unexpected mode"))),
+        );
+        readers.observe_router(&now).unwrap();
+        let observed = OverlayActivity::last_router_observation(&readers);
+        let inventory = router_run_inventory(&data, &observed).unwrap();
+        let overlay = readers.collect_overlay_activity(&now, &inventory).unwrap();
+        let reads = || Value::integer(calls.load(Ordering::Relaxed).into());
+        let overlay_reads = reads();
+        let full = readers.collect_activity(Some(&inventory)).unwrap();
+        same(
+            &Array(vec![inventory, overlay, overlay_reads, full, reads()]),
+            &expected,
+        );
+
+        // Start from stale data and exercise the caller and real collector together.
+        let expected = oracle.ask(&Value::object(vec![
+            ("now", now.clone()),
+            ("wall", Float(wall)),
+            ("blocked", Bool(true)),
+            ("routerOverlay", snapshot.clone()),
+            ("pipeline", pipeline.clone()),
+            ("source", source.clone()),
+        ]));
+        let mut readers = LiveFeedSources::with_probes(
+            roots(&home),
+            probes(wall),
+            Box::new(move |_, _| Ok((pipeline.clone(), source.clone()))),
+            Box::new(|_, _, _| Ok(Value::object(vec![]))),
+        );
+        let published = LiveFeed::from_home(&home)
+            .overlay(&snapshot, &["router".into()], Some(&now), &mut readers)
+            .unwrap();
+        same(&published, &expected);
+    };
+    let row = |live, status: &str| Value::object(vec![("live", Bool(live)), ("status", s(status))]);
+    let running = || row(true, "running");
+    for offset in [-1.25, -1.0, 0.5, 3.0, 3.25, 3.5, 5.0, 5.25, 5.5] {
+        check(offset, "live", vec![running()]);
+    }
+    check(0.0, "stale", vec![running()]);
+    check(
+        0.0,
+        "live",
+        vec![running(), row(true, "waiting"), row(false, "unresolved")],
+    );
+    // Without an unverified record the collector retains the missing timestamp reason.
+    fs::remove_file(home.join(ACTIVE)).unwrap();
+    check(5.5, "live", vec![running()]);
 }
 
 #[test]

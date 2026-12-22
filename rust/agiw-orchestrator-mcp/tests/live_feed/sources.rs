@@ -1,11 +1,30 @@
 use agiw_orchestrator_mcp::inference_collect::Outcome;
-use agiw_orchestrator_mcp::json::Value::{self, Array, Bool, Null};
+use agiw_orchestrator_mcp::json::Value::{self, Array, Bool, Float, Null};
 use agiw_orchestrator_mcp::live_feed::Sources;
+use agiw_orchestrator_mcp::live_feed_sources::OverlayActivity;
 
 pub struct Fixture {
     pub cached: Value,
     pub activity: Value,
     pub trace: Vec<Value>,
+}
+
+impl OverlayActivity for Fixture {
+    // telemetry.py: def last_router_observation(max_age=5.0)
+    fn last_router_observation(&self) -> Value {
+        // The cached producer clock is independent of the requested overlay time.
+        Value::object(vec![("observedAt", Float(1000.4))])
+    }
+
+    // live_feed.py: def overlay(self, snapshot, groups, now=None)
+    fn collect_overlay_activity(&mut self, now: &Value, evidence: &Value) -> Outcome<Value> {
+        self.trace.push(Array(vec![
+            Value::string("activity"),
+            now.clone(),
+            evidence.clone(),
+        ]));
+        Ok(self.activity.clone())
+    }
 }
 
 impl Sources for Fixture {
@@ -56,10 +75,19 @@ impl Sources for Fixture {
             now.clone(),
             router.clone(),
         ]));
-        Ok((
-            router.clone(),
-            Value::object(vec![("id", Value::string("router"))]),
-        ))
+        let running = Value::object(vec![
+            ("live", Bool(true)),
+            ("status", Value::string("running")),
+        ]);
+        let mut pipeline = router.clone();
+        pipeline.set("pipelinesComplete", Bool(true));
+        pipeline.set("pipelines", Array(vec![running]));
+        let source = Value::object(vec![
+            ("id", Value::string("pipeline-router")),
+            ("state", Value::string("live")),
+            ("observationAgeSeconds", Value::integer(0)),
+        ]);
+        Ok((pipeline, source))
     }
 
     // live_feed.py: def overlay(self, snapshot, groups, now=None)
@@ -92,7 +120,7 @@ impl Sources for Fixture {
         Ok(())
     }
 
-    // live_feed.py: def overlay(self, snapshot, groups, now=None)
+    // server.py: def sample(store, stop, feed=None, ...)
     fn collect_activity(&mut self, evidence: Option<&Value>) -> Outcome<Value> {
         self.trace.push(Array(vec![
             Value::string("activity"),

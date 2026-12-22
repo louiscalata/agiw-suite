@@ -18,6 +18,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub type Pipeline = Box<dyn FnMut(&Value, &Value) -> Outcome<(Value, Value)> + Send>;
 pub type OnlineCodeMode = Box<dyn FnMut(&Value, &Value, &Value) -> Outcome<Value> + Send>;
 
+/// A router overlay builds inventory from the cached observation, then samples
+/// activity at the overlay time even if the wall clock has advanced.
+pub trait OverlayActivity {
+    // telemetry.py: def last_router_observation(max_age=5.0)
+    fn last_router_observation(&self) -> Value;
+    // activity.py: def collect_activity(now=None, *, current_evidence=None)
+    fn collect_overlay_activity(&mut self, now: &Value, evidence: &Value) -> Outcome<Value>;
+}
+
 pub struct Probes {
     pub monotonic: Box<dyn Fn() -> f64 + Send>,
     pub wall: Box<dyn Fn() -> f64 + Send>,
@@ -104,6 +113,25 @@ impl LiveFeedSources {
     // telemetry.py: def last_router_observation(max_age=5.0)
     pub fn last_router_observation(&self) -> Value {
         last_router_observation(&self.last, (self.probes.wall)(), 5.0).unwrap_or(Value::Null)
+    }
+
+    // activity.py: def collect_activity(now=None, *, current_evidence=None)
+    fn activity_at(&self, sampled: f64, evidence: &Value) -> Value {
+        activity::collect_activity_with_observation(&self.roots.home, sampled, evidence, || {
+            self.last_router_observation()
+        })
+    }
+}
+
+impl OverlayActivity for LiveFeedSources {
+    // telemetry.py: def last_router_observation(max_age=5.0)
+    fn last_router_observation(&self) -> Value {
+        LiveFeedSources::last_router_observation(self)
+    }
+
+    // activity.py: def collect_activity(now=None, *, current_evidence=None)
+    fn collect_overlay_activity(&mut self, now: &Value, evidence: &Value) -> Outcome<Value> {
+        Ok(self.activity_at(seconds(now)?, evidence))
     }
 }
 
@@ -243,12 +271,6 @@ impl Sources for LiveFeedSources {
 
     // activity.py: def collect_activity(now=None, *, current_evidence=None)
     fn collect_activity(&mut self, evidence: Option<&Value>) -> Outcome<Value> {
-        let sampled = (self.probes.wall)();
-        Ok(activity::collect_activity_with_observation(
-            &self.roots.home,
-            sampled,
-            evidence.unwrap_or(&Value::Null),
-            || self.last_router_observation(),
-        ))
+        Ok(self.activity_at((self.probes.wall)(), evidence.unwrap_or(&Value::Null)))
     }
 }
