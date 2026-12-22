@@ -153,6 +153,8 @@ def write_receipt(directory, receipt):
         os.chmod(tmp, 0o600)
         os.replace(tmp, final)
     except BaseException:
+        # fsync or replace failed, so this path was never published.
+        receipt.pop("receiptPath", None)
         try:
             os.unlink(tmp)
         except OSError:
@@ -296,6 +298,18 @@ class Worker:
             raise Refused("DISABLE_THINKING_INVALID")
         return job_id, route
 
+    def _store_and_release(self, receipt):
+        """Store the receipt and open the job slot, even when the disk refuses the receipt."""
+        try:
+            write_receipt(self.receipt_dir, receipt)
+        except OSError:
+            # The client still needs a receipt the router can validate.
+            receipt["outcome"] = "BLOCKED"
+            receipt["reason"] = "RECEIPT_WRITE_FAILED"
+        finally:
+            self.busy = False
+            self._lock.release()
+
     def run_job(self, job):
         job_id, route = self._validate_job(job)
         if not self._lock.acquire(False):
@@ -402,9 +416,7 @@ class Worker:
                         receipt["patch"] = patch
                         if patch.get("maxTokens") is not None:
                             receipt["maxTokens"] = patch["maxTokens"]
-            write_receipt(self.receipt_dir, receipt)
-            self.busy = False
-            self._lock.release()
+            self._store_and_release(receipt)
         return receipt
 
 
@@ -567,6 +579,10 @@ def main(argv=None):
         server = create_server(worker, token, args.bind, args.port, args.allow_lan)
     except (Refused, OSError, ValueError) as exc:
         pilot.emit(json.dumps({"outcome": "BLOCKED", "reason": str(exc)}))
+        return 2
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        # security(1) failures are not OSError; still fail closed like the other startup refusals.
+        pilot.emit(json.dumps({"outcome": "BLOCKED", "reason": "KEYCHAIN_READ_FAILED"}))
         return 2
     pilot.emit(json.dumps({"worker_id": args.worker_id, "bind": args.bind, "port": server.server_address[1]}))
     try:
