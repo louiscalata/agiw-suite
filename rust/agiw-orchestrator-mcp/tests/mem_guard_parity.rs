@@ -1663,3 +1663,16 @@ fn heredoc_checks_only_active_substitutions() {
         ("cat <<\\EOF\n$(npm ci)\nEOF", false),
     ]);
 }
+
+#[test]
+// mem_guard.py: def _simple_commands(command)
+fn redirection_preserves_build_arguments() {
+    check_npm_hook(&[
+        ("npm </dev/null ci", true),
+        ("npm > 'build log' ci", true),
+        ("npm < input >> output ci", true),
+        ("npm ; ci", false),
+        ("npm | ci", false),
+        ("echo > npm ci", false),
+    ]);
+}

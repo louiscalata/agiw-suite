@@ -251,6 +251,7 @@ pub fn simple_commands(command: &str) -> Result<Vec<Vec<String>>, &'static str> 
     let mut chars = text.chars().peekable();
     let mut commands = Vec::new();
     let mut current = Vec::new();
+    let mut redirect = false;
     let mut count = 0;
     while let Some(&first) = chars.peek() {
         if WHITESPACE.contains(first) {
@@ -290,6 +291,17 @@ pub fn simple_commands(command: &str) -> Result<Vec<Vec<String>>, &'static str> 
                     _ => token.push(c),
                 }
             }
+        }
+        if redirect {
+            redirect = false;
+            continue;
+        }
+        if matches!(
+            token.as_str(),
+            "<" | ">" | ">>" | "<>" | ">|" | "<&" | ">&" | "&>" | "&>>" | "<<<"
+        ) {
+            redirect = true;
+            continue;
         }
         if !token.is_empty() && token.chars().all(|ch| OPERATORS.contains(ch)) {
             if !current.is_empty() {

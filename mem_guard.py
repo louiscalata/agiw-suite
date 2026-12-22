@@ -1766,7 +1766,14 @@ def _simple_commands(command: str) -> Iterator[list[str]]:
         if len(tokens) > 4096:
             raise ValueError("hook command exceeds token limit")
     current: list[str] = []
+    redirect = False
     for token in tokens:
+        if redirect:
+            redirect = False
+            continue
+        if token in ("<", ">", ">>", "<>", ">|", "<&", ">&", "&>", "&>>", "<<<"):
+            redirect = True
+            continue
         if token and all(ch in _OPERATOR_CHARS for ch in token):
             if current:
                 yield current
