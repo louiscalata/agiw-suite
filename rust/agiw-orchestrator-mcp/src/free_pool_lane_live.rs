@@ -31,7 +31,7 @@ type RunResult<T> = std::result::Result<T, RunError>;
 
 enum RunError {
     Refused(PoolRefused),
-    Io(String),
+    Raised(String),
 }
 
 impl From<PoolRefused> for RunError {
@@ -343,10 +343,11 @@ impl<'a> FreePoolLane<'a> {
             } else {
                 ""
             };
-            RunError::Io(format!("{class}: {prefix}{message}\n"))
+            RunError::Raised(format!("{class}: {prefix}{message}\n"))
         })?;
-        let prompt = lane::write_prompt(&workdir.0, &input.body)
-            .map_err(|e| RunError::Io(format!("{}\n", crate::agiw_monitor::startup_error(&e))))?;
+        let prompt = lane::write_prompt(&workdir.0, &input.body).map_err(|e| {
+            RunError::Raised(format!("{}\n", crate::agiw_monitor::startup_error(&e)))
+        })?;
         let route = &input.route;
         let mut command = self.command(script)?;
         command
@@ -401,8 +402,8 @@ impl<'a> FreePoolLane<'a> {
             return Err(PoolRefused(lane::map_exit(output.status.code())).into());
         }
         let stdout = universal_newlines(&String::from_utf8_lossy(&output.stdout));
-        let data = lane::json_object(&stdout)
-            .map_err(|_| RESPONSE)?
+        let data = lane::decode_object(&stdout)
+            .map_err(|message| RunError::Raised(format!("RecursionError: {message}\n")))?
             .ok_or(RESPONSE)?;
         lane::script_fields(&data).map_err(Into::into)
     }
@@ -513,7 +514,7 @@ impl<'a> FreePoolLane<'a> {
         let (code, error) = match self.complete(request, prompt, &mut receipt) {
             Ok(()) => ("OK", None),
             Err(RunError::Refused(e)) => (e.0, None),
-            Err(RunError::Io(message)) => (CALLER.0, Some(message)),
+            Err(RunError::Raised(message)) => (CALLER.0, Some(message)),
         };
         receipt.set("code", Value::string(code));
         (receipt, error)

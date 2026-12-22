@@ -1,5 +1,5 @@
 use crate::fleet_state::{equal, text, FleetError};
-use crate::json::{self, Parsed, Value};
+use crate::json::{self, Value};
 use crate::mem_guard_common::{finite, number_in};
 use std::path::Path;
 
@@ -77,9 +77,8 @@ pub fn unique(pairs: Vec<(json::PyStr, Value)>) -> Result<Value> {
 pub fn task_state_at(program: &Value, path: &Path) -> Result<Value> {
     let invalid = || jev_error(TASK_INVALID);
     let bytes = std::fs::read(path).map_err(|_| invalid())?;
-    let Parsed::Value(manifest) = crate::json_bytes::loads(&bytes, json::LOADS_UNIQUE) else {
-        return Err(invalid());
-    };
+    let text = crate::json_bytes::decode_unicode(&bytes).map_err(|_| invalid())?;
+    let manifest = json::decode_with_pairs_hook(&text).map_err(|_| invalid())?;
     let task = manifest
         .get("tasks")
         .and_then(|tasks| tasks.get(program.as_pystr()?))
@@ -246,9 +245,8 @@ impl<'a> JevJudge<'a> {
             return Err(jev_error(INVALID));
         }
         let raw = std::str::from_utf8(raw).map_err(|_| jev_error(INVALID))?;
-        let Parsed::Value(result) = json::loads(raw, json::LOADS_UNIQUE) else {
-            return Err(jev_error(INVALID));
-        };
+        let result =
+            json::decode_with_hooks(raw, json::LOADS_UNIQUE, 0).map_err(|_| jev_error(INVALID))?;
         summary(&result)?;
         if json::dumps(&result, DUMPS).contains(self.credential) {
             return Err(jev_error(INVALID));

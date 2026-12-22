@@ -189,3 +189,42 @@ fn task_manifest_keys() {
         values
     );
 }
+
+#[test]
+// fleet_jev.py: def preanalyze(program, judge)
+fn nested_pairs_hook() {
+    let tmp = l18::Temp(agiw_orchestrator_mcp::urandom::mkdtemp("jev-").unwrap());
+    let path = tmp.0.join(j::TASKS);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let manifest = std::fs::read_to_string(checkout::root().join(j::TASKS)).unwrap();
+    let reply = r#"{"model":"jev-1.16.0","answers":{"plan":{"choice":"direct"},"underspecified":{"noul":0}}}"#;
+    let pad = format!(r#""pad":{}{{}}{},"#, "[".repeat(9995), "]".repeat(9995));
+    let mut cases = Vec::new();
+    let mut results = Vec::new();
+    for side in ["manifest", "reply"] {
+        let padded = |name, text: &str| {
+            text.replacen(
+                '{',
+                &format!("{{{}", if name == side { &pad } else { "" }),
+                1,
+            )
+        };
+        let raw = padded("reply", reply);
+        let task = padded("manifest", &manifest);
+        std::fs::write(&path, &task).unwrap();
+        let mut calls = 0;
+        let mut judge = |s: &V, q: &V| {
+            j::JevJudge::new("fixture", j::JEV_MODEL, 60.).call(s, q, |_| {
+                calls += 1;
+                Some((200, raw.as_bytes().to_vec()))
+            })
+        };
+        let pre = j::preanalyze(&tmp.0, &V::string("nisi-smoke.mjs"), Some(&mut judge));
+        results.push(V::Array(vec![result(pre), V::integer(calls)]));
+        cases.push(V::Array(vec![V::string(task), V::string(raw)]));
+    }
+    assert_eq!(
+        results,
+        l18::oracle(include_str!("fleet_jev.pyfragment"), &cases)
+    );
+}

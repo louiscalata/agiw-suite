@@ -402,14 +402,16 @@ fn analyzers() {
             V::Float(j::timeout_seconds(&timeout, &env)),
             j::child_env(Some(&"work".into()), true, &env),
             j::child_env(None, false, &env),
-            j::json_object(out).unwrap_or(V::Null),
+            j::json_object(out).unwrap().unwrap_or(V::Null),
             j::ok_value(phase, out),
             V::string(j::last_line(out)),
             V::string(j::strip_summary(out)),
             V::Array(paths.iter().map(|p| s(p.to_str().unwrap())).collect()),
-            j::sibling_verdict(&path).map_or(V::Null, V::string),
+            j::sibling_verdict(&path)
+                .unwrap()
+                .map_or(V::Null, V::string),
             j::stderr_unavailable(phase, err),
-            j::interpret(phase, code, out, err, &path),
+            j::interpret(phase, code, out, err, &path).unwrap(),
             results,
             V::Array(trace),
             V::Bool(dirs.iter().all(|d| !d.exists())),
@@ -461,7 +463,7 @@ fn sibling_invalid_utf8() {
             V::string("sibling"),
             V::string(path.to_str().unwrap()),
         ]));
-        actual.push(j::sibling_verdict(&path).map_or(V::Null, V::string));
+        actual.push(j::sibling_verdict(&path).unwrap().map_or(V::Null, V::string));
     }
     assert_eq!(
         actual,
@@ -523,5 +525,58 @@ fn analyzer_bytes() {
             resolved.map_or(V::Null, V::string),
             checked
         ])]
+    );
+}
+
+#[test]
+// fleet_jev_task.py: def _interpret(phase, code, stdout, stderr, text_path)
+fn post_conversion_errors() {
+    let tmp = l18::Temp(urandom::mkdtemp("post-").unwrap());
+    let path = tmp.0.join("input.txt");
+    fs::write(&path, "").unwrap();
+    let outputs = [
+        format!("{}/1 flagged", "０".repeat(4300)),
+        format!("0/{} flagged", "1".repeat(4301)),
+        format!("{}/1 flagged", "0".repeat(4301)),
+        format!("{}0{}\n0/1 flagged", "[".repeat(10010), "]".repeat(10010)),
+    ];
+    let cases = outputs
+        .iter()
+        .map(|out| {
+            V::Array(vec![
+                V::string("analyze"),
+                V::string(out),
+                V::string(path.to_str().unwrap()),
+            ])
+        })
+        .collect::<Vec<_>>();
+    let results = outputs
+        .iter()
+        .map(|out| {
+            let mut run = |_: j::Invocation<'_>| SurrogateOutcome::Exited {
+                code: Some(0),
+                stdout: out.as_str().into(),
+                stderr: "".into(),
+            };
+            let env = V::Null;
+            let mut pair = j::make_analyzers(
+                Some(&path.to_str().unwrap().into()),
+                &V::Null,
+                "python3",
+                &env,
+                false,
+                &mut run,
+            );
+            agiw_orchestrator_mcp::fleet_repo_patch::analyze(
+                Some(&mut |s| pair.post(s)),
+                &"x".into(),
+                "post",
+                "verdict",
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        results,
+        l18::oracle(include_str!("fleet_jev_task.pyfragment"), &cases)
     );
 }

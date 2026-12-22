@@ -91,6 +91,10 @@ elif mode == "nested":
     answer = answer.replace('"input_tokens":', '"input_tokens":3,"input_tokens":')
 elif mode == "constant":
     answer = '{"extra":NaN,' + answer[1:]
+elif mode == "deep-hook":
+    answer = "[" * 9997 + "{}" + "]" * 9997 + "\n" + answer
+elif mode == "deep-array":
+    answer = "[" * 9999 + "]" * 9999
 elif mode == "last":
     answer = "before\r\n" + answer
 elif mode == "first":
@@ -116,6 +120,10 @@ for case in json.loads(Path("cases").read_text()):
         with contextlib.redirect_stdout(output):
             try:
                 code = lane.main(case["args"])
+            except RecursionError as exc:
+                code = 1
+                assert not output.getvalue()
+                output.write(f"RecursionError: {exc}\n")
             except SystemExit as exc:
                 code = exc.code
         result = [code, output.getvalue()]

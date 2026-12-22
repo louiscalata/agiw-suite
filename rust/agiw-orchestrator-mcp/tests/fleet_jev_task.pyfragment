@@ -27,6 +27,11 @@ def run(argv, **kw):
 
 for line in sys.stdin:
     case = json.loads(line)
+    if case[0] == "analyze":
+        from agiw import fleet_repo_patch as p
+        _, out, path = case
+        print(json.dumps(p._analyze(lambda _: j._interpret("post", 0, out, "", path), "x", "post", "verdict")))
+        continue
     if case[0] == "sibling":
         print(json.dumps(j._sibling_verdict(case[1])))
         continue

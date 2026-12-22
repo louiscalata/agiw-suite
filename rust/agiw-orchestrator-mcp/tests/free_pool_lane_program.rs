@@ -87,8 +87,13 @@ fn compare(cases: Vec<Value>) {
             else {
                 panic!("lane process failed at case {i}")
             };
-            assert!(stderr.is_empty(), "unexpected stderr at case {i}");
-            Value::Array(vec![Value::integer(code.into()), Value::string(stdout)])
+            if code == 1 {
+                assert!(stdout.is_empty());
+                Value::Array(vec![Value::integer(1), Value::string(stderr)])
+            } else {
+                assert!(stderr.is_empty(), "unexpected stderr at case {i}");
+                Value::Array(vec![Value::integer(code.into()), Value::string(stdout)])
+            }
         } else if let Some(request) = case.get("content") {
             Value::string(check_content(request).map_or_else(|e| e.0, |()| "OK"))
         } else {
@@ -151,6 +156,7 @@ fn cli(mode: &str, extra: &[&str]) -> Value {
 fn cli_routes_files_and_receipts() {
     let mut cases = vec![
         Value::object(vec![("args", Value::Array(vec![]))]),
+        cli("deep-array", &[]),
         cli("good", &["--help"]),
         cli("good", &["--unknown"]),
         cli("good", &["--source", "notion"]),
@@ -226,6 +232,7 @@ fn caller_responses_and_exits() {
     let mut cases = Vec::new();
     for mode in [
         "good",
+        "deep-hook",
         "alternate",
         "first",
         "last",

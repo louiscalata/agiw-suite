@@ -1,4 +1,4 @@
-use crate::json::{self, Parsed, PyStr, Value};
+use crate::json::{self, PyStr, Value};
 use crate::python_str::{fsdecode, fsencode, splitlines, strip};
 use crate::secret_scan::contains_secret;
 use std::ffi::OsString;
@@ -275,6 +275,11 @@ pub fn cleanup(workdir: &Path) -> Result<(), PoolRefused> {
 
 // agiw-suite, agiw/free_pool_lane.py: def _json_object(stdout)
 pub fn json_object(stdout: &str) -> Result<Option<Value>, PoolRefused> {
+    decode_object(stdout).map_err(|_| PoolRefused("RECURSIONERROR"))
+}
+
+// free_pool_lane.py: def _json_object(stdout)
+pub(crate) fn decode_object(stdout: &str) -> Result<Option<Value>, String> {
     let text = strip(stdout);
     let lines: Vec<&str> = splitlines(text)
         .into_iter()
@@ -287,9 +292,9 @@ pub fn json_object(stdout: &str) -> Result<Option<Value>, PoolRefused> {
         candidates.push(first);
     }
     for candidate in candidates {
-        match json::loads(candidate, json::LOADS_UNIQUE_FINITE) {
-            Parsed::Value(value @ Value::Object(_)) => return Ok(Some(value)),
-            Parsed::TooDeep => return Err(PoolRefused("RECURSIONERROR")),
+        match json::decode_with_hooks(candidate, json::LOADS_UNIQUE_FINITE, 0) {
+            Ok(value @ Value::Object(_)) => return Ok(Some(value)),
+            Err(("RECURSIONERROR", message)) => return Err(message),
             _ => {}
         }
     }
@@ -418,7 +423,7 @@ mod tests {
 
     fn parse(text: &str) -> Value {
         match json::loads(text, json::LOADS) {
-            Parsed::Value(v) => v,
+            json::Parsed::Value(v) => v,
             other => panic!("{other:?}"),
         }
     }
