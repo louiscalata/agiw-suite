@@ -134,10 +134,18 @@ impl Guard {
                 let source = sample_source(Some(&block));
                 (block, source)
             }
-            Err(_) => (
-                unknown_block(wall_time(), "memory probes failed"),
-                sample_source(None),
-            ),
+            Err(_) => {
+                if let Some(watchdog) = &self.watchdog {
+                    let mut live = watchdog.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !self.closed.load(Ordering::SeqCst) {
+                        live.probe_failed();
+                    }
+                }
+                (
+                    unknown_block(wall_time(), "memory probes failed"),
+                    sample_source(None),
+                )
+            }
         }
     }
 

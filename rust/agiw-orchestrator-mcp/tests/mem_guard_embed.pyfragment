@@ -54,7 +54,12 @@ def run(case):
                     notifier=lambda title, body: delivered.put([title, body, threading.current_thread().name]))
 
     for index, step in enumerate(case["steps"]):
-        now = 1000.0 + index
+        now = 1000.0 + step.get("offset", index)
+        if step.get("direct"):
+            guard.watchdog.tick()
+            if len(signals) == 2:
+                notices.append(delivered.get(timeout=5))
+            continue
         if step.get("close"):
             answers.append(guard.close(0.05))
             assert registry.pause_all() == []
@@ -85,7 +90,7 @@ def run(case):
                 assert before <= block["sampledAt"] <= time.time()
                 block["sampledAt"] = None
         answers.append([block, source, level.read() if level else None])
-        if step.get("notice"):
+        if step.get("notice") or (step.get("limit") and len(signals) == 2):
             notices.append(delivered.get(timeout=5))
 
     assert delivered.empty()

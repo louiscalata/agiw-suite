@@ -437,6 +437,14 @@ impl LiveWatchdog {
         Self::resume(registry, clock, "shutdown", timeout).unwrap_or_default()
     }
 
+    // mem_guard.py: def _probe_failed(self, now=None)
+    pub(crate) fn probe_failed(&mut self) {
+        self.core.calm_since = None;
+        let previous = self.core.level.replace("unknown");
+        let _ = self.relief((self.clock)(), &mut Vec::new());
+        self.core.level = previous;
+    }
+
     // mem_guard.py: def tick(self, state=None)
     pub fn tick(&mut self, state: &Value) -> Vec<Value> {
         self.tick_with_consumers(state, Vec::new, || false)

@@ -222,7 +222,7 @@ fn execute(root: &Path, case: &Value) -> Value {
     let mut answers = Vec::new();
     let mut notices = Vec::new();
     for (index, step) in array(case.get("steps").expect("steps")).iter().enumerate() {
-        NOW.set(1000.0 + index as f64);
+        NOW.set(1000.0 + number(step.get("offset")).unwrap_or(index as f64));
         STEP.set(step.clone());
         if step.contains_key("close") {
             answers.push(Value::Array(guard.close(0.05)));
@@ -248,14 +248,18 @@ fn execute(root: &Path, case: &Value) -> Value {
             assert!((before..=wall_time()).contains(&sampled));
             block.set("sampledAt", Value::Null);
         }
-        answers.push(Value::Array(vec![
-            block,
-            source,
-            level()
-                .and_then(|f| f.read().expect("level read"))
-                .unwrap_or(Value::Null),
-        ]));
-        if step.contains_key("notice") {
+        if !step.contains_key("direct") {
+            answers.push(Value::Array(vec![
+                block,
+                source,
+                level()
+                    .and_then(|f| f.read().expect("level read"))
+                    .unwrap_or(Value::Null),
+            ]));
+        }
+        if step.contains_key("notice")
+            || (step.contains_key("limit") && SIGNALS.with_borrow(|s| s.len() == 2))
+        {
             notices.push(delivered.recv_timeout(WAIT).expect("notification"));
         }
     }
@@ -510,4 +514,32 @@ fn generated_readings_models_and_routes_match_python() {
         steps.push(step);
     }
     compare(Value::Array(steps), false, "");
+}
+
+#[test]
+// mem_guard.py: def tick(self, state=None)
+fn failed_probes_still_resume_at_pause_limit() {
+    for direct in [false, true] {
+        let mut steps = parse(
+            r#"[
+                {"pressure":4,"available":5,"notice":true},
+                {"pressure":4,"available":5},
+                {"fail":"read","offset":1200},
+                {"fail":"read","offset":1201,"limit":true}
+            ]"#,
+        );
+        if direct {
+            if let Value::Array(rows) = &mut steps {
+                rows[3].set("direct", Value::Bool(true));
+            }
+        }
+        let result = compare(steps, true, "");
+        assert_eq!(array(result.get("signals").unwrap()).len(), 2);
+        assert!(!array(result.get("events").unwrap())
+            .iter()
+            .any(|e| e.get("to").and_then(Value::as_str) == Some("unknown")));
+        assert!(array(result.get("events").unwrap())
+            .iter()
+            .any(|e| e.get("why").and_then(Value::as_str) == Some("limit")));
+    }
 }
