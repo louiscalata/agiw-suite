@@ -116,7 +116,22 @@ fn marker_and_retry() {
     check(&mut oracle, obs.clone());
     let mut legacy = row("running", false);
     legacy.set("layout", s("legacy"));
-    check(&mut oracle, router(legacy, vec![]));
+    let legacy = router(legacy, vec![]);
+    check(&mut oracle, legacy.clone());
+    // A legacy primary without a record stays unknown. Also exercise a live checkpoint.
+    let mut live = checkpoint(true, "checks", Float(NOW - 1.0), Bool(false));
+    live.set("layout", s("legacy"));
+    let live = router(live.clone(), vec![live]);
+    check(&mut oracle, live.clone());
+    let mut extra = marker.clone();
+    extra.set("extra", Value::integer(1));
+    let mut bad_digest = marker.clone();
+    bad_digest.set("input_sha256", s("A".repeat(64)));
+    for malformed in [Object(vec![]), extra, bad_digest] {
+        write(&path, &json::dumps(&malformed, json::DUMPS_COMPACT));
+        check(&mut oracle, legacy.clone());
+        check(&mut oracle, live.clone());
+    }
     for id in ["run.A.review", "run.A.jev.review", "other.draft"] {
         marker.set("runId", s(id));
         marker.set("operation", s("review"));

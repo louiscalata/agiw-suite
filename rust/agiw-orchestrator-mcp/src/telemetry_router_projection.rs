@@ -284,11 +284,16 @@ fn keys_match(marker: &Value, router: bool) -> bool {
 }
 
 // telemetry_router_projection.py: def _pending_marker_facts(marker, now)
-fn owner(marker: &Value, now: f64) -> Option<(&str, f64)> {
+fn marker_start(marker: &Value, now: f64) -> Option<f64> {
     if get(marker, "kind") != &s("codemode.nisi.pending.v1") {
         return None;
     }
-    let started = finite_number(get(marker, "started_unix"), f64::NEG_INFINITY, now + 5.0)?;
+    finite_number(get(marker, "started_unix"), f64::NEG_INFINITY, now + 5.0)
+}
+
+// telemetry_router_projection.py: def _pending_marker_facts(marker, now)
+fn owner(marker: &Value, now: f64) -> Option<(&str, f64)> {
+    let started = marker_start(marker, now)?;
     if keys_match(marker, false) {
         return Some(("anonymous (legacy)", started));
     }
@@ -305,6 +310,21 @@ fn owner(marker: &Value, now: f64) -> Option<(&str, f64)> {
 }
 
 // telemetry_router_projection.py: def _marker_attribution(marker, live_ids, now)
+fn valid_marker_digest(marker: &Value) -> bool {
+    get(marker, "input_sha256").as_str().is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}
+
+// telemetry_router_projection.py: def _anonymous_legacy_marker(marker, now)
+fn anonymous_legacy_marker(marker: &Value, now: f64) -> bool {
+    keys_match(marker, false) && valid_marker_digest(marker) && marker_start(marker, now).is_some()
+}
+
+// telemetry_router_projection.py: def _marker_attribution(marker, live_ids, now)
 pub fn marker_attribution<'a>(
     marker: &'a Value,
     live_ids: &HashSet<String>,
@@ -315,12 +335,7 @@ pub fn marker_attribution<'a>(
     {
         return None;
     }
-    let digest = marker.get("input_sha256")?.as_str()?;
-    if digest.len() != 64
-        || !digest
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    {
+    if !valid_marker_digest(marker) {
         return None;
     }
     [".draft", ".review", ".mac-return", ".answer"]
@@ -408,9 +423,9 @@ pub fn pipeline_marker(
         );
     } else {
         pipeline.set("recoveryRequired", Bool(true));
-        let foreign = keys_match(marker, true)
-            || *primary == Null
-            || *required(primary, "layout")? != s("legacy");
+        let foreign = !(anonymous_legacy_marker(marker, now)
+            && *primary != Null
+            && *required(primary, "layout")? == s("legacy"));
         pipeline.set("pendingMarkerForeign", Bool(foreign));
         if !matches!(required(pipeline, "status")?, Value::String(name) if matches!(name.as_str(), Some("unknown") | Some("stale") | Some("installing") | Some("queued")))
         {
