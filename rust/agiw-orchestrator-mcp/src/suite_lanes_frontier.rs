@@ -223,37 +223,80 @@ fn modified(metadata: &fs::Metadata) -> f64 {
 
 // suite_lanes_frontier.py: def _files(path, pattern="*")
 pub fn files(path: &Path, pattern: &str) -> Vec<PathBuf> {
+    files_with_pending(path, pattern, |_| {})
+}
+
+// suite_lanes_frontier.py: def _files(path, pattern="*")
+fn files_with_pending(path: &Path, pattern: &str, mut observe: impl FnMut(usize)) -> Vec<PathBuf> {
     let mut pending = vec![path.to_owned()];
+    let mut first_new = 0;
     let mut entries = Vec::new();
     let recursive = pattern.starts_with("**/");
     let suffix = pattern
         .strip_prefix("**/")
         .unwrap_or(pattern)
         .trim_start_matches('*');
-    while let Some(directory) = pending.pop() {
+    while !pending.is_empty() {
+        observe(pending.len());
+        // CPython 3.13 matches newly discovered siblings in scandir order.
+        // Older stack entries have already been matched.
+        for directory in &pending[first_new..] {
+            let Ok(children) = fs::read_dir(directory) else {
+                continue;
+            };
+            for child in children.flatten() {
+                if child
+                    .file_name()
+                    .as_encoded_bytes()
+                    .ends_with(suffix.as_bytes())
+                {
+                    let Ok(metadata) = child.path().metadata() else {
+                        return vec![];
+                    };
+                    entries.push((modified(&metadata), child.path()));
+                }
+            }
+        }
+        if !recursive {
+            break;
+        }
+        // Discover children only when descending into the last sibling.
+        let directory = pending.pop().expect("nonempty stack");
+        first_new = pending.len();
         let Ok(children) = fs::read_dir(directory) else {
             continue;
         };
-        let mut directories = Vec::new();
         for child in children.flatten() {
-            if recursive && child.file_type().is_ok_and(|kind| kind.is_dir()) {
-                directories.push(child.path());
-            }
-            if child
-                .file_name()
-                .as_encoded_bytes()
-                .ends_with(suffix.as_bytes())
-            {
-                let Ok(metadata) = child.path().metadata() else {
-                    return vec![];
-                };
-                entries.push((modified(&metadata), child.path()));
+            if child.file_type().is_ok_and(|kind| kind.is_dir()) {
+                pending.push(child.path());
             }
         }
-        pending.extend(directories.into_iter().rev());
     }
     entries.sort_by(|a, b| b.0.total_cmp(&a.0));
     entries.into_iter().map(|(_, p)| p).collect()
+}
+
+#[test]
+// suite_lanes_frontier.py: def _files(path, pattern="*")
+fn glob_pending_paths_are_linear_in_sibling_count() {
+    const N: usize = 8;
+    let root = crate::urandom::mkdtemp("agiw-glob-").unwrap();
+    for i in 0..N {
+        for j in 0..N {
+            fs::create_dir_all(root.join(i.to_string()).join(j.to_string())).unwrap();
+        }
+    }
+    let mut peak = 0;
+    let mut pops = 0;
+    let matches = files_with_pending(&root, "**/*.jsonl", |pending| {
+        peak = peak.max(pending);
+        pops += 1;
+    });
+    fs::remove_dir_all(root).unwrap();
+    assert!(matches.is_empty());
+    // CPython 3.13.18 select_recursive_step: 73 pops, at most 7 siblings + 8 children.
+    assert_eq!(pops, 1 + N + N * N);
+    assert_eq!(peak, 2 * N - 1);
 }
 
 // suite_lanes_frontier.py: def _read_tail(path)
@@ -266,11 +309,74 @@ pub fn read_tail(path: &Path) -> io::Result<Vec<u8>> {
     Ok(result)
 }
 
+// suite_lanes_frontier.py: def _tail_covers(path, times, cutoff)
+fn modified_before(meta: &fs::Metadata, cutoff: i64) -> bool {
+    modified(meta) < cutoff as f64 / SECOND as f64
+}
+
+// suite_lanes_frontier.py: def _tail_covers(path, times, cutoff)
+fn tail_covers(path: &Path, times: &[i64], cutoff: i64) -> bool {
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    if meta.len() == 0 || (modified_before(&meta, cutoff) && times.iter().all(|&t| t < cutoff)) {
+        return true;
+    }
+    let Some(&first) = times.first() else {
+        return false;
+    };
+    // A truncated tail must begin before the cutoff and never cross back over it.
+    meta.len() <= TAIL
+        || (first < cutoff
+            && times
+                .windows(2)
+                .all(|pair| pair[0] < cutoff || pair[1] >= cutoff))
+}
+
+// suite_lanes_frontier.py: def _parsed(lines)
+fn parse_row(line: &[u8], frames: usize) -> Result<Option<Value>, Failure> {
+    let Ok(text) = json_bytes::decode_unicode(line) else {
+        return Ok(None);
+    };
+    let decoded = match text.as_str() {
+        Some(raw) => json::decode_with_hooks(raw, json::LOADS, frames),
+        None => {
+            // The frame-aware scanner takes &str. Check the same nesting with
+            // raw surrogates masked, then decode the original code points.
+            let syntax: String = text
+                .codepoints()
+                .map(|c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect();
+            json::decode_with_hooks(&syntax, json::LOADS, frames)
+                .and_then(|_| json::decode_with_message(&text, json::LOADS, true))
+        }
+    };
+    match decoded {
+        Ok(row @ Object(_)) => Ok(Some(row)),
+        Err(("RECURSIONERROR", message)) => Err(("RecursionError", message)),
+        _ => Ok(None),
+    }
+}
+
+// suite_lanes_frontier.py: def _parsed(lines)
+fn parsed(bytes: &[u8]) -> impl DoubleEndedIterator<Item = Result<Value, Failure>> + '_ {
+    // CPython 3.13 has two fewer recursion slots inside _parsed than in
+    // _ledger_rows. Empty lines, including the second half of CRLF, are skipped.
+    bytes
+        .split(|&b| matches!(b, b'\r' | b'\n'))
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| parse_row(line, 2).transpose())
+}
+
 // suite_lanes_frontier.py: def _records(path)
-fn rows(
+pub fn records(path: &Path) -> Result<Vec<Value>, Failure> {
+    parsed(&read_tail(path).unwrap_or_default()).collect()
+}
+
+// suite_lanes_frontier.py: def _ledger_rows(path, errors=None)
+pub fn ledger_rows(
     path: &Path,
     mut errors: Option<&mut Vec<Value>>,
-    ledger: bool,
 ) -> Result<Vec<Value>, Failure> {
     let Ok(bytes) = read_tail(path) else {
         return Ok(vec![]);
@@ -287,8 +393,8 @@ fn rows(
             .strip_prefix(b"\r\n")
             .or_else(|| tail.get(1..))
             .unwrap_or_default();
-        if let Parsed::Value(row @ Object(_)) = json_bytes::loads(line, json::LOADS) {
-            if !ledger || checked_iso(get(&row, "at"))?.is_some() {
+        if let Some(row) = parse_row(line, 0)? {
+            if checked_iso(get(&row, "at"))?.is_some() {
                 result.push(row);
                 continue;
             }
@@ -301,11 +407,6 @@ fn rows(
         }
     }
     Ok(result)
-}
-
-// suite_lanes_frontier.py: def _records(path)
-pub fn records(path: &Path) -> Vec<Value> {
-    rows(path, None, false).unwrap_or_default()
 }
 
 // suite_lanes_frontier.py: def _event_type(obj)
@@ -487,24 +588,50 @@ pub fn codex(
     let mut sources = files(&root.join("sessions"), "**/*.jsonl");
     if sources.is_empty() {
         sources = files(&root.join("logs"), "**/*");
+        sources.retain(|path| path.is_file());
     }
+    codex_from_files(&sources, show, now, errors)
+}
+
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+pub fn codex_from_files(
+    sources: &[PathBuf],
+    show: bool,
+    now: i64,
+    errors: &mut Vec<Value>,
+) -> Result<(Value, Vec<Value>), Failure> {
     let mut runs = 0;
+    let mut session_seen = false;
     let mut latest: Option<(i64, Value)> = None;
     let mut routes = Vec::new();
     let mut activity = Vec::new();
     let cutoff = now - DAY;
+    // Discovery sorts newest first. Check the first file outside the scan.
+    let mut counts_complete = sources.get(500).is_none_or(|path| {
+        path.metadata()
+            .is_ok_and(|meta| modified_before(&meta, cutoff))
+    });
     'files: for source in sources.iter().take(500) {
-        let mut start = None;
+        let mut times = Vec::new();
         let mut session_start = None;
         let mut task_starts = 0;
-        let mut last = None;
         let mut outcome = "unknown";
         let mut outcome_at = None;
         let mut cwd = Null;
-        for obj in records(source) {
+        // Python parses the entire tail before updating any rate evidence.
+        let records = match records(source) {
+            Ok(records) => records,
+            Err((class, message)) => {
+                counts_complete = false;
+                errors.push(error("codex-cli", class, &message));
+                continue;
+            }
+        };
+        for obj in records {
             let timestamp = match row_time(&obj, &["timestamp", "time", "created_at"]) {
                 Ok(timestamp) => timestamp,
                 Err((class, message)) => {
+                    counts_complete = false;
                     errors.push(error("codex-cli", class, &message));
                     continue 'files;
                 }
@@ -525,8 +652,7 @@ pub fn codex(
             let Some(t) = timestamp else {
                 continue;
             };
-            start.get_or_insert(t);
-            last = Some(t);
+            times.push(t);
             if kind == "session_meta" {
                 session_start.get_or_insert(t);
             }
@@ -565,7 +691,9 @@ pub fn codex(
                 outcome_at = Some(t);
             }
         }
-        let Some(start) = start else {
+        counts_complete = counts_complete && tail_covers(source, &times, cutoff);
+        session_seen = session_seen || times.iter().any(|&t| t >= cutoff);
+        let (Some(&start), Some(&last)) = (times.first(), times.last()) else {
             continue;
         };
         runs += if task_starts > 0 {
@@ -579,7 +707,6 @@ pub fn codex(
             .filter(|name| name != ".")
             .map_or(Null, s);
         let task = label(&project, "Codex run");
-        let last = last.expect("start has a timestamp");
         let duration = if last <= start {
             num(0)
         } else {
@@ -599,14 +726,12 @@ pub fn codex(
     }
     sort_recent(&mut activity, 10);
     let observed = stamp(latest.as_ref().map(|(t, _)| *t));
-    let mut usage = Value::object(vec![("runs_started_24h", num(runs))]);
+    let runs = if counts_complete { num(runs) } else { Null };
+    let mut usage = Value::object(vec![("runs_started_24h", runs)]);
     let rate = usage_rate(latest, &mut usage, now)?;
     let (state, reason) = if get(&rate, "limited") == &Bool(true) {
         ("rate_limited", "Rate limit observed")
-    } else if activity
-        .iter()
-        .any(|r| iso(get(r, "at")).is_some_and(|t| t >= cutoff))
-    {
+    } else if session_seen {
         ("up", "Session activity observed")
     } else if !sources.is_empty() {
         ("idle", "No recent session activity")
@@ -628,9 +753,24 @@ pub fn codex(
     Ok((result, routes))
 }
 
-// suite_lanes_frontier.py: def _ledger_rows(path, errors=None)
-pub fn ledger_rows(path: &Path, errors: Option<&mut Vec<Value>>) -> Result<Vec<Value>, Failure> {
-    rows(path, errors, true)
+// suite_lanes_frontier.py: def _calls_24h(path, rows, now, *, require_status=False)
+fn calls_24h(path: &Path, rows: &[Value], now: i64, require_status: bool) -> Value {
+    let cutoff = now - DAY;
+    let mut times = Vec::with_capacity(rows.len());
+    let mut calls = 0;
+    for row in rows {
+        if let Some(at) = iso(get(row, "at")) {
+            times.push(at);
+            if at >= cutoff && (!require_status || first(row, &["status", "outcome"]).truthy()) {
+                calls += 1;
+            }
+        }
+    }
+    if tail_covers(path, &times, cutoff) {
+        num(calls)
+    } else {
+        Null
+    }
 }
 
 // suite_lanes_frontier.py: def _rate_fields(row, now)
@@ -754,6 +894,15 @@ pub fn ledger_recent(rows: &[Value]) -> Value {
 
 // suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
 pub fn collect_frontier_lanes(now: f64, config: &Value) -> Result<Collection, Failure> {
+    collect_frontier_lanes_with(now, config, ledger_rows)
+}
+
+// suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
+pub fn collect_frontier_lanes_with(
+    now: f64,
+    config: &Value,
+    read_ledger: impl Fn(&Path, Option<&mut Vec<Value>>) -> Result<Vec<Value>, Failure>,
+) -> Result<Collection, Failure> {
     let now = iso(&Float(now)).expect("valid UTC time");
     let mut errors = Vec::new();
     let (cli, mut routes) =
@@ -777,14 +926,16 @@ pub fn collect_frontier_lanes(now: f64, config: &Value) -> Result<Collection, Fa
         let pool = id == "codex-free-pool";
         check_path(config, &format!("ledgers.{id}"))
             .map_err(|(_, message)| ("TYPEERROR", message))?;
-        let ledger = existing(&lane_ledger(config, id));
-        let exists = ledger.is_some();
+        let ledger = fsencode(&lane_ledger(config, id)).ok().map(PathBuf::from);
         let rows = ledger
-            .map(|file| ledger_rows(&file, Some(&mut errors)))
+            .as_deref()
+            .filter(|file| file.exists())
+            .map(|file| read_ledger(file, Some(&mut errors)))
             .transpose()?
             .unwrap_or_default();
-        let Some(state) = shared_ledger_state(&rows, now)? else {
-            let (state, reason) = if exists {
+        let (Some(file), Some(state)) = (ledger.as_deref(), shared_ledger_state(&rows, now)?)
+        else {
+            let (state, reason) = if ledger.as_deref().is_some_and(Path::exists) {
                 ("unknown", "no valid ledger rows")
             } else if pool && !get(config, "free_pool_caller").truthy() {
                 ("unavailable", "no caller on this machine")
@@ -803,17 +954,8 @@ pub fn collect_frontier_lanes(now: f64, config: &Value) -> Result<Collection, Fa
             ));
             continue;
         };
-        let mut calls = 0;
         for row in &rows {
             let at = row_time(row, &["at", "timestamp"])?;
-            let active = if pool {
-                at.is_some_and(|t| t >= now - DAY) && first(row, &["status", "outcome"]).truthy()
-            } else {
-                iso(get(row, "at")).is_some_and(|t| t >= now - DAY)
-            };
-            if active {
-                calls += 1;
-            }
             let task = label(
                 get(row, "task"),
                 if pool { "Free pool route" } else { name },
@@ -860,7 +1002,8 @@ pub fn collect_frontier_lanes(now: f64, config: &Value) -> Result<Collection, Fa
                 ),
             ]),
         );
-        row.set("usage", Value::object(vec![("calls_24h", num(calls))]));
+        let calls = calls_24h(file, &rows, now, pool);
+        row.set("usage", Value::object(vec![("calls_24h", calls)]));
         if !pool {
             row.set("recent", ledger_recent(&rows));
         }
@@ -877,32 +1020,77 @@ pub fn claude(config: &Value, now: i64, errors: &mut Vec<Value>) -> Result<Value
         ".claude/projects",
     ))?);
     let sources = files(&base, "**/*.jsonl");
+    Ok(claude_from_files(&sources, now, errors, |path| {
+        path.metadata().map(|meta| modified(&meta))
+    }))
+}
+
+// suite_lanes_frontier.py: def _record_time(obj)
+fn claude_times(path: &Path) -> Result<(Option<i64>, Option<i64>), Failure> {
+    let bytes = read_tail(path).unwrap_or_default();
+    let record_time = |row: &Value| row_time(row, &["timestamp", "created_at"]);
+    // Both searches stop early. An unread middle line cannot raise an error.
+    let first = match parsed(&bytes).next() {
+        Some(row) => record_time(&row?)?,
+        None => return Ok((None, None)),
+    };
+    for row in parsed(&bytes).rev() {
+        if let Some(at) = record_time(&row?)? {
+            return Ok((first, Some(at)));
+        }
+    }
+    Ok((first, None))
+}
+
+// suite_lanes_frontier.py: def _claude(config, now, errors)
+pub fn claude_from_files(
+    sources: &[PathBuf],
+    now: i64,
+    errors: &mut Vec<Value>,
+    read_mtime: impl Fn(&Path) -> io::Result<f64>,
+) -> Value {
     let mut starts = Vec::new();
+    let mut recent_at = Vec::new();
     let mut active = 0;
+    let mut checked = 0;
     for path in sources.iter().take(1000) {
-        let meta = match path.metadata() {
-            Ok(meta) => meta,
+        let seconds = match read_mtime(path) {
+            Ok(seconds) => seconds,
             Err(e) => {
                 let (class, message) = file_error(path, e);
                 errors.push(error("claude-code", class, &message));
                 continue;
             }
         };
-        if iso(&Float(modified(&meta))).is_some_and(|t| t >= now - 600 * SECOND) {
+        let Some(mtime) = iso(&Float(seconds)) else {
+            let year = from_unix_seconds(seconds.floor() as i64).year;
+            errors.push(error(
+                "claude-code",
+                "ValueError",
+                &format!("year {year} is out of range"),
+            ));
+            continue;
+        };
+        checked += 1;
+        if mtime >= now - 600 * SECOND {
             active += 1;
         }
-        if let Some(row) = records(path).first() {
-            match row_time(row, &["timestamp", "created_at"]) {
-                Ok(Some(t)) => starts.push(t),
-                Ok(None) => {}
-                Err((class, message)) => errors.push(error("claude-code", class, &message)),
+        match claude_times(path) {
+            Ok((first, newest)) => {
+                starts.extend(first);
+                recent_at.extend(newest);
             }
+            Err((class, message)) => errors.push(error("claude-code", class, &message)),
         }
     }
     let (state, reason) = if sources.is_empty() {
         ("unknown", "no session ledger found")
-    } else {
+    } else if checked == 0 {
+        ("unknown", "no session ledger could be read")
+    } else if active > 0 {
         ("up", "active session files observed")
+    } else {
+        ("idle", "No recent session activity")
     };
     let mut result = lane(
         "claude-code",
@@ -912,8 +1100,8 @@ pub fn claude(config: &Value, now: i64, errors: &mut Vec<Value>) -> Result<Value
         state,
         Some(&PyStr::from(reason)),
     );
-    starts.sort_by_key(|&t| Reverse(t));
-    result.set("observed_at", stamp(starts.first().copied()));
+    recent_at.sort_by_key(|&t| Reverse(t));
+    result.set("observed_at", stamp(starts.into_iter().max()));
     result.set(
         "usage",
         Value::object(vec![("active_sessions", num(active))]),
@@ -921,14 +1109,14 @@ pub fn claude(config: &Value, now: i64, errors: &mut Vec<Value>) -> Result<Value
     result.set(
         "recent",
         Array(
-            starts
+            recent_at
                 .into_iter()
                 .take(8)
                 .map(|t| recent(stamp(Some(t)), s("Claude session"), s("unknown"), Null))
                 .collect(),
         ),
     );
-    Ok(result)
+    result
 }
 
 // suite_lanes_frontier.py: def _jev(config, now, errors)
@@ -1079,12 +1267,21 @@ pub fn nisi(config: &Value, _now: i64, errors: &mut Vec<Value>) -> Value {
         .take(100)
         .filter(|p| p.is_file())
     {
-        if let Some(row) = records(&report).first() {
-            match row_time(row, &["at", "timestamp", "created_at"]) {
+        let bytes = read_tail(&report).unwrap_or_default();
+        let first = parsed(&bytes).next();
+        if let Some(result) = first {
+            let row = match result {
+                Ok(row) => row,
+                Err((class, message)) => {
+                    errors.push(error("nisi", class, &message));
+                    continue;
+                }
+            };
+            match row_time(&row, &["at", "timestamp", "created_at"]) {
                 Ok(Some(at)) => activity.push(recent(
                     stamp(Some(at)),
                     s("Nisi run"),
-                    ledger_outcome(row, "unknown", false),
+                    ledger_outcome(&row, "unknown", false),
                     Null,
                 )),
                 Ok(None) => {}
