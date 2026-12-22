@@ -10,6 +10,6 @@ fn main() -> ExitCode {
     match suite_monitor::main(&root, &argv) {
         Ok(code) => ExitCode::from(code),
         Err(e) if e.class == "SystemExit" => ExitCode::from(e.message.parse::<u8>().unwrap_or(1)),
-        Err(e) => tool_programs::finish(1, "", &format!("{}: {}\n", e.class, e.message)),
+        Err(e) => tool_programs::finish_buffered(1, "", &format!("{}: {}\n", e.class, e.message)),
     }
 }

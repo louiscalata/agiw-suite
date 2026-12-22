@@ -1,0 +1,139 @@
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import resource
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+repo = Path(sys.argv[1])
+programs = {p.name: p for p in map(Path, sys.argv[2:])}
+limit = 1024 * 1024
+
+# CPython 3.13, Modules/resource.c: resource_setrlimit_impl(module, resource, limits)
+def limit_file():
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+# scripts/export-build-inputs.py: def main()
+def export_checkout(root):
+    for directory in ["scripts", "windows/tests", "windows/agiw_win", "brand/windows", "web", "jaryo"]:
+        (root / directory).mkdir(parents=True)
+    for name in ["bundle_nisi.py", "windows/f", "web/f", "jaryo/f", "f", "brand/windows/agiw.ico"]:
+        (root / name).touch()
+    (root / "pyproject.toml").write_text('[project]\nname = "agiw"\n')
+    for name in ["build.sh", "package-release.sh"]:
+        (root / name).write_text("resources=(web/f)")
+    (root / "windows/install.ps1").write_text("foreach ($file in 'f')\n" * 4)
+    script = "scripts/export-build-inputs.py"
+    shutil.copy(repo / script, root / script)
+    return root / script
+
+# CPython 3.13, Lib/subprocess.py: def run(*popenargs, **kwargs)
+def run(command, mode, diagnostic, payload=None):
+    entry = home / ".local/state/agiw/mem-guard/pausable/42.json"
+    if "unregister" in command:
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text("{}")
+    with contextlib.ExitStack() as stack:
+        sink = subprocess.PIPE
+        if mode == "pipe":
+            reader, sink = os.pipe()
+            os.close(reader)
+            stack.callback(os.close, sink)
+        elif mode == "file":
+            sink = stack.enter_context((home / "sink").open("wb"))
+            sink.seek(limit)
+        result = subprocess.run(command, cwd=home, env=env, input=payload,
+                                stdin=subprocess.DEVNULL if payload is None else None,
+                                stdout=subprocess.PIPE if diagnostic else sink,
+                                stderr=sink if diagnostic else subprocess.PIPE,
+                                preexec_fn=limit_file if mode == "file" else None, timeout=10)
+    out, err = result.stdout or b"", result.stderr or b""
+    effects = {}
+    if "unregister" in command:
+        assert not entry.exists()
+    if "--destination" in command or "install" in command:
+        folder = home / ("bundle" if "--destination" in command else "Library")
+        effects = {path.relative_to(folder): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+        assert any(path.name == "manifest.json" or path.suffix == ".plist" for path in effects)
+        shutil.rmtree(folder)
+    if name == "export-build-inputs":
+        folder = home / "export"
+        archive = folder / "agiw-build-inputs.tar"
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest().encode()
+        if mode == "normal":
+            assert digest in out
+            out = out.replace(digest, b"<digest>")
+        effects = {path.relative_to(folder): path.read_bytes()
+                   for path in folder.rglob("*") if path.is_file() and path != archive}
+        shutil.rmtree(folder)
+    return result.returncode, out, err, effects
+
+failures = []
+with tempfile.TemporaryDirectory() as temp:
+    home = Path(temp).resolve()
+    interpreter = home / "python3"
+    interpreter.symlink_to(sys.executable)
+    (home / "git").symlink_to("/usr/bin/false")
+    (home / "empty.json").write_text("{}")
+    lanes = ["linux-5080", "mbp-muse", "mini-ollama", "macpro-router", "winpc-gptoss"]
+    (home / "suite.json").write_text(json.dumps({"local_urls": dict.fromkeys(lanes, "refused")}))
+    env = dict(HOME=str(home), TMPDIR=str(home), PATH=str(home), PYTHONPATH=str(repo), COLUMNS="80",
+               AGIW_NODE=str(home / "node"), AGIW_GIT=str(home / "git"),
+               AGIW_PC_SSH_CONFIG=str(home / "empty.json"), AGIW_SUITE_CONFIG=str(home / "suite.json"))
+    for name, binary in programs.items():
+        if name == "export-build-inputs":
+            python = [export_checkout(binary.parent)]
+        elif name in ("check-wrapper-archive", "make-sha256sums"):
+            python = [repo / "scripts" / ("check-wrapper-archive.py" if name.startswith("check") else "make_sha256sums.py")]
+        else:
+            module = "server" if name == "agiw-monitor" else name.replace("-", "_")
+            if name in ("fleet-local-pilot", "fleet-router-client", "worker-service"):
+                module = "agiw." + module
+            python = ["-c", "import runpy,sys; sys.tracebacklimit=0; "
+                      "runpy.run_module(sys.argv.pop(1),run_name='__main__',alter_sys=True)", module]
+        if name == "mem-guard":
+            for mode, cpython_code in [("normal", 2), ("pipe", 120), ("file", 120)]:
+                expected = run([interpreter, "-B", "-P", *python, "hook"], mode, True, b"{")
+                actual = run([binary, "hook"], mode, True, b"{")
+                assert expected[0] == cpython_code, (mode, expected)
+                if actual != (2, *expected[1:]):
+                    failures.append(f"mem-guard hook ({mode}) must refuse with 2 even if stderr fails. "
+                                    f"CPython 3.13.18 returned {expected[:3]!r}, Rust returned {actual[:3]!r}")
+        cases = {
+            "check-wrapper-archive": [(["absent.tar"], 1, False), ([], 1, True)],
+            "export-build-inputs": [(["export"], 0, False)],
+            "freeze-build-inputs": [([], 1, True)],
+            "pc-tunnel": [([], 1, False)],
+        }.get(name, [(["--help"], 0, False), (["--bogus"], 2, True)])
+        cases += {
+            "bundle-nisi": [(["--list-inputs"], 0, False), (["--destination", "bundle"], 0, False)],
+            "fleet-local-pilot": [(["--mode", "live"], 2, False)],
+            "fleet-router-client": [(["--config", "missing", "--job-id", "fake"], 2, False)],
+            "mem-guard": [(["resume-overdue"], 0, False), (["unregister", "--pid", "42"], 0, False)],
+            "worker-service": [(["install", "--", "--worker-id", "m5-macbook-pro", "--token-file=fixture"], 0, False)],
+            "suite-monitor": [(["record", "--lane", "bad"], 1, True),
+                              (["--watch", "1", "--once"], 0, False),
+                              (["--watch", "1e20"], 1, False),
+                              (["--watch", ".1", "--json"], None, False)],
+        }.get(name, [])
+        for args, code, diagnostic in cases:
+            for mode in (["pipe", "file"] if code is None else ["normal", "pipe", "file"]):
+                expected = run([interpreter, "-B", "-P", *python, *args], mode, diagnostic)
+                actual = run([binary, *args], mode, diagnostic)
+                if code is not None:
+                    assert expected[0] == (code if mode == "normal" else 120), (name, args, mode, expected)
+                else:
+                    assert expected[0] in (1, 120) and expected[2], expected
+                if mode == "normal":
+                    assert expected[2 if diagnostic else 1], (name, args)
+                if actual != expected:
+                    failures.append(f"{name} {args} {mode}: Python {expected[:3]!r}, Rust {actual[:3]!r}, "
+                                    f"same files={actual[3] == expected[3]}")
+assert not failures, "\n" + "\n".join(failures)

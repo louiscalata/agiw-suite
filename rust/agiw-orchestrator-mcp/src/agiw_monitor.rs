@@ -92,15 +92,16 @@ impl Program<'_> {
         else {
             return Err(io::Error::other("missing exit status"));
         };
-        if !stdout.is_empty() {
-            self.stdout.write_all(stdout.as_bytes())?;
-            self.stdout.flush()?;
+        if stdout.is_empty() && stderr.is_empty() {
+            return Ok(code);
         }
-        if !stderr.is_empty() {
-            self.stderr.write_all(stderr.as_bytes())?;
-            self.stderr.flush()?;
-        }
-        Ok(code)
+        Ok(crate::tool_programs::finish_buffered_to(
+            code,
+            stdout.as_bytes(),
+            stderr.as_bytes(),
+            self.stdout,
+            self.stderr,
+        ))
     }
 }
 
@@ -172,12 +173,14 @@ pub fn main(executable: impl FnOnce() -> io::Result<PathBuf>) -> io::Result<u8> 
             }
         }
     }
-    Program {
+    let mut stdout = io::BufWriter::new(io::stdout());
+    let mut stderr = io::BufWriter::new(io::stderr());
+    let result = Program {
         columns: columns.as_deref(),
         home: &home,
         stdin: &mut stdin,
-        stdout: &mut io::stdout(),
-        stderr: &mut io::stderr(),
+        stdout: &mut stdout,
+        stderr: &mut stderr,
         stop: None,
     }
     .run_parsed(parsed, || {
@@ -187,5 +190,14 @@ pub fn main(executable: impl FnOnce() -> io::Result<PathBuf>) -> io::Result<u8> 
             .ok_or_else(|| io::Error::other("executable has no directory"))?;
         let root = crate::checkout::monitor_root(start)?;
         live_services(root, &home)
-    })
+    });
+    match result {
+        Err(error) if !stdout.buffer().is_empty() => {
+            let _ = writeln!(stderr, "{}", startup_error(&error));
+            let _ = crate::agiw_program::flush_error(&error, &mut stderr);
+            Ok(120)
+        }
+        Err(_) if !stderr.buffer().is_empty() => Ok(120),
+        other => other,
+    }
 }

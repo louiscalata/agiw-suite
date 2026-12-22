@@ -2,6 +2,7 @@ use super::*;
 use crate::argparse::{self, ArgumentParser, Kind, Namespace, Parsed, Type, Value as Arg};
 use crate::mem_guard_common::{filename, finite, os_error};
 use crate::python_str::{is_word, lstrip};
+use crate::tool_programs::{finish_buffered_to, WatchOutput};
 use std::io::{self, Read, Write};
 
 pub struct Runtime<'a> {
@@ -91,12 +92,21 @@ fn append(path: &Path, record: &Value) -> Outcome<()> {
 }
 
 // suite_monitor.py: def main(argv=None)
+fn diagnostic_failure(_: io::Error) -> Exception {
+    Exception {
+        class: "SystemExit",
+        message: "120".into(),
+    }
+}
+
+// suite_monitor.py: def main(argv=None)
 fn route_command(args: &Namespace, parser: &ArgumentParser, rt: &mut Runtime<'_>) -> Outcome<u8> {
     let lane = args["lane"].as_str().expect("lane");
     let from = args["from_lane"].as_str();
     if tier(lane).is_none() || from.is_some_and(|v| !v.is_empty() && tier(v).is_none()) {
         let usage = parser.format_usage(argparse::terminal_columns(rt.columns));
-        writeln!(rt.stderr, "{usage}{}: error: unknown lane id", parser.prog).expect("usage");
+        writeln!(rt.stderr, "{usage}{}: error: unknown lane id", parser.prog)
+            .map_err(diagnostic_failure)?;
         return Err(Exception {
             class: "SystemExit",
             message: "2".into(),
@@ -127,7 +137,7 @@ fn route_command(args: &Namespace, parser: &ArgumentParser, rt: &mut Runtime<'_>
             "suite_monitor: route write failed: {}: {message}",
             e.class
         )
-        .expect("route error");
+        .map_err(diagnostic_failure)?;
         return Ok(1);
     }
     Ok(0)
@@ -215,7 +225,8 @@ fn read_stderr(path: &Path) -> Outcome<String> {
 fn record_command(args: &Namespace, rt: &mut Runtime<'_>) -> Outcome<u8> {
     let lane = args["lane"].as_str().expect("lane");
     if !matches!(lane, "gemini-neon" | "codex-free-pool" | "mythos" | "astra") {
-        writeln!(rt.stderr, "suite_monitor: record failed: unknown lane").expect("lane error");
+        writeln!(rt.stderr, "suite_monitor: record failed: unknown lane")
+            .map_err(diagnostic_failure)?;
         return Ok(1);
     }
     let stderr = if let Some(path) = args["stderr_file"].as_str() {
@@ -228,7 +239,7 @@ fn record_command(args: &Namespace, rt: &mut Runtime<'_>) -> Outcome<u8> {
                     "suite_monitor: stderr file unreadable: {}",
                     e.class
                 )
-                .expect("read error");
+                .map_err(diagnostic_failure)?;
                 return Ok(1);
             }
         }
@@ -292,17 +303,24 @@ pub fn main_with(argv: &[String], rt: &mut Runtime<'_>) -> Outcome<u8> {
             stdout,
             stderr,
         } => {
-            rt.stdout.write_all(stdout.as_bytes()).expect("stdout");
-            rt.stderr.write_all(stderr.as_bytes()).expect("stderr");
-            return Ok(code);
+            return Ok(finish_buffered_to(
+                code,
+                stdout.as_bytes(),
+                stderr.as_bytes(),
+                rt.stdout,
+                rt.stderr,
+            ));
         }
     };
     match args["command"].as_str() {
         Some("route") => return route_command(&args, &p, rt),
         Some("record") => {
             return record_command(&args, rt).or_else(|e| {
+                if e.class == "SystemExit" {
+                    return Err(e);
+                }
                 writeln!(rt.stderr, "suite_monitor: record write failed: {}", e.class)
-                    .expect("write error");
+                    .map_err(diagnostic_failure)?;
                 Ok(1)
             })
         }
@@ -327,7 +345,13 @@ pub fn main_with(argv: &[String], rt: &mut Runtime<'_>) -> Outcome<u8> {
                         })?
                         .into_encoded_bytes()
                 };
-                rt.stdout.write_all(&output).expect("stdout");
+                rt.stdout.write_all(&output).map_err(|error| {
+                    let (code, message) = crate::mem_guard_common::io_error_parts(&error, None);
+                    Exception {
+                        class: crate::cli::class(code),
+                        message,
+                    }
+                })?;
                 if args["once"].as_bool() || watch.is_none() {
                     return Ok(0);
                 }
@@ -346,7 +370,9 @@ pub fn main_with(argv: &[String], rt: &mut Runtime<'_>) -> Outcome<u8> {
 
 // suite_monitor.py: def main(argv=None)
 pub fn main(root: &Path, argv: &[String]) -> Outcome<u8> {
-    main_with(
+    let mut stdout = WatchOutput::new(io::stdout());
+    let mut stderr = io::stderr();
+    let result = main_with(
         argv,
         &mut Runtime {
             paths: &|| {
@@ -359,8 +385,21 @@ pub fn main(root: &Path, argv: &[String]) -> Outcome<u8> {
             clock: &wall_time,
             collect: &mut || collect_suite_in(root, None, None, ProbeContext::DIRECT, MAIN_FRAMES),
             sleep: &mut |s| std::thread::sleep(Duration::from_secs_f64(s)),
-            stdout: &mut io::stdout(),
-            stderr: &mut io::stderr(),
+            stdout: &mut stdout,
+            stderr: &mut stderr,
         },
-    )
+    );
+    if result == Ok(120) {
+        return result;
+    }
+    if let Err(error) = stdout.flush() {
+        if let Err(e) = &result {
+            if e.class != "SystemExit" {
+                let _ = writeln!(stderr, "{}: {}", e.class, e.message);
+            }
+        }
+        let _ = crate::agiw_program::flush_error(&error, &mut stderr);
+        return Ok(120);
+    }
+    result
 }

@@ -8,34 +8,7 @@ fn main() -> std::process::ExitCode {
             code,
             stdout,
             stderr,
-        } => {
-            {
-                let mut out = std::io::stdout().lock();
-                emit(&mut out, stdout.as_bytes());
-            }
-            {
-                let mut err = std::io::stderr().lock();
-                emit(&mut err, stderr.as_bytes());
-            }
-            std::process::ExitCode::from(code)
-        }
-        agiw_orchestrator_mcp::argparse::Parsed::Namespace(_) => {
-            panic!("Parsed::Namespace");
-        }
-    }
-}
-
-// bundle_nisi.py: def main() -> int:
-fn emit(stream: &mut impl std::io::Write, bytes: &[u8]) {
-    if let Err(error) = stream.write_all(bytes) {
-        if error.kind() != std::io::ErrorKind::BrokenPipe {
-            panic!("{error}");
-        }
-        return;
-    }
-    if let Err(error) = stream.flush() {
-        if error.kind() != std::io::ErrorKind::BrokenPipe {
-            panic!("{error}");
-        }
+        } => agiw_orchestrator_mcp::tool_programs::finish_buffered(code, &stdout, &stderr),
+        agiw_orchestrator_mcp::argparse::Parsed::Namespace(_) => std::process::ExitCode::FAILURE,
     }
 }

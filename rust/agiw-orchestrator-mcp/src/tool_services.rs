@@ -66,7 +66,11 @@ impl ServiceIo for LaunchAgent {
 // worker_service.py: def main(argv=None)
 pub fn worker(root: &Path, argv: &[String], columns: Option<&str>) -> ExitCode {
     let Some(home) = env::var_os("HOME").or_else(|| agiw_posix_sys::passwd_home(None)) else {
-        return tool_programs::failure("RuntimeError: Could not determine home directory.");
+        return tool_programs::finish_buffered(
+            1,
+            "",
+            "RuntimeError: Could not determine home directory.\n",
+        );
     };
     let env = ["AGIW_NODE", "AGIW_GIT", "PATH"]
         .into_iter()
@@ -77,7 +81,13 @@ pub fn worker(root: &Path, argv: &[String], columns: Option<&str>) -> ExitCode {
         .unwrap_or_else(|| "/usr/bin/python3".into());
     let python = match crate::python_str::utf8_decode(python.as_os_str().as_encoded_bytes()) {
         Ok(path) => path,
-        Err(message) => return tool_programs::failure(&format!("UnicodeDecodeError: {message}")),
+        Err(message) => {
+            return tool_programs::finish_buffered(
+                1,
+                "",
+                &format!("UnicodeDecodeError: {message}\n"),
+            )
+        }
     };
     let home = if home.is_empty() {
         Path::new("/")
@@ -92,12 +102,14 @@ pub fn worker(root: &Path, argv: &[String], columns: Option<&str>) -> ExitCode {
         &service,
         &mut LaunchAgent,
     ) {
-        Ok(exit) => tool_programs::finish(
+        Ok(exit) => tool_programs::finish_buffered(
             u8::try_from(exit.code).unwrap_or(1),
             &exit.stdout,
             &exit.stderr,
         ),
-        Err(error) => tool_programs::finish(1, "", &format!("ValueError: {}\n", error.message)),
+        Err(error) => {
+            tool_programs::finish_buffered(1, "", &format!("ValueError: {}\n", error.message))
+        }
     }
 }
 
@@ -129,5 +141,5 @@ pub fn router(
             )
         },
     );
-    tool_programs::finish(code, &out, &err)
+    tool_programs::finish_buffered(code, &out, &err)
 }
