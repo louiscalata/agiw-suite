@@ -765,7 +765,7 @@ pub fn cmd_status(
         ]);
     }
     for line in table(&rows) {
-        out.unicode_line(&crate::redact::redact_text(&line, None))?;
+        out.unicode_line(&crate::redact::redact_text(&line, None)?)?;
     }
     if !items(
         &snapshot.ok_or_else(|| CliError::unreachable("read_error", false))?,
@@ -918,7 +918,7 @@ pub fn cmd_service(
                 "service ({}): {installed}, definition ",
                 manager.kind
             )) + &path;
-            out.unicode_line(&redact_text(&heading, manager.home.to_str()))?;
+            out.unicode_line(&redact_text(&heading, manager.home.to_str())?)?;
             vec![format!(
                 "loaded: {}, running: {}",
                 answer("loaded"),
@@ -929,7 +929,7 @@ pub fn cmd_service(
     };
     let home = manager.home.to_str();
     for step in steps {
-        out.unicode_line(&redact_text(&show_paths_in(&step, home)?, home))?;
+        out.unicode_line(&redact_text(&show_paths_in(&step, home)?, home)?)?;
     }
     Ok(0)
 }
@@ -1078,7 +1078,7 @@ fn run(
     match dispatch(&args, ctx, out, io) {
         Ok(code) => Ok((code, None)),
         Err(e) if e.code == "KEYBOARDINTERRUPT" => Ok((130, None)),
-        Err(e) if e.code == "ATTRIBUTEERROR" => Err(e),
+        Err(e) if matches!(e.code, "ATTRIBUTEERROR" | "RUNTIMEERROR") => Err(e),
         Err(e) => {
             let (message, exit) = match e.code {
                 "CLIERROR" | "CONTROLUNREACHABLE" => (e.message, e.exit),
@@ -1088,7 +1088,7 @@ fn run(
                     None => (io.uncaught(exception_name(code), &e.message), EXIT_FAILED),
                 },
             };
-            Ok((exit, Some(redact_text(&message, None))))
+            Ok((exit, Some(redact_text(&message, None)?)))
         }
     }
 }

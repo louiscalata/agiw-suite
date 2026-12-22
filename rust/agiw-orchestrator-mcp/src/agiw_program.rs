@@ -170,7 +170,12 @@ fn execute(
     inputs: &mut LiveInputs,
 ) -> cli::Result<i32> {
     let detected = peer_link::detect_host_kind(None, None);
+    let state_needs_home = matches!(values.get("state_dir"), Some(crate::argparse::Value::None))
+        && !(cfg!(target_os = "linux")
+            && env::var_os("XDG_STATE_HOME")
+                .is_some_and(|p| std::path::Path::new(&p).is_absolute()));
     let home = env::home_dir()
+        .filter(|path| !state_needs_home || !path.as_os_str().as_encoded_bytes().starts_with(b"~"))
         .ok_or_else(|| CliError::raised("RUNTIMEERROR", "Could not determine home directory."))?;
     let command = values
         .get("command")
@@ -246,11 +251,26 @@ fn diagnostic(e: CliError, stderr: &mut impl Write) -> io::Result<i32> {
             return Ok(EXIT_FAILED);
         }
     };
-    writeln!(
-        stderr,
-        "agiw: {}",
-        fs_text(&redact_text(&message, None), None)
-    )?;
+    let redacted = match redact_text(&message, None) {
+        Ok(text) => text,
+        Err((code, detail)) => {
+            let prefix = match e.code {
+                "CLIERROR" => "agiw.cli.CliError: ",
+                "CONTROLUNREACHABLE" => "agiw.cli.ControlUnreachable: ",
+                "SERVICEERROR" => "agiw.service.ServiceError: ",
+                "LOOSESECRET" => "peer_link.",
+                _ => "",
+            };
+            writeln!(stderr, "{prefix}{}\n", fs_text(&message, None))?;
+            writeln!(
+                stderr,
+                "During handling of the above exception, another exception occurred:\n"
+            )?;
+            writeln!(stderr, "{}: {detail}", cli::exception_name(code))?;
+            return Ok(EXIT_FAILED);
+        }
+    };
+    writeln!(stderr, "agiw: {}", fs_text(&redacted, None))?;
     Ok(e.exit)
 }
 

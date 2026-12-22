@@ -146,29 +146,31 @@ fn mounted(_: Option<char>, text: &[u32]) -> usize {
 }
 
 // CPython 3.13, Lib/pathlib/_local.py: def expanduser(self)
-fn home_or_default(home: Option<&str>) -> PyStr {
+fn home_or_default(home: Option<&str>) -> PathResult<PyStr> {
     if let Some(home) = home {
-        return PyStr::from(home);
+        return Ok(PyStr::from(home));
     }
     let home = std::env::var_os("HOME").map(|path| fsdecode(&path));
-    let expanded = try_expanduser_text(&"~".into(), home.as_ref()).expect("expanduser");
+    let expanded = try_expanduser_text(&"~".into(), home.as_ref())
+        .map_err(|message| ("VALUEERROR", message.to_owned()))?;
     if expanded.starts_with("~") {
-        panic!("RuntimeError: Could not determine home directory.");
+        return Err(("RUNTIMEERROR", "Could not determine home directory.".into()));
     }
-    pure_text(&expanded)
+    Ok(pure_text(&expanded))
 }
 
 // agiw/redact.py: def redact(text, home=None)
-pub fn redact(text: &str, home: Option<&str>) -> String {
-    redact_text(&text.into(), home)
-        .into_string()
-        .expect("scalar input")
+pub fn redact(text: &str, home: Option<&str>) -> PathResult<String> {
+    Ok(crate::python_str::fs_text(
+        &redact_text(&text.into(), home)?,
+        None,
+    ))
 }
 
 // agiw/redact.py: def redact(text, home=None)
-pub fn redact_text(text: &PyStr, home: Option<&str>) -> PyStr {
+pub fn redact_text(text: &PyStr, home: Option<&str>) -> PathResult<PyStr> {
     let mut out = text.clone();
-    for variant in variants(&home_or_default(home)) {
+    for variant in variants(&home_or_default(home)?) {
         let pattern: Vec<_> = variant.codepoints().collect();
         let ignore = variant.contains("\\")
             || (char::from_u32(pattern[0]).is_some_and(|ch| ch.is_ascii_alphabetic())
@@ -257,12 +259,12 @@ pub fn redact_text(text: &PyStr, home: Option<&str>) -> PyStr {
         }
         0
     });
-    replace(&out, "[share path]", mounted)
+    Ok(replace(&out, "[share path]", mounted))
 }
 
 // agiw/redact.py: def show_path(path, home=None)
 pub fn show_path(path: &Path, home: Option<&str>) -> PathResult<PyStr> {
-    let home = crate::python_str::fsencode_with_message(&home_or_default(home))?;
+    let home = crate::python_str::fsencode_with_message(&home_or_default(home)?)?;
     show_path_in(path, Path::new(&home))
 }
 

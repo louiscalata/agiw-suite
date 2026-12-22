@@ -312,6 +312,6 @@ pub fn run<P: Copy + Display>(
             };
             redact_text(&(PyStr::from(label) + " " + &text), options.home)
         })
-        .collect();
+        .collect::<PathResult<_>>()?;
     Ok((code, output))
 }
