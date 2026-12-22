@@ -878,6 +878,23 @@ class RateLimitTests(Base):
         self.drive(unloader, 5, make)
         self.assertEqual(self.control.calls, [OTHER, OTHER])
 
+    def test_an_llm_with_another_instance_id_makes_the_resident_pair_uncertain(self):
+        unloader = self.make()
+
+        def make():
+            return snapshot(
+                self.clock,
+                self.live(
+                    row(OTHER, loadedInstanceIds=[OTHER, f"{OTHER}:2"]),
+                    row(OTHER, instance=f"{OTHER}:2", confirm=False),
+                ),
+            )
+
+        state = self.drive(unloader, 21 * MINUTE, make)
+        self.assertEqual(self.control.calls, [])
+        self.assertEqual(state["blocked"], "Nisi resident model pair is uncertain")
+        self.assertEqual(state["candidates"], [])
+
     def test_cooldown_covers_every_instance_of_the_model_key(self):
         # Embeddings may use a distinct instance id. The resident pair stays certain,
         # so unloading one instance has to cool down every other instance of that key.
