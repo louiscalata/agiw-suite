@@ -356,8 +356,11 @@ fn component_name_order_and_error_precedence() {
         r#"{"run_id":"r","model":"m","components":{"z":1},"normalized_scores":{"y":2},"component_raw_scores":{"z":0,"x":1},"benchmark":"a","aggregate_score":0.5}"#,
     );
     let combined = e::normalize_run(&mixed, None, None).unwrap();
+    for reply in oracle.request("normalize_run", std::slice::from_ref(&mixed)) {
+        assert_eq!(names(&combined), names(&array(&parse(&reply))[1]));
+    }
     oracle.check("normalize_run", vec![mixed], Ok(combined.clone()));
-    assert_eq!(names(&combined), ["a", "x", "y", "z"]);
+    assert_eq!(names(&combined), ["x", "y", "z", "a"]);
     oracle.finish(&[("normalize_run", 3)]);
 }
 

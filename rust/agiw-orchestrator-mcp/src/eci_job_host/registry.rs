@@ -1,4 +1,3 @@
-use super::{document, owned_file};
 use crate::eci_fast_check::values::{get, num, number, s};
 use crate::eci_fast_check_adapter::PROTECTED_PORTS;
 use crate::eci_jobs::{sample_set_id, JobError};
@@ -7,20 +6,38 @@ use crate::json::Value;
 use crate::mem_guard_common::py_str;
 use crate::python_str::repr;
 use std::collections::BTreeSet;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 // remote_machines.py: def load_config(path=None, environ=None)
 pub(super) fn load_config() -> Value {
-    let path = std::env::var_os("AGIW_REMOTE_MACHINES_CONFIG")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| agiw_posix_sys::passwd_home(None))
-                .map(|home| PathBuf::from(home).join(".config/agiw/remote-machines.json"))
-        });
-    path.and_then(|path| owned_file(&path).ok())
-        .and_then(|raw| document(&raw).ok())
-        .unwrap_or(Value::Null)
+    let configured = std::env::var_os("AGIW_REMOTE_MACHINES_CONFIG");
+    let explicit = configured.as_ref().is_some_and(|path| !path.is_empty());
+    let path = configured.map(PathBuf::from).or_else(|| {
+        std::env::var_os("HOME")
+            .or_else(|| agiw_posix_sys::passwd_home(None))
+            .map(|home| PathBuf::from(home).join(".config/agiw/remote-machines.json"))
+    });
+    let Some(path) = path else { return Value::Null };
+    let (config, warning) = crate::remote_machines::read_config(
+        &crate::bundle_nisi::pure_path(&path),
+        explicit,
+        |path| {
+            std::fs::File::options()
+                .read(true)
+                .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
+                .open(path)
+        },
+        |raw| crate::eci_fast_check_adapter::within_depth(raw, 6),
+    );
+    if let Some(reason) = warning {
+        let _ = writeln!(
+            std::io::stderr(),
+            "Remote machine registry disabled: {reason}"
+        );
+    }
+    config
 }
 
 type Result<T> = std::result::Result<T, JobError>;

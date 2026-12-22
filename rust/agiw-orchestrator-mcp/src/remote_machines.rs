@@ -458,14 +458,16 @@ pub fn load_config_with(
         &crate::bundle_nisi::pure_path(&selected),
         explicit,
         open,
+        |_| true,
     ))
 }
 
 // remote_machines.py: def load_config(path=None, environ=None)
-fn read_config(
+pub(crate) fn read_config(
     selected: &Path,
     explicit: bool,
     open: impl FnOnce(&Path) -> std::io::Result<File>,
+    accept: impl FnOnce(&[u8]) -> bool,
 ) -> (Value, Option<String>) {
     let fail = |reason: &str| disabled(selected, reason);
     let file = match open(selected) {
@@ -504,6 +506,9 @@ fn read_config(
     }
     if raw.len() > MAX_CONFIG_BYTES {
         return fail("size_limit");
+    }
+    if !accept(&raw) {
+        return fail("json_invalid");
     }
     let Ok(raw) = std::str::from_utf8(&raw) else {
         return fail("json_invalid");

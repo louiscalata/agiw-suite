@@ -84,3 +84,14 @@ def recovery(case):
     opened = host.open_host(config)
     opened.close()
     return [raw.decode(), opened.engine is None, path.read_bytes() == raw]
+
+
+def warnings(path):
+    import contextlib, io
+    os.environ["AGIW_REMOTE_MACHINES_CONFIG"] = path + ".missing"
+    opened = host.open_host(path)
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        for _ in range(2):
+            opened.routes(routes.PREVIEW_PATH, "submission_id=abcdefgh&target=registry:m:l&model_id=demo&sample_set=screen")
+        opened.close()
+        return err.getvalue()

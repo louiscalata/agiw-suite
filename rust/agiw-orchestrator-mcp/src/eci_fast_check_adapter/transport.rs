@@ -234,12 +234,13 @@ fn response(stream: impl Read, optional: bool, array: bool, head: bool) -> Adapt
         return Err(AdapterError::response("HTTP response too large"));
     }
     let invalid = || AdapterError::response("invalid JSON response");
-    if !within_depth(&body, 990) {
+    const REQUEST_FRAMES: usize = 8;
+    if !within_depth(&body, 1000 - REQUEST_FRAMES) {
         return Err(invalid());
     }
     let text = std::str::from_utf8(&body).map_err(|_| invalid())?;
     let value = json::decode(text, json::LOADS_UNIQUE).map_err(|_| invalid())?;
-    fast::json_value(&value).map_err(|_| invalid())?;
+    fast::json_value_at(&value, REQUEST_FRAMES).map_err(|_| invalid())?;
     if !matches!((array, &value), (true, Array(_)) | (false, Object(_))) {
         return Err(invalid());
     }

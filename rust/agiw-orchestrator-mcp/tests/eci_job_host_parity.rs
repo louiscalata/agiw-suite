@@ -710,3 +710,37 @@ fn recovery_copy_depth() {
         );
     }
 }
+
+#[test]
+// remote_machines.py: def load_config(path=None, environ=None)
+fn missing_registry_warning() {
+    if let Some(path) = std::env::var_os("ECI_REGISTRY_TEST_CONFIG") {
+        let host = host::open_host(Path::new(&path), None).unwrap();
+        for _ in 0..2 {
+            assert_eq!(host.routes(&s(PREVIEW_PATH), &s(QUERY)).unwrap().0, 200);
+        }
+        host.close();
+        return;
+    }
+    let temp = Temp::new();
+    let path = temp.0.join("config");
+    write(
+        &path,
+        json::dumps(&fixture(&temp.0), json::DUMPS_COMPACT),
+        0o600,
+    );
+    let expected = oracle(&format!("{SCRIPT}\ncheck = warnings"), &[path_value(&path)]);
+    let actual = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "missing_registry_warning", "--nocapture"])
+        .env_clear()
+        .env("HOME", &temp.0)
+        .env("ECI_REGISTRY_TEST_CONFIG", &path)
+        .env(
+            "AGIW_REMOTE_MACHINES_CONFIG",
+            path.with_extension("missing"),
+        )
+        .output()
+        .unwrap();
+    assert!(actual.status.success(), "{actual:?}");
+    assert_eq!(actual.stderr, text(&expected[0]).as_bytes());
+}
