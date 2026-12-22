@@ -35,6 +35,7 @@ class TinyTests(unittest.TestCase):
         want_tokens=64,
         want_format=None,
         reject_schema=None,
+        reject_type="json_schema",
         request_mode="chat",
     ):
         want_format = want_format or {"type": "json_object"}
@@ -64,7 +65,7 @@ class TinyTests(unittest.TestCase):
                 req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 seen.append(req["response_format"])
                 assert req["max_tokens"] == want_tokens
-                if reject_schema and req["response_format"]["type"] == "json_schema":
+                if reject_schema and req["response_format"]["type"] == reject_type:
                     b = json.dumps({"error": {"code": reject_schema, "message": "failed to parse grammar"}}).encode()
                     self.send_response(reject_schema)
                     self.send_header("Content-Length", str(len(b)))
@@ -173,11 +174,13 @@ class TinyTests(unittest.TestCase):
         self.assertIn("6 multiplied by 7", r["authorEvidence"][0]["outputSample"])
 
     def test_no_fallback_without_opt_in(self):
-        # Default lanes keep json_object; a server error is a failure, never retried.
-        r = self.run_case('{"answer":42}', reject_schema=400)
-        self.assertEqual(r["report"]["outcome"], "COMPLETED")
+        # Default lanes post json_object. That server error is a failure and is never retried.
+        r = self.run_case('{"answer":42}', reject_schema=400, reject_type="json_object")
+        self.assertIn(r["report"]["outcome"], ("FAILED", "BLOCKED"))
         self.assertEqual(self.seen, [{"type": "json_object"}])
-        self.assertEqual(r["authorEvidence"][0]["attempts"], 1)
+        evidence = r["authorEvidence"][0]
+        self.assertEqual(evidence["attempts"], 1)
+        self.assertNotIn("responseFormatFallback", evidence)
 
 
 if __name__ == "__main__":

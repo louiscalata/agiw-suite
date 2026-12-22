@@ -13,8 +13,9 @@ const fixNisiSource = repair.slice(repair.indexOf('    def _fix_nisi(self)'), re
 test('Model Tuning Tool repair: every step the controller can record has a plain label, a sentence and a known tone', () => {
   assert.ok(fixNisiSource.length > 2000, 'the controller section was found');
   const pairs = [...fixNisiSource.matchAll(/_step\("([a-z-]+)", "([a-z-]+)"/g)].map(m => [m[1], m[2]]);
-  // Recorded through variables: the server-idle verdicts, the journal outcome, and the status reads' own step names.
-  pairs.push(['server-idle', 'busy'], ['server-idle', 'unknown'], ['journal', 'failed'], ['nisi-status', 'unavailable'], ['verify', 'unavailable']);
+  // Recorded through variables: the server-idle verdicts, the journal outcome, the status reads' own step names,
+  // and the route-status refusal chosen from the status code rather than a string literal at the call.
+  pairs.push(['server-idle', 'busy'], ['server-idle', 'unknown'], ['journal', 'failed'], ['nisi-status', 'unavailable'], ['verify', 'unavailable'], ['route-status', 'multiple-unresolved'], ['route-status', 'owner-action']);
   assert.ok(pairs.length >= 40, `found ${pairs.length}`);
   for (const [name, result] of pairs) {
     const view = fixNisiStepView({ name, result });

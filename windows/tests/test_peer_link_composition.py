@@ -156,7 +156,11 @@ _CHILD_SOURCE = textwrap.dedent(r"""
             rows, source = read(observed)
             self.assertEqual(source["id"], "peer-link")
             self.assertEqual(source["state"], "live")
-            self.assertIn("authenticated", source["detail"])
+            self.assertIn(
+                "Pairing service reports 1 paired, 1 connected (local pairing service file; not independently verified)",
+                source["detail"],
+            )
+            self.assertNotIn("authenticated", source["detail"])
             self.assertEqual(len(rows), 1)
             self.assertEqual((rows[0]["node"], rows[0]["name"], rows[0]["host"],
                               rows[0]["paired"], rows[0]["state"]),

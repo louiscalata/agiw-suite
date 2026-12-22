@@ -4,7 +4,7 @@ The raw model and socket fixtures pass through production parsers. Every case
 then calls SnapshotStore.publish and mac_presence, crosses JSON, and executes
 the production web view models AND app.js DOM renderers in Node. No live I/O.
 The 5,938 original cases and 339 pass-9 cases are retained. Pass 10 adds
-309 two-sided/temporal cases, including all 105 original old-event inputs. Run with --check (or unittest / the JS suite).
+the 105 event-history cases and the 339 two-sided cases (6,721). Run with --check (or unittest / the JS suite).
 """
 
 import test_support.posix_only  # noqa: F401  (skips this module on Windows)

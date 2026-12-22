@@ -347,28 +347,6 @@ def generated_commands(count=COMMAND_CASES):
         yield command, max(chosen, key=lambda item: item[2])[1]
 
 
-def differential_results(before_source, after_source):
-    counts = {"cases": 0, "before_mismatches": 0, "after_mismatches": 0, "repaired": 0, "regressions": 0}
-    with source_module(before_source) as before:
-        old_matches = [
-            (command, expected, before.hook_match(regression.bash(command)))
-            for command, expected in generated_commands()
-        ]
-    with source_module(after_source) as after:
-        for command, expected, old_match in old_matches:
-            new_match = after.hook_match(regression.bash(command))
-            old_category = old_match[1] if old_match else None
-            new_category = new_match[1] if new_match else None
-            old_ok = old_category == expected
-            new_ok = new_category == expected
-            counts["cases"] += 1
-            counts["before_mismatches"] += not old_ok
-            counts["after_mismatches"] += not new_ok
-            counts["repaired"] += not old_ok and new_ok
-            counts["regressions"] += old_ok and not new_ok
-    return counts
-
-
 class MemGuardSecurityControls(unittest.TestCase):
     def test_source_variant_uses_its_own_admission_threshold(self):
         source = Path(mem_guard.__file__).read_text()
