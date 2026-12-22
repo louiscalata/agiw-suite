@@ -79,6 +79,10 @@ pub trait Services: PeerFeed {
     fn options(&self, store: &Arc<SnapshotStore>, l2_open: bool) -> handler::Options;
     // server.py: def open_check_jobs(path)
     fn open_host(&self, path: &Path) -> JobHost;
+    // server.py: def open_check_jobs(path)
+    fn open_monitor_host(&self, path: &Path) -> JobHost {
+        self.open_host(path)
+    }
     // server.py: def memory_guard(**options)
     fn guard(&self, level: LevelFile) -> Result<(), &'static str>;
     // server.py: def shutdown(*_)
@@ -298,7 +302,9 @@ pub(crate) fn launch(
     let store = Arc::new(SnapshotStore::new());
     let l2_open = ns["l2_open"].as_bool();
     let capability = cli::try_read_native_capability(parent, &mut *program.stdin)?;
-    let jobs = handler::open_check_jobs(jobs_config.as_deref(), |path| services.open_host(path));
+    let jobs = handler::open_check_jobs(jobs_config.as_deref(), |path| {
+        services.open_monitor_host(path)
+    });
     let options = launch_options(
         services.options(&store, l2_open),
         home,

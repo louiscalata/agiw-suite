@@ -172,20 +172,14 @@ impl Services for LiveServices {
 
     // server.py: def open_check_jobs(path)
     fn open_host(&self, path: &Path) -> JobHost {
-        let host =
-            Arc::new(eci_job_host::open_host(path, None).unwrap_or_else(|_| {
-                Host::Unavailable(Unavailable::new(eci_job_host::ENGINE_FAILED))
-            }));
-        let routes = host.clone();
-        JobHost {
-            available: host.engine().is_some(),
-            routes: Arc::new(move |path, query| {
-                routes
-                    .routes(&Value::string(path), &Value::string(query))
-                    .ok()
-            }),
-            close: Box::new(move || host.close()),
-        }
+        const HANDLER_COPY_DEPTH: usize = 496;
+        Self::open_host_at(path, HANDLER_COPY_DEPTH)
+    }
+
+    // server.py: def open_check_jobs(path)
+    fn open_monitor_host(&self, path: &Path) -> JobHost {
+        const THREAD_COPY_DEPTH: usize = 492;
+        Self::open_host_at(path, THREAD_COPY_DEPTH)
     }
 
     // server.py: def memory_guard(**options)
@@ -246,6 +240,26 @@ impl Services for LiveServices {
 }
 
 impl LiveServices {
+    // server.py: def open_check_jobs(path)
+    fn open_host_at(path: &Path, copy_depth: usize) -> JobHost {
+        let mut host = eci_job_host::open_host(path, None)
+            .unwrap_or_else(|_| Host::Unavailable(Unavailable::new(eci_job_host::ENGINE_FAILED)));
+        if let Host::Available(routes) = &mut host {
+            routes.copy_depth = copy_depth;
+        }
+        let host = Arc::new(host);
+        let routes = host.clone();
+        JobHost {
+            available: host.engine().is_some(),
+            routes: Arc::new(move |path, query| {
+                routes
+                    .routes(&Value::string(path), &Value::string(query))
+                    .ok()
+            }),
+            close: Box::new(move || host.close()),
+        }
+    }
+
     // server.py: def main()
     pub fn runtime(&self, context: SampleContext) -> impl Runtime + Send + 'static {
         let server = context.server.upgrade();

@@ -335,10 +335,20 @@ fn copyable(value: &Value, remaining: usize) -> bool {
     true
 }
 
+pub(crate) const STATUS_COPY_DEPTH: usize = 498;
+
 // eci_jobs.py: def _view(job, progress=None)
 pub fn view(job: &Value, progress: Option<&Value>) -> JobResult<Value> {
-    const STATUS_COPY_DEPTH: usize = 498;
-    if !copyable(job, STATUS_COPY_DEPTH) {
+    view_at(job, progress, 499)
+}
+
+// eci_jobs.py: def _view(job, progress=None)
+pub(super) fn view_at(
+    job: &Value,
+    progress: Option<&Value>,
+    copy_depth: usize,
+) -> JobResult<Value> {
+    if !copyable(job, copy_depth) {
         return Err(Refused::new(
             "recursion",
             "maximum recursion depth exceeded",
@@ -367,6 +377,7 @@ pub(super) fn listing(
     snapshot: &Replay,
     progress: Option<&Value>,
     owner: Option<bool>,
+    copy_depth: usize,
 ) -> JobResult<Value> {
     let mut result = Value::object(vec![
         (
@@ -386,7 +397,7 @@ pub(super) fn listing(
     let jobs: Vec<_> = pairs(&snapshot.jobs)
         .iter()
         .filter(|_| snapshot.problem.is_none())
-        .map(|(_, j)| view(j, progress))
+        .map(|(_, j)| view_at(j, progress, copy_depth))
         .collect::<JobResult<_>>()?;
     let active = jobs
         .iter()
@@ -403,5 +414,5 @@ pub fn read_status(state_dir: &Path) -> JobResult<Value> {
         Ok(raw) => replay(&raw),
         Err(problem) => Replay::failed(problem),
     };
-    listing(&snapshot, None, None)
+    listing(&snapshot, None, None, STATUS_COPY_DEPTH)
 }

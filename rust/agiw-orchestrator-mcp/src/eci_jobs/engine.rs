@@ -182,7 +182,7 @@ impl State {
         self.write(&line)?;
         self.snapshot.seq += 1;
         self.snapshot.prev = at(&entry, "sha256").clone();
-        let result = view(&job, self.progress.as_ref());
+        let result = view_at(&job, self.progress.as_ref(), STATUS_COPY_DEPTH);
         self.snapshot.jobs.set(id, job);
         result
     }
@@ -349,11 +349,17 @@ impl Engine {
 
     // eci_jobs.py: def status(self)
     pub fn status(&self) -> JobResult<Value> {
+        self.status_at(STATUS_COPY_DEPTH)
+    }
+
+    // eci_jobs.py: def status(self)
+    pub(crate) fn status_at(&self, copy_depth: usize) -> JobResult<Value> {
         let state = self.lock();
         let mut status = listing(
             &state.snapshot,
             state.progress.as_ref(),
             Some(state.owner.is_some()),
+            copy_depth,
         )?;
         if state.snapshot.problem.is_none()
             && self.callback(state, || self.options.policy.gate_open()).1
@@ -365,9 +371,14 @@ impl Engine {
 
     // eci_jobs.py: def job(self, job_id)
     pub fn job(&self, id: &str) -> JobResult<Value> {
+        self.job_at(id, STATUS_COPY_DEPTH)
+    }
+
+    // eci_jobs.py: def job(self, job_id)
+    pub(crate) fn job_at(&self, id: &str, copy_depth: usize) -> JobResult<Value> {
         let state = self.lock();
         state.usable()?;
-        view(state.known(id)?, state.progress.as_ref())
+        view_at(state.known(id)?, state.progress.as_ref(), copy_depth)
     }
 
     // eci_jobs.py: def preview(self, request)
@@ -633,7 +644,7 @@ impl Engine {
         let id = job_id_for(&normalized);
         Self::reviewed(review, &id, 1, &normalized)?;
         if let Some(job) = state.snapshot.jobs.get(&id) {
-            return view(job, state.progress.as_ref());
+            return view_at(job, state.progress.as_ref(), STATUS_COPY_DEPTH);
         }
         let mut state = self.admit(state, &normalized)?;
         if pairs(&state.snapshot.jobs).len() >= MAX_JOBS {
@@ -671,7 +682,7 @@ impl Engine {
         }
         if attempt > 1 {
             Self::reviewed(review, id, attempt, request)?;
-            return view(job, state.progress.as_ref());
+            return view_at(job, state.progress.as_ref(), STATUS_COPY_DEPTH);
         }
         Err(NOT_RESUMABLE)
     }
@@ -694,7 +705,7 @@ impl Engine {
                 "running",
                 Value::object(vec![("cancel_requested", Bool(true))]),
             ),
-            "running" | "cancelled" => view(job, state.progress.as_ref()),
+            "running" | "cancelled" => view_at(job, state.progress.as_ref(), STATUS_COPY_DEPTH),
             _ => Err(Refused::new(
                 "not_cancellable",
                 "Only a queued or running job can be cancelled.",

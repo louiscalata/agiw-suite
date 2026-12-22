@@ -54,8 +54,13 @@ def deep_journal(case):
         detail=dict(cancel_requested=False)))
     result = dict(record_id=None, post_decision=None, benchmarks=["marker"])
     body = dict(header, seq=3, prev=running["sha256"], state="finished", detail=dict(result=result))
-    left, right = ("[", "]") if kind == "array" else ('{"x":', "}")
-    nested = left * (depth - 4) + leaf + right * (depth - 4)
+    if kind == "alternating":
+        left, right = ('[{"x":', '}]')
+        pairs, extra = divmod(depth - 4, 2)
+        nested = left * pairs + "[" * extra + leaf + "]" * extra + right * pairs
+    else:
+        left, right = ("[", "]") if kind == "array" else ('{"x":', "}")
+        nested = left * (depth - 4) + leaf + right * (depth - 4)
     canonical = j.fast.canonical(body).replace('"marker"', nested)
     body["sha256"] = j.hashlib.sha256(canonical.encode()).hexdigest()
     line = (j.fast.canonical(body).replace('"marker"', " " + nested) + "\n").encode()

@@ -436,10 +436,15 @@ fn deep_finished_journal_on_two_mib_stack() -> std::io::Result<()> {
 fn deep_finished_status_on_two_mib_stack() -> std::io::Result<()> {
     use agiw_orchestrator_mcp::eci_job_routes::{ReadOnlyRoutes, STATUS_PATH};
     let cases = [
+        ("array", 497),
         ("array", 498),
         ("array", 499),
+        ("object", 497),
         ("object", 498),
         ("object", 499),
+        ("alternating", 497),
+        ("alternating", 498),
+        ("alternating", 499),
         ("object", 9996),
         ("array", 9998),
     ]
@@ -465,11 +470,85 @@ fn deep_finished_status_on_two_mib_stack() -> std::io::Result<()> {
             let engine = Engine::new(&dir.0, options).unwrap();
             let job = engine.job(text(id)).map(|job| at(&job, "state").clone());
             assert_eq!(job.unwrap_or_else(refused), *expected);
+            assert_eq!(
+                engine.status().map(state).unwrap_or_else(refused),
+                *expected
+            );
+            gate.store(false, Ordering::SeqCst);
             let routes = ReadOnlyRoutes::new(engine).unwrap();
+            let endpoint = s(format!("{STATUS_PATH}/jobs/{}", text(id)));
+            let job = routes
+                .call(&endpoint, &s(""))
+                .map(|(_, v)| at(&v, "state").clone());
+            assert_eq!(job.unwrap_or_else(failed), *expected);
             let status = routes.call(&s(STATUS_PATH), &s("")).map(|(_, v)| state(v));
             assert_eq!(status.unwrap_or_else(failed), *expected);
             assert_eq!(gate.load(Ordering::SeqCst), expected == &s("finished"));
             assert_eq!(fs::read(&path).unwrap(), text(raw).as_bytes());
+        }
+    })
+}
+
+#[test]
+// server.py: def check_jobs(self, path)
+fn deep_finished_http_status_and_job() -> std::io::Result<()> {
+    use agiw_orchestrator_mcp::agiw_monitor::live_services;
+    use agiw_orchestrator_mcp::server::{
+        handler::{Handler, Options},
+        Services, SnapshotStore,
+    };
+
+    let cases: Vec<_> = ["array", "object", "alternating"]
+        .into_iter()
+        .flat_map(|kind| {
+            [498, 495, 496, 497, 491, 492, 493]
+                .map(|depth| Array(vec![s(kind), num(depth), s("1"), s("")]))
+        })
+        .collect();
+    let script = format!("{SCRIPT}\n{}", include_str!("eci_jobs/depth.pyfragment"));
+    let answers = oracle(&script, &cases);
+    on_two_mib_stack(|| {
+        let dir = Temp::new();
+        let live = live_services(&dir.0, &dir.0).unwrap();
+        let config = dir.0.join("config.json");
+        let path = dir.0.join("jobs.jsonl");
+        let root = dir.0.display();
+        fs::write(&config, format!(r#"{{"state_dir":"{root}","dataset_dir":"{root}/dataset","allowed_targets":[],"max_wall_budget_s":"120","default_wall_budget_s":"60","sample_sets":{{"screen":["{root}/sample"]}}}}"#)).unwrap();
+        for (case, answer) in cases.iter().zip(&answers) {
+            let [raw, id, direct, threaded] = array(answer) else {
+                unreachable!()
+            };
+            fs::write(&path, text(raw)).unwrap();
+            for (worker, expected) in [(false, direct), (true, threaded)] {
+                let host = if worker {
+                    live.open_monitor_host(&config)
+                } else {
+                    live.open_host(&config)
+                };
+                assert!(host.available);
+                let mut options = Options::new(&dir.0);
+                options.check_jobs = Some(host.routes);
+                let handler = Handler::new(0, SnapshotStore::new().into(), options);
+                let job = format!("/api/eci-jobs/jobs/{}", text(id));
+                for (target, reply) in ["/api/eci-jobs", &job].into_iter().zip(array(expected)) {
+                    let response = handler
+                        .dispatch(
+                            "GET",
+                            target,
+                            &[("Host".into(), "127.0.0.1:0".into())],
+                            |_| None,
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        num(response.status.into()),
+                        array(reply)[0],
+                        "{case:?} {target} worker={worker}"
+                    );
+                    assert_eq!(response.payload, text(&array(reply)[1]).as_bytes());
+                }
+                (host.close)();
+                assert_eq!(fs::read(&path).unwrap(), text(raw).as_bytes());
+            }
         }
     })
 }
