@@ -51,6 +51,7 @@ pub fn binary(name: &str) -> Binary {
         "agiw-monitor" => env!("CARGO_BIN_EXE_agiw-monitor"),
         "bundle-nisi" => env!("CARGO_BIN_EXE_bundle-nisi"),
         "eci-tuning" => env!("CARGO_BIN_EXE_eci-tuning"),
+        "free-pool-call" => env!("CARGO_BIN_EXE_free-pool-call"),
         "mem-guard" => env!("CARGO_BIN_EXE_mem-guard"),
         "worker-receipt-check" => env!("CARGO_BIN_EXE_worker-receipt-check"),
         _ => panic!("unknown test binary"),

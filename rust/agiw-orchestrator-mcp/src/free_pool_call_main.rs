@@ -4,17 +4,13 @@ use std::process::ExitCode;
 
 // free_pool_call.py: def main(argv=None)
 fn main() -> ExitCode {
-    let Ok(argv) = tool_programs::argv() else {
-        return ExitCode::from(2);
-    };
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
     let columns = std::env::var("COLUMNS").ok();
     let here = match tool_programs::checkout_root() {
         Ok(root) => root.join("agiw"),
         Err(exit) => return exit,
     };
-    let Some(home) = std::env::home_dir() else {
-        return tool_programs::failure("RuntimeError: Could not determine home directory.");
-    };
+    let home = std::env::home_dir();
     let path = |name, file: &str| {
         std::env::var_os(name)
             .filter(|value| !value.is_empty())
@@ -24,7 +20,7 @@ fn main() -> ExitCode {
         prog: "free_pool_call.py",
         columns: columns.as_deref(),
         here: &here.to_string_lossy(),
-        home: &home.to_string_lossy(),
+        home: home.as_deref(),
         routing: &path("AGIW_FREE_POOL_ROUTING", "free_pool_routing.json"),
         machine: &path("AGIW_FREE_POOL_MACHINE", "free_pool_machine.json"),
     };
@@ -33,7 +29,12 @@ fn main() -> ExitCode {
         Ok(exit) => tool_programs::finish(exit.code, &exit.stdout, &exit.stderr),
         Err(error) => {
             let message = error.message.as_str().unwrap_or(error.code);
-            let stderr = format!("Traceback (most recent call last):\nOverflowError: {message}\n");
+            let class = if error.class == "TYPEERROR" {
+                "TypeError"
+            } else {
+                "OverflowError"
+            };
+            let stderr = format!("Traceback (most recent call last):\n{class}: {message}\n");
             tool_programs::finish(error.exit_code, "", &stderr)
         }
     }
