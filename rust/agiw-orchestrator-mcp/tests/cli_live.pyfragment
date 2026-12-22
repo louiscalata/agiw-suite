@@ -64,6 +64,7 @@ def open_models(url, timeout):
 
 class Link:
     def __init__(self, *args, **kwargs):
+        trace.append(str(args[0]))
         self.name, self.node = "fixture", "node"
         self.status_port, self.beacon_port = 0, 0
         self.stopped = False

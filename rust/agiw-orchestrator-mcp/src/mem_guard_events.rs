@@ -1,5 +1,6 @@
 use crate::json::Value;
-use crate::mem_guard_common::{clean_text, encode};
+use crate::mem_guard_common::{clean_text, encode, Error};
+use std::path::Path;
 
 pub const JOURNAL_MAX: usize = 1 << 20;
 const APPLESCRIPT: [&str; 3] = [
@@ -13,7 +14,7 @@ pub fn journal_line(event: &Value, now: f64) -> Result<String, &'static str> {
     let Value::Object(fields) = event else {
         return Err("TYPEERROR");
     };
-    let at = format!("{now:.3}").parse().expect("rounded clock");
+    let at = format!("{now:.3}").parse().map_err(|_| "VALUEERROR")?;
     let mut record = Value::object(vec![("at", Value::Float(at))]);
     for (key, value) in fields {
         record.set(key, value.clone());
@@ -49,34 +50,56 @@ pub fn osascript_args(title: &Value, body: &Value) -> Vec<String> {
 
 // mem_guard_events.py: class Journal, def __init__(self, path, clock=None, max_bytes=JOURNAL_MAX), def write(self, event)
 pub fn journal_write(
-    path: &std::path::Path,
+    path: &Path,
     event: &Value,
     now: f64,
     max_bytes: usize,
-) -> Result<bool, crate::mem_guard_common::Error> {
+) -> Result<bool, Error> {
+    journal_at(path, event, || now, max_bytes)
+}
+
+// mem_guard_events.py: def write(self, event)
+pub(crate) fn journal_at(
+    path: &Path,
+    event: &Value,
+    clock: impl FnOnce() -> f64,
+    max_bytes: usize,
+) -> Result<bool, Error> {
+    journal_write_with(path, event, clock, max_bytes, |a, b| std::fs::rename(a, b))
+}
+
+// mem_guard_events.py: def write(self, event)
+pub(crate) fn journal_write_with(
+    path: &Path,
+    event: &Value,
+    clock: impl FnOnce() -> f64,
+    max_bytes: usize,
+    replace: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<bool, Error> {
     use std::os::unix::fs::OpenOptionsExt;
     let Some(parent) = path.parent() else {
         return Ok(false);
     };
     match crate::mem_guard_common::ensure_private_dir(parent, agiw_posix_sys::getuid()) {
-        Err(error @ crate::mem_guard_common::Error::RegistryError(_)) => return Err(error),
+        Err(error @ Error::RegistryError(_)) => return Err(error),
         Err(_) => return Ok(false),
         Ok(()) => {}
     }
-    let Ok(line) = journal_line(event, now) else {
+    let Ok(line) = journal_line(event, clock()) else {
         return Ok(false);
     };
-    match std::fs::symlink_metadata(path) {
-        Ok(info) if should_rotate(Some(info.len() as usize), max_bytes) => {
+    let rotation = std::fs::symlink_metadata(path).and_then(|info| {
+        if should_rotate(Some(info.len() as usize), max_bytes) {
             let mut rotated = path.as_os_str().to_owned();
             rotated.push(".1");
-            if std::fs::rename(path, rotated).is_err() {
-                return Ok(false);
-            }
+            replace(path, rotated.as_ref())?;
         }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Ok(false),
+        Ok(())
+    });
+    if let Err(error) = rotation {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Ok(false);
+        }
     }
     let Ok(mut file) = std::fs::File::options()
         .append(true)

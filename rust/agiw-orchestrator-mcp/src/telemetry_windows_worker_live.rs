@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::json::Value;
 use crate::online_code_repair::{count_stuck_readers, WINDOWS_WORKER_IO_LOCK};
 use crate::remote_machines::wall_time;
-use crate::telemetry_live::{bounded_command, system_run, CommandSpec};
+use crate::telemetry_live::{bounded_command, system_run, system_run_os, CommandSpec};
 use crate::telemetry_windows_probe::{windows_worker_probe_locked, ProbeObserved, ProbeSignal};
 use crate::telemetry_windows_worker::{
     apply_probe_result, windows_worker_poll, windows_worker_projection,
@@ -124,7 +124,7 @@ impl WindowsWorker {
                     let uid = agiw_posix_sys::getuid();
                     let count = stuck_readers(&home, uid, Some(Arc::clone(&cancel)));
                     windows_worker_probe_locked(
-                        &mut system_run,
+                        &mut system_run_os,
                         &command,
                         uid,
                         reader_blocked(count),

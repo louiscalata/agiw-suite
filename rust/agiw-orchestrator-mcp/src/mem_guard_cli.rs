@@ -45,10 +45,10 @@ impl<O: Write, E: Write> Context<O, E> {
 
     // mem_guard.py: def journal(self)
     pub fn journal(&self, event: &Value) -> Result<bool, Error> {
-        crate::mem_guard_events::journal_write(
+        crate::mem_guard_events::journal_at(
             &self.state_root.join("events.jsonl"),
             event,
-            (self.clock)(),
+            self.clock,
             crate::mem_guard_events::JOURNAL_MAX,
         )
     }

@@ -192,14 +192,20 @@ pub fn mac_gpu_with(
 // gpu_probe.py: def mac_gpu(runner=subprocess.run, environ: Mapping[str, str] | None = None) -> tuple[dict[str, Any] | None, dict[str, Any]]
 pub fn mac_gpu() -> (Option<Value>, Value) {
     mac_gpu_with(
-        |argv, timeout| {
-            let env: Vec<_> = std::env::vars_os()
-                .filter_map(|(key, value)| {
-                    Some((key.into_string().ok()?, value.into_string().ok()?))
-                })
-                .collect();
-            process::run(argv, None, &env, timeout)
-        },
+        |argv, timeout| run_ioreg(argv, timeout, std::env::vars_os()),
         None,
     )
+}
+
+// gpu_probe.py: def mac_gpu(runner=subprocess.run, environ=None)
+pub(crate) fn run_ioreg(
+    argv: &[String],
+    timeout: Duration,
+    env: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Outcome {
+    let argv = argv
+        .iter()
+        .map(std::ffi::OsString::from)
+        .collect::<Vec<_>>();
+    process::run_os(&argv, None, &env.collect::<Vec<_>>(), timeout)
 }

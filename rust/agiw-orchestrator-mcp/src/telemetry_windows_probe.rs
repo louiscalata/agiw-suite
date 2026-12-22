@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -56,7 +57,7 @@ pub fn windows_worker_probe_locked<R>(
     wall: &mut dyn FnMut() -> f64,
 ) -> Result<Option<ProbeObserved>, ProbeSignal>
 where
-    R: FnMut(&CommandSpec) -> CommandOutcome,
+    R: FnMut(&CommandSpec<OsString>) -> CommandOutcome,
 {
     if reader_blocked {
         return Err(ProbeSignal::Paused(last_stuck));
@@ -74,15 +75,22 @@ where
     {
         return Ok(None);
     }
-    let Some(command_text) = command.to_str() else {
-        return Ok(None);
-    };
+    probe_command(runner, command, cancel, wall)
+}
+
+// telemetry.py: def _windows_worker_probe_locked()
+pub(crate) fn probe_command(
+    runner: &mut impl FnMut(&CommandSpec<OsString>) -> CommandOutcome,
+    command: &Path,
+    cancel: Option<Arc<AtomicBool>>,
+    wall: &mut dyn FnMut() -> f64,
+) -> Result<Option<ProbeObserved>, ProbeSignal> {
     let spec = CommandSpec {
         arguments: vec![
-            command_text.to_owned(),
-            "status".to_owned(),
-            "--json".to_owned(),
-            "--no-list".to_owned(),
+            command.as_os_str().to_owned(),
+            "status".into(),
+            "--json".into(),
+            "--no-list".into(),
         ],
         limit: 4096,
         timeout: WINDOWS_WORKER_COMMAND_TIMEOUT,

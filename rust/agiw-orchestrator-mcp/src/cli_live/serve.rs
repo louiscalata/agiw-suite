@@ -65,6 +65,20 @@ pub fn serve_with(
     stderr: &mut impl Write,
     failed: &Cell<bool>,
 ) -> Result<i32> {
+    let path_defaults;
+    let (argv, defaults) = match argv {
+        [flag, path, rest @ ..] if flag == "--state-dir" && path.as_str().is_none() => {
+            let state_dir = fsencode_with_message(path)
+                .map_err(|(code, message)| CliError::raised(code, message))?;
+            path_defaults = Defaults {
+                state_dir: state_dir.into(),
+                host: defaults.host.clone(),
+                hostname: defaults.hostname.clone(),
+            };
+            (rest, &path_defaults)
+        }
+        _ => (argv, defaults),
+    };
     let args = argv
         .iter()
         .map(|arg| {

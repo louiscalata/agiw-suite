@@ -363,17 +363,21 @@ fn http_status_fallback_and_size() {
     }
 }
 
-struct Stub(Rc<Cell<bool>>);
+struct Stub(Rc<Cell<bool>>, Vec<V>);
 
 impl Runtime for Stub {
     // peer_link.py: def _cmd_run(args, parser)
     fn run(
         &mut self,
-        _: &RunArgs,
+        args: &RunArgs,
         started: &mut dyn FnMut(&str, &str, u16, u16, usize),
     ) -> Result<(), Error> {
         started("fixture", "node", 0, 0, 0);
         assert!(self.0.get());
+        self.1
+            .push(V::string(agiw_orchestrator_mcp::python_str::fsdecode(
+                args.state_dir.as_os_str(),
+            )));
         Ok(())
     }
 
@@ -413,19 +417,41 @@ impl Write for Output {
 #[test]
 // agiw/cli.py: def cmd_serve(args, out)
 fn serve_order_output_and_exit() {
+    check_serve(
+        &["run", "--help", "run --host windows", "run --host invalid"]
+            .map(|args| args.split_whitespace().map(PyStr::from).collect()),
+    );
+}
+
+#[test]
+// agiw/cli.py: def cmd_serve(args, out)
+fn serve_byte_state_dir() {
+    use std::os::unix::ffi::OsStrExt;
+    check_serve(&[b"/tmp/cafe".as_slice(), b"/tmp/caf\xff"].map(|path| {
+        vec![
+            "--state-dir".into(),
+            agiw_orchestrator_mcp::python_str::fsdecode(std::ffi::OsStr::from_bytes(path)),
+            "run".into(),
+            "--host".into(),
+            "mac".into(),
+        ]
+    }));
+}
+
+// agiw/cli.py: def cmd_serve(args, out)
+fn check_serve(cases: &[Vec<PyStr>]) {
     let mut oracle = oracle();
     let defaults = Defaults {
         state_dir: oracle.home.clone(),
         host: "mac".into(),
         hostname: "fixture".into(),
     };
-    for args in ["run", "--help", "run --host windows", "run --host invalid"] {
-        let argv: Vec<PyStr> = args.split_whitespace().map(PyStr::from).collect();
-        let mut runtime = Stub(Rc::default());
+    for argv in cases {
+        let mut runtime = Stub(Rc::default(), vec![]);
         let mut out = Output(vec![], runtime.0.clone());
         let mut err = vec![];
         let result = serve_with(
-            &argv,
+            argv,
             &defaults,
             Some("80"),
             &mut runtime,
@@ -441,11 +467,11 @@ fn serve_order_output_and_exit() {
             ])
         });
         let mut case = vec![V::string("serve")];
-        case.extend(argv.into_iter().map(V::String));
-        compare(&mut oracle, case, result, vec![]);
+        case.extend(argv.iter().cloned().map(V::String));
+        compare(&mut oracle, case, result, runtime.1);
     }
     let failed = Cell::new(false);
-    let mut runtime = Stub(Rc::new(Cell::new(true)));
+    let mut runtime = Stub(Rc::new(Cell::new(true)), vec![]);
     let mut full = &mut [][..];
     let error = serve_with(
         &["run".into()],

@@ -60,15 +60,28 @@ pub fn policy_path() -> Result<PathBuf> {
 
 pub use read_policy_from as read_policy;
 
+// CPython 3.13, Lib/pathlib/_abc.py: def exists(self, *, follow_symlinks=True)
+fn policy_exists(path: &Path) -> Result<bool> {
+    const ELOOP: i32 = if cfg!(target_os = "linux") { 40 } else { 62 };
+    const EBADF: i32 = 9;
+    match path.try_exists() {
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotADirectory
+                || matches!(e.raw_os_error(), Some(ELOOP | EBADF)) =>
+        {
+            Ok(false)
+        }
+        result => result.map_err(|e| Error::io(e, path)),
+    }
+}
+
 // eci_tuning.py: def read_policy(path=None)
 pub fn read_policy_from(path: Option<&Path>, root: &Path) -> Result<Value> {
     let target = match path {
         Some(path) => path.to_owned(),
         None => policy_path()?,
     };
-    let saved = target
-        .try_exists()
-        .map_err(|error| Error::io(error, &target))?;
+    let saved = policy_exists(&target)?;
     let mut policy = if saved {
         load(&target)?
     } else {
@@ -166,7 +179,7 @@ pub fn apply_policy_with(
     if path.is_symlink() {
         return Err(Error::validation("refusing a symlink config target"));
     }
-    let old = if path.try_exists().map_err(|e| Error::io(e, &path))? {
+    let old = if policy_exists(&path)? {
         read_text(&path, true)?
     } else {
         String::new()

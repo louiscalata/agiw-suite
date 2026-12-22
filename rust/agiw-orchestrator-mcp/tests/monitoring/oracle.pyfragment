@@ -1,0 +1,95 @@
+import json, os, subprocess, sys
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+sys.path.insert(0, sys.argv[1])
+name = sys.argv[2]
+root = Path.cwd()
+results = []
+
+if name in ("rotation", "clock", "registry"):
+    import mem_guard as guard
+    from mem_guard_events import Journal
+
+if name == "rotation":
+    path = root / "events.jsonl"
+    replace = os.replace
+    def rotate(src, dst):
+        if removed:
+            path.unlink()
+        replace(src, dst)
+    for removed in (False, True):
+        path.write_bytes(b"x" * 1048576)
+        with patch("os.replace", rotate):
+            ok = Journal(path, lambda: 1.5).write({"k": 1})
+        rotated = root / "events.jsonl.1"
+        results.append([ok, path.read_text(), rotated.exists()])
+        rotated.unlink(missing_ok=True)
+elif name == "clock":
+    for existing in (True, False):
+        parent = root / str(existing)
+        if existing:
+            parent.mkdir()
+        path = parent / "events.jsonl"
+        ok = Journal(path, lambda: 1.5 if parent.is_dir() else 0.0).write({})
+        results.append([ok, path.read_text()])
+elif name == "registry":
+    for available in (True, False):
+        guard._LIBPROC = None
+        with (
+            patch.object(guard, "LibProc", side_effect=None if available else OSError("unavailable")),
+            patch.object(guard, "_run", return_value=None),
+        ):
+            registry = guard.Registry(root, pid=100)
+            registry._tree_libproc = lambda: None
+            try:
+                registry.register(2, "x")
+            except guard.RegistryError as exc:
+                results.append([type(exc).__name__.upper(), str(exc)])
+elif name == "gpu":
+    import gpu_probe
+    timeouts = []
+    def runner(argv, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        kwargs["timeout"] = 30
+        child = subprocess.run([sys.executable, "-IB", "-c", sys.argv[3]], **kwargs)
+        results.append([child.returncode, child.stdout, child.stderr])
+        return child
+    for value in (b"C", b"\xff"):
+        os.environb[b"LC_ALL"] = value
+        gpu_probe.mac_gpu(runner)
+    assert timeouts == [1.5, 1.5]
+elif name == "jev":
+    import telemetry
+    for first in (b"a.json", b"\xc3.json"):
+        entries = []
+        for filename in (first, b"\xc3\xa9.json"):
+            entry = Mock(path=root / os.fsdecode(filename))
+            entry.name = os.fsdecode(filename)
+            entry.stat.return_value.st_mtime = 1700000000
+            entries.append(entry)
+        intake = dict(status="JUDGED", kind="chami.intake.typesafe.v1", model="fixture")
+        record = dict(finishedUnix=1700000000, result=dict(stages=dict(intake=intake)))
+        with patch("os.scandir", return_value=entries), patch.object(telemetry, "_safe_file", return_value=record) as read:
+            assert telemetry._scan_jev_judgment(root) == (1700000000, "fixture")
+            results.append(read.call_args.args[0].name)
+elif name == "windows":
+    import telemetry
+    path = root / "dispatch"
+    path.touch(mode=0o755)
+    record = dict(ok=True, evidence_scope="heartbeat_inventory_only_not_inference_or_native_parity", age=1, models=["gemma"])
+    for filename in (b"chami-dispatch", b"chami-\xff-dispatch"):
+        telemetry._WINDOWS_WORKER_CMD = Path(os.fsdecode(filename))
+        with (
+            patch.object(telemetry, "_windows_worker_reader_blocked", return_value=False),
+            patch.object(Path, "lstat", return_value=path.lstat()),
+            patch("os.access", return_value=True),
+            patch.object(telemetry, "_bounded_command", return_value=json.dumps(record)) as run,
+            patch("time.time", return_value=1700000000.),
+        ):
+            observed = telemetry._windows_worker_probe_locked()
+            results.append([run.call_args.args[0], list(observed)])
+else:
+    raise AssertionError(name)
+print(json.dumps(results))

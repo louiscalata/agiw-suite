@@ -165,3 +165,7 @@ pub mod windows_probe;
 pub mod windows_worker;
 pub mod windows_worker_receipt_check;
 pub mod worker_service;
+
+#[cfg(test)]
+#[path = "../tests/monitoring/mod.rs"]
+mod monitoring;

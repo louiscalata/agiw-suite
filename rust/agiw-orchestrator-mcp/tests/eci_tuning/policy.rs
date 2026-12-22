@@ -222,3 +222,33 @@ fn passwd_home_fallback() {
     }
     oracle.finish(&[("policy_path", 4)]);
 }
+
+#[test]
+// eci_tuning.py: def read_policy(path=None)
+fn read_policy_parent_loop() {
+    let mut oracle = Oracle::new();
+    symlink("loop", oracle.home.join("loop")).unwrap();
+    for name in ["missing.json", "loop/policy.json"] {
+        let path = oracle.home.join(name);
+        let result = e::read_policy_from(Some(&path), &oracle.home);
+        oracle.check("read_policy", vec![path_value(&path)], result);
+    }
+    oracle.finish(&[("read_policy", 2)]);
+}
+
+#[test]
+// eci_tuning.py: def apply_policy(data, target, write=False)
+fn apply_policy_parent_loop() {
+    let mut oracle = Oracle::new();
+    symlink("loop", oracle.home.join("loop")).unwrap();
+    for name in ["missing.json", "loop/policy.json"] {
+        let path = oracle.home.join(name);
+        let data = Value::Object(vec![]);
+        oracle.check(
+            "apply_policy",
+            vec![data.clone(), path_value(&path), Value::Bool(false)],
+            e::apply_policy(&data, &path, false).map(s),
+        );
+    }
+    oracle.finish(&[("apply_policy", 2)]);
+}

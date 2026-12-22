@@ -392,17 +392,18 @@ pub fn registration(
 ) -> Result<Value, Error> {
     let number = valid_pid(pid)?;
     let guarded = tree.map_or_else(BTreeSet::new, |tree| protected(tree, guard_pid, None));
-    registration_tree(number, guard_pid, tree, &guarded)?;
+    let libproc = cfg!(target_os = "macos");
+    registration_tree(number, guard_pid, tree, &guarded, libproc)?;
     let ids: BTreeMap<i128, Value> = identity
         .map(|found| (number, found.clone()))
         .into_iter()
         .collect();
-    registration_entry(number, label, Some(&ids), uid, now)
+    registration_entry(number, label, Some(&ids), uid, now, libproc)
 }
 
 // mem_guard.py: def _sources_failed(self)
-fn sources_failed() -> &'static str {
-    if cfg!(target_os = "macos") {
+fn sources_failed(libproc: bool) -> &'static str {
+    if libproc {
         "libproc and ps both failed"
     } else {
         "ps failed"
@@ -415,6 +416,7 @@ pub fn registration_tree(
     guard_pid: i128,
     tree: Option<&Tree>,
     guarded: &BTreeSet<i128>,
+    libproc: bool,
 ) -> Result<(), Error> {
     let refuse = |text: String| Err(Error::RegistryError(text));
     if pid == guard_pid {
@@ -423,7 +425,7 @@ pub fn registration_tree(
     let Some(tree) = tree else {
         return refuse(format!(
             "cannot read the process table ({})",
-            sources_failed()
+            sources_failed(libproc)
         ));
     };
     let Some(&(parent, _)) = tree.get(&pid) else {
@@ -454,12 +456,13 @@ pub fn registration_entry(
     ids: Option<&BTreeMap<i128, Value>>,
     uid: i128,
     now: f64,
+    libproc: bool,
 ) -> Result<Value, Error> {
     let refuse = |text: String| Err(Error::RegistryError(text));
     let Some(ids) = ids else {
         return refuse(format!(
             "cannot read the process identity ({})",
-            sources_failed()
+            sources_failed(libproc)
         ));
     };
     let Some(identity) = ids.get(&pid) else {
@@ -1048,7 +1051,8 @@ impl Registry {
         let guarded = tree
             .as_ref()
             .map_or_else(BTreeSet::new, |tree| self.protected(tree));
-        registration_tree(number, self.pid, tree.as_ref(), &guarded)?;
+        let libproc = self.processes.is_none() && cfg!(target_os = "macos");
+        registration_tree(number, self.pid, tree.as_ref(), &guarded, libproc)?;
         let ids = self.identities([number]);
         let entry = registration_entry(
             number,
@@ -1056,6 +1060,7 @@ impl Registry {
             ids.as_ref(),
             i128::from(self.uid),
             (self.clock)(),
+            libproc,
         )?;
         let _lock = self.lock(2.0)?;
         crate::mem_guard_common::ensure_private_dir(&self.pausable_dir(), self.uid)?;
