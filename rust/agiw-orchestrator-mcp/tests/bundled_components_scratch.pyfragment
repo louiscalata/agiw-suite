@@ -3,17 +3,18 @@ from pathlib import Path
 from unittest.mock import patch
 
 assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
-_, root, node, scratch, probe, report = sys.argv
+_, root, scratch, *args = sys.argv
+split = args.index("--")
 sys.path.insert(0, root)
 import bundled_components as b
 
-b.NODE_PATHS = (Path(node),)
+b.NODE_PATHS = tuple(map(Path, args[split + 1:]))
 owner = b.BundledComponents()
-replies = [subprocess.CompletedProcess([], 0, text, "") for text in (probe, report)]
+replies = [subprocess.CompletedProcess([], 0, text, "") for text in args[:split]]
 with (
     patch.object(b.tempfile, "TemporaryDirectory", return_value=contextlib.nullcontext(scratch)),
     patch.object(b.subprocess, "run", side_effect=replies) as run,
 ):
     owner._run_check()
 calls = [[args[0], kw["env"], kw["cwd"], kw["timeout"]] for args, kw in run.call_args_list]
-print(json.dumps([calls, owner.check]))
+print(json.dumps([list(map(str, b.NODE_PATHS)), owner.status(), calls]))

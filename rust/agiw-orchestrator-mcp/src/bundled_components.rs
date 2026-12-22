@@ -1,4 +1,4 @@
-use crate::bundle_nisi::{source, verify_payload};
+use crate::bundle_nisi::{pure_path, source, verify_payload};
 use crate::json::{self, Value};
 use crate::orchestrator::NISI_REPO;
 use crate::process::{self, Outcome};
@@ -226,7 +226,8 @@ impl BundledComponents {
     pub fn new(root: &Path, nodes: Vec<PathBuf>, run: Arc<Runner>) -> Self {
         Self {
             root: root.to_path_buf(),
-            nodes,
+            // bundled_components.py: NODE_PATHS holds pathlib.Path objects before node_path().
+            nodes: nodes.into_iter().map(|node| pure_path(&node)).collect(),
             run,
             check: Arc::new(Mutex::new(state(
                 "not-run",
