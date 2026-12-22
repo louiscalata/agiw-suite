@@ -19,12 +19,13 @@ final class Navigation: ObservableObject {
 struct CompactHost: View {
     @ObservedObject var model: MonitorModel
     let open: (String?) -> Void
+    @Environment(\.textScale) private var scale
 
     var body: some View {
         let capture = model.display.shown
         VStack(alignment: .leading, spacing: Jaryo.inset) {
             HStack {
-                Text("AGIW").fontWeight(.bold)
+                Text("AGIW").font(Jaryo.font(.emphasis, scale: scale))
                 Spacer()
                 Text("Inference Monitor")
             }

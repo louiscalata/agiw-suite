@@ -1,6 +1,6 @@
 # Native monitor foundation
 
-The foundation is committed at `a69d5d0`. Codex (GPT-6) wrote the observer recovery, interpreter selection, tests and documentation below. This revision is local and unstaged on `mac-gap-monitor-redesign-20261221`.
+The foundation is committed at `a69d5d0`, observer recovery at `e86f8efc` and all ten screens at `0e3b2c6a`. Codex (GPT-6) wrote the observer recovery, interpreter selection, tests and documentation below. The IBM Plex font work is next to be committed on `mac-gap-monitor-redesign-20261221`.
 
 | Date (PST) | Completed |
 | --- | --- |
@@ -10,6 +10,18 @@ The foundation is committed at `a69d5d0`. Codex (GPT-6) wrote the observer recov
 | 2026-12-21 | Checked interpreter selection against `origin/main` at `f2f1a658` and bind diagnostics against both observers. |
 | 2026-12-21 | Added five-poll recovery, failure counts and asynchronous retirement. Kept the screen contracts and the existing Retry action. |
 | 2026-12-21 | Passed both checks against the checkout and repeated the strict model tests 50 times with a simulated child. |
+| 2026-12-21 | Codex (GPT-6) verified the preview inherits the four IBM Plex files and licence from build.sh. A standalone CoreText probe resolved all four files on macOS 27.3. |
+| 2026-12-21 | Codex (GPT-6) added process-only font registration. Startup checks each file’s PostScript name and resolved URL before observation. A font failure names the file and ends startup. |
+| 2026-12-21 | Codex (GPT-6) mapped Jaryo roles to regular and bold Plex faces. Primary buttons and the compact AGIW heading use bold body text. The menu bar label keeps its native font. |
+| 2026-12-21 | Codex (GPT-6) added PlexFontTests for process scope, PostScript names, source URLs and typed failures for missing, swapped and empty files. |
+| 2026-12-21 | Codex (GPT-6) verified the standalone test using TMPDIR and the registered face’s scope attribute, then updated DESIGN.md, INTERFACES.md and the preview notes. |
+| 2026-12-21 | Codex (GPT-6) ran both check.sh modes on macOS 27.3. Each exited 0 with the app typecheck and eight passing test programs. A separate SwiftUI check matched all 48 role, scale and family combinations. |
+| 2026-12-21 | Codex (GPT-6) reproduced the collision in PlexFontTests on macOS 27.3. All four temporary copies registered for the process. PlexFont.register threw registrationFailed("ibm-plex-sans-400.woff2") and all four names resolved to the copies. |
+| 2026-12-21 | Codex (GPT-6) repeated the registrations directly in a fresh test process. CoreText returned true for all four bundled URLs. Name lookup chose the copies for Sans Regular and both Mono faces, and the bundled file for Sans Bold. |
+| 2026-12-21 | Codex (GPT-6) removed app registration and name lookup. Startup validates each descriptor and the resulting font’s name and URL. Jaryo passes sized copies of those fonts to SwiftUI. The regression checks competing copies and missing, swapped and empty files. |
+| 2026-12-21 | Codex (GPT-6) verified the fix on macOS 27.3. Both check.sh runs (default and Swift 5 with complete concurrency checking) exited 0 with the app typecheck and eight passing test programs each. A standalone SwiftUI test matched all 48 role, scale and family combinations with competing copies registered. |
+
+The font checks target macOS 13. Registration support no longer matters for the app. Whether CoreText on macOS 13 can decode these WOFF2 files and create fonts from their descriptors remains unverified. The installed headers do not specify WOFF2 support. App launch and preview remain unverified. The local task cache could not access its disk. The shared board and Jev checks require network access and were excluded from this offline task.
 
 ## Observer recovery
 
@@ -32,7 +44,7 @@ The argument list, stdin line, stdout record, loopback host and proposed POST bo
 - `suite_monitor.py:177–202` has a string schema and ISO generation time. `eci_tuning.py:1040–1088` can return pending or unknown without rankings or a schema. Policy and activation are separate. Snapshot bodies must be below 2,000,000 bytes. The native tuning cap is 4 MiB exclusive to accommodate the 2 MiB dataset projection plus policy. Setup derives from existing endpoints.
 - `rust/agiw-orchestrator-mcp/src/checkout.rs:25–44` requires both `bundle_nisi.py` and a readable `pyproject.toml` naming project `agiw`.
 
-## Verification
+## Foundation verification
 
 Both commands exited 0 with seven passing test executables, zero warnings and zero skips each. They typechecked the checkout directly. The version banner reports the compiler host. The explicit deployment target is macOS 13.
 

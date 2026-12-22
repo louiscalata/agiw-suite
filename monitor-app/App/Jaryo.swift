@@ -1,13 +1,40 @@
 import SwiftUI
 
 enum Jaryo {
-    enum Role: CGFloat {
-        case ui = 13, body = 14, name = 16, title = 20, display = 28
+    enum Role {
+        case ui, body, emphasis, name, title, display
+
+        var size: CGFloat {
+            switch self {
+            case .ui: return 13
+            case .body, .emphasis: return 14
+            case .name: return 16
+            case .title: return 20
+            case .display: return 28
+            }
+        }
     }
 
+    @MainActor
+    static let fonts: PlexFont.Faces = {
+        do { return try PlexFont.Faces(resources: Bundle.main.resourceURL) }
+        catch {
+            let alert = NSAlert()
+            alert.messageText = "Inference Monitor"
+            alert.informativeText = "\(error.localizedDescription) Reinstall this build."
+            alert.runModal()
+            exit(EXIT_FAILURE)
+        }
+    }()
+
+    @MainActor
     static func font(_ role: Role, scale: CGFloat, figures: Bool = false) -> Font {
-        let weight: Font.Weight = role.rawValue >= Role.name.rawValue ? .semibold : .regular
-        return .system(size: role.rawValue * scale, weight: weight, design: figures ? .monospaced : .default)
+        let face: PlexFont
+        switch role {
+        case .ui, .body: face = figures ? fonts.mono : fonts.sans
+        case .emphasis, .name, .title, .display: face = figures ? fonts.monoBold : fonts.sansBold
+        }
+        return Font(face.sized(role.size * scale))
     }
 
     static let copper = Color(red: 196 / 255, green: 122 / 255, blue: 58 / 255)
@@ -38,10 +65,11 @@ extension EnvironmentValues {
 struct PrimaryAction: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.isFocused) private var focused
+    @Environment(\.textScale) private var scale
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .fontWeight(.semibold)
+            .font(Jaryo.font(.emphasis, scale: scale))
             .padding(.horizontal, Jaryo.inset)
             .frame(minHeight: 44)
             .foregroundStyle(enabled ? Color.black : Color.primary)
@@ -64,9 +92,12 @@ struct Surface<Content: View>: View {
                     .font(Jaryo.font(.body, scale: size.scale))
                     .background((Jaryo.scheme(theme) ?? scheme) == .dark ? Color.black : Color.white)
             } else {
-                StatusLabel(title: "Invalid display preferences", detail: "Choose a theme and text size to continue.")
-                PreferenceFields(preferences: preferences)
-                Button("Quit") { NSApp.terminate(nil) }
+                Group {
+                    StatusLabel(title: "Invalid display preferences", detail: "Choose a theme and text size to continue.")
+                    PreferenceFields(preferences: preferences)
+                    Button("Quit") { NSApp.terminate(nil) }
+                }
+                .font(Jaryo.font(.body, scale: 1))
             }
         }
         .preferredColorScheme(Jaryo.scheme(preferences.theme))

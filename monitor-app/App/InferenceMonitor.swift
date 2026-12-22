@@ -103,6 +103,7 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         guard admitted() else { NSApp.terminate(nil); return }
+        _ = Jaryo.fonts
         observation = NSWorkspace.shared.observe(\.runningApplications, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.observation != nil, !self.admitted() else { return }

@@ -4,13 +4,13 @@ The menu answers how many endpoints answered and whether memory needs attention.
 
 ## Native Jaryo variant
 
-Use the local kit scale in `jaryo/contract.mjs:30–57` and the pinned palette in `jaryo/vendor/jaryo.tokens.json`. This variant uses system type. Only `Jaryo.font(_:scale:figures:)` in `App/Jaryo.swift` chooses the family.
+Use the local kit scale in `jaryo/contract.mjs:30–57` and the pinned palette in `jaryo/vendor/jaryo.tokens.json`. The dashboard and compact panel use IBM Plex Sans and Mono directly from `web/fonts`, even when another copy is installed. Only `Jaryo.font(_:scale:figures:)` in `App/Jaryo.swift` chooses and sizes the validated face. The menu bar label keeps the macOS system font.
 
 | Role | Native rule |
 | --- | --- |
 | Ink and paper | Black on white in light mode, white on black in dark mode. Preserve the system appearance option. |
 | Action | Copper #C47A3A fill with black label. Copper may indicate focus. Keep a visible border and a text state. |
-| Type | 13 pt UI, 14 body, 16 name, 20 title, 28 display. Native tracking. Monospaced figures and IDs. Scale by 1, 1.25, 1.5 or 2. |
+| Type | IBM Plex Sans for text and IBM Plex Mono for figures and IDs. Regular (400) for 13 pt UI and 14 pt body. Bold (700) for 14 pt emphasis, 16 pt name, 20 pt title and 28 pt display. Use the supplied faces with native tracking. Scale by 1, 1.25, 1.5 or 2. |
 | Ledger | Use 4, 8, 12, 16, 24, 32, 48 and 64 pt spacing. Align first baselines and wrap vertically when space is tight. Use thin rules between rows. |
 | Interaction | Native keyboard selection, labelled actions, visible focus, Escape for sheets, one primary action per region. No automatic motion. |
 
