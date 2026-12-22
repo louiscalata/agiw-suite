@@ -1,6 +1,6 @@
 # Activate AGIW Suite
 
-Start with the [1.1.1 (15) Apple-silicon download](../README.md#install-the-mac-app). Its local control routes require a per-launch capability. The app is Developer ID signed and has no Apple notarization ticket. This guide covers the GitHub edition. The Mac App Store edition has separate menus, runtime packaging and acceptance requirements.
+Start with the [1.2.0 (build 16) Apple-silicon download](../README.md#install-the-mac-app). Its local control routes require a per-launch capability. The app is Developer ID signed and notarized by Apple. The ticket is stapled to the DMG. The app is available only on GitHub.
 
 The dashboard window opens **Overview** with the Fleet ledger. The compact popover opens `/monitor`; use **Overview** to reach the ledger and **Components** for component checks. A standalone browser preview has observation access only.
 
@@ -10,7 +10,7 @@ The dashboard window opens **Overview** with the Fleet ledger. The compact popov
 
 1. Download and verify the DMG using the [installation guide](../README.md#install-the-mac-app).
 2. Make sure Python 3.9+ is executable at `/opt/homebrew/bin/python3`, `/usr/local/bin/python3` or `/usr/bin/python3`. The GitHub app uses an external interpreter.
-3. Open the DMG, quit an existing Monitor edition, and copy **Inference Monitor.app** to Applications. Read the [Gatekeeper note](../README.md#install-the-mac-app) before opening the app.
+3. Open the DMG, quit an existing Monitor edition, and copy **Inference Monitor.app** to Applications. Open the app. It opens normally after the macOS “downloaded from the internet” prompt.
 4. Click its **chip icon in the Mac menu bar** to open the compact monitor. Right-click that icon and choose **Open Dashboard Window** for the full view. This is a menu-bar app; no Dock icon is expected.
 5. Wait for the first reading. **LIVE · STREAM** or **LIVE · 1s** confirms a fresh observer feed. Select **This Mac** to inspect resources. Model cards can remain unavailable until you connect a model service.
 
@@ -39,7 +39,7 @@ Use **Unload** only for an eligible idle instance with zero queued work. Keep **
 
 1. Install **Node.js 22+ for Apple silicon** at `/opt/homebrew/bin/node` or `/usr/local/bin/node`. The native self-check verifies the runtime version and arm64 architecture when it runs.
 2. In AGIW, open **Browse → Nisi & optional components**.
-3. Confirm **Package integrity: Verified** for the bundled version, then press **Run Nisi self-check**. The 1.1.1 download bundles Nisi 0.3.2. This checkout bundles 0.3.3.
+3. Confirm **Package integrity: Verified** for the bundled version, then press **Run Nisi self-check**. The 1.2.0 download bundles Nisi 0.3.3.
 4. Expect a pass for the bundled Nisi version with no model calls. The checked report requires `COMPLETED`, `reportStored: true` and `modelCalls: 0`.
 
 This checks the bundled engine and fixed offline example. It does not activate the external coding router or establish model inference. If Node is missing/incompatible, install the required runtime and run the check again; package integrity failure requires repairing the application payload.

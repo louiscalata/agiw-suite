@@ -394,10 +394,10 @@ pub fn pipeline_marker(
             message: "cannot convert float infinity to integer".into(),
         });
     }
-    let Object(facts) = pending_marker_facts(marker, now) else {
+    let Object(facts) = &mut pending_marker_facts(marker, now) else {
         unreachable!()
     };
-    for (key, value) in facts {
+    for (key, value) in facts.drain(..) {
         pipeline.set(&key, value);
     }
     if let Some(id) = marker_attribution(marker, live_ids, now) {
@@ -445,7 +445,7 @@ pub fn mark_live_route(pipeline: &mut Value, source: &mut Value, mode: &Value) -
     }
     if get(mode, "state") != &s("processing")
         || !get(pipeline, "runId").truthy()
-        || get(mode, "routeId") != get(pipeline, "runId")
+        || !crate::fleet_state::equal(get(mode, "routeId"), get(pipeline, "runId"))
         || !matches!(pipeline.get("status"), Some(Value::String(name)) if matches!(name.as_str(), Some("recovery-required") | Some("unresolved")))
     {
         return Ok(());

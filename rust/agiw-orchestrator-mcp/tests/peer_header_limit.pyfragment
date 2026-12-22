@@ -1,0 +1,30 @@
+import http.client
+import io
+import json
+import signal
+import sys
+from unittest.mock import Mock
+
+signal.alarm(30)
+sys.path.insert(0, sys.argv[1])
+import peer_link
+
+class Stream(io.BytesIO):
+    def readline(self, *args):
+        line = super().readline(*args)
+        if timeout and not line.endswith(b"\n"):
+            raise TimeoutError("peer exceeded the deadline")
+        return line
+
+for line in sys.stdin:
+    raw, timeout = json.loads(line)
+    conn = http.client.HTTPConnection("127.0.0.1", 0)
+    conn.auto_open = 0
+    conn.sock = Mock()
+    conn.sock.makefile.return_value = Stream(raw.encode())
+    try:
+        status, _, body = peer_link._http("127.0.0.1", 0, "GET", "/control/peers", {}, None, 65536, connection=conn)
+        result = [status, body.decode()]
+    except (http.client.HTTPException, TimeoutError) as exc:
+        result = [type(exc).__name__, str(exc)]
+    print(json.dumps(result), flush=True)

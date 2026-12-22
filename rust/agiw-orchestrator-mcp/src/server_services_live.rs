@@ -143,18 +143,18 @@ impl PeerFeed for LiveServices {
 impl Services for LiveServices {
     // server.py: def main()
     fn options(&self, store: &Arc<SnapshotStore>, l2_open: bool) -> handler::Options {
-        let mut options = handler::Options::new(&self.root);
+        const HANDLER_FRAMES: usize = 11;
+        let mut options = handler::Options::with_tuning_frames(&self.root, HANDLER_FRAMES);
         options.home = Some(self.roots.home.clone());
         options.l2_open = l2_open;
         if server::mac_online_code_controls_enabled() {
             let mut repair = (self.repair_options)(&self.root);
-            let store = store.clone();
-            repair.snapshot_read = Some(Arc::new(move || {
-                store.read().ok().flatten().unwrap_or(Value::Null)
-            }));
             repair.clock = Arc::new(wall_time);
             repair.l2_open = l2_open;
-            options.repair = Some(Arc::new(LiveRepair::new(OnlineCodeRepair::new(repair))));
+            options.repair = Some(Arc::new(LiveRepair::with_store(
+                OnlineCodeRepair::new(repair),
+                store.clone(),
+            )));
         }
         let components = BundledComponents::with_defaults(&self.root);
         options.components = Some(Arc::new(move |check| {
@@ -165,24 +165,21 @@ impl Services for LiveServices {
             }
         }));
         let root = self.root.clone();
-        options.suite = Arc::new(move || suite_monitor::cached_suite(&root).ok());
+        options.suite =
+            Arc::new(move |router| suite_monitor::cached_suite_in(&root, router).map(Some));
         options
     }
 
     // server.py: def open_check_jobs(path)
     fn open_host(&self, path: &Path) -> JobHost {
-        let host =
-            Arc::new(eci_job_host::open_host(path, None).unwrap_or_else(|_| {
-                Host::Unavailable(Unavailable::new(eci_job_host::ENGINE_FAILED))
-            }));
-        let routes = host.clone();
-        JobHost {
-            available: host.engine().is_some(),
-            routes: Arc::new(move |path, query| {
-                Some(routes.routes(&Value::string(path), &Value::string(query)))
-            }),
-            close: Box::new(move || host.close()),
-        }
+        const HANDLER_COPY_DEPTH: usize = 496;
+        Self::open_host_at(path, HANDLER_COPY_DEPTH)
+    }
+
+    // server.py: def open_check_jobs(path)
+    fn open_monitor_host(&self, path: &Path) -> JobHost {
+        const THREAD_COPY_DEPTH: usize = 492;
+        Self::open_host_at(path, THREAD_COPY_DEPTH)
     }
 
     // server.py: def memory_guard(**options)
@@ -243,12 +240,43 @@ impl Services for LiveServices {
 }
 
 impl LiveServices {
+    // server.py: def open_check_jobs(path)
+    fn open_host_at(path: &Path, copy_depth: usize) -> JobHost {
+        let mut host = eci_job_host::open_host(path, None)
+            .unwrap_or_else(|_| Host::Unavailable(Unavailable::new(eci_job_host::ENGINE_FAILED)));
+        if let Host::Available(routes) = &mut host {
+            routes.copy_depth = copy_depth;
+        }
+        let host = Arc::new(host);
+        let routes = host.clone();
+        JobHost {
+            available: host.engine().is_some(),
+            routes: Arc::new(move |path, query| {
+                routes
+                    .routes(&Value::string(path), &Value::string(query))
+                    .ok()
+            }),
+            close: Box::new(move || host.close()),
+        }
+    }
+
     // server.py: def main()
     pub fn runtime(&self, context: SampleContext) -> impl Runtime + Send + 'static {
+        let server = context.server.upgrade();
+        self.runtime_for(context, server.as_deref().map(|server| &**server))
+    }
+
+    // server.py: def sample(store, stop, feed=None, **kwargs)
+    pub fn runtime_for(
+        &self,
+        context: SampleContext,
+        handler: Option<&handler::Handler>,
+    ) -> impl Runtime + Send + 'static {
         let (pipeline, mode) = projections(&self.roots, self.probes);
         LiveRuntime {
             roots: self.roots.clone(),
             context,
+            controller: handler.map(handler::SampleController::from),
             snapshot: self.snapshot.clone(),
             readers: (self.readers)(),
             sources: LiveFeedSources::with_probes(

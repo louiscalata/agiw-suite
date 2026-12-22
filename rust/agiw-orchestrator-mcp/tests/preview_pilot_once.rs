@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use suite_oracle::{corpus, soup, Oracle};
 
-const NS: u128 = 1_700_000_000_125_000_000;
+const NS: i128 = 1_700_000_000_125_000_000;
 const PROGRAMS: [(Program, &str); 3] = [
     (Program::Live, "tiny-live-once.py"),
     (Program::Arithmetic, "tiny-arithmetic-once.py"),

@@ -280,7 +280,7 @@ pub fn level_record(state: &Value, now: f64, pid: i128) -> Option<Value> {
     {
         return None;
     }
-    let fields = level_fields(state);
+    let mut fields = level_fields(state);
     if !has_level(&fields) {
         return None;
     }
@@ -293,8 +293,8 @@ pub fn level_record(state: &Value, now: f64, pid: i128) -> Option<Value> {
         ),
         ("pid", Value::integer(pid)),
     ]);
-    if let Value::Object(entries) = fields {
-        for (key, value) in entries {
+    if let Value::Object(entries) = &mut fields {
+        for (key, value) in entries.drain(..) {
             record.set(&key, value);
         }
     }
@@ -517,10 +517,10 @@ impl LevelFile {
             .file_name()
             .expect("level file name")
             .to_string_lossy();
-        let tmp = directory.join(format!(
-            ".{name}.{pid}.{}.tmp",
-            crate::urandom::token_hex(4)
-        ));
+        let Ok(suffix) = crate::urandom::token_hex(4) else {
+            return Ok(false);
+        };
+        let tmp = directory.join(format!(".{name}.{pid}.{suffix}.tmp"));
         let Ok(mut file) = std::fs::File::options()
             .write(true)
             .create_new(true)

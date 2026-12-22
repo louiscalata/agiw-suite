@@ -1,0 +1,103 @@
+import errno
+import getpass
+import json
+import os
+import select
+import signal
+import subprocess
+import sys
+import termios
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+root = Path(sys.argv[1])
+signal.alarm(45)
+prompt = b"PIN shown on the other machine: "
+
+def accept():
+    sys.path.insert(0, str(root))
+    from agiw import cli
+    original = termios.tcsetattr
+    def apply(fd, action, flags):
+        original(fd, action, flags)
+        if flags[3] & termios.ECHO and os.environ["AGIW_TEST_WIDTH"] == "-1":
+            raise termios.error(errno.EIO, os.strerror(errno.EIO))
+
+    def read(prompt):
+        with patch.object(getpass.os, "open", side_effect=lambda *_: os.dup(0)):
+            return getpass.unix_getpass(prompt, sys.stderr)
+    with (patch.object(getpass, "getpass", read),
+          patch.object(termios, "tcsetattr", apply),
+          patch.object(cli, "control", return_value={"peer": "fixture"}) as control):
+        try:
+            status = cli.main(["--state-dir", str(Path.home()), "accept"], kind="mac", out=lambda _: None)
+        except termios.error as exc:
+            assert not control.called
+            sys.stderr.write(f"{type(exc).__module__}.{type(exc).__name__}: {exc}\n")
+            return 1
+        except UnicodeDecodeError as exc:
+            assert not control.called
+            sys.stderr.write(f"UnicodeDecodeError: {exc}\n")
+            return 1
+        assert control.call_count == 1
+        assert control.call_args.args[-1]["pin"] == "x" * int(os.environ["AGIW_TEST_WIDTH"])
+        return status
+
+def run(command, data, width):
+    master, slave = os.openpty()
+    try:
+        flags = termios.tcgetattr(slave)
+        flags[0] &= ~(termios.ICRNL | termios.INLCR | termios.IGNCR | termios.ISTRIP)
+        flags[3] |= termios.ICANON | termios.ECHO
+        flags[6][termios.VEOF] = b"\x04"
+        termios.tcsetattr(slave, termios.TCSANOW, flags)
+        before = termios.tcgetattr(slave)
+        with subprocess.Popen(command, start_new_session=True, stdin=slave,
+                              env=dict(os.environ, AGIW_TEST_WIDTH=str(width)),
+                              stderr=subprocess.PIPE, stdout=subprocess.DEVNULL) as child:
+            try:
+                seen = bytearray()
+                limit = time.monotonic() + 4
+                while not seen.endswith(prompt):
+                    assert select.select([child.stderr], [], [], max(0, limit - time.monotonic()))[0]
+                    chunk = os.read(child.stderr.fileno(), 256)
+                    assert chunk and len(seen) < 4096
+                    seen.extend(chunk)
+                assert not termios.tcgetattr(slave)[3] & termios.ECHO
+                assert os.write(master, data) == len(data)
+                _, rest = child.communicate(timeout=4)
+                seen.extend(rest)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=2)
+            assert termios.tcgetattr(slave) == before
+            assert not select.select([slave], [], [], 0)[0]
+            return [child.returncode, seen.decode()]
+    finally:
+        os.close(slave)
+        os.close(master)
+
+if len(sys.argv) == 2:
+    raise SystemExit(accept())
+
+endings = {
+    "cr": b"\ryy\n", "lf": b"\n", "crlf": b"\r\n", "final-cr": b"\r\x04\x04",
+    "two-lines": b"\ryy\nzz\n", "invalid": b"\xff\n", "continuation": b"x\xe2\x82\n",
+    "truncated": b"\xe2\x82\x04\x04", "after-cr": b"x\r\xff\n",
+}
+script = root / "rust/agiw-orchestrator-mcp/tests/r6_terminal.pyfragment"
+for line in sys.stdin:
+    request = json.loads(line)
+    if request == "restore":
+        status, text = run([sys.executable, "-I", "-B", str(script), str(root)], b"x\n", -1)
+        print(json.dumps([status, text.removeprefix(prompt.decode())]), flush=True)
+        continue
+    exe, case, width = request
+    data = b"x" * width + endings[case]
+    expected = run([sys.executable, "-I", "-B", str(script), str(root)], data, width)
+    assert expected[0] == (1 if case in ("invalid", "continuation", "truncated", "after-cr") else 0)
+    actual = run([exe, "--exact", "agiw_program::r6_terminal::universal_lines"], data, width)
+    print(json.dumps([actual, expected]), flush=True)
+    signal.alarm(30)

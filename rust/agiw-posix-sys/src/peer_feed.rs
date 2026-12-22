@@ -70,11 +70,17 @@ pub fn mkdir_at(directory: &File, name: &OsStr) -> io::Result<()> {
 }
 
 // peer_feed.py: def write_presence(doc, share_root, require_mount=None)
-pub(super) fn opened_file(fd: i32) -> io::Result<File> {
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
+pub(super) fn opened_file(mut open: impl FnMut() -> i32) -> io::Result<File> {
+    loop {
+        let fd = open();
+        if fd >= 0 {
+            return Ok(unsafe { File::from_raw_fd(fd) });
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
-    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 // peer_feed.py: def write_presence(doc, share_root, require_mount=None)
@@ -84,8 +90,18 @@ pub fn create_at(directory: &File, name: &OsStr) -> io::Result<File> {
     #[cfg(target_os = "linux")]
     const O_CREAT_EXCL: i32 = 0o100 | 0o200;
     let flags = 1 | O_CREAT_EXCL | super::O_CLOEXEC | super::O_NOFOLLOW;
+    open_at(directory, name, flags)
+}
+
+// peer_feed.py: def _open_dirs(root, parts, create_last=False)
+pub fn blocking_read_at(directory: &File, name: &OsStr) -> io::Result<File> {
+    open_at(directory, name, super::O_CLOEXEC | super::O_NOFOLLOW)
+}
+
+// peer_feed.py: def write_presence(doc, share_root, require_mount=None)
+fn open_at(directory: &File, name: &OsStr, flags: i32) -> io::Result<File> {
     let name = component(name)?;
-    opened_file(unsafe {
+    opened_file(|| unsafe {
         super::ffi::openat(directory.as_raw_fd(), name.as_ptr(), flags, 0o600_i32)
     })
 }
@@ -139,7 +155,7 @@ pub(super) fn stat_path_at(directory: &File, name: &CStr) -> io::Result<EntryInf
     const O_PATH: i32 = 0o10000000;
     let flags = O_PATH | super::O_CLOEXEC | super::O_NOFOLLOW;
     let file =
-        opened_file(unsafe { super::ffi::openat(directory.as_raw_fd(), name.as_ptr(), flags) })?;
+        opened_file(|| unsafe { super::ffi::openat(directory.as_raw_fd(), name.as_ptr(), flags) })?;
     let info = file.metadata()?;
     Ok(EntryInfo {
         dev: info.dev(),

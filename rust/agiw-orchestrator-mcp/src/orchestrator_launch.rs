@@ -14,6 +14,16 @@ pub struct PoolLaunch {
     pub run: PoolRunner,
 }
 
+impl Default for PoolLaunch {
+    // agiw/free_pool_lane.py: def resolve_free_pool_call(configured=None, env=None)
+    fn default() -> Self {
+        Self {
+            executable: std::env::current_exe().ok(),
+            run: crate::process::run_os,
+        }
+    }
+}
+
 impl PoolLaunch {
     // agiw/free_pool_lane.py: def resolve_free_pool_call(configured=None, env=None)
     fn neighbour(&self) -> Option<PathBuf> {

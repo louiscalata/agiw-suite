@@ -11,6 +11,7 @@ pub mod activity;
 pub mod agiw_monitor;
 pub mod agiw_program;
 pub mod agiw_status;
+pub mod agiw_status_program;
 pub mod argparse;
 pub mod auto_unload;
 pub mod build_glue;
@@ -90,6 +91,7 @@ pub mod nisi_v02;
 pub mod once_common;
 pub mod online_code_repair;
 pub mod orchestrator;
+pub mod orchestrator_bundle;
 pub mod orchestrator_http;
 pub mod orchestrator_launch;
 pub mod pair_status;
@@ -106,6 +108,7 @@ pub mod python_decimal;
 pub mod python_str;
 pub mod python_sum;
 pub mod redact;
+pub mod release_manifest;
 pub mod remote_machines;
 pub mod secret_scan;
 pub mod server;
@@ -162,3 +165,7 @@ pub mod windows_probe;
 pub mod windows_worker;
 pub mod windows_worker_receipt_check;
 pub mod worker_service;
+
+#[cfg(test)]
+#[path = "../tests/monitoring/mod.rs"]
+mod monitoring;

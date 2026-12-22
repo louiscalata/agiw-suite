@@ -14,6 +14,21 @@ def resources(script):
     return shlex.split(re.search(r"resources=\((.*?)\)", text, re.DOTALL).group(1))
 
 
+def rust_freeze_inputs(script):
+    text = (REPO / script).read_text()
+    listed = shlex.split(re.search(r"rust_inputs=\((.*?)\)", text, re.DOTALL).group(1))
+    trees = shlex.split(re.search(r"rust_sources=\((.*?)\)", text, re.DOTALL).group(1))
+    if sorted(trees) != ["rust/agiw-orchestrator-mcp/src", "rust/agiw-posix-sys/src"]:
+        raise AssertionError(f"{script} must freeze both complete source trees")
+    sources = []
+    for tree in trees:
+        paths = sorted(path for path in (REPO / tree).rglob("*") if path.is_file())
+        if not paths or any(path.suffix != ".rs" for path in paths if not path.name.startswith(".")):
+            raise AssertionError(f"{tree} must contain Rust sources only")
+        sources.extend(path.relative_to(REPO).as_posix() for path in paths)
+    return listed + sources, text
+
+
 def windows_root_resources(text):
     """Read the explicit root copy inventory, not filenames quoted elsewhere.
 
@@ -108,6 +123,72 @@ class PackageResourceTests(unittest.TestCase):
         for script in ("build.sh", "package-release.sh"):
             missing = sorted(set(served_assets()) - set(resources(script)))
             self.assertEqual(missing, [], script)
+
+    def test_manifest_invocation_passes_each_field_once_in_order(self):
+        text = (REPO / "package-release.sh").read_text().replace("\\\n", " ")
+        command = text.split("<<'PY'\n", 1)[0].strip().splitlines()[-1]
+        self.assertEqual(
+            shlex.split(command),
+            [
+                "/usr/bin/python3",
+                "-",
+                "$stage_dir/manifest.json",
+                "$input_dir",
+                "$source_commit",
+                "$source_dirty",
+                "$script_sha256",
+                "$version",
+                "$build",
+                "$bundle_id",
+                "$arch",
+                "$xcode_version",
+                "$sdk_version",
+                "$swiftc_version",
+                "$cargo_version",
+                "$rustc_version",
+                "$mcp_sha256",
+                "$dmg_sha256",
+                "$install_sha256",
+                "$monitor_server",
+                "$stage_app",
+                "${manifest_inputs[@]}",
+            ],
+        )
+        inputs = re.search(r"manifest_inputs=\((.*?)\)", text, re.DOTALL).group(1)
+        self.assertIn("preview-pilot/fleet-workers.json", shlex.split(inputs))
+        self.assertIn('diff -qr "$input_dir/rust" "$rechecked_dir/rust"', text)
+        self.assertIn('for resource in "${manifest_inputs[@]}"', text)
+
+    def test_rust_mcp_inputs_are_frozen_outside_resources(self):
+        required = {
+            "rust/agiw-orchestrator-mcp/Cargo.toml",
+            "rust/agiw-orchestrator-mcp/Cargo.lock",
+            "rust/agiw-orchestrator-mcp/.cargo/config.toml",
+            "rust/agiw-posix-sys/Cargo.toml",
+            "rust/agiw-posix-sys/Cargo.lock",
+            "preview-pilot/fleet-workers.json",
+        }
+        for script in ("build.sh", "package-release.sh"):
+            frozen, text = rust_freeze_inputs(script)
+            packaged = set(resources(script))
+            self.assertTrue(required <= set(frozen), script)
+            for tree in ("rust/agiw-orchestrator-mcp/src", "rust/agiw-posix-sys/src"):
+                sources = [name for name in frozen if name.startswith(tree + "/")]
+                self.assertTrue(sources, script)
+                self.assertIn(tree + "/lib.rs", sources, script)
+            self.assertIn("rust/agiw-orchestrator-mcp/src/eci_tuning/policy.rs", frozen)
+            self.assertEqual(len(frozen), len(set(frozen)))
+            self.assertNotIn("/tests/", " ".join(frozen))
+            self.assertIn("preview-pilot/fleet-workers.json", frozen)
+            self.assertEqual(set(frozen) & packaged, set(), script)
+            self.assertNotIn("preview-pilot/fleet-workers.json", packaged)
+            if script == "build.sh":
+                self.assertIn('"${rust_sources[@]}" "${rust_inputs[@]}" vendor/nisi <<\'PYFREEZE\'', text)
+            else:
+                self.assertIn(
+                    '"${rust_sources[@]}" "${rust_inputs[@]}" vendor/nisi)', text.split("build_inputs=", 1)[1]
+                )
+                self.assertIn('"${build_inputs[@]}"', text)
 
 
 if __name__ == "__main__":

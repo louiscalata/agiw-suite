@@ -279,7 +279,7 @@ fn real_engine_reads_match_python() {
         } else {
             &args[1]
         };
-        let (code, body) = routes.call(path, &args[2]);
+        let (code, body) = routes.call(path, &args[2]).unwrap();
         let actual = Array(vec![num(usize::from(code)), body]);
         assert_eq!(
             json::dumps(&actual, json::DUMPS_COMPACT_SORTED),

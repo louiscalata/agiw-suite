@@ -263,11 +263,14 @@ impl Analyzers<'_> {
             return Ok(unavailable("JEV_ANALYZER_ERROR", phase));
         }
         let io_error = |e| crate::tool_programs::io_error(e, None);
-        let id = urandom::try_token_hex(6).map_err(io_error)?;
+        let id = urandom::token_hex(6).map_err(io_error)?;
         if phase == "pre" {
             self.pre_id = Some(id.clone());
         }
-        let tmp = Workdir(urandom::mkdtemp("agiw-jev-").map_err(io_error)?);
+        let tmp = Workdir(
+            urandom::mkdtemp("agiw-jev-")
+                .map_err(|(code, message)| FleetError { code, message })?,
+        );
         let bytes =
             fsencode_with_message(value).map_err(|(code, message)| FleetError { code, message })?;
         let path = write_text(&tmp.0, bytes.as_encoded_bytes()).map_err(io_error)?;

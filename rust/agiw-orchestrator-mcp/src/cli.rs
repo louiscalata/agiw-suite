@@ -42,7 +42,7 @@ pub struct CliError {
 pub type Result<T> = std::result::Result<T, CliError>;
 
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
-pub(crate) fn class(code: &'static str) -> &'static str {
+pub(crate) fn class(code: &str) -> &str {
     match code {
         "LOOSESECRET" => "LooseSecret",
         "IDENTITYDAMAGED" => "IdentityDamaged",

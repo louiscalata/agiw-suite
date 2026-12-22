@@ -67,9 +67,12 @@ fn encoded(value: &OsStr) -> io::Result<CString> {
 }
 
 // CPython 3.13, Lib/subprocess.py: def _execute_child(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env, *args)
-fn environment(command: &Command) -> io::Result<StringArray> {
+fn environment<'a>(
+    variables: impl Iterator<Item = (&'a OsStr, Option<&'a OsStr>)>,
+) -> io::Result<StringArray> {
     let mut entries = Vec::new();
-    for (key, value) in command.get_envs() {
+    let mut indices = std::collections::HashMap::new();
+    for (key, value) in variables {
         if let Some(value) = value {
             if key.as_bytes().contains(&b'=') {
                 return Err(io::ErrorKind::InvalidInput.into());
@@ -77,7 +80,13 @@ fn environment(command: &Command) -> io::Result<StringArray> {
             let mut entry = key.to_owned();
             entry.push("=");
             entry.push(value);
-            entries.push(encoded(&entry)?);
+            let entry = encoded(&entry)?;
+            if let Some(&index) = indices.get(key) {
+                entries[index] = entry;
+            } else {
+                indices.insert(key, entries.len());
+                entries.push(entry);
+            }
         }
     }
     Ok(StringArray::new(entries))
@@ -85,7 +94,20 @@ fn environment(command: &Command) -> io::Result<StringArray> {
 
 // CPython 3.13, Modules/_posixsubprocess.c: subprocess_fork_exec_impl
 pub fn spawn(command: Command, candidates: &[PathBuf], inherit_env: bool) -> io::Result<Child> {
-    spawn_with(command, candidates, inherit_env, super::close_fds)
+    let env = (!inherit_env)
+        .then(|| environment(command.get_envs()))
+        .transpose()?;
+    spawn_with(command, candidates, env, super::close_fds)
+}
+
+// CPython 3.13, Lib/subprocess.py: def _execute_child(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env, *args)
+pub fn spawn_ordered<T: AsRef<OsStr>>(
+    command: Command,
+    candidates: &[PathBuf],
+    env: &[(T, T)],
+) -> io::Result<Child> {
+    let env = environment(env.iter().map(|(k, v)| (k.as_ref(), Some(v.as_ref()))))?;
+    spawn_with(command, candidates, Some(env), super::close_fds)
 }
 
 // CPython 3.13, Modules/_posixsubprocess.c: child_exec
@@ -94,14 +116,17 @@ pub fn spawn_in_new_session(
     candidates: &[PathBuf],
     inherit_env: bool,
 ) -> io::Result<Child> {
-    spawn_with(command, candidates, inherit_env, super::start_new_session)
+    let env = (!inherit_env)
+        .then(|| environment(command.get_envs()))
+        .transpose()?;
+    spawn_with(command, candidates, env, super::start_new_session)
 }
 
 // CPython 3.13, Modules/_posixsubprocess.c: subprocess_fork_exec_impl
 fn spawn_with(
     mut command: Command,
     candidates: &[PathBuf],
-    inherit_env: bool,
+    env: Option<StringArray>,
     prepare: fn(&mut Command) -> io::Result<()>,
 ) -> io::Result<Child> {
     let paths = candidates
@@ -113,11 +138,6 @@ fn spawn_with(
         .map(encoded)
         .collect::<io::Result<_>>()?;
     let argv = StringArray::new(args);
-    let env = if inherit_env {
-        None
-    } else {
-        Some(environment(&command)?)
-    };
     prepare(&mut command)?;
     unsafe { command.pre_exec(move || argv.execute(&paths, env.as_ref())) };
     command.spawn()

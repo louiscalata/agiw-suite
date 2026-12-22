@@ -40,7 +40,7 @@ fn refused(message: &str) -> PilotError {
 
 // fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
 fn field<'a>(v: &'a Value, k: &str) -> &'a Value {
-    v.get(k).unwrap_or(&Null)
+    v.get(k).unwrap_or(const { &Null })
 }
 
 // fleet_local_pilot.py: def _stage_lines(report)
@@ -220,12 +220,16 @@ pub fn lmstudio_loaded(item: &Value, model: &str) -> bool {
 }
 
 // fleet_local_pilot.py: def readiness(url, model, getter=get)
-fn require_dict(value: &Value) {
+fn require_dict(value: &Value) -> Result<()> {
     if let Err(crate::inference_stats::StatsError::AttributeError(message)) =
         crate::inference_stats::record(value)
     {
-        panic!("ATTRIBUTEERROR: {message}");
+        return Err(PilotError {
+            code: "ATTRIBUTEERROR",
+            message,
+        });
     }
+    Ok(())
 }
 
 // fleet_local_pilot.py: def readiness(url, model, getter=get)
@@ -254,13 +258,14 @@ pub fn readiness(
             return Err(refused("MODEL_NOT_VERIFIED"));
         }
         let slots = getter(&format!("{base}/slots"))?;
-        if items(&slots).is_empty()
-            || items(&slots).iter().any(|s| {
-                require_dict(s);
-                s.get("is_processing") != Some(&Bool(false))
-            })
-        {
+        if items(&slots).is_empty() {
             return Err(refused("IDLE_NOT_VERIFIED"));
+        }
+        for slot in items(&slots) {
+            require_dict(slot)?;
+            if slot.get("is_processing") != Some(&Bool(false)) {
+                return Err(refused("IDLE_NOT_VERIFIED"));
+            }
         }
     } else {
         let catalog =
@@ -296,7 +301,17 @@ fn read_router_config(root: &Path, path: Option<&Path>) -> Result<Value> {
 
 // fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
 pub fn lane_defaults(root: &Path, worker: &str, path: Option<&Path>) -> Result<Value> {
-    let config = read_router_config(root, path)?;
+    lane_from_config(&read_router_config(root, path)?, worker)
+}
+
+// agiw-orchestrator-mcp f2f1a65, src/fleet.rs: pub fn lane_defaults(name: &str)
+pub(crate) fn bundled_lane_defaults(worker: &str) -> Result<Value> {
+    const ROUTER: &str = include_str!("../../../preview-pilot/fleet-workers.json");
+    lane_from_config(&parse_json(ROUTER)?, worker)
+}
+
+// fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
+fn lane_from_config(config: &Value, worker: &str) -> Result<Value> {
     let empty = Object(Vec::new());
     let lanes = config.get("lanes").unwrap_or(&empty);
     let lane = lanes.get(worker).unwrap_or(&empty);
@@ -700,7 +715,7 @@ pub fn stage_lines(report: &Value) -> Vec<PyStr> {
                     .iter()
                     .map(|k| field(first, k))
                     .find(|v| v.truthy())
-                    .unwrap_or(&Null)
+                    .unwrap_or(const { &Null })
             } else {
                 first
             };
@@ -935,46 +950,38 @@ pub fn inside(directory: &Path, path: &Path) -> bool {
 }
 
 // fleet_local_pilot.py: def _verify_stored(store, data)
-pub fn verify_stored(store: &Path, data: &Value) -> Option<&'static str> {
-    check_stored(store, data, require_dict)
-}
-
-// fleet_local_pilot.py: def _verify_stored(store, data)
-fn check_stored(store: &Path, data: &Value, validate: impl FnOnce(&Value)) -> Option<&'static str> {
+pub fn verify_stored(store: &Path, data: &Value) -> Result<Option<&'static str>> {
     let Some(report @ Object(_)) = data.get("report") else {
-        return Some("REPORT_MISSING");
+        return Ok(Some("REPORT_MISSING"));
     };
     if report.get("reportStored") != Some(&Bool(true)) {
-        return Some("REPORT_NOT_STORED");
+        return Ok(Some("REPORT_NOT_STORED"));
     }
     let Some(path) = data
         .get("reportStorePath")
         .and_then(Value::as_pystr)
         .filter(|s| !s.is_empty())
     else {
-        return Some("REPORT_PATH_MISSING");
+        return Ok(Some("REPORT_PATH_MISSING"));
     };
     let Ok(encoded) = fsencode(path) else {
-        return Some("REPORT_NOT_STORED");
+        return Ok(Some("REPORT_NOT_STORED"));
     };
     let path = Path::new(&encoded);
     if !inside(store, path) || !path.is_file() {
-        return Some("REPORT_NOT_STORED");
+        return Ok(Some("REPORT_NOT_STORED"));
     }
     let Ok(written) = read_config(path) else {
-        return Some("REPORT_UNREADABLE");
+        return Ok(Some("REPORT_UNREADABLE"));
     };
-    validate(&written);
-    if !matches!(&written, Object(_)) {
-        return Some("REPORT_UNREADABLE");
-    }
+    require_dict(&written)?;
     if ["runId", "outcome"]
         .iter()
         .any(|k| !equal(field(&written, k), field(report, k)))
     {
-        return Some("REPORT_MISMATCH");
+        return Ok(Some("REPORT_MISMATCH"));
     }
-    None
+    Ok(None)
 }
 
 // fleet_local_pilot.py: def git_binary()
@@ -1063,7 +1070,7 @@ pub struct Pilot<'a> {
     pub run: &'a mut dyn FnMut(Command<'_>) -> Result<Output>,
     pub getter: &'a mut dyn FnMut(&str) -> Result<Value>,
     pub clock: &'a dyn Fn() -> f64,
-    pub time_ns: &'a dyn Fn() -> u128,
+    pub time_ns: &'a dyn Fn() -> i128,
     pub node_versions: HashMap<PyStr, u64>,
 }
 
@@ -1206,12 +1213,14 @@ pub fn execute(
     let tokens = max_tokens(root, worker, options.get("max_output_tokens"))?;
     let format = response_format(root, worker, options.get("response_format_mode"))?;
     let request = request_mode(root, worker, options.get("request_mode_value"))?;
-    let completion = if text(&request) != Some("chat") {
+    let mut completion = if text(&request) != Some("chat") {
         completion_settings(root, worker)?
     } else {
         Object(Vec::new())
     };
-    let disable = options.get("disable_thinking").unwrap_or(&Bool(false));
+    let disable = options
+        .get("disable_thinking")
+        .unwrap_or(const { &Bool(false) });
     if !equal(disable, &Bool(true)) && !equal(disable, &Bool(false)) {
         return Err(refused("DISABLE_THINKING_INVALID"));
     }
@@ -1241,19 +1250,7 @@ pub fn execute(
     let evidence = if mode == "fixture" {
         ready((pilot.clock)())
     } else {
-        readiness(
-            url,
-            model,
-            |uri| {
-                let reply = (pilot.getter)(uri)?;
-                if uri.ends_with("/slots") && items(&reply).iter().any(|v| !matches!(v, Object(_)))
-                {
-                    return Err(refused("IDLE_NOT_VERIFIED"));
-                }
-                Ok(reply)
-            },
-            pilot.clock,
-        )?
+        readiness(url, model, &mut *pilot.getter, pilot.clock)?
     };
     let local = route(
         root,
@@ -1288,8 +1285,8 @@ pub fn execute(
         cfg.set("responseFormat", format.clone())
     }
     cfg.set("requestMode", request.clone());
-    if let Object(pairs) = completion {
-        for (k, v) in pairs {
+    if let Object(pairs) = &mut completion {
+        for (k, v) in pairs.drain(..) {
             cfg.set(&k, v)
         }
     }
@@ -1347,7 +1344,10 @@ pub fn execute(
     if output.code != 0 && !output.stderr.is_empty() {
         data.set("childStderr", stderr().map_or(Null, Value::String))
     }
-    let failure = plan_failure.or_else(|| check_stored(&store, &data, |_| {}));
+    let failure = match plan_failure {
+        Some(code) => Some(code),
+        None => verify_stored(&store, &data)?,
+    };
     let mut report = match data.get("report") {
         Some(r @ Object(_)) => r.clone(),
         _ => Object(Vec::new()),
@@ -1453,7 +1453,15 @@ pub fn main(pilot: &mut Pilot<'_>, argv: &[String], prog: &str, columns: Option<
         let summary = Value::object(vec![
             ("outcome", outcome.clone()),
             ("mode", Value::string(mode)),
-            ("modelCalls", field(&data, "modelCalls").clone()),
+            (
+                "modelCalls",
+                data.get("modelCalls")
+                    .ok_or_else(|| PilotError {
+                        code: "KEYERROR",
+                        message: "'modelCalls'".into(),
+                    })?
+                    .clone(),
+            ),
             ("independentLLMReview", Bool(false)),
             ("evidence", Value::string(path.display().to_string())),
             ("reportStored", field(&data, "reportStored").clone()),
@@ -1462,15 +1470,28 @@ pub fn main(pilot: &mut Pilot<'_>, argv: &[String], prog: &str, columns: Option<
         ]);
         Ok((u8::from(text(outcome) != Some("COMPLETED")), summary))
     };
-    let (code, obj) = run().unwrap_or_else(|e| {
-        (
+    let (code, obj) = match run() {
+        Ok(result) => result,
+        Err(e) if matches!(e.code, "KEYERROR" | "ATTRIBUTEERROR") => {
+            let class = if e.code == "KEYERROR" {
+                "KeyError"
+            } else {
+                "AttributeError"
+            };
+            return Parsed::Exit {
+                code: 1,
+                stdout: String::new(),
+                stderr: format!("{class}: {}\n", e.message),
+            };
+        }
+        Err(e) => (
             2,
             Value::object(vec![
                 ("outcome", Value::string("BLOCKED")),
                 ("reason", Value::string(e.message)),
             ]),
-        )
-    });
+        ),
+    };
     Parsed::Exit {
         code,
         stdout: emit(&json::dumps(&obj, DUMPS)),

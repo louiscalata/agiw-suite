@@ -699,12 +699,44 @@ fn bounded_diagnostics() {
 }
 
 // peer_feed.py: def peer_feeds(now, *, peer_reader=None, share_reader=None)
-fn reader(value: Value) -> FeedResult<Vec<Value>> {
-    match value {
-        Array(rows) => Ok(rows),
-        Value::String(reason) => Err(FeedError::new("FeedUnavailable", reason)),
+fn reader(mut value: Value) -> FeedResult<Vec<Value>> {
+    match &mut value {
+        Array(rows) => Ok(std::mem::take(rows)),
+        Value::String(reason) => Err(FeedError::new("FeedUnavailable", std::mem::take(reason))),
         _ => unreachable!(),
     }
+}
+
+#[test]
+// peer_feed.py: def peer_feeds(now, *, peer_reader=None, share_reader=None)
+fn equivalent_feed_trust() {
+    let mut fixtures = Fixtures::default();
+    let old = observation("windows", "sample", "share");
+    let doc = change(
+        &report("windows", "sample"),
+        "observedAt",
+        Value::string("1970-01-01T00:00:00.001Z"),
+    );
+    let new = summarize_document(&doc, "share", 0.0, None, None);
+    let rows = vec![
+        source_with(
+            old,
+            "trust",
+            Value::object(vec![("a", Value::integer(1)), ("b", Float(2.))]),
+        ),
+        source_with(
+            new,
+            "trust",
+            Value::object(vec![("b", Value::integer(2)), ("a", Bool(true))]),
+        ),
+    ];
+    let result = peer_feeds_with(0.0, "local", |_| Ok(vec![]), |_| Ok(rows.clone()));
+    fixtures.add(
+        "peer_feeds",
+        vec![Value::string("local"), Array(vec![]), Array(rows)],
+        result.map(Array),
+    );
+    fixtures.compare();
 }
 
 #[test]

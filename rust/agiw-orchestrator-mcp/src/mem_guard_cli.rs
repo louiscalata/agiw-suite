@@ -9,6 +9,7 @@ use crate::mem_guard_policy::{self as policy, admit, classify, Decision, SwapEvi
 use crate::mem_guard_probes::LevelFile;
 use crate::mem_guard_registry::Registry;
 use crate::mem_guard_watchdog::{job_summary, LiveWatchdog};
+use crate::tool_programs::{finish_buffered_to, WatchOutput};
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -27,16 +28,27 @@ pub struct Context<O: Write, E: Write> {
 
 impl<O: Write, E: Write> Context<O, E> {
     // mem_guard.py: def out(self, text)
-    pub fn out(&mut self, text: &str) {
-        writeln!(self.stdout, "{text}").expect("stdout");
+    fn finish(&mut self, code: i32, stdout: &str, stderr: &str) -> i32 {
+        finish_buffered_to(
+            code,
+            stdout.as_bytes(),
+            stderr.as_bytes(),
+            &mut self.stdout,
+            &mut self.stderr,
+        )
+    }
+
+    // mem_guard.py: def out(self, text)
+    pub fn out(&mut self, text: &str) -> i32 {
+        self.finish(0, &format!("{text}\n"), "")
     }
 
     // mem_guard.py: def journal(self)
     pub fn journal(&self, event: &Value) -> Result<bool, Error> {
-        crate::mem_guard_events::journal_write(
+        crate::mem_guard_events::journal_at(
             &self.state_root.join("events.jsonl"),
             event,
-            (self.clock)(),
+            self.clock,
             crate::mem_guard_events::JOURNAL_MAX,
         )
     }
@@ -72,16 +84,23 @@ pub fn resume_overdue<O: Write, E: Write>(
 
 // mem_guard.py: def main(argv=None, ctx=None)
 fn uncaught(stderr: &mut impl Write, error: Error) -> i32 {
-    let _ = match error {
+    let result = match error {
         Error::OverflowError => writeln!(
             stderr,
             "Traceback (most recent call last):\nOverflowError: {}",
             error.text()
         ),
         Error::ValueError(code) => writeln!(stderr, "{code}"),
+        Error::OSError { filename: None, .. } => {
+            writeln!(stderr, "{}: {}", error.os_error_class(), error.text())
+        }
         _ => writeln!(stderr, "{}", error.text()),
     };
-    1
+    if result.is_ok() {
+        1
+    } else {
+        120
+    }
 }
 
 // mem_guard.py: def _cmd_register(ctx, args)
@@ -98,8 +117,8 @@ pub fn cmd_register<O: Write, E: Write>(
         }
         Err(error) => {
             let text = error.text();
-            writeln!(ctx.stderr, "mem-guard: register failed: {text}").expect("stderr");
-            if as_json {
+            let diagnostic = format!("mem-guard: register failed: {text}\n");
+            let output = if as_json {
                 let report = Value::object(vec![
                     ("ok", Value::Bool(false)),
                     (
@@ -107,9 +126,11 @@ pub fn cmd_register<O: Write, E: Write>(
                         Value::string(clean_text(Some(&Value::string(text)), 300)),
                     ),
                 ]);
-                ctx.out(&json::dumps(&report, DUMPS));
-            }
-            return 1;
+                json::dumps(&report, DUMPS) + "\n"
+            } else {
+                String::new()
+            };
+            return ctx.finish(1, &output, &diagnostic);
         }
     };
     if as_json {
@@ -117,16 +138,15 @@ pub fn cmd_register<O: Write, E: Write>(
         for key in ["pid", "startTime", "comm", "label"] {
             report.set(key, entry.get(key).expect("registered entry").clone());
         }
-        ctx.out(&json::dumps(&report, DUMPS));
+        ctx.out(&json::dumps(&report, DUMPS))
     } else {
         let line = format!(
             "registered pid {} ({})",
             crate::mem_guard_common::py_str(entry.get("pid")),
             crate::mem_guard_common::py_str(entry.get("label"))
         );
-        ctx.out(&line);
+        ctx.out(&line)
     }
-    0
 }
 
 // mem_guard.py: def _cmd_unregister(ctx, args)
@@ -136,18 +156,13 @@ pub fn cmd_unregister<O: Write, E: Write>(ctx: &mut Context<O, E>, pid: &Value) 
         Err(error @ (Error::ValueError(_) | Error::OverflowError)) => {
             uncaught(&mut ctx.stderr, error)
         }
-        Err(error) => {
-            writeln!(ctx.stderr, "mem-guard: unregister failed: {}", error.text()).expect("stderr");
-            1
-        }
-        Ok(true) => {
-            ctx.out(&format!("unregistered pid {shown}"));
-            0
-        }
-        Ok(false) => {
-            ctx.out(&format!("pid {shown} was not registered"));
-            0
-        }
+        Err(error) => ctx.finish(
+            1,
+            "",
+            &format!("mem-guard: unregister failed: {}\n", error.text()),
+        ),
+        Ok(true) => ctx.out(&format!("unregistered pid {shown}")),
+        Ok(false) => ctx.out(&format!("pid {shown} was not registered")),
     }
 }
 
@@ -157,18 +172,21 @@ pub fn cmd_resume_all<O: Write, E: Write>(ctx: &mut Context<O, E>) -> Result<i32
         Ok(resumed) => resumed,
         Err(error @ (Error::ValueError(_) | Error::OverflowError)) => return Err(error),
         Err(error) => {
-            writeln!(ctx.stderr, "mem-guard: resume failed: {}", error.text()).expect("stderr");
-            return Ok(1);
+            return Ok(ctx.finish(
+                1,
+                "",
+                &format!("mem-guard: resume failed: {}\n", error.text()),
+            ));
         }
     };
     if !resumed.is_empty() {
         ctx.journal(&resume_event("manual", &resumed))?;
     }
     let count = resumed.len();
-    ctx.out(&format!(
-        "resumed {count} paused job{}",
+    let output = format!(
+        "resumed {count} paused job{}\n",
         if count == 1 { "" } else { "s" }
-    ));
+    );
     let stuck: Vec<String> = resumed
         .iter()
         .flat_map(|job| match job.get("failed") {
@@ -178,18 +196,16 @@ pub fn cmd_resume_all<O: Write, E: Write>(ctx: &mut Context<O, E>) -> Result<i32
         .map(|pid| crate::mem_guard_common::py_str(Some(&pid)))
         .collect();
     if stuck.is_empty() {
-        return Ok(0);
+        return Ok(ctx.finish(0, &output, ""));
     }
     let shown: Vec<&str> = stuck.iter().take(10).map(String::as_str).collect();
-    writeln!(
-        ctx.stderr,
-        "mem-guard: could not continue {} process{} ({}); they stay recorded, run resume-all again",
+    let diagnostic = format!(
+        "mem-guard: could not continue {} process{} ({}); they stay recorded, run resume-all again\n",
         stuck.len(),
         if stuck.len() == 1 { "" } else { "es" },
         shown.join(", ")
-    )
-    .expect("stderr");
-    Ok(1)
+    );
+    Ok(ctx.finish(1, &output, &diagnostic))
 }
 
 // agiw-suite, mem_guard.py: def _parser() -> argparse.ArgumentParser
@@ -357,8 +373,7 @@ pub fn cmd_status<O: Write, E: Write>(
     } else {
         crate::python_str::fs_text(&mem_guard::status_text(&block), None)
     };
-    ctx.out(&text);
-    Ok(mem_guard::status_exit(level))
+    Ok(ctx.finish(mem_guard::status_exit(level), &(text + "\n"), ""))
 }
 
 // mem_guard.py: def _cmd_admit(ctx, need_gb, kind, wait, label)
@@ -396,22 +411,20 @@ pub fn cmd_admit<O: Write, E: Write>(
             decision = admit(&need, kind, &state, Some(&cfg), Some(&evidence));
         }
         if decision.allowed {
-            ctx.out(&format!(
+            return Ok(ctx.out(&format!(
                 "admitted: {}{}",
                 decision.reason,
                 source_note(&state)?
-            ));
-            return Ok(0);
+            )));
         }
         let remaining = deadline - (ctx.clock)();
         if remaining <= 0.0 {
             ctx.refusal("admit", label, &decision)?;
-            ctx.out(&format!(
-                "refused: {}{}",
-                decision.reason,
-                source_note(&state)?
+            return Ok(ctx.finish(
+                EXIT_REFUSED,
+                &format!("refused: {}{}\n", decision.reason, source_note(&state)?),
+                "",
             ));
-            return Ok(EXIT_REFUSED);
         }
         inputs.sleep(remaining.min(2.0));
     }
@@ -421,8 +434,15 @@ pub fn cmd_admit<O: Write, E: Write>(
 fn show(stdout: &mut impl Write, events: &[Value]) -> Result<(), Error> {
     for event in events {
         let line = crate::mem_guard_common::encode(event, false).map_err(Error::ValueError)?;
-        writeln!(stdout, "{line}")
-            .map_err(|error| crate::mem_guard_common::os_error(&error, None, None))?;
+        stdout
+            .write_all((line + "\n").as_bytes())
+            .map_err(|error| {
+                if error.raw_os_error().is_some() {
+                    crate::mem_guard_common::os_error(&error, None, None)
+                } else {
+                    Error::RegistryError(error.to_string())
+                }
+            })?;
     }
     Ok(())
 }
@@ -437,7 +457,8 @@ pub fn cmd_watch<O: Write, E: Write>(
     let cfg = inputs.cfg()?;
     let file = level_file(&ctx.state_root, ctx.clock, cfg);
     let mut watchdog = LiveWatchdog::new(ctx.registry, Some(cfg), ctx.clock, inputs.notifier())?;
-    show(&mut ctx.stdout, &watchdog.startup_events)?;
+    let mut stdout = WatchOutput::new(ctx.stdout);
+    show(&mut stdout, &watchdog.startup_events)?;
     let result = (|| {
         let mut count = 0;
         while !inputs.interrupted() {
@@ -477,7 +498,10 @@ pub fn cmd_watch<O: Write, E: Write>(
             if inputs.interrupted() {
                 break;
             }
-            show(&mut ctx.stdout, &events)?;
+            show(&mut stdout, &events)?;
+            if ticks == 0 {
+                stdout.progress();
+            }
             count += 1;
             if ticks != 0 && count >= ticks {
                 break;
@@ -486,7 +510,14 @@ pub fn cmd_watch<O: Write, E: Write>(
         }
         Ok(0)
     })();
-    show(&mut ctx.stdout, &watchdog.close(2.0))?;
+    show(&mut stdout, &watchdog.close(2.0))?;
+    if let Err(error) = stdout.flush() {
+        if let Err(failure) = result {
+            uncaught(&mut ctx.stderr, failure);
+        }
+        let _ = crate::agiw_program::flush_error(&error, &mut ctx.stderr);
+        return Ok(120);
+    }
     result
 }
 
@@ -599,9 +630,7 @@ pub fn main_unicode<O: Write, E: Write>(
             stdout,
             stderr,
         } => {
-            write!(ctx.stdout, "{stdout}").expect("stdout");
-            write!(ctx.stderr, "{stderr}").expect("stderr");
-            return i32::from(code);
+            return ctx.finish(i32::from(code), &stdout, &stderr);
         }
     };
     let command = args["command"].as_str().expect("command");
@@ -615,11 +644,10 @@ pub fn main_unicode<O: Write, E: Write>(
         };
         if command == "resume-overdue" {
             let count = resumed.len();
-            ctx.out(&format!(
+            return ctx.out(&format!(
                 "resumed {count} overdue paused job{}",
                 if count == 1 { "" } else { "s" }
             ));
-            return 0;
         }
     }
     let pid = || Value::Integer(args["pid"].as_int().lexeme());
@@ -630,12 +658,11 @@ pub fn main_unicode<O: Write, E: Write>(
             let need = args["need_gb"].as_float();
             let wait = args["wait"].as_float();
             if !(0.0..=4096.0).contains(&need) || !(0.0..=86400.0).contains(&wait) {
-                writeln!(
-                    ctx.stderr,
-                    "mem-guard: --need-gb must be 0..4096 and --wait 0..86400"
-                )
-                .expect("stderr");
-                return 2;
+                return ctx.finish(
+                    2,
+                    "",
+                    "mem-guard: --need-gb must be 0..4096 and --wait 0..86400\n",
+                );
             }
             cmd_admit(
                 &mut ctx,

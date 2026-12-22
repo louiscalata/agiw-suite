@@ -53,6 +53,7 @@ pub fn rejected_entry(entry: &Value) -> Result<Value> {
 
 #[derive(Default)]
 struct Dataset<'a> {
+    frames: usize,
     hint: Option<&'a str>,
     runs: Vec<Value>,
     index: BTreeMap<json::PyStr, usize>,
@@ -96,7 +97,7 @@ impl Dataset<'_> {
 
     // eci_tuning.py: def add_run(row, run_id=None)
     fn add_run(&mut self, row: &Value, run_id: Option<json::PyStr>) -> Result<()> {
-        let run = normalize_run_with_id(row, self.hint, run_id)?;
+        let run = normalize_run_with_id(row, self.hint, run_id, self.frames + 1)?;
         let key = string(at(&run, "run_id"));
         if let Some(&i) = self.index.get(key) {
             if !equal(&self.runs[i], &run) {
@@ -129,7 +130,7 @@ impl Dataset<'_> {
                 "expected normalized dataset version 1 with collections",
             ));
         }
-        validate_eci_provenance(data, None, true)?;
+        validate_provenance_at(data, None, true, self.frames)?;
         if path.file_name().is_some_and(|n| n == "run_manifest.json") {
             return validate_manifest(data);
         }
@@ -146,7 +147,7 @@ impl Dataset<'_> {
                 self.add_run(row, None)?;
             }
             for row in iter(items)?.iter() {
-                self.items.push(normalize_item(row)?);
+                self.items.push(normalize_item_at(row, self.frames + 1)?);
             }
             if let Some(checks) = data.get("fast_checks") {
                 for row in array(checks) {
@@ -185,7 +186,7 @@ impl Dataset<'_> {
                     return Err(Error::validation("record must be an object"));
                 }
                 if row.contains_key("item_id") {
-                    self.items.push(normalize_item(row)?);
+                    self.items.push(normalize_item_at(row, self.frames)?);
                 } else if row.contains_key("raw_score") {
                     extra(&mut extras, path, row, self.hint)?;
                 } else {
@@ -221,7 +222,7 @@ impl Dataset<'_> {
             }
             if !self.index.contains_key(id) {
                 let row = without(item, &METRICS.join(" "));
-                let run = normalize_run(&row, self.hint, None)?;
+                let run = normalize_run_with_id(&row, self.hint, None, self.frames)?;
                 self.index.insert(id.to_owned(), self.runs.len());
                 self.runs.push(run);
             }
@@ -381,8 +382,8 @@ fn check_item(item: &Value, run: &Value) -> Result<()> {
 }
 
 // eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
-pub(super) fn utc_now() -> Value {
-    let Value::String(iso) = fast::utc_now() else {
+pub(crate) fn utc_now() -> Value {
+    let Value::String(iso) = &fast::utc_now() else {
         unreachable!()
     };
     Value::string(iso.as_str().expect("timestamp").replace("+00:00", "Z"))
@@ -394,7 +395,18 @@ pub fn ingest_documents(
     hint: Option<&str>,
     require_normalized: bool,
 ) -> Result<Value> {
+    ingest_documents_at(documents, hint, require_normalized, MODULE_FRAMES + 1)
+}
+
+// eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
+pub(super) fn ingest_documents_at(
+    documents: &[(&Path, &Value)],
+    hint: Option<&str>,
+    require_normalized: bool,
+    frames: usize,
+) -> Result<Value> {
     let mut data = Dataset {
+        frames,
         hint,
         ..Dataset::default()
     };
@@ -411,7 +423,19 @@ pub fn ingest_with_clock(
     require_normalized: bool,
     now: impl FnOnce() -> Value,
 ) -> Result<Value> {
+    ingest_at(paths, hint, require_normalized, now, MODULE_FRAMES + 1)
+}
+
+// eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
+pub(crate) fn ingest_at(
+    paths: &[PathBuf],
+    hint: Option<&str>,
+    require_normalized: bool,
+    now: impl FnOnce() -> Value,
+    frames: usize,
+) -> Result<Value> {
     let mut data = Dataset {
+        frames,
         hint,
         ..Dataset::default()
     };

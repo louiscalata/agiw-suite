@@ -36,7 +36,7 @@ fn private_directory() -> PathBuf {
             );
         }
     }
-    dir.push(format!("{}-{}", std::process::id(), token_hex(8)));
+    dir.push(format!("{}-{}", std::process::id(), token_hex(8).unwrap()));
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&dir)
@@ -49,7 +49,23 @@ pub fn binary(name: &str) -> Binary {
     let source = match name {
         "agiw-orchestrator" => env!("CARGO_BIN_EXE_agiw-orchestrator"),
         "agiw-monitor" => env!("CARGO_BIN_EXE_agiw-monitor"),
+        "bundle-nisi" => env!("CARGO_BIN_EXE_bundle-nisi"),
+        "check-wrapper-archive" => env!("CARGO_BIN_EXE_check-wrapper-archive"),
+        "eci-fast-check" => env!("CARGO_BIN_EXE_eci-fast-check"),
+        "eci-fast-check-adapter" => env!("CARGO_BIN_EXE_eci-fast-check-adapter"),
+        "eci-tuning" => env!("CARGO_BIN_EXE_eci-tuning"),
+        "export-build-inputs" => env!("CARGO_BIN_EXE_export-build-inputs"),
+        "fleet-local-pilot" => env!("CARGO_BIN_EXE_fleet-local-pilot"),
+        "fleet-router-client" => env!("CARGO_BIN_EXE_fleet-router-client"),
+        "free-pool-call" => env!("CARGO_BIN_EXE_free-pool-call"),
+        "free-pool-lane" => env!("CARGO_BIN_EXE_free-pool-lane"),
+        "freeze-build-inputs" => env!("CARGO_BIN_EXE_freeze-build-inputs"),
+        "make-sha256sums" => env!("CARGO_BIN_EXE_make-sha256sums"),
         "mem-guard" => env!("CARGO_BIN_EXE_mem-guard"),
+        "pc-tunnel" => env!("CARGO_BIN_EXE_pc-tunnel"),
+        "suite-monitor" => env!("CARGO_BIN_EXE_suite-monitor"),
+        "worker-receipt-check" => env!("CARGO_BIN_EXE_worker-receipt-check"),
+        "worker-service" => env!("CARGO_BIN_EXE_worker-service"),
         _ => panic!("unknown test binary"),
     };
     let directory = private_directory();

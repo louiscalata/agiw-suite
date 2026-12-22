@@ -278,7 +278,7 @@ fn io_error(error: io::Error) -> Error {
         error.kind(),
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
     ) {
-        return Error::new("TIMEOUTERROR", "peer exceeded the deadline");
+        return Error::new("TIMEOUTERROR", timeout_message(&error));
     }
     if error.raw_os_error().is_none() {
         return Error::os_error(socket_code(&error), error.to_string());
@@ -615,6 +615,18 @@ fn chunked_body(reader: &mut impl BufRead, limit: usize) -> Result<Vec<u8>, Erro
 }
 
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
+pub(crate) fn timeout_message(error: &io::Error) -> String {
+    error
+        .get_ref()
+        .map_or_else(|| "peer exceeded the deadline".into(), ToString::to_string)
+}
+
+// peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
+pub(crate) fn body_amount(length: usize, limit: usize) -> u64 {
+    length.min(limit.saturating_add(8192 - limit % 8192)) as u64
+}
+
+// peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline, *, connection, keep_alive)
 pub fn http_with(
     req: &Request<impl Text>,
     stream: &mut (impl Read + Write),
@@ -650,11 +662,9 @@ pub fn http_with(
         chunked_body(&mut reader, req.limit)?
     } else {
         let mut body = Vec::new();
-        let count = length
-            .unwrap_or(usize::MAX)
-            .min(req.limit.saturating_add(1));
+        let count = body_amount(length.unwrap_or(usize::MAX), req.limit);
         reader
-            .take(count as u64)
+            .take(count)
             .read_to_end(&mut body)
             .map_err(io_error)?;
         if body.len() > req.limit {

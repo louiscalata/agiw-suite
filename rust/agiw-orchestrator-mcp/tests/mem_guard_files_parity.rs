@@ -74,10 +74,10 @@ fn listing(base: &Path, directory: &Path, out: &mut Vec<String>) {
         } else {
             String::new()
         };
-        let content = match json::loads(&raw, json::LOADS) {
+        let content = match &mut json::loads(&raw, json::LOADS) {
             json::Parsed::Value(Value::Object(pairs)) if shown.ends_with("level.json") => {
                 json::dumps(
-                    &Value::Object(pairs.into_iter().filter(|(k, _)| k != "pid").collect()),
+                    &Value::Object(pairs.drain(..).filter(|(k, _)| k != "pid").collect()),
                     DUMPS_COMPACT_SORTED,
                 )
             }

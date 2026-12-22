@@ -24,6 +24,24 @@ struct Fixture<'a> {
     requests: RefCell<Vec<Value>>,
 }
 
+struct InterruptedBody;
+
+impl Read for InterruptedBody {
+    // eci_fast_check_adapter.py: def request(self, method, path, payload=None, *, optional=False, array=False)
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        agiw_posix_sys::kill(
+            std::process::id().try_into().unwrap(),
+            agiw_posix_sys::SIGINT,
+        )?;
+        let start = std::time::Instant::now();
+        while !agiw_posix_sys::interrupted() {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            std::thread::yield_now();
+        }
+        b"{}".as_slice().read(buf)
+    }
+}
+
 impl Transport for Fixture<'_> {
     // eci_fast_check_adapter.py: def request(self, method, path, payload=None, *, optional=False, array=False)
     fn send(&self, port: u16, _timeout: Duration, request: &[u8]) -> AdapterResult<Box<dyn Read>> {
@@ -34,6 +52,10 @@ impl Transport for Fixture<'_> {
         let bytes = match reply {
             "timeout" => return Err(AdapterError::new("TimeoutError", "HTTP deadline")),
             "interrupt" => return Err(AdapterError::new("KeyboardInterrupt", "")),
+            "interrupt-body" => {
+                let headers = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n";
+                return Ok(Box::new(headers.as_slice().chain(InterruptedBody)));
+            }
             "oversize" => format!(
                 "HTTP/1.1 200 OK\r\n\r\n{}",
                 " ".repeat(MAX_RESPONSE_BYTES + 1)
@@ -357,6 +379,35 @@ fn initialization() {
         inputs.push(x);
     }
     parity(&inputs);
+}
+
+#[test]
+// eci_fast_check_adapter.py: def request(self, method, path, payload=None, *, optional=False, array=False)
+fn interrupted_final_body() {
+    if std::env::var("AGIW_ECI_TEST_CHILD").as_deref() != Ok("body") {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "interrupted_final_body"])
+            .env("AGIW_ECI_TEST_CHILD", "body")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+    agiw_posix_sys::record_sigint();
+    parity(
+        &[
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+            "interrupt-body",
+        ]
+        .map(|reply| {
+            Value::object(vec![
+                ("op", s("request")),
+                ("optional", Bool(false)),
+                ("array", Bool(false)),
+                ("responses", Array(vec![s(reply)])),
+            ])
+        }),
+    );
 }
 
 #[test]

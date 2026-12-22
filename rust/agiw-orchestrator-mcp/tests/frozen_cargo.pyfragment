@@ -1,0 +1,28 @@
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import runpy
+import shlex
+import signal
+import sys
+
+signal.alarm(30)
+repo = Path(sys.argv[1]).resolve()
+script = json.loads(sys.stdin.readline())
+inputs, text = runpy.run_path(str(repo / "test_package_resources.py"))["rust_freeze_inputs"](script)
+crate = re.search(r"(?m)^rust_crate=([\w/-]+)$", text).group(1)
+args = shlex.split(re.search(r"(?m)^bin_args=\(([^)]*)\)", text).group(1))
+assert args[0] == "--bin" and 'bin_args+=(--bin "$program")' in text
+assert '"${bin_args[@]}"' in text
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+if soft != resource.RLIM_INFINITY and soft < 512:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (512, hard))
+freeze_inputs = runpy.run_path(str(repo / "freeze_build_inputs.py"))["freeze_inputs"]
+root = os.open(repo, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    freeze_inputs(root, "inputs", inputs)
+finally:
+    os.close(root)
+print(json.dumps([crate, args]), flush=True)

@@ -14,7 +14,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 const MODEL: &str = "agiw-owner-smoke";
 const MODEL_ENV: &str = "AGIW_PILOT_MODEL_PATH";
@@ -200,12 +200,12 @@ fn free_port() -> io::Result<u16> {
 // once_common.py: def started_utc()
 fn started_utc(pilot: &Pilot<'_>) -> Result<String> {
     let ns = (pilot.time_ns)();
-    let seconds = i64::try_from(ns / 1_000_000_000)
+    let seconds = i64::try_from(ns.div_euclid(1_000_000_000))
         .map_err(|_| error("VALUEERROR", "timestamp out of range"))?;
     let time = crate::civil_time::from_unix_seconds(seconds);
     let mut stamp = time.iso();
     stamp.pop();
-    let micros = ns / 1000 % 1_000_000;
+    let micros = ns.rem_euclid(1_000_000_000) / 1000;
     if micros != 0 {
         stamp.push_str(&format!(".{micros:06}"));
     }
@@ -647,11 +647,7 @@ fn entry(program: Program) -> ExitCode {
         Err(exit) => return exit,
     };
     let root = checkout.join("preview-pilot");
-    let now = || {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-    };
+    let now = || crate::civil_time::unix_nanos(SystemTime::now());
     let pilot = Pilot {
         checkout: &checkout,
         root: &root,
@@ -659,8 +655,8 @@ fn entry(program: Program) -> ExitCode {
         windows: false,
         run: &mut tool_programs::run_pilot,
         getter: &mut tool_programs::metadata,
-        clock: &|| now().as_secs_f64(),
-        time_ns: &|| now().as_nanos(),
+        clock: &|| now() as f64 / 1_000_000_000.0,
+        time_ns: &now,
         node_versions: Default::default(),
     };
     let mut runtime = Once::new(pilot);

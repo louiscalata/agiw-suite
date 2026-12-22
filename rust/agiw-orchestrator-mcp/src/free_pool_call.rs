@@ -1,5 +1,5 @@
 use crate::argparse::{self, ArgumentParser, Help, Kind, Type};
-use crate::eci_fast_check::values::{array, at, get, number, pairs, pytext, s, text};
+use crate::eci_fast_check::values::{array, at, get, int, number, pairs, pytext, s, text};
 use crate::http_client::illegal_header_value;
 use crate::inference_stats::type_name;
 use crate::json::{
@@ -8,19 +8,22 @@ use crate::json::{
 };
 use crate::machine_state::{json_key, Key};
 use crate::mem_guard_common::{filename, os_error, py_str};
+use crate::py_int::PyInt;
 use crate::python_str::{
-    decimal_value, float_from_str, int_from_str, is_word, isspace, repr, splitlines, strip,
-    universal_newlines, utf8_decode,
+    decimal_value, float_from_str, fsdecode, int_from_str, is_word, isspace, repr, splitlines,
+    strip, universal_newlines, utf8_decode,
 };
 use crate::secret_scan::{self, TextRefusal};
 use crate::{civil_time, client_models::fromisoformat, json_bytes, posix_path, sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub const DEFAULT_KEY_ENV_PATH: &str = "~/.config/agiw/codex-api-free-pool.env";
 pub const LEDGER_NAME: &str = "free-pool-usage-utcday.jsonl";
 pub const CREDIT_LEDGER_NAME: &str = "credit-ledger.jsonl";
 pub const CREDIT_STATE_NAME: &str = "free-pool-credit-state.json";
@@ -77,7 +80,13 @@ impl Refused {
     fn input(class: &'static str, message: impl Into<PyStr>) -> Self {
         let name = match class {
             "VALUEERROR" => "ValueError",
-            "TYPEERROR" => "TypeError",
+            "TYPEERROR" | "OVERFLOWERROR" => {
+                return Self {
+                    class,
+                    message: message.into(),
+                    ..Self::new(class, 1)
+                }
+            }
             "JSONDECODEERROR" => "JSONDecodeError",
             "UNICODEDECODEERROR" => "UnicodeDecodeError",
             "UNICODEENCODEERROR" => "UnicodeEncodeError",
@@ -481,16 +490,19 @@ pub fn load_routing(path: &Path) -> Outcome<Json> {
     Ok(cfg)
 }
 
-// free_pool_call.py: def _local_path(value)
-pub fn local_path(value: impl Into<PyStr>, here: &str, home: &str) -> PyStr {
-    let mut value = value.into();
-    if value.starts_with("~") {
-        let first = value.split('/').next().expect("path component");
-        if let Some(head) = first.as_str() {
-            let expanded = posix_path::expanduser(head, Some(home));
-            value = PyStr::from(expanded) + &value.slice(first.len(), value.len());
-        }
+// free_pool_call.py: def _free_pool_key(machine)
+pub fn expanduser(value: impl Into<PyStr>, home: Option<&Path>) -> PyStr {
+    let value = value.into();
+    if !value.starts_with("~") {
+        return value;
     }
+    let home = home.map_or_else(|| PyStr::from("~"), |p| fsdecode(p.as_os_str()));
+    posix_path::try_expanduser_text(&value, Some(&home)).unwrap_or(value)
+}
+
+// free_pool_call.py: def _local_path(value)
+pub fn local_path(value: impl Into<PyStr>, here: &str, home: Option<&Path>) -> PyStr {
+    let mut value = expanduser(value, home);
     if !value.starts_with("/") && !here.is_empty() {
         let separator = if here.ends_with('/') { "" } else { "/" };
         value = PyStr::from(here) + separator + &value;
@@ -499,7 +511,7 @@ pub fn local_path(value: impl Into<PyStr>, here: &str, home: &str) -> PyStr {
 }
 
 // free_pool_call.py: def load_machine(cfg, path=None)
-pub fn load_machine(cfg: &Json, path: &Path, here: &str, home: &str) -> Outcome<Json> {
+pub fn load_machine(cfg: &Json, path: &Path, here: &str, home: Option<&Path>) -> Outcome<Json> {
     let mut machine = load_task_json(path.is_file().then_some(path))?;
     let fleet = get(cfg, "fleet");
     let mid = machine
@@ -657,24 +669,33 @@ pub fn request_caps(cfg: &Json, key: impl Into<PyStr>) -> Outcome<(i128, i128)> 
     ))
 }
 
+pub type UnixNanos = i128;
+
 // free_pool_call.py: def utc_now()
-pub fn utc_now() -> Duration {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock is after 1970")
+pub fn utc_now() -> UnixNanos {
+    utc_at(SystemTime::now())
+}
+
+// free_pool_call.py: def utc_now()
+pub fn utc_at(now: SystemTime) -> UnixNanos {
+    match now.duration_since(UNIX_EPOCH) {
+        Ok(elapsed) => elapsed.as_nanos() as i128,
+        Err(early) => -(early.duration().as_nanos() as i128),
+    }
 }
 
 // free_pool_call.py: def utc_day(now=None)
-pub fn utc_day(now: Duration) -> String {
-    civil_time::from_unix_seconds(now.as_secs().try_into().unwrap()).day_text()
+pub fn utc_day(now: UnixNanos) -> String {
+    civil_time::from_unix_seconds(now.div_euclid(1_000_000_000) as i64).day_text()
 }
 
 // free_pool_call.py: def utc_now()
-fn iso(now: Duration) -> String {
-    let mut date = civil_time::from_unix_seconds(now.as_secs().try_into().unwrap()).iso();
+fn iso(now: UnixNanos) -> String {
+    let mut date = civil_time::from_unix_seconds(now.div_euclid(1_000_000_000) as i64).iso();
     date.pop();
-    if now.subsec_micros() != 0 {
-        date.push_str(&format!(".{:06}", now.subsec_micros()));
+    let micros = now.rem_euclid(1_000_000_000) / 1000;
+    if micros != 0 {
+        date.push_str(&format!(".{micros:06}"));
     }
     date + "+00:00"
 }
@@ -783,17 +804,22 @@ pub fn read_rows(path: &Path) -> Outcome<Vec<Json>> {
 }
 
 // free_pool_call.py: def _row_tokens(row)
-pub fn row_tokens(row: &Json) -> i128 {
+pub fn row_tokens(row: &Json) -> Outcome<PyInt> {
     for k in ["total_tokens", "tokens", "est_tokens"] {
-        let value = get(row, k);
-        if matches!(value, Json::Integer(_) | Float(_) | Bool(_)) && float(value) >= 0.0 {
-            if matches!(value, Float(n) if n.is_infinite()) {
-                panic!("OVERFLOWERROR: cannot convert float infinity to integer");
+        match get(row, k) {
+            Json::Integer(t) if !t.starts_with('-') => return Ok(PyInt::from_digits(false, t)),
+            Bool(b) => return Ok(PyInt::from_i128(i128::from(*b))),
+            Float(x) if *x == f64::INFINITY => {
+                return Err(Refused::input(
+                    "OVERFLOWERROR",
+                    "cannot convert float infinity to integer",
+                ));
             }
-            return integer(value);
+            Float(x) if *x >= 0.0 => return Ok(PyInt::from_f64(*x)),
+            _ => {}
         }
     }
-    0
+    Ok(PyInt::from_i128(0))
 }
 
 // free_pool_call.py: def ledger_paths(machine)
@@ -869,7 +895,7 @@ pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json
             let index = *locations.entry(ledger_key(rid)).or_insert(best.len());
             if index == best.len() {
                 best.push((rid, row));
-            } else if row_tokens(row) > row_tokens(best[index].1) {
+            } else if row_tokens(row)? > row_tokens(best[index].1)? {
                 best[index].1 = row;
             }
         }
@@ -898,10 +924,12 @@ pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json
             .filter(|v| v.truthy())
             .map_or_else(|| classify_group(cfg, &model), |v| pytext(v).clone());
         for pool in &pools(cfg, normalize_group(cfg, group)) {
-            totals.set(
-                pool,
-                Json::integer(totals.get(pool).map_or(0, integer) + row_tokens(row)),
-            );
+            let tokens = row_tokens(row)?;
+            let sum = match totals.get(pool) {
+                Some(Json::Integer(t)) => PyInt::from_digits(false, t).add(&tokens),
+                _ => tokens,
+            };
+            totals.set(pool, Json::Integer(sum.lexeme()));
             if field(row, "payer") == "developer" {
                 let mut list = items(get(&billed, pool)).to_vec();
                 list.push(Json::string(model_base(&model)));
@@ -1042,7 +1070,7 @@ pub fn credit_blocked(machine: &Json) -> bool {
 }
 
 // free_pool_call.py: def mark_credit_exhausted(machine, status)
-pub fn mark_credit_exhausted(machine: &Json, status: &Json, now: Duration) -> Outcome<()> {
+pub fn mark_credit_exhausted(machine: &Json, status: &Json, now: UnixNanos) -> Outcome<()> {
     let dir = &receipts(machine)?;
     fs::create_dir_all(dir).map_err(|e| Refused::file(dir, e))?;
     let path = dir.join(CREDIT_STATE_NAME);
@@ -1070,7 +1098,7 @@ pub fn worst_cost(cfg: &Json, key: impl Into<PyStr>, est_in: i128, max_out: i128
         .get("price_usd_per_1m")
         .map(array);
     let unit_cost = |value: &Json| {
-        if matches!(value, Json::String(t) if t.as_str().is_none()) {
+        if matches!(value, Json::String(_)) {
             return Err(Refused::input(
                 "TYPEERROR",
                 "unsupported operand type(s) for /: 'str' and 'float'",
@@ -1079,7 +1107,15 @@ pub fn worst_cost(cfg: &Json, key: impl Into<PyStr>, est_in: i128, max_out: i128
         parsed_float(value)
     };
     let (a, b) = match price {
-        Some(p) => (unit_cost(&p[0])?, unit_cost(&p[1])?),
+        Some([a, b]) => (unit_cost(a)?, unit_cost(b)?),
+        Some(p) => {
+            let message = if p.len() < 2 {
+                format!("not enough values to unpack (expected 2, got {})", p.len())
+            } else {
+                "too many values to unpack (expected 2)".to_owned()
+            };
+            return Err(Refused::input("VALUEERROR", message));
+        }
         None => (100.0, 100.0),
     };
     Ok(est_in as f64 * a / 1e6 + max_out as f64 * b / 1e6)
@@ -1197,7 +1233,7 @@ fn allowed(cfg: &Json, group: &PyStr, state: &Json, margin: f64) -> Outcome<i128
     let share = at(state, "share");
     if [ceiling, share]
         .iter()
-        .any(|v| matches!(v, Json::String(t) if t.as_str().is_none()))
+        .any(|v| matches!(v, Json::String(_)))
     {
         return Err(Refused::input(
             "TYPEERROR",
@@ -1240,16 +1276,16 @@ pub fn size_or_budget_reason(
         .map_or(Ok(0.05), parsed_float)?;
     for pool in pools(cfg, group) {
         let limit = allowed(cfg, &pool, state, margin)?;
-        let used = get(state, "used")
-            .get(&pool)
-            .map_or(Ok(0), parsed_integer)?;
-        if used + total > limit {
+        let used = match get(state, "used").get(&pool) {
+            Some(v @ Json::Integer(_)) => int(v),
+            Some(v) => PyInt::from_i128(parsed_integer(v)?),
+            None => PyInt::from_i128(0),
+        };
+        let projected = used.add(&PyInt::from_i128(total));
+        if projected > PyInt::from_i128(limit) {
             return Ok(Some(
-                pool + format!(
-                    " would reach {} of this machine's {limit} (near cap)",
-                    used + total
-                )
-                .as_str(),
+                pool + format!(" would reach {projected} of this machine's {limit} (near cap)")
+                    .as_str(),
             ));
         }
     }
@@ -1298,6 +1334,7 @@ pub enum PrivateFile<'a> {
     #[default]
     Missing,
     Unreadable,
+    InvalidPathType(&'static str),
     UnicodeDecodeError(&'a str),
     NoFollowRefused,
     Present {
@@ -1309,6 +1346,18 @@ pub enum PrivateFile<'a> {
 }
 
 impl<'a> PrivateFile<'a> {
+    // free_pool_call.py: def _free_pool_key(machine)
+    pub fn from_setting(
+        machine: &Json,
+        field: &str,
+        read: impl FnOnce(&str) -> Self,
+    ) -> Option<Self> {
+        match machine.get(field).filter(|v| v.truthy())? {
+            Json::String(name) => name.as_str().map(read),
+            value => Some(Self::InvalidPathType(type_name(value))),
+        }
+    }
+
     // free_pool_call.py: def _read_private_key_file(path)
     pub fn open_at(parent: &fs::File, name: &std::ffi::OsStr, storage: &'a mut String) -> Self {
         let mut file = match agiw_posix_sys::openat_read(parent, name, false) {
@@ -1366,6 +1415,10 @@ pub fn read_private_key_file(file: PrivateFile<'_>, windows: bool) -> Outcome<&s
     let refuse = |reason| Err(Refused::new("KEY_FILE_REFUSED", EXIT_USAGE).reason(reason));
     match file {
         PrivateFile::Missing => Ok(""),
+        PrivateFile::InvalidPathType(name) => Err(Refused::input(
+            "TYPEERROR",
+            format!("expected str, bytes or os.PathLike object, not {name}"),
+        )),
         PrivateFile::UnicodeDecodeError(message) => {
             Err(Refused::input("UNICODEDECODEERROR", message))
         }
@@ -1464,7 +1517,7 @@ pub enum Reply {
 
 pub trait Runtime {
     // free_pool_call.py: def utc_now()
-    fn now(&self) -> Duration {
+    fn now(&self) -> UnixNanos {
         utc_now()
     }
 
@@ -1636,7 +1689,7 @@ pub fn base_row(
     machine: &Json,
     req: &Json,
     key: impl Into<PyStr>,
-    now: Duration,
+    now: UnixNanos,
 ) -> Json {
     let key = &key.into();
     let entry = at(at(cfg, "models"), key);
@@ -1698,12 +1751,7 @@ pub fn reserve(
     )?;
     let (key, route) = current_plan(cfg, machine, req, &utc_day(runtime.now()))?;
     let mut row = base_row(cfg, machine, req, &key, runtime.now());
-    let nonce = format!(
-        "{}{}{}",
-        text(at(&row, "at")),
-        runtime.now().as_nanos(),
-        runtime.pid()
-    );
+    let nonce = format!("{}{}{}", text(at(&row, "at")), runtime.now(), runtime.pid());
     let id = sha256::hexdigest(nonce.as_bytes())[..20].to_owned();
     row.set("kind", s("reservation"));
     row.set("reservation_id", s(&id));
@@ -1719,7 +1767,7 @@ pub fn finish(
     req: &Json,
     reservation: &Reservation,
     fields: &Json,
-    now: Duration,
+    now: UnixNanos,
 ) -> Outcome<Json> {
     let mut row = base_row(cfg, machine, req, &reservation.key, now);
     row.set("kind", s("usage"));
@@ -1788,7 +1836,7 @@ pub fn record_response(
     req: &Json,
     reservation: Reservation,
     data: &Json,
-    now: Duration,
+    now: UnixNanos,
 ) -> Outcome<(u8, Json)> {
     let key = &reservation.key;
     let entry = at(at(cfg, "models"), key);
@@ -2040,28 +2088,31 @@ fn argument(value: argparse::Value) -> Json {
 }
 
 // free_pool_call.py: def parse_args(argv)
-fn options(argv: &[String]) -> Vec<String> {
+fn options(argv: &[impl AsRef<OsStr>]) -> Vec<PyStr> {
     let mut args = Vec::new();
-    let mut words = argv.iter();
+    let mut words = argv.iter().map(|arg| fsdecode(arg.as_ref()));
     while let Some(word) = words.next() {
-        let opt = word.split('=').next().unwrap();
+        let opt = word.split('=').next().unwrap_or_default();
         if word == "--" {
-            args.push(word.clone());
-            args.extend(words.cloned());
+            args.push(word);
+            args.extend(words);
             break;
         }
-        if opt.len() >= 5 && "--record".starts_with(opt) {
+        if opt.len() >= 5 && opt.as_str().is_some_and(|t| "--record".starts_with(t)) {
             let values: Vec<_> = words.by_ref().take(2).map(s).collect();
-            if opt != word || values.len() != 2 || values.contains(&s("--")) {
+            if word != opt || values.len() != 2 || values.contains(&s("--")) {
                 args.push("--record".into());
                 break;
             }
-            args.push(format!(
-                "--record={}",
-                json::dumps(&Array(values), json::DUMPS_COMPACT)
-            ));
+            args.push(
+                format!(
+                    "--record={}",
+                    json::dumps(&Array(values), json::DUMPS_COMPACT)
+                )
+                .into(),
+            );
         } else {
-            args.push(word.clone());
+            args.push(word);
         }
     }
     args
@@ -2069,13 +2120,13 @@ fn options(argv: &[String]) -> Vec<String> {
 
 // free_pool_call.py: def parse_args(argv)
 pub fn parse_args(
-    argv: &[String],
+    argv: &[impl AsRef<OsStr>],
     prog: &str,
     columns: Option<&str>,
     kinds: &[PyStr],
 ) -> Result<Json, Exit> {
     let mut p = parser(prog);
-    match p.parse_args(&options(argv), columns) {
+    match p.parse_py_args(&options(argv), columns) {
         argparse::Parsed::Namespace(ns) => {
             let mut args = Json::Object(
                 ns.into_iter()
@@ -2208,7 +2259,7 @@ pub fn budget_report(cfg: &Json, machine: &Json, day: &str) -> Outcome<Json> {
 }
 
 // free_pool_call.py: def _record_external(cfg, machine, args)
-pub fn record_external(cfg: &Json, machine: &Json, args: &Json, now: Duration) -> Outcome<Json> {
+pub fn record_external(cfg: &Json, machine: &Json, args: &Json, now: UnixNanos) -> Outcome<Json> {
     let record = array(at(args, "record"));
     let key = resolve_model(cfg, pytext(&record[0]))?;
     let count = parsed_integer(&record[1])?;
@@ -2218,7 +2269,7 @@ pub fn record_external(cfg: &Json, machine: &Json, args: &Json, now: Duration) -
             .cloned()
             .unwrap_or_else(|| s("external-record"))
     };
-    let id = sha256::hexdigest(now.as_nanos().to_string().as_bytes());
+    let id = sha256::hexdigest(now.to_string().as_bytes());
     let row = Json::object(vec![
         ("kind", s("usage")),
         ("at", Json::string(iso(now))),
@@ -2357,7 +2408,7 @@ pub struct Settings<'a> {
     pub prog: &'a str,
     pub columns: Option<&'a str>,
     pub here: &'a str,
-    pub home: &'a str,
+    pub home: Option<&'a Path>,
     pub routing: &'a Path,
     pub machine: &'a Path,
 }
@@ -2439,7 +2490,20 @@ pub fn run(mut args: Json, settings: &Settings<'_>, runtime: &mut impl Runtime) 
 }
 
 // free_pool_call.py: def main(argv=None)
-pub fn main(argv: &[String], settings: &Settings<'_>, runtime: &mut impl Runtime) -> Outcome<Exit> {
+pub fn main(
+    argv: &[impl AsRef<OsStr>],
+    settings: &Settings<'_>,
+    runtime: &mut impl Runtime,
+) -> Outcome<Exit> {
+    main_with_refusal(argv, settings, runtime).map(|(exit, _)| exit)
+}
+
+// free_pool_call.py: def main(argv=None)
+pub fn main_with_refusal(
+    argv: &[impl AsRef<OsStr>],
+    settings: &Settings<'_>,
+    runtime: &mut impl Runtime,
+) -> Outcome<(Exit, Option<&'static str>)> {
     let args = match parse_args(
         argv,
         settings.prog,
@@ -2447,22 +2511,23 @@ pub fn main(argv: &[String], settings: &Settings<'_>, runtime: &mut impl Runtime
         &load_routing_kinds(settings.routing),
     ) {
         Ok(args) => args,
-        Err(exit) => return Ok(exit),
+        Err(exit) => return Ok((exit, None)),
     };
     match run(args, settings, runtime) {
-        Ok(exit) => Ok(exit),
-        Err(e) if e.class == "OVERFLOWERROR" => Err(e),
+        Ok(exit) => Ok((exit, None)),
+        Err(e) if matches!(e.class, "OVERFLOWERROR" | "TYPEERROR") => Err(e),
         Err(e) => {
             let mut result = Json::object(vec![
                 ("refused", s(e.code)),
                 ("exit", Json::integer(e.exit_code.into())),
             ]);
             update(&mut result, &e.detail);
-            Ok(Exit {
+            let exit = Exit {
                 code: e.exit_code,
                 stdout: write(&result).into(),
                 stderr: String::new(),
-            })
+            };
+            Ok((exit, (e.class == "REFUSED").then_some(e.code)))
         }
     }
 }

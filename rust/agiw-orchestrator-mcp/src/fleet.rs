@@ -4,6 +4,7 @@ use crate::json_bytes;
 use crate::posix_path;
 use crate::python_str::int_from_str;
 use crate::url_split::{urlsplit, VALUE_ERROR};
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -76,25 +77,18 @@ fn service_valid(service: &str) -> bool {
 }
 
 // agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
-fn keychain_account() -> Result<String, &'static str> {
-    if let Some(user) = std::env::var_os("USER") {
-        match user.to_str() {
-            Some(text) if !text.is_empty() => return Ok(text.to_string()),
-            None if !user.is_empty() => return Err("UNICODEENCODEERROR"),
-            _ => {}
-        }
+fn keychain_account() -> Result<OsString, &'static str> {
+    if let Some(user) = std::env::var_os("USER").filter(|user| !user.is_empty()) {
+        return Ok(user);
     }
     let home = std::env::var_os("HOME")
         .or_else(|| agiw_posix_sys::passwd_home(None))
+        .filter(|home| !home.as_encoded_bytes().starts_with(b"~"))
         .ok_or("RUNTIMEERROR")?;
-    let text = home.to_str().ok_or("UNICODEENCODEERROR")?;
-    let trimmed = text.trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Ok(String::new());
-    }
-    Ok(match trimmed.rfind('/') {
-        Some(index) => trimmed[index + 1..].to_string(),
-        None => trimmed.to_string(),
+    Ok(match Path::new(&home).components().next_back() {
+        Some(std::path::Component::Normal(name)) => name.to_owned(),
+        Some(std::path::Component::ParentDir) => "..".into(),
+        _ => OsString::new(),
     })
 }
 
@@ -132,7 +126,7 @@ fn bounded_token(raw: Vec<u8>) -> Result<Vec<u8>, &'static str> {
 // agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
 fn keychain_token(
     service: &str,
-    run: impl FnMut(&[String], Duration) -> crate::process::Output<Vec<u8>>,
+    run: impl FnMut(&[OsString], Duration) -> crate::process::Output<Vec<u8>>,
 ) -> Result<Vec<u8>, &'static str> {
     bounded_token(find_generic_password(service, run)?)
 }
@@ -140,19 +134,19 @@ fn keychain_token(
 // windows_worker.py: def find_generic_password(service)
 pub(crate) fn find_generic_password(
     service: &str,
-    mut run: impl FnMut(&[String], Duration) -> crate::process::Output<Vec<u8>>,
+    mut run: impl FnMut(&[OsString], Duration) -> crate::process::Output<Vec<u8>>,
 ) -> Result<Vec<u8>, &'static str> {
     if !service_valid(service) {
         return Err(REFUSED);
     }
     let argv = vec![
-        "/usr/bin/security".to_string(),
-        "find-generic-password".to_string(),
-        "-a".to_string(),
+        "/usr/bin/security".into(),
+        "find-generic-password".into(),
+        "-a".into(),
         keychain_account()?,
-        "-s".to_string(),
-        service.to_string(),
-        "-w".to_string(),
+        "-s".into(),
+        service.into(),
+        "-w".into(),
     ];
     let raw = match run(&argv, Duration::from_secs(15)) {
         crate::process::Output::Exited {
@@ -276,9 +270,17 @@ pub fn job_timeout(
     name: &str,
     value: Option<&Value>,
 ) -> Result<(), &'static str> {
+    check_timeout(value, || lane_defaults(root.as_ref(), name))
+}
+
+// agiw/fleet_router_client.py: def job_timeout(name, value=None)
+fn check_timeout(
+    value: Option<&Value>,
+    defaults: impl FnOnce() -> Result<Value, &'static str>,
+) -> Result<(), &'static str> {
     let chosen = match value {
         None | Some(Value::Null) => {
-            let lane = lane_defaults(root.as_ref(), name)?;
+            let lane = defaults()?;
             if let Some(configured) = lane.get("job_timeout_s") {
                 configured.clone()
             } else if let Some(model) = lane.get("model_timeout_s") {
@@ -290,8 +292,8 @@ pub fn job_timeout(
         Some(value) => value.clone(),
     };
     let valid = match chosen {
-        Value::Integer(lexeme) => {
-            (1..=1200).contains(&int_from_str(&lexeme).expect("JSON integer"))
+        Value::Integer(ref lexeme) => {
+            (1..=1200).contains(&int_from_str(lexeme).expect("JSON integer"))
         }
         Value::Float(number) => (1.0..=1200.0).contains(&number),
         _ => false,
@@ -311,14 +313,21 @@ pub fn lane_choice(
     key: &str,
     allowed: &[&str],
 ) -> Result<(), &'static str> {
+    check_choice(value, key, allowed, || lane_defaults(root.as_ref(), name))
+}
+
+// agiw/fleet_local_pilot.py: def response_format(worker_id, value=None) and def request_mode(worker_id, value=None)
+fn check_choice(
+    value: Option<&Value>,
+    key: &str,
+    allowed: &[&str],
+    defaults: impl FnOnce() -> Result<Value, &'static str>,
+) -> Result<(), &'static str> {
     let chosen = match value {
-        None | Some(Value::Null) => lane_defaults(root.as_ref(), name)?
-            .get(key)
-            .cloned()
-            .unwrap_or(Value::Null),
+        None | Some(Value::Null) => defaults()?.get(key).cloned().unwrap_or(Value::Null),
         Some(value) => value.clone(),
     };
-    match chosen {
+    match &chosen {
         Value::Null => Ok(()),
         Value::String(text) if text.as_str().is_some_and(|s| allowed.contains(&s)) => Ok(()),
         _ => Err(REFUSED),
@@ -329,6 +338,14 @@ pub fn lane_choice(
 pub fn load_workers(
     root: impl AsRef<Path>,
     path: impl AsRef<Path>,
+) -> Result<Vec<Worker>, &'static str> {
+    load_workers_with(path, |name| lane_defaults(root.as_ref(), name))
+}
+
+// agiw/fleet_router_client.py: def load_workers(path)
+pub(crate) fn load_workers_with(
+    path: impl AsRef<Path>,
+    defaults: impl Fn(&str) -> Result<Value, &'static str>,
 ) -> Result<Vec<Worker>, &'static str> {
     let raw = std::fs::read(path).map_err(|error| os_error_code(&error))?;
     let config = match json_bytes::loads(&raw, LOADS_UNIQUE_FINITE) {
@@ -359,20 +376,19 @@ pub fn load_workers(
             row.get("url"),
             row.get("allow_lan") == Some(&Value::Bool(true)),
         )?;
-        job_timeout(&root, name, row.get("job_timeout_s"))?;
-        lane_choice(
-            &root,
-            name,
+        let lane = || defaults(name);
+        check_timeout(row.get("job_timeout_s"), lane)?;
+        check_choice(
             row.get("response_format"),
             "response_format",
             &RESPONSE_FORMATS,
+            lane,
         )?;
-        lane_choice(
-            &root,
-            name,
+        check_choice(
             row.get("request_mode"),
             "request_mode",
             &REQUEST_MODES,
+            lane,
         )?;
         workers.push(Worker {
             name: name.to_owned(),
@@ -439,15 +455,35 @@ pub fn probe(worker: &Worker) -> Option<Evidence> {
 }
 
 #[cfg(test)]
+#[path = "../tests/fleet_account/mod.rs"]
+mod fleet_account;
+
+#[cfg(test)]
 mod tests {
     use super::{keychain_account, keychain_token, load_token, KEYCHAIN_PREFIX, REFUSED};
     use crate::process::Output;
+    use std::ffi::OsString;
     use std::time::Duration;
 
     type KeychainRun = (
         Result<Vec<u8>, &'static str>,
-        Option<(Vec<String>, Duration)>,
+        Option<(Vec<OsString>, Duration)>,
     );
+
+    #[test]
+    // agiw/fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
+    fn bundled_defaults_match_every_checkout_lane() -> Result<(), &'static str> {
+        for name in super::WORKERS {
+            let bundled =
+                crate::fleet_local_pilot::bundled_lane_defaults(name).map_err(|e| e.code)?;
+            assert_eq!(
+                bundled,
+                super::lane_defaults(crate::checkout::fixture::root(), name)?,
+                "{name}"
+            );
+        }
+        Ok(())
+    }
 
     // agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
     fn run_case(service: &str, output: Output<Vec<u8>>) -> KeychainRun {
@@ -457,6 +493,48 @@ mod tests {
             output.clone()
         });
         (result, seen)
+    }
+
+    #[test]
+    // agiw/windows_worker.py: def find_generic_password(service)
+    fn keychain_user_bytes() {
+        super::fleet_account::compare(
+            "USER",
+            &[
+                b"lo\xffu",
+                "élève".as_bytes(),
+                b"",
+                b"/",
+                b".",
+                b"..",
+                b"a/b/",
+            ],
+        );
+    }
+
+    #[test]
+    // agiw/windows_worker.py: def find_generic_password(service)
+    fn keychain_home_bytes() {
+        super::fleet_account::compare(
+            "HOME",
+            &[
+                b"/tmp/h\xffome",
+                b"home-\xff",
+                b"~\xff/last",
+                "/tmp/hôme/".as_bytes(),
+                b"",
+                b"/",
+                b".",
+                b"..",
+                b"relative",
+                b"relative/dir///",
+                b"dir/./",
+                b"./dir/../",
+                b"../dir",
+                b"/tmp/\xff/last/",
+                b"//tmp//h\xffome///./",
+            ],
+        );
     }
 
     #[test]
@@ -481,13 +559,13 @@ mod tests {
         assert_eq!(
             argv,
             vec![
-                "/usr/bin/security".to_string(),
-                "find-generic-password".to_string(),
-                "-a".to_string(),
+                "/usr/bin/security".into(),
+                "find-generic-password".into(),
+                "-a".into(),
                 keychain_account().expect("account"),
-                "-s".to_string(),
-                service.to_string(),
-                "-w".to_string(),
+                "-s".into(),
+                service.into(),
+                "-w".into(),
             ]
         );
         let (result, seen) = run_case(

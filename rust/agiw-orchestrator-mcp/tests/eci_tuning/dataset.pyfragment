@@ -2,6 +2,32 @@ def dataset_call(name, args):
     import builtins
     from unittest.mock import patch
 
+    if name == "_http_status":
+        import http.client, socket, server, sys
+        from contextlib import closing
+        errors = []
+        address = ("127.0.0.1", 18950)
+        with patch.object(server.MonitorServer, "server_bind", lambda self: None), \
+             patch.object(server.MonitorServer, "server_activate", lambda self: None), \
+             patch.dict(os.environ):
+            if args[0]:
+                os.environ["AGIW_ECI_TUNING_DATASET_DIR"] = str(Path.cwd())
+            with server.MonitorServer(address, server.SnapshotStore()) as srv:
+                srv.handle_error = lambda *_: errors.append(type(sys.exception()).__name__)
+                for _ in range(100):
+                    with closing(http.client.HTTPConnection(*address)) as client:
+                        client.sock, peer = socket.socketpair()
+                        srv.process_request(peer, address)
+                        client.request("GET", "/api/eci-tuning")
+                        try:
+                            response = client.getresponse()
+                        except http.client.RemoteDisconnected:
+                            assert errors == ["RecursionError"]
+                            return None
+                        dataset = json.loads(response.read())["dataset"]
+                        if not dataset["pending"]:
+                            return [response.status, dataset]
+        raise AssertionError("configured view did not settle")
     if name == "_fingerprint":
         return e._fingerprint(Path(args[0]).lstat())
     if name == "_dataset_source":

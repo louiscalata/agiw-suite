@@ -100,7 +100,7 @@ pub fn verify_endpoint(
 
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 pub(super) fn bounded_command(
-    arguments: Vec<String>,
+    arguments: Vec<impl AsRef<OsStr>>,
     limit: usize,
     timeout: f64,
     ok_codes: &[i32],
@@ -117,7 +117,8 @@ pub(super) fn bounded_command(
         env_remove: vec![],
         env_set: vec![],
     };
-    live::bounded_command(&mut system_run, &request).map_err(|error| Error::new(error.0, ""))
+    live::bounded_command(&mut live::system_run_os, &request)
+        .map_err(|error| Error::new(error.0, ""))
 }
 
 // telemetry.py: def _bounded_http(endpoint=None)
@@ -182,18 +183,7 @@ impl LocalRuntime for NativeRuntime {
                 e.message.into_string().expect("fixed CLI error"),
             )
         })?;
-        let output = bounded_command(
-            vec![
-                lms.into_os_string().into_string().expect("UTF-8 LMS path"),
-                "server".into(),
-                "status".into(),
-                "--json".into(),
-            ],
-            4096,
-            3.0,
-            &[0],
-        )?;
-        decode(output.as_bytes())
+        lms_status_with(lms, bounded_command)
     }
 
     // online_code_repair.py: def _loopback_port_free()
@@ -205,6 +195,25 @@ impl LocalRuntime for NativeRuntime {
     fn start(&self) -> Result<bool> {
         start_local_api()
     }
+}
+
+// online_code_repair.py: def _local_server_stopped()
+pub(super) fn lms_status_with(
+    lms: PathBuf,
+    command: impl FnOnce(Vec<OsString>, usize, f64, &[i32]) -> Result<String>,
+) -> Result<Value> {
+    let output = command(
+        vec![
+            lms.into_os_string(),
+            "server".into(),
+            "status".into(),
+            "--json".into(),
+        ],
+        4096,
+        3.0,
+        &[0],
+    )?;
+    decode(output.as_bytes())
 }
 
 // online_code_repair.py: def _local_server_stopped()
@@ -514,12 +523,25 @@ impl OnlineCodeRepair {
                 "pc-llm is not installed as an owner executable; the switch was not changed.",
             ));
         };
-        let mut args = vec![
-            command.to_str().expect("UTF-8 command").to_owned(),
-            action.to_owned(),
-        ];
+        self.headless_with(
+            command,
+            action,
+            |args, data, timeout| run_bounded_in(args, data, timeout, None),
+            |name, result| self.step(name, result, &[]),
+        )
+    }
+
+    // online_code_repair.py: def _headless(self, action)
+    pub(super) fn headless_with(
+        &self,
+        command: &Path,
+        action: &str,
+        run: impl FnOnce(&[OsString], Option<&[u8]>, f64) -> Result<CommandResult>,
+        step: impl FnOnce(&str, &str),
+    ) -> Outcome {
+        let mut args = vec![command.as_os_str().to_owned(), action.into()];
         let timeout = if action == "on" {
-            args.extend(["--granted-by", "inference-monitor", "--hours", "4"].map(str::to_owned));
+            args.extend(["--granted-by", "inference-monitor", "--hours", "4"].map(OsString::from));
             150.0
         } else {
             15.0
@@ -544,13 +566,12 @@ impl OnlineCodeRepair {
         } else {
             None
         };
-        let reply = run_bounded(&args, None, timeout);
+        let reply = run(&args, None, timeout);
         drop(hold);
-        drop(gate);
         let result = match reply {
             Err(e) if e.code == "_CANCELLED" => return Err(e),
             Err(e) if e.code == "TIMEOUTEXPIRED" => {
-                self.step("pc-headless", "error", &[]);
+                step("pc-headless", "error");
                 return Err(Error::stop(
                     "needs-action",
                     format!("pc-llm did not answer within {timeout} s; check the headless switch before retrying.")));
@@ -570,15 +591,16 @@ impl OnlineCodeRepair {
             }
             _ => None,
         };
+        drop(gate);
         let Some((code, value)) = result else {
-            self.step("pc-headless", "error", &[]);
+            step("pc-headless", "error");
             return Err(Error::stop(
                 "needs-action",
                 "pc-llm returned no readable result; check the headless switch before retrying.",
             ));
         };
         if code == 0 && text(field(&value, "state")) == Some(action) {
-            self.step("pc-headless", action, &[]);
+            step("pc-headless", action);
             if action == "off" {
                 return Ok(("ready", "PC headless off.".into()));
             }
@@ -600,21 +622,20 @@ impl OnlineCodeRepair {
             return Ok(("ready", format!("{message}.")));
         }
         if code != 0 && text(field(&value, "status")) == Some("error") {
-            self.step(
+            step(
                 "pc-headless",
                 if text(field(&value, "code")) == Some("PC_PROBE_FAILED") {
                     "probe-failed"
                 } else {
                     "error"
                 },
-                &[],
             );
             return Err(Error::stop(
                 "needs-action",
                 pc_llm_message(field(&value, "message")),
             ));
         }
-        self.step("pc-headless", "error", &[]);
+        step("pc-headless", "error");
         Err(Error::stop(
             "needs-action",
             "pc-llm returned an unexpected result; check the headless switch before retrying.",

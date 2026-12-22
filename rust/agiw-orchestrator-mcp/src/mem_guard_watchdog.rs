@@ -374,10 +374,10 @@ impl LiveWatchdog {
         clock: fn() -> f64,
         event: &Value,
     ) -> Result<(), crate::mem_guard_common::Error> {
-        crate::mem_guard_events::journal_write(
+        crate::mem_guard_events::journal_at(
             &registry.root.join("events.jsonl"),
             event,
-            clock(),
+            clock,
             crate::mem_guard_events::JOURNAL_MAX,
         )
         .map(drop)

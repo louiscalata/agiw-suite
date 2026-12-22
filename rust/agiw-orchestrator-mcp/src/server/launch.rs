@@ -1,3 +1,8 @@
+mod diagnostic;
+mod startup;
+pub use diagnostic::bring_up_link;
+pub use startup::announce_port;
+
 use super::handler::{self, MonitorServer};
 use super::*;
 use crate::agiw_monitor::Program;
@@ -7,7 +12,6 @@ use crate::inference_collect::Outcome;
 use crate::json;
 use crate::mem_guard_cli::level_file;
 use crate::mem_guard_probes::LevelFile;
-use crate::py_int::PyInt;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -75,6 +79,10 @@ pub trait Services: PeerFeed {
     fn options(&self, store: &Arc<SnapshotStore>, l2_open: bool) -> handler::Options;
     // server.py: def open_check_jobs(path)
     fn open_host(&self, path: &Path) -> JobHost;
+    // server.py: def open_check_jobs(path)
+    fn open_monitor_host(&self, path: &Path) -> JobHost {
+        self.open_host(path)
+    }
     // server.py: def memory_guard(**options)
     fn guard(&self, level: LevelFile) -> Result<(), &'static str>;
     // server.py: def shutdown(*_)
@@ -115,16 +123,7 @@ fn auto_unloader(
                 |root| owner.install_read(root),
             )
         });
-        server
-            .model_control
-            .request(&s("unload"), &s(instance), Some(guard), None)
-            .map_err(|e| match e.status {
-                Some(status) => CallbackError::Refused {
-                    status: PyInt::from_i128(status.into()),
-                    message: e.message,
-                },
-                None => CallbackError::Exception(e.class.into()),
-            })
+        server.request_auto_unload(instance, guard)
     });
     let status = Arc::downgrade(server);
     options.status_fn = Some(Box::new(move || {
@@ -133,7 +132,9 @@ fn auto_unloader(
     let busy = Arc::downgrade(server);
     options.busy_fn = Some(Box::new(move || {
         let server = busy.upgrade().ok_or_else(closed)?;
-        Ok(handler::monitor_busy(&server).map_or(Null, s))
+        handler::monitor_busy(&server)
+            .map(|reason| reason.map_or(Null, s))
+            .map_err(|error| CallbackError::Exception(error.class.into()))
     }));
     options.route_check_fn = Some(Box::new(move || {
         services
@@ -159,12 +160,14 @@ impl LinkSlot {
         store: Arc<SnapshotStore>,
         publisher: Option<Publisher>,
     ) {
-        let link = start_peer_link(feed, store, publisher.as_deref(), drop);
-        let mut guard = slot.lock().unwrap();
+        let link = bring_up_link(feed, store, publisher.as_deref(), io::stderr());
+        let mut guard = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.closed {
             drop(guard);
-            if let Some(link) = link {
-                drop(stop_peer_link(link));
+            if let Some(row) = link.and_then(stop_peer_link) {
+                stderr_diagnostic(row);
             }
         } else {
             guard.link = link;
@@ -173,12 +176,14 @@ impl LinkSlot {
 
     // server.py: def main()
     fn close(slot: &Mutex<Self>) {
-        let mut guard = slot.lock().unwrap();
+        let mut guard = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.closed = true;
         let link = guard.link.take();
         drop(guard);
-        if let Some(link) = link {
-            drop(stop_peer_link(link));
+        if let Some(row) = link.and_then(stop_peer_link) {
+            stderr_diagnostic(row);
         }
     }
 }
@@ -288,10 +293,7 @@ pub(crate) fn launch(
     };
     let config = path("config")?;
     let jobs_config = path("check_jobs_config")?;
-    let parent = match &ns["parent_pid"] {
-        argparse::Value::None => 0,
-        value => value.as_int().lexeme().parse().unwrap_or(-1),
-    };
+    let parent = cli::parent_pid(&ns);
     let port = ns["port"]
         .as_int()
         .lexeme()
@@ -300,7 +302,9 @@ pub(crate) fn launch(
     let store = Arc::new(SnapshotStore::new());
     let l2_open = ns["l2_open"].as_bool();
     let capability = cli::try_read_native_capability(parent, &mut *program.stdin)?;
-    let jobs = handler::open_check_jobs(jobs_config.as_deref(), |path| services.open_host(path));
+    let jobs = handler::open_check_jobs(jobs_config.as_deref(), |path| {
+        services.open_monitor_host(path)
+    });
     let options = launch_options(
         services.options(&store, l2_open),
         home,
@@ -351,12 +355,16 @@ pub(crate) fn launch(
         store::wall_time,
         &null,
     );
-    let guard = memory_guard(|| services.guard(level), drop).is_some();
+    let guard = memory_guard(
+        || services.guard(level),
+        |row| write_diagnostic(program.stderr, row),
+    )
+    .is_some();
     let auto =
         (parent != 0 && parent == agiw_posix_sys::getppid() && mac_online_code_controls_enabled())
             .then(|| auto_unloader(home, &server, services.clone()));
     let slot = Arc::new(Mutex::new(LinkSlot::default()));
-    let result = (|| -> io::Result<()> {
+    let result = (|| -> io::Result<Option<Parsed>> {
         let thread_error = |_| io::Error::other("RuntimeError: can't start new thread");
         let sampler = services.sampler(SampleContext {
             stop: stop.clone(),
@@ -398,12 +406,9 @@ pub(crate) fn launch(
                 }
             })
             .map_err(thread_error)?;
-        writeln!(
-            program.stdout,
-            "{{\"port\": {port}, \"pid\": {}}}",
-            std::process::id()
-        )?;
-        program.stdout.flush()?;
+        if let Some(exit) = announce_port(&mut *program.stdout, port)? {
+            return Ok(Some(exit));
+        }
         write_endpoint(
             port,
             &home.join(".local/state/inference-monitor/endpoint.json"),
@@ -416,7 +421,7 @@ pub(crate) fn launch(
                 .spawn(move || LinkSlot::bring_up(slot, feed, store, publisher))
                 .map_err(thread_error)?;
         }
-        server.serve(Duration::from_millis(250))
+        server.serve(Duration::from_millis(250)).map(|()| None)
     })();
     stop.store(true, Ordering::Release);
     if let Some(auto) = auto {
@@ -440,7 +445,9 @@ pub(crate) fn launch(
     if let Some(host) = jobs {
         (host.close)();
     }
-    result?;
+    if let Some(exit) = result? {
+        return Ok(exit);
+    }
     joined.map_err(|err| {
         io::Error::other(format!(
             "{}: {}",

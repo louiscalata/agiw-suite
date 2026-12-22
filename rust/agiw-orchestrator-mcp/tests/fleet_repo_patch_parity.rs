@@ -14,10 +14,10 @@ const ORACLE: &str = include_str!("fleet_repo_patch.pyfragment");
 
 // CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
 fn surrogate() -> PyStr {
-    let V::String(s) = json::loads_with_message(r#""\udc80""#).unwrap() else {
+    let V::String(s) = &mut json::loads_with_message(r#""\udc80""#).unwrap() else {
         panic!("surrogate fixture")
     };
-    s
+    std::mem::take(s)
 }
 
 // fleet_repo_patch.py: def validate_spec(payload, allow_local_source=False)
@@ -83,7 +83,7 @@ fn compare(cases: &[V], actual: Vec<Vec<V>>) {
         .zip(actual)
         .enumerate()
     {
-        let V::Array(expected) = expected else {
+        let V::Array(expected) = &expected else {
             panic!("oracle tuple")
         };
         assert_eq!(expected.len(), observed.len());
@@ -660,6 +660,53 @@ fn choice(content: impl Into<PyStr>, finish: &str) -> V {
         ("message", V::object(vec![("content", V::string(content))])),
         ("finish_reason", V::string(finish)),
     ])
+}
+
+#[test]
+// fleet_repo_patch.py: def _chat_reply(opener, endpoint, prompt, timeout, last)
+fn chat_reply_depth() {
+    for depth in [9000, 20_000] {
+        let nested = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
+        let content = format!(r#"{{"files":{{"a":"new"}},"extra":{nested}}}"#);
+        let reply = json::dumps(&choice(content, "stop"), json::DUMPS_COMPACT);
+        let raw = format!(r#"{{"choices":[{reply}],"extra":{nested}}}"#);
+        let mut opener = |_: &str, _: &[u8], _: usize| Ok(raw.as_bytes().to_vec());
+        let mut chat = patch::chat_patcher(patch::Chat {
+            endpoint: "http://127.0.0.1:1/v1/chat/completions",
+            model: "fixture",
+            timeout: 1,
+            max_tokens: None,
+            disable_thinking: false,
+            opener: &mut opener,
+        })
+        .unwrap();
+        let request = patch::PatchRequest {
+            files: &[("a".into(), b"old".to_vec())],
+            task: &"edit a".into(),
+            workdir: Path::new("."),
+            analysis: None,
+            allowlist: &["a".into()],
+        };
+        let mut diagnostics = patch::Diagnostics::default();
+        let result = chat(request, &mut diagnostics);
+        if depth == 9000 {
+            assert_eq!(result.unwrap(), [("a".into(), V::string("new"))]);
+        } else {
+            let patch::PatchError::Python(error) = result.unwrap_err() else {
+                panic!("expected RecursionError");
+            };
+            assert_eq!(error.code, "RECURSIONERROR");
+            assert_eq!(
+                error.message,
+                "maximum recursion depth exceeded while decoding a JSON array from a unicode string"
+            );
+            assert_eq!(
+                diagnostics.last.as_ref().unwrap().get("error"),
+                Some(&V::Null)
+            );
+            assert!(diagnostics.last_output_excerpt.is_none());
+        }
+    }
 }
 
 #[test]
@@ -1370,10 +1417,11 @@ fn literal_and_surrogate_replacements() {
             2 => 0xdc80,
             _ => 0xd800 + (l18::next(&mut seed) as u32 % 0x800),
         };
-        let V::String(lone) = json::loads_with_message(&format!(r#""\u{code:04x}""#)).unwrap()
+        let V::String(lone) = &mut json::loads_with_message(&format!(r#""\u{code:04x}""#)).unwrap()
         else {
             panic!("surrogate fixture")
         };
+        let lone = std::mem::take(lone);
         let raw = format!(
             "\u{d7ff}{}",
             char::from_u32(0x10f800 + code - 0xd800).unwrap()
@@ -1444,7 +1492,9 @@ fn mixed_surrogate_replacements() {
         let row = json::loads_with_message(&input).unwrap();
         let wire = json::dumps(&row, json::DUMPS_COMPACT);
         assert_eq!(json::loads_with_message(&wire).unwrap(), row);
-        let V::Array(values) = row else { panic!("row") };
+        let V::Array(values) = &row else {
+            panic!("row")
+        };
         let [V::String(content), V::String(emoji), V::String(raw)] = values.as_slice() else {
             panic!("replacement tuple")
         };

@@ -40,8 +40,8 @@ pub struct TelemetryRoots {
 }
 
 #[derive(Clone, Debug)]
-pub struct CommandSpec {
-    pub arguments: Vec<String>,
+pub struct CommandSpec<A = String> {
+    pub arguments: Vec<A>,
     pub limit: usize,
     pub timeout: Duration,
     pub cancel: Option<Arc<AtomicBool>>,
@@ -576,7 +576,7 @@ pub(crate) fn read_pipe(
     }
 }
 
-impl CommandSpec {
+impl<A> CommandSpec<A> {
     // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
     fn cancelled(&self) -> bool {
         self.cancel
@@ -606,6 +606,11 @@ impl ChildGuard {
 
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 pub fn system_run(request: &CommandSpec) -> CommandOutcome {
+    system_run_os(request)
+}
+
+// telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
+pub(crate) fn system_run_os(request: &CommandSpec<impl AsRef<OsStr>>) -> CommandOutcome {
     if request.cancelled() {
         return CommandOutcome::TimedOut;
     }
@@ -664,8 +669,8 @@ pub fn system_run(request: &CommandSpec) -> CommandOutcome {
 }
 
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
-fn read_command(
-    request: &CommandSpec,
+fn read_command<A>(
+    request: &CommandSpec<A>,
     mut guard: ChildGuard,
     mut output_reader: PipeReader,
     clock: impl Fn() -> Instant,
@@ -751,9 +756,12 @@ fn read_command(
 }
 
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
-pub fn bounded_command<R>(runner: &mut R, request: &CommandSpec) -> Result<String, TelemetryError>
+pub fn bounded_command<R, A>(
+    runner: &mut R,
+    request: &CommandSpec<A>,
+) -> Result<String, TelemetryError>
 where
-    R: FnMut(&CommandSpec) -> CommandOutcome,
+    R: FnMut(&CommandSpec<A>) -> CommandOutcome,
 {
     if request.cancelled() {
         return Err(TelemetryError("TIMEOUTERROR"));
@@ -1069,10 +1077,10 @@ pub fn real_root(root: &Path) -> Result<PathBuf, TelemetryError> {
 
 // telemetry.py: def _router_openers(root: Path) -> list[tuple[int, str, str]] | None
 fn openers(value: Value) -> Vec<Opener> {
-    let Value::Array(rows) = value else {
+    let Value::Array(rows) = &value else {
         panic!("lsof rows are an array")
     };
-    rows.into_iter()
+    rows.iter()
         .map(|row| {
             let Value::Array(fields) = row else {
                 panic!("lsof row is an array")
@@ -1317,10 +1325,10 @@ where
         MAX_CLI,
         LMS_COMMAND_TIMEOUT,
     )?;
-    let Value::Array(models) = value else {
+    if !matches!(value, Value::Array(_)) {
         return Err(TelemetryError("VALUEERROR"));
-    };
-    Ok(Value::object(vec![("models", Value::Array(models))]))
+    }
+    Ok(Value::object(vec![("models", value)]))
 }
 
 // telemetry.py: def _lms_server_status() -> dict[str, Any] | None

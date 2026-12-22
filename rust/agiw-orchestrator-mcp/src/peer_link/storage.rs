@@ -1,4 +1,4 @@
-use super::{crypto::hex, is_uuid, strict_json_text, Error, HOST_KINDS, MAX_STATUS_BYTES};
+use super::{crypto::hex, is_uuid, Error, HOST_KINDS, MAX_STATUS_BYTES};
 use crate::http::compare_digest;
 use crate::json::{self, Value};
 use crate::mem_guard_common::{filename, os_error};
@@ -20,6 +20,7 @@ const DUMPS: json::Dumps = json::Dumps {
 };
 
 type Signature = (u64, i64, i64);
+static CHECKED_DIRS: Mutex<BTreeMap<PathBuf, Signature>> = Mutex::new(BTreeMap::new());
 static VERIFIED: Mutex<BTreeMap<PathBuf, Signature>> = Mutex::new(BTreeMap::new());
 static QUARANTINED: Mutex<BTreeMap<PathBuf, Vec<String>>> = Mutex::new(BTreeMap::new());
 pub(super) static STORAGE_LOCK: Mutex<()> = Mutex::new(());
@@ -31,6 +32,10 @@ pub fn default_state_dir() -> PathBuf {
 
 // peer_link.py: def default_state_dir()
 pub fn try_default_state_dir() -> Result<PathBuf, Error> {
+    if cfg!(target_os = "linux") {
+        let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+        return Ok(linux_state_dir(state, std::env::home_dir)?.join("peer-link"));
+    }
     let home = std::env::home_dir()
         .ok_or_else(|| Error::new("RUNTIMEERROR", "Could not determine home directory."))?;
     Ok(state_dir(
@@ -38,6 +43,18 @@ pub fn try_default_state_dir() -> Result<PathBuf, Error> {
         std::env::consts::OS,
         std::env::var_os("XDG_STATE_HOME").as_deref().map(Path::new),
     ))
+}
+
+// peer_link.py: def linux_status_file()
+pub fn linux_state_dir(
+    state: Option<PathBuf>,
+    home: impl FnOnce() -> Option<PathBuf>,
+) -> Result<PathBuf, Error> {
+    let base = state
+        .filter(|path| path.is_absolute())
+        .or_else(|| home().map(|path| path.join(".local/state")))
+        .ok_or_else(|| Error::new("RUNTIMEERROR", "Could not determine home directory."))?;
+    Ok(base.join("agiw"))
 }
 
 // peer_link.py: def default_state_dir()
@@ -224,6 +241,10 @@ pub fn has_extended_acl(output: &str) -> bool {
 // peer_link.py: def _only_me(path, is_dir)
 fn access_command(program: &str, arg: &str, path: &Path) -> Result<(Option<i32>, String), Error> {
     use std::process::{Command, Stdio};
+    #[cfg(test)]
+    if super::r6_b::DENY_LIST.get() == arg {
+        return Err(Error::new("PERMISSIONERROR", "fixture"));
+    }
     if path.as_os_str().as_encoded_bytes().contains(&0) {
         return Err(Error::value("embedded null byte"));
     }
@@ -304,6 +325,21 @@ fn signature(info: &Metadata) -> Signature {
     (info.ino(), info.ctime(), info.ctime_nsec())
 }
 
+// peer_link.py: def _read_private(path, secret=True)
+pub(crate) fn verify_access(path: &Path, info: &Metadata) -> Result<(), Error> {
+    let cache = if info.is_dir() {
+        &CHECKED_DIRS
+    } else {
+        &VERIFIED
+    };
+    let mut cache = cache.lock().expect("verification lock");
+    if cache.get(path) != Some(&signature(info)) {
+        only_me(path, info.is_dir())?;
+        cache.insert(path.to_owned(), signature(info));
+    }
+    Ok(())
+}
+
 // peer_link.py: def _restrict_dir(directory)
 pub fn restrict_dir(directory: &Path) -> Result<(), Error> {
     fs::create_dir_all(directory).map_err(|error| Error::io(&error, directory))?;
@@ -353,6 +389,16 @@ fn replace(from: &Path, to: &Path) -> Result<(), Error> {
 
 // peer_link.py: def _write_private(path, text)
 pub fn write_private(path: &Path, text: &str) -> Result<(), Error> {
+    write_private_with(path, text, agiw_posix_sys::peer_feed::finish_write, only_me)
+}
+
+// peer_link.py: def _write_private(path, text)
+pub(super) fn write_private_with(
+    path: &Path,
+    text: &str,
+    close: impl FnOnce(File) -> std::io::Result<()>,
+    check: impl FnOnce(&Path, bool) -> Result<(), Error>,
+) -> Result<(), Error> {
     restrict_dir(parent_dir(path))?;
     let temp = path.with_file_name(format!(
         ".{}.{}.{}.tmp",
@@ -369,9 +415,13 @@ pub fn write_private(path: &Path, text: &str) -> Result<(), Error> {
     let written = file
         .write_all(text.as_bytes())
         .map_err(|error| Error::io(&error, &temp));
-    drop(file);
-    let installed = written
-        .and_then(|()| only_me(&temp, false))
+    let installed = close(file)
+        .map_err(|error| {
+            let (code, message) = crate::mem_guard_common::io_error_parts(&error, None);
+            Error::new(code, message)
+        })
+        .and(written)
+        .and_then(|()| check(&temp, false))
         .and_then(|()| replace(&temp, path));
     if installed.is_err() {
         let _ = fs::remove_file(temp);
@@ -407,17 +457,17 @@ pub fn read_private(path: &Path, secret: bool) -> Result<String, Error> {
                 format!("{} was readable by other users", basename(path)),
             ));
         }
-        let mut cache = VERIFIED.lock().expect("verification lock");
-        if cache.get(path) != Some(&signature(&info)) {
-            only_me(path, false)?;
-            cache.insert(path.to_owned(), signature(&info));
-        }
+        verify_access(path, &info)?;
     }
     read_private_text(file, path)
 }
 
 // CPython 3.13, Modules/_io/textio.c: textiowrapper_read_chunk(self, size_hint)
-fn read_private_text(mut file: File, path: &Path) -> Result<String, Error> {
+pub(crate) fn read_private_text(file: File, path: &Path) -> Result<String, Error> {
+    let mut file = file.try_clone().map_err(|e| {
+        let (code, message) = crate::mem_guard_common::io_error_parts(&e, None);
+        Error::os_error(code, message)
+    })?;
     let mut bytes = Vec::new();
     let mut text = String::new();
     let mut pending_cr = false;
@@ -468,6 +518,11 @@ fn read_private_text(mut file: File, path: &Path) -> Result<String, Error> {
     }
 }
 
+// peer_link.py: def strict_json(raw)
+fn private_json(text: &str) -> Result<Value, Error> {
+    json::decode_with_hooks(text, json::LOADS_UNIQUE_FINITE, 0).map_err(super::json_error)
+}
+
 // peer_link.py: def _read_identity(path)
 fn read_identity(path: &Path) -> Result<(String, String), Error> {
     let damaged = |kind: &str| {
@@ -491,7 +546,7 @@ fn read_identity(path: &Path) -> Result<(String, String), Error> {
     if text.starts_with('\u{feff}') {
         return Err(damaged("JSONDecodeError"));
     }
-    let parsed = strict_json_text(&text).map_err(|error| match error.code {
+    let parsed = private_json(&text).map_err(|error| match error.code {
         "JSONDECODEERROR" => damaged("JSONDecodeError"),
         "VALUEERROR" => damaged("ValueError"),
         _ => error,
@@ -663,20 +718,29 @@ fn link_bytes(text: &str) -> Option<[u8; 32]> {
 }
 
 // peer_link.py: def _load(self)
-fn read_pin(path: &Path) -> Option<Pin> {
+fn read_pin(path: &Path) -> Result<Option<Pin>, Error> {
     let name = basename(path);
     if casefold(&name) != name && secret_kind(&name) == Some("trust") {
         let _ = quarantine_trust_record(path);
-        return None;
+        return Ok(None);
     }
     let text = match read_private(path, true) {
         Err(error) if error.code == "LOOSESECRET" => {
             let _ = quarantine_trust_record(path);
-            return None;
+            return Ok(None);
         }
-        result => result.ok()?,
+        Err(_) => return Ok(None),
+        Ok(text) => text,
     };
-    let record = strict_json_text(&text).ok()?;
+    match private_json(&text) {
+        Err(error) if matches!(error.code, "JSONDECODEERROR" | "VALUEERROR") => Ok(None),
+        Err(error) => Err(error),
+        Ok(record) => Ok(parse_pin(path, record)),
+    }
+}
+
+// peer_link.py: def _load(self)
+fn parse_pin(path: &Path, record: Value) -> Option<Pin> {
     let node = path.file_stem()?.to_str()?;
     if !is_uuid(node) || super::text(&record, "nodeUuid") != Some(node) {
         return None;
@@ -720,26 +784,26 @@ impl TrustStore {
     }
 
     // peer_link.py: def load(self)
-    pub fn load(&self) -> BTreeMap<String, Pin> {
+    pub fn load(&self) -> Result<BTreeMap<String, Pin>, Error> {
         let _guard = STORAGE_LOCK.lock().expect("storage lock");
         self.load_locked()
     }
 
     // peer_link.py: def _load(self)
-    fn load_locked(&self) -> BTreeMap<String, Pin> {
+    fn load_locked(&self) -> Result<BTreeMap<String, Pin>, Error> {
         let mut pins = BTreeMap::new();
         if self.dir.symlink_metadata().is_err()
-            || !trust_folder_genuine(&self.dir).unwrap_or(false)
+            || !trust_folder_genuine(&self.dir)?
             || restrict_dir(&self.dir).is_err()
         {
-            return pins;
+            return Ok(pins);
         }
         let Ok(entries) = fs::read_dir(&self.dir) else {
-            return pins;
+            return Ok(pins);
         };
         let mut files = Vec::new();
         for entry in entries {
-            let Ok(entry) = entry else { return pins };
+            let Ok(entry) = entry else { return Ok(pins) };
             if entry
                 .file_name()
                 .to_str()
@@ -750,11 +814,11 @@ impl TrustStore {
         }
         files.sort_unstable();
         for path in files {
-            if let Some(pin) = read_pin(&path) {
+            if let Some(pin) = read_pin(&path)? {
                 pins.insert(pin.node.clone(), pin);
             }
         }
-        pins
+        Ok(pins)
     }
 
     // peer_link.py: def pin(self, node, name, host, key)
@@ -788,7 +852,7 @@ impl TrustStore {
         clear_case_variants(&self.dir, &basename(&path))?;
         if path.exists()
             && self
-                .load_locked()
+                .load_locked()?
                 .get(node)
                 .is_some_and(|old| !compare_digest(&old.key, key))
         {

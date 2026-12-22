@@ -541,19 +541,11 @@ impl PresencePublisher {
         state.pending = snapshot;
         if !state.started {
             let worker = Arc::clone(worker);
-            start("agiw-presence", Box::new(move || worker.run())).map_err(start_error)?;
             state.started = true;
+            start("agiw-presence", Box::new(move || worker.run())).map_err(start_error)?;
         }
         worker.cond.notify_all();
         Ok(true)
-    }
-
-    // peer_feed.py: def offer(self, read_snapshot)
-    pub(crate) fn recover_start_failure(&self) {
-        let mut state = self.0.state.lock().expect("publisher lock");
-        state.pending = None;
-        state.failure = Some(("unavailable", "publisher worker unavailable".into()));
-        self.0.cond.notify_all();
     }
 
     // peer_feed.py: def wait_idle(self, timeout)

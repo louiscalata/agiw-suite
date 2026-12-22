@@ -4,7 +4,7 @@ use crate::mem_guard_common::{finite, number_in};
 use std::path::Path;
 
 pub const JEV_ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
-pub const JEV_MODEL: &str = "jev-1.14.0";
+pub const JEV_MODEL: &str = "jev-1.16.0";
 pub const KEY_ENV: &str = "TYPESAFE_API_KEY";
 pub const UNDERSPECIFIED_THRESHOLD: f64 = 0.5;
 pub const RESPONSE_LIMIT: usize = 1024 * 1024;
@@ -273,7 +273,7 @@ pub fn preanalyze(root: &Path, program: &Value, judge: Option<&mut Judge<'_>>) -
             jev_error(UNAVAILABLE)
         }
     })?;
-    let summary = summary(&response)?;
+    let mut summary = summary(&response)?;
     if crate::mem_guard_common::number(summary.get("underspecified")).expect("validated")
         >= UNDERSPECIFIED_THRESHOLD
     {
@@ -281,10 +281,10 @@ pub fn preanalyze(root: &Path, program: &Value, judge: Option<&mut Judge<'_>>) -
     }
     let mut out = Value::object(vec![("status", Value::string("ok"))]);
     let projected = evidence_response(&summary);
-    let Value::Object(fields) = summary else {
+    let Value::Object(fields) = &mut summary else {
         unreachable!()
     };
-    for (k, v) in fields {
+    for (k, v) in fields.drain(..) {
         out.set(&k, v);
     }
     out.set(

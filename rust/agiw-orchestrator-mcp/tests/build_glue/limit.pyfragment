@@ -1,0 +1,15 @@
+import os
+import resource
+import signal
+import sys
+
+
+# package-release.sh: PY, Path(out).write_text
+def limit_manifest():
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (512, 512))
+
+
+if sys.argv[1] == "short-write":
+    limit_manifest()
+    os.execv(sys.argv[2], sys.argv[2:])

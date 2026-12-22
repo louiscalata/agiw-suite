@@ -327,6 +327,28 @@ fn list_mode_has_no_get() {
 }
 
 #[test]
+// telemetry_router_projection.py: def _mark_live_route(pipeline, source, mode)
+fn live_route_identity() {
+    let mut oracle = Oracle::new(include_str!("telemetry_router_projection.pyfragment"));
+    let mut sample = case(&mut XorShift64Star::new(1), marker("root.draft"));
+    let mut pipeline = get(&sample, "pipeline").clone();
+    pipeline.set("status", s("unresolved"));
+    pipeline.set("runId", Value::object(vec![("a", num(1)), ("b", num(2))]));
+    sample.set("pipeline", pipeline);
+    sample.set(
+        "mode",
+        Value::object(vec![
+            ("state", s("processing")),
+            (
+                "routeId",
+                Value::object(vec![("b", Float(2.)), ("a", Bool(true))]),
+            ),
+        ]),
+    );
+    compare(&mut oracle, &sample);
+}
+
+#[test]
 // telemetry_router_projection.py: def _pipeline_marker(pipeline, source, primary, marker, live_ids, now)
 fn router_projection_parity() {
     let mut oracle = Oracle::new(include_str!("telemetry_router_projection.pyfragment"));

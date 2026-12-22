@@ -15,15 +15,15 @@ pub fn entry_line(body: &Value) -> (Vec<u8>, Value) {
 
 // eci_jobs.py: def _parse_entry(line)
 pub fn parse_entry(line: &[u8]) -> Option<Value> {
-    if !adapter::within_depth(line, 990) {
-        return None;
-    }
-    let entry = json::decode(std::str::from_utf8(line).ok()?, json::LOADS_UNIQUE).ok()?;
+    let entry =
+        json::decode_with_hooks(std::str::from_utf8(line).ok()?, json::LOADS_UNIQUE, 0).ok()?;
     let Value::String(hash) = get(&entry, "sha256") else {
         return None;
     };
+    if !fast::finite(&entry) {
+        return None;
+    }
     let body = without(&entry, "sha256");
-    tuning::ensure_finite(&body).ok()?;
     if fast::digest(&body) != *hash {
         return None;
     }
@@ -177,12 +177,19 @@ impl Default for Replay {
     }
 }
 
+impl Replay {
+    // eci_jobs.py: def replay(raw)
+    fn failed(problem: &'static str) -> Self {
+        Self {
+            problem: Some(problem),
+            ..Self::default()
+        }
+    }
+}
+
 // eci_jobs.py: def replay(raw)
 pub fn replay(raw: &[u8]) -> Replay {
-    let damaged = || Replay {
-        problem: Some(DAMAGED),
-        ..Replay::default()
-    };
+    let damaged = || Replay::failed(DAMAGED);
     let mut state = Replay::default();
     for chunk in raw.split_inclusive(|b| *b == b'\n') {
         let Some(entry) = chunk.strip_suffix(b"\n").and_then(parse_entry) else {
@@ -300,9 +307,9 @@ fn progress_dict(progress: &Value) -> Value {
         }
     }
     let mut result = Vec::with_capacity(entries.len());
-    for (key, value) in entries {
+    for (mut key, value) in entries {
         let name = match key {
-            Value::String(name) => name,
+            Value::String(ref mut name) => std::mem::take(name),
             _ => json::dumps(&key, json::DUMPS_COMPACT).into(),
         };
         result.push((name, value));
@@ -310,8 +317,43 @@ fn progress_dict(progress: &Value) -> Value {
     Value::Object(result)
 }
 
+// eci_jobs.py: def _view(job, progress=None) using copy.deepcopy
+fn copyable(value: &Value, remaining: usize) -> bool {
+    let mut pending = vec![(value, remaining)];
+    while let Some((value, remaining)) = pending.pop() {
+        if remaining == 0 {
+            return false;
+        }
+        match value {
+            Array(items) => pending.extend(items.iter().map(|v| (v, remaining - 1))),
+            Value::Object(entries) => {
+                pending.extend(entries.iter().map(|(_, v)| (v, remaining - 1)))
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+pub(crate) const STATUS_COPY_DEPTH: usize = 498;
+
 // eci_jobs.py: def _view(job, progress=None)
-pub fn view(job: &Value, progress: Option<&Value>) -> Value {
+pub fn view(job: &Value, progress: Option<&Value>) -> JobResult<Value> {
+    view_at(job, progress, 499)
+}
+
+// eci_jobs.py: def _view(job, progress=None)
+pub(super) fn view_at(
+    job: &Value,
+    progress: Option<&Value>,
+    copy_depth: usize,
+) -> JobResult<Value> {
+    if !copyable(job, copy_depth) {
+        return Err(Refused::new(
+            "recursion",
+            "maximum recursion depth exceeded",
+        ));
+    }
     let mut out=subset(job,"job_id state attempt request submitted_at updated_at started_at ended_at cancel_requested reason result");
     let state = at(job, "state").as_str();
     out.set(
@@ -327,11 +369,16 @@ pub fn view(job: &Value, progress: Option<&Value>) -> Value {
                 && count(at(job, "attempt")) < MAX_ATTEMPTS,
         ),
     );
-    out
+    Ok(out)
 }
 
 // eci_jobs.py: def read_status(state_dir)
-pub(super) fn listing(snapshot: &Replay, progress: Option<&Value>, owner: Option<bool>) -> Value {
+pub(super) fn listing(
+    snapshot: &Replay,
+    progress: Option<&Value>,
+    owner: Option<bool>,
+    copy_depth: usize,
+) -> JobResult<Value> {
     let mut result = Value::object(vec![
         (
             "status",
@@ -350,25 +397,22 @@ pub(super) fn listing(snapshot: &Replay, progress: Option<&Value>, owner: Option
     let jobs: Vec<_> = pairs(&snapshot.jobs)
         .iter()
         .filter(|_| snapshot.problem.is_none())
-        .map(|(_, j)| view(j, progress))
-        .collect();
+        .map(|(_, j)| view_at(j, progress, copy_depth))
+        .collect::<JobResult<_>>()?;
     let active = jobs
         .iter()
         .find(|j| at(j, "state") == &s("running"))
         .map_or(Null, |j| at(j, "job_id").clone());
     result.set("jobs", Array(jobs));
     result.set("active", active);
-    result
+    Ok(result)
 }
 
 // eci_jobs.py: def read_status(state_dir)
-pub fn read_status(state_dir: &Path) -> Value {
+pub fn read_status(state_dir: &Path) -> JobResult<Value> {
     let snapshot = match read_journal(&state_dir.join("jobs.jsonl")) {
         Ok(raw) => replay(&raw),
-        Err(problem) => Replay {
-            problem: Some(problem),
-            ..Replay::default()
-        },
+        Err(problem) => Replay::failed(problem),
     };
-    listing(&snapshot, None, None)
+    listing(&snapshot, None, None, STATUS_COPY_DEPTH)
 }

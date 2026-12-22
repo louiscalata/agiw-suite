@@ -1,3 +1,4 @@
+mod checkout_bin;
 pub mod suite_oracle;
 mod tool_checkout;
 
@@ -241,6 +242,59 @@ fn worker_arguments_and_render() {
         0,
     );
     assert!(result.plist.is_none() && result.launch.is_none());
+}
+
+#[test]
+// worker_service.py: def render_plist(worker_args, *, home=None, python=None, env=None, which=shutil.which, repo_root=None)
+fn worker_path_bytes() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let home = FixtureDir::new("agiw-worker-path-");
+    let binary = checkout_bin::binary("worker-service");
+    let interpreter = python();
+    let mut reference = Command::new(&interpreter);
+    reference
+        .args(["-I", "-B", "-c", SOURCE, ROOT, "worker_service"])
+        .arg(checkout_root(Ok(binary.path().into())));
+    symlink(&interpreter, home.0.join("python3")).unwrap();
+    for name in ["node", "git"] {
+        symlink("/usr/bin/true", home.0.join(name)).unwrap();
+    }
+    let args = [
+        "render",
+        "--",
+        "--worker-id",
+        WORKER,
+        "--token-file=fixture",
+    ];
+    reference.args(args);
+    let mut malformed = home.0.as_os_str().as_encoded_bytes().to_vec();
+    malformed.extend_from_slice(b":/usr/bin/\xff");
+    for path in [
+        std::env::join_paths([interpreter.parent().unwrap(), &home.0]).unwrap(),
+        std::ffi::OsString::from_vec(malformed),
+    ] {
+        let environment = |cmd: &mut Command| {
+            let output = cmd
+                .env_clear()
+                .env("HOME", &home.0)
+                .env("PATH", &path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success() && output.stderr.is_empty(),
+                "{output:?}"
+            );
+            let plist = String::from_utf8(output.stdout).unwrap();
+            let (_, variables) = plist.split_once("<key>EnvironmentVariables</key>").unwrap();
+            variables.split_once("</dict>").unwrap().0.to_owned()
+        };
+        let expected = environment(&mut reference);
+        assert_eq!(
+            environment(Command::new(binary.path()).args(args)),
+            expected
+        );
+    }
 }
 
 #[test]

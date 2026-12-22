@@ -38,34 +38,6 @@ class LegalReleaseInputTests(unittest.TestCase):
                 destination = source / name
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(data)
-            subprocess.run(
-                ["git", "init", "--template=", "-q", str(source)],
-                env=isolated_env,
-                check=True,
-                capture_output=True,
-            )
-            subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(source),
-                    "-c",
-                    "user.name=Packaging Test",
-                    "-c",
-                    "user.email=packaging-test@example.invalid",
-                    "-c",
-                    "commit.gpgSign=false",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "commit",
-                    "--allow-empty",
-                    "-qm",
-                    "Isolated test baseline",
-                ],
-                env=isolated_env,
-                check=True,
-                capture_output=True,
-            )
             legal = source / legal_name
             legal.unlink()
             if defect == "empty":
@@ -83,7 +55,18 @@ class LegalReleaseInputTests(unittest.TestCase):
             tools = root / "tools"
             tools.mkdir()
             log = root / "unexpected-tools.log"
-            for name in ("xcrun", "xcodebuild", "xcode-select", "codesign", "hdiutil", "plutil", "lipo"):
+            for name in (
+                "git",
+                "xcrun",
+                "xcodebuild",
+                "xcode-select",
+                "codesign",
+                "hdiutil",
+                "plutil",
+                "lipo",
+                "cargo",
+                "rustc",
+            ):
                 shim = tools / name
                 shim.write_text('#!/bin/bash\nprintf "%s\\n" "$0" >> "$PACKAGE_TEST_TOOL_LOG"\nexit 97\n')
                 shim.chmod(0o700)
@@ -91,6 +74,7 @@ class LegalReleaseInputTests(unittest.TestCase):
             environment.update(
                 {
                     "PATH": str(tools) + os.pathsep + "/usr/bin:/bin:/usr/sbin:/sbin",
+                    "HOME": str(root / "home"),
                     "MONITOR_RELEASE_SIGN_IDENTITY": "0" * 40,
                     "MONITOR_RELEASE_ALLOW_DIRTY": "1",
                     "MONITOR_RELEASE_OUTPUT_DIR": str(output),

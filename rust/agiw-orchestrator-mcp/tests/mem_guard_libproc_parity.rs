@@ -57,9 +57,11 @@ for tree in (None, {42: (50, 501), 99: (50, 501)}):
         &[],
     );
     let mut stdout = String::new();
+    let libproc = cfg!(target_os = "macos");
     for error in [
-        registration_tree(99, 42, None, &Default::default()).expect_err("table"),
-        registration_entry(99, &Value::string("job"), None, 501, 0.0).expect_err("identity"),
+        registration_tree(99, 42, None, &Default::default(), libproc).expect_err("table"),
+        registration_entry(99, &Value::string("job"), None, 501, 0.0, libproc)
+            .expect_err("identity"),
     ] {
         stdout.push_str(&format!("{} {}\n", error.code(), error.text()));
     }

@@ -44,7 +44,7 @@ pub fn history_source(
         .filter_map(|row| row.get("ageSeconds"))
         .filter(|v| finite(v))
         .min_by(|a, b| number(a).partial_cmp(&number(b)).expect("finite ages"))
-        .unwrap_or(&Null);
+        .unwrap_or(const { &Null });
     let mut source = Value::object(vec![
         ("id", Value::string(source_id)),
         ("label", Value::string(label)),

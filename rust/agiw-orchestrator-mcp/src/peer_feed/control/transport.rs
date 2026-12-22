@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 // peer_link.py: def _http(address, port, method, path, headers, body, limit, deadline=FETCH_DEADLINE, *, connection=None, keep_alive=False)
 fn network_error(error: io::Error) -> FeedError {
     match error.kind() {
-        ErrorKind::WouldBlock | ErrorKind::TimedOut => {
-            FeedError::new("TimeoutError", "peer exceeded the deadline")
-        }
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => FeedError::new(
+            "TimeoutError",
+            crate::peer_link::client::timeout_message(&error),
+        ),
         ErrorKind::UnexpectedEof => incomplete_read(0),
         _ if error.raw_os_error().is_none() => {
             FeedError::new(crate::http::socket_class(&error), error.to_string())
@@ -46,6 +47,7 @@ fn headers(input: &mut impl BufRead) -> FeedResult<Vec<u8>> {
         }
         raw.extend_from_slice(&next);
     }
+    line(input, "header line")?;
     Err(FeedError::new(
         "HTTPException",
         format!("got more than {MAX_HEADERS} headers"),
@@ -139,6 +141,7 @@ fn chunked(input: &mut impl BufRead, limit: usize) -> FeedResult<Vec<u8>> {
 // CPython 3.13, Lib/http/client.py: def begin(self)
 pub fn control_response(stream: impl Read, limit: usize) -> FeedResult<(u16, Vec<u8>)> {
     let mut reader = BufReader::new(stream);
+    let mut interim = 0;
     let status = loop {
         let raw = line(&mut reader, "status line")?;
         if raw.is_empty() {
@@ -155,6 +158,13 @@ pub fn control_response(stream: impl Read, limit: usize) -> FeedResult<(u16, Vec
         })?;
         if status == 100 {
             headers(&mut reader)?;
+            interim += 1;
+            if interim == 100 {
+                return Err(FeedError::new(
+                    "HTTPException",
+                    "got more than 100 interim responses",
+                ));
+            }
             continue;
         }
         if version != "HTTP/0.9" && !version.starts_with("HTTP/1.") {
@@ -179,11 +189,11 @@ pub fn control_response(stream: impl Read, limit: usize) -> FeedResult<(u16, Vec
     let amount = if matches!(status, 100..=199 | 204 | 304) {
         0
     } else {
-        length.min(limit.saturating_add(1))
+        crate::peer_link::client::body_amount(length, limit)
     };
     let mut body = Vec::new();
     reader
-        .take(amount as u64)
+        .take(amount)
         .read_to_end(&mut body)
         .map_err(network_error)?;
     if body.len() > limit {
@@ -203,7 +213,8 @@ pub(super) fn get(request: ControlRequest<'_>) -> FeedResult<(u16, Vec<u8>)> {
     if timeout.is_zero() {
         return Err(network_error(ErrorKind::TimedOut.into()));
     }
-    let deadline = Instant::now() + timeout;
+    let deadline = crate::peer_link::client::socket_deadline(timeout)
+        .map_err(|e| FeedError::new("OverflowError", e.message))?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, request.port));
     let mut conn = TimedStream {
         stream: TcpStream::connect_timeout(&address, timeout).map_err(network_error)?,

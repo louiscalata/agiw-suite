@@ -33,7 +33,7 @@ fn compare(oracle: &mut Command, argv: &[&str], cwd: Option<&Path>, env: &[(&str
     ]);
     let input = json::dumps(&request, json::DUMPS_COMPACT);
     let response = oracle_batch::run(oracle, &format!("{input}\n"));
-    let Parsed::Value(Value::Array(reply)) = json::loads(&response, json::LOADS) else {
+    let Parsed::Value(Value::Array(reply)) = &json::loads(&response, json::LOADS) else {
         panic!("invalid oracle reply: {response}");
     };
     let expected = match reply.as_slice() {
@@ -218,4 +218,18 @@ fn close_fds() {
         }
     );
     assert_eq!(control(), "[9, 50, 51]\n");
+}
+
+#[test]
+// CPython 3.13, Lib/subprocess.py: def _execute_child(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env, *args)
+fn environment_insertion_order() {
+    let tmp = FixtureDir::new("agiw-env-");
+    let mut oracle = oracle(&tmp.0);
+    for env in [
+        &[("AAA", "2"), ("ZZZ", "1")][..],
+        &[("ZZZ", "1"), ("AAA", "2")],
+        &[("ZZZ", "0"), ("AAA", "2"), ("ZZZ", "1")],
+    ] {
+        compare(&mut oracle, &["/usr/bin/env"], None, env);
+    }
 }

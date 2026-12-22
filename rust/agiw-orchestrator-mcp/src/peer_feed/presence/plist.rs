@@ -5,14 +5,15 @@ use std::path::Path;
 
 const VERSION: &str = "CFBundleShortVersionString";
 
+mod markup;
+mod xml;
+
 // CPython 3.13, Lib/plistlib.py: def _read_ints(self, n, size)
 fn integer(bytes: &[u8]) -> Option<usize> {
-    if !matches!(bytes.len(), 1 | 2 | 4 | 8) {
-        return None;
-    }
-    let mut value = [0; 8];
-    value[8 - bytes.len()..].copy_from_slice(bytes);
-    usize::try_from(u64::from_be_bytes(value)).ok()
+    bytes.first()?;
+    bytes.iter().try_fold(0usize, |n, &byte| {
+        n.checked_mul(256)?.checked_add(usize::from(byte))
+    })
 }
 
 // CPython 3.13, Lib/plistlib.py: def _get_size(self, tokenL)
@@ -21,10 +22,7 @@ fn header(data: &[u8]) -> Option<(u8, usize, &[u8])> {
     let mut size = usize::from(tag & 15);
     if size == 15 {
         let (&width, bytes) = rest.split_first()?;
-        if width >> 4 != 1 {
-            return None;
-        }
-        let n = 1 << (width & 15);
+        let n = 1 << (width & 3);
         size = integer(bytes.get(..n)?)?;
         rest = bytes.get(n..)?;
     }
@@ -49,35 +47,111 @@ fn binary_string(object: &[u8]) -> Option<String> {
     }
 }
 
+// CPython 3.13, Lib/plistlib.py: def _read_object(self, ref)
+fn children(object: &[u8], reference: usize) -> Option<(&[u8], usize)> {
+    let (&tag, bytes) = object.split_first()?;
+    match tag {
+        0 | 8 | 9 | 15 | 0x10..=0x1f => {}
+        0x22 => {
+            bytes.get(..4)?;
+        }
+        0x23 => {
+            bytes.get(..8)?;
+        }
+        0x33 => {
+            let seconds = f64::from_be_bytes(bytes.get(..8)?.try_into().ok()?);
+            if !(-63_113_904_000.0..252_423_993_600.0).contains(&seconds) {
+                return None;
+            }
+        }
+        0x40..=0x4f => {
+            let (_, size, data) = header(object)?;
+            data.get(..size)?;
+        }
+        0x50..=0x6f => {
+            binary_string(object)?;
+        }
+        0x80..=0x8f => {
+            let size = (1 + usize::from(tag & 15)).min(bytes.len());
+            if bytes[..size.saturating_sub(8)].iter().any(|&b| b != 0) {
+                return None;
+            }
+        }
+        0xa0..=0xaf | 0xd0..=0xdf => {
+            let (kind, n, refs) = header(object)?;
+            let block = n.checked_mul(reference)?;
+            let keys = if kind == 13 { block } else { 0 };
+            return Some((refs.get(..block.checked_add(keys)?)?, keys));
+        }
+        _ => return None,
+    }
+    Some((&[], 0))
+}
+
 // CPython 3.13, Lib/plistlib.py: def parse(self, fp)
 fn binary_version(data: &[u8]) -> Option<String> {
-    let (body, trailer) = data.split_at(data.len().checked_sub(32)?);
+    let trailer = data.get(data.len().checked_sub(32)?..)?;
     let width = usize::from(trailer[6]);
     let reference = usize::from(trailer[7]);
-    if !matches!(width, 1 | 2 | 4 | 8) || !matches!(reference, 1 | 2 | 4 | 8) {
+    if width == 0 || reference == 0 {
         return None;
     }
     let objects = integer(&trailer[8..16])?;
     let root = integer(&trailer[16..24])?;
     let table = integer(&trailer[24..])?;
-    let offsets = body.get(table..)?.get(..objects.checked_mul(width)?)?;
+    let offsets = data.get(table..)?.get(..objects.checked_mul(width)?)?;
     let object = |index: usize| {
         let offset = integer(offsets.get(index.checked_mul(width)?..)?.get(..width)?)?;
-        body.get(offset..table)
+        data.get(offset..)
     };
-    let (13, n, refs) = header(object(root)?)? else {
+    let top = object(root)?;
+    if top.first()? >> 4 != 13 {
         return None;
-    };
-    let block = n.checked_mul(reference)?;
-    let keys = refs.get(..block)?.chunks_exact(reference);
-    let values = refs.get(block..)?.get(..block)?.chunks_exact(reference);
-    let mut version = None;
-    for (key, value) in keys.zip(values) {
-        if binary_string(object(integer(key)?)?)? == VERSION {
-            version = binary_string(object(integer(value)?)?);
+    }
+    let (refs, block) = children(top, reference)?;
+    let mut seen = vec![false; data.len()];
+    *seen.get_mut(data.len() - top.len())? = true;
+    let mut stack = vec![(refs, block)];
+    while let Some((remaining, keys)) = stack.last_mut() {
+        if remaining.is_empty() {
+            stack.pop();
+            continue;
+        }
+        let (next, tail) = remaining.split_at_checked(reference)?;
+        *remaining = tail;
+        let index = integer(next)?;
+        let child = object(index)?;
+        if *keys != 0 {
+            *keys = keys.checked_sub(reference)?;
+            if matches!(child.first()? >> 4, 10 | 13) {
+                return None;
+            }
+        }
+        if !std::mem::replace(seen.get_mut(data.len() - child.len())?, true) {
+            let nested = children(child, reference)?;
+            if !nested.0.is_empty() {
+                if stack.len() >= 1000 {
+                    return None;
+                }
+                stack.push(nested);
+            }
         }
     }
-    version
+    let (keys, values) = refs.split_at_checked(block)?;
+    let mut version = None;
+    for (key, value) in keys
+        .chunks_exact(reference)
+        .zip(values.chunks_exact(reference))
+    {
+        let key = object(integer(key)?)?;
+        if matches!(key.first()? >> 4, 5 | 6)
+            && header(key)?.1 == VERSION.len()
+            && binary_string(key)? == VERSION
+        {
+            version = Some(integer(value)?);
+        }
+    }
+    binary_string(object(version?)?)
 }
 
 // CPython 3.13, Lib/plistlib.py: def handle_data(self, data)
@@ -92,10 +166,15 @@ fn xml_text(raw: &str) -> Option<String> {
             "gt" => '>',
             "quot" => '"',
             "apos" => '\'',
-            _ if name.starts_with("#x") => {
-                char::from_u32(u32::from_str_radix(&name[2..], 16).ok()?)?
+            _ => {
+                let number = name.strip_prefix('#')?;
+                let (digits, radix) = number.strip_prefix('x').map_or((number, 10), |s| (s, 16));
+                if !digits.chars().all(|c| c.is_digit(radix)) {
+                    return None;
+                }
+                char::from_u32(u32::from_str_radix(digits, radix).ok()?)
+                    .filter(markup::character)?
             }
-            _ => char::from_u32(name.strip_prefix('#')?.parse().ok()?)?,
         });
         value.push_str(tail);
     }
@@ -104,77 +183,60 @@ fn xml_text(raw: &str) -> Option<String> {
 
 // CPython 3.13, Lib/plistlib.py: def parse(self, fileobj)
 fn xml_version(data: &[u8]) -> Option<String> {
-    use crate::json_bytes::{self, Encoding};
-    if !matches!(
-        json_bytes::detect_encoding(data),
-        Encoding::Utf8 | Encoding::Utf8Sig | Encoding::Utf16
-    ) {
-        return None;
-    }
-    let decoded = json_bytes::decode_unicode(data).ok()?;
-    let mut xml = crate::json::text::utf8(&decoded).ok()?;
-    if !xml.starts_with("<?xml") && !xml.starts_with("<plist") {
+    let decoded = markup::decode(data)?;
+    let mut xml = decoded.as_ref();
+    if !xml.chars().all(|c| markup::character(&c)) {
         return None;
     }
     let mut stack = Vec::new();
-    let mut version = None;
-    let mut key = None;
-    let mut content = String::new();
+    let mut parser = xml::Parser::default();
     let mut finished = false;
+    let mut doctype = false;
     while let Some((plain, rest)) = xml.split_once('<') {
-        if matches!(stack.last(), Some(&"key" | &"string")) {
-            content.push_str(&xml_text(plain)?);
-        } else if stack.is_empty() && !plain.trim().is_empty() {
+        if plain.contains("]]>") || stack.is_empty() && !plain.trim_ascii().is_empty() {
             return None;
         }
+        parser.content.push_str(&xml_text(plain)?);
         if let Some(comment) = rest.strip_prefix("!--") {
-            xml = comment.split_once("-->")?.1;
+            xml = comment.split_once("--")?.1.strip_prefix('>')?;
             continue;
         }
         if let Some(cdata) = rest.strip_prefix("![CDATA[") {
+            stack.last()?;
             let (part, tail) = cdata.split_once("]]>")?;
-            content.push_str(part);
+            parser.content.push_str(part);
             xml = tail;
             continue;
         }
-        let (token, tail) = rest.split_once('>')?;
-        xml = tail;
-        if token.starts_with('?') || token.starts_with("!DOCTYPE") && !token.contains('[') {
+        if let Some(instruction) = rest.strip_prefix('?') {
+            xml = markup::instruction(instruction)?;
             continue;
         }
-        if finished || token.starts_with('!') {
+        if !finished && !doctype && stack.is_empty() && rest.starts_with("!DOCTYPE") {
+            xml = markup::doctype(rest)?;
+            doctype = true;
+            continue;
+        }
+        if finished {
             return None;
         }
-        let close = token.starts_with('/');
-        let empty = token.ends_with('/');
-        let tag = token.trim_matches('/').split_ascii_whitespace().next()?;
+        let close = rest.starts_with('/');
+        let (tag, empty, tail) = markup::element(rest)?;
+        xml = tail;
         if !close {
-            if stack.is_empty() && tag != "plist" || stack.as_slice() == ["plist"] && tag != "dict"
-            {
-                return None;
-            }
             stack.push(tag);
-            content.clear();
+            parser.begin(tag)?;
         }
         if close || empty {
             if stack.pop()? != tag {
                 return None;
             }
-            if stack.as_slice() == ["plist", "dict"] {
-                if tag == "key" {
-                    if key.is_some() {
-                        return None;
-                    }
-                    key = Some(content == VERSION);
-                } else if key.take()? {
-                    version = (tag == "string").then(|| content.clone());
-                }
-            }
+            parser.end(tag)?;
             finished = stack.is_empty();
         }
     }
-    if finished && key.is_none() && xml.trim().is_empty() {
-        version
+    if finished && xml.trim_ascii().is_empty() {
+        parser.version
     } else {
         None
     }

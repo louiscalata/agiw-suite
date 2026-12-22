@@ -202,6 +202,11 @@ pub(super) fn valid_job_id(id: &str) -> bool {
 
 // online_code_repair.py: def _nisi_v02_bridge(self)
 pub(super) fn set_member<'a>(v: &'a Value, allowed: &[&str]) -> Result<Option<&'a str>> {
+    Ok(hashable_text(v)?.filter(|s| allowed.contains(s)))
+}
+
+// online_code_repair.py: def dispatch_status(self)
+pub(super) fn hashable_text(v: &Value) -> Result<Option<&str>> {
     if matches!(v, Value::Array(_) | Value::Object(_)) {
         return Err(Error::new(
             "TYPEERROR",
@@ -211,7 +216,7 @@ pub(super) fn set_member<'a>(v: &'a Value, allowed: &[&str]) -> Result<Option<&'
             ),
         ));
     }
-    Ok(text(v).filter(|s| allowed.contains(s)))
+    Ok(text(v))
 }
 
 // online_code_repair.py: def _nisi_v02_bridge(self)
@@ -675,8 +680,8 @@ impl OnlineCodeRepair {
             return Ok(None);
         };
         let evidence = {
-            let _router = if let Some(share) = &self.options.share {
-                let jobs = share.open_jobs();
+            let (free, router) = if let Some(share) = &self.options.share {
+                let jobs = share.open_jobs()?;
                 if jobs != Some(0) {
                     let count = jobs.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
                     self.step(
@@ -690,23 +695,28 @@ impl OnlineCodeRepair {
                         sent. Its result will appear on the map when it settles.",
                     ));
                 }
-                Some(share.hold_router().ok_or_else(|| {
-                    self.step(
-                        "windows-inference",
-                        "deferred",
-                        &[("evidence", "router=busy")],
-                    );
-                    Error::stop(
-                        "needs-action",
-                        "Route checks passed, but a route task started, so no probe was sent. \
-                        Press Fix again when it finishes.",
-                    )
-                })?)
+                share.hold_router()
             } else {
-                None
+                (true, None)
             };
-            self.begin_inference()?;
-            probe()?
+            let result = if free {
+                self.begin_inference().and_then(|()| probe())
+            } else {
+                self.step(
+                    "windows-inference",
+                    "deferred",
+                    &[("evidence", "router=busy")],
+                );
+                Err(Error::stop(
+                    "needs-action",
+                    "Route checks passed, but a route task started, so no probe was sent. \
+                    Press Fix again when it finishes.",
+                ))
+            };
+            if let Some(router) = router {
+                router.release()?;
+            }
+            result?
         };
         let status = text(field(&evidence, "status"));
         let job = text(field(&evidence, "jobId")).filter(|id| valid_job_id(id));

@@ -63,6 +63,13 @@ def run(case):
         return remote.validate_config(data)
     if operation == "identity":
         return remote._identity(data)
+    if operation == "missing_home":
+        with patch.dict(os.environ), patch("pwd.getpwuid", side_effect=KeyError):
+            if data is None:
+                os.environ.pop("HOME")
+            else:
+                os.environ["HOME"] = data
+            return remote.load_config(environ={})
     if operation == "default_config":
         with patch.dict(os.environ), patch.object(remote.os, "open", side_effect=FileNotFoundError) as opened:
             if data is None:
@@ -78,6 +85,9 @@ def run(case):
             return [config, again, [call.args[1] for call in warning.call_args_list]]
     if operation == "observe":
         return observe(data, args[0])
+    if operation == "project":
+        remote.project_snapshot(data)
+        return data
     if operation == "background":
         return background(data)
     if operation == "interval":

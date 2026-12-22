@@ -367,6 +367,10 @@ pub struct LocalRuntime<'a> {
     pub resolve: &'a mut dyn FnMut(&str) -> std::io::Result<Vec<Ipv4Addr>>,
 }
 
+#[cfg(test)]
+#[path = "../../tests/r6_peer/mod.rs"]
+pub mod r6_peer;
+
 // peer_link.py: def _build_parser()
 fn hostname() -> Result<String, Error> {
     agiw_posix_sys::peer_socket::hostname().map_err(|e| {
@@ -380,10 +384,13 @@ fn hostname() -> Result<String, Error> {
 
 // peer_link.py: def _cmd_run(args, parser)
 fn now() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock")
-        .as_secs_f64()
+    unix_seconds(SystemTime::now())
+}
+
+// peer_link.py: def _cmd_run(args, parser)
+pub fn unix_seconds(time: SystemTime) -> f64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64())
 }
 
 // peer_link.py: def _cmd_run(args, parser)
@@ -394,6 +401,33 @@ fn port_number(value: &PyInt) -> Result<u16, Error> {
         .map_err(|_| Error::new("OVERFLOWERROR", "bind(): port must be 0-65535."))
 }
 
+impl RunArgs {
+    // peer_link.py: def _cmd_run(args, parser)
+    pub fn prepare_with<T>(
+        &self,
+        options: super::Options,
+        bind_status: impl FnOnce(&str, u16) -> std::io::Result<T>,
+    ) -> Result<super::PeerLink, Error> {
+        let mut link = super::PeerLink::initialize(options)?;
+        link.options.status_port = port_number(&self.status_port)?;
+        link.options.beacon_port = match port_number(&self.beacon_port) {
+            Ok(port) => port,
+            Err(error) => {
+                let options = &link.options;
+                let _listener = bind_status(&options.bind, options.status_port).map_err(|e| {
+                    let (code, message) = crate::mem_guard_common::io_error_parts(&e, None);
+                    Error::new(code, message)
+                })?;
+                return Err(Error::new(
+                    crate::cli::exception_name(error.code),
+                    error.message,
+                ));
+            }
+        };
+        Ok(link)
+    }
+}
+
 impl LocalRuntime<'_> {
     // peer_link.py: def main(argv=None)
     pub fn execute(&mut self, argv: &[String], columns: Option<&str>) -> Result<Output, Error> {
@@ -402,24 +436,36 @@ impl LocalRuntime<'_> {
     }
 
     // peer_link.py: def _cmd_run(args, parser)
-    fn provider(&self, args: &RunArgs) -> super::StatusProvider {
-        match &args.provider {
+    fn provider(&self, args: &RunArgs) -> Result<super::StatusProvider, Error> {
+        self.provider_with(args, hostname, now, || {
+            std::env::var_os("XDG_STATE_HOME").map(PathBuf::from)
+        })
+    }
+
+    // peer_link.py: def _cmd_run(args, parser)
+    fn provider_with(
+        &self,
+        args: &RunArgs,
+        hostname: fn() -> Result<String, Error>,
+        now: fn() -> f64,
+        state: impl FnOnce() -> Option<PathBuf>,
+    ) -> Result<super::StatusProvider, Error> {
+        Ok(match &args.provider {
             Provider::File(path) => {
                 let path = path.clone();
                 Arc::new(move || super::file_status(&path, 30.0, now()))
             }
             Provider::Linux => {
-                let home = std::env::home_dir().expect("Path.home");
-                let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
-                let path = super::linux_status_file(&home, state.as_deref());
-                Arc::new(move || super::linux_status(&path, &hostname()?, now()))
+                let path = storage::linux_state_dir(state(), std::env::home_dir)?
+                    .join("linux-status.json");
+                Arc::new(move || super::linux_status_with(&path, hostname, now))
             }
             Provider::LmStudio(base) => {
                 let get = self.get.clone();
                 let base = base.clone();
                 let host = args.host.clone();
                 Arc::new(move || {
-                    super::lmstudio_status(&host, &hostname()?, now, |path| {
+                    super::lmstudio_status_with(&host, hostname, now, |path| {
                         get(
                             &format!("{base}{path}"),
                             Duration::from_secs(2),
@@ -428,7 +474,30 @@ impl LocalRuntime<'_> {
                     })
                 })
             }
-        }
+        })
+    }
+
+    // peer_link.py: def _cmd_run(args, parser)
+    pub(super) fn prepare(
+        &mut self,
+        args: &RunArgs,
+        hostname: impl FnOnce() -> Result<String, Error>,
+    ) -> Result<super::PeerLink, Error> {
+        let mut options = super::Options::new(
+            args.state_dir.clone(),
+            &args.host,
+            &args.name,
+            self.provider(args)?,
+        );
+        let addresses = match hostname() {
+            Ok(host) => (self.resolve)(&host).unwrap_or_default(),
+            Err(error) if error.os_error => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        options.broadcast = super::directed_broadcasts(addresses);
+        let path = args.state_dir.join("peers.json");
+        options.on_change = Some(Arc::new(move |doc| storage::write_snapshot(&path, doc)));
+        args.prepare_with(options, crate::http::bind)
     }
 }
 
@@ -439,26 +508,14 @@ impl Runtime for LocalRuntime<'_> {
         args: &RunArgs,
         started: &mut dyn FnMut(&str, &str, u16, u16, usize),
     ) -> Result<(), Error> {
-        let mut options = super::Options::new(
-            args.state_dir.clone(),
-            &args.host,
-            &args.name,
-            self.provider(args),
-        );
-        options.status_port = port_number(&args.status_port)?;
-        options.beacon_port = port_number(&args.beacon_port)?;
-        options.broadcast =
-            super::directed_broadcasts((self.resolve)(&hostname()?).unwrap_or_default());
-        let path = args.state_dir.join("peers.json");
-        options.on_change = Some(Arc::new(move |doc| storage::write_snapshot(&path, doc)));
-        let running = super::PeerLink::new(options)?.start()?;
+        let running = self.prepare(args, hostname)?.start()?;
         let link = &running.link;
         started(
             link.options.name.as_str().expect("UTF-8 command-line name"),
             &link.node,
             link.options.status_port,
             link.options.beacon_port,
-            link.trusted().len(),
+            link.try_trusted()?.len(),
         );
         (self.wait_for_interrupt)();
         drop(running);

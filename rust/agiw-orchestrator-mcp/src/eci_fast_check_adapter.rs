@@ -605,7 +605,10 @@ fn memory_object(bytes: &Value) -> Value {
 pub fn atomic_json(path: &Path, value: &Value) -> AdapterResult<()> {
     let name = path.file_name().unwrap().to_string_lossy();
     let (temporary, mut file) = loop {
-        let temporary = path.with_file_name(format!(".{name}-{}", urandom::token_hex(4)));
+        let temporary = path.with_file_name(format!(
+            ".{name}-{}",
+            urandom::token_hex(4).map_err(eci_tuning::Error::entropy)?
+        ));
         match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -668,10 +671,10 @@ pub fn load_datasets(sample_files: &[PathBuf]) -> AdapterResult<Value> {
     let invalid =
         || AdapterError::validation("sample files must have distinct benchmark descriptors");
     for path in sample_files {
-        let Object(entries) = load(path)? else {
+        let Object(entries) = &mut load(path)? else {
             return Err(invalid());
         };
-        for (key, value) in entries {
+        for (key, value) in entries.drain(..) {
             if datasets.contains_key(&key) {
                 return Err(invalid());
             }

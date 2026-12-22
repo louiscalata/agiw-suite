@@ -25,8 +25,10 @@ fn main() -> ExitCode {
     match result {
         Ok((code, output)) => {
             let line = output.map_or_else(String::new, |text| text + "\n");
-            tool_programs::finish(u8::try_from(code).unwrap_or(1), &line, "")
+            tool_programs::finish_buffered(u8::try_from(code).unwrap_or(1), &line, "")
         }
-        Err((class, message)) => tool_programs::finish(1, "", &format!("{class}: {message}\n")),
+        Err((class, message)) => {
+            tool_programs::finish_buffered(1, "", &format!("{class}: {message}\n"))
+        }
     }
 }

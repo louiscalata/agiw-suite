@@ -1,0 +1,35 @@
+import http.client, io, socket
+import eci_job_routes, server
+
+server.MonitorServer.server_bind = server.MonitorServer.server_activate = lambda self: None
+address = ("127.0.0.1", 18950)
+
+def check(case):
+    raw = deep_journal(case)[0]
+    job_id = j.job_id_for(NORMAL)
+    direct, threaded = [], []
+    with TemporaryDirectory() as temp, server.MonitorServer(address, server.SnapshotStore()) as srv:
+        (Path(temp) / "jobs.jsonl").write_text(raw)
+        engine = j.Engine(temp)
+        try:
+            srv.check_jobs = eci_job_routes.ReadOnlyRoutes(engine)
+            for path in ("/api/eci-jobs", "/api/eci-jobs/jobs/" + job_id):
+                h = server.Handler.__new__(server.Handler)
+                h.server = srv
+                h.rfile = io.BytesIO(f"GET {path} HTTP/1.0\r\nHost: 127.0.0.1:18950\r\n\r\n".encode())
+                h.wfile = io.BytesIO()
+                h.handle_one_request()
+                head, body = h.wfile.getvalue().split(b"\r\n\r\n")
+                direct.append([int(head.split()[1]), body.decode()])
+                client = http.client.HTTPConnection(*address)
+                try:
+                    client.sock, peer = socket.socketpair()
+                    srv.process_request(peer, address)
+                    client.request("GET", path)
+                    response = client.getresponse()
+                    threaded.append([response.status, response.read().decode()])
+                finally:
+                    client.close()
+        finally:
+            engine.close()
+    return [raw, job_id, direct, threaded]

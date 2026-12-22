@@ -25,7 +25,7 @@ struct Temp(PathBuf);
 impl Temp {
     // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("online-repair-{}", token_hex(12)));
+        let root = std::env::temp_dir().join(format!("online-repair-{}", token_hex(12).unwrap()));
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&root)
@@ -72,7 +72,7 @@ fn parse(value: &str) -> Value {
 
 // online_code_repair.py: def _decode(raw)
 fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
-    value.get(key).unwrap_or(&Value::Null)
+    value.get(key).unwrap_or(const { &Value::Null })
 }
 
 // online_code_repair.py: def _decode(raw)
@@ -470,6 +470,16 @@ fn headless_without_shebang() {
     oracle.finish();
 }
 
+// online_code_repair.py: def _headless(self, action)
+fn write_switch(path: &Path, mode: u32, code: i32, output: &str) {
+    private_file(
+        path,
+        format!("#!/bin/sh\n\"$0.python\" -IB \"$0.py\" || exit 99\nprintf '%s\\n' '{output}'\nexit {code}\n")
+            .as_bytes(),
+        mode,
+    );
+}
+
 #[test]
 // online_code_repair.py: def _headless(self, action)
 fn headless_switch() {
@@ -499,12 +509,7 @@ fn headless_switch() {
         ("off", 0o700, 0, "{"),
     ] {
         if mode != 0 {
-            fs::write(
-                &path,
-                format!("#!/bin/sh\n\"$0.python\" -IB \"$0.py\" || exit 99\nprintf '%s\\n' '{output}'\nexit {code}\n"),
-            )
-            .expect("switch fixture");
-            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("switch mode");
+            write_switch(&path, mode, code, output);
         }
         let result = headless_result(&root.0, action);
         if mode == 0o700 {
@@ -521,6 +526,8 @@ fn headless_switch() {
 // online_code_repair.py: def _headless(self, action)
 fn check_headless_timing(property: impl Fn(&str) -> String) {
     let root = Temp::new();
+    let path = root.0.join("switch");
+    let group = PrivateGroup::new(&path);
     let mut oracle = Oracle::new(SOURCE, &root.0);
     let huge = format!("1{}", "0".repeat(400));
     for (action, raw) in [
@@ -536,15 +543,11 @@ fn check_headless_timing(property: impl Fn(&str) -> String) {
         ("on", &format!("2{}", "0".repeat(308))),
     ] {
         let output = format!(r#"{{"state":"{action}",{}}}"#, property(raw));
-        private_file(
-            &root.0.join("switch"),
-            format!("#!/bin/sh\nprintf '%s\\n' '{output}'\n").as_bytes(),
-            0o700,
-        );
-        oracle.check(
-            arr(vec![s("headless"), s(action)]),
-            Ok(headless_result(&root.0, action)),
-        );
+        write_switch(&path, 0o700, 0, &output);
+        let result = headless_result(&root.0, action);
+        group.assert_stopped();
+        oracle.check(arr(vec![s("headless"), s(action)]), Ok(result));
+        group.assert_stopped();
     }
     oracle.finish();
 }
@@ -1113,7 +1116,7 @@ fn cancellable_listings() {
             5 => r#"{"ok":1,"ok":2}"#.into(),
             _ => soup(&mut rng, 6),
         };
-        let command = |args: Vec<String>, limit: usize, timeout: f64, codes: &[i32]| {
+        let command = |args: Vec<std::ffi::OsString>, limit: usize, timeout: f64, codes: &[i32]| {
             assert_eq!(timeout, 5.0);
             if mode == "lms" {
                 assert_eq!(args, ["fixture", "ps", "--json"]);
@@ -1143,7 +1146,14 @@ fn cancellable_listings() {
         } else {
             r::loopback_api_sockets_with(
                 || (mode != "absent").then(|| ("127.0.0.1".into(), 54102, listener())),
-                command,
+                |args, limit, timeout, codes| {
+                    command(
+                        args.into_iter().map(Into::into).collect(),
+                        limit,
+                        timeout,
+                        codes,
+                    )
+                },
                 |_| (mode != "changed").then(listener),
             )
             .map(Value::string)

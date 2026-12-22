@@ -273,7 +273,7 @@ fn trust(
         .expect("short record"),
         _ => {}
     }
-    let pin = store.load().remove(NODE).map_or(Null, |pin| {
+    let pin = store.load()?.remove(NODE).map_or(Null, |pin| {
         Array(vec![
             Value::string(pin.node),
             Value::string(pin.name),
@@ -338,9 +338,10 @@ fn private_files_and_trust() {
             result,
         ));
     }
-    let Value::String(name) = parse(&format!(r#""{}\ud800x""#, "a".repeat(63))) else {
+    let Value::String(name) = &mut parse(&format!(r#""{}\ud800x""#, "a".repeat(63))) else {
         unreachable!()
     };
+    let name = std::mem::take(name);
     let result =
         trust(&home.0.join(format!("r{}", cases.len())), "valid", &name).unwrap_or_else(refusal);
     cases.push((

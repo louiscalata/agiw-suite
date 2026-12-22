@@ -1135,9 +1135,10 @@ pub fn project(
 pub fn refresh_cached(cached: &ClientRows, sampled: f64) -> Option<ClientRows> {
     let (mut clients, mut sources) = cached.clone();
     for (row, source) in clients.iter_mut().zip(&mut sources) {
-        let Value::Array(mut models) = row.get("models").expect("cached models").clone() else {
+        let Value::Array(models) = row.get("models").expect("cached models") else {
             panic!("cached models")
         };
+        let mut models = models.clone();
         for item in &mut models {
             let Some(Value::Float(when)) = item.get("observedAt") else {
                 panic!("cached timestamp")

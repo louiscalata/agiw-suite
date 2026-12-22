@@ -1,3 +1,5 @@
+#[path = "build_glue/manifest.rs"]
+mod manifest_cases;
 pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
@@ -139,7 +141,13 @@ fn check(block: &str, case: &str, args: &[&str], environment: &[(&str, &str)]) {
                 "-I",
                 "-B",
                 "-c",
-                include_str!("build_glue.pyfragment"),
+                concat!(
+                    include_str!("build_glue/limit.pyfragment"),
+                    "\n",
+                    include_str!("build_glue/manifest.pyfragment"),
+                    "\n",
+                    include_str!("build_glue.pyfragment")
+                ),
                 concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
                 python_version::REQUIRED,
             ])
@@ -162,8 +170,26 @@ fn check(block: &str, case: &str, args: &[&str], environment: &[(&str, &str)]) {
     let previous = (case == "identical").then(|| rust.join(args[1]).metadata().unwrap().ino());
     let stdout = temp.0.join("stdout");
     let stderr = temp.0.join("stderr");
+    let denied = case
+        .starts_with("source/rust")
+        .then(|| manifest_cases::Restore::deny(rust.join(case)));
+    let binary = env!("CARGO_BIN_EXE_agiw-build-glue");
+    let mut command = if case == "short-write" {
+        let mut python = Command::new(oracle_io::python());
+        python.args([
+            "-I",
+            "-B",
+            "-c",
+            include_str!("build_glue/limit.pyfragment"),
+            case,
+            binary,
+        ]);
+        python
+    } else {
+        Command::new(binary)
+    };
     let mut child = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_agiw-build-glue"))
+        command
             .arg(block)
             .args(args)
             .env_clear()
@@ -176,6 +202,18 @@ fn check(block: &str, case: &str, args: &[&str], environment: &[(&str, &str)]) {
             .unwrap(),
     );
     let code = wait(&mut child).code().expect("normal exit");
+    if denied.is_some() {
+        drop(denied);
+        assert_eq!(code, 1, "unreadable {case} must prevent a manifest");
+        assert!(!rust.join(args[0]).try_exists().unwrap());
+        assert!(!python.join(args[0]).try_exists().unwrap());
+        let error = fs::read_to_string(&stderr).unwrap();
+        assert!(error.contains(&format!("'{case}'")), "{error}");
+    }
+    if case == "short-write" {
+        assert_eq!(code, 1);
+        assert_eq!(fs::metadata(rust.join(args[0])).unwrap().len(), 512);
+    }
     let mut got = Value::Array(vec![
         Value::integer(code.into()),
         Value::string(fs::read_to_string(stdout).unwrap()),
@@ -186,6 +224,9 @@ fn check(block: &str, case: &str, args: &[&str], environment: &[(&str, &str)]) {
         normalize_temp_error(&mut got, &rust);
     }
     assert_eq!(got, expected, "{block} {case} {args:?} {environment:?}");
+    if case == "arity" {
+        assert_eq!(code, i32::from(args.len() < 19));
+    }
     assert_eq!(tree(&rust), tree(&python), "{block} {case} {args:?}");
     if let Some(ino) = previous {
         assert_eq!(rust.join(args[1]).metadata().unwrap().ino(), ino);
@@ -281,8 +322,8 @@ fn locked_app_replacement() {
 }
 
 // package-release.sh: PY, json.dumps(record, indent=2, sort_keys=True)
-fn manifest(case: &str, dirty: &str, version: &str, names: &[&str]) {
-    let mut args = vec![
+fn manifest_args<'a>(dirty: &'a str, version: &'a str, server: &'a str) -> Vec<&'a str> {
+    vec![
         "result",
         "source",
         "revision",
@@ -295,9 +336,19 @@ fn manifest(case: &str, dirty: &str, version: &str, names: &[&str]) {
         "Xcode\nBuild version \"test\"",
         "sdk",
         "swiftc",
+        "cargo \"test\"",
+        "rustc\nversion π",
+        "mcp-sha256",
         "dmg",
         "install",
-    ];
+        server,
+        "./App & π.app//",
+    ]
+}
+
+// package-release.sh: PY, json.dumps(record, indent=2, sort_keys=True)
+fn manifest(case: &str, dirty: &str, version: &str, names: &[&str]) {
+    let mut args = manifest_args(dirty, version, "python");
     args.extend_from_slice(names);
     check("release-manifest", case, &args, &[]);
 }
@@ -326,6 +377,7 @@ fn release_manifest() {
         manifest("output-file", "1", "test", &["plain", name]);
     }
     check("release-manifest", "short", &["result", "source"], &[]);
+    check("release-manifest", "short", &["arg"; 16], &[]);
 }
 
 #[test]

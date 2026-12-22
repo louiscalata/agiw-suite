@@ -117,6 +117,7 @@ pub fn request_from_query(query: &Value) -> Result<Value, Refused> {
 
 pub struct ReadOnlyRoutes {
     pub(crate) engine: Box<Engine>,
+    pub(crate) copy_depth: usize,
 }
 
 impl ReadOnlyRoutes {
@@ -127,13 +128,14 @@ impl ReadOnlyRoutes {
             .ok_or_else(|| JobError::new("ValueError", "routes need a check-job engine"))?;
         Ok(Self {
             engine: Box::new(engine),
+            copy_depth: crate::eci_jobs::STATUS_COPY_DEPTH,
         })
     }
 
     // eci_job_routes.py: def __call__(self, path, query)
-    pub fn call(&self, path: &Value, query: &Value) -> (u16, Value) {
+    pub fn call(&self, path: &Value, query: &Value) -> Result<(u16, Value), JobError> {
         let result = match path.as_str() {
-            Some(STATUS_PATH) => return (200, self.engine.status()),
+            Some(STATUS_PATH) => self.engine.status_at(self.copy_depth),
             Some(PREVIEW_PATH) => {
                 request_from_query(query).and_then(|request| self.engine.preview(&request))
             }
@@ -141,12 +143,15 @@ impl ReadOnlyRoutes {
                 .and_then(|path| path.strip_prefix("/api/eci-jobs/jobs/"))
                 .filter(|id| valid_job_id(id))
             {
-                Some(id) => self.engine.job(id),
+                Some(id) => self.engine.job_at(id, self.copy_depth),
                 None => Err(Refused::new("not_found", "No such check-job route.")),
             },
         };
         match result {
-            Ok(body) => (200, body),
+            Ok(body) => Ok((200, body)),
+            Err(error) if error.code == "recursion" => {
+                Err(JobError::new("RecursionError", error.message))
+            }
             Err(refusal) => {
                 let status = match refusal.code {
                     "invalid_request" => 400,
@@ -154,14 +159,14 @@ impl ReadOnlyRoutes {
                     "not_owner" | "journal_unavailable" => 503,
                     _ => 409,
                 };
-                (
+                Ok((
                     status,
                     Value::object(vec![
                         ("status", s("refused")),
                         ("code", s(refusal.code)),
                         ("message", s(refusal.message)),
                     ]),
-                )
+                ))
             }
         }
     }

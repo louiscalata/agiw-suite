@@ -7,11 +7,12 @@ use agiw_orchestrator_mcp::{
     bundled_components::{node_path, payload_path, BundledComponents},
     json::{self, Value as V},
     process::Outcome,
+    python_str::fsdecode,
 };
 use fuzz_support::{soup, XorShift64Star};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -23,7 +24,7 @@ const REPORT: &str = r#"{"outcome":"COMPLETED","reportStored":true,"modelCalls":
 
 // bundled_components.py: def payload_path()
 fn path_value(path: &Path) -> V {
-    V::string(path.to_str().expect("path"))
+    V::string(fsdecode(path.as_os_str()))
 }
 
 // tempfile.py: def _resetperms(path)
@@ -79,7 +80,7 @@ fn run(root: &Path, nodes: &[PathBuf], replies: &[&str]) -> V {
         nodes.to_vec(),
         Arc::new(move |argv, cwd, env, timeout| {
             let cwd = cwd.expect("working directory");
-            let path = cwd.to_str().expect("temp path");
+            let path = cwd.as_os_str();
             assert!(cwd.is_dir());
             assert_eq!(
                 env,
@@ -94,7 +95,7 @@ fn run(root: &Path, nodes: &[PathBuf], replies: &[&str]) -> V {
             assert_eq!(record.1.get_or_insert_with(|| cwd.to_path_buf()), cwd);
             let response = &responses[record.0.len()];
             record.0.push(V::Array(vec![
-                V::Array(argv.iter().cloned().map(V::string).collect()),
+                V::Array(argv.iter().map(|arg| V::string(fsdecode(arg))).collect()),
                 V::integer(timeout.as_secs().into()),
             ]));
             let value = match response.as_str() {
@@ -192,6 +193,11 @@ fn check_parity() {
         expected.push(run(root, paths, &replies));
     };
     add(&invalid, &nodes, [RUNTIME, REPORT, ""]);
+    add(
+        &root.join(std::ffi::OsStr::from_bytes(b"missing-\xff")),
+        &nodes,
+        [RUNTIME, REPORT, ""],
+    );
     add(&root, &nodes[..2], [RUNTIME, REPORT, ""]);
     add(&root, &nodes, [OLD, RUNTIME, REPORT]);
     add(&root, &nodes, [BAD_ARCH, RUNTIME, REPORT]);
@@ -269,6 +275,37 @@ fn check_replies(inputs: &[[&str; 3]]) {
         &bundle_nisi::source(checkout::root()),
     )
     .expect("payload");
+    check_replies_in(&root, inputs);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+// bundled_components.py: def _run_check(self)
+fn native_non_utf8_scratch_parity() {
+    let temp = l15::Temp::new();
+    let root = temp.0.canonicalize().expect("root");
+    let parent = std::ffi::OsStr::from_bytes(b"nisi-\xff");
+    if let Some(staging) = std::env::var_os("AGIW_NISI_TEST_STAGING") {
+        assert_eq!(root.parent().and_then(Path::file_name), Some(parent));
+        bundle_nisi::copy_bundle(Path::new(&staging), &bundle_nisi::source(checkout::root()))
+            .expect("payload");
+        fs::rename(staging, root.join("nisi")).expect("non-UTF-8 payload");
+        check_replies_in(&root, &[["{}", "{}", ""], [OLD, RUNTIME, REPORT]]);
+        return;
+    }
+    let tmpdir = root.join(parent);
+    fs::create_dir(&tmpdir).expect("non-UTF-8 directory");
+    let status = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", "native_non_utf8_scratch_parity"])
+        .env("TMPDIR", tmpdir)
+        .env("AGIW_NISI_TEST_STAGING", root.join("staging"))
+        .status()
+        .expect("run test");
+    assert!(status.success());
+}
+
+// bundled_components.py: def _run_check(self)
+fn check_replies_in(root: &Path, inputs: &[[&str; 3]]) {
     let nodes = ["absent", "not-executable", "first", "second"].map(|name| root.join(name));
     for (i, path) in nodes.iter().enumerate().skip(1) {
         fs::write(path, "fixture").expect("fixture");
@@ -282,11 +319,11 @@ fn check_replies(inputs: &[[&str; 3]]) {
     let mut expected = Vec::new();
     for replies in inputs {
         cases.push(V::Array(vec![
-            path_value(&root),
+            path_value(root),
             V::Array(nodes.iter().map(|p| path_value(p)).collect()),
             V::Array(replies.iter().map(V::string).collect()),
         ]));
-        expected.push(run(&root, &nodes, replies));
+        expected.push(run(root, &nodes, replies));
     }
     let output = l15::oracle(
         include_str!("bundled_components.pyfragment"),

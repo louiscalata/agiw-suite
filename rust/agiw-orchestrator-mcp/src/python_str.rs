@@ -239,7 +239,7 @@ pub fn int_from_str(text: &str) -> Option<i128> {
 }
 
 // CPython 3.13, Objects/unicodeobject.c: PyObject *_PyUnicode_TransformDecimalAndSpaceToASCII(PyObject *unicode)
-fn transform_decimal_and_space_to_ascii(text: &str) -> String {
+pub(crate) fn transform_decimal_and_space_to_ascii(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             _ if c.is_ascii() => c,

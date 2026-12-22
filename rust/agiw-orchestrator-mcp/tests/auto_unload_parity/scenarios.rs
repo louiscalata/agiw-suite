@@ -2,10 +2,10 @@ use super::*;
 
 // test_auto_unload.py: def snapshot(clock, rows, *, memory="ok", status="idle", age=0.2, lms="live", api="live", guard="live", **extra)
 fn patch(mut value: Value, fields: &str) -> Value {
-    let Value::Object(pairs) = json(fields) else {
+    let Value::Object(pairs) = &mut json(fields) else {
         panic!("expected object");
     };
-    for (key, item) in pairs {
+    for (key, item) in pairs.drain(..) {
         value.set(&key, item);
     }
     value

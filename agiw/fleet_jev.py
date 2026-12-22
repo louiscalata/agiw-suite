@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 
 JEV_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
-JEV_MODEL = "jev-1.14.0"
+JEV_MODEL = "jev-1.16.0"
 KEY_ENV = "TYPESAFE_API_KEY"
 UNDERSPECIFIED_THRESHOLD = 0.5
 RESPONSE_LIMIT = 1024 * 1024

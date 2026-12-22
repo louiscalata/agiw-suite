@@ -320,7 +320,9 @@ impl OpenAIAdapter<'_> {
             .transport
             .send(self.port, remaining, request.as_bytes())?;
         let result = response(stream, optional, array, method == "HEAD");
-        if Instant::now() >= deadline {
+        if agiw_posix_sys::interrupted() {
+            Err(AdapterError::new("KeyboardInterrupt", ""))
+        } else if Instant::now() >= deadline {
             Err(AdapterError::expired())
         } else {
             result

@@ -1,4 +1,5 @@
 mod checkout;
+mod checkout_bin;
 #[path = "cli_support/isolated.rs"]
 mod isolated;
 pub mod l18;
@@ -10,6 +11,40 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 const SCRIPT: &str = include_str!("windows_worker_receipt_check.pyfragment");
+
+// agiw/windows_worker_receipt_check.py: def main(argv=None)
+fn compare_stdout(sink: &str) {
+    let binary = checkout_bin::binary("worker-receipt-check");
+    let cases = ["capture", sink].map(|mode| {
+        J::Array(vec![
+            J::string("stdout"),
+            J::string(binary.path().to_str().unwrap()),
+            J::string(mode),
+        ])
+    });
+    for (pair, code) in l18::oracle(SCRIPT, &cases).iter().zip([0, 120]) {
+        let J::Array(outputs) = pair else {
+            panic!("{pair:?}")
+        };
+        let J::Array(expected) = &outputs[0] else {
+            panic!("{pair:?}")
+        };
+        assert_eq!(expected[0], J::integer(code));
+        assert_eq!(outputs[1], outputs[0]);
+    }
+}
+
+#[test]
+// agiw/windows_worker_receipt_check.py: def main(argv=None)
+fn receipt_file_size_limit() {
+    compare_stdout("file");
+}
+
+#[test]
+// agiw/windows_worker_receipt_check.py: def main(argv=None)
+fn receipt_closed_pipe() {
+    compare_stdout("pipe");
+}
 
 // windows_worker_receipt_check.py: def validate_job_receipt(receipt, *, expected_worker, expected_model=None, job_id=None, now=None)
 fn receipt() -> J {
@@ -96,13 +131,27 @@ fn compare(cases: &[J]) {
                 .map(J::integer)
                 .collect(),
             )),
-            "cli" => {
+            "cli" | "clock" => {
                 let args: Vec<_> = (1..arr.len()).map(|i| string(i).to_owned()).collect();
+                let now = std::cell::Cell::new(1000.0);
                 let Parsed::Exit {
                     code,
                     stdout,
                     stderr,
-                } = check::main(checkout::root(), &args, "worker-check", Some("80"), 1000.0)
+                } = check::main_with(
+                    checkout::root(),
+                    &args,
+                    "worker-check",
+                    Some("80"),
+                    |path, limit| {
+                        let bytes = check::read_regular(path, limit)?;
+                        if string(0) == "clock" && limit == check::SOURCE_LIMIT {
+                            now.set(1031.0);
+                        }
+                        Ok(bytes)
+                    },
+                    || now.get(),
+                )
                 else {
                     panic!("exit")
                 };
@@ -122,6 +171,34 @@ fn compare(cases: &[J]) {
         });
         assert_eq!(result, expected, "{case:?}");
     }
+}
+
+#[test]
+// agiw/windows_worker_receipt_check.py: def main(argv=None)
+fn heartbeat_clock_after_source_read() {
+    let temp = l18::Temp(urandom::mkdtemp("receipt-clock-").unwrap());
+    let dir = temp.0.canonicalize().unwrap();
+    let receipt = dir.join("heartbeat");
+    let source = dir.join("source");
+    let mut data = heartbeat();
+    data.set("updated_unix", J::integer(1000));
+    fs::write(&receipt, json::dumps(&data, json::DUMPS_COMPACT)).unwrap();
+    fs::write(&source, b"x").unwrap();
+    compare(&["cli", "clock"].map(|op| {
+        J::Array(
+            [
+                op,
+                "--receipt",
+                receipt.to_str().unwrap(),
+                "--expected-model",
+                "m",
+                "--worker-source",
+                source.to_str().unwrap(),
+            ]
+            .map(J::string)
+            .into(),
+        )
+    }));
 }
 
 #[test]

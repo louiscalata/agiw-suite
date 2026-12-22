@@ -2,6 +2,173 @@ use super::*;
 
 #[test]
 // eci_tuning.py: def main(argv=None)
+fn help_closed_pipe() {
+    let binary = checkout_bin::binary("eci-tuning");
+    let home = tool_checkout::FixtureDir::new("eci-pipe-");
+    for closed in [false, true] {
+        let run = |command: &mut Command| {
+            if closed {
+                let (reader, writer) = std::io::pipe().unwrap();
+                drop(reader);
+                command.stdout(writer);
+            }
+            command.arg("--help").env("COLUMNS", "80").output().unwrap()
+        };
+        let expected = run(python(&home.0, "0").args([
+            "-c",
+            include_str!("../non_utf8/oracle.pyfragment"),
+            ROOT,
+            "eci_tuning",
+        ]));
+        let actual = run(Command::new(binary.path())
+            .env_clear()
+            .env("HOME", &home.0)
+            .env("AGIW_ECI_TUNING_CONFIG", home.0.join("policy.json"))
+            .current_dir(&home.0));
+        assert_eq!(expected.status.code(), Some(if closed { 120 } else { 0 }));
+        assert_eq!(actual, expected);
+    }
+}
+
+// eci_tuning.py: def main(argv=None)
+fn depth_cli(oracle: &mut Oracle, command: &str, row: &str) {
+    let source = oracle.home.join("row.json");
+    fs::write(&source, row).unwrap();
+    let program = oracle
+        .program
+        .get_or_insert_with(|| tool_checkout::program(env!("CARGO_BIN_EXE_eci-tuning"), &INPUTS));
+    let output = Command::new(&program.path)
+        .arg(command)
+        .arg(&source)
+        .env_clear()
+        .env("HOME", &oracle.home)
+        .env("AGIW_ECI_TUNING_CONFIG", oracle.home.join("policy.json"))
+        .current_dir(&oracle.home)
+        .output()
+        .unwrap();
+    let Some(code) = output.status.code() else {
+        panic!("{command}: {output:?}");
+    };
+    oracle.compare(
+        "main_depth",
+        vec![s(command), path_value(&source)],
+        Ok(num(code as usize)),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    );
+}
+
+// eci_tuning.py: def validate_eci_provenance(value, inherited_protocol=None, dedicated_fast_checks=False)
+pub(super) fn nested_values(limits: [usize; 3]) -> impl Iterator<Item = String> {
+    limits.into_iter().enumerate().flat_map(|(kind, last)| {
+        (last - 1..=last + 1).map(move |depth| {
+            let object = |i| kind == 1 || (kind == 2 && i % 2 == 1);
+            let mut nested = String::new();
+            for i in 0..depth {
+                nested.push_str(if !object(i) {
+                    "["
+                } else if i + 1 == depth {
+                    "{"
+                } else {
+                    r#"{"x":"#
+                });
+            }
+            for i in (0..depth).rev() {
+                nested.push(if object(i) { '}' } else { ']' });
+            }
+            nested
+        })
+    })
+}
+
+#[test]
+// eci_tuning.py: def validate_eci_provenance(value, inherited_protocol=None, dedicated_fast_checks=False)
+fn provenance_recursion_boundaries() {
+    let mut oracle = Oracle::new();
+    let commands = ["validate", "ingest", "rank", "recommend", "apply", "status"];
+    let deep = [994, 2000].map(|depth| "[".repeat(depth) + &"]".repeat(depth));
+    for nested in nested_values([992, 990, 991]).chain(deep) {
+        let row = format!(r#"{{"run_id":"r","model":"m","ingested_at":"then","x":{nested}}}"#);
+        for command in commands {
+            depth_cli(&mut oracle, command, &row);
+        }
+    }
+    oracle.finish(&[("main_depth", 66)]);
+}
+
+#[test]
+// eci_tuning.py: def validate_eci_provenance(value, inherited_protocol=None, dedicated_fast_checks=False)
+fn provenance_recursion_leaves_and_order() {
+    let mut oracle = Oracle::new();
+    for (leaf, last) in [
+        ("0", 990),
+        (r#""text""#, 989),
+        ("{}", 989),
+        (r#"{"protocol":"p"}"#, 988),
+    ] {
+        for depth in [last - 1, last, last + 1] {
+            let nested = "[".repeat(depth) + leaf + &"]".repeat(depth);
+            let row = format!(r#"{{"run_id":"r","model":"m","x":{nested}}}"#);
+            depth_cli(&mut oracle, "validate", &row);
+        }
+    }
+    for depth in [993, 994, 995] {
+        let nested = "[".repeat(depth) + &"]".repeat(depth);
+        let data = format!(r#"{{"schema_version":1,"runs":[],"items":[],"x":{nested}}}"#);
+        depth_cli(&mut oracle, "validate", &data);
+    }
+    let deep = "[".repeat(2000) + &"]".repeat(2000);
+    for row in [
+        format!(r#"{{"bad":"agiw_fast_check","x":{deep}}}"#),
+        format!(r#"{{"x":{deep},"bad":"agiw_fast_check"}}"#),
+    ] {
+        depth_cli(&mut oracle, "validate", &row);
+    }
+    oracle.finish(&[("main_depth", 17)]);
+}
+
+#[test]
+// eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
+fn provenance_recursion_after_normalization() {
+    let mut oracle = Oracle::new();
+    for (command, normalized, limits) in [
+        ("validate", false, [992, 990, 991]),
+        ("ingest", false, [992, 990, 991]),
+        ("validate", true, [991, 989, 989]),
+        ("ingest", true, [991, 989, 989]),
+        ("rank", false, [991, 989, 989]),
+        ("recommend", false, [991, 989, 989]),
+        ("apply", false, [991, 989, 989]),
+        ("status", false, [989, 987, 987]),
+    ] {
+        for gold in nested_values(limits) {
+            let mut row = format!(
+                r#"{{"run_id":"r","model":"m","ingested_at":"then","item_id":"i","benchmark":"b","scorer_id":"strict_choice","gold":{gold}}}"#
+            );
+            if normalized {
+                row = format!(
+                    r#"{{"schema_version":1,"runs":[],"items":[{row}],"ingested_at":"then"}}"#
+                );
+            }
+            depth_cli(&mut oracle, command, &row);
+        }
+    }
+    oracle.finish(&[("main_depth", 72)]);
+}
+
+#[test]
+// eci_tuning.py: def load(path)
+fn provenance_recursion_at_decoder_limit() {
+    let mut oracle = Oracle::new();
+    let nested =
+        r#"{"x":"#.repeat(json::DEPTH_LIMIT - 1) + "0" + &"}".repeat(json::DEPTH_LIMIT - 1);
+    let row = format!(r#"{{"run_id":"r","model":"m","x":{nested}}}"#);
+    depth_cli(&mut oracle, "validate", &row);
+    oracle.finish(&[("main_depth", 1)]);
+}
+
+#[test]
+// eci_tuning.py: def main(argv=None)
 fn subcommands_and_abbreviations() {
     let mut oracle = Oracle::new();
     let mut rng = rng(8);

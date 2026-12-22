@@ -1,21 +1,27 @@
+mod checkout_bin;
 pub mod l18;
 mod recursion;
 
 use agiw_orchestrator_mcp::{
     eci_fast_check::values::{array, at, get, pairs, s, text},
     free_pool_call as f,
+    https_curl::Curl,
     json::{
         self, Value as Json,
         Value::{Array, Bool, Float, Null},
     },
+    python_str::fsdecode,
     urandom,
 };
 use l18::{oracle, Temp};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::{fs, path::Path, time::Duration};
 
 const SCRIPT: &str = include_str!("free_pool_call.pyfragment");
 const DAY: &str = "2024-01-01";
-const NOW: Duration = Duration::new(1_704_067_200, 123_456_000);
+const NOW: f::UnixNanos = 1_704_067_200_123_456_000;
 const CONFIG: &str = r#"{
 "version":"fixture",
 "groups":{
@@ -158,7 +164,7 @@ fn logic(c: &Json) -> Json {
         ok(Array(vec![int(a), int(b)])),
         ok(s(f::utc_day(NOW))),
         result(f::row_day(row)),
-        ok(int(f::row_tokens(row))),
+        result(f::row_tokens(row).map(|v| Json::Integer(v.lexeme()))),
         ok(Array(f::pools(cfg, group).into_iter().map(s).collect())),
         result(f::estimate_input(t, cfg).map(int)),
         result(f::worst_cost(cfg, key, n(at(req, "est_in")), n(at(req, "max_out"))).map(Float)),
@@ -395,7 +401,7 @@ struct Transport<'a> {
 
 impl f::Runtime for Transport<'_> {
     // free_pool_call.py: def utc_now()
-    fn now(&self) -> Duration {
+    fn now(&self) -> f::UnixNanos {
         NOW
     }
 
@@ -432,6 +438,18 @@ impl f::Runtime for Transport<'_> {
             get(&req.headers, "OpenAI-Project").clone(),
             get(&req.headers, "OpenAI-Organization").clone(),
         ]));
+        if let Some(Json::Integer(exit)) = self.c.get("curl_exit") {
+            let tmp = Temp(urandom::mkdtemp("pool-curl-").unwrap());
+            let script = tmp.0.join("curl-fixture");
+            let python = l18::interpreter::python();
+            let source = include_str!("https_curl_fake.pyfragment");
+            fs::write(&script, format!("#!{} -IS\n{source}", python.display())).unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(tmp.0.join("calls"), "").unwrap();
+            let stdout = text(at(self.c, "curl_stdout"));
+            fs::write(tmp.0.join("reply0"), format!("{exit}\n{stdout}")).unwrap();
+            return Curl::new(script).pool(req);
+        }
         let body = text(at(self.c, "answer")).as_bytes().to_vec();
         let Json::Integer(status) = at(self.c, "status") else {
             panic!("status")
@@ -492,7 +510,7 @@ fn cli(c: &Json) -> Json {
         prog: "free_pool_call.py",
         columns: Some("80"),
         here,
-        home: here,
+        home: (!get(c, "no_home").truthy()).then_some(dir),
         routing: &routing,
         machine: &machine,
     };
@@ -559,6 +577,242 @@ const REPLIES: [&str; 10] = [
     r#"{"error":{"message":"credit limit"}}"#,
     "not-json",
 ];
+
+// free_pool_call.py: def worst_cost(cfg, key, est_in, max_out)
+fn check_prices(inputs: &[(&str, &str, i128)]) {
+    for &(prices, ceiling, n) in inputs {
+        let cfg = parse(&format!(
+            r#"{{
+            "models":{{"m":{{"group":"g","enabled":true,"max_output_tokens":1000,
+                "max_total_tokens":5000,"price_usd_per_1m":{prices}}}}},
+            "groups":{{"g":{{"fleet_ceiling":{ceiling}}}}},"limits":{{}},"routes":{{}}
+        }}"#
+        ));
+        check_program(&cfg, strings(&["--dry-run", "--model", "m"]));
+        let case = Json::object(vec![
+            ("op", s("pricing")),
+            ("cfg", cfg),
+            ("n", int(n)),
+            ("req", parse(r#"{"est_in":1,"max_out":1000}"#)),
+            ("state", parse(r#"{"share":0.15,"used":{},"spent_usd":0}"#)),
+        ]);
+        compare(vec![case], |c| {
+            let cfg = at(c, "cfg");
+            Array(vec![
+                result(f::worst_cost(cfg, "m", n, n).map(Float)),
+                result(
+                    f::size_or_budget_reason(cfg, "m", at(c, "req"), at(c, "state"))
+                        .map(|v| v.map_or(Null, s)),
+                ),
+            ])
+        });
+    }
+}
+
+#[test]
+// free_pool_call.py: def size_or_budget_reason(cfg, key, req, state)
+fn quoted_routing_numbers() {
+    check_prices(&[
+        ("[1.5,2.5]", "1000000", 1000),
+        (r#"["1.5","2.5"]"#, "1000000", 1000),
+        ("[1.5,2.5]", r#""1000000""#, 1000),
+    ]);
+}
+
+#[test]
+// free_pool_call.py: def worst_cost(cfg, key, est_in, max_out)
+fn unpack_price_pair() {
+    check_prices(&[
+        ("[1.0,2.0]", "1000000", 1000000),
+        ("[1.0]", "1000000", 1),
+        ("[1.0,2.0,9.0]", "1000000", 1000000),
+        ("[]", "1000000", 1),
+    ]);
+}
+
+// free_pool_call.py: def usage_today(cfg, machine, day=None)
+fn check_usage(count: &str) {
+    let tmp = Temp(urandom::mkdtemp("pool-usage-").unwrap());
+    let mut commands = Vec::new();
+    for value in ["12.75", count] {
+        let row = format!(r#"{{"utc_day":"{DAY}","total_tokens":{value}}}"#);
+        fs::write(tmp.0.join(f::LEDGER_NAME), &row).unwrap();
+        let cfg = parse(CONFIG);
+        let dir = s(tmp.0.to_str().unwrap());
+        let case = Json::object(vec![
+            ("op", s("usage")),
+            ("cfg", cfg.clone()),
+            ("dir", dir.clone()),
+        ]);
+        let machine = Json::object(vec![("receipts_dir", dir)]);
+        assert_eq!(oracle(SCRIPT, &[case]), [usage(&cfg, &machine)]);
+        let rows = format!(
+            r#"{{"utc_day":"{DAY}","response_id":"x","model":"a","tokens":10}}
+{{"utc_day":"{DAY}","response_id":"x","model":"a","tokens":{value}}}
+{{"utc_day":"{DAY}","model":"a","tokens":7}}"#
+        );
+        for argv in [&["--budget-only"][..], &["--dry-run", "--model", "a"]] {
+            let mut command = fixture(&tmp, commands.len(), "cli", argv);
+            command.set("files", Json::object(vec![(f::LEDGER_NAME, s(&rows))]));
+            commands.push(command);
+        }
+    }
+    compare(commands, cli);
+}
+
+#[test]
+// free_pool_call.py: def usage_today(cfg, machine, day=None)
+fn large_float_tokens() {
+    check_usage("1e39");
+}
+
+#[test]
+// free_pool_call.py: def usage_today(cfg, machine, day=None)
+fn large_integer_tokens() {
+    check_usage("170141183460469231731687303715884105728");
+}
+
+#[test]
+// free_pool_call.py: def utc_now()
+fn before_epoch() {
+    let times = [123456_i64, -86_400_000_000, -1];
+    let cases = times.map(|us| Json::object(vec![("op", s("clock")), ("us", int(us.into()))]));
+    let cfg = parse(CONFIG);
+    let machine = parse(MACHINE);
+    let req = parse(r#"{"source":"","lane":"","kind":"","project":"","prompt_sha256":""}"#);
+    for (us, expected) in times.into_iter().zip(oracle(SCRIPT, &cases)) {
+        let delta = Duration::from_micros(us.unsigned_abs());
+        let epoch = std::time::UNIX_EPOCH;
+        let now = f::utc_at(if us < 0 { epoch - delta } else { epoch + delta });
+        let row = f::base_row(&cfg, &machine, &req, "a", now);
+        assert_eq!(
+            Array(vec![s(f::utc_day(now)), at(&row, "at").clone()]),
+            expected
+        );
+    }
+}
+
+#[test]
+// free_pool_call.py: def main(argv=None)
+fn help_without_home() {
+    let tmp = Temp(urandom::mkdtemp("pool-home-").unwrap());
+    let mut missing = fixture(&tmp, 1, "cli", &["--help"]);
+    missing.set("no_home", Bool(true));
+    compare(vec![fixture(&tmp, 0, "cli", &["--help"]), missing], cli);
+}
+
+// free_pool_call.py: def main(argv=None)
+fn check_program(cfg: &Json, argv: Json) {
+    let program = checkout_bin::binary("free-pool-call");
+    let case = Json::object(vec![
+        ("op", s("program")),
+        ("binary", s(program.path().to_str().unwrap())),
+        ("cfg", cfg.clone()),
+        ("argv", argv),
+    ]);
+    let replies = oracle(SCRIPT, &[case]);
+    let pair = array(&replies[0]);
+    assert_eq!(pair[0], pair[1]);
+}
+
+#[test]
+// free_pool_call.py: def _free_pool_key(machine)
+fn default_path_preserves_home_bytes() {
+    for home in [OsStr::new("/tmp/hôme"), OsStr::from_bytes(b"/tmp/h\xffome")] {
+        let case = Json::object(vec![("op", s("default_path")), ("home", s(fsdecode(home)))]);
+        let path = f::expanduser(f::DEFAULT_KEY_ENV_PATH, Some(Path::new(home)));
+        assert_eq!(oracle(SCRIPT, &[case]), [s(path)]);
+    }
+}
+
+#[test]
+// free_pool_call.py: def _read_prompt(args)
+fn positional_filename_bytes() {
+    for name in [OsStr::new("missing"), OsStr::from_bytes(b"\xff")] {
+        check_program(&parse(CONFIG), Array(vec![s(fsdecode(name))]));
+        check_program(
+            &parse(CONFIG),
+            Array(vec![s("--prompt-file"), s(fsdecode(name))]),
+        );
+    }
+}
+
+const CALL_TAGS: [&str; 3] = ["--source=spec", "--lane=test", "--project=nisi"];
+
+#[test]
+// free_pool_call.py: def _free_pool_key(machine)
+fn key_file_setting_types() {
+    let tmp = Temp(urandom::mkdtemp("pool-key-type-").unwrap());
+    let path = tmp.0.join("machine.json");
+    let args = [
+        "--machine-config",
+        path.to_str().unwrap(),
+        "--model=a",
+        "--prompt=x",
+    ];
+    for field in ["key_env_file", "key_file"] {
+        for value in [int(0), s("~/missing"), int(1), Bool(true), strings(&["x"])] {
+            let mut machine =
+                parse(r#"{"receipts_dir":"~/receipts","disabled_file":"~/disabled"}"#);
+            machine.set(field, value);
+            fs::write(&path, f::write(&machine)).unwrap();
+            check_program(&parse(CONFIG), strings(&[&CALL_TAGS[..], &args].concat()));
+        }
+    }
+}
+
+// free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+fn curl_case(tmp: &Temp, index: usize, args: &[&str], exit: i128, stdout: &str) -> Json {
+    let mut case = fixture(tmp, index, "cli", &[&CALL_TAGS[..], args].concat());
+    case.set(
+        "routing",
+        s(
+            r#"{"groups":{"g":{"fleet_ceiling":8000}},"routes":{},"models":{
+        "m":{"group":"g","enabled":true},"gpt-5.4-mini":{"group":"g","enabled":true}}}"#,
+        ),
+    );
+    case.set("machine", s(r#"{"receipts_dir":"."}"#));
+    case.set("curl_exit", int(exit));
+    case.set("curl_stdout", s(stdout));
+    case
+}
+
+#[test]
+// free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+fn oversized_payment_required() {
+    let tmp = Temp(urandom::mkdtemp("pool-http-").unwrap());
+    let args = ["--model=m", "--prompt=x", "--max-output=10"];
+    let mut cases = vec![
+        curl_case(&tmp, 0, &args, 0, "a402"),
+        curl_case(&tmp, 1, &args, 63, "402"),
+    ];
+    for c in &mut cases {
+        c.set("status", int(402));
+        c.set("answer", s("a"));
+    }
+    cases[1].set("repeat", int(9_000_000));
+    compare(cases, cli);
+}
+
+#[test]
+// free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+fn subnanosecond_client_timeout() {
+    let tmp = Temp(urandom::mkdtemp("pool-timeout-").unwrap());
+    let mut cases = Vec::new();
+    for timeout in ["0", "120", "1e-10"] {
+        let args = [
+            "--model=gpt-5.4-mini",
+            "--prompt=hi",
+            "--max-output=16",
+            "--timeout",
+            timeout,
+        ];
+        let mut c = curl_case(&tmp, cases.len(), &args, 28, "000");
+        c.set("status", int(-1));
+        cases.push(c);
+    }
+    compare(cases, cli);
+}
 
 #[test]
 // free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
@@ -821,7 +1075,7 @@ fn state(c: &Json) -> Json {
     let path = dir.join("routing.json");
     let cfg = at(c, "cfg");
     let kinds = f::load_routing_kinds(&path);
-    let machine = f::load_machine(cfg, &dir.join("machine.json"), root, root).unwrap();
+    let machine = f::load_machine(cfg, &dir.join("machine.json"), root, Some(dir)).unwrap();
     let args = f::parse_args(&argv, "free_pool_call.py", Some("80"), &kinds).unwrap();
     let (names, prompt) = f::read_prompt(&args).unwrap();
     let req = f::request(cfg, &args, &prompt, &Json::object(vec![])).unwrap();
@@ -838,7 +1092,7 @@ fn state(c: &Json) -> Json {
         result(f::load_routing(&path)),
         ok(machine.clone()),
         result(f::load_task_json(Some(&dir.join("task.json")))),
-        ok(s(f::local_path("./spec/../text", root, root))),
+        ok(s(f::local_path("./spec/../text", root, Some(dir)))),
         ok(Array(kinds.into_iter().map(Json::string).collect())),
         result(f::read_rows(&dir.join("legacy")).map(Array)),
         ok(Array(
@@ -1186,9 +1440,11 @@ fn ledger_errors_follow_row_order() {
         .collect();
     compare(cases, |case| {
         let machine = Json::object(vec![("receipts_dir", at(case, "dir").clone())]);
-        let failure =
-            std::thread::scope(|scope| scope.spawn(|| f::usage_today(&cfg, &machine, DAY)).join())
-                .expect_err("invalid ledger must panic");
+        let failure = match std::thread::scope(|scope| scope.spawn(|| usage(&cfg, &machine)).join())
+        {
+            Ok(outcome) => return outcome,
+            Err(failure) => failure,
+        };
         let error = failure
             .downcast_ref::<String>()
             .map(String::as_str)
@@ -1303,12 +1559,12 @@ fn direct(c: &Json) -> Json {
     let path = dir.join("routing.json");
     let machine_path = dir.join("machine.json");
     let cfg = f::load_routing(&path).unwrap();
-    let machine = f::load_machine(&cfg, &machine_path, root, root).unwrap();
+    let machine = f::load_machine(&cfg, &machine_path, root, Some(dir)).unwrap();
     let settings = f::Settings {
         prog: "free_pool_call.py",
         columns: Some("80"),
         here: root,
-        home: root,
+        home: Some(dir),
         routing: &path,
         machine: &machine_path,
     };
@@ -1340,13 +1596,8 @@ fn direct(c: &Json) -> Json {
     let external = written(f::write(
         &f::record_external(&cfg, &machine, &args, NOW).unwrap(),
     ));
-    let budget = f::parse_args(
-        &["--budget-only".into()],
-        settings.prog,
-        settings.columns,
-        &kinds,
-    )
-    .unwrap();
+    let budget =
+        f::parse_args(&["--budget-only"], settings.prog, settings.columns, &kinds).unwrap();
     let ran = stream(f::run(budget, &settings, &mut rt).unwrap(), true);
     Array(vec![
         reserved,
@@ -1587,7 +1838,7 @@ fn surrogate_fields(c: &Json) -> Json {
     )]);
     Array(vec![
         result(f::load_routing(&Path::new(root).join("routing.json"))),
-        result(f::load_machine(cfg, &path, root, root)),
+        result(f::load_machine(cfg, &path, root, Some(Path::new(root)))),
         ok(s(f::normalize_group(cfg, alias.as_pystr().unwrap()))),
         ok(Array(f::pools(cfg, group).into_iter().map(s).collect())),
         ok(s(f::classify_group(cfg, key))),
@@ -1607,7 +1858,12 @@ fn surrogate_fields(c: &Json) -> Json {
         route(f::plan(cfg, &unknown_kind, state, DAY)),
         result(f::request_caps(&bad_caps, key).map(|(a, b)| Array(vec![int(a), int(b)]))),
         result(f::size_or_budget_reason(&bad_margin, key, req, state).map(|v| v.map_or(Null, s))),
-        result(f::load_machine(&bad_fleet, &path, root, root)),
+        result(f::load_machine(
+            &bad_fleet,
+            &path,
+            root,
+            Some(Path::new(root)),
+        )),
         result(f::worst_cost(&bad_price, key, 2, 3).map(Float)),
         result(f::size_or_budget_reason(&bad_ceiling, key, req, state).map(|v| v.map_or(Null, s))),
     ])

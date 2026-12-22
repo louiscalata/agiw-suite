@@ -1,0 +1,140 @@
+import errno
+import io
+import json
+import os
+import resource
+import signal
+import sys
+import threading
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+assert sys.version_info[:3] == (3, 13, 18)
+signal.alarm(45)
+if sys.argv[1] == "child":
+    resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+    os.execv(sys.argv[2], sys.argv[2:])
+sys.path.insert(0, sys.argv[1])
+import peer_link as p
+import peer_feed as f
+
+root = Path(sys.argv[2])
+
+def guard(event, args):
+    if event in {"socket.bind", "socket.connect", "socket.getaddrinfo", "socket.sendto"}:
+        raise AssertionError(event)
+
+sys.addaudithook(guard)
+
+def request(data, mode):
+    h = p.LinkHandler.__new__(p.LinkHandler)
+    h.rfile, h.wfile = io.BytesIO(data.encode("latin1")), io.BytesIO()
+    h.client_address = ("127.0.0.1", 0)
+    h.server = Mock()
+    h.date_time_string = lambda: "Thu, 01 Jan 1970 00:00:01 GMT"
+    link = h.server.link
+    link.allow_loopback = False
+    link.current_control_token.return_value = "a" * 64
+    link.new_control_challenge.return_value = "b" * 32
+    link.take_control_challenge.return_value = ("c" * 32, p.control_token_id("a" * 64))
+    if mode == "persistent":
+        h.protocol_version = "HTTP/1.1"
+    if mode in ("bad", "protocol", "closed", "long"):
+        h._local_control = lambda _: True
+        link._resolve.return_value = ("b", dict(name="B",host="mac",address="127.0.0.1",port=0))
+        link.trusted.return_value = {}
+        link._outbound = {}
+        link._lock = threading.RLock()
+        link.clock.return_value = 1
+        link.invite.side_effect = lambda name: p.PeerLink.invite(link, name)
+        link.me.return_value = {}
+        link.status_port = 0
+    def notify(*args, **kwargs):
+        stream = {"bad": b"oops\r\n", "protocol": b"HTTP/2.0 200 OK\r\n",
+                  "closed": b"", "long": b"a"*65537}[mode]
+        sock = Mock()
+        sock.makefile.return_value = io.BytesIO(stream)
+        p.http.client.HTTPResponse(sock).begin()
+        raise AssertionError()
+    with patch.object(p, "_http", notify):
+        try:
+            h.handle()
+        except (TypeError, p.http.client.HTTPException) as exc:
+            assert type(exc).__name__ == {"bad":"BadStatusLine", "protocol":"UnknownProtocol",
+                "long":"LineTooLong", "proof":"TypeError"}[mode]
+            assert not h.wfile.getvalue()
+    return h.wfile.getvalue().decode("latin1")
+
+def reply(keep, size, length, limit, timeout):
+    class Stream(io.BytesIO):
+        def read(self, n):
+            if timeout and n > len(self.getvalue()) - self.tell():
+                raise TimeoutError("timed out")
+            return super().read(n)
+    conn = Mock()
+    header = "" if length == 0 else f"Content-Length: {length}\r\n"
+    conn.sock.makefile.return_value = Stream(f"HTTP/1.1 200 OK\r\n{header}\r\n".encode()+b"x"*size)
+    def response():
+        r = p.http.client.HTTPResponse(conn.sock, method="GET")
+        r.begin()
+        return r
+    conn.getresponse.side_effect = response
+    return len(p._http("127.0.0.1", 0, "GET", "/control/hello", {}, None, limit, 3,
+                       connection=conn, keep_alive=keep)[2])
+
+def descriptors(op):
+    resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+    files = []
+    try:
+        try:
+            for _ in range(65):
+                files.append(os.open(os.devnull, os.O_RDONLY))
+        except OSError as e:
+            assert e.errno == errno.EMFILE
+        os.close(files.pop())
+        if op == "read":
+            p._read_private(root/"identity.json", False)
+        else:
+            p.restore_identity(root)
+        return "ok"
+    finally:
+        for fd in files:
+            os.close(fd)
+
+def check(op, *args):
+    if op == "wire":
+        return request(*args)
+    if op == "body":
+        return reply(*args)
+    if op in ("read", "restore"):
+        return descriptors(op)
+    if op == "observer":
+        with patch.object(sys, "platform", "darwin"), patch.object(p.subprocess, "run", side_effect=PermissionError), patch.object(os, "listdir", side_effect=AssertionError):
+            f._observer_token(root)
+    if op == "file":
+        with patch.object(sys, "platform", "darwin"), patch.object(p.subprocess, "run", side_effect=[Mock(returncode=0,stdout=""),PermissionError()]):
+            f._observer_token(root)
+    if op == "cli":
+        with (patch.object(p.socket, "gethostname", side_effect=["fixture", OSError("unavailable") if args[0] else "fixture"]),
+              patch.object(p.socket, "getaddrinfo", return_value=[]),
+              patch.object(p.PeerLink, "start", side_effect=AssertionError)):
+            return p.main(["--state-dir", str(root), "--status-port", "0" if args[0] else "65536", "run"])
+    if op == "depth":
+        return len(p.TrustStore(root).load())
+    if op == "identity_depth":
+        return p.load_identity(root)
+    if op == "stop":
+        link = Mock()
+        link._stop = threading.Event()
+        link._stop.set()
+        p.PeerLink._announce(link)
+        p.PeerLink._poll(link)
+        return [link.udp.sendto.call_count, link.poll_once.call_count]
+    raise AssertionError(op)
+
+for line in sys.stdin:
+    try:
+        result = check(*json.loads(line))
+    except (f.LinkUnavailable, p.IdentityDamaged, ValueError, OSError, RecursionError) as e:
+        result = [type(e).__name__.upper(), str(e)]
+    print(json.dumps(result), flush=True)

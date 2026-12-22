@@ -598,7 +598,12 @@ fn class_ranking(
 
 // eci_tuning.py: def rank(data)
 pub fn rank(data: &Value) -> Result<Value> {
-    validate_eci_provenance(data, None, true)?;
+    rank_at(data, MODULE_FRAMES + 1)
+}
+
+// eci_tuning.py: def rank(data)
+pub(super) fn rank_at(data: &Value, frames: usize) -> Result<Value> {
+    validate_provenance_at(data, None, true, frames)?;
     mapping(data)?;
     let empty = Value::Array(Vec::new());
     let items = iter(data.get("items").unwrap_or(&empty))?;
@@ -663,7 +668,12 @@ pub fn rank(data: &Value) -> Result<Value> {
 
 // eci_tuning.py: def recommend(data)
 pub fn recommend(data: &Value) -> Result<Value> {
-    validate_eci_provenance(data, None, true)?;
+    recommend_at(data, MODULE_FRAMES + 1)
+}
+
+// eci_tuning.py: def recommend(data)
+pub(super) fn recommend_at(data: &Value, frames: usize) -> Result<Value> {
+    validate_provenance_at(data, None, true, frames)?;
     let route = Value::object(vec![
         ("model", Value::Null),
         ("machine", Value::Null),

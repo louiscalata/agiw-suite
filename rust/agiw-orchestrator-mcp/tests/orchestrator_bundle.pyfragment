@@ -1,0 +1,9 @@
+import sys
+from pathlib import Path
+
+assert sys.version_info[:3] == (3, 13, 18)
+sys.path.insert(0, sys.argv.pop(1))
+from agiw import fleet_local_pilot, orchestrator_mcp
+
+fleet_local_pilot.ROUTER_CONFIG = Path(sys.argv.pop(1))
+raise SystemExit(orchestrator_mcp.main())

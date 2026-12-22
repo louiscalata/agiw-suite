@@ -9,5 +9,5 @@ fn main() -> ExitCode {
     };
     let columns = std::env::var("COLUMNS").ok();
     let (code, stdout, stderr) = eci_fast_check_adapter::main(&argv, columns.as_deref());
-    tool_programs::finish(code, &stdout, &stderr)
+    tool_programs::finish_buffered(code, &stdout, &stderr)
 }

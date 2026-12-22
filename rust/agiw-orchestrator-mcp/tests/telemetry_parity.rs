@@ -245,6 +245,10 @@ fn records_match_python() {
         "[".repeat(json::DEPTH_LIMIT + 1),
         "]".repeat(json::DEPTH_LIMIT + 1)
     );
+    for suffix in ["?", "NaN"] {
+        let raw = format!("{}{suffix}", "[".repeat(json::DEPTH_LIMIT)).into_bytes();
+        raw_cases.push((raw, json::DEPTH_LIMIT + 3));
+    }
     let constant_then_deep = format!("{{\"a\":NaN,\"b\":{deep}}}").into_bytes();
     let duplicate_then_deep = format!("{{\"a\":{{\"x\":1,\"x\":2}},\"b\":{deep}}}").into_bytes();
     let constant_then_deep_len = constant_then_deep.len();
@@ -610,7 +614,7 @@ fn inventory_matches_python() {
             }
             "merge" => {
                 let api = parse_api(case.get("api").expect("api"), 0.0).expect("valid api");
-                let Value::Array(api) = api else {
+                let Value::Array(api) = &api else {
                     panic!("api rows")
                 };
                 let mut models = Value::Object(Vec::new());
@@ -720,13 +724,10 @@ fn telemetry_logic_matches_python() {
     let mut invalid_sequence = checkpointed.clone();
     invalid_sequence.set("sequence", Value::integer(0));
     checkpointed.set("unused", Value::Null);
-    checkpointed = match checkpointed {
-        Value::Object(mut pairs) => {
-            pairs.retain(|(key, _)| key != "unused");
-            Value::Object(pairs)
-        }
-        _ => unreachable!("checkpoint object"),
+    let Value::Object(pairs) = &mut checkpointed else {
+        unreachable!("checkpoint object")
     };
+    pairs.retain(|(key, _)| key != "unused");
     let mut cases = vec![
         Value::object(vec![
             ("kind", Value::string("valid_active")),

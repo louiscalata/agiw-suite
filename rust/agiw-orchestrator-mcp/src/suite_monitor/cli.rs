@@ -2,11 +2,11 @@ use super::*;
 use crate::argparse::{self, ArgumentParser, Kind, Namespace, Parsed, Type, Value as Arg};
 use crate::mem_guard_common::{filename, finite, os_error};
 use crate::python_str::{is_word, lstrip};
+use crate::tool_programs::{finish_buffered_to, WatchOutput};
 use std::io::{self, Read, Write};
 
 pub struct Runtime<'a> {
-    pub home: &'a Path,
-    pub config_path: &'a Path,
+    pub paths: &'a dyn Fn() -> Outcome<(PathBuf, PathBuf)>,
     pub prog: &'a str,
     pub columns: Option<&'a str>,
     pub clock: &'a dyn Fn() -> f64,
@@ -92,20 +92,30 @@ fn append(path: &Path, record: &Value) -> Outcome<()> {
 }
 
 // suite_monitor.py: def main(argv=None)
+fn diagnostic_failure(_: io::Error) -> Exception {
+    Exception {
+        class: "SystemExit",
+        message: "120".into(),
+    }
+}
+
+// suite_monitor.py: def main(argv=None)
 fn route_command(args: &Namespace, parser: &ArgumentParser, rt: &mut Runtime<'_>) -> Outcome<u8> {
     let lane = args["lane"].as_str().expect("lane");
     let from = args["from_lane"].as_str();
     if tier(lane).is_none() || from.is_some_and(|v| !v.is_empty() && tier(v).is_none()) {
         let usage = parser.format_usage(argparse::terminal_columns(rt.columns));
-        writeln!(rt.stderr, "{usage}{}: error: unknown lane id", parser.prog).expect("usage");
+        writeln!(rt.stderr, "{usage}{}: error: unknown lane id", parser.prog)
+            .map_err(diagnostic_failure)?;
         return Err(Exception {
             class: "SystemExit",
             message: "2".into(),
         });
     }
-    let cfg = load_config_at(rt.config_path);
-    let path = route_path(&cfg, rt.home)?;
-    let record = redact(&Value::object(vec![
+    let (home, config) = (rt.paths)()?;
+    let cfg = load_config_at(&config)?;
+    let path = route_path(&cfg, &home)?;
+    let record = Value::object(vec![
         ("at", Value::string(iso(&Float((rt.clock)()))?)),
         ("task", Text(clean(args["task"].as_str().expect("task")))),
         ("lane", s(lane)),
@@ -115,18 +125,19 @@ fn route_command(args: &Namespace, parser: &ArgumentParser, rt: &mut Runtime<'_>
             Text(clean(args["outcome"].as_str().expect("outcome"))),
         ),
         ("escalated_from", from.map_or(Null, s)),
-    ]));
+    ]);
+    let record = redact_in(record, MAIN_FRAMES)?;
     if let Err(e) = append(&path, &record) {
         if e.class == "ValueError" {
             return Err(e);
         }
-        let message = clean_message(&e.message, rt.home);
+        let message = clean_message(&e.message, &home);
         writeln!(
             rt.stderr,
             "suite_monitor: route write failed: {}: {message}",
             e.class
         )
-        .expect("route error");
+        .map_err(diagnostic_failure)?;
         return Ok(1);
     }
     Ok(0)
@@ -214,7 +225,8 @@ fn read_stderr(path: &Path) -> Outcome<String> {
 fn record_command(args: &Namespace, rt: &mut Runtime<'_>) -> Outcome<u8> {
     let lane = args["lane"].as_str().expect("lane");
     if !matches!(lane, "gemini-neon" | "codex-free-pool" | "mythos" | "astra") {
-        writeln!(rt.stderr, "suite_monitor: record failed: unknown lane").expect("lane error");
+        writeln!(rt.stderr, "suite_monitor: record failed: unknown lane")
+            .map_err(diagnostic_failure)?;
         return Ok(1);
     }
     let stderr = if let Some(path) = args["stderr_file"].as_str() {
@@ -227,7 +239,7 @@ fn record_command(args: &Namespace, rt: &mut Runtime<'_>) -> Outcome<u8> {
                     "suite_monitor: stderr file unreadable: {}",
                     e.class
                 )
-                .expect("read error");
+                .map_err(diagnostic_failure)?;
                 return Ok(1);
             }
         }
@@ -248,12 +260,11 @@ fn record_command(args: &Namespace, rt: &mut Runtime<'_>) -> Outcome<u8> {
     } else {
         "ok"
     };
-    let cfg = load_config_at(rt.config_path);
+    let (home, config) = (rt.paths)()?;
+    let cfg = load_config_at(&config)?;
     let path = match get(&cfg, "ledgers").get(lane) {
-        Some(value) => rt.home.join(expanded(&path_value(value)?, rt.home)?),
-        None => rt
-            .home
-            .join(format!(".local/state/agiw/lanes/{lane}.jsonl")),
+        Some(value) => home.join(expanded(&path_value(value)?, &home)?),
+        None => home.join(format!(".local/state/agiw/lanes/{lane}.jsonl")),
     };
     let cleaned = |key: &str| {
         args[key]
@@ -292,17 +303,24 @@ pub fn main_with(argv: &[String], rt: &mut Runtime<'_>) -> Outcome<u8> {
             stdout,
             stderr,
         } => {
-            rt.stdout.write_all(stdout.as_bytes()).expect("stdout");
-            rt.stderr.write_all(stderr.as_bytes()).expect("stderr");
-            return Ok(code);
+            return Ok(finish_buffered_to(
+                code,
+                stdout.as_bytes(),
+                stderr.as_bytes(),
+                rt.stdout,
+                rt.stderr,
+            ));
         }
     };
     match args["command"].as_str() {
         Some("route") => return route_command(&args, &p, rt),
         Some("record") => {
             return record_command(&args, rt).or_else(|e| {
+                if e.class == "SystemExit" {
+                    return Err(e);
+                }
                 writeln!(rt.stderr, "suite_monitor: record write failed: {}", e.class)
-                    .expect("write error");
+                    .map_err(diagnostic_failure)?;
                 Ok(1)
             })
         }
@@ -327,7 +345,13 @@ pub fn main_with(argv: &[String], rt: &mut Runtime<'_>) -> Outcome<u8> {
                         })?
                         .into_encoded_bytes()
                 };
-                rt.stdout.write_all(&output).expect("stdout");
+                rt.stdout.write_all(&output).map_err(|error| {
+                    let (code, message) = crate::mem_guard_common::io_error_parts(&error, None);
+                    Exception {
+                        class: crate::cli::class(code),
+                        message,
+                    }
+                })?;
                 if args["once"].as_bool() || watch.is_none() {
                     return Ok(0);
                 }
@@ -337,7 +361,7 @@ pub fn main_with(argv: &[String], rt: &mut Runtime<'_>) -> Outcome<u8> {
         if seconds >= i64::MAX as f64 / 1e9 {
             return Err(Exception {
                 class: "OverflowError",
-                message: "timestamp out of range for platform time_t".into(),
+                message: "timestamp out of range for C PyTime_t".into(),
             });
         }
         (rt.sleep)(seconds);
@@ -346,19 +370,36 @@ pub fn main_with(argv: &[String], rt: &mut Runtime<'_>) -> Outcome<u8> {
 
 // suite_monitor.py: def main(argv=None)
 pub fn main(root: &Path, argv: &[String]) -> Outcome<u8> {
-    let home = std::env::home_dir().expect("home");
-    main_with(
+    let mut stdout = WatchOutput::new(io::stdout());
+    let mut stderr = io::stderr();
+    let result = main_with(
         argv,
         &mut Runtime {
-            home: &home,
-            config_path: &config_path(&home),
+            paths: &|| {
+                let home = home_dir()?;
+                let config = config_path(&home);
+                Ok((home, config))
+            },
             prog: "suite_monitor.py",
             columns: std::env::var("COLUMNS").ok().as_deref(),
             clock: &wall_time,
-            collect: &mut || collect_suite(root, None, None),
+            collect: &mut || collect_suite_in(root, None, None, ProbeContext::DIRECT, MAIN_FRAMES),
             sleep: &mut |s| std::thread::sleep(Duration::from_secs_f64(s)),
-            stdout: &mut io::stdout(),
-            stderr: &mut io::stderr(),
+            stdout: &mut stdout,
+            stderr: &mut stderr,
         },
-    )
+    );
+    if result == Ok(120) {
+        return result;
+    }
+    if let Err(error) = stdout.flush() {
+        if let Err(e) = &result {
+            if e.class != "SystemExit" {
+                let _ = writeln!(stderr, "{}: {}", e.class, e.message);
+            }
+        }
+        let _ = crate::agiw_program::flush_error(&error, &mut stderr);
+        return Ok(120);
+    }
+    result
 }

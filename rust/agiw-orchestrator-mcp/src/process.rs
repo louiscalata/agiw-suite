@@ -73,7 +73,8 @@ pub fn run(
     env: &[(String, String)],
     timeout: Duration,
 ) -> Outcome {
-    capture(command_os(argv, cwd, env), timeout, false, false, decode)
+    let cmd = command_os(argv, cwd, env);
+    capture(cmd, timeout, false, Some(env), decode)
 }
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
@@ -83,7 +84,8 @@ pub fn run_os(
     env: &[(OsString, OsString)],
     timeout: Duration,
 ) -> Outcome {
-    capture(command_os(argv, cwd, env), timeout, false, false, decode)
+    let cmd = command_os(argv, cwd, env);
+    capture(cmd, timeout, false, Some(env), decode)
 }
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
@@ -93,7 +95,9 @@ pub fn run_inherited_bytes(argv: &[impl AsRef<OsStr>], timeout: Duration) -> Out
     };
     let mut command = Command::new(program);
     command.args(args);
-    capture(command, timeout, false, true, |bytes| Some(bytes.to_vec()))
+    capture(command, timeout, false, None::<&[(&str, &str)]>, |bytes| {
+        Some(bytes.to_vec())
+    })
 }
 
 // agiw/fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None)
@@ -105,7 +109,7 @@ pub fn run_surrogateescape(
 ) -> SurrogateOutcome {
     let mut cmd = command_os(argv, cwd, env);
     cmd.stdin(Stdio::null());
-    capture(cmd, timeout, false, false, |bytes| {
+    capture(cmd, timeout, false, Some(env), |bytes| {
         Some(crate::python_str::fsdecode(OsStr::from_bytes(bytes)).universal_newlines())
     })
 }
@@ -137,7 +141,7 @@ pub fn run_interruptible(
     if let Some(pairs) = env {
         command.env_clear().envs(pairs.iter().copied());
     }
-    capture(command, timeout, true, env.is_none(), decode)
+    capture(command, timeout, true, env, decode)
 }
 
 // CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout)
@@ -170,19 +174,23 @@ pub(crate) fn executable_list(command: &Command, inherit_env: bool) -> Vec<PathB
 }
 
 // CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout)
-fn capture<T: Default>(
+fn capture<T: Default, E: AsRef<OsStr>>(
     mut command: Command,
     timeout: Duration,
     interruptible: bool,
-    inherit_env: bool,
+    env: Option<&[(E, E)]>,
     decode: impl Fn(&[u8]) -> Option<T>,
 ) -> Output<T> {
     let Some(deadline) = Instant::now().checked_add(timeout) else {
         return Output::NotStarted(ErrorKind::InvalidInput);
     };
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let paths = executable_list(&command, inherit_env);
-    let mut guard = match agiw_posix_sys::subprocess::spawn(command, &paths, inherit_env) {
+    let paths = executable_list(&command, env.is_none());
+    let child = match env {
+        Some(pairs) => agiw_posix_sys::subprocess::spawn_ordered(command, &paths, pairs),
+        None => agiw_posix_sys::subprocess::spawn(command, &paths, true),
+    };
+    let mut guard = match child {
         Ok(child) => ChildGuard(child),
         Err(error) => return Output::NotStarted(error.kind()),
     };

@@ -1,0 +1,30 @@
+import os
+import runpy
+import sys
+from pathlib import Path
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+_, root, operation, *args = sys.argv
+sys.path.insert(0, root)
+if operation == "account":
+    from unittest.mock import patch
+    from agiw import windows_worker
+    with patch.object(sys, "platform", "darwin"), patch.object(windows_worker.subprocess, "run") as run:
+        windows_worker.find_generic_password("fixture")
+    result = os.fsencode(run.call_args.args[0][3])
+elif operation == "links":
+    from agiw.machine_links import machine_links_path
+    result = os.fsencode(machine_links_path())
+elif operation == "relative":
+    from nisi_v02 import _relative_file
+    result = os.fsencode(_relative_file(Path.home(), "package.json"))
+elif operation == "process":
+    from nisi_v02 import _bounded_process
+    code, result = _bounded_process(args, Path.home(), 30.0, 4096)
+    assert code == 0
+else:
+    sys.tracebacklimit = 0
+    sys.argv[1:] = args
+    runpy.run_module(operation, run_name="__main__", alter_sys=True)
+    sys.exit(0)
+sys.stdout.buffer.write(result)

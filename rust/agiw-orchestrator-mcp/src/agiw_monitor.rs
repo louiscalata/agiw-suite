@@ -6,8 +6,10 @@ use crate::server_runtime_live::LiveServices;
 use crate::telemetry_collect::{Collector, Readers};
 use crate::telemetry_live::TelemetryRoots;
 use crate::telemetry_windows_worker_live::WindowsWorker;
+use agiw_posix_sys::status_stdio::was_closed;
 use std::io::{self, BufRead, Write};
 use std::net::Ipv4Addr;
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -69,7 +71,16 @@ impl Program<'_> {
         args: &[PyStr],
         services: impl FnOnce() -> io::Result<Arc<S>>,
     ) -> io::Result<u8> {
-        let result = match server::cli::parse_py_args(args, self.columns) {
+        self.run_parsed(server::cli::parse_py_args(args, self.columns), services)
+    }
+
+    // server.py: def main()
+    fn run_parsed<S: Services>(
+        &mut self,
+        parsed: Parsed,
+        services: impl FnOnce() -> io::Result<Arc<S>>,
+    ) -> io::Result<u8> {
+        let result = match parsed {
             Parsed::Namespace(ns) => server::launch(self, ns, services()?)?,
             exit => exit,
         };
@@ -81,15 +92,16 @@ impl Program<'_> {
         else {
             return Err(io::Error::other("missing exit status"));
         };
-        if !stdout.is_empty() {
-            self.stdout.write_all(stdout.as_bytes())?;
-            self.stdout.flush()?;
+        if stdout.is_empty() && stderr.is_empty() {
+            return Ok(code);
         }
-        if !stderr.is_empty() {
-            self.stderr.write_all(stderr.as_bytes())?;
-            self.stderr.flush()?;
-        }
-        Ok(code)
+        Ok(crate::tool_programs::finish_buffered_to(
+            code,
+            stdout.as_bytes(),
+            stderr.as_bytes(),
+            self.stdout,
+            self.stderr,
+        ))
     }
 }
 
@@ -103,7 +115,7 @@ fn addresses() -> io::Result<Vec<Ipv4Addr>> {
 pub fn live_services(root: &Path, home: &Path) -> io::Result<Arc<LiveServices>> {
     let roots = TelemetryRoots {
         home: home.to_owned(),
-        current_dir: std::env::current_dir()?,
+        current_dir: PathBuf::new(),
         default_search_path: agiw_posix_sys::default_search_path()
             .unwrap_or_else(|| "/bin:/usr/bin".into()),
         router_root: home.join(".local/state/codemode-router"),
@@ -141,20 +153,51 @@ pub fn main(executable: impl FnOnce() -> io::Result<PathBuf>) -> io::Result<u8> 
     } else {
         home
     };
-    Program {
+    let mut parsed = server::cli::parse_py_args(&args, columns.as_deref());
+    let mut stdin = io::stdin().lock();
+    match &mut parsed {
+        Parsed::Namespace(ns) => {
+            let parent = server::cli::parent_pid(ns);
+            if let Some(exit) = server::cli::check_native_stdin(parent, &stdin)? {
+                parsed = exit;
+            }
+        }
+        Parsed::Exit { stdout, stderr, .. } => {
+            if !stdout.is_empty() && was_closed(io::stdout().as_fd())? {
+                *stderr = std::mem::take(stdout);
+            } else if !stderr.is_empty() && was_closed(io::stderr().as_fd())? {
+                if let Some((usage, _)) = stderr.split_once("server.py: error:") {
+                    *stdout = usage.to_owned();
+                }
+                stderr.clear();
+            }
+        }
+    }
+    let mut stdout = io::BufWriter::new(io::stdout());
+    let mut stderr = io::BufWriter::new(io::stderr());
+    let result = Program {
         columns: columns.as_deref(),
         home: &home,
-        stdin: &mut io::stdin().lock(),
-        stdout: &mut io::stdout(),
-        stderr: &mut io::stderr(),
+        stdin: &mut stdin,
+        stdout: &mut stdout,
+        stderr: &mut stderr,
         stop: None,
     }
-    .run(&args, || {
+    .run_parsed(parsed, || {
         let exe = executable()?.canonicalize()?;
         let start = exe
             .parent()
             .ok_or_else(|| io::Error::other("executable has no directory"))?;
-        let root = crate::checkout::require_root(start)?;
+        let root = crate::checkout::monitor_root(start)?;
         live_services(root, &home)
-    })
+    });
+    match result {
+        Err(error) if !stdout.buffer().is_empty() => {
+            let _ = writeln!(stderr, "{}", startup_error(&error));
+            let _ = crate::agiw_program::flush_error(&error, &mut stderr);
+            Ok(120)
+        }
+        Err(_) if !stderr.buffer().is_empty() => Ok(120),
+        other => other,
+    }
 }

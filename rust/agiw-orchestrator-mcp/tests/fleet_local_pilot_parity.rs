@@ -3,7 +3,7 @@ pub mod l18;
 mod recursion;
 use agiw_orchestrator_mcp::{
     argparse::Parsed,
-    fleet::{ROUTER_CONFIG, WORKERS},
+    fleet::{self, ROUTER_CONFIG, WORKERS},
     fleet_local_pilot as p,
     json::{self, Value as V},
     urandom,
@@ -103,6 +103,35 @@ fn lane_defaults_empty_path_uses_router_config() {
 }
 
 #[test]
+// agiw/fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
+fn fleet_defaults_follow_checkout_edits() -> std::io::Result<()> {
+    let root = l18::Temp(
+        urandom::mkdtemp("fleet-defaults-")
+            .map_err(|(_, message)| std::io::Error::other(message))?,
+    );
+    let path = root.0.join("preview-pilot/fleet-workers.json");
+    fs::create_dir(root.0.join("preview-pilot"))?;
+    let cases = [V::Array(vec![
+        V::string("router"),
+        V::string("lane_defaults"),
+        V::string(agiw_orchestrator_mcp::python_str::fsdecode(
+            path.as_os_str(),
+        )),
+        V::Null,
+    ])];
+    for data in [
+        r#"{"lanes":{"fixture":{"job_timeout_s":12}}}"#,
+        r#"{"lanes":{"fixture":{"job_timeout_s":45}}}"#,
+        r#"{"lanes":{}}"#,
+    ] {
+        fs::write(&path, data)?;
+        let lane = fleet::lane_defaults(&root.0, "fixture").map_err(std::io::Error::other)?;
+        compare(&cases, vec![lane]);
+    }
+    Ok(())
+}
+
+#[test]
 // fleet_local_pilot.py: def known_workers(path=None)
 fn known_workers_empty_path_uses_router_config() {
     router_paths("known_workers", |root, path| {
@@ -134,9 +163,10 @@ fn evidence() {
         "A23456789012345678901234",
         "safe",
     ];
-    let V::String(lone) = json::loads_with_message(r#""\ud800""#).unwrap() else {
+    let V::String(lone) = &mut json::loads_with_message(r#""\ud800""#).unwrap() else {
         panic!("string fixture")
     };
+    let lone = std::mem::take(lone);
     let boundaries = [
         lone.repeat(150),
         "ab\u{d7ff} \u{10f800}".into(),
@@ -456,11 +486,34 @@ fn probes() {
 #[test]
 // fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
 fn execution() {
+    execution_cases(0..33);
+}
+
+#[test]
+// fleet_local_pilot.py: def main()
+fn missing_model_calls_after_evidence() {
+    execution_cases([24, 33]);
+}
+
+#[test]
+// fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
+fn malformed_live_slots() {
+    execution_cases([36, 34, 35, 40]);
+}
+
+#[test]
+// fleet_local_pilot.py: def _verify_stored(store, data)
+fn non_object_stored_report() {
+    execution_cases([0, 37, 38, 39, 41]);
+}
+
+// fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
+fn execution_cases(scenarios: impl IntoIterator<Item = i128>) {
     let tmp = l18::Temp(urandom::mkdtemp("pilot-fixture-").expect("mkdtemp"));
     let mut expected = vec![];
     let mut cases = vec![];
     let s = |value: &str| V::string(value);
-    for scenario in 0..33 {
+    for scenario in scenarios {
         let root = tmp.0.join(scenario.to_string());
         fs::create_dir(&root).unwrap();
         let root = root.canonicalize().unwrap();
@@ -486,6 +539,7 @@ fn execution() {
             7 => "[]".into(),
             11 => "{}".into(),
             12 => "bad".into(),
+            33 => r#"{"report":{"outcome":"BLOCKED"},"reportStored":false,"reportPath":null,"runId":null}"#.into(),
             _ => json::dumps(&raw, json::DUMPS_COMPACT),
         };
         if scenario != 13 && !refused {
@@ -494,6 +548,9 @@ fn execution() {
                 match scenario {
                     14 => "bad".into(),
                     15 => "{}".into(),
+                    37 | 41 => "[]".into(),
+                    38 => "1".into(),
+                    39 => r#""x""#.into(),
                     _ => json::dumps(&report, json::DUMPS_COMPACT),
                 },
             )
@@ -529,7 +586,19 @@ fn execution() {
             })
         };
         let env = V::object(vec![("AGIW_NODE", s("node")), ("AGIW_GIT", s("git"))]);
-        let mut getter = |_: &str| {
+        let mut getter = |uri: &str| {
+            if matches!(scenario, 34..=36 | 40) {
+                if uri.ends_with("/health") {
+                    return Ok(V::object(vec![("status", s("ok"))]));
+                }
+                if uri.ends_with("/slots") {
+                    return Ok(V::Array(match scenario {
+                        34 | 40 => vec![V::Null],
+                        35 => vec![V::integer(1)],
+                        _ => vec![V::object(vec![("is_processing", V::Bool(true))]), V::Null],
+                    }));
+                }
+            }
             Ok(V::object(vec![(
                 "data",
                 V::Array(vec![V::object(vec![
@@ -566,13 +635,15 @@ fn execution() {
             _ => V::Object(vec![]),
         };
         let mut cli = V::Null;
-        let value = if (19..=24).contains(&scenario) {
+        let value = if matches!(scenario, 19..=24 | 33 | 40 | 41) {
             let args: Vec<_> = match scenario {
                 19 => vec!["--help"],
                 20 => vec!["--mode", "bad"],
                 21 => vec!["--mode", "live"],
                 22 => vec!["--endpoint", "bad"],
                 23 => vec!["--unknown"],
+                33 | 41 => vec![],
+                40 => vec!["--mode", "live", "--model", "demo", "--endpoint", URL],
                 _ => vec!["--endpoint", URL],
             };
             cli = V::Array(args.iter().map(|v| s(v)).collect());
@@ -607,7 +678,11 @@ fn execution() {
             result(
                 p::execute(
                     &mut pilot,
-                    if scenario == 9 { "live" } else { "fixture" },
+                    if matches!(scenario, 9 | 34..=36) {
+                        "live"
+                    } else {
+                        "fixture"
+                    },
                     URL,
                     "demo",
                     &options,
@@ -635,21 +710,9 @@ fn execution() {
 }
 
 // fleet_local_pilot.py: def readiness(url, model, getter=get)
-fn assert_attribute_error(case: V, call: impl FnOnce() + Send) {
+fn assert_attribute_error<T>(case: V, actual: Result<T, p::PilotError>) {
     let oracle = l18::oracle(include_str!("fleet_local_pilot.pyfragment"), &[case]);
-    let V::Array(error) = &oracle[0] else {
-        panic!("missing Python exception")
-    };
-    assert_eq!(error[0], V::string("ATTRIBUTEERROR"));
-    let V::String(message) = &error[1] else {
-        panic!("expected exception message")
-    };
-    let failure =
-        std::thread::scope(|scope| scope.spawn(call).join()).expect_err("expected Rust panic");
-    assert_eq!(
-        failure.downcast_ref::<String>().unwrap(),
-        &format!("ATTRIBUTEERROR: {}", message.as_str().unwrap())
-    );
+    assert_eq!(oracle, [result(actual, |_| V::Null)]);
 }
 
 #[test]
@@ -669,9 +732,7 @@ fn stored_list_has_no_get() {
             V::string(store.to_str().unwrap()),
             data.clone(),
         ]),
-        || {
-            p::verify_stored(&store, &data);
-        },
+        p::verify_stored(&store, &data),
     );
 }
 
@@ -691,15 +752,16 @@ fn null_slot_has_no_get() {
         ("/slots", V::Array(vec![V::Null])),
     ]);
     let base = p::endpoint(URL).unwrap();
-    assert_attribute_error(V::Array(vec![s("slots"), s(URL), replies.clone()]), || {
-        let getter = |url: &str| {
-            Ok(replies
-                .get(url.strip_prefix(&base).unwrap())
-                .unwrap()
-                .clone())
-        };
-        let _ = p::readiness(URL, "demo", getter, || 88.0);
-    });
+    let getter = |url: &str| {
+        Ok(replies
+            .get(url.strip_prefix(&base).unwrap())
+            .unwrap()
+            .clone())
+    };
+    assert_attribute_error(
+        V::Array(vec![s("slots"), s(URL), replies.clone()]),
+        p::readiness(URL, "demo", getter, || 88.0),
+    );
 }
 
 #[test]
@@ -759,7 +821,9 @@ fn pilot_tools_and_paths() {
             result(p::node_binary(&env, true), V::string),
             result(p::git_binary(&env), V::string),
             p::clean_env(&dir.0, &env, true),
-            p::verify_stored(&dir.0, &data).map_or(V::Null, V::string),
+            p::verify_stored(&dir.0, &data)
+                .unwrap()
+                .map_or(V::Null, V::string),
         ]));
         cases.push(V::Array(vec![V::string(root), env, data]));
     }
@@ -767,4 +831,38 @@ fn pilot_tools_and_paths() {
         expected,
         l18::oracle(include_str!("fleet_pilot_tools.pyfragment"), &cases)
     );
+}
+
+#[test]
+// agiw/fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
+fn pilot_spawn_error_path() {
+    let root = l18::Temp(urandom::mkdtemp("pilot-spawn-").unwrap());
+    let missing = root.0.join("missing");
+    let mut cases = vec![];
+    let mut expected = vec![];
+    for (cwd, program) in [
+        (&root.0, "missing-program"),
+        (&missing, "/bin/true"),
+        (&missing, "/usr/bin/true"),
+    ] {
+        for input in [None, Some("{}".to_string())] {
+            cases.push(V::Array(vec![
+                V::string("spawn"),
+                V::string(program),
+                V::string(cwd.to_str().unwrap()),
+                input.as_deref().map_or(V::Null, V::string),
+            ]));
+            let err = agiw_orchestrator_mcp::tool_programs::run_pilot(p::Command {
+                argv: vec![program.into()],
+                env: V::Object(vec![]),
+                cwd: Some(cwd),
+                timeout_s: 10,
+                input,
+            })
+            .err()
+            .expect("spawn error");
+            expected.push(V::Array(vec![V::string(err.code), V::string(err.message)]));
+        }
+    }
+    compare(&cases, expected);
 }

@@ -140,12 +140,12 @@ pub fn json(path: &Path, limit: usize) -> Outcome<Value> {
 // nisi_v02.py: def _json_bytes(raw)
 pub fn json_bytes(raw: &[u8]) -> Outcome<Value> {
     let raw = std::str::from_utf8(raw).map_err(|_| invalid("INVALID_JSON"))?;
-    match json::decode_journal(raw) {
+    match json::decode_with_hooks(raw, json::LOADS_UNIQUE_FINITE, 0) {
         Ok(value @ Object(_)) => Ok(value),
-        Err("OBJECT_PAIRS_HOOK") => Err(invalid("DUPLICATE_KEY")),
-        Err("PARSE_CONSTANT") => Err(invalid("NONFINITE")),
-        Ok(_) | Err("JSONDECODEERROR" | "VALUEERROR") => Err(invalid("INVALID_JSON")),
-        Err(code) => panic!("unexpected JSON failure {code}"),
+        Err(("OBJECT_PAIRS_HOOK", _)) => Err(invalid("DUPLICATE_KEY")),
+        Err(("PARSE_CONSTANT", _)) => Err(invalid("NONFINITE")),
+        Ok(_) | Err(("JSONDECODEERROR" | "VALUEERROR", _)) => Err(invalid("INVALID_JSON")),
+        Err((code, message)) => Err(Error { code, message }),
     }
 }
 
@@ -175,7 +175,7 @@ fn relative_path(root: &Path, name: &str) -> Outcome<PathBuf> {
     let mut candidate = root.to_path_buf();
     let mut parts = name.split('/').peekable();
     while let Some(part) = parts.next() {
-        candidate = posix_path::join(candidate.to_str().expect("UTF-8 evidence root"), part);
+        candidate = pure_path(&candidate.join(part));
         if parts.peek().is_some() {
             owned(&candidate, true)?;
         }
@@ -627,7 +627,7 @@ pub fn bounded_process(
         .stdout(Stdio::from(writer))
         .stderr(Stdio::null())
         .env_clear()
-        .env("HOME", posix_path::pure(home.to_str().expect("UTF-8 home")))
+        .env("HOME", pure_path(home))
         .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
         .env("LANG", "C")
         .env("LC_ALL", "C");
@@ -992,6 +992,9 @@ pub fn probe_nisi_v02_bridge(
         return Ok(result);
     }
     if let Err(error) = bridge_status(home, node, timeout, &mut result) {
+        if error.code == "RECURSIONERROR" {
+            return Err(error);
+        }
         result.set(
             "status",
             s(if error.message == "PROBE_TIMEOUT" {

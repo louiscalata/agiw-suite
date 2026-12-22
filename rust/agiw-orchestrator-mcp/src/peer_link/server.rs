@@ -12,6 +12,7 @@ use crate::{
     http_client,
     json::Value,
     mem_guard_common::py_str,
+    orchestrator_http::RequestError,
     python_str::{float_from_str, int_from_str},
 };
 use std::collections::HashMap;
@@ -27,6 +28,10 @@ pub const PER_SOURCE_CONNECTIONS: usize = 2;
 pub const REQUEST_DEADLINE: Duration = Duration::from_secs(6);
 pub const BEACON_INTERVAL: Duration = Duration::from_secs(5);
 pub const POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+#[cfg(test)]
+#[path = "../../tests/r6_b/mod.rs"]
+pub(crate) mod r6_b;
 
 // peer_link.py: def _send(self, code, body=b"", headers=None)
 fn empty(status: u16) -> Response {
@@ -48,20 +53,24 @@ fn json((status, doc): (u16, Value)) -> Result<Response, super::Error> {
 
 // CPython 3.13, Lib/http/server.py: def handle_one_request(self)
 fn unsupported_message(method: &str) -> String {
-    crate::orchestrator_http::RequestError::unsupported(method).message
+    RequestError::unsupported(method).message
 }
 
 // CPython 3.13, Lib/http/server.py: def send_error(self, code, message=None, explain=None)
-fn unsupported_method(method: &str) -> Response {
-    let body = crate::orchestrator_http::RequestError::unsupported(method).body();
+fn builtin_error(error: &RequestError) -> Response {
+    let body = error.body();
     Response {
-        status: 501,
+        status: error.status,
         headers: vec![
             ("Connection".into(), "close".into()),
             ("Content-Type".into(), "text/html;charset=utf-8".into()),
             ("Content-Length".into(), body.len().to_string()),
         ],
-        body: body.into_bytes(),
+        body: if error.head {
+            Vec::new()
+        } else {
+            body.into_bytes()
+        },
     }
 }
 
@@ -94,23 +103,25 @@ fn keep_alive(req: &Request, response: &Response) -> bool {
 // peer_link.py: class LinkHandler(BaseHTTPRequestHandler)
 impl PeerLink {
     // peer_link.py: def _local_control(self, body)
-    fn local_control(&self, req: &Request, body: &[u8]) -> bool {
+    fn local_control(&self, req: &Request, body: &[u8]) -> Result<bool, super::Error> {
         if !loopback_plain(req) {
-            return false;
+            return Ok(false);
         }
         let ns = header(&req.headers, "X-Agiw-Control-Nonce").unwrap_or("");
         let proof = header(&req.headers, "X-Agiw-Control-Proof").unwrap_or("");
         let Some((nc, issued)) = self.take_control_challenge(ns) else {
-            return false;
+            return Ok(false);
         };
         let Some(token) = self.current_control_token() else {
-            return false;
+            return Ok(false);
         };
-        compare_digest(issued.as_bytes(), control_token_id(&token).as_bytes())
-            && compare_digest(
-                proof.as_bytes(),
-                control_client_proof(&token, ns, &nc, &req.method, &req.path, body).as_bytes(),
-            )
+        if !compare_digest(issued.as_bytes(), control_token_id(&token).as_bytes()) {
+            return Ok(false);
+        }
+        verify(
+            proof,
+            &control_client_proof(&token, ns, &nc, &req.method, &req.path, body),
+        )
     }
 
     // peer_link.py: def _status(self)
@@ -122,7 +133,7 @@ impl PeerLink {
             get("X-Agiw-Nonce"),
             get("X-Agiw-Sig"),
         );
-        let pins = self.trusted();
+        let pins = self.try_trusted()?;
         let (Some(pin), Some(stamp)) = (pins.get(node), float_from_str(ts)) else {
             return Ok(empty(403));
         };
@@ -184,7 +195,7 @@ impl PeerLink {
             ));
         }
         if matches!(req.path.as_str(), "/control/peers" | "/control/status")
-            && self.local_control(req, b"")
+            && self.local_control(req, b"")?
         {
             let snapshot = self.snapshot(req.path == "/control/status")?;
             return json((200, snapshot));
@@ -196,9 +207,12 @@ impl PeerLink {
     fn do_post(&self, req: &Request) -> Result<Response, super::Error> {
         let body = length(&req.headers).map(|n| &req.body[..n.min(req.body.len())]);
         if req.path.starts_with("/control/") {
-            let Some(raw) = body.filter(|b| self.local_control(req, b)) else {
+            let Some(raw) = body else {
                 return Ok(empty(404));
             };
+            if !self.local_control(req, raw)? {
+                return Ok(empty(404));
+            }
             let error = |status, message: &crate::json::PyStr| {
                 json((
                     status,
@@ -222,7 +236,24 @@ impl PeerLink {
             };
             return match result.and_then(|doc| json((200, doc))) {
                 Ok(response) => Ok(response),
-                Err(e) => error(409, &e.message),
+                Err(e)
+                    if e.os_error
+                        || matches!(
+                            e.code,
+                            "LOOKUPERROR"
+                                | "KEYERROR"
+                                | "INDEXERROR"
+                                | "VALUEERROR"
+                                | "JSONDECODEERROR"
+                                | "UNICODEERROR"
+                                | "UNICODEDECODEERROR"
+                                | "UNICODEENCODEERROR"
+                                | "UNICODETRANSLATEERROR"
+                        ) =>
+                {
+                    error(409, &e.message)
+                }
+                Err(e) => Err(e),
             };
         }
         if !lan_source(&req.address, self.options.allow_loopback) {
@@ -251,7 +282,7 @@ impl PeerLink {
             "GET" => return self.get(req),
             "POST" => return self.do_post(req),
             "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS" => empty(405),
-            _ => unsupported_method(&req.method),
+            _ => builtin_error(&RequestError::unsupported(&req.method)),
         })
     }
 }
@@ -383,27 +414,22 @@ fn send(
     response: Response,
     persistent: bool,
     now: f64,
-    method: &str,
+    message: Option<&str>,
 ) -> io::Result<()> {
-    let unsupported;
-    let phrase = match response.status {
+    let phrase = message.unwrap_or_else(|| match response.status {
         409 => "Conflict",
         410 => "Gone",
         429 => "Too Many Requests",
-        501 => {
-            unsupported = unsupported_message(method);
-            &unsupported
-        }
         503 => "Service Unavailable",
         code => reason(code),
-    };
+    });
     let version = if persistent { "1.1" } else { "1.0" };
     let date = civil_time::from_unix_seconds(now.floor() as i64).imf_fixdate();
     let mut raw = format!(
         "HTTP/{version} {} {phrase}\r\nServer: agiw-peer \r\nDate: {date}\r\n",
         response.status
     );
-    if response.status != 501 {
+    if message.is_none() {
         raw.push_str(&format!(
             "Content-Type: application/json\r\nContent-Length: {}\r\n",
             response.body.len()
@@ -413,7 +439,7 @@ fn send(
         raw.push_str(&format!("{key}: {value}\r\n"))
     }
     raw.push_str("\r\n");
-    let mut bytes = encode(&raw, false).expect("Latin-1 response headers");
+    let mut bytes = encode(&raw, false).map_err(|_| io::ErrorKind::InvalidData)?;
     bytes.extend(response.body);
     stream.write_all(&bytes)?;
     stream.flush()
@@ -439,67 +465,57 @@ fn process_request(
 ) -> io::Result<()> {
     let mut persistent = false;
     loop {
-        let first = line(&mut reader)?;
-        if first.is_empty() {
-            return Ok(());
-        }
-        let mut fail = |code| send(stream, empty(code), persistent, (link.options.wall)(), "");
-        if first.len() > http_client::MAX_LINE {
-            return fail(414);
-        }
-        let first: String = first.into_iter().map(char::from).collect();
-        let words: Vec<_> = first
-            .split(crate::python_str::isspace)
-            .filter(|s| !s.is_empty())
-            .collect();
-        if words.is_empty() {
-            return Ok(());
-        }
-        let http09 = matches!(words.as_slice(), ["GET", _]);
-        let mut raw = Vec::new();
-        if !http09 {
-            let [_, _, version] = words.as_slice() else {
-                return fail(400);
-            };
-            let Some((major, minor)) = version
-                .strip_prefix("HTTP/")
-                .and_then(|v| v.split_once('.'))
-            else {
-                return fail(400);
-            };
-            if [major, minor]
-                .iter()
-                .any(|v| v.is_empty() || v.len() > 10 || !v.bytes().all(|b| b.is_ascii_digit()))
-            {
-                return fail(400);
-            }
-            if major.parse::<u64>().expect("HTTP version") >= 2 {
-                return fail(505);
-            }
-            for n in 0..=http_client::MAX_HEADERS {
-                let bytes = line(&mut reader)?;
-                if n == http_client::MAX_HEADERS || bytes.len() > http_client::MAX_LINE {
-                    return fail(431);
+        let mut version = http::RequestVersion::default();
+        let mut read_error = None;
+        let parsed = http::parse_request_with(
+            || match line(&mut reader) {
+                Ok(bytes) if bytes.is_empty() => http::Line::Closed,
+                Ok(bytes) if bytes.len() > http_client::MAX_LINE => http::Line::TooLong,
+                Ok(bytes) => http::Line::Text(bytes),
+                Err(error) => {
+                    read_error = Some(error);
+                    http::Line::Failed
                 }
-                if matches!(bytes.as_slice(), b"\r\n" | b"\n" | b"") {
-                    break;
+            },
+            &mut None,
+            &mut version,
+        );
+        let http::Request {
+            method,
+            path,
+            headers,
+        } = match parsed {
+            Ok(request) => request,
+            Err(None) => return read_error.map_or(Ok(()), Err),
+            Err(Some(error)) => {
+                let response = builtin_error(&error);
+                if version.http09 {
+                    stream.write_all(&response.body)?;
+                    return stream.flush();
                 }
-                raw.extend(bytes);
+                return send(
+                    stream,
+                    response,
+                    persistent,
+                    (link.options.wall)(),
+                    Some(&error.message),
+                );
             }
-        }
-        let (method, path) = (words[0], words[1]);
-        let path = if path.starts_with("//") {
-            format!("/{}", path.trim_start_matches('/'))
-        } else {
-            path.to_owned()
         };
-        let headers = http_client::parse_headers(&raw);
+        let connection = header(&headers, "Connection").unwrap_or("");
+        let reuse = persistent
+            && !connection.eq_ignore_ascii_case("close")
+            && (version.persistent || connection.eq_ignore_ascii_case("keep-alive"));
+        if persistent
+            && version.expect_continue
+            && header(&headers, "Expect").is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+        {
+            stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+            stream.flush()?;
+        }
         let mut body = vec![];
-        if method == "POST" {
-            let control = path.starts_with("/control/");
-            if !control && !lan_source(address, link.options.allow_loopback) {
-                return fail(404);
-            }
+        let control = path.starts_with("/control/");
+        if method == "POST" && (control || lan_source(address, link.options.allow_loopback)) {
             if let Some(len) = length(&headers) {
                 if reader
                     .by_ref()
@@ -507,14 +523,23 @@ fn process_request(
                     .read_to_end(&mut body)
                     .is_err()
                 {
-                    return fail(if control { 404 } else { 400 });
+                    if version.http09 {
+                        return Ok(());
+                    }
+                    return send(
+                        stream,
+                        empty(if control { 404 } else { 400 }),
+                        persistent,
+                        (link.options.wall)(),
+                        None,
+                    );
                 }
             }
         }
         let req = Request {
             address: address.to_owned(),
             port: link.options.status_port,
-            method: method.into(),
+            method,
             path,
             headers,
             body,
@@ -522,31 +547,47 @@ fn process_request(
         };
         let response = match link.handle_request(&req) {
             Ok(response) => response,
+            Err(error)
+                if matches!(
+                    error.code,
+                    "BADSTATUSLINE"
+                        | "UNKNOWNPROTOCOL"
+                        | "LINETOOLONG"
+                        | "HTTPEXCEPTION"
+                        | "INCOMPLETEREAD"
+                ) =>
+            {
+                return Ok(())
+            }
             Err(error) => {
+                let class = match error.code {
+                    "TYPEERROR" => "TypeError",
+                    "RUNTIMEERROR" => "RuntimeError",
+                    code => crate::cli::class(code),
+                };
+                let message = error.message.as_str().unwrap_or(class);
                 if let Some(addr) = peer {
-                    let class = match error.code {
-                        "TYPEERROR" => "TypeError",
-                        "RUNTIMEERROR" => "RuntimeError",
-                        code => code,
-                    };
-                    http::handle_error(addr, class, error.message.as_str().unwrap_or(class));
+                    http::handle_error(addr, class, message);
                 } else if error.code != "TYPEERROR" {
-                    return Err(io::Error::other(format!("{error:?}")));
+                    return Err(io::Error::other(format!("{class}: {message}")));
                 }
                 return Ok(());
             }
         };
-        if http09 || words.get(2) == Some(&"HTTP/0.9") {
+        if version.http09 {
             stream.write_all(&response.body)?;
             return stream.flush();
         }
-        let keep = response.status != 501
-            && (keep_alive(&req, &response)
-                || (persistent
-                    && header(&req.headers, "Connection")
-                        .is_none_or(|v| !v.eq_ignore_ascii_case("close"))));
+        let message = (response.status == 501).then(|| unsupported_message(&req.method));
+        let keep = message.is_none() && (keep_alive(&req, &response) || reuse);
         persistent |= keep;
-        send(stream, response, persistent, (link.options.wall)(), method)?;
+        send(
+            stream,
+            response,
+            persistent,
+            (link.options.wall)(),
+            message.as_deref(),
+        )?;
         if !keep {
             return Ok(());
         }
@@ -674,17 +715,20 @@ fn serve(link: &Arc<PeerLink>, stop: &Stop, listener: TcpListener) {
 }
 
 // peer_link.py: def _announce(self)
-fn announce(link: &PeerLink, stop: &Stop, udp: &UdpSocket) {
+fn announce(link: &PeerLink, stop: &Stop, mut send: impl FnMut(&[u8], (&str, u16))) {
     let options = &link.options;
-    while let Ok(data) = make_hello(
-        &link.node,
-        &options.host,
-        &options.name,
-        options.status_port.into(),
-        (options.wall)(),
-    ) {
+    while !*stop.flag.lock().expect("stop flag") {
+        let Ok(data) = make_hello(
+            &link.node,
+            &options.host,
+            &options.name,
+            options.status_port.into(),
+            (options.wall)(),
+        ) else {
+            break;
+        };
         for address in link.announce_targets() {
-            let _ = udp.send_to(&data, (address.as_str(), options.beacon_port));
+            send(&data, (address.as_str(), options.beacon_port));
         }
         if stop.wait(BEACON_INTERVAL) {
             break;
@@ -704,7 +748,7 @@ fn listen(link: &PeerLink, stop: &Stop, udp: &UdpSocket) {
 
 // peer_link.py: def _poll(self)
 fn poll(link: &Arc<PeerLink>, stop: &Stop) {
-    loop {
+    while !*stop.flag.lock().expect("stop flag") {
         if let Err(error) = link.poll_once() {
             link.record_poll_error(error)
         }
@@ -795,7 +839,11 @@ impl PeerLink {
         )?;
         launch(
             "_announce",
-            Box::new(move |link, stop| announce(link, stop, &outbound)),
+            Box::new(move |link, stop| {
+                announce(link, stop, |data, target| {
+                    let _ = outbound.send_to(data, target);
+                })
+            }),
         )?;
         launch("_poll", Box::new(poll))?;
         Ok(running)

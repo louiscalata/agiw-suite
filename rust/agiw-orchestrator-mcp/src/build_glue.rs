@@ -5,7 +5,7 @@ use crate::json::{self, PyStr, Value};
 use crate::mem_guard_common::{filename, os_error};
 use crate::python_str::fsdecode;
 use crate::service::{os_error_class, plist_element};
-use crate::{posix_path, sha256, tool_programs, urandom};
+use crate::{posix_path, release_manifest, tool_programs, urandom};
 use agiw_posix_sys::{openat_read, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK};
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -42,7 +42,7 @@ fn failure(error: io::Error, first: Option<&Path>, second: Option<&Path>) -> Str
 }
 
 // CPython 3.13, Lib/pathlib/_local.py: def open(self, mode='r', buffering=-1, encoding=None, errors=None, newline=None)
-fn at(path: &Path) -> impl FnOnce(io::Error) -> String + '_ {
+pub(crate) fn at(path: &Path) -> impl FnOnce(io::Error) -> String + '_ {
     move |error| failure(error, Some(path), None)
 }
 
@@ -205,13 +205,13 @@ fn install(args: &[OsString]) -> Result<PyStr> {
         + "\nThe app has not been launched.\n")
 }
 
-// package-release.sh: PY, hashlib.sha256((frozen / name).read_bytes()).hexdigest()
+// package-release.sh: PY, Path(out).write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
 fn manifest(args: &[OsString]) -> Result<()> {
-    let [out, frozen, commit, dirty, script_hash, version, build, bundle_id, arch, xcode, sdk, swiftc, dmg, install, inputs @ ..] =
+    let [out, frozen, commit, dirty, script_hash, version, build, bundle_id, arch, xcode, sdk, swiftc, cargo, rustc, mcp_hash, dmg, install, monitor_server, app, inputs @ ..] =
         args
     else {
         return Err(format!(
-            "ValueError: not enough values to unpack (expected at least 14, got {})",
+            "ValueError: not enough values to unpack (expected at least 19, got {})",
             args.len()
         ));
     };
@@ -227,14 +227,9 @@ fn manifest(args: &[OsString]) -> Result<()> {
             ]),
         );
     }
-    let mut hashes = Value::Object(Vec::new());
-    for name in inputs {
-        let path = pure_path(&Path::new(frozen).join(name));
-        let data = fs::read(&path).map_err(at(&path))?;
-        hashes.set(fsdecode(name), Value::string(sha256::hexdigest(&data)));
-    }
+    let hashes = release_manifest::input_hashes(Path::new(frozen), inputs)?;
     let string = |text: &OsStr| Value::string(fsdecode(text));
-    let record = Value::object(vec![
+    let mut record = Value::object(vec![
         ("kind", Value::string("agiw.monitor.release-candidate.v1")),
         ("sourceCommit", string(commit)),
         ("sourceDirty", Value::Bool(dirty == "1")),
@@ -243,22 +238,44 @@ fn manifest(args: &[OsString]) -> Result<()> {
         ("build", string(build)),
         ("bundleId", string(bundle_id)),
         ("architecture", string(arch)),
+        ("monitorServer", string(monitor_server)),
         ("xcodeVersion", string(xcode)),
         ("macosSdkVersion", string(sdk)),
         ("swiftcVersion", string(swiftc)),
+        ("cargoVersion", string(cargo)),
+        ("rustcVersion", string(rustc)),
+        (
+            "mcpServer",
+            Value::object(vec![
+                (
+                    "path",
+                    Value::string("Inference Monitor.app/Contents/MacOS/agiw-orchestrator"),
+                ),
+                ("sha256", string(mcp_hash)),
+            ]),
+        ),
         ("dmgSha256BeforeNotarization", string(dmg)),
         ("candidateStatus", Value::string("signed_unnotarized")),
         ("installationNoteSha256", string(install)),
         ("legalFiles", legal),
         ("inputSha256", hashes),
     ]);
+    if monitor_server == "rust" {
+        record.set(
+            "rustBinarySha256",
+            release_manifest::binary_hashes(Path::new(app))?,
+        );
+    }
     let options = json::Dumps {
         separators: json::INDENTED,
         indent: Some(2),
         sort_keys: true,
     };
     let out = pure_path(Path::new(out));
-    fs::write(&out, json::dumps(&record, options) + "\n").map_err(at(&out))
+    let text = json::dumps(&record, options) + "\n";
+    let mut file = File::create(&out).map_err(at(&out))?;
+    file.write_all(text.as_bytes()).map_err(bare)?;
+    agiw_posix_sys::peer_feed::finish_write(file).map_err(bare)
 }
 
 // login-agent.sh: PY, os.environ.get(key, default)
@@ -386,7 +403,7 @@ pub fn main() -> ExitCode {
         ("build-freeze", "build.sh ROOT DESTINATION [INPUT ...]"),
         ("build-install", "build.sh STAGED_APP DESTINATION"),
         ("release-freeze", "package-release.sh ROOT DESTINATION [INPUT ...]"),
-        ("release-manifest", "package-release.sh OUT FROZEN COMMIT DIRTY SCRIPT_HASH VERSION BUILD BUNDLE_ID ARCH XCODE SDK SWIFTC DMG_HASH INSTALL_HASH [INPUT ...]"),
+        ("release-manifest", "package-release.sh OUT FROZEN COMMIT DIRTY SCRIPT_HASH VERSION BUILD BUNDLE_ID ARCH XCODE SDK SWIFTC CARGO_VERSION RUSTC_VERSION MCP_HASH DMG_HASH INSTALL_HASH MONITOR_SERVER APP [INPUT ...]"),
         ("login-agent", "login-agent.sh BINARY DESTINATION STATE"),
     ] {
         parser.add_parser(name, Some(usage));

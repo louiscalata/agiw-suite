@@ -58,8 +58,10 @@ fn publish(
     before: Option<&fs::Metadata>,
 ) -> Result<(), JobError> {
     let (temporary, mut stream) = loop {
-        let temporary =
-            path.with_file_name(format!(".dataset-{}.json", crate::urandom::token_hex(4)));
+        let temporary = path.with_file_name(format!(
+            ".dataset-{}.json",
+            crate::urandom::token_hex(4).map_err(JobError::entropy)?
+        ));
         match OpenOptions::new()
             .create_new(true)
             .mode(0o600)
@@ -77,7 +79,14 @@ fn publish(
             .and_then(|_| stream.sync_all())
             .map_err(|e| JobError::io(e, &temporary))?;
         drop(stream);
-        let data = tuning::ingest(std::slice::from_ref(&temporary), None, true)?;
+        const SINK_FRAMES: usize = 2;
+        let data = tuning::ingest_at(
+            std::slice::from_ref(&temporary),
+            None,
+            true,
+            tuning::utc_now,
+            SINK_FRAMES + 1,
+        )?;
         if !array(at(&data, "fast_checks"))
             .iter()
             .any(|row| at(row, "record_id") == id)

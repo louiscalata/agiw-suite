@@ -268,7 +268,7 @@ pub fn mac_components(snapshot: &Value) -> FeedResult<Value> {
     let components = index_rows(field(snapshot, "components"))?;
     let mut out = Vec::new();
     for (id, label) in [("nisi", "Nisi route adapter"), ("jev", "Jev")] {
-        let row = components.get(id).copied().unwrap_or(&Null);
+        let row = components.get(id).copied().unwrap_or(const { &Null });
         let state = string(field(row, "state")).unwrap_or("unknown");
         let (state, detail) = match (id, state) {
             ("nisi", "ready") => (

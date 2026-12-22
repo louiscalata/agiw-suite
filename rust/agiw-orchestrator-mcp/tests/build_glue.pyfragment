@@ -28,6 +28,8 @@ for directory in (Path(other), home):
     if tag == "PYFREEZE" or block == "release-manifest":
         root = Path("source")
         root.mkdir()
+        if block == "release-manifest" and len(args) >= 19:
+            manifest_files(root, Path(args[18]), case, args)
         helper = root / "freeze_build_inputs.py"
         if case == "helper-link":
             helper.symlink_to("plain")
@@ -111,9 +113,37 @@ if case == "busy":
 stdout = io.StringIO()
 stderr = io.StringIO()
 status = 0
-with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+with contextlib.ExitStack() as stack, contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+    if case.startswith("source/rust"):
+        folder = Path(case)
+        stack.callback(folder.chmod, folder.stat().st_mode)
+        folder.chmod(0)
+    if case == "short-write":
+        limit_manifest()
     try:
         exec(code, {"__name__": "__main__"})
+        if block == "release-manifest" and case == "files":
+            record = json.loads(Path(args[0]).read_text())
+            assert record["cargoVersion"] == args[12]
+            assert record["rustcVersion"] == args[13]
+            assert record["mcpServer"] == {
+                "path": "Inference Monitor.app/Contents/MacOS/agiw-orchestrator",
+                "sha256": args[14],
+            }
+            assert record["dmgSha256BeforeNotarization"] == args[15]
+            assert record["installationNoteSha256"] == args[16]
+            assert record["monitorServer"] == args[17]
+            assert "rust/crate/src/lib.rs" in record["inputSha256"]
+            assert "rust/crate/.cargo/config.toml" in record["inputSha256"]
+            hashes = record["inputSha256"]
+            assert hashes["rust/file-link"] == hashes["rust/crate/src/lib.rs"]
+            assert not any(name.startswith("rust/dir-link/") for name in hashes)
+            assert "rust/dangling" not in hashes and "rust/cycle" not in hashes
+            if args[17] == "rust":
+                for name in ("agiw-monitor", "agiw-status"):
+                    assert "Contents/Resources/bin/" + name in record["rustBinarySha256"]
+            else:
+                assert "rustBinarySha256" not in record
     except SystemExit as exc:
         status = 1
         print(exc.code, file=stderr)

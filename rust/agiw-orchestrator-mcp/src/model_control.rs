@@ -305,11 +305,14 @@ fn generation(record: &Value) -> u64 {
 }
 
 // model_control.py: def request(self, action, model_id, *, action_guard=None, speculative=None)
-fn operation_id() -> String {
-    let mut bytes = crate::urandom::bytes(16);
+fn operation_id() -> Outcome<String> {
+    let mut bytes = crate::urandom::bytes(16).map_err(|error| {
+        let (_, message) = crate::mem_guard_common::io_error_parts(&error, None);
+        ControlError::exception(crate::http::socket_class(&error), message)
+    })?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[derive(Clone)]
@@ -428,6 +431,15 @@ impl ModelControl {
 
     // model_control.py: def reconcile(self, operation_id)
     pub fn reconcile(&self, operation_id: &Value) -> Outcome<Value> {
+        self.reconcile_with_store(operation_id, &self.options.store)
+    }
+
+    // model_control.py: def reconcile(self, operation_id)
+    pub(crate) fn reconcile_with_store(
+        &self,
+        operation_id: &Value,
+        read: impl FnOnce() -> Outcome<Value>,
+    ) -> Outcome<Value> {
         if !operation_id.as_pystr().is_some_and(|id| !id.is_empty()) {
             return Err(ControlError::new(
                 400,
@@ -456,7 +468,7 @@ impl ModelControl {
                 .ok_or_else(|| ControlError::new(409,"Model command cleanup was not confirmed; inspect its owner before retrying."))?;
             (op, state.status.clone())
         };
-        let snapshot = (self.options.store)()?;
+        let snapshot = read()?;
         let mut state = self.state.lock().expect("model control");
         if !state
             .selected(Some(operation_id))?
@@ -537,11 +549,23 @@ impl ModelControl {
         guard: Option<ActionGuard>,
         speculative: Option<Value>,
     ) -> Outcome<Value> {
+        self.request_with_store(action, model_id, guard, speculative, &self.options.store)
+    }
+
+    // model_control.py: def request(self, action, model_id, *, action_guard=None, speculative=None)
+    pub(crate) fn request_with_store(
+        &self,
+        action: &Value,
+        model_id: &Value,
+        guard: Option<ActionGuard>,
+        speculative: Option<Value>,
+        read: impl FnOnce() -> Outcome<Value>,
+    ) -> Outcome<Value> {
         self.state
             .lock()
             .expect("model control")
             .check_available()?;
-        let snapshot = (self.options.store)()?;
+        let snapshot = read()?;
         let selected = target(&snapshot, action, model_id, (self.options.now)())?;
         let action = text(action);
         let model_id = text(model_id);
@@ -553,7 +577,7 @@ impl ModelControl {
         state.check_available()?;
         let started = (self.options.now)();
         let op = Arc::new(Operation::new(Identity {
-            operation_id: &operation_id(),
+            operation_id: &operation_id()?,
             action,
             model_id,
             model_key: key,

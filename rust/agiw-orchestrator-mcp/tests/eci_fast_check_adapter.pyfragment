@@ -94,6 +94,11 @@ def check(x):
         def makefile(self, *args):
             calls.append(self.sent.decode("ascii"))
             reply = next(replies)
+            if reply == "interrupt-body":
+                class Body(io.BytesIO):
+                    def read1(self, *args):
+                        raise KeyboardInterrupt()
+                return Body(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
             if reply in ("timeout", "interrupt"):
                 class Interrupted(io.BytesIO):
                     def readline(self, *args):
@@ -122,6 +127,6 @@ def check(x):
          contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             result = ["ok", invoke(x, Path(root))]
-        except Exception as error:
+        except (Exception, KeyboardInterrupt) as error:
             result = [type(error).__name__, type(error).__name__.upper(), str(error), getattr(error, "attempts", 0)]
     return [result, calls, out.getvalue(), err.getvalue()]

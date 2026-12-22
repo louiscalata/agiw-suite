@@ -63,7 +63,7 @@ def fake_send(request, timeout):
         conn.putheader(name, value)
     assert request.get_header("Authorization") == "Bearer fixture"
     trace.append([request.get_method(),request.full_url,request.data.decode(),timeout,request.get_header("Openai-project"),request.get_header("Openai-organization")])
-    payload = io.BytesIO(c["answer"].encode())
+    payload = io.BytesIO(c["answer"].encode() * c.get("repeat", 1))
     if c["status"] == -1:
         raise TimeoutError()
     if c["status"] == -2:
@@ -71,7 +71,8 @@ def fake_send(request, timeout):
     if c["status"] == -3:
         raise urllib.error.URLError(TimeoutError())
     if c["status"] != 200:
-        raise urllib.error.HTTPError("fixture", c["status"], "", {}, payload)
+        headers = {"Content-Length": str(len(payload.getbuffer()))}
+        raise urllib.error.HTTPError("fixture", c["status"], "", headers, payload)
     return payload
 
 def text_cases(c):
@@ -109,7 +110,12 @@ def cli(c):
         external = result(f._record_external,cfg,machine,opts)
         ran = result(f.run,["--budget-only"])
         return [reservation,response,send,called,external,ran,trace,{p.name:p.read_bytes().decode() for p in directory.iterdir() if p.is_file()}]
-    executed = result(f.main, args)
+    if c.get("no_home"):
+        with patch.dict(os.environ, {}, clear=True), patch("pwd.getpwuid", side_effect=KeyError):
+            os.environ["COLUMNS"] = "80"
+            executed = result(f.main, args)
+    else:
+        executed = result(f.main, args)
     return [parsed,executed,trace,{p.name:p.read_bytes().decode() for p in directory.iterdir() if p.is_file()}]
 
 def files(c):
@@ -170,6 +176,35 @@ def surrogate_fields(c):
         result(f.load_machine, {"fleet":{"default_share":key}}, f.HERE/"machine.json"),
         result(f.worst_cost, bad_price, key, 2, 3), result(f.size_or_budget_reason, bad_ceiling, key, req, state)]
 
+def pricing(c):
+    cfg = c["cfg"]
+    return [result(f.worst_cost, cfg, "m", c["n"], c["n"]),
+            result(f.size_or_budget_reason, cfg, "m", c["req"], c["state"])]
+
+def program(c):
+    import subprocess
+    Path("routing.json").write_text(json.dumps(c["cfg"]))
+    Path("machine.json").write_text(json.dumps({"receipts_dir":"~/receipts","disabled_file":"~/disabled"}))
+    env = dict(os.environ, AGIW_FREE_POOL_ROUTING="routing.json", AGIW_FREE_POOL_MACHINE="machine.json")
+    def run(cmd):
+        p = subprocess.run([*cmd, *c["argv"]], capture_output=True, env=env, timeout=10)
+        err = p.stderr
+        if cmd[0] == sys.executable and err.startswith(b"Traceback (most recent call last):\n"):
+            err = err.splitlines(keepends=True)[0] + err.splitlines(keepends=True)[-1]
+        return [p.returncode, p.stdout.decode(), err.decode()]
+    return [run([c["binary"]]), run([sys.executable, "-I", "-B", f.__file__])]
+
+def default_path(c):
+    import runpy
+    with patch.dict(os.environ, HOME=c["home"]):
+        return runpy.run_path(f.__file__)["DEFAULT_KEY_ENV_PATH"]
+
+def clock(c):
+    instant = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(microseconds=c["us"])
+    with patch.object(f.datetime, "datetime") as mock:
+        mock.now.return_value = instant
+        return [f.utc_day(), f.utc_now().isoformat()]
+
 def row_day(c):
     return result(f._row_day, c)
 
@@ -204,4 +239,4 @@ def credentials(c):
 for line in sys.stdin:
     c = json.loads(line)
     trace = []
-    print(json.dumps({"surrogate_fields":surrogate_fields,"text":text_cases,"row_day":row_day,"usage":usage,"headers":headers,"logic":logic,"cli":cli,"call":cli,"private":private,"files":files,"credentials":credentials}[c["op"]](c),sort_keys=True))
+    print(json.dumps({"program":program,"default_path":default_path,"pricing":pricing,"clock":clock,"surrogate_fields":surrogate_fields,"text":text_cases,"row_day":row_day,"usage":usage,"headers":headers,"logic":logic,"cli":cli,"call":cli,"private":private,"files":files,"credentials":credentials}[c["op"]](c),sort_keys=True))

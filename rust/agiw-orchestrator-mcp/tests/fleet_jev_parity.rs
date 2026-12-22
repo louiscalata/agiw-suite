@@ -81,7 +81,9 @@ fn judgment() {
             _ => 200u16,
         };
         let timeout = if mode == 21 { 0.0 } else { 60.0 };
-        let judge = j::JevJudge::new(if mode == 1 { "" } else { "synthetic" }, model, timeout);
+        let fixture = if mode == 1 { "" } else { "synthetic" };
+        let judge = j::JevJudge::new(fixture, model, timeout);
+        let default_judge = j::JevJudge::new(fixture, j::JEV_MODEL, timeout);
         let mut trace = vec![];
         let mut open = |req: j::Request<'_>| {
             trace.push(V::Array(vec![
@@ -107,16 +109,17 @@ fn judgment() {
         };
         let decoded = result(judge.decode(raw.as_bytes()));
         let call = result(judge.call(&state, &questions, &mut open));
+        let default_call = result(default_judge.call(&state, &questions, &mut open));
         let mut run = |a: &V, b: &V| judge.call(a, b, &mut open);
         let pre = result(j::preanalyze(
             checkout::root(),
             &program,
             if mode == 2 { None } else { Some(&mut run) },
         ));
-        let mut evidence = match pre.clone() {
-            V::Object(mut fields) => {
+        let mut evidence = match &mut pre.clone() {
+            V::Object(fields) => {
                 fields.retain(|(k, _)| k != "status");
-                V::Object(fields)
+                V::Object(std::mem::take(fields))
             }
             _ => V::Object(vec![]),
         };
@@ -134,6 +137,7 @@ fn judgment() {
             V::Bool(j::probability(&number)),
             decoded,
             call,
+            default_call,
             pre,
             V::Bool(valid),
             V::Bool(j::valid_evidence(checkout::root(), &evidence, &program)),
@@ -169,7 +173,7 @@ fn task_manifest_keys() {
     let path = tmp.0.join("fixture.json");
     let manifest = r#"{"schemaVersion":1,"tasks":{"\ud800":{"taskId":"\ud800","mode":"m","language":"t","allowedFiles":["a\udcff"],"acceptanceCriteria":["a"]},"\\ud800":{"taskId":"literal","mode":"m","language":"t","allowedFiles":["a"],"acceptanceCriteria":["a"]}}}"#;
     std::fs::write(&path, manifest).unwrap();
-    let V::Array(keys) = json::loads_with_message(r#"["\ud800","\\ud800"]"#).unwrap() else {
+    let V::Array(keys) = &json::loads_with_message(r#"["\ud800","\\ud800"]"#).unwrap() else {
         unreachable!()
     };
     let cases = keys

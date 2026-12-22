@@ -27,6 +27,19 @@ const CALLER: PoolRefused = PoolRefused("CALLER_UNAVAILABLE");
 const RESPONSE: PoolRefused = PoolRefused("RESPONSE_INVALID");
 const ARGUMENT: PoolRefused = PoolRefused("ARGUMENT_REFUSED");
 type Result<T> = std::result::Result<T, PoolRefused>;
+type RunResult<T> = std::result::Result<T, RunError>;
+
+enum RunError {
+    Refused(PoolRefused),
+    Io(String),
+}
+
+impl From<PoolRefused> for RunError {
+    // free_pool_lane.py: def run(self, request, prompt)
+    fn from(error: PoolRefused) -> Self {
+        Self::Refused(error)
+    }
+}
 
 struct Route<'a> {
     project: &'a str,
@@ -311,7 +324,7 @@ impl<'a> FreePoolLane<'a> {
         input: &Checked<'_>,
         timeout: Duration,
         seconds: &str,
-    ) -> Result<Value> {
+    ) -> RunResult<Value> {
         let workdir = match self.host {
             Some(host) => urandom::mkdtemp_with("agiw-pool-", |name| {
                 host.iter()
@@ -321,8 +334,19 @@ impl<'a> FreePoolLane<'a> {
             None => urandom::mkdtemp("agiw-pool-"),
         }
         .map(Workdir)
-        .map_err(|_| CALLER)?;
-        let prompt = lane::write_prompt(&workdir.0, &input.body).map_err(|_| CALLER)?;
+        .map_err(|(code, message)| {
+            let class = crate::cli::class(code);
+            let prefix = if code == "FILENOTFOUNDERROR"
+                && message.starts_with("No usable temporary directory")
+            {
+                "[Errno 2] "
+            } else {
+                ""
+            };
+            RunError::Io(format!("{class}: {prefix}{message}\n"))
+        })?;
+        let prompt = lane::write_prompt(&workdir.0, &input.body)
+            .map_err(|e| RunError::Io(format!("{}\n", crate::agiw_monitor::startup_error(&e))))?;
         let route = &input.route;
         let mut command = self.command(script)?;
         command
@@ -374,27 +398,27 @@ impl<'a> FreePoolLane<'a> {
             }
         })?;
         if !output.status.success() {
-            return Err(PoolRefused(lane::map_exit(output.status.code())));
+            return Err(PoolRefused(lane::map_exit(output.status.code())).into());
         }
         let stdout = universal_newlines(&String::from_utf8_lossy(&output.stdout));
         let data = lane::json_object(&stdout)
             .map_err(|_| RESPONSE)?
             .ok_or(RESPONSE)?;
-        lane::script_fields(&data)
+        lane::script_fields(&data).map_err(Into::into)
     }
 
     // free_pool_lane.py: def run(self, request, prompt)
-    fn complete(&self, request: &Value, prompt: &Value, receipt: &mut Value) -> Result<()> {
+    fn complete(&self, request: &Value, prompt: &Value, receipt: &mut Value) -> RunResult<()> {
         let input = with_prompt(request, prompt, "prompt")?;
         let prompt = prompt.as_str().ok_or(INVALID)?;
         let invalid_timeout = PoolRefused("TIMEOUT_REFUSED");
         let (timeout, seconds) = match &self.timeout_s {
             Value::Integer(n) => (n.parse::<f64>().map_err(|_| invalid_timeout)?, n.clone()),
             Value::Float(n) => (*n, json::float_repr(*n)),
-            _ => return Err(invalid_timeout),
+            _ => return Err(invalid_timeout.into()),
         };
         if !timeout.is_finite() || timeout <= 0.0 {
-            return Err(invalid_timeout);
+            return Err(invalid_timeout.into());
         }
         let timeout = Duration::try_from_secs_f64(timeout).map_err(|_| invalid_timeout)?;
         let script = lane::resolve_with(self.free_pool_call.as_ref(), |key| self.environment(key))?
@@ -444,16 +468,16 @@ impl<'a> FreePoolLane<'a> {
                 .iter()
                 .any(|(_, text)| !strip(text).is_empty() && output.contains(text))
         {
-            return Err(PoolRefused("OUTPUT_ECHO_REFUSED"));
+            return Err(PoolRefused("OUTPUT_ECHO_REFUSED").into());
         }
         if result.get("payer").and_then(Value::as_str) != Some("openai") {
             for key in ["model_served", "response_id"] {
                 receipt.set(key, result.get(key).cloned().ok_or(RESPONSE)?);
             }
-            return Err(PoolRefused("PAYER_REFUSED"));
+            return Err(PoolRefused("PAYER_REFUSED").into());
         }
         let Value::Object(fields) = &result else {
-            return Err(RESPONSE);
+            return Err(RESPONSE.into());
         };
         for (key, value) in fields {
             receipt.set(key, value.clone());
@@ -464,6 +488,11 @@ impl<'a> FreePoolLane<'a> {
 
     // free_pool_lane.py: def run(self, request, prompt)
     pub fn run(&self, request: &Value, prompt: &Value) -> Value {
+        self.run_with_error(request, prompt).0
+    }
+
+    // free_pool_lane.py: def run(self, request, prompt)
+    fn run_with_error(&self, request: &Value, prompt: &Value) -> (Value, Option<String>) {
         let mut receipt = Value::object(vec![
             ("kind", Value::string("agiw.free-pool-receipt.v1")),
             ("project", Value::Null),
@@ -481,11 +510,13 @@ impl<'a> FreePoolLane<'a> {
             ("outcome", Value::string("BLOCKED")),
             ("code", Value::Null),
         ]);
-        let code = self
-            .complete(request, prompt, &mut receipt)
-            .map_or_else(|e| e.0, |()| "OK");
+        let (code, error) = match self.complete(request, prompt, &mut receipt) {
+            Ok(()) => ("OK", None),
+            Err(RunError::Refused(e)) => (e.0, None),
+            Err(RunError::Io(message)) => (CALLER.0, Some(message)),
+        };
         receipt.set("code", Value::string(code));
-        receipt
+        (receipt, error)
     }
 }
 
@@ -558,7 +589,10 @@ fn execute(args: &argparse::Namespace) -> Result<(u8, String)> {
         field("free_pool_call").cloned(),
         None,
     );
-    let receipt = lane.run(&request, text);
+    let (receipt, error) = lane.run_with_error(&request, text);
+    if let Some(message) = error {
+        return Ok((1, message));
+    }
     let code = if receipt.get("outcome").and_then(Value::as_str) == Some("COMPLETED") {
         0
     } else {

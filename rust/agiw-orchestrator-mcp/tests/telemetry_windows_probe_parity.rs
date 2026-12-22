@@ -3,6 +3,7 @@ pub mod suite_oracle;
 use agiw_orchestrator_mcp::json::{self, Value};
 use agiw_orchestrator_mcp::telemetry_live::{CommandOutcome, CommandSpec};
 use agiw_orchestrator_mcp::telemetry_windows_probe::{windows_worker_probe_locked, ProbeSignal};
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::Path;
@@ -132,9 +133,14 @@ fn case_value(case: &Case) -> Value {
 }
 
 // telemetry.py: def _windows_worker_probe_locked()
-fn call_value(spec: &CommandSpec) -> Value {
+fn call_value(spec: &CommandSpec<OsString>) -> Value {
     Value::Array(vec![
-        Value::Array(spec.arguments.iter().cloned().map(Value::string).collect()),
+        Value::Array(
+            spec.arguments
+                .iter()
+                .map(|arg| Value::string(agiw_orchestrator_mcp::python_str::fsdecode(arg)))
+                .collect(),
+        ),
         Value::integer(i128::try_from(spec.limit).unwrap()),
         Value::Float(spec.timeout.as_secs_f64()),
         Value::Array(
@@ -149,7 +155,7 @@ fn call_value(spec: &CommandSpec) -> Value {
 // telemetry.py: def _windows_worker_probe_locked()
 fn rust_answer(case: &Case, uid: u32) -> Value {
     let mut called = None;
-    let mut runner = |spec: &CommandSpec| {
+    let mut runner = |spec: &CommandSpec<OsString>| {
         called = Some(spec.clone());
         match &case.reply {
             Reply::Timeout => CommandOutcome::TimedOut,

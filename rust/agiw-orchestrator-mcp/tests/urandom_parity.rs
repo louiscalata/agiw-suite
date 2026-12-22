@@ -33,8 +33,8 @@ fn check_exhausted() {
     for line in std::io::stdin().lines() {
         let expected = line.expect("Python result");
         let count = expected.split_once(' ').unwrap().0.parse().unwrap();
-        let data = urandom::bytes(count);
-        let text = urandom::token_hex(count);
+        let data = urandom::bytes(count).unwrap();
+        let text = urandom::token_hex(count).unwrap();
         assert!(text
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
@@ -200,7 +200,7 @@ fn no_usable_tempdir_and_cached_mkdir_errors_match_python() {
         Some(&"fixture.py".into()),
         &Value::Null,
         "python3",
-        &Value::Null,
+        const { &Value::Null },
         false,
         &mut fail,
     );
@@ -215,4 +215,99 @@ fn no_usable_tempdir_and_cached_mkdir_errors_match_python() {
         analysis.get("errorCode").and_then(Value::as_str),
         expected.next()
     );
+}
+
+#[test]
+// CPython 3.13, Lib/secrets.py: def token_hex(nbytes=None)
+fn entropy_failure() {
+    let expected = oracle_batch::run(
+        Command::new(oracle_batch::python()).env_clear().args([
+            "-I",
+            "-B",
+            "-c",
+            include_str!("urandom_errors.pyfragment"),
+            "entropy",
+        ]),
+        "",
+    );
+    let mut lines = expected.lines();
+    for fail in [false, true] {
+        let token = urandom::token_hex_with(16, |buf| {
+            if fail {
+                return Err(std::io::Error::from_raw_os_error(1));
+            }
+            for (i, byte) in buf.iter_mut().enumerate() {
+                *byte = i as u8;
+            }
+            Ok(())
+        });
+        let actual = match token {
+            Ok(text) => text,
+            Err(e) => {
+                let err = agiw_orchestrator_mcp::mem_guard_common::os_error(&e, None, None);
+                format!("{} {}", err.code(), err.text())
+            }
+        };
+        assert_eq!(Some(actual.as_str()), lines.next());
+    }
+}
+
+#[test]
+// CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
+fn cached_mkdir_path() {
+    if std::env::var_os(TEMP_CHILD).is_none() {
+        let dir = fixture_dir::FixtureDir::new("mkdir-path-");
+        let expected = oracle_batch::run(
+            Command::new(oracle_batch::python())
+                .env_clear()
+                .env("TMPDIR", &dir.0)
+                .args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    include_str!("urandom_errors.pyfragment"),
+                    "mkdir",
+                ]),
+            "",
+        );
+        let output = oracle_batch::run(
+            Command::new(std::env::current_exe().unwrap())
+                .env_clear()
+                .env("TMPDIR", &dir.0)
+                .env(TEMP_CHILD, "1")
+                .args(["--exact", "cached_mkdir_path", "--nocapture"]),
+            &expected,
+        );
+        assert!(output.contains("test result: ok. 1 passed;"), "{output}");
+        return;
+    }
+    let expected = std::io::read_to_string(std::io::stdin()).unwrap();
+    let mut lines = expected.lines();
+    let dir = urandom::gettempdir().unwrap();
+    assert_eq!(dir.as_os_str(), std::env::var_os("TMPDIR").unwrap());
+    let control = urandom::mkdtemp("p").unwrap();
+    assert_eq!(control.parent().unwrap().to_str(), lines.next());
+    fs::remove_dir(control).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let results = ["p", "a\0b"].map(urandom::mkdtemp);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    for result in results {
+        let actual = match result {
+            Ok(path) => {
+                fs::remove_dir(path).unwrap();
+                "ok".into()
+            }
+            Err((code, mut message)) => {
+                if code == "PERMISSIONERROR" {
+                    let end = message.len() - 1;
+                    assert!(message[end - 8..end]
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
+                    message.replace_range(end - 8..end, "<random>");
+                }
+                format!("{code} {message}")
+            }
+        };
+        assert_eq!(Some(actual.as_str()), lines.next());
+    }
 }

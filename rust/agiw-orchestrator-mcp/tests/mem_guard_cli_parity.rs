@@ -108,7 +108,7 @@ struct Temp(PathBuf);
 impl Temp {
     // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("mem-guard-cli-{}", token_hex(12)));
+        let path = std::env::temp_dir().join(format!("mem-guard-cli-{}", token_hex(12).unwrap()));
         fs::create_dir(&path).expect("temporary directory");
         Self(path)
     }

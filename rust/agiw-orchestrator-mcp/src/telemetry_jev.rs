@@ -165,23 +165,7 @@ pub fn scan_jev_judgment(archive: &Path, uid: u32) -> (Option<Value>, Option<Str
         let mtime = info.mtime() as f64 + info.mtime_nsec() as f64 * 1e-9;
         candidates.push((mtime, entry.path()));
     }
-    candidates.sort_by(|left, right| {
-        let time = match right.0.partial_cmp(&left.0) {
-            Some(ordering) => ordering,
-            None => Ordering::Equal,
-        };
-        time.then_with(|| {
-            let right_name = right
-                .1
-                .file_name()
-                .map_or(&[][..], |name| name.as_encoded_bytes());
-            let left_name = left
-                .1
-                .file_name()
-                .map_or(&[][..], |name| name.as_encoded_bytes());
-            right_name.cmp(left_name)
-        })
-    });
+    sort_candidates(&mut candidates);
     candidates.truncate(12);
     for (_, path) in candidates {
         let record = match safe_file(&path, MAX_STATE, uid) {
@@ -224,4 +208,25 @@ pub fn scan_jev_judgment(archive: &Path, uid: u32) -> (Option<Value>, Option<Str
         return (Some(when), metadata_label(intake.get("model"), 96));
     }
     (None, None)
+}
+
+// telemetry.py: def _scan_jev_judgment(archive: Path)
+pub(crate) fn sort_candidates(candidates: &mut [(f64, PathBuf)]) {
+    candidates.sort_by(|left, right| {
+        let time = match right.0.partial_cmp(&left.0) {
+            Some(ordering) => ordering,
+            None => Ordering::Equal,
+        };
+        time.then_with(|| {
+            let right_name = right
+                .1
+                .file_name()
+                .map_or(&[][..], |name| name.as_encoded_bytes());
+            let left_name = left
+                .1
+                .file_name()
+                .map_or(&[][..], |name| name.as_encoded_bytes());
+            fsdecode_codepoints(right_name).cmp(&fsdecode_codepoints(left_name))
+        })
+    });
 }

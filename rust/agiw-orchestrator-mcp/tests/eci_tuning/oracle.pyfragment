@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 from datetime import datetime
 from itertools import groupby
@@ -69,6 +70,21 @@ def component_reply(name, args, result):
         component_keys(name, result[1])
 
 def invoke(name, args):
+    if name == "load_fifo":
+        from concurrent.futures import ThreadPoolExecutor
+        path, data = args
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            writer = pool.submit(Path(path).write_bytes, data.encode())
+            rows = e.load(path)
+            writer.result()
+            return rows
+    if name == "main_depth":
+        run = subprocess.run([sys.executable, "-B", "-m", "eci_tuning", *args],
+                             env=dict(os.environ, PYTHONPATH=sys.path[0]),
+                             capture_output=True, text=True, timeout=20)
+        sys.stdout.write(run.stdout)
+        sys.stderr.write(run.stderr)
+        return run.returncode
     if name == "benchmark_codepoints":
         return benchmark_codepoints(*args)
     if name == "ingest_documents":
@@ -170,7 +186,26 @@ for line in sys.stdin:
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
-                result = ["ok", invoke(name, args)]
+                if name == "sink_depth":
+                    from eci_jobs import DatasetSink
+                    from tempfile import TemporaryDirectory
+                    with TemporaryDirectory() as directory:
+                        Path(directory, "dataset.json").write_text(args[0])
+                        result = ["ok", DatasetSink(directory)(args[1])]
+                elif name == "direct_depth":
+                    operation, source = args
+                    path = Path(source)
+                    if operation == "ingest":
+                        e.ingest([path])
+                    elif operation == "_read_dataset":
+                        e._read_dataset(*e._dataset_source(str(path.parent)))
+                    elif operation == "apply_policy":
+                        e.apply_policy(e.load(path), path.with_name("policy.json"))
+                    else:
+                        getattr(e, operation)(e.load(path))
+                    result = ["ok", None]
+                else:
+                    result = ["ok", invoke(name, args)]
             except Exception as error:
                 result = [type(error).__name__, type(error).__name__.upper(), str(error)]
         result.extend([out.getvalue(), err.getvalue()])

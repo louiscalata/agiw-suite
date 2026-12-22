@@ -70,6 +70,11 @@ def execute(root, scenario, url, cli, options, child):
             return " M file\n?? new" if scenario==5 else ""
         return subprocess.CompletedProcess(argv, 1 if scenario==8 else 0, child, "bad /path")
     def read(uri):
+        if 34 <= scenario <= 36 or scenario == 40:
+            if uri.endswith("/health"):
+                return {"status": "ok"}
+            if uri.endswith("/slots"):
+                return {35: [1], 36: [{"is_processing": True}, None]}.get(scenario, [None])
         return {"data":[{"id":"demo","state":"loaded","loaded_context_length":10}]}
     actual_readiness = p.readiness
     with patch.object(p,"PILOT",root),patch.dict(os.environ,{"AGIW_NODE":"node","AGIW_GIT":"git","COLUMNS":"80"},clear=True), \
@@ -83,10 +88,14 @@ def execute(root, scenario, url, cli, options, child):
                     code = p.main()
                 except SystemExit as ex:
                     code = ex.code
+                except (KeyError, AttributeError) as ex:
+                    import traceback
+                    traceback.print_exception(ex, limit=0)
+                    code = 1
             saved = list((root/"evidence").glob("*.json"))
             value = [code,stdout.getvalue(),stderr.getvalue(),saved[0].read_text() if saved else None]
         else:
-            value = result(lambda:p.execute("live" if scenario==9 else "fixture",url,"demo",**options))
+            value = result(lambda:p.execute("live" if scenario in (9, 34, 35, 36) else "fixture",url,"demo",**options))
         return [value,trace]
 
 def criteria(directory, program):
@@ -100,6 +109,10 @@ def slots(url, replies):
     base = p.endpoint(url)
     return result(lambda: asdict(p.readiness(url, "demo", lambda uri: replies[uri[len(base):]])))
 
+# agiw/fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
+def spawn(program, cwd, data):
+    return result(lambda: subprocess.run([program], cwd=cwd, env={}, input=data, text=True, capture_output=True, timeout=10))
+
 for line in sys.stdin:
     name,*args = json.loads(line)
-    print(json.dumps({"router":router,"criteria":criteria,"stored":stored,"slots":slots,"logic":logic,"probe":probe,"execute":execute}[name](*args)))
+    print(json.dumps({"spawn":spawn,"router":router,"criteria":criteria,"stored":stored,"slots":slots,"logic":logic,"probe":probe,"execute":execute}[name](*args)))

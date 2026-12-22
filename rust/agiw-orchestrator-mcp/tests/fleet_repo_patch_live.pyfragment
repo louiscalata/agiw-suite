@@ -57,6 +57,7 @@ def clone(spec, tmp):
     return original_clone({**spec, "repo": str(source)}, tmp)
 
 def output(args, cwd, tmp, timeout):
+    assert mode != "revision" or args[0] != "rev-parse"
     if mode == "encoding" and args[0] == "rev-parse":
         return b"\xff"
     if mode == "mismatch" and args[0] == "rev-parse":
@@ -65,7 +66,7 @@ def output(args, cwd, tmp, timeout):
 
 def stage(args, cwd, tmp, timeout):
     if args[0] == "clone":
-        args.insert(1, "--no-hardlinks")
+        args[1:1] = ["--no-hardlinks", "--config=remote.origin.uploadpack=git upload-pack 2>/dev/null"]
     if args[0] == "add" and mode == "extra":
         (cwd / "extra").touch()
     return original_git(args, cwd, tmp, timeout)
@@ -125,14 +126,29 @@ def compare(case):
                                       jev_pre=None if mode == "none" else pre,
                                       jev_post=None if mode == "none" else post)
         except (OSError, UnicodeError, repo.Refused, repo.pilot.Refused) as error:
+            if mode == "revision":
+                raise
             return [type(error).__name__.upper(), str(error)]
         finally:
             assert not root.is_dir() or not list(root.iterdir())
     report = Path(result["reportPath"])
+    if mode == "revision":
+        assert result["report"]["code"] == "COMMIT_NOT_FOUND"
+        assert "fatal: remote error: upload-pack: not our ref" in result["git_stderr"]
+        assert "fatal: git upload-pack: not our ref" not in result["git_stderr"]
     result["reportPath"] = report.name
     return [result, report.read_bytes().decode(), inputs]
 
 (home / "collision").touch()
+if globals().get("revision_only"):
+    mode, reply = "revision", ""
+    url = "http://127.0.0.1:1/v1/chat/completions"
+    for line in sys.stdin:
+        case = json.loads(line)
+        answer = {"endpoint": url, "commit": commit} if "mode" in case else compare(case)
+        print(json.dumps(answer), flush=True)
+    sys.exit(0)
+
 with socketserver.TCPServer(("127.0.0.1", 0), Chat) as server:
     endpoint = f"http://127.0.0.1:{server.server_address[1]}/v1/chat/completions"
     server.timeout = 0.05

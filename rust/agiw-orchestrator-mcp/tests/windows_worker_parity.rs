@@ -16,7 +16,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SCRIPT: &str = include_str!("windows_worker.pyfragment");
 const ENDPOINT: &str = "http://127.0.0.1:9/v1/chat/completions";
@@ -150,12 +150,12 @@ impl Services for Fake {
         }
     }
     // windows_worker.py: def write_receipt(directory, receipt)
-    fn time_ns(&self) -> u128 {
-        1_000_000_000_000
-    }
-    // windows_worker.py: def run_job(self, job)
-    fn time(&self) -> f64 {
-        1000.0
+    fn system_time(&self) -> SystemTime {
+        if flag(&self.case, "before_epoch") {
+            UNIX_EPOCH - Duration::from_secs(86_400)
+        } else {
+            UNIX_EPOCH + Duration::from_secs(1000)
+        }
     }
 }
 
@@ -205,6 +205,20 @@ fn http(worker: Worker, case: &J, services: &Fake) -> J {
         )
         .unwrap(),
     );
+    if case.contains_key("raw") {
+        let mut output = Vec::new();
+        handler
+            .handle(text(case, "raw").as_bytes(), &mut output)
+            .unwrap();
+        let mut raw = String::from_utf8(output).unwrap();
+        if let Some((_, rest)) = raw.split_once("\r\nDate: ") {
+            let (date, _) = rest.split_once("\r\n").unwrap();
+            assert_eq!(date.len(), 29);
+            assert!(date.ends_with(" GMT"));
+            raw = raw.replacen(date, "<date>", 1);
+        }
+        return J::string(raw);
+    }
     if let Some(J::Array(requests)) = case.get("requests") {
         return J::Array(requests.iter().map(|r| connection(&handler, r)).collect());
     }
@@ -431,7 +445,12 @@ fn cli(case: &J) -> J {
             stderr: &mut err,
         },
         |_| Ok(vec![b'z']),
-        |_, _, _| Ok(FakeServer),
+        |host, port, handler| {
+            if host == "127.x" || (flag(case, "resolve") && host == "::1") {
+                worker::Server::listen(host, port, handler)?;
+            }
+            Ok(FakeServer)
+        },
     );
     J::Array(vec![
         J::integer(code.into()),
@@ -761,6 +780,68 @@ fn execution() {
     assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
 }
 
+// CPython 3.13, Lib/http/server.py: def handle_one_request(self)
+fn raw_request(request: &str) {
+    let temp = l18::Temp(urandom::mkdtemp("worker-raw-").unwrap());
+    let mut case = fixture(&temp.0);
+    case.set("op", J::string("http"));
+    case.set("raw", J::string(request));
+    compare(&[case]);
+}
+
+#[test]
+// CPython 3.13, Lib/http/server.py: def send_error(self, code, message=None, explain=None)
+fn raw_unsupported_method() {
+    raw_request("PUT /v1/ready HTTP/1.1\r\n\r\n");
+}
+
+#[test]
+// CPython 3.13, Lib/http/server.py: def parse_request(self)
+fn raw_malformed_line() {
+    raw_request("HELLO\r\n\r\n");
+}
+
+#[test]
+// CPython 3.13, Lib/http/server.py: def handle_one_request(self)
+fn raw_error_responses() {
+    let temp = l18::Temp(urandom::mkdtemp("worker-errors-").unwrap());
+    let cases = [
+        "HEAD /v1/ready HTTP/1.1\r\n\r\n".to_owned(),
+        "POST /v1/jobs\r\n".to_owned(),
+        "GET / BAD\r\n".to_owned(),
+        "GET / HTTP/2.0\r\n".to_owned(),
+        format!("GET /{} HTTP/1.1\r\n", "x".repeat(65536)),
+        format!("GET / HTTP/1.1\r\nA: {}\r\n\r\n", "x".repeat(65536)),
+        format!("GET / HTTP/1.1\r\n{}\r\n", "A: b\r\n".repeat(100)),
+        "GET /v1/ready HTTP/1.1\r\n\r\n".to_owned(),
+    ]
+    .map(|request| {
+        let mut case = fixture(&temp.0);
+        case.set("op", J::string("http"));
+        case.set("raw", J::string(request));
+        case
+    });
+    compare(&cases);
+}
+
+#[test]
+// windows_worker.py: def do_GET(self)
+fn raw_explicit_http09() {
+    raw_request("GET /v1/ready HTTP/0.9\r\n\r\n");
+    raw_request("GET /v1/ready HTTP/0.9\r\nAuthorization: Bearer z\r\n\r\n");
+}
+
+#[test]
+// windows_worker.py: def main(argv=None)
+fn raw_bad_bind() {
+    let mut args = REQUIRED.to_vec();
+    args.extend(["--bind", "127.x"]);
+    compare(&[J::object(vec![
+        ("op", J::string("cli")),
+        ("args", J::Array(args.into_iter().map(J::string).collect())),
+    ])]);
+}
+
 #[test]
 // windows_worker.py: def do_POST(self)
 fn requests() {
@@ -1014,5 +1095,42 @@ fn command() {
             ("args", J::Array(args.into_iter().map(J::string).collect())),
         ]));
     }
+    compare(&cases);
+}
+
+#[test]
+// windows_worker.py: def ready(self)
+fn ready_before_epoch() {
+    let temp = l18::Temp(urandom::mkdtemp("worker-clock-").unwrap());
+    let mut cases = vec![];
+    for before in [true, false] {
+        let mut case = fixture(&temp.0);
+        case.set("before_epoch", J::Bool(before));
+        case.set("commit", J::Null);
+        case.set("models", J::Array(vec![]));
+        let mut ready = case.clone();
+        ready.set("op", J::string("http"));
+        ready.set(
+            "requests",
+            J::Array(vec![J::string(
+                "GET /v1/ready HTTP/1.1\r\nAuthorization: Bearer z\r\n\r\n",
+            )]),
+        );
+        cases.extend([ready, case]);
+    }
+    compare(&cases);
+}
+
+#[test]
+// windows_worker.py: def create_server(worker, token, bind="127.0.0.1", port=0, allow_lan=False)
+fn ipv4_listener_address_family() {
+    let cases = ["127.0.0.1", "::1"].map(|bind| {
+        let args = [REQUIRED.as_slice(), &["--bind", bind]].concat();
+        J::object(vec![
+            ("op", J::string("cli")),
+            ("args", J::Array(args.into_iter().map(J::string).collect())),
+            ("resolve", J::Bool(true)),
+        ])
+    });
     compare(&cases);
 }

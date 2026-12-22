@@ -35,6 +35,7 @@ pub struct SnapshotStore {
 // server.py: def read(self)
 pub(super) fn control_error(error: ProbeError) -> crate::model_control::ControlError {
     let class = match error.code {
+        "RECURSIONERROR" => "RecursionError",
         "VALUEERROR" => "ValueError",
         "TYPEERROR" => "TypeError",
         "KEYERROR" => "KeyError",
@@ -72,7 +73,7 @@ fn prepare_machines(data: &mut Value, now: &Value) -> Outcome<()> {
         }
         expire_machines(machines, now).map_err(snapshot_error)?;
     }
-    data.set("liveness", host_liveness(list(data, "machines")));
+    data.set("liveness", host_liveness(list(data, "machines"))?);
     Ok(())
 }
 
@@ -347,6 +348,12 @@ impl SnapshotStore {
         }
     }
 
+    // server.py: def _read_locked(self)
+    pub fn with_retained_snapshot(self, snapshot: Value) -> Self {
+        self.lock().snapshot = Some(snapshot);
+        self
+    }
+
     // server.py: def read(self)
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -363,7 +370,7 @@ impl SnapshotStore {
     // server.py: def publish_error(self, stage, error)
     pub fn publish_error(&self, stage: &str, code: &'static str) -> Outcome<()> {
         let mut state = self.lock();
-        let previous = state.snapshot.as_ref().unwrap_or(&Null);
+        let previous = state.snapshot.as_ref().unwrap_or(const { &Null });
         let success = previous
             .get("fullSampledAt")
             .unwrap_or_else(|| get(previous, "sampledAt"));
@@ -392,6 +399,7 @@ impl SnapshotStore {
         state.sequence += 1;
         let sequence = Value::integer(state.sequence.into());
         if let Some(snapshot) = state.snapshot.as_mut() {
+            depth::check_copy_depth(snapshot)?;
             update(
                 snapshot,
                 [
@@ -430,12 +438,16 @@ impl SnapshotStore {
                 state.history.remove(0);
             }
         }
+        let history = Array(state.history.clone());
+        depth::check_copy_depth(&history)?;
+        let events = Array(state.events.clone());
+        depth::check_copy_depth(&events)?;
         update(
             &mut data,
             [
                 ("sequence", Value::integer(state.sequence.into())),
-                ("history", Array(state.history.clone())),
-                ("events", Array(state.events.clone())),
+                ("history", history),
+                ("events", events),
                 ("intervalSeconds", num(1)),
                 ("collectorDiagnostics", diagnostics),
             ],
@@ -452,14 +464,21 @@ impl SnapshotStore {
 
     // server.py: def read(self)
     pub fn read(&self) -> Outcome<Option<Value>> {
-        self.read_locked(&self.lock())
+        self.read_with_limit(depth::SAMPLE_EDGES)
+    }
+
+    // server.py: def read(self)
+    pub(super) fn read_with_limit(&self, max_edges: usize) -> Outcome<Option<Value>> {
+        self.read_locked(&self.lock(), max_edges)
     }
 
     // server.py: def _read_locked(self)
-    fn read_locked(&self, state: &State) -> Outcome<Option<Value>> {
-        let Some(mut data) = state.snapshot.clone() else {
+    fn read_locked(&self, state: &State, max_edges: usize) -> Outcome<Option<Value>> {
+        let Some(snapshot) = state.snapshot.as_ref() else {
             return Ok(None);
         };
+        depth::check_copy_depth_with_limit(snapshot, max_edges)?;
+        let mut data = snapshot.clone();
         let now = (self.clock)();
         expire_run_evidence(&mut data, now)?;
         let fleet = build_fleet_state(&data, &Null, &Float(now)).map_err(|e| ProbeError {
@@ -492,7 +511,7 @@ impl SnapshotStore {
                     }
                 }
             }
-            let liveness = host_liveness(rows);
+            let liveness = host_liveness(rows)?;
             data.set("liveness", liveness);
         }
         if elapsed > FULL_SAMPLE_MAX_AGE {
@@ -515,6 +534,21 @@ impl SnapshotStore {
         last_sequence: u64,
         timeout: Duration,
     ) -> Outcome<(Option<Value>, u64)> {
+        self.wait_for_change_with_limit(last_sequence, timeout, depth::SAMPLE_EDGES)
+    }
+
+    // server.py: def stream(self)
+    pub fn wait_for_stream(&self, last_sequence: u64) -> Outcome<(Option<Value>, u64)> {
+        self.wait_for_change_with_limit(last_sequence, Duration::from_secs(1), depth::HTTP_EDGES)
+    }
+
+    // server.py: def wait_for_change(self, last_sequence, timeout)
+    fn wait_for_change_with_limit(
+        &self,
+        last_sequence: u64,
+        timeout: Duration,
+        max_edges: usize,
+    ) -> Outcome<(Option<Value>, u64)> {
         let (state, _) = self
             .changed
             .wait_timeout_while(self.lock(), timeout, |s| {
@@ -526,6 +560,6 @@ impl SnapshotStore {
         }) {
             return Ok((None, last_sequence));
         }
-        Ok((self.read_locked(&state)?, state.sequence))
+        Ok((self.read_locked(&state, max_edges)?, state.sequence))
     }
 }

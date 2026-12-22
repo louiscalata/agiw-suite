@@ -1,0 +1,42 @@
+import http.client
+import json
+import select
+import sys
+import threading
+from contextlib import ExitStack
+from types import SimpleNamespace
+
+sys.path.insert(0, sys.argv[1])
+import server
+
+server.time.time = lambda: 2.0
+server.mac_online_code_controls_enabled = lambda: True
+server.BundledComponents = server.JevConnection = SimpleNamespace
+control = "/api/models/control"
+repair = "/api/online-code-mode/repair"
+reviewed = {"scope": "local", "reviewed": True}
+
+def handle_error(*args):
+    exc = sys.exception()
+    tb = exc.__traceback__
+    frame = tb.tb_frame.f_back
+    frames = []
+    while frame:
+        frames.append(frame.f_code.co_name)
+        frame = frame.f_back
+    frames.reverse()
+    while tb:
+        frames.append(tb.tb_frame.f_code.co_name)
+        if frames[-1] == "deepcopy":
+            break
+        tb = tb.tb_next
+    errors.append((type(exc).__name__, frames, sys.getrecursionlimit()))
+
+
+def routes():
+    for path in ["/api/snapshot", "/api/inference", "/api/online-code-mode/readiness",
+                 "/api/online-code-mode/entry", *server.OWNER_ACTION_ROUTES]:
+        yield path, None
+    for path in server.OWNER_ACTION_ROUTES:
+        yield path, {"action": "off", "reviewed": True} if path.endswith("/headless") else reviewed
+    yield control, {"action": "observe", "modelId": "m"}

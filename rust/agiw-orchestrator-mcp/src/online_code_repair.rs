@@ -2,6 +2,8 @@ mod local;
 mod nisi;
 mod owner;
 mod route;
+#[cfg(test)]
+mod tests;
 
 pub use local::*;
 pub use nisi::*;
@@ -12,6 +14,7 @@ use crate::eci_fast_check::values::get as field;
 use crate::fleet_state::text;
 use crate::json::{self, Value};
 use crate::{mem_guard_common, python_str, telemetry_records};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -125,10 +128,13 @@ fn home() -> PathBuf {
 
 // online_code_repair.py: def _work(self, operation_id, action)
 fn wall_time() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("wall clock")
-        .as_secs_f64()
+    wall_seconds(SystemTime::now())
+}
+
+// online_code_repair.py: def _work(self, operation_id, action)
+fn wall_seconds(now: SystemTime) -> f64 {
+    now.duration_since(UNIX_EPOCH)
+        .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64())
 }
 
 // online_code_repair.py: def _preflight_identity(active)
@@ -261,8 +267,10 @@ pub fn read_only_diagnosis(action: Option<&str>, snapshot: &Value, now: f64) -> 
     ])
 }
 
-pub trait Guard {}
-impl<T> Guard for T {}
+pub trait Guard {
+    // online_code_repair.py: def hold_router(self)
+    fn release(self: Box<Self>) -> Result<()>;
+}
 
 static ROUTER_HOLDS: AtomicUsize = AtomicUsize::new(0);
 pub static WINDOWS_WORKER_IO_LOCK: Mutex<()> = Mutex::new(());
@@ -277,9 +285,9 @@ impl Drop for Hold {
 }
 
 // telemetry.py: def monitor_router_hold()
-fn monitor_router_hold() -> Box<dyn Guard> {
+fn monitor_router_hold() -> Hold {
     ROUTER_HOLDS.fetch_add(1, Ordering::SeqCst);
-    Box::new(Hold(&ROUTER_HOLDS))
+    Hold(&ROUTER_HOLDS)
 }
 
 // telemetry.py: def _monitor_holds_router_owner()
@@ -481,56 +489,87 @@ impl OnlineCodeRepair {
     }
 
     // online_code_repair.py: def read(self)
-    fn diagnosis(&self, action: Option<&str>) -> Value {
-        let snapshot = self
-            .options
+    fn snapshot(&self) -> Value {
+        self.options
             .snapshot_read
             .as_ref()
-            .map_or(Value::Null, |read| read());
-        read_only_diagnosis(action, &snapshot, (self.options.clock)())
+            .map_or(Value::Null, |read| read())
     }
 
     // online_code_repair.py: def read(self)
     pub fn read(&self) -> Value {
+        self.read_with(|| Ok::<_, std::convert::Infallible>(self.snapshot()))
+            .unwrap_or_else(|never| match never {})
+    }
+
+    // online_code_repair.py: def read(self)
+    pub(crate) fn read_with<E>(
+        &self,
+        read: impl FnOnce() -> std::result::Result<Value, E>,
+    ) -> std::result::Result<Value, E> {
         let state = self.state.lock().expect("repair state");
         if text(field(&state.payload, "reasonCode")) == Some("l2_closed") {
-            self.diagnosis(text(field(&state.payload, "action")))
+            Ok(read_only_diagnosis(
+                text(field(&state.payload, "action")),
+                &read()?,
+                (self.options.clock)(),
+            ))
         } else {
-            state.payload.clone()
+            Ok(state.payload.clone())
         }
     }
 
     // online_code_repair.py: def request(self)
     pub fn request(&self) -> Value {
-        self.request_action("check-and-repair")
+        self.request_action("check-and-repair", || Ok(self.snapshot()))
+            .unwrap_or_else(|_| self.read())
     }
 
     // online_code_repair.py: def request_entry(self)
     pub fn request_entry(&self) -> Value {
-        self.request_action("readiness")
+        self.request_action("readiness", || Ok(self.snapshot()))
+            .unwrap_or_else(|_| self.read())
     }
 
     // online_code_repair.py: def request_fix(self, scope)
     pub fn request_fix(&self, scope: &str) -> Result<Value> {
+        self.request_fix_with(scope, || Ok(self.snapshot()))
+    }
+
+    // online_code_repair.py: def request_fix(self, scope)
+    pub(crate) fn request_fix_with(
+        &self,
+        scope: &str,
+        read: impl FnOnce() -> Result<Value>,
+    ) -> Result<Value> {
         if !FIX_SCOPES.contains(&scope) {
             return Err(Error::new("VALUEERROR", "invalid inference repair scope"));
         }
-        Ok(self.request_action(&format!("fix-{scope}")))
+        self.request_action(&format!("fix-{scope}"), read)
     }
 
     // online_code_repair.py: def request_headless(self, action)
     pub fn request_headless(&self, action: &str) -> Result<Value> {
+        self.request_headless_with(action, || Ok(self.snapshot()))
+    }
+
+    // online_code_repair.py: def request_headless(self, action)
+    pub(crate) fn request_headless_with(
+        &self,
+        action: &str,
+        read: impl FnOnce() -> Result<Value>,
+    ) -> Result<Value> {
         if !matches!(action, "on" | "off") {
             return Err(Error::new("VALUEERROR", "invalid headless action"));
         }
-        Ok(self.request_action(&format!("headless-{action}")))
+        self.request_action(&format!("headless-{action}"), read)
     }
 
     // online_code_repair.py: def _request(self, action)
-    fn request_action(&self, action: &str) -> Value {
+    fn request_action(&self, action: &str, read: impl FnOnce() -> Result<Value>) -> Result<Value> {
         let mut state = self.state.lock().expect("repair state");
         if !self.options.l2_open {
-            state.payload = self.diagnosis(Some(action));
+            state.payload = read_only_diagnosis(Some(action), &read()?, (self.options.clock)());
         } else if matches!(
             state.worker_state(&self.owner_children),
             WorkerState::Idle | WorkerState::Finished
@@ -553,11 +592,11 @@ impl OnlineCodeRepair {
                         "error",
                         "Repair worker could not start; no maintenance action was run.",
                     );
-                    panic!("repair worker: {error}")
+                    return Err(Error::new("RUNTIMEERROR", error.to_string()));
                 }
             }
         }
-        state.payload.clone()
+        Ok(state.payload.clone())
     }
 
     // online_code_repair.py: def _transition_cancel_requested(self, groups_stopped)
@@ -667,13 +706,14 @@ impl OnlineCodeRepair {
     }
 
     // telemetry.py: def hold_windows_worker_probe(timeout)
-    fn hold_windows_worker_probe(&self, force: bool) -> Option<Box<dyn Guard>> {
+    fn hold_windows_worker_probe(
+        &self,
+        force: bool,
+    ) -> Option<crate::telemetry_windows_worker_live::WindowsWorkerHold> {
         if !self.options.guard_windows_reader && !force {
             return None;
         }
-        Some(Box::new(
-            crate::telemetry_windows_worker_live::hold_windows_worker_probe(),
-        ))
+        Some(crate::telemetry_windows_worker_live::hold_windows_worker_probe())
     }
 
     // telemetry.py: def _windows_worker_reader_blocked()
