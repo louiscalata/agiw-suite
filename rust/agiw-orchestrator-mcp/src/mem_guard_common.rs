@@ -454,13 +454,21 @@ pub fn write_file(
     use std::io::{Read, Seek};
     use std::os::unix::fs::OpenOptionsExt;
     let data = dumps(obj).map_err(Error::ValueError)?;
+    let bare = |error: std::io::Error| match error.raw_os_error() {
+        Some(_) => os_error(&error, None, None),
+        None => Error::OSError {
+            errno: 5,
+            strerror: error.to_string(),
+            filename: None,
+            filename2: None,
+        },
+    };
     let tmp = directory.join(format!(
         ".{name}.{}.{}.tmp",
         std::process::id(),
-        crate::urandom::token_hex(4)
+        crate::urandom::token_hex(4).map_err(bare)?
     ));
     let target = directory.join(name);
-    let bare = |error: std::io::Error| os_error(&error, None, None);
     let mut file = std::fs::File::options()
         .read(true)
         .write(true)

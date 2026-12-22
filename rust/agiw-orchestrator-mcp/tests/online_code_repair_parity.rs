@@ -25,7 +25,7 @@ struct Temp(PathBuf);
 impl Temp {
     // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("online-repair-{}", token_hex(12)));
+        let root = std::env::temp_dir().join(format!("online-repair-{}", token_hex(12).unwrap()));
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&root)

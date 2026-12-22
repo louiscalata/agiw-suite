@@ -105,7 +105,10 @@ fn lane_defaults_empty_path_uses_router_config() {
 #[test]
 // agiw/fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
 fn fleet_defaults_follow_checkout_edits() -> std::io::Result<()> {
-    let root = l18::Temp(urandom::mkdtemp("fleet-defaults-")?);
+    let root = l18::Temp(
+        urandom::mkdtemp("fleet-defaults-")
+            .map_err(|(_, message)| std::io::Error::other(message))?,
+    );
     let path = root.0.join("preview-pilot/fleet-workers.json");
     fs::create_dir(root.0.join("preview-pilot"))?;
     let cases = [V::Array(vec![

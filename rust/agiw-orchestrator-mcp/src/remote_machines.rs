@@ -395,9 +395,7 @@ fn disabled(selected: &Path, reason: &str) -> (Value, Option<String>) {
 
 // CPython 3.13, Lib/pathlib/_local.py: def home(cls)
 pub(crate) fn home_dir(home: Option<OsString>) -> PathBuf {
-    let path = home
-        .or_else(|| agiw_posix_sys::passwd_home(None))
-        .expect("RUNTIMEERROR: Could not determine home directory.");
+    let path = home.unwrap_or_default();
     if path.is_empty() {
         PathBuf::from("/")
     } else {
@@ -406,30 +404,38 @@ pub(crate) fn home_dir(home: Option<OsString>) -> PathBuf {
 }
 
 // remote_machines.py: def load_config(path=None, environ=None)
-pub fn load_config(path: Option<&Path>, environ: Option<&HashMap<String, String>>) -> Value {
-    load_config_observed(path, environ).0
+pub fn load_config(
+    path: Option<&Path>,
+    environ: Option<&HashMap<String, String>>,
+) -> Outcome<Value> {
+    Ok(load_config_observed(path, environ)?.0)
 }
 
 // remote_machines.py: def load_config(path=None, environ=None)
 pub fn load_config_observed(
     path: Option<&Path>,
     environ: Option<&HashMap<String, String>>,
-) -> (Value, Option<String>) {
-    load_config_with(path, environ, std::env::var_os("HOME"), |selected| {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
-            .open(selected)
-    })
+) -> Outcome<(Value, Option<String>)> {
+    load_config_with(
+        path,
+        environ,
+        || std::env::var_os("HOME").or_else(|| agiw_posix_sys::passwd_home(None)),
+        |selected| {
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
+                .open(selected)
+        },
+    )
 }
 
 // remote_machines.py: def load_config(path=None, environ=None)
 pub fn load_config_with(
     path: Option<&Path>,
     environ: Option<&HashMap<String, String>>,
-    home: Option<OsString>,
+    home: impl FnOnce() -> Option<OsString>,
     open: impl FnOnce(&Path) -> std::io::Result<File>,
-) -> (Value, Option<String>) {
+) -> Outcome<(Value, Option<String>)> {
     let configured = match environ {
         Some(env) => env.get("AGIW_REMOTE_MACHINES_CONFIG").map(PathBuf::from),
         None => std::env::var_os("AGIW_REMOTE_MACHINES_CONFIG").map(PathBuf::from),
@@ -438,15 +444,29 @@ pub fn load_config_with(
         || configured
             .as_ref()
             .is_some_and(|p| !p.as_os_str().is_empty());
-    let selected = path
-        .map(PathBuf::from)
-        .or(configured)
-        .unwrap_or_else(|| home_dir(home).join(".config/agiw/remote-machines.json"));
-    let selected = if selected.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        selected.as_path()
+    let selected = match path.map(PathBuf::from).or(configured) {
+        Some(path) => path,
+        None => {
+            let home = home().ok_or_else(|| ProbeError {
+                code: "RUNTIMEERROR",
+                message: "Could not determine home directory.".into(),
+            })?;
+            home_dir(Some(home)).join(".config/agiw/remote-machines.json")
+        }
     };
+    Ok(read_config(
+        &crate::bundle_nisi::pure_path(&selected),
+        explicit,
+        open,
+    ))
+}
+
+// remote_machines.py: def load_config(path=None, environ=None)
+fn read_config(
+    selected: &Path,
+    explicit: bool,
+    open: impl FnOnce(&Path) -> std::io::Result<File>,
+) -> (Value, Option<String>) {
     let fail = |reason: &str| disabled(selected, reason);
     let file = match open(selected) {
         Ok(f) => f,

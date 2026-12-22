@@ -82,7 +82,7 @@ impl Readers {
                 let (reading, source) = gpu_probe::mac_gpu();
                 Ok((reading.unwrap_or(Value::Null), source))
             }),
-            config: Box::new(|| Ok(remote_machines::load_config(None, None))),
+            config: Box::new(|| remote_machines::load_config(None, None)),
             tunnels: Box::new(|| {
                 Ok(pc_tunnel::targets(
                     &pc_tunnel::load_config(None, None),

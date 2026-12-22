@@ -646,7 +646,8 @@ impl Orchestrator {
         let Some(mut command) = self.pool.command(self.config.free_pool_call.as_ref())? else {
             return error("FREE_POOL_UNAVAILABLE");
         };
-        let workdir = urandom::mkdtemp("agiw-orchestrator-").map_err(io_refused)?;
+        let workdir =
+            urandom::mkdtemp("agiw-orchestrator-").map_err(|(code, _)| PoolRefused(code))?;
         let Ok(prompt_path) = lane::write_prompt(&workdir, "status") else {
             lane::cleanup(&workdir)?;
             return error("BUDGET_UNAVAILABLE");
@@ -916,7 +917,8 @@ acceptance (at most 5), risks (at most 3), lane_hint \
 Do not execute anything. Request:\n"
                 .to_string()
                 + &request;
-        let workdir = urandom::mkdtemp("agiw-orchestrator-").map_err(io_refused)?;
+        let workdir =
+            urandom::mkdtemp("agiw-orchestrator-").map_err(|(code, _)| PoolRefused(code))?;
         let prompt_path = lane::write_prompt(&workdir, &prompt).map_err(io_refused)?;
         command.push(prompt_path.into_os_string());
         command.extend(
@@ -1042,7 +1044,7 @@ Do not execute anything. Request:\n"
             "{}-{}-{}",
             civil_time::now().stamp(),
             slug(&title),
-            urandom::token_hex(3)
+            urandom::token_hex(3).map_err(io_refused)?
         );
         let record = Value::object(vec![
             ("id", Value::string(identifier.clone())),

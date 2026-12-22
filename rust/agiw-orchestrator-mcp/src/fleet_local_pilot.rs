@@ -1073,7 +1073,7 @@ pub struct Pilot<'a> {
     pub run: &'a mut dyn FnMut(Command<'_>) -> Result<Output>,
     pub getter: &'a mut dyn FnMut(&str) -> Result<Value>,
     pub clock: &'a dyn Fn() -> f64,
-    pub time_ns: &'a dyn Fn() -> u128,
+    pub time_ns: &'a dyn Fn() -> i128,
     pub node_versions: HashMap<PyStr, u64>,
 }
 

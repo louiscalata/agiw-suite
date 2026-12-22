@@ -91,6 +91,12 @@ impl Error {
         self.class.to_ascii_uppercase()
     }
 
+    // CPython 3.13, Lib/tempfile.py: def _mkstemp_inner(dir, pre, suf, flags, output_type)
+    pub(crate) fn entropy(error: std::io::Error) -> Self {
+        let (_, message) = mem_guard_common::io_error_parts(&error, None);
+        Self::new(crate::http::socket_class(&error), message)
+    }
+
     // eci_tuning.py: def load(path)
     pub(crate) fn io(error: std::io::Error, path: &Path) -> Self {
         if error.raw_os_error().is_none() && path.as_os_str().as_encoded_bytes().contains(&0) {

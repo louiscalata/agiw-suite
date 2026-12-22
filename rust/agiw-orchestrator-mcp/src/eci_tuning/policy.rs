@@ -129,7 +129,10 @@ fn write_policy(path: &Path, new: &str) -> Result<()> {
     let parent = path.parent().unwrap();
     fs::create_dir_all(parent).map_err(|err| Error::io(err, parent))?;
     let (temp, mut file) = loop {
-        let temp = parent.join(format!(".eci-policy-{}", crate::urandom::token_hex(8)));
+        let temp = parent.join(format!(
+            ".eci-policy-{}",
+            crate::urandom::token_hex(8).map_err(Error::entropy)?
+        ));
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)

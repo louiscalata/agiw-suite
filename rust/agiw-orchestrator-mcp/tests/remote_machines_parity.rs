@@ -227,13 +227,18 @@ fn default_config_path() {
     ] {
         let input = home.as_ref().map_or(Null, |h| s(h.to_str().unwrap()));
         let mut selected = Null;
-        let (config, warning) =
-            remote::load_config_with(None, Some(&HashMap::new()), home, |path| {
+        let (config, warning) = remote::load_config_with(
+            None,
+            Some(&HashMap::new()),
+            || home.or_else(|| agiw_posix_sys::passwd_home(None)),
+            |path| {
                 selected = Value::string(agiw_orchestrator_mcp::sha256::hexdigest(
                     path.as_os_str().as_encoded_bytes(),
                 ));
                 Err(std::io::ErrorKind::NotFound.into())
-            });
+            },
+        )
+        .unwrap();
         assert_eq!(warning, None);
         compare(
             &mut oracle,
@@ -277,8 +282,8 @@ fn files() {
                 path.clone()
             }
         };
-        let (config, reason) = remote::load_config_observed(Some(&item), None);
-        let again = remote::load_config(Some(&item), None);
+        let (config, reason) = remote::load_config_observed(Some(&item), None).unwrap();
+        let again = remote::load_config(Some(&item), None).unwrap();
         compare(
             &mut oracle,
             vec![s("load"), s(item.to_str().unwrap())],
@@ -480,6 +485,52 @@ fn surrogate_identity_fields() {
             &mut oracle,
             vec![s("observe"), config.clone(), reply.clone()],
             observe(&config, &reply),
+        );
+    }
+}
+
+#[test]
+// remote_machines.py: def load_config(path=None, environ=None)
+fn missing_home() {
+    let mut oracle = Oracle::new(ORACLE);
+    for home in [Some(oracle.home.clone()), None] {
+        let input = home.as_ref().map_or(Null, |p| s(p.to_str().unwrap()));
+        let mut opened = false;
+        let result = remote::load_config_with(
+            None,
+            Some(&HashMap::new()),
+            || home.clone().map(Into::into),
+            |_| {
+                opened = true;
+                Err(std::io::ErrorKind::NotFound.into())
+            },
+        );
+        assert_eq!(opened, home.is_some());
+        compare(
+            &mut oracle,
+            vec![s("missing_home"), input],
+            result.map(|r| r.0),
+        );
+    }
+}
+
+#[test]
+// remote_machines.py: def load_config(path=None, environ=None)
+fn config_path_suffixes() {
+    let mut oracle = Oracle::new(ORACLE);
+    let file = oracle.home.join("config.json");
+    let config = registry(vec![machine(vec![lane(0), lane(1)])]);
+    fs::write(&file, json::dumps(&config, json::DUMPS_COMPACT)).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    for suffix in ["", "/", "/."] {
+        let path = format!("{}{suffix}", file.display());
+        let direct = remote::load_config(Some(path.as_ref()), None).unwrap();
+        let env = HashMap::from([("AGIW_REMOTE_MACHINES_CONFIG".to_owned(), path.clone())]);
+        let from_env = remote::load_config(None, Some(&env)).unwrap();
+        compare(
+            &mut oracle,
+            vec![s("load"), s(path)],
+            Ok(Array(vec![direct, from_env, Array(vec![])])),
         );
     }
 }

@@ -13,7 +13,7 @@ from agiw import windows_worker as w
 
 os.environ["COLUMNS"] = "80"
 sys.argv[0] = "worker"
-w.time = SimpleNamespace(time=lambda: 1000.0, time_ns=lambda: 1000000000000)
+w.time = SimpleNamespace(time=lambda: float(seconds), time_ns=lambda: seconds * 10**9)
 w.fleet_jev_task.make_analyzers = lambda *a, **k: (None, lambda text: {"status": "ok", "verdict": "OK"})
 
 def raised(f):
@@ -134,9 +134,12 @@ def job(c):
 def cli(c):
     out, err = io.StringIO(), io.StringIO()
     fixture = SimpleNamespace(server_address=("", 0), serve_forever=lambda: None, server_close=lambda: None)
+    family = w.ThreadingHTTPServer.address_family
     def listen(address, handler):
         if address == ("127.x", 0):
             socket.getaddrinfo(*address, socket.AF_INET, socket.SOCK_STREAM, 0, socket.AI_NUMERICHOST)
+        elif c.get("resolve"):
+            socket.getaddrinfo(*address, family, socket.SOCK_STREAM)
         return fixture
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
          patch.object(w, "_git_commit", return_value=None), patch.object(w, "load_token", return_value=b"z"), \
@@ -162,4 +165,5 @@ def receipt_default(c):
 for line in sys.stdin:
     case = json.loads(line)
     fn = {"basic": basic, "job": job, "http": job, "cli": cli, "receipt_default": receipt_default}[case["op"]]
+    seconds = -86400 if case.get("before_epoch") else 1000
     print(json.dumps(raised(lambda: fn(case))))

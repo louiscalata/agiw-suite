@@ -1,3 +1,5 @@
+use crate::mem_guard_common::io_error_parts;
+use crate::posix_path::PathResult;
 use crate::python_str::{fsdecode, repr};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, ErrorKind, Write};
@@ -6,22 +8,31 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 // CPython 3.13, Modules/posixmodule.c: os_urandom_impl
-pub fn bytes(count: usize) -> Vec<u8> {
+pub fn bytes(count: usize) -> io::Result<Vec<u8>> {
+    bytes_with(count, agiw_posix_sys::entropy::fill)
+}
+
+// CPython 3.13, Modules/posixmodule.c: os_urandom_impl
+fn bytes_with(count: usize, fill: impl FnOnce(&mut [u8]) -> io::Result<()>) -> io::Result<Vec<u8>> {
     let mut buffer = vec![0u8; count];
-    agiw_posix_sys::entropy::fill(&mut buffer).expect("os.urandom");
-    buffer
+    fill(&mut buffer)?;
+    Ok(buffer)
 }
 
 // CPython 3.13, Lib/secrets.py: def token_hex(nbytes=None)
-pub fn token_hex(count: usize) -> String {
-    try_token_hex(count).expect("os.urandom")
+pub fn token_hex(count: usize) -> io::Result<String> {
+    token_hex_with(count, agiw_posix_sys::entropy::fill)
 }
 
 // CPython 3.13, Lib/secrets.py: def token_hex(nbytes=None)
-pub(crate) fn try_token_hex(count: usize) -> io::Result<String> {
-    let mut buffer = vec![0; count];
-    agiw_posix_sys::entropy::fill(&mut buffer)?;
-    Ok(buffer.iter().map(|b| format!("{b:02x}")).collect())
+pub fn token_hex_with(
+    count: usize,
+    fill: impl FnOnce(&mut [u8]) -> io::Result<()>,
+) -> io::Result<String> {
+    Ok(bytes_with(count, fill)?
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 const NAME_CHARACTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
@@ -137,14 +148,30 @@ pub fn gettempdir() -> io::Result<PathBuf> {
 pub(crate) fn mkdtemp_with(
     prefix: &str,
     environment: impl Fn(&str) -> Option<std::ffi::OsString>,
-) -> io::Result<PathBuf> {
-    let dir = default_tempdir(&candidate_tempdir_list(environment))?;
-    mkdtemp_in(prefix, &dir).map_err(|(error, _)| error)
+) -> PathResult<PathBuf> {
+    let dir = default_tempdir(&candidate_tempdir_list(environment))
+        .map_err(|e| io_error_parts(&e, None))?;
+    mkdtemp_in(prefix, &dir).map_err(mkdir_error)
 }
 
 // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
-pub fn mkdtemp(prefix: &str) -> io::Result<PathBuf> {
-    mkdtemp_in(prefix, &gettempdir()?).map_err(|(error, _)| error)
+pub fn mkdtemp(prefix: &str) -> PathResult<PathBuf> {
+    let dir = gettempdir().map_err(|e| io_error_parts(&e, None))?;
+    mkdtemp_in(prefix, &dir).map_err(mkdir_error)
+}
+
+// CPython 3.13, Modules/posixmodule.c: os_mkdir_impl
+fn mkdir_error((error, path): (io::Error, Option<PathBuf>)) -> (&'static str, String) {
+    if path
+        .as_ref()
+        .is_some_and(|p| p.as_os_str().as_encoded_bytes().contains(&0))
+    {
+        return (
+            "VALUEERROR",
+            "mkdir: embedded null character in path".into(),
+        );
+    }
+    io_error_parts(&error, path.as_deref())
 }
 
 // CPython 3.13, Lib/tempfile.py: def mkdtemp(suffix=None, prefix=None, dir=None)
@@ -200,7 +227,7 @@ mod tests {
     #[test]
     // CPython 3.13, Lib/secrets.py: def token_hex(nbytes=None)
     fn token_hex_shape() {
-        let token = token_hex(3);
+        let token = token_hex(3).unwrap();
         assert_eq!(token.len(), 6);
         assert!(token
             .chars()

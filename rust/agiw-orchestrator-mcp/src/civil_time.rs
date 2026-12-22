@@ -48,11 +48,22 @@ pub fn from_unix_seconds(seconds: i64) -> Civil {
 
 // CPython 3.13, Lib/datetime.py: def now(cls, tz=None)
 pub fn now() -> Civil {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock is after 1970")
-        .as_secs();
-    from_unix_seconds(i64::try_from(seconds).expect("seconds fit in i64"))
+    at(SystemTime::now())
+}
+
+// CPython 3.13, Lib/datetime.py: def _fromtimestamp(cls, t, utc, tz)
+pub fn at(time: SystemTime) -> Civil {
+    let seconds = unix_nanos(time) as f64 / 1_000_000_000.0;
+    let micros = (seconds.fract() * 1_000_000.0).round_ties_even() as i64;
+    from_unix_seconds((seconds as i64).saturating_add(micros.div_euclid(1_000_000)))
+}
+
+// CPython 3.13, Modules/timemodule.c: time_time_ns
+pub fn unix_nanos(time: SystemTime) -> i128 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(delta) => delta.as_nanos() as i128,
+        Err(before) => -(before.duration().as_nanos() as i128),
+    }
 }
 
 impl Civil {

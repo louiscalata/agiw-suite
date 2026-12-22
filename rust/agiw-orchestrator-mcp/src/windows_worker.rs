@@ -15,7 +15,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 pub use crate::fleet::load_token;
 
@@ -132,7 +132,7 @@ pub fn validated_route(
 }
 
 // windows_worker.py: def write_receipt(directory, receipt)
-pub fn write_receipt(directory: &Path, receipt: &mut Value, now_ns: u128) -> Result<PathBuf> {
+pub fn write_receipt(directory: &Path, receipt: &mut Value, now_ns: i128) -> Result<PathBuf> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -227,15 +227,16 @@ pub trait Services: Send + Sync {
     // windows_worker.py: def run_job(self, job)
     fn jev(&self, request: fleet_jev_task::Invocation<'_>) -> crate::process::SurrogateOutcome;
     // windows_worker.py: def write_receipt(directory, receipt)
-    fn time_ns(&self) -> u128 {
+    fn system_time(&self) -> SystemTime {
         SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
+    }
+    // windows_worker.py: def write_receipt(directory, receipt)
+    fn time_ns(&self) -> i128 {
+        civil_time::unix_nanos(self.system_time())
     }
     // windows_worker.py: def run_job(self, job)
     fn time(&self) -> f64 {
-        self.time_ns() as f64 * 1e-9
+        self.time_ns() as f64 / 1_000_000_000.0
     }
 }
 
@@ -656,11 +657,7 @@ fn reject(
 
 // CPython 3.13, Lib/http/server.py: def send_response(self, code, message=None)
 fn response_head(output: &mut impl Write, code: u16, reason: &str) -> io::Result<()> {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(io::Error::other)?
-        .as_secs();
-    let date = civil_time::from_unix_seconds(seconds as i64).imf_fixdate();
+    let date = civil_time::now().imf_fixdate();
     let head = format!(
         "HTTP/1.1 {code} {reason}\r\nServer: BaseHTTP/0.6 Python/3.13.18\r\nDate: {date}\r\n"
     );

@@ -58,8 +58,10 @@ fn publish(
     before: Option<&fs::Metadata>,
 ) -> Result<(), JobError> {
     let (temporary, mut stream) = loop {
-        let temporary =
-            path.with_file_name(format!(".dataset-{}.json", crate::urandom::token_hex(4)));
+        let temporary = path.with_file_name(format!(
+            ".dataset-{}.json",
+            crate::urandom::token_hex(4).map_err(JobError::entropy)?
+        ));
         match OpenOptions::new()
             .create_new(true)
             .mode(0o600)

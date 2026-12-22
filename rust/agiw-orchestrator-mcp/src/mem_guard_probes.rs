@@ -517,10 +517,10 @@ impl LevelFile {
             .file_name()
             .expect("level file name")
             .to_string_lossy();
-        let tmp = directory.join(format!(
-            ".{name}.{pid}.{}.tmp",
-            crate::urandom::token_hex(4)
-        ));
+        let Ok(suffix) = crate::urandom::token_hex(4) else {
+            return Ok(false);
+        };
+        let tmp = directory.join(format!(".{name}.{pid}.{suffix}.tmp"));
         let Ok(mut file) = std::fs::File::options()
             .write(true)
             .create_new(true)

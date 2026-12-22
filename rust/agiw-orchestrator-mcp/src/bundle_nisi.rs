@@ -219,7 +219,11 @@ impl Drop for Stage {
 // bundle_nisi.py: def copy_bundle(destination, source=SOURCE)
 fn stage(parent: &Path) -> Result<Stage, Error> {
     loop {
-        let path = parent.join(format!(".nisi-stage-{}", urandom::token_hex(8)));
+        let suffix = urandom::token_hex(8).map_err(|error| {
+            let (code, message) = crate::mem_guard_common::io_error_parts(&error, None);
+            Error { code, message }
+        })?;
+        let path = parent.join(format!(".nisi-stage-{suffix}"));
         match fs::DirBuilder::new().mode(0o700).create(&path) {
             Ok(()) => return Ok(Stage(path)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,

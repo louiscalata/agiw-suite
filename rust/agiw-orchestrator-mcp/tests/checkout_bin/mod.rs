@@ -36,7 +36,7 @@ fn private_directory() -> PathBuf {
             );
         }
     }
-    dir.push(format!("{}-{}", std::process::id(), token_hex(8)));
+    dir.push(format!("{}-{}", std::process::id(), token_hex(8).unwrap()));
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&dir)

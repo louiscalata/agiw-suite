@@ -222,7 +222,7 @@ fn oracle(home: &Path, case: &str, cfg: &Value, states: &[Value], args: &[String
 
 // mem_guard.py: def main(argv=None, ctx=None)
 fn check(case: &str, args: &[&str], percentages: &[i128]) -> String {
-    let path = std::env::temp_dir().join(format!("mem-guard-watch-{}", token_hex(12)));
+    let path = std::env::temp_dir().join(format!("mem-guard-watch-{}", token_hex(12).unwrap()));
     fs::create_dir(&path).expect("private home");
     let home = Home(path);
     let python = home.0.join("python");

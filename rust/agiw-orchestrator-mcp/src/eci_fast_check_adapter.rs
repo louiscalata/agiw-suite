@@ -605,7 +605,10 @@ fn memory_object(bytes: &Value) -> Value {
 pub fn atomic_json(path: &Path, value: &Value) -> AdapterResult<()> {
     let name = path.file_name().unwrap().to_string_lossy();
     let (temporary, mut file) = loop {
-        let temporary = path.with_file_name(format!(".{name}-{}", urandom::token_hex(4)));
+        let temporary = path.with_file_name(format!(
+            ".{name}-{}",
+            urandom::token_hex(4).map_err(eci_tuning::Error::entropy)?
+        ));
         match OpenOptions::new()
             .write(true)
             .create_new(true)

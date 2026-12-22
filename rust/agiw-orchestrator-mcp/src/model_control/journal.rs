@@ -267,7 +267,7 @@ impl DurableModelJournal {
             return Err(JournalError("Journal record exceeds the safety limit."));
         }
         let mut temp = self.path.as_os_str().to_owned();
-        temp.push(format!(".{}.tmp", token_hex(16)));
+        temp.push(format!(".{}.tmp", token_hex(16).map_err(|_| WRITE_ERROR)?));
         let mut file = File::options()
             .write(true)
             .create_new(true)

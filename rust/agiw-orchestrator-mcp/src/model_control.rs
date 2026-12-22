@@ -305,11 +305,14 @@ fn generation(record: &Value) -> u64 {
 }
 
 // model_control.py: def request(self, action, model_id, *, action_guard=None, speculative=None)
-fn operation_id() -> String {
-    let mut bytes = crate::urandom::bytes(16);
+fn operation_id() -> Outcome<String> {
+    let mut bytes = crate::urandom::bytes(16).map_err(|error| {
+        let (_, message) = crate::mem_guard_common::io_error_parts(&error, None);
+        ControlError::exception(crate::http::socket_class(&error), message)
+    })?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[derive(Clone)]
@@ -574,7 +577,7 @@ impl ModelControl {
         state.check_available()?;
         let started = (self.options.now)();
         let op = Arc::new(Operation::new(Identity {
-            operation_id: &operation_id(),
+            operation_id: &operation_id()?,
             action,
             model_id,
             model_key: key,

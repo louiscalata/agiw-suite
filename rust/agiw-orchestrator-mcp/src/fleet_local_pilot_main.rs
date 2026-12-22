@@ -1,6 +1,6 @@
 use agiw_orchestrator_mcp::{fleet_local_pilot, tool_programs};
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 // fleet_local_pilot.py: def main()
 fn main() -> ExitCode {
@@ -14,11 +14,7 @@ fn main() -> ExitCode {
     };
     let root = checkout.join("preview-pilot");
     let env = tool_programs::pilot_env();
-    let now = || {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-    };
+    let now = || agiw_orchestrator_mcp::civil_time::unix_nanos(SystemTime::now());
     let mut pilot = fleet_local_pilot::Pilot {
         checkout: &checkout,
         root: &root,
@@ -26,8 +22,8 @@ fn main() -> ExitCode {
         windows: false,
         run: &mut tool_programs::run_pilot,
         getter: &mut tool_programs::metadata,
-        clock: &|| now().as_secs_f64(),
-        time_ns: &|| now().as_nanos(),
+        clock: &|| now() as f64 / 1_000_000_000.0,
+        time_ns: &now,
         node_versions: Default::default(),
     };
     tool_programs::finish_pilot(fleet_local_pilot::main(

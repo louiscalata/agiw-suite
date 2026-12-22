@@ -16,7 +16,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SCRIPT: &str = include_str!("windows_worker.pyfragment");
 const ENDPOINT: &str = "http://127.0.0.1:9/v1/chat/completions";
@@ -150,12 +150,12 @@ impl Services for Fake {
         }
     }
     // windows_worker.py: def write_receipt(directory, receipt)
-    fn time_ns(&self) -> u128 {
-        1_000_000_000_000
-    }
-    // windows_worker.py: def run_job(self, job)
-    fn time(&self) -> f64 {
-        1000.0
+    fn system_time(&self) -> SystemTime {
+        if flag(&self.case, "before_epoch") {
+            UNIX_EPOCH - Duration::from_secs(86_400)
+        } else {
+            UNIX_EPOCH + Duration::from_secs(1000)
+        }
     }
 }
 
@@ -446,7 +446,7 @@ fn cli(case: &J) -> J {
         },
         |_| Ok(vec![b'z']),
         |host, port, handler| {
-            if host == "127.x" {
+            if host == "127.x" || (flag(case, "resolve") && host == "::1") {
                 worker::Server::listen(host, port, handler)?;
             }
             Ok(FakeServer)
@@ -1095,5 +1095,42 @@ fn command() {
             ("args", J::Array(args.into_iter().map(J::string).collect())),
         ]));
     }
+    compare(&cases);
+}
+
+#[test]
+// windows_worker.py: def ready(self)
+fn ready_before_epoch() {
+    let temp = l18::Temp(urandom::mkdtemp("worker-clock-").unwrap());
+    let mut cases = vec![];
+    for before in [true, false] {
+        let mut case = fixture(&temp.0);
+        case.set("before_epoch", J::Bool(before));
+        case.set("commit", J::Null);
+        case.set("models", J::Array(vec![]));
+        let mut ready = case.clone();
+        ready.set("op", J::string("http"));
+        ready.set(
+            "requests",
+            J::Array(vec![J::string(
+                "GET /v1/ready HTTP/1.1\r\nAuthorization: Bearer z\r\n\r\n",
+            )]),
+        );
+        cases.extend([ready, case]);
+    }
+    compare(&cases);
+}
+
+#[test]
+// windows_worker.py: def create_server(worker, token, bind="127.0.0.1", port=0, allow_lan=False)
+fn ipv4_listener_address_family() {
+    let cases = ["127.0.0.1", "::1"].map(|bind| {
+        let args = [REQUIRED.as_slice(), &["--bind", bind]].concat();
+        J::object(vec![
+            ("op", J::string("cli")),
+            ("args", J::Array(args.into_iter().map(J::string).collect())),
+            ("resolve", J::Bool(true)),
+        ])
+    });
     compare(&cases);
 }
