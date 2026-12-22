@@ -111,6 +111,12 @@ def trial():
         parsed = cli.build_parser().parse_args(args)
         return [cli.serve_args(parsed), cli.serve_options(parsed), cli.needs_status_file(parsed)]
     with contextlib.ExitStack() as stack:
+        if scenario in ('doctor_denied', 'doctor_vanished'):
+            def check_acl(path, directory):
+                if path.name == 'identity.json':
+                    (state / 'trusted/dummy.json').unlink()
+            stack.enter_context(patch.object(cli.pl, '_only_me', check_acl))
+            stack.enter_context(patch.object(cli.doctor_mod, 'sys', type('Mac', (), {'platform':'darwin'})))
         if scenario == 'busy':
             stack.enter_context(StateLock(state))
         if scenario == 'verify_denied':

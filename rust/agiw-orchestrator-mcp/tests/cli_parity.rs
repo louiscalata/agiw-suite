@@ -36,6 +36,23 @@ fn setup(home: &Path, scenario: &str) {
         fs::remove_dir_all(&state).unwrap();
     }
     match scenario {
+        "doctor_denied" | "doctor_vanished" => {
+            use std::os::unix::fs::PermissionsExt;
+            fs::create_dir(&state).unwrap();
+            if scenario == "doctor_denied" {
+                fs::set_permissions(&state, fs::Permissions::from_mode(0o600)).unwrap();
+            } else {
+                fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+                fs::create_dir(state.join("trusted")).unwrap();
+                fs::write(state.join("identity.json"), []).unwrap();
+                fs::set_permissions(
+                    state.join("identity.json"),
+                    fs::Permissions::from_mode(0o600),
+                )
+                .unwrap();
+                fs::write(state.join("trusted/dummy.json"), []).unwrap();
+            }
+        }
         "symlink" => symlink(home.join("unused"), state).unwrap(),
         "file" => fs::File::create(state).map(drop).unwrap(),
         "folder" => fs::create_dir(state).unwrap(),

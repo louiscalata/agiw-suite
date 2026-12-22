@@ -194,7 +194,7 @@ impl Inputs for Fixture<'_> {
         }
     }
     // agiw/cli.py: def cmd_accept(args, out, read_pin)
-    fn read_pin(&mut self, prompt: &str) -> Result<String> {
+    fn read_pin(&mut self, prompt: &str) -> Result<PyStr> {
         self.call(vec![Value::string("prompt"), Value::string(prompt)]);
         Ok("\t  000001\u{2002}".into())
     }
@@ -228,7 +228,10 @@ impl Inputs for Fixture<'_> {
         }
     }
     // agiw/cli.py: def cmd_doctor(args, out, manager)
-    fn acl(&self, _: &Path, _: bool) -> std::result::Result<(), &'static str> {
+    fn acl(&self, path: &Path, _: bool) -> std::result::Result<(), &'static str> {
+        if self.scenario == "doctor_vanished" && path.ends_with("identity.json") {
+            std::fs::remove_file(self.home.join("state/trusted/dummy.json")).unwrap();
+        }
         Ok(())
     }
     // agiw/cli.py: def _link_or_reparse(path, info)

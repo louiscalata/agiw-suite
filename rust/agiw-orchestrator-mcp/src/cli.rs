@@ -11,7 +11,7 @@ use crate::json::{self, PyStr, Value};
 use crate::mem_guard_common::{number, py_str, py_unicode};
 use crate::posix_path::pure_text;
 use crate::py_int::PyInt;
-use crate::python_str::{fs_text, fsdecode, fsencode_with_message, isspace, strip};
+use crate::python_str::{fs_text, fsdecode, fsencode_with_message, isspace};
 use crate::redact::{redact_text, show_path, show_path_in};
 use crate::service::{os_error_class, ServiceError, ServiceIo, ServiceManager};
 use crate::state_lock::{self, StateLock};
@@ -185,7 +185,7 @@ pub trait Inputs: ServiceIo {
         body: Option<Value>,
     ) -> Result<(i32, Value)>;
     // agiw/cli.py: def cmd_accept(args, out, read_pin)
-    fn read_pin(&mut self, prompt: &str) -> Result<String>;
+    fn read_pin(&mut self, prompt: &str) -> Result<PyStr>;
     // agiw/cli.py: def cmd_serve(args, out)
     fn serve(&mut self, argv: &[PyStr]) -> Result<i32>;
     // agiw/cli.py: def cmd_restore_identity(args, out)
@@ -569,7 +569,7 @@ pub fn cmd_accept(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> 
         "/control/accept",
         Some(Value::object(vec![
             ("peer", Value::string(args.text("name"))),
-            ("pin", Value::string(strip(&pin))),
+            ("pin", Value::string(pin.strip())),
         ])),
     )?;
     out.unicode_line(&(PyStr::from("paired with ") + &py_unicode(Some(field(&doc, "peer")?))))?;

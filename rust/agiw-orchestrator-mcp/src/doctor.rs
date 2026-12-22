@@ -78,7 +78,7 @@ fn trusted_entries(state_dir: &Path) -> Vec<fs::DirEntry> {
 }
 
 // agiw/doctor.py: def _secret_files(state_dir)
-pub fn secret_files(state_dir: &Path) -> Vec<PathBuf> {
+pub fn secret_files(state_dir: &Path) -> PathResult<Vec<PathBuf>> {
     let mut names = vec![
         state_dir.join("control-token"),
         state_dir.join("identity.json"),
@@ -89,8 +89,32 @@ pub fn secret_files(state_dir: &Path) -> Vec<PathBuf> {
             .filter(|e| casefold(&e.file_name().to_string_lossy()).ends_with(".json"))
             .map(|e| e.path()),
     );
-    names.retain(|path| path.symlink_metadata().is_ok_and(|info| info.is_file()));
-    names
+    let mut files = Vec::new();
+    for path in names {
+        let check = |result: std::io::Result<bool>| {
+            const EBADF: i32 = 9;
+            const ELOOP: i32 = if cfg!(target_os = "linux") { 40 } else { 62 };
+            match result {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) || matches!(e.raw_os_error(), Some(ELOOP | EBADF)) =>
+                {
+                    Ok(false)
+                }
+                other => {
+                    other.map_err(|e| crate::mem_guard_common::io_error_parts(&e, Some(&path)))
+                }
+            }
+        };
+        if check(path.metadata().map(|info| info.is_file()))?
+            && !check(path.symlink_metadata().map(|info| info.is_symlink()))?
+        {
+            files.push(path);
+        }
+    }
+    Ok(files)
 }
 
 // agiw/doctor.py: def paired_count(state_dir)
@@ -191,18 +215,21 @@ the peer link resets it to 700 at start and retires exposed secrets",
         ("ok", state(": owned by you, mode 700"))
     };
     let mut rows = vec![folder];
-    let loose = secret_files(state_dir)
-        .iter()
-        .filter(|path| {
-            if windows {
-                return acl(path, false).is_err();
-            }
-            let Ok(info) = path.symlink_metadata() else {
-                return true;
-            };
-            info.mode() & 0o077 != 0 || info.uid() != uid || (mac && acl(path, false).is_err())
-        })
-        .count();
+    let mut loose = 0;
+    for path in secret_files(state_dir)? {
+        let info = || {
+            path.symlink_metadata()
+                .map_err(|e| crate::mem_guard_common::io_error_parts(&e, Some(&path)))
+        };
+        let exposed = if windows {
+            acl(&path, false).is_err()
+        } else {
+            info()?.mode() & 0o077 != 0
+                || info()?.uid() != uid
+                || (mac && acl(&path, false).is_err())
+        };
+        loose += usize::from(exposed);
+    }
     if loose != 0 {
         rows.push((
             "warn",

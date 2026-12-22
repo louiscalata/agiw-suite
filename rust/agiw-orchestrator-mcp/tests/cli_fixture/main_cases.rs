@@ -8,6 +8,18 @@ use std::io::Write;
 use std::path::Path;
 
 #[test]
+// agiw/cli.py: def cmd_doctor(args, out, manager)
+fn doctor_denied_before_probes() {
+    compare_main(|_| vec![("doctor", "doctor_denied", V::Null)]);
+}
+
+#[test]
+// agiw/cli.py: def cmd_doctor(args, out, manager)
+fn doctor_vanished_before_probes() {
+    compare_main(|_| vec![("doctor", "doctor_vanished", V::Null)]);
+}
+
+#[test]
 // CPython 3.13, Lib/argparse.py: def _print_message(self, message, file=None)
 fn parser_writer_errors() {
     let mut oracle = Oracle::new(include_str!("../cli.pyfragment"));
@@ -190,11 +202,17 @@ fn compare_main(cases: impl FnOnce(&str) -> Vec<(&'static str, &'static str, V)>
             doc,
             V::string("80"),
         ]);
+        if scenario.starts_with("doctor_") {
+            super::setup(&oracle.home, scenario);
+        }
         let V::Array(expected) = &mut oracle.ask(&request) else {
             panic!("expected reply")
         };
         let exception = matches!(&expected[0], V::Array(e) if e[0] != V::string("AttributeError"))
             .then(|| std::mem::replace(&mut expected[0], V::Null));
+        if scenario.starts_with("doctor_") {
+            super::setup(&oracle.home, scenario);
+        }
         isolated::run(&oracle.home, &home, &request, exception.as_ref());
         let path = oracle.home.join("output.json");
         let actual = fs::read_to_string(&path).unwrap();

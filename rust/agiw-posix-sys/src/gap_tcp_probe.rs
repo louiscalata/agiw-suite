@@ -13,6 +13,15 @@ pub fn tcp_probe_socket() -> io::Result<Box<dyn FnOnce(SocketAddrV4) -> io::Resu
     }))
 }
 
+// agiw/doctor.py: def probe_port(port, proto, *, address="0.0.0.0")
+pub fn udp_probe_socket() -> io::Result<Box<dyn FnOnce(SocketAddrV4) -> io::Result<()>>> {
+    const SOCK_DGRAM: i32 = 2;
+    let socket = at::socket_fd(peer_socket::AF_INET, SOCK_DGRAM)?;
+    Ok(Box::new(move |addr| {
+        at::bind_v4(&socket, addr.ip().octets(), addr.port())
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

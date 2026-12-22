@@ -1,0 +1,21 @@
+import contextlib, errno, getpass, io, json, os, sys, warnings
+from unittest.mock import patch
+assert sys.version_info[:3] == (3, 13, 18)
+sys.path.insert(0, sys.argv[1])
+from agiw import doctor
+
+if sys.argv[2] == "udp":
+    with patch.object(doctor.socket, "socket", side_effect=OSError(errno.EMFILE, os.strerror(errno.EMFILE))):
+        try:
+            doctor.probe_port(0, "udp")
+        except OSError as error:
+            print(error.errno)
+else:
+    for data in (b"000000\n", b" \xff\t\n", b"a\xfe\xc3\xa9\n"):
+        stream = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="surrogateescape")
+        err = io.StringIO()
+        with patch.object(sys, "stdin", stream), patch.object(getpass.os, "open", side_effect=OSError), contextlib.redirect_stderr(err), warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            pin = getpass.getpass("demo: ").strip()
+        warning, = seen
+        print(json.dumps([pin, f"{warning.category.__name__}: {warning.message}\n" + err.getvalue()]))
