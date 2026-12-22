@@ -152,7 +152,13 @@ pub fn shell_text(mut command: &str) -> String {
             command = &command[command.find('\n').unwrap_or(command.len())..];
             continue;
         }
-        if ch == '<' && !command.starts_with("<<<") {
+        if let Some(after) = command.strip_prefix("<<<") {
+            out.push_str("<<<");
+            command = after;
+            word_start = true;
+            continue;
+        }
+        if ch == '<' {
             if let Some((word, strip_tabs, after)) = heredoc(command) {
                 pending.push((word, strip_tabs));
                 out.push_str(" ; ");

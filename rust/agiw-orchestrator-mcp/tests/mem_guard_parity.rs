@@ -1617,3 +1617,34 @@ fn status_text_preserves_codepoints() {
     );
     cases.compare();
 }
+
+// mem_guard.py: def hook_match(payload)
+fn check_npm_hook(commands: &[(&str, bool)]) {
+    let mut cases = Cases::default();
+    let mut matches = Vec::new();
+    for &(command, expected) in commands {
+        let payload = Value::object(vec![
+            ("tool_name", Value::string("Bash")),
+            (
+                "tool_input",
+                Value::object(vec![("command", Value::string(command))]),
+            ),
+        ]);
+        matches.push((command, hooks::hook_match(&payload), expected));
+        hook_case(&mut cases, payload, &parse("{}"), &[]);
+    }
+    cases.compare();
+    for (command, actual, expected) in matches {
+        assert_eq!(
+            actual,
+            Ok(expected.then(|| ("npm ci".into(), "build"))),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+// mem_guard.py: def _shell_text(command)
+fn here_string_preserves_following_build() {
+    check_npm_hook(&[("cat <<< hello\nnpm ci", true), ("cat <<< 'npm ci'", false)]);
+}

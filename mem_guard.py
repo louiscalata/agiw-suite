@@ -1659,7 +1659,12 @@ def _shell_text(command: str) -> str:
             end = command.find("\n", i)
             i = n if end < 0 else end
             continue
-        if ch == "<" and command.startswith("<<", i) and not command.startswith("<<<", i):
+        if command.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+            word_start = True
+            continue
+        if command.startswith("<<", i):
             match = _HEREDOC.match(command, i)
             if match:
                 word = next(group for group in match.groups()[1:] if group is not None)
