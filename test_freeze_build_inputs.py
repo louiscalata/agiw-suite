@@ -164,14 +164,20 @@ class BuildInputTests(unittest.TestCase):
                 raise OSError(f"missing {crate} sources")
             cls.rust_inputs.extend([f"{crate}/Cargo.toml", f"{crate}/Cargo.lock"])
             cls.rust_inputs.extend(str(path.relative_to(cls.repo)) for path in sources)
+        cls.swift_inputs = []
+        for directory in ("Core", "App", "Screens"):
+            sources = sorted((cls.repo / "monitor-app" / directory).rglob("*.swift"))
+            if not sources:
+                raise OSError(f"missing {directory} sources")
+            cls.swift_inputs.extend(str(path.relative_to(cls.repo)) for path in sources)
         cls.names = (
             cls.resources
             + cls.nisi_inputs
             + cls.rust_inputs
+            + cls.swift_inputs
             + [
                 "pyproject.toml",
                 "Info.plist",
-                "Monitor.swift",
                 "JevKeychain.swift",
                 "LICENSE",
                 "NOTICE",
@@ -288,7 +294,8 @@ esac
                 self.resources
                 + self.nisi_inputs
                 + self.rust_inputs
-                + ["Info.plist", "Monitor.swift", "JevKeychain.swift", "freeze_build_inputs.py"]
+                + self.swift_inputs
+                + ["Info.plist", "JevKeychain.swift", "freeze_build_inputs.py"]
             )
             if script == "package-release.sh":
                 names += ["LICENSE", "NOTICE"]
