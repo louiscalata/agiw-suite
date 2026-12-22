@@ -1,5 +1,6 @@
 """Router client tests: all HTTP stays on loopback and every job execute is injected."""
 
+import io
 import json
 import os
 import tempfile
@@ -334,6 +335,13 @@ class RouterClientTests(unittest.TestCase):
         self.assertEqual((result["outcome"], result.get("reason")), ("COMPLETED", None))
         self.assertEqual(seen, [marker])
 
+        cut = client_for(raw[:-100]).run("job-cut")
+        self.assertEqual((cut["outcome"], cut["reason"]), ("BLOCKED", "RECEIPT_INCOMPLETE"))
+        split = client_for('{"a": "é'.encode()[:-1]).run("job-split")
+        self.assertEqual((split["outcome"], split["reason"]), ("BLOCKED", "RECEIPT_INCOMPLETE"))
+        repeated = client_for(b'{"a": 1, "a": 2}').run("job-repeated")
+        self.assertEqual((repeated["outcome"], repeated["reason"]), ("BLOCKED", "DISPATCH_FAILED"))
+
         oversize = client_for(b"{" * (rc.RECEIPT_BODY_LIMIT + 1)).run("job-oversize")
         self.assertEqual(
             oversize,
@@ -344,6 +352,20 @@ class RouterClientTests(unittest.TestCase):
                 "job_id": "job-oversize",
             },
         )
+
+    def test_a_receipt_cut_short_is_not_parsed(self):
+        class CutShort(io.BytesIO):
+            length = 100  # http.client leaves the bytes that never arrived here
+
+        with self.assertRaisesRegex(rc._ReceiptUnreadError, "RECEIPT_INCOMPLETE"):
+            rc._read_capped(CutShort(b"{}"))
+
+        class Reset(io.BytesIO):
+            def read(self, _amount=-1):
+                raise ConnectionResetError
+
+        with self.assertRaisesRegex(rc._ReceiptUnreadError, "RECEIPT_INCOMPLETE"):
+            rc._read_capped(Reset())
 
     def test_ready_probe_rejects_an_oversize_metadata_body(self):
         worker = "m5-macbook-pro"

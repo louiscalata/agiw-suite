@@ -5,6 +5,7 @@ tunnel; readiness and dispatch are both authenticated and bounded.
 """
 
 import argparse
+import http.client
 import json
 import os
 import time
@@ -42,8 +43,8 @@ METADATA_BODY_LIMIT = 65537
 RECEIPT_BODY_LIMIT = 262144 * 12 + 256 * 1024
 
 
-class _ReceiptTooLargeError(Exception):
-    """The worker body exceeded RECEIPT_BODY_LIMIT. Not a transport failure."""
+class _ReceiptUnreadError(Exception):
+    """The job may have run, but its receipt did not arrive whole. The message is the reason."""
 
 
 def worker_url(value, allow_lan=False):
@@ -105,13 +106,19 @@ def _read_capped(response, limit=RECEIPT_BODY_LIMIT):
     chunks = []
     total = 0
     while total <= limit:
-        part = response.read(min(65536, limit + 1 - total))
+        try:
+            part = response.read(min(65536, limit + 1 - total))
+        except (OSError, http.client.HTTPException) as error:
+            raise _ReceiptUnreadError("RECEIPT_INCOMPLETE") from error
         if not part:
             break
         chunks.append(part)
         total += len(part)
     if total > limit:
-        raise _ReceiptTooLargeError()
+        raise _ReceiptUnreadError("RECEIPT_TOO_LARGE")
+    missing = getattr(response, "length", None)
+    if isinstance(missing, int) and missing > 0:
+        raise _ReceiptUnreadError("RECEIPT_INCOMPLETE")
     return b"".join(chunks)
 
 
@@ -170,7 +177,14 @@ class FleetRouterClient:
         with self.opener.open(req, timeout=timeout) as response:
             # The Rust server reads metadata the same way, so this read stays as it is.
             body = _read_capped(response) if method == "POST" else response.read(METADATA_BODY_LIMIT)
-            return response.status, receipts.parse_receipt(body)
+            try:
+                return response.status, receipts.parse_receipt(body)
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                undeclared = not isinstance(getattr(response, "length", None), int)
+                if method == "POST" and response.status == 200 and undeclared:
+                    # Without a declared length, a cut-off receipt shows only as broken JSON or text.
+                    raise _ReceiptUnreadError("RECEIPT_INCOMPLETE") from error
+                raise
 
     def probe(self):
         now = self.now_fn()
@@ -246,8 +260,8 @@ class FleetRouterClient:
         except HTTPError as error:
             error.close()
             return {"outcome": "BLOCKED", "reason": "DISPATCH_FAILED", "worker": name, "job_id": job_id}
-        except (_ReceiptTooLargeError, *pilot.PROBE_ERRORS) as error:
-            reason = "RECEIPT_TOO_LARGE" if isinstance(error, _ReceiptTooLargeError) else "DISPATCH_FAILED"
+        except (_ReceiptUnreadError, *pilot.PROBE_ERRORS) as error:
+            reason = str(error) if isinstance(error, _ReceiptUnreadError) else "DISPATCH_FAILED"
             return {"outcome": "BLOCKED", "reason": reason, "worker": name, "job_id": job_id}
         if status != 200:
             return {"outcome": "BLOCKED", "reason": "DISPATCH_REFUSED", "worker": name, "job_id": job_id}
