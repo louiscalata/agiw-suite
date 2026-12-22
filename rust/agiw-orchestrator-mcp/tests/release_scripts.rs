@@ -290,6 +290,36 @@ fn wrapper_usage_members_and_distribution_rules() {
     }
 }
 
+#[test]
+// check-wrapper-archive.py: def check(archive)
+fn wrapper_tar_headers_and_links() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    let path = oracle.home.join("wrapper.tar");
+    let arg = path.to_str().unwrap();
+    let mut differences = Vec::new();
+    for case in [
+        "raw-link",
+        "stacked",
+        "uid",
+        "empty-key",
+        "links",
+        "sparse",
+        "sparse-script",
+        "tail",
+        "size",
+        "global",
+        "padding",
+        "octal",
+    ] {
+        let expected = oracle.ask(&strings(&["wrapper-headers", arg, case]));
+        let actual = response(wrapper::main(&[arg.to_owned()]));
+        if actual != expected {
+            differences.push((case, actual, expected));
+        }
+    }
+    assert!(differences.is_empty(), "{differences:?}");
+}
+
 const RESOURCES: &str =
     "resources=(\n web/app.js 'jaryo/icons/mark.svg' web/app.js usage-format.mjs misc )";
 const INSTALL: &str = "foreach ($file in 'tool cmd', 'tool cmd')\r\nforeach ($file in 'page.html')\r\nforeach ($file in 'icons\\mark.svg')\r\nforeach ($file in 'usage-format.mjs', 'LICENSE')";
