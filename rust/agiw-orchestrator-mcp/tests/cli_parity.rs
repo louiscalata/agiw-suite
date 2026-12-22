@@ -418,6 +418,25 @@ fn arguments() {
 }
 
 #[test]
+// agiw/cli.py: def cmd_status(args, out)
+fn status_samples_after_control() {
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    let doc = json::loads_with_message(
+        r#"{"selfStatus":{"schemaVersion":1,"host":"mac","observedAt":"2023-11-14T22:13:18Z","health":"ok","models":[]}}"#
+    ).unwrap();
+    compare(
+        &mut oracle,
+        "main",
+        &words("status --json"),
+        "mac",
+        "elapsed",
+        doc,
+        80,
+    );
+    oracle.finish();
+}
+
+#[test]
 // agiw/cli.py: def control(state_dir, port, method, path, body=None)
 fn control_and_output() {
     let mut oracle = Oracle::new(include_str!("cli.pyfragment"));

@@ -93,7 +93,7 @@ cli.socket.gethostname = lambda: 'local.example'
 cli.doctor_mod.probe_port = probe
 cli.pl._read_private = lambda path: ''
 cli.pl._unseal = lambda *args: 'a' * (63 if scenario == 'invalid' else 64)
-contract.time.time = lambda: 1700000000.5
+contract.time.time = lambda: 1700000000.5 + (2 if scenario == "elapsed" and calls else 0)
 Path.is_junction = lambda path: scenario == 'junction' and path.name == 'trusted'
 
 def trial():

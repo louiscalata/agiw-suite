@@ -182,37 +182,26 @@ fn execute(
         .and_then(crate::argparse::Value::as_str);
     let mut python = String::new();
     let mut version_info = Vec::new();
-    let mut hostname = String::new();
-    if detected == "mac" {
-        if command == Some("status") {
-            hostname = agiw_posix_sys::peer_socket::hostname().map_err(|e| {
-                if e.raw_os_error().is_some() {
-                    crate::state_lock::Error::io(e, None).into()
-                } else {
-                    CliError::raised("OSERROR", e.to_string())
-                }
-            })?;
-        }
-        if command == Some("doctor")
+    if detected == "mac"
+        && (command == Some("doctor")
             || values
                 .get("action")
                 .and_then(crate::argparse::Value::as_str)
-                == Some("install")
-        {
-            python = crate::service_python::resolve(
-                &home,
-                env::current_exe().ok().as_deref(),
-                env::var("PATH").ok().as_deref(),
-            )?;
-            if command == Some("doctor") {
-                version_info = version(&python)?;
-            }
+                == Some("install"))
+    {
+        python = crate::service_python::resolve(
+            &home,
+            env::current_exe().ok().as_deref(),
+            env::var("PATH").ok().as_deref(),
+        )?;
+        if command == Some("doctor") {
+            version_info = version(&python)?;
         }
     }
     let context = Context {
         kind: "",
         detected,
-        hostname: &hostname,
+        hostname: "",
         platform: if cfg!(target_os = "macos") {
             "darwin"
         } else {
@@ -222,7 +211,7 @@ fn execute(
         home: &home,
         python: &python,
         env: Default::default(),
-        now: Value::Float(peer_link::wall_time()),
+        now: Value::Null,
         columns,
     };
     cli::dispatch(&Args::new(values, &context), &context, out, inputs)

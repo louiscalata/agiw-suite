@@ -115,6 +115,16 @@ impl ServiceIo for Fixture<'_> {
 }
 
 impl Inputs for Fixture<'_> {
+    // agiw/cli.py: def cmd_status(args, out)
+    fn status_sample(&self, ctx: &Context<'_>) -> Result<(String, Value)> {
+        let now = if self.scenario == "elapsed" && !self.calls.borrow().is_empty() {
+            Value::Float(1_700_000_002.5)
+        } else {
+            ctx.now.clone()
+        };
+        Ok((ctx.hostname.into(), now))
+    }
+
     // agiw/cli.py: def hold_state_lock(state_dir, *, busy_code=EXIT_FAILED)
     fn state_lock(&self, path: &Path) -> std::result::Result<StateLock, state_lock::Error> {
         match self.scenario {

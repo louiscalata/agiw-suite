@@ -633,6 +633,15 @@ pub fn main_unicode<O: Write, E: Write>(
             return ctx.finish(i32::from(code), &stdout, &stderr);
         }
     };
+    run_command(args, ctx, inputs)
+}
+
+// mem_guard.py: def main(argv=None, ctx=None)
+pub fn run_command<O: Write, E: Write>(
+    args: argparse::Namespace,
+    mut ctx: Context<O, E>,
+    inputs: &dyn Inputs,
+) -> i32 {
     let command = args["command"].as_str().expect("command");
     if matches!(
         command,

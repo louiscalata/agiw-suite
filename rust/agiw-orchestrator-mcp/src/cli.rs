@@ -163,6 +163,10 @@ impl Context<'_> {
 }
 
 pub trait Inputs: ServiceIo {
+    // agiw/cli.py: def cmd_status(args, out)
+    fn status_sample(&self, ctx: &Context<'_>) -> Result<(String, Value)> {
+        Ok((ctx.hostname.into(), ctx.now.clone()))
+    }
     // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
     fn uncaught(&self, name: &str, message: &PyStr) -> PyStr {
         PyStr::from(name) + ": " + message
@@ -721,17 +725,18 @@ pub fn cmd_status(
         }
         Err(e) => return Err(e),
     };
+    let (hostname, now) = io.status_sample(ctx)?;
     let local = Value::object(vec![
         ("node", Value::string(ctx.detected)),
         (
             "name",
-            Value::string(ctx.hostname.split('.').next().expect("hostname")),
+            Value::string(hostname.split('.').next().unwrap_or_default()),
         ),
         ("host", Value::string(ctx.detected)),
     ]);
     let doc = contract::status_document_checked(
         snapshot.as_ref(),
-        &ctx.now,
+        &now,
         args.flag("full"),
         Some(&local),
         PROTOCOL,

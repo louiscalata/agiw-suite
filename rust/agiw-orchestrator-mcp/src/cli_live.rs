@@ -94,6 +94,12 @@ impl ServiceIo for LiveInputs {
 }
 
 impl Inputs for LiveInputs {
+    // agiw/cli.py: def cmd_status(args, out)
+    fn status_sample(&self, _: &crate::cli::Context<'_>) -> Result<(String, Value)> {
+        let hostname = agiw_posix_sys::peer_socket::hostname().map_err(io_cli)?;
+        Ok((hostname, Value::Float(peer_link::wall_time())))
+    }
+
     // agiw/cli.py: def control(state_dir, port, method, path, body=None)
     fn control_request(
         &mut self,
