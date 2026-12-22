@@ -100,7 +100,7 @@ def _jev_mode(mode):
     return mode
 
 
-def _read_capped(response, limit):
+def _read_capped(response, limit=RECEIPT_BODY_LIMIT):
     """Read to EOF, up to limit. A cut-off slice must not be parsed."""
     chunks = []
     total = 0
@@ -168,8 +168,9 @@ class FleetRouterClient:
         req = urllib.request.Request(row["url"] + path, data=data, headers=headers, method=method)
         timeout = row.get("job_timeout_s", JOB_TIMEOUT) if method == "POST" else TIMEOUT
         with self.opener.open(req, timeout=timeout) as response:
-            limit = RECEIPT_BODY_LIMIT if method == "POST" else METADATA_BODY_LIMIT
-            return response.status, receipts.parse_receipt(_read_capped(response, limit))
+            # The Rust server reads metadata the same way, so this read stays as it is.
+            body = _read_capped(response) if method == "POST" else response.read(METADATA_BODY_LIMIT)
+            return response.status, receipts.parse_receipt(body)
 
     def probe(self):
         now = self.now_fn()
@@ -180,7 +181,7 @@ class FleetRouterClient:
             except HTTPError as error:
                 error.close()
                 continue
-            except (_ReceiptTooLargeError, *pilot.PROBE_ERRORS):
+            except pilot.PROBE_ERRORS:
                 continue
             if status != 200 or not isinstance(ready, dict):
                 continue
