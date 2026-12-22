@@ -37,6 +37,18 @@ def run(case):
         return next(lane["recent"] for lane in frontier if lane["id"] == "gemini-neon")
     if isinstance(case, dict) and "frontier" in case:
         return lanes.collect_frontier_lanes(now, case["frontier"])
+    if isinstance(case, dict) and "listed_files" in case:
+        from unittest.mock import patch
+        errors = []
+        with patch.object(lanes, "_files", return_value=list(map(Path, case["listed_files"]))):
+            return lanes._codex({}, now, errors), lanes._claude({}, now, errors), errors
+    if isinstance(case, dict) and "claude_mtime" in case:
+        from unittest.mock import Mock, patch
+        path, errors = Mock(spec=Path), []
+        path.stat.return_value.st_mtime = case["claude_mtime"]
+        path.open.side_effect = OSError
+        with patch.object(lanes, "_files", return_value=[path]):
+            return lanes._claude({}, now, errors), errors
     if isinstance(case, dict) and "project_names" in case:
         errors = []
         return lanes._codex(case["project_names"], now, errors), errors
