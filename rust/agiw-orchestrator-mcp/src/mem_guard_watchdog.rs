@@ -228,12 +228,12 @@ impl Watchdog {
     }
 
     // mem_guard.py: def _relief(self, level, now, events)
-    pub fn pause_due(&mut self, now: f64, has_entries: bool) -> bool {
-        if has_entries
-            && self
-                .critical_since
-                .is_some_and(|since| now - since >= setting(&self.cfg, "pause_after_seconds"))
+    pub fn pause_due(&mut self, now: f64, has_entries: impl FnOnce() -> bool) -> bool {
+        if self
+            .critical_since
+            .is_some_and(|since| now - since >= setting(&self.cfg, "pause_after_seconds"))
             && self.last_pause_try.is_none_or(|last| now - last >= 5.0)
+            && has_entries()
         {
             self.last_pause_try = Some(now);
             true
@@ -488,7 +488,7 @@ impl LiveWatchdog {
         events: &mut Vec<Value>,
     ) -> Result<(), crate::mem_guard_common::Error> {
         if self.core.level == Some("critical")
-            && self.core.pause_due(now, self.registry.has_entries())
+            && self.core.pause_due(now, || self.registry.has_entries())
         {
             let exempt: Vec<(Value, Value)> = self
                 .core

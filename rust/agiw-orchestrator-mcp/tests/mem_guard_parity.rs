@@ -236,7 +236,7 @@ def run(kind, args):
                 calls.append(None if pids is None else sorted(pids))
                 return [j for j in paused if pids is None or j["pid"] in pids]
             watch.clock = lambda:now
-            watch.registry = SimpleNamespace(has_entries=lambda:entries,paused_jobs=lambda:paused,
+            watch.registry = SimpleNamespace(has_entries=lambda:calls.append("entries") or entries,paused_jobs=lambda:paused,
                 pause_all=pause,resume=resume,hold=lambda *a:None)
             results.append([watch.tick(state),calls,sorted(watch._exempt)])
         return results
@@ -1104,6 +1104,9 @@ fn hook_commands_and_refusals_match_python() {
     for payload in [
         "null",
         "{}",
+        r#"{"tool_name":"Bash","tool_input":{"command":"cat <<'\ud800'\n\ufffd\nnpm ci\n\ud800\n"}}"#,
+        r#"{"tool_name":"Bash","tool_input":{"command":"cat <<'\ufffd'\n\ufffd\nnpm ci\n\ufffd\n"}}"#,
+        r#"{"tool_name":"Bash","tool_input":{"command":"cat <<-'\udfff'\n\t\ud800\n\udb80\udc00\nnpm ci\n\udfff\n"}}"#,
         r#"{"tool_name":"Agent"}"#,
         r#"{"tool_name":"Workflow"}"#,
         r#"{"tool_name":"mcp__Claude_Code_iOS_Simulator__control","tool_input":{"action":"launch"}}"#,
@@ -1476,7 +1479,12 @@ fn watchdog_hysteresis_and_notifications_match_python() {
             let paused = &jobs[..len];
             let mut events = watch.tick(now, state);
             let mut calls = Vec::new();
-            if watch.pause_due(now, entries) {
+            if watch.level == Some("critical")
+                && watch.pause_due(now, || {
+                    calls.push(Value::string("entries"));
+                    entries
+                })
+            {
                 calls.push(Value::string("pause"));
                 events.extend(watch.pause_event(&paused[..len.min(1)]));
             }

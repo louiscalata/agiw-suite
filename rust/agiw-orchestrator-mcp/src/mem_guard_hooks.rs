@@ -562,6 +562,32 @@ pub fn may_be_guarded(command: &str) -> bool {
     .any(|word| text.contains(word))
 }
 
+// mem_guard.py: def _shell_text(command)
+fn shell_codepoints(command: &crate::json::PyStr) -> Result<String, &'static str> {
+    if command.len() > 64 << 10 {
+        return Ok(crate::python_str::fs_text(
+            command,
+            Some(char::REPLACEMENT_CHARACTER),
+        ));
+    }
+    let used: std::collections::HashSet<_> = command.codepoints().collect();
+    let mut private = (0xf0000..=0x10fffd).filter(|code| !used.contains(code));
+    let mut mapped = std::collections::HashMap::new();
+    let mut text = String::new();
+    for code in command.codepoints() {
+        if let Some(ch) = char::from_u32(code) {
+            text.push(ch);
+        } else if let Some(&ch) = mapped.get(&code) {
+            text.push(ch);
+        } else {
+            let ch = private.next().and_then(char::from_u32).ok_or(VALUE_ERROR)?;
+            mapped.insert(code, ch);
+            text.push(ch);
+        }
+    }
+    Ok(text)
+}
+
 // mem_guard.py: def hook_match(payload)
 pub fn hook_match(payload: &Value) -> Result<Option<HookMatch>, &'static str> {
     let Some(tool) = payload.get("tool_name").and_then(Value::as_str) else {
@@ -577,7 +603,7 @@ pub fn hook_match(payload: &Value) -> Result<Option<HookMatch>, &'static str> {
             let command = if let Some(text) = command.as_str() {
                 text
             } else {
-                projected = crate::python_str::fs_text(command, Some(char::REPLACEMENT_CHARACTER));
+                projected = shell_codepoints(command)?;
                 &projected
             };
             match match_command(command, 0) {
