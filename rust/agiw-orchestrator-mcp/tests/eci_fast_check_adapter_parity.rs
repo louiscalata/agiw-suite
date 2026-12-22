@@ -101,6 +101,22 @@ fn invoke(
     }
     match op {
         "cli" => {
+            if let Some(bytes) = x.get("checkpoint") {
+                fs::create_dir(&output).unwrap();
+                let path = output.join("checkpoint.jsonl");
+                if bytes == &Null {
+                    std::os::unix::fs::symlink("absent/checkpoint", path).unwrap();
+                } else {
+                    fs::write(
+                        path,
+                        array(bytes)
+                            .iter()
+                            .map(|v| count(v) as u8)
+                            .collect::<Vec<_>>(),
+                    )
+                    .unwrap();
+                }
+            }
             let args: Vec<_> = array(at(x, "args"))
                 .iter()
                 .map(|arg| {
@@ -1041,6 +1057,45 @@ fn cli() {
         ]));
     }
     parity(&inputs);
+}
+
+#[test]
+// eci_fast_check_adapter.py: def main(argv=None)
+fn checkpoint_input_errors() {
+    let args = [
+        "--base-url",
+        URL,
+        "--model",
+        MODEL,
+        "--samples",
+        "@sample",
+        "--output-dir",
+        "@output",
+        "--file-size-bytes",
+        "128",
+        "--available-memory-bytes",
+        "4096",
+    ];
+    let mut late = b"[]\r\n".to_vec();
+    late.resize(8192, b' ');
+    late.push(0xff);
+    for bytes in [
+        Some(&b"\xff"[..]),
+        Some(b"[]\n"),
+        Some(b"null\n"),
+        None,
+        Some(b"[]\n\xff"),
+        Some(&late),
+    ] {
+        let checkpoint = bytes.map_or(Null, |b| Array(b.iter().map(|&v| num(v.into())).collect()));
+        parity(&[Value::object(vec![
+            ("op", s("cli")),
+            ("input", samples(1)),
+            ("args", Array(args.iter().map(s).collect())),
+            ("responses", Array(responses(false))),
+            ("checkpoint", checkpoint),
+        ])]);
+    }
 }
 
 #[path = "eci_fast_check_adapter/surrogates.rs"]

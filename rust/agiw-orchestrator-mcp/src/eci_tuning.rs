@@ -152,6 +152,7 @@ impl From<fast::ValidationError> for Error {
     fn from(error: fast::ValidationError) -> Self {
         let class = match error.code() {
             "VALIDATIONERROR" => "ValidationError",
+            "ATTRIBUTEERROR" => "AttributeError",
             "OVERFLOWERROR" => "OverflowError",
             "TYPEERROR" => "TypeError",
             "VALUEERROR" => "ValueError",
