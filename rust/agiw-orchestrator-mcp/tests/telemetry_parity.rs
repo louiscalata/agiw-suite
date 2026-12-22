@@ -68,6 +68,11 @@ for line in sys.stdin:
             answer = inventory._parse_api(case["payload"], case["now"])
         elif kind == "parse_lms":
             answer = inventory._parse_lms(case["payload"], case["now"])
+        elif kind == "duplicate_key":
+            models = case["models"]
+            cli = inventory._parse_lms(case["cli"], 0.0)
+            inventory._merge_cli_rows(models, cli)
+            answer = models["inst"]
         elif kind == "merge":
             api_rows = inventory._parse_api(case["api"], 0.0)
             models = {row["id"]: row for row in api_rows}
@@ -861,5 +866,22 @@ fn telemetry_logic_matches_python() {
             }
             _ => panic!("unexpected telemetry kind"),
         }
+    });
+}
+
+#[test]
+// telemetry_inventory.py: def _merge_cli_rows(models_by_id, cli_rows, *, isolate_collisions=False)
+fn duplicate_model_key_uses_last_api_row() {
+    let case = value!(
+        r#"{"kind":"duplicate_key","models":{
+            "z":{"id":"z","name":"z","source":"lmstudio-api","modelKey":"K","ageSeconds":0,"context":111,"sizeBytes":null,"metadata":null},
+            "b":{"id":"b","name":"b","source":"lmstudio-api","modelKey":"K","ageSeconds":0,"context":222,"sizeBytes":null,"metadata":null}
+        },"cli":{"models":[{"identifier":"inst","modelKey":"K"}]}}"#
+    );
+    assert_parity!(vec![case; 64], |case: &Value| {
+        let mut models = case.get("models").unwrap().clone();
+        let mut cli = parse_lms(case.get("cli").unwrap(), 0.0).unwrap();
+        merge_cli_rows(&mut models, &mut cli, false).unwrap();
+        Value::object(vec![("ok", models.get("inst").unwrap().clone())])
     });
 }
