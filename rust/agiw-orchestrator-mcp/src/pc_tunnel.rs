@@ -6,6 +6,7 @@ use crate::python_str::{
 use crate::telemetry_records::integer;
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::io;
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -356,25 +357,48 @@ pub fn ssh_command(config: &Value) -> Result<Vec<PyStr>, &'static str> {
 }
 
 // pc_tunnel.py: def port_accepts(port, timeout=0.2)
-pub fn port_accepts(port: u16, timeout: Duration) -> bool {
-    TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), timeout).is_ok()
+pub fn port_accepts(port: u16, timeout: Duration) -> io::Result<bool> {
+    connection_result(
+        TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), timeout).map(drop),
+    )
+}
+
+// pc_tunnel.py: def port_accepts(port, timeout=0.2)
+fn connection_result(result: io::Result<()>) -> io::Result<bool> {
+    const ENFILE: i32 = 23;
+    const EMFILE: i32 = 24;
+    match result {
+        Err(e) if matches!(e.raw_os_error(), Some(ENFILE | EMFILE)) => Err(e),
+        other => Ok(other.is_ok()),
+    }
 }
 
 // pc_tunnel.py: def describe(config, accepts)
 pub fn describe(config: &Value, mut accepts: impl FnMut(u16) -> bool) -> Value {
+    let Ok(status) = try_describe(config, |port| {
+        Ok::<_, std::convert::Infallible>(accepts(port))
+    });
+    status
+}
+
+// pc_tunnel.py: def describe(config, accepts)
+fn try_describe<E>(
+    config: &Value,
+    mut accepts: impl FnMut(u16) -> Result<bool, E>,
+) -> Result<Value, E> {
     if let Some((reason, detail)) = refusal(config) {
-        return Value::object(vec![
+        return Ok(Value::object(vec![
             ("state", Value::string("down")),
             ("reason", Value::string(reason)),
             ("detail", Value::string(detail)),
             ("forwards", Value::Array(Vec::new())),
-        ]);
+        ]));
     }
     let mut reports = Vec::new();
     let mut closed = Vec::new();
     for row in rows(config) {
         let local = integer(row.get("localPort"), 1, 65535).expect("validated local port") as u16;
-        let opened = accepts(local);
+        let opened = accepts(local)?;
         let mut report = Value::Object(Vec::new());
         for key in ["name", "id", "localPort", "remotePort"] {
             report.set(key, row.get(key).expect("forward field").clone());
@@ -407,19 +431,31 @@ pub fn describe(config: &Value, mut accepts: impl FnMut(u16) -> bool) -> Value {
             ),
         )
     };
-    Value::object(vec![
+    Ok(Value::object(vec![
         ("state", Value::string(state)),
         ("reason", Value::string(reason)),
         ("detail", Value::string(detail)),
         ("host", config.get("host").expect("host").clone()),
         ("user", config.get("user").expect("user").clone()),
         ("forwards", Value::Array(reports)),
-    ])
+    ]))
 }
 
 // pc_tunnel.py: def targets(config, accepts)
 pub fn targets(config: &Value, accepts: impl FnMut(u16) -> bool) -> (Value, Value) {
-    let status = describe(config, accepts);
+    projected_targets(config, describe(config, accepts))
+}
+
+// pc_tunnel.py: def targets(config, accepts)
+pub fn try_targets(
+    config: &Value,
+    accepts: impl FnMut(u16) -> io::Result<bool>,
+) -> io::Result<(Value, Value)> {
+    Ok(projected_targets(config, try_describe(config, accepts)?))
+}
+
+// pc_tunnel.py: def targets(config, accepts)
+fn projected_targets(config: &Value, status: Value) -> (Value, Value) {
     let source = if config.get("forwards").is_some_and(Value::truthy)
         && !config.get("error").is_some_and(Value::truthy)
     {
@@ -632,11 +668,67 @@ pub fn main_output(config: &Value, accepts: impl FnMut(u16) -> bool) -> Option<S
 // pc_tunnel.py: def main(argv=None)
 pub fn main(stop: &Stop) -> Outcome<(i32, Option<String>)> {
     let config = load_config(None, None);
-    if let Some(status) = main_output(&config, |port| {
-        port_accepts(port, Duration::from_millis(200))
-    }) {
-        return Ok((1, Some(status)));
+    if !runnable(&config) {
+        let status = try_describe(&config, |port| {
+            port_accepts(port, Duration::from_millis(200))
+        })
+        .map_err(|error| {
+            (
+                "OSError",
+                crate::mem_guard_common::io_error_parts(&error, None).1,
+            )
+        })?;
+        return Ok((1, Some(json::dumps(&status, json::DUMPS_DEFAULT_SORTED))));
     }
     supervise(&config, stop)?;
     Ok((0, None))
+}
+
+#[cfg(test)]
+#[test]
+// pc_tunnel.py: def targets(config, accepts)
+fn socket_allocation_failure_stops_probes() {
+    use std::io::Write;
+    let raw = r#"{"user":"demo","host":"demo.invalid","forwards":[{"name":"a","localPort":50101,"remotePort":50001},{"name":"b","localPort":50102,"remotePort":50002}]}"#;
+    let config = config_from_bytes(Some(raw.as_bytes()), &Value::Null);
+    let mut python = Command::new("python3")
+        .args([
+            "-IB",
+            "-c",
+            include_str!("../tests/pc_tunnel_socket.pyfragment"),
+        ])
+        .arg(crate::checkout::fixture::root())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    python
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(json::dumps(&config, json::DUMPS_COMPACT).as_bytes())
+        .unwrap();
+    let output = python.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let mut actual = String::new();
+    for error in [
+        Some(24),
+        Some(23),
+        Some(if cfg!(target_os = "macos") { 61 } else { 111 }),
+        None,
+    ] {
+        let mut calls = 0;
+        let result = try_targets(&config, |_| {
+            calls += 1;
+            connection_result(
+                error.map_or(Ok(()), |code| Err(std::io::Error::from_raw_os_error(code))),
+            )
+        });
+        let status = match result {
+            Err(e) => e.raw_os_error().unwrap().to_string(),
+            Ok((doc, _)) => doc.get("reason").unwrap().as_str().unwrap().to_string(),
+        };
+        actual.push_str(&format!("{status} {calls}\n"));
+    }
+    assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
 }
