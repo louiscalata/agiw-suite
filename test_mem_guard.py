@@ -2542,6 +2542,21 @@ class HookReviewTests(CliCase):
         ):
             self.assertIsNotNone(self.match(command), command)
 
+    def test_long_wrapper_options_do_not_hide_the_command(self):
+        for command in (
+            "sudo --user root docker run alpine",
+            "timeout --signal TERM 10 docker run alpine",
+            "timeout --kill-after 5 10 docker run alpine",
+            "gtimeout --signal TERM 10 docker run alpine",
+            "gtimeout --kill-after 5 10 docker run alpine",
+            "nice --adjustment 10 docker run alpine",
+        ):
+            self.assertEqual(
+                mem_guard.hook_match({"tool_name": "Bash", "tool_input": {"command": command}}),
+                ("docker run", "docker"),
+                command,
+            )
+
     def test_information_only_commands_are_not_heavy(self):
         """[low] xcodebuild -version / -list and --help invocations were refused as 4 GB builds."""
         for command in (
