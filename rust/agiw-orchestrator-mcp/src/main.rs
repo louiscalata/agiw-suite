@@ -15,16 +15,27 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _read_token(path: Path | str) -> str
-fn read_token(path: &Path) -> Result<String, String> {
+fn read_token(
+    path: &Path,
+    lookup: impl FnOnce(&str) -> Result<Vec<u8>, &'static str>,
+) -> Result<String, (u8, String)> {
     if path
         .as_os_str()
         .as_bytes()
         .starts_with(agiw_orchestrator_mcp::fleet::KEYCHAIN_PREFIX.as_bytes())
     {
-        let text = path.to_str().ok_or(agiw_orchestrator_mcp::fleet::REFUSED)?;
-        let raw = agiw_orchestrator_mcp::fleet::load_token(text)?;
-        return utf8_decode(&raw);
+        let raw = path
+            .to_str()
+            .ok_or(agiw_orchestrator_mcp::fleet::REFUSED)
+            .and_then(lookup)
+            .map_err(|code| (1, code.to_owned()))?;
+        return utf8_decode(&raw).map_err(|message| (2, message));
     }
+    file_token(path).map_err(|message| (2, message))
+}
+
+// agiw/orchestrator_mcp.py: def _read_token(path)
+fn file_token(path: &Path) -> Result<String, String> {
     let required = || "token file is required".to_string();
     let info = std::fs::metadata(path).map_err(|_| required())?;
     let bytes = std::fs::read(path).map_err(|_| required())?;
@@ -109,14 +120,13 @@ fn run() -> Result<ExitCode, String> {
     let token = if stdio {
         None
     } else {
-        match read_token(&path("token_file")?) {
+        match read_token(&path("token_file")?, |text| {
+            agiw_orchestrator_mcp::fleet::load_token(text)
+        }) {
             Ok(token) => Some(token),
-            Err(message) if message == agiw_orchestrator_mcp::fleet::REFUSED => {
-                return Err(message)
-            }
-            Err(message) => {
+            Err((code, message)) => {
                 let _ = writeln!(std::io::stderr().lock(), "{message}");
-                return Ok(ExitCode::from(2));
+                return Ok(ExitCode::from(code));
             }
         }
     };
@@ -183,4 +193,27 @@ fn run() -> Result<ExitCode, String> {
     receiver
         .recv()
         .map_err(|_| "RuntimeError: worker exited without a result")?
+}
+
+#[cfg(test)]
+#[path = "../tests/suite_oracle/mod.rs"]
+pub mod suite_oracle;
+
+#[test]
+// agiw/orchestrator_mcp.py: def main(argv=None)
+fn keychain_failures() {
+    use agiw_orchestrator_mcp::json::Value;
+    let mut oracle =
+        suite_oracle::Oracle::new(include_str!("../tests/fleet_router_client_live.pyfragment"));
+    for failure in ["CALLEDPROCESSERROR", "TIMEOUTEXPIRED", "FILENOTFOUNDERROR"] {
+        let (code, message) = read_token(Path::new("keychain:demo"), |_| Err(failure)).unwrap_err();
+        let case = Value::object(vec![
+            ("lookup", Value::string(failure)),
+            ("orchestrator", Value::Bool(true)),
+        ]);
+        assert_eq!(
+            Value::Array(vec![Value::integer(code.into()), Value::string(message)]),
+            oracle.ask(&case)
+        );
+    }
 }

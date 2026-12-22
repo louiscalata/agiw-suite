@@ -1074,6 +1074,13 @@ fn fixed_cases(model: &str) -> Vec<Value> {
         ),
         success_case("routine", vec![], None, "wrong-worker"),
         success_case("routine", vec![], None, "wrong-model"),
+        success_case("routine", vec![("model", Value::integer(7))], None, "none"),
+        success_case(
+            "routine",
+            vec![("model", Value::Bool(false))],
+            None,
+            "wrong-job",
+        ),
         success_case("routine", vec![], None, "wrong-job"),
         success_case("routine", vec![], None, "stored-false"),
         success_case("routine", vec![], None, "stored-missing"),

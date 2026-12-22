@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::fleet_jev::Judge;
 use crate::fleet_routing_plan::{RoutePlan, WorkerEvidence};
 use crate::fleet_state::FleetError;
-use crate::json::Value;
+use crate::json::{PyStr, Value};
 use crate::python_str::int_from_str;
 
 pub enum RequestError {
@@ -180,13 +180,11 @@ fn preanalyze_error(error: FleetError) -> JevError {
 }
 
 // agiw/fleet_router_client.py: def run(self, job_id, program="nisi-smoke.mjs", workload="routine", payload=None)
-fn expected_model(row: &Value) -> Result<Option<&str>, RunError> {
+fn expected_model(row: &Value) -> Option<PyStr> {
     match row.get("model") {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => match value.as_str() {
-            Some(text) => Ok(Some(text)),
-            None => Err(RunError::Raised("Exception")),
-        },
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => Some(PyStr::new()),
     }
 }
 
@@ -359,14 +357,14 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
         if status != 200 {
             return Ok(blocked("DISPATCH_REFUSED", Some(name), job_id));
         }
-        let model = expected_model(row)?;
+        let model = expected_model(row);
         let checked_at = Value::Float((self.now_fn)());
         let verdict = crate::windows_worker_receipt_check::validate_job_receipt(
             self.root,
             &receipt,
-            name,
-            model,
-            Some(job_id),
+            &PyStr::from(name),
+            model.as_ref(),
+            Some(&PyStr::from(job_id)),
             Some(&checked_at),
         );
         let invalid = !index(&verdict, "valid")?.truthy();
