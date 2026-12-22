@@ -1524,15 +1524,10 @@ fn receipt_write_failure_preserves_validated_report_fields() {
         );
         let answer = compare(&mut oracle, &root, &sample);
         let result = answer.get("result").unwrap();
-        assert_eq!(result.get("outcome"), Some(&s(outcome)));
+        assert_eq!(result.get("outcome"), Some(&s("BLOCKED")));
         assert_eq!(result.get("reason").and_then(Value::as_str), expected);
         if mutation.is_empty() {
-            let expected_path = if outcome == "BLOCKED" {
-                Value::Null
-            } else {
-                s("receipt.json")
-            };
-            assert_eq!(result.get("receipt_path"), Some(&expected_path));
+            assert_eq!(result.get("receipt_path"), Some(&Value::Null));
             assert_eq!(result.get("report_path"), Some(&s("report.txt")));
             assert_eq!(result.get("reportStored"), Some(&Value::Bool(true)));
         }

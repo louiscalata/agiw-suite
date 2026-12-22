@@ -3,11 +3,13 @@
 import io
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import time
 import unittest
 import uuid
+from contextlib import redirect_stderr, redirect_stdout
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock, call, patch
@@ -245,6 +247,17 @@ class RouterClientTests(unittest.TestCase):
         with self.assertRaises(rc.Refused):
             rc.load_workers(str(path))
 
+    def test_keychain_failure_is_blocked_json(self):
+        config = self.config(9, token_file="keychain:fixture")
+        expected = {"outcome": "BLOCKED", "reason": "ROUTER_INPUT_INVALID", "job_id": "job"}
+        for error in (subprocess.CalledProcessError(44, "security"), subprocess.TimeoutExpired("security", 15)):
+            out, err = io.StringIO(), io.StringIO()
+            with self.subTest(error=type(error).__name__), patch.object(ww, "find_generic_password", side_effect=error):
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = rc.main(["--config", config, "--job-id", "job"])
+                self.assertEqual((code, err.getvalue()), (2, ""))
+                self.assertEqual(json.loads(out.getvalue()), expected)
+
     def test_credential_query_fragment_urls_refused(self):
         for value in (
             "http://u:p@127.0.0.1:8080",
@@ -460,6 +473,13 @@ class RouterClientTests(unittest.TestCase):
         result = client.run("job-write")
         self.assertEqual(result["outcome"], "BLOCKED")
         self.assertEqual(result["reason"], "RECEIPT_WRITE_FAILED")
+        self.assertIsNone(result["receipt_path"])
+        self.assertEqual(result["report_path"], receipt["reportPath"])
+        self.assertIs(result["reportStored"], True)
+
+        receipt.update(outcome="COMPLETED", receiptPath="unpublished.json")
+        client.opener = Opener([Body(ready), Body(json.dumps(receipt).encode())])
+        self.assertEqual(client.run("job-write"), result)
 
     def test_no_hosted_route_ever(self):
         self.assertEqual(
