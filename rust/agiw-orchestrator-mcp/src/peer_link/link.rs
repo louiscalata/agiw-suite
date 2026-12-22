@@ -999,12 +999,19 @@ impl PeerLink {
         let mut state = self.lock();
         let now = (self.options.clock)();
         state.inbound.retain(|_, v| now <= v.expires);
-        if !state.seen.iter().any(|(n, v)| {
+        let Some((_, seen)) = state.seen.iter().find(|(n, v)| {
             n == node
                 && v.endpoint.as_ref().is_some_and(|e| e.0 == address)
                 && now - v.last_hello <= FORGET_AVAILABLE_AFTER
-        }) {
+        }) else {
             return refused(403, "invite from a machine this one has not discovered");
+        };
+        if seen
+            .identity
+            .as_ref()
+            .is_none_or(|id| id.name != name || id.host != host)
+        {
+            return refused(403, "invite does not match the machine this one discovered");
         }
         if !state.inbound.contains_key(node) && state.inbound.len() >= MAX_INBOUND_INVITES {
             return refused(429, "too many pending invites");
