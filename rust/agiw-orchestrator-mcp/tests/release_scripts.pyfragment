@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import traceback
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -42,6 +43,10 @@ def invoke(module, args):
             else:
                 print(exc.code, file=err)
                 code = 1
+        except tarfile.ReadError as exc:
+            lines = traceback.format_exception(exc)
+            err.write(lines[0] + lines[-1])
+            code = 1
         except Exception as exc:
             print(f"{type(exc).__name__}: {exc}", file=err)
             code = 1

@@ -26,7 +26,12 @@ pub const FORBIDDEN: [&str; 2] = [
 
 // check-wrapper-archive.py: def names_of(archive)
 fn failure(error: Error) -> io::Error {
-    io::Error::other(format!("{}: {}", error.class, error.message))
+    let prefix = if error.class == "ReadError" {
+        "Traceback (most recent call last):\ntarfile."
+    } else {
+        ""
+    };
+    io::Error::other(format!("{prefix}{}: {}", error.class, error.message))
 }
 
 // check-wrapper-archive.py: def names_of(archive)
