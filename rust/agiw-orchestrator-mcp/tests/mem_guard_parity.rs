@@ -1073,6 +1073,26 @@ fn hook_commands_and_refusals_match_python() {
             rng.choice(&["", "'", " ; docker start app", "\n", " && lms load test"])
         ));
     }
+    commands.extend(
+        [
+            "sudo --user root docker run alpine",
+            "timeout --signal TERM 10 docker run alpine",
+            "timeout --kill-after 5 10 docker run alpine",
+            "gtimeout --signal TERM 10 docker run alpine",
+            "gtimeout --kill-after 5 10 docker run alpine",
+            "nice --adjustment 10 docker run alpine",
+            "sudo --user",
+            "nice --adjustment",
+            "timeout --signal",
+            "gtimeout --kill-after",
+            "sudo --user=x docker run alpine",
+            "sudo --user root -- docker run alpine",
+            "sudo -- --user root docker run alpine",
+            "sudo --user x --user root docker run alpine",
+            "timeout --signal TERM --kill-after 5 10 docker run alpine",
+        ]
+        .map(String::from),
+    );
     let groups = consumers::group_rows(
         &probes::parse_ps("1 200 /CoreSimulator/App\n2 100 /codex"),
         3,
