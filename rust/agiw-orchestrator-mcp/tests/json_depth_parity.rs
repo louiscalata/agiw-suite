@@ -90,3 +90,49 @@ fn loads_constant_depth() {
         assert_eq!(s(message), array(&expected)[1], "{depth}");
     }
 }
+
+#[test]
+// activity.py: def _project_monitor_receipt(receipt, now)
+fn receipt_surrogate_separators() {
+    let mut oracle = Oracle::new(SCRIPT);
+    for stamp in [
+        r"2024W01\ud80012\ud800Z",
+        r"2024W01T12TZ",
+        r"2024W01\ud80012TZ",
+        r"20240101\udfff12Z",
+        r"2024-01-01\ud80012Z",
+    ] {
+        let raw = format!(
+            r#"{{"kind":"codemode.monitor.run-receipt.v1","schemaVersion":1,"runId":"r","route":{{}},"ownerDecision":{{}},"intakeDecision":{{}},"review":{{}},"finishedAt":"{stamp}"}}"#
+        );
+        let receipt = json::loads_with_message(&raw).unwrap();
+        let actual = activity::project_monitor_receipt(&receipt, 1704110401.0)
+            .unwrap()
+            .unwrap();
+        let expected = oracle.ask(&Value::Array(vec![s("receipt"), receipt]));
+        assert_eq!(actual.get("recordedAt"), Some(&expected), "{stamp}");
+    }
+}
+
+#[test]
+// CPython 3.13, Lib/json/decoder.py: def __init__(self, msg, doc, pos)
+fn malformed_delimiter_depth() {
+    let mut oracle = Oracle::new(SCRIPT);
+    for depth in 9994..=9998 {
+        for leaf in ["1x", "1,", "x", "{x", r#""unterminated"#] {
+            let raw = format!("{}{leaf}{}", "[".repeat(depth), "]".repeat(depth));
+            let expected = oracle.ask(&Value::Array(vec![s("loads"), s(&raw)]));
+            let code = match json::loads(&raw, json::LOADS) {
+                Parsed::TooDeep => "RECURSIONERROR",
+                Parsed::Invalid => "JSONDECODEERROR",
+                Parsed::Value(_) => panic!("accepted malformed input"),
+            };
+            assert_eq!(s(code), array(&expected)[0], "{depth} {leaf}");
+            assert_eq!(
+                s(json::loads_with_message(&raw).unwrap_err()),
+                array(&expected)[1],
+                "{depth} {leaf}"
+            );
+        }
+    }
+}

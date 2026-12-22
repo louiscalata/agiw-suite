@@ -73,6 +73,19 @@ def run(case):
         return suite._missing(now,{})
     if op == "cache":
         return cached()
+    if op == "repeat_timeout":
+        from threading import Event
+        gate = Event()
+        calls = []
+        def blocked(*args):
+            calls.append(1)
+            gate.wait(5)
+            return [], [], []
+        try:
+            with patch.object(suite, "_COLLECT_TIMEOUT_SECONDS", 0.1), patch.object(suite, "collect_tool_lanes", blocked), patch.object(suite, "collect_frontier_lanes", lambda *args: blocked()), patch.object(suite.suite_lanes_local, "collect_local_lanes", return_value=[]):
+                return [[suite.collect_suite(now, {})["errors"], len(calls)] for _ in range(3)]
+        finally:
+            gate.set()
     if op == "timeout":
         from threading import Event
         gate = Event()

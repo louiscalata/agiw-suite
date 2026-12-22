@@ -9,4 +9,4 @@ def result(fn, *args):
     except Exception as exc:
         return type(exc).__name__.upper()
 
-print(json.dumps([result(fleet.load_workers, 'config.json')] + [result(fleet.worker_url, u, True) for u in json.load(sys.stdin)]))
+print(json.dumps([result(fleet.load_workers, path) for path in ("config.json", "", "config.json/", "config.json/.")] + [result(fleet.worker_url, u, True) for u in json.load(sys.stdin)]))

@@ -487,7 +487,12 @@ fn compare_run(case: &Value, expected: &Value, folder: &Path) {
         let calls = array(&array(receipt)[1]);
         let trace = Trace::new(&path);
         let actual = match want.get("exception") {
-            Some(error) if at(error, "type") != &s("ValidationError") => {
+            Some(error)
+                if !matches!(
+                    text(at(error, "type")),
+                    "ValidationError" | "AttributeError"
+                ) =>
+            {
                 panic_receipt(input, config, calls, &path, error)
             }
             error => {
@@ -577,7 +582,6 @@ fn run_check_gates_golden() {
 }
 
 #[test]
-#[should_panic(expected = "OSError")]
 // eci_fast_check.py: def checkpoint_open(path, binding, plan)
 fn checkpoint_open_failure() {
     let dir = Temporary::new();
@@ -592,7 +596,8 @@ fn checkpoint_open_failure() {
         clock: None,
         checkpoint: Some(&path),
     };
-    let _ = run_check(at(input, "plan"), at(input, "datasets"), input, callbacks);
+    let error = run_check(at(input, "plan"), at(input, "datasets"), input, callbacks).unwrap_err();
+    assert_eq!(error.code(), "FILENOTFOUNDERROR");
 }
 
 #[test]
@@ -848,7 +853,7 @@ def check(inputs):
             .err()
             .expect("second writer");
         assert_eq!(locked.0, text(&want[3]));
-        checkpoint_append(&mut stream, &args[0], &s("arc"), &args[2]);
+        checkpoint_append(&mut stream, &args[0], &s("arc"), &args[2]).unwrap();
         drop(stream);
         assert_eq!(fs::read_to_string(&path).unwrap(), text(&want[0]));
         fs::write(&path, text(&want[1])).unwrap();

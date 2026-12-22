@@ -74,7 +74,7 @@ pub fn run(
     timeout: Duration,
 ) -> Outcome {
     let cmd = command_os(argv, cwd, env);
-    capture(cmd, timeout, false, Some(env), decode)
+    capture(cmd, timeout, false, Some(env), &mut None, decode)
 }
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
@@ -85,19 +85,33 @@ pub fn run_os(
     timeout: Duration,
 ) -> Outcome {
     let cmd = command_os(argv, cwd, env);
-    capture(cmd, timeout, false, Some(env), decode)
+    capture(cmd, timeout, false, Some(env), &mut None, decode)
 }
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
 pub fn run_inherited_bytes(argv: &[impl AsRef<OsStr>], timeout: Duration) -> Output<Vec<u8>> {
+    run_inherited_bytes_with_error(argv, timeout, &mut None)
+}
+
+// CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+pub(crate) fn run_inherited_bytes_with_error(
+    argv: &[impl AsRef<OsStr>],
+    timeout: Duration,
+    spawn_error: &mut Option<std::io::Error>,
+) -> Output<Vec<u8>> {
     let Some((program, args)) = argv.split_first() else {
         return Output::NotStarted(ErrorKind::InvalidInput);
     };
     let mut command = Command::new(program);
     command.args(args);
-    capture(command, timeout, false, None::<&[(&str, &str)]>, |bytes| {
-        Some(bytes.to_vec())
-    })
+    capture(
+        command,
+        timeout,
+        false,
+        None::<&[(&str, &str)]>,
+        spawn_error,
+        |bytes| Some(bytes.to_vec()),
+    )
 }
 
 // agiw/fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None)
@@ -109,7 +123,7 @@ pub fn run_surrogateescape(
 ) -> SurrogateOutcome {
     let mut cmd = command_os(argv, cwd, env);
     cmd.stdin(Stdio::null());
-    capture(cmd, timeout, false, Some(env), |bytes| {
+    capture(cmd, timeout, false, Some(env), &mut None, |bytes| {
         Some(crate::python_str::fsdecode(OsStr::from_bytes(bytes)).universal_newlines())
     })
 }
@@ -141,7 +155,7 @@ pub fn run_interruptible(
     if let Some(pairs) = env {
         command.env_clear().envs(pairs.iter().copied());
     }
-    capture(command, timeout, true, env, decode)
+    capture(command, timeout, true, env, &mut None, decode)
 }
 
 // CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout)
@@ -179,6 +193,7 @@ fn capture<T: Default, E: AsRef<OsStr>>(
     timeout: Duration,
     interruptible: bool,
     env: Option<&[(E, E)]>,
+    spawn_error: &mut Option<std::io::Error>,
     decode: impl Fn(&[u8]) -> Option<T>,
 ) -> Output<T> {
     let Some(deadline) = Instant::now().checked_add(timeout) else {
@@ -190,43 +205,67 @@ fn capture<T: Default, E: AsRef<OsStr>>(
         Some(pairs) => agiw_posix_sys::subprocess::spawn_ordered(command, &paths, pairs),
         None => agiw_posix_sys::subprocess::spawn(command, &paths, true),
     };
-    let mut guard = match child {
-        Ok(child) => ChildGuard(child),
-        Err(error) => return Output::NotStarted(error.kind()),
-    };
+    match child {
+        Ok(child) => capture_child(ChildGuard(child), deadline, interruptible, decode),
+        Err(error) => {
+            let kind = error.kind();
+            *spawn_error = Some(error);
+            Output::NotStarted(kind)
+        }
+    }
+}
+
+// CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout)
+fn capture_child<T: Default>(
+    mut guard: ChildGuard,
+    deadline: Instant,
+    interruptible: bool,
+    decode: impl Fn(&[u8]) -> Option<T>,
+) -> Output<T> {
     let child = &mut guard.0;
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Output::NotStarted(ErrorKind::BrokenPipe);
     };
-    let (stdout, stderr) = match (drain(stdout), drain(stderr)) {
-        (Ok(out), Ok(err)) => (out, err),
-        (Err(error), _) | (_, Err(error)) => return Output::NotStarted(error.kind()),
-    };
-    let cancelled = || interruptible && agiw_posix_sys::interrupted();
-    let receive = |pipe: Receiver<std::io::Result<Vec<u8>>>| loop {
-        let left = remaining(deadline);
-        let wait = if interruptible {
-            left.min(Duration::from_millis(10))
-        } else {
-            left
-        };
-        match pipe.recv_timeout(wait) {
-            Ok(bytes) => return bytes.map_err(|e| Output::NotStarted(e.kind())),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(Output::NotStarted(ErrorKind::BrokenPipe))
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) if cancelled() || wait == left => {
-                return Err(Output::TimedOut)
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+    use crate::telemetry_live::{read_pipe, PipeProgress};
+    use std::io::PipeReader;
+    use std::os::fd::OwnedFd;
+
+    let mut stdout = PipeReader::from(OwnedFd::from(stdout));
+    let mut stderr = PipeReader::from(OwnedFd::from(stderr));
+    for pipe in [&stdout, &stderr] {
+        if let Err(error) = agiw_posix_sys::set_nonblocking(pipe) {
+            return Output::NotStarted(error.kind());
         }
-    };
-    let (bytes, errors) =
-        match receive(stdout).and_then(|out| receive(stderr).map(|err| (out, err))) {
-            Ok(data) => data,
-            Err(Output::TimedOut) => return expire(child, cancelled()),
-            Err(error) => return error,
-        };
+    }
+    let cancelled = || interruptible && agiw_posix_sys::interrupted();
+    let (mut bytes, mut errors) = (Vec::new(), Vec::new());
+    let (mut out_done, mut err_done) = (false, false);
+    let mut buffer = vec![0; 65536];
+    while !out_done || !err_done {
+        if remaining(deadline).is_zero() || cancelled() {
+            return expire(child, cancelled());
+        }
+        let mut progress = false;
+        for (pipe, data, done) in [
+            (&mut stdout, &mut bytes, &mut out_done),
+            (&mut stderr, &mut errors, &mut err_done),
+        ] {
+            if !*done {
+                match read_pipe(pipe, data, usize::MAX, &mut buffer) {
+                    Ok(PipeProgress::Eof) => *done = true,
+                    Ok(PipeProgress::Data) => progress = true,
+                    Ok(PipeProgress::Interrupted | PipeProgress::Open) => {}
+                    Ok(PipeProgress::Oversized) => {
+                        return Output::NotStarted(ErrorKind::FileTooLarge)
+                    }
+                    Err(e) => return Output::NotStarted(e.kind()),
+                }
+            }
+        }
+        if !(progress || out_done && err_done) {
+            std::thread::sleep(Duration::from_millis(1).min(remaining(deadline)));
+        }
+    }
     loop {
         let status = match child.try_wait() {
             Ok(status) => status,
@@ -250,8 +289,63 @@ fn capture<T: Default, E: AsRef<OsStr>>(
 }
 
 #[cfg(test)]
+// CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+pub(crate) fn rerun_pipe_test_alone() -> bool {
+    let thread = std::thread::current();
+    let args = ["--exact", thread.name().unwrap()];
+    if std::env::args_os().skip(1).eq(args) {
+        return false;
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(args)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "{output:?}"
+    );
+    true
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+    fn timeout_closes_reader() {
+        use std::io::Write;
+        use std::os::fd::OwnedFd;
+        if rerun_pipe_test_alone() {
+            return;
+        }
+        let expected = Command::new("python3")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                include_str!("../tests/process.pyfragment"),
+                "timeout",
+            ])
+            .output()
+            .unwrap();
+        assert!(expected.status.success());
+        let (read, mut write) = std::io::pipe().unwrap();
+        let mut child = Command::new("/usr/bin/true")
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdout = Some(OwnedFd::from(read).into());
+        let result = capture_child(ChildGuard(child), Instant::now(), false, decode);
+        assert_eq!(result, Outcome::TimedOut);
+        let observed = match write.write_all(b"x") {
+            Ok(()) => "written",
+            Err(e) if e.kind() == ErrorKind::BrokenPipe => "broken pipe",
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(observed, String::from_utf8(expected.stdout).unwrap().trim());
+    }
 
     // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
     fn argv(words: &[&str]) -> Vec<String> {

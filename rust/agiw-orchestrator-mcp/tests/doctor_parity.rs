@@ -161,7 +161,7 @@ fn diagnostics() {
             BindOption::Reuse => "reuse",
             BindOption::Default => "default",
         };
-        let files = doctor::secret_files(&folder);
+        let files = doctor::secret_files(&folder).unwrap();
         let (code, lines) = doctor::run(&folder, tcp, udp, options, probe, acl).unwrap();
         let actual = Value::Array(vec![
             Value::string(result),

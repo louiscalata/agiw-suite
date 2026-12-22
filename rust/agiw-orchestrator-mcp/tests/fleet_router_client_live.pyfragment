@@ -30,6 +30,46 @@ def cli(argv):
 
 # agiw/fleet_router_client.py: def load_workers(path)
 def compare(case):
+    if "errno" in case:
+        import os
+        from unittest.mock import patch
+        number = case["errno"]
+        error = OSError(number, os.strerror(number), "/usr/bin/security")
+        with patch.object(router.worker_module, "find_generic_password", side_effect=error):
+            try:
+                router.worker_module.load_token("keychain:demo")
+            except OSError as exc:
+                return [type(exc).__name__.upper(), str(exc)]
+    if "lookup" in case:
+        import subprocess
+        from unittest.mock import patch
+        from agiw import orchestrator_mcp
+        key = case["lookup"]
+        failures = {"CALLEDPROCESSERROR": subprocess.CalledProcessError(44, ["mock"]),
+                    "TIMEOUTEXPIRED": subprocess.TimeoutExpired(["mock"], 15),
+                    "FILENOTFOUNDERROR": FileNotFoundError()}
+        effect = b"x" * key if isinstance(key, int) else failures[key]
+        config = {"workers": {"m5-macbook-pro": {"token_file": "keychain:demo"}}}
+        with patch.object(router.worker_module, "find_generic_password", side_effect=[effect]), \
+             patch.object(router.Path, "read_bytes", return_value=json.dumps(config).encode()), \
+             patch.object(orchestrator_mcp, "make_http_server", side_effect=AssertionError):
+            try:
+                if case.get("orchestrator"):
+                    return [orchestrator_mcp.main(["--token-file", "keychain:demo"]), ""]
+                code, out, _ = cli(["--config", "fake", "--job-id", "j"])
+                return [code, out, ""]
+            except (subprocess.SubprocessError, OSError) as exc:
+                if case.get("orchestrator"):
+                    return [1, type(exc).__name__.upper()]
+                return [1, "", f"{type(exc).__name__}: {exc.returncode}\n"]
+    if "wire" in case:
+        import http.client
+        response = http.client.HTTPResponse(SimpleNamespace(makefile=lambda *_: io.BytesIO(case["wire"].encode())))
+        try:
+            response.begin()
+            return response.read(65537) == b"{}"
+        except http.client.HTTPException:
+            return False
     if "argv" in case:
         return cli(case["argv"])
     try:

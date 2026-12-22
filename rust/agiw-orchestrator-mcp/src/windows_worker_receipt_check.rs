@@ -516,6 +516,15 @@ pub fn main_with(
             u8::from(result.get("valid") != Some(&Value::Bool(true))),
         );
     }
+    if let Err(error) = &receipt {
+        if error.code == "RECURSIONERROR" {
+            return Parsed::Exit {
+                code: 1,
+                stdout: String::new(),
+                stderr: format!("RecursionError: {}\n", error.message),
+            };
+        }
+    }
     let actual = receipt
         .as_ref()
         .ok()

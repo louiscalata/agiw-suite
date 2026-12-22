@@ -3,6 +3,22 @@ import subprocess
 import sys
 
 assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+if len(sys.argv) > 1:
+    import os
+    from unittest.mock import patch
+    read, write = os.pipe()
+    child = subprocess.Popen([sys.executable, "-I", "-c", "pass"], stderr=subprocess.PIPE)
+    child.stdout = os.fdopen(read, "rb")
+    with patch.object(subprocess, "Popen", return_value=child):
+        try:
+            subprocess.run(["fixture"], capture_output=True, timeout=0)
+        except subprocess.TimeoutExpired:
+            try:
+                os.write(write, b"x")
+                print("written")
+            except BrokenPipeError:
+                print("broken pipe")
+    os.close(write)
 for line in sys.stdin:
     argv, cwd, env = json.loads(line)
     try:

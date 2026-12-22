@@ -1,0 +1,19 @@
+import json, os, sys
+from datetime import datetime, timedelta, timezone
+
+assert sys.version_info[:3] == (3, 13, 18)
+sys.path.insert(0, sys.argv[1])
+import eci_fast_check as fast
+
+if sys.argv[2] == "sync":
+    read, write = os.pipe()
+    with os.fdopen(write, "w", encoding="utf-8") as stream, os.fdopen(read, "rb") as reader:
+        stream._eci_previous_sha256 = "old"
+        stream._eci_supersedes = {}
+        try:
+            fast.checkpoint_append(stream, {}, "arc", {"item_id": "i"})
+        except OSError as exc:
+            print(json.dumps([type(exc).__name__.upper(), stream._eci_previous_sha256, reader.readline().decode()]))
+else:
+    epoch = datetime.fromtimestamp(0, timezone.utc)
+    print(json.dumps([(epoch + timedelta(microseconds=int(us))).isoformat() for us in sys.argv[2:]]))

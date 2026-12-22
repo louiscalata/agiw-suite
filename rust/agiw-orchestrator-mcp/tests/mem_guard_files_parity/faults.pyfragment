@@ -1,0 +1,47 @@
+import errno, hashlib, json, os, pathlib, sys
+from unittest.mock import patch
+assert sys.version_info[:3] == (3, 13, 18)
+sys.path.insert(0, sys.argv[1])
+import mem_guard, telemetry
+
+root = pathlib.Path.cwd()
+close = os.close
+
+def fail(fd):
+    close(fd)
+    raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+op = sys.argv[2]
+path = root / "state.json"
+if op == "read":
+    path.write_bytes(b'{"ok":true}')
+    read = os.read
+    with patch.object(os, "read", lambda fd, size: read(fd, 1)):
+        result = mem_guard._read_small_json(path, 64, os.getuid())
+elif op == "write":
+    result = []
+    for exclusive in (False, True):
+        path.unlink(missing_ok=True)
+        if not exclusive:
+            path.write_text("old")
+        with patch.object(os, "close", fail):
+            try:
+                mem_guard._write_file(root, path.name, {}, exclusive=exclusive)
+            except OSError as e:
+                result.append([e.errno, path.read_text() if path.exists() else None, len(list(root.glob("*.tmp")))])
+elif op == "jobs":
+    telemetry._WINDOWS_JOBS_PATH = path
+    path.touch(mode=0o600)
+    with patch.object(os, "close", fail):
+        result = telemetry._windows_jobs(100.)
+else:
+    telemetry._CANARY_ROOT, telemetry._CANARY_PATH = root, path
+    encode = lambda v: json.dumps(v, sort_keys=True, separators=(",", ":")).encode()
+    digest = lambda v: hashlib.sha256(encode(v)).hexdigest()
+    state = dict(schema=1, config={}, configHash=digest({}), enabled=True, events={})
+    state["integrityHash"] = digest(state)
+    path.touch(mode=0o600)
+    path.write_bytes(encode(state))
+    with patch.object(os, "close", fail):
+        result = telemetry._canary(100.)
+print(json.dumps(result))

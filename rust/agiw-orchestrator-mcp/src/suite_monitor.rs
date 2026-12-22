@@ -469,24 +469,50 @@ fn route(raw: &[u8]) -> Option<Value> {
     ]))
 }
 
+type Receiver = mpsc::Receiver<Outcome<Collection>>;
+static COLLECTING: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+
+struct Collecting((PathBuf, usize));
+
+impl Drop for Collecting {
+    // suite_monitor.py: def run_collector(index, collector)
+    fn drop(&mut self) {
+        COLLECTING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|key| key != &self.0);
+    }
+}
+
 // suite_monitor.py: def run_collector(index, collector)
 fn run_collector(
+    home: &Path,
     index: usize,
     collector: Collector,
     now: f64,
     config: Arc<Value>,
-) -> Outcome<mpsc::Receiver<Outcome<Collection>>> {
+) -> Outcome<Option<Receiver>> {
+    let key = (home.to_owned(), index);
+    let mut active = COLLECTING.lock().unwrap_or_else(|e| e.into_inner());
+    if active.contains(&key) {
+        return Ok(None);
+    }
+    active.push(key.clone());
+    drop(active);
+    let slot = Collecting(key);
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name(format!("suite-lane-{index}"))
         .spawn(move || {
-            let _ = tx.send(collector(now, &config));
+            let result = collector(now, &config);
+            drop(slot);
+            let _ = tx.send(result);
         })
         .map_err(|_| Exception {
             class: "RuntimeError",
             message: "can't start new thread".into(),
         })?;
-    Ok(rx)
+    Ok(Some(rx))
 }
 
 // suite_monitor.py: def collect_suite(now=None, config=None)
@@ -540,12 +566,16 @@ fn collect_with_frames(
     let receivers: Vec<_> = collectors
         .into_iter()
         .enumerate()
-        .map(|(i, collector)| run_collector(i, collector, now, shared.clone()))
+        .map(|(i, collector)| run_collector(home, i, collector, now, shared.clone()))
         .collect::<Outcome<_>>()?;
     let deadline = Instant::now() + timeout;
     let mut errors = Vec::new();
     let mut routes = Vec::new();
     for (id, rx) in ["claude-code", "frontier"].into_iter().zip(receivers) {
+        let Some(rx) = rx else {
+            errors.push(error_row(id, "collector timed out"));
+            continue;
+        };
         match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(Ok((extra, paths, failures))) => {
                 lanes.extend(extra);
@@ -556,7 +586,12 @@ fn collect_with_frames(
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 errors.push(error_row(id, "collector timed out"))
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("collector failed"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(Exception {
+                    class: "RuntimeError",
+                    message: "collector failed".into(),
+                });
+            }
         }
     }
     if !matches!(config, Object(_)) {

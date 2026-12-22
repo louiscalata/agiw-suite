@@ -1549,3 +1549,15 @@ fn surrogate_edit_paths() {
     }
     compare(&cases, actual);
 }
+
+#[test]
+// fleet_repo_patch.py: def _safe_target(workdir, rel)
+fn long_new_target() {
+    let temp = l18::Temp(mkdtemp("patch-long-").unwrap());
+    let mut payload = spec("add file");
+    let path = format!("new/{}", "x".repeat(1500));
+    payload.set("allowlist", V::Array(vec![V::string(&path)]));
+    let reply = format!(r#"{{"files":{{"{path}":"hi"}}}}"#);
+    let (case, observed) = byte_checkout(&temp.0, payload, b"old", reply, b"");
+    assert_eq!(l18::oracle(BYTE_ORACLE, &[case]), [observed]);
+}

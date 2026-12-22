@@ -87,6 +87,9 @@ def result(case):
             code = check.main(args)
         except SystemExit as exc:
             code = exc.code
+        except RecursionError as exc:
+            code = 1
+            print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
     return [code, out.getvalue(), err.getvalue()]
 
 for line in sys.stdin:

@@ -20,6 +20,10 @@ for name, read in readers.items():
         pass
 for line in sys.stdin:
     name, text = json.loads(line)
+    if name == "receipt":
+        row = activity._project_monitor_receipt(text, 1704110401.0)
+        print(json.dumps(row["recordedAt"]), flush=True)
+        continue
     raw = text.encode()
     if name in ("record", "archive"):
         path.write_bytes(raw)

@@ -29,7 +29,7 @@ fn oracle() -> Oracle {
 // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
 fn inputs() -> LiveInputs {
     LiveInputs::new(
-        Box::new(|_| Ok(String::new())),
+        Box::new(|_| Ok(PyStr::new())),
         Box::new(|| {}),
         Box::new(|_| Err(io::ErrorKind::PermissionDenied.into())),
         Box::new(|_| {
@@ -260,7 +260,7 @@ fn probe_socket_options() {
             let trace = Rc::new(RefCell::new(vec![]));
             let observed = trace.clone();
             let input = LiveInputs::new(
-                Box::new(|_| Ok(String::new())),
+                Box::new(|_| Ok(PyStr::new())),
                 Box::new(|| {}),
                 Box::new(move |tcp| {
                     let probe = Probe(observed.clone());

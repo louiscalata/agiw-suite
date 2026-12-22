@@ -240,3 +240,38 @@ fn checkout_chat_and_reports() {
         compare(&mut oracle, "seeded", &edit.replace("new", &text));
     }
 }
+
+#[test]
+// fleet_repo_patch.py: def _chat_reply(opener, endpoint, prompt, timeout, last)
+fn redirect_schemes() {
+    let mut oracle = Oracle::new(include_str!(
+        "../../tests/fleet_repo_patch_redirect.pyfragment"
+    ));
+    let mut observed = Vec::new();
+    let mut expected = Vec::new();
+    for headers in [
+        vec![("Location", "about:blank")],
+        vec![("URI", "data:text/plain,foo")],
+        vec![("URI", "/ok"), ("Location", "FILE:/denied")],
+        vec![("Location", "/relative")],
+        vec![("Location", "https://example.invalid")],
+        vec![("Location", "ftp://example.invalid")],
+        vec![],
+    ] {
+        let case = headers
+            .iter()
+            .map(|&(k, v)| Value::Array(vec![Value::string(k), Value::string(v)]))
+            .collect();
+        expected.push(oracle.ask(&Value::Array(case)));
+        let fields = headers
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect::<Vec<_>>();
+        observed.push(if refused_redirect(302, &fields) {
+            Value::string("redirect")
+        } else {
+            Value::integer(302)
+        });
+    }
+    assert_eq!(observed, expected);
+}

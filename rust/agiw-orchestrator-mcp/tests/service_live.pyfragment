@@ -1,0 +1,4 @@
+import sys
+sys.path.insert(0, sys.argv[1])
+from agiw.service import real_runner
+sys.stdout.buffer.write(real_runner(sys.argv[2:]).stderr.encode())

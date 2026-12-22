@@ -235,12 +235,14 @@ fn wrap_help(text: &PyStr, width: i128) -> Vec<PyStr> {
     let normalized = text.map_utf8(collapse_whitespace).strip();
     let shape = fs_text(&normalized, Some(char::REPLACEMENT_CHARACTER));
     let mut offset = 0;
+    let mut rest = shape.as_str();
     textwrap::wrap(&shape, width, "", "")
         .into_iter()
         .map(|line| {
             let width = line.chars().count();
-            if normalized.codepoints().nth(offset) == Some(32) && !line.starts_with(' ') {
-                offset += 1;
+            if let Some((skipped, tail)) = rest.split_once(line.as_str()) {
+                offset += skipped.chars().count();
+                rest = tail;
             }
             let part = normalized.slice(offset, offset + width);
             offset += width;

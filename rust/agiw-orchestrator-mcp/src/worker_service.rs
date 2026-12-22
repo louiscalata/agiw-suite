@@ -102,14 +102,18 @@ pub fn minimal_path(tools: &[&str]) -> String {
 // agiw/fleet_local_pilot.py: def known_workers(path=None)
 fn known_workers(root: &Path) -> Outcome<Vec<String>> {
     let path = root.join(ROUTER_CONFIG);
-    let config = std::fs::read_to_string(&path).map_err(|e| ServiceError::from_io(&e, &path))?;
+    let data = std::fs::read(&path).map_err(|e| ServiceError::from_io(&e, &path))?;
+    let text = crate::python_str::utf8_decode(&data).map_err(|message| ServiceError {
+        code: "UNICODEDECODEERROR",
+        message,
+    })?;
+    let config = crate::python_str::universal_newlines(&text);
     let invalid = || ServiceError {
         code: "REFUSEDERROR",
         message: "ROUTER_CONFIG_INVALID".into(),
     };
-    let json::Parsed::Value(config) = json::loads(&config, json::LOADS) else {
-        return Err(invalid());
-    };
+    let config = json::decode_with_message(&config, json::LOADS, false)
+        .map_err(|(code, message)| ServiceError { code, message })?;
     let Some(Value::Array(workers)) = config.get("workers") else {
         return Err(invalid());
     };
@@ -409,7 +413,14 @@ pub(crate) fn main_with<S: std::borrow::Borrow<WorkerService>>(
             stderr: String::new(),
             system_exit: false,
         }),
-        Err(e) if e.code == "VALUEERROR" => Err(e),
+        Err(e)
+            if matches!(
+                e.code,
+                "VALUEERROR" | "UNICODEDECODEERROR" | "JSONDECODEERROR" | "RECURSIONERROR"
+            ) =>
+        {
+            Err(e)
+        }
         Err(e) => Ok(WorkerExit {
             code: 2,
             stdout: String::new(),

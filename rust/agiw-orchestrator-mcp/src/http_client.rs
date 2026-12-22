@@ -4,6 +4,7 @@ use std::time::Duration;
 
 pub const MAX_LINE: usize = 65536;
 pub const MAX_HEADERS: usize = 100;
+pub(crate) const MAX_INTERIM_RESPONSES: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
@@ -286,12 +287,13 @@ fn chunked(reader: &mut Reader, limit: usize) -> Option<Vec<u8>> {
             .expect("split yields one part");
         let size = int_from_hex_bytes(size_text)?;
         if size == 0 {
-            loop {
+            for _ in 0..=MAX_HEADERS {
                 let trailer = reader.line()?;
                 if matches!(trailer.as_slice(), b"\r\n" | b"\n" | b"") {
                     return Some(body);
                 }
             }
+            return None;
         }
         if size < 0 {
             return None;
@@ -398,12 +400,17 @@ fn parse_response(
     limit: usize,
     read_body: impl FnOnce(u16, &[(String, String)]) -> bool,
 ) -> Option<Response> {
+    let mut remaining = MAX_INTERIM_RESPONSES;
     let (version, status) = loop {
         let (version, status) = read_status(reader)?;
         if status != 100 {
             break (version, status);
         }
         read_headers(reader)?;
+        remaining -= 1;
+        if remaining == 0 {
+            return None;
+        }
     };
     if !(version == "HTTP/1.0" || version == "HTTP/0.9" || version.starts_with("HTTP/1.")) {
         return None;

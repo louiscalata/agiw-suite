@@ -307,9 +307,13 @@ impl PyStr {
         if let Some(s) = self.as_str() {
             return Some(Cow::Borrowed(s));
         }
+        let mut separator = Some('T');
         self.codepoints()
             .enumerate()
-            .map(|(at, c)| char::from_u32(c).or_else(|| matches!(at, 7 | 8 | 10).then_some('T')))
+            .map(|(at, c)| match char::from_u32(c) {
+                None if matches!(at, 7 | 8 | 10) => separator.take(),
+                scalar => scalar,
+            })
             .collect::<Option<String>>()
             .map(Cow::Owned)
     }

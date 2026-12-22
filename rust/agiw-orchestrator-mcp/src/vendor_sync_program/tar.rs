@@ -1,12 +1,12 @@
 mod sparse;
 
 use super::archive_size;
-use crate::check_wrapper_archive::{checksums, number, pax_record};
 use crate::inflate::{gzip_decompress, prefix};
 use crate::json::{PyStr, Value};
 use crate::python_str::{fsdecode, int_from_str, repr};
 use crate::vendor_sync::{digest, path_parts, Error};
 use sparse::Sparse;
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Write;
@@ -63,9 +63,9 @@ fn decompress(data: &[u8]) -> Result<(Vec<u8>, Option<Error>), Error> {
                 "over-subscribed tree" | "incomplete tree" => "invalid code lengths set",
                 other => other,
             };
-            return Err(read_error(format!(
+            read_error(format!(
                 "zlib error: Error -3 while decompressing data: {detail}"
-            )));
+            ))
         }
     };
     let bytes = prefix::gzip(data, TAR_LIMIT).ok_or_else(|| Error {
@@ -92,10 +92,10 @@ fn numeric(bytes: &[u8]) -> Result<i128, &'static str> {
     if !raw.is_ascii() {
         return Err(INVALID);
     }
-    if let Ok(n) = number(raw) {
-        return Ok(n as i128);
-    }
     let text = std::str::from_utf8(raw).map_err(|_| INVALID)?.trim();
+    if text.is_empty() {
+        return Ok(0);
+    }
     let negative = text.starts_with('-');
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     let prefixed = digits
@@ -111,6 +111,14 @@ fn numeric(bytes: &[u8]) -> Result<i128, &'static str> {
     }
     let magnitude = i128::from_str_radix(&digits.replace('_', ""), 8).map_err(|_| INVALID)?;
     Ok(if negative { -magnitude } else { magnitude })
+}
+
+// tarfile.py: def calc_chksums(buf)
+fn checksums(header: &[u8; 512]) -> (usize, isize) {
+    let fields = header[..148].iter().chain(&header[156..]);
+    let unsigned = 256 + fields.clone().map(|&b| b as usize).sum::<usize>();
+    let signed = 256 + fields.map(|&b| b as i8 as isize).sum::<isize>();
+    (unsigned, signed)
 }
 
 struct Header<'a> {
@@ -154,10 +162,24 @@ fn header(buf: &[u8; BLOCK], dircheck: bool) -> Result<Header<'_>, &'static str>
     })
 }
 
+// tarfile.py: def _proc_pax(self, tarfile)
+fn pax_record<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let space = bytes.iter().position(|&b| b == b' ')?;
+    let length = std::str::from_utf8(&bytes[..space])
+        .ok()?
+        .parse::<usize>()
+        .ok()?;
+    let record = bytes.get(space + 1..length)?.strip_suffix(b"\n")?;
+    *bytes = &bytes[length..];
+    Some(record)
+}
+
 #[derive(Clone, Copy, Default)]
 struct Overrides<'a> {
     path: Option<&'a [u8]>,
+    link: Option<&'a [u8]>,
     size: Option<i128>,
+    size_keys: [&'a [u8]; 3],
     sparse: Option<Sparse<'a>>,
     logical: Option<i128>,
 }
@@ -185,24 +207,26 @@ impl<'a> Overrides<'a> {
             match &record[..equal] {
                 b"" => return Err(INVALID),
                 b"path" => self.path = Some(trim_slashes(value)),
-                b"size" => {
-                    self.size = Some(
-                        std::str::from_utf8(value)
-                            .ok()
-                            .and_then(int_from_str)
-                            .unwrap_or(0),
-                    )
-                }
+                b"linkpath" => self.link = Some(value),
                 b"GNU.sparse.name" => self.path = Some(value),
-                b"GNU.sparse.size" | b"GNU.sparse.realsize" => {
-                    self.logical = Some(
-                        std::str::from_utf8(value)
-                            .ok()
-                            .and_then(int_from_str)
-                            .ok_or(INVALID)?,
-                    );
-                    if &record[..equal] == b"GNU.sparse.size" {
-                        self.sparse.get_or_insert(Sparse::Records(records));
+                key @ (b"size" | b"GNU.sparse.size" | b"GNU.sparse.realsize") => {
+                    let number = std::str::from_utf8(value).ok().and_then(int_from_str);
+                    let size = if key == b"size" {
+                        let n = number.unwrap_or(0);
+                        self.size = Some(n);
+                        n
+                    } else {
+                        if key == b"GNU.sparse.size" {
+                            self.sparse.get_or_insert(Sparse::Records(records));
+                        }
+                        number.ok_or(INVALID)?
+                    };
+                    if !self.size_keys.contains(&key) {
+                        self.size_keys.rotate_right(1);
+                        self.size_keys[0] = key;
+                    }
+                    if self.size_keys[0] == key {
+                        self.logical = Some(size);
                     }
                 }
                 b"GNU.sparse.map" => self.sparse = Some(Sparse::Map(value)),
@@ -226,9 +250,11 @@ fn trim_slashes(mut bytes: &[u8]) -> &[u8] {
     bytes
 }
 
-struct Member<'a> {
-    name: PyStr,
-    kind: u8,
+pub(crate) struct Member<'a> {
+    pub(crate) name: PyStr,
+    pub(crate) link: PyStr,
+    pub(crate) kind: u8,
+    data: &'a [u8],
     mode: u32,
     size: i128,
     stored: i128,
@@ -243,6 +269,16 @@ struct Archive<'a> {
 }
 
 impl<'a> Archive<'a> {
+    // tarfile.py: def __init__(self, name=None, mode="r", fileobj=None, **kwargs)
+    fn new(rest: &'a [u8], failure: Option<Error>) -> Self {
+        Self {
+            rest,
+            global: Overrides::default(),
+            failure,
+            first: true,
+        }
+    }
+
     // tarfile.py: def next(self)
     fn short(&self) -> Error {
         self.failure
@@ -302,7 +338,9 @@ impl<'a> Archive<'a> {
                         let name = field(body);
                         local.path.get_or_insert(name);
                     }
-                    b'K' => {}
+                    b'K' => {
+                        local.link.get_or_insert(field(body));
+                    }
                     _ => {
                         if let Err(message) = ext.apply(body) {
                             return self.invalid(message, pending);
@@ -311,6 +349,7 @@ impl<'a> Archive<'a> {
                             self.global = ext;
                         } else {
                             local.path = local.path.or(ext.path);
+                            local.link = local.link.or(ext.link);
                             local.size = local.size.or(ext.size);
                             local.sparse = local.sparse.or(ext.sparse);
                             local.logical = local.logical.or(ext.logical);
@@ -362,18 +401,35 @@ impl<'a> Archive<'a> {
                 name.append(&fsdecode(OsStr::from_bytes(path)));
                 name
             };
+            let sparse = local.sparse.or(self.global.sparse);
+            if let Some(Sparse::Map(map)) = sparse {
+                for field in map.split(|&b| b == b',') {
+                    if std::str::from_utf8(field)
+                        .ok()
+                        .and_then(int_from_str)
+                        .is_none()
+                    {
+                        let value = fsdecode(OsStr::from_bytes(field));
+                        return Err(Error::value(format!(
+                            "invalid literal for int() with base 10: {}",
+                            repr(&value)
+                        )));
+                    }
+                }
+            }
+            let link = local
+                .link
+                .or(self.global.link)
+                .unwrap_or_else(|| field(&buf[157..257]));
             return Ok(Some(Member {
                 name,
+                link: fsdecode(OsStr::from_bytes(link)),
+                data: self.rest,
                 kind: h.kind,
                 mode: h.mode,
-                size: local
-                    .logical
-                    .or(self.global.logical)
-                    .or(local.size)
-                    .or(self.global.size)
-                    .unwrap_or(h.size),
+                size: local.logical.or(self.global.logical).unwrap_or(h.size),
                 stored: local.size.unwrap_or(h.size),
-                sparse: local.sparse.or(self.global.sparse),
+                sparse,
             }));
         }
     }
@@ -400,12 +456,79 @@ impl<'a> Archive<'a> {
             file.set_permissions(fs::Permissions::from_mode((mode & 0o7777) | execute))
                 .map_err(io)?;
         }
+        self.advance(member)
+    }
+
+    // tarfile.py: def next(self)
+    fn advance(&mut self, member: &Member<'_>) -> Result<(), Error> {
+        if matches!(member.kind, b'1'..=b'6') {
+            return Ok(());
+        }
         self.rest = usize::try_from(member.stored)
             .ok()
             .and_then(|n| n.checked_next_multiple_of(BLOCK))
             .and_then(|padded| self.rest.get(padded..))
             .ok_or_else(|| self.short())?;
         Ok(())
+    }
+}
+
+impl Member<'_> {
+    // tarfile.py: def read(self, size=None)
+    pub(crate) fn read(&self) -> Result<Cow<'_, [u8]>, Error> {
+        let size = usize::try_from(self.size).map_err(|_| read_error("invalid offset"))?;
+        if let Some(map) = self.sparse {
+            if size > TAR_LIMIT {
+                return Err(read_error("tar member too large"));
+            }
+            return map.expand(size, self.data).map(Cow::Owned);
+        }
+        self.data
+            .get(..size)
+            .map(Cow::Borrowed)
+            .ok_or_else(|| read_error("unexpected end of data"))
+    }
+}
+
+// tarfile.py: def getmembers(self)
+pub(crate) fn members<'a>(
+    raw: &'a [u8],
+    inflated: &'a mut Vec<u8>,
+) -> Result<Vec<Member<'a>>, Error> {
+    let mut archive = Archive::new(raw, None);
+    let mut gzip_error = "not a gzip file".to_owned();
+    let mut compressed = raw.starts_with(b"\x1f\x8b");
+    if compressed {
+        let (bytes, failure) = decompress(raw)?;
+        *inflated = bytes;
+        archive = Archive::new(inflated, failure);
+    }
+    let mut entries = Vec::new();
+    loop {
+        let member = match archive.next() {
+            Ok(Some(member)) => member,
+            Ok(None) => return Ok(entries),
+            Err(error) if archive.first && error.class == "ReadError" => {
+                if compressed {
+                    compressed = false;
+                    gzip_error = error.message;
+                    archive = Archive::new(raw, None);
+                    continue;
+                }
+                return Err(read_error(format!(
+                    "file could not be opened successfully:\n\
+                     - method gz: ReadError({})\n\
+                     - method bz2: ReadError('not a bzip2 file')\n\
+                     - method xz: ReadError('not an lzma file')\n\
+                     - method tar: ReadError({})",
+                    repr(&gzip_error),
+                    repr(&error.message)
+                )));
+            }
+            Err(error) => return Err(error),
+        };
+        archive.advance(&member)?;
+        entries.push(member);
     }
 }
 
@@ -424,12 +547,7 @@ pub fn unpack(data: &[u8], stage: &Path, manifest: &Value) -> Result<(), Error> 
         return Err(Error::value("Archive size or SHA-256 mismatch"));
     }
     let (bytes, failure) = decompress(data)?;
-    let mut archive = Archive {
-        rest: &bytes,
-        failure,
-        first: true,
-        global: Overrides::default(),
-    };
+    let mut archive = Archive::new(&bytes, failure);
     let mut budget = MAX_EXTRACTED_BYTES;
     while let Some(member) = archive.next()? {
         let mut parts = path_parts(&member.name)?;

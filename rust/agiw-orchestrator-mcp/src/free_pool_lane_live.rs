@@ -31,7 +31,7 @@ type RunResult<T> = std::result::Result<T, RunError>;
 
 enum RunError {
     Refused(PoolRefused),
-    Io(String),
+    Raised(String),
 }
 
 impl From<PoolRefused> for RunError {
@@ -224,6 +224,11 @@ fn read_part(mut file: File, limit: usize) -> Result<String> {
             }
             Err(_) => return Err(INPUT),
         };
+        let decoded = if n > 0 {
+            decoded.strip_suffix('\r').unwrap_or(decoded)
+        } else {
+            decoded
+        };
         remaining = remaining
             .checked_sub(decoded.chars().count())
             .ok_or(PoolRefused("SIZE_REFUSED"))?;
@@ -296,25 +301,23 @@ impl<'a> FreePoolLane<'a> {
     }
 
     // free_pool_lane.py: def _command(script)
-    fn command(&self, script: &Path) -> Result<Command> {
+    fn command(script: &Path) -> Command {
         if !script
             .as_os_str()
             .as_encoded_bytes()
             .last_chunk::<3>()
             .is_some_and(|s| s.eq_ignore_ascii_case(b".py"))
         {
-            return Ok(Command::new(script));
+            return Command::new(script);
         }
-        let path = self
-            .environment("PATH")
-            .unwrap_or_else(|| lane::CS_PATH.into());
-        let python =
-            lane::which_text("python3", &path).unwrap_or_else(|| "/usr/bin/python3".into());
-        let mut command = Command::new(
-            std::path::absolute(fsencode(&python).map_err(|_| CALLER)?).map_err(|_| CALLER)?,
-        );
+        let python = lane::which(
+            "python3",
+            Some("/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin"),
+        )
+        .unwrap_or_else(|| "/usr/bin/python3".into());
+        let mut command = Command::new(python);
         command.arg(script);
-        Ok(command)
+        command
     }
 
     // free_pool_lane.py: def _invoke(self, script, body, request, model)
@@ -343,12 +346,13 @@ impl<'a> FreePoolLane<'a> {
             } else {
                 ""
             };
-            RunError::Io(format!("{class}: {prefix}{message}\n"))
+            RunError::Raised(format!("{class}: {prefix}{message}\n"))
         })?;
-        let prompt = lane::write_prompt(&workdir.0, &input.body)
-            .map_err(|e| RunError::Io(format!("{}\n", crate::agiw_monitor::startup_error(&e))))?;
+        let prompt = lane::write_prompt(&workdir.0, &input.body).map_err(|e| {
+            RunError::Raised(format!("{}\n", crate::agiw_monitor::startup_error(&e)))
+        })?;
         let route = &input.route;
-        let mut command = self.command(script)?;
+        let mut command = Self::command(script);
         command
             .arg(prompt)
             .args(match route.kind {
@@ -401,8 +405,8 @@ impl<'a> FreePoolLane<'a> {
             return Err(PoolRefused(lane::map_exit(output.status.code())).into());
         }
         let stdout = universal_newlines(&String::from_utf8_lossy(&output.stdout));
-        let data = lane::json_object(&stdout)
-            .map_err(|_| RESPONSE)?
+        let data = lane::decode_object(&stdout)
+            .map_err(|message| RunError::Raised(format!("RecursionError: {message}\n")))?
             .ok_or(RESPONSE)?;
         lane::script_fields(&data).map_err(Into::into)
     }
@@ -513,7 +517,7 @@ impl<'a> FreePoolLane<'a> {
         let (code, error) = match self.complete(request, prompt, &mut receipt) {
             Ok(()) => ("OK", None),
             Err(RunError::Refused(e)) => (e.0, None),
-            Err(RunError::Io(message)) => (CALLER.0, Some(message)),
+            Err(RunError::Raised(message)) => (CALLER.0, Some(message)),
         };
         receipt.set("code", Value::string(code));
         (receipt, error)

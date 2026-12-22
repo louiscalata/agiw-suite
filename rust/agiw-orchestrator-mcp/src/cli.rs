@@ -11,7 +11,7 @@ use crate::json::{self, PyStr, Value};
 use crate::mem_guard_common::{number, py_str, py_unicode};
 use crate::posix_path::pure_text;
 use crate::py_int::PyInt;
-use crate::python_str::{fs_text, fsdecode, fsencode_with_message, isspace, strip};
+use crate::python_str::{fs_text, fsdecode, fsencode_with_message, isspace};
 use crate::redact::{redact_text, show_path, show_path_in};
 use crate::service::{os_error_class, ServiceError, ServiceIo, ServiceManager};
 use crate::state_lock::{self, StateLock};
@@ -163,6 +163,10 @@ impl Context<'_> {
 }
 
 pub trait Inputs: ServiceIo {
+    // agiw/cli.py: def cmd_status(args, out)
+    fn status_sample(&self, ctx: &Context<'_>) -> Result<(String, Value)> {
+        Ok((ctx.hostname.into(), ctx.now.clone()))
+    }
     // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
     fn uncaught(&self, name: &str, message: &PyStr) -> PyStr {
         PyStr::from(name) + ": " + message
@@ -181,7 +185,7 @@ pub trait Inputs: ServiceIo {
         body: Option<Value>,
     ) -> Result<(i32, Value)>;
     // agiw/cli.py: def cmd_accept(args, out, read_pin)
-    fn read_pin(&mut self, prompt: &str) -> Result<String>;
+    fn read_pin(&mut self, prompt: &str) -> Result<PyStr>;
     // agiw/cli.py: def cmd_serve(args, out)
     fn serve(&mut self, argv: &[PyStr]) -> Result<i32>;
     // agiw/cli.py: def cmd_restore_identity(args, out)
@@ -565,7 +569,7 @@ pub fn cmd_accept(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> 
         "/control/accept",
         Some(Value::object(vec![
             ("peer", Value::string(args.text("name"))),
-            ("pin", Value::string(strip(&pin))),
+            ("pin", Value::string(pin.strip())),
         ])),
     )?;
     out.unicode_line(&(PyStr::from("paired with ") + &py_unicode(Some(field(&doc, "peer")?))))?;
@@ -721,17 +725,18 @@ pub fn cmd_status(
         }
         Err(e) => return Err(e),
     };
+    let (hostname, now) = io.status_sample(ctx)?;
     let local = Value::object(vec![
         ("node", Value::string(ctx.detected)),
         (
             "name",
-            Value::string(ctx.hostname.split('.').next().expect("hostname")),
+            Value::string(hostname.split('.').next().unwrap_or_default()),
         ),
         ("host", Value::string(ctx.detected)),
     ]);
     let doc = contract::status_document_checked(
         snapshot.as_ref(),
-        &ctx.now,
+        &now,
         args.flag("full"),
         Some(&local),
         PROTOCOL,
@@ -765,7 +770,7 @@ pub fn cmd_status(
         ]);
     }
     for line in table(&rows) {
-        out.unicode_line(&crate::redact::redact_text(&line, None))?;
+        out.unicode_line(&crate::redact::redact_text(&line, None)?)?;
     }
     if !items(
         &snapshot.ok_or_else(|| CliError::unreachable("read_error", false))?,
@@ -918,7 +923,7 @@ pub fn cmd_service(
                 "service ({}): {installed}, definition ",
                 manager.kind
             )) + &path;
-            out.unicode_line(&redact_text(&heading, manager.home.to_str()))?;
+            out.unicode_line(&redact_text(&heading, manager.home.to_str())?)?;
             vec![format!(
                 "loaded: {}, running: {}",
                 answer("loaded"),
@@ -929,7 +934,7 @@ pub fn cmd_service(
     };
     let home = manager.home.to_str();
     for step in steps {
-        out.unicode_line(&redact_text(&show_paths_in(&step, home)?, home))?;
+        out.unicode_line(&redact_text(&show_paths_in(&step, home)?, home)?)?;
     }
     Ok(0)
 }
@@ -1078,7 +1083,7 @@ fn run(
     match dispatch(&args, ctx, out, io) {
         Ok(code) => Ok((code, None)),
         Err(e) if e.code == "KEYBOARDINTERRUPT" => Ok((130, None)),
-        Err(e) if e.code == "ATTRIBUTEERROR" => Err(e),
+        Err(e) if matches!(e.code, "ATTRIBUTEERROR" | "RUNTIMEERROR") => Err(e),
         Err(e) => {
             let (message, exit) = match e.code {
                 "CLIERROR" | "CONTROLUNREACHABLE" => (e.message, e.exit),
@@ -1088,7 +1093,7 @@ fn run(
                     None => (io.uncaught(exception_name(code), &e.message), EXIT_FAILED),
                 },
             };
-            Ok((exit, Some(redact_text(&message, None))))
+            Ok((exit, Some(redact_text(&message, None)?)))
         }
     }
 }

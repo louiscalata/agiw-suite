@@ -1,17 +1,18 @@
-use agiw_orchestrator_mcp::json::Value;
+use agiw_orchestrator_mcp::argparse::{Namespace, Parsed};
+use agiw_orchestrator_mcp::json::{PyStr, Value};
 use agiw_orchestrator_mcp::mem_guard_cli::{self as cli, Context, Inputs};
 use agiw_orchestrator_mcp::mem_guard_common::{bytes_or_none, Error};
 use agiw_orchestrator_mcp::mem_guard_events::osascript_args;
 use agiw_orchestrator_mcp::mem_guard_policy::load_config_file;
-use agiw_orchestrator_mcp::mem_guard_probes::{ProbeOptions, Probes};
+use agiw_orchestrator_mcp::mem_guard_probes::{wall_seconds, ProbeOptions, Probes};
 use agiw_orchestrator_mcp::mem_guard_registry::Registry;
-use agiw_orchestrator_mcp::{gpu_probe, process};
+use agiw_orchestrator_mcp::{gpu_probe, process, tool_programs};
 use std::cell::OnceCell;
 use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 struct Live {
     root: PathBuf,
@@ -22,10 +23,7 @@ struct Live {
 
 // mem_guard.py: def __init__(self, *, state_root=None, config_path=None, cfg=None, probes=None, registry=None, notifier=None, clock=None, sleep=None, gpu=None, stdin=None, stdout=None, stderr=None)
 fn clock() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("wall clock")
-        .as_secs_f64()
+    wall_seconds(SystemTime::now())
 }
 
 // mem_guard_events.py: def __call__(self, title, body)
@@ -141,12 +139,37 @@ fn main() -> ExitCode {
     if matches!(command, Some("watch" | "hook")) {
         agiw_posix_sys::record_sigint();
     }
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .stack_size(agiw_orchestrator_mcp::http::THREAD_STACK)
-        .spawn(move || sender.send(run(&argv)).expect("main thread waits"))
-        .expect("spawn mem-guard worker");
-    receiver.recv().expect("worker finished")
+    dispatch(&argv, |args| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        if let Err(error) = std::thread::Builder::new()
+            .stack_size(agiw_orchestrator_mcp::http::THREAD_STACK)
+            .spawn(move || {
+                let _ = sender.send(run(args));
+            })
+        {
+            return tool_programs::io_failure(error, None);
+        }
+        receiver.recv().unwrap_or(ExitCode::FAILURE)
+    })
+}
+
+// mem_guard.py: def main(argv=None, ctx=None)
+fn dispatch(argv: &[PyStr], worker: impl FnOnce(Option<Namespace>) -> ExitCode) -> ExitCode {
+    if argv.first().is_some_and(|arg| arg == "hook") {
+        return worker(None);
+    }
+    let columns = std::env::var("COLUMNS")
+        .ok()
+        .filter(|s| agiw_orchestrator_mcp::python_str::int_from_str(s).is_some_and(|n| n > 0))
+        .or_else(|| agiw_posix_sys::terminal_columns(&io::stdout()).map(|n| n.to_string()));
+    match cli::parser().parse_py_args(argv, columns.as_deref()) {
+        Parsed::Namespace(args) => worker(Some(args)),
+        Parsed::Exit {
+            code,
+            stdout,
+            stderr,
+        } => tool_programs::finish_buffered(code, &stdout, &stderr),
+    }
 }
 
 // CPython 3.13, Lib/posixpath.py: def expanduser(path)
@@ -159,7 +182,7 @@ fn home_dir(value: Option<std::ffi::OsString>) -> PathBuf {
 }
 
 // mem_guard.py: def main(argv=None, ctx=None), Context: def registry(self)
-fn run(argv: &[agiw_orchestrator_mcp::json::PyStr]) -> ExitCode {
+fn run(args: Option<Namespace>) -> ExitCode {
     let home = home_dir(std::env::var_os("HOME"));
     let root = home.join(".local/state/agiw/mem-guard");
     let live = Live {
@@ -168,7 +191,7 @@ fn run(argv: &[agiw_orchestrator_mcp::json::PyStr]) -> ExitCode {
         cfg: OnceCell::new(),
         probes: OnceCell::new(),
     };
-    let ctx = Context {
+    let mut ctx = Context {
         state_root: root.clone(),
         clock,
         registry: Registry::new(
@@ -180,11 +203,10 @@ fn run(argv: &[agiw_orchestrator_mcp::json::PyStr]) -> ExitCode {
         stdout: io::stdout().lock(),
         stderr: io::stderr().lock(),
     };
-    let columns = std::env::var("COLUMNS")
-        .ok()
-        .filter(|s| agiw_orchestrator_mcp::python_str::int_from_str(s).is_some_and(|n| n > 0))
-        .or_else(|| agiw_posix_sys::terminal_columns(&io::stdout()).map(|n| n.to_string()));
-    let code = cli::main_unicode(argv, ctx, &live, HookStdin(None), columns.as_deref());
+    let code = match args {
+        Some(args) => cli::run_command(args, ctx, &live),
+        None => cli::cmd_hook(&mut ctx, &live, HookStdin(None)),
+    };
     ExitCode::from(u8::try_from(code).expect("mem-guard exit code"))
 }
 
@@ -268,6 +290,28 @@ sys.path.insert(0, sys.argv[1])
         ]);
         let rust = check(&[test_binary(), "--exact".into(), format!("tests::{name}")]);
         assert_eq!(rust, result);
+    }
+
+    #[test]
+    // mem_guard.py: def main(argv=None, ctx=None)
+    fn help_without_worker() {
+        let name = "help_without_worker";
+        if fixture_child(name) {
+            let mut starts = 0;
+            let code = dispatch(&["--help".into()], |_| {
+                starts += 1;
+                ExitCode::FAILURE
+            });
+            use std::io::Write;
+            write!(
+                io::stderr(),
+                "{} {starts}",
+                u8::from(code != ExitCode::SUCCESS)
+            )
+            .unwrap();
+            return;
+        }
+        compare(name, include_str!("../tests/mem_guard_help.pyfragment"));
     }
 
     #[test]

@@ -681,3 +681,66 @@ fn registry_errors_match_python() {
             .collect::<Vec<_>>(),
     );
 }
+
+#[test]
+// eci_jobs.py: def _open(self)
+fn recovery_copy_depth() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    let config = root.join("config.json");
+    write(
+        &config,
+        json::dumps(&fixture(root), json::DUMPS_COMPACT),
+        0o600,
+    );
+    fs::create_dir(root.join("state")).unwrap();
+    let journal = root.join("state/jobs.jsonl");
+    let cases = [490, 550].map(|depth| Array(vec![path_value(&config), num(depth)]));
+    for answer in oracle(&format!("{SCRIPT}\ncheck = recovery"), &cases) {
+        let [raw, unavailable, unchanged] = array(&answer) else {
+            unreachable!()
+        };
+        fs::write(&journal, text(raw)).unwrap();
+        let host = host::open_host(&config, None).unwrap();
+        assert_eq!(&Bool(host.engine().is_none()), unavailable);
+        host.close();
+        assert_eq!(
+            &Bool(fs::read(&journal).unwrap() == text(raw).as_bytes()),
+            unchanged
+        );
+    }
+}
+
+#[test]
+// remote_machines.py: def load_config(path=None, environ=None)
+fn missing_registry_warning() {
+    if let Some(path) = std::env::var_os("ECI_REGISTRY_TEST_CONFIG") {
+        let host = host::open_host(Path::new(&path), None).unwrap();
+        for _ in 0..2 {
+            assert_eq!(host.routes(&s(PREVIEW_PATH), &s(QUERY)).unwrap().0, 200);
+        }
+        host.close();
+        return;
+    }
+    let temp = Temp::new();
+    let path = temp.0.join("config");
+    write(
+        &path,
+        json::dumps(&fixture(&temp.0), json::DUMPS_COMPACT),
+        0o600,
+    );
+    let expected = oracle(&format!("{SCRIPT}\ncheck = warnings"), &[path_value(&path)]);
+    let actual = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "missing_registry_warning", "--nocapture"])
+        .env_clear()
+        .env("HOME", &temp.0)
+        .env("ECI_REGISTRY_TEST_CONFIG", &path)
+        .env(
+            "AGIW_REMOTE_MACHINES_CONFIG",
+            path.with_extension("missing"),
+        )
+        .output()
+        .unwrap();
+    assert!(actual.status.success(), "{actual:?}");
+    assert_eq!(actual.stderr, text(&expected[0]).as_bytes());
+}

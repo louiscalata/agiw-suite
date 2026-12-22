@@ -2,7 +2,7 @@ use super::*;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
 use std::path::Path;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime};
 
 pub struct Checkpoint {
     file: File,
@@ -30,6 +30,57 @@ fn python_type(value: &Value) -> &'static str {
     }
 }
 
+// eci_fast_check.py: def checkpoint_append(stream, binding, benchmark, observation)
+fn stream_error(error: std::io::Error) -> ValidationError {
+    let (code, message) = crate::mem_guard_common::io_error_parts(&error, None);
+    ValidationError(message, code)
+}
+
+// eci_fast_check.py: def checkpoint_open(path, binding, plan)
+fn checkpoint_lines(file: &mut File) -> impl Iterator<Item = EciResult<String>> + '_ {
+    let mut pending = Vec::new();
+    let mut decoded = String::new();
+    let mut start = 0;
+    let mut eof = false;
+    std::iter::from_fn(move || {
+        let mut line = String::new();
+        loop {
+            let rest = &decoded[start..];
+            if let Some(end) = rest.find('\n') {
+                line.push_str(&rest[..=end]);
+                start += end + 1;
+                return Some(Ok(line));
+            }
+            line.push_str(rest);
+            start = decoded.len();
+            if eof {
+                return (!line.is_empty()).then_some(Ok(line));
+            }
+            let mut chunk = [0; 8192];
+            let n = match file.read(&mut chunk) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Some(Err(stream_error(e))),
+            };
+            pending.extend_from_slice(&chunk[..n]);
+            eof = n == 0;
+            let mut end = match std::str::from_utf8(&pending) {
+                Err(e) if !eof && e.error_len().is_none() => e.valid_up_to(),
+                _ => pending.len(),
+            };
+            if !eof && pending[..end].ends_with(b"\r") {
+                end -= 1;
+            }
+            decoded = match python_str::utf8_decode(&pending[..end]) {
+                Ok(text) => python_str::universal_newlines(&text),
+                Err(e) => return Some(Err(ValidationError(e, "UNICODEDECODEERROR"))),
+            };
+            start = 0;
+            pending.drain(..end);
+        }
+    })
+}
+
 // eci_fast_check.py: def checkpoint_open(path, binding, plan)
 pub fn checkpoint_open(
     path: &Path,
@@ -50,9 +101,7 @@ pub fn checkpoint_open(
         previous: digest(binding),
         supersedes: Vec::new(),
     };
-    stream.file.rewind().unwrap();
-    let mut contents = String::new();
-    stream.file.read_to_string(&mut contents).unwrap();
+    stream.file.rewind().map_err(stream_error)?;
     let expected: Vec<_> = array(at(plan, "benchmarks"))
         .iter()
         .flat_map(|spec| {
@@ -63,7 +112,8 @@ pub fn checkpoint_open(
         .collect();
     let mut entries: Vec<Value> = Vec::new();
     let failed = |entry: &Value| at(at(entry, "observation"), "outcome") == &s("error");
-    for line in python_str::universal_newlines(&contents).split_inclusive('\n') {
+    for line in checkpoint_lines(&mut stream.file) {
+        let line = line?;
         if at(at(binding, "model"), "file_sha256") == &Value::Null {
             return Err(ValidationError::new(
                 "checkpoint resume requires a stable artifact file_sha256 hash",
@@ -74,15 +124,20 @@ pub fn checkpoint_open(
                 "incomplete checkpoint line; preserve file for recovery",
             ));
         }
-        let json::Parsed::Value(entry) = json::loads(line, json::LOADS_UNIQUE) else {
-            return Err(ValidationError::new("invalid checkpoint JSON"));
-        };
-        json_value(&entry)?;
-        assert!(
-            matches!(entry, Value::Object(_)),
-            "AttributeError: '{}' object has no attribute 'items'",
-            python_type(&entry)
-        );
+        let entry =
+            json::decode_with_hooks(&line, json::LOADS_UNIQUE, 0).map_err(|(code, message)| {
+                match code {
+                    "RECURSIONERROR" => ValidationError(message, code),
+                    _ => ValidationError::new("invalid checkpoint JSON"),
+                }
+            })?;
+        json_value_at(&entry, 5)?;
+        if !matches!(entry, Value::Object(_)) {
+            return Err(ValidationError(
+                format!("'{}' object has no attribute 'items'", python_type(&entry)),
+                "ATTRIBUTEERROR",
+            ));
+        }
         fields(
             &without(&entry, "supersedes_sha256"),
             "binding benchmark observation previous_sha256 entry_sha256",
@@ -151,7 +206,7 @@ pub fn checkpoint_append(
     binding: &Value,
     benchmark: &Value,
     observation: &Value,
-) {
+) -> EciResult<()> {
     let mut entry = Value::object(vec![
         ("binding", binding.clone()),
         ("benchmark", benchmark.clone()),
@@ -168,10 +223,11 @@ pub fn checkpoint_append(
     }
     let hash = digest(&entry);
     entry.set("entry_sha256", s(&hash));
-    writeln!(stream.file, "{}", canonical(&entry)).expect("OSError");
-    stream.file.flush().unwrap();
-    stream.file.sync_all().unwrap();
+    writeln!(stream.file, "{}", canonical(&entry)).map_err(stream_error)?;
+    stream.file.flush().map_err(stream_error)?;
+    stream.file.sync_all().map_err(stream_error)?;
     stream.previous = hash;
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -252,9 +308,14 @@ pub struct RunCallbacks<'a> {
 
 // eci_fast_check.py: def run_check(plan, datasets, answer, *, model, hardware, runtime_settings, pre, ...)
 pub(crate) fn utc_now() -> Value {
-    let epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let date = crate::civil_time::from_unix_seconds(epoch.as_secs() as i64).iso();
-    let micros = epoch.subsec_micros();
+    utc_at(SystemTime::now())
+}
+
+// eci_fast_check.py: def run_check(plan, datasets, answer, **kwargs)
+fn utc_at(now: SystemTime) -> Value {
+    let nanos = crate::civil_time::unix_nanos(now);
+    let date = crate::civil_time::from_unix_seconds(nanos.div_euclid(1_000_000_000) as i64).iso();
+    let micros = nanos.rem_euclid(1_000_000_000) / 1000;
     let mut stamp = date.trim_end_matches('Z').to_owned();
     if micros != 0 {
         stamp.push_str(&format!(".{micros:06}"));
@@ -603,10 +664,7 @@ pub fn run_check_with(
     }
     let (mut stream, prior) = if let Some(path) = callbacks.checkpoint {
         event(RunEvent::CheckpointOpen(&binding, plan))?;
-        let (stream, prior) = match checkpoint_open(path, &binding, plan) {
-            Err(e) if e.code() == "FILENOTFOUNDERROR" => panic!("OSError: {e}"),
-            other => other?,
-        };
+        let (stream, prior) = checkpoint_open(path, &binding, plan)?;
         event(RunEvent::CheckpointPrior(&prior, &stream.supersedes))?;
         if (!prior.is_empty() || !stream.supersedes.is_empty()) && !authorized {
             return Err(ValidationError::new(
@@ -670,7 +728,7 @@ pub fn run_check_with(
                     benchmark,
                     &observation,
                 ))?;
-                checkpoint_append(stream, &binding, benchmark, &observation);
+                checkpoint_append(stream, &binding, benchmark, &observation)?;
             }
             consecutive_errors = if at(&observation, "outcome") == &s("error") {
                 consecutive_errors + 1
@@ -699,6 +757,7 @@ pub fn run_check_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::UNIX_EPOCH;
 
     struct Scratch(std::path::PathBuf);
 
@@ -710,7 +769,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "OSError")]
     // eci_fast_check.py: def checkpoint_append(stream, binding, benchmark, observation)
     fn checkpoint_append_failure() {
         let path = crate::checkout::fixture::root()
@@ -735,6 +793,70 @@ mod tests {
             previous: digest(&event[1]),
             supersedes: Vec::new(),
         };
-        checkpoint_append(&mut stream, &event[1], &event[2], &event[3]);
+        let error = checkpoint_append(&mut stream, &event[1], &event[2], &event[3]).unwrap_err();
+        assert_eq!(error.code(), "OSERROR");
+    }
+
+    // eci_fast_check.py: def run_check(plan, datasets, answer, **kwargs)
+    fn oracle(args: &[&str]) -> Value {
+        let home = crate::urandom::mkdtemp("eci-clock-").unwrap();
+        let output = std::process::Command::new("python3")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                include_str!("../../tests/eci_support/checkpoint.pyfragment"),
+            ])
+            .arg(crate::checkout::fixture::root())
+            .args(args)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", &home)
+            .current_dir(&home)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(home).unwrap();
+        assert!(output.status.success(), "{output:?}");
+        json::loads_with_message(std::str::from_utf8(&output.stdout).unwrap()).unwrap()
+    }
+
+    #[test]
+    // eci_fast_check.py: def checkpoint_append(stream, binding, benchmark, observation)
+    fn checkpoint_sync_failure() {
+        let expected = oracle(&["sync"]);
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let mut stream = Checkpoint {
+            file: File::from(std::os::fd::OwnedFd::from(writer)),
+            previous: "old".into(),
+            supersedes: vec![],
+        };
+        let observation = Value::object(vec![("item_id", s("i"))]);
+        let error = checkpoint_append(&mut stream, &Value::object(vec![]), &s("arc"), &observation)
+            .unwrap_err();
+        let previous = s(&stream.previous);
+        drop(stream);
+        let mut written = String::new();
+        reader.read_to_string(&mut written).unwrap();
+        assert_eq!(
+            Value::Array(vec![s(error.code()), previous, s(written)]),
+            expected
+        );
+    }
+
+    #[test]
+    // eci_fast_check.py: def run_check(plan, datasets, answer, **kwargs)
+    fn before_epoch() {
+        let times = ["-1000000", "-1", "0", "1"];
+        let expected = oracle(&times);
+        for (micros, stamp) in times.into_iter().zip(array(&expected)) {
+            let delta = micros.parse::<i64>().unwrap();
+            let amount = std::time::Duration::from_micros(delta.unsigned_abs());
+            let time = if delta < 0 {
+                UNIX_EPOCH - amount
+            } else {
+                UNIX_EPOCH + amount
+            };
+            assert_eq!(&utc_at(time), stamp);
+        }
     }
 }

@@ -290,6 +290,37 @@ fn wrapper_usage_members_and_distribution_rules() {
     }
 }
 
+#[test]
+// check-wrapper-archive.py: def check(archive)
+fn wrapper_tar_headers_and_links() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    let path = oracle.home.join("wrapper.tar");
+    let arg = path.to_str().unwrap();
+    let mut differences = Vec::new();
+    for case in [
+        "raw-link",
+        "stacked",
+        "uid",
+        "empty-key",
+        "links",
+        "gzip",
+        "sparse",
+        "sparse-script",
+        "tail",
+        "size",
+        "global",
+        "padding",
+        "octal",
+    ] {
+        let expected = oracle.ask(&strings(&["wrapper-headers", arg, case]));
+        let actual = response(wrapper::main(&[arg.to_owned()]));
+        if actual != expected {
+            differences.push((case, actual, expected));
+        }
+    }
+    assert!(differences.is_empty(), "{differences:?}");
+}
+
 const RESOURCES: &str =
     "resources=(\n web/app.js 'jaryo/icons/mark.svg' web/app.js usage-format.mjs misc )";
 const INSTALL: &str = "foreach ($file in 'tool cmd', 'tool cmd')\r\nforeach ($file in 'page.html')\r\nforeach ($file in 'icons\\mark.svg')\r\nforeach ($file in 'usage-format.mjs', 'LICENSE')";
@@ -365,7 +396,11 @@ fn isolated_git(oracle: &mut Oracle) -> Box<dyn Fn() -> Command> {
 
 // export-build-inputs.py: def main()
 fn compare_export(oracle: &mut Oracle, exporter: &export::Exporter, swap: bool, success: bool) {
-    let root = oracle.home.join("repo");
+    let root = if oracle.home.join("__pycache__").exists() {
+        oracle.home.join("__pycache__/repo")
+    } else {
+        oracle.home.join("repo")
+    };
     let dest = oracle.home.join("bundles/output with spaces");
     let actual = oracle.home.join("actual");
     let args = vec![dest.to_str().unwrap().to_owned(), "ignored".to_owned()];
@@ -508,6 +543,10 @@ fn export_preflight_partial_writes_and_symlink_refusals() {
         fs::write(&build, text).unwrap();
         compare_export(&mut oracle, &exporter, false, false);
     }
+    let long = format!("resources=(web/{})", "z".repeat(300));
+    fs::write(&build, &long).unwrap();
+    fs::write(&release, &long).unwrap();
+    compare_export(&mut oracle, &exporter, false, false);
     fs::write(&build, "resources=(misc)").unwrap();
     fs::write(&release, "resources=(misc)").unwrap();
     compare_export(&mut oracle, &exporter, false, false);
@@ -566,4 +605,34 @@ fn seeded_installer_lists_and_resource_arrays() {
             );
         }
     }
+}
+
+#[test]
+// export-build-inputs.py: def main()
+fn export_under_pycache() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    fixture(&oracle.home.join("__pycache__/repo"));
+    let exporter = export::Exporter::with_system_owners(isolated_git(&mut oracle));
+    compare_export(&mut oracle, &exporter, false, true);
+}
+
+#[test]
+// export-build-inputs.py: def git_text(*args)
+fn git_status_waits_for_completion() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    let expected = oracle.ask(&V::Array(vec![V::string("slow_git")]));
+    let home = oracle.home.clone();
+    let exporter = export::Exporter::with_system_owners(Box::new(move || {
+        let mut cmd = Command::new(suite_oracle::oracle_io::python());
+        cmd.env_clear().env("HOME", &home).args([
+            "-IB",
+            "-c",
+            "import time; time.sleep(31); print(' M web/example.js')",
+        ]);
+        cmd
+    }));
+    assert_eq!(
+        V::string(exporter.git_text(&oracle.home, &["status"]).unwrap()),
+        expected
+    );
 }

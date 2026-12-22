@@ -36,9 +36,19 @@ def invoke(x, root):
     if "input" in x:
         path.write_text(x["input"], encoding="utf-8")
     if op == "cli":
+        if "checkpoint" in x:
+            output.mkdir()
+            checkpoint = output / "checkpoint.jsonl"
+            if x["checkpoint"] is None:
+                checkpoint.symlink_to("absent/checkpoint")
+            else:
+                checkpoint.write_bytes(bytes(x["checkpoint"]))
         args = [str(path) if arg == "@sample" else str(output) if arg == "@output" else arg for arg in x["args"]]
         try:
             return a.main(args)
+        except AttributeError as error:
+            print(f"{type(error).__name__}: {error}", file=sys.stderr)
+            return 1
         except SystemExit as error:
             return error.code
     if op == "run":

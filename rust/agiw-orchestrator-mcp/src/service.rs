@@ -792,7 +792,10 @@ impl ServiceManager {
         let mut steps = Vec::new();
         if self.kind == "mac" {
             let path = self.definition_path();
-            let previous = if path.exists() {
+            let previous = if posix_path::predicate_stat(&path)
+                .map_err(|e| ServiceError::from_io(&e, &path))?
+                .is_some()
+            {
                 Some(std::fs::read(&path).map_err(|e| ServiceError::from_io(&e, &path))?)
             } else {
                 None
@@ -980,7 +983,14 @@ impl ServiceManager {
         let out = Value::object(vec![
             ("kind", Value::string(&self.kind)),
             ("definition", Value::String(fsdecode(path.as_os_str()))),
-            ("installed", Value::Bool(path.exists())),
+            (
+                "installed",
+                Value::Bool(
+                    posix_path::predicate_stat(&path)
+                        .map_err(|e| ServiceError::from_io(&e, &path))?
+                        .is_some(),
+                ),
+            ),
         ]);
         let result = if self.kind == "mac" {
             io.run(&[

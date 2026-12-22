@@ -860,7 +860,15 @@ fn worker_paths_and_ports() {
     )]);
     std::fs::write(&input, json::dumps(&contents, json::DUMPS_COMPACT)).unwrap();
     let root = repository_root();
-    let urls = json::loads_with_message(r#"["http://127.0.0.1:1\ud800","http://[::1]:99","http://localhost:99","http://x\udcff:99/"]"#).unwrap();
+    let mut urls = json::loads_with_message(r#"["http://127.0.0.1:1\ud800","http://[::1]:99","http://localhost:99","http://x\udcff:99/"]"#).unwrap();
+    if let Value::Array(cases) = &mut urls {
+        for zeros in [4299, 4300] {
+            cases.push(Value::string(format!(
+                "http://127.0.0.1:{}1",
+                "0".repeat(zeros)
+            )));
+        }
+    }
     let mut command = Command::new(oracle_batch::python());
     command
         .env_clear()
@@ -873,9 +881,11 @@ fn worker_paths_and_ports() {
     let Value::Array(urls) = &urls else {
         unreachable!()
     };
-    let mut cases = vec![Value::string(
-        fleet::load_workers(&root, input.to_str().unwrap()).unwrap_err(),
-    )];
+    let config = input.to_str().unwrap();
+    let mut cases: Vec<_> = [config, "", &format!("{config}/"), &format!("{config}/.")]
+        .into_iter()
+        .map(|path| Value::string(fleet::load_workers(&root, path).unwrap_err()))
+        .collect();
     for url in urls {
         cases.push(fleet::worker_url(Some(url), true).map_or_else(Value::string, Value::string));
     }

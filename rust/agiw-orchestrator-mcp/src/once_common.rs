@@ -144,7 +144,10 @@ fn resolve(
     let path = PathBuf::from(fsencode_with_message(&path).map_err(|(c, m)| error(c, m))?);
     let path =
         crate::machine_state::resolve(&path).map_err(|(code, message)| error(code, message))?;
-    if !path.is_file() {
+    if !posix_path::path_metadata(&path)
+        .map_err(|e| io_error(e, Some(&path)))?
+        .is_some_and(|meta| meta.is_file())
+    {
         return Err(error(fleet::REFUSED, missing));
     }
     Ok(path)

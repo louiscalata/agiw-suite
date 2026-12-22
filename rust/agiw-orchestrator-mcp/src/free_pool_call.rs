@@ -391,6 +391,14 @@ pub fn canon_project(name: &str) -> Option<&'static str> {
 }
 
 // free_pool_call.py: def gate(names, text, meta)
+fn security_kind(meta: &Json) -> bool {
+    matches!(
+        field(meta, "kind").to_lowercase().as_str(),
+        Some("security" | "security_review" | "pentest" | "vulnerability")
+    )
+}
+
+// free_pool_call.py: def gate(names, text, meta)
 pub fn gate<T: Into<PyStr> + Copy>(names: &[T], prompt: Option<T>, meta: &Json) -> Outcome<()> {
     if matches!(
         field(meta, "source").strip().to_lowercase().as_str(),
@@ -398,12 +406,7 @@ pub fn gate<T: Into<PyStr> + Copy>(names: &[T], prompt: Option<T>, meta: &Json) 
     ) {
         return Err(Refused::new("SOURCE_REFUSED", EXIT_GATE).reason(SOURCE_REASON));
     }
-    if get(meta, "security").truthy()
-        || matches!(
-            field(meta, "kind").to_lowercase().as_str(),
-            Some("security" | "security_review" | "pentest" | "vulnerability")
-        )
-    {
+    if get(meta, "security").truthy() || security_kind(meta) {
         return Err(Refused::new("SECURITY_REFUSED", EXIT_GATE)
             .reason("security work stays off the free pool"));
     }
@@ -1094,9 +1097,15 @@ pub fn estimate_input(t: &(impl json::text::Text + ?Sized), cfg: &Json) -> Outco
 
 // free_pool_call.py: def worst_cost(cfg, key, est_in, max_out)
 pub fn worst_cost(cfg: &Json, key: impl Into<PyStr>, est_in: i128, max_out: i128) -> Outcome<f64> {
-    let price = at(at(cfg, "models"), &key.into())
-        .get("price_usd_per_1m")
-        .map(array);
+    let price = match at(at(cfg, "models"), &key.into()).get("price_usd_per_1m") {
+        Some(value @ (Null | Bool(_) | Json::Integer(_) | Float(_))) => {
+            return Err(Refused::input(
+                "TYPEERROR",
+                format!("cannot unpack non-iterable {} object", type_name(value)),
+            ));
+        }
+        other => other.map(array),
+    };
     let unit_cost = |value: &Json| {
         if matches!(value, Json::String(_)) {
             return Err(Refused::input(
@@ -2262,7 +2271,22 @@ pub fn budget_report(cfg: &Json, machine: &Json, day: &str) -> Outcome<Json> {
 pub fn record_external(cfg: &Json, machine: &Json, args: &Json, now: UnixNanos) -> Outcome<Json> {
     let record = array(at(args, "record"));
     let key = resolve_model(cfg, pytext(&record[0]))?;
-    let count = parsed_integer(&record[1])?;
+    let count = match &record[1] {
+        Json::String(text) => {
+            let (negative, digits) = text
+                .as_str()
+                .and_then(crate::python_str::int_digits)
+                .ok_or_else(|| {
+                    Refused::input(
+                        "VALUEERROR",
+                        format!("invalid literal for int() with base 10: {}", repr(text)),
+                    )
+                })?;
+            Json::Integer(PyInt::from_digits(negative, &digits).lexeme())
+        }
+        value @ Json::Integer(_) => value.clone(),
+        value => Json::integer(parsed_integer(value)?),
+    };
     let label = |k| {
         args.get(k)
             .filter(|v| v.truthy())
@@ -2277,17 +2301,14 @@ pub fn record_external(cfg: &Json, machine: &Json, args: &Json, now: UnixNanos) 
         ("machine_id", at(machine, "machine_id").clone()),
         ("model", s(&key)),
         ("group", at(at(at(cfg, "models"), &key), "group").clone()),
-        ("total_tokens", Json::integer(count)),
+        ("total_tokens", count.clone()),
         ("source", label("source")),
         ("lane", label("lane")),
         ("entry_id", s(&id[..16])),
         ("possibly_billed", Bool(true)),
     ]);
     append(&receipts(machine)?.join(LEDGER_NAME), &row)?;
-    Ok(Json::object(vec![
-        ("recorded", Json::integer(count)),
-        ("model", s(&key)),
-    ]))
+    Ok(Json::object(vec![("recorded", count), ("model", s(&key))]))
 }
 
 // free_pool_call.py: def _request(cfg, args, text, meta)
@@ -2466,7 +2487,9 @@ pub fn run(mut args: Json, settings: &Settings<'_>, runtime: &mut impl Runtime) 
             meta.set(name, get(&args, name).clone());
         }
     }
-    meta.set("kind", get(&args, "kind").clone());
+    if !security_kind(&meta) {
+        meta.set("kind", get(&args, "kind").clone());
+    }
     let (names, t) = read_prompt(&args)?;
     let dry = get(&args, "dry_run").truthy() || get(&args, "precheck_only").truthy();
     gate(&names, (!t.is_empty() || !dry).then_some(&t), &meta)?;

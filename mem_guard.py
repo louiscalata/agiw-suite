@@ -1236,12 +1236,26 @@ class Watchdog:
             parts.append(tips[0] + ".")
         return " ".join(parts)
 
+    def _probe_failed(self, now: Optional[float] = None) -> list[dict]:
+        events: list[dict] = []
+        if self.registry is not None:
+            try:
+                self._calm_since = None
+                self._relief("unknown", self.clock() if now is None else now, events)
+            except Exception as exc:  # noqa: BLE001 - keep the watchdog alive to retry relief on the next tick
+                _debug_once("watchdog-tick", exc)
+        return events
+
     def tick(self, state: Optional[dict] = None) -> list[dict]:
         events: list[dict] = []
         try:
             now = self.clock()
             if state is None:
-                state = self.probes.read() if self.probes is not None else {}
+                try:
+                    state = self.probes.read() if self.probes is not None else {}
+                except Exception as exc:  # noqa: BLE001 - any injected probe failure must still enforce the pause limit
+                    _debug_once("watchdog-tick", exc)
+                    return self._probe_failed(now)
             level, reasons = classify(state, self.cfg)
             previous = self.level
             if level != previous:
@@ -1431,6 +1445,10 @@ class Guard:
             return block, self._source("live", f"Memory {block['level']}")
         except Exception as exc:  # noqa: BLE001 - probes failed; report unknown/unavailable
             _debug_once("snapshot", exc)
+            if self.watchdog is not None:
+                with self._tick_lock:
+                    if not self._closed:
+                        self.watchdog._probe_failed()
             return unknown_block(), self._source("unavailable", "Memory probes failed")
 
     def close(self, timeout: float = 1.0) -> list[dict]:
@@ -1622,12 +1640,43 @@ _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_][
 _WORD_BREAK = set(" \t\r\n;&|()<>")
 
 
+def _heredoc_commands(body: str) -> Iterator[str]:
+    start = depth = 0
+    quote = ""
+    escaped = False
+    for i, ch in enumerate(body):
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif not start:
+            if ch == "`":
+                start = i + 1
+            elif body.startswith("$(", i):
+                start, depth = i + 2, 1
+        elif i < start:
+            continue
+        elif quote:
+            if ch == quote:
+                quote = ""
+        elif depth and ch in "'\"":
+            quote = ch
+        elif depth and ch == "(":
+            depth += 1
+        elif (depth and ch == ")") or (not depth and ch == "`"):
+            if depth > 1:
+                depth -= 1
+                continue
+            yield body[start:i]
+            start = depth = 0
+
+
 def _shell_text(command: str) -> str:
     """The command without what bash never runs: comments (a '#' that starts an unquoted word, to
-    the end of its line), heredoc bodies (up to the delimiter line) and backslash-newline line
+    the end of its line), literal heredoc text and backslash-newline line
     continuations. Quotes are kept for shlex; newlines still separate commands."""
     out: list[str] = []
-    pending: list[tuple[str, bool]] = []  # heredoc delimiters whose bodies start after this line
+    pending: list[tuple[str, bool, bool]] = []  # heredoc delimiters whose bodies start after this line
     quote = ""  # "'", '"' or "$'"
     word_start = True
     i, n = 0, len(command)
@@ -1660,11 +1709,17 @@ def _shell_text(command: str) -> str:
             end = command.find("\n", i)
             i = n if end < 0 else end
             continue
-        if ch == "<" and command.startswith("<<", i) and not command.startswith("<<<", i):
+        if command.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+            word_start = True
+            continue
+        if command.startswith("<<", i):
             match = _HEREDOC.match(command, i)
             if match:
                 word = next(group for group in match.groups()[1:] if group is not None)
-                pending.append((word, match.group(1) == "-"))
+                expand = match.group(4) is not None and command[match.start(4) - 1] != "\\"
+                pending.append((word, match.group(1) == "-", expand))
                 out.append(" ; ")
                 i = match.end()
                 word_start = True
@@ -1673,13 +1728,20 @@ def _shell_text(command: str) -> str:
             out.append(ch)
             i += 1
             word_start = True
-            for word, strip_tabs in pending:
+            for word, strip_tabs, expand in pending:
+                start = i
+                stop = n
                 while i < n:
+                    offset = i
                     end = command.find("\n", i)
                     line = command[i:] if end < 0 else command[i:end]
                     i = n if end < 0 else end + 1
                     if (line.lstrip("\t") if strip_tabs else line) == word:
+                        stop = offset
                         break
+                if expand:
+                    for substitution in _heredoc_commands(command[start:stop]):
+                        out.extend((substitution, "\n"))
             pending = []
             continue
         if ch in "'\"":
@@ -1705,7 +1767,14 @@ def _simple_commands(command: str) -> Iterator[list[str]]:
         if len(tokens) > 4096:
             raise ValueError("hook command exceeds token limit")
     current: list[str] = []
+    redirect = False
     for token in tokens:
+        if redirect:
+            redirect = False
+            continue
+        if token in ("<", ">", ">>", "<>", ">|", "<&", ">&", "&>", "&>>", "<<<"):
+            redirect = True
+            continue
         if token and all(ch in _OPERATOR_CHARS for ch in token):
             if current:
                 yield current

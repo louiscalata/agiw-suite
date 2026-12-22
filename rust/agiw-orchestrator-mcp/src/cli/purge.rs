@@ -190,7 +190,7 @@ pub fn cmd_uninstall(
     let home = manager.home.to_str();
     for step in &steps {
         out.unicode_line(
-            &(PyStr::from("login service: ") + &redact_text(&show_paths_in(step, home)?, home)),
+            &(PyStr::from("login service: ") + &redact_text(&show_paths_in(step, home)?, home)?),
         )?;
     }
     if !args.flag("purge_keys") || !args.flag("yes") {
@@ -224,7 +224,7 @@ pub fn cmd_uninstall(
                 out.unicode_line(
                     &(PyStr::from("could not remove the state lock file: ")
                         + &show_path(lock.path(), home)?
-                        + format!(" ({}: {})", class(e.code), redact(&e.message, home)).as_str()),
+                        + format!(" ({}: {})", class(e.code), redact(&e.message, home)?).as_str()),
                 )?;
                 return Ok(EXIT_FAILED);
             }
@@ -279,7 +279,7 @@ fn uninstall(
                 out.unicode_line(
                     &(PyStr::from("could not delete: ")
                         + &show_path(path, home)?
-                        + format!(" ({}: {})", class(err.code), redact(&err.message, home))
+                        + format!(" ({}: {})", class(err.code), redact(&err.message, home)?)
                             .as_str()),
                 )?;
             }
@@ -311,7 +311,7 @@ fn uninstall(
             &(PyStr::from("revoking the Windows pairing generations failed (")
                 + class(e.code)
                 + ": "
-                + &redact_text(&e.message, home)
+                + &redact_text(&e.message, home)?
                 + ")"),
         )?;
         return Ok(EXIT_FAILED);

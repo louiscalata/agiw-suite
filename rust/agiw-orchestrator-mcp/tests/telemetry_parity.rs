@@ -68,6 +68,11 @@ for line in sys.stdin:
             answer = inventory._parse_api(case["payload"], case["now"])
         elif kind == "parse_lms":
             answer = inventory._parse_lms(case["payload"], case["now"])
+        elif kind == "duplicate_key":
+            models = case["models"]
+            cli = inventory._parse_lms(case["cli"], 0.0)
+            inventory._merge_cli_rows(models, cli)
+            answer = models["inst"]
         elif kind == "merge":
             api_rows = inventory._parse_api(case["api"], 0.0)
             models = {row["id"]: row for row in api_rows}
@@ -449,6 +454,9 @@ fn inventory_matches_python() {
         ),
         value!(
             r#"{"kind":"parse_lms","now":10.0,"payload":{"models":[{"identifier":"bad key","modelKey":"model/a"}]}}"#
+        ),
+        value!(
+            r#"{"kind":"merge","isolate":true,"api":{"models":[{"id":"catalog","loaded_instances":[]}]},"cli":{"models":[{"identifier":"other"}]}}"#
         ),
         value!(
             r#"{"kind":"merge","isolate":false,"api":{"models":[{"key":"model/a","display_name":"Model A","max_context_length":8192,"size_bytes":100,"loaded_instances":[{"id":"instance-a","config":{"context_length":4096}}]}]},"cli":{"models":[{"identifier":"instance-a","modelKey":"model/a","status":"generating"}]}}"#
@@ -858,5 +866,22 @@ fn telemetry_logic_matches_python() {
             }
             _ => panic!("unexpected telemetry kind"),
         }
+    });
+}
+
+#[test]
+// telemetry_inventory.py: def _merge_cli_rows(models_by_id, cli_rows, *, isolate_collisions=False)
+fn duplicate_model_key_uses_last_api_row() {
+    let case = value!(
+        r#"{"kind":"duplicate_key","models":{
+            "z":{"id":"z","name":"z","source":"lmstudio-api","modelKey":"K","ageSeconds":0,"context":111,"sizeBytes":null,"metadata":null},
+            "b":{"id":"b","name":"b","source":"lmstudio-api","modelKey":"K","ageSeconds":0,"context":222,"sizeBytes":null,"metadata":null}
+        },"cli":{"models":[{"identifier":"inst","modelKey":"K"}]}}"#
+    );
+    assert_parity!(vec![case; 64], |case: &Value| {
+        let mut models = case.get("models").unwrap().clone();
+        let mut cli = parse_lms(case.get("cli").unwrap(), 0.0).unwrap();
+        merge_cli_rows(&mut models, &mut cli, false).unwrap();
+        Value::object(vec![("ok", models.get("inst").unwrap().clone())])
     });
 }

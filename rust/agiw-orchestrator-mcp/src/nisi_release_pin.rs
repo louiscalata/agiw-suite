@@ -171,13 +171,11 @@ pub fn manifest_document(data: &[u8]) -> Result<Value, Error> {
         Ok(_) => Err(Error::value("Nisi manifest is not a JSON object")),
         Err(("OBJECT_PAIRS_HOOK", _)) => Err(Error::value("Duplicate JSON key in Nisi manifest")),
         Err(("JSONDECODEERROR", _)) => Err(Error::value("Nisi manifest is not JSON")),
-        Err(("RECURSIONERROR", message)) => panic!("RecursionError: {message}"),
-        Err((code @ ("UNICODEDECODEERROR" | "VALUEERROR"), message)) => Err(Error {
+        Err((code, message)) => Err(Error {
             code,
             message,
             relation: None,
         }),
-        Err((code, _)) => panic!("Unexpected manifest error {code}"),
     }
 }
 
@@ -545,7 +543,11 @@ pub fn main(
         Err(error) => Parsed::Exit {
             code: 1,
             stdout: String::new(),
-            stderr: error.message + "\n",
+            stderr: if error.code == "RECURSIONERROR" {
+                format!("RecursionError: {}\n", error.message)
+            } else {
+                error.message + "\n"
+            },
         },
     }
 }

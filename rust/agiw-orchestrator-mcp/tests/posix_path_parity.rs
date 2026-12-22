@@ -70,3 +70,22 @@ fn passwd_home_matches_python() {
         );
     }
 }
+
+#[test]
+// CPython 3.13, Lib/posixpath.py: def abspath(path)
+fn absolute_anchors() {
+    let paths = ["/a/../b", "//a/../b", "//a/..", "///a/b"];
+    let inputs = paths.map(|p| Value::Array(vec![Value::string(p), Value::Null]));
+    let answers = l15::oracle(
+        include_str!("posix_path.pyfragment"),
+        &json::dumps(&Value::Array(inputs.into()), json::DUMPS_COMPACT),
+    );
+    for (path, answer) in paths.iter().zip(answers.lines()) {
+        let actual =
+            agiw_orchestrator_mcp::posix_path::absolute_path(std::path::Path::new(path)).unwrap();
+        assert_eq!(
+            Value::string(actual.to_str().unwrap()),
+            json::loads_with_message(answer).unwrap()
+        );
+    }
+}

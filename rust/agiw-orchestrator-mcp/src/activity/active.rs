@@ -188,8 +188,17 @@ pub fn active_rows(
     observation: &Value,
     sampled: f64,
 ) -> Result<(Vec<Value>, bool, &'static str), ActivityError> {
+    active_rows_with_observation(root, || observation, sampled)
+}
+
+// activity.py: def _active_rows(sampled)
+pub(crate) fn active_rows_with_observation<T: std::borrow::Borrow<Value>>(
+    root: &Path,
+    observation: impl FnOnce() -> T,
+    sampled: f64,
+) -> Result<(Vec<Value>, bool, &'static str), ActivityError> {
     let (records, problem, listing) = read_actives(root);
-    let live = live_rows(root, observation, sampled)?;
+    let live = live_rows(root, observation().borrow(), sampled)?;
     let mut rows = Vec::new();
     for record in &records {
         let layout = field(record, "_layout");

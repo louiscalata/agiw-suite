@@ -36,15 +36,18 @@ impl Sparse<'_> {
             message: String::new(),
         })?;
         output.resize(size, 0);
+        let mut position = 0;
         let mut copy = |source: &mut &[u8], offset: usize, length: usize| {
-            if offset >= size || length == 0 {
-                return Ok(());
+            let start = position.max(offset);
+            let end = offset.saturating_add(length).min(size);
+            if start < end {
+                let bytes = source
+                    .get(start - offset..end - offset)
+                    .ok_or_else(|| read_error("unexpected end of data"))?;
+                output[start..end].copy_from_slice(bytes);
             }
-            let count = length.min(size - offset);
-            let bytes = source
-                .split_off(..count)
-                .ok_or_else(|| read_error("unexpected end of data"))?;
-            output[offset..offset + count].copy_from_slice(bytes);
+            position = position.max(end);
+            *source = source.get(length..).unwrap_or_default();
             Ok::<_, Error>(())
         };
         let mut source = data;

@@ -61,7 +61,7 @@ fn freeze(args: &[OsString]) -> Result<()> {
         .open(root)
         .map_err(at(root))?;
     let name = Path::new("freeze_build_inputs.py");
-    let mut helper = openat_read(&directory, name.as_os_str(), false).map_err(at(name))?;
+    let helper = openat_read(&directory, name.as_os_str(), false).map_err(at(name))?;
     let info = helper.metadata().map_err(bare)?;
     if info.is_dir() {
         use std::os::fd::AsRawFd;
@@ -75,8 +75,22 @@ fn freeze(args: &[OsString]) -> Result<()> {
     if !info.is_file() {
         return Err("Nonregular build input helper".into());
     }
-    io::copy(&mut helper, &mut io::sink()).map_err(bare)?;
-    drop(helper);
+    use std::io::BufRead;
+    let mut defined = false;
+    for line in io::BufReader::new(helper).split(b'\n') {
+        let line = line.map_err(bare)?;
+        let mut words = line
+            .split(|b| b.is_ascii_whitespace() || *b == b'(')
+            .filter(|word| !word.is_empty());
+        if words.next() == Some(b"def".as_slice())
+            && words.next() == Some(b"freeze_inputs".as_slice())
+        {
+            defined = true;
+        }
+    }
+    if !defined {
+        return Err("KeyError: 'freeze_inputs'".into());
+    }
     let destination = pure_path(Path::new(args.get(1).ok_or(missing)?));
     freeze_inputs(&directory, &destination, &args[2..])
         .map_err(|error| exception(error.code, &error.message))

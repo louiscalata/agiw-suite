@@ -33,7 +33,7 @@ fn unset_home_matches_python() {
         let path = format!("{}{suffix}", home.display());
         let expected = oracle.ask(&Value::string(suffix));
         let actual = Value::Array(vec![
-            Value::string(redact(&path, None)),
+            Value::string(redact(&path, None).unwrap()),
             Value::string(show_path(Path::new(&path), None).unwrap()),
         ]);
         assert!(actual == expected, "default home mismatch for {suffix:?}");
@@ -50,11 +50,18 @@ fn process_home_matches_python() {
         };
         let input = input.as_str().unwrap();
         let actual = match op.as_str().unwrap() {
-            "redact" => redact(input, None).into(),
-            "show_path" => show_path(Path::new(input), None).unwrap(),
+            "redact" => redact(input, None).map(Into::into),
+            "show_path" => show_path(Path::new(input), None),
             _ => panic!("unexpected operation"),
         };
-        assert_eq!(&Value::string(actual), expected);
+        let result = match actual {
+            Ok(text) => Value::string(text),
+            Err((code, message)) => {
+                assert_eq!(code, "RUNTIMEERROR");
+                Value::Array(vec![Value::string("RuntimeError"), Value::string(message)])
+            }
+        };
+        assert_eq!(&result, expected);
         return;
     }
     let mut oracle = Oracle::new(include_str!("redact.pyfragment"));
@@ -85,13 +92,12 @@ fn process_home_matches_python() {
                 ("op", Value::string(op)),
                 ("input", Value::string(input)),
             ]));
-            let exception = matches!(expected, Value::Array(_)).then_some(&expected);
             let case = Value::Array(vec![
                 Value::string(op),
                 Value::string(input),
                 expected.clone(),
             ]);
-            isolated::run(&oracle.home, &home, &case, exception);
+            isolated::run(&oracle.home, &home, &case, None);
         }
     }
     oracle.finish();
@@ -161,7 +167,7 @@ fn path_and_text() {
         ]));
         let actual = Value::Array(vec![
             Value::Array(variants.into_iter().map(Value::string).collect()),
-            Value::string(redact(&text, Some(&home))),
+            Value::string(redact(&text, Some(&home)).unwrap()),
             Value::string(show_path(Path::new(&path), Some(&home)).unwrap()),
         ]);
         assert_eq!(actual, expected, "case {i}, {text:?}");
@@ -213,7 +219,7 @@ fn ignorecase_extra_pairs_match_python() {
             panic!("expected home variants, redacted text and displayed path")
         };
         let actual = [
-            Value::string(redact(&text, Some(&home))),
+            Value::string(redact(&text, Some(&home)).unwrap()),
             Value::string(show_path(Path::new(&path), Some(&home)).unwrap()),
         ];
         assert_eq!(actual, expected[1..], "{left:?} vs {right:?}");

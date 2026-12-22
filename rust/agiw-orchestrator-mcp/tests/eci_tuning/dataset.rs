@@ -129,7 +129,7 @@ fn descriptor_identity_and_link_replacements() {
 fn check_configured(oracle: &mut Oracle, dir: &Path) {
     let name = dir.to_str().unwrap();
     for _ in 0..100 {
-        let (view, ids) = e::_configured_view(name);
+        let (view, ids) = e::_configured_view(name).unwrap();
         if at(at(&view, "dataset"), "pending") == &Value::Bool(false) {
             let ids = Value::Array(ids.into_iter().map(Value::string).collect());
             oracle.check(
@@ -359,7 +359,7 @@ fn configured_limits_cache_and_failures() {
         check_read(&mut oracle, &source, id);
         check_configured(&mut oracle, &dir);
     }
-    let (mut cached, _) = e::_configured_view(name);
+    let (mut cached, _) = e::_configured_view(name).unwrap();
     cached.set("dataset", Value::Null);
     check_configured(&mut oracle, &dir);
     check_status(&mut oracle, None, Some(name));

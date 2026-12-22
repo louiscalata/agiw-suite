@@ -57,6 +57,7 @@ fn tree(destination: &Path) -> Value {
 fn check(oracle: &mut Oracle, names: &[&str], existing: bool, change: bool) {
     let source = oracle.home.join("src");
     let dest = oracle.home.join("dest");
+    let output = dest.join(".");
     let case = Value::Array(vec![
         Value::Array(names.iter().map(Value::string).collect()),
         Value::Bool(existing),
@@ -73,7 +74,7 @@ fn check(oracle: &mut Oracle, names: &[&str], existing: bool, change: bool) {
         fs::write(source.join("mutable"), b"replacement content").unwrap();
         retained.copy_to(&dest)
     } else {
-        freeze::freeze_inputs(&root, &dest, names)
+        freeze::freeze_inputs(&root, &output, names)
     };
     let result = match result {
         Ok(()) => Value::Null,
@@ -202,4 +203,24 @@ fn manifest_and_descriptor_identity() {
         fs::read(dest.join("vendor/nisi/package/a")).unwrap(),
         b"kept"
     );
+}
+
+#[test]
+// freeze_build_inputs.py: def open_input(name)
+fn repeated_descriptors_exhaust_limit_before_mkdir() {
+    let mut oracle = Oracle::new(include_str!("freeze_build_inputs.pyfragment"));
+    fs::create_dir(oracle.home.join("src")).unwrap();
+    fs::write(oracle.home.join("src/plain"), "x").unwrap();
+    for name in ["plain", "empty"] {
+        if name == "empty" {
+            fs::create_dir(oracle.home.join("src/empty")).unwrap();
+        }
+        assert_eq!(
+            oracle.ask(&Value::Array(vec![
+                Value::string(name),
+                Value::string(env!("CARGO_BIN_EXE_freeze-build-inputs"))
+            ])),
+            Value::Bool(true)
+        );
+    }
 }

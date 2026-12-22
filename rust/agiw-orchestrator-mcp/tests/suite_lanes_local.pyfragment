@@ -44,6 +44,13 @@ for line in sys.stdin:
         try:
             if operation == "number":
                 result = local._number(args[0])
+            elif operation == "stats":
+                local._get = lambda url: (args[0], 200) if url.endswith("/stats") else (None, 501)
+                result = local.collect_local_lanes("now", {})
+            elif operation == "slots":
+                fixtures = {"slots": [args[0], 200], "props": [{}, 200], "health": [{}, 200], "metrics": [None, 501]}
+                local._get = fake_get
+                result = local._llama("linux-5080", "fixture", "now", None)
             elif operation == "invalid":
                 config = args[0]
                 local._get = lambda url: (None, 501)

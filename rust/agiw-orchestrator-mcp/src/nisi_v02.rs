@@ -6,7 +6,7 @@ use crate::eci_fast_check::{
 use crate::fleet_state::{equal, text};
 use crate::inference_stats::type_name;
 use crate::json::{self, Value};
-use crate::machine_state::{observed_timestamp, utc_iso, utc_parts};
+use crate::machine_state::{observed_time, utc_iso, utc_parts};
 use crate::mem_guard_common::{filename, number, os_error};
 use crate::posix_path;
 use crate::process::ChildGuard;
@@ -192,20 +192,17 @@ pub fn when(value: &Value, now: f64) -> (Value, Value) {
     else {
         return (Null, Null);
     };
-    let Some(seconds) = observed_timestamp(&stamp).filter(|t| t.is_finite() && *t <= now + 60.0)
-    else {
+    let Some((seconds, micros)) = observed_time(&stamp) else {
         return (Null, Null);
     };
-    let Ok(mut iso) = utc_iso(&Float(seconds)) else {
+    let time = crate::civil_time::from_unix_seconds(micros.div_euclid(1_000_000));
+    if seconds > now + 60.0 || !(1..=9999).contains(&time.year) {
         return (Null, Null);
-    };
-    if let Some(micros) = crate::python_datetime::fromisoformat(&stamp) {
-        let time = crate::civil_time::from_unix_seconds(micros.div_euclid(1_000_000));
-        let fraction = micros.rem_euclid(1_000_000);
-        iso = time.iso();
-        if fraction > 0 {
-            iso.insert_str(iso.len() - 1, &format!(".{fraction:06}"));
-        }
+    }
+    let fraction = micros.rem_euclid(1_000_000);
+    let mut iso = time.iso();
+    if fraction > 0 {
+        iso.insert_str(iso.len() - 1, &format!(".{fraction:06}"));
     }
     let elapsed = now - seconds;
     let age = if elapsed > 0.0 {

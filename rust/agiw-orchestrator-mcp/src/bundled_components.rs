@@ -33,16 +33,21 @@ pub fn payload_path(root: &Path) -> PathBuf {
 }
 
 // bundled_components.py: def node_path()
-fn executable(path: &Path) -> bool {
-    path.is_file() && agiw_posix_sys::access_executable(path)
+fn executable(path: &Path) -> io::Result<bool> {
+    Ok(
+        crate::posix_path::predicate_stat(path)?.is_some_and(|info| info.is_file())
+            && agiw_posix_sys::access_executable(path),
+    )
 }
 
 // bundled_components.py: def node_path()
-pub fn node_path(nodes: &[PathBuf]) -> Option<&Path> {
-    nodes
-        .iter()
-        .map(PathBuf::as_path)
-        .find(|path| executable(path))
+pub fn node_path(nodes: &[PathBuf]) -> io::Result<Option<&Path>> {
+    for path in nodes {
+        if executable(path)? {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
 }
 
 type Runner =
@@ -238,18 +243,33 @@ impl BundledComponents {
 
     // bundled_components.py: def status(self)
     pub fn status(&self) -> Value {
+        self.try_status().unwrap_or_else(|e| {
+            Value::object(vec![
+                (
+                    "error",
+                    Value::string(crate::mem_guard_common::os_error(&e, None, None).code()),
+                ),
+                (
+                    "check",
+                    self.check.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                ),
+            ])
+        })
+    }
+
+    // bundled_components.py: def status(self)
+    pub fn try_status(&self) -> io::Result<Value> {
         let verified = verify_payload(&payload_path(&self.root)).is_ok();
-        let mut node = node_path(&self.nodes);
+        let mut node = node_path(&self.nodes)?;
         let check = self.check.lock().expect("check lock").clone();
         if check.get("state") == Some(&Value::string("passed")) {
             if let Some(path) = check.get("nodePath").and_then(Value::as_pystr) {
-                if let Some(candidate) = self
-                    .nodes
-                    .iter()
-                    .find(|p| &fsdecode(p.as_os_str()) == path)
-                    .filter(|p| executable(p))
+                if let Some(candidate) =
+                    self.nodes.iter().find(|p| &fsdecode(p.as_os_str()) == path)
                 {
-                    node = Some(candidate);
+                    if executable(candidate)? {
+                        node = Some(candidate);
+                    }
                 }
             }
         }
@@ -285,7 +305,11 @@ impl BundledComponents {
                 Value::string("Node.js 22 or newer (Apple silicon)"),
             ),
         ]);
-        Value::object(vec![("nisi", nisi), ("node", node), ("check", check)])
+        Ok(Value::object(vec![
+            ("nisi", nisi),
+            ("node", node),
+            ("check", check),
+        ]))
     }
 
     // bundled_components.py: def request_check(self)
@@ -333,7 +357,7 @@ impl BundledComponents {
     // bundled_components.py: def _run_check(self)
     fn demo(&self) -> Option<Value> {
         verify_payload(&payload_path(&self.root)).ok()?;
-        if node_path(&self.nodes).is_none() {
+        if node_path(&self.nodes).ok()?.is_none() {
             return Some(state(
                 "needs-node",
                 "Install Node.js 22 or newer for Apple silicon, then run this check again.",
@@ -372,7 +396,7 @@ impl BundledComponents {
             }
         };
         for candidate in &self.nodes {
-            if !executable(candidate) {
+            if !executable(candidate).ok()? {
                 continue;
             }
             let path = candidate.as_os_str();

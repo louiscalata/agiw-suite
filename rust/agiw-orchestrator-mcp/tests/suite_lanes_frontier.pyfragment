@@ -5,6 +5,15 @@ import suite_lanes_frontier as lanes
 
 def run(case):
     now = dt.datetime.fromtimestamp(1735689600, dt.timezone.utc)
+    if isinstance(case, dict) and "project_worker" in case:
+        import threading
+        result = []
+        def worker():
+            result.append(lanes.collect_tool_lanes(now, case["project_worker"]))
+        thread = threading.Thread(target=worker)
+        thread.start()
+        thread.join()
+        return result[0]
     if isinstance(case, dict) and "deep_suite" in case:
         import suite_monitor as suite
         from unittest.mock import patch
@@ -21,6 +30,11 @@ def run(case):
         thread.start()
         thread.join()
         return result
+    if isinstance(case, dict) and "ledger_recent" in case:
+        from unittest.mock import patch
+        with patch.object(lanes, "_ledger_rows", return_value=case["ledger_recent"]):
+            frontier, _, _ = lanes.collect_frontier_lanes(now, {"home": sys.argv[2]})
+        return next(lane["recent"] for lane in frontier if lane["id"] == "gemini-neon")
     if isinstance(case, dict) and "frontier" in case:
         return lanes.collect_frontier_lanes(now, case["frontier"])
     if isinstance(case, dict) and "project_names" in case:

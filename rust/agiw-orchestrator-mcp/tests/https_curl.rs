@@ -144,6 +144,8 @@ fn pool_preserves_bytes_errors_and_deadline() {
         (402, "{}", "", ""),
         (429, r#"{"error":{"code":"limited"}}"#, "", ""),
         (500, "bad", "", ""),
+        (600, "{}", "", ""),
+        (999, "{}", "", ""),
         (0, "", "", "network"),
         (0, "", "", "broken"),
         (0, "", "", "missing"),
@@ -283,5 +285,23 @@ fn canned_response_corpus() {
         let answer = (code, body.as_str(), "", "");
         compare(&mut oracle, "jev", &[answer]);
         compare(&mut oracle, "pin", &[(302, "", TAG, ""), answer]);
+    }
+}
+
+#[test]
+// free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
+fn pool_reads_only_response_prefix() {
+    let mut oracle = fixture();
+    for answer in [
+        (200, r#"{"id":"ok"}"#, "", "large"),
+        (
+            429,
+            r#"{"error":{"code":"insufficient_quota"}}"#,
+            "",
+            "large",
+        ),
+        (201, r#"{"id":"ok"}"#, "", "continue"),
+    ] {
+        compare(&mut oracle, "pool", &[answer]);
     }
 }

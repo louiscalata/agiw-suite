@@ -1,0 +1,24 @@
+import json, stat, sys
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+sys.path.insert(0, sys.argv[1])
+import mem_guard as g
+
+if sys.argv[2] == "clock":
+    with patch.object(g.time, "time", return_value=-1.25):
+        probes = g.Probes(sysctl=lambda *_: None, runner=lambda *a, **kw: SimpleNamespace(returncode=1),
+                          statvfs=lambda _: SimpleNamespace(f_bavail=1, f_frsize=4096))
+        print(json.dumps(probes.read()["sampledAt"]))
+else:
+    cases = []
+    for own, mode, size in [(True, 0o644, 2), (False, 0o600, 2), (True, 0o600, g.LEVEL_FILE_MAX + 1),
+                            (True, 0o600, g.LEVEL_FILE_MAX)]:
+        info = SimpleNamespace(st_mode=stat.S_IFREG | mode, st_uid=int(own), st_size=size)
+        with (patch("os.open", return_value=99), patch("os.fstat", return_value=info),
+              patch("os.read", return_value=b" " * size) as read, patch("os.close") as close):
+            clock = Mock()
+            result = g.LevelFile("level.json", uid=1, clock=clock).read()
+            clock.assert_not_called()
+            close.assert_called_once_with(99)
+            cases.append(dict(own=own, mode=mode, size=size, result=result, bytes=read.call_count * size))
+    print(json.dumps(cases))

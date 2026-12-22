@@ -18,6 +18,16 @@ for line in sys.stdin:
             value = vendor.RELEASES
         elif op == "parse_manifest":
             value = vendor.parse_manifest(bytes.fromhex(arg))
+        elif op == "limited":
+            import resource, subprocess
+            def limited():
+                resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
+            args = ["check", "--dest", str(home / "deep")]
+            results = []
+            for program in ([sys.executable, "-IB", vendor.__file__], [arg]):
+                run = subprocess.run([*program, *args], capture_output=True, preexec_fn=limited)
+                results.append((run.returncode, run.stdout, run.stderr))
+            value = results[0] == results[1] and results[0][0] == 0
         elif op == "check":
             value = vendor.check(home / arg)
         elif op == "vendor_state":

@@ -228,12 +228,12 @@ impl Watchdog {
     }
 
     // mem_guard.py: def _relief(self, level, now, events)
-    pub fn pause_due(&mut self, now: f64, has_entries: bool) -> bool {
-        if has_entries
-            && self
-                .critical_since
-                .is_some_and(|since| now - since >= setting(&self.cfg, "pause_after_seconds"))
+    pub fn pause_due(&mut self, now: f64, has_entries: impl FnOnce() -> bool) -> bool {
+        if self
+            .critical_since
+            .is_some_and(|since| now - since >= setting(&self.cfg, "pause_after_seconds"))
             && self.last_pause_try.is_none_or(|last| now - last >= 5.0)
+            && has_entries()
         {
             self.last_pause_try = Some(now);
             true
@@ -437,6 +437,14 @@ impl LiveWatchdog {
         Self::resume(registry, clock, "shutdown", timeout).unwrap_or_default()
     }
 
+    // mem_guard.py: def _probe_failed(self, now=None)
+    pub(crate) fn probe_failed(&mut self) {
+        self.core.calm_since = None;
+        let previous = self.core.level.replace("unknown");
+        let _ = self.relief((self.clock)(), &mut Vec::new());
+        self.core.level = previous;
+    }
+
     // mem_guard.py: def tick(self, state=None)
     pub fn tick(&mut self, state: &Value) -> Vec<Value> {
         self.tick_with_consumers(state, Vec::new, || false)
@@ -488,7 +496,7 @@ impl LiveWatchdog {
         events: &mut Vec<Value>,
     ) -> Result<(), crate::mem_guard_common::Error> {
         if self.core.level == Some("critical")
-            && self.core.pause_due(now, self.registry.has_entries())
+            && self.core.pause_due(now, || self.registry.has_entries())
         {
             let exempt: Vec<(Value, Value)> = self
                 .core

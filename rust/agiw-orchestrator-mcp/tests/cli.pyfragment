@@ -93,7 +93,7 @@ cli.socket.gethostname = lambda: 'local.example'
 cli.doctor_mod.probe_port = probe
 cli.pl._read_private = lambda path: ''
 cli.pl._unseal = lambda *args: 'a' * (63 if scenario == 'invalid' else 64)
-contract.time.time = lambda: 1700000000.5
+contract.time.time = lambda: 1700000000.5 + (2 if scenario == "elapsed" and calls else 0)
 Path.is_junction = lambda path: scenario == 'junction' and path.name == 'trusted'
 
 def trial():
@@ -110,7 +110,29 @@ def trial():
     if mode == 'options':
         parsed = cli.build_parser().parse_args(args)
         return [cli.serve_args(parsed), cli.serve_options(parsed), cli.needs_status_file(parsed)]
-    with StateLock(state) if scenario == 'busy' else contextlib.nullcontext():
+    with contextlib.ExitStack() as stack:
+        if scenario in ('doctor_denied', 'doctor_vanished'):
+            def check_acl(path, directory):
+                if path.name == 'identity.json':
+                    (state / 'trusted/dummy.json').unlink()
+            stack.enter_context(patch.object(cli.pl, '_only_me', check_acl))
+            stack.enter_context(patch.object(cli.doctor_mod, 'sys', type('Mac', (), {'platform':'darwin'})))
+        if scenario == 'busy':
+            stack.enter_context(StateLock(state))
+        if scenario == 'verify_denied':
+            stat = Path.stat
+            def deny_lock(path, **kwargs):
+                if path == home / 'state.agiw-lock':
+                    raise PermissionError(errno.EACCES, 'denied')
+                return stat(path, **kwargs)
+            stack.enter_context(patch.object(Path, 'stat', deny_lock))
+        if scenario == 'close_eio':
+            close = os.close
+            def fail_close(fd):
+                close(fd)
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            closing = stack.enter_context(patch('os.close', side_effect=fail_close))
+            stack.callback(closing.assert_called_once)
         manager_home = home / 'manager' if scenario.startswith('home_') else home
         return cli.main(args, kind=kind, home=manager_home, env={}, read_pin=pin, runner=runner, probe=probe)
 

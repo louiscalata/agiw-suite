@@ -91,6 +91,10 @@ impl Case<'_> {
                 std::fs::write(&definition, b"old").expect("write");
             }
             Ok(match self.op {
+                "long_status" => {
+                    manager.home.push("long/".repeat(1000));
+                    manager.status(&mut io)?
+                }
                 "command" => V::Array(manager.command().into_iter().map(V::string).collect()),
                 "install" => strings(&manager.install(&mut io)?),
                 "uninstall" => strings(&manager.uninstall(&mut io)?),
@@ -281,6 +285,7 @@ fn service_parity() {
     let mut oracle = Oracle::new(include_str!("service.pyfragment"));
     let (mut rng, count) = fuzz(0x517517, 192);
     let fixed: &[Scenario<'_>] = &[
+        ("mac", "long_status", &[(113, "")]),
         ("linux", "status", &[]),
         ("mac", "runner", &[]),
         ("windows", "latin1", &[]),

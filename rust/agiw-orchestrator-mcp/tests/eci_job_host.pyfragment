@@ -67,3 +67,31 @@ def check(x):
         raise AssertionError(kind)
     except (host.ConfigError, ValueError, AttributeError, TypeError) as exc:
         return [type(exc).__name__.upper(), str(exc)]
+
+
+def recovery(case):
+    config, depth = case
+    nested = 0
+    for _ in range(depth):
+        nested = [nested]
+    request = {"x": nested}
+    key = jobs.job_id_for(request)
+    detail = dict(request=request, review_sha256=jobs.review_digest(key, 1, request))
+    raw, _ = jobs._entry_line(dict(v=1, seq=1, prev=None, at="2026-01-01T00:00:00Z",
+                                   kind="job", job_id=key, attempt=1, state="queued", detail=detail))
+    path = Path(config).parent / "state/jobs.jsonl"
+    path.write_bytes(raw)
+    opened = host.open_host(config)
+    opened.close()
+    return [raw.decode(), opened.engine is None, path.read_bytes() == raw]
+
+
+def warnings(path):
+    import contextlib, io
+    os.environ["AGIW_REMOTE_MACHINES_CONFIG"] = path + ".missing"
+    opened = host.open_host(path)
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        for _ in range(2):
+            opened.routes(routes.PREVIEW_PATH, "submission_id=abcdefgh&target=registry:m:l&model_id=demo&sample_set=screen")
+        opened.close()
+        return err.getvalue()

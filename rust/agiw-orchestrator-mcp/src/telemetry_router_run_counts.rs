@@ -123,6 +123,15 @@ pub fn router_projection(
     now: f64,
     namespace_initialized: bool,
 ) -> Result<Value, ProjectionError> {
+    router_projection_with(observation, now, || namespace_initialized)
+}
+
+// telemetry.py: def _router_projection(observation, now)
+pub(crate) fn router_projection_with(
+    observation: &Value,
+    now: f64,
+    namespace_initialized: impl FnOnce() -> bool,
+) -> Result<Value, ProjectionError> {
     let rows = projection_rows(required(observation, "rows")?)?;
     let mut active = Vec::new();
     let mut queued = Vec::new();
@@ -200,12 +209,11 @@ pub fn router_projection(
     }
     let active_count = active.len();
     let queued_count = queued.len();
-    let counts_fit = namespace_initialized
-        && active_count <= ROUTER_PROJECTED
-        && queued_count <= ROUTER_PROJECTED;
+    let counts_fit = active_count <= ROUTER_PROJECTED && queued_count <= ROUTER_PROJECTED;
     let mut complete = !required(observation, "error")?.truthy();
     if complete {
-        complete = !required(observation, "truncated")?.truthy() && counts_fit;
+        complete =
+            !required(observation, "truncated")?.truthy() && namespace_initialized() && counts_fit;
     }
     if complete {
         for row in &rows {

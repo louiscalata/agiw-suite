@@ -154,13 +154,7 @@ impl Plan {
             tunnels: Box::new(|| Ok(pc_tunnel::targets(&pc_tunnel::blank(), |_| false))),
             clients: Box::new(move |now| {
                 clients.check("clients")?;
-                Ok(client_models::collect_clients(
-                    Some(now),
-                    Some(&paths),
-                    None,
-                    None,
-                    false,
-                ))
+                client_models::collect_clients(Some(now), Some(&paths), None, None, false)
             }),
             fetch: Box::new(|_, _| Err(ProbeError::new("unavailable"))),
             remote: BackgroundProbes::with_fetch(

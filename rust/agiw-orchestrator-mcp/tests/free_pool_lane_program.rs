@@ -46,6 +46,11 @@ fn compare(cases: Vec<Value>) {
     fs::write(home.join("blank"), "\u{1c} \t").unwrap();
     fs::write(home.join("logs"), "WARNING text\n".repeat(5)).unwrap();
     fs::write(home.join("bad"), [0xff]).unwrap();
+    fs::write(
+        home.join("cr"),
+        [vec![b'a'; 400_000], vec![b'\r', 0xff]].concat(),
+    )
+    .unwrap();
     fs::write(home.join("large"), "é".repeat(400_001)).unwrap();
     fs::write(home.join("full"), "🦀".repeat(400_000)).unwrap();
     fs::write(home.join("target.log"), "").unwrap();
@@ -68,6 +73,14 @@ fn compare(cases: Vec<Value>) {
         std::thread::sleep(Duration::from_millis(5));
     }
     oracle.check();
+    if matches!(&batch, Value::Array(rows) if rows.iter().any(|row| row.get("mode").and_then(Value::as_str)==Some("shadow")))
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let shadow = home.join("python3");
+        fs::remove_file(&shadow).unwrap();
+        fs::write(&shadow, "#!/bin/sh\nexit 10\n").unwrap();
+        fs::set_permissions(&shadow, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let expected = read_json(&home.join("expected"));
     let (Value::Array(cases), Value::Array(answers)) = (&batch, &expected) else {
         panic!("invalid fixture batch");
@@ -87,8 +100,13 @@ fn compare(cases: Vec<Value>) {
             else {
                 panic!("lane process failed at case {i}")
             };
-            assert!(stderr.is_empty(), "unexpected stderr at case {i}");
-            Value::Array(vec![Value::integer(code.into()), Value::string(stdout)])
+            if code == 1 {
+                assert!(stdout.is_empty());
+                Value::Array(vec![Value::integer(1), Value::string(stderr)])
+            } else {
+                assert!(stderr.is_empty(), "unexpected stderr at case {i}");
+                Value::Array(vec![Value::integer(code.into()), Value::string(stdout)])
+            }
         } else if let Some(request) = case.get("content") {
             Value::string(check_content(request).map_or_else(|e| e.0, |()| "OK"))
         } else {
@@ -151,6 +169,7 @@ fn cli(mode: &str, extra: &[&str]) -> Value {
 fn cli_routes_files_and_receipts() {
     let mut cases = vec![
         Value::object(vec![("args", Value::Array(vec![]))]),
+        cli("deep-array", &[]),
         cli("good", &["--help"]),
         cli("good", &["--unknown"]),
         cli("good", &["--source", "notion"]),
@@ -226,6 +245,7 @@ fn caller_responses_and_exits() {
     let mut cases = Vec::new();
     for mode in [
         "good",
+        "deep-hook",
         "alternate",
         "first",
         "last",
@@ -424,4 +444,22 @@ fn content_filters_and_seeded_requests() {
         cases.push(content(req));
     }
     compare(cases);
+}
+
+#[test]
+// free_pool_lane.py: def _command(script)
+fn caller_interpreter() {
+    compare(vec![cli("shadow", &["--free-pool-call", "answer.PY"])]);
+}
+
+#[test]
+// free_pool_lane.py: def _cleanup(workdir)
+fn cleanup_nested_directories() {
+    compare(vec![cli("deep-tree", &[])]);
+}
+
+#[test]
+// free_pool_lane.py: def _load_part(filename, limit=MAX_CHARS)
+fn trailing_carriage_return() {
+    compare(vec![cli("good", &["--prompt-file", "cr", "--dry-run"])]);
 }

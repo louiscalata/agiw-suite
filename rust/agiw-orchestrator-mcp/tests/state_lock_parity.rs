@@ -174,12 +174,67 @@ impl WindowsLock for Api {
         if self.op == "win-busy" {
             return Err(io::Error::from_raw_os_error(13));
         }
+        if self.op == "release-denied" {
+            return file.try_lock().map_err(Into::into);
+        }
         Ok(())
     }
     // agiw/state_lock.py: def release(self)
     fn unlock(&self, file: &fs::File, count: u32) -> io::Result<()> {
+        if self.op == "release-denied" {
+            return Err(io::Error::from_raw_os_error(13));
+        }
         self.record(file, 0, count)
     }
+}
+
+#[test]
+// agiw/state_lock.py: def release(self)
+fn release_errors_and_second_release() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CLOSES: AtomicUsize = AtomicUsize::new(0);
+
+    // agiw/state_lock.py: def release(self)
+    fn close(file: fs::File) -> io::Result<()> {
+        CLOSES.fetch_add(1, Ordering::SeqCst);
+        agiw_posix_sys::peer_feed::finish_write(file)
+    }
+
+    let mut oracle = Oracle::new(include_str!("state_lock.pyfragment"));
+    for op in ["release-ok", "release-eio", "release-denied"] {
+        let path = oracle.home.join(op);
+        let expected = ask(&mut oracle, &path, op);
+        let mut lock = match op {
+            "release-denied" => StateLock::windows(
+                &path,
+                Box::new(Api {
+                    op,
+                    calls: Default::default(),
+                }),
+            ),
+            "release-eio" => StateLock::with_io(&path, Path::metadata, |file| {
+                close(file)?;
+                Err(io::Error::from_raw_os_error(5))
+            }),
+            _ => StateLock::with_io(&path, Path::metadata, close),
+        }
+        .unwrap();
+        lock.acquire().unwrap();
+        let results = [(); 2].map(|()| {
+            let result = lock.release();
+            assert!(StateLock::enter(&path).is_ok(), "{op}");
+            match result {
+                Ok(()) => Value::Null,
+                Err(e) => Value::Array(vec![Value::string(e.code), Value::string(e.message)]),
+            }
+        });
+        drop(lock);
+        assert_eq!(Value::Array(results.into()), expected, "{op}");
+        if op != "release-denied" {
+            assert_eq!(CLOSES.swap(0, Ordering::SeqCst), 1, "{op}");
+        }
+    }
+    oracle.finish();
 }
 
 #[test]

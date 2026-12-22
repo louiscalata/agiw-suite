@@ -19,7 +19,7 @@ pub use studio::read_models;
 pub const CONTROL_LIMIT: usize = (peer_link::MAX_PEERS + 1) * peer_link::MAX_STATUS_BYTES;
 pub const CONTROL_DEADLINE: Duration = Duration::from_secs(20);
 
-pub type Prompt = Box<dyn FnMut(&str) -> PeerResult<String>>;
+pub type Prompt = Box<dyn FnMut(&str) -> PeerResult<PyStr>>;
 pub type ResolveService = Box<dyn Fn(&PyInt) -> PeerResult<u16>>;
 pub type Bind = Box<dyn FnOnce(&str, u16, BindOption) -> io::Result<()>>;
 pub type Socket = Box<dyn Fn(bool) -> io::Result<Bind>>;
@@ -94,6 +94,12 @@ impl ServiceIo for LiveInputs {
 }
 
 impl Inputs for LiveInputs {
+    // agiw/cli.py: def cmd_status(args, out)
+    fn status_sample(&self, _: &crate::cli::Context<'_>) -> Result<(String, Value)> {
+        let hostname = agiw_posix_sys::peer_socket::hostname().map_err(io_cli)?;
+        Ok((hostname, Value::Float(peer_link::wall_time())))
+    }
+
     // agiw/cli.py: def control(state_dir, port, method, path, body=None)
     fn control_request(
         &mut self,
@@ -135,7 +141,7 @@ impl Inputs for LiveInputs {
     }
 
     // agiw/cli.py: def cmd_accept(args, out, read_pin)
-    fn read_pin(&mut self, prompt: &str) -> Result<String> {
+    fn read_pin(&mut self, prompt: &str) -> Result<PyStr> {
         (self.prompt)(prompt).map_err(raised)
     }
 
@@ -157,7 +163,11 @@ impl Inputs for LiveInputs {
         };
         let mut runtime = LocalRuntime {
             get: std::sync::Arc::new(studio::fetch_lmstudio),
-            prompt: &mut *self.prompt,
+            prompt: &mut |text| {
+                (self.prompt)(text)?
+                    .into_string()
+                    .map_err(|code| peer_link::Error::new(code, "invalid Unicode input"))
+            },
             wait_for_interrupt: &mut wait,
             resolve: &mut peer_link::resolve_ipv4,
         };

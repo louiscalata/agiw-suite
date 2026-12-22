@@ -457,7 +457,7 @@ def ingest(paths, hint=None, require_normalized=False, _documents=None):
                     items.append(normalize_item(row))
                 elif "raw_score" in row:
                     # Validate every source component before aggregation can drop it.
-                    comparability(row, hint)
+                    component_class = comparability(row, hint)
                     component_protocol = eci_protocol(row)
                     model = row.get("model_id") or row.get("model")
                     key = row.get("run_id") or f"{path.stem}::{model}"
@@ -473,6 +473,10 @@ def ingest(paths, hint=None, require_normalized=False, _documents=None):
                     name = text(row.get("benchmark"), "benchmark", True)
                     if name in target["components"]:
                         raise ValidationError("duplicate extra score benchmark")
+                    if component_class != "unclassified":
+                        if comparability(target, hint) not in ("unclassified", component_class):
+                            raise ValidationError("extra-score comparability conflict")
+                        target["comparability_class"] = component_class
                     if target["components"]:
                         # The run was copied from its first row; these belong to components only.
                         # scorer_id stays: comparability() reads it to keep lenient runs out of baseline.

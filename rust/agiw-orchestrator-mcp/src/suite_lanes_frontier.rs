@@ -733,30 +733,10 @@ fn ledger_outcome(row: &Value, default: &str, pool: bool) -> Value {
 }
 
 // suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
-fn ledger_recent(rows: &[Value]) -> Result<Value, Failure> {
-    for pair in rows.windows(2).rev() {
-        let first = get(&pair[1], "at");
-        let second = get(&pair[0], "at");
-        if matches!(first, Text(_)) != matches!(second, Text(_)) {
-            return Err((
-                "TYPEERROR",
-                format!(
-                    "'<' not supported between instances of '{}' and '{}'",
-                    type_name(second),
-                    type_name(first)
-                ),
-            ));
-        }
-    }
+pub fn ledger_recent(rows: &[Value]) -> Value {
     let mut ordered: Vec<_> = rows.iter().collect();
-    ordered.sort_by(|left, right| match (get(right, "at"), get(left, "at")) {
-        (Text(a), Text(b)) => a.cmp(b),
-        (a, b) => numeric(a)
-            .unwrap()
-            .partial_cmp(&numeric(b).unwrap())
-            .unwrap(),
-    });
-    Ok(Array(
+    ordered.sort_by_cached_key(|row| Reverse(iso(get(row, "at"))));
+    Array(
         ordered
             .into_iter()
             .take(10)
@@ -769,7 +749,7 @@ fn ledger_recent(rows: &[Value]) -> Result<Value, Failure> {
                 )
             })
             .collect(),
-    ))
+    )
 }
 
 // suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
@@ -882,7 +862,7 @@ pub fn collect_frontier_lanes(now: f64, config: &Value) -> Result<Collection, Fa
         );
         row.set("usage", Value::object(vec![("calls_24h", num(calls))]));
         if !pool {
-            row.set("recent", ledger_recent(&rows)?);
+            row.set("recent", ledger_recent(&rows));
         }
         lanes.push(row);
     }
@@ -1176,7 +1156,7 @@ fn suite_version(root: &Path, config: &Value) -> Result<Value, Failure> {
     }
     let bytes = fs::read(&source).map_err(|e| file_error(&source, e))?;
     let text = crate::python_str::utf8_decode(&bytes).map_err(|msg| ("UnicodeDecodeError", msg))?;
-    match project_field(&crate::python_str::universal_newlines(&text), "version")? {
+    match toml::project_field_at(&crate::python_str::universal_newlines(&text), "version", 2)? {
         Null => Ok(s("1.1.0")),
         version => Ok(version),
     }

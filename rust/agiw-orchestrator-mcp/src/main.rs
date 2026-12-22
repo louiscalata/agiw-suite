@@ -15,16 +15,27 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _read_token(path: Path | str) -> str
-fn read_token(path: &Path) -> Result<String, String> {
+fn read_token(
+    path: &Path,
+    lookup: impl FnOnce(&str) -> Result<Vec<u8>, &'static str>,
+) -> Result<String, (u8, String)> {
     if path
         .as_os_str()
         .as_bytes()
         .starts_with(agiw_orchestrator_mcp::fleet::KEYCHAIN_PREFIX.as_bytes())
     {
-        let text = path.to_str().ok_or(agiw_orchestrator_mcp::fleet::REFUSED)?;
-        let raw = agiw_orchestrator_mcp::fleet::load_token(text)?;
-        return utf8_decode(&raw);
+        let raw = path
+            .to_str()
+            .ok_or(agiw_orchestrator_mcp::fleet::REFUSED)
+            .and_then(lookup)
+            .map_err(|code| (1, code.to_owned()))?;
+        return utf8_decode(&raw).map_err(|message| (2, message));
     }
+    file_token(path).map_err(|message| (2, message))
+}
+
+// agiw/orchestrator_mcp.py: def _read_token(path)
+fn file_token(path: &Path) -> Result<String, String> {
     let required = || "token file is required".to_string();
     let info = std::fs::metadata(path).map_err(|_| required())?;
     let bytes = std::fs::read(path).map_err(|_| required())?;
@@ -78,7 +89,11 @@ fn run() -> Result<ExitCode, String> {
         }
     };
     let stdio = arguments["stdio"].as_bool();
-    let host = arguments["host"].as_str().unwrap_or_default().to_owned();
+    let host = arguments["host"].as_pystr().cloned().unwrap_or_default();
+    let address: String = host
+        .codepoints()
+        .map(|c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
     let port = arguments["port"].as_int().lexeme();
     if arguments["no_auth"].as_bool() && !stdio {
         let _ = writeln!(
@@ -87,7 +102,7 @@ fn run() -> Result<ExitCode, String> {
         );
         return Ok(ExitCode::from(2));
     }
-    if !stdio && !http::is_loopback(&host) {
+    if !stdio && !http::is_loopback(&address) {
         let _ = writeln!(std::io::stderr().lock(), "host must be a loopback address");
         return Ok(ExitCode::from(2));
     }
@@ -109,14 +124,13 @@ fn run() -> Result<ExitCode, String> {
     let token = if stdio {
         None
     } else {
-        match read_token(&path("token_file")?) {
+        match read_token(&path("token_file")?, |text| {
+            agiw_orchestrator_mcp::fleet::load_token(text)
+        }) {
             Ok(token) => Some(token),
-            Err(message) if message == agiw_orchestrator_mcp::fleet::REFUSED => {
-                return Err(message)
-            }
-            Err(message) => {
+            Err((code, message)) => {
                 let _ = writeln!(std::io::stderr().lock(), "{message}");
-                return Ok(ExitCode::from(2));
+                return Ok(ExitCode::from(code));
             }
         }
     };
@@ -159,8 +173,15 @@ fn run() -> Result<ExitCode, String> {
                 let port = port
                     .parse()
                     .map_err(|_| "OverflowError: bind(): port must be 0-65535.")?;
+                if let Some((index, code)) = host
+                    .codepoints()
+                    .enumerate()
+                    .find(|(_, c)| char::from_u32(*c).is_none())
+                {
+                    return Err(format!("UnicodeEncodeError: 'idna' codec can't encode character '\\u{code:04x}' in position {index}: Invalid character '\\u{code:04x}'"));
+                }
                 let server = make_http_server(
-                    &host,
+                    &address,
                     port,
                     Settings {
                         orchestrator,
@@ -183,4 +204,27 @@ fn run() -> Result<ExitCode, String> {
     receiver
         .recv()
         .map_err(|_| "RuntimeError: worker exited without a result")?
+}
+
+#[cfg(test)]
+#[path = "../tests/suite_oracle/mod.rs"]
+pub mod suite_oracle;
+
+#[test]
+// agiw/orchestrator_mcp.py: def main(argv=None)
+fn keychain_failures() {
+    use agiw_orchestrator_mcp::json::Value;
+    let mut oracle =
+        suite_oracle::Oracle::new(include_str!("../tests/fleet_router_client_live.pyfragment"));
+    for failure in ["CALLEDPROCESSERROR", "TIMEOUTEXPIRED", "FILENOTFOUNDERROR"] {
+        let (code, message) = read_token(Path::new("keychain:demo"), |_| Err(failure)).unwrap_err();
+        let case = Value::object(vec![
+            ("lookup", Value::string(failure)),
+            ("orchestrator", Value::Bool(true)),
+        ]);
+        assert_eq!(
+            Value::Array(vec![Value::integer(code.into()), Value::string(message)]),
+            oracle.ask(&case)
+        );
+    }
 }

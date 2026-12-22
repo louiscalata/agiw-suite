@@ -112,44 +112,60 @@ fn failure(error: io::Error, file: Option<&Path>) -> ControlError {
         "BLOCKINGIOERROR" => "BlockingIOError",
         "TIMEOUTERROR" => "TimeoutError",
         "BROKENPIPEERROR" => "BrokenPipeError",
-        "OSERROR" => "OSError",
-        _ => panic!("unexpected CLI failure: {err:?}"),
+        _ => "OSError",
     };
     ControlError::exception(class, err.text())
 }
 
 struct Leader<'a> {
-    child: Child,
+    child: &'a mut Child,
+    signal: &'a dyn Fn(i32, i32) -> io::Result<()>,
     operation: Option<&'a Operation>,
     reaped: bool,
-    cleanup_started: bool,
     argv: Vec<Value>,
 }
 
 impl Leader<'_> {
+    // model_control.py: def _run_cli(action, model_id, *, operation=None)
+    fn run(mut self, action: &str, timeout: Duration, mut reader: PipeReader) -> Outcome<()> {
+        let result = self.collect(action, timeout, &mut reader);
+        let cleanup = self.cleanup();
+        if let Some(op) = self.operation {
+            if cleanup.is_err() {
+                op.cleanup_failed.store(true, Ordering::Release);
+            }
+        }
+        drop(reader);
+        if let Some(op) = self.operation {
+            if self.reaped {
+                op.release(self.child.id());
+            }
+        }
+        cleanup.and(result)
+    }
+
     // model_control.py: def _run_cli(action, model_id, *, operation=None)
     fn reap(&mut self) -> Outcome<Option<i32>> {
         let Some(exit) = self.child.try_wait().map_err(|e| failure(e, None))? else {
             return Ok(None);
         };
         self.reaped = true;
-        if let Some(op) = self.operation {
-            op.release(self.child.id());
-        }
-        Ok(Some(exit.code().unwrap_or_else(|| {
-            -exit.signal().expect("terminated by signal")
-        })))
+        exit.code()
+            .or_else(|| exit.signal().map(|sig| -sig))
+            .map(Some)
+            .ok_or_else(|| ControlError::exception("OSError", "invalid exit status"))
     }
 
     // model_control.py: def _run_cli(action, model_id, *, operation=None)
     fn cleanup(&mut self) -> Outcome<()> {
-        if self.reaped || self.cleanup_started {
+        if self.reaped {
             return Ok(());
         }
-        self.cleanup_started = true;
-        let pid = i32::try_from(self.child.id()).expect("child pid");
-        assert!(pid > 1);
-        match agiw_posix_sys::kill(-pid, agiw_posix_sys::SIGKILL) {
+        let pid = i32::try_from(self.child.id())
+            .ok()
+            .filter(|pid| *pid > 1)
+            .ok_or_else(|| ControlError::exception("OSError", "invalid child pid"))?;
+        match (self.signal)(-pid, agiw_posix_sys::SIGKILL) {
             Ok(()) => {
                 if let Some(op) = self.operation {
                     op.group_signal_sent.store(true, Ordering::Release);
@@ -175,7 +191,7 @@ impl Leader<'_> {
     }
 
     // model_control.py: def _run_cli(action, model_id, *, operation=None)
-    fn collect(&mut self, action: &str, timeout: Duration, mut pipe: PipeReader) -> Outcome<()> {
+    fn collect(&mut self, action: &str, timeout: Duration, pipe: &mut PipeReader) -> Outcome<()> {
         let deadline = Instant::now() + timeout;
         let operation = self.operation;
         let check = || {
@@ -202,7 +218,7 @@ impl Leader<'_> {
         };
         loop {
             check()?;
-            match read_pipe(&mut pipe, &mut output, MAX_OUTPUT, &mut buffer)
+            match read_pipe(pipe, &mut output, MAX_OUTPUT, &mut buffer)
                 .map_err(|e| failure(e, None))?
             {
                 PipeProgress::Eof => break,
@@ -235,21 +251,6 @@ impl Leader<'_> {
             ));
         }
         Ok(())
-    }
-}
-
-impl Drop for Leader<'_> {
-    // model_control.py: def _run_cli(action, model_id, *, operation=None)
-    fn drop(&mut self) {
-        if self.cleanup().is_err() {
-            if let Some(op) = self.operation {
-                op.cleanup_failed.store(true, Ordering::Release);
-            }
-        }
-        if !self.reaped {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
     }
 }
 
@@ -309,24 +310,21 @@ pub fn run_cli(
         );
         op.check()?;
     }
-    let child = command.spawn().map_err(|e| failure(e, Some(&executable)))?;
-    let mut leader = Leader {
-        child,
+    let mut child = command.spawn().map_err(|e| failure(e, Some(&executable)))?;
+    let leader = Leader {
+        child: &mut child,
+        signal: &agiw_posix_sys::kill,
         operation,
         reaped: false,
-        cleanup_started: false,
         argv,
     };
     drop(command);
     if let Some(op) = operation {
         op.register(leader.child.id());
     }
-    let result = leader.collect(action, timeout, reader);
-    if let Err(error) = leader.cleanup() {
-        if let Some(op) = operation {
-            op.cleanup_failed.store(true, Ordering::Release);
-        }
-        return Err(error);
-    }
-    result
+    leader.run(action, timeout, reader)
 }
+
+#[cfg(test)]
+#[path = "../../tests/model_control/cleanup.rs"]
+mod tests;

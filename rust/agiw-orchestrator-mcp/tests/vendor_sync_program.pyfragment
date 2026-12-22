@@ -47,6 +47,19 @@ def release(version, case, mutation):
             if name.startswith("bin/") and case == "pax-size":
                 info.pax_headers = {"size": str(len(data)), "path": info.name}
                 info.name = "unused"
+            if name.startswith("bin/") and case in ("overlap", "partial-overlap"):
+                ranges = "0,8,0,8" if case == "overlap" else "0,4,2,4,6,2"
+                info.pax_headers = {"GNU.sparse.map": ranges, "GNU.sparse.realsize": "8"}
+                data += b"XXXXXXXX"
+                info.size = len(data)
+            if name.startswith("bin/") and case == "size-after-real":
+                info.pax_headers = {"GNU.sparse.realsize": "0", "size": str(len(data))}
+            if name.startswith("bin/") and case in ("real-after-size", "repeated-size"):
+                info.pax_headers = {"size": str(len(data)), "GNU.sparse.realsize": "4"}
+                if case == "repeated-size":
+                    info.pax_headers["xize"] = str(len(data))
+            if name.startswith("bin/") and case == "bad-map":
+                info.pax_headers = {"GNU.sparse.map": "0,8,bad", "GNU.sparse.realsize": "8"}
             if name.startswith("bin/") and case.startswith("sparse-"):
                 if case == "sparse-00":
                     info.pax_headers = {"GNU.sparse.size": "12", "GNU.sparse.offset": "2",
@@ -77,6 +90,12 @@ def release(version, case, mutation):
     raw = bytearray(stream.getvalue())
     if case.startswith("sparse-"):
         files["bin/nisi.mjs"] = b"\0\0" + cli + b"\0\0"
+    if case == "partial-overlap":
+        files["bin/nisi.mjs"] = cli[:4] + cli[6:] + b"XX"
+    if case == "repeated-size":
+        raw = raw.replace(b"xize=", b"size=")
+    if case in ("real-after-size", "repeated-size"):
+        files["bin/nisi.mjs"] = cli[:4]
     if case == "sparse-gnu":
         raw[1024 + 156] = ord("S")
         raw[1024 + 386:1024 + 410] = b"00000000002\0" + b"00000000010\0"
@@ -122,6 +141,13 @@ def release(version, case, mutation):
         data = b"invalid"
     elif case == "concatenated":
         data = gzip.compress(raw[:1024], mtime=0) + gzip.compress(raw[1024:], mtime=0)
+    elif case in ("gzip-trailing", "gzip-needed", "gzip-broken-block"):
+        header = bytes.fromhex("1f8b08000000000000ff")
+        if case == "gzip-broken-block":
+            data = header + b"\x00\x00\x0a\xff\xf5" + raw[:2560] + b"\x07"
+        else:
+            data = gzip.compress(raw if case == "gzip-trailing" else raw[:2048], mtime=0)
+            data += header + b"\x07"
     elif case == "short-stored":
         data = gzip.compress(raw, compresslevel=0, mtime=0)[:1600]
     elif case in ("at-limit", "expanded-over"):

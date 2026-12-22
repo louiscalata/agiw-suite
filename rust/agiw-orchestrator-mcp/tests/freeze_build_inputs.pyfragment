@@ -17,14 +17,29 @@ def mutate(fd, n):
     return original_read(fd, n)
 
 for line in sys.stdin:
-    names, existing, change = json.loads(line)
+    case = json.loads(line)
+    if len(case) == 2:
+        import resource, subprocess
+        name, exe = case
+        args = [source, dest, *([name] * 64)]
+        def limited():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
+        results = []
+        for cmd in ([sys.executable, "-IB", freeze.__file__], [exe]):
+            child = subprocess.run([*cmd, *args], capture_output=True, preexec_fn=limited)
+            results.append((child.returncode, child.stderr.splitlines()[-1:], dest.exists()))
+            if dest.exists():
+                shutil.rmtree(dest)
+        print(json.dumps(results[0] == results[1] and results[0][0] == 1 and not results[0][2]), flush=True)
+        continue
+    names, existing, change = case
     if existing:
         dest.mkdir(mode=0o700)
     changed = False
     root = os.open(source, os.O_RDONLY | os.O_DIRECTORY)
     try:
         with patch.object(os, "read", mutate if change else original_read):
-            result = freeze.freeze_inputs(root, dest, names)
+            result = freeze.freeze_inputs(root, str(dest) + "/.", names)
     except Exception as exc:
         result = [type(exc).__name__.upper(), str(exc)]
     finally:

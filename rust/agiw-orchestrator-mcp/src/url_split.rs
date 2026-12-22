@@ -188,7 +188,8 @@ impl SplitResult {
         let Some(port) = self.hostinfo().1 else {
             return Ok(None);
         };
-        if !port.bytes().all(|b| b.is_ascii_digit()) {
+        if port.len() > crate::json::INT_MAX_STR_DIGITS || !port.bytes().all(|b| b.is_ascii_digit())
+        {
             return Err(VALUE_ERROR);
         }
         let digits = port.trim_start_matches('0');
@@ -198,7 +199,7 @@ impl SplitResult {
         let value: u32 = if digits.is_empty() {
             0
         } else {
-            digits.parse().expect("ASCII digits")
+            digits.parse().map_err(|_| VALUE_ERROR)?
         };
         u16::try_from(value).map(Some).map_err(|_| VALUE_ERROR)
     }

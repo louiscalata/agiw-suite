@@ -395,6 +395,41 @@ fn unwritable_tmpdir_stdio_status_then_ping() {
     assert!(replies[1][0].contains(r#""isError":false"#));
 }
 
+// agiw/orchestrator_mcp.py: def plan(self, arguments)
+fn compare_prompt_failure(request: &str) {
+    let input = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan","arguments":{"request":"REQUEST","project":"nisi"}}}
+"#.replace("REQUEST", request);
+    let [python, rust] = [python_server(), rust_server()].map(|mut server| {
+        let root = FixtureDir::new("agiw-prompt-");
+        std::fs::create_dir_all(root.0.join("receipts/orchestrator-lane.jsonl")).unwrap();
+        let script = root.0.join("stub.py");
+        std::fs::write(&script, "raise SystemExit(1)").unwrap();
+        server.arg("--free-pool-call").arg(script);
+        let reply = run(server, &root.0, &input);
+        let prompts: Vec<_> = std::fs::read_dir(&root.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("prompt.txt"))
+            .filter(|path| path.is_file())
+            .map(|path| std::fs::read(path).unwrap())
+            .collect();
+        (reply, prompts)
+    });
+    assert_eq!(python.1.len(), 1);
+    assert_eq!(rust, python);
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def plan(self, arguments)
+fn prompt_after_receipt_failure() {
+    compare_prompt_failure("test");
+}
+
+#[test]
+// agiw/free_pool_lane.py: def _write_prompt(workdir, text)
+fn prompt_after_encoding_failure() {
+    compare_prompt_failure(r"test\ud800");
+}
+
 #[test]
 // agiw/orchestrator_mcp.py: def plan(self, arguments)
 fn rust_plan_and_status_match_python_with_fake_free_pool() {
@@ -923,6 +958,25 @@ fn plan_child_environment_matches_python() {
         assert_eq!(replies[0], replies[1]);
     }
     std::fs::remove_dir_all(tools).unwrap();
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def queue_task(self, arguments)
+fn queue_stat_error() {
+    let input = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"queue_task","arguments":{"title":"T","project":"none","brief":"b"}}}
+"#;
+    let [python, rust] = [python_server(), rust_server()].map(|server| {
+        let root = FixtureDir::new("agiw-inbox-");
+        let inbox = root.0.join("inbox");
+        std::fs::create_dir(&inbox).unwrap();
+        std::os::unix::fs::symlink("z".repeat(300), inbox.join("x")).unwrap();
+        (
+            run(server, &root.0, input),
+            std::fs::read_dir(inbox).unwrap().count(),
+        )
+    });
+    assert!(python.0[0].contains("INBOX_FULL"));
+    assert_eq!(rust, python);
 }
 
 #[test]

@@ -359,6 +359,7 @@ impl ModelControl {
         if let Some(journal) = &state.journal {
             match journal.read() {
                 Ok(record) => state.recover(&record),
+                Err(journal::OVERFLOW) => return Err(journal::OVERFLOW),
                 Err(error) => {
                     state.durable_fault = Some(error.to_string());
                     state.status.set("status", s("failed"));
@@ -538,6 +539,9 @@ impl ModelControl {
                 Err(error) => Err(error),
             };
             if let Err(error) = confirmation {
+                if error == journal::OVERFLOW {
+                    return Err(ControlError::exception("OverflowError", error.0));
+                }
                 state.durable_fault = Some(error.to_string());
                 return Err(ControlError::new(
                     409,
@@ -610,6 +614,9 @@ impl ModelControl {
             match journal.begin(op.identity(), started) {
                 Ok(saved) => state.generation = Some(generation(&saved)),
                 Err(error) => {
+                    if error == journal::OVERFLOW {
+                        return Err(ControlError::exception("OverflowError", error.0));
+                    }
                     state.durable_fault = Some(error.to_string());
                     state.status.set("status", s("failed"));
                     state.status.set("settlement", s("unconfirmed"));

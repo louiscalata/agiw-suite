@@ -23,7 +23,10 @@ def trial(kind,op,args,opts,user,domain,existing,replies):
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_bytes(b'old')
         with patch.object(s.time,'sleep',calls.append):
-            if op=='render':
+            if op=='long_status':
+                m.home /= 'long/' * 1000
+                result=m.status()
+            elif op=='render':
                 with patch.object(s.sys,'executable',str(home/'bin'/'python.exe')),patch.object(s.sys,'base_exec_prefix',str(home)):
                     if existing:
                         (home/'pythonw.exe').touch()

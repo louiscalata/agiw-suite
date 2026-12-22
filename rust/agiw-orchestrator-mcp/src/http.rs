@@ -4,9 +4,10 @@ use crate::json_rpc::{dispatch, error, Reply};
 use crate::orchestrator::Orchestrator;
 use crate::orchestrator_http::{response_head, RequestError, Tools};
 use crate::python_str::{int_from_str, repr};
-use crate::server::handler::Deadline;
+use std::borrow::Borrow;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 pub const MAX_BODY: usize = 64 * 1024;
@@ -106,8 +107,8 @@ pub(crate) fn socket_error(addr: SocketAddr, error: &io::Error) {
     }
 }
 
-pub(crate) struct Connection {
-    pub(crate) stream: TcpStream,
+pub(crate) struct Connection<S: Borrow<TcpStream> = TcpStream> {
+    pub(crate) stream: S,
     pub(crate) buffer: Vec<u8>,
     pub(crate) deadline: Option<Instant>,
     pub(crate) http09: bool,
@@ -115,14 +116,14 @@ pub(crate) struct Connection {
     pub(crate) log_context: Option<String>,
 }
 
-impl Drop for Connection {
+impl<S: Borrow<TcpStream>> Drop for Connection<S> {
     // CPython 3.13, Lib/socketserver.py: def shutdown_request(self, request)
     fn drop(&mut self) {
-        drop(self.stream.shutdown(Shutdown::Write));
+        drop(self.stream.borrow().shutdown(Shutdown::Write));
     }
 }
 
-impl Connection {
+impl<S: Borrow<TcpStream>> Connection<S> {
     // agiw/orchestrator_mcp.py: def handle(self)
     pub(crate) fn timeout(&self) -> io::Result<Duration> {
         let wait = self.deadline.map_or(SOCKET_TIMEOUT, |deadline| {
@@ -136,10 +137,11 @@ impl Connection {
 
     // CPython 3.13, Lib/socket.py: def readinto(self, b)
     fn recv(&mut self, chunk: &mut [u8]) -> io::Result<usize> {
-        self.stream
+        let mut stream = self.stream.borrow();
+        stream
             .set_read_timeout(Some(self.timeout()?))
-            .map_err(|error| timeout_error(&self.stream, error))?;
-        self.stream.read(chunk)
+            .map_err(|error| timeout_error(stream, error))?;
+        stream.read(chunk)
     }
 
     // CPython 3.13, Lib/socket.py: def readinto(self, b)
@@ -283,7 +285,9 @@ pub fn is_loopback(host: &str) -> bool {
 }
 
 // CPython 3.13, Lib/http/server.py: def parse_request(self)
-pub(crate) fn parse_request(connection: &mut Connection) -> Result<Request, Option<RequestError>> {
+pub(crate) fn parse_request(
+    connection: &mut Connection<impl Borrow<TcpStream>>,
+) -> Result<Request, Option<RequestError>> {
     let mut log_context = connection.log_context.take();
     let mut version = RequestVersion::default();
     let result = parse_request_with(|| connection.line(MAX_LINE), &mut log_context, &mut version);
@@ -424,7 +428,7 @@ pub(crate) fn parse_request_with(
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _discard_known_body(self) -> None
-fn discard_known_body(connection: &mut Connection, request: &Request) {
+fn discard_known_body(connection: &mut Connection<Arc<TcpStream>>, request: &Request) {
     let Some(raw) = request.header("Content-Length") else {
         return;
     };
@@ -439,10 +443,10 @@ fn discard_known_body(connection: &mut Connection, request: &Request) {
 
 // agiw/orchestrator_mcp.py: def do_POST(self)
 fn do_post(
-    connection: &mut Connection,
+    connection: &mut Connection<Arc<TcpStream>>,
     request: &Request,
     settings: &Settings<impl Tools>,
-    deadline: &mut Deadline,
+    cancel: &mpsc::Sender<()>,
 ) {
     if request.path != "/mcp" {
         discard_known_body(connection, request);
@@ -480,7 +484,7 @@ fn do_post(
     let Some(raw) = connection.exact(length as usize) else {
         return;
     };
-    deadline.release_deadline();
+    let _ = cancel.send(());
     connection.deadline = None;
     let parsed = match String::from_utf8(raw) {
         Ok(text) => json::loads(&text, json::LOADS),
@@ -504,11 +508,10 @@ fn do_post(
 
 // agiw/orchestrator_mcp.py: def handle(self), def do_GET(self), def do_DELETE(self)
 pub(crate) fn handle(
-    connection: &mut Connection,
+    connection: &mut Connection<Arc<TcpStream>>,
     settings: &Settings<impl Tools>,
-    deadline: &mut Deadline,
+    cancel: &mpsc::Sender<()>,
 ) {
-    connection.deadline = Some(Instant::now() + REQUEST_DEADLINE);
     let request = match parse_request(connection) {
         Ok(request) => request,
         Err(None) => return,
@@ -521,7 +524,7 @@ pub(crate) fn handle(
         ("GET", "/healthz") => connection.send(200, b"{\"ok\":true}", &[]),
         ("GET" | "DELETE", "/mcp") => connection.send(405, b"", &[]),
         ("GET" | "DELETE", _) => connection.send(404, b"", &[]),
-        ("POST", _) => do_post(connection, &request, settings, deadline),
+        ("POST", _) => do_post(connection, &request, settings, cancel),
         (method, _) => connection.send_error(RequestError::unsupported(method)),
     }
 }

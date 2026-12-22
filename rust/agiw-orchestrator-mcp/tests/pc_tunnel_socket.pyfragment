@@ -1,0 +1,18 @@
+import errno, json, sys
+from unittest.mock import patch
+assert sys.version_info[:3] == (3, 13, 18)
+sys.path.insert(0, sys.argv[1])
+import pc_tunnel as t
+config = json.load(sys.stdin)
+for failure in (errno.EMFILE, errno.ENFILE, errno.ECONNREFUSED, None):
+    with patch.object(t.socket, "socket") as create:
+        if failure == errno.ECONNREFUSED:
+            create.return_value.connect.side_effect = OSError(failure, "connect")
+        elif failure:
+            create.side_effect = OSError(failure, "open")
+        try:
+            status, _ = t.targets(config, t.port_accepts)
+            result = status["reason"]
+        except OSError as error:
+            result = error.errno
+        print(result, create.call_count)

@@ -23,7 +23,17 @@ def result(fn, *args):
         return [type(exc).__name__.upper(), str(exc)]
 
 for line in sys.stdin:
-    program, response, status, mode, number, raw, timeout, model = json.loads(line)
+    case = json.loads(line)
+    if len(case) == 2:
+        from unittest.mock import patch
+        task, raw = (v.encode() for v in case)
+        status, trace = 200, []
+        with patch.object(j, "TASKS") as tasks:
+            tasks.read_bytes.return_value = task
+            pre = result(j.preanalyze, "nisi-smoke.mjs", j.JevJudge("fixture", opener=Opener()))
+        print(json.dumps([pre, len(trace) // 2]))
+        continue
+    program, response, status, mode, number, raw, timeout, model = case
     raw = raw.encode()
     trace = []
     fixture = "" if mode == 1 else "synthetic"

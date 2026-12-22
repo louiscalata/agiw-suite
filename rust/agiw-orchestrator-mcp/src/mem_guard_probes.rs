@@ -9,7 +9,7 @@ use crate::python_str::{decimal_value, isspace, lstrip, splitlines, strip};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 pub const STATE_KEYS: [&str; 9] = [
     "pressure",
@@ -303,6 +303,15 @@ pub fn level_record(state: &Value, now: f64, pid: i128) -> Option<Value> {
 
 // mem_guard_probes.py: def read(self)
 pub fn read_level(raw: &Value, now: f64, max_age: f64) -> Result<Option<Value>, Error> {
+    read_level_with(raw, || now, max_age)
+}
+
+// mem_guard_probes.py: def read(self)
+fn read_level_with(
+    raw: &Value,
+    clock: impl FnOnce() -> f64,
+    max_age: f64,
+) -> Result<Option<Value>, Error> {
     if !schema_one(raw.get("schemaVersion"))
         || !matches!(raw.get("source"), Some(Value::String(source)) if source == "sysctl")
     {
@@ -311,7 +320,7 @@ pub fn read_level(raw: &Value, now: f64, max_age: f64) -> Result<Option<Value>, 
     let Some(written) = checked_number_in(raw.get("writtenAt"), 0.0, (1_i64 << 40) as f64)? else {
         return Ok(None);
     };
-    let age = now - written;
+    let age = clock() - written;
     if !(-1.0..=max_age).contains(&age) {
         return Ok(None);
     }
@@ -543,8 +552,7 @@ impl LevelFile {
 
     // mem_guard_probes.py: def read(self)
     pub fn read(&self) -> Result<Option<Value>, Error> {
-        use std::io::Read;
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::unix::fs::OpenOptionsExt;
         let Ok(file) = std::fs::File::options()
             .read(true)
             .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
@@ -552,28 +560,33 @@ impl LevelFile {
         else {
             return Ok(None);
         };
+        self.read_from(file)
+    }
+
+    // mem_guard_probes.py: def read(self)
+    pub fn read_from(&self, mut file: std::fs::File) -> Result<Option<Value>, Error> {
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
         let Ok(info) = file.metadata() else {
             return Ok(None);
         };
-        let mut data = Vec::new();
-        if info.is_file()
-            && info.size() <= LEVEL_FILE_MAX as u64
-            && file
-                .take(LEVEL_FILE_MAX as u64 + 1)
-                .read_to_end(&mut data)
-                .is_err()
+        if !info.is_file()
+            || info.uid() != self.uid
+            || info.mode() & 0o077 != 0
+            || info.size() > LEVEL_FILE_MAX as u64
         {
             return Ok(None);
         }
-        parse_level_file(
-            &data,
-            info.is_file(),
-            info.uid(),
-            self.uid,
-            info.mode(),
-            (self.clock)(),
-            self.max_age,
-        )
+        let mut data = [0; LEVEL_FILE_MAX + 1];
+        let Ok(n) = file.read(&mut data) else {
+            return Ok(None);
+        };
+        let Some(raw) = read_small_json(&data[..n], LEVEL_FILE_MAX, true, info.uid(), self.uid)
+        else {
+            return Ok(None);
+        };
+        drop(file);
+        read_level_with(&raw, self.clock, self.max_age)
     }
 }
 
@@ -607,6 +620,11 @@ pub struct ProbeOptions {
     pub memory_pressure: bool,
 }
 
+// CPython 3.13, Modules/timemodule.c: time_time
+pub fn wall_seconds(now: SystemTime) -> f64 {
+    crate::civil_time::unix_nanos(now) as f64 / 1_000_000_000.0
+}
+
 impl Default for ProbeOptions {
     // mem_guard_probes.py: def __init__(self, *, sysctl=None, runner=None, statvfs=None, clock=None, wall=None, vm_path=VM_PATH, background=False, level_file=None, memory_pressure=False)
     fn default() -> Self {
@@ -618,12 +636,7 @@ impl Default for ProbeOptions {
             sysctl: Box::new(agiw_posix_sys::sysctl_by_name),
             statvfs: Box::new(agiw_posix_sys::statvfs_available),
             clock: Box::new(|| START.get_or_init(Instant::now).elapsed().as_secs_f64()),
-            wall: Box::new(|| {
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .expect("wall clock")
-                    .as_secs_f64()
-            }),
+            wall: Box::new(|| wall_seconds(SystemTime::now())),
             vm_path: PathBuf::from(VM_PATH),
             background: false,
             level_file: None,

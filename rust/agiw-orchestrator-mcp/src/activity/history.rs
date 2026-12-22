@@ -1,7 +1,8 @@
 use super::{
-    active::identity_key, active_rows, archive_files, current_run_evidence, field, finite, number,
-    project_archive, project_monitor_receipt, read_archive, receipt_files, require_get, rounded,
-    string, ActivityError, Listing, CONSISTENCY_STATUS, MAX_AGE, MAX_RUNS, RUN_EVIDENCE_MAX_AGE,
+    active::identity_key, active_rows_with_observation, archive_files, current_run_evidence, field,
+    finite, number, project_archive, project_monitor_receipt, read_archive, receipt_files,
+    require_get, rounded, string, ActivityError, Listing, CONSISTENCY_STATUS, MAX_AGE, MAX_RUNS,
+    RUN_EVIDENCE_MAX_AGE,
 };
 use crate::json::Value::{self, Array, Bool, Float, Null};
 use std::collections::HashSet;
@@ -373,6 +374,16 @@ pub fn collect_activity_with_clock(
         };
         nanos / 1_000_000_000.0
     });
+    collect_activity_with_observation(home, sampled, current_evidence, || observation)
+}
+
+// activity.py: def collect_activity(now=None, *, current_evidence=None)
+pub(crate) fn collect_activity_with_observation<T: std::borrow::Borrow<Value>>(
+    home: &Path,
+    sampled: f64,
+    current_evidence: &Value,
+    observation: impl FnOnce() -> T,
+) -> Value {
     let state = home.join(".local/state");
     let root = state.join("codemode-router");
     let receipts = state.join("inference-monitor/receipts");
@@ -380,8 +391,8 @@ pub fn collect_activity_with_clock(
     let mut archive_paths = archive_files(&root);
     let (mut runs, receipt_source, archive_source) =
         history(sampled, &receipts, &mut receipt_paths, &mut archive_paths);
-    let (mut active, problem, listing) =
-        active_rows(&root, observation, sampled).unwrap_or_else(|_| (Vec::new(), true, "ok"));
+    let (mut active, problem, listing) = active_rows_with_observation(&root, observation, sampled)
+        .unwrap_or_else(|_| (Vec::new(), true, "ok"));
     let ids: HashSet<_> = active
         .iter()
         .filter_map(|r| string(field(r, "attemptId")))

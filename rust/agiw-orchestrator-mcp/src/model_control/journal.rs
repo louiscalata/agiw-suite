@@ -11,6 +11,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 
+pub(super) const OVERFLOW: JournalError = JournalError("int too large to convert to float");
 const MAX_BYTES: usize = 4096;
 const LOCK_ERROR: JournalError = JournalError("Journal lock is unavailable.");
 const READ_ERROR: JournalError = JournalError("Journal cannot be read safely.");
@@ -23,7 +24,11 @@ pub struct JournalError(pub &'static str);
 impl JournalError {
     // durable_model_journal.py: def _validate(record)
     pub fn code(&self) -> &'static str {
-        "JOURNALERROR"
+        if *self == OVERFLOW {
+            "OVERFLOWERROR"
+        } else {
+            "JOURNALERROR"
+        }
     }
 }
 
@@ -53,13 +58,12 @@ pub struct DurableModelJournal {
 }
 
 // durable_model_journal.py: def _finite_time(value)
-pub fn finite_time(value: &Value) -> bool {
+pub fn finite_time(value: &Value) -> Outcome<bool> {
     if !matches!(value, Value::Integer(_) | Value::Float(_)) {
-        return false;
+        return Ok(false);
     }
-    let n = crate::eci_fast_check::values::number(value)
-        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
-    n.is_finite() && n > 0.0
+    let n = crate::eci_fast_check::values::number(value).map_err(|_| OVERFLOW)?;
+    Ok(n.is_finite() && n > 0.0)
 }
 
 // durable_model_journal.py: def _validate(record)
@@ -122,14 +126,15 @@ pub fn validate(record: &Value) -> Outcome<()> {
     }
     let started = at(operation, "startedAt");
     let updated = at(operation, "updatedAt");
-    if !finite_time(started) || !finite_time(updated) {
+    if !finite_time(started)? || !finite_time(updated)? {
         return Err(JournalError("Invalid journal time."));
     }
     if time_order(updated, started).is_lt() {
         return Err(JournalError("Journal time moved backward."));
     }
     let finished = at(operation, "finishedAt");
-    if finished != &Value::Null && (!finite_time(finished) || time_order(finished, started).is_lt())
+    if finished != &Value::Null
+        && (!finite_time(finished)? || time_order(finished, started).is_lt())
     {
         return Err(JournalError("Invalid journal finish time."));
     }
@@ -138,7 +143,7 @@ pub fn validate(record: &Value) -> Outcome<()> {
     };
     let observed = at(operation, "observedAt");
     if observed != &Value::Null
-        && (!finite_time(observed) || !time_order(observed, started).is_gt())
+        && (!finite_time(observed)? || !time_order(observed, started).is_gt())
     {
         return Err(JournalError("Invalid observation time."));
     }
@@ -245,14 +250,25 @@ impl DurableModelJournal {
                 _ => READ_ERROR,
             })?;
         Self::check_file(&file.metadata().map_err(|_| READ_ERROR)?)?;
-        let mut raw = Vec::new();
-        file.take(MAX_BYTES as u64 + 1)
-            .read_to_end(&mut raw)
-            .map_err(|_| READ_ERROR)?;
+        Self::read_record(file)
+    }
+
+    // durable_model_journal.py: def _read_locked(self)
+    pub fn read_record(file: impl Read) -> Outcome<Value> {
+        let mut buf = [0; MAX_BYTES + 1];
+        let mut file = file;
+        let size = loop {
+            match file.read(&mut buf) {
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                result => break result.map_err(|_| READ_ERROR)?,
+            }
+        };
+        drop(file);
+        let raw = &buf[..size];
         if raw.len() > MAX_BYTES {
             return Err(JournalError("Journal exceeds the safety limit."));
         }
-        let text = std::str::from_utf8(&raw).map_err(|_| JournalError("Journal is corrupt."))?;
+        let text = std::str::from_utf8(raw).map_err(|_| JournalError("Journal is corrupt."))?;
         let record = json::decode_journal(text).map_err(|code| match code {
             "OBJECT_PAIRS_HOOK" => JournalError("Duplicate journal key."),
             "PARSE_CONSTANT" => JournalError("Non-finite journal number."),
@@ -439,7 +455,7 @@ impl DurableModelJournal {
         let mut record = self.read_locked()?;
         Self::match_operation(&record, id, generation)?;
         let mut op = at(&record, "operation").clone();
-        if !finite_time(&finished) || time_order(&finished, at(&op, "startedAt")).is_lt() {
+        if !finite_time(&finished)? || time_order(&finished, at(&op, "startedAt")).is_lt() {
             return Err(JournalError("Invalid finish time."));
         }
         let Value::Bool(cleanup_confirmed) = cleanup else {
@@ -501,8 +517,8 @@ impl DurableModelJournal {
             ));
         }
         let observed = observed_at.clone();
-        if !finite_time(&observed)
-            || !finite_time(recovery_started_at)
+        if !finite_time(&observed)?
+            || !finite_time(recovery_started_at)?
             || !time_order(&observed, at(&op, "updatedAt")).is_gt()
             || !time_order(&observed, recovery_started_at).is_gt()
         {

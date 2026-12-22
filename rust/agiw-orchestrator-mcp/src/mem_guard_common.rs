@@ -1,6 +1,13 @@
 use crate::json::{self, Parsed, Value};
 use std::path::Path;
 
+#[cfg(test)]
+#[path = "../tests/mem_guard_files_parity/faults.rs"]
+mod faults;
+#[cfg(not(test))]
+pub(crate) use agiw_posix_sys::peer_feed::finish_write as close_file;
+#[cfg(test)]
+pub(crate) use faults::close_file;
 mod write;
 pub use write::write_all;
 
@@ -419,7 +426,6 @@ pub fn read_small_json_file(
     limit: usize,
     uid: u32,
 ) -> (Option<Value>, Option<u64>) {
-    use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let Ok(file) = std::fs::File::options()
         .read(true)
@@ -434,14 +440,22 @@ pub fn read_small_json_file(
     if !info.is_file() || info.uid() != uid || info.size() > limit as u64 {
         return (None, None);
     }
+    (read_small_from(file, limit, uid), Some(info.ino()))
+}
+
+// mem_guard_common.py: def _read_small_json(path, limit, uid, *, dir_fd=None, inode=None)
+fn read_small_from(mut file: impl std::io::Read, limit: usize, uid: u32) -> Option<Value> {
+    let length = limit.checked_add(1)?;
     let mut data = Vec::new();
-    if file.take(limit as u64 + 1).read_to_end(&mut data).is_err() {
-        return (None, Some(info.ino()));
-    }
-    (
-        read_small_json(&data, limit, true, uid, uid),
-        Some(info.ino()),
-    )
+    data.try_reserve_exact(length).ok()?;
+    data.resize(length, 0);
+    let size = loop {
+        match file.read(&mut data) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => break result.ok()?,
+        }
+    };
+    read_small_json(&data[..size], limit, true, uid, uid)
 }
 
 // mem_guard_common.py: def _write_file(directory, name, obj, *, exclusive)
@@ -477,7 +491,7 @@ pub fn write_file(
         .custom_flags(agiw_posix_sys::O_NOFOLLOW)
         .open(&tmp)
         .map_err(|error| os_error(&error, Some(filename(&tmp)), None))?;
-    let mut install = || {
+    let verified = (|| {
         write_all(&mut file, &data)?;
         file.sync_all().map_err(bare)?;
         file.rewind().map_err(bare)?;
@@ -494,15 +508,16 @@ pub fn write_file(
                 filename2: None,
             });
         }
+        Ok(())
+    })();
+    let installed = close_file(file).map_err(bare).and(verified).and_then(|()| {
         let linked = if exclusive {
             std::fs::hard_link(&tmp, &target)
         } else {
             std::fs::rename(&tmp, &target)
         };
         linked.map_err(|error| os_error(&error, Some(filename(&tmp)), Some(filename(&target))))
-    };
-    let installed = install();
-    drop(file);
+    });
     match std::fs::remove_file(&tmp) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             Err(os_error(&error, Some(filename(&tmp)), None))

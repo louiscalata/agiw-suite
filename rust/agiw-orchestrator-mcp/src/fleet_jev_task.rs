@@ -309,13 +309,13 @@ impl Analyzers<'_> {
                 code,
                 stdout,
                 stderr,
-            } => interpret(phase, code.unwrap_or(-1), &stdout, &stderr, &path),
+            } => return interpret(phase, code.unwrap_or(-1), &stdout, &stderr, &path),
         })
     }
 }
 
 // fleet_jev_task.py: def _json_object(stdout)
-pub fn json_object(stdout: impl Into<PyStr>) -> Option<Value> {
+pub fn json_object(stdout: impl Into<PyStr>) -> Result<Option<Value>, FleetError> {
     let s = stdout.into().strip();
     let lines = s.splitlines();
     [
@@ -326,9 +326,19 @@ pub fn json_object(stdout: impl Into<PyStr>) -> Option<Value> {
     .into_iter()
     .flatten()
     .find_map(|v| match json::loads_unicode(&v, json::LOADS) {
-        Parsed::Value(obj @ Value::Object(_)) => Some(obj),
+        Parsed::Value(obj @ Value::Object(_)) => Some(Ok(obj)),
+        Parsed::TooDeep => Some(Err(recursion_error())),
         _ => None,
     })
+    .transpose()
+}
+
+// fleet_jev_task.py: def _json_object(stdout)
+fn recursion_error() -> FleetError {
+    FleetError {
+        code: "RECURSIONERROR",
+        message: "maximum recursion depth exceeded".into(),
+    }
 }
 
 // fleet_jev_task.py: def _ok_value(phase, value)
@@ -401,23 +411,28 @@ pub fn sibling_paths(path: &Path) -> Vec<PathBuf> {
 }
 
 // fleet_jev_task.py: def _sibling_verdict(text_path), PEP 383 surrogateescape
-pub fn sibling_verdict(path: &Path) -> Option<String> {
-    sibling_paths(path).into_iter().find_map(|file| {
-        let info = fs::metadata(&file).ok()?;
-        if !info.is_file() || info.len() > 65536 {
-            return None;
-        }
-        let data = fs::read(file).ok()?;
-        let text = crate::python_str::fsdecode(std::ffi::OsStr::from_bytes(&data));
-        let Parsed::Value(row) = json::loads_unicode(&text, json::LOADS) else {
-            return None;
-        };
-        let s = row.get("statedVerdict")?.as_pystr()?.strip();
-        if s.as_str().is_some_and(|s| s.eq_ignore_ascii_case("none")) {
-            return None;
-        }
-        verdict(&s)
-    })
+pub fn sibling_verdict(path: &Path) -> Result<Option<String>, FleetError> {
+    sibling_paths(path)
+        .into_iter()
+        .find_map(|file| {
+            let info = fs::metadata(&file).ok()?;
+            if !info.is_file() || info.len() > 65536 {
+                return None;
+            }
+            let data = fs::read(file).ok()?;
+            let text = crate::python_str::fsdecode(std::ffi::OsStr::from_bytes(&data));
+            let row = match json::loads_unicode(&text, json::LOADS) {
+                Parsed::Value(row) => row,
+                Parsed::TooDeep => return Some(Err(recursion_error())),
+                Parsed::Invalid => return None,
+            };
+            let s = row.get("statedVerdict")?.as_pystr()?.strip();
+            if s.as_str().is_some_and(|s| s.eq_ignore_ascii_case("none")) {
+                return None;
+            }
+            verdict(&s).map(Ok)
+        })
+        .transpose()
 }
 
 // fleet_jev_task.py: def _stderr_unavailable(phase, stderr)
@@ -479,7 +494,7 @@ pub fn stderr_unavailable(phase: &str, stderr: impl Into<PyStr>) -> Value {
 }
 
 // fleet_jev_task.py: def _interpret(phase, code, stdout, stderr, text_path)
-fn flagged(s: &str) -> Option<&'static str> {
+fn flagged(s: &str) -> Result<Option<&'static str>, FleetError> {
     let digit = |c| decimal_value(c).is_some();
     let mut tail = s;
     while let Some(i) = tail.find(digit) {
@@ -492,13 +507,19 @@ fn flagged(s: &str) -> Option<&'static str> {
         let end = total.trim_start_matches(digit);
         if end.len() < total.len() && end.starts_with(isspace) && lstrip(end).starts_with("flagged")
         {
-            let nonzero = start[..start.len() - tail.len()]
-                .chars()
-                .any(|c| decimal_value(c) != Some(0));
-            return Some(if nonzero { "FLAGGED" } else { "OK" });
+            let digits = &start[..start.len() - tail.len()];
+            let count = digits.chars().count();
+            if count > json::INT_MAX_STR_DIGITS {
+                return Err(FleetError {
+                    code: "VALUEERROR",
+                    message: format!("Exceeds the limit ({} digits) for integer string conversion: value has {count} digits; use sys.set_int_max_str_digits() to increase the limit", json::INT_MAX_STR_DIGITS),
+                });
+            }
+            let nonzero = digits.chars().any(|c| decimal_value(c) != Some(0));
+            return Ok(Some(if nonzero { "FLAGGED" } else { "OK" }));
         }
     }
-    None
+    Ok(None)
 }
 
 // fleet_jev_task.py: def _interpret(phase, code, stdout, stderr, text_path)
@@ -508,11 +529,11 @@ pub fn interpret(
     stdout: impl Into<PyStr>,
     stderr: impl Into<PyStr>,
     path: &Path,
-) -> Value {
+) -> Result<Value, FleetError> {
     let stdout = stdout.into();
     let field = if phase == "pre" { "plan" } else { "verdict" };
-    let data = json_object(&stdout);
-    let invalid = || unavailable(INVALID, phase);
+    let data = json_object(&stdout)?;
+    let invalid = || Ok(unavailable(INVALID, phase));
     if let Some(row) = &data {
         let lookup = |k| row.get(k).and_then(text);
         let clean = |k| {
@@ -523,10 +544,10 @@ pub fn interpret(
         };
         match lookup("status") {
             Some("unavailable") => {
-                return unavailable(
+                return Ok(unavailable(
                     clean("errorCode").unwrap_or_else(|| UNAVAILABLE.into()),
                     clean("stage").unwrap_or_else(|| phase.into()),
-                )
+                ))
             }
             Some("ok") => {
                 if let Some(v) = row
@@ -534,7 +555,7 @@ pub fn interpret(
                     .and_then(Value::as_pystr)
                     .filter(|v| !v.strip().is_empty())
                 {
-                    return ok_value(phase, v);
+                    return Ok(ok_value(phase, v));
                 } else if phase == "pre" || code != 0 {
                     return invalid();
                 }
@@ -543,7 +564,7 @@ pub fn interpret(
         }
     }
     if matches!(code, 2 | 3) {
-        return stderr_unavailable(phase, stderr);
+        return Ok(stderr_unavailable(phase, stderr));
     }
     if code != 0 || data.is_none() && stdout.strip().starts_with("{") {
         return invalid();
@@ -553,16 +574,15 @@ pub fn interpret(
         return if plan.is_empty() {
             invalid()
         } else {
-            ok_value(phase, &plan)
+            Ok(ok_value(phase, &plan))
         };
     }
-    sibling_verdict(path)
-        .or_else(|| {
-            flagged(&fs_text(
-                &last_line(stdout),
-                Some(char::REPLACEMENT_CHARACTER),
-            ))
-            .map(String::from)
-        })
-        .map_or_else(invalid, |v| ok_value(phase, &v))
+    if let Some(value) = sibling_verdict(path)? {
+        return Ok(ok_value(phase, value));
+    }
+    flagged(&fs_text(
+        &last_line(stdout),
+        Some(char::REPLACEMENT_CHARACTER),
+    ))?
+    .map_or_else(invalid, |v| Ok(ok_value(phase, v)))
 }

@@ -1795,11 +1795,12 @@ fn safe_target(workdir: &Path, rel: &PyStr) -> Result<PathBuf, Failure> {
         .peekable();
     while let Some(part) = parts.next() {
         path.push(fsencode_with_message(&part)?);
+        let exists = posix_path::path_metadata(&path)?.is_some();
         if path.is_symlink() {
             return Err(Failure::Refused("PATH_ESCAPE"));
         }
         if parts.peek().is_some() {
-            if !path.exists() {
+            if !exists {
                 if let Err(e) = fs::create_dir(&path) {
                     if e.kind() != io::ErrorKind::AlreadyExists {
                         return Err(e.into());

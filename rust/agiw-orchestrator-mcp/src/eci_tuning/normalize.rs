@@ -407,7 +407,6 @@ fn components(row: &Value, run: &Value) -> Result<Value> {
         .into_iter()
         .flat_map(pairs)
         .map(|(name, _)| name)
-        .chain(benchmark)
         .collect();
     let mut entries = Vec::with_capacity(names.len());
     for name in names {

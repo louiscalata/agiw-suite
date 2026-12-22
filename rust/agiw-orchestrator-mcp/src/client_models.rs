@@ -1,5 +1,6 @@
 use crate::civil_time::{civil_from_days, from_unix_seconds, weekday_from_days};
 use crate::fleet::os_error_code;
+use crate::inference_collect::{Outcome, ProbeError};
 use crate::json::{self, Parsed, Value};
 use crate::json_bytes;
 use crate::mem_guard_common::{number, schema_one};
@@ -697,14 +698,19 @@ pub fn newest_files(mut candidates: Vec<(f64, PathBuf)>) -> Vec<PathBuf> {
 }
 
 // client_models.py: def _tail_records(path: Path, root: Path, limit: int = _MAX_TAIL) -> list[dict[str, Any]]
-pub fn parse_tail(raw: &[u8], truncated: bool) -> Vec<Value> {
+pub fn parse_tail(raw: &[u8], truncated: bool) -> io::Result<Vec<Value>> {
     raw.split(|&b| b == b'\n')
         .skip(usize::from(truncated))
         .filter(|line| !line.is_empty() && line.len() <= MAX_LINE)
-        .filter_map(|line| match json_bytes::loads(line, json::LOADS) {
-            Parsed::Value(row @ Value::Object(_)) => Some(row),
-            _ => None,
-        })
+        .filter_map(
+            |line| match json_bytes::decode_with_message(line, json::LOADS) {
+                Ok(row @ Value::Object(_)) => Some(Ok(row)),
+                Err(("RECURSIONERROR", message)) => {
+                    Some(Err(client_exception("RecursionError", message)))
+                }
+                _ => None,
+            },
+        )
         .collect()
 }
 
@@ -724,7 +730,7 @@ pub fn tail_records(path: &Path, root: &Path, limit: usize) -> io::Result<Vec<Va
     file.seek(SeekFrom::Start(size.saturating_sub(limit as u64)))?;
     let mut raw = Vec::new();
     file.take(limit as u64).read_to_end(&mut raw)?;
-    Ok(parse_tail(&raw, size > limit as u64))
+    parse_tail(&raw, size > limit as u64)
 }
 
 // client_models.py: def _file_observations(root: Path, client: str, deadline: float) -> list[tuple[str, float, str]]
@@ -759,54 +765,64 @@ pub fn codex_turn_contexts(records: &[Value]) -> Vec<Observation> {
 pub fn session_observations(
     records: &[Value],
     client: &str,
-    deep: impl FnOnce() -> Option<Observation>,
-) -> Vec<Observation> {
+    deep: impl FnOnce() -> io::Result<Option<Observation>>,
+) -> io::Result<Vec<Observation>> {
     if client == "codex"
         && !records
             .iter()
             .any(|r| r.get("type").and_then(text) == Some("turn_context"))
     {
-        deep().into_iter().collect()
+        Ok(deep()?.into_iter().collect())
     } else {
-        record_observations(records, client)
+        Ok(record_observations(records, client))
     }
 }
 
 // client_models.py: def _file_observations(root: Path, client: str, deadline: float) -> list[tuple[str, float, str]]
-fn deep_observation(path: &Path, root: &Path, deadline: Instant) -> Option<Observation> {
-    let key = file_id(&path.symlink_metadata().ok()?);
+fn deep_observation(
+    path: &Path,
+    root: &Path,
+    deadline: Instant,
+) -> io::Result<Option<Observation>> {
+    let key = file_id(&path.symlink_metadata()?);
     if let Some(found) = CODEX_DEEP.lock().expect("deep scan cache").get(&key) {
-        return found.clone();
+        return Ok(found.clone());
     }
     if Instant::now() >= deadline {
-        return None;
+        return Ok(None);
     }
-    let deep = tail_records(path, root, MAX_CODEX_DEEP_TAIL).ok()?;
+    let deep = tail_records(path, root, MAX_CODEX_DEEP_TAIL)?;
     let last = codex_turn_contexts(&deep).pop();
-    CODEX_DEEP
+    Ok(CODEX_DEEP
         .lock()
         .expect("deep scan cache")
         .entry(key)
         .or_insert(last)
-        .clone()
+        .clone())
 }
 
 // client_models.py: def _file_observations(root: Path, client: str, deadline: float) -> list[tuple[str, float, str]]
-pub fn file_observations(root: &Path, client: &str, deadline: Instant) -> Vec<Observation> {
+pub fn file_observations(
+    root: &Path,
+    client: &str,
+    deadline: Instant,
+) -> io::Result<Vec<Observation>> {
     let codex = client == "codex";
     let mut observations = Vec::new();
     for path in recent_files(root, codex, deadline) {
         if Instant::now() >= deadline {
             break;
         }
-        let Ok(records) = tail_records(&path, root, MAX_TAIL) else {
-            continue;
-        };
-        observations.extend(session_observations(&records, client, || {
-            deep_observation(&path, root, deadline)
-        }));
+        let result = tail_records(&path, root, MAX_TAIL).and_then(|records| {
+            session_observations(&records, client, || deep_observation(&path, root, deadline))
+        });
+        match result {
+            Ok(found) => observations.extend(found),
+            Err(error) if exception(&error).is_some() => return Err(error),
+            Err(_) => continue,
+        }
     }
-    observations
+    Ok(observations)
 }
 
 // client_models.py: def observed_message(raw: Any, created: Any) -> tuple[str, float, str, str] | None
@@ -872,10 +888,15 @@ pub fn opencode_query() -> String {
                  THEN 0 ELSE time_updated END AS sort_key
           FROM session ORDER BY rowid DESC LIMIT 32
         ), key_types AS (
-          SELECT DISTINCT CASE typeof(sort_key) WHEN 'real' THEN 'integer' ELSE typeof(sort_key) END
+          SELECT seq,typeof(sort_key) AS current,lag(typeof(sort_key)) OVER (ORDER BY seq) AS previous
           FROM recent
+        ), mismatch AS (
+          SELECT current,previous FROM key_types WHERE current != previous
+            AND NOT (current IN ('integer','real') AND previous IN ('integer','real'))
+          ORDER BY seq LIMIT 1
         ), selected AS (SELECT * FROM recent ORDER BY sort_key DESC, seq DESC LIMIT 8)
-        SELECT CASE WHEN (SELECT count(*) FROM key_types) > 1 THEN json_array('TYPEERROR')
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM mismatch)
+          THEN (SELECT json_array('TYPEERROR',current,previous) FROM mismatch)
           ELSE json_array(json({choice}), json((SELECT json_group_array(json({message})) FROM
           (SELECT data,time_created FROM message WHERE session_id=selected.id ORDER BY time_created DESC LIMIT 12))))
         END FROM selected ORDER BY sort_key DESC, seq DESC;\n")
@@ -902,16 +923,32 @@ fn sqlite_pair(row: &Value) -> io::Result<(&Value, Value)> {
 }
 
 #[derive(Debug)]
-struct SessionTimeTypeError;
+struct ClientException {
+    class: &'static str,
+    message: String,
+}
 
-impl std::fmt::Display for SessionTimeTypeError {
+// client_models.py: def collect_clients(now=None, **kwargs)
+fn client_exception(class: &'static str, message: String) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        ClientException { class, message },
+    )
+}
+
+// client_models.py: def collect_clients(now=None, **kwargs)
+fn exception(error: &io::Error) -> Option<&ClientException> {
+    error.get_ref()?.downcast_ref()
+}
+
+impl std::fmt::Display for ClientException {
     // client_models.py: def _opencode_observations(path: Path, deadline: float) -> list[tuple[str, float, str, str]]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("TypeError: incomparable OpenCode session timestamps")
+        write!(f, "{}: {}", self.class, self.message)
     }
 }
 
-impl std::error::Error for SessionTimeTypeError {}
+impl std::error::Error for ClientException {}
 
 // client_models.py: def _opencode_observations(path: Path, deadline: float) -> list[tuple[str, float, str, str]]
 pub fn parse_opencode_rows(rows: &str) -> io::Result<Vec<Observation>> {
@@ -923,11 +960,23 @@ pub fn parse_opencode_rows(rows: &str) -> io::Result<Vec<Observation>> {
         let Value::Array(fields) = &value else {
             return Err(io::Error::other("invalid SQLite row"));
         };
-        if matches!(fields.as_slice(), [Value::String(kind)] if kind == "TYPEERROR") {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                SessionTimeTypeError,
-            ));
+        if let [Value::String(kind), left, right] = fields.as_slice() {
+            if kind == "TYPEERROR" {
+                let name = |v: &Value| match v.as_str() {
+                    Some("integer") => "int",
+                    Some("real") => "float",
+                    Some("blob") => "bytes",
+                    _ => "str",
+                };
+                return Err(client_exception(
+                    "TypeError",
+                    format!(
+                        "'<' not supported between instances of '{}' and '{}'",
+                        name(left),
+                        name(right)
+                    ),
+                ));
+            }
         }
         if let [configured, Value::Array(messages)] = fields.as_slice() {
             for message in messages {
@@ -1159,6 +1208,39 @@ pub fn refresh_cached(cached: &ClientRows, sampled: f64) -> Option<ClientRows> {
     Some((clients, sources))
 }
 
+// client_models.py: def collect_clients(now=None, **kwargs)
+pub fn project_source(
+    client: &str,
+    observations: io::Result<Vec<Observation>>,
+    sampled: f64,
+) -> Outcome<(Value, Value)> {
+    if let Err(error) = &observations {
+        if let Some(exc) = exception(error) {
+            return Err(ProbeError {
+                code: if exc.class == "TypeError" {
+                    "TYPEERROR"
+                } else {
+                    "RECURSIONERROR"
+                },
+                message: exc.message.clone().into(),
+            });
+        }
+    }
+    let (row, mut source) = project(client, observations.as_deref().unwrap_or(&[]), sampled)
+        .map_err(|code| ProbeError {
+            code,
+            message: client.into(),
+        })?;
+    if observations.is_err() {
+        source.set("state", Value::string("error"));
+        source.set(
+            "detail",
+            Value::string("Local metadata unavailable or invalid"),
+        );
+    }
+    Ok((row, source))
+}
+
 // client_models.py: def collect_clients(now: float | None = None, *, roots: dict[str, Path] | None = None, subagent_feed_path: Path | None = None, subagent_owner_session_id: str | None = None, subagent_source_complete: bool = False) -> tuple[list[dict], list[dict]]
 pub fn collect_clients(
     now: Option<f64>,
@@ -1166,14 +1248,14 @@ pub fn collect_clients(
     subagent_feed_path: Option<&Path>,
     subagent_owner_session_id: Option<&str>,
     subagent_source_complete: bool,
-) -> ClientRows {
+) -> Outcome<ClientRows> {
     let sampled = now.unwrap_or_else(crate::remote_machines::wall_time);
     let use_cache = paths.is_none() && subagent_feed_path.is_none();
     if use_cache {
         if let Some((at, rows)) = &*CACHE.lock().expect("client cache") {
             if at.elapsed() < CACHE_SECONDS {
                 if let Some(rows) = refresh_cached(rows, sampled) {
-                    return rows;
+                    return Ok(rows);
                 }
             }
         }
@@ -1189,20 +1271,19 @@ pub fn collect_clients(
     let mut clients = Vec::new();
     let mut sources = Vec::new();
     for client in ["claude", "codex", "opencode", "cursor", "grok"] {
-        let observations = match client {
-            "opencode" => opencode_observations(&paths[client], deadline),
-            "cursor" | "grok" => Ok(Vec::new()),
-            _ => Ok(file_observations(&paths[client], client, deadline)),
+        let path = || {
+            paths.get(client).ok_or_else(|| ProbeError {
+                code: "KEYERROR",
+                message: format!("'{client}'").into(),
+            })
         };
-        let (mut row, mut source) =
-            project(client, observations.as_deref().unwrap_or(&[]), sampled).expect("known client");
-        if observations.is_err() {
-            source.set("state", Value::string("error"));
-            source.set(
-                "detail",
-                Value::string("Local metadata unavailable or invalid"),
-            );
-        } else if matches!(client, "cursor" | "grok") {
+        let observations = match client {
+            "opencode" => opencode_observations(path()?, deadline),
+            "cursor" | "grok" => Ok(Vec::new()),
+            _ => file_observations(path()?, client, deadline),
+        };
+        let (mut row, mut source) = project_source(client, observations, sampled)?;
+        if matches!(client, "cursor" | "grok") {
             let detail = if client == "grok" {
                 "No supported bounded local Grok model metadata source; activity unknown"
             } else if paths.get(client).is_some_and(|p| {
@@ -1234,7 +1315,7 @@ pub fn collect_clients(
     if use_cache {
         *CACHE.lock().expect("client cache") = Some((Instant::now(), result.clone()));
     }
-    result
+    Ok(result)
 }
 
 // CPython 3.13, Modules/_datetimemodule.c: static int parse_isoformat_time(const char *dtstr, size_t dtlen, int *hour, int *minute, int *second, int *microsecond, int *tzoffset, int *tzmicrosecond)

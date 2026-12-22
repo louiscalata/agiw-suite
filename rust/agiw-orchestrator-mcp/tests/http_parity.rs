@@ -749,3 +749,25 @@ fn rust_keychain_reference_refusals_match_python() {
         }
     }
 }
+
+#[test]
+// agiw/orchestrator_mcp.py: def _is_loopback(host)
+fn byte_loopback_scope() {
+    use std::os::unix::ffi::OsStrExt;
+    let home = FixtureDir::new("agiw-scope-");
+    for host in [b"::1%\xff", b"::2%\xff", b"::1%a"] {
+        let [python, rust] =
+            [Some(include_str!("http_listener.pyfragment")), None].map(|bootstrap| {
+                let output = server_command(bootstrap, &home.0, Path::new("missing"))
+                    .arg("--host")
+                    .arg(std::ffi::OsStr::from_bytes(host))
+                    .output()
+                    .unwrap();
+                (
+                    output.status.code(),
+                    String::from_utf8(output.stderr).unwrap(),
+                )
+            });
+        assert_eq!(rust, python);
+    }
+}

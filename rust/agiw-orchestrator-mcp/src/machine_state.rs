@@ -300,6 +300,11 @@ fn iso_clock(mut input: &str, zone: bool) -> Option<i64> {
 
 // machine_state.py: def observation_age(report, now)
 pub(crate) fn observed_timestamp(stamp: &str) -> Option<f64> {
+    observed_time(stamp).map(|(seconds, _)| seconds)
+}
+
+// machine_state.py: def observation_age(report, now)
+pub(crate) fn observed_time(stamp: &str) -> Option<(f64, i64)> {
     let replaced = stamp.replace('Z', "+00:00");
     let mut input = replaced.as_str();
     let days = iso_date(&mut input)?;
@@ -308,7 +313,7 @@ pub(crate) fn observed_timestamp(stamp: &str) -> Option<f64> {
     let sign = if offset.starts_with('-') { -1 } else { 1 };
     let micros =
         days * 86_400_000_000 + iso_clock(clock, false)? - sign * iso_clock(&offset[1..], true)?;
-    Some(format!("{micros}e-6").parse().expect("decimal timestamp"))
+    Some((format!("{micros}e-6").parse().ok()?, micros))
 }
 
 // machine_state.py: def observation_age(report, now)

@@ -227,10 +227,7 @@ fn open(endpoint: &str, body: &[u8], timeout: usize) -> Result<Vec<u8>, ChatErro
         1024 * 1024 + 1,
         Some(deadline),
         |status, headers| {
-            redirect = matches!(status, 301 | 302 | 303 | 307 | 308)
-                && headers.iter().any(|(key, _)| {
-                    key.eq_ignore_ascii_case("location") || key.eq_ignore_ascii_case("uri")
-                });
+            redirect = refused_redirect(status, headers);
             (200..300).contains(&status) && status != 204
         },
     )
@@ -242,4 +239,22 @@ fn open(endpoint: &str, body: &[u8], timeout: usize) -> Result<Vec<u8>, ChatErro
         return Err(ChatError::Http(usize::from(response.status)));
     }
     Ok(response.body)
+}
+
+// CPython 3.13, Lib/urllib/request.py: def http_error_302(self, req, fp, code, msg, headers)
+fn refused_redirect(status: u16, headers: &[(String, String)]) -> bool {
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return false;
+    }
+    ["location", "uri"]
+        .into_iter()
+        .find_map(|name| {
+            headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        })
+        .is_some_and(|(_, value)| {
+            crate::url_split::urlsplit(value)
+                .is_ok_and(|url| matches!(url.scheme.as_str(), "" | "http" | "https" | "ftp"))
+        })
 }

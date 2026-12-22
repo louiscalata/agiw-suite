@@ -119,7 +119,7 @@ pub fn live_services(root: &Path, home: &Path) -> io::Result<Arc<LiveServices>> 
         default_search_path: agiw_posix_sys::default_search_path()
             .unwrap_or_else(|| "/bin:/usr/bin".into()),
         router_root: home.join(".local/state/codemode-router"),
-        router_script: home.join("bin/initiate-online-code-mode"),
+        router_script: home.join(".codex/skills/local-llm-orchestrator/scripts/pipeline_router.py"),
         system_applications: "/Applications".into(),
         uid: agiw_posix_sys::getuid(),
     };

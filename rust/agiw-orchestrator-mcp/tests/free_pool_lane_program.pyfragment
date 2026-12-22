@@ -19,6 +19,8 @@ import time
 
 home = Path(__file__).resolve().parent
 mode = (home / "scenario").read_text()
+if mode == "shadow":
+    sys.exit(9)
 if mode == "timeout":
     time.sleep(3)
     sys.exit(1)
@@ -39,6 +41,17 @@ if not (
     and os.path.samefile(0, os.devnull)
 ):
     sys.exit(3)
+if mode == "deep-tree":
+    fd = os.open(".", os.O_RDONLY)
+    try:
+        for _ in range(6):
+            name = "x" * 200
+            os.mkdir(name, dir_fd=fd)
+            child = os.open(name, os.O_RDONLY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    finally:
+        os.close(fd)
 body = prompt.read_bytes()
 with (home / "called").open("x") as stream:
     json.dump([sys.argv[2:], hashlib.sha256(body).hexdigest(), os.environ.get("CODEX_API_FREE_POOL_ENV")], stream)
@@ -91,6 +104,10 @@ elif mode == "nested":
     answer = answer.replace('"input_tokens":', '"input_tokens":3,"input_tokens":')
 elif mode == "constant":
     answer = '{"extra":NaN,' + answer[1:]
+elif mode == "deep-hook":
+    answer = "[" * 9997 + "{}" + "]" * 9997 + "\n" + answer
+elif mode == "deep-array":
+    answer = "[" * 9999 + "]" * 9999
 elif mode == "last":
     answer = "before\r\n" + answer
 elif mode == "first":
@@ -116,6 +133,10 @@ for case in json.loads(Path("cases").read_text()):
         with contextlib.redirect_stdout(output):
             try:
                 code = lane.main(case["args"])
+            except RecursionError as exc:
+                code = 1
+                assert not output.getvalue()
+                output.write(f"RecursionError: {exc}\n")
             except SystemExit as exc:
                 code = exc.code
         result = [code, output.getvalue()]

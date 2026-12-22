@@ -104,7 +104,7 @@ fn manager(home: &Path, python: &str) -> ServiceManager {
 
 #[test]
 // agiw/service.py: def _default_python(self)
-fn python_definition_precedes_adjacent_venv_and_path() {
+fn current_venv_precedes_recorded_definition() {
     let dir = FixtureDir::new("agiw-service-python-");
     let home = &dir.0;
     let mut oracle = oracle(home);
@@ -127,8 +127,11 @@ fn python_definition_precedes_adjacent_venv_and_path() {
         fs::write(&definition, &xml).unwrap();
         fs::set_permissions(&definition, fs::Permissions::from_mode(0o644)).unwrap();
         let selected = resolve(home, Some(&native), path).unwrap();
-        assert_eq!(Path::new(&selected), old);
-        assert_eq!(manager(home, &selected).render().unwrap(), xml.as_bytes());
+        assert_eq!(
+            manager(home, &selected).render().unwrap(),
+            rendered(&mut oracle, &adjacent).as_bytes()
+        );
+        assert_eq!(Path::new(&resolve(home, None, Some("")).unwrap()), old);
         fs::rename(prefix, home.join("prior")).unwrap();
         assert_eq!(
             Path::new(&resolve(home, Some(&native), path).unwrap()),
@@ -246,6 +249,39 @@ fn framework_user_install_does_not_leak_into_a_virtual_environment() {
         "version = 3.13.1\n",
     )
     .unwrap();
+    assert!(select().is_err());
+    oracle.finish();
+}
+
+#[test]
+// agiw/service.py: def _default_python(self)
+fn editable_service_install() {
+    let dir = FixtureDir::new("agiw-service-editable-");
+    let home = &dir.0;
+    let mut oracle = oracle(home);
+    let python = venv(home, "current");
+    let site = home.join("current/lib/python3.13/site-packages");
+    let source = home.join("source");
+    fs::rename(&site, &source).unwrap();
+    fs::create_dir(&site).unwrap();
+    let native = python.with_file_name("agiw");
+    let select = || resolve(home, Some(&native), Some(""));
+    let expected = rendered(&mut oracle, &python);
+    for entry in [
+        source.display().to_string(),
+        "../../../../source".to_owned(),
+    ] {
+        fs::write(
+            site.join("editable.pth"),
+            format!("# fixture\nimport os\n{entry}\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            manager(home, &select().unwrap()).render().unwrap(),
+            expected.as_bytes()
+        );
+    }
+    fs::remove_file(source.join("agiw/cli.py")).unwrap();
     assert!(select().is_err());
     oracle.finish();
 }

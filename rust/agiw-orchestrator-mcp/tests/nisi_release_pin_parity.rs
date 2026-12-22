@@ -1,7 +1,6 @@
 mod checkout;
 mod fuzz_support;
 mod l15;
-mod recursion;
 use agiw_orchestrator_mcp::{
     argparse::Parsed,
     bundle_nisi,
@@ -357,7 +356,11 @@ fn fs_read() -> String {
 fn deep_release_manifest() {
     let upstream = pin::upstream_from_manifest(fs_read().as_bytes()).unwrap();
     let latest = format!("https://github.com/{upstream}/releases/latest/download/manifest.json");
-    for body in recursion::documents() {
+    let depth = 10010;
+    for body in [
+        "[".repeat(depth) + "0" + &"]".repeat(depth),
+        r#"{"x":"#.repeat(depth) + "0" + &"}".repeat(depth),
+    ] {
         let args = vec![
             "ok".to_owned(),
             body,
@@ -372,19 +375,25 @@ fn deep_release_manifest() {
             include_str!("nisi_release_pin.pyfragment"),
             &json::dumps(&input, json::DUMPS_COMPACT),
         );
-        let [class, message] = recursion::exception(|| {
-            let _ = download("main", &args);
-        });
+        let error = pin::manifest_document(args[1].as_bytes()).unwrap_err();
         assert_eq!(
             json::loads_with_message(&output).unwrap(),
             V::Array(vec![
                 V::Null,
-                class,
-                message,
+                V::string(error.code),
+                V::string(&error.message),
                 V::Null,
                 V::string(""),
                 V::string(""),
             ])
+        );
+        assert_eq!(
+            download("main", &args).unwrap(),
+            (
+                V::integer(1),
+                String::new(),
+                format!("RecursionError: {}\n", error.message)
+            )
         );
     }
 }

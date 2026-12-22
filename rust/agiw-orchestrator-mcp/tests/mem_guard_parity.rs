@@ -236,7 +236,7 @@ def run(kind, args):
                 calls.append(None if pids is None else sorted(pids))
                 return [j for j in paused if pids is None or j["pid"] in pids]
             watch.clock = lambda:now
-            watch.registry = SimpleNamespace(has_entries=lambda:entries,paused_jobs=lambda:paused,
+            watch.registry = SimpleNamespace(has_entries=lambda:calls.append("entries") or entries,paused_jobs=lambda:paused,
                 pause_all=pause,resume=resume,hold=lambda *a:None)
             results.append([watch.tick(state),calls,sorted(watch._exempt)])
         return results
@@ -1104,6 +1104,9 @@ fn hook_commands_and_refusals_match_python() {
     for payload in [
         "null",
         "{}",
+        r#"{"tool_name":"Bash","tool_input":{"command":"cat <<'\ud800'\n\ufffd\nnpm ci\n\ud800\n"}}"#,
+        r#"{"tool_name":"Bash","tool_input":{"command":"cat <<'\ufffd'\n\ufffd\nnpm ci\n\ufffd\n"}}"#,
+        r#"{"tool_name":"Bash","tool_input":{"command":"cat <<-'\udfff'\n\t\ud800\n\udb80\udc00\nnpm ci\n\udfff\n"}}"#,
         r#"{"tool_name":"Agent"}"#,
         r#"{"tool_name":"Workflow"}"#,
         r#"{"tool_name":"mcp__Claude_Code_iOS_Simulator__control","tool_input":{"action":"launch"}}"#,
@@ -1476,7 +1479,12 @@ fn watchdog_hysteresis_and_notifications_match_python() {
             let paused = &jobs[..len];
             let mut events = watch.tick(now, state);
             let mut calls = Vec::new();
-            if watch.pause_due(now, entries) {
+            if watch.level == Some("critical")
+                && watch.pause_due(now, || {
+                    calls.push(Value::string("entries"));
+                    entries
+                })
+            {
                 calls.push(Value::string("pause"));
                 events.extend(watch.pause_event(&paused[..len.min(1)]));
             }
@@ -1608,4 +1616,63 @@ fn status_text_preserves_codepoints() {
         Value::String(guard::status_text(&block)),
     );
     cases.compare();
+}
+
+// mem_guard.py: def hook_match(payload)
+fn check_npm_hook(commands: &[(&str, bool)]) {
+    let mut cases = Cases::default();
+    let mut matches = Vec::new();
+    for &(command, expected) in commands {
+        let payload = Value::object(vec![
+            ("tool_name", Value::string("Bash")),
+            (
+                "tool_input",
+                Value::object(vec![("command", Value::string(command))]),
+            ),
+        ]);
+        matches.push((command, hooks::hook_match(&payload), expected));
+        hook_case(&mut cases, payload, &parse("{}"), &[]);
+    }
+    cases.compare();
+    for (command, actual, expected) in matches {
+        assert_eq!(
+            actual,
+            Ok(expected.then(|| ("npm ci".into(), "build"))),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+// mem_guard.py: def _shell_text(command)
+fn here_string_preserves_following_build() {
+    check_npm_hook(&[("cat <<< hello\nnpm ci", true), ("cat <<< 'npm ci'", false)]);
+}
+
+#[test]
+// mem_guard.py: def _shell_text(command)
+fn heredoc_checks_only_active_substitutions() {
+    check_npm_hook(&[
+        ("cat <<EOF\n$(npm ci)\nEOF", true),
+        ("cat <<-EOF\n\tprefix $(npm ci) suffix\n\tEOF", true),
+        ("cat <<EOF\n`npm ci`\nEOF", true),
+        ("cat <<EOF\nnpm ci\nEOF", false),
+        ("cat <<EOF\n\\$(npm ci)\nEOF", false),
+        ("cat <<'EOF'\n$(npm ci)\nEOF", false),
+        ("cat <<\"EOF\"\n$(npm ci)\nEOF", false),
+        ("cat <<\\EOF\n$(npm ci)\nEOF", false),
+    ]);
+}
+
+#[test]
+// mem_guard.py: def _simple_commands(command)
+fn redirection_preserves_build_arguments() {
+    check_npm_hook(&[
+        ("npm </dev/null ci", true),
+        ("npm > 'build log' ci", true),
+        ("npm < input >> output ci", true),
+        ("npm ; ci", false),
+        ("npm | ci", false),
+        ("echo > npm ci", false),
+    ]);
 }

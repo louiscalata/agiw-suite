@@ -190,3 +190,39 @@ fn mkdir_nested_existing_and_blocked() {
     assert!(io.mkdir(&file.join("child")).is_err());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+// agiw/service.py: def real_runner(argv)
+fn ascii_service_output() {
+    use std::process::Command;
+    if std::env::var_os("AGIW_SERVICE_ASCII_CHILD").is_none() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "ascii_service_output"])
+            .env("LC_ALL", "C")
+            .env("PYTHONUTF8", "0")
+            .env("AGIW_SERVICE_ASCII_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let args = ["/bin/sh", "-c", r"printf 'caf\303\251' >&2; exit 5"].map(str::to_owned);
+    let oracle = Command::new("python3")
+        .args([
+            "-I",
+            "-B",
+            "-X",
+            "utf8=0",
+            "-c",
+            include_str!("service_live.pyfragment"),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+        ])
+        .args(&args)
+        .output()
+        .unwrap();
+    assert!(oracle.status.success());
+    let actual = agiw_orchestrator_mcp::service_live::LiveServiceIo
+        .run(&args)
+        .unwrap();
+    assert_eq!(actual.stderr.as_bytes(), oracle.stdout);
+}

@@ -815,7 +815,7 @@ impl Orchestrator {
     fn plan_admission(
         &self,
         arguments: &Value,
-    ) -> Result<(String, String, &'static str, Vec<OsString>), PoolRefused> {
+    ) -> Result<(PyStr, String, &'static str, Vec<OsString>), PoolRefused> {
         let request = match arguments.get("request") {
             Some(Value::String(text))
                 if !text.is_empty() && json::text::codepoints(text).count() <= 4000 =>
@@ -853,7 +853,6 @@ impl Orchestrator {
         let Some(command) = self.pool.command(self.config.free_pool_call.as_ref())? else {
             return Err(PoolRefused("FREE_POOL_UNAVAILABLE"));
         };
-        let request = request.into_string().map_err(PoolRefused)?;
         Ok((request, project, model, command))
     }
 
@@ -910,15 +909,19 @@ impl Orchestrator {
     // agiw-suite, agiw/orchestrator_mcp.py: def plan(self, arguments: dict[str, Any]) -> dict[str, Any]
     pub fn plan(&self, arguments: &Value) -> Result<Value, PoolRefused> {
         let (request, project, model, mut command) = self.plan_admission(arguments)?;
+        let workdir =
+            urandom::mkdtemp("agiw-orchestrator-").map_err(|(code, _)| PoolRefused(code))?;
+        let Some(request) = request.as_str() else {
+            lane::write_prompt(&workdir, "").map_err(io_refused)?;
+            return Err(PoolRefused("UNICODEENCODEERROR"));
+        };
         let prompt =
             "Draft a concise task brief as a JSON object. Keys: title, goal, steps (at most 8), \
 acceptance (at most 5), risks (at most 3), lane_hint \
 (codex, opencode, pc-worker, monterey-worker, or human). \
 Do not execute anything. Request:\n"
                 .to_string()
-                + &request;
-        let workdir =
-            urandom::mkdtemp("agiw-orchestrator-").map_err(|(code, _)| PoolRefused(code))?;
+                + request;
         let prompt_path = lane::write_prompt(&workdir, &prompt).map_err(io_refused)?;
         command.push(prompt_path.into_os_string());
         command.extend(
@@ -976,7 +979,8 @@ Do not execute anything. Request:\n"
                 Value::string(sha256::hexdigest(prompt.as_bytes())),
             ),
         ]);
-        self.append_receipt(&receipt).and(lane::cleanup(&workdir))?;
+        self.append_receipt(&receipt)?;
+        lane::cleanup(&workdir)?;
         answer
     }
 
@@ -1029,7 +1033,7 @@ Do not execute anything. Request:\n"
                             break;
                         }
                     };
-                    if entry.path().is_file() {
+                    if is_file(&entry.path()).map_err(|_| PoolRefused("INBOX_FULL"))? {
                         count += 1;
                     }
                 }

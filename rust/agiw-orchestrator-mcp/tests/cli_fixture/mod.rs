@@ -2,8 +2,12 @@ use agiw_orchestrator_mcp::cli::{CliError, Context, Inputs, Result};
 use agiw_orchestrator_mcp::json::{PyStr, Value};
 use agiw_orchestrator_mcp::py_int::PyInt;
 use agiw_orchestrator_mcp::service::{CompletedProcess, ServiceError, ServiceIo};
+use agiw_orchestrator_mcp::state_lock::{self, StateLock};
 use std::cell::RefCell;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub static LOCK_CLOSES: AtomicUsize = AtomicUsize::new(0);
 
 pub struct Fixture<'a> {
     pub home: &'a Path,
@@ -111,6 +115,33 @@ impl ServiceIo for Fixture<'_> {
 }
 
 impl Inputs for Fixture<'_> {
+    // agiw/cli.py: def cmd_status(args, out)
+    fn status_sample(&self, ctx: &Context<'_>) -> Result<(String, Value)> {
+        let now = if self.scenario == "elapsed" && !self.calls.borrow().is_empty() {
+            Value::Float(1_700_000_002.5)
+        } else {
+            ctx.now.clone()
+        };
+        Ok((ctx.hostname.into(), now))
+    }
+
+    // agiw/cli.py: def hold_state_lock(state_dir, *, busy_code=EXIT_FAILED)
+    fn state_lock(&self, path: &Path) -> std::result::Result<StateLock, state_lock::Error> {
+        match self.scenario {
+            "verify_denied" => StateLock::with_io(
+                path,
+                |_| Err(std::io::Error::from_raw_os_error(13)),
+                agiw_posix_sys::peer_feed::finish_write,
+            ),
+            "close_eio" => StateLock::with_io(path, Path::metadata, |file| {
+                LOCK_CLOSES.fetch_add(1, Ordering::SeqCst);
+                agiw_posix_sys::peer_feed::finish_write(file)?;
+                Err(std::io::Error::from_raw_os_error(5))
+            }),
+            _ => StateLock::new(path),
+        }
+    }
+
     // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
     fn uncaught(&self, name: &str, message: &PyStr) -> PyStr {
         panic!("{name}: {}", message.as_str().unwrap_or_default())
@@ -163,7 +194,7 @@ impl Inputs for Fixture<'_> {
         }
     }
     // agiw/cli.py: def cmd_accept(args, out, read_pin)
-    fn read_pin(&mut self, prompt: &str) -> Result<String> {
+    fn read_pin(&mut self, prompt: &str) -> Result<PyStr> {
         self.call(vec![Value::string("prompt"), Value::string(prompt)]);
         Ok("\t  000001\u{2002}".into())
     }
@@ -197,7 +228,10 @@ impl Inputs for Fixture<'_> {
         }
     }
     // agiw/cli.py: def cmd_doctor(args, out, manager)
-    fn acl(&self, _: &Path, _: bool) -> std::result::Result<(), &'static str> {
+    fn acl(&self, path: &Path, _: bool) -> std::result::Result<(), &'static str> {
+        if self.scenario == "doctor_vanished" && path.ends_with("identity.json") {
+            std::fs::remove_file(self.home.join("state/trusted/dummy.json")).unwrap();
+        }
         Ok(())
     }
     // agiw/cli.py: def _link_or_reparse(path, info)

@@ -252,7 +252,7 @@ fn file_identity(info: &std::fs::Metadata) -> FileIdentity {
 }
 
 // telemetry_records.py: def _safe_file(path: Path, limit: int) -> dict[str, Any]
-fn pathlib_path(path: &Path) -> Result<PathBuf, TelemetryError> {
+pub(crate) fn pathlib_path(path: &Path) -> Result<PathBuf, TelemetryError> {
     let raw = path.as_os_str().as_bytes();
     if raw.contains(&0) {
         return Err(TelemetryError("VALUEERROR"));
@@ -296,6 +296,20 @@ fn safe_file_with(
         .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
         .open(&path)
         .map_err(|error| error_code(&error))?;
+    let result = read_record(&file, &path, &before, limit, uid, read);
+    crate::mem_guard_common::close_file(file).map_err(|error| error_code(&error))?;
+    result
+}
+
+// telemetry_records.py: def _safe_file(path, limit)
+fn read_record(
+    file: &std::fs::File,
+    path: &Path,
+    before: &std::fs::Metadata,
+    limit: usize,
+    uid: u32,
+    read: impl FnOnce(&mut std::io::Take<&std::fs::File>, &mut Vec<u8>) -> std::io::Result<usize>,
+) -> Result<Value, TelemetryError> {
     let opened = file.metadata().map_err(|error| error_code(&error))?;
     if (opened.dev(), opened.ino()) != (before.dev(), before.ino())
         || matches!(opened.nlink(), 0 | 2)
@@ -307,20 +321,17 @@ fn safe_file_with(
         return Err(TelemetryError("VALUEERROR"));
     }
     let mut raw = Vec::new();
-    read(
-        &mut (&file).take((limit as u64).saturating_add(1)),
-        &mut raw,
-    )
-    .map_err(|error| error_code(&error))?;
+    read(&mut file.take((limit as u64).saturating_add(1)), &mut raw)
+        .map_err(|error| error_code(&error))?;
     let after = file.metadata().map_err(|error| error_code(&error))?;
-    let current = match std::fs::symlink_metadata(&path) {
+    let current = match std::fs::symlink_metadata(path) {
         Ok(info) => info,
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return Err(TelemetryError("_RECORDCHANGED"));
         }
         Err(error) => return Err(error_code(&error)),
     };
-    if file_identity(&before) != file_identity(&after)
+    if file_identity(before) != file_identity(&after)
         || file_identity(&after) != file_identity(&current)
     {
         return Err(TelemetryError("_RECORDCHANGED"));

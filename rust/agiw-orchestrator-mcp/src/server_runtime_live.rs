@@ -84,19 +84,19 @@ impl Readers {
             }),
             config: Box::new(|| remote_machines::load_config(None, None)),
             tunnels: Box::new(|| {
-                Ok(pc_tunnel::targets(
-                    &pc_tunnel::load_config(None, None),
-                    |port| pc_tunnel::port_accepts(port, Duration::from_millis(200)),
-                ))
+                pc_tunnel::try_targets(&pc_tunnel::load_config(None, None), |port| {
+                    pc_tunnel::port_accepts(port, Duration::from_millis(200))
+                })
+                .map_err(|error| {
+                    let (code, message) = crate::mem_guard_common::io_error_parts(&error, None);
+                    ProbeError {
+                        code,
+                        message: message.into(),
+                    }
+                })
             }),
             clients: Box::new(|now| {
-                Ok(client_models::collect_clients(
-                    Some(now),
-                    None,
-                    None,
-                    None,
-                    false,
-                ))
+                client_models::collect_clients(Some(now), None, None, None, false)
             }),
             fetch: Box::new(fetch),
             remote: BackgroundProbes::new(remote_machines::PROBE_INTERVAL),

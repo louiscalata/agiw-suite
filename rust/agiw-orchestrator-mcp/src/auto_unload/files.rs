@@ -550,9 +550,13 @@ impl AutoUnloader {
             if line.trim_ascii().is_empty() {
                 continue;
             }
-            let row = match strict_json(line) {
+            let Ok(text) = std::str::from_utf8(line) else {
+                continue;
+            };
+            const SEED_FRAMES: usize = 3;
+            let row = match json::decode_with_hooks(text, json::LOADS_UNIQUE_FINITE, SEED_FRAMES) {
                 Ok(row) => row,
-                Err(e) if e.code == "RECURSIONERROR" => return Err(e),
+                Err((code @ "RECURSIONERROR", message)) => return Err(Error { code, message }),
                 Err(_) => continue,
             };
             if !valid_journal_row(&row)? {

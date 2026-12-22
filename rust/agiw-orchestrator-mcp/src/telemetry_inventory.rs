@@ -524,17 +524,20 @@ pub fn merge_cli_rows(
         panic!("cli rows annotation violated")
     };
     let mut api_by_id: HashMap<PyStr, Value> = HashMap::new();
+    let mut api_order = Vec::new();
     for (_, row) in model_pairs {
         if row.get("source") == Some(&Value::string("lmstudio-api")) {
             let Value::String(identifier) = row.get("id").expect("api row id") else {
                 panic!("api row id is text")
             };
-            api_by_id.insert(identifier.clone(), row.clone());
+            if api_by_id.insert(identifier.clone(), row.clone()).is_none() {
+                api_order.push(identifier);
+            }
         }
     }
     let mut api_by_key: HashMap<PyStr, Value> = HashMap::new();
     let mut api_by_instance: HashMap<PyStr, Option<Value>> = HashMap::new();
-    for api in api_by_id.values() {
+    for api in api_order.into_iter().filter_map(|id| api_by_id.get(id)) {
         if let Some(Value::String(key)) = api.get("modelKey") {
             api_by_key.insert(key.clone(), api.clone());
         }
@@ -713,14 +716,11 @@ pub fn merge_cli_rows(
         if row.get("source") != Some(&Value::string("lmstudio-api")) {
             continue;
         }
-        let model_key = match row.get("modelKey") {
-            Some(Value::String(key)) => key.clone(),
-            _ => continue,
-        };
+        let model_key = row.get("modelKey").unwrap_or(const { &Value::Null });
         let matching: HashSet<PyStr> = cli_items
             .iter()
             .filter_map(|cli| {
-                let same_key = cli.get("modelKey") == Some(&Value::String(model_key.clone()));
+                let same_key = cli.get("modelKey").unwrap_or(const { &Value::Null }) == model_key;
                 let same_instance = cli.get("instanceId") == cli.get("id");
                 if same_key && same_instance {
                     match cli.get("id") {
@@ -747,9 +747,10 @@ pub fn merge_cli_rows(
         let collision = matching
             .iter()
             .any(|identifier| collision_ids.contains(identifier));
-        if instances
-            .as_ref()
-            .is_some_and(|known| !known.is_empty() && *known == matching)
+        if model_key.truthy()
+            && instances
+                .as_ref()
+                .is_some_and(|known| !known.is_empty() && *known == matching)
             && !collision
         {
             row.set("representedByInstances", Value::Bool(true));

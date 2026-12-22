@@ -1,4 +1,4 @@
-import json, stat, sys
+import errno, fcntl, json, stat, sys
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +26,25 @@ def run(path, op):
         lock.release()
         lock.release()
         return None
+    if op.startswith('release-'):
+        lock.acquire()
+        fd, close = lock.fd, os.close
+        def finish(fd):
+            close(fd)
+            if op == 'release-eio':
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+        with patch('os.close', side_effect=finish) as closing, patch('fcntl.flock', wraps=fcntl.flock) as unlock:
+            if op == 'release-denied':
+                unlock.side_effect = PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+            results = []
+            for _ in range(2):
+                try:
+                    results.append(lock.release())
+                except OSError as exc:
+                    results.append([type(exc).__name__.upper(), str(exc)])
+            unlock.assert_called_once_with(fd, fcntl.LOCK_UN)
+            closing.assert_called_once_with(fd)
+            return results
     with lock as acquired:
         if op == 'reentrant':
             return lock.acquire()

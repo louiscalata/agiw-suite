@@ -453,3 +453,41 @@ fn surrogate_run_identifiers_and_input_paths() {
     }
     oracle.finish(&[("load", 1), ("ingest_documents", 4)]);
 }
+
+#[test]
+// eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
+fn extra_score_classes_are_order_independent() {
+    let mut oracle = Oracle::new();
+    let path = oracle.home.join("scores.json");
+    let strict = parse(
+        r#"{"run_id":"r","model":"m","benchmark":"mmlu","raw_score":0.5,"scorer_id":"strict_choice","status":"OK"}"#,
+    );
+    let lenient = parse(
+        r#"{"run_id":"r","model":"m","benchmark":"gsm","raw_score":0.4,"scorer_id":"lenient_v1","status":"OK"}"#,
+    );
+    for conflict in [true, false] {
+        let mut strict = strict.clone();
+        if conflict {
+            strict.set("comparability_class", s("baseline_protocol"));
+        }
+        let mut rows = vec![strict.clone(), lenient.clone()];
+        for _ in 0..2 {
+            let doc = Value::Array(rows.clone());
+            fs::write(&path, json::dumps(&doc, json::DUMPS_COMPACT)).unwrap();
+            check_ingest(&mut oracle, std::slice::from_ref(&path), None, false);
+            let result = e::ingest_documents(&[(&path, &doc)], None, false);
+            if conflict {
+                assert_eq!(
+                    result.unwrap_err().message,
+                    "extra-score comparability conflict"
+                );
+            } else {
+                let dataset = result.unwrap();
+                let run = &array(at(&dataset, "runs"))[0];
+                assert_eq!(at(run, "comparability_class"), &s("pipeline_configured"));
+            }
+            rows.reverse();
+        }
+    }
+    oracle.finish(&[("ingest", 4)]);
+}

@@ -36,6 +36,23 @@ fn setup(home: &Path, scenario: &str) {
         fs::remove_dir_all(&state).unwrap();
     }
     match scenario {
+        "doctor_denied" | "doctor_vanished" => {
+            use std::os::unix::fs::PermissionsExt;
+            fs::create_dir(&state).unwrap();
+            if scenario == "doctor_denied" {
+                fs::set_permissions(&state, fs::Permissions::from_mode(0o600)).unwrap();
+            } else {
+                fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+                fs::create_dir(state.join("trusted")).unwrap();
+                fs::write(state.join("identity.json"), []).unwrap();
+                fs::set_permissions(
+                    state.join("identity.json"),
+                    fs::Permissions::from_mode(0o600),
+                )
+                .unwrap();
+                fs::write(state.join("trusted/dummy.json"), []).unwrap();
+            }
+        }
         "symlink" => symlink(home.join("unused"), state).unwrap(),
         "file" => fs::File::create(state).map(drop).unwrap(),
         "folder" => fs::create_dir(state).unwrap(),
@@ -418,6 +435,25 @@ fn arguments() {
 }
 
 #[test]
+// agiw/cli.py: def cmd_status(args, out)
+fn status_samples_after_control() {
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    let doc = json::loads_with_message(
+        r#"{"selfStatus":{"schemaVersion":1,"host":"mac","observedAt":"2023-11-14T22:13:18Z","health":"ok","models":[]}}"#
+    ).unwrap();
+    compare(
+        &mut oracle,
+        "main",
+        &words("status --json"),
+        "mac",
+        "elapsed",
+        doc,
+        80,
+    );
+    oracle.finish();
+}
+
+#[test]
 // agiw/cli.py: def control(state_dir, port, method, path, body=None)
 fn control_and_output() {
     let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
@@ -673,6 +709,44 @@ fn main_raises(
         calls: Default::default(),
     };
     cli::main(&argv, &ctx, &mut fixture);
+}
+
+#[test]
+// agiw/cli.py: def cmd_serve(args, out)
+fn verify_denied_is_busy() {
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    let state = oracle.home.join("state").display().to_string();
+    for cmd in ["serve", "serve --service"] {
+        let mut args = vec!["--state-dir".into(), state.clone()];
+        args.extend(words(cmd));
+        compare(
+            &mut oracle,
+            "main",
+            &args,
+            "mac",
+            "verify_denied",
+            V::Null,
+            80,
+        );
+    }
+    oracle.finish();
+}
+
+#[test]
+// agiw/cli.py: def cmd_restore_identity(args, out)
+fn restore_reports_close_error_once() {
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    let args = [
+        "--state-dir".into(),
+        oracle.home.join("state").display().to_string(),
+        "restore-identity".into(),
+    ];
+    compare(&mut oracle, "main", &args, "mac", "close_eio", V::Null, 80);
+    assert_eq!(
+        cli_fixture::LOCK_CLOSES.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    oracle.finish();
 }
 
 #[test]

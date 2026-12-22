@@ -52,26 +52,40 @@ fn raised(code: &'static str) -> FleetError {
 }
 
 // agiw/windows_worker.py: def load_token(path)
-fn token(path: &PyStr) -> Result<Vec<u8>, FleetError> {
+fn token(
+    path: &PyStr,
+    mut run: impl FnMut(&[std::ffi::OsString], Duration) -> crate::process::Output<Vec<u8>>,
+) -> Result<Vec<u8>, FleetError> {
+    if path.starts_with(fleet::KEYCHAIN_PREFIX) {
+        if !cfg!(target_os = "macos") {
+            return Err(refused("KEYCHAIN_UNAVAILABLE"));
+        }
+        let service = path
+            .as_str()
+            .and_then(|text| text.strip_prefix(fleet::KEYCHAIN_PREFIX))
+            .ok_or_else(|| refused("KEYCHAIN_SERVICE_INVALID"))?;
+        let mut status = None;
+        let raw = fleet::find_generic_password(service, |args, timeout| {
+            let result = run(args, timeout);
+            if let crate::process::Output::Exited { code, .. } = &result {
+                status = *code;
+            }
+            result
+        })
+        .map_err(|code| match code {
+            fleet::REFUSED => refused("KEYCHAIN_SERVICE_INVALID"),
+            "CALLEDPROCESSERROR" => FleetError {
+                code,
+                message: status.map_or_else(String::new, |n| format!(": {n}")),
+            },
+            _ => raised(code),
+        })?;
+        return crate::windows_worker::load_token_bytes(true, None, &raw).map(Vec::from);
+    }
     match fleet::load_token(path) {
         Ok(bytes) => return Ok(bytes),
         Err(fleet::REFUSED) => {}
         Err(code) => return Err(raised(code)),
-    }
-    if path.starts_with(fleet::KEYCHAIN_PREFIX) {
-        let service = path.slice(fleet::KEYCHAIN_PREFIX.len(), path.len());
-        return Err(if !cfg!(target_os = "macos") {
-            refused("KEYCHAIN_UNAVAILABLE")
-        } else if !(1..=128).contains(&service.len())
-            || !service.as_str().is_some_and(|s| {
-                s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-            })
-        {
-            refused("KEYCHAIN_SERVICE_INVALID")
-        } else {
-            raised("VALUEERROR")
-        });
     }
     let file = python_str::fsencode(&posix_path::pure_text(path)).map_err(raised)?;
     let info = fs::symlink_metadata(file).map_err(|_| raised("OSERROR"))?;
@@ -177,7 +191,10 @@ pub fn load_workers(root: &Path, path: &Path) -> Result<(Workers, Value), FleetE
             .and_then(Value::as_pystr)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| refused("TOKEN_REQUIRED"))?;
-        workers.tokens.insert(name.into(), token(file)?);
+        workers.tokens.insert(
+            name.into(),
+            token(file, crate::process::run_inherited_bytes)?,
+        );
         let field = |key: &str| row.get(key).cloned().unwrap_or(Value::Null);
         workers.rows.set(
             name,
@@ -297,6 +314,7 @@ fn chunked(reader: &mut impl BufRead) -> Option<Vec<u8>> {
 // agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
 fn response(mut reader: impl BufRead) -> Result<(i64, Value), FleetError> {
     let invalid = || raised("HTTPEXCEPTION");
+    let mut remaining = http_client::MAX_INTERIM_RESPONSES;
     let (status, headers) = loop {
         let raw = line(&mut reader).ok_or_else(invalid)?;
         let (version, status) = http_client::parse_status(&raw).ok_or_else(invalid)?;
@@ -306,6 +324,10 @@ fn response(mut reader: impl BufRead) -> Result<(i64, Value), FleetError> {
         let raw = inference_collect::read_headers(&mut reader).map_err(|_| invalid())?;
         if status != 100 {
             break (status as i32, http_client::parse_headers(&raw));
+        }
+        remaining -= 1;
+        if remaining == 0 {
+            return Err(invalid());
         }
     };
     let header = |key: &str| {
@@ -445,8 +467,22 @@ pub fn main<N: std::fmt::Display>(
                 RunError::Refused(reason) => refused(reason),
                 RunError::Raised(code) => raised(code),
             })
-    })()
-    .unwrap_or_else(|error| {
+    })();
+    finish(result, &job_id)
+}
+
+// agiw/fleet_router_client.py: def main(argv=None)
+fn finish(result: Result<Value, FleetError>, job_id: &str) -> (u8, String, String) {
+    if let Err(error) = &result {
+        if matches!(error.code, "CALLEDPROCESSERROR" | "TIMEOUTEXPIRED") {
+            return (
+                1,
+                String::new(),
+                format!("{}{}\n", crate::cli::class(error.code), error.message),
+            );
+        }
+    }
+    let result = result.unwrap_or_else(|error| {
         let reason = if error.code == fleet::REFUSED {
             error.message.as_str()
         } else {
@@ -455,7 +491,7 @@ pub fn main<N: std::fmt::Display>(
         Value::object(vec![
             ("outcome", Value::string("BLOCKED")),
             ("reason", Value::string(reason)),
-            ("job_id", Value::string(&job_id)),
+            ("job_id", Value::string(job_id)),
         ])
     });
     let code = if result.get("outcome").and_then(Value::as_str) == Some("BLOCKED") {
@@ -468,4 +504,93 @@ pub fn main<N: std::fmt::Display>(
         pilot::emit(&json::dumps(&result, json::DUMPS_DEFAULT_SORTED)),
         String::new(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fleet_repo_patch_live::suite_oracle::Oracle;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    #[cfg(target_os = "macos")]
+    // agiw/fleet_router_client.py: def main(argv=None)
+    fn compare_lookup(cases: &[Value]) {
+        let mut oracle = Oracle::new(include_str!("../tests/fleet_router_client_live.pyfragment"));
+        for case in cases {
+            let error = token(&"keychain:demo".into(), |args, _| {
+                assert_eq!(args[5], "demo");
+                let (code, stdout) = match case {
+                    Value::Integer(n) => (0, vec![b'x'; n.parse().unwrap()]),
+                    _ => (44, vec![]),
+                };
+                crate::process::Output::Exited {
+                    code: Some(code),
+                    stdout,
+                    stderr: vec![],
+                }
+            })
+            .unwrap_err();
+            let (code, out, err) = finish(Err(error), "j");
+            assert_eq!(
+                Value::Array(vec![
+                    Value::integer(code.into()),
+                    Value::string(out),
+                    Value::string(err)
+                ]),
+                oracle.ask(&Value::object(vec![("lookup", case.clone())]))
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    // agiw/windows_worker.py: def load_token(path)
+    fn keychain_lengths() {
+        compare_lookup(&[Value::integer(0), Value::integer(4097)]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    // agiw/fleet_router_client.py: def main(argv=None)
+    fn keychain_process() {
+        compare_lookup(&[Value::string("CALLEDPROCESSERROR")]);
+    }
+
+    // agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
+    fn compare_responses(wires: [String; 2]) {
+        let mut oracle = Oracle::new(include_str!("../tests/fleet_router_client_live.pyfragment"));
+        for wire in wires {
+            let expected = oracle.ask(&Value::object(vec![("wire", Value::string(wire.as_str()))]));
+            let (mut writer, reader) = UnixStream::pair().unwrap();
+            writer.write_all(wire.as_bytes()).unwrap();
+            drop(writer);
+            let probe =
+                http_client::read_response(OwnedFd::from(reader).into(), fleet::READ_LIMIT, None);
+            let live = response(wire.as_bytes());
+            assert_eq!(
+                [Value::Bool(probe.is_ok()), Value::Bool(live.is_ok())],
+                [expected.clone(), expected]
+            );
+        }
+    }
+
+    #[test]
+    // CPython 3.13, Lib/http/client.py: def begin(self)
+    fn response_interim() {
+        compare_responses(
+            [99, 100]
+                .map(|n| "HTTP/1.1 100 Continue\r\n\r\n".repeat(n) + "HTTP/1.1 200 OK\r\n\r\n{}"),
+        );
+    }
+
+    #[test]
+    // CPython 3.13, Lib/http/client.py: def _read_and_discard_trailer(self)
+    fn response_trailers() {
+        compare_responses([100, 101].map(|n| {
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n".to_owned()
+                + &"X: y\r\n".repeat(n)
+                + "\r\n"
+        }));
+    }
 }

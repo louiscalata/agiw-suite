@@ -1,4 +1,4 @@
-mod tar;
+pub(crate) mod tar;
 
 use crate::argparse::{ArgumentParser, Kind, Parsed};
 use crate::bundle_nisi::pure_path;

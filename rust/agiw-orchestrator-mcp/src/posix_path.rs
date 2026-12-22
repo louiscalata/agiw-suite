@@ -3,6 +3,14 @@ use std::path::{Path, PathBuf};
 
 pub type PathResult<T> = Result<T, (&'static str, String)>;
 
+// CPython 3.13, Lib/pathlib/_abc.py: def exists(self, *, follow_symlinks=True)
+pub(crate) fn predicate_stat(path: &Path) -> std::io::Result<Option<std::fs::Metadata>> {
+    match path_metadata(path) {
+        Err(_) if path.as_os_str().as_encoded_bytes().contains(&0) => Ok(None),
+        result => result,
+    }
+}
+
 // CPython 3.13, Modules/posixmodule.c: os_getcwd_impl
 pub(crate) fn cwd_error(error: std::io::Error) -> (&'static str, String) {
     if error.raw_os_error().is_none() {
@@ -176,6 +184,12 @@ pub fn absolute_path(path: &Path) -> PathResult<PathBuf> {
             normalized.push(part);
         }
     }
+    let raw = path.as_os_str().as_encoded_bytes();
+    if raw.starts_with(b"//") && !raw.starts_with(b"///") {
+        let mut anchored = std::ffi::OsString::from("/");
+        anchored.push(normalized);
+        return Ok(anchored.into());
+    }
     Ok(normalized)
 }
 
@@ -185,6 +199,23 @@ pub fn abspath(text: &str) -> PathResult<PathBuf> {
         return Ok(normpath(text).into());
     }
     absolute_path(Path::new(text))
+}
+
+// CPython 3.13, Lib/pathlib/_abc.py: def _ignore_error(exception)
+pub(crate) fn path_metadata(path: &Path) -> std::io::Result<Option<std::fs::Metadata>> {
+    use std::io::ErrorKind;
+    const ELOOP: i32 = if cfg!(target_os = "linux") { 40 } else { 62 };
+    const EBADF: i32 = 9;
+    match path.metadata() {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e)
+            if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                || matches!(e.raw_os_error(), Some(ELOOP | EBADF)) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 // CPython 3.13, Lib/pathlib/_local.py: def joinpath(self, *pathsegments)

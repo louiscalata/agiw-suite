@@ -138,10 +138,18 @@ fn outlines(brand: &Path, font: &str, run: &mut Run<'_>) -> Result<()> {
     write_json(&brand.join("glyphs.json"), &data, 1)
 }
 
+// brand/build-icons.py: def main()
+fn field<'a>(value: &'a Value, key: &'static str) -> Result<&'a Value> {
+    crate::inference_stats::required(value, key).map_err(|e| match e {
+        crate::inference_stats::StatsError::TypeError(message) => format!("TypeError: {message}"),
+        _ => format!("KeyError: '{key}'"),
+    })
+}
+
 // brand/build-icons.py: def letters(glyph, cx, cy, width, fill)
 fn glyph(value: &Value) -> Result<Glyph> {
-    let number = |key: &str| {
-        let n = value.get(key).ok_or_else(|| format!("KeyError: '{key}'"))?;
+    let number = |key| {
+        let n = field(value, key)?;
         mem_guard_common::number(Some(n))
             .ok_or_else(|| format!("TypeError: expected numeric {key}"))
     };
@@ -152,12 +160,7 @@ fn glyph(value: &Value) -> Result<Glyph> {
     Ok(Glyph {
         width,
         height: number("height")?,
-        d: value
-            .get("d")
-            .ok_or("KeyError: 'd'")?
-            .as_str()
-            .ok_or("TypeError: expected path string")?
-            .to_owned(),
+        d: mem_guard_common::py_str(Some(field(value, "d")?)),
     })
 }
 
@@ -378,8 +381,8 @@ fn build(root: &Path, font: Option<&str>, run: &mut Run<'_>) -> Result<()> {
             };
             format!("{name}: {message}")
         })?;
-    let ag = data.get("AG").ok_or("KeyError: 'AG'")?;
-    let agiw = data.get("AGIW").ok_or("KeyError: 'AGIW'")?;
+    let ag = field(&data, "AG")?;
+    let agiw = field(&data, "AGIW")?;
     let parent = urandom::gettempdir().map_err(|e| e.to_string())?;
     let tmp = urandom::mkdtemp_in("tmp", &parent)
         .map_err(|(e, path)| error(path.as_deref().unwrap_or(&parent), e))?;

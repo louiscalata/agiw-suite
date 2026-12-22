@@ -232,6 +232,64 @@ for name, steps in cases.items():
 print(json.dumps(out))
 "#;
 
+#[test]
+// mem_guard_probes.py: def read(self, gpu_alloc_bytes=None)
+fn pre_epoch_sample() {
+    use agiw_orchestrator_mcp::mem_guard_probes::wall_seconds;
+    use std::time::{Duration, UNIX_EPOCH};
+    let expected = oracle(include_str!("mem_guard_probe_io.pyfragment"), "clock");
+    let probes = Probes::new(ProbeOptions {
+        wall: Box::new(|| wall_seconds(UNIX_EPOCH - Duration::from_millis(1250))),
+        runner: Box::new(|_, _, _| Outcome::Exited {
+            code: Some(1),
+            stdout: String::new(),
+            stderr: String::new(),
+        }),
+        sysctl: Box::new(|_, _| None),
+        statvfs: Box::new(|_| Ok(4096)),
+        ..ProbeOptions::default()
+    });
+    assert_eq!(field(&probes.read(None), "sampledAt"), &expected);
+}
+
+#[test]
+// mem_guard_probes.py: def read(self)
+fn level_metadata_before_read() {
+    use agiw_orchestrator_mcp::mem_guard_probes::LEVEL_FILE_MAX;
+    use std::fs::{self, File, Permissions};
+    use std::io::Seek;
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch(agiw_orchestrator_mcp::urandom::mkdtemp("level-").unwrap());
+    let path = scratch.0.join("level.json");
+    let uid = agiw_posix_sys::getuid();
+    let expected = oracle(include_str!("mem_guard_probe_io.pyfragment"), "level");
+    for case in array(&expected) {
+        let size = int_in(case.get("size"), 0, LEVEL_FILE_MAX as i128 + 1).unwrap() as usize;
+        let mode = int_in(case.get("mode"), 0, 0o777).unwrap() as u32;
+        let expected_uid = if field(case, "own") == &Value::Bool(true) {
+            uid
+        } else {
+            uid ^ 1
+        };
+        fs::write(&path, vec![b' '; size]).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+        let mut file = File::open(&path).unwrap();
+        let level = LevelFile::new(
+            path.clone(),
+            30.0,
+            || unreachable!("invalid record"),
+            expected_uid,
+        );
+        let result = level.read_from(file.try_clone().unwrap()).unwrap();
+        assert_eq!(result.unwrap_or(Value::Null), *field(case, "result"));
+        assert_eq!(
+            Value::integer(file.stream_position().unwrap().into()),
+            *field(case, "bytes"),
+            "{case:?}"
+        );
+    }
+}
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {

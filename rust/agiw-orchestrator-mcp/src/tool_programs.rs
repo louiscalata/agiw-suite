@@ -261,15 +261,6 @@ pub fn finish(code: u8, stdout: &(impl Text + ?Sized), stderr: &str) -> ExitCode
     ExitCode::from(code)
 }
 
-// fleet_local_pilot.py: def execute(mode, url, model, **kwargs)
-pub(crate) fn communicate(
-    command: &mut Command,
-    input: String,
-    timeout: Duration,
-) -> io::Result<Output> {
-    communicate_limited(command, input, timeout, u64::MAX)
-}
-
 // free_pool_call.py: def post(machine, model_id, prompt, max_out, timeout, effort=None)
 pub(crate) fn communicate_limited(
     command: &mut Command,

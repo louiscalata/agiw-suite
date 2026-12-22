@@ -197,6 +197,30 @@ impl<'a> Case<'a> {
 }
 
 #[test]
+// agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
+fn tilde_home_diagnostic() {
+    suite_oracle::python_version::require_python();
+    let home = FixtureDir::new("agiw-diagnostic-");
+    for state in [&["--state-dir", "/fictional"][..], &[]] {
+        let run = |mut command: Command| {
+            isolate(&mut command, &home.0);
+            command
+                .env("HOME", "~example")
+                .args(state)
+                .args(["uninstall", "--yes"])
+                .output()
+                .unwrap()
+        };
+        let expected = run(python("command"));
+        assert_eq!(expected.status.code(), Some(1));
+        let actual = run(Command::new(BINARY));
+        assert_eq!(actual.status.code(), expected.status.code(), "{actual:?}");
+        assert_eq!(actual.stdout, expected.stdout);
+        assert_eq!(actual.stderr, expected.stderr, "{actual:?} vs {expected:?}");
+    }
+}
+
+#[test]
 // agiw/cli.py: def build_parser()
 fn help_and_usage() {
     for name in [

@@ -1,5 +1,6 @@
 import contextlib
 import functools
+import gzip
 import importlib.util
 import io
 import json
@@ -10,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import traceback
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -41,6 +43,10 @@ def invoke(module, args):
             else:
                 print(exc.code, file=err)
                 code = 1
+        except tarfile.ReadError as exc:
+            lines = traceback.format_exception(exc)
+            err.write(lines[0] + lines[-1])
+            code = 1
         except Exception as exc:
             print(f"{type(exc).__name__}: {exc}", file=err)
             code = 1
@@ -81,6 +87,58 @@ def make_tar(path, style, prefix, missing, forbidden, body, kind):
                     add(name, b"SKIP")
         for i in forbidden:
             add(wrapper.FORBIDDEN[i], b"runtime")
+
+def wrapper_headers(path, case):
+    script = "scripts/appstore-distribution.sh"
+    pin = b"RELEASE_XCODE_BUILD=27A266a"
+
+    def member(name, data=b"", kind=tarfile.REGTYPE, link=""):
+        info = tarfile.TarInfo(name)
+        info.size, info.type, info.linkname = len(data), kind, link
+        return info.tobuf(tarfile.USTAR_FORMAT, "utf-8", "surrogateescape") + data + bytes(-len(data) % 512)
+
+    def pax(fields, kind=tarfile.XHDTYPE):
+        return tarfile.TarInfo._create_pax_generic_header(fields, kind, "utf-8")
+
+    first = member(script, pin)
+    tail = bytes(1024)
+    if case == "raw-link":
+        first = (member("scripts/\udcff", b"wrong") + member("scripts/\ufffd", pin)
+                 + member(script, b"", tarfile.SYMTYPE, "\udcff"))
+    elif case == "stacked":
+        first = pax({"path": "outer"}) + pax({"path": script}) + member("inner", pin)
+    elif case in ("uid", "octal"):
+        header = bytearray(first[:512])
+        if case == "uid":
+            header[108] = ord("Z")
+        else:
+            header[124:136] = b"%08o_%02o\0" % (0, len(pin))
+        header[148:156] = b"%06o\0 " % tarfile.calc_chksums(header)[0]
+        first = bytes(header) + first[512:]
+    elif case == "empty-key":
+        first = member("pax", b"5 =a\n", tarfile.XHDTYPE) + first
+    elif case == "links":
+        first = member(script, b"", tarfile.SYMTYPE, "0")
+        first += b"".join(member(f"scripts/{i}", b"", tarfile.SYMTYPE, str(i + 1)) for i in range(1100))
+        first += member("scripts/1100", pin)
+    elif case == "sparse":
+        first = pax({"GNU.sparse.map": "0,1", "GNU.sparse.size": "2"}) + member("extra", b"x") + first
+    elif case == "sparse-script":
+        first = pax({"GNU.sparse.map": f"1,{len(pin)}", "GNU.sparse.size": str(len(pin) + 1)}) + first
+    elif case == "tail":
+        tail = b"Z"
+    elif case == "size":
+        first = pax({"size": "invalid"}) + member("extra") + first
+    elif case == "global":
+        first += pax({"size": "0"}, tarfile.XGLTYPE) + member("extra", b"abc")
+    elif case == "padding":
+        first = member("pax", b"5 x=\n\0", tarfile.XHDTYPE) + first
+    rest = b"".join(member(name) for name in wrapper.REQUIRED if name != script)
+    raw = first + rest + tail
+    if case == "gzip":
+        raw = gzip.compress(raw, mtime=0)
+    Path(path).write_bytes(raw)
+    return invoke(wrapper, [path])
 
 def init_repo():
     for args in [
@@ -127,6 +185,8 @@ def run(op, *args):
             shutil.rmtree(copy)
         shutil.copytree(release, copy, symlinks=True)
         return invoke(sums, [str(copy) if arg == str(release) else arg for arg in args])
+    if op == "wrapper-headers":
+        return wrapper_headers(*args)
     if op == "archive":
         make_tar(*args)
         return sorted(wrapper.names_of(Path(args[0])))
@@ -142,7 +202,16 @@ def run(op, *args):
         return None
     if op == "init":
         return init_repo()
+    if op == "slow_git":
+        def slow(argv, **kwargs):
+            if kwargs.get("timeout", 32) < 31:
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return subprocess.CompletedProcess(argv, 0, " M web/example.js\n", "")
+        with patch.object(exporter.subprocess, "run", slow):
+            return exporter.git_text("status")
     if op == "export":
+        if (home / "__pycache__").exists():
+            exporter.ROOT = home / "__pycache__/repo"
         return export(*args)
     if op == "owner_header":
         return owner_header(*args)
