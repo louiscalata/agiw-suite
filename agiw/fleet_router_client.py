@@ -5,6 +5,7 @@ tunnel; readiness and dispatch are both authenticated and bounded.
 """
 
 import argparse
+import http.client
 import json
 import os
 import time
@@ -36,6 +37,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 TIMEOUT = 3
 # A dispatched job may run up to the pilot's 25s child wall timeout plus store/receipt time.
 JOB_TIMEOUT = 45
+# Ready probes stay at the historical metadata read. A job receipt embeds the
+# staged diff (max 262144 bytes) and json.dump escapes non-ASCII.
+METADATA_BODY_LIMIT = 65537
+RECEIPT_BODY_LIMIT = 262144 * 12 + 256 * 1024
+
+
+class _ReceiptUnreadError(Exception):
+    """The job may have run, but its receipt did not arrive whole. The message is the reason."""
 
 
 def worker_url(value, allow_lan=False):
@@ -92,6 +101,27 @@ def _jev_mode(mode):
     return mode
 
 
+def _read_capped(response, limit=RECEIPT_BODY_LIMIT):
+    """Read to EOF, up to limit. A cut-off slice must not be parsed."""
+    chunks = []
+    total = 0
+    while total <= limit:
+        try:
+            part = response.read(min(65536, limit + 1 - total))
+        except (OSError, http.client.HTTPException) as error:
+            raise _ReceiptUnreadError("RECEIPT_INCOMPLETE") from error
+        if not part:
+            break
+        chunks.append(part)
+        total += len(part)
+    if total > limit:
+        raise _ReceiptUnreadError("RECEIPT_TOO_LARGE")
+    missing = getattr(response, "length", None)
+    if isinstance(missing, int) and missing > 0:
+        raise _ReceiptUnreadError("RECEIPT_INCOMPLETE")
+    return b"".join(chunks)
+
+
 def load_workers(path):
     """Read and validate the per-worker config. Tokens stay out of returned logs."""
     try:
@@ -145,7 +175,16 @@ class FleetRouterClient:
         req = urllib.request.Request(row["url"] + path, data=data, headers=headers, method=method)
         timeout = row.get("job_timeout_s", JOB_TIMEOUT) if method == "POST" else TIMEOUT
         with self.opener.open(req, timeout=timeout) as response:
-            return response.status, receipts.parse_receipt(response.read(65537))
+            # The Rust server reads metadata the same way, so this read stays as it is.
+            body = _read_capped(response) if method == "POST" else response.read(METADATA_BODY_LIMIT)
+            try:
+                return response.status, receipts.parse_receipt(body)
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                undeclared = not isinstance(getattr(response, "length", None), int)
+                if method == "POST" and response.status == 200 and undeclared:
+                    # Without a declared length, a cut-off receipt shows only as broken JSON or text.
+                    raise _ReceiptUnreadError("RECEIPT_INCOMPLETE") from error
+                raise
 
     def probe(self):
         now = self.now_fn()
@@ -221,8 +260,9 @@ class FleetRouterClient:
         except HTTPError as error:
             error.close()
             return {"outcome": "BLOCKED", "reason": "DISPATCH_FAILED", "worker": name, "job_id": job_id}
-        except pilot.PROBE_ERRORS:
-            return {"outcome": "BLOCKED", "reason": "DISPATCH_FAILED", "worker": name, "job_id": job_id}
+        except (_ReceiptUnreadError, *pilot.PROBE_ERRORS) as error:
+            reason = str(error) if isinstance(error, _ReceiptUnreadError) else "DISPATCH_FAILED"
+            return {"outcome": "BLOCKED", "reason": reason, "worker": name, "job_id": job_id}
         if status != 200:
             return {"outcome": "BLOCKED", "reason": "DISPATCH_REFUSED", "worker": name, "job_id": job_id}
         verdict = receipts.validate_job_receipt(
@@ -241,6 +281,7 @@ class FleetRouterClient:
             }
         if receipt["route"] != route:
             return {"outcome": "BLOCKED", "reason": "RECEIPT_INVALID:ROUTE_MISMATCH", "worker": name, "job_id": job_id}
+        write_failed = receipt.get("reason") == "RECEIPT_WRITE_FAILED"
         return {
             "outcome": receipt["outcome"],
             "worker": name,
@@ -248,6 +289,7 @@ class FleetRouterClient:
             "receipt_path": receipt.get("receiptPath"),
             "report_path": verdict["report_path"],
             "reportStored": True,
+            **({"reason": "RECEIPT_WRITE_FAILED"} if write_failed else {}),
         }
 
 

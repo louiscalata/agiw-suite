@@ -10,6 +10,7 @@ use crate::python_str::int_from_str;
 pub enum RequestError {
     Http,
     Probe,
+    ReceiptUnread(&'static str),
     Other(&'static str),
 }
 
@@ -204,7 +205,9 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
             };
             let (status, ready) = match self.transport.request(name, "GET", "/v1/ready", None) {
                 Ok(response) => response,
-                Err(RequestError::Http | RequestError::Probe) => continue,
+                Err(RequestError::Http | RequestError::Probe | RequestError::ReceiptUnread(_)) => {
+                    continue;
+                }
                 Err(RequestError::Other(class_name)) => {
                     return Err(RunError::Raised(class_name));
                 }
@@ -354,6 +357,9 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
             Err(RequestError::Http | RequestError::Probe) => {
                 return Ok(blocked("DISPATCH_FAILED", Some(name), job_id));
             }
+            Err(RequestError::ReceiptUnread(reason)) => {
+                return Ok(blocked(reason, Some(name), job_id));
+            }
             Err(RequestError::Other(class_name)) => return Err(RunError::Raised(class_name)),
         };
         if status != 200 {
@@ -384,7 +390,7 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
                 job_id,
             ));
         }
-        Ok(Value::object(vec![
+        let mut result = Value::object(vec![
             ("outcome", index(&receipt, "outcome")?.clone()),
             ("worker", Value::string(name)),
             ("job_id", Value::string(job_id)),
@@ -394,6 +400,10 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
             ),
             ("report_path", index(&verdict, "report_path")?.clone()),
             ("reportStored", Value::Bool(true)),
-        ]))
+        ]);
+        if receipt.get("reason").and_then(Value::as_str) == Some("RECEIPT_WRITE_FAILED") {
+            result.set("reason", Value::string("RECEIPT_WRITE_FAILED"));
+        }
+        Ok(result)
     }
 }

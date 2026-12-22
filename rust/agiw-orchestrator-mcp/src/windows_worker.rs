@@ -173,6 +173,9 @@ pub fn write_receipt(directory: &Path, receipt: &mut Value, now_ns: i128) -> Res
         fs::rename(&tmp, &path)
     };
     if let Err(error) = install() {
+        if let Value::Object(fields) = receipt {
+            fields.retain(|(name, _)| name != "receiptPath");
+        }
         let _ = fs::remove_file(&tmp);
         return Err(receipt::path_error(error, &tmp));
     }
@@ -590,7 +593,11 @@ impl Worker {
                 }
             }
         }
-        write_receipt(&self.receipt_dir, &mut receipt, self.services.time_ns())?;
+        if write_receipt(&self.receipt_dir, &mut receipt, self.services.time_ns()).is_err() {
+            // Preserve the job evidence even when the receipt could not be published.
+            receipt.set("outcome", Value::string("BLOCKED"));
+            receipt.set("reason", Value::string("RECEIPT_WRITE_FAILED"));
+        }
         Ok(receipt)
     }
 }
@@ -1183,10 +1190,7 @@ pub fn main<T: Serve>(
     let (server, id, bind) = match start() {
         Ok(server) => server,
         Err(error)
-            if matches!(
-                error.code,
-                "OVERFLOWERROR" | "CALLEDPROCESSERROR" | "TIMEOUTEXPIRED"
-            ) || error.message == "LOOPBACK_ENDPOINT_REQUIRED" =>
+            if error.code == "OVERFLOWERROR" || error.message == "LOOPBACK_ENDPOINT_REQUIRED" =>
         {
             let class = if error.code == fleet::REFUSED {
                 "RefusedError"
@@ -1197,9 +1201,13 @@ pub fn main<T: Serve>(
             return 1;
         }
         Err(error) => {
+            let reason = match error.code {
+                "CALLEDPROCESSERROR" | "TIMEOUTEXPIRED" => "KEYCHAIN_READ_FAILED".to_owned(),
+                _ => error.message,
+            };
             let blocked = Value::object(vec![
                 ("outcome", Value::string("BLOCKED")),
-                ("reason", Value::string(error.message)),
+                ("reason", Value::string(reason)),
             ]);
             if writeln!(ctx.stdout, "{}", json::dumps(&blocked, DUMPS)).is_err() {
                 return 1;

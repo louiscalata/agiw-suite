@@ -279,7 +279,10 @@ fn exchange(stream: TcpStream, reply: &[u8]) -> Vec<u8> {
 }
 
 // agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
-fn serve(listener: TcpListener, replies: Vec<String>) -> Receiver<Vec<Vec<u8>>> {
+fn serve<B: AsRef<[u8]> + Send + 'static>(
+    listener: TcpListener,
+    replies: Vec<B>,
+) -> Receiver<Vec<Vec<u8>>> {
     listener.set_nonblocking(true).unwrap();
     let (send, recv) = mpsc::channel();
     thread::spawn(move || {
@@ -289,7 +292,7 @@ fn serve(listener: TcpListener, replies: Vec<String>) -> Receiver<Vec<Vec<u8>>> 
             loop {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        requests.push(exchange(stream, reply.as_bytes()));
+                        requests.push(exchange(stream, reply.as_ref()));
                         break;
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
@@ -354,6 +357,7 @@ fn compare_request(oracle: &mut Oracle, method: &str, body: Value, response: Opt
             Ok((status, value)) => Value::Array(vec![Value::integer(status.into()), value]),
             Err(RequestError::Http) => Value::string("http"),
             Err(RequestError::Probe) => Value::string("probe"),
+            Err(RequestError::ReceiptUnread(reason)) => Value::string(reason),
             Err(RequestError::Other(kind)) => panic!("{kind}"),
         };
     assert_eq!(actual, answer);
@@ -433,9 +437,9 @@ fn compare_cli(oracle: &mut Oracle, args: &[&str], expected_code: u8) -> String 
 }
 
 // agiw/fleet_router_client.py: def run(self, job_id, program="nisi-smoke.mjs", workload="routine", payload=None)
-fn receipt() -> String {
+fn receipt() -> Value {
     let route = agiw_orchestrator_mcp::fleet_routing_plan::RoutePlan::for_local(WORKER, false);
-    let receipt = Value::object(vec![
+    Value::object(vec![
         ("kind", Value::string("agiw.windows.job-receipt.v1")),
         ("schema_version", Value::integer(2)),
         ("worker_id", Value::string(WORKER)),
@@ -455,8 +459,137 @@ fn receipt() -> String {
         ("receiptPath", Value::string("receipt.json")),
         ("started_unix", Value::integer(1699999999)),
         ("finished_unix", Value::integer(1700000000)),
-    ]);
-    reply(200, &json::dumps(&receipt, json::DUMPS_COMPACT))
+    ])
+}
+
+// agiw/fleet_router_client.py: def _read_capped(response, limit=RECEIPT_BODY_LIMIT)
+fn padded_receipt(size: usize) -> String {
+    let mut body = json::dumps(&receipt(), json::DUMPS_COMPACT);
+    assert!(body.len() <= size);
+    body.extend(std::iter::repeat_n(' ', size - body.len()));
+    body
+}
+
+// agiw/fleet_router_client.py: def run(self, job_id, program="nisi-smoke.mjs", workload="routine", payload=None)
+fn compare_dispatch(oracle: &mut Oracle, post: impl AsRef<[u8]>, code: u8, marker: &str) {
+    let (listener, port) = listener();
+    save(&oracle.home, &config(row(&oracle.home, port)));
+    let ready = reply(
+        200,
+        &format!(r#"{{"worker_id":"{WORKER}","busy":false,"model_ready":true}}"#),
+    );
+    let wire = serve(listener, vec![ready.into_bytes(), post.as_ref().to_vec()]);
+    let file = oracle.home.join("config.json");
+    let args = ["--config", file.to_str().unwrap(), "--job-id", "sample"];
+    let out = compare_cli(oracle, &args, code);
+    assert!(out.contains(marker), "{out}");
+    compare_wire(wire);
+}
+
+// agiw/fleet_router_client.py: def _read_capped(response, limit=RECEIPT_BODY_LIMIT)
+fn chunk(body: &str, end: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n{end}",
+        body.len()
+    )
+}
+
+const RECEIPT_LIMIT: usize = 3_407_872;
+
+#[test]
+// agiw/fleet_router_client.py: def _read_capped(response, limit=RECEIPT_BODY_LIMIT)
+fn padded_receipt_has_exact_byte_length() {
+    for size in [RECEIPT_LIMIT, RECEIPT_LIMIT + 1] {
+        assert_eq!(padded_receipt(size).len(), size);
+    }
+}
+
+#[test]
+// agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
+fn post_preserves_an_artifact_larger_than_metadata() {
+    let mut oracle = oracle();
+    let mut receipt = receipt();
+    receipt.set(
+        "artifact",
+        Value::object(vec![("content", Value::string("x".repeat(70_000)))]),
+    );
+    let response = reply(200, &json::dumps(&receipt, json::DUMPS_COMPACT));
+    compare_request(&mut oracle, "POST", Value::Null, Some(response.clone()));
+    compare_dispatch(&mut oracle, response, 0, "COMPLETED");
+}
+
+#[test]
+// agiw/fleet_router_client.py: def _read_capped(response, limit=RECEIPT_BODY_LIMIT)
+fn post_accepts_the_full_receipt_limit() {
+    let mut oracle = oracle();
+    let body = padded_receipt(RECEIPT_LIMIT);
+    compare_dispatch(&mut oracle, reply(200, &body), 0, "COMPLETED");
+    compare_dispatch(&mut oracle, chunk(&body, "0\r\n\r\n"), 0, "COMPLETED");
+    compare_dispatch(&mut oracle, chunk(&body, ""), 2, "RECEIPT_INCOMPLETE");
+}
+
+#[test]
+// agiw/fleet_router_client.py: def _read_capped(response, limit=RECEIPT_BODY_LIMIT)
+fn post_rejects_one_extra_byte_before_parsing() {
+    let mut oracle = oracle();
+    let body = padded_receipt(RECEIPT_LIMIT + 1);
+    for response in [
+        reply(200, &body),
+        chunk(&body, "0\r\n\r\n"),
+        format!("HTTP/1.1 200 OK\r\n\r\n{body}"),
+    ] {
+        compare_dispatch(&mut oracle, response, 2, "RECEIPT_TOO_LARGE");
+    }
+}
+
+#[test]
+// agiw/fleet_router_client.py: def _read_capped(response, limit=RECEIPT_BODY_LIMIT)
+fn post_rejects_short_bodies_even_with_valid_json() {
+    let mut oracle = oracle();
+    for response in [
+        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{}",
+        "HTTP/1.1 200 OK\r\nContent-Length: 3407873\r\n\r\n{}",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{}",
+    ] {
+        compare_dispatch(&mut oracle, response, 2, "RECEIPT_INCOMPLETE");
+    }
+}
+
+#[test]
+// agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
+fn post_detects_cut_json_and_unicode_without_a_declared_length() {
+    let mut oracle = oracle();
+    for response in [
+        &b"HTTP/1.1 200 OK\r\n\r\n{\"a\":"[..],
+        &b"HTTP/1.1 200 OK\r\n\r\n{\"a\":\"\xc3"[..],
+    ] {
+        compare_dispatch(&mut oracle, response, 2, "RECEIPT_INCOMPLETE");
+    }
+}
+
+#[test]
+// agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
+fn post_distinguishes_invalid_receipts_from_incomplete_reads() {
+    let mut oracle = oracle();
+    for response in [
+        "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n{",
+        "HTTP/1.1 201 Created\r\n\r\n{",
+        "HTTP/1.1 200 OK\r\n\r\n{\"a\":1,\"a\":2}",
+        "HTTP/1.1 200 OK\r\n\r\nInfinity",
+    ] {
+        compare_dispatch(&mut oracle, response, 2, "DISPATCH_FAILED");
+    }
+}
+
+#[test]
+// agiw/fleet_router_client.py: def probe(self)
+fn ready_probe_keeps_its_metadata_limit() {
+    let mut oracle = oracle();
+    let ready = format!(
+        r#"{{"worker_id":"{WORKER}","busy":false,"model_ready":true,"pad":"{}"}}"#,
+        "x".repeat(70_000)
+    );
+    compare_request(&mut oracle, "GET", Value::Null, Some(reply(200, &ready)));
 }
 
 #[test]
@@ -483,7 +616,14 @@ fn main_parity() {
         (vec![ready.clone(), reply(302, "{}")], 2, "DISPATCH_FAILED"),
         (vec![ready.clone(), reply(404, "{}")], 2, "DISPATCH_FAILED"),
         (vec![ready.clone(), reply(201, "{}")], 2, "DISPATCH_REFUSED"),
-        (vec![ready.clone(), receipt()], 0, "COMPLETED"),
+        (
+            vec![
+                ready.clone(),
+                reply(200, &json::dumps(&receipt(), json::DUMPS_COMPACT)),
+            ],
+            0,
+            "COMPLETED",
+        ),
     ] {
         let (listener, port) = listener();
         let mut item = row(&oracle.home, port);

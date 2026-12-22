@@ -361,17 +361,24 @@ fn job(case: &J) -> Result<J, FleetError> {
     }
     let request = case.get("job").unwrap();
     if flag(case, "publication_error") {
-        let first = worker
-            .run_job(request)
-            .expect_err("receipt publication must fail");
-        assert_eq!(first.code, "FILEEXISTSERROR");
+        let first = worker.run_job(request)?;
+        assert_eq!(text(&first, "outcome"), "BLOCKED");
+        assert_eq!(text(&first, "reason"), "RECEIPT_WRITE_FAILED");
+        assert!(!first.contains_key("receiptPath"));
+        let verdict = agiw_orchestrator_mcp::windows_worker_receipt_check::validate_job_receipt(
+            checkout::root(),
+            &first,
+            ID,
+            Some("m"),
+            Some(text(request, "job_id")),
+            first.get("finished_unix"),
+        );
+        assert!(flag(&verdict, "valid"), "{verdict:?}");
         let ready = worker.ready();
         assert_eq!(ready.get("busy"), Some(&J::Bool(false)));
-        let second = worker
-            .run_job(request)
-            .expect_err("receipt path still blocked");
+        let second = worker.run_job(request)?;
         assert_eq!(second, first);
-        return Ok(J::Array(vec![raised(first), ready, raised(second)]));
+        return Ok(J::Array(vec![first, ready, second]));
     }
     let mut results = vec![
         worker.ready(),
@@ -444,7 +451,17 @@ fn cli(case: &J) -> J {
             stdout: &mut out,
             stderr: &mut err,
         },
-        |_| Ok(vec![b'z']),
+        |_| match case.get("load_error").and_then(J::as_str) {
+            Some(kind) => Err(FleetError {
+                code: match kind {
+                    "exit" => "CALLEDPROCESSERROR",
+                    "timeout" => "TIMEOUTEXPIRED",
+                    _ => panic!("unknown load failure"),
+                },
+                message: "fixture subprocess details".into(),
+            }),
+            None => Ok(vec![b'z']),
+        },
         |host, port, handler| {
             if host == "127.x" || (flag(case, "resolve") && host == "::1") {
                 worker::Server::listen(host, port, handler)?;
@@ -780,6 +797,22 @@ fn execution() {
     assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
 }
 
+#[test]
+// windows_worker.py: def write_receipt(directory, receipt)
+fn failed_rename_clears_unpublished_path_and_temporary_file() {
+    let temp = l18::Temp(urandom::mkdtemp("worker-rename-").unwrap());
+    let mut case = fixture(&temp.0);
+    let job = case.get("job").unwrap();
+    let name = worker::safe_name(text(job, "job_id"));
+    let time = Fake::new(&case).time_ns();
+    let collision = temp.0.join(format!("{name}-{time}.json"));
+    fs::create_dir(&collision).unwrap();
+    case.set("publication_error", J::Bool(true));
+    compare(&[case]);
+    assert!(collision.is_dir());
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+}
+
 // CPython 3.13, Lib/http/server.py: def handle_one_request(self)
 fn raw_request(request: &str) {
     let temp = l18::Temp(urandom::mkdtemp("worker-raw-").unwrap());
@@ -920,7 +953,7 @@ fn buffered_post_and_reject() {
 
 #[test]
 // windows_worker.py: def do_POST(self)
-fn receipt_failure_closes_only_the_request() {
+fn receipt_failure_returns_blocked_and_keeps_serving() {
     let temp = l18::Temp(urandom::mkdtemp("worker-failure-").expect("mkdtemp"));
     let blocked = temp.0.join("not-a-directory");
     fs::write(&blocked, b"").unwrap();
@@ -1049,6 +1082,32 @@ fn receipt_default_preserves_checkout_bytes() {
                 J::string(err)
             ]),
             expected
+        );
+    }
+}
+
+#[test]
+// windows_worker.py: def main(argv=None)
+fn keychain_exit_and_timeout_emit_blocked_json() {
+    let cases = ["exit", "timeout"].map(|kind| {
+        J::object(vec![
+            ("op", J::string("cli")),
+            (
+                "args",
+                J::Array(REQUIRED.into_iter().map(J::string).collect()),
+            ),
+            ("load_error", J::string(kind)),
+        ])
+    });
+    for (case, expected) in cases.iter().zip(l18::oracle(SCRIPT, &cases)) {
+        assert_eq!(cli(case), expected);
+        assert_eq!(
+            expected,
+            J::Array(vec![
+                J::integer(2),
+                J::string("{\"outcome\": \"BLOCKED\", \"reason\": \"KEYCHAIN_READ_FAILED\"}\n"),
+                J::string(""),
+            ])
         );
     }
 }
