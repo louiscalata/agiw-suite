@@ -13,7 +13,7 @@ use crate::telemetry_router_observation::{router_observation, ObservationContext
 use crate::telemetry_router_projection::{
     hashable, router_lanes, ProjectionError, ROUTER_PROJECTED,
 };
-use crate::telemetry_router_run_counts::router_projection;
+use crate::telemetry_router_run_counts::router_projection_with;
 use std::path::Path;
 
 type Outcome<T> = Result<T, ProjectionError>;
@@ -242,9 +242,22 @@ pub fn online_code_mode_state(
     router: &Value,
 ) -> Outcome<Value> {
     let (readiness, elapsed) = launcher_readiness(home, uid, now);
+    project_mode(readiness, elapsed, now, observed_at, router, || {
+        router_namespace_initialized(root, uid).unwrap_or(false)
+    })
+}
+
+// telemetry.py: def _online_code_mode_state(now, observed_at, router)
+fn project_mode(
+    readiness: &str,
+    elapsed: Option<f64>,
+    now: f64,
+    observed_at: &str,
+    router: &Value,
+    mut initialized: impl FnMut() -> bool,
+) -> Outcome<Value> {
     let mut mode = online_code_mode_initial(readiness, elapsed, observed_at)?;
-    let initialized = || router_namespace_initialized(root, uid).unwrap_or(false);
-    let mut projection = router_projection(router, now, initialized())?;
+    let mut projection = router_projection_with(router, now, &mut initialized)?;
     if let Object(fields) = &mut projection {
         for (key, value) in fields.drain(..) {
             mode.set(key, value);
@@ -281,8 +294,8 @@ pub fn online_code_mode_state(
 }
 
 // telemetry.py: def _online_code_mode(now, observed_at, router=None)
-pub fn online_code_mode<R>(
-    context: &mut ObservationContext<'_, R>,
+pub fn online_code_mode<R, S: AsRef<Path> + ?Sized>(
+    context: &mut ObservationContext<'_, R, S>,
     home: &Path,
     now: f64,
     observed_at: &str,
@@ -345,4 +358,43 @@ where
         mode.set("evidence", evidence);
     }
     Ok(mode)
+}
+
+#[test]
+// telemetry.py: def _online_code_mode_state(now, observed_at, router)
+fn namespace_short_circuit() {
+    use crate::fleet_repo_patch_live::suite_oracle::Oracle;
+    let mut oracle = Oracle::new(include_str!(
+        "../tests/telemetry_online_code_mode.pyfragment"
+    ));
+    for (error, truncated) in [(s("unsafe"), false), (Null, true), (Null, false)] {
+        let router = Value::object(vec![
+            ("rows", Array(vec![])),
+            ("error", error),
+            ("truncated", Bool(truncated)),
+            (
+                "install",
+                Value::object(vec![("inProgress", Bool(false)), ("state", s("missing"))]),
+            ),
+            ("primary", Null),
+            ("lanes", router_lanes(&[]).unwrap()),
+            ("admission", Null),
+            ("collisions", Array(vec![])),
+        ]);
+        let mut calls = 0;
+        let mode = project_mode("absent", None, 100., "sample", &router, || {
+            calls += 1;
+            calls > 1
+        })
+        .unwrap();
+        let expected = oracle.ask(&Value::object(vec![
+            ("now", Float(100.)),
+            ("count", Bool(true)),
+            ("router", router),
+        ]));
+        assert_eq!(
+            Array(vec![Value::integer(calls), get(&mode, "evidence").clone()]),
+            *get(&expected, "ok")
+        );
+    }
 }

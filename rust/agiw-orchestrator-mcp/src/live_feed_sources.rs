@@ -123,18 +123,14 @@ pub(crate) fn with_router<T>(
     probes: &mut Probes,
     cache: &mut RouterRecordCache,
     last: &LastRouterObservation,
-    run: impl FnOnce(&mut ObservationContext<'_, Runner<'_>>) -> Outcome<T>,
+    run: impl FnOnce(&mut ObservationContext<'_, Runner<'_>, std::path::Path>) -> Outcome<T>,
 ) -> Outcome<T> {
     let root = &roots.router_root;
-    let script = roots.router_script.to_str().ok_or_else(|| ProbeError {
-        code: "UNICODEENCODEERROR",
-        message: "invalid router script path".into(),
-    })?;
     let mut runner: Runner<'_> = &mut |request| probes.guarded_command(request);
     run(&mut ObservationContext {
         runner: &mut runner,
         root,
-        router_script: script,
+        router_script: &roots.router_script,
         uid: roots.uid,
         active_path: &root.join("active.json"),
         reader_blocked: false,
@@ -248,11 +244,11 @@ impl Sources for LiveFeedSources {
     // activity.py: def collect_activity(now=None, *, current_evidence=None)
     fn collect_activity(&mut self, evidence: Option<&Value>) -> Outcome<Value> {
         let sampled = (self.probes.wall)();
-        Ok(activity::collect_activity(
+        Ok(activity::collect_activity_with_observation(
             &self.roots.home,
-            Some(sampled),
+            sampled,
             evidence.unwrap_or(&Value::Null),
-            &self.last_router_observation(),
+            || self.last_router_observation(),
         ))
     }
 }

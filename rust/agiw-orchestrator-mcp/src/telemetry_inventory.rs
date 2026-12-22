@@ -713,14 +713,11 @@ pub fn merge_cli_rows(
         if row.get("source") != Some(&Value::string("lmstudio-api")) {
             continue;
         }
-        let model_key = match row.get("modelKey") {
-            Some(Value::String(key)) => key.clone(),
-            _ => continue,
-        };
+        let model_key = row.get("modelKey").unwrap_or(const { &Value::Null });
         let matching: HashSet<PyStr> = cli_items
             .iter()
             .filter_map(|cli| {
-                let same_key = cli.get("modelKey") == Some(&Value::String(model_key.clone()));
+                let same_key = cli.get("modelKey").unwrap_or(const { &Value::Null }) == model_key;
                 let same_instance = cli.get("instanceId") == cli.get("id");
                 if same_key && same_instance {
                     match cli.get("id") {
@@ -747,9 +744,10 @@ pub fn merge_cli_rows(
         let collision = matching
             .iter()
             .any(|identifier| collision_ids.contains(identifier));
-        if instances
-            .as_ref()
-            .is_some_and(|known| !known.is_empty() && *known == matching)
+        if model_key.truthy()
+            && instances
+                .as_ref()
+                .is_some_and(|known| !known.is_empty() && *known == matching)
             && !collision
         {
             row.set("representedByInstances", Value::Bool(true));

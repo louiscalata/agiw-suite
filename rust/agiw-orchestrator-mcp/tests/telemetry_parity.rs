@@ -451,6 +451,9 @@ fn inventory_matches_python() {
             r#"{"kind":"parse_lms","now":10.0,"payload":{"models":[{"identifier":"bad key","modelKey":"model/a"}]}}"#
         ),
         value!(
+            r#"{"kind":"merge","isolate":true,"api":{"models":[{"id":"catalog","loaded_instances":[]}]},"cli":{"models":[{"identifier":"other"}]}}"#
+        ),
+        value!(
             r#"{"kind":"merge","isolate":false,"api":{"models":[{"key":"model/a","display_name":"Model A","max_context_length":8192,"size_bytes":100,"loaded_instances":[{"id":"instance-a","config":{"context_length":4096}}]}]},"cli":{"models":[{"identifier":"instance-a","modelKey":"model/a","status":"generating"}]}}"#
         ),
         value!(

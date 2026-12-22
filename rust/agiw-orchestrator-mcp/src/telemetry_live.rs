@@ -182,7 +182,7 @@ fn file_identity(info: &std::fs::Metadata) -> FileIdentity {
 }
 
 // telemetry_records.py: def _safe_file(path: Path, limit: int) -> dict[str, Any]
-fn pathlib_path(path: &Path) -> Result<PathBuf, TelemetryError> {
+pub(crate) fn pathlib_path(path: &Path) -> Result<PathBuf, TelemetryError> {
     let raw = path.as_os_str().as_bytes();
     if raw.contains(&0) {
         return Err(TelemetryError("VALUEERROR"));

@@ -116,6 +116,7 @@ impl WindowsWorker {
     pub fn production() -> io::Result<Arc<Self>> {
         let home = std::env::home_dir()
             .ok_or_else(|| io::Error::other("RuntimeError: Could not determine home directory."))?;
+        let home = worker_home(&home)?;
         Ok(Arc::clone(PRODUCTION.get_or_init(|| {
             let start = Instant::now();
             let command = home.join("bin/chami-dispatch");
@@ -242,4 +243,27 @@ impl Drop for WindowsWorkerHold {
     fn drop(&mut self) {
         HOLD.store(false, Ordering::SeqCst);
     }
+}
+
+// telemetry.py: def _windows_worker_stuck_readers()
+fn worker_home(home: &Path) -> io::Result<std::path::PathBuf> {
+    crate::telemetry_live::pathlib_path(home).map_err(|error| io::Error::other(error.0))
+}
+
+#[test]
+// telemetry.py: def _windows_worker_stuck_readers()
+fn worker_home_matches_pathlib() {
+    use crate::fleet_repo_patch_live::suite_oracle::Oracle;
+    let mut oracle = Oracle::new(include_str!("../tests/telemetry_windows_home.pyfragment"));
+    let home = oracle.home.join("./worker");
+    let listing = format!(
+        "501 U {}/worker/bin/chami-dispatch _io-child",
+        oracle.home.display()
+    );
+    let expected = oracle.ask(&Value::Array(vec![
+        Value::string(home.to_str().unwrap()),
+        Value::string(&listing),
+    ]));
+    let count = count_stuck_readers(&listing, &worker_home(&home).unwrap(), 501);
+    assert_eq!(count.map(|n| Value::integer(n as i128)), Some(expected));
 }

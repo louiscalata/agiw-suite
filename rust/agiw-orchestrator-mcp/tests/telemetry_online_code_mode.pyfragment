@@ -13,7 +13,12 @@ for line in sys.stdin:
     signal.alarm(30)
     case = json.loads(line)
     try:
-        if case.get("initial"):
+        if case.get("count"):
+            from unittest.mock import patch
+            with patch.object(telemetry, "_router_namespace_initialized", side_effect=[False, True]) as probe:
+                mode = telemetry._online_code_mode_state(case["now"], "sample", case["router"])
+                result = [probe.call_count, mode["evidence"]]
+        elif case.get("initial"):
             result = telemetry._online_code_mode_initial(*telemetry._launcher_readiness(case["now"]), "sample")
         else:
             result = telemetry._online_code_mode(case["now"], "sample", case["router"])

@@ -11,7 +11,7 @@ use crate::telemetry_live::{
 use crate::telemetry_records::TelemetryError;
 use crate::telemetry_router_install::{router_install_state, router_policy};
 use crate::telemetry_router_listed::{router_listed_record, LastRouterObservation};
-use crate::telemetry_router_locks::probe_lock;
+use crate::telemetry_router_locks::probe_bound_lock as probe_lock;
 use crate::telemetry_router_owners::{legacy_liveness, run_owners};
 use crate::telemetry_router_projection::{
     apply_note, router_lanes, router_queued, ProjectionError, ROUTER_PROJECTED,
@@ -25,10 +25,10 @@ const MAX_STATE: usize = 3 * 1024 * 1024;
 
 pub struct ObservationError(pub &'static str);
 
-pub struct ObservationContext<'a, R> {
+pub struct ObservationContext<'a, R, S: ?Sized = str> {
     pub runner: &'a mut R,
     pub root: &'a Path,
-    pub router_script: &'a str,
+    pub router_script: &'a S,
     pub uid: u32,
     pub active_path: &'a Path,
     pub reader_blocked: bool,
@@ -36,13 +36,6 @@ pub struct ObservationContext<'a, R> {
     pub cache: &'a mut RouterRecordCache,
     pub sleeper: &'a mut dyn FnMut(f64),
     pub last: &'a LastRouterObservation,
-}
-
-// telemetry.py: def _router_observation(now: float) -> dict[str, Any]
-fn path_text(path: &Path) -> Result<String, ObservationError> {
-    path.to_str()
-        .map(str::to_owned)
-        .ok_or(ObservationError("UnicodeEncodeError"))
 }
 
 // telemetry.py: def _router_observation(now: float) -> dict[str, Any]
@@ -100,7 +93,7 @@ fn run_id_fullmatch(text: &str) -> bool {
 }
 
 // telemetry.py: def _router_observation(now: float) -> dict[str, Any]
-fn bound_ino(bound: &Value) -> Result<Option<u64>, ObservationError> {
+fn bound_ino(bound: &Value) -> Result<Option<u128>, ObservationError> {
     if !bound.truthy() {
         return Ok(None);
     }
@@ -109,22 +102,15 @@ fn bound_ino(bound: &Value) -> Result<Option<u64>, ObservationError> {
     }
     let ino = field(bound, "ino")?;
     match ino {
-        Value::Integer(text) => {
-            if text.starts_with('-') {
-                return Ok(Some(0));
-            }
-            text.parse::<u64>()
-                .map(Some)
-                .map_err(|_| ObservationError("TypeError"))
-        }
-        Value::Bool(bit) => Ok(Some(u64::from(*bit))),
+        Value::Integer(text) => Ok(Some(text.parse::<u128>().unwrap_or(u128::MAX))),
+        Value::Bool(bit) => Ok(Some(u128::from(*bit))),
         Value::Float(number) => {
             if number.is_finite()
                 && *number >= 0.0
                 && *number <= u64::MAX as f64
                 && number.fract() == 0.0
             {
-                Ok(Some(*number as u64))
+                Ok(Some(*number as u128))
             } else {
                 Ok(Some(0))
             }
@@ -158,10 +144,10 @@ fn sort_key(row: &Value) -> Result<f64, ObservationError> {
 
 // telemetry.py: def observe_router(now: float) -> dict[str, Any]
 fn fallback_router(root: &Path) -> Value {
-    let root_text = path_text(root).unwrap_or_default();
+    let root_text = crate::python_str::fsdecode(root.as_os_str());
     let lanes = router_lanes(&[]).unwrap_or_else(|_| Value::object(Vec::new()));
     Value::object(vec![
-        ("root", Value::string(root_text)),
+        ("root", Value::String(root_text)),
         (
             "install",
             Value::object(vec![
@@ -185,8 +171,8 @@ fn fallback_router(root: &Path) -> Value {
 }
 
 // telemetry.py: def _router_observation(now: float) -> dict[str, Any]
-pub fn router_observation<R>(
-    context: &mut ObservationContext<'_, R>,
+pub fn router_observation<R, S: AsRef<Path> + ?Sized>(
+    context: &mut ObservationContext<'_, R, S>,
     now: f64,
 ) -> Result<Value, ObservationError>
 where
@@ -194,10 +180,11 @@ where
 {
     let root = context.root;
     let uid = context.uid;
-    let root_text = path_text(root)?;
-    let install = router_install_state(root, Path::new(context.router_script), uid);
+    let root_text = crate::python_str::fsdecode(root.as_os_str());
+    let install = router_install_state(root, context.router_script.as_ref(), uid);
+    let script = context.router_script.as_ref().to_str().unwrap_or("\0");
     let mut observation = Value::object(vec![
-        ("root", Value::string(root_text)),
+        ("root", Value::String(root_text)),
         ("observedAt", Value::Float(now)),
         ("install", install.clone()),
         ("admission", Value::Null),
@@ -505,7 +492,7 @@ where
             context.runner,
             row,
             root,
-            context.router_script,
+            script,
             uid,
             context.active_path,
             context.reader_blocked,
@@ -580,7 +567,7 @@ where
     run_owners(
         context.runner,
         root,
-        context.router_script,
+        script,
         context.reader_blocked,
         &mut rows,
     );
@@ -675,7 +662,10 @@ where
 }
 
 // telemetry.py: def observe_router(now: float) -> dict[str, Any]
-pub fn observe_router<R>(context: &mut ObservationContext<'_, R>, now: f64) -> Value
+pub fn observe_router<R, S: AsRef<Path> + ?Sized>(
+    context: &mut ObservationContext<'_, R, S>,
+    now: f64,
+) -> Value
 where
     R: FnMut(&CommandSpec) -> CommandOutcome,
 {

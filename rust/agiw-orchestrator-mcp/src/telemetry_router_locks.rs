@@ -13,6 +13,16 @@ const ELOOP: i32 = 40;
 
 // telemetry.py: def _probe_lock(path: Path, *, bound_ino: int | None = None, links: int = 1) -> str
 pub fn probe_lock(path: &Path, uid: u32, bound_ino: Option<u64>, links: u64) -> &'static str {
+    probe_bound_lock(path, uid, bound_ino.map(u128::from), links)
+}
+
+// telemetry.py: def _probe_lock(path, *, bound_ino=None, links=1)
+pub(crate) fn probe_bound_lock(
+    path: &Path,
+    uid: u32,
+    bound_ino: Option<u128>,
+    links: u64,
+) -> &'static str {
     let file = match std::fs::File::options()
         .read(true)
         .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
@@ -36,7 +46,7 @@ pub fn probe_lock(path: &Path, uid: u32, bound_ino: Option<u64>, links: u64) -> 
         return "unsafe";
     }
     if let Some(bound_ino) = bound_ino {
-        if info.ino() != bound_ino {
+        if u128::from(info.ino()) != bound_ino {
             return "replaced";
         }
     }

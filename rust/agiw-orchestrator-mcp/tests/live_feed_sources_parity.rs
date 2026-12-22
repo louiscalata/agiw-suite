@@ -346,6 +346,19 @@ fn router_cache_tracks_changed_and_removed_records() {
         same(&readers.last_router_observation(), &expected);
     };
     observe();
+    let mut big = match json::loads(&fs::read_to_string(&active).unwrap(), json::LOADS) {
+        json::Parsed::Value(v) => v,
+        _ => unreachable!(),
+    };
+    big.set(
+        "runLock",
+        Value::object(vec![
+            ("dev", Value::integer(1)),
+            ("ino", Value::integer(1_i128 << 64)),
+        ]),
+    );
+    write(&active, &json::dumps(&big, json::DUMPS_COMPACT), 0o600);
+    observe();
     write(&active, "{", 0o600);
     observe();
     fs::remove_file(active).unwrap();
@@ -458,4 +471,77 @@ fn refresh_deadline_is_monotonic_and_overlays_only_reage() {
         let errors = [pair, mark].map(|e| Array(vec![s(e.code), s(e.message)]));
         same(&Array(errors.into()), &expected);
     }
+}
+
+#[test]
+// telemetry.py: def observe_router(now)
+fn production_router_paths() {
+    use agiw_orchestrator_mcp::agiw_monitor::live_services;
+    use agiw_orchestrator_mcp::server::{sample::Runtime, SampleContext};
+    use std::os::unix::ffi::OsStrExt;
+    let mut oracle = Oracle::new(FRAGMENT);
+    let home = oracle.home.clone();
+    write(
+        &roots(&home).router_script.with_file_name("router_fence.py"),
+        "",
+        0o600,
+    );
+    let mut comparisons = vec![];
+    for raw in [false, true] {
+        let path = if raw {
+            home.join(std::ffi::OsStr::from_bytes(b"bad-\xff"))
+        } else {
+            home.clone()
+        };
+        let mut services = live_services(&home, &path).unwrap();
+        Arc::get_mut(&mut services).unwrap().probes = |_| probes(NOW);
+        let mut runtime = services.runtime(SampleContext {
+            stop: Default::default(),
+            server: Default::default(),
+            auto: None,
+            publisher: None,
+        });
+        let expected = oracle.ask(&Value::object(vec![
+            ("now", Float(NOW)),
+            ("raw", Bool(raw)),
+            ("blocked", Bool(true)),
+        ]));
+        let result = runtime.sources().observe_router(&Float(NOW));
+        comparisons.push((result.ok(), Some(expected)));
+    }
+    for (actual, expected) in comparisons {
+        same(&actual.unwrap(), &expected.unwrap());
+    }
+}
+
+#[test]
+// activity.py: def collect_activity(now=None, *, current_evidence=None)
+fn activity_reads_before_cache_lookup() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    let home = oracle.home.clone();
+    let _lock = journal(&home);
+    let active = home.join(ACTIVE);
+    let mut clock = probes(NOW);
+    let calls = AtomicU64::new(0);
+    clock.wall = Box::new(move || {
+        if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+            NOW + 2.0
+        } else {
+            fs::remove_file(&active).unwrap();
+            NOW + 6.0
+        }
+    });
+    let mut readers = LiveFeedSources::with_probes(
+        roots(&home),
+        clock,
+        Box::new(|_, _| Err(ProbeError::new("pipeline"))),
+        Box::new(|_, _, _| Err(ProbeError::new("mode"))),
+    );
+    readers.observe_router(&Float(NOW)).unwrap();
+    let expected = oracle.ask(&Value::object(vec![
+        ("now", Float(NOW)),
+        ("delay", Bool(true)),
+        ("blocked", Bool(true)),
+    ]));
+    same(&readers.collect_activity(None).unwrap(), &expected);
 }

@@ -25,7 +25,27 @@ for line in sys.stdin:
     telemetry.time = activity.time = types.SimpleNamespace(
         time=lambda: case["wall"], monotonic=lambda: case["clock"], sleep=time.sleep
     )
-    if "refresh" in case:
+    case.setdefault("wall", now)
+    case.setdefault("clock", 0)
+    if "raw" in case:
+        from pathlib import Path
+        from unittest.mock import patch
+        path = Path.home() / "bad-\udcff" if case["raw"] else Path.home()
+        with (patch.object(telemetry, "_ACTIVE_PATH", path / ".local/state/codemode-router/active.json"),
+              patch.object(telemetry, "_ROUTER_SCRIPT", path / ".codex/skills/local-llm-orchestrator/scripts/pipeline_router.py")):
+            result = telemetry.observe_router(now)
+    elif "delay" in case:
+        case.update(wall=now,clock=0)
+        telemetry.observe_router(now)
+        case["wall"] += 2
+        read = activity._read_actives
+        def delayed():
+            records = read()
+            case["wall"] += 4
+            return records
+        activity._read_actives = delayed
+        result = activity.collect_activity()
+    elif "refresh" in case:
         result = telemetry._pair_snapshot(now, refresh=case["refresh"])
     elif "observe" in case:
         result = telemetry.observe_router(now)

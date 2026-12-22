@@ -1,0 +1,11 @@
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import telemetry as t
+for line in sys.stdin:
+    home, listing = json.loads(line)
+    with (patch.object(t, "_WINDOWS_WORKER_CMD", Path(home) / "bin/chami-dispatch"),
+          patch.object(t.os, "getuid", return_value=501),
+          patch.object(t, "_bounded_command", return_value=listing)):
+        print(json.dumps(t._windows_worker_stuck_readers()), flush=True)

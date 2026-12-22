@@ -190,8 +190,8 @@ fn live_ids(rows: &Value) -> Outcome<HashSet<String>> {
 }
 
 // telemetry.py: def _pipeline(now, router=None)
-pub fn pipeline<R>(
-    context: &mut ObservationContext<'_, R>,
+pub fn pipeline<R, S: AsRef<Path> + ?Sized>(
+    context: &mut ObservationContext<'_, R, S>,
     home: &Path,
     now: f64,
     router: Option<&Value>,
