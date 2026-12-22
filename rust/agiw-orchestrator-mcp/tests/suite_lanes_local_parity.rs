@@ -54,7 +54,7 @@ fn number_extremes() {
     ] {
         assert_eq!(
             Array(vec![
-                Array(vec![s("ok"), local::number(&value)]),
+                Array(vec![s("ok"), local::number(&value).unwrap()]),
                 Array(vec![]),
                 s(""),
                 s("")
@@ -65,25 +65,57 @@ fn number_extremes() {
 }
 
 #[test]
-#[should_panic(expected = "OVERFLOWERROR: int too large to convert to float")]
-// suite_lanes_local.py: def _number(value)
+// suite_lanes_local.py: def collect_local_lanes(now, config)
 fn overflowing_number() {
     let mut oracle = Oracle::new(SCRIPT);
     let huge = Value::Integer(format!("1{}", "0".repeat(400)));
+    let stats = Value::object(vec![("macpro", Value::object(vec![("requests", huge)]))]);
+    let expected = oracle.ask(&Array(vec![s("stats"), stats.clone()]));
+    let error = local::collect_local_lanes_with(
+        "now",
+        &Null,
+        Arc::new(move |url| {
+            if url.ends_with("/stats") {
+                Ok((stats.clone(), 200))
+            } else {
+                Ok((Null, 501))
+            }
+        }),
+    )
+    .unwrap_err();
     assert_eq!(
-        oracle.ask(&Array(vec![s("number"), huge.clone()])),
         Array(vec![
-            Array(vec![
-                s("OVERFLOWERROR"),
-                s("int too large to convert to float")
-            ]),
+            Array(vec![s(error.code), Value::string(error.message)]),
             Array(vec![]),
             s(""),
             s("")
-        ])
+        ]),
+        expected
     );
-    drop(oracle);
-    local::number(&huge);
+}
+
+#[test]
+// suite_lanes_local.py: def _llama(lane_id, base, now, model)
+fn slot_division() {
+    let mut oracle = Oracle::new(SCRIPT);
+    for seconds in [num(3), Float(3.)] {
+        let slots = Array(vec![Value::object(vec![
+            ("n_decoded", Value::integer(9007199254740993)),
+            ("t_token_generation", seconds),
+        ])]);
+        let expected = oracle.ask(&Array(vec![s("slots"), slots.clone()]));
+        let lane = local::llama("linux-5080", "fixture", "now", None, &move |url| {
+            if url.ends_with("/slots") {
+                Ok((slots.clone(), 200))
+            } else if url.ends_with("/metrics") {
+                Ok((Null, 501))
+            } else {
+                Ok((Value::object(vec![]), 200))
+            }
+        })
+        .unwrap();
+        assert_eq!(Array(vec![s("ok"), lane]), array(&expected)[0]);
+    }
 }
 
 #[test]
@@ -375,7 +407,7 @@ fn observations() {
         let Text(reason) = &text else { unreachable!() };
         let rows = Array(vec![
             local::clean_value(&text),
-            local::number(&number),
+            local::number(&number).unwrap(),
             local::lane("linux-5080", "now", "unknown", reason, None, None),
             local::llama("mbp-muse", "fixture", "now", Some("fallback"), &*fetch).unwrap(),
             local::ollama("fixture", "now", &*fetch).unwrap(),

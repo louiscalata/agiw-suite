@@ -860,7 +860,15 @@ fn worker_paths_and_ports() {
     )]);
     std::fs::write(&input, json::dumps(&contents, json::DUMPS_COMPACT)).unwrap();
     let root = repository_root();
-    let urls = json::loads_with_message(r#"["http://127.0.0.1:1\ud800","http://[::1]:99","http://localhost:99","http://x\udcff:99/"]"#).unwrap();
+    let mut urls = json::loads_with_message(r#"["http://127.0.0.1:1\ud800","http://[::1]:99","http://localhost:99","http://x\udcff:99/"]"#).unwrap();
+    if let Value::Array(cases) = &mut urls {
+        for zeros in [4299, 4300] {
+            cases.push(Value::string(format!(
+                "http://127.0.0.1:{}1",
+                "0".repeat(zeros)
+            )));
+        }
+    }
     let mut command = Command::new(oracle_batch::python());
     command
         .env_clear()

@@ -1,6 +1,6 @@
 use crate::inference_collect::{self as transport, ProbeError};
 use crate::json::{self, PyStr, Value};
-use crate::mem_guard_common::{number as numeric, py_str};
+use crate::mem_guard_common::py_str;
 use crate::python_str::{decimal_value, is_word, isspace, splitlines};
 use crate::{http_client, python_sum, url_split};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -266,23 +266,19 @@ pub fn clean_value(value: &Value) -> Value {
 }
 
 // suite_lanes_local.py: def _number(value)
-fn nonnegative(value: Option<&Value>) -> Option<f64> {
-    let value = value?;
-    if !matches!(value, Value::Integer(_) | Value::Float(_)) {
-        return None;
-    }
-    let n = crate::eci_fast_check::values::number(value)
-        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
-    (n.is_finite() && n >= 0.).then_some(n)
+fn nonnegative(value: Option<&Value>) -> Result<Option<f64>, ProbeError> {
+    crate::mem_guard_common::finite_number(value)
+        .map(|n| n.filter(|&n| n >= 0.))
+        .map_err(|_| refusal("OVERFLOWERROR", "int too large to convert to float"))
 }
 
 // suite_lanes_local.py: def _number(value)
-pub fn number(value: &Value) -> Value {
-    if nonnegative(Some(value)).is_some() {
+pub fn number(value: &Value) -> Result<Value, ProbeError> {
+    Ok(if nonnegative(Some(value))?.is_some() {
         value.clone()
     } else {
         Value::Null
-    }
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -556,7 +552,7 @@ pub fn lane(
 }
 
 // suite_lanes_local.py: def _llama(lane_id, base, now, model)
-fn metric(row: &Value, key: &str) -> Value {
+fn metric(row: &Value, key: &str) -> Result<Value, ProbeError> {
     number(row.get(key).unwrap_or(&Value::Null))
 }
 
@@ -622,18 +618,36 @@ fn slot_rate(slots: &Value) -> Result<Value, ProbeError> {
             }
         },
     };
-    let values: Vec<_> = rows
-        .iter()
-        .filter_map(|row| {
-            let direct = metric(row, "predicted_per_second");
-            if direct != Value::Null {
-                return Some(direct);
-            }
-            let (count, seconds) = nonnegative(row.get("n_decoded"))
-                .zip(nonnegative(row.get("t_token_generation")))?;
-            (seconds > 0.).then(|| Value::Float(count / seconds))
-        })
-        .collect();
+    let mut values = Vec::new();
+    for row in rows {
+        let direct = metric(row, "predicted_per_second")?;
+        if direct != Value::Null {
+            values.push(direct);
+            continue;
+        }
+        let count = row.get("n_decoded");
+        let seconds = row.get("t_token_generation");
+        let (Some(n), Some(t)) = (nonnegative(count)?, nonnegative(seconds)?) else {
+            continue;
+        };
+        if t > 0. {
+            let rate = match (count, seconds) {
+                (Some(Value::Integer(a)), Some(Value::Integer(b))) => {
+                    use crate::py_int::PyInt;
+                    PyInt::from_digits(false, a)
+                        .true_divide(&PyInt::from_digits(false, b))
+                        .ok_or_else(|| {
+                            refusal(
+                                "OVERFLOWERROR",
+                                "integer division result too large for a float",
+                            )
+                        })?
+                }
+                _ => n / t,
+            };
+            values.push(Value::Float(rate));
+        }
+    }
     if values.is_empty() {
         Ok(Value::Null)
     } else {
@@ -692,7 +706,7 @@ pub fn llama(
                 ),
                 Value::integer(rows.len() as i128),
             ),
-            (Value::Object(_), 200) => (metric(&slots, "busy"), metric(&slots, "total")),
+            (Value::Object(_), 200) => (metric(&slots, "busy")?, metric(&slots, "total")?),
             _ => (Value::Null, Value::Null),
         };
         let mut reason = "health ok".to_owned();
@@ -714,7 +728,7 @@ pub fn llama(
         if metrics.get("tok_s") == Some(&Value::Null) && metrics_code != 200 && status == 200 {
             metrics.set("tok_s", slot_rate(&slots)?);
         }
-        if numeric(metrics.get("tok_s")).is_some_and(|v| !v.is_finite()) {
+        if nonnegative(metrics.get("tok_s"))?.is_none() {
             metrics.set("tok_s", Value::Null);
         }
         let alias = props
@@ -791,15 +805,15 @@ pub fn ollama(base: impl Into<PyStr>, now: &str, fetch: &Fetch) -> Result<Value,
 }
 
 // suite_lanes_local.py: def mapped(backend)
-fn mapped(stats: &Value, backend: &str) -> Option<Value> {
-    let data @ Value::Object(_) = stats.get(backend)? else {
-        return None;
+fn mapped(stats: &Value, backend: &str) -> Result<Option<Value>, ProbeError> {
+    let Some(data @ Value::Object(_)) = stats.get(backend) else {
+        return Ok(None);
     };
     let mut metrics = empty_metrics();
-    metrics.set("tok_s", metric(data, "gen_tok_s"));
-    metrics.set("requests", metric(data, "requests"));
-    metrics.set("p95_latency_s", metric(data, "p95_latency_s"));
-    Some(metrics)
+    metrics.set("tok_s", metric(data, "gen_tok_s")?);
+    metrics.set("requests", metric(data, "requests")?);
+    metrics.set("p95_latency_s", metric(data, "p95_latency_s")?);
+    Ok(Some(metrics))
 }
 
 // suite_lanes_local.py: def collect_local_lanes(now, config)
@@ -861,8 +875,8 @@ pub fn collect_local_lanes_in(
     }
     let failed = router.is_err();
     let (stats, _) = router.unwrap_or((Value::Null, 0));
-    let mac = mapped(&stats, "macpro");
-    let win = mapped(&stats, "winpc");
+    let mac = mapped(&stats, "macpro")?;
+    let win = mapped(&stats, "winpc")?;
     let error = "router probe failed or timed out";
     let mac_lane = lane(
         "macpro-router",
@@ -901,7 +915,9 @@ pub fn collect_local_lanes_in(
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     lane(item.id, now, "unknown", FAILED, None, None)
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => panic!("local worker failed"),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(refusal("RUNTIMEERROR", "local worker failed"))
+                }
             },
         );
     }

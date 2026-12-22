@@ -1029,7 +1029,7 @@ Do not execute anything. Request:\n"
                             break;
                         }
                     };
-                    if entry.path().is_file() {
+                    if is_file(&entry.path()).map_err(|_| PoolRefused("INBOX_FULL"))? {
                         count += 1;
                     }
                 }

@@ -927,6 +927,25 @@ fn plan_child_environment_matches_python() {
 
 #[test]
 // agiw/orchestrator_mcp.py: def queue_task(self, arguments)
+fn queue_stat_error() {
+    let input = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"queue_task","arguments":{"title":"T","project":"none","brief":"b"}}}
+"#;
+    let [python, rust] = [python_server(), rust_server()].map(|server| {
+        let root = FixtureDir::new("agiw-inbox-");
+        let inbox = root.0.join("inbox");
+        std::fs::create_dir(&inbox).unwrap();
+        std::os::unix::fs::symlink("z".repeat(300), inbox.join("x")).unwrap();
+        (
+            run(server, &root.0, input),
+            std::fs::read_dir(inbox).unwrap().count(),
+        )
+    });
+    assert!(python.0[0].contains("INBOX_FULL"));
+    assert_eq!(rust, python);
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def queue_task(self, arguments)
 fn queue_task_brief_depth_matches_python() {
     python_version::require_python();
     for (depth, leaf) in [
