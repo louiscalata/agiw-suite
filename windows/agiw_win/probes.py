@@ -47,7 +47,6 @@ from .probes_common import _string as _string
 from .probes_common import http as http
 from .probes_common import http_get_json as http_get_json
 from .probes_common import public_id as public_id
-from .probes_common import python_info as python_info
 from .probes_common import read_json as read_json
 from .probes_common import run_quiet as run_quiet
 from .probes_common import short_host as short_host
@@ -73,7 +72,6 @@ from .probes_gpu import pair_component as pair_component
 from .probes_gpu import pair_public as pair_public
 from .probes_gpu import parse_nvidia_csv as parse_nvidia_csv
 from .probes_lanes import LANE_IDS as LANE_IDS
-from .probes_lanes import LANE_NO_EVIDENCE as LANE_NO_EVIDENCE
 from .probes_lanes import LANE_UP as LANE_UP
 from .probes_lanes import MAX_SLOTS as MAX_SLOTS
 from .probes_lanes import SLOTS_TIMEOUT as SLOTS_TIMEOUT
@@ -191,7 +189,6 @@ OwnerUnverified = OwnerUnverifiedError = _new_owner_unverified(__name__)
 
 FULLSCREEN_REASONS = FULLSCREEN_REASONS.copy()
 INVENTORY_IDS = INVENTORY_IDS.copy()
-LANE_NO_EVIDENCE = LANE_NO_EVIDENCE.copy()
 LANE_UP = LANE_UP.copy()
 MACHINE_LABELS = MACHINE_LABELS.copy()
 MACHINE_REASON_CODES = MACHINE_REASON_CODES.copy()

@@ -2017,8 +2017,16 @@ def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS
         selector.close()
         process.stdout.close()
         if process.poll() is None:
-            process.kill()
-            process.wait()
+            # Kill the session, not only the direct child, and do not wait forever.
+            # A process that survives SIGKILL must not hold the sampler.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            try:
+                process.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 def _pipeline_primary(

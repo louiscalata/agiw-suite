@@ -1,4 +1,4 @@
-"""PLAN A3: lanes fail closed, only lane-port owners are the "Local LLM server", and PAIR is never an AGIW lane."""
+"""Lanes fail closed, only lane-port owners are the "Local LLM server", and PAIR is never an AGIW lane."""
 
 import json
 import sys

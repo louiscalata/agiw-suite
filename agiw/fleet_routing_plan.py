@@ -5,7 +5,6 @@ from math import isfinite
 from typing import Optional
 
 POOL_MODELS = {"general": "gpt-6.2-sol", "hard": "gpt-6.2-astra"}
-ROUTER_TARGET = "nisi-0.3"
 WORKERS = {
     "m5-macbook-pro": ("llm", "opencode", "grok", "codex", "claude"),
     "dual-gpu-pc": ("llm", "grok", "codex", "claude"),

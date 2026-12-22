@@ -38,6 +38,35 @@ class LocalLaneTests(unittest.TestCase):
             thread.join()
             server.server_close()
 
+    def test_a_trickling_response_is_cut_off_at_the_timeout(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                try:
+                    for _ in range(40):
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                except OSError:
+                    pass
+
+            def log_message(self, *_args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            started = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                local._get(f"http://127.0.0.1:{server.server_port}/stats", timeout=0.3)
+            self.assertLess(time.monotonic() - started, 1.5)
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
     def test_port_1234_is_hard_blocked(self):
         with self.assertRaises(ValueError):
             local._get("http://127.0.0.1:1234/v1/models")

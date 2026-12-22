@@ -2,11 +2,17 @@
 
 import contextlib
 import copy
+import json
 import math
 from pathlib import Path
 from unittest import mock
 
 from test_support.exception_outcome import pinned_message
+
+
+def load_cases(group):
+    document = json.loads(Path(__file__).with_name("cases.json").read_text(encoding="utf-8"))
+    return [case for case in document["cases"] if case["group"] == group]
 
 
 def _decode(value):

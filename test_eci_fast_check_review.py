@@ -16,8 +16,8 @@ from test_eci_fast_check import FakeClock, datasets, observation, rehash, run
 from test_eci_fast_check_adapter import MODEL_ID, Stub, completion, props
 
 
-class ReviewFixTests(unittest.TestCase):
-    def test_01_error_stop_resumes_with_superseding_entries(self):
+class FastCheckRegressionTests(unittest.TestCase):
+    def test_error_stop_resumes_with_superseding_entries(self):
         data = datasets(8)
         with tempfile.TemporaryDirectory() as directory:
             checkpoint = Path(directory) / "checkpoint.jsonl"
@@ -36,7 +36,7 @@ class ReviewFixTests(unittest.TestCase):
                 self.assertEqual(new["supersedes_sha256"], old["entry_sha256"])
             run(data, answer=lambda row: self.fail("completed checkpoint must be reused"), checkpoint=checkpoint)
 
-    def test_01_resume_has_a_fresh_three_error_budget_and_cli_instructions(self):
+    def test_resume_has_a_fresh_three_error_budget_and_cli_instructions(self):
         with tempfile.TemporaryDirectory() as directory:
             checkpoint = Path(directory) / "checkpoint.jsonl"
             for _ in range(2):
@@ -65,7 +65,7 @@ class ReviewFixTests(unittest.TestCase):
             self.assertEqual(code, 3)
             self.assertIn("Repeat the same command to resume", output.getvalue())
 
-    def test_02_retries_counted_and_successful_attempt_timed(self):
+    def test_retries_counted_and_successful_attempt_timed(self):
         clock = FakeClock()
         client = a.OpenAIAdapter("http://127.0.0.1:1", MODEL_ID)
         calls = []
@@ -86,14 +86,14 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(bench["tokens_per_s"], 3.5)
         self.assertEqual(record["wall_time_s"], 12)
 
-    def test_02_failed_retries_are_visible(self):
+    def test_failed_retries_are_visible(self):
         client = a.OpenAIAdapter("http://127.0.0.1:1", MODEL_ID)
         with patch.object(client, "request", side_effect=TimeoutError()):
             record = run(datasets(1), answer=lambda row: client.answer(row, benchmark="arc", spec={}))
         self.assertEqual(record["benchmarks"][0]["observations"][0].get("attempts"), 2)
         self.assertEqual(record["benchmarks"][0].get("retried"), 1)
 
-    def test_03_machine_labels_exclude_hosts_and_addresses(self):
+    def test_machine_labels_exclude_hosts_and_addresses(self):
         # Never read or embed the real machine name in this regression.
         with patch.object(a.socket, "gethostname", return_value="Example-Orchid.example.invalid"):
             for value in (
@@ -111,7 +111,7 @@ class ReviewFixTests(unittest.TestCase):
                     self.assertIsNone(a.safe_text(value))
             self.assertEqual(a.safe_text("example-profile-a"), "example-profile-a")
 
-    def test_04_transport_failure_is_unknown_not_a_parser_rejection(self):
+    def test_transport_failure_is_unknown_not_a_parser_rejection(self):
         evidence = dict(
             planned=200,
             attempted=200,
@@ -129,7 +129,7 @@ class ReviewFixTests(unittest.TestCase):
         self.assertTrue(any("Errors exceed" in reason for reason in result["reasons"]))
         self.assertFalse(any("could not be parsed" in reason for reason in result["reasons"]))
 
-    def test_04_errors_are_missing_pairs_not_wrong_answers(self):
+    def test_errors_are_missing_pairs_not_wrong_answers(self):
         data = datasets(200)
         plan = f.make_plan(data)
         ids = set(plan["benchmarks"][0]["item_ids"][::4])
@@ -147,7 +147,7 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(verdict, "INCONCLUSIVE")
         self.assertEqual(f.screening_evidence(candidate)[0]["unparsed"], 0)
 
-    def test_06_server_size_is_separate_from_declared_file_size(self):
+    def test_server_size_is_separate_from_declared_file_size(self):
         fixtures = adapter_fixtures.AdapterTests()
         with (
             fixtures.tempdir() as directory,
@@ -162,7 +162,7 @@ class ReviewFixTests(unittest.TestCase):
             model, _ = a.OpenAIAdapter(stub.url, MODEL_ID).discover()
             self.assertIsNone(model["file_size_bytes"])
 
-    def test_07_gsm_percent_scores_number_and_keeps_unit(self):
+    def test_gsm_percent_scores_number_and_keeps_unit(self):
         for content, unit in [("#### 12%", "%"), ("Answer: 12 percent", "percent")]:
             with self.subTest(content=content), Stub(replies=[completion(content)]) as stub:
                 result = a.OpenAIAdapter(stub.url, MODEL_ID).answer(
@@ -172,7 +172,7 @@ class ReviewFixTests(unittest.TestCase):
                 self.assertEqual(result["answer_value"], "12")
                 self.assertEqual(result["parsed_unit"], unit)
 
-    def test_08_cli_floor_rejects_before_run(self):
+    def test_cli_floor_rejects_before_run(self):
         with patch.object(a, "run") as run_mock, contextlib.redirect_stderr(io.StringIO()):
             code = a.main(
                 [
@@ -191,7 +191,7 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(code, 2)
         run_mock.assert_not_called()
 
-    def test_08_context_cap_leaves_prompt_headroom(self):
+    def test_context_cap_leaves_prompt_headroom(self):
         properties = props()
         properties["default_generation_settings"]["n_ctx"] = 4096
         with Stub(properties=properties) as stub:
@@ -203,7 +203,7 @@ class ReviewFixTests(unittest.TestCase):
             self.assertLess(payload["max_tokens"], 4096 - content_bytes)
             self.assertGreater(payload["max_tokens"], 0)
 
-    def test_10_validator_rejects_continuation_after_three_errors(self):
+    def test_validator_rejects_continuation_after_three_errors(self):
         record = run(datasets(8))
         spec = record["plan"]["benchmarks"][0]
         rows = copy.deepcopy(record["benchmarks"][0]["observations"])

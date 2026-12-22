@@ -918,7 +918,7 @@ class _ShareReader:
             def run():
                 try:
                     box["value"] = from_share(now)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     box["error"] = exc
 
             self.thread = threading.Thread(target=run, name="agiw-share-feed", daemon=True)
@@ -951,7 +951,7 @@ def windows_feed(now: float) -> tuple[dict | None, dict]:
             }
     except LinkUnavailable as exc:  # fixed words: why the token or the listener could not be used as they are
         lan_note = str(exc)
-    except Exception as exc:  # noqa: BLE001 - the share fallback still runs
+    except Exception as exc:  # the share fallback still runs
         lan_note = type(exc).__name__
     outcome, feed, note = _share_reader.read(now)
     lan = f"LAN link not connected: {lan_note}" if lan_note else "LAN link not connected"
@@ -1081,7 +1081,7 @@ def app_version(here: Path | None = None) -> str | None:
         try:
             with open(path, "rb") as handle:
                 value = plistlib.loads(handle.read(MAX_FILE)).get("CFBundleShortVersionString")
-        except Exception:  # noqa: BLE001 - a missing or odd plist only leaves the version unknown
+        except Exception:  # a missing or odd plist only leaves the version unknown
             continue
         if isinstance(value, str) and re.fullmatch(r"[0-9A-Za-z.+-]{1,24}", value):
             return value
@@ -1550,7 +1550,7 @@ class PresencePublisher:
             self._next_due = now + self.interval
         try:
             snapshot = read_snapshot()
-        except Exception:  # noqa: BLE001
+        except Exception:
             snapshot = None
         with self._cond:
             if not snapshot:
@@ -1578,7 +1578,7 @@ class PresencePublisher:
             try:
                 doc = share_presence(snapshot, self.host, version=self.version, dashboard_port=self.dashboard_port)
                 write_presence(doc, self.share_root, require_mount=self.require_mount)
-            except Exception as exc:  # noqa: BLE001 - reported in sources; the sampler never sees it
+            except Exception as exc:  # reported in sources; the sampler never sees it
                 failure = _failure(exc)
             with self._cond:
                 self._busy_since = None

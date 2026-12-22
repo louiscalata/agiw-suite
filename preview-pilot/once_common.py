@@ -21,7 +21,7 @@ TINY_MARKER = "SmolLM2-135M"
 
 if str(ROOT) not in __import__("sys").path:
     __import__("sys").path.insert(0, str(ROOT))
-from agiw.fleet_local_pilot import clean_env, get  # noqa: E402
+from agiw.fleet_local_pilot import clean_env, execute, get  # noqa: E402, F401 - the tiny runners call c.execute
 
 
 class RefusedError(RuntimeError):

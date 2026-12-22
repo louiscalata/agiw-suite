@@ -1,4 +1,4 @@
-"""PLAN A3 with critic correction 3: a PAIR row from process and listener ownership, and the handsOff flag."""
+"""A PAIR row from process and listener ownership, and the handsOff flag (never a gaming flag)."""
 
 import json
 import sys

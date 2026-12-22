@@ -58,6 +58,18 @@ def nisi(pending=False):
     )
 
 
+def idle_route_script():
+    return [
+        (repair.ROUTE_STATUS, idle()),
+        (repair.WINDOWS_STATUS, windows()),
+        (repair.NISI_STATUS, nisi()),
+        (repair.READINESS, reply(None)),
+        (repair.NISI_STATUS, nisi()),
+        (repair.WINDOWS_STATUS, windows()),
+        (repair.ROUTE_STATUS, idle()),
+    ]
+
+
 def bridge(*, inventory="LISTED", recovery=False, binding="VERIFIED", drifted=None):
     return {
         "schemaVersion": 1,
@@ -176,6 +188,16 @@ class ScriptedRunner:
         return result
 
 
+def wait_for_repair(controller, action, *, timeout=2, interval=0.005):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = controller.read()
+        if state["status"] != "running":
+            return state
+        time.sleep(interval)
+    raise AssertionError(f"{action} did not finish")
+
+
 class OnlineCodeRepairTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -284,28 +306,31 @@ class OnlineCodeRepairTests(unittest.TestCase):
         self.assertTrue(repair._WINDOWS_WORKER_IO_LOCK.acquire(blocking=False))
         repair._WINDOWS_WORKER_IO_LOCK.release()
 
-    def test_preheld_worker_lock_pauses_windows_status_without_a_probe(self):
+    def assert_windows_status_paused(self):
         controller = repair.OnlineCodeRepair(l2_open=True)
+        with (
+            mock.patch.object(
+                repair,
+                "_windows_worker_reader_blocked",
+                side_effect=AssertionError("must not proceed to process probe"),
+            ),
+            mock.patch.object(
+                repair, "launcher_runner", side_effect=AssertionError("must not start another owner read")
+            ) as owner,
+        ):
+            with self.assertRaises(repair._Stop) as stopped:
+                controller._call(repair.WINDOWS_STATUS)
+            self.assertEqual(stopped.exception.status, "needs-action")
+            self.assertIn("already being read", stopped.exception.message)
+            owner.assert_not_called()
+        self.assertEqual(controller.read()["steps"], [{"name": "windows-preflight", "result": "paused"}])
+
+    def test_preheld_worker_lock_pauses_windows_status_without_a_probe(self):
         self.assertTrue(repair._WINDOWS_WORKER_IO_LOCK.acquire(blocking=False))
         try:
-            with (
-                mock.patch.object(
-                    repair,
-                    "_windows_worker_reader_blocked",
-                    side_effect=AssertionError("must not proceed to process probe"),
-                ),
-                mock.patch.object(
-                    repair, "launcher_runner", side_effect=AssertionError("must not start another owner read")
-                ) as owner,
-            ):
-                with self.assertRaises(repair._Stop) as stopped:
-                    controller._call(repair.WINDOWS_STATUS)
-                self.assertEqual(stopped.exception.status, "needs-action")
-                self.assertIn("already being read", stopped.exception.message)
-                owner.assert_not_called()
+            self.assert_windows_status_paused()
         finally:
             repair._WINDOWS_WORKER_IO_LOCK.release()
-        self.assertEqual(controller.read()["steps"], [{"name": "windows-preflight", "result": "paused"}])
 
     def test_button_and_passive_sampler_contend_without_overlapping_owner_reads(self):
         entered, release = threading.Event(), threading.Event()
@@ -354,27 +379,13 @@ class OnlineCodeRepairTests(unittest.TestCase):
             worker.join(timeout=2.0)
 
     def test_default_owner_does_not_overlap_passive_sharedchami_probe(self):
-        controller = repair.OnlineCodeRepair(l2_open=True)
-        self.assertTrue(repair._WINDOWS_WORKER_IO_LOCK.acquire(blocking=False))
-        try:
-            with (
-                mock.patch.object(
-                    repair,
-                    "_windows_worker_reader_blocked",
-                    side_effect=AssertionError("must not proceed to process probe"),
-                ),
-                mock.patch.object(
-                    repair, "launcher_runner", side_effect=AssertionError("must not start another owner read")
-                ) as owner,
-            ):
-                with self.assertRaises(repair._Stop) as stopped:
-                    controller._call(repair.WINDOWS_STATUS)
-                self.assertEqual(stopped.exception.status, "needs-action")
-                self.assertIn("already being read", stopped.exception.message)
-                owner.assert_not_called()
-        finally:
-            repair._WINDOWS_WORKER_IO_LOCK.release()
-        self.assertEqual(controller.read()["steps"], [{"name": "windows-preflight", "result": "paused"}])
+        # Attempt the owner read while the passive sampler holds its own I/O gate.
+        with mock.patch.object(
+            telemetry, "_windows_worker_probe_locked", side_effect=self.assert_windows_status_paused
+        ) as probe:
+            telemetry._windows_worker_probe()
+        probe.assert_called_once_with()
+        self.assertFalse(telemetry._WINDOWS_WORKER_IO_LOCK.locked())
 
     def test_default_owner_runs_verified_windows_status_when_local_reader_clear(self):
         with (
@@ -408,27 +419,10 @@ class OnlineCodeRepairTests(unittest.TestCase):
             else controller.request()
         )
         self.assertEqual(started["status"], "running")
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
-            state = controller.read()
-            if state["status"] != "running":
-                return state
-            time.sleep(0.005)
-        self.fail("background check did not finish")
-        return None
+        return wait_for_repair(controller, "background check")
 
     def test_idle_runs_one_capability_inventory_then_rechecks_all_owners(self):
-        controller, runner = self.controller(
-            [
-                (repair.ROUTE_STATUS, idle()),
-                (repair.WINDOWS_STATUS, windows()),
-                (repair.NISI_STATUS, nisi()),
-                (repair.READINESS, reply(None)),
-                (repair.NISI_STATUS, nisi()),
-                (repair.WINDOWS_STATUS, windows()),
-                (repair.ROUTE_STATUS, idle()),
-            ]
-        )
+        controller, runner = self.controller(idle_route_script())
         state = self.finish(controller)
         self.assertEqual(state["status"], "ready")
         self.assertIn("No model inference was run", state["message"])
@@ -439,15 +433,7 @@ class OnlineCodeRepairTests(unittest.TestCase):
         self.assertEqual(state["steps"][-1]["result"], "inventory-verified")
 
     def test_private_v02_partial_inventory_or_recovery_prevents_ready(self):
-        script = [
-            (repair.ROUTE_STATUS, idle()),
-            (repair.WINDOWS_STATUS, windows()),
-            (repair.NISI_STATUS, nisi()),
-            (repair.READINESS, reply(None)),
-            (repair.NISI_STATUS, nisi()),
-            (repair.WINDOWS_STATUS, windows()),
-            (repair.ROUTE_STATUS, idle()),
-        ]
+        script = idle_route_script()
         for result in (bridge(inventory="PARTIAL"), bridge(recovery=True)):
             with self.subTest(result=result):
                 controller, runner = self.controller(script, bridge_probe=lambda _, result=result: result)
@@ -458,15 +444,7 @@ class OnlineCodeRepairTests(unittest.TestCase):
                 self.assertEqual(runner.script, [])
 
     def test_private_v02_listed_inventory_cannot_hide_activation_binding_drift(self):
-        script = [
-            (repair.ROUTE_STATUS, idle()),
-            (repair.WINDOWS_STATUS, windows()),
-            (repair.NISI_STATUS, nisi()),
-            (repair.READINESS, reply(None)),
-            (repair.NISI_STATUS, nisi()),
-            (repair.WINDOWS_STATUS, windows()),
-            (repair.ROUTE_STATUS, idle()),
-        ]
+        script = idle_route_script()
         for binding, phrase in (("DRIFT", "pipeline_integrations.py"), ("UNKNOWN", "activation receipt")):
             with self.subTest(binding=binding):
                 controller, runner = self.controller(
@@ -484,15 +462,7 @@ class OnlineCodeRepairTests(unittest.TestCase):
                 self.assertEqual(runner.script, [])
 
     def test_private_v02_bridge_rejects_untrusted_drift_file_names(self):
-        script = [
-            (repair.ROUTE_STATUS, idle()),
-            (repair.WINDOWS_STATUS, windows()),
-            (repair.NISI_STATUS, nisi()),
-            (repair.READINESS, reply(None)),
-            (repair.NISI_STATUS, nisi()),
-            (repair.WINDOWS_STATUS, windows()),
-            (repair.ROUTE_STATUS, idle()),
-        ]
+        script = idle_route_script()
         for names in (
             ["../private"],
             ["pipeline_integrations.py", "pipeline_integrations.py"],
@@ -783,15 +753,7 @@ class OnlineCodeRepairTests(unittest.TestCase):
 
     def test_exit_zero_without_new_receipt_cannot_claim_ready(self):
         controller, runner = self.controller(
-            [
-                (repair.ROUTE_STATUS, idle()),
-                (repair.WINDOWS_STATUS, windows()),
-                (repair.NISI_STATUS, nisi()),
-                (repair.READINESS, reply(None)),
-                (repair.NISI_STATUS, nisi()),
-                (repair.WINDOWS_STATUS, windows()),
-                (repair.ROUTE_STATUS, idle()),
-            ],
+            idle_route_script(),
             write_readiness=False,
         )
         state = self.finish(controller)
@@ -814,15 +776,7 @@ class OnlineCodeRepairTests(unittest.TestCase):
         )
         self.receipt.chmod(0o600)
         controller, _ = self.controller(
-            [
-                (repair.ROUTE_STATUS, idle()),
-                (repair.WINDOWS_STATUS, windows()),
-                (repair.NISI_STATUS, nisi()),
-                (repair.READINESS, reply(None)),
-                (repair.NISI_STATUS, nisi()),
-                (repair.WINDOWS_STATUS, windows()),
-                (repair.ROUTE_STATUS, idle()),
-            ],
+            idle_route_script(),
             write_readiness=False,
         )
         self.assertEqual(self.finish(controller)["status"], "needs-action")
@@ -964,13 +918,7 @@ class OnlineCodeRepairTests(unittest.TestCase):
                 (repair.NISI_STATUS, nisi()),
                 (repair.WINDOWS_STATUS, windows()),
                 (repair.ROUTE_PREFLIGHT, preflight_settled()),
-                (repair.ROUTE_STATUS, idle()),
-                (repair.WINDOWS_STATUS, windows()),
-                (repair.NISI_STATUS, nisi()),
-                (repair.READINESS, reply(None)),
-                (repair.NISI_STATUS, nisi()),
-                (repair.WINDOWS_STATUS, windows()),
-                (repair.ROUTE_STATUS, idle()),
+                *idle_route_script(),
             ]
         )
         state = self.finish(controller)
@@ -1438,17 +1386,7 @@ class OnlineCodeRepairTests(unittest.TestCase):
         self.assertEqual(runner.calls, [])
 
     def test_fix_both_runs_independent_route_check_when_local_needs_action(self):
-        controller, runner = self.controller(
-            [
-                (repair.ROUTE_STATUS, idle()),
-                (repair.WINDOWS_STATUS, windows()),
-                (repair.NISI_STATUS, nisi()),
-                (repair.READINESS, reply(None)),
-                (repair.NISI_STATUS, nisi()),
-                (repair.WINDOWS_STATUS, windows()),
-                (repair.ROUTE_STATUS, idle()),
-            ]
-        )
+        controller, runner = self.controller(idle_route_script())
         with (
             mock.patch.object(repair, "_runtime_sources", return_value=(False, False)),
             mock.patch.object(repair, "_local_server_stopped", return_value=True),
@@ -1527,17 +1465,7 @@ class OnlineCodeRepairTests(unittest.TestCase):
         self.assertNotIn("private", state["message"])
 
     def test_fix_route_reuses_exact_existing_owner_check(self):
-        controller, runner = self.controller(
-            [
-                (repair.ROUTE_STATUS, idle()),
-                (repair.WINDOWS_STATUS, windows()),
-                (repair.NISI_STATUS, nisi()),
-                (repair.READINESS, reply(None)),
-                (repair.NISI_STATUS, nisi()),
-                (repair.WINDOWS_STATUS, windows()),
-                (repair.ROUTE_STATUS, idle()),
-            ]
-        )
+        controller, runner = self.controller(idle_route_script())
         with mock.patch.object(repair, "_runtime_sources", side_effect=AssertionError("local not selected")):
             state = self.finish(controller, "fix-route")
         self.assertEqual(state["status"], "ready")
@@ -1712,14 +1640,7 @@ class HeadlessSwitchTests(unittest.TestCase):
         self.addCleanup(controller.cancel)
         started = controller.request_headless(action)
         self.assertEqual((started["status"], started["action"]), ("running", f"headless-{action}"))
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            state = controller.read()
-            if state["status"] != "running":
-                return state
-            time.sleep(0.01)
-        self.fail("headless switch did not finish")
-        return None
+        return wait_for_repair(controller, "headless switch", timeout=5, interval=0.01)
 
     def test_on_runs_exact_bounded_command_and_reports_expiry_and_probe_time(self):
         expires = time.time() + 4 * 3600
@@ -2112,14 +2033,7 @@ class FixNisiTests(unittest.TestCase):
     def run_fix(self, controller):
         started = controller.request_fix("nisi")
         self.assertEqual((started["status"], started["action"]), ("running", "fix-nisi"))
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            state = controller.read()
-            if state["status"] != "running":
-                return state
-            time.sleep(0.005)
-        self.fail("Fix Nisi Inference did not finish")
-        return None
+        return wait_for_repair(controller, "Fix Nisi Inference", timeout=5)
 
     @staticmethod
     def steps(state):

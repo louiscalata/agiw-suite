@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 import telemetry
+from test_support.legacy_route import legacy_route_record
 
 # Snapshot fixtures never read the installed peer link or a mounted share.
 _NO_WINDOWS_WORKER = (
@@ -52,6 +53,16 @@ _NO_PAIR = {
     "pairSays": {"note": "", "engines": []},
 }
 _MODULE_PATCHES = []
+
+
+def empty_worker_cache():
+    return {
+        "checkedMonotonic": float("-inf"),
+        "heartbeatUnix": None,
+        "modelsAdvertised": [],
+        "modelCount": 0,
+        "probeRunning": False,
+    }
 
 
 def setUpModule():
@@ -352,23 +363,13 @@ class TelemetryParsingTests(unittest.TestCase):
 
     @staticmethod
     def _active_route(now):
-        return {
-            "schemaVersion": 1,
-            "runId": "bound-route",
-            "inputSha256": "a" * 64,
-            "stage": "backend_draft",
-            "sequence": 1,
-            "startedUnix": now - 15,
-            "checkpoint": {
-                "schemaVersion": 1,
-                "runId": "bound-route",
-                "inputSha256": "a" * 64,
-                "sequence": 1,
-                "stage": "backend_draft",
-                "recordedUnix": now - 5,
-                "evidence": {"prompt": "PRIVATE_ROUTER_TASK"},
-            },
-        }
+        return legacy_route_record(
+            "bound-route",
+            "backend_draft",
+            now - 15,
+            now - 5,
+            {"prompt": "PRIVATE_ROUTER_TASK"},
+        )
 
     def test_online_mode_inactive_requires_initialized_empty_journal(self):
         now = 2_000_000_000.0
@@ -1100,13 +1101,7 @@ class TelemetryParsingTests(unittest.TestCase):
             self.assertEqual(observed[1:4], (["Qwen3.8-27B Q4_K_M", "gpt-oss-20b"], 2, None))
             # A pre-1.2 worker sends neither a version nor GPUs.
             self.assertEqual(observed[4], {"workerVersion": None, "gpus": None})
-            cache = {
-                "checkedMonotonic": float("-inf"),
-                "heartbeatUnix": None,
-                "modelsAdvertised": [],
-                "modelCount": 0,
-                "probeRunning": False,
-            }
+            cache = empty_worker_cache()
             with (
                 mock.patch.object(telemetry, "_WINDOWS_WORKER_CACHE", cache),
                 mock.patch.object(telemetry, "_windows_worker_probe", return_value=observed),
@@ -1133,13 +1128,7 @@ class TelemetryParsingTests(unittest.TestCase):
 
     def test_windows_worker_slow_success_does_not_block_sampling_or_duplicate_probe(self):
         now = time.time()
-        cache = {
-            "checkedMonotonic": float("-inf"),
-            "heartbeatUnix": None,
-            "modelsAdvertised": [],
-            "modelCount": 0,
-            "probeRunning": False,
-        }
+        cache = empty_worker_cache()
         entered = threading.Event()
         release = threading.Event()
         calls = []
@@ -1312,13 +1301,7 @@ class TelemetryParsingTests(unittest.TestCase):
 
     def test_windows_worker_pauses_before_dispatch_when_smb_reader_is_uninterruptible(self):
         now = time.time()
-        cache = {
-            "checkedMonotonic": float("-inf"),
-            "heartbeatUnix": None,
-            "modelsAdvertised": [],
-            "modelCount": 0,
-            "probeRunning": False,
-        }
+        cache = empty_worker_cache()
         reader = f"{telemetry._WINDOWS_WORKER_CMD} _io-child"
         listing = f"{os.getuid()} U /usr/bin/python3 -I -S {reader}\n"
         with (
@@ -1373,13 +1356,7 @@ class TelemetryParsingTests(unittest.TestCase):
 
     def test_windows_worker_failed_probe_backs_off_without_repeating_queue_read(self):
         now = time.time()
-        cache = {
-            "checkedMonotonic": float("-inf"),
-            "heartbeatUnix": None,
-            "modelsAdvertised": [],
-            "modelCount": 0,
-            "probeRunning": False,
-        }
+        cache = empty_worker_cache()
         with (
             mock.patch.object(telemetry, "_WINDOWS_WORKER_CACHE", cache),
             mock.patch.object(telemetry, "_windows_worker_probe", return_value=None) as probe,
@@ -1416,13 +1393,7 @@ class TelemetryParsingTests(unittest.TestCase):
                 "time.sleep(600)\n"
             )
             command.chmod(0o700)
-            cache = {
-                "checkedMonotonic": float("-inf"),
-                "heartbeatUnix": None,
-                "modelsAdvertised": [],
-                "modelCount": 0,
-                "probeRunning": False,
-            }
+            cache = empty_worker_cache()
             reader = None
             try:
                 telemetry._WINDOWS_WORKER_CANCEL.clear()
@@ -1503,13 +1474,7 @@ class TelemetryParsingTests(unittest.TestCase):
 
     def test_unexpected_windows_probe_error_is_generic_and_observable(self):
         now = time.time()
-        cache = {
-            "checkedMonotonic": float("-inf"),
-            "heartbeatUnix": None,
-            "modelsAdvertised": [],
-            "modelCount": 0,
-            "probeRunning": False,
-        }
+        cache = empty_worker_cache()
         with (
             mock.patch.object(telemetry, "_WINDOWS_WORKER_CACHE", cache),
             mock.patch.object(telemetry, "_windows_worker_probe", side_effect=RuntimeError("PRIVATE WINDOWS PATH")),
@@ -1524,13 +1489,7 @@ class TelemetryParsingTests(unittest.TestCase):
 
     def test_windows_probe_thread_start_failure_is_inconclusive(self):
         now = time.time()
-        cache = {
-            "checkedMonotonic": float("-inf"),
-            "heartbeatUnix": None,
-            "modelsAdvertised": [],
-            "modelCount": 0,
-            "probeRunning": False,
-        }
+        cache = empty_worker_cache()
         with (
             mock.patch.object(telemetry, "_WINDOWS_WORKER_CACHE", cache),
             mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("private")),
@@ -1561,33 +1520,12 @@ class TelemetryParsingTests(unittest.TestCase):
             self.assertIsNotNone(result)
             self.assertEqual(result[1:4], (["gpt-oss-20b"], 1, None))
 
-    @staticmethod
-    def _route_record(run_id, stage, started, recorded, evidence):
-        """A whole legacy router record (the closed envelope the router writes)."""
-        return {
-            "schemaVersion": 1,
-            "runId": run_id,
-            "inputSha256": "a" * 64,
-            "stage": stage,
-            "sequence": 1,
-            "startedUnix": started,
-            "checkpoint": {
-                "schemaVersion": 1,
-                "runId": run_id,
-                "inputSha256": "a" * 64,
-                "sequence": 1,
-                "stage": stage,
-                "recordedUnix": recorded,
-                "evidence": evidence,
-            },
-        }
-
     def test_pipeline_stale_record_is_not_active_and_text_is_projected_away(self):
         with tempfile.TemporaryDirectory() as temp:
             active = Path(temp) / "active.json"
             active.write_text(
                 json.dumps(
-                    self._route_record(
+                    legacy_route_record(
                         "safe-run-1",
                         "backend_draft",
                         time.time() - 3600,
@@ -1683,7 +1621,7 @@ class TelemetryParsingTests(unittest.TestCase):
             active = Path(temp) / "active.json"
             active.write_text(
                 json.dumps(
-                    self._route_record(
+                    legacy_route_record(
                         "safe-run-2", "backend_review", time.time() - 7200, time.time() - 10, {"recoveryRequired": True}
                     )
                 )
@@ -3234,6 +3172,56 @@ class LiveRouteTests(unittest.TestCase):
                 "steps": [{"id": "backend_review", "state": "blocked"}],
             },
             {"id": "pipeline-router", "state": "live", "detail": "x"},
+        )
+
+    def test_only_an_exact_anonymous_marker_is_the_legacy_routes_call(self):
+        now = time.time()
+        base = {
+            "kind": "codemode.nisi.pending.v1",
+            "started_unix": now - 5,
+            "input_sha256": "f" * 64,
+        }
+        legacy = {"layout": "legacy", "runId": "legacy-live"}
+        per_run = {"layout": "per-run", "runId": "run-x"}
+
+        def project(marker, primary):
+            pipeline, source = telemetry._pipeline_initial()
+            pipeline.update(runId=primary["runId"], status="unresolved")
+            telemetry._pipeline_marker(pipeline, source, primary, marker, {primary["runId"]}, now)
+            telemetry._mark_live_route(pipeline, source, {"state": "processing", "routeId": primary["runId"]})
+            return pipeline
+
+        own = project(dict(base), legacy)
+        self.assertEqual(
+            (own["status"], own["recoveryRequired"], own["pendingMarkerForeign"], own["pendingMarkerOwner"]),
+            ("running", False, False, "anonymous (legacy)"),
+        )
+        foreign_markers = (
+            dict(base, note="kept"),
+            dict(base, runId="legacy-live.draft", operation="draft", note="kept"),
+            {},
+            dict(base, kind="other"),
+            dict(base, started_unix=now + 3600),
+            dict(base, input_sha256=None),
+            dict(base, input_sha256="F" * 64),
+        )
+        for marker in foreign_markers:
+            with self.subTest(keys=sorted(marker)):
+                pipeline = project(marker, legacy)
+                self.assertEqual(
+                    (pipeline["status"], pipeline["recoveryRequired"], pipeline["pendingMarkerForeign"]),
+                    ("running", True, True),
+                )
+        beside = project(dict(base), per_run)
+        self.assertEqual((beside["recoveryRequired"], beside["pendingMarkerForeign"]), (True, True))
+        unattributed = project(dict(base, runId="other.draft", operation="draft"), legacy)
+        self.assertEqual(
+            (
+                unattributed["recoveryRequired"],
+                unattributed["pendingMarkerForeign"],
+                unattributed["pendingMarkerAttributedTo"],
+            ),
+            (True, True, None),
         )
 
     def test_verified_live_owner_turns_the_record_into_a_running_route(self):
@@ -5149,6 +5137,7 @@ class LmStudioPortAndPairAttributionTests(unittest.TestCase):
         calls = []
 
         class Lingering:
+            pid = 424242
             stdout = os.fdopen(read_end, "rb")
             returncode = None
 
@@ -5168,12 +5157,48 @@ class LmStudioPortAndPairAttributionTests(unittest.TestCase):
         with (
             mock.patch.object(telemetry, "_find_lms", return_value="/nonexistent/lms"),
             mock.patch.object(telemetry.subprocess, "Popen", return_value=Lingering()),
+            mock.patch.object(telemetry.os, "killpg") as killpg,
             self.assertRaises(TimeoutError) as raised,
         ):
             telemetry._bounded_lms_json(["server", "status", "--json"], 4096, timeout=60.0)
         self.assertEqual(str(raised.exception), "lms status timed out")
-        self.assertEqual(calls, [("wait", True), ("kill",), ("wait", False)])
+        self.assertEqual(calls, [("wait", True), ("wait", True)])
+        killpg.assert_called_once_with(Lingering.pid, signal.SIGKILL)
         self.assertTrue(Lingering.stdout.closed)
+
+    def test_bounded_lms_json_returns_when_sigkill_does_not_reap(self):
+        # Uninterruptible sleep ignores SIGKILL, so an unbounded wait never returns.
+        read_end, write_end = os.pipe()
+        os.close(write_end)
+        killed = []
+
+        class Stuck:
+            pid = 424242
+            stdout = os.fdopen(read_end, "rb")
+            returncode = None
+
+            def poll(self):
+                return None
+
+            def wait(self, timeout=None):
+                if timeout is None:
+                    time.sleep(3)
+                    return None
+                raise subprocess.TimeoutExpired("lms", timeout)
+
+            def kill(self):
+                killed.append("kill")
+
+        started = time.monotonic()
+        with (
+            mock.patch.object(telemetry, "_find_lms", return_value="/nonexistent/lms"),
+            mock.patch.object(telemetry.subprocess, "Popen", return_value=Stuck()),
+            mock.patch.object(telemetry.os, "killpg", side_effect=lambda pid, sig: killed.append(("killpg", pid, sig))),
+            self.assertRaisesRegex(TimeoutError, "lms status timed out"),
+        ):
+            telemetry._bounded_lms_json(["server", "status", "--json"], 4096, timeout=0.05)
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertIn(("killpg", Stuck.pid, signal.SIGKILL), killed)
 
     def test_bounded_lms_json_does_not_wait_for_a_descendant_that_keeps_the_pipe_open(self):
         # `lms` can wake a service that inherits its output.  The answer is complete once the

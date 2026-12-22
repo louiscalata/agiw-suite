@@ -1,5 +1,6 @@
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -129,7 +130,15 @@ class SuiteMonitorTests(unittest.TestCase):
         class Request:
             path = "/api/suite"
             headers = {"Host": "127.0.0.1:8765"}
-            server = type("Server", (), {"server_address": ("127.0.0.1", 8765)})()
+            request = None
+            server = type(
+                "Server",
+                (),
+                {
+                    "server_address": ("127.0.0.1", 8765),
+                    "extend_deadline": lambda self, request, seconds: None,
+                },
+            )()
 
             def same_origin(self):
                 return True
@@ -148,7 +157,15 @@ class SuiteMonitorTests(unittest.TestCase):
         class Request:
             path = "/api/suite"
             headers = {"Host": "127.0.0.1:8765"}
-            server = type("Server", (), {"server_address": ("127.0.0.1", 8765)})()
+            request = None
+            server = type(
+                "Server",
+                (),
+                {
+                    "server_address": ("127.0.0.1", 8765),
+                    "extend_deadline": lambda self, request, seconds: None,
+                },
+            )()
 
             def same_origin(self):
                 return True
@@ -311,6 +328,50 @@ class SuiteMonitorTests(unittest.TestCase):
                 result = suite_monitor.collect_suite("2026-11-30T20:00:00Z", {"routes_ledger": str(path)})
         self.assertEqual(result["pipeline"]["routes"], [])
         self.assertEqual(len(result["errors"]), 3)
+
+    def test_cache_is_stamped_when_collection_finishes(self):
+        clock = {"now": 100.0}
+        calls = []
+
+        def collect():
+            calls.append(clock["now"])
+            clock["now"] += 2.5
+            return {"lanes": []}
+
+        with (
+            mock.patch.object(suite_monitor.time, "monotonic", lambda: clock["now"]),
+            mock.patch.object(suite_monitor, "collect_suite", side_effect=collect),
+            mock.patch.dict(suite_monitor._CACHE, {"at": 0.0, "value": None}),
+        ):
+            suite_monitor.cached_suite()
+            suite_monitor.cached_suite()
+        self.assertEqual(calls, [100.0])
+
+    def test_timed_out_group_keeps_a_placeholder_for_each_lane(self):
+        gate = threading.Event()
+
+        def hang(*_args, **_kwargs):
+            gate.wait(5)
+
+        try:
+            with (
+                mock.patch.object(suite_monitor.suite_lanes_local, "collect_local_lanes", return_value=[]),
+                mock.patch.object(suite_monitor, "collect_tool_lanes", side_effect=hang),
+                mock.patch.object(suite_monitor, "collect_frontier_lanes", side_effect=hang),
+                mock.patch.object(suite_monitor, "_COLLECT_TIMEOUT_SECONDS", 0.05),
+            ):
+                result = suite_monitor.collect_suite("2026-11-30T20:00:00Z", {"routes_ledger": "/nonexistent"})
+        finally:
+            gate.set()
+        expected = [item for group in suite_monitor.DEFAULT_ORDER for item in group]
+        expected.insert(expected.index("mythos"), "claude-code")
+        local = {"linux-5080", "mini-ollama", "mbp-muse", "winpc-gptoss", "macpro-router"}
+        expected = [lane for lane in expected if lane not in local]
+        self.assertEqual([lane["id"] for lane in result["lanes"]], expected)
+        self.assertTrue(
+            all(lane["state"] == "unknown" and lane["reason"] == "collector timed out" for lane in result["lanes"])
+        )
+        self.assertEqual({item["lane"] for item in result["errors"]}, {"claude-code", "frontier"})
 
     def test_route_write_oserror_returns_one_and_mentions_exception_class(self):
         with tempfile.TemporaryDirectory() as tmp:

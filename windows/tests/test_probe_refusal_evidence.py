@@ -98,7 +98,8 @@ class Evidence(unittest.TestCase):
             self.assertEqual(probes.nisi_component(lanes, root)["state"], "ready")
 
     def test_unknown_lane_keeps_aggregate_health_unknown(self):
-        for status in probes.LANE_NO_EVIDENCE | {"other"}:
+        # No current evidence about the lane at all: never reported as down.
+        for status in ("unknown", "stale", "undeclared", "unreachable", "no_identity", "health_unknown", "other"):
             self.assertEqual(probes.lanes_health([{"status": "idle"}, {"status": status}]), "unknown")
         self.assertEqual(probes.lanes_health([{"status": "idle"}, {"status": "loading"}]), "degraded")
 

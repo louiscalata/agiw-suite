@@ -29,7 +29,7 @@ export function formatRetry(rateLimit, now, observedAt) {
   }
   return rateLimit.limited ? '429' : UNKNOWN;
 }
-export function renderModel(json, now = Date.now(), staleAfter = 15, feedStale = false) {
+export function renderModel(json, now = Date.now(), feedStale = false) {
   const lanes = Array.isArray(json?.lanes) ? json.lanes : [];
   const rawOrder = Array.isArray(json?.pipeline?.order) ? json.pipeline.order : [];
   const labels = Array.isArray(json?.pipeline?.tier_labels) ? json.pipeline.tier_labels : [];
@@ -73,7 +73,7 @@ export function mountSuite({document: doc = document, window: win = window, fetc
     const stale = failed || (lastSuccess != null && currentTime - lastSuccess > 15_000);
     nodes.freshness.textContent = `${stale ? 'Stale · ' : ''}Last update ${age == null ? UNKNOWN : `${age}s ago`}`;
     if (!data) return;
-    const view = renderModel(data, currentTime, 15, stale); nodes.pipeline.replaceChildren();
+    const view = renderModel(data, currentTime, stale); nodes.pipeline.replaceChildren();
     view.tiers.forEach((tier, i) => {
       const col = el(doc, 'div', '', 'pipeline-tier'); col.append(el(doc, 'h3', tier.label));
       for (const lane of tier.lanes) { const chip = el(doc, 'span', `${lane.label} — ${lane.state}`, `lane-chip state-${lane.state}`); chip.setAttribute('aria-label', `${lane.label}: State: ${lane.state}`); if(lane.reason !== UNKNOWN)chip.title=lane.reason; col.append(chip); }

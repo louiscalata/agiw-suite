@@ -146,10 +146,6 @@ class LaneProcessesTest(unittest.TestCase):
         self.assertIsNone(winsys.client_for("node.exe"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class MergeAdapters(unittest.TestCase):
     def test_nvidia_keeps_smi_readings_and_amd_gets_counters(self):
         from agiw_win.collect import merge_adapters
@@ -241,3 +237,7 @@ class GpuEngines(unittest.TestCase):
         self.assertEqual(rows[0]["utilizationPercent"], 55.0)
         self.assertEqual(rows[0]["busiestEngine"], "Compute_0")
         self.assertEqual(rows[0]["memoryUsedMiB"], 1024)
+
+
+if __name__ == "__main__":
+    unittest.main()

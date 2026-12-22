@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import telemetry
+from test_support.legacy_route import legacy_route_record
 
 
 def _private_write(path, text, mode=0o600):
@@ -24,23 +25,7 @@ def _private_write(path, text, mode=0o600):
 
 
 def _active_route(now):
-    return {
-        "schemaVersion": 1,
-        "runId": "bound-route",
-        "inputSha256": "a" * 64,
-        "stage": "backend_draft",
-        "sequence": 1,
-        "startedUnix": now - 15,
-        "checkpoint": {
-            "schemaVersion": 1,
-            "runId": "bound-route",
-            "inputSha256": "a" * 64,
-            "sequence": 1,
-            "stage": "backend_draft",
-            "recordedUnix": now - 5,
-            "evidence": {},
-        },
-    }
+    return legacy_route_record("bound-route", "backend_draft", now - 15, now - 5, {})
 
 
 class TelemetrySafetyRegressionTests(unittest.TestCase):

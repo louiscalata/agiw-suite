@@ -34,6 +34,7 @@ from agiw.free_pool_lane import (
     _json_object,
     _map_exit,
     _script_fields,
+    _unique_object,
     _write_prompt,
     resolve_free_pool_call,
 )
@@ -130,14 +131,8 @@ def _safe_json_loads(text: str) -> Any | None:
 def _parse_plan_brief(output: str) -> dict[str, Any]:
     """Accept only the complete, closed planner JSON contract; never salvage text."""
 
-    def unique_object(pairs):
-        result = dict(pairs)
-        if len(result) != len(pairs):
-            raise ValueError("duplicate key")
-        return result
-
     try:
-        brief = json.loads(output, object_pairs_hook=unique_object)
+        brief = json.loads(output, object_pairs_hook=_unique_object)
     except (TypeError, ValueError, RecursionError):
         raise PoolRefused("OUTPUT_INVALID") from None
     if not isinstance(brief, dict) or set(brief) != {"title", "goal", "steps", "acceptance", "risks", "lane_hint"}:
@@ -484,12 +479,7 @@ class Orchestrator:
         lower_request = request.lower()
         if any(marker.lower() in lower_request for marker in REFUSED_MARKERS):
             raise PoolRefused("SOURCE_REFUSED")
-        if _contains_secret(request):
-            raise PoolRefused("SECRET_VALUE_REFUSED")
-        try:
-            _check_text(request)
-        except PoolRefused as exc:
-            raise PoolRefused("RAW_LOG_REFUSED") from exc
+        _check_text(request)
         if self.paused_path.exists():
             raise PoolRefused("PAYER_PAUSED")
         script = resolve_free_pool_call(self.config.free_pool_call)

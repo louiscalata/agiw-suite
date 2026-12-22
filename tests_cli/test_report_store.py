@@ -1,16 +1,13 @@
 """Fixture-mode execution persists a verifiable Nisi report inside the store dir."""
 
 import json
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
-from agiw.fleet_local_pilot import ROOT, Refused, execute
+from support import NISI_AVAILABLE
 
-NISI_AVAILABLE = (ROOT / "preview-pilot/vendor/nisi-0.3.1/workflow/engine.mjs").is_file() and shutil.which(
-    "node"
-) is not None
+from agiw.fleet_local_pilot import Refused, execute
 
 
 @unittest.skipUnless(NISI_AVAILABLE, "pinned Nisi vendor or node missing")

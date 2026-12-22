@@ -9,7 +9,8 @@ import mem_guard
 import peer_feed
 import peer_link
 import server
-from test_peer_presence import HOST, pc_probes, snapshot
+from test_peer_presence import HOST, snapshot
+from test_support.peer_fixtures import pc_probes
 
 
 def model(model_id="alias", **fields):

@@ -9,7 +9,6 @@ import os
 import sys
 import tempfile
 import threading
-import time
 import types
 import unittest
 from contextlib import contextmanager, redirect_stdout
@@ -18,7 +17,7 @@ from unittest import mock
 
 import online_code_repair as repair
 import windows_probe
-from test_online_code_repair import ScriptedRunner, bridge, idle, nisi, reply, windows
+from test_online_code_repair import ScriptedRunner, bridge, idle, idle_route_script, nisi, reply, wait_for_repair
 
 PROBE_JOB = "mac-20260925-081500-" + "d" * 32
 SHARE_ENV = {"AGIW_SHARE_HOSTS": "10.222.33.10,10.222.33.20,pc.example.invalid", "AGIW_SHARE_USERNAME": "suiteuser"}
@@ -136,17 +135,6 @@ def blocked_network():
         yield calls
 
 
-FULL_ROUTE = [
-    (repair.ROUTE_STATUS, idle()),
-    (repair.WINDOWS_STATUS, windows()),
-    (repair.NISI_STATUS, nisi()),
-    (repair.READINESS, reply(None)),
-    (repair.NISI_STATUS, nisi()),
-    (repair.WINDOWS_STATUS, windows()),
-    (repair.ROUTE_STATUS, idle()),
-]
-
-
 class FixRouteShareAndProbeTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -171,14 +159,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
             controller.request_fix(action.removeprefix("fix-")) if action.startswith("fix-") else controller.request()
         )
         self.assertEqual(started["status"], "running")
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
-            state = controller.read()
-            if state["status"] != "running":
-                return state
-            time.sleep(0.005)
-        self.fail("fix did not finish")
-        return None
+        return wait_for_repair(controller, "fix")
 
     def steps(self, state):
         return [(s["name"], s["result"]) for s in state["steps"]]
@@ -186,7 +167,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
     def test_healthy_share_then_verified_inference_is_ready(self):
         share = FakeShare()
         probe, calls = success_probe()
-        controller, runner = self.controller(list(FULL_ROUTE), share, probe)
+        controller, runner = self.controller(idle_route_script(), share, probe)
         state = self.finish(controller)
         self.assertEqual(state["status"], "ready", state)
         self.assertIn("Windows inference verified end to end: gpt-oss-20b answered in 6.2 s", state["message"])
@@ -257,7 +238,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
     def test_degraded_or_unknown_worker_state_is_not_a_share_fault(self):
         share = FakeShare(dispatch="pc-state")
         probe, _ = success_probe()
-        controller, _ = self.controller(list(FULL_ROUTE), share, probe)
+        controller, _ = self.controller(idle_route_script(), share, probe)
         self.finish(controller)
         self.assertNotIn("unmount", share.events)
         self.assertNotIn("reach", share.events)
@@ -265,7 +246,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
     def test_stale_heartbeat_is_not_treated_as_a_share_fault(self):
         share = FakeShare(dispatch="heartbeat stale or future-dated")
         probe, _ = success_probe()
-        controller, _ = self.controller(list(FULL_ROUTE), share, probe)
+        controller, _ = self.controller(idle_route_script(), share, probe)
         self.finish(controller)
         self.assertNotIn("unmount", share.events)
         self.assertNotIn("reach", share.events)
@@ -278,7 +259,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
             calls.append(1)
             return {"status": "unresolved", "code": "TIMEOUT", "jobId": PROBE_JOB}
 
-        controller, _ = self.controller(list(FULL_ROUTE), share, probe)
+        controller, _ = self.controller(idle_route_script(), share, probe)
         state = self.finish(controller)
         self.assertEqual(state["status"], "needs-action")
         self.assertIn("not resent", state["message"])
@@ -292,7 +273,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
         share = FakeShare()
         share.open = 1
         probe, calls = success_probe()
-        controller, _ = self.controller(list(FULL_ROUTE), share, probe)
+        controller, _ = self.controller(idle_route_script(), share, probe)
         state = self.finish(controller)
         self.assertEqual(state["status"], "needs-action")
         self.assertIn("no probe was sent", state["message"])
@@ -303,7 +284,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
             ({"status": "error", "jobId": PROBE_JOB, "model": "gpt-oss-20b"}, "returned an error"),
             ({"status": "not-run", "code": "WORKER_NOT_READY"}, "No job was published"),
         ):
-            controller, _ = self.controller(list(FULL_ROUTE), FakeShare(), lambda e=evidence: e)
+            controller, _ = self.controller(idle_route_script(), FakeShare(), lambda e=evidence: e)
             state = self.finish(controller)
             self.assertEqual(state["status"], "needs-action")
             self.assertIn(text, state["message"])
@@ -321,7 +302,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
             with self.subTest(code=code):
                 calls = []
                 probe = lambda c=code: calls.append(c) or {"status": "not-run", "code": c}
-                controller, _ = self.controller(list(FULL_ROUTE), FakeShare(), probe)
+                controller, _ = self.controller(idle_route_script(), FakeShare(), probe)
                 state = self.finish(controller)
                 self.assertEqual(state["status"], "needs-action")
                 self.assertIn(words, state["message"])
@@ -338,12 +319,12 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
         answer."""
         huge = json.loads("1" + "0" * 400)
         probe = lambda: {"status": "not-run", "code": "ROUTER_INSTALL_IN_PROGRESS", "elapsedSeconds": huge}
-        controller, _ = self.controller(list(FULL_ROUTE), FakeShare(), probe)
+        controller, _ = self.controller(idle_route_script(), FakeShare(), probe)
         state = self.finish(controller)
         self.assertEqual(state["status"], "needs-action")
         self.assertIn("router install in progress. No job was published.", state["message"])
         probe = lambda: {"status": "success", "model": "qwen", "elapsedSeconds": huge, "answered": True}
-        controller, _ = self.controller(list(FULL_ROUTE), FakeShare(), probe)
+        controller, _ = self.controller(idle_route_script(), FakeShare(), probe)
         state = self.finish(controller)
         self.assertEqual(state["status"], "needs-action")
         self.assertNotIn("verified end to end", state["message"])
@@ -356,7 +337,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
             "elapsedSeconds": float("nan"),
             "answered": True,
         }
-        controller, _ = self.controller(list(FULL_ROUTE), FakeShare(), probe)
+        controller, _ = self.controller(idle_route_script(), FakeShare(), probe)
         state = self.finish(controller)
         self.assertEqual(state["status"], "needs-action")
         text = json.dumps(state)
@@ -365,7 +346,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
 
     def test_nisi_drift_still_needs_action_but_reports_verified_inference(self):
         probe, _ = success_probe()
-        controller, _ = self.controller(list(FULL_ROUTE), FakeShare(), probe, binding="DRIFT")
+        controller, _ = self.controller(idle_route_script(), FakeShare(), probe, binding="DRIFT")
         state = self.finish(controller)
         self.assertEqual(state["status"], "needs-action")
         self.assertTrue(state["message"].startswith("Windows inference verified end to end"))
@@ -374,7 +355,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
     def test_top_button_never_recovers_share_or_probes(self):
         share = FakeShare(stuck=5, dispatch="timeout")
         probe, calls = success_probe()
-        controller, _ = self.controller(list(FULL_ROUTE), share, probe)
+        controller, _ = self.controller(idle_route_script(), share, probe)
         state = self.finish(controller, "repair")
         self.assertEqual(state["status"], "ready")
         self.assertIn("No model inference was run", state["message"])
@@ -384,7 +365,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
     def test_one_contended_sample_is_not_a_wedge(self):
         share = FakeShare(dispatch_sequence=["queue I/O unavailable or timed out", "ok"])
         probe, _ = success_probe()
-        controller, _ = self.controller(list(FULL_ROUTE), share, probe)
+        controller, _ = self.controller(idle_route_script(), share, probe)
         state = self.finish(controller)
         self.assertEqual(state["status"], "ready", state)
         self.assertNotIn("unmount", share.events)
@@ -393,14 +374,14 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
     def test_io_that_works_is_healthy_even_with_old_stuck_readers(self):
         share = FakeShare(stuck=4)
         probe, _ = success_probe()
-        controller, _ = self.controller(list(FULL_ROUTE), share, probe)
+        controller, _ = self.controller(idle_route_script(), share, probe)
         state = self.finish(controller)
         self.assertNotIn("unmount", share.events)
         self.assertIn({"name": "share", "result": "healthy", "evidence": "stuck-readers=4"}, state["steps"])
 
     def test_unexpected_probe_answer_is_not_verified(self):
         probe, _ = success_probe(answered=False)
-        controller, _ = self.controller(list(FULL_ROUTE), FakeShare(), probe)
+        controller, _ = self.controller(idle_route_script(), FakeShare(), probe)
         state = self.finish(controller)
         self.assertEqual(state["status"], "needs-action")
         self.assertNotIn("verified", state["message"])
@@ -410,7 +391,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
     def test_busy_router_defers_inference_probe_on_a_healthy_share(self):
         share = FakeShare(router_free=False)
         probe, calls = success_probe()
-        controller, _ = self.controller(list(FULL_ROUTE), share, probe)
+        controller, _ = self.controller(idle_route_script(), share, probe)
         state = self.finish(controller)
         self.assertEqual(state["status"], "needs-action")
         self.assertIn({"name": "windows-inference", "result": "deferred", "evidence": "router=busy"}, state["steps"])
@@ -422,7 +403,7 @@ class FixRouteShareAndProbeTests(unittest.TestCase):
         self.addCleanup(telemetry.set_windows_worker_tolerance, 0)
         share = FakeShare(stuck=3)
         probe, _ = success_probe()
-        controller, _ = self.controller(list(FULL_ROUTE), share, probe)
+        controller, _ = self.controller(idle_route_script(), share, probe)
         self.finish(controller)
         for count, blocked in ((3, False), (4, True), (None, True), (1, False), (2, True)):
             with mock.patch.object(telemetry, "_windows_worker_stuck_readers", return_value=count):
@@ -504,14 +485,7 @@ class ShareControlTests(unittest.TestCase):
                 blocked_network() as connects,
             ):
                 self.assertEqual(controller.request_fix("route")["status"], "running")
-                deadline = time.monotonic() + 2
-                while time.monotonic() < deadline:
-                    state = controller.read()
-                    if state["status"] != "running":
-                        break
-                    time.sleep(0.005)
-                else:
-                    self.fail("fix did not finish")
+                state = wait_for_repair(controller, "fix")
         self.assertEqual(state["status"], "needs-action")
         self.assertIn("different SMB account", state["message"])
         self.assertEqual(calls, [])
@@ -776,6 +750,12 @@ class WindowsProbeScriptTests(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertIs(value["answered"], False)
                 self.assertNotIn(output, json.dumps(value))
+
+    def test_ready_inside_another_word_is_not_a_verification(self):
+        for output in ("ALREADY", "UNREADY", "NOTREADY", "READYMADE", "READINESS", "already"):
+            with self.subTest(output=output):
+                self.assertIs(windows_probe.probe_answered(output), False)
+        self.assertIs(windows_probe.probe_answered("ALREADY\nREADY"), True)
 
     def test_ready_word_still_counts_when_extra_text_is_hidden(self):
         for output in ("READY", "ready", "READY secret"):
