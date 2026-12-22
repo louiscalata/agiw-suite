@@ -137,13 +137,16 @@ class LiveFeed:
             mode = telemetry._online_code_mode(now, observed, router)
             telemetry._mark_live_route(pipeline, router_source, mode)
             data["pipeline"], data["onlineCodeMode"] = pipeline, mode
-            activity = collect_activity()
-            data["activity"] = {
-                "runs": activity["runs"],
-                "historyBound": activity.get("historyBound"),
-                "complete": activity.get("complete", False),
-            }
-            sources = _replace_sources(sources, [router_source, *activity["sources"]])
+            # The inventory reads pipeline and the pipeline-router source. A full
+            # sample has already published that source; install it first.
+            sources = _replace_sources(sources, [router_source])
+            data["sources"] = sources
+            # Imported here: server imports this module at load.
+            from server import router_run_inventory
+
+            activity = collect_activity(now, current_evidence=router_run_inventory(data))
+            data["activity"] = {key: value for key, value in activity.items() if key != "sources"}
+            sources = _replace_sources(sources, activity["sources"])
         data["sources"] = sources
         data["liveGroups"] = sorted(groups)
         return data

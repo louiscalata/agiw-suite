@@ -1,4 +1,4 @@
-"""PLAN A3: machines[] (this PC and the Mac). Linux is retired and is not a machine row."""
+"""machines[] (this PC and the Mac). Linux is retired and is not a machine row."""
 
 import json
 import sys

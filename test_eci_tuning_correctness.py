@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import eci_tuning as e
+from test_support.tuning_dataset import TuningDatasetCase
 
 
 def comparable_run(run_id="left"):
@@ -85,28 +86,11 @@ def compare_with_items(a, b, items):
     )
 
 
-class TuningCorrectnessTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=e.ROOT)
-        self.addCleanup(self.temp.cleanup)
-        self.directory = Path(self.temp.name)
-        self.env = patch.dict(os.environ, {"AGIW_ECI_TUNING_CONFIG": str(self.directory / "policy.json")})
-        self.env.start()
-        self.addCleanup(self.env.stop)
-
+class TuningCorrectnessTests(TuningDatasetCase):
     def write(self, value):
         source = self.directory / "dataset.json"
         source.write_text(json.dumps(value), encoding="utf-8")
         return source
-
-    def settled(self):
-        for _ in range(100):
-            result = e.status()
-            if "in progress" not in (result.get("dataset", {}).get("reason") or ""):
-                return result
-            time.sleep(0.01)
-        self.fail("fixture validation did not settle")
-        return None
 
     def test_comparisons_require_complete_matching_evidence(self):
         a, b = comparable_run(), comparable_run("right")
@@ -212,43 +196,43 @@ class TuningCorrectnessTests(unittest.TestCase):
                 self.assertTrue(entered.is_set())
             finally:
                 release.set()
-            self.assertEqual(self.settled()["dataset"]["status"], "configured")
-            self.assertEqual(self.settled()["dataset"]["status"], "configured")
+            self.assertEqual(self.wait_for_dataset()["dataset"]["status"], "configured")
+            self.assertEqual(self.wait_for_dataset()["dataset"]["status"], "configured")
             self.assertEqual(len(calls), 1)
             source.write_text(json.dumps(dict(schema_version=1, runs=[], items=[], as_of="fixture-date")))
-            self.assertEqual(self.settled()["dataset"]["as_of"], "fixture-date")
+            self.assertEqual(self.wait_for_dataset()["dataset"]["as_of"], "fixture-date")
             self.assertEqual(len(calls), 2)
 
     def test_dataset_paths_size_and_exception_failures_have_reasons(self):
         for value in ("", "relative", str(self.directory / ".." / self.directory.name)):
             with self.subTest(value=value), patch.dict(os.environ, {"AGIW_ECI_TUNING_DATASET_DIR": value}):
-                self.assertIn("absolute path", self.settled()["dataset"]["reason"])
+                self.assertIn("absolute path", self.wait_for_dataset()["dataset"]["reason"])
         source = self.write(dict(schema_version=1, runs=[], items=[]))
         target = self.directory / "target.json"
         source.rename(target)
         source.symlink_to(target)
         with patch.dict(os.environ, {"AGIW_ECI_TUNING_DATASET_DIR": str(self.directory)}):
-            self.assertIn("not a link", self.settled()["dataset"]["reason"])
+            self.assertIn("not a link", self.wait_for_dataset()["dataset"]["reason"])
         source.unlink()
         source.write_bytes(b" " * 1025)
         with (
             patch.dict(os.environ, {"AGIW_ECI_TUNING_DATASET_DIR": str(self.directory)}),
             patch.object(e, "MAX_DATASET_BYTES", 1024),
         ):
-            self.assertIn("size limit", self.settled()["dataset"]["reason"])
+            self.assertIn("size limit", self.wait_for_dataset()["dataset"]["reason"])
         source.unlink()
         os.link(target, source)
         with patch.dict(os.environ, {"AGIW_ECI_TUNING_DATASET_DIR": str(self.directory)}):
-            self.assertIn("not a link", self.settled()["dataset"]["reason"])
+            self.assertIn("not a link", self.wait_for_dataset()["dataset"]["reason"])
         source.unlink()
         source.write_text("[" * 1200 + "0" + "]" * 1200)
         with patch.dict(os.environ, {"AGIW_ECI_TUNING_DATASET_DIR": str(self.directory)}):
-            self.assertEqual(self.settled()["dataset"]["status"], "unknown")
+            self.assertEqual(self.wait_for_dataset()["dataset"]["status"], "unknown")
         with (
             patch.dict(os.environ, {"AGIW_ECI_TUNING_DATASET_DIR": "~missing-fixture-user"}),
             patch.object(Path, "expanduser", side_effect=RuntimeError("fixture")),
         ):
-            self.assertEqual(self.settled()["dataset"]["status"], "unknown")
+            self.assertEqual(self.wait_for_dataset()["dataset"]["status"], "unknown")
         with self.assertRaises(e.ValidationError):
             e.number(10**1000, "fixture")
 
@@ -263,7 +247,7 @@ class TuningCorrectnessTests(unittest.TestCase):
         runs = [comparable_run("fixture-" + str(i)) for i in range(65)]
         self.write(dict(schema_version=1, runs=runs, items=[]))
         with patch.dict(os.environ, {"AGIW_ECI_TUNING_DATASET_DIR": str(self.directory)}):
-            result = self.settled()
+            result = self.wait_for_dataset()
         self.assertEqual(result["dataset"]["status"], "unknown")
         self.assertIn("comparison limit", result["dataset"]["reason"])
 
@@ -273,14 +257,14 @@ class TuningCorrectnessTests(unittest.TestCase):
             patch.dict(os.environ, {"AGIW_ECI_TUNING_DATASET_DIR": str(self.directory)}),
             patch.object(e, "MAX_DATASET_VIEW_BYTES", 256),
         ):
-            result = self.settled()
+            result = self.wait_for_dataset()
         self.assertEqual(result["dataset"]["status"], "unknown")
         self.assertIn("response size limit", result["dataset"]["reason"])
 
     def test_loading_legacy_dataset_does_not_invent_an_ingestion_time(self):
         self.write(dict(schema_version=1, runs=[], items=[]))
         with patch.dict(os.environ, {"AGIW_ECI_TUNING_DATASET_DIR": str(self.directory)}):
-            result = self.settled()
+            result = self.wait_for_dataset()
         self.assertIsNone(result["dataset"]["as_of"])
         self.assertIsNone(result["dataset"]["ingested_at"])
 

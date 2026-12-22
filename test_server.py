@@ -2379,6 +2379,64 @@ class TransportTest(unittest.TestCase):
         self.assertLess(elapsed, 3)
         self.assertEqual({item["lane"] for item in json.loads(raw)["errors"]}, {"claude-code", "frontier"})
 
+    def test_suite_request_survives_a_collect_longer_than_the_connection_cap(self):
+        import suite_monitor
+
+        suite_monitor._CACHE.update(at=0.0, value=None)
+
+        def slow():
+            time.sleep(2.5)
+            return {"schema": "agiw-suite-monitor/1", "lanes": [], "pipeline": {}, "errors": []}
+
+        port = self.server.server_address[1]
+        try:
+            with patch.object(suite_monitor, "collect_suite", side_effect=slow):
+                started = time.monotonic()
+                connection = HTTPConnection("127.0.0.1", port, timeout=10)
+                connection.request("GET", "/api/suite")
+                response = connection.getresponse()
+                body = response.read()
+                elapsed = time.monotonic() - started
+                status = response.status
+                connection.close()
+        finally:
+            suite_monitor._CACHE.update(at=0.0, value=None)
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(elapsed, 2.4)
+        self.assertEqual(json.loads(body)["schema"], "agiw-suite-monitor/1")
+
+    def test_finished_suite_request_cancels_the_extended_deadline(self):
+        from http.server import ThreadingHTTPServer
+
+        import suite_monitor
+
+        observer = object.__new__(MonitorServer)
+        observer._deadlines = {}
+        observer._active_lock = threading.Lock()
+        observer._active_connections = 1
+        observer._slots = Mock()
+        request = Mock()
+        timers = []
+
+        def timer(seconds, function):
+            result = Mock(seconds=seconds)
+            timers.append(result)
+            return result
+
+        def handle(active, address):
+            observer.extend_deadline(active, suite_monitor.suite_request_deadline_seconds())
+
+        with (
+            patch("server.threading.Timer", side_effect=timer),
+            patch.object(ThreadingHTTPServer, "process_request_thread", side_effect=handle),
+        ):
+            observer.process_request_thread(request, None)
+        self.assertEqual(observer._active_connections, 0)
+        self.assertEqual(observer._deadlines, {})
+        extended = [item for item in timers if item.seconds > observer.connection_deadline_seconds]
+        self.assertEqual(len(extended), 1)
+        extended[0].cancel.assert_called()
+
     def test_map_layout_module_is_served_as_script(self):
         status, raw, headers = self.get("/map-layout.mjs")
         self.assertEqual(status, 200)

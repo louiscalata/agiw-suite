@@ -38,7 +38,7 @@ test('tiers follow pipeline order and missing or stale readings are unknown', ()
   assert.equal(view.tiers[0].lanes[0].id, 'agiw-suite');
   assert.equal(view.tiers[3].onlyIfNeeded, true);
   assert.equal(view.lanes.find(item => item.id === 'mbp-muse').state, 'unknown');
-  assert.equal(renderModel(fixture, now + 20_000, 15, true).lanes.find(item => item.id === 'agiw-suite').state, 'unknown');
+  assert.equal(renderModel(fixture, now + 20_000, true).lanes.find(item => item.id === 'agiw-suite').state, 'unknown');
 });
 
 test('routes keep newest-first input order, cap at twenty and show local clock times', () => {
@@ -140,7 +140,7 @@ test('lanes without tier or pipeline order are grouped as unassigned after tier 
 });
 
 test('stale feed hides all readings and stale lane chip state', () => {
-  const view = renderModel(fixture, now, 15, true);
+  const view = renderModel(fixture, now, true);
   assert.equal(view.lanes.find(lane => lane.id === 'agiw-suite').model, 'unknown');
   assert.equal(view.lanes.find(lane => lane.id === 'agiw-suite').state, 'unknown');
   assert.equal(view.tiers[0].lanes[0].state, 'unknown');
@@ -157,7 +157,7 @@ test('live null-heavy samples retain usage counters without inventing metrics', 
   assert.equal(view.laneGroups[0].label, 'AGIW suite + Nisi + Jev');
   assert.equal(view.tiers[3].onlyIfNeeded, true);
   assert.equal(view.tiers[3].label, 'Mythos / Astra (only if needed)');
-  assert.equal(renderModel(live, Date.parse('2026-11-30T21:06:26Z'), 15, true).lanes.find(lane => lane.id === 'codex-cli').state, 'unknown');
+  assert.equal(renderModel(live, Date.parse('2026-11-30T21:06:26Z'), true).lanes.find(lane => lane.id === 'codex-cli').state, 'unknown');
 });
 
 test('poll loop pauses while hidden, marks failure stale and keeps prior data', async () => {

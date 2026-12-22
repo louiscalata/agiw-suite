@@ -739,18 +739,22 @@ def _base_row(cfg, machine, req, key):
     }
 
 
+def _plan_for_machine(cfg, machine, req):
+    used, billed = usage_today(cfg, machine)
+    state = {
+        "machine_id": machine["machine_id"],
+        "used": used,
+        "billed": billed,
+        "share": machine["share"],
+        "disabled": load_disabled(machine),
+        "spent_usd": 0.0,
+    }
+    return plan(cfg, req, state)
+
+
 def _reserve(cfg, machine, req):
     with _Lock(machine["receipts_dir"]):
-        used, billed = usage_today(cfg, machine)
-        state = {
-            "machine_id": machine["machine_id"],
-            "used": used,
-            "billed": billed,
-            "share": machine["share"],
-            "disabled": load_disabled(machine),
-            "spent_usd": 0.0,
-        }
-        key, route = plan(cfg, req, state)
+        key, route = _plan_for_machine(cfg, machine, req)
         row = _base_row(cfg, machine, req, key)
         reservation_id = hashlib.sha256(f"{row['at']}{time.time_ns()}{os.getpid()}".encode()).hexdigest()[:20]
         row.update(kind="reservation", reservation_id=reservation_id, est_tokens=req["est_in"] + req["max_out"])
@@ -1023,11 +1027,7 @@ def _check_real_call(args, req):
 
 
 def _offline(cfg, machine, args, req):
-    used, billed = usage_today(cfg, machine)
-    state = {"used": used, "billed": billed, "share": machine["share"], "disabled": load_disabled(machine)}
-    state["machine_id"] = machine["machine_id"]
-    state["spent_usd"] = 0.0
-    key, route = plan(cfg, req, state)
+    key, route = _plan_for_machine(cfg, machine, req)
     if args.precheck_only and not args.json:
         sys.stdout.write(key + "\n")
     else:

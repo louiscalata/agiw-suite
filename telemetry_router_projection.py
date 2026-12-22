@@ -194,11 +194,10 @@ def _pipeline_marker(
         source["detail"] = f"Nisi call in flight for live route {attributed}"
     else:
         pipeline["recoveryRequired"] = True
-        # Only the single-run router's anonymous 3-key marker may be the live primary's own
-        # call (one route at a time).  A 5-key marker that names no live run, or any marker
-        # beside a per-run primary, belongs to no live route: it stays recovery-required.
-        pipeline["pendingMarkerForeign"] = (
-            set(marker) == _PENDING_ROUTER_KEYS or primary is None or primary["layout"] != "legacy"
+        # Only the launcher's exact 3-key marker can be the live legacy route's own call.
+        # Any other object still needs recovery, including a 3-key or 5-key marker plus a field.
+        pipeline["pendingMarkerForeign"] = not (
+            _anonymous_legacy_marker(marker, now) and primary is not None and primary["layout"] == "legacy"
         )
         if pipeline["status"] not in ("unknown", "stale", "installing", "queued"):
             pipeline["status"] = "recovery-required"
@@ -208,6 +207,22 @@ def _pipeline_marker(
 _PENDING_KIND = "codemode.nisi.pending.v1"
 _PENDING_KEYS = frozenset({"kind", "started_unix", "input_sha256"})
 _PENDING_ROUTER_KEYS = _PENDING_KEYS | {"runId", "operation"}
+
+
+def _anonymous_legacy_marker(marker: dict[str, Any], now: float) -> bool:
+    """The single-run router's own call: the launcher's 3 keys, a sha256 digest, and a plausible start."""
+    started = marker.get("started_unix")
+    digest = marker.get("input_sha256")
+    return (
+        set(marker) == _PENDING_KEYS
+        and marker.get("kind") == _PENDING_KIND
+        and isinstance(digest, str)
+        and _SHA256.fullmatch(digest) is not None
+        and _finite(started)
+        and started <= now + 5
+    )
+
+
 _PENDING_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _PENDING_OPERATIONS = ("draft", "review", "answer")  # pipeline_integrations.IDENTITY_MODES
 

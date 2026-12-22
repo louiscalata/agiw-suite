@@ -57,7 +57,7 @@ The `--root` option selects a separate directory for queued tasks, results and r
 
 ## Parity tests
 
-A parity test gives Rust and Python the same inputs. The Python process is the **oracle**. Its output tells the test what to expect. Use **CPython 3.13.18** and the Python files in this checkout. Even a different patch release can change parsing or error messages.
+A parity test gives Rust and Python the same inputs. The Python process is the **oracle**. Its output tells the test what to expect. The suites import Python modules from this checkout. Use **CPython 3.13.18**, the version pinned in CI. Even a different patch release can change parsing or error messages.
 
 Use [`tests/oracle_io`](tests/oracle_io/mod.rs) to send requests to the oracle and read its replies. For a whole batch of inputs, [`tests/oracle_batch`](tests/oracle_batch/mod.rs) uses the same child process code.
 
@@ -75,7 +75,7 @@ Set `AGIW_FUZZ_SEED` to repeat a sequence of generated inputs. Set `AGIW_FUZZ_CA
 
 ## Run the checks
 
-Start at the checkout root. Use Rust 1.89 or later with rustfmt and Clippy. Put the directory containing CPython 3.13.18 first on `PATH`, ahead of Cargo and the system tools. This example uses the default installation directory for `uv` on an Apple silicon Mac. Adjust the first directory if your installation is elsewhere.
+Start at the checkout root. Use Rust 1.89 or later with rustfmt and Clippy. On a Mac, install CPython 3.13.18 with `uv python install 3.13.18`. Put its directory first on `PATH`, ahead of Cargo and the system tools. This example uses the default installation directory for `uv` on an Apple silicon Mac. Adjust the first directory if your installation is elsewhere.
 
 ```sh
 export PATH="$HOME/.local/share/uv/python/cpython-3.13.18-macos-aarch64-none/bin:$HOME/.cargo/bin:$PATH"
@@ -376,7 +376,7 @@ A **worker** is a program that runs a job on a machine. A **route** selects wher
 <details>
 <summary>Test modules declared in the source files</summary>
 
-The `tests` modules check examples. The `verification` modules use Kani, a tool that checks all inputs within a stated bound. Run those separately with `cargo kani --lib` when Kani is installed. The first three rows link to test helpers stored under `tests/`.
+The `tests` modules check examples. The `verification` modules use Kani, a tool that checks all inputs within a stated bound. With Kani installed, run the `#[cfg(kani)]` harnesses separately with `cargo kani --lib` from `rust/agiw-orchestrator-mcp`. The first three rows link to test helpers stored under `tests/`.
 
 | Module | What it does | Python source |
 | --- | --- | --- |

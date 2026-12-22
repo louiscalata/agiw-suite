@@ -6,7 +6,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from support import FakeRunner, forbid_real_commands, temp_dir
+from support import FakeRunner, forbid_real_commands, temp_dir, write_previous_definition
 
 from agiw.service import LAUNCHD_LABEL, ServiceError, ServiceManager
 
@@ -23,12 +23,6 @@ class ServiceReview(unittest.TestCase):
         return ServiceManager(
             kind, home=self.home, python="python", runner=runner, env={}, uid=501, system_dir="C:\\Windows\\System32"
         )
-
-    def existing(self, manager):
-        path = manager.definition_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"previous definition\n")
-        return path
 
     def windows_runner(self, results=None, idle_until_run=False):
         output = io.StringIO()
@@ -67,7 +61,7 @@ class ServiceReview(unittest.TestCase):
             with self.subTest(kind=kind):
                 runner = self.windows_runner(results) if kind == "windows" else FakeRunner(results)
                 manager = self.manager(kind, runner)
-                path = self.existing(manager)
+                path = write_previous_definition(manager)
                 with self.assertRaisesRegex(ServiceError, "definition.*kept.*stop"):
                     manager.uninstall()
                 self.assertEqual(path.read_bytes(), b"previous definition\n")
@@ -79,7 +73,7 @@ class ServiceReview(unittest.TestCase):
             with self.subTest(kind=kind):
                 runner = self.windows_runner(results) if kind == "windows" else FakeRunner(results)
                 manager = self.manager(kind, runner)
-                path = self.existing(manager)
+                path = write_previous_definition(manager)
                 with self.assertRaisesRegex(ServiceError, "definition.*kept.*stop"):
                     manager.uninstall()
                 self.assertTrue(path.exists())
@@ -89,7 +83,7 @@ class ServiceReview(unittest.TestCase):
             with self.subTest(output=output):
                 runner = FakeRunner({"print": (0, output)})
                 manager = self.manager("mac", runner)
-                path = self.existing(manager)
+                path = write_previous_definition(manager)
                 with self.assertRaisesRegex(ServiceError, "definition.*kept.*launchctl bootout"):
                     manager.uninstall()
                 self.assertEqual(path.read_bytes(), b"previous definition\n")
@@ -97,7 +91,7 @@ class ServiceReview(unittest.TestCase):
     def test_mac_uninstall_accepts_nonzero_missing_service_message(self):
         runner = FakeRunner({"bootout": (5, ""), "print": (5, "Could not find service")})
         manager = self.manager("mac", runner)
-        path = self.existing(manager)
+        path = write_previous_definition(manager)
         manager.uninstall()
         self.assertFalse(path.exists())
 
@@ -110,7 +104,7 @@ class ServiceReview(unittest.TestCase):
             with self.subTest(kind=kind):
                 runner = self.windows_runner(results) if kind == "windows" else FakeRunner(results)
                 manager = self.manager(kind, runner)
-                path = self.existing(manager)
+                path = write_previous_definition(manager)
                 manager.uninstall()
                 self.assertFalse(path.exists())
                 verb = {"mac": "print", "windows": "-Command"}[kind]
@@ -126,7 +120,7 @@ class ServiceReview(unittest.TestCase):
     def test_windows_absent_task_removes_stale_xml_without_deleting_a_task(self):
         runner = self.windows_runner({"-Command": (3, "")})
         manager = self.manager("windows", runner)
-        path = self.existing(manager)
+        path = write_previous_definition(manager)
         manager.uninstall()
         self.assertFalse(path.exists())
         self.assertFalse(any("/Delete" in argv for argv in runner.calls))
@@ -155,7 +149,7 @@ class ServiceReview(unittest.TestCase):
                         return fake(argv)
 
                     manager = self.manager(kind, runner)
-                    path = self.existing(manager)
+                    path = write_previous_definition(manager)
                     if query_fails:
                         with self.assertRaisesRegex(ServiceError, "definition.*kept.*stop"):
                             manager.uninstall()
@@ -185,7 +179,7 @@ class ServiceReview(unittest.TestCase):
     def test_mac_failed_replacement_restores_and_verifies_old_definition(self):
         runner, calls, bootstraps = self.rollback_runner()
         manager = self.manager("mac", runner)
-        path = self.existing(manager)
+        path = write_previous_definition(manager)
         with mock.patch("agiw.service.time.sleep"), self.assertRaisesRegex(ServiceError, "rolled back"):
             manager.install()
         self.assertEqual(path.read_bytes(), b"previous definition\n")
@@ -204,7 +198,7 @@ class ServiceReview(unittest.TestCase):
                     return rollback_runner(argv)
 
                 manager = self.manager("mac", runner)
-                path = self.existing(manager)
+                path = write_previous_definition(manager)
                 with self.assertRaisesRegex(ServiceError, "rolled back to the previous loaded definition"):
                     manager.install()
                 self.assertEqual(path.read_bytes(), b"previous definition\n")
@@ -221,7 +215,7 @@ class ServiceReview(unittest.TestCase):
             return rollback_runner(argv)
 
         manager = self.manager("mac", runner)
-        path = self.existing(manager)
+        path = write_previous_definition(manager)
         with self.assertRaisesRegex(ServiceError, "rollback failed.*loading is unconfirmed") as raised:
             manager.install()
         self.assertNotIn("rolled back", str(raised.exception))
@@ -233,7 +227,7 @@ class ServiceReview(unittest.TestCase):
             with self.subTest(bootstrap_code=bootstrap_code, print_code=print_code):
                 runner, _, _ = self.rollback_runner(bootstrap_code, print_code)
                 manager = self.manager("mac", runner)
-                path = self.existing(manager)
+                path = write_previous_definition(manager)
                 with mock.patch("agiw.service.time.sleep"), self.assertRaisesRegex(ServiceError, "rollback failed"):
                     manager.install()
                 self.assertEqual(path.read_bytes(), b"previous definition\n")
@@ -241,7 +235,7 @@ class ServiceReview(unittest.TestCase):
     def test_mac_rollback_reports_failed_definition_restoration(self):
         runner, _, bootstraps = self.rollback_runner()
         manager = self.manager("mac", runner)
-        path = self.existing(manager)
+        path = write_previous_definition(manager)
         original_write = type(path).write_bytes
 
         def write_bytes(target, data):

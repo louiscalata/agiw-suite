@@ -44,8 +44,7 @@ agiw = ["free_pool_routing.json"]
 required-version = "==0.17.4"
 line-length = 120
 target-version = "py39"
-# Keep this lane in the Python source tree. Windows has a separate edition; the Nisi bundle is pinned.
-# Build/generated trees and historical evidence copies retain their original bytes.
+# Keep vendored, generated and historical evidence files out of Python lint fixes.
 extend-exclude = [
     "vendor",
     "android",
@@ -95,443 +94,244 @@ max-complexity = 15
 
 # BEGIN generated Python lint baseline
 # Exact-file baseline for existing findings after Ruff formatting; never a blanket test ignore.
-# This lane preserves the docstring-normalised AST. Each cleanup needs its own review.
+# Review each cleanup for behavior and Python 3.9 compatibility.
 # Remove a rule from its file when that finding is repaired. New files receive all selected rules.
+# Review boundary catches, test exception expectations, CLI output, import order and closure captures before changing them.
+# Preserve public names, keyword-call compatibility and mirrored external attributes when fixing naming findings.
+# Annotation changes must retain Python 3.9 support.
 [tool.ruff.lint.per-file-ignores]
 
-# BLE001 (4): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (2): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# E731 (1): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
-# N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 "activity.py" = ["BLE001", "C901", "E731", "N818"]
 
-# C901 (2): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
-# T201 (4): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
-# UP045 (11): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
 "agiw/cli.py" = ["C901", "N818", "T201", "UP045"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# UP045 (3): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
 "agiw/doctor.py" = ["C901", "UP045"]
 
-# UP045 (2): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
 "agiw/redact.py" = ["UP045"]
 
-# UP045 (7): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
 "agiw/service.py" = ["UP045"]
 
-# N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 "agiw/state_lock.py" = ["N818"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
-# T201 (3): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "agiw_status.py" = ["C901", "N818", "T201"]
 
-# BLE001 (8): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (2): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# UP045 (29): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
 "auto_unload.py" = ["BLE001", "C901", "UP045"]
 
-# T201 (3): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "bundle_nisi.py" = ["T201"]
 
-# C901 (2): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# E731 (1): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
 "client_models.py" = ["C901", "E731"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "durable_model_journal.py" = ["C901"]
 
-# BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (6): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# E731 (1): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
-# T201 (2): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "eci_fast_check.py" = ["BLE001", "C901", "E731", "T201"]
 
-# C901 (6): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# T201 (5): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "eci_fast_check_adapter.py" = ["C901", "T201"]
 
-# BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 "eci_job_host.py" = ["BLE001"]
 
-# BLE001 (6): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (2): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# N818 (3): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 "eci_jobs.py" = ["BLE001", "C901", "N818"]
 
-# BLE001 (3): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (4): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
-# T201 (6): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "eci_tuning.py" = ["BLE001", "C901", "N818", "T201"]
 
-# BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 "gpu_probe.py" = ["BLE001"]
 
-# BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "inference_collect.py" = ["BLE001", "C901"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "inference_stats.py" = ["C901"]
 
-# C901 (2): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "invariant_dimensions.py" = ["C901", "T201"]
 
-# E402 (13): Moving an existing import changes module execution order; defer it to a separately reviewed import cleanup.
-# E731 (1): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
-# T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "invariant_pipeline.py" = ["E402", "E731", "T201"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "invariant_two_sided.py" = ["C901", "T201"]
 
-# BLE001 (2): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 "jev_connection.py" = ["BLE001"]
 
-# BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "local_callers.py" = ["BLE001", "C901"]
 
-# C901 (4): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# UP045 (80): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
 "mem_guard.py" = ["C901", "UP045"]
 
-# UP045 (7): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
 "mem_guard_common.py" = ["UP045"]
 
-# UP045 (12): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
 "mem_guard_consumers.py" = ["UP045"]
 
-# UP045 (2): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
 "mem_guard_events.py" = ["UP045"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# N815 (4): Renaming an existing mixed-case attribute changes references or mirrored external names; review the interface separately.
-# UP045 (25): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
 "mem_guard_policy.py" = ["C901", "N815", "UP045"]
 
-# UP045 (41): Changing Optional annotations changes the AST and needs a Python 3.9 compatibility review.
 "mem_guard_probes.py" = ["UP045"]
 
-# BLE001 (3): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (3): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 "model_control.py" = ["BLE001", "C901", "N818"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 "nisi_v02.py" = ["C901", "N818"]
 
-# BLE001 (6): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (4): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# N818 (3): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 "online_code_repair.py" = ["BLE001", "C901", "N818"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "pair_status.py" = ["C901"]
 
-# T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "pc_tunnel.py" = ["T201"]
 
-# BLE001 (2): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (5): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# N818 (4): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
-# RUF100 (5): An existing noqa becomes redundant under the exact-file baseline; preserve its comment here and remove obsolete suppressions in a separate cleanup.
-"peer_feed.py" = ["BLE001", "C901", "N818", "RUF100"]
+"peer_feed.py" = ["BLE001", "C901", "N818"]
 
-# C901 (2): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# N801 (1): Renaming an existing class changes its name and references; preserve the API in this format-only lane.
-# N815 (4): Renaming an existing mixed-case attribute changes references or mirrored external names; review the interface separately.
-# N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
-# T201 (6): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "peer_link.py" = ["C901", "N801", "N815", "N818", "T201"]
 
-# BLE001 (2): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# I001 (1): Import sorting changes AST and may change module execution order; defer it to a reviewed import cleanup.
 "remote_machines.py" = ["BLE001", "C901", "I001"]
 
-# T201 (3): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "scripts/check-wrapper-archive.py" = ["T201"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# T201 (4): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "scripts/export-build-inputs.py" = ["C901", "T201"]
 
-# T201 (2): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "scripts/make_sha256sums.py" = ["T201"]
 
-# BLE001 (18): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (3): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# N818 (5): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 "telemetry.py" = ["BLE001", "C901", "N818"]
 "telemetry_inventory.py" = ["C901"]
 "telemetry_records.py" = ["N818"]
 "telemetry_windows_evidence.py" = ["C901"]
 
-# B023 (4): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# BLE001 (2): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 "test_auto_unload.py" = ["B023", "BLE001"]
 
-# UP032 (1): Changing format() calls to f-strings rewrites expressions and evaluation; review the codemod separately.
 "test_build_architecture.py" = ["UP032"]
 
-# B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# UP031 (1): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_collector_diagnostics.py" = ["B023", "UP031"]
 
-# B023 (6): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# E731 (1): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
 "test_eci_fast_check.py" = ["B023", "E731"]
 
-# B023 (10): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# UP031 (1): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_eci_fast_check_adapter.py" = ["B023", "C901", "UP031"]
 
-# B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "test_eci_fast_check_already_loaded.py" = ["B023"]
 
-# B023 (4): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "test_eci_fast_check_review.py" = ["B023"]
 
-# B023 (16): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "test_eci_fast_check_admission.py" = ["B023"]
 
-# BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 "test_eci_fast_check_checkpoints.py" = ["BLE001"]
 
-# UP031 (1): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_eci_job_host.py" = ["UP031"]
 
-# UP031 (4): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_eci_job_routes.py" = ["UP031"]
 
-# B017 (4): Narrowing an existing assertRaises(Exception) changes test behaviour; review the expected failure separately.
-# UP031 (5): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_eci_jobs.py" = ["B017", "UP031"]
 
-# UP031 (1): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_eci_jobs_context.py" = ["UP031"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "test_eci_measured_data.py" = ["C901"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "test_eci_tuning.py" = ["C901"]
 
-# N811 (2): Renaming an existing imported alias changes references and may affect the module API; review it separately.
 "test_fleet_servers.py" = ["N811"]
 
-# B023 (3): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "test_jev_connection.py" = ["B023"]
 
-# B023 (8): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "test_lmstudio_endpoint.py" = ["B023"]
 
-# B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "test_mem_guard.py" = ["B023"]
 
-# BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 "test_model_control_ownership.py" = ["BLE001"]
 
-# C901 (2): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "test_no_gate_writes.py" = ["C901"]
 
-# B023 (10): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "test_online_code_repair.py" = ["B023", "C901"]
 
-# B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "test_pc_lane_defaults.py" = ["B023"]
 
-# B023 (9): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "test_peer_feed.py" = ["B023"]
 
-# BLE001 (4): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# I001 (1): Import sorting changes AST and may change module execution order; defer it to a reviewed import cleanup.
-# N802 (1): Renaming an existing function or method changes its callable API and references; review it separately.
-# N805 (4): Renaming an existing method argument changes the AST and introspected signature; review the method contract separately.
-# N815 (1): Renaming an existing mixed-case attribute changes references or mirrored external names; review the interface separately.
 "test_peer_link.py" = ["BLE001", "I001", "N802", "N805", "N815"]
 
-# BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (2): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "test_pipeline_invariants.py" = ["BLE001", "C901", "T201"]
 
-# B023 (15): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "test_probes.py" = ["B023"]
 
-# B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# I001 (1): Import sorting changes AST and may change module execution order; defer it to a reviewed import cleanup.
 "test_remote_machines.py" = ["B023", "I001"]
 
-# B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "test_repair_worker_lifecycle.py" = ["B023"]
 
-# E731 (3): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
 "test_review_regressions.py" = ["E731"]
 
-# UP031 (7): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_router_contract.py" = ["UP031"]
 
-# UP031 (2): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_run_evidence.py" = ["UP031"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# E731 (4): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
 "test_server.py" = ["C901", "E731"]
 
-# B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# E731 (4): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
-# N803 (2): Renaming an existing argument can change keyword-call compatibility; review callers separately.
 "test_share_and_probe.py" = ["B023", "E731", "N803"]
 
-# B023 (3): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "test_caller_alias_evidence.py" = ["B023"]
 
-# UP031 (1): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_static_module_transport.py" = ["UP031"]
 
-# B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "test_support/renderer_bound_dimensions.py" = ["B023"]
 
-# B023 (4): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "test_support/two_sided_oracles.py" = ["B023", "C901"]
 
-# B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# E402 (6): Moving an existing import changes module execution order; defer it to a separately reviewed import cleanup.
-# T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "test_support/degradation_cases.py" = ["B023", "E402", "T201"]
 
-# B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# E731 (3): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
 "test_support/raw_transport_cases.py" = ["B023", "C901", "E731"]
 
-# BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "test_support/pipeline_dimensions.py" = ["BLE001", "C901"]
 
-# E402 (4): Moving an existing import changes module execution order; defer it to a separately reviewed import cleanup.
-# T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
-
-# N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
-# UP031 (2): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_support/router_contract/legacy/pipeline_router_state.py" = ["N818", "UP031"]
 
-# N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
-# UP031 (2): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_support/router_contract/per_run/pipeline_router_state.py" = ["N818", "UP031"]
 
-# UP031 (1): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "test_support/router_contract/per_run/router_fence.py" = ["UP031"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "test_support/two_sided_dimensions.py" = ["C901"]
 
-# BLE001 (1): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
 "test_telemetry.py" = ["BLE001"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "test_windows_workflow_coverage.py" = ["C901"]
 
-# B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "tests_cli/test_cli_purge_reports.py" = ["B023"]
 
-# B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# UP031 (3): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "tests_cli/test_cli_strict_inputs.py" = ["B023", "UP031"]
 
-# B023 (3): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# E731 (1): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
 "tests_cli/test_cli_review.py" = ["B023", "E731"]
 
-# N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
 "tests_cli/test_host_kind.py" = ["N818"]
 
-# B023 (3): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "tests_cli/test_service_rollback_and_status.py" = ["B023"]
 
-# UP031 (1): Changing percent-string formatting rewrites expressions and can alter formatting behaviour; review it separately.
 "tests_cli/test_service_observation.py" = ["UP031"]
 
-# B023 (13): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "tests_cli/test_service_review.py" = ["B023"]
 
-# BLE001 (4): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "windows_probe.py" = ["BLE001", "T201"]
 
 # Tracked in #300: Reduce the remaining lint baseline for server.py and windows/, one rule at a time.
 
-# BLE001 (16): Narrowing an existing broad catch changes fallback or boundary behaviour; review the boundary and logging separately.
-# C901 (6): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# E731 (1): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
-# T201 (4): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "server.py" = ["BLE001", "C901", "E731", "T201"]
 
-# B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "windows/agiw_win/collect.py" = ["B023", "C901"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
-# E402 (5): Moving a late import may change module execution order; review it separately.
-# N818 (1): Renaming an existing exception class changes its name and references; review exception API compatibility separately.
-# T201 (11): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "windows/agiw_win/server.py" = ["C901", "E402", "N818", "T201"]
 
-# T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "windows/tests/mutate_queue_and_signatures.py" = ["T201"]
 
-# T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "windows/tests/mutate_install_cleanup.py" = ["T201"]
 
-# I001 (3): Import sorting changes AST and may change module execution order; defer it to a reviewed import cleanup.
 "windows/tests/test_build_and_feed.py" = ["I001"]
 
-# E731 (2): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
 "windows/tests/test_probe_refusal_evidence.py" = ["E731"]
 
-# B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "windows/tests/test_gpu_lifecycle.py" = ["B023"]
 
-# B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
-# E731 (3): Replacing an assigned lambda with def changes the AST and callable metadata; defer it to a code cleanup.
 "windows/tests/test_install.py" = ["B023", "E731"]
 
-# N802 (1): Renaming an existing function changes its public name; review API compatibility separately.
-# N805 (1): Renaming a method's first argument changes code; review it separately.
 "windows/tests/test_install_cleanup.py" = ["N802", "N805"]
 
-# B023 (2): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "windows/tests/test_linked_queue_evidence.py" = ["B023"]
 
-# B023 (4): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "windows/tests/test_memory_parity.py" = ["B023"]
 
-# B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "windows/tests/test_peer_link_reader.py" = ["B023"]
 
-# T201 (1): Existing CLI, script or diagnostic print output needs its own output/logging review; preserve its behaviour here.
 "windows/tests/test_run_evidence.py" = ["T201"]
 
-# B007 (1): Renaming an unused loop variable changes code; defer it to a reviewed cleanup.
-# B023 (3): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "windows/tests/test_server.py" = ["B007", "B023"]
 
-# B023 (1): Binding loop variables changes closure behaviour; preserve the AST and review each capture in a follow-up.
 "windows/tests/test_gpu_owner_relay_evidence.py" = ["B023"]
 
-# C901 (1): Splitting an existing complex function changes code structure and needs its own behaviour review.
 "windows/tests/test_tray.py" = ["C901"]
 
 # C901: The collectors keep their probe/metadata interpretation in one bounded unit; splitting these newly added paths needs focused behavior review.

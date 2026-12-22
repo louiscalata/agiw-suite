@@ -108,7 +108,7 @@ class LaneProbe(unittest.TestCase):
     def test_unreachable_and_loading(self):
         down = probes.probe_lane(FAST, fake_fetch({}))
         self.assertEqual(down["status"], "unreachable")
-        # Codex finding 7: no answer is unknown residency, never "unloaded".
+        # No answer is unknown residency, never "unloaded".
         row = probes.lane_model_row(down, FAST, 0)
         self.assertEqual((row["state"], row["loaded"]), ("unknown", None))
         with HTTPError("u", 503, "Loading", {}, BytesIO()) as error:
@@ -645,7 +645,7 @@ class LiveRate(unittest.TestCase):
         self.assertIsNone(probes.live_decode_rate(prev, self.lane((True, 900)), 130.0)[0])
 
     def test_a_new_request_in_the_same_slot_is_not_a_rate(self):
-        # Codex finding 8: 5 -> 120 decoded across two requests must not read as 115 tok/s.
+        # 5 -> 120 decoded across two requests must not read as 115 tok/s.
         _, prev = probes.live_decode_rate({}, self.lane((True, 5), task=7), 100.0)
         self.assertIsNone(probes.live_decode_rate(prev, self.lane((True, 120), task=8), 101.0)[0])
 
@@ -692,7 +692,7 @@ class LiveRate(unittest.TestCase):
 
 class Codemode(unittest.TestCase):
     def test_malformed_manifests_are_skipped_not_fatal(self):
-        # Codex finding 1: [] or {"metrics": {}} must not stop sampling.
+        # [] or {"metrics": {}} must not stop sampling.
         with tempfile.TemporaryDirectory() as tmp:
             for i, value in enumerate(([], {"metrics": {}}, {"metrics": ["x", 3]})):
                 run = Path(tmp) / f"2026092{i}-000000-aaaaaa"
@@ -1013,6 +1013,12 @@ class PeerLink(unittest.TestCase):
                     self.assertIsNone(peer)
         self.assertFalse(probes._validate_peer(self.peer("mac", -1), now)["fresh"])
 
+    def test_non_canonical_schema_is_not_a_peer(self):
+        now = 2_000_000_000.0
+        for schema in (True, False, 1.0, "1", None, 2):
+            with self.subTest(schema=schema):
+                self.assertIsNone(probes._validate_peer(self.peer("mac", now - 1, schemaVersion=schema), now))
+
     def test_overflow_in_one_candidate_keeps_other_peer_reports(self):
         from unittest import mock
 
@@ -1087,6 +1093,10 @@ class PeerInventoryCompleteness(unittest.TestCase):
         peer = self.validate(document)
         self.assertEqual(peer["models"], [])
         self.assertIs(peer.get("modelsComplete"), False)
+        for models in (None, False, 0, "model", {}):
+            with self.subTest(models=models):
+                peer = self.validate(self.peer(models, modelsTotal=0))
+                self.assertEqual((peer["models"], peer["modelsComplete"]), ([], False))
 
     def test_capped_inventory_never_becomes_complete_from_a_forged_retained_total(self):
         for count in (32, 33, 40):
@@ -1121,7 +1131,7 @@ class PeerInventoryCompleteness(unittest.TestCase):
                     self.assertIs(peer.get("modelsComplete"), False)
 
     def test_invalid_residency_stays_unknown_and_incomplete(self):
-        for loaded in (None, True, 1, "LOADED", "not-loaded", [], {}):
+        for loaded in (None, True, False, 1, 7, "LOADED", "loading", "not-loaded", [], {}):
             with self.subTest(loaded=loaded):
                 peer = self.validate(self.peer([self.row("reported", loaded)], modelsTotal=1))
                 self.assertEqual(peer["models"], [self.row("reported", "unknown")])
@@ -1254,7 +1264,7 @@ class LaneConfig(unittest.TestCase):
         self.assertIn("layout L", source["detail"])
 
     def test_missing_lane_stays_as_explicit_unknown(self):
-        # Codex finding 6: a config with only the fast lane must not drop the deep lane silently.
+        # A config with only the fast lane must not drop the deep lane silently.
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "windows-llm-pipeline"
             path.mkdir()
@@ -1337,7 +1347,7 @@ class LaneConfig(unittest.TestCase):
         self.assertEqual(probes.ambiguous_lane_ids(specs), [])
 
     def test_malformed_shapes_fall_back(self):
-        # Codex finding 1: valid JSON with the wrong shape must not raise.
+        # Valid JSON with the wrong shape must not raise.
         for config in (
             [],
             {"runtime": []},
@@ -1548,7 +1558,6 @@ class Queue(unittest.TestCase):
         self.assertEqual(source["state"], "unavailable")
 
     def test_a_stale_pending_job_does_not_hide_a_fresh_one(self):
-        # Codex finding 12.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "pending").mkdir()

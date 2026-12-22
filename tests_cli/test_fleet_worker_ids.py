@@ -2,11 +2,12 @@
 
 import json
 import os
-import shutil
 import tempfile
 import time
 import unittest
 from pathlib import Path
+
+from support import NISI_AVAILABLE
 
 from agiw import fleet_local_pilot as pilot
 from agiw import fleet_router_client as rc
@@ -15,9 +16,6 @@ from agiw import windows_worker as ww
 from agiw.fleet_routing_plan import WorkerEvidence
 
 ENDPOINT = "http://127.0.0.1:9/v1/chat/completions"
-NISI_AVAILABLE = (pilot.ROOT / "preview-pilot/vendor/nisi-0.3.1/workflow/engine.mjs").is_file() and shutil.which(
-    "node"
-) is not None
 
 
 def ready():

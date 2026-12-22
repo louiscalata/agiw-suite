@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import suite_lanes_frontier as lanes
 
@@ -179,7 +180,6 @@ class FrontierTests(unittest.TestCase):
     def test_record_unreadable_stderr_fails_without_writing(self):
         import contextlib
         import io
-        from unittest import mock
 
         import suite_monitor
 
@@ -200,7 +200,6 @@ class FrontierTests(unittest.TestCase):
     def test_record_unknown_lane_and_write_failure_return_nonzero(self):
         import contextlib
         import io
-        from unittest import mock
 
         import suite_monitor
 
@@ -376,6 +375,98 @@ class FrontierTests(unittest.TestCase):
                 codex = next(row for row in found if row["id"] == "codex-cli")
                 self.assertEqual(codex["recent"][0]["task"], expected)
                 self.assertTrue(any(row["lane"] == "codex-cli" and row["task"] == expected for row in routes))
+
+    def test_day_counts_are_unknown_when_the_tail_starts_inside_the_day(self):
+        old, recent = "2026-11-29T19:00:00Z", "2026-11-30T19:00:00Z"
+        session = self.home / ".codex/sessions/2026/11/session.jsonl"
+        session.parent.mkdir(parents=True)
+        pool, neon = self.home / "pool.jsonl", self.home / "neon.jsonl"
+        config = self.config()
+        config["ledgers"] = {"codex-free-pool": str(pool), "gemini-neon": str(neon)}
+        # The tail holds about 300 of these rows: a whole day in the first case only.
+        for days, expected in (
+            ([old] * 400 + [recent] * 100, 100),
+            ([recent] * 500, None),
+            ([recent] * 499 + [old], None),
+        ):
+            with self.subTest(expected=expected):
+                rows = [{"at": at, "timestamp": at, "type": "event_msg", "outcome": "ok"} for at in days]
+                for row in rows:
+                    row.update(payload={"type": "task_started"}, pad="y" * 700)
+                for path in (session, pool, neon):
+                    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+                self.assertGreater(session.stat().st_size, lanes._TAIL)
+                found = {row["id"]: row for row in lanes.collect_frontier_lanes(self.now, config)[0]}
+                self.assertEqual(found["codex-cli"]["usage"]["runs_started_24h"], expected)
+                self.assertEqual(found["codex-cli"]["state"], "up")
+                self.assertEqual(found["codex-free-pool"]["usage"]["calls_24h"], expected)
+                self.assertEqual(found["gemini-neon"]["usage"]["calls_24h"], expected)
+
+    def test_long_codex_session_with_new_events_is_up(self):
+        session = self.home / ".codex/sessions/2026/11/session.jsonl"
+        session.parent.mkdir(parents=True)
+        rows = [{"timestamp": "2026-11-28T19:00:00Z", "type": "session_meta"}, {"timestamp": "2026-11-30T19:00:00Z"}]
+        session.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        found, _, _ = lanes.collect_frontier_lanes(self.now, self.config())
+        self.assertEqual(next(row for row in found if row["id"] == "codex-cli")["state"], "up")
+
+    def test_old_claude_session_is_idle_and_recent_uses_the_newest_tail_time(self):
+        base = self.home / ".claude/projects/demo"
+        base.mkdir(parents=True)
+        path = base / "session.jsonl"
+        path.write_text(
+            "\n".join(
+                [
+                    json.dumps({"timestamp": "2026-11-30T18:00:00Z"}),
+                    json.dumps({"timestamp": "2026-11-30T19:30:00Z"}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        old = (self.now - dt.timedelta(minutes=30)).timestamp()
+        os.utime(path, (old, old))
+        lane = lanes._claude(self.config(), self.now, [])
+        self.assertEqual(lane["usage"]["active_sessions"], 0)
+        self.assertEqual(lane["state"], "idle")
+        self.assertEqual(lane["reason"], "No recent session activity")
+        self.assertEqual(lane["observed_at"], "2026-11-30T18:00:00Z")
+        self.assertEqual(lane["recent"][0]["at"], "2026-11-30T19:30:00Z")
+        os.utime(path, (self.now.timestamp(), self.now.timestamp()))
+        fresh = lanes._claude(self.config(), self.now, [])
+        self.assertEqual(fresh["state"], "up")
+        self.assertEqual(fresh["usage"]["active_sessions"], 1)
+        self.assertEqual(fresh["reason"], "active session files observed")
+        missing = lanes._claude({**self.config(), "claude_projects": str(self.home / "missing-claude")}, self.now, [])
+        self.assertEqual((missing["state"], missing["reason"]), ("unknown", "no session ledger found"))
+
+    def test_an_old_file_date_does_not_hide_todays_records(self):
+        path = self.home / "ledger.jsonl"
+        path.write_text("{}\n" * (lanes._TAIL // 3 + 10), encoding="utf-8")
+        old = (self.now - dt.timedelta(hours=25)).timestamp()
+        os.utime(path, (old, old))
+        cutoff = self.now - dt.timedelta(hours=24)
+        self.assertTrue(lanes._tail_covers(path, [], cutoff))
+        self.assertFalse(lanes._tail_covers(path, [self.now - dt.timedelta(minutes=5)], cutoff))
+
+    def test_claude_observed_at_stays_empty_without_a_first_record_timestamp(self):
+        base = self.home / ".claude/projects/demo"
+        base.mkdir(parents=True)
+        path = base / "session.jsonl"
+        path.write_text(
+            "\n".join(
+                [
+                    json.dumps({"type": "note"}),
+                    json.dumps({"timestamp": "2026-11-30T19:30:00Z"}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        os.utime(path, (self.now.timestamp(), self.now.timestamp()))
+        lane = lanes._claude(self.config(), self.now, [])
+        self.assertIsNone(lane["observed_at"])
+        self.assertEqual(lane["recent"][0]["at"], "2026-11-30T19:30:00Z")
 
 
 if __name__ == "__main__":

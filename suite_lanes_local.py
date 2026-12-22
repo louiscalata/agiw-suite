@@ -7,12 +7,16 @@ import http.client
 import json
 import math
 import re
+import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 TIMEOUT = 1.5
+# Shared wait for the concurrent local probes, after the inline router probe.
+PROBE_WAIT_SECONDS = 2.1
 _SECRET = re.compile(
     r"(?i)(?:bearer\s+\S+|(?:key|token|password|secret)[=: ]+\S+|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[0-9a-f]{1,4}:){2,}[0-9a-f:]*\b)"
 )
@@ -50,8 +54,24 @@ def _get(url, timeout=TIMEOUT):
     ):
         raise ValueError("refused_url")
     request = urllib.request.Request(url, headers={"Accept": "application/json, text/plain"}, method="GET")
-    connection = http.client.HTTPConnection("127.0.0.1", parsed.port, timeout=min(float(timeout), 2.0))
+    timeout = min(float(timeout), 2.0)
+    connection = http.client.HTTPConnection("127.0.0.1", parsed.port, timeout=timeout)
+    expired = threading.Event()
+
+    def expire(sock):
+        expired.set()
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    timer = None
     try:
+        connection.connect()
+        # The socket timeout restarts with every byte, so this timer bounds the whole request.
+        timer = threading.Timer(timeout, expire, (connection.sock,))
+        timer.daemon = True
+        timer.start()
         target = parsed.path or "/"
         if parsed.query:
             target += "?" + parsed.query
@@ -62,8 +82,14 @@ def _get(url, timeout=TIMEOUT):
         if response.status < 200 or response.status >= 300:
             raise OSError("http_error")
         raw = response.read(1024 * 1024 + 1)
+    except http.client.HTTPException as exc:
+        raise OSError("bad_response") from exc
     finally:
+        if timer is not None:
+            timer.cancel()
         connection.close()
+    if expired.is_set():
+        raise TimeoutError("probe_timeout")
     if len(raw) > 1024 * 1024:
         raise ValueError("response_too_large")
     try:
@@ -264,7 +290,7 @@ def collect_local_lanes(now, config):
             )
         )
         result = []
-        deadline = time.monotonic() + 2.1
+        deadline = time.monotonic() + PROBE_WAIT_SECONDS
         for lane_id in _IDS:
             try:
                 result.append(work[lane_id].result(timeout=max(0.0, deadline - time.monotonic())))

@@ -30,8 +30,6 @@ from .jsonutil import loads_strict
 IS_WINDOWS = os.name == "nt"
 AF_INET = 2
 AF_INET6 = 23
-LOOPBACK = {"127.0.0.1", "::1"}
-ANY = {"0.0.0.0", "::"}
 TCP_TABLE_OWNER_PID_ALL = 5
 MIB_TCP_STATE_LISTEN = 2
 MIB_TCP_STATE_ESTAB = 5
