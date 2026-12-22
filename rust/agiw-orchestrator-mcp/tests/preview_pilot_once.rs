@@ -567,3 +567,18 @@ fn seeded_arguments() {
         }
     }
 }
+
+#[test]
+// once_common.py: def model_metadata(value, allow_tiny=False)
+fn preflight_stat_errors() {
+    let mut oracle = Oracle::new(include_str!("preview_pilot_once.pyfragment"));
+    for name in ["z".repeat(300), "missing".into()] {
+        let path = oracle.home.join(name).to_str().unwrap().to_owned();
+        let expected = oracle.ask(&V::string(&path));
+        let err = once_common::model_metadata(Some(&path.into()), &V::Null, false).unwrap_err();
+        assert_eq!(
+            V::Array(vec![V::string(err.code), V::string(err.message)]),
+            expected
+        );
+    }
+}

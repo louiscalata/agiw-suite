@@ -39,6 +39,17 @@ if not (
     and os.path.samefile(0, os.devnull)
 ):
     sys.exit(3)
+if mode == "deep-tree":
+    fd = os.open(".", os.O_RDONLY)
+    try:
+        for _ in range(6):
+            name = "x" * 200
+            os.mkdir(name, dir_fd=fd)
+            child = os.open(name, os.O_RDONLY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    finally:
+        os.close(fd)
 body = prompt.read_bytes()
 with (home / "called").open("x") as stream:
     json.dump([sys.argv[2:], hashlib.sha256(body).hexdigest(), os.environ.get("CODEX_API_FREE_POOL_ENV")], stream)

@@ -46,6 +46,11 @@ fn compare(cases: Vec<Value>) {
     fs::write(home.join("blank"), "\u{1c} \t").unwrap();
     fs::write(home.join("logs"), "WARNING text\n".repeat(5)).unwrap();
     fs::write(home.join("bad"), [0xff]).unwrap();
+    fs::write(
+        home.join("cr"),
+        [vec![b'a'; 400_000], vec![b'\r', 0xff]].concat(),
+    )
+    .unwrap();
     fs::write(home.join("large"), "é".repeat(400_001)).unwrap();
     fs::write(home.join("full"), "🦀".repeat(400_000)).unwrap();
     fs::write(home.join("target.log"), "").unwrap();
@@ -431,4 +436,16 @@ fn content_filters_and_seeded_requests() {
         cases.push(content(req));
     }
     compare(cases);
+}
+
+#[test]
+// free_pool_lane.py: def _cleanup(workdir)
+fn cleanup_nested_directories() {
+    compare(vec![cli("deep-tree", &[])]);
+}
+
+#[test]
+// free_pool_lane.py: def _load_part(filename, limit=MAX_CHARS)
+fn trailing_carriage_return() {
+    compare(vec![cli("good", &["--prompt-file", "cr", "--dry-run"])]);
 }

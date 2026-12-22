@@ -7,6 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 for path, raw in json.load(sys.stdin):
+    if raw is None:
+        print(json.dumps(posixpath.abspath(path)))
+        continue
     entry = SimpleNamespace(pw_dir=os.fsdecode(bytes(raw)))
     with patch.object(os, "environ", {}), patch.object(pwd, "getpwuid", return_value=entry), patch.object(pwd, "getpwnam", return_value=entry):
         try:

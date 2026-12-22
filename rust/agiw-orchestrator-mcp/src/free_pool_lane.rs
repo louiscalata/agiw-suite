@@ -1,11 +1,13 @@
 use crate::json::{self, PyStr, Value};
 use crate::python_str::{fsdecode, fsencode, splitlines, strip};
 use crate::secret_scan::contains_secret;
+use agiw_posix_sys::tempfile;
 use std::ffi::OsString;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 pub const CALL_ENV: &str = "AGIW_FREE_POOL_CALL";
 
@@ -167,9 +169,9 @@ enum Func {
 }
 
 enum Step {
-    Lstat(PathBuf, bool),
-    Close(std::fs::File),
-    Rmdir(PathBuf, bool),
+    Lstat(PathBuf, Option<Rc<File>>),
+    Close(Rc<File>),
+    Rmdir(PathBuf, Option<Rc<File>>),
 }
 
 enum Raised {
@@ -195,20 +197,36 @@ fn retry(func: Func, path: &Path) -> Result<(), PoolRefused> {
 }
 
 // CPython 3.13, Lib/shutil.py: def _rmtree_safe_fd(stack, onexc)
-fn descend(path: &Path, top: bool, stack: &mut Vec<Step>) -> Result<(), Raised> {
-    let original = std::fs::symlink_metadata(path).map_err(|e| Raised::Os(Func::Lstat, e))?;
-    let opened = std::fs::File::options()
-        .read(true)
-        .custom_flags(O_NONBLOCK)
-        .open(path)
-        .map_err(|e| Raised::Os(Func::Open, e))?;
+fn descend(path: &Path, parent: Option<Rc<File>>, stack: &mut Vec<Step>) -> Result<(), Raised> {
+    let (dev, ino, opened) = if let Some(dir) = &parent {
+        let name = path
+            .file_name()
+            .ok_or_else(|| Raised::Os(Func::Lstat, std::io::ErrorKind::InvalidInput.into()))?;
+        let original = agiw_posix_sys::peer_feed::stat_at(dir, name)
+            .map_err(|e| Raised::Os(Func::Lstat, e))?;
+        (
+            original.dev,
+            original.ino,
+            agiw_posix_sys::openat_read(dir, name, true),
+        )
+    } else {
+        let original = std::fs::symlink_metadata(path).map_err(|e| Raised::Os(Func::Lstat, e))?;
+        (
+            original.dev(),
+            original.ino(),
+            File::options()
+                .read(true)
+                .custom_flags(O_NONBLOCK)
+                .open(path),
+        )
+    };
+    let opened = Rc::new(opened.map_err(|e| Raised::Os(Func::Open, e))?);
     let fstat = opened.metadata();
-    let same =
-        matches!(&fstat, Ok(meta) if meta.dev() == original.dev() && meta.ino() == original.ino());
+    let same = matches!(&fstat, Ok(meta) if meta.dev() == dev && meta.ino() == ino);
     if same {
-        stack.push(Step::Rmdir(path.to_path_buf(), top));
+        stack.push(Step::Rmdir(path.to_path_buf(), parent));
     }
-    stack.push(Step::Close(opened));
+    stack.push(Step::Close(opened.clone()));
     match fstat {
         Err(error) => return Err(Raised::Os(Func::Islink, error)),
         Ok(_) if !same => {
@@ -219,20 +237,14 @@ fn descend(path: &Path, top: bool, stack: &mut Vec<Step>) -> Result<(), Raised> 
         }
         Ok(_) => {}
     }
-    let entries: Vec<std::fs::DirEntry> = std::fs::read_dir(path)
-        .and_then(Iterator::collect)
-        .map_err(|e| Raised::Os(Func::Scandir, e))?;
-    for entry in entries {
-        let fullname = path.join(entry.file_name());
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() => {
-                stack.push(Step::Lstat(fullname, false));
-                continue;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            _ => {}
+    let entries = tempfile::scandir(&opened).map_err(|e| Raised::Os(Func::Scandir, e))?;
+    for (name, directory) in entries {
+        let fullname = path.join(&name);
+        if directory {
+            stack.push(Step::Lstat(fullname, Some(opened.clone())));
+            continue;
         }
-        match std::fs::remove_file(&fullname) {
+        match tempfile::unlink_at(&opened, &name) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => retry(Func::Unlink, &fullname).map_err(Raised::Type)?,
@@ -248,15 +260,24 @@ fn rmtree_safe_fd(step: Step, stack: &mut Vec<Step>) -> Result<(), PoolRefused> 
             drop(opened);
             return Ok(());
         }
-        Step::Rmdir(path, top) => match std::fs::remove_dir(&path) {
-            Ok(()) => return Ok(()),
-            Err(error) => (Func::Rmdir, path, top, error),
-        },
-        Step::Lstat(path, top) => match descend(&path, top, stack) {
-            Ok(()) => return Ok(()),
-            Err(Raised::Type(refused)) => return Err(refused),
-            Err(Raised::Os(func, error)) => (func, path, top, error),
-        },
+        Step::Rmdir(path, parent) => {
+            let result = match &parent {
+                Some(dir) => tempfile::rmdir_at(dir, path.file_name().unwrap_or_default()),
+                None => std::fs::remove_dir(&path),
+            };
+            match result {
+                Ok(()) => return Ok(()),
+                Err(error) => (Func::Rmdir, path, parent.is_none(), error),
+            }
+        }
+        Step::Lstat(path, parent) => {
+            let top = parent.is_none();
+            match descend(&path, parent, stack) {
+                Ok(()) => return Ok(()),
+                Err(Raised::Type(refused)) => return Err(refused),
+                Err(Raised::Os(func, error)) => (func, path, top, error),
+            }
+        }
     };
     if error.kind() == std::io::ErrorKind::NotFound && !top {
         return Ok(());
@@ -266,7 +287,7 @@ fn rmtree_safe_fd(step: Step, stack: &mut Vec<Step>) -> Result<(), PoolRefused> 
 
 // agiw-suite, agiw/free_pool_lane.py: def _cleanup(workdir)
 pub fn cleanup(workdir: &Path) -> Result<(), PoolRefused> {
-    let mut stack = vec![Step::Lstat(workdir.to_path_buf(), true)];
+    let mut stack = vec![Step::Lstat(workdir.to_path_buf(), None)];
     while let Some(step) = stack.pop() {
         rmtree_safe_fd(step, &mut stack)?;
     }

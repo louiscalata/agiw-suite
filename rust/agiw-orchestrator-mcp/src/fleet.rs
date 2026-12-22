@@ -347,7 +347,10 @@ pub(crate) fn load_workers_with(
     path: impl AsRef<Path>,
     defaults: impl Fn(&str) -> Result<Value, &'static str>,
 ) -> Result<Vec<Worker>, &'static str> {
-    let raw = std::fs::read(path).map_err(|error| os_error_code(&error))?;
+    let name = crate::python_str::fsdecode(path.as_ref().as_os_str());
+    let path = crate::python_str::fsencode(&posix_path::pure_text(&name))?;
+    let raw =
+        std::fs::read(path).map_err(|error| io_error_code(error.kind()).unwrap_or("OSERROR"))?;
     let config = match json_bytes::loads(&raw, LOADS_UNIQUE_FINITE) {
         Parsed::Value(config @ Value::Object(_)) => config,
         _ => return Err(REFUSED),

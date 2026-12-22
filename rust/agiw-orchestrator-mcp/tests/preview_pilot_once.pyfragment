@@ -133,4 +133,13 @@ def check(script, args, env, port, scenario, replies):
     return [code, output.getvalue(), errors.getvalue(), trace, samples, elapsed]
 
 for line in sys.stdin:
-    print(json.dumps(check(*json.loads(line))), flush=True)
+    case = json.loads(line)
+    if isinstance(case, str):
+        sys.path.insert(0, str(Path(sys.argv[1]) / "preview-pilot"))
+        import once_common
+        try:
+            once_common.model_metadata(case)
+        except Exception as exc:
+            print(json.dumps([type(exc).__name__.upper(), str(exc)]), flush=True)
+    else:
+        print(json.dumps(check(*case)), flush=True)

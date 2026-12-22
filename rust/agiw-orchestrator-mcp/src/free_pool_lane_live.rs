@@ -224,6 +224,11 @@ fn read_part(mut file: File, limit: usize) -> Result<String> {
             }
             Err(_) => return Err(INPUT),
         };
+        let decoded = if n > 0 {
+            decoded.strip_suffix('\r').unwrap_or(decoded)
+        } else {
+            decoded
+        };
         remaining = remaining
             .checked_sub(decoded.chars().count())
             .ok_or(PoolRefused("SIZE_REFUSED"))?;

@@ -881,9 +881,11 @@ fn worker_paths_and_ports() {
     let Value::Array(urls) = &urls else {
         unreachable!()
     };
-    let mut cases = vec![Value::string(
-        fleet::load_workers(&root, input.to_str().unwrap()).unwrap_err(),
-    )];
+    let config = input.to_str().unwrap();
+    let mut cases: Vec<_> = [config, "", &format!("{config}/"), &format!("{config}/.")]
+        .into_iter()
+        .map(|path| Value::string(fleet::load_workers(&root, path).unwrap_err()))
+        .collect();
     for url in urls {
         cases.push(fleet::worker_url(Some(url), true).map_or_else(Value::string, Value::string));
     }
