@@ -41,6 +41,7 @@ LANE_TIERS.update({"claude-code": 2, "gemini-neon": 2})
 _CACHE = {"at": 0.0, "value": None}
 _LOCK = threading.Lock()
 _COLLECT_TIMEOUT_SECONDS = 2.5
+_COLLECTING = (threading.Lock(), threading.Lock())
 
 
 def load_config():
@@ -98,17 +99,25 @@ def collect_suite(now=None, config=None):
         except Exception as exc:  # noqa: BLE001 - collector boundary
             failures[index] = exc
         finally:
+            _COLLECTING[index].release()
             done[index].set()
 
     workers = [
         threading.Thread(target=run_collector, args=(i, collector), daemon=True, name=f"suite-lane-{i}")
         for i, collector in enumerate(collectors)
     ]
-    for worker in workers:
-        worker.start()
+    for index, worker in enumerate(workers):
+        if not _COLLECTING[index].acquire(blocking=False):
+            continue
+        try:
+            worker.start()
+        except BaseException:
+            _COLLECTING[index].release()
+            raise
     deadline = time.monotonic() + _COLLECT_TIMEOUT_SECONDS
     for index, collector in enumerate(collectors):
-        done[index].wait(max(0, deadline - time.monotonic()))
+        if workers[index].ident is not None:
+            done[index].wait(max(0, deadline - time.monotonic()))
         lane_id = "claude-code" if collector is collect_tool_lanes else "frontier"
         if not done[index].is_set():
             errors.append({"lane": lane_id, "error": "collector timed out"})

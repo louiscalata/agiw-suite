@@ -821,3 +821,49 @@ fn surrogate_route_paths_and_labels() {
         }
     }
 }
+
+#[test]
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn repeated_timeouts_bound_workers() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    let mut oracle = Oracle::new(SOURCE);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(AtomicBool::new(false));
+    let blocked: suite::Collector = {
+        let calls = calls.clone();
+        let release = release.clone();
+        Arc::new(move |_, _| {
+            calls.fetch_add(1, SeqCst);
+            let end = Instant::now() + Duration::from_secs(5);
+            while !release.load(SeqCst) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Ok((vec![], vec![], vec![]))
+        })
+    };
+    let mut results = vec![];
+    for _ in 0..3 {
+        let report = suite::collect_suite_with(
+            NOW,
+            &Value::Object(vec![]),
+            &oracle.home,
+            |_, _| Ok(vec![]),
+            [blocked.clone(), blocked.clone()],
+            Duration::from_millis(100),
+        )
+        .unwrap();
+        results.push(Array(vec![
+            report.get("errors").unwrap().clone(),
+            num(calls.load(SeqCst)),
+        ]));
+    }
+    release.store(true, SeqCst);
+    check(
+        &mut oracle,
+        vec![s("repeat_timeout")],
+        Ok(Array(results)),
+        "",
+        "",
+    );
+    assert_eq!(calls.load(SeqCst), 2);
+}
