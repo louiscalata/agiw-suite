@@ -1,17 +1,22 @@
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
+use std::io::Read;
 
 // eci_tuning.py: def decode_cell(value)
-pub fn decode_cell(value: &Value) -> Value {
+pub fn decode_cell(value: &Value) -> Result<Value> {
     let Value::String(raw) = value else {
-        return value.clone();
+        return Ok(value.clone());
     };
-    match raw.as_str().map(str::to_ascii_lowercase).as_deref() {
+    Ok(match raw.as_str().map(str::to_ascii_lowercase).as_deref() {
         Some("" | "null" | "none") => Value::Null,
         Some("true") => Value::Bool(true),
         Some("false") => Value::Bool(false),
-        _ => json::decode(raw, json::LOADS).unwrap_or_else(|_| value.clone()),
-    }
+        _ => match json::decode_with_message(raw, json::LOADS, false) {
+            Ok(parsed) => parsed,
+            Err(("RECURSIONERROR", message)) => return Err(Error::new("RecursionError", message)),
+            Err(_) => value.clone(),
+        },
+    })
 }
 
 // eci_tuning.py: def load(path)
@@ -51,15 +56,60 @@ pub(crate) fn read_text(path: &Path, newline: bool) -> Result<String> {
 }
 
 // eci_tuning.py: def load(path)
-fn csv_row(input: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<Vec<String>> {
+fn csv_chars(path: &Path) -> Result<impl Iterator<Item = Result<char>> + '_> {
+    let mut file = std::fs::File::open(path).map_err(|e| Error::io(e, path))?;
+    let mut bytes = Vec::new();
+    let mut chars = VecDeque::new();
+    let mut ready = 0;
+    let mut eof = false;
+    Ok(std::iter::from_fn(move || {
+        while ready == 0 && !eof {
+            let mut chunk = [0; 8192];
+            let n = match file.read(&mut chunk) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Some(Err(Error::io(e, path))),
+                Ok(n) => n,
+            };
+            bytes.extend_from_slice(&chunk[..n]);
+            let end = match std::str::from_utf8(&bytes) {
+                Err(e) if n != 0 && e.error_len().is_none() => e.valid_up_to(),
+                _ => bytes.len(),
+            };
+            let text = match python_str::utf8_decode(&bytes[..end]) {
+                Ok(text) => text,
+                Err(e) => return Some(Err(Error::new("UnicodeDecodeError", e))),
+            };
+            bytes.drain(..end);
+            if n == 0 {
+                eof = true;
+                ready = chars.len();
+                break;
+            }
+            for c in text.chars() {
+                if c == '\n' || chars.back() == Some(&'\r') {
+                    ready = chars.len() + 1;
+                }
+                chars.push_back(c);
+            }
+        }
+        let c = chars.pop_front()?;
+        ready -= 1;
+        Some(Ok(c))
+    }))
+}
+
+// eci_tuning.py: def load(path)
+fn csv_row(
+    input: &mut std::iter::Peekable<impl Iterator<Item = Result<char>>>,
+) -> Result<Vec<String>> {
     let mut row = Vec::new();
     let mut field = String::new();
     let mut size = 0;
     let mut quoted = false;
     let mut start = true;
-    while let Some(c) = input.next() {
+    while let Some(c) = input.next().transpose()? {
         if quoted {
-            if c == '"' && input.next_if_eq(&'"').is_none() {
+            if c == '"' && input.next_if_eq(&Ok('"')).is_none() {
                 quoted = false;
                 continue;
             }
@@ -78,7 +128,7 @@ fn csv_row(input: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<Vec<S
                 }
                 '\n' | '\r' => {
                     if c == '\r' {
-                        input.next_if_eq(&'\n');
+                        input.next_if_eq(&Ok('\n'));
                     }
                     break;
                 }
@@ -102,8 +152,8 @@ fn csv_row(input: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<Vec<S
 }
 
 // eci_tuning.py: def load(path)
-fn csv(data: &str) -> Result<Value> {
-    let mut input = data.chars().peekable();
+fn csv(path: &Path) -> Result<Value> {
+    let mut input = csv_chars(path)?.peekable();
     let names = csv_row(&mut input)?;
     if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
         return Err(Error::validation("duplicate CSV column"));
@@ -118,7 +168,7 @@ fn csv(data: &str) -> Result<Value> {
         for name in &names {
             let value = fields
                 .next()
-                .map_or(Value::Null, |field| decode_cell(&Value::string(field)));
+                .map_or(Ok(Value::Null), |field| decode_cell(&Value::string(field)))?;
             entries.push((name.into(), value));
         }
         if fields.len() > 0 {
@@ -136,9 +186,11 @@ fn csv(data: &str) -> Result<Value> {
 pub fn load(path: &Path) -> Result<Value> {
     let path = crate::bundle_nisi::pure_path(path);
     let suffix = path.extension().and_then(|x| x.to_str());
-    let data = read_text(&path, suffix != Some("csv"))?;
+    if suffix == Some("csv") {
+        return csv(&path);
+    }
+    let data = read_text(&path, true)?;
     match suffix {
-        Some("csv") => csv(&data),
         Some("jsonl") => python_str::splitlines(&data)
             .into_iter()
             .filter(|line| !python_str::strip(line).is_empty())

@@ -70,6 +70,14 @@ def component_reply(name, args, result):
         component_keys(name, result[1])
 
 def invoke(name, args):
+    if name == "load_fifo":
+        from concurrent.futures import ThreadPoolExecutor
+        path, data = args
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            writer = pool.submit(Path(path).write_bytes, data.encode())
+            rows = e.load(path)
+            writer.result()
+            return rows
     if name == "main_depth":
         run = subprocess.run([sys.executable, "-B", "-m", "eci_tuning", *args],
                              env=dict(os.environ, PYTHONPATH=sys.path[0]),

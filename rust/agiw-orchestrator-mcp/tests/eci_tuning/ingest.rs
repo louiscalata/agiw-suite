@@ -2,6 +2,86 @@ use super::*;
 
 #[test]
 // eci_tuning.py: def decode_cell(value)
+fn csv_cell_recursion() {
+    let mut oracle = Oracle::new();
+    let path = oracle.home.join("cell.csv");
+    for cell in [
+        "[invalid]".to_owned(),
+        "9".repeat(4301),
+        "[".repeat(10000) + &"]".repeat(10000),
+        r#"{"k":"#.repeat(10000) + "0" + &"}".repeat(10000),
+    ] {
+        let raw = s(&cell);
+        oracle.check("decode_cell", vec![raw.clone()], e::decode_cell(&raw));
+        let field = if cell.contains('"') {
+            format!("\"{}\"", cell.replace('"', "\"\""))
+        } else {
+            cell
+        };
+        fs::write(&path, format!("v\n{field}\n")).unwrap();
+        oracle.check("load", vec![path_value(&path)], e::load(&path));
+        cli(&mut oracle, &["validate", path.to_str().unwrap()], 80);
+    }
+    oracle.finish(&[("decode_cell", 4), ("load", 4), ("main", 4)]);
+}
+
+#[test]
+// eci_tuning.py: def load(path)
+fn csv_header_decode_order() {
+    let mut oracle = Oracle::new();
+    let path = oracle.home.join("header.csv");
+    let cases = [
+        ("a,a\n", 0, &b"\xff"[..]),
+        ("a,a\n", 2_000_000, b"\xff"),
+        ("a,a\r", 8192, b"\xff"),
+        ("a,a\n", 8187, b"\xc3"),
+        ("a,b\n", 8192, b"\xff"),
+        ("a,b\n", 8187, "é,2\r\n".as_bytes()),
+        ("", 0, b""),
+        ("a,b\n", 131072, b",2\n"),
+        ("a,b\n", 8187, b"\xf0\x9f"),
+        ("a,b\n", 8187, b"\r1,2\r"),
+        ("a,b\n", 8187, b"\n1,2\n"),
+        ("a,b\n", 8187, b"\r\n1,2\r\n"),
+        ("a,b\n", 8188, b"\r1,2"),
+        ("a,b\n", 8188, b"\n1,2"),
+        ("a,b\n", 8188, b"\r\n1,2"),
+        ("a,b\n\"", 8186, b"\r\nxx\",2\n"),
+        ("a,a,", 8187, b"\r\xff"),
+        ("a,a,", 8187, b"\n\xff"),
+        ("a,a,", 8187, b"\r\n\xff"),
+    ];
+    for (header, size, tail) in cases {
+        let mut bytes = header.as_bytes().to_vec();
+        bytes.resize(bytes.len() + size, b'x');
+        bytes.extend_from_slice(tail);
+        fs::write(&path, bytes).unwrap();
+        oracle.check("load", vec![path_value(&path)], e::load(&path));
+        cli(&mut oracle, &["validate", path.to_str().unwrap()], 80);
+    }
+    fs::write(&path, format!("a,b\n{},2\n", "x".repeat(2_000_000))).unwrap();
+    oracle.check("load", vec![path_value(&path)], e::load(&path));
+    let pipe = oracle.home.join("pipe.csv");
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    let data = "a,b\r\n1,\"é\r\nx\"\r2,true\n";
+    let rows = std::thread::scope(|scope| {
+        scope.spawn(|| fs::write(&pipe, data).unwrap());
+        e::load(&pipe)
+    });
+    oracle.check("load_fifo", vec![path_value(&pipe), s(data)], rows);
+    oracle.finish(&[
+        ("load", cases.len() + 1),
+        ("main", cases.len()),
+        ("load_fifo", 1),
+    ]);
+}
+
+#[test]
+// eci_tuning.py: def decode_cell(value)
 fn cells_and_documents() {
     let mut oracle = Oracle::new();
     let mut rng = rng(3);
@@ -32,11 +112,7 @@ fn cells_and_documents() {
             j if j >= fixed.len() && j % 6 == 1 => Value::Array(vec![s(&raw)]),
             _ => s(&raw),
         };
-        oracle.check(
-            "decode_cell",
-            vec![value.clone()],
-            Ok(e::decode_cell(&value)),
-        );
+        oracle.check("decode_cell", vec![value.clone()], e::decode_cell(&value));
         let escaped = raw.replace('"', "\"\"");
         fs::write(
             &csv,
@@ -331,7 +407,7 @@ fn lone_surrogate_replacement() {
     let path = oracle.home.join("surrogate.json");
     fs::write(&path, cell).unwrap();
     for (name, arg, result) in [
-        ("decode_cell", s(cell), e::decode_cell(&s(cell))),
+        ("decode_cell", s(cell), e::decode_cell(&s(cell)).unwrap()),
         ("load", path_value(&path), e::load(&path).unwrap()),
     ] {
         assert_ne!(result, s("\u{fffd}"));
