@@ -83,6 +83,7 @@ fn keychain_account() -> Result<OsString, &'static str> {
     }
     let home = std::env::var_os("HOME")
         .or_else(|| agiw_posix_sys::passwd_home(None))
+        .filter(|home| !home.as_encoded_bytes().starts_with(b"~"))
         .ok_or("RUNTIMEERROR")?;
     Ok(match Path::new(&home).components().next_back() {
         Some(std::path::Component::Normal(name)) => name.to_owned(),
@@ -518,6 +519,8 @@ mod tests {
             "HOME",
             &[
                 b"/tmp/h\xffome",
+                b"home-\xff",
+                b"~\xff/last",
                 "/tmp/hôme/".as_bytes(),
                 b"",
                 b"/",

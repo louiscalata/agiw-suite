@@ -8,7 +8,12 @@ use std::time::Duration;
 
 // agiw/windows_worker.py: def find_generic_password(service)
 fn check_account(expected: &str) {
+    let expected = match expected {
+        "RUNTIMEERROR" => Err("RUNTIMEERROR"),
+        hex => Ok(hex.to_owned()),
+    };
     let account = super::find_generic_password("fixture", |argv, timeout| {
+        assert!(expected.is_ok(), "unexpected runner for {:?}", argv[3]);
         run_inherited_bytes(
             &[
                 OsStr::new("/usr/bin/printf"),
@@ -18,7 +23,7 @@ fn check_account(expected: &str) {
             timeout,
         )
     });
-    assert_eq!(account.as_deref().map(hex), Ok(expected.to_owned()));
+    assert_eq!(account.map(|bytes| hex(&bytes)), expected);
 }
 
 // agiw/windows_worker.py: def find_generic_password(service)
