@@ -1,12 +1,24 @@
 # Native monitor foundation
 
-Codex (GPT-6) wrote all changes in this lane, including the Swift application, shared models, screen stubs, fixtures, tests, check script and documentation. All work is local and unstaged on `mac-gap-monitor-redesign-20261221`.
+The foundation is committed at `a69d5d0`. Codex (GPT-6) wrote the observer recovery, interpreter selection, tests and documentation below. This revision is local and unstaged on `mac-gap-monitor-redesign-20261221`.
 
 | Date (PST) | Completed |
 | --- | --- |
 | 2026-12-21 | Checked Astra against the two observers and the web readers. Applied the agreed badge, restart, observer and font decisions. |
 | 2026-12-21 | Built the shared model, observer link, controls, SwiftUI shell, treatments and [ten screen contracts](INTERFACES.md). |
 | 2026-12-21 | Corrected numeric pressure, recorded heartbeat handling and unreadable auto-unload status. Verified both compiler modes. |
+| 2026-12-21 | Checked interpreter selection against `origin/main` at `f2f1a658` and bind diagnostics against both observers. |
+| 2026-12-21 | Added five-poll recovery, failure counts and asynchronous retirement. Kept the screen contracts and the existing Retry action. |
+| 2026-12-21 | Passed both checks against the checkout and repeated the strict model tests 50 times with a simulated child. |
+
+## Observer recovery
+
+**Restart used to block the main thread.** Both restart and quit called the same synchronous stop loop on the main actor. It waits up to 1.5 seconds after termination before sending SIGKILL. Restart now runs that work on a background queue. The retry delay runs concurrently. Launch preparation waits for the stop to finish, then checks the interpreter off the main thread. The main actor checks the generation again before spawning. Quit remains synchronous and drains a pending stop.
+
+- A timeout, transport error or invalid snapshot counts as a failed poll. The compact view and dashboard display the cause, count and next step through the existing phase detail. Five failures retire the child. Losses share the 1, 2 and 4 second delays, then require Retry. A valid snapshot clears the count even when its readings are stale. Resetting the restart budget still requires 60 seconds of fresh observations.
+- A 503 with `status: starting` leaves the failure count unchanged. Late generations cannot advance or clear it. HTTP 404 and unsupported schemas require manual Retry.
+- Python `server.py:1434` and Rust `rust/agiw-orchestrator-mcp/src/server/launch.rs:212–224` both emit `server.py: cannot bind to 127.0.0.1:`. Startup checks line prefixes across chunks within the first 2,048 stderr bytes. A pending exit or stdout EOF cannot hide this cause. The app retains no stderr text.
+- The Python edition checks `/opt/homebrew/bin/python3`, `/usr/local/bin/python3`, then `/usr/bin/python3`. The last path needs an executable Python under the developer directory from `/usr/bin/xcode-select -p`. The release documents Python 3.9+ and a manual version check. Its app does not run a version probe. The Rust edition never checks Python. See `f2f1a658` in `Monitor.swift:149–190,738–745`, `build.sh:36–42`, `package-release.sh:225–230` and `test_monitor_python.py`.
 
 ## Contract findings
 
@@ -18,11 +30,11 @@ The argument list, stdin line, stdout record, loopback host and proposed POST bo
 - `server.py:839–884` returns synchronous **200** for auto-unload and **202** for asynchronous acceptance. `auto_unload.py:503–546` can report false on a read error. The native reader checks the failure marker. `model_control.py:680–685` can confirm inventory while command status remains failed. Model operation IDs are strings. Owner operation IDs are integers. Nisi and Jev settle through their parent GET routes and lack operation IDs. A lost reply stays unattributed when no new matching operation can be identified.
 - `server.py:189–207,766–780,878–884,1396–1431` provides cached readiness only. Inference readiness remains unknown. L2 requires an explicit launch flag. This build leaves it closed. Ordinary model and automatic-unload controls have separate eligibility. Unconfigured check jobs return 200 with unknown status and an empty list at `server.py:886–898`.
 - `suite_monitor.py:177–202` has a string schema and ISO generation time. `eci_tuning.py:1040–1088` can return pending or unknown without rankings or a schema. Policy and activation are separate. Snapshot bodies must be below 2,000,000 bytes. The native tuning cap is 4 MiB exclusive to accommodate the 2 MiB dataset projection plus policy. Setup derives from existing endpoints.
-- `rust/agiw-orchestrator-mcp/src/checkout.rs:25–44` requires both `bundle_nisi.py` and a readable `pyproject.toml` naming project `agiw`. For the Python build Codex chose the first path in `build.sh:36`, `/opt/homebrew/bin/python3`, with no interpreter search. Confirm that choice at cutover.
+- `rust/agiw-orchestrator-mcp/src/checkout.rs:25–44` requires both `bundle_nisi.py` and a readable `pyproject.toml` naming project `agiw`.
 
 ## Verification
 
-Both commands exited 0 with seven passing test executables and zero skips each. Output was identical in both modes. The version banner reports the compiler host. The explicit deployment target is macOS 13.
+Both commands exited 0 with seven passing test executables, zero warnings and zero skips each. They typechecked the checkout directly. The version banner reports the compiler host. The explicit deployment target is macOS 13.
 
 ```sh
 ./monitor-app/check.sh
@@ -42,21 +54,23 @@ PASS PreferencesTests
 PASS SupervisorTests
 ```
 
+The strict `MonitorModelTests` executable also passed 50 of 50 repeated runs. Its simulated stop holds the child until the main actor reaches the launch deadline, then tests both replacement and quit. The tests inject interpreter probes, child handles, clocks and HTTP responses.
+
 Fixture sources include `test_support/fleet-state.json`, `test_model_control.py`, `test_model_control.mjs`, `test_monitor_ui.mjs`, `test_suite_monitor.py`, `test_eci_tuning.py`, `test_eci_jobs.py`, `test_online_code_repair.py`, `test_bundled_components.py` and `test_jev_connection.py`. The fixtures use synthetic identities and producer-shaped subsets.
 
 ## File line counts
 
-Paths are relative to `monitor-app/`. Each number is a newline count.
+Paths are relative to `monitor-app/`. Each number is a newline count. Screen counts refer to the committed stubs at `a69d5d0`.
 
 | Folder | File and lines |
 | --- | --- |
 | `App` | `Dashboard.swift 251`, `InferenceMonitor.swift 214`, `Jaryo.swift 96`, `SharedViews.swift 123` |
-| `Core` | `Controls.swift 531`, `EvaluationPage.swift 260`, `Evidence.swift 367`, `MonitorModel.swift 298`, `ObserverClient.swift 158`, `ObserverProcess.swift 183`, `PageLoading.swift 64`, `Pages.swift 150`, `Preferences.swift 92`, `Snapshot.swift 315`, `SuitePage.swift 151`, `Supervisor.swift 191` |
+| `Core` | `Controls.swift 531`, `EvaluationPage.swift 260`, `Evidence.swift 367`, `MonitorModel.swift 322`, `ObserverClient.swift 159`, `ObserverProcess.swift 266`, `PageLoading.swift 64`, `Pages.swift 150`, `Preferences.swift 92`, `Snapshot.swift 315`, `SuitePage.swift 151`, `Supervisor.swift 208` |
 | `Screens` | `ActivityScreen.swift 13`, `CompactScreen.swift 13`, `ComponentsScreen.swift 15`, `DiagnosticsScreen.swift 16`, `EvaluationScreen.swift 12`, `MachinesScreen.swift 12`, `ModelsScreen.swift 16`, `OverviewScreen.swift 12`, `SetupScreen.swift 13`, `SuiteScreen.swift 12` |
-| `Tests` | `ControlTests.swift 238`, `EvidenceTests.swift 175`, `HTTPTests.swift 101`, `MonitorModelTests.swift 105`, `PageTests.swift 139`, `PreferencesTests.swift 77`, `SupervisorTests.swift 152`, `Support.swift 12` |
+| `Tests` | `ControlTests.swift 238`, `EvidenceTests.swift 175`, `HTTPTests.swift 101`, `MonitorModelTests.swift 185`, `PageTests.swift 139`, `PreferencesTests.swift 124`, `SupervisorTests.swift 253`, `Support.swift 12` |
 | `Tests/Fixtures` | `control-inventory.json 30`, `page-components.json 18`, `page-evaluation.json 66`, `page-jev.json 5`, `page-jobs.json 25`, `page-readiness.json 15`, `page-suite.json 61`, `snapshot.json 469` |
-| `.` | `DESIGN.md 19`, `INTERFACES.md 105`, `check.sh 19`, `PROGRESS.md 62` |
+| `.` | `DESIGN.md 19`, `INTERFACES.md 105`, `check.sh 19`, `PROGRESS.md 76` |
 
 ## Remaining work
 
-Screen bodies and [cutover](INTERFACES.md#cutover) are intentionally deferred. App launch, live HTTP, actual observer processes, Keychain operations, Ventura UI, accessibility, screenshot jury, signing, installation and CI are **NOT_RUN**. CPU and memory are **Not measured**. The local task cache could not access its disk. The external board was absent. This file keeps the lane update in scope. Service-based reviews and Jev were excluded by the offline and file boundaries.
+Screen bodies belong to the screen workers. [Cutover](INTERFACES.md#cutover) remains separate. App launch, live HTTP, actual observer processes, Keychain operations, Ventura UI, accessibility, screenshot jury, signing, installation and CI are **NOT_RUN**. CPU, memory and live interface timing are **Not measured**. The local task cache could not access its disk, the shared board was unavailable and Jev could not write its ledger. This file records the lane update.

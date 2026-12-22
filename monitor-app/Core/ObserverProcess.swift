@@ -4,7 +4,7 @@ import Security
 enum LaunchError: String, Error {
     case selection = "Missing or invalid AGIWMonitorServer build setting."
     case resources = "Application resources are missing."
-    case python = "Python 3 at /opt/homebrew/bin/python3 is unavailable."
+    case python = "Python 3 is unavailable. Install Python 3, then reopen Inference Monitor."
     case script = "The bundled server.py is missing or invalid."
     case binary = "The bundled bin/agiw-monitor is missing or not a regular executable."
     case root = "Invalid observer root. Check pyproject.toml and bundle_nisi.py."
@@ -37,6 +37,36 @@ struct Capability: Sendable {
     }
 }
 
+// f2f1a658:Monitor.swift: enum MonitorPythonPolicy
+enum MonitorPythonPolicy {
+    static func chosenPath(isExecutable: (String) -> Bool, developerDirectory: () -> String?) -> String? {
+        for path in ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"] {
+            guard isExecutable(path) else { continue }
+            if path == "/usr/bin/python3" {
+                guard let directory = developerDirectory(), !directory.isEmpty else { return nil }
+                let root = directory.hasSuffix("/") ? String(directory.dropLast()) : directory
+                guard isExecutable(root + path) else { return nil }
+            }
+            return path
+        }
+        return nil
+    }
+
+    static func activeDeveloperDirectory() -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        process.arguments = ["-p"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 struct LaunchPlan {
     let resources: URL
     let executable: URL
@@ -48,14 +78,16 @@ struct LaunchPlan {
          environment: [String: String] = ProcessInfo.processInfo.environment,
          regular: (URL) -> Bool = LaunchPlan.regular,
          executableFile: (String) -> Bool = FileManager.default.isExecutableFile(atPath:),
+         developerDirectory: () -> String? = MonitorPythonPolicy.activeDeveloperDirectory,
          manifest: (URL) throws -> String = { try String(contentsOf: $0, encoding: .utf8) }) throws {
         guard let resources else { throw LaunchError.resources }
         self.resources = resources
         let args = ["--port", "0", "--parent-pid", String(parent)]
         switch choice {
         case "python":
-            let python = "/opt/homebrew/bin/python3"
-            guard executableFile(python) else { throw LaunchError.python }
+            guard let python = MonitorPythonPolicy.chosenPath(isExecutable: executableFile,
+                                                             developerDirectory: developerDirectory)
+            else { throw LaunchError.python }
             let script = resources.appendingPathComponent("server.py")
             guard regular(script) else { throw LaunchError.script }
             executable = URL(fileURLWithPath: python)
@@ -101,37 +133,39 @@ struct LaunchPlan {
 
 @MainActor
 final class ObserverProcess {
-    enum Event: Sendable { case stdout(Data), exited(Int32), bindFailed }
+    enum Event: Sendable, Equatable { case stdout(Data), exited(Int32), bindFailed }
     typealias Receiver = @MainActor @Sendable (UInt64, Event) -> Void
     typealias Spawn = @MainActor (LaunchPlan, UInt64, @escaping Receiver) throws -> Handle
 
-    struct Handle {
+    struct Handle: Sendable {
         let pid: Int32
         let capability: Capability
-        let stop: @MainActor () -> Void
+        let stop: @Sendable () -> Void
+    }
+
+    struct InputFailure: Error {
+        let child: Handle
     }
 
     static func start(_ plan: LaunchPlan, generation: UInt64, receive: @escaping Receiver) throws -> Handle {
         let child = try ObserverProcess()
-        do {
-            try child.launch(plan, generation: generation, receive: receive)
-            return Handle(pid: child.process.processIdentifier, capability: child.capability, stop: child.stop)
-        } catch {
-            child.stop()
-            throw error
-        }
+        let writer = try child.launch(plan, generation: generation, receive: receive)
+        let handle = Handle(pid: child.process.processIdentifier, capability: child.capability, stop: { child.stop() })
+        do { try child.capability.deliver(writer) }
+        catch { throw InputFailure(child: handle) }
+        return handle
     }
 
     private let process = Process()
     private let output = Pipe()
     private let errors = Pipe()
-    private var bindPrefix = ArraySlice("server.py: cannot bind to 127.0.0.1:".utf8)
+    private var startup = StartupEvents()
     private let capability: Capability
 
     private init() throws { capability = try Capability() }
 
     // server.py: def main()
-    private func launch(_ plan: LaunchPlan, generation: UInt64, receive: @escaping Receiver) throws {
+    private func launch(_ plan: LaunchPlan, generation: UInt64, receive: @escaping Receiver) throws -> FileHandle {
         let input = Pipe()
         process.executableURL = plan.executable
         process.arguments = plan.arguments
@@ -140,38 +174,42 @@ final class ObserverProcess {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = errors
-        process.terminationHandler = { child in
+        process.terminationHandler = { [weak self] child in
             let status = child.terminationStatus
-            DispatchQueue.main.async { receive(generation, .exited(status)) }
+            DispatchQueue.main.async { [weak self] in
+                if let event = self?.startup.exited(status) { receive(generation, event) }
+            }
         }
-        output.fileHandleForReading.readabilityHandler = { handle in
+        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil }
-            DispatchQueue.main.async { receive(generation, .stdout(data)) }
+            DispatchQueue.main.async { [weak self] in
+                if let event = self?.startup.stdout(data) { receive(generation, event) }
+            }
         }
         errors.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil }
             DispatchQueue.main.async { [weak self] in
-                guard let self, !self.bindPrefix.isEmpty else { return }
-                let length = min(self.bindPrefix.count, data.count)
-                guard data.prefix(length).elementsEqual(self.bindPrefix.prefix(length)) else {
-                    self.bindPrefix.removeAll()
-                    return
-                }
-                self.bindPrefix.removeFirst(length)
-                if self.bindPrefix.isEmpty { receive(generation, .bindFailed) }
+                if let event = self?.startup.stderr(data) { receive(generation, event) }
             }
         }
-        do { try process.run() } catch { throw LaunchError.launch }
-        try capability.deliver(input.fileHandleForWriting)
+        do { try process.run() } catch {
+            disconnect()
+            throw LaunchError.launch
+        }
+        return input.fileHandleForWriting
     }
 
-    // Monitor.swift: func applicationWillTerminate(_ notification: Notification)
-    private func stop() {
+    nonisolated private func disconnect() {
         output.fileHandleForReading.readabilityHandler = nil
         errors.fileHandleForReading.readabilityHandler = nil
         process.terminationHandler = nil
+    }
+
+    // Monitor.swift: func applicationWillTerminate(_ notification: Notification)
+    nonisolated private func stop() {
+        disconnect()
         guard process.isRunning else { return }
         process.terminate()
         let deadline = ProcessInfo.processInfo.systemUptime + 1.5
@@ -179,5 +217,50 @@ final class ObserverProcess {
             Thread.sleep(forTimeInterval: 0.025)
         }
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+    }
+}
+
+// server.py: def main()
+// rust/agiw-orchestrator-mcp/src/server/launch.rs: pub fn bind_error
+struct StartupEvents {
+    private static let prefix = Array("server.py: cannot bind to 127.0.0.1:".utf8)
+    private var remaining = 2048
+    private var matched = 0
+    private var pending: ObserverProcess.Event?
+
+    mutating func exited(_ status: Int32) -> ObserverProcess.Event? {
+        guard remaining > 0 else { return .exited(status) }
+        pending = .exited(status)
+        return nil
+    }
+
+    mutating func stdout(_ data: Data) -> ObserverProcess.Event? {
+        if data.isEmpty, remaining > 0 {
+            if pending == nil { pending = .stdout(data) }
+            return nil
+        }
+        remaining = 0
+        return pending ?? .stdout(data)
+    }
+
+    mutating func stderr(_ data: Data) -> ObserverProcess.Event? {
+        guard remaining > 0 else { return nil }
+        for byte in data.prefix(remaining) {
+            remaining -= 1
+            if byte == 10 {
+                matched = 0
+            } else if matched >= 0, byte == Self.prefix[matched] {
+                matched += 1
+                if matched == Self.prefix.count {
+                    remaining = 0
+                    return .bindFailed
+                }
+            } else {
+                matched = -1
+            }
+        }
+        guard data.isEmpty || remaining == 0 else { return nil }
+        remaining = 0
+        return pending
     }
 }

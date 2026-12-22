@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 @main
 @MainActor
@@ -6,7 +7,6 @@ struct MonitorModelTests {
     @MainActor private final class Child {
         var receiver: ObserverProcess.Receiver?
         var generation: UInt64 = 0
-        var stops = 0
 
         func bind() {
             receiver?(generation, .stdout(Data("{\"port\":54321,".utf8)))
@@ -62,26 +62,106 @@ struct MonitorModelTests {
         expect(false, "response not delivered")
     }
 
-    static func main() async throws {
+    private static let plan: @Sendable () throws -> LaunchPlan = {
+        try LaunchPlan(choice: "python", resources: URL(fileURLWithPath: "/Resources"), ceiling: nil,
+                       environment: [:], regular: { _ in true }, executableFile: { _ in true })
+    }
+
+    private static func inputFailure() async {
+        let stopped = OSAllocatedUnfairLock(initialState: false)
+        let model = MonitorModel(plan: plan, spawn: { _, _, _ in
+            let handle = ObserverProcess.Handle(pid: 4123, capability: try Capability(), stop: {
+                stopped.withLock { $0 = true }
+            })
+            throw ObserverProcess.InputFailure(child: handle)
+        }, send: { _, _ in throw LinkError.invalidRequest }, wait: { _ in throw CancellationError() })
+        model.start()
+        await until { model.display.live.phase == .failed(LaunchError.pipe.rawValue) }
+        model.quit()
+        expect(stopped.withLock { $0 }, "quit drains a partially launched child")
+    }
+
+    private static func stalledObserver(quitDuringRestart: Bool) async {
         let child = Child()
-        let script = try Script()
-        let model = MonitorModel(plan: {
-            try LaunchPlan(choice: "python", resources: URL(fileURLWithPath: "/Resources"), ceiling: nil,
-                           environment: [:], regular: { _ in true }, executableFile: { _ in true })
-        }, now: { 1794484800 }, clock: { 1 }, spawn: { _, id, receive in
+        let clock = OSAllocatedUnfairLock(initialState: 0.0)
+        let polls = OSAllocatedUnfairLock(initialState: 0)
+        let stopping = OSAllocatedUnfairLock(initialState: false)
+        let finish = DispatchSemaphore(value: 0)
+        let model = MonitorModel(plan: plan, clock: { clock.withLock { $0 } }, spawn: { _, id, receive in
             child.receiver = receive
             child.generation = id
-            return ObserverProcess.Handle(pid: 4123, capability: try Capability(), stop: { child.stops += 1 })
+            return ObserverProcess.Handle(pid: 4123, capability: try Capability(), stop: {
+                guard id == 1 else { return }
+                stopping.withLock { $0 = true }
+                expect(finish.wait(timeout: .now() + 5) == .success, "retirement blocked the main actor")
+            })
+        }, send: { request, id in
+            let step = polls.withLock { value in
+                value += 1
+                return value
+            }
+            let status: Int
+            let body: String
+            var generation = id
+            switch step {
+            case 1: throw URLError(.timedOut)
+            case 2: throw URLError(.cannotConnectToHost)
+            case 3: (status, body, generation) = (404, "", id - 1)
+            case 4: (status, body) = (200, "{}")
+            case 5: (status, body) = (503, #"{"status":"starting"}"#)
+            case 6: (status, body) = (200, "{")
+            case 7: (status, body) = (500, "")
+            default: throw LinkError.invalidRequest
+            }
+            guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: status,
+                httpVersion: "HTTP/1.0", headerFields: ["Content-Type": "application/json"])
+            else { throw LinkError.malformed }
+            return (response, Data(body.utf8), generation)
+        }, wait: { seconds in
+            try Task.checkCancellation()
+            clock.withLock { $0 += seconds }
+            await Task.yield()
+        })
+        model.start()
+        await until { model.display.live.phase == .binding }
+        child.bind()
+        await until { stopping.withLock { $0 } && model.display.live.phase == .launching }
+        expect(child.generation == 1 && polls.withLock { $0 } == 7, "exactly five bad answers and no overlapping child")
+        child.receiver?(1, .exited(1))
+        finish.signal()
+        if quitDuringRestart {
+            model.quit()
+            await Task.yield()
+            expect(model.display.live.phase == .stopped && child.generation == 1, "quit cancels pending relaunch")
+        } else {
+            await until { model.display.live.phase == .binding }
+            expect(child.generation == 3, "launch replacement after stop returns")
+            model.quit()
+        }
+    }
+
+    static func main() async throws {
+        await inputFailure()
+        await stalledObserver(quitDuringRestart: false)
+        await stalledObserver(quitDuringRestart: true)
+        let child = Child()
+        let stops = OSAllocatedUnfairLock(initialState: 0)
+        let script = try Script()
+        let model = MonitorModel(plan: plan, now: { 1794484800 }, clock: { 1 }, spawn: { _, id, receive in
+            child.receiver = receive
+            child.generation = id
+            return ObserverProcess.Handle(pid: 4123, capability: try Capability(), stop: { stops.withLock { $0 += 1 } })
         }, send: { try await script.reply($0, $1) }, wait: { _ in throw CancellationError() })
         for cause in ["Missing /api/snapshot", "Unsupported snapshot schema"] {
             model.start()
-            expect(model.display.live.phase == .binding, "binding")
+            await until { model.display.live.phase == .binding }
             child.bind()
             await until { model.display.live.badge.text == "failed" }
             expect(model.display.live.phase.detail.contains(cause), "specific permanent cause")
         }
-        expect(child.stops == 2, "retired both incompatible children")
+        await until { stops.withLock { $0 } == 2 }
         model.start()
+        await until { model.display.live.phase == .binding }
         child.receiver?(1, .exited(2))
         child.receiver?(3, .stdout(Data()))
         expect(model.display.live.phase == .binding, "stale pipe and termination callbacks dropped")
@@ -99,7 +179,7 @@ struct MonitorModelTests {
         model.show(nil)
         model.quit()
         child.receiver?(child.generation, .exited(1))
-        expect(model.display.live.phase == .stopped && child.stops == 3, "owned process stopped exactly once")
+        expect(model.display.live.phase == .stopped && stops.withLock { $0 } == 3, "owned process stopped exactly once")
         expect(await script.gets == Array(repeating: "/api/snapshot", count: 3) + ["/api/suite"], "one poll and only visible pages")
     }
 }

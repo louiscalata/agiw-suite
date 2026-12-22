@@ -23,6 +23,7 @@ struct Reply: Sendable {
 
 enum LinkError: String, Error {
     case origin = "The reply came from a different observer address."
+    case generation = "The reply belongs to a different observer generation."
     case redirect = "The observer tried to redirect the request."
     case oversized = "The observer reply exceeded the size limit."
     case malformed = "The observer returned an invalid reply."
@@ -101,7 +102,7 @@ struct ObserverClient: Sendable {
         do {
             try Task.checkCancellation()
             let (response, data, id) = try await send(request, generation)
-            guard generation == id else { throw LinkError.origin }
+            guard generation == id else { throw LinkError.generation }
             let status = try Self.validate(response, for: request)
             guard data.count < Self.limit(for: request) else { throw LinkError.oversized }
             guard response.expectedContentLength < 0 || response.expectedContentLength == data.count else {

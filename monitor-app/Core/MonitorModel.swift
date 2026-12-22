@@ -39,13 +39,15 @@ final class MonitorModel: ObservableObject {
     @Published private(set) var disconnected = [String]()
     @Published private(set) var controlNotice: String?
     private var sessions = Set<String>()
-    private let plan: () throws -> LaunchPlan
+    private let plan: @Sendable () throws -> LaunchPlan
     private var supervisor: Supervisor
     private let now: () -> TimeInterval
     private let spawn: ObserverProcess.Spawn
     private let send: ObserverClient.Transport
     private let wait: @Sendable (Double) async throws -> Void
     private var child: ObserverProcess.Handle?
+    private let retirement = DispatchGroup()
+    private var preparation: DispatchWorkItem?
     private(set) var ownerActionsOpen = false
     private var client: ObserverClient?
     private var snapshot: Snapshot?
@@ -59,7 +61,7 @@ final class MonitorModel: ObservableObject {
     var generation: UInt64 { supervisor.generation }
     var paused: Bool { display.paused != nil }
 
-    init(plan: @escaping () throws -> LaunchPlan,
+    init(plan: @escaping @Sendable () throws -> LaunchPlan,
          now: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 },
          clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          spawn: @escaping ObserverProcess.Spawn = { try ObserverProcess.start($0, generation: $1, receive: $2) },
@@ -104,8 +106,16 @@ final class MonitorModel: ObservableObject {
         let id = generation
         switch command {
         case .launch:
-            schedule(id)
-            launch(id)
+            let work = DispatchWorkItem { @Sendable [weak self, plan] in
+                let result = Result { try plan() }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.generation == id else { return }
+                    self.preparation = nil
+                    self.launch(id, result)
+                }
+            }
+            preparation = work
+            retirement.notify(queue: .global(qos: .userInitiated), work: work)
         case .connect(let port):
             guard let child else { return }
             do {
@@ -116,6 +126,8 @@ final class MonitorModel: ObservableObject {
             } catch { execute(supervisor.fail(id, LinkError.origin.rawValue)) }
         case .poll: requestSnapshot(id)
         case .retire:
+            preparation?.cancel()
+            preparation = nil
             heartbeat?.cancel()
             poll?.cancel()
             control?.cancel()
@@ -125,7 +137,12 @@ final class MonitorModel: ObservableObject {
             ownerActionsOpen = false
             client = nil
             snapshot = nil
-            child?.stop()
+            if supervisor.phase == .stopped {
+                retirement.wait()
+                child?.stop()
+            } else if let child {
+                DispatchQueue.global(qos: .userInitiated).async(group: retirement, execute: child.stop)
+            }
             child = nil
             if case .retrying = supervisor.phase { schedule(id) }
         case .none: break
@@ -152,15 +169,20 @@ final class MonitorModel: ObservableObject {
         }
     }
 
-    private func launch(_ id: UInt64) {
+    private func launch(_ id: UInt64, _ result: Result<LaunchPlan, Error>) {
         do {
-            let plan = try plan()
+            let plan = try result.get()
             ownerActionsOpen = plan.arguments.contains("--l2-open")
             let process = try spawn(plan, id) { [weak self] generation, event in
                 self?.receive(generation, event)
             }
             child = process
             supervisor.launched(id, pid: process.pid)
+            schedule(id)
+            display.update(supervisor.phase, snapshot: snapshot, now: now())
+        } catch let failure as ObserverProcess.InputFailure {
+            child = failure.child
+            execute(supervisor.fail(id, LaunchError.pipe.rawValue))
         } catch let failure as LaunchError {
             execute(supervisor.fail(id, failure.rawValue))
         } catch {
@@ -199,7 +221,9 @@ final class MonitorModel: ObservableObject {
                 self.trackSessions()
             } catch {
                 guard let self, id == self.generation, !Task.isCancelled else { return }
-                if case SnapshotError.unsupportedSchema = error {
+                if case LinkError.generation = error {
+                    self.supervisor.discardPoll(id)
+                } else if case SnapshotError.unsupportedSchema = error {
                     self.execute(self.supervisor.fail(id, "Unsupported snapshot schema. Reinstall a matching observer."))
                 } else if case SnapshotError.invalidIdentity = error {
                     self.reject(id, nil, "Duplicate or invalid fleet identity.")

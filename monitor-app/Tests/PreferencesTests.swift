@@ -26,6 +26,7 @@ struct PreferencesTests {
         try display()
         admission()
         try launch()
+        try pythonSelection()
     }
 
     private static func display() throws {
@@ -73,5 +74,51 @@ struct PreferencesTests {
         expect((try? plan(nil)) == nil && (try? plan("other")) == nil, "no unstamped server")
         expect((try? plan("rust", regular: false)) == nil && (try? plan("rust", valid: false)) == nil, "invalid installation")
         expect((try? plan("python", regular: false)) == nil, "no Python fallback")
+    }
+
+    // f2f1a658:test_monitor_python.py: MonitorPythonPolicyTests
+    private static func pythonSelection() throws {
+        let brew = "/opt/homebrew/bin/python3"
+        let local = "/usr/local/bin/python3"
+        let system = "/usr/bin/python3"
+        let root = "/Library/Developer/CommandLineTools"
+        let backing = root + system
+        let resources = URL(fileURLWithPath: "/Resources", isDirectory: true)
+        func check(_ installed: Set<String>, directory: String?, probes: [String], expected: String?) throws {
+            var inspected = [String]()
+            var lookups = 0
+            do {
+                let plan = try LaunchPlan(choice: "python", resources: resources, ceiling: nil, environment: [:],
+                    regular: { $0.lastPathComponent == "server.py" }, executableFile: {
+                        inspected.append($0)
+                        return installed.contains($0)
+                    }, developerDirectory: {
+                        lookups += 1
+                        return directory
+                    })
+                expect(plan.executable.path == expected, "first usable interpreter")
+            } catch let error as LaunchError {
+                expect(expected == nil && error == .python, "no usable Python")
+                expect(error.rawValue == "Python 3 is unavailable. Install Python 3, then reopen Inference Monitor.",
+                       "release guidance")
+            }
+            expect(inspected == probes, "probe order and early return")
+            expect(lookups == (probes.contains(system) && installed.contains(system) ? 1 : 0), "lazy stub check")
+        }
+        let paths = [brew, local, system]
+        try check([brew, local, system, backing], directory: root, probes: [brew], expected: brew)
+        try check([local, system, backing], directory: root, probes: [brew, local], expected: local)
+        for directory in [root, root + "/"] {
+            try check([system, backing], directory: directory, probes: paths + [backing], expected: system)
+        }
+        try check([system], directory: root, probes: paths + [backing], expected: nil)
+        try check([system], directory: nil, probes: paths, expected: nil)
+        try check([system], directory: "", probes: paths, expected: nil)
+        try check([], directory: root, probes: paths, expected: nil)
+        let rust = try LaunchPlan(choice: "rust", resources: resources, ceiling: nil, environment: [:],
+            regular: { _ in true }, executableFile: { $0 == "/Resources/bin/agiw-monitor" },
+            developerDirectory: { expect(false, "Rust must not probe Python"); return nil },
+            manifest: { _ in "[project]\nname = \"agiw\"" })
+        expect(rust.executable.lastPathComponent == "agiw-monitor", "Rust does not require Python")
     }
 }

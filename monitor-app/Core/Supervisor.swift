@@ -59,11 +59,14 @@ enum Phase: Equatable, Sendable {
 
 struct Supervisor {
     enum Command: Equatable { case launch, connect(UInt16), poll, retire, none }
+    private static let failureLimit = 5
+    private static let restartDelays = [1, 2, 4]
     private(set) var phase = Phase.stopped
     private(set) var generation: UInt64 = 0
     private var parser: StartupLine?
     private var deadline: TimeInterval = 0
     private var retries = 0
+    private var failedAnswers = 0
     private var stableSince: TimeInterval?
     private var lastValid: TimeInterval?
     private var polling = false
@@ -122,9 +125,16 @@ struct Supervisor {
         }
     }
 
+    mutating func discardPoll(_ id: UInt64) {
+        guard id == generation else { return }
+        polling = false
+    }
+
     mutating func accepted(_ id: UInt64, current: Bool) {
         guard id == generation, polling else { return }
         polling = false
+        failedAnswers = 0
+        if case .starting = phase { stableSince = nil }
         phase = .observing
         let now = clock()
         if !current {
@@ -141,11 +151,11 @@ struct Supervisor {
         }
     }
 
+    // Monitor.swift: func pollSnapshot()
     // server.py: def do_GET(self)
     mutating func rejected(_ id: UInt64, reply: Reply?, reason: String) -> Command {
         guard id == generation, polling else { return .none }
         polling = false
-        stableSince = nil
         if let reply {
             if reply.status == 404 { return fail(id, "Missing /api/snapshot. Reinstall a matching observer.") }
             if reply.status == 503,
@@ -159,14 +169,20 @@ struct Supervisor {
                 return .none
             }
         }
-        phase = .degraded(reason)
+        stableSince = nil
+        failedAnswers += 1
+        let count = failedAnswers == 1 ? "1 failed poll." : "\(failedAnswers) failed polls."
+        let detail = "\(reason) \(count)"
+        if failedAnswers >= Self.failureLimit { return lost(id, detail) }
+        let next = retries < Self.restartDelays.count ? "Automatic restart" : "Retry available"
+        phase = .degraded("\(detail) \(next) after \(Self.failureLimit).")
         return .none
     }
 
     mutating func lost(_ id: UInt64, _ reason: String) -> Command {
         guard id == generation, phase == .binding || phase.polling || phase == .launching else { return .none }
-        guard retries < 3 else { return fail(id, reason) }
-        let delay = 1 << retries
+        guard retries < Self.restartDelays.count else { return fail(id, reason) }
+        let delay = Self.restartDelays[retries]
         retries += 1
         deadline = clock() + Double(delay)
         return retire(.retrying(reason, delay))
@@ -185,6 +201,7 @@ struct Supervisor {
         stableSince = nil
         lastValid = nil
         polling = false
+        failedAnswers = 0
         self.phase = phase
         return .retire
     }

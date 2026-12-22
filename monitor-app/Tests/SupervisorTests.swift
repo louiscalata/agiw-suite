@@ -9,7 +9,9 @@ struct SupervisorTests {
 
     static func main() throws {
         try lines()
+        bindFailures()
         lifecycle()
+        failedAnswers()
         retries()
         stable()
     }
@@ -37,6 +39,36 @@ struct SupervisorTests {
             reject("{\"port\":\(port),\"pid\":4123}\n", .malformed)
         }
         reject("{\"port\":3,\"pid\":4123,\"pid\":4123}\n", .malformed)
+    }
+
+    // server.py: def main()
+    // rust/agiw-orchestrator-mcp/src/server/launch.rs: pub fn bind_error
+    private static func bindFailures() {
+        let messages = [
+            "server.py: cannot bind to 127.0.0.1:0 (Permission denied); try another --port\n",
+            "server.py: cannot bind to 127.0.0.1:54321 (Address already in use); try another --port\n"
+        ]
+        for message in messages {
+            var events = StartupEvents()
+            expect(events.stdout(Data()) == nil && events.exited(1) == nil, "allow pending stderr to arrive")
+            expect(events.stderr(Data("warning\n".utf8)) == nil, "ignore unrelated line")
+            let results = message.utf8.compactMap { events.stderr(Data([$0])) }
+            expect(results == [.bindFailed], "recognize split bind failure exactly once")
+            expect(events.stderr(Data()) == nil, "no duplicate on EOF")
+            var immediate = StartupEvents()
+            expect(immediate.stderr(Data(message.utf8)) == .bindFailed, "recognize stderr before exit")
+        }
+        var other = StartupEvents()
+        expect(other.exited(2) == nil && other.stdout(Data()) == nil, "exit before EOF")
+        expect(other.stderr(Data("other: cannot bind to 127.0.0.1:0\n".utf8)) == nil, "unrelated stderr")
+        expect(other.stderr(Data()) == .exited(2), "retain exit status")
+        var bounded = StartupEvents()
+        expect(bounded.stdout(Data()) == nil, "early EOF")
+        expect(bounded.stderr(Data(count: 2048)) == .stdout(Data()), "bounded stderr inspection")
+        expect(bounded.stderr(Data(messages[0].utf8)) == nil, "ignore excess bytes")
+        var success = StartupEvents()
+        expect(success.stdout(startup) == .stdout(startup), "startup never waits for stderr")
+        expect(success.exited(7) == .exited(7), "runtime exit never waits for stderr")
     }
 
     private static func quitFrom(_ value: Supervisor) {
@@ -79,8 +111,9 @@ struct SupervisorTests {
         expect(state.phase == .starting(nil), "starting without diagnostics")
         clock.now += 1
         _ = state.tick(id)
-        _ = state.rejected(id, reply: nil, reason: "timeout")
-        expect(state.phase == .degraded("timeout"), "timeout degrades")
+        _ = state.rejected(id, reply: nil, reason: LinkError.timeout.rawValue)
+        expect(state.phase == .degraded("\(LinkError.timeout.rawValue) 1 failed poll. Automatic restart after 5."),
+               "timeout degrades")
         quitFrom(state)
         clock.now += 1
         _ = state.tick(id)
@@ -102,6 +135,62 @@ struct SupervisorTests {
         _ = state.fail(state.generation, "Unsupported snapshot schema.")
         clock.now += 120
         expect(state.tick(state.generation) == .none, "unsupported schema permanent")
+    }
+
+    private static func failedAnswers() {
+        let clock = Clock()
+        var state = Supervisor { clock.now }
+        _ = state.start()
+        connect(&state)
+        func nextPoll() {
+            clock.now += 1
+            expect(state.tick(state.generation) == .poll, "continue polling")
+        }
+        func fourFailures() {
+            let id = state.generation
+            for count in 1...4 {
+                state.accepted(id - 1, current: true)
+                expect(state.rejected(id - 1, reply: nil, reason: "late") == .none, "ignore late failure")
+                let reply = count == 2 ? Reply(status: 503, data: Data(#"{"status":"error"}"#.utf8)) : nil
+                expect(state.rejected(id, reply: reply, reason: "Unavailable.") == .none, "no early retirement")
+                guard case .degraded(let detail) = state.phase else { return expect(false, "expected degraded") }
+                expect(detail.contains("Unavailable. \(count) failed poll"), "reason and count")
+                expect(state.generation == id, "same child")
+                nextPoll()
+            }
+        }
+        let first = state.generation
+        for current in [true, false] {
+            fourFailures()
+            state.accepted(first, current: current)
+            expect(state.phase == .observing && state.generation == first, "valid snapshot clears four failures")
+            nextPoll()
+        }
+        for delay in [1, 2, 4, 0] {
+            let id = state.generation
+            fourFailures()
+            for _ in 0..<8 {
+                expect(state.rejected(id, reply: starting, reason: "starting") == .none, "503 is neutral")
+                nextPoll()
+            }
+            var missing = state
+            _ = missing.rejected(id, reply: Reply(status: 404, data: Data()), reason: "missing")
+            guard case .failed = missing.phase else { return expect(false, "404 permanent even after four failures") }
+            expect(state.rejected(id, reply: nil, reason: "Timeout.") == .retire, "fifth failure retires")
+            let reason = "Timeout. 5 failed polls."
+            if delay == 0 {
+                expect(state.phase == .failed(reason), "fourth loss needs Retry")
+                clock.now += 60
+                expect(state.tick(state.generation) == .none && state.start() == .launch, "explicit Retry only")
+                break
+            }
+            expect(state.phase == .retrying(reason, delay), "shared restart budget")
+            clock.now += Double(delay)
+            expect(state.tick(state.generation) == .launch, "restart on deadline")
+            connect(&state)
+            expect(state.rejected(id, reply: nil, reason: "late") == .none && state.phase == .starting(nil),
+                   "old observer cannot consume a new poll")
+        }
     }
 
     private static func retries() {
@@ -141,12 +230,24 @@ struct SupervisorTests {
         _ = state.tick(state.generation)
         connect(&state)
         let id = state.generation
+        var interrupted = state
         for second in 0...60 {
-            if second > 0 { clock.now += 1; _ = state.tick(id) }
+            if second > 0 {
+                clock.now += 1
+                _ = state.tick(id)
+                _ = interrupted.tick(id)
+            }
             state.accepted(id, current: true)
             var copy = state
             _ = copy.lost(id, "exit")
             expect(copy.phase == .retrying("exit", second < 60 ? 2 : 1), "60 consecutive seconds to reset")
+            if second == 59 {
+                _ = interrupted.rejected(id, reply: starting, reason: "starting")
+            } else {
+                interrupted.accepted(id, current: true)
+            }
         }
+        _ = interrupted.lost(id, "exit")
+        expect(interrupted.phase == .retrying("exit", 2), "starting does not earn a fresh retry budget")
     }
 }
