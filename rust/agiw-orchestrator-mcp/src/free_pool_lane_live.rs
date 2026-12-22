@@ -301,25 +301,23 @@ impl<'a> FreePoolLane<'a> {
     }
 
     // free_pool_lane.py: def _command(script)
-    fn command(&self, script: &Path) -> Result<Command> {
+    fn command(script: &Path) -> Command {
         if !script
             .as_os_str()
             .as_encoded_bytes()
             .last_chunk::<3>()
             .is_some_and(|s| s.eq_ignore_ascii_case(b".py"))
         {
-            return Ok(Command::new(script));
+            return Command::new(script);
         }
-        let path = self
-            .environment("PATH")
-            .unwrap_or_else(|| lane::CS_PATH.into());
-        let python =
-            lane::which_text("python3", &path).unwrap_or_else(|| "/usr/bin/python3".into());
-        let mut command = Command::new(
-            std::path::absolute(fsencode(&python).map_err(|_| CALLER)?).map_err(|_| CALLER)?,
-        );
+        let python = lane::which(
+            "python3",
+            Some("/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin"),
+        )
+        .unwrap_or_else(|| "/usr/bin/python3".into());
+        let mut command = Command::new(python);
         command.arg(script);
-        Ok(command)
+        command
     }
 
     // free_pool_lane.py: def _invoke(self, script, body, request, model)
@@ -354,7 +352,7 @@ impl<'a> FreePoolLane<'a> {
             RunError::Raised(format!("{}\n", crate::agiw_monitor::startup_error(&e)))
         })?;
         let route = &input.route;
-        let mut command = self.command(script)?;
+        let mut command = Self::command(script);
         command
             .arg(prompt)
             .args(match route.kind {

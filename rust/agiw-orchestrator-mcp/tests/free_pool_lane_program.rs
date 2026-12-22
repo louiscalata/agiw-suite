@@ -73,6 +73,14 @@ fn compare(cases: Vec<Value>) {
         std::thread::sleep(Duration::from_millis(5));
     }
     oracle.check();
+    if matches!(&batch, Value::Array(rows) if rows.iter().any(|row| row.get("mode").and_then(Value::as_str)==Some("shadow")))
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let shadow = home.join("python3");
+        fs::remove_file(&shadow).unwrap();
+        fs::write(&shadow, "#!/bin/sh\nexit 10\n").unwrap();
+        fs::set_permissions(&shadow, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let expected = read_json(&home.join("expected"));
     let (Value::Array(cases), Value::Array(answers)) = (&batch, &expected) else {
         panic!("invalid fixture batch");
@@ -436,6 +444,12 @@ fn content_filters_and_seeded_requests() {
         cases.push(content(req));
     }
     compare(cases);
+}
+
+#[test]
+// free_pool_lane.py: def _command(script)
+fn caller_interpreter() {
+    compare(vec![cli("shadow", &["--free-pool-call", "answer.PY"])]);
 }
 
 #[test]

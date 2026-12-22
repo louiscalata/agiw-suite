@@ -19,6 +19,8 @@ import time
 
 home = Path(__file__).resolve().parent
 mode = (home / "scenario").read_text()
+if mode == "shadow":
+    sys.exit(9)
 if mode == "timeout":
     time.sleep(3)
     sys.exit(1)

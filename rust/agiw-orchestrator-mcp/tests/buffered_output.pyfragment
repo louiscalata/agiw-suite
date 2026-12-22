@@ -13,6 +13,9 @@ import tempfile
 
 assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
 repo = Path(sys.argv[1])
+seed_cache = sys.argv[2] == "--seed-cache"
+if seed_cache:
+    sys.argv.pop(2)
 programs = {p.name: p for p in map(Path, sys.argv[2:])}
 limit = 1024 * 1024
 
@@ -55,7 +58,12 @@ def run(command, mode, diagnostic, payload=None):
             sink = stack.enter_context((home / "sink").open("wb"))
             sink.seek(size)
             setup = functools.partial(limit_file, size)
-        result = subprocess.run(command, cwd=home, env=env, input=payload,
+        run_env = env
+        if "install" in command:
+            worker_home = home / "worker"
+            worker_home.mkdir(exist_ok=True)
+            run_env = dict(env, HOME=str(worker_home))
+        result = subprocess.run(command, cwd=home, env=run_env, input=payload,
                                 stdin=subprocess.DEVNULL if payload is None else None,
                                 stdout=subprocess.PIPE if diagnostic else sink,
                                 stderr=sink if diagnostic else subprocess.PIPE,
@@ -86,7 +94,7 @@ def run(command, mode, diagnostic, payload=None):
     if "unregister" in command:
         assert not entry.exists()
     if "--destination" in command or "install" in command:
-        folder = home / ("bundle" if "--destination" in command else "Library")
+        folder = Path(run_env["HOME"]) / ("bundle" if "--destination" in command else "Library")
         effects = {path.relative_to(folder): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
         assert any(path.name == "manifest.json" or path.suffix == ".plist" for path in effects)
         shutil.rmtree(folder)
@@ -105,6 +113,10 @@ def run(command, mode, diagnostic, payload=None):
 failures = []
 with tempfile.TemporaryDirectory() as temp:
     home = Path(temp).resolve()
+    if seed_cache:
+        cache = home / "Library/Caches/com.apple.python/caller.pyc"
+        cache.parent.mkdir(parents=True)
+        cache.write_bytes(b"prior")
     interpreter = home / "python3"
     interpreter.symlink_to(sys.executable)
     (home / "git").symlink_to("/usr/bin/false")
@@ -194,4 +206,6 @@ print(json.dumps(dict(id="sample", model="fixture", payer="openai", output_text=
                     failures.append(f"{name} {str(args)[:200]} {mode} stderr={diagnostic}: "
                                     f"Python {expected[:3]!r}, Rust {actual[:3]!r}, "
                                     f"same files={actual[3] == expected[3]}")
+    if seed_cache:
+        assert cache.read_bytes() == b"prior"
 assert not failures, "\n" + "\n".join(failures)
