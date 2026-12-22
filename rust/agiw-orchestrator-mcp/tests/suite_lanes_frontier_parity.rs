@@ -14,6 +14,8 @@ use Value::{Array, Bool, Float, Null, String as Text};
 const SCRIPT: &str = include_str!("suite_lanes_frontier.pyfragment");
 const NOW: f64 = 1735689600.;
 const MICROS: i64 = 1735689600000000;
+const CUTOFF: f64 = NOW - 86_400.;
+const TAIL: usize = 256 * 1024;
 
 // suite_lanes_frontier.py: def _files(path, pattern="*")
 fn filename(p: &Path) -> Value {
@@ -312,7 +314,7 @@ fn evaluate(config: &Value, sample: &Value, timestamp: &Value, row: &Value, limi
                 .collect(),
         ),
         num(lanes::read_tail(&source).unwrap().len()),
-        Array(lanes::records(&source)),
+        Array(lanes::records(&source).unwrap()),
         Value::string(lanes::event_type(row)),
         Array(rows),
         Array(errors),
@@ -599,8 +601,13 @@ fn metadata() {
 
 // suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
 fn check_frontier(oracle: &mut Oracle, relative: &str, data: &str) {
-    let config = Value::object(vec![("home", filename(&oracle.home))]);
     ledger(&oracle.home.join(relative), &[], data.as_bytes(), 1);
+    check_frontier_files(oracle, data);
+}
+
+// suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
+fn check_frontier_files(oracle: &mut Oracle, data: &str) {
+    let config = Value::object(vec![("home", filename(&oracle.home))]);
     let answer = match lanes::collect_frontier_lanes(NOW, &config) {
         Ok(result) => Array(vec![s("ok"), collection(result)]),
         Err((class, msg)) => Array(vec![s(class.to_ascii_uppercase()), s(msg)]),
@@ -610,6 +617,211 @@ fn check_frontier(oracle: &mut Oracle, relative: &str, data: &str) {
         Array(vec![answer, s(""), s("")]),
         oracle.ask(&case),
         "{data}"
+    );
+}
+
+#[test]
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn codex_discovery_and_activity() {
+    let mut oracle = Oracle::new(SCRIPT);
+    fs::create_dir_all(oracle.home.join(".codex/logs/empty")).unwrap();
+    check_frontier_files(&mut oracle, "only a log directory");
+    let session = oracle.home.join(".codex/sessions/a.jsonl");
+    let rows = [
+        Value::object(vec![
+            ("timestamp", Float(CUTOFF - 1.)),
+            ("type", s("session_meta")),
+        ]),
+        Value::object(vec![("time", Float(CUTOFF))]),
+    ];
+    ledger(&session, &rows, b"", 0);
+    check_frontier_files(&mut oracle, "old start, event at cutoff");
+    for delay in [0, 86_401] {
+        ledger(&session, &[], b"{}\n", delay);
+        check_frontier_files(&mut oracle, &format!("undated record, delay {delay}"));
+    }
+}
+
+#[test]
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn codex_file_cap() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let sessions = oracle.home.join(".codex/sessions");
+    for i in 0..500 {
+        ledger(&sessions.join(format!("{i}.jsonl")), &[], b"", 0);
+    }
+    check_frontier_files(&mut oracle, "exactly 500 empty files");
+    for delay in [86_401, 86_400] {
+        ledger(&sessions.join("500.jsonl"), &[], b"", delay);
+        check_frontier_files(&mut oracle, &format!("first omitted file, delay {delay}"));
+    }
+}
+
+#[test]
+// suite_lanes_frontier.py: def _files(path, pattern="*")
+fn codex_equal_mtime_at_cap() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let sessions = oracle.home.join(".codex/sessions");
+    for i in 0..499 {
+        ledger(&sessions.join(format!("{i}.jsonl")), &[], b"", 0);
+    }
+    // The surviving route identifies the winner without assuming a scandir order.
+    for (subdir, time) in [("sub", NOW), ("", NOW - 2.)] {
+        for (name, at) in [("A", time), ("B", time - 1.)] {
+            let path = sessions.join(name).join(subdir).join("run.jsonl");
+            let row = Value::object(vec![("timestamp", Float(at)), ("type", s("session_meta"))]);
+            ledger(&path, &[row], b"", 86_401);
+        }
+        check_frontier_files(&mut oracle, &format!("tied siblings in '{subdir}'"));
+    }
+}
+
+#[test]
+// suite_lanes_frontier.py: def _files(path, pattern="*")
+fn metadata_failure_after_listing() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let empty = oracle.home.join("empty.jsonl");
+    ledger(&empty, &[], b"", 0);
+    // Use a unique relative name so both collectors report the same path after home redaction.
+    let gone = Path::new(oracle.home.file_name().unwrap()).join("gone.jsonl");
+    for count in [0, 500] {
+        let mut paths = vec![empty.clone(); count];
+        paths.push(gone.clone());
+        let mut errors = Vec::new();
+        let (cli, routes) = lanes::codex_from_files(&paths, false, MICROS, &mut errors).unwrap();
+        let claude = lanes::claude_from_files(&paths, MICROS, &mut errors, |path| {
+            path.metadata().map(|_| NOW)
+        });
+        let output = Array(vec![Array(vec![cli, Array(routes)]), claude, Array(errors)]);
+        let actual = Array(vec![Array(vec![s("ok"), output]), s(""), s("")]);
+        let listed = Array(paths.iter().map(|path| filename(path)).collect());
+        let case = Value::object(vec![("listed_files", listed)]);
+        assert_eq!(actual, oracle.ask(&case), "{count} readable files");
+    }
+}
+
+// suite_lanes_frontier.py: def _tail_covers(path, times, cutoff)
+fn check_shared_tail(oracle: &mut Oracle, rows: &[Value], prefix: &[u8], delay: u64) {
+    let config = Value::object(vec![("home", filename(&oracle.home))]);
+    ledger(
+        &oracle.home.join(".codex/sessions/a.jsonl"),
+        rows,
+        prefix,
+        delay,
+    );
+    for id in ["codex-free-pool", "gemini-neon", "mythos", "astra"] {
+        ledger(&ledger_path(&config, id), rows, prefix, delay);
+    }
+    check_frontier_files(
+        oracle,
+        &format!("{rows:?}, prefix {}, delay {delay}", prefix.len()),
+    );
+}
+
+// suite_lanes_frontier.py: def _tail_covers(path, times, cutoff)
+fn cut_prefix() -> Vec<u8> {
+    let mut prefix = vec![b'x'; TAIL];
+    prefix.push(b'\n');
+    prefix
+}
+
+#[test]
+// suite_lanes_frontier.py: def _tail_covers(path, times, cutoff)
+fn day_counts_follow_tail_coverage() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let old = CUTOFF - 1.;
+    let cases: &[(&[f64], bool, u64)] = &[
+        (&[old, CUTOFF, NOW], false, 0),
+        (&[old, CUTOFF, NOW], true, 0),
+        (&[CUTOFF, NOW], true, 0),
+        (&[old, NOW, old], true, 0),
+        (&[NOW], true, 86_401),
+        (&[old, NOW, old], false, 0),
+        (&[old, old - 1., NOW, CUTOFF], true, 0),
+    ];
+    let prefix = cut_prefix();
+    for &(times, cut, delay) in cases {
+        let rows: Vec<_> = times
+            .iter()
+            .map(|&t| {
+                Value::object(vec![
+                    ("at", Float(t)),
+                    ("timestamp", Float(t)),
+                    ("type", s("event_msg")),
+                    ("payload", Value::object(vec![("type", s("task_started"))])),
+                    ("outcome", s(if t == NOW { "ok" } else { "" })),
+                ])
+            })
+            .collect();
+        check_shared_tail(&mut oracle, &rows, if cut { &prefix } else { &[] }, delay);
+        if times == [CUTOFF, NOW] {
+            // Exactly TAIL bytes still cover the whole file, including the CRLF per row.
+            let bytes: usize = rows
+                .iter()
+                .map(|r| json::dumps(r, json::DUMPS_COMPACT).len() + 2)
+                .sum();
+            check_shared_tail(&mut oracle, &rows, &prefix[bytes + 1..], delay);
+        }
+    }
+}
+
+#[test]
+// suite_lanes_frontier.py: def _calls_24h(path, rows, now, *, require_status=False)
+fn ledger_calls_use_at_and_pool_status() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let epoch = Value::object(vec![
+        ("at", num(0)),
+        ("timestamp", Float(NOW)),
+        ("status", num(200)),
+    ]);
+    check_shared_tail(&mut oracle, &[epoch], b"", 0);
+    let rows = [
+        Value::object(vec![("at", Float(CUTOFF)), ("status", num(200))]),
+        Value::object(vec![("at", Float(NOW)), ("status", num(0))]),
+        Value::object(vec![("at", Float(NOW)), ("outcome", s("ok"))]),
+    ];
+    check_shared_tail(&mut oracle, &rows, b"", 0);
+}
+
+#[test]
+// suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
+fn incomplete_counts_preserve_rate_limits() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let rate = Value::object(vec![
+        ("used_percent", num(100)),
+        ("resets_in_seconds", num(60)),
+    ]);
+    let row = Value::object(vec![
+        ("at", Float(NOW)),
+        ("timestamp", Float(NOW)),
+        ("outcome", s("429")),
+        ("retry_after_s", num(60)),
+        ("rate_limits", rate),
+    ]);
+    check_shared_tail(&mut oracle, &[row], &cut_prefix(), 0);
+}
+
+#[test]
+// suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
+fn ledger_disappears_before_read() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let config = Value::object(vec![("home", filename(&oracle.home))]);
+    let paths =
+        ["codex-free-pool", "gemini-neon", "mythos", "astra"].map(|id| ledger_path(&config, id));
+    for path in &paths {
+        ledger(path, &[], b"", 0);
+    }
+    check_frontier_files(&mut oracle, "empty ledgers still exist");
+    let result = lanes::collect_frontier_lanes_with(NOW, &config, |path, errors| {
+        fs::remove_file(path).unwrap();
+        lanes::ledger_rows(path, errors)
+    })
+    .unwrap();
+    assert!(paths.iter().all(|path| !path.exists()));
+    let actual = Array(vec![Array(vec![s("ok"), collection(result)]), s(""), s("")]);
+    assert_eq!(
+        actual,
+        oracle.ask(&Value::object(vec![("frontier", config)]))
     );
 }
 
@@ -642,6 +854,47 @@ fn ledger_reset_overflow() {
             r#"{{"at":"9999-12-31T23:59:58.999999Z","outcome":"429","retry_after_s":{seconds}}}"#
         );
         check_frontier(&mut oracle, ".local/state/agiw/lanes/astra.jsonl", &row);
+    }
+}
+
+// suite_lanes_frontier.py: def _parsed(lines)
+fn nested_arrays(depth: usize) -> String {
+    format!("{}{}", "[".repeat(depth), "]".repeat(depth))
+}
+
+#[test]
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn codex_json_recursion() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let path = oracle.home.join(".codex/sessions/a.jsonl");
+    for depth in [12_000, 9_996, 9_997] {
+        let data = format!(
+            "{{\"timestamp\":{NOW},\"type\":\"session_meta\"}}\n{}",
+            nested_arrays(depth)
+        );
+        ledger(&path, &[], data.as_bytes(), 0);
+        check_frontier_files(&mut oracle, &format!("session followed by {depth} arrays"));
+    }
+    let raw = [
+        b"[\"\xed\xa0\x80\",".as_slice(),
+        nested_arrays(9_996).as_bytes(),
+        b"]",
+    ]
+    .concat();
+    ledger(&path, &[], &raw, 0);
+    check_frontier_files(&mut oracle, "raw surrogate and 9997 nested arrays");
+}
+
+#[test]
+// suite_lanes_frontier.py: def _ledger_rows(path, errors=None)
+fn ledger_json_recursion() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let path = oracle
+        .home
+        .join(".local/state/agiw/lanes/gemini-neon.jsonl");
+    for depth in [12_000, 9_998, 9_999] {
+        ledger(&path, &[], nested_arrays(depth).as_bytes(), 0);
+        check_frontier_files(&mut oracle, &format!("ledger with {depth} arrays"));
     }
 }
 
@@ -686,6 +939,96 @@ fn check_tools(oracle: &mut Oracle) {
     let tools = collection(lanes::collect_tool_lanes(checkout::root(), NOW, &config));
     let actual = Array(vec![Array(vec![s("ok"), tools]), s(""), s("")]);
     assert_eq!(actual, oracle.ask(&config));
+}
+
+#[test]
+// suite_lanes_frontier.py: def _claude(config, now, errors)
+fn claude_activity_window() {
+    let mut oracle = Oracle::new(SCRIPT);
+    check_tools(&mut oracle);
+    for delay in [601, 600] {
+        ledger(
+            &oracle.home.join(".claude/projects/a.jsonl"),
+            &[],
+            b"",
+            delay,
+        );
+        check_tools(&mut oracle);
+    }
+}
+
+#[test]
+// suite_lanes_frontier.py: def _claude(config, now, errors)
+fn claude_mtime_conversion() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let paths = [oracle.home.join("unreadable.jsonl")];
+    for seconds in [
+        NOW - 600. - 0.000_000_2,
+        NOW - 600. - 0.000_000_8,
+        -62_135_596_801.,
+        253_402_300_800.,
+    ] {
+        let mut errors = Vec::new();
+        let lane = lanes::claude_from_files(&paths, MICROS, &mut errors, |_| Ok(seconds));
+        let output = Array(vec![lane, Array(errors)]);
+        let actual = Array(vec![Array(vec![s("ok"), output]), s(""), s("")]);
+        let case = Value::object(vec![("claude_mtime", Float(seconds))]);
+        assert_eq!(actual, oracle.ask(&case), "{seconds}");
+    }
+}
+
+#[test]
+// suite_lanes_frontier.py: def _claude(config, now, errors)
+fn claude_transcript_times() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let path = oracle.home.join(".claude/projects/a.jsonl");
+    let start = Value::object(vec![("timestamp", Float(NOW - 120.))]);
+    let now = Value::object(vec![("timestamp", Float(NOW))]);
+    let overflow = Value::object(vec![("timestamp", s("0001-01-01T00:00:00+05:00"))]);
+    for rows in [
+        vec![
+            start.clone(),
+            now.clone(),
+            Value::object(vec![("created_at", Float(NOW - 60.))]),
+            Value::object(vec![("time", Float(NOW))]),
+        ],
+        vec![Value::object(vec![]), now.clone()],
+        vec![start.clone(), overflow.clone()],
+        vec![start, overflow, now],
+    ] {
+        ledger(&path, &rows, b"", 0);
+        check_tools(&mut oracle);
+    }
+}
+
+#[test]
+// suite_lanes_frontier.py: def _claude(config, now, errors)
+fn claude_recent_limit() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let projects = oracle.home.join(".claude/projects");
+    for i in 0..9 {
+        let row = Value::object(vec![("timestamp", Float(NOW - f64::from(i)))]);
+        ledger(&projects.join(format!("{i}.jsonl")), &[row], b"", 0);
+    }
+    check_tools(&mut oracle);
+}
+
+#[test]
+// suite_lanes_frontier.py: def _parsed(lines)
+fn tool_json_recursion() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let first = r#"{"timestamp":1735689600}"#;
+    let deep = nested_arrays(12_000);
+    for data in [
+        format!("{first}\n{deep}"),
+        format!("{}\n{first}", nested_kind("object", 12_000)),
+        format!("{first}\r\n{deep}\r{{\"timestamp\":1735689601}}"),
+    ] {
+        for relative in [".claude/projects/a.jsonl", ".local/state/nisi/reports/a"] {
+            ledger(&oracle.home.join(relative), &[], data.as_bytes(), 0);
+        }
+        check_tools(&mut oracle);
+    }
 }
 
 #[test]
