@@ -1937,3 +1937,36 @@ fn surrogate_groups_tags_and_model_ids() {
     }
     compare(cases, surrogate_fields);
 }
+
+#[test]
+// free_pool_call.py: def run(argv=None)
+fn task_and_cli_kinds_both_reach_gate() {
+    let tmp = Temp(urandom::mkdtemp("pool-kind-").unwrap());
+    for (i, (kind, flag)) in [
+        ("security_review", None),
+        ("Security", Some("docs")),
+        ("docs", Some("security")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut args = vec![
+            "--dry-run",
+            "--task-json",
+            "{dir}/task.json",
+            "--max-output",
+            "0",
+        ];
+        if let Some(k) = flag {
+            args.extend(["--kind", k]);
+        }
+        let mut case = fixture(&tmp, i, "cli", &args);
+        let task = s(format!(r#"{{"kind":"{kind}"}}"#));
+        case.set("files", Json::object(vec![("task.json", task)]));
+        compare(vec![case], |c| {
+            let actual = cli(c);
+            assert_eq!(array(&array(&array(&actual)[1])[0])[1], int(8));
+            actual
+        });
+    }
+}

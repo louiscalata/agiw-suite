@@ -391,6 +391,14 @@ pub fn canon_project(name: &str) -> Option<&'static str> {
 }
 
 // free_pool_call.py: def gate(names, text, meta)
+fn security_kind(meta: &Json) -> bool {
+    matches!(
+        field(meta, "kind").to_lowercase().as_str(),
+        Some("security" | "security_review" | "pentest" | "vulnerability")
+    )
+}
+
+// free_pool_call.py: def gate(names, text, meta)
 pub fn gate<T: Into<PyStr> + Copy>(names: &[T], prompt: Option<T>, meta: &Json) -> Outcome<()> {
     if matches!(
         field(meta, "source").strip().to_lowercase().as_str(),
@@ -398,12 +406,7 @@ pub fn gate<T: Into<PyStr> + Copy>(names: &[T], prompt: Option<T>, meta: &Json) 
     ) {
         return Err(Refused::new("SOURCE_REFUSED", EXIT_GATE).reason(SOURCE_REASON));
     }
-    if get(meta, "security").truthy()
-        || matches!(
-            field(meta, "kind").to_lowercase().as_str(),
-            Some("security" | "security_review" | "pentest" | "vulnerability")
-        )
-    {
+    if get(meta, "security").truthy() || security_kind(meta) {
         return Err(Refused::new("SECURITY_REFUSED", EXIT_GATE)
             .reason("security work stays off the free pool"));
     }
@@ -2484,7 +2487,9 @@ pub fn run(mut args: Json, settings: &Settings<'_>, runtime: &mut impl Runtime) 
             meta.set(name, get(&args, name).clone());
         }
     }
-    meta.set("kind", get(&args, "kind").clone());
+    if !security_kind(&meta) {
+        meta.set("kind", get(&args, "kind").clone());
+    }
     let (names, t) = read_prompt(&args)?;
     let dry = get(&args, "dry_run").truthy() || get(&args, "precheck_only").truthy();
     gate(&names, (!t.is_empty() || !dry).then_some(&t), &meta)?;
