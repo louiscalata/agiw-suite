@@ -2,8 +2,12 @@ use agiw_orchestrator_mcp::cli::{CliError, Context, Inputs, Result};
 use agiw_orchestrator_mcp::json::{PyStr, Value};
 use agiw_orchestrator_mcp::py_int::PyInt;
 use agiw_orchestrator_mcp::service::{CompletedProcess, ServiceError, ServiceIo};
+use agiw_orchestrator_mcp::state_lock::{self, StateLock};
 use std::cell::RefCell;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub static LOCK_CLOSES: AtomicUsize = AtomicUsize::new(0);
 
 pub struct Fixture<'a> {
     pub home: &'a Path,
@@ -111,6 +115,23 @@ impl ServiceIo for Fixture<'_> {
 }
 
 impl Inputs for Fixture<'_> {
+    // agiw/cli.py: def hold_state_lock(state_dir, *, busy_code=EXIT_FAILED)
+    fn state_lock(&self, path: &Path) -> std::result::Result<StateLock, state_lock::Error> {
+        match self.scenario {
+            "verify_denied" => StateLock::with_io(
+                path,
+                |_| Err(std::io::Error::from_raw_os_error(13)),
+                agiw_posix_sys::peer_feed::finish_write,
+            ),
+            "close_eio" => StateLock::with_io(path, Path::metadata, |file| {
+                LOCK_CLOSES.fetch_add(1, Ordering::SeqCst);
+                agiw_posix_sys::peer_feed::finish_write(file)?;
+                Err(std::io::Error::from_raw_os_error(5))
+            }),
+            _ => StateLock::new(path),
+        }
+    }
+
     // agiw/cli.py: def main(argv=None, *, out=None, read_pin=None, runner=None, kind=None, home=None, env=None, probe=None)
     fn uncaught(&self, name: &str, message: &PyStr) -> PyStr {
         panic!("{name}: {}", message.as_str().unwrap_or_default())

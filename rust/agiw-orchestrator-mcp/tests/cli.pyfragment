@@ -110,7 +110,23 @@ def trial():
     if mode == 'options':
         parsed = cli.build_parser().parse_args(args)
         return [cli.serve_args(parsed), cli.serve_options(parsed), cli.needs_status_file(parsed)]
-    with StateLock(state) if scenario == 'busy' else contextlib.nullcontext():
+    with contextlib.ExitStack() as stack:
+        if scenario == 'busy':
+            stack.enter_context(StateLock(state))
+        if scenario == 'verify_denied':
+            stat = Path.stat
+            def deny_lock(path, **kwargs):
+                if path == home / 'state.agiw-lock':
+                    raise PermissionError(errno.EACCES, 'denied')
+                return stat(path, **kwargs)
+            stack.enter_context(patch.object(Path, 'stat', deny_lock))
+        if scenario == 'close_eio':
+            close = os.close
+            def fail_close(fd):
+                close(fd)
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            closing = stack.enter_context(patch('os.close', side_effect=fail_close))
+            stack.callback(closing.assert_called_once)
         manager_home = home / 'manager' if scenario.startswith('home_') else home
         return cli.main(args, kind=kind, home=manager_home, env={}, read_pin=pin, runner=runner, probe=probe)
 

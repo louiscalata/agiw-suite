@@ -676,6 +676,44 @@ fn main_raises(
 }
 
 #[test]
+// agiw/cli.py: def cmd_serve(args, out)
+fn verify_denied_is_busy() {
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    let state = oracle.home.join("state").display().to_string();
+    for cmd in ["serve", "serve --service"] {
+        let mut args = vec!["--state-dir".into(), state.clone()];
+        args.extend(words(cmd));
+        compare(
+            &mut oracle,
+            "main",
+            &args,
+            "mac",
+            "verify_denied",
+            V::Null,
+            80,
+        );
+    }
+    oracle.finish();
+}
+
+#[test]
+// agiw/cli.py: def cmd_restore_identity(args, out)
+fn restore_reports_close_error_once() {
+    let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
+    let args = [
+        "--state-dir".into(),
+        oracle.home.join("state").display().to_string(),
+        "restore-identity".into(),
+    ];
+    compare(&mut oracle, "main", &args, "mac", "close_eio", V::Null, 80);
+    assert_eq!(
+        cli_fixture::LOCK_CLOSES.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    oracle.finish();
+}
+
+#[test]
 // agiw/cli.py: def cmd_uninstall(args, out, manager, probe=None)
 fn lifecycle() {
     let mut oracle = Oracle::new(include_str!("cli.pyfragment"));
