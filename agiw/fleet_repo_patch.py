@@ -744,6 +744,12 @@ def _sole_allowlisted(allowlist):
     return paths[0] if len(paths) == 1 else None
 
 
+class _Search(str):
+    """SEARCH text that remembers the divider line that ended it."""
+
+    divider = "======="
+
+
 def parse_edits(text, allowlist=None):
     """Parse SEARCH/REPLACE blocks into (path, search, replace) triples."""
     lines = _clean_edit_text(text).split("\n")
@@ -757,7 +763,12 @@ def parse_edits(text, allowlist=None):
         end = None if divider is None else _next_mark(lines, divider + 1, _REPLACE_MARK)
         if divider is None or end is None:
             _refused("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK")
-        search = "\n".join(lines[position + 1 : divider])
+        # A second divider and end marker before the next SEARCH means the first pair was content.
+        stray = _next_mark(lines, end + 1, _DIVIDER_MARK)
+        if stray is not None and _next_mark(lines, stray + 1, _REPLACE_MARK) is not None:
+            _refused("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK")
+        search = _Search("\n".join(lines[position + 1 : divider]))
+        search.divider = lines[divider]
         replace = "\n".join(lines[divider + 1 : end])
         edits.append((_path_before(lines, position), search, replace))
         position = end + 1
@@ -822,6 +833,22 @@ def _replace_once(content, search, replace):
     return None
 
 
+def _divider_is_ambiguous(content, search, replace):
+    """True when a later equals-only line could also be the divider, because the longer SEARCH is in the file too.
+
+    An equals-only line can be the divider or a heading underline. Guessing wrong writes a corrupted file.
+    """
+    lines = [line.strip() for line in content.split("\n")]
+    head = [*_lf(search).split("\n"), getattr(search, "divider", _Search.divider)]
+    body = replace.split("\n")
+    for at, line in enumerate(body):
+        if _DIVIDER_MARK.match(line):
+            longer = [*head, *body[:at]]
+            if "\n".join(longer) in content or _line_hits(lines, _trimmed_lines(longer)):
+                return True
+    return False
+
+
 def apply_edits(files, edits, allowlist):
     """Apply edits in order; return the full new content of each edited path."""
     if not isinstance(edits, list) or not edits:
@@ -847,6 +874,8 @@ def apply_edits(files, edits, allowlist):
         if search:
             if existing is None:
                 _refused("PATCH_OUTPUT_INVALID", "SEARCH_NOT_FOUND")
+            if _divider_is_ambiguous(existing, search, _lf(replace)):
+                _refused("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK")
             updated = _replace_once(existing, _lf(search), _lf(replace))
         else:
             if existing is not None:

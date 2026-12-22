@@ -36,6 +36,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 TIMEOUT = 3
 # A dispatched job may run up to the pilot's 25s child wall timeout plus store/receipt time.
 JOB_TIMEOUT = 45
+# Ready probes stay at the historical metadata read. A job receipt embeds the
+# staged diff (max 262144 bytes) and json.dump escapes non-ASCII.
+METADATA_BODY_LIMIT = 65537
+RECEIPT_BODY_LIMIT = 262144 * 12 + 256 * 1024
+
+
+class _ReceiptTooLargeError(Exception):
+    """The worker body exceeded RECEIPT_BODY_LIMIT. Not a transport failure."""
 
 
 def worker_url(value, allow_lan=False):
@@ -92,6 +100,21 @@ def _jev_mode(mode):
     return mode
 
 
+def _read_capped(response, limit):
+    """Read to EOF, up to limit. A cut-off slice must not be parsed."""
+    chunks = []
+    total = 0
+    while total <= limit:
+        part = response.read(min(65536, limit + 1 - total))
+        if not part:
+            break
+        chunks.append(part)
+        total += len(part)
+    if total > limit:
+        raise _ReceiptTooLargeError()
+    return b"".join(chunks)
+
+
 def load_workers(path):
     """Read and validate the per-worker config. Tokens stay out of returned logs."""
     try:
@@ -145,7 +168,8 @@ class FleetRouterClient:
         req = urllib.request.Request(row["url"] + path, data=data, headers=headers, method=method)
         timeout = row.get("job_timeout_s", JOB_TIMEOUT) if method == "POST" else TIMEOUT
         with self.opener.open(req, timeout=timeout) as response:
-            return response.status, receipts.parse_receipt(response.read(65537))
+            limit = RECEIPT_BODY_LIMIT if method == "POST" else METADATA_BODY_LIMIT
+            return response.status, receipts.parse_receipt(_read_capped(response, limit))
 
     def probe(self):
         now = self.now_fn()
@@ -156,7 +180,7 @@ class FleetRouterClient:
             except HTTPError as error:
                 error.close()
                 continue
-            except pilot.PROBE_ERRORS:
+            except (_ReceiptTooLargeError, *pilot.PROBE_ERRORS):
                 continue
             if status != 200 or not isinstance(ready, dict):
                 continue
@@ -221,8 +245,9 @@ class FleetRouterClient:
         except HTTPError as error:
             error.close()
             return {"outcome": "BLOCKED", "reason": "DISPATCH_FAILED", "worker": name, "job_id": job_id}
-        except pilot.PROBE_ERRORS:
-            return {"outcome": "BLOCKED", "reason": "DISPATCH_FAILED", "worker": name, "job_id": job_id}
+        except (_ReceiptTooLargeError, *pilot.PROBE_ERRORS) as error:
+            reason = "RECEIPT_TOO_LARGE" if isinstance(error, _ReceiptTooLargeError) else "DISPATCH_FAILED"
+            return {"outcome": "BLOCKED", "reason": reason, "worker": name, "job_id": job_id}
         if status != 200:
             return {"outcome": "BLOCKED", "reason": "DISPATCH_REFUSED", "worker": name, "job_id": job_id}
         verdict = receipts.validate_job_receipt(
@@ -241,6 +266,7 @@ class FleetRouterClient:
             }
         if receipt["route"] != route:
             return {"outcome": "BLOCKED", "reason": "RECEIPT_INVALID:ROUTE_MISMATCH", "worker": name, "job_id": job_id}
+        write_failed = receipt.get("reason") == "RECEIPT_WRITE_FAILED"
         return {
             "outcome": receipt["outcome"],
             "worker": name,
@@ -248,6 +274,7 @@ class FleetRouterClient:
             "receipt_path": receipt.get("receiptPath"),
             "report_path": verdict["report_path"],
             "reportStored": True,
+            **({"reason": "RECEIPT_WRITE_FAILED"} if write_failed else {}),
         }
 
 

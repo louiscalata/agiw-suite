@@ -311,6 +311,169 @@ class GuardTests(RoutingBase):
         )
         self.assertEqual((code, out["refused"]), (fpc.EXIT_GATE, "PROJECT_REFUSED"))
 
+    def test_public_repo_flags_use_the_four_project_allow_list(self):
+        with self.opener(api_payload(), api_payload()):
+            code, out = self.run_cli(
+                str(self.prompt),
+                "--existing-public",
+                "louiscalata/nisi",
+                "--source",
+                "code",
+                "--lane",
+                "unit-test",
+                "--kind",
+                "docs_text",
+            )
+            with self.subTest("canonical project"):
+                self.assertEqual((code, out["receipt"]["project"]), (0, "nisi"))
+            sent = len(self.calls)
+            for flag in ("--existing-public", "--destined-public"):
+                with self.subTest(flag=flag):
+                    code, out = self.run_cli(
+                        str(self.prompt),
+                        flag,
+                        "someone/other",
+                        "--source",
+                        "code",
+                        "--lane",
+                        "test",
+                        "--kind",
+                        "review",
+                    )
+                    self.assertEqual((code, out["refused"]), (fpc.EXIT_GATE, "PROJECT_REFUSED"))
+            self.assertEqual(len(self.calls), sent)
+            code, out = self.run_cli(
+                str(self.prompt),
+                "--destined-public",
+                "jaryo",
+                "--source",
+                "code",
+                "--lane",
+                "unit-test",
+                "--kind",
+                "docs_text",
+            )
+            self.assertEqual((code, out["receipt"]["project"]), (0, "jaryo"))
+
+    def test_overlapping_disables_keep_both_models_and_replace_failure_is_payer(self):
+        path = self.root / "free-pool-disabled.json"
+        path.write_text("{}\n", encoding="utf-8")
+        machine = self.machine()
+        target = machine["disabled_file"]
+        entered = threading.Event()
+        release = threading.Event()
+        second_at_replace = threading.Event()
+        errors = []
+        real_replace = os.replace
+
+        def watching_replace(src, dst):
+            if dst == target:
+                if not entered.is_set():
+                    entered.set()
+                    if not release.wait(5):
+                        raise TimeoutError("release")
+                else:
+                    second_at_replace.set()
+            return real_replace(src, dst)
+
+        def disable(model):
+            try:
+                fpc.disable_for_day(machine, model, {"source": "code", "lane": "unit-test"})
+            except Exception as exc:  # noqa: BLE001 - the test records a raced writer
+                errors.append(exc)
+
+        with patch("os.replace", side_effect=watching_replace):
+            first = threading.Thread(target=disable, args=("gpt-5.6-terra",))
+            second = threading.Thread(target=disable, args=("gpt-5.6-sol",))
+            first.start()
+            self.assertTrue(entered.wait(2))
+            second.start()
+            second_at_replace.wait(0.2)
+            release.set()
+            first.join(5)
+            second.join(5)
+        self.assertFalse(first.is_alive() or second.is_alive())
+        with self.subTest("both models"):
+            self.assertEqual(errors, [])
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(set(saved), {"gpt-5.6-terra", "gpt-5.6-sol"})
+
+        with self.subTest("replace failure"):
+            with self.opener(api_payload(payer="developer")), patch("os.replace", side_effect=FileNotFoundError):
+                code, out = self.run_cli(*self.real("--kind", "docs_text"))
+            self.assertEqual((code, out.get("refused")), (fpc.EXIT_PAYER, "PAYER_REFUSED"))
+
+    def test_shared_disabled_file_keeps_both_models(self):
+        disabled = self.root / "shared-disabled.json"
+        disabled.write_text("{}\n", encoding="utf-8")
+        target = str(disabled)
+        machines = [
+            {"disabled_file": target, "receipts_dir": str(self.root / "receipts-a")},
+            {"disabled_file": target, "receipts_dir": str(self.root / "receipts-b")},
+        ]
+        entered = threading.Event()
+        release = threading.Event()
+        second_at_replace = threading.Event()
+        errors = []
+        real_replace = os.replace
+
+        def watching_replace(src, dst):
+            if dst == target:
+                if not entered.is_set():
+                    entered.set()
+                    if not release.wait(5):
+                        raise TimeoutError("release")
+                else:
+                    second_at_replace.set()
+            return real_replace(src, dst)
+
+        def disable(machine, model):
+            try:
+                fpc.disable_for_day(machine, model, {"source": "code", "lane": "unit-test"})
+            except Exception as exc:  # noqa: BLE001 - the test records a raced writer
+                errors.append(exc)
+
+        with patch("os.replace", side_effect=watching_replace):
+            first = threading.Thread(target=disable, args=(machines[0], "gpt-5.6-terra"))
+            second = threading.Thread(target=disable, args=(machines[1], "gpt-5.6-sol"))
+            first.start()
+            self.assertTrue(entered.wait(2))
+            second.start()
+            second_at_replace.wait(0.3)
+            release.set()
+            first.join(5)
+            second.join(5)
+        self.assertFalse(first.is_alive() or second.is_alive())
+        self.assertEqual(errors, [])
+        saved = json.loads(disabled.read_text(encoding="utf-8"))
+        self.assertEqual(set(saved), {"gpt-5.6-terra", "gpt-5.6-sol"})
+
+    def test_disable_lock_failure_is_payer_refusal(self):
+        failures = {"cannot create": PermissionError("lock"), "still held": BlockingIOError("lock")}
+        for name, error in failures.items():
+            with self.subTest(name), self.opener(api_payload(payer="developer")):
+                with patch.object(fpc, "_exclusive", side_effect=error):
+                    code, out = self.run_cli(*self.real("--kind", "docs_text"))
+                self.assertEqual((code, out.get("refused")), (fpc.EXIT_PAYER, "PAYER_REFUSED"))
+
+    def test_unreadable_disabled_file_is_kept(self):
+        machine = self.machine()
+        path = Path(machine["disabled_file"])
+        path.write_text('{"gpt-5.6-sol": {"utc_day": "2026-12-22"}}', encoding="utf-8")
+        before = path.read_bytes()
+        with patch("json.load", side_effect=PermissionError("unreadable")), self.assertRaises(fpc.Refused) as caught:
+            fpc.disable_for_day(machine, "gpt-5.6-terra", {"source": "code", "lane": "unit-test"})
+        self.assertEqual(caught.exception.code, "PAYER_REFUSED")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_exclusive_lock_times_out_and_is_released(self):
+        path = str(self.root / "disabled.json")
+        with fpc._exclusive(path):
+            with self.assertRaises(OSError), fpc._exclusive(path, wait_s=0.1):
+                self.fail("two holders")
+        with fpc._exclusive(path, wait_s=0.1):
+            pass
+
     def test_real_calls_need_source_and_lane(self):
         with self.opener():
             code, out = self.run_cli(str(self.prompt), "--project", "nisi", "--kind", "docs_text", "--source", "code")

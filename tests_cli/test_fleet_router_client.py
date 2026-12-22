@@ -9,7 +9,7 @@ import unittest
 import uuid
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 from urllib.request import Request
 
@@ -260,6 +260,184 @@ class RouterClientTests(unittest.TestCase):
         result = client.run("job-1")
         self.assertEqual(result["outcome"], "BLOCKED")
         self.assertIn("RECEIPT_INVALID", result["reason"])
+
+    def test_large_completed_receipt_is_not_a_failed_dispatch(self):
+        worker = "m5-macbook-pro"
+        now = 1_700_000_000.0
+        marker = "x" * 70000
+
+        class Body:
+            def __init__(self, payload):
+                self.payload = payload
+                self.status = 200
+
+            def read(self, amount=-1):
+                if amount is None or amount < 0:
+                    amount = len(self.payload)
+                chunk = self.payload[:amount]
+                self.payload = self.payload[amount:]
+                return chunk
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        class Opener:
+            def __init__(self, items):
+                self.items = list(items)
+
+            def open(self, _req, timeout=None):
+                return self.items.pop(0)
+
+        def client_for(*payloads):
+            ready = json.dumps({"worker_id": worker, "model_ready": True, "busy": False}).encode()
+            return rc.FleetRouterClient(
+                {worker: {"url": "http://127.0.0.1:9", "token": TOKEN, "model": "fixture-model"}},
+                opener=Opener([Body(ready), *(Body(item) for item in payloads)]),
+                now_fn=lambda: now + 1,
+                jev_preanalysis="off",
+            )
+
+        receipt = {
+            "kind": rc.receipts.JOB_KIND,
+            "schema_version": rc.receipts.JOB_SCHEMA_VERSION,
+            "job_id": "job-large",
+            "worker_id": worker,
+            "workerCommit": "a" * 40,
+            "route": {"worker": worker, "preanalysis": "local", "reason": "strict-local"},
+            "model": "fixture-model",
+            "program": "nisi-smoke.mjs",
+            "outcome": "COMPLETED",
+            "reportStored": True,
+            "runId": "12345678-1234-1234-1234-123456789abc",
+            "reportPath": str(self.root / "report.json"),
+            "reportSha256": "b" * 64,
+            "started_unix": now - 1,
+            "finished_unix": now,
+            "artifact": {"name": "patch.diff", "content": marker},
+        }
+        raw = json.dumps(receipt).encode()
+        self.assertGreater(len(raw), 65537)
+        seen = []
+        real_parse = rc.receipts.parse_receipt
+
+        def spy(data):
+            value = real_parse(data)
+            if isinstance(value, dict) and isinstance(value.get("artifact"), dict):
+                seen.append(value["artifact"].get("content"))
+            return value
+
+        with patch.object(rc.receipts, "parse_receipt", side_effect=spy):
+            result = client_for(raw).run("job-large")
+        self.assertEqual((result["outcome"], result.get("reason")), ("COMPLETED", None))
+        self.assertEqual(seen, [marker])
+
+        oversize = client_for(b"{" * (rc.RECEIPT_BODY_LIMIT + 1)).run("job-oversize")
+        self.assertEqual(
+            oversize,
+            {
+                "outcome": "BLOCKED",
+                "reason": "RECEIPT_TOO_LARGE",
+                "worker": worker,
+                "job_id": "job-oversize",
+            },
+        )
+
+    def test_ready_probe_rejects_an_oversize_metadata_body(self):
+        worker = "m5-macbook-pro"
+        ready = json.dumps({"worker_id": worker, "model_ready": True, "busy": False, "pad": "y" * 70000}).encode()
+        self.assertGreater(len(ready), 65537)
+
+        class Body:
+            def __init__(self, payload):
+                self.payload = payload
+                self.status = 200
+
+            def read(self, amount=-1):
+                if amount is None or amount < 0:
+                    amount = len(self.payload)
+                chunk = self.payload[:amount]
+                self.payload = self.payload[amount:]
+                return chunk
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        class Opener:
+            def open(self, _req, timeout=None):
+                return Body(ready)
+
+        client = rc.FleetRouterClient(
+            {worker: {"url": "http://127.0.0.1:9", "token": TOKEN, "model": "fixture-model"}},
+            opener=Opener(),
+            now_fn=lambda: 1_700_000_000.0,
+            jev_preanalysis="off",
+        )
+        evidence, _now = client.probe()
+        self.assertEqual(evidence, {})
+
+    def test_receipt_write_failure_keeps_its_reason(self):
+        worker = "m5-macbook-pro"
+        now = 1_700_000_000.0
+
+        class Body:
+            def __init__(self, payload):
+                self.payload = payload
+                self.status = 200
+
+            def read(self, amount=-1):
+                if amount is None or amount < 0:
+                    amount = len(self.payload)
+                chunk = self.payload[:amount]
+                self.payload = self.payload[amount:]
+                return chunk
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        class Opener:
+            def __init__(self, items):
+                self.items = list(items)
+
+            def open(self, _req, timeout=None):
+                return self.items.pop(0)
+
+        ready = json.dumps({"worker_id": worker, "model_ready": True, "busy": False}).encode()
+        receipt = {
+            "kind": rc.receipts.JOB_KIND,
+            "schema_version": rc.receipts.JOB_SCHEMA_VERSION,
+            "job_id": "job-write",
+            "worker_id": worker,
+            "workerCommit": "a" * 40,
+            "route": {"worker": worker, "preanalysis": "local", "reason": "strict-local"},
+            "model": "fixture-model",
+            "program": "nisi-smoke.mjs",
+            "outcome": "BLOCKED",
+            "reason": "RECEIPT_WRITE_FAILED",
+            "reportStored": True,
+            "runId": "12345678-1234-1234-1234-123456789abc",
+            "reportPath": str(self.root / "report.json"),
+            "reportSha256": "b" * 64,
+            "started_unix": now,
+            "finished_unix": now + 1,
+        }
+        client = rc.FleetRouterClient(
+            {worker: {"url": "http://127.0.0.1:9", "token": TOKEN, "model": "fixture-model"}},
+            opener=Opener([Body(ready), Body(json.dumps(receipt).encode())]),
+            now_fn=lambda: now + 1,
+            jev_preanalysis="off",
+        )
+        result = client.run("job-write")
+        self.assertEqual(result["outcome"], "BLOCKED")
+        self.assertEqual(result["reason"], "RECEIPT_WRITE_FAILED")
 
     def test_no_hosted_route_ever(self):
         self.assertEqual(
