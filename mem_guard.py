@@ -1621,12 +1621,43 @@ _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_][
 _WORD_BREAK = set(" \t\r\n;&|()<>")
 
 
+def _heredoc_commands(body: str) -> Iterator[str]:
+    start = depth = 0
+    quote = ""
+    escaped = False
+    for i, ch in enumerate(body):
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif not start:
+            if ch == "`":
+                start = i + 1
+            elif body.startswith("$(", i):
+                start, depth = i + 2, 1
+        elif i < start:
+            continue
+        elif quote:
+            if ch == quote:
+                quote = ""
+        elif depth and ch in "'\"":
+            quote = ch
+        elif depth and ch == "(":
+            depth += 1
+        elif (depth and ch == ")") or (not depth and ch == "`"):
+            if depth > 1:
+                depth -= 1
+                continue
+            yield body[start:i]
+            start = depth = 0
+
+
 def _shell_text(command: str) -> str:
     """The command without what bash never runs: comments (a '#' that starts an unquoted word, to
-    the end of its line), heredoc bodies (up to the delimiter line) and backslash-newline line
+    the end of its line), literal heredoc text and backslash-newline line
     continuations. Quotes are kept for shlex; newlines still separate commands."""
     out: list[str] = []
-    pending: list[tuple[str, bool]] = []  # heredoc delimiters whose bodies start after this line
+    pending: list[tuple[str, bool, bool]] = []  # heredoc delimiters whose bodies start after this line
     quote = ""  # "'", '"' or "$'"
     word_start = True
     i, n = 0, len(command)
@@ -1668,7 +1699,8 @@ def _shell_text(command: str) -> str:
             match = _HEREDOC.match(command, i)
             if match:
                 word = next(group for group in match.groups()[1:] if group is not None)
-                pending.append((word, match.group(1) == "-"))
+                expand = match.group(4) is not None and command[match.start(4) - 1] != "\\"
+                pending.append((word, match.group(1) == "-", expand))
                 out.append(" ; ")
                 i = match.end()
                 word_start = True
@@ -1677,13 +1709,20 @@ def _shell_text(command: str) -> str:
             out.append(ch)
             i += 1
             word_start = True
-            for word, strip_tabs in pending:
+            for word, strip_tabs, expand in pending:
+                start = i
+                stop = n
                 while i < n:
+                    offset = i
                     end = command.find("\n", i)
                     line = command[i:] if end < 0 else command[i:end]
                     i = n if end < 0 else end + 1
                     if (line.lstrip("\t") if strip_tabs else line) == word:
+                        stop = offset
                         break
+                if expand:
+                    for substitution in _heredoc_commands(command[start:stop]):
+                        out.extend((substitution, "\n"))
             pending = []
             continue
         if ch in "'\"":

@@ -99,7 +99,7 @@ pub fn hook_needs(category: &str) -> (i128, &'static str) {
 }
 
 // mem_guard.py: def _shell_text(command)
-fn heredoc(command: &str) -> Option<(&str, bool, &str)> {
+fn heredoc(command: &str) -> Option<(&str, bool, bool, &str)> {
     let body = command.strip_prefix("<<")?;
     let strip_tabs = body.starts_with('-');
     let body = body
@@ -108,8 +108,9 @@ fn heredoc(command: &str) -> Option<(&str, bool, &str)> {
         .trim_start_matches([' ', '\t']);
     if let Some(quote @ ('\'' | '"')) = body.chars().next() {
         let (word, rest) = body[1..].split_once(quote)?;
-        return (!word.contains('\n')).then_some((word, strip_tabs, rest));
+        return (!word.contains('\n')).then_some((word, strip_tabs, false, rest));
     }
+    let expand = !body.starts_with('\\');
     let body = body.strip_prefix('\\').unwrap_or(body);
     let first = body.chars().next()?;
     if !first.is_ascii_alphabetic() && first != '_' {
@@ -118,7 +119,48 @@ fn heredoc(command: &str) -> Option<(&str, bool, &str)> {
     let end = body
         .find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '.' | '-'))
         .unwrap_or(body.len());
-    Some((&body[..end], strip_tabs, &body[end..]))
+    Some((&body[..end], strip_tabs, expand, &body[end..]))
+}
+
+// mem_guard.py: def _heredoc_commands(body)
+fn heredoc_commands(body: &str, out: &mut String) {
+    let mut start = 0;
+    let mut depth = 0;
+    let mut quote = None;
+    let mut escaped = false;
+    for (i, ch) in body.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if start == 0 {
+            if ch == '`' {
+                start = i + 1;
+            } else if body[i..].starts_with("$(") {
+                start = i + 2;
+                depth = 1;
+            }
+        } else if i < start {
+            continue;
+        } else if let Some(delimiter) = quote {
+            if ch == delimiter {
+                quote = None;
+            }
+        } else if depth > 0 && matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        } else if depth > 0 && ch == '(' {
+            depth += 1;
+        } else if (depth > 0 && ch == ')') || (depth == 0 && ch == '`') {
+            if depth > 1 {
+                depth -= 1;
+                continue;
+            }
+            out.push_str(&body[start..i]);
+            out.push('\n');
+            start = 0;
+            depth = 0;
+        }
+    }
 }
 
 // mem_guard.py: def _shell_text(command)
@@ -159,8 +201,8 @@ pub fn shell_text(mut command: &str) -> String {
             continue;
         }
         if ch == '<' {
-            if let Some((word, strip_tabs, after)) = heredoc(command) {
-                pending.push((word, strip_tabs));
+            if let Some((word, strip_tabs, expand, after)) = heredoc(command) {
+                pending.push((word, strip_tabs, expand));
                 out.push_str(" ; ");
                 command = after;
                 word_start = true;
@@ -177,8 +219,11 @@ pub fn shell_text(mut command: &str) -> String {
         command = rest;
         word_start = WHITESPACE.contains(ch) || OPERATORS.contains(ch);
         if ch == '\n' {
-            for (word, strip_tabs) in pending.drain(..) {
+            for (word, strip_tabs, expand) in pending.drain(..) {
+                let body = command;
+                let mut stop = body.len();
                 while !command.is_empty() {
+                    let offset = body.len() - command.len();
                     let (line, after) = command.split_once('\n').unwrap_or((command, ""));
                     command = after;
                     let line = if strip_tabs {
@@ -187,8 +232,12 @@ pub fn shell_text(mut command: &str) -> String {
                         line
                     };
                     if line == word {
+                        stop = offset;
                         break;
                     }
+                }
+                if expand {
+                    heredoc_commands(&body[..stop], &mut out);
                 }
             }
         }

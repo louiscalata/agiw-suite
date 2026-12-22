@@ -1648,3 +1648,18 @@ fn check_npm_hook(commands: &[(&str, bool)]) {
 fn here_string_preserves_following_build() {
     check_npm_hook(&[("cat <<< hello\nnpm ci", true), ("cat <<< 'npm ci'", false)]);
 }
+
+#[test]
+// mem_guard.py: def _shell_text(command)
+fn heredoc_checks_only_active_substitutions() {
+    check_npm_hook(&[
+        ("cat <<EOF\n$(npm ci)\nEOF", true),
+        ("cat <<-EOF\n\tprefix $(npm ci) suffix\n\tEOF", true),
+        ("cat <<EOF\n`npm ci`\nEOF", true),
+        ("cat <<EOF\nnpm ci\nEOF", false),
+        ("cat <<EOF\n\\$(npm ci)\nEOF", false),
+        ("cat <<'EOF'\n$(npm ci)\nEOF", false),
+        ("cat <<\"EOF\"\n$(npm ci)\nEOF", false),
+        ("cat <<\\EOF\n$(npm ci)\nEOF", false),
+    ]);
+}
