@@ -161,7 +161,11 @@ fn wrap_chunks(
             subsequent_indent
         };
         let width = width - length(indent) as i128;
-        if chunks.last().expect("chunk").trim_matches(' ').is_empty() && !lines.is_empty() {
+        if chunks
+            .last()
+            .is_some_and(|s| crate::python_str::strip(s).is_empty())
+            && !lines.is_empty()
+        {
             chunks.pop();
         }
         while let Some(chunk) = chunks.last() {
@@ -181,7 +185,7 @@ fn wrap_chunks(
         }
         if cur_line
             .last()
-            .is_some_and(|chunk| chunk.trim_matches(' ').is_empty())
+            .is_some_and(|chunk| crate::python_str::strip(chunk).is_empty())
         {
             cur_line.pop();
         }

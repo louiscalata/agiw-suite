@@ -508,7 +508,7 @@ fn cli(c: &Json) -> Json {
     let here = dir.to_str().unwrap();
     let settings = f::Settings {
         prog: "free_pool_call.py",
-        columns: Some("80"),
+        columns: Some(c.get("columns").and_then(Json::as_str).unwrap_or("80")),
         here,
         home: (!get(c, "no_home").truthy()).then_some(dir),
         routing: &routing,
@@ -1009,6 +1009,11 @@ fn command_and_receipts() {
     );
     help.set("routing", s(f::write(&cfg)));
     cases.push(help);
+    let mut narrow = fixture(&tmp, cases.len(), "cli", &["--help"]);
+    cfg.set("routes", parse(r#"{"\u00a0 ABCDEFGHIJK":["a"]}"#));
+    narrow.set("routing", s(f::write(&cfg)));
+    narrow.set("columns", s("17"));
+    cases.push(narrow);
     let (mut seed, count) = l18::fuzz();
     let statuses = [
         200, 200, 200, 200, 200, 400, 400, 429, 503, 200, 402, 307, 404, -1, -2, -3,

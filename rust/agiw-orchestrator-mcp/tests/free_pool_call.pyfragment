@@ -83,6 +83,7 @@ def headers(c):
         return [result(f.post, c["machine"], "a", "sample", 500, 120.0), trace]
 
 def cli(c):
+    os.environ["COLUMNS"] = c.get("columns", "80")
     directory = Path(c["dir"])
     directory.mkdir()
     f.HERE = directory
