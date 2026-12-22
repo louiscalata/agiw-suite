@@ -1,6 +1,6 @@
 use crate::json::{self, Value};
 use crate::py_int::PyInt;
-use crate::python_str::{decimal_value, isspace, lstrip, splitlines, strip};
+use crate::python_str::{decimal_value, isspace, lstrip, splitlines, strip, universal_newlines};
 use crate::telemetry::{lsof_pid, parse_lsof};
 use crate::telemetry_inventory::{
     merge_cli_rows, parse_lms_detailed, parse_lms_server_status, LmsFailure,
@@ -27,6 +27,76 @@ const MAX_CLI: usize = 512 * 1024;
 const LMS_STATUS_MAX: usize = 4096;
 const LMS_STATUS_RETRY: f64 = 60.0;
 const LMS_COMMAND_TIMEOUT: Duration = Duration::from_secs(1);
+const LMSTUDIO_PROCESS_MAX: usize = 1_048_576;
+const LMSTUDIO_NOT_RUNNING: TelemetryError = TelemetryError("_LMSTUDIONOTRUNNINGERROR");
+const LMSTUDIO_UNKNOWN: TelemetryError = TelemetryError("_LMSTUDIOUNKNOWNERROR");
+
+// telemetry.py: _LMStudioNotRunningError, _LMStudioUnknownError and _require_lmstudio_running
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LmsError {
+    pub kind: TelemetryError,
+    pub message: Option<&'static str>,
+    pub cause: Option<Box<Self>>,
+}
+
+impl From<TelemetryError> for LmsError {
+    // telemetry.py: def _bounded_lms_json(arguments, limit, *, timeout)
+    fn from(kind: TelemetryError) -> Self {
+        Self {
+            kind,
+            message: None,
+            cause: None,
+        }
+    }
+}
+
+impl std::fmt::Display for LmsError {
+    // telemetry.py: def _require_lmstudio_running()
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.message {
+            Some(text) => f.write_str(text),
+            None => f.write_str(self.kind.0),
+        }
+    }
+}
+
+impl std::error::Error for LmsError {
+    // telemetry.py: def _require_lmstudio_running()
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.cause
+            .as_deref()
+            .map(|cause| cause as &dyn std::error::Error)
+    }
+}
+
+impl LmsError {
+    // telemetry.py: def _require_lmstudio_running()
+    fn process_check(cause: Self) -> Self {
+        if crate::service::os_error_class(cause.kind.0).is_some()
+            || matches!(cause.kind, LMSTUDIO_NOT_RUNNING | LMSTUDIO_UNKNOWN)
+            || matches!(
+                cause.kind.0,
+                "VALUEERROR"
+                    | "UNICODEERROR"
+                    | "UNICODEDECODEERROR"
+                    | "UNICODEENCODEERROR"
+                    | "UNICODETRANSLATEERROR"
+                    | "JSONDECODEERROR"
+                    | "SUBPROCESSERROR"
+                    | "CALLEDPROCESSERROR"
+                    | "TIMEOUTEXPIRED"
+            )
+        {
+            Self {
+                kind: LMSTUDIO_UNKNOWN,
+                message: Some("process table unavailable"),
+                cause: Some(Box::new(cause)),
+            }
+        } else {
+            cause
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TelemetryRoots {
@@ -50,7 +120,7 @@ pub struct CommandSpec<A = String> {
     pub return_on_exit: bool,
     pub kill_process_group: bool,
     pub env_remove: Vec<String>,
-    pub env_set: Vec<(String, String)>,
+    pub env_set: Vec<(String, OsString)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,7 +265,7 @@ fn pathlib_path(path: &Path) -> Result<PathBuf, TelemetryError> {
             std::path::Component::CurDir => {}
             std::path::Component::ParentDir => normalized.push(".."),
             std::path::Component::Normal(name) => normalized.push(name),
-            std::path::Component::Prefix(_) => panic!("Unix paths have no prefix"),
+            std::path::Component::Prefix(_) => return Err(TelemetryError("VALUEERROR")),
         }
     }
     if normalized.as_os_str().is_empty() {
@@ -994,8 +1064,8 @@ where
         kill_process_group: true,
         env_remove: vec!["LC_ALL".to_string()],
         env_set: vec![
-            ("LC_TIME".to_string(), "C".to_string()),
-            ("TZ".to_string(), "UTC0".to_string()),
+            ("LC_TIME".to_string(), "C".into()),
+            ("TZ".to_string(), "UTC0".into()),
         ],
     };
     let listing = bounded_command(runner, &request)?;
@@ -1272,6 +1342,135 @@ pub fn find_lms(roots: &TelemetryRoots, path: Option<&OsStr>) -> Option<PathBuf>
     executable_file(&roots.current_dir.join(&fixed)).then_some(fixed)
 }
 
+// telemetry.py: def _is_lmstudio_executable(path: str) -> bool
+fn is_lmstudio_executable(path: &str) -> bool {
+    path.ends_with("/LM Studio.app/Contents/MacOS/LM Studio")
+        || path.rsplit('/').next() == Some("llmster")
+}
+
+// telemetry.py: def _require_lmstudio_running() -> None
+fn require_lmstudio_running(
+    runner: &mut impl FnMut(&CommandSpec) -> CommandOutcome,
+) -> Result<(), LmsError> {
+    let request = CommandSpec {
+        arguments: vec![
+            "/bin/ps".into(),
+            "-axo".into(),
+            "uid=,comm=".into(),
+            "-ww".into(),
+        ],
+        limit: LMSTUDIO_PROCESS_MAX,
+        timeout: Duration::from_secs(1),
+        cancel: None,
+        ok_codes: vec![0],
+        merge_stderr: false,
+        return_on_exit: false,
+        kill_process_group: true,
+        env_remove: Vec::new(),
+        env_set: Vec::new(),
+    };
+    let listing =
+        bounded_command(runner, &request).map_err(|error| LmsError::process_check(error.into()))?;
+    let mut rows = splitlines(&listing)
+        .into_iter()
+        .filter_map(|line| strip(line).split_once(isspace))
+        .peekable();
+    if rows.peek().is_none() {
+        return Err(LmsError::process_check(LmsError {
+            kind: TelemetryError("VALUEERROR"),
+            message: Some("process table is empty"),
+            cause: None,
+        }));
+    }
+    let uid = agiw_posix_sys::getuid().to_string();
+    if rows.any(|(owner, path)| owner == uid && is_lmstudio_executable(lstrip(path))) {
+        return Ok(());
+    }
+    Err(LmsError {
+        kind: LMSTUDIO_NOT_RUNNING,
+        message: Some("LM Studio is not running"),
+        cause: None,
+    })
+}
+
+// telemetry.py: def _lms_environment() -> dict[str, str]
+// CPython 3.13, Modules/_io/textio.c: _io_TextIOWrapper_read_impl, textiowrapper_read_chunk
+fn read_lms_pointer(mut file: impl Read) -> std::io::Result<String> {
+    let mut remaining = 4096;
+    let mut size_hint = remaining;
+    let mut bytes = Vec::new();
+    let mut text = String::new();
+    loop {
+        // read1() issues one raw read. A short nonempty read does not flush the decoder.
+        let pending = bytes.len();
+        bytes.resize(pending + size_hint.max(8192), 0);
+        let count = match file.read(&mut bytes[pending..]) {
+            Ok(n) => n,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {
+                bytes.truncate(pending);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        bytes.truncate(pending + count);
+
+        // Validate the entire chunk before taking the requested characters.
+        // CPython 3.13, Objects/unicodeobject.c: PyUnicode_DecodeUTF8Stateful
+        // also defers ED A0..BF until the third byte or EOF.
+        let mut end = bytes.len();
+        if let Err(error) = std::str::from_utf8(&bytes) {
+            let tail = &bytes[error.valid_up_to()..];
+            if count == 0 || (error.error_len().is_some() && !matches!(tail, [0xed, 0xa0..=0xbf])) {
+                return Err(std::io::Error::new(ErrorKind::InvalidData, error));
+            }
+            end = error.valid_up_to();
+        }
+        // _PyIncrementalNewlineDecoder_decode keeps a final CR with any
+        // undecoded UTF-8 until it can distinguish CR from CRLF.
+        if count != 0 && bytes[..end].ends_with(b"\r") {
+            end -= 1;
+        }
+        let decoded = std::str::from_utf8(&bytes[..end])
+            .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error))?;
+        let chunk = universal_newlines(decoded);
+        let chars = chunk.chars().count();
+        text.extend(chunk.chars().take(remaining));
+        if chars >= remaining || (count == 0 && chars == 0) {
+            return Ok(text);
+        }
+        bytes.drain(..end);
+        remaining -= chars;
+        size_hint = if chars > 0 && count > chars {
+            (count as f64 / chars as f64 * remaining as f64) as usize
+        } else {
+            remaining
+        };
+    }
+}
+
+// telemetry.py: def _lms_environment() -> dict[str, str]
+fn lms_environment(roots: &TelemetryRoots) -> Result<Vec<(String, OsString)>, TelemetryError> {
+    const INFO: &str = "LMS_API_SERVER_INFO_PATH";
+    let pointer = roots
+        .current_dir
+        .join(&roots.home)
+        .join(".lmstudio-home-pointer");
+    let named = std::fs::File::open(pointer).and_then(read_lms_pointer);
+    // Only open/read errors and strict decoding failures select the default.
+    // Snapshot the inherited value after the read, including an explicitly empty one.
+    let info = match std::env::var_os(INFO) {
+        Some(value) => value,
+        None => {
+            let home = match named.as_deref().map(strip).map(Path::new) {
+                Ok(path) if path.is_absolute() => pathlib_path(path)?,
+                _ => pathlib_path(&roots.home.join(".lmstudio"))?,
+            };
+            home.join(".internal/http-server.json").into_os_string()
+        }
+    };
+    Ok(vec![(INFO.into(), info)])
+}
+
 // telemetry.py: def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS_COMMAND_TIMEOUT) -> Any
 pub fn bounded_lms_json<R>(
     runner: &mut R,
@@ -1280,11 +1479,12 @@ pub fn bounded_lms_json<R>(
     arguments: &[String],
     limit: usize,
     timeout: Duration,
-) -> Result<Value, TelemetryError>
+) -> Result<Value, LmsError>
 where
     R: FnMut(&CommandSpec) -> CommandOutcome,
 {
     let executable = find_lms(roots, path).ok_or(TelemetryError("FILENOTFOUNDERROR"))?;
+    require_lmstudio_running(runner)?;
     let mut command = vec![roots
         .current_dir
         .join(executable)
@@ -1302,10 +1502,11 @@ where
         return_on_exit: true,
         kill_process_group: false,
         env_remove: Vec::new(),
-        env_set: Vec::new(),
+        // If the process exits after the check, lms must only try to connect.
+        env_set: lms_environment(roots)?,
     };
     let raw = bounded_command(runner, &request)?;
-    json::decode(&raw, json::LOADS).map_err(TelemetryError)
+    json::decode(&raw, json::LOADS).map_err(|code| TelemetryError(code).into())
 }
 
 // telemetry.py: def _bounded_lms() -> dict[str, Any]
@@ -1313,7 +1514,7 @@ pub fn bounded_lms<R>(
     runner: &mut R,
     roots: &TelemetryRoots,
     path: Option<&OsStr>,
-) -> Result<Value, TelemetryError>
+) -> Result<Value, LmsError>
 where
     R: FnMut(&CommandSpec) -> CommandOutcome,
 {
@@ -1326,7 +1527,7 @@ where
         LMS_COMMAND_TIMEOUT,
     )?;
     if !matches!(value, Value::Array(_)) {
-        return Err(TelemetryError("VALUEERROR"));
+        return Err(TelemetryError("VALUEERROR").into());
     }
     Ok(Value::object(vec![("models", value)]))
 }
@@ -1370,7 +1571,7 @@ pub(crate) fn lms_server_status_with_path(
         LMS_STATUS_MAX,
         LMS_COMMAND_TIMEOUT,
     );
-    let retry = matches!(result, Err(TelemetryError("FILENOTFOUNDERROR")))
+    let retry = matches!(&result, Err(error) if error.kind == TelemetryError("FILENOTFOUNDERROR"))
         .then_some(LMS_STATUS_RETRY)
         .unwrap_or(0.0);
     let value = result
@@ -1433,12 +1634,23 @@ where
 {
     let payload = match bounded_lms(runner, roots, path) {
         Ok(payload) => payload,
-        Err(TelemetryError("TIMEOUTERROR")) => {
+        Err(error) if error.kind == TelemetryError("TIMEOUTERROR") => {
             lms_failure(sources, "unavailable", "lms status timed out", None);
             return Value::Array(Vec::new());
         }
-        Err(_) => {
-            lms_failure(sources, "error", "lms status invalid or unavailable", None);
+        Err(error) => {
+            let (state, detail) = match error.kind {
+                LMSTUDIO_NOT_RUNNING => (
+                    "unavailable",
+                    "LM Studio is not running; loaded models were not sampled",
+                ),
+                LMSTUDIO_UNKNOWN => (
+                    "unavailable",
+                    "Could not tell whether LM Studio is running; loaded models were not sampled",
+                ),
+                _ => ("error", "lms status invalid or unavailable"),
+            };
+            lms_failure(sources, state, detail, None);
             downgrade_activity(models_by_id);
             return Value::Array(Vec::new());
         }

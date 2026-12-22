@@ -5,7 +5,7 @@ use agiw_orchestrator_mcp::telemetry_live::{
     afm_status, bounded_command, bounded_lms_json, collect_lms_activity, find_lms,
     inventory_listener, listener_executable, lms_server_status, observe_retry, private_dir,
     process_table, real_root, router_listing, router_namespace_initialized, router_note,
-    router_openers, router_record, safe_file, system_run, CommandOutcome, CommandSpec,
+    router_openers, router_record, safe_file, system_run, CommandOutcome, CommandSpec, LmsError,
     LmsStatusCache, Opener, ProcessInfo, RouterRecordCache, TelemetryRoots,
 };
 use agiw_orchestrator_mcp::telemetry_records::TelemetryError;
@@ -21,10 +21,19 @@ use std::time::{Duration, Instant};
 
 const ORACLE: &str = r#"
 import json, os, pathlib, platform, sys, threading
+from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
 import telemetry
 import telemetry_records
-telemetry._bounded_command = retain_session_leader(telemetry._bounded_command)
+run_command = retain_session_leader(telemetry._bounded_command)
+
+def fixture_command(arguments, **kwargs):
+    if arguments[:1] == ["/bin/ps"]:
+        assert arguments == ["/bin/ps", "-axo", "uid=,comm=", "-ww"], arguments
+        return f"{os.getuid()} llmster\n"
+    return run_command(arguments, **kwargs)
+
+telemetry._bounded_command = fixture_command
 
 def fail(code):
     if code == "FILENOTFOUNDERROR":
@@ -37,6 +46,10 @@ def fail(code):
         raise OSError("fixture")
     if code == "VALUEERROR":
         raise ValueError("fixture")
+    if code == "SUBPROCESSERROR":
+        raise telemetry.subprocess.SubprocessError("fixture")
+    if code == "UNICODEDECODEERROR":
+        b"\xff".decode("utf-8")
     raise RuntimeError(code)
 
 assert sys.implementation.name == "cpython"
@@ -259,6 +272,40 @@ for line in sys.stdin:
                 answer = telemetry._bounded_lms_json(case["arguments"], case["limit"], timeout=case["timeout"])
             finally:
                 telemetry._find_lms = saved
+        elif kind == "lms_sample":
+            home = pathlib.Path(case["home"])
+            checks, history = [], []
+            initial = [f"{os.getuid()} /sbin/launchd", ""] if case["reopen"] else []
+            def processes(arguments, *, limit, timeout):
+                assert arguments == ["/bin/ps", "-axo", "uid=,comm=", "-ww"], arguments
+                checks.append([arguments, limit, timeout])
+                if initial:
+                    return initial.pop(0)
+                if case["outcome"] != "ok":
+                    fail(case["outcome"])
+                return case["listing"]
+            sources, models = [], case["models"]
+            cache = {"nextCheck": float("-inf"), "value": None}
+            with (patch.object(telemetry, "_bounded_command", processes),
+                  patch.object(telemetry, "_LMS_STATUS_CACHE", cache),
+                  patch.object(telemetry, "_HOME", home), patch.dict(os.environ, PATH=case["bin"])):
+                for _ in range(len(initial)):
+                    history.append(telemetry._lms_server_status())
+                status = telemetry._lms_server_status()
+                try:
+                    inventory = {"ok": telemetry._bounded_lms()}
+                except Exception as error:
+                    inventory = {"error": type(error).__name__.upper()}
+                    if isinstance(error, (telemetry._LMStudioUnknownError, telemetry._LMStudioNotRunningError)):
+                        cause = error.__cause__
+                        inventory.update(message=str(error), cause=type(cause).__name__.upper() if cause else None)
+                        if cause is not None and case["outcome"] == "ok":
+                            inventory["causeMessage"] = str(cause)
+                observations = telemetry._collect_lms_activity(1000.0, sources, models)
+            answer = {"checks": checks, "history": history, "status": status, "inventory": inventory,
+                      "backoff": cache["nextCheck"] > telemetry.time.monotonic(),
+                      "sources": sources, "models": models, "observations": observations,
+                      "calls": os.fsdecode((pathlib.Path(case["bin"]) / "lms.calls").read_bytes())}
         elif kind == "lms_status":
             outcomes = iter(case["outcomes"])
             times = iter(case["times"])
@@ -455,6 +502,9 @@ impl Oracle {
     // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
     fn runner(&self) -> impl FnMut(&CommandSpec) -> CommandOutcome + '_ {
         |request| {
+            if let Some(table) = running_lmstudio(request) {
+                return table;
+            }
             let mut spec = request.clone();
             for name in ["HOME", "TMPDIR"] {
                 if !spec.env_remove.iter().any(|key| key == name)
@@ -518,6 +568,34 @@ fn wire_result(result: Result<Value, TelemetryError>) -> Value {
     }
 }
 
+// telemetry.py: def _require_lmstudio_running(), def _bounded_lms_json(arguments, limit, *, timeout)
+fn wire_lms_result(result: Result<Value, LmsError>) -> Value {
+    match result {
+        Ok(value) => wire_ok(value),
+        Err(error) => {
+            let mut value = wire_result(Err(error.kind));
+            if error.message.is_some() {
+                value.set("message", Value::string(error.to_string()));
+                assert_eq!(
+                    std::error::Error::source(&error).is_some(),
+                    error.cause.is_some()
+                );
+                value.set(
+                    "cause",
+                    error
+                        .cause
+                        .as_ref()
+                        .map_or(Value::Null, |cause| Value::string(cause.kind.0)),
+                );
+                if let Some(text) = error.cause.as_ref().and_then(|cause| cause.message) {
+                    value.set("causeMessage", Value::string(text));
+                }
+            }
+            value
+        }
+    }
+}
+
 // telemetry.py: def _afm_status(path: Path = _AFM_EXECUTABLE) -> dict[str, Any]
 fn wire_ok(value: Value) -> Value {
     Value::object(vec![("ok", value)])
@@ -576,6 +654,18 @@ fn fake_outcome(outcome: &str, output: &str) -> CommandOutcome {
     }
 }
 
+// telemetry.py: def _require_lmstudio_running()
+fn running_lmstudio(spec: &CommandSpec) -> Option<CommandOutcome> {
+    if spec.arguments.first().is_some_and(|arg| arg == "/bin/ps") {
+        assert_eq!(spec.arguments, ["/bin/ps", "-axo", "uid=,comm=", "-ww"]);
+        return Some(fake_outcome(
+            "ok",
+            &format!("{} llmster\n", agiw_posix_sys::getuid()),
+        ));
+    }
+    None
+}
+
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 fn command_call(spec: &CommandSpec, process: bool) -> Value {
     let mut call = Value::object(vec![
@@ -606,25 +696,25 @@ fn command_call(spec: &CommandSpec, process: bool) -> Value {
         );
         call.set(
             "lcTime",
-            Value::string(
-                spec.env_set
+            Value::string(agiw_orchestrator_mcp::python_str::fsdecode(
+                &spec
+                    .env_set
                     .iter()
                     .find(|(name, _)| name == "LC_TIME")
                     .expect("LC_TIME")
-                    .1
-                    .clone(),
-            ),
+                    .1,
+            )),
         );
         call.set(
             "tz",
-            Value::string(
-                spec.env_set
+            Value::string(agiw_orchestrator_mcp::python_str::fsdecode(
+                &spec
+                    .env_set
                     .iter()
                     .find(|(name, _)| name == "TZ")
                     .expect("TZ")
-                    .1
-                    .clone(),
-            ),
+                    .1,
+            )),
         );
     }
     call
@@ -1400,7 +1490,7 @@ fn lms_cli_inventory_matches_python() {
         }
         let root_set = roots(home, scratch.path().join("router"));
         let mut runner = oracle.runner();
-        let rust = wire_result(bounded_lms_json(
+        let rust = wire_lms_result(bounded_lms_json(
             &mut runner,
             &root_set,
             Some(OsStr::new("/nonexistent")),
@@ -1576,7 +1666,10 @@ fn lms_cli_inventory_matches_python() {
         },
     ]);
     let mut calls = 0;
-    let mut runner = |_spec: &CommandSpec| {
+    let mut runner = |spec: &CommandSpec| {
+        if let Some(table) = running_lmstudio(spec) {
+            return table;
+        }
         calls += 1;
         outcomes.pop_front().expect("status outcome")
     };
@@ -1629,19 +1722,9 @@ fn lms_cli_inventory_matches_python() {
             _ => panic!("activity outcome"),
         };
         let payload = case.get("payload").expect("activity payload");
-        let raw = if outcome == "ok" {
-            json::dumps(payload.get("models").expect("models"), json::DUMPS_COMPACT).into_bytes()
-        } else {
-            Vec::new()
-        };
-        let mut runner = |_spec: &CommandSpec| match outcome {
-            "ok" => CommandOutcome::Exited {
-                code: Some(0),
-                stdout: raw.clone(),
-            },
-            "TIMEOUTERROR" => CommandOutcome::TimedOut,
-            "VALUEERROR" => CommandOutcome::Oversized,
-            other => panic!("activity outcome {other}"),
+        let raw = json::dumps(payload.get("models").expect("models"), json::DUMPS_COMPACT);
+        let mut runner = |spec: &CommandSpec| {
+            running_lmstudio(spec).unwrap_or_else(|| fake_outcome(outcome, &raw))
         };
         let mut sources = case.get("sources").expect("sources").clone();
         let mut models = case.get("models").expect("models").clone();
@@ -1665,6 +1748,9 @@ fn lms_cli_inventory_matches_python() {
 
 #[path = "telemetry_live_parity/files.rs"]
 mod files;
+
+#[path = "telemetry_live_parity/lms.rs"]
+mod lms;
 
 #[path = "telemetry_live_parity/parsing.rs"]
 mod parsing;
@@ -1892,7 +1978,7 @@ fn lms_integer_limits_match_python() {
             ("timeout", Value::Float(1.0)),
         ]);
         let python = oracle.ask(&case);
-        let rust = wire_result(bounded_lms_json(
+        let rust = wire_lms_result(bounded_lms_json(
             &mut oracle.runner(),
             &roots(home, scratch.path().join("router")),
             Some(OsStr::new("")),
@@ -2002,7 +2088,7 @@ fn lms_relative_launch_matches_python() {
         let python = oracle.ask(&case);
         let mut root_set = roots(PathBuf::from("relative"), scratch.path().to_path_buf());
         root_set.current_dir = scratch.path().to_path_buf();
-        let rust = wire_result(bounded_lms_json(
+        let rust = wire_lms_result(bounded_lms_json(
             &mut oracle.runner(),
             &root_set,
             Some(OsStr::new(path)),

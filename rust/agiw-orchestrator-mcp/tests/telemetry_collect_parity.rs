@@ -309,6 +309,14 @@ impl Script {
 
     // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
     fn run(&self, spec: &CommandSpec) -> CommandOutcome {
+        if spec.arguments.first().is_some_and(|arg| arg == "/bin/ps") {
+            assert_eq!(spec.arguments, ["/bin/ps", "-axo", "uid=,comm=", "-ww"]);
+            // The Python snapshot fixture replaces _bounded_lms_json above this check.
+            return CommandOutcome::Exited {
+                code: Some(0),
+                stdout: format!("{} llmster\n", agiw_posix_sys::getuid()).into_bytes(),
+            };
+        }
         let key = match spec.arguments[1].as_str() {
             "server" => "status",
             "ps" => "cli",

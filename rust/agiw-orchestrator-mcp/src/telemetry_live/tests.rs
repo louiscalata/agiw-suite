@@ -276,6 +276,8 @@ reader, writer = os.pipe()
 try:
     os.write(writer, b"{}")
     telemetry._find_lms = lambda: "lms"
+    telemetry._bounded_command = lambda *args, **kw: f"{os.getuid()} llmster\n"
+    telemetry._lms_environment = lambda: {}
     telemetry.subprocess.Popen = lambda *args, **kw: SimpleNamespace(
         stdout=os.fdopen(reader, "rb"), poll=lambda: 0, wait=lambda timeout: 0)
     print(json.dumps(telemetry._bounded_lms_json([], 2, timeout=0.05)))
@@ -308,4 +310,47 @@ finally:
             stdout: expected.into_bytes()
         }
     );
+}
+
+#[test]
+// telemetry.py: def _lms_environment()
+// CPython 3.13, Modules/_io/textio.c: textiowrapper_read_chunk, _io_TextIOWrapper_read_impl
+fn lms_pointer_decoder_and_buffer_match_python() {
+    let oracle = python(
+        r#"
+import io
+for data in (
+    ("🌐"*2047 + "\r" + "🌍"*4097).encode(),
+    b"x"*4096 + b"\xed\xa0",
+    b"x"*4096 + b"\xed\xa0\x80",
+    b"x"*4095 + b"\r",
+    b"x"*4095 + b"\r\xff",
+):
+    raw = io.BytesIO(data)
+    text = io.TextIOWrapper(raw, encoding="utf-8")
+    try:
+        result = str(len(text.read(4096)))
+    except UnicodeDecodeError:
+        result = "invalid"
+    print(raw.tell(), result)
+"#,
+        &[],
+    );
+    let mut results = Vec::new();
+    for data in [
+        format!("{}\r{}", "🌐".repeat(2047), "🌍".repeat(4097)).into_bytes(),
+        [vec![b'x'; 4096], vec![0xed, 0xa0]].concat(),
+        [vec![b'x'; 4096], vec![0xed, 0xa0, 0x80]].concat(),
+        [vec![b'x'; 4095], vec![b'\r']].concat(),
+        [vec![b'x'; 4095], vec![b'\r', 0xff]].concat(),
+    ] {
+        let mut raw = std::io::Cursor::new(data);
+        let result = match read_lms_pointer(&mut raw) {
+            Ok(text) => text.chars().count().to_string(),
+            Err(error) if error.kind() == ErrorKind::InvalidData => "invalid".into(),
+            Err(error) => error.to_string(),
+        };
+        results.push(format!("{} {result}", raw.position()));
+    }
+    assert_eq!(results.join("\n"), oracle);
 }
