@@ -179,6 +179,7 @@ struct Overrides<'a> {
     path: Option<&'a [u8]>,
     link: Option<&'a [u8]>,
     size: Option<i128>,
+    size_keys: [&'a [u8]; 3],
     sparse: Option<Sparse<'a>>,
     logical: Option<i128>,
 }
@@ -207,24 +208,25 @@ impl<'a> Overrides<'a> {
                 b"" => return Err(INVALID),
                 b"path" => self.path = Some(trim_slashes(value)),
                 b"linkpath" => self.link = Some(value),
-                b"size" => {
-                    self.size = Some(
-                        std::str::from_utf8(value)
-                            .ok()
-                            .and_then(int_from_str)
-                            .unwrap_or(0),
-                    )
-                }
                 b"GNU.sparse.name" => self.path = Some(value),
-                b"GNU.sparse.size" | b"GNU.sparse.realsize" => {
-                    self.logical = Some(
-                        std::str::from_utf8(value)
-                            .ok()
-                            .and_then(int_from_str)
-                            .ok_or(INVALID)?,
-                    );
-                    if &record[..equal] == b"GNU.sparse.size" {
-                        self.sparse.get_or_insert(Sparse::Records(records));
+                key @ (b"size" | b"GNU.sparse.size" | b"GNU.sparse.realsize") => {
+                    let number = std::str::from_utf8(value).ok().and_then(int_from_str);
+                    let size = if key == b"size" {
+                        let n = number.unwrap_or(0);
+                        self.size = Some(n);
+                        n
+                    } else {
+                        if key == b"GNU.sparse.size" {
+                            self.sparse.get_or_insert(Sparse::Records(records));
+                        }
+                        number.ok_or(INVALID)?
+                    };
+                    if !self.size_keys.contains(&key) {
+                        self.size_keys.rotate_right(1);
+                        self.size_keys[0] = key;
+                    }
+                    if self.size_keys[0] == key {
+                        self.logical = Some(size);
                     }
                 }
                 b"GNU.sparse.map" => self.sparse = Some(Sparse::Map(value)),
@@ -425,12 +427,7 @@ impl<'a> Archive<'a> {
                 data: self.rest,
                 kind: h.kind,
                 mode: h.mode,
-                size: local
-                    .logical
-                    .or(self.global.logical)
-                    .or(local.size)
-                    .or(self.global.size)
-                    .unwrap_or(h.size),
+                size: local.logical.or(self.global.logical).unwrap_or(h.size),
                 stored: local.size.unwrap_or(h.size),
                 sparse,
             }));
